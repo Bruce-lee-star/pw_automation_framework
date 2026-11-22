@@ -164,8 +164,15 @@ public class StepClassGeneratorTest {
         Assert.assertTrue("第一个下载变量: " + out, out.contains("Download dl1 = "));
         Assert.assertTrue("第二个下载变量: " + out, out.contains("Download dl2 = "));
         Assert.assertFalse("不得重复声明 dl: " + out, out.contains("Download dl = "));
-        Assert.assertTrue("第一个文件落盘: " + out, out.contains("dl1.saveAs(\"a.xlsx\");"));
-        Assert.assertTrue("第二个文件落盘: " + out, out.contains("dl2.saveAs(\"b.xlsx\");"));
+        Assert.assertTrue("第一个文件落盘: " + out,
+                out.contains("__dlTarget1 = __dlDir1.resolve(\"a.xlsx\").normalize();")
+                        && out.contains("dl1.saveAs(__dlTarget1.toString());"));
+        Assert.assertTrue("第二个文件落盘: " + out,
+                out.contains("__dlTarget2 = __dlDir2.resolve(\"b.xlsx\").normalize();")
+                        && out.contains("dl2.saveAs(__dlTarget2.toString());"));
+        Assert.assertTrue("saveAs 前建目录并校验输出目录: " + out,
+                out.contains("java.nio.file.Files.createDirectories(__dlDir1);")
+                        && out.contains("download path escapes output dir"));
     }
 
     /** R5-03/R5-04：同一触发的 dialog 链 + download 只生成一份触发调用。 */
@@ -181,7 +188,9 @@ public class StepClassGeneratorTest {
         Assert.assertEquals("触发只能调用一次", 1, countOccurrences(out, "loginPage.confirmBtn.click()"));
         Assert.assertTrue("dialog 监听必须嵌套",
                 out.contains("waitForDownload(() -> loginPage.acceptAlert(() -> loginPage.dismissAlert("));
-        Assert.assertTrue("download 仍在最外层并落盘: " + out, out.contains("dl1.saveAs(\"a.xlsx\");"));
+        Assert.assertTrue("download 仍在最外层并落盘: " + out,
+                out.contains("__dlTarget1 = __dlDir1.resolve(\"a.xlsx\").normalize();")
+                        && out.contains("dl1.saveAs(__dlTarget1.toString());"));
         Assert.assertTrue("包装下载也要引入 Download import",
                 out.contains("import com.microsoft.playwright.Download;"));
     }

@@ -1626,17 +1626,11 @@ public final class CodegenLauncher {
             Page p = sessions.active.get();
             if (p == null) return;
             try {
-                // N-05/O-02：泵从 120ms 放到 1000ms（8.3→1 次/s，空闲往返 -88%），
-                // 仍保留 evaluate 驱动 Playwright 消息派发；点击 binding 自身会 increment bridgeCalls，
-                // 最多 1s 内被这一拍 drain。高亮/状态继续只在「值变化」时写 DOM。
-                Object v = p.evaluate(
-                        "s => { try { var c = window.__CODEGEN_PUMP_STATE__; "
-                                + "if (!c || c.on !== s.on || c.status !== s.status) { "
-                                + "if (window.__CODEGEN_SET_HIGHLIGHT__) window.__CODEGEN_SET_HIGHLIGHT__(s.on); "
-                                + "if (window.__CODEGEN_SET_STATUS__) window.__CODEGEN_SET_STATUS__(s.status); "
-                                + "window.__CODEGEN_PUMP_STATE__ = { on: s.on, status: s.status }; "
-                                + "} } catch (e) {} return (window.__CODEGEN_CLICK_COUNT__ || 0); }",
-                        pickStatusArg(sessions.pickOn.get(), sessions.started.get(), sessions.stopped.get()));
+                // N-05/O-02：长阻塞保活 + 5s 诊断采样。状态变更已由命令处理直接推送
+                // （panel.setStatus + broadcastPickStatus），泵不再每拍同步高亮/状态；
+                // 空闲 evaluate 从 1/s 降到 0.2/s（waitForTimeout 只驱动 driver 派发 binding）。
+                p.waitForTimeout(5_000L);
+                Object v = p.evaluate("() => (window.__CODEGEN_CLICK_COUNT__ || 0)");
                 long clicks = v instanceof Number ? ((Number) v).longValue() : 0L;
                 long bc = bridgeCalls.get();
                 if (clicks > pumpClicks[0]) {
@@ -1674,8 +1668,8 @@ public final class CodegenLauncher {
                 // 页面正在导航 / 执行上下文已销毁：本拍失败不影响下一拍，但留下诊断避免静默丢弃
                 log.debug("[codegen][pump] event pump tick failed: {}", ignore.getMessage());
             }
-        }, 0, 1000, java.util.concurrent.TimeUnit.MILLISECONDS);
-        log.info("[codegen][pump] event pump started (1000ms, separate thread) - drives Playwright message dispatch");
+        }, 0, 5_000, java.util.concurrent.TimeUnit.MILLISECONDS);
+        log.info("[codegen][pump] event pump started (5s long block + 0.2/s diagnostic, separate thread)");
 
         Path panelHtml = PanelResource.resolvePanelHtml();
 

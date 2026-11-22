@@ -3,10 +3,13 @@ package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.cdp;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.LocatorCoreScript;
 import org.junit.Test;
 
+import java.io.InputStream;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -364,6 +367,12 @@ public class CodegenHasScopeContractTest {
         assertTrue("鼠标移出/移动必须取消 hoverAction",
                 inject.contains("document.addEventListener('mouseout', hlOnOut, true)"));
         assertTrue("同一元素只上报一次 hoverAction", inject.contains("hlHoverSeen.add(el)"));
+        assertTrue("N-04：只有菜单/下拉触发器才录 hoverAction",
+                inject.contains("function isMenuHoverTarget(") && inject.contains("!isMenuHoverTarget(el)"));
+        assertTrue("N-09：隐藏排除符合并为一次查询",
+                inject.contains("var HIDDEN_EXCLUDES_ALL = HIDDEN_EXCLUDES.join('');"));
+        assertTrue("N-09：祖先候选上限 8",
+                inject.contains("cands.length < 8") && inject.contains("cands.length > 8"));
         assertTrue("hlFlush 不得发 hoverAction",
                 inject.contains("hlFlush 绝不发动作事件"));
         // 导航型元素（Back/Cancel）点击后立即跳页：必须用捕获阶段的 location.href 归属 Page，
@@ -374,6 +383,22 @@ public class CodegenHasScopeContractTest {
         long eventUrlCount = inject.lines().filter(l -> l.contains("url: eventUrlOf()")).count();
         assertTrue("所有交互事件（click/contextmenu/dblclick/fill/change/press）都必须带 url，实际=" + eventUrlCount,
                 eventUrlCount >= 6);
+    }
+
+    /** N-16：面板代码区走 Monaco 差量编辑，列表只保留最近 500 行并显示总数。 */
+    @Test
+    public void panelUsesDiffEditsAndCapsLists() throws Exception {
+        String panel;
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("codegen/panel.js")) {
+            assertNotNull("panel.js 必须在 classpath 上", in);
+            panel = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+
+        assertTrue("不得再用 setValue 全量替换代码区", !panel.contains("editors[tab].setValue(code)"));
+        assertTrue("Monaco 必须走 executeEdits 差量更新", panel.contains("editor.executeEdits('codegen-regen'"));
+        assertTrue("Elements 上限 500", panel.contains("tbody.children.length > 500"));
+        assertTrue("Steps 上限 500", panel.contains("list.children.length > 500"));
+        assertTrue("超限显示最近 500", panel.contains("显示最近 500"));
     }
 
     /**

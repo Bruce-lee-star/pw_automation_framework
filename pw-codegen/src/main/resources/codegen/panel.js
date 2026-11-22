@@ -70,13 +70,37 @@
     // 多页面场景下 Page 栏按页面拆成若干块（blocks），由该栏的页内切换器（subswitcher）切换。
     var codeByTab = {};   // tab -> { blocks: [{label, code}], current: <int> }
 
+    /**
+     * N-16：Monaco 走 executeEdits 差量更新，只替换公共前后缀之间的区间，
+     * 不再每次 regen 都 setValue 触发全量 tokenize。
+     */
+    function setEditorCode(editor, code) {
+        var model = editor.getModel();
+        if (!model) return;
+        var current = model.getValue();
+        if (current === code) return;
+        var prefix = 0;
+        while (prefix < current.length && prefix < code.length
+                && current.charAt(prefix) === code.charAt(prefix)) prefix++;
+        var suffix = 0;
+        while (suffix < current.length - prefix && suffix < code.length - prefix
+                && current.charAt(current.length - 1 - suffix) === code.charAt(code.length - 1 - suffix)) suffix++;
+        var start = model.getPositionAt(prefix + 1);
+        var end = model.getPositionAt(current.length - suffix + 1);
+        editor.executeEdits('codegen-regen', [{
+            range: new monaco.Range(start.lineNumber, start.column, end.lineNumber, end.column),
+            text: code.substring(prefix, code.length - suffix),
+            forceMoveMarkers: false
+        }]);
+    }
+
     /** 渲染某一栏的编辑器内容 + 该栏的页内切换器（三栏同时可见、互不影响）。 */
     function renderCodeArea(tab) {
         var data = codeByTab[tab];
         var block = (data && data.blocks && data.blocks[data.current]) ? data.blocks[data.current] : null;
         var code = block ? (block.code || '') : '';
         if (monacoOk && editors[tab]) {
-            editors[tab].setValue(code);
+            setEditorCode(editors[tab], code);
         } else {
             var pre = editorFallbacks[tab] || document.getElementById('editor-fallback-' + tab);
             if (pre) pre.textContent = code;
@@ -242,6 +266,7 @@
         if (s === 'inspecting' && lastStatus !== 'paused') {
             var sl = document.getElementById('steps-list');
             if (sl) sl.innerHTML = '';
+            window.__codegenStepsSeq = 0;
             updateStepsCount();
         }
         lastStatus = s;
@@ -256,7 +281,7 @@
         var tbody = document.querySelector('#elements-table tbody');
         var tr = document.createElement('tr');
         tr.dataset.pickId = id;
-        var idx = tbody.children.length + 1;
+        var idx = (window.__codegenElementsSeq = (window.__codegenElementsSeq || 0) + 1);
         tr.innerHTML = '<td><input type="checkbox" class="pick-check" /></td>'
             + '<td></td><td></td><td></td><td></td><td></td>';
         tr.children[1].textContent = idx;
@@ -271,6 +296,8 @@
             selectRow(tr, id);
         };
         tbody.appendChild(tr);
+        // N-16：列表只保留最近 500 行，序号仍按全局累计，不让长会话无限增长 DOM。
+        while (tbody.children.length > 500) tbody.removeChild(tbody.firstChild);
         updateElementsCount();
     };
 
@@ -278,9 +305,8 @@
     function updateElementsCount() {
         var el = document.getElementById('elements-count');
         if (!el) return;
-        var tbody = document.querySelector('#elements-table tbody');
-        var n = tbody ? tbody.children.length : 0;
-        el.textContent = n + ' 项';
+        var total = window.__codegenElementsSeq || 0;
+        el.textContent = total + ' 项' + (total > 500 ? '（显示最近 500）' : '');
     }
 
     /** 就地修订的可见标记：琥珀色左边框 + Locator 列的"复核后"角标（悬停给出原因）。 */
@@ -337,7 +363,14 @@
         var text = (a.seq != null ? a.seq + '. ' : '') + '[' + type + '] ' + label;
         if (a.value) text += ' = "' + String(a.value).replace(/"/g, '\\"') + '"';
         li.textContent = text;
+        if (a.seq != null) {
+            window.__codegenStepsSeq = Math.max(window.__codegenStepsSeq || 0, Number(a.seq) || 0);
+        } else {
+            window.__codegenStepsSeq = (window.__codegenStepsSeq || 0) + 1;
+        }
+        // N-16：Steps 同样只保留最近 500 行，seq 来自 Java，显示真实总步数。
         list.appendChild(li);
+        while (list.children.length > 500) list.removeChild(list.firstChild);
         updateStepsCount();
         // 步骤实时跟随：每次新增都把容器滚到底部，始终显示最新一条。
         var body = document.getElementById('steps-body');
@@ -348,9 +381,8 @@
     function updateStepsCount() {
         var el = document.getElementById('steps-count');
         if (!el) return;
-        var list = document.getElementById('steps-list');
-        var n = list ? list.children.length : 0;
-        el.textContent = n + ' 步 · 自动跟随';
+        var total = window.__codegenStepsSeq || 0;
+        el.textContent = total + ' 步 · 自动跟随' + (total > 500 ? '（显示最近 500）' : '');
     }
 
     /**

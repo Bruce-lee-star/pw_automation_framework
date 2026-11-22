@@ -763,23 +763,22 @@ var HIDDEN_EXCLUDES = (function () {
         out.push(':not([style*="visibility:hidden"])');
         return out;
     })();
+// N-09/O-05：一次查询取交集——所有 :not(...) 判别符拼接后只发一次 totalCount，
+// 循环逐条试会把 12 个排除符变成 12 次全文档查询。
+var HIDDEN_EXCLUDES_ALL = HIDDEN_EXCLUDES.join('');
 
 /**
- * 给作用域祖先段附加「排除隐藏副本」判别符，返回首个能比原段更窄（剔除隐藏副本）者；无则空串。
+ * 给作用域祖先段附加「排除隐藏副本」判别符，只有一个组合判别符，返回更窄者；无则空串。
  * <p>覆盖本项目常见的隐藏模态/面板形态：自身或容器带 {@code d-none}（Bootstrap/Tailwind）、{@code aria-hidden="true"}、
  * {@code hidden} 属性、行内 {@code display:none}。仅当附加后该段确实更窄（{@code totalCount} 下降）才采纳，
  * 组合后的<b>全局唯一性</b>由调用方复核——不破坏 Playwright strict mode。
  */
 function scopeSegExcludingHidden(seg) {
         if (!seg) return '';
-        for (var i = 0; i < HIDDEN_EXCLUDES.length; i++) {
-            var ex = HIDDEN_EXCLUDES[i];
-            var s2 = seg + ex;
-            // 仅在「判别符确实剔除了隐藏副本（总匹配下降且仍 >0）」时采纳，避免误把可见副本也排除。
-            var c2 = totalCount(s2);
-            if (c2 > 0 && c2 < totalCount(seg)) return s2;
-        }
-        return '';
+        var s2 = seg + HIDDEN_EXCLUDES_ALL;
+        // 仅在「判别符确实剔除了隐藏副本（总匹配下降且仍 >0）」时采纳，避免误把可见副本也排除。
+        var c2 = totalCount(s2);
+        return (c2 > 0 && c2 < totalCount(seg)) ? s2 : '';
     }
 
 /**
@@ -805,8 +804,10 @@ function scopeUnderUniqueAncestor(sel, e) {
         var cands = [sel];
         if (sel.indexOf(':has') === -1) {
             var dacs = descendantAnchorCandidates(e);
-            for (var d = 0; d < dacs.length; d++) cands.push(dacs[d]);
+            for (var d = 0; d < dacs.length && cands.length < 8; d++) cands.push(dacs[d]);
         }
+        // N-09/O-05：候选上限 8，避免 12 层祖先 × 大候选集同步查询阻塞点击主线程。
+        if (cands.length > 8) cands.length = 8;
         var n = e.parentElement;
         var guard = 0;
         while (n && n.nodeType === 1 && guard++ < 12) {

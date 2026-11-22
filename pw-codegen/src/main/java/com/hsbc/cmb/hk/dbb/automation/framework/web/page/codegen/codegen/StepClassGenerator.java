@@ -188,8 +188,7 @@ public final class StepClassGenerator {
                         String dlVar = "dl" + ++downloadSeq[0];
                         String saveName = downloadName(outerDownload.note, dlVar, usedDownloadNames);
                         out.add("        Download " + dlVar + " = " + expr + ";");
-                        out.add("        " + dlVar + ".saveAs(\""
-                                + CodegenFieldPlanner.escapeJava(saveName) + "\");");
+                        out.addAll(downloadSaveLines(dlVar, saveName));
                         out.add("        // [INFO] downloaded: "
                                 + (outerDownload.note == null || outerDownload.note.isBlank()
                                    ? "(name unknown)" : outerDownload.note));
@@ -230,8 +229,7 @@ public final class StepClassGenerator {
                     String saveName = downloadName(a.note, dlVar, usedDownloadNames);
                     out.add("        Download " + dlVar + " = " + pageVar(a.target) + ".waitForDownload(() -> "
                             + pageVar(a.target) + "." + a.fieldName + "." + a.action + ");");
-                    out.add("        " + dlVar + ".saveAs(\""
-                            + CodegenFieldPlanner.escapeJava(saveName) + "\");");
+                    out.addAll(downloadSaveLines(dlVar, saveName));
                     out.add("        // [INFO] downloaded: " + (a.note == null || a.note.isBlank() ? "(name unknown)" : a.note));
                 } else {
                     // P1-02：Playwright 1.62 / BasePage 均无无参 waitForDownload()，裸调用直接编译失败。
@@ -294,6 +292,30 @@ public final class StepClassGenerator {
                 break;
         }
         return out;
+    }
+
+    /**
+     * N-06：saveAs 前建目录并校验目标仍落在输出目录内。
+     * 输出目录由系统属性 {@code codegen.download.dir} 覆盖，默认 {@code target/codegen-downloads}。
+     * 全限定名写进产物，避免 Step 模板再追加 import。
+     */
+    private static List<String> downloadSaveLines(String dlVar, String saveName) {
+        String suffix = dlVar.startsWith("dl") ? dlVar.substring(2) : "1";
+        String dirVar = "__dlDir" + suffix;
+        String targetVar = "__dlTarget" + suffix;
+        String name = CodegenFieldPlanner.escapeJava(saveName);
+        return List.of(
+                "        java.nio.file.Path " + dirVar + " = java.nio.file.Paths.get("
+                        + "System.getProperty(\"codegen.download.dir\", \"target/codegen-downloads\"))"
+                        + ".toAbsolutePath().normalize();",
+                "        java.nio.file.Files.createDirectories(" + dirVar + ");",
+                "        java.nio.file.Path " + targetVar + " = " + dirVar + ".resolve(\"" + name
+                        + "\").normalize();",
+                "        if (!" + targetVar + ".getParent().equals(" + dirVar + ")) {",
+                "            throw new IllegalStateException(\"[BLOCKER] download path escapes output dir: \" + "
+                        + targetVar + ");",
+                "        }",
+                "        " + dlVar + ".saveAs(" + targetVar + ".toString());");
     }
 
     /**

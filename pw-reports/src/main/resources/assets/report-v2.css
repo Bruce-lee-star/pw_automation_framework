@@ -495,18 +495,17 @@ footer { text-align:center; color:var(--text-2); font-size:12px; padding:16px 0 
    底部 stack-bar 用 margin-top:auto 钉到同一条基线，两块才真正对齐（2026-10-22 用户反馈）。 */
 /* 2026-11-22 三次调整（用户方案）：按内容需求重新分两行——
    第一行 Automated / Result / Duration 各 4/12，三个统计块宽度均衡；
-   第二行 Rerun 8/12 + 空 1 轨 + Execution timing 3/12（纵向指标，窄栏足够）。
-   顶部统一靠内容自然对齐；轮次少于 5 时放大条宽/行高，让 Rerun 不低于 Timing，
-   从而上下都齐，而不是把 Timing 列表拉出大行距或钉到底部。
-   无 Rerun 时 Timing 横向 5 列独占第二行。 */
+   第二行 Rerun 8/12 + Execution timing 4/12，仅靠 grid gap 分隔（用户反馈空轨间隔太大）。
+   两块同高：Timing 指标在块内垂直均分并与 Rerun 顶部/底部对齐；同时压缩 Rerun 行高，
+   避免均分后行距过大。无 Rerun 时 Timing 横向 5 列独占第二行。 */
 .stats-grid { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); gap:22px 20px; align-items:stretch; }
 .stats-grid > .composition-block { grid-row:1; grid-column:1 / span 4; }
 .stats-grid > .result-block { grid-row:1; grid-column:5 / span 4; }
 .stats-grid > .duration-block { grid-row:1; grid-column:9 / span 4; }
 .stats-grid > .timing-block { grid-row:2; grid-column:1 / span 12; }
-/* 第二行 Rerun(1-8) 与 Timing(10-12) 之间空出第 9 轨作间隔，避免两块贴在一起。 */
+/* 第二行 Rerun(1-8) 与 Timing(9-12) 只靠 20px grid gap 分隔。 */
 .stats-grid:has(.rerun-block) > .rerun-block { grid-row:2; grid-column:1 / span 8; }
-.stats-grid:has(.rerun-block) > .timing-block { grid-column:10 / span 3; }
+.stats-grid:has(.rerun-block) > .timing-block { grid-column:9 / span 4; }
 .stat-block { min-width:0; display:flex; flex-direction:column; }
 .stat-block > .stack-bar { margin-top:auto; }
 /* 2026-11-21 二次修正：只钉底还不够——四块主体内容原来都贴各自顶部，
@@ -532,12 +531,12 @@ footer { text-align:center; color:var(--text-2); font-size:12px; padding:16px 0 
 .timing-cell .v { font-size:18px; font-weight:700; color:var(--text);
                   font-variant-numeric:tabular-nums; }
 @media (max-width:1020px) { .timing-row { grid-template-columns:repeat(3,minmax(0,1fr)); } }
-/* 有 Rerun 时：Execution timing 在窄栏里纵向列出，顶部与 Rerun 标题/首行对齐；
-   不再用 margin-top:auto 钉底（用户反馈"顶部又没对齐"），行高由 Rerun 侧保证。 */
-.timing-block .timing-row { display:flex; flex-direction:column; justify-content:flex-start;
-                            flex:0 0 auto; gap:4px; margin-top:0; padding-top:0; border-top:none; }
+/* 有 Rerun 时：Execution timing 纵向 5 项占满同高块，首项/末项与 Rerun 顶/底对齐；
+   Rerun 行高已压缩，因此均分后的间距不会像原来那样过大。 */
+.timing-block .timing-row { display:flex; flex-direction:column; justify-content:space-between;
+                            flex:1 1 auto; gap:0; margin-top:0; padding-top:0; border-top:none; }
 .timing-block .timing-cell { flex-direction:row; align-items:baseline; justify-content:space-between;
-                             gap:12px; padding-bottom:5px; border-bottom:1px dashed var(--border); }
+                             gap:12px; padding-bottom:0; border-bottom:1px dashed var(--border); }
 .timing-block .timing-cell:last-child { border-bottom:none; }
 .timing-block .timing-cell .v { font-size:16px; }
 /* 无 Rerun 时：Execution timing 横向展示并独占第二行整行，回到原始 5 列指标条。 */
@@ -595,7 +594,7 @@ th.sortable:hover { color: var(--primary); }
                 font-size:10px; color:var(--text-2); font-variant-numeric:tabular-nums; }
 .attempt-head span:nth-child(2) { text-align:center; }
 .attempt-head span:last-child { text-align:right; }
-.attempt-rows { flex:1; min-height:110px; max-height:260px; overflow-y:auto; overscroll-behavior:contain;
+.attempt-rows { flex:1; min-height:110px; max-height:200px; overflow-y:auto; overscroll-behavior:contain;
                 padding-right:12px; border-right:1px solid var(--border); scrollbar-width:thin; }
 .attempt-rows::-webkit-scrollbar { width:6px; }
 .attempt-rows::-webkit-scrollbar-thumb { background:#cbd5e1; border-radius:3px; }
@@ -611,16 +610,16 @@ th.sortable:hover { color: var(--primary); }
                              background:var(--border); }
 .attempt-axis-tick:last-child { transform:translateX(-100%); }
 .attempt-axis-tick:last-child::before { left:100%; }
-/* 轮次少于 Execution timing 的 5 个指标时，把柱状图本身放大：
-   收窄左右辅助列 → 条更宽；行高/条高增加 → Rerun 块整体不低于 Timing，两侧顶部和底部自然齐平。 */
+/* 轮次少于 Execution timing 的 5 个指标时适度放大条形；常规行高压到 36px，
+   与压缩后的 Timing 均分行高接近，避免两块高度差过大。 */
 .stats-grid:has(.rerun-block.short-rounds) > .rerun-block .attempt-row,
 .stats-grid:has(.rerun-block.short-rounds) > .rerun-block .attempt-axis-row {
   grid-template-columns:26px minmax(0,1fr) 74px; gap:6px;
 }
-.stats-grid:has(.rerun-block.short-rounds) > .rerun-block .attempt-row { min-height:56px; }
-.stats-grid:has(.rerun-block.short-rounds) > .rerun-block .attempt-track { height:24px; }
+.stats-grid:has(.rerun-block.short-rounds) > .rerun-block .attempt-row { min-height:44px; }
+.stats-grid:has(.rerun-block.short-rounds) > .rerun-block .attempt-track { height:20px; }
 .attempt-row { display:grid; grid-template-columns:30px minmax(0,1fr) 82px; gap:8px;
-               align-items:center; min-height:42px; padding:3px 0; border-bottom:1px dashed var(--border); }
+               align-items:center; min-height:36px; padding:2px 0; border-bottom:1px dashed var(--border); }
 .attempt-row:last-child { border-bottom:none; }
 .attempt-label { font-size:11px; font-weight:700; color:var(--text); text-align:right; }
 /* 条形下方显示该轮窗口（最早 start → 最晚 end），完整时间仍在 tooltip。
@@ -633,7 +632,7 @@ th.sortable:hover { color: var(--primary); }
                   font-variant-numeric:tabular-nums; }
 /* 条长与 case 数横轴同比例；只有颜色沿用 Result distribution 的实色语义。
    灰底 track 不再绘制：3 cases 的轮次只显示 3 个 case 对应的红色条，后面不再拖一条空槽。 */
-.attempt-track { display:flex; align-items:stretch; height:20px; min-width:0; }
+.attempt-track { display:flex; align-items:stretch; height:18px; min-width:0; }
 .attempt-seg { display:flex; align-items:center; justify-content:center; min-width:14px; height:100%;
                color:#fff; font:700 10px/1 ui-monospace,SFMono-Regular,Consolas,monospace;
                font-variant-numeric:tabular-nums; }

@@ -580,6 +580,24 @@
         return false;
     }
 
+    /**
+     * N-04/T04：只有明确的「菜单/下拉触发器」悬停才录 hoverAction。
+     * 普通按钮/链接即便停留再久也只更新定位提示，不新增 Elements/Steps。
+     * 菜单语义来源：aria-haspopup / aria-expanded / Bootstrap data-toggle / role=menuitem、
+     * nav 内条目，或显式 data-codegen-hover="1"（自绘组件兜底）。
+     */
+    function isMenuHoverTarget(el) {
+        try {
+            if (!el || el.nodeType !== 1) return false;
+            if (el.hasAttribute && el.hasAttribute('data-codegen-hover')) return true;
+            if (el.matches && el.matches('[aria-haspopup],[aria-expanded],'
+                    + '[data-toggle="dropdown"],[data-bs-toggle="dropdown"],'
+                    + '[role="menuitem"],nav a,nav button')) return true;
+            var cls = (typeof el.className === 'string') ? el.className.toLowerCase() : '';
+            return /menu|dropdown|nav-item|submenu/.test(cls);
+        } catch (e) { return false; }
+    }
+
     // ---- 拾取悬停高亮（纯 JS 自绘）----
     // 旧版靠 CDP Overlay.setInspectMode 顺带提供高亮，但那个模式会吞掉鼠标事件（页面点不动），
     // 故改为自绘：只画一个 pointer-events:none 的框，绝不参与事件流，不影响页面交互。
@@ -679,7 +697,8 @@
 
     function hlArmHoverAction(el, ev) {
         hlCancelHoverAction();
-        if (!el || el.nodeType !== 1 || isCodegenUi(el) || hlHoverAlreadySeen(el)) return;
+        if (!el || el.nodeType !== 1 || isCodegenUi(el) || !isMenuHoverTarget(el)
+                || hlHoverAlreadySeen(el)) return;
         if (Date.now() - lastHoverActionAt < HL_HOVER_MIN_INTERVAL_MS) return;
         hlArmedEl = el;
         hlArmedX = ev && typeof ev.clientX === 'number' ? ev.clientX : 0;
@@ -823,7 +842,7 @@
     }
 
     /**
-     * 拾取高亮开关（幂等）。Java 事件泵每 120ms 同步一次：页面导航 / 新标签页后本页标志会丢，
+     * 拾取高亮开关（幂等）。状态变更由命令处理直接 pushPickStatus：页面导航 / 新标签页注入后也会补推，
      * 靠它自动恢复；暂停拾取时立即隐藏，不留残框。
      */
     window.__CODEGEN_SET_HIGHLIGHT__ = function (on) {

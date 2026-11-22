@@ -728,4 +728,15 @@ public class CodegenLauncherModelTest {
         assertEquals("field.press(PressKey.CONTROL, PressKey.ENTER)",
                 CodegenLauncher.pressActionExpr("field.", "Control+Enter"));
     }
+
+    /** N-05/O-02：事件泵长阻塞 5s，状态已由命令直接推送，不再每拍同步 __CODEGEN_PUMP_STATE__。 */
+    @Test
+    public void eventPumpUsesFiveSecondLongBlock() throws Exception {
+        String src = Files.readString(Path.of(
+                "src/main/java/com/hsbc/cmb/hk/dbb/automation/framework/web/page/codegen/CodegenLauncher.java"));
+
+        assertTrue("长阻塞保活", src.contains("p.waitForTimeout(5_000L)"));
+        assertTrue("5s 采样", src.contains("}, 0, 5_000, java.util.concurrent.TimeUnit.MILLISECONDS)"));
+        assertFalse("状态不再由泵同步", src.contains("__CODEGEN_PUMP_STATE__"));
+    }
 }

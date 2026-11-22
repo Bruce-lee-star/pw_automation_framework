@@ -81,8 +81,15 @@ public final class NlsReverseLookup {
         String lower = trimmed.toLowerCase(Locale.ROOT);
         for (Map.Entry<String, String> en : lowerValueToKey.entrySet()) {
             String v = en.getKey();
-            if (v == null) continue;
-            if (v.contains(lower) || lower.contains(v)) {
+            if (v == null || v.isEmpty()) continue;
+            // N-13：长度剪枝 + 等长时首字符剪枝，避免对每个 key 都做双向 contains。
+            if (v.length() == lower.length()) {
+                if (v.charAt(0) == lower.charAt(0) && v.equals(lower)) return en.getValue();
+                continue;
+            }
+            if (v.length() > lower.length()) {
+                if (v.indexOf(lower) >= 0) return en.getValue();
+            } else if (lower.indexOf(v) >= 0) {
                 return en.getValue();
             }
         }
