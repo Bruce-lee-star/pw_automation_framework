@@ -1,6 +1,11 @@
 // ===== locator-core (single source of truth) =====
 // 注入脚本与 CDP 提取脚本的公共定位逻辑（唯一来源）。两端在加载期拼接，禁止直接改建后产物。
 
+// N-09/O-05：一次事件 flush 内选择器→命中数缓存。注入侧在每次 click 入口清空，
+// CDP 侧每次 evaluate 都是新作用域，天然不跨拾取复用。
+var __CODEGEN_COUNT_CACHE__ = Object.create(null);
+function __CODEGEN_CLEAR_COUNT_CACHE__() { __CODEGEN_COUNT_CACHE__ = Object.create(null); }
+
 /** ARIA role 判定（显式 role 或 HTML 标签映射）。 */
     function roleOf(e) {
         var r = e.getAttribute && e.getAttribute('role');
@@ -339,10 +344,14 @@ function isVisible(e) {
      * （2026-11-11：重复面板定位不准的根因）。
      */
     function totalCount(sel) {
-        try {
-            if (!sel) return 0;
-            return document.querySelectorAll(sel).length;
-        } catch (e) { return 0; }
+        if (!sel) return 0;
+        if (Object.prototype.hasOwnProperty.call(__CODEGEN_COUNT_CACHE__, sel)) {
+            return __CODEGEN_COUNT_CACHE__[sel];
+        }
+        var n = 0;
+        try { n = document.querySelectorAll(sel).length; } catch (e) { n = 0; }
+        __CODEGEN_COUNT_CACHE__[sel] = n;
+        return n;
     }
 
 /**

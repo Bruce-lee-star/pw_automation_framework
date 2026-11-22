@@ -61,12 +61,29 @@ public final class FeatureHtmlRenderer {
                 // 本 feature 自己的耗时分布与耗时汇总（覆盖继承来的全量口径）。
                 List<TestOutcome> featureList = featureOutcomes(outcomes, String.valueOf(g.get("feature")));
                 model.put("durationBuckets", ReportView.durationBuckets(featureList));
-                model.put("timings", SummaryHtmlRenderer.timings(featureList));
-                //  顶栏时间信息用【本 feature 自己】的执行窗口（该 feature 全部用例的最早开始 /
-                //  最晚结束），不再是整个运行的窗口——2026-10-22 用户核对时发现 feature 页与
-                //  index 页的 start/end 完全一样（同源全量口径），feature 页应反映自己的范围。
-                //  口径分工：index = 整个运行；feature = 该 feature；per-case = 该用例；邮件 = 整个运行。
-                model.put("run", SummaryHtmlRenderer.runWindow(featureList));
+                // P2：feature 的 Clock 只累计本 feature 各轮真实执行跨度。重跑只跑失败 case 且跨 feature
+                // 交错，用墙钟会把其它 feature 的执行/等待时间算进来（2026-11-21 用户反馈）。
+                Map<String, Object> timings = SummaryHtmlRenderer.timings(featureList, true);
+                timings.put("clockLabel", "Active");
+                model.put("timings", timings);
+                //  Rerun rounds 必须按本 feature 重新分桶：indexModel 里继承来的是「整个运行」的桶，
+                //  若不覆盖，任意 feature 页都会显示全局轮次（2026-11-21 用户反馈）。
+                List<Map<String, Object>> attemptBuckets = ReportView.attemptBuckets(featureList);
+                model.put("attemptBuckets", attemptBuckets);
+                //  与首页同款 x 轴：默认 1–10，case 数更多时按 5 / 5 的倍数自适应。
+                int attemptMaxCases = attemptBuckets.stream()
+                        .mapToInt(b -> ((Number) b.get("total")).intValue()).max().orElse(0);
+                model.put("attemptMaxCases", attemptMaxCases);
+                model.put("attemptAxisMax", ReportView.attemptAxisMax(attemptMaxCases));
+                model.put("attemptAxisTicks", ReportView.attemptAxisTicks(attemptMaxCases));
+                model.put("hasRerun", featureList.stream()
+                        .anyMatch(o -> o.getAttempt() > 1
+                                || (o.getAttemptHistory() != null && o.getAttemptHistory().size() > 1)));
+                //  顶栏时间用【本 feature 首轮】窗口：Started = 首轮最早开始，Ended = 首轮最晚结束。
+                //  重跑只跑失败 case 且跨 feature 交错，若把重跑结束算进 Ended，会把其它 feature 的
+                //  执行/等待时间混进来（2026-11-21 用户反馈）。重跑明细仍看 Rerun rounds 图。
+                //  口径分工：index = 整个运行（含重跑）；feature = 该 feature 首轮；per-case = 该用例。
+                model.put("run", SummaryHtmlRenderer.runWindow(featureList, true));
                 Files.writeString(dir.resolve(String.valueOf(g.get("link"))),
                         render(template, model), StandardCharsets.UTF_8);
                 written.add(dir.resolve(String.valueOf(g.get("link"))));

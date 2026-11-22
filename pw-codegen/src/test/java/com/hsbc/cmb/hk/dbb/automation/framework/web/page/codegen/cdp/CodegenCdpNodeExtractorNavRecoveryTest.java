@@ -41,6 +41,21 @@ public class CodegenCdpNodeExtractorNavRecoveryTest {
                 CodegenEntry.ROLE_HITS_UNVERIFIED, entry.roleHits);
     }
 
+    /** P1-03：iframe 内的点击即导航元素必须把帧链带进条目，不能退化成主帧 CSS。 */
+    @Test
+    public void recoversFramePathFromClickInfo() {
+        CodegenCdpNodeExtractor extractor = new CodegenCdpNodeExtractor((m, p) -> null,
+                new NlsReverseLookup(new String[0]), counter());
+
+        CodegenEntry entry = extractor.extractFromClickInfo(cancelInfo(), null, List.of(0, 1));
+
+        assertNotNull(entry);
+        assertEquals(List.of("iframe:nth-of-type(1)", "iframe:nth-of-type(2)"), entry.framePath);
+        assertEquals("跨 frame 时 role 不能跨帧复核，必须走 CSS 穿透链",
+                LocatorStrategy.CSS, entry.strategy);
+        assertEquals(CodegenEntry.ROLE_HITS_NOT_APPLICABLE, entry.roleHits);
+    }
+
     /** 空 info 不得产出半成品条目。 */
     @Test
     public void nullInfoReturnsNull() {

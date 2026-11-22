@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.UserStory;
@@ -120,18 +121,28 @@ class ReportLayoutTest {
         o.setStartTime("2026-11-11T10:30:00+08:00");      // 重跑时刻
         o.setEndTime("2026-11-11T10:35:00+08:00");
         o.setAttempt(2);
+        //  attemptHistory 与顶层时间同步（生产数据由 finish()/inheritRunHistory() 保证一致）
+        AttemptRecord r1 = new AttemptRecord();
+        r1.setAttempt(1);
+        r1.setResult(TestResult.FAILURE.name());
+        r1.setStartTime(o.getFirstStartTime());
+        r1.setEndTime("2026-11-11T10:05:00+08:00");
+        AttemptRecord r2 = new AttemptRecord();
+        r2.setAttempt(2);
+        r2.setResult(TestResult.FAILURE.name());
+        r2.setStartTime(o.getStartTime());
+        r2.setEndTime(o.getEndTime());
+        o.setAttemptHistory(List.of(r1, r2));
 
         String html = HtmlRenderer.renderToString(o);
 
         String started = SummaryHtmlRenderer.humanTs(
                 OffsetDateTime.parse("2026-11-11T10:00:00+08:00"), PwReportsConfig.reportZone());
-        String lastRun = SummaryHtmlRenderer.humanTs(
-                OffsetDateTime.parse("2026-11-11T10:30:00+08:00"), PwReportsConfig.reportZone());
         assertThat(html)
                 .contains("started " + started)
-                //  顶栏同时给出总窗口与「最后一次执行窗口」+ 次数，解释 duration chip
-                .contains("attempt 2")
-                .contains("last run " + lastRun)
+                //  轮次信息不再占顶栏（改由 index 柱状图承载），但 duration chip 仍标注最后一次执行
+                .doesNotContain("attempt 2")
+                .doesNotContain("last run ")
                 .contains("1.3s · last attempt")
                 // 原先 chip 直接渲染 startTime 原始 ISO 串（带 T 与 offset）
                 .doesNotContain("started 2026-11-11T10:30:00+08:00");
@@ -210,12 +221,14 @@ class ReportLayoutTest {
 
         for (String html : List.of(index, feature, perCase)) {
             assertThat(html)
-                    .as("顶栏应含运行窗口（Generated / Started / Ended）")
+                    .as("顶栏应含运行窗口（Generated / Started / end）")
                     .contains("class=\"topbar-stack\"")
                     .contains("Generated at ")
-                    .contains("Started ")
-                    .contains(" · Ended ");
+                    .contains("Started ");
         }
+        assertThat(index).contains(" · Ended ");
+        assertThat(feature).contains("First round ended");   // feature 不含跨 feature 重跑间隔
+        assertThat(perCase).contains(" · Ended ");
         //  per-case 的窗口来自用例自身时间（fixture：2026-10-15T10:15:30.123+08:00 → 报告时区人读格式）
         assertThat(perCase).contains("Started " + ts("2026-10-15T10:15:30.123+08:00"));
     }
@@ -248,16 +261,16 @@ class ReportLayoutTest {
             featurePages.add(Files.readString(p, StandardCharsets.UTF_8));
         }
         assertThat(featurePages)
-                .as("Authentication feature 页应显示该 feature 自己的窗口")
+                .as("Authentication feature 页应显示该 feature 自己的首轮窗口")
                 .anySatisfy(h -> assertThat(h).contains("Started " + ts("2026-10-15T10:15:30.123+08:00")
-                        + " · Ended " + ts("2026-10-15T10:15:31.456+08:00")))
-                .as("Checkout feature 页应显示该 feature 自己的窗口")
+                        + " · First round ended " + ts("2026-10-15T10:15:31.456+08:00")))
+                .as("Checkout feature 页应显示该 feature 自己的首轮窗口")
                 .anySatisfy(h -> assertThat(h).contains("Started " + ts("2026-10-15T11:00:00.000+08:00")
-                        + " · Ended " + ts("2026-10-15T11:05:00.000+08:00")));
+                        + " · First round ended " + ts("2026-10-15T11:05:00.000+08:00")));
         //  两个 feature 页都不是 index 的全量窗口
         assertThat(featurePages)
                 .noneSatisfy(h -> assertThat(h).contains("Started " + ts("2026-10-15T10:15:30.123+08:00")
-                        + " · Ended " + ts("2026-10-15T11:05:00.000+08:00")));
+                        + " · First round ended " + ts("2026-10-15T11:05:00.000+08:00")));
     }
 
     @Test
@@ -287,10 +300,37 @@ class ReportLayoutTest {
             assertThat(in).isNotNull();
             css = new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
-        //  2026-10-22：Environment 曾并入统计卡第四列，用户反馈"不协调"（窄列里值被折断），
-        //  已改回 3 列图表栅格 + 全宽环境横带（.env-band），正文宽度 1280 → 1440（同轮加宽）
+        //  2026-11-22：统计区分两行——构成 2 块 + 时间类 3 块（Duration/Rerun/Timing）同行。
+        //  Environment 仍是全宽横带（.env-band），不占图表列。
         assertThat(css)
-                .contains(".stats-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr))")
+                .contains(".stats-grid { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); gap:22px 20px")
+                .contains(".stats-grid > .composition-block { grid-row:1; grid-column:1 / span 4; }")
+                .contains(".stats-grid > .duration-block { grid-row:1; grid-column:9 / span 4; }")
+                .contains(".stats-grid:has(.rerun-block) > .rerun-block { grid-row:2; grid-column:1 / span 8; }")
+                .contains(".stats-grid:has(.rerun-block) > .timing-block { grid-column:10 / span 3; }")
+                .contains(".timing-block .timing-row { display:flex; flex-direction:column; justify-content:flex-start;")
+                .contains("flex:0 0 auto; gap:4px; margin-top:0; padding-top:0; border-top:none; }")
+                .contains(".stats-grid:not(:has(.rerun-block)) > .timing-block { grid-row:2; grid-column:1 / -1; }")
+                .contains(".stats-grid:not(:has(.rerun-block)) > .timing-block .timing-row {")
+                .contains(".wrap { max-width:1680px;")
+                .doesNotContain(".rerun-block { grid-column:1 / -1; }")
+                .doesNotContain(".rerun-block { grid-column:span 2; }")
+                .contains(".stat-block > .donut-box { flex:1; align-items:center; }")
+                .contains(".stat-block > .hist2 { flex:1; align-items:flex-start; }")
+                .contains(".stat-block > .hist2-axis { margin-top:auto; }")
+                .contains(".hist2-tracks { display:flex; gap:10px; height:128px;")
+                .contains(".attempt-rows { flex:1; min-height:110px; max-height:260px; overflow-y:auto")
+                .contains(".attempt-track { display:flex; align-items:stretch; height:20px; min-width:0; }")
+                .doesNotContain(".attempt-track { display:flex; align-items:stretch; height:16px;")
+                .contains(".attempt-axis-row { display:grid; grid-template-columns:30px minmax(0,1fr) 82px; gap:8px;")
+                .contains(".attempt-axis { position:relative; height:15px; border-top:1px solid var(--border); }")
+                .contains(".stats-grid:has(.rerun-block.short-rounds) > .rerun-block .attempt-row,")
+                .contains("grid-template-columns:26px minmax(0,1fr) 74px; gap:6px;")
+                .contains(".stats-grid:has(.rerun-block.short-rounds) > .rerun-block .attempt-track { height:24px; }")
+                .contains(".attempt-axis-tick { position:absolute; top:2px; transform:translateX(-50%); white-space:nowrap;")
+                .contains(".attempt-total b { font-size:13px; font-weight:800; color:var(--primary);")
+                .contains(".attempt-window { display:inline-block; max-width:100%; margin-top:3px; padding:1px 6px;")
+                .contains("font-size:10.5px; font-weight:700; color:var(--text);")
                 .contains(".env-band {")
                 .doesNotContain("grid-template-columns:1fr 1fr 1.2fr");
         //  渲染出的页面确实引用该样式表
@@ -321,6 +361,37 @@ class ReportLayoutTest {
     }
 
     @Test
+    @DisplayName("步骤内联截图路径必须 HTML 转义，否则文件名含 & 时画廊正常但内联裂图")
+    void inlineScreenshotPathIsHtmlEscaped() throws Exception {
+        TestOutcome o = OutcomeFixtures.full();
+        o.getTestSteps().get(0).setScreenshot("step-002-a&b.png");
+
+        String html = HtmlRenderer.renderToString(o);
+
+        assertThat(html).contains("src=\"screenshots/step-002-a&amp;b.png\"");
+    }
+
+    @Test
+    @DisplayName("CI 托管（base href 指向报告根）时截图必须补 <outcomeId>/ 前缀，否则 404")
+    void hostedScreenshotsResolveUnderOutcomeDirectory() throws Exception {
+        TestOutcome o = OutcomeFixtures.full();
+        String base = "https://ci.example/job/run/42/Test_20Report/";
+        String prefix = base + o.getOutcomeId() + "/screenshots/";
+
+        String html = HtmlRenderer.renderToString(o, base);
+
+        assertThat(html)
+                .contains("<base href=\"" + base + "\">")
+                .contains("src=\"" + prefix + "step-001.png\"")
+                .contains("src=\"" + prefix + "step-002.png\"")
+                .contains("var SHOT_BASE = \"" + prefix + "\";")
+                .contains("href=\"" + base + "feature-authentication.html\"")
+                .contains("href=\"" + base + "index.html\"")
+                .doesNotContain("src=\"screenshots/step-")
+                .doesNotContain("href=\"../feature-authentication.html\"");
+    }
+
+    @Test
     @DisplayName("截图改为点击放大：shot-zoom + 全屏预览层 + 再点/Esc 恢复")
     void screenshotsZoomOnClickAndRestoreOnSecondClick() throws Exception {
         String html = HtmlRenderer.renderToString(OutcomeFixtures.full());
@@ -328,11 +399,15 @@ class ReportLayoutTest {
         assertThat(html)
                 .contains("class=\"shot-zoom\"")
                 .contains("cursor:zoom-in")
+                .contains("#shot-hover img { max-width:98vw; max-height:96vh;")
                 .contains("cursor:zoom-out")
                 .contains("openZoom(img.getAttribute('src'))")
                 .contains("shotHover.addEventListener('click', closeZoom)")
                 .contains("e.key === 'Escape'")
-                .contains("Click anywhere or press Esc to restore");
+                .contains("Click anywhere or press Esc to restore")
+                .contains("img.addEventListener('error'")
+                .contains("Screenshot could not be loaded")
+                .contains("open in new tab");
         //  旧的 hover 即弹全屏（pointer-events:none，无法主动关闭）与 shot-link 跳转已移除
         assertThat(html).doesNotContain("pointer-events:none; }\n        #shot-hover.on");
         assertThat(html).doesNotContain("shot-link");

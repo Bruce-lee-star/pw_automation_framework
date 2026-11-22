@@ -47,10 +47,23 @@ public final class PageClassGenerator {
      * @param nlsFiles NLS bundle 路径（可变参数；为空则一律 name 定位）
      */
     public static String generate(CodegenTarget target, Collection<CodegenEntry> entries, String[] nlsFiles) {
+        return generate(target, entries, nlsFiles, null);
+    }
+
+    /**
+     * 生成 Page 类；{@code suppliedPlan} 非空时直接复用装配层已算好的规划。
+     *
+     * <p>R5-07：装配层已用 {@code fillValues / textSemanticSigs} 做过完整规划，旧实现在这里用二参
+     * {@code plan(entries, nlsFiles)} 重算一遍，语义白名单和输入值全丢，导致 Page 字段与 Step/Assert
+     * 的定位与命名漂移，还白做一次规划。
+     */
+    public static String generate(CodegenTarget target, Collection<CodegenEntry> entries, String[] nlsFiles,
+                                  CodegenFieldPlanner.Plan suppliedPlan) {
         if (target == null) {
             throw new IllegalArgumentException("codegen target must not be null");
         }
-        CodegenFieldPlanner.Plan plan = CodegenFieldPlanner.plan(entries, nlsFiles);
+        CodegenFieldPlanner.Plan plan = suppliedPlan != null
+                ? suppliedPlan : CodegenFieldPlanner.plan(entries, nlsFiles);
 
         List<Map<String, Object>> fieldModels = new ArrayList<>(plan.fields.size());
         for (CodegenFieldSpec f : plan.fields) {

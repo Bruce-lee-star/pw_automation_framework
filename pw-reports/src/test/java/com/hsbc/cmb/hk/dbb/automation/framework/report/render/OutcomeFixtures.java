@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.FailureCause;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
@@ -31,6 +32,14 @@ final class OutcomeFixtures {
         o.setStartTime("2026-10-15T10:15:30.123+08:00");
         o.setEndTime("2026-10-15T10:15:31.456+08:00");
         o.setDuration(1333);
+        //  每轮历史（additive 字段，供 schema 门禁覆盖 JSON 序列化）：本 fixture 未重跑，仅 1 条 FAILURE。
+        AttemptRecord attempt = new AttemptRecord();
+        attempt.setAttempt(1);
+        attempt.setResult(TestResult.FAILURE.name());
+        attempt.setStartTime(o.getStartTime());
+        attempt.setEndTime(o.getEndTime());
+        attempt.setDuration(o.getDuration());
+        o.setAttemptHistory(List.of(attempt));
 
         // 根 1：成功步骤，带截图 + 两个子步骤（其中一个带证据）
         TestStep open = step("s1", "open the login page", TestResult.SUCCESS, 210);

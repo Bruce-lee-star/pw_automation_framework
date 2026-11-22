@@ -18,6 +18,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -326,7 +327,13 @@ public final class CodegenCdpNodeExtractor {
 
             String css = (scored.uniqueCss == null || scored.uniqueCss.isEmpty()) ? "html" : scored.uniqueCss;
             String sigKey = role + "|" + (name == null ? "" : name) + "#" + self.nth;
-            boolean roleLocatable = scored.roleLocatable && (framePath == null || framePath.isEmpty());
+            // P1-03：点击 payload 的 Integer 帧序号链不能丢。导航后旧 DOM 已销毁，无法再读 iframe 的
+            // 稳定属性，但序号可映射成 iframe:nth-of-type(n) 作为 frameLocator 链——比写死主帧强：
+            // 主 frame 上的同名 CSS 会命中错误元素，穿透链至少保留了「当时点在 iframe 里」这一事实。
+            List<String> entryFramePath = frameSelectorsOf(framePath);
+            boolean inFrame = !entryFramePath.isEmpty();
+            if (inFrame && "html".equals(css)) css = "body";
+            boolean roleLocatable = scored.roleLocatable && !inFrame;
             String strategy = roleLocatable
                     ? ((nlsKey != null && !nlsKey.isEmpty()) ? LocatorStrategy.ROLE_WITH_NAME : LocatorStrategy.ROLE)
                     : LocatorStrategy.CSS;
@@ -336,10 +343,8 @@ public final class CodegenCdpNodeExtractor {
                     ? CodegenEntry.ROLE_HITS_UNVERIFIED : CodegenEntry.ROLE_HITS_NOT_APPLICABLE;
             List<String> shadowHosts = self.shadowHosts == null ? List.of() : self.shadowHosts;
 
-            // framePath 在条目里是 List<String>（iframe 宿主选择器链）；点击 payload 传来的 Integer 路径
-            // 导航后无法 resolve，且这类即时导航按钮在主 frame——直接用空链（与常规主 frame 拾取一致）。
             CodegenEntry entry = new CodegenEntry(sigKey, role, name, strategy, scored.score, selector, css,
-                    nlsKey, self.nth, List.of(), shadowHosts,
+                    nlsKey, self.nth, entryFramePath, shadowHosts,
                     matchCount, self.tag, self.checked, roleHits, false);
             log.info("[codegen][cdp] recovered nav element from pre-click facts: role={} name='{}' nlsKey={} "
                             + "strategy={} selector='{}' (old DOM already navigated away)",
@@ -349,6 +354,17 @@ public final class CodegenCdpNodeExtractor {
             log.warn("[codegen][cdp] extractFromClickInfo failed: {}", e.getMessage());
             return null;
         }
+    }
+
+    /** 把注入侧 outer→inner 的 iframe 序号链映射成 frameLocator 选择器链（空/无效序号直接跳过）。 */
+    private static List<String> frameSelectorsOf(List<Integer> framePath) {
+        if (framePath == null || framePath.isEmpty()) return List.of();
+        List<String> out = new ArrayList<>(framePath.size());
+        for (Integer idx : framePath) {
+            if (idx == null || idx < 0) continue;
+            out.add("iframe:nth-of-type(" + (idx + 1) + ")");
+        }
+        return out;
     }
 
     /**
@@ -745,6 +761,11 @@ public final class CodegenCdpNodeExtractor {
      * @param cssSelector 回退后的 CSS/XPath 定位器；{@code null}/空白视为不可判定
      * @return 命中数；{@code -1} 表示不可判定
      */
+    /** R5-18：文档切换后清空底层定位器计数缓存（由拾取线程在 docId 变化时调用）。 */
+    public void clearLocatorCache() {
+        counter.clearCache();
+    }
+
     public int countCssMatches(String cssSelector) {
         if (cssSelector == null || cssSelector.isBlank()) return -1;
         try {
@@ -971,7 +992,7 @@ public final class CodegenCdpNodeExtractor {
     }
 
     /** 计数装饰器：只在一次 extract 内统计，把"慢"归因到 CSS 计数还是 role 复核。 */
-    private static final class CountingCounter implements LocatorCounter {
+    static final class CountingCounter implements LocatorCounter {
         private final LocatorCounter delegate;
         private int cssCalls;
         private int roleCalls;
@@ -990,6 +1011,15 @@ public final class CodegenCdpNodeExtractor {
         public int countByRole(String role, String name) {
             roleCalls++;
             return delegate.countByRole(role, name);
+        }
+
+        /**
+         * N-03/O-01：生产链路必须把 scorer 的批量预热透传给底层 {@code CdpLocatorCounter}，
+         * 否则 {@link LocatorCounter#prefetch(Collection)} 默认空实现会让每阶段退化成逐候选 CDP 往返。
+         */
+        @Override
+        public void prefetch(Collection<String> selectors) {
+            delegate.prefetch(selectors);
         }
     }
 

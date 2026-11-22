@@ -39,6 +39,8 @@ public final class NlsReverseLookup {
     private final String[] nlsFiles;
     /** value→key 索引；用 LinkedHashMap 保留文件声明顺序，使"先到先得"确定可测。 */
     private final Map<String, String> valueToKey = new LinkedHashMap<>();
+    /** N-13：加载时预建的小写反查索引，避免每次未命中都对全表 toLowerCase。 */
+    private final Map<String, String> lowerValueToKey = new LinkedHashMap<>();
     /** 当前语言包里存在的 key 集合：用于校验元素自带的 key（如 {@code data-i18n}）是否合法。 */
     private final Set<String> knownKeys = new HashSet<>();
     /** key→归一化可见文本：校验「后代 key 是否确实是本元素的文案」（见 {@link #lookupByDescendantKey}）。 */
@@ -77,11 +79,10 @@ public final class NlsReverseLookup {
         // （如 bank_logo），生成永远解析不到的 role 选择器 —— 直接判为「不可反查」，回落 CSS 更稳。
         if (trimmed.length() > MAX_REVERSE_NAME) return null;
         String lower = trimmed.toLowerCase(Locale.ROOT);
-        for (Map.Entry<String, String> en : valueToKey.entrySet()) {
+        for (Map.Entry<String, String> en : lowerValueToKey.entrySet()) {
             String v = en.getKey();
             if (v == null) continue;
-            String vl = v.toLowerCase(Locale.ROOT);
-            if (vl.contains(lower) || lower.contains(vl)) {
+            if (v.contains(lower) || lower.contains(v)) {
                 return en.getValue();
             }
         }
@@ -155,20 +156,23 @@ public final class NlsReverseLookup {
         }
         if (lang.equals(loadedLang)) return;
         valueToKey.clear();
+        lowerValueToKey.clear();
         knownKeys.clear();
         keyVisible.clear();
-        for (String f : nlsFiles) load(f, lang);
-        loadedLang = lang;
+        boolean allLoaded = true;
+        for (String f : nlsFiles) allLoaded &= load(f, lang);
+        // N-13：任一文件加载失败就不能标记"该语言已加载"，否则索引永久为空且永不重试。
+        loadedLang = allLoaded ? lang : null;
     }
 
-    private void load(String file, String lang) {
+    private boolean load(String file, String lang) {
         try {
             Map<String, Map<String, String>> byLang = NLSUtils.rawTables(file);
             Map<String, String> table = byLang.get(lang);
             if (table == null) {
                 log.warn("[codegen][nls] no table for lang='{}' in file {} (available: {})",
                         lang, file, byLang.keySet());
-                return;
+                return false;
             }
             int n = 0;
             for (Map.Entry<String, String> en : table.entrySet()) {
@@ -178,12 +182,20 @@ public final class NlsReverseLookup {
                 // 先登记"可见文本"（最可能被拾取到的形态），再登记原始值兜底。
                 String visible = NLSUtils.visibleText(value);
                 keyVisible.putIfAbsent(en.getKey(), visible.isEmpty() ? value.trim() : visible);
-                if (!visible.isEmpty() && valueToKey.putIfAbsent(visible, en.getKey()) == null) n++;
-                if (!value.trim().isEmpty() && valueToKey.putIfAbsent(value.trim(), en.getKey()) == null) n++;
+                if (!visible.isEmpty() && valueToKey.putIfAbsent(visible, en.getKey()) == null) {
+                    lowerValueToKey.putIfAbsent(visible.toLowerCase(Locale.ROOT), en.getKey());
+                    n++;
+                }
+                if (!value.trim().isEmpty() && valueToKey.putIfAbsent(value.trim(), en.getKey()) == null) {
+                    lowerValueToKey.putIfAbsent(value.trim().toLowerCase(Locale.ROOT), en.getKey());
+                    n++;
+                }
             }
             log.info("[codegen][nls] indexed {} entries from {} (lang={})", n, file, lang);
+            return true;
         } catch (Exception ex) {
             log.warn("[codegen][nls] failed to load {} for lang={}: {}", file, lang, ex.getMessage());
+            return false;
         }
     }
 }

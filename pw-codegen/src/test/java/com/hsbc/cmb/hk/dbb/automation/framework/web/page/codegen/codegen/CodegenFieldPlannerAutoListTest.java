@@ -127,9 +127,11 @@ public class CodegenFieldPlannerAutoListTest {
         CodegenFieldPlanner.Plan plan =
                 CodegenFieldPlanner.plan(List.of(first, second), new String[]{}, Map.of());
 
-        Assert.assertEquals("两次点击 ⇒ 两个字段（宁可同定位器，也不能丢动作）", 2, plan.fields.size());
-        Assert.assertEquals("get(1).click()", plan.fields.get(0).action);
-        Assert.assertEquals("get(3).click()", plan.fields.get(1).action);
+        Assert.assertEquals("R5-21：同一 List 只声明一个字段", 1, plan.fields.size());
+        Assert.assertEquals("PageElementList", plan.fields.get(0).fieldType);
+        Assert.assertEquals("两次点击仍要逐条保留在 actionFields", 2, plan.actionFields.size());
+        Assert.assertEquals("get(1).click()", plan.actionFields.get(0).action);
+        Assert.assertEquals("get(3).click()", plan.actionFields.get(1).action);
     }
 
     /** 自动成组的条目：整组 CSS + 拾取项序号。 */
@@ -139,20 +141,20 @@ public class CodegenFieldPlannerAutoListTest {
                 CodegenEntry.ROLE_HITS_NOT_APPLICABLE, true);
     }
 
-    /** 手动成组（多次拾取合成）不得被自动成组的序号语义污染：仍取首项。 */
+    /** R5-06：手动成组用 DOM index，乱序勾选时 get(n) 仍指向实际那一项。 */
     @Test
-    public void manuallyGroupedPicksStillTargetTheFirstItem() {
+    public void manuallyGroupedPicksUseDomIndexRegardlessOfOrder() {
         List<CodegenEntry> members = List.of(
-                member(0), member(1));
+                member(1), member(0));   // 先勾第 2 项，再勾第 1 项
 
         CodegenFieldPlanner.Plan plan = CodegenFieldPlanner.plan(members, new String[]{}, Map.of());
 
         CodegenFieldSpec f = plan.fields.get(0);
         Assert.assertTrue(f.isList);
-        Assert.assertEquals("组成员序号不是「用户点的那一项」", 0, f.listIndex);
-        Assert.assertEquals("get(0).click()", f.action);
-        Assert.assertTrue("手动组仍要提示只作用 get(0)",
-                f.comment != null && f.comment.contains("get(0) only"));
+        Assert.assertEquals("必须使用 DOM 兄弟序号，而不是勾选顺序", 1, f.listIndex);
+        Assert.assertEquals("get(1).click()", f.action);
+        Assert.assertTrue("提示里的序号必须与实际 get(n) 一致",
+                f.comment != null && f.comment.contains("get(1) only"));
     }
 
     /** 多次拾取合成的组成员（roleHits=1 ⇒ 复核通过，单条 role 定位器只命中自己）。 */

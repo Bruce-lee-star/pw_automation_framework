@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -36,7 +37,7 @@
         #shot-hover { position:fixed; inset:0; z-index:999; display:none; align-items:center; justify-content:center;
                       background:rgba(15,23,42,.82); pointer-events:auto; cursor:zoom-out; }
         #shot-hover.on { display:flex; }
-        #shot-hover img { max-width:92vw; max-height:90vh; object-fit:contain; background:#fff;
+        #shot-hover img { max-width:98vw; max-height:96vh; object-fit:contain; background:#fff;
                           border-radius:8px; box-shadow:0 20px 60px rgba(0,0,0,.5); cursor:zoom-out; }
         /* 放大态提示：告诉用户"再点一下就回去" */
         #shot-hover .zoom-tip { position:absolute; top:18px; left:50%; transform:translateX(-50%);
@@ -450,6 +451,8 @@
 <script>
 (function(){
   var OUTCOME_ID = "login-12-user-logs-in-with-valid-credentials";
+  /* 与模板顶部 shotBase 同源：画廊切图时也必须带上 CI 的 <outcomeId>/ 前缀。 */
+  var SHOT_BASE = "screenshots/";
   var OUTCOME_OVERRIDE_NOTE = null;
   var VERDICT_KEY = 'pw-manual-scenario-success';
 
@@ -630,7 +633,7 @@
     if (!shotPicks.length) { return; }
     shotAt = Math.max(0, Math.min(shotAt, shotPicks.length - 1));
     var cur = shotPicks[shotAt];
-    if (shotBig) { shotBig.src = 'screenshots/' + cur.getAttribute('data-file'); }
+    if (shotBig) { shotBig.src = SHOT_BASE + cur.getAttribute('data-file'); }
     if (shotBigNum) { shotBigNum.textContent = cur.getAttribute('data-badge'); }
     shotPicks.forEach(function(t, i) {
       var on = i === shotAt;
@@ -673,6 +676,22 @@
   }
   Array.prototype.forEach.call(document.querySelectorAll('.shot-zoom, #shot-big'), function(img) {
     img.addEventListener('click', function() { openZoom(img.getAttribute('src')); });
+    // 截图未加载（文件未归档 / CI 路径被改写 / CSP 拦截）时兜底：隐藏破图并给直达链接。
+    img.addEventListener('error', function() {
+      var box = img.closest('.shot') || img.closest('.shot-viewer');
+      if (!box || box.querySelector('.shot-missing')) return;
+      var hint = document.createElement('div');
+      hint.className = 'shot-missing';
+      hint.appendChild(document.createTextNode('Screenshot could not be loaded — '));
+      var a = document.createElement('a');
+      a.href = img.getAttribute('src');
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.textContent = 'open in new tab';
+      hint.appendChild(a);
+      box.appendChild(hint);
+      img.style.display = 'none';
+    });
   });
   if (shotHover) {
     shotHover.addEventListener('click', closeZoom);

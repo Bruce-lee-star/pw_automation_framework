@@ -46,8 +46,8 @@ public enum PressKey {
     DIGIT_0("0"), DIGIT_1("1"), DIGIT_2("2"), DIGIT_3("3"), DIGIT_4("4"),
     DIGIT_5("5"), DIGIT_6("6"), DIGIT_7("7"), DIGIT_8("8"), DIGIT_9("9"),
 
-    // 常用符号键
-    SLASH("/"), BACKSLASH("\\"), MINUS("-"), PERIOD("."), COMMA(",");
+    // 常用符号键（PLUS 的 keyName 含 '+'，组合键如 "Shift++" 需按末段解析）
+    SLASH("/"), BACKSLASH("\\"), MINUS("-"), PERIOD("."), COMMA(","), PLUS("+");
 
     private final String keyName;
 

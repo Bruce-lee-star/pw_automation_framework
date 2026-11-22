@@ -1,11 +1,14 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -37,13 +40,23 @@ class IndexRenderTest {
     }
 
     @Test
-    @DisplayName("rerun 后 index 顶栏 Started 取首轮首次开始，并标注 rerun（2026-11-11 用户反馈）")
+    @DisplayName("rerun 后 index 顶栏 Started 取首轮首次开始；轮次改由横向条形图承载（2026-11-21）")
     void rerunWindowIsLabelledInTopbar() throws Exception {
         TestOutcome o = OutcomeFixtures.full();
         o.setFirstStartTime("2026-11-11T10:00:00+08:00"); // 首轮开始
         o.setStartTime("2026-11-11T10:30:00+08:00");      // 重跑时刻（已被覆盖）
         o.setEndTime("2026-11-11T10:35:00+08:00");
         o.setAttempt(2);
+        // 显式构造两轮：R1 成功、R2 失败，确保横向条形图同时出现 green pass / red fail 段。
+        AttemptRecord first = new AttemptRecord();
+        first.setAttempt(1);
+        first.setResult("SUCCESS");
+        first.setDuration(3_000L);
+        AttemptRecord second = new AttemptRecord();
+        second.setAttempt(2);
+        second.setResult("FAILURE");
+        second.setDuration(2_000L);
+        o.setAttemptHistory(List.of(first, second));
 
         String html = AggregateBuilder.renderIndexToString(List.of(o));
 
@@ -55,7 +68,64 @@ class IndexRenderTest {
         assertThat(html)
                 .contains("Started " + started)
                 .contains("Ended " + ended)
-                .contains("rerun ×1 · 1 case");
+                // 轮次信息不再占顶栏，改由 Rerun rounds 横向条形图精确展示每轮成败
+                .doesNotContain("rerun ×1")
+                .contains("Rerun rounds")
+                .contains("stat-block rerun-block short-rounds") // 轮次少于 5：放大条宽/行高
+                .contains("attempt-chart")
+                .contains("attempt-rows")     // 固定高度滚动容器（极限轮次不撑爆页面）
+                .contains("attempt-track")    // 横向条形
+                .contains("attempt-seg pass") // 条内标成功数
+                .contains("attempt-seg fail") // 条内标失败数
+                .contains("attempt-window")   // 条下显示该轮 start → end
+                .contains("attempt-axis-row") // 横轴固定在滚动区下方，代表 case 个数
+                .contains("attempt-axis-tick")
+                .contains("total / cases")    // 右列主显示该轮 case 执行总时长，不是 avg / 墙钟
+                .contains("<b>3s</b>")        // R1 sum
+                .contains("<b>2s</b>")        // R2 sum
+                .contains("R1")
+                .contains("R2");
+    }
+
+    @Test
+    @DisplayName("100 轮 rerun 渲染 100 行横向条形，保留滚动容器与轮数提示")
+    void manyRerunRoundsStayScrollable() throws Exception {
+        TestOutcome o = OutcomeFixtures.full();
+        o.setAttempt(100);
+        List<AttemptRecord> history = new ArrayList<>();
+        for (int i = 1; i <= 100; i++) {
+            AttemptRecord r = new AttemptRecord();
+            r.setAttempt(i);
+            r.setResult(i % 2 == 0 ? TestResult.SUCCESS.name() : TestResult.FAILURE.name());
+            r.setDuration(1_000L);
+            history.add(r);
+        }
+        o.setAttemptHistory(history);
+
+        String html = AggregateBuilder.renderIndexToString(List.of(o));
+
+        assertThat(countOccurrences(html, "class=\"attempt-row\"")).isEqualTo(100);
+        assertThat(html)
+                .contains("class=\"attempt-rows\"")
+                .contains("100 rounds")
+                .contains("R1")
+                .contains("R100");
+    }
+
+    @Test
+    @DisplayName("无 rerun 时不渲染 Rerun rounds 横向条形图（stats-grid 退回三列）")
+    void noRerunBarChartWhenNoRerun() throws Exception {
+        TestOutcome o = OutcomeFixtures.full(); // 默认 attempt=1，无重跑
+        String html = AggregateBuilder.renderIndexToString(List.of(o));
+
+        assertThat(html)
+                .doesNotContain("Rerun rounds")
+                .doesNotContain("attempt-chart")
+                .doesNotContain("rerun-block")
+                // 三块统计仍在
+                .contains("Automated vs Manual")
+                .contains("Result distribution")
+                .contains("Duration distribution");
     }
 
     @Test
@@ -84,9 +154,9 @@ class IndexRenderTest {
                 .contains("class=\"timing-cell\"")
                 .contains(">Total<")
                 .contains(">Clock<")
-                .contains(">Average<")
-                .contains(">Max<")
-                .contains(">Min<");
+                .contains(">Average / attempt<")
+                .contains(">Max / attempt<")
+                .contains(">Min / attempt<");
     }
 
     @Test
@@ -128,15 +198,17 @@ class IndexRenderTest {
     }
 
     @Test
-    @DisplayName("Environment 为 Statistics 卡内全宽横带（不再挤占图表列）")
-    void environmentIsFullWidthBandUnderCharts() throws Exception {
+    @DisplayName("Environment 为 Statistics 卡内首行全宽横带（图表之前）")
+    void environmentIsFullWidthBandAboveCharts() throws Exception {
         String html = AggregateBuilder.renderIndexToString(List.of(OutcomeFixtures.full()));
 
-        //  2026-10-22：四列并置被用户反馈"不协调"，改为图表下方全宽横带（label 上 / value 下）
+        //  2026-11-22：环境信息移到统计卡第一行，图表排在其后
         assertThat(html)
                 .contains("class=\"env-band\"")
                 .contains("class=\"env-items\"")
                 .contains("class=\"env-item\"");
+        assertThat(html.indexOf("class=\"env-band\""))
+                .isLessThan(html.indexOf("class=\"stats-grid\""));
         //  不再是统计栅格里的第四列，也不是独立卡片
         assertThat(html).doesNotContain("<div class=\"stat-title\">Environment</div>");
         assertThat(html).doesNotContain("<h3><span class=\"icon\"></span>Environment</h3>");

@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.event;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.DownloadRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.FailureCause;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestAttachment;
@@ -84,6 +85,8 @@ final class RecordingSession {
     private volatile long firstStartTimeMs = startTimeMs;
     /** 该用例被执行过的次数（1 = 未重跑）。 */
     private volatile int attemptCount = 1;
+    /** 每轮执行结果历史（1..attemptCount），rerun 覆盖时从上一轮继承后追加本轮。 */
+    private final List<AttemptRecord> attemptHistory = new CopyOnWriteArrayList<>();
     private volatile long endTimeMs;
     private volatile long durationOverride;
     private volatile TestResult result;
@@ -338,6 +341,18 @@ final class RecordingSession {
             durationMs = endTimeMs - startTimeMs;
         }
         this.durationOverride = durationMs;
+        recordAttempt();
+    }
+
+    /** 把当前这一轮的结果追加进历史（attempt 号取当前 attemptCount）。 */
+    private void recordAttempt() {
+        AttemptRecord rec = new AttemptRecord();
+        rec.setAttempt(attemptCount);
+        rec.setResult(result == null ? null : result.name());
+        rec.setStartTime(ISO.format(Instant.ofEpochMilli(startTimeMs)));
+        rec.setEndTime(ISO.format(Instant.ofEpochMilli(endTimeMs)));
+        rec.setDuration(durationOverride);
+        attemptHistory.add(rec);
     }
 
     /**
@@ -352,6 +367,21 @@ final class RecordingSession {
         }
         this.firstStartTimeMs = previous.firstStartTimeMs;
         this.attemptCount = previous.attemptCount + 1;
+        // 继承上一轮已 finish 的全部结果历史，随后本轮 finish() 再追加一条，
+        // 得到 1..attemptCount 的完整 per-round 序列（供 index 柱状图精确统计每轮成败）。
+        if (previous.attemptHistory != null && !previous.attemptHistory.isEmpty()) {
+            this.attemptHistory.addAll(previous.attemptHistory);
+        } else if (previous.result != null) {
+            // 兜底：上一轮未走标准 finish（异常路径）但已有结果，补其当前轮。
+            AttemptRecord rec = new AttemptRecord();
+            rec.setAttempt(previous.attemptCount);
+            rec.setResult(previous.result.name());
+            rec.setStartTime(ISO.format(Instant.ofEpochMilli(previous.startTimeMs)));
+            rec.setEndTime(ISO.format(Instant.ofEpochMilli(
+                    previous.endTimeMs == 0 ? previous.startTimeMs : previous.endTimeMs)));
+            rec.setDuration(previous.durationOverride);
+            this.attemptHistory.add(rec);
+        }
     }
 
     boolean isFinished() {
@@ -372,6 +402,12 @@ final class RecordingSession {
         o.setStartTime(ISO.format(Instant.ofEpochMilli(startTimeMs)));
         o.setFirstStartTime(ISO.format(Instant.ofEpochMilli(firstStartTimeMs)));
         o.setAttempt(attemptCount);
+        // 投影每轮历史；若 session 未走 finish（collectOutcomes 对未结束 session 直接投影）且历史为空，
+        // 补一条当前快照，保证 attemptHistory 至少有与本轮一致的一条结果。
+        if (attemptHistory.isEmpty() && result != null) {
+            recordAttempt();
+        }
+        o.setAttemptHistory(attemptHistory);
         o.setEndTime(ISO.format(Instant.ofEpochMilli(endTimeMs == 0 ? System.currentTimeMillis() : endTimeMs)));
         o.setDuration(durationOverride > 0 ? durationOverride : Math.max(0L, endTimeMs - startTimeMs));
         o.setTestSteps(rootSteps);

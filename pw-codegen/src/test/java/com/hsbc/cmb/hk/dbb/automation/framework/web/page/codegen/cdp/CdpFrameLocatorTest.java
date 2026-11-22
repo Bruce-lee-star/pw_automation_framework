@@ -156,6 +156,18 @@ public class CdpFrameLocatorTest {
         assertTrue("选择器要按 JSON 数组下发", expression.contains("\"#inner\""));
     }
 
+    /** N-11：COUNT_FN 的 XPath 必须以当前作用域 root 为上下文，shadow 宿主链里不能回退到主 document。 */
+    @Test
+    public void countFunctionEvaluatesXpathInsideCurrentRoot() throws Exception {
+        java.lang.reflect.Field f = CdpFrameLocator.class.getDeclaredField("COUNT_FN");
+        f.setAccessible(true);
+        String fn = (String) f.get(null);
+
+        assertTrue(fn.contains("document.evaluate(sel.substring(6), root, null, 7, null)"));
+        assertFalse("不得再用主 document 作为 XPath 上下文",
+                fn.contains("document.evaluate(sel.substring(6), document"));
+    }
+
     @Test
     public void isolatedWorldIsCachedPerFrame() {
         FakeFrames cdp = new FakeFrames();

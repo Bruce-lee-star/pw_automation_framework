@@ -139,6 +139,16 @@ public final class AggregateBuilder {
                 "PENDING", "#d97706", pendingCount,
                 "SKIPPED", "#94a3b8", skippedCount));
         model.put("durationBuckets", ReportView.durationBuckets(outcomes));
+        List<Map<String, Object>> attemptBuckets = ReportView.attemptBuckets(outcomes);
+        model.put("attemptBuckets", attemptBuckets);
+        //  横轴刻度上限 = 各轮最大 case 数（通常首轮 = 全部用例）；axisMax 是 x 轴显示范围，
+        //  默认 1–10，超过 10 后按 5 / 5 的倍数自适应，与条形宽度共用同一比例。
+        int attemptMaxCases = attemptBuckets.stream()
+                .mapToInt(b -> ((Number) b.get("total")).intValue()).max().orElse(0);
+        model.put("attemptMaxCases", attemptMaxCases);
+        model.put("attemptAxisMax", ReportView.attemptAxisMax(attemptMaxCases));
+        model.put("attemptAxisTicks", ReportView.attemptAxisTicks(attemptMaxCases));
+        model.put("hasRerun", outcomes.stream().anyMatch(o -> o.getAttempt() > 1));
         model.put("env", ReportView.environment());
         model.put("browsers", ReportView.browsers());
         //  CI / 构建信息（顶栏构建链接）；本地运行无 Jenkins/GitLab 变量时 present=false，不渲染

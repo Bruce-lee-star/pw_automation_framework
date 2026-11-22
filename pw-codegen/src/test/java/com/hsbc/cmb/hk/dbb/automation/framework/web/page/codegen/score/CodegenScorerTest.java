@@ -5,6 +5,8 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.model.CodegenFa
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -197,6 +199,27 @@ public class CodegenScorerTest {
         Assert.assertFalse("不得产出 class 型否定（accessibleHidden 在 AX 树里可见）",
                 s.uniqueCss.contains(".accessibleHidden"));
         Assert.assertFalse("不得产出 class 型否定", s.uniqueCss.contains(":not(."));
+    }
+
+    /** O2：每个阶段的候选必须整批 prefetch，避免逐条 CDP 往返。 */
+    @Test
+    public void candidateStagesArePrefetchedInBatches() {
+        CodegenFacts.Fact self = selfFact("button", "button:nth-of-type(2)", Map.of());
+        String expected = "button:nth-of-type(2):not([disabled])";
+        List<String> prefetched = new ArrayList<>();
+        LocatorCounter counter = new LocatorCounter() {
+            @Override
+            public int count(String css) { return css.equals(expected) ? 1 : 3; }
+
+            @Override
+            public void prefetch(Collection<String> selectors) { prefetched.addAll(selectors); }
+        };
+
+        CodegenScorer.ScoredLocator s = CodegenScorer.score(facts(self), counter);
+
+        Assert.assertEquals(expected, s.uniqueCss);
+        Assert.assertTrue("否定阶段候选必须走批量预热: " + prefetched, prefetched.contains(expected));
+        Assert.assertTrue("阶段候选应聚合为多批，而不是空 collect", prefetched.size() >= 2);
     }
 
     /** 只带 tag / cssSelector / 语义属性的最小事实（role 不可定位，保证走纯 CSS 链）。 */

@@ -203,7 +203,9 @@ public class MultiPageCodegenTest {
 
         String step1 = methodBody(result.stepCode, "step1");
         assertTrue("frame 内元素前应生成 switchToFrame", step1.contains("switchToFrame(\"iframe#f\")"));
-        assertTrue("dialog 应生成 acceptAlert", step1.contains("acceptAlert()"));
+        assertTrue("无触发 dialog 必须生成可编译 BLOCKER（P1-02）",
+                step1.contains("[BLOCKER] dialog not bound to a recorded trigger"));
+        assertFalse("无触发 dialog 不得再生成裸 acceptAlert()", step1.contains("acceptAlert();"));
         assertFalse("单页单会话不应出现 waitForNewPage", step1.contains("waitForNewPage"));
     }
 

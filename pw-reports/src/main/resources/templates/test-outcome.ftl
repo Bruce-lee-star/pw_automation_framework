@@ -12,6 +12,28 @@
   “Standard output” 里（2026-10-18 用户反馈：Standard out 太通用、日志没有归类）。
 -->
 <#import "macros.ftl" as m/>
+<#-- 截图路径基准：
+     本地预览时 per-case 页与 screenshots/ 同在 <outcomeId>/ 下，用相对路径即可；
+     Jenkins HTML Publisher 的 <base href> 锚定到报告根（见 head），若仍写相对
+     "screenshots/x.png" 会被解析成 <报告根>/screenshots/x.png → 404（文件其实在
+     <报告根>/<outcomeId>/screenshots/）。这就是"有截图却裂图"的根因。 -->
+<#assign shotBase = "screenshots/">
+<#if baseHref?? && baseHref?has_content>
+  <#assign shotBase = baseHref + outcome.outcomeId + "/screenshots/">
+</#if>
+<#-- 导航链接同理：per-case 页在 <outcomeId>/ 子目录，本地需 ../ 回退一级；
+     CI 下 <base href> 已锚定报告根，必须直接用 baseHref + 目标文件，
+     否则 ../feature-xxx.html 会跳到构建根目录（Jenkins 落到 Test Report）。 -->
+<#assign indexLink = "../index.html">
+<#assign featurePageLink = "../index.html">
+<#if featureLink?? && featureLink?has_content>
+  <#assign featurePageLink = "../" + featureLink>
+</#if>
+<#if baseHref?? && baseHref?has_content>
+  <#assign indexLink = baseHref + "index.html">
+  <#assign featurePageLink = baseHref + (featureLink!"index.html")>
+</#if>
+
 <#function rkey r = "">
   <#-- 步骤/用例的 result 可能为 null：FreeMarker 会把 null 实参视为“缺失参数”，
        故必须给默认值（空串），再在内部判定为 UNDEFINED，否则渲染直接抛错。
@@ -282,7 +304,7 @@
                      点击放大到全屏、再点一下恢复（2026-10-22 用户要求"点击放大，再点击恢复原来的"）；
                      不再跳转底部 Screenshots 标签——那里现在同样支持点击放大，语义重复。 -->
                 <div class="shot">
-                    <img class="shot-zoom" src="screenshots/${step.screenshot}"
+                    <img class="shot-zoom" src="${shotBase}${step.screenshot?html}"
                          alt="Step screenshot" title="Click to enlarge · click again to restore"/>
                 </div>
             </#if>
@@ -335,7 +357,7 @@
         #shot-hover { position:fixed; inset:0; z-index:999; display:none; align-items:center; justify-content:center;
                       background:rgba(15,23,42,.82); pointer-events:auto; cursor:zoom-out; }
         #shot-hover.on { display:flex; }
-        #shot-hover img { max-width:92vw; max-height:90vh; object-fit:contain; background:#fff;
+        #shot-hover img { max-width:98vw; max-height:96vh; object-fit:contain; background:#fff;
                           border-radius:8px; box-shadow:0 20px 60px rgba(0,0,0,.5); cursor:zoom-out; }
         /* 放大态提示：告诉用户"再点一下就回去" */
         #shot-hover .zoom-tip { position:absolute; top:18px; left:50%; transform:translateX(-50%);
@@ -413,9 +435,9 @@
 <div class="topbar">
   <div class="topbar-side">
     <#if featureLink??>
-      <a href="../${featureLink}">← back to feature</a>
+      <a href="${featurePageLink?html}">← back to feature</a>
     <#else>
-      <a href="../index.html">← back to overview</a>
+      <a href="${indexLink?html}">← back to overview</a>
     </#if>
   </div>
   <div class="topbar-title">${projectName?html}</div>
@@ -424,11 +446,9 @@
   <div class="topbar-side is-right">
     <div class="topbar-stack">
       <span class="topbar-ver">Generated at ${run.generatedAt?html}</span>
-      <#-- per-case 同时给出两段窗口（企业级报告惯例：总窗口用于审计，单次执行窗口解释 duration chip）：
-           ① Started / Ended = 本用例首次开始 → 最后一轮结束（含 rerun 之间的空档）；
-           ② attempt N · last run = 最后一次执行自己的开始 → 结束，对应卡片里的 duration。
-           未重跑时只渲染 ①，与改动前完全一致。 -->
-      <span class="topbar-ver">Started ${run.startedAt?html} · Ended ${run.endedAt?html}<#if (outcome.attempt!1) gt 1> · attempt ${outcome.attempt?c} · last run ${run.lastStartedAt?html} → ${run.endedAt?html}</#if></span>
+      <#-- Started / Ended = 本用例首次开始 → 最后一轮结束（含 rerun 之间的空档）。
+           轮次信息不再放顶栏（占空间），改由 index 的 Rerun rounds 柱状图承载（2026-11-20 用户要求）。 -->
+      <span class="topbar-ver">Started ${run.startedAt?html} · Ended ${run.endedAt?html}</span>
       <#-- CI / 构建链接：仅 Jenkins / GitLab CI 运行（存在 BUILD_URL 或 JOB_NAME+BUILD_NUMBER）时渲染。
            企业级状态条风格 pill；有构建 URL 才包 <a>（target=_blank + rel=noopener 防反向标签页劫持）。 -->
       <#if ci?? && ci.present>
@@ -446,7 +466,7 @@
 <div class="wrap">
 
   <div class="card">
-    <div class="crumbs"><a href="../index.html">Overview</a><#if featureLink??><span class="sep">›</span><a href="../${featureLink}">${featureName?html}</a></#if><span class="sep">›</span><b>${outcome.name?html}</b></div>
+    <div class="crumbs"><a href="${indexLink?html}">Overview</a><#if featureLink??><span class="sep">›</span><a href="${featurePageLink?html}">${featureName?html}</a></#if><span class="sep">›</span><b>${outcome.name?html}</b></div>
     <div class="case-head">
       <#-- result 可能尚未落定（已有失败原因但结果为 null）：此时按“有失败原因即失败”推导，
            避免详情页显示 Undefined 而总览页显示 Failed 的自相矛盾。 -->
@@ -655,7 +675,7 @@
                ③ 图片下方放一行序号按钮，点哪个序号就显示哪个步骤的截图。 -->
           <div class="shot-viewer">
             <#assign firstShot = screenshots?first>
-            <img id="shot-big" src="screenshots/${firstShot.file?html}" alt="screenshot"/>
+            <img id="shot-big" src="${shotBase}${firstShot.file?html}" alt="screenshot"/>
             <#-- 向前 / 向后切图（2026-10-22 用户要求）：叠在大图左右两侧，点一下切上一张/下一张；
                  首/末张时由 JS 置 disabled（避免"看起来能点但没反应"）。 -->
             <button type="button" class="shot-nav shot-prev" id="shot-prev"
@@ -818,6 +838,8 @@
 <script>
 (function(){
   var OUTCOME_ID = "${outcome.outcomeId}";
+  /* 与模板顶部 shotBase 同源：画廊切图时也必须带上 CI 的 <outcomeId>/ 前缀。 */
+  var SHOT_BASE = "${shotBase?js_string}";
   var OUTCOME_OVERRIDE_NOTE = <#if (outcome.overridden!false) && outcome.overrideNote??>"${outcome.overrideNote?js_string}"<#else>null</#if>;
   var VERDICT_KEY = 'pw-manual-scenario-success';
 
@@ -998,7 +1020,7 @@
     if (!shotPicks.length) { return; }
     shotAt = Math.max(0, Math.min(shotAt, shotPicks.length - 1));
     var cur = shotPicks[shotAt];
-    if (shotBig) { shotBig.src = 'screenshots/' + cur.getAttribute('data-file'); }
+    if (shotBig) { shotBig.src = SHOT_BASE + cur.getAttribute('data-file'); }
     if (shotBigNum) { shotBigNum.textContent = cur.getAttribute('data-badge'); }
     shotPicks.forEach(function(t, i) {
       var on = i === shotAt;
@@ -1041,6 +1063,22 @@
   }
   Array.prototype.forEach.call(document.querySelectorAll('.shot-zoom, #shot-big'), function(img) {
     img.addEventListener('click', function() { openZoom(img.getAttribute('src')); });
+    // 截图未加载（文件未归档 / CI 路径被改写 / CSP 拦截）时兜底：隐藏破图并给直达链接。
+    img.addEventListener('error', function() {
+      var box = img.closest('.shot') || img.closest('.shot-viewer');
+      if (!box || box.querySelector('.shot-missing')) return;
+      var hint = document.createElement('div');
+      hint.className = 'shot-missing';
+      hint.appendChild(document.createTextNode('Screenshot could not be loaded — '));
+      var a = document.createElement('a');
+      a.href = img.getAttribute('src');
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.textContent = 'open in new tab';
+      hint.appendChild(a);
+      box.appendChild(hint);
+      img.style.display = 'none';
+    });
   });
   if (shotHover) {
     shotHover.addEventListener('click', closeZoom);

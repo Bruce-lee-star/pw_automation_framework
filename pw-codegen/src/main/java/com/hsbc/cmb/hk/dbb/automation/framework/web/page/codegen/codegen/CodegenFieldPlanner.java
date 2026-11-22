@@ -34,9 +34,18 @@ public final class CodegenFieldPlanner {
 
     private CodegenFieldPlanner() {}
 
-    /** 一次规划结果：字段清单 + import 取舍所需的标志 + 类级注解。 */
+    /** 一次规划结果：字段清单 + 动作清单 + import 取舍所需的标志 + 类级注解。 */
     public static final class Plan {
+        /** 字段声明清单：一组元素只留一条（Page 类用）。 */
         public final List<CodegenFieldSpec> fields;
+        /**
+         * 动作可查清单：每个拾取条目一条，含被字段声明去重掉的组内第 2..n 项。
+         *
+         * <p>2026-11-21 P1-01：过去只有 {@link #fields}，组内后续成员的 spec 被去重 continue 掉，
+         * Launcher 再按 sigKey 查不到就静默跳过动作——用户点了 3 行只回放 1 行。字段去重与动作去重
+         * 必须是两件事：Page 只声明一个 PageElementList，Step/Assert 仍逐条消费。</p>
+         */
+        public final List<CodegenFieldSpec> actionFields;
         public final boolean hasAriaRole;
         public final boolean hasRole;
         public final boolean hasElement;
@@ -44,9 +53,11 @@ public final class CodegenFieldPlanner {
         /** 类级 {@code @RoleFile(...)}（含结尾换行）；无 NLS 或纯 CSS 页面时为 ""。 */
         public final String classAnnotation;
 
-        Plan(List<CodegenFieldSpec> fields, boolean hasAriaRole, boolean hasRole,
+        Plan(List<CodegenFieldSpec> fields, List<CodegenFieldSpec> actionFields,
+             boolean hasAriaRole, boolean hasRole,
              boolean hasElement, boolean hasList, String classAnnotation) {
             this.fields = fields;
+            this.actionFields = actionFields == null ? fields : actionFields;
             this.hasAriaRole = hasAriaRole;
             this.hasRole = hasRole;
             this.hasElement = hasElement;
@@ -95,6 +106,7 @@ public final class CodegenFieldPlanner {
         Set<String> listGroups = listGroupKeys(bySig.values());
 
         List<CodegenFieldSpec> fields = new ArrayList<>();
+        List<CodegenFieldSpec> actionFields = new ArrayList<>();
         Set<String> usedNames = new HashSet<>();
         Set<String> emittedListGroups = new HashSet<>();
         boolean hasAriaRole = false;
@@ -134,15 +146,19 @@ public final class CodegenFieldPlanner {
             int finalCount = e.effectiveMatchCount(roleLocatable);
             // 自动成组（见 CodegenEntry#autoList）优先于计数判定：整组定位器在拾取瞬间可能因懒渲染数到
             // 0/1 个，但「目标是 ARIA 集合里的一项」这个语义本身就该出 PageElementList。
-            boolean isList = e.autoList || listGroups.contains(groupKey) || finalCount > 1;
+            // P2-01：文本语义已由引擎复核唯一（textSemanticSigs），此时 CSS matchCount>1 只是兜底定位器的
+            // 命中数，不能据此把唯一文本元素写成 PageElementList，否则断言退化成 get(0)。
+            boolean isList = e.autoList || listGroups.contains(groupKey)
+                    || (!textSemanticLocatable && finalCount > 1);
+            boolean emitField = true;
             if (isList) {
                 hasList = true;
-                // 一组元素只合成【一个】PageElementList 字段（组内序号由运行期 x.get(i) 取单项）。
-                // 自动成组是例外：它的「一组」由整组定位器决定，合并（按分组键去重）会让同一集合里
-                // 第二次点击的动作整条消失——宁可多一个同定位器字段，也不能丢用户点过的那一步。
-                if (!e.autoList && !emittedListGroups.add(groupKey)) continue;
+                // 字段声明一组只出一条（R5-21：autoList 也不能例外，否则同定位器产出多个重复 List 字段）；
+                // 动作仍逐条保留在 actionFields，用 list.get(n) 回放（P1-01）。
+                emitField = emittedListGroups.add(groupKey);
             }
-            // 取单项的组内序号：自动成组 = 用户实际点的那一项；其余沿用首项。
+            // 取单项的组内序号：R5-06 —— 自动/手动成组统一用 CodegenEntry.index（DOM 兄弟序号）。
+            // 旧实现按遍历/勾选顺序 merge 发号，用户乱序勾选时 get(n) 与实际 DOM 第 n 项错位。
             int listIndex = listIndexOf(e, isList);
 
             String annotation;
@@ -157,7 +173,7 @@ public final class CodegenFieldPlanner {
                     // 面板上表现为「点了没反应」。改为用 frame 内 body 作可编译占位 + 显式 TODO。
                     hasElement = true;
                     annotation = "@Element(" + toJavaStringLiteral(framePiercing(e.framePath, "body")) + ")";
-                    comment = "    // TODO(review): cross-frame element had no inner CSS at pick time - "
+                    comment = "    // [REVIEW]: cross-frame element had no inner CSS at pick time - "
                             + "replace the 'body' placeholder with a real selector inside the iframe";
                 } else {
                     hasElement = true;
@@ -175,13 +191,13 @@ public final class CodegenFieldPlanner {
                 ann.append(")");
                 annotation = ann.toString();
                 if (!allowNlsKey && containsCjk(e.name)) {
-                    comment = "    // TODO(review): CJK element name has no English source "
+                    comment = "    // [REVIEW]: CJK element name has no English source "
                             + "(role-based placeholder used) - provide an English NLS key or rename for clarity";
                 } else if (!allowNlsKey && containsDynamicDigit(e.name)) {
                     // M2：单语言/无 NLS 环境下 name 会被写死进注解；含数字的文案（"3 items"、
                     // "Balance: 1,234.56"）数字一变定位即失效。不擅自改写 name（会破坏语义匹配），
                     // 但必须显式标注，让人工复核时优先绑 NLS key 或改用 CSS。
-                    comment = "    // TODO(review): element name contains digits - value may change at runtime; "
+                    comment = "    // [REVIEW]: element name contains digits - value may change at runtime; "
                             + "prefer an NLS key or a CSS locator";
                 }
             } else if (textSemanticLocatable) {
@@ -191,10 +207,16 @@ public final class CodegenFieldPlanner {
                 annotation = "@RoleElement(key = \"" + escapeJava(e.nlsKey) + "\")";
             } else {
                 if (e.cssSelector == null || e.cssSelector.isBlank() || "html".equals(e.cssSelector)) {
-                    continue; // 连 CSS 都没有的定位器无法生成，跳过（不污染产物）
+                    // P2-02：过去直接 continue，用户点了背景/遮罩后「拾取成功但没有代码」。
+                    // 改为可编译占位 + REVIEW 注释，把问题暴露出来而不是静默丢失。
+                    hasElement = true;
+                    annotation = "@Element(\"body\")";
+                    comment = "    // [REVIEW] no stable CSS captured for this pick - body is a placeholder; "
+                            + "re-pick on the real element";
+                } else {
+                    hasElement = true;
+                    annotation = "@Element(" + toJavaStringLiteral(e.cssSelector) + ")";
                 }
-                hasElement = true;
-                annotation = "@Element(" + toJavaStringLiteral(e.cssSelector) + ")";
             }
 
             // role 策略但未复核 / 复核不可判定：产物必须显式标注。
@@ -202,7 +224,7 @@ public final class CodegenFieldPlanner {
             // 即使生成侧没跑复核，也不会把"不知道命中几个"静默伪装成"恰好 1 个"。
             boolean roleUnverified = roleLocatable && e.roleHits < 0;
             if (roleUnverified && comment == null) {
-                comment = "    // TODO(review): role locator was NOT verified by the Playwright engine "
+                comment = "    // [REVIEW]: role locator was NOT verified by the Playwright engine "
                         + "before generation - run getByRole(role, name) uniqueness check before replay";
             }
 
@@ -212,7 +234,7 @@ public final class CodegenFieldPlanner {
             //  仅对「多次拾取合成的组」提示可能只命中 1 个；finalCount>1 的组本来就命中多个，不适用。
             //  自动成组的定位器本来就是整组 CSS，不存在「退化成组内首条」的问题，也不适用。
             if (isList && !e.autoList && !semantic && finalCount <= 1 && comment == null) {
-                comment = "    // TODO(review): group could not use a role locator (verification failed or "
+                comment = "    // [REVIEW]: group could not use a role locator (verification failed or "
                         + "cross-frame); this @Element matches only one element of the group - review the selector";
             }
 
@@ -223,11 +245,11 @@ public final class CodegenFieldPlanner {
             comment = dropdownComment(e, verb, fillValue, comment);
             if (comment == null && finalCount <= 0) {
                 // 0 命中 / 计数不可判定：产物必须在显眼处提示人工核对，而不是静默给出死定位器。
-                comment = "    // TODO(review): locator matched " + finalCount
+                comment = "    // [REVIEW]: locator matched " + finalCount
                         + " element(s) at pick time - verify the selector before replay";
             } else if (comment == null && isList && !e.autoList) {
-                comment = "    // TODO(review): PageElementList - generated action targets get(0) only;"
-                        + " add the remaining items manually";
+                comment = "    // [REVIEW]: PageElementList - generated action targets get(" + listIndex
+                        + ") only; add the remaining items manually";
             } else if (comment == null && isList) {
                 // 自动成组：序号来自用户点的那一项，产物注释写清 get(n) 的来历，评审时不必回看录像。
                 comment = "    // PageElementList: the recorded action targets get(" + listIndex
@@ -238,20 +260,23 @@ public final class CodegenFieldPlanner {
             // 用前置而非覆盖：保留上面更具体的 TODO（如跨 frame 无内层 CSS）。
             if (!e.shadowHosts.isEmpty()
                     && (comment == null || !comment.contains("shadow DOM"))) {
-                String shadowTodo = "    // TODO(review): element is inside shadow DOM ("
+                String shadowTodo = "    // [REVIEW]: element is inside shadow DOM ("
                         + String.join(" :: ", e.shadowHosts)
                         + ") - shadow chain is not encoded in the locator; verify at replay\n";
                 comment = shadowTodo + (comment == null ? "" : comment);
             }
-            fields.add(new CodegenFieldSpec(fieldName,
+            CodegenFieldSpec spec = new CodegenFieldSpec(fieldName,
                     isList ? "PageElementList" : "PageElement",
                     annotation, comment,
                     verb, actionFor(e, isList, listIndex, fillValue), assertionFor(e, isList, listIndex),
-                    isList, semantic, e, fillValue, listIndex));
+                    isList, semantic, e, fillValue, listIndex);
+            // 动作清单每个人一条；字段清单只收首项，避免 Page 类重复声明同一个 PageElementList。
+            actionFields.add(spec);
+            if (emitField) fields.add(spec);
         }
 
         String classAnnotation = (hasRole && allowNlsKey) ? buildClassAnnotation(nlsFiles) : "";
-        return new Plan(fields, hasAriaRole, hasRole, hasElement, hasList, classAnnotation);
+        return new Plan(fields, actionFields, hasAriaRole, hasRole, hasElement, hasList, classAnnotation);
     }
 
     // ------------------------------------------------------------------
@@ -317,15 +342,14 @@ public final class CodegenFieldPlanner {
     /**
      * 一组元素时 Step / Assert 指向的组内序号（0 基）；单元素恒 {@code 0}。
      *
-     * <p>只有<b>自动成组</b>（{@link CodegenEntry#autoList}）才保留拾取时的序号——那是用户实际点的那一项
-     * （密保问题下拉第 5 项）；多次拾取 / 面板标记合成的组，其 {@code index} 只是成员序号，
-     * 产物沿用首项 {@code get(0)}。
+     * <p>自动成组（{@link CodegenEntry#autoList}）与手动成组统一使用 {@link CodegenEntry#index}
+     * ——它是 DOM 兄弟序号，和用户勾选顺序无关。R5-06：旧实现给手动组按遍历顺序另发序号，
+     * 乱序勾选会让 {@code get(n)} 指向错误的 DOM 项。
      */
     static int listIndexOf(CodegenEntry e, boolean isList) {
-        if (!isList || e == null || !e.autoList) return 0;
-        // P2-01：负序号是数据异常（真实录制里 autoList 的 index 来自 nth 序号，恒 >= 0），
+        if (!isList || e == null) return 0;
+        // P2-01：负序号是数据异常（单元素定位为 -1；列表成员恒 >= 0），
         // 绝不能生成 get(-1)（运行期必抛）；归零到 get(0) 是唯一安全的编译期 fallback。
-        // 正常路径下 e.index 已非负，Math.max 只在异常载荷时兜底。
         return Math.max(0, e.index);
     }
 
@@ -381,11 +405,11 @@ public final class CodegenFieldPlanner {
         boolean dropdown = "combobox".equals(role) || "listbox".equals(role);
         if (!dropdown) return null;
         if ("click".equals(verb)) {
-            return "    // TODO(review): custom dropdown - click() only expands it; "
+            return "    // [REVIEW]: custom dropdown - click() only expands it; "
                     + "add the option click manually (no native <select> for selectByValue)";
         }
         if ("select".equals(verb) && (fillValue == null || fillValue.isEmpty())) {
-            return "    // TODO(review): no option value was recorded - fill selectByValue(\"...\") manually";
+            return "    // [REVIEW]: no option value was recorded - fill selectByValue(\"...\") manually";
         }
         return null;
     }

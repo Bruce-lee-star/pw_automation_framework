@@ -126,7 +126,8 @@ public class CodegenHasScopeContractTest {
         assertTrue("click 监听必须守卫", js.contains("if (isCodegenUi(target)) return;"));
         assertEquals("input / change / keydown 三个监听都要守卫",
                 3, occurrences(js, "if (isCodegenUi(ev.target)) return;"));
-        assertEquals("悬停高亮也要跳过框架 UI", 1, occurrences(js, "if (isCodegenUi(el)) return;"));
+        assertEquals("悬停高亮也要跳过框架 UI 且撤销待发的 hoverAction", 1,
+                occurrences(js, "if (isCodegenUi(el)) { hlCancelHoverAction(); return; }"));
     }
 
     /**
@@ -356,6 +357,15 @@ public class CodegenHasScopeContractTest {
         assertTrue("click 事件必须携带 hoverKey", inject.contains("hoverKey: hoverSelectorOf(target)"));
         assertTrue("悬浮上报的 selector 必须来自同一身份函数",
                 inject.contains("var sel = hoverSelectorOf(el)"));
+        // R5-01：hover 预览与 hover 录制拆通道——预览随 mouseover/scroll 刷新，
+        // 动作只在元素上停留超过 dwell 后发一次，鼠标扫过页面不再产出一串 hover()。
+        assertTrue("hoverAction 必须由停留计时器发出", inject.contains("var HL_HOVER_DWELL_MS = 1500;"));
+        assertTrue("换元素时才重新计时", inject.contains("hlArmHoverAction(el, ev)"));
+        assertTrue("鼠标移出/移动必须取消 hoverAction",
+                inject.contains("document.addEventListener('mouseout', hlOnOut, true)"));
+        assertTrue("同一元素只上报一次 hoverAction", inject.contains("hlHoverSeen.add(el)"));
+        assertTrue("hlFlush 不得发 hoverAction",
+                inject.contains("hlFlush 绝不发动作事件"));
         // 导航型元素（Back/Cancel）点击后立即跳页：必须用捕获阶段的 location.href 归属 Page，
         // 否则异步落库时 page.url() 已是新页面，代码生成到错误的 Page 里（用户看到"没产生代码"）。
         assertTrue("click 事件必须携带点击那一刻的 url（顶层文档，iframe 内也按主页面归属）",

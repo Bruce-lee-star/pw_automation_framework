@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ScrubGate;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import freemarker.template.Configuration;
 import freemarker.template.Template;
@@ -14,6 +15,7 @@ import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
@@ -201,6 +203,14 @@ public final class SummaryHtmlRenderer {
         row.put("tags", o.getTags() == null ? List.of() : o.getTags());
         row.put("isOutline", Boolean.TRUE.equals(o.getScenarioOutline()));
         row.put("exampleCount", o.getExamples() == null ? 0 : o.getExamples().size());
+        // P1：rerun 场景在 feature/index 表格里保留一个轻量角标，精确轮次仍看 Statistics 的 Rerun rounds。
+        int attempts = o.getAttempt();
+        List<AttemptRecord> history = o.getAttemptHistory();
+        if (history != null) {
+            for (AttemptRecord r : history) attempts = Math.max(attempts, r.getAttempt());
+        }
+        row.put("attempt", attempts);
+        row.put("rerun", attempts > 1);
         return row;
     }
 
@@ -263,24 +273,85 @@ public final class SummaryHtmlRenderer {
     }
 
     /**
-     * 执行耗时汇总：Total / Clock / Average / Max / Min（已格式化文本）。
+     * 执行耗时汇总：Total / Clock / Average / Max / Min（已格式化文本）。index / feature / 邮件三处共用。
      *
-     * <p>口径与旧邮件摘要一致：Total = 全部用例 duration 之和，Clock 同 Total（串行墙钟口径下两者一致），
-     * Average = 均值，Max / Min = 最大 / 最小单用例耗时。index / feature / 邮件三处共用，避免各算各的漂移。
+     * <p>口径（2026-11-21 按用户反馈修正 rerun 语义）：
+     * <ul>
+     *   <li>{@code Total} = <b>所有轮次</b>耗时之和（{@code attemptHistory} 每轮 duration 累加；
+     *       旧 JSON 无历史时回退为该用例当前 duration）——重跑轮的耗时不再被漏掉；</li>
+     *   <li>{@code Clock}：index/邮件 = 真实墙钟跨度（最早开始 → 最晚结束，含重跑之间的间隔）；
+     *       feature = <b>本 feature 实际执行跨度之和</b>（每轮 end-start 累加），
+     *       因为重跑只跑失败 case 且跨 feature 交错，墙钟会把其它 feature 的时间算进来；</li>
+     *   <li>{@code Average} = Total / 总执行次数（含重跑），{@code Max/Min} 跨所有轮次取极值。</li>
+     * </ul>
      */
     static Map<String, Object> timings(List<TestOutcome> outcomes) {
+        return timings(outcomes, false);
+    }
+
+    /** @param activeClock true = Clock 只累计本清单各轮真实执行跨度（feature 页用），false = 墙钟跨度。 */
+    static Map<String, Object> timings(List<TestOutcome> outcomes, boolean activeClock) {
         List<TestOutcome> list = outcomes == null ? List.of() : outcomes;
-        long total = list.stream().mapToLong(TestOutcome::getDuration).sum();
-        long max = list.stream().mapToLong(TestOutcome::getDuration).max().orElse(0);
-        long min = list.stream().mapToLong(TestOutcome::getDuration).min().orElse(0);
-        long avg = list.isEmpty() ? 0 : Math.round(total / (double) list.size());
+        long total = 0;
+        long max = 0;
+        long min = Long.MAX_VALUE;
+        int executions = 0;
+        long activeMs = 0;
+        OffsetDateTime minStart = null;
+        OffsetDateTime maxEnd = null;
+        for (TestOutcome o : list) {
+            List<AttemptRecord> history = o.getAttemptHistory();
+            if (history != null && !history.isEmpty()) {
+                for (AttemptRecord r : history) {
+                    long d = Math.max(0L, r.getDuration());
+                    total += d;
+                    max = Math.max(max, d);
+                    min = Math.min(min, d);
+                    executions++;
+                    activeMs += attemptWallSpan(r, d);
+                }
+            } else {
+                long d = Math.max(0L, o.getDuration());
+                total += d;
+                max = Math.max(max, d);
+                min = Math.min(min, d);
+                executions++;
+                OffsetDateTime s = parseQuietly(firstStartOf(o));
+                OffsetDateTime e = parseQuietly(o.getEndTime());
+                activeMs += (s != null && e != null && !e.isBefore(s))
+                        ? Duration.between(s, e).toMillis() : d;
+            }
+            OffsetDateTime s = earliestAttemptStart(o);
+            OffsetDateTime e = latestAttemptEnd(o);
+            if (s != null && (minStart == null || s.isBefore(minStart))) {
+                minStart = s;
+            }
+            if (e != null && (maxEnd == null || e.isAfter(maxEnd))) {
+                maxEnd = e;
+            }
+        }
+        if (min == Long.MAX_VALUE) {
+            min = 0;
+        }
+        long avg = executions == 0 ? 0 : Math.round(total / (double) executions);
+        long wallClock = (minStart != null && maxEnd != null && !maxEnd.isBefore(minStart))
+                ? Duration.between(minStart, maxEnd).toMillis() : total;
+        long clock = activeClock ? (activeMs > 0 ? activeMs : total) : wallClock;
         Map<String, Object> t = new LinkedHashMap<>();
         t.put("total", formatDuration(total));
-        t.put("clock", formatDuration(total));
+        t.put("clock", formatDuration(clock));
         t.put("avg", formatDuration(avg));
         t.put("max", formatDuration(max));
         t.put("min", formatDuration(min));
         return t;
+    }
+
+    /** 单轮真实执行跨度：优先 end-start，缺时间戳时回退 duration。 */
+    private static long attemptWallSpan(AttemptRecord r, long fallbackDuration) {
+        OffsetDateTime s = parseQuietly(r.getStartTime());
+        OffsetDateTime e = parseQuietly(r.getEndTime());
+        if (s == null || e == null || e.isBefore(s)) return Math.max(0L, fallbackDuration);
+        return Duration.between(s, e).toMillis();
     }
 
     /**
@@ -297,20 +368,20 @@ public final class SummaryHtmlRenderer {
      *
      * <p>口径（2026-11-11 按用户反馈修正 rerun 语义）：
      * <ul>
-     *   <li>{@code startedAt} = 最早用例的<b>首次</b>开始时间（{@code firstStartTime}，
-     *       旧数据缺失时回退 {@code startTime}）。rerun 覆盖后用例的 {@code startTime} 已是
-     *       重跑时刻，若仍用它，整个运行的 Started 会退化成最后一轮（用户实测现象）；</li>
-     *   <li>{@code endedAt} = 最晚用例的结束时间（最后一轮最后完成的时刻）；</li>
-     *   <li>{@code lastStartedAt} = 最晚的 {@code startTime}，即<b>最后一次执行</b>的开始时刻。
-     *       per-case 被重跑时同时给出「总窗口」与「最后一次执行窗口」，避免
-     *       {@code Started 10:00 → Ended 10:35} 配 {@code 1.3s} 自相矛盾；</li>
-     *   <li>{@code rerunNote} = 仅在发生过重跑时放入（如 {@code rerun ×1 · 3 cases}），
-     *       未重跑时该键<b>不出现</b>在模型里，模板用 {@code run.rerunNote??} 判断。
-     *       index / feature 用它做汇总；per-case 改用 {@code attempt N + last run} 文案。</li>
+     *   <li>{@code startedAt} = 最早用例的<b>首次</b>开始时间；</li>
+     *   <li>{@code endedAt}：index/per-case = 最晚一轮结束；feature = <b>首轮</b>最晚结束，
+     *       因为重跑只跑失败 case 且跨 feature 交错，末轮结束会把其它 feature 的时间算进来；</li>
+     *   <li>{@code lastStartedAt} = 最后一次执行的开始时刻（per-case 用）；</li>
+     *   <li>{@code rerunNote} 仅在发生过重跑时出现，供 index 汇总；feature 顶栏不用。</li>
      * </ul>
      * 空跑或无时间戳时 started/ended 为 {@code "—"}，{@code generatedAt} 恒有值。</p>
      */
     static Map<String, Object> runWindow(List<TestOutcome> outcomes) {
+        return runWindow(outcomes, false);
+    }
+
+    /** @param firstRoundOnly true = 只用 attempt=1 的时间（feature 页），false = 含全部轮次（index/per-case）。 */
+    static Map<String, Object> runWindow(List<TestOutcome> outcomes, boolean firstRoundOnly) {
         List<TestOutcome> list = outcomes == null ? List.of() : outcomes;
         OffsetDateTime min = null;
         OffsetDateTime max = null;
@@ -318,9 +389,9 @@ public final class SummaryHtmlRenderer {
         int rerunCases = 0;
         int maxAttempt = 1;
         for (TestOutcome o : list) {
-            OffsetDateTime s = parseQuietly(firstStartOf(o));
-            OffsetDateTime e = parseQuietly(o.getEndTime());
-            OffsetDateTime last = parseQuietly(o.getStartTime());
+            OffsetDateTime s = firstRoundOnly ? firstAttemptStart(o) : earliestAttemptStart(o);
+            OffsetDateTime e = firstRoundOnly ? firstAttemptEnd(o) : latestAttemptEnd(o);
+            OffsetDateTime last = firstRoundOnly ? s : latestAttemptStart(o);
             if (s != null && (min == null || s.isBefore(min))) {
                 min = s;
             }
@@ -330,10 +401,16 @@ public final class SummaryHtmlRenderer {
             if (last != null && (lastStart == null || last.isAfter(lastStart))) {
                 lastStart = last;
             }
-            int attempt = o.getAttempt();
-            if (attempt > 1) {
+            List<AttemptRecord> history = o.getAttemptHistory();
+            int caseMaxAttempt = o.getAttempt();
+            if (history != null && !history.isEmpty()) {
+                for (AttemptRecord r : history) {
+                    caseMaxAttempt = Math.max(caseMaxAttempt, r.getAttempt());
+                }
+            }
+            maxAttempt = Math.max(maxAttempt, caseMaxAttempt);
+            if (caseMaxAttempt > 1) {
                 rerunCases++;
-                maxAttempt = Math.max(maxAttempt, attempt);
             }
         }
         ZoneId zone = PwReportsConfig.reportZone();
@@ -343,7 +420,6 @@ public final class SummaryHtmlRenderer {
         w.put("lastStartedAt", lastStart == null ? "—" : humanTs(lastStart, zone));
         w.put("generatedAt", humanTs(OffsetDateTime.now(zone), zone));
         if (rerunCases > 0) {
-            //  ×N 的 N = 重跑轮次数（attempt 最大值 - 1）；cases = 被重跑过的用例数
             w.put("rerunNote", "rerun ×" + (maxAttempt - 1)
                     + " · " + rerunCases + (rerunCases == 1 ? " case" : " cases"));
         }
@@ -368,6 +444,71 @@ public final class SummaryHtmlRenderer {
     private static String firstStartOf(TestOutcome o) {
         String first = o.getFirstStartTime();
         return first == null || first.isBlank() ? o.getStartTime() : first;
+    }
+
+    /** 该用例所有轮次里最早的一次开始（无历史/无时间戳时回退首轮开始）。 */
+    private static OffsetDateTime earliestAttemptStart(TestOutcome o) {
+        OffsetDateTime earliest = null;
+        List<AttemptRecord> history = o.getAttemptHistory();
+        if (history != null) {
+            for (AttemptRecord r : history) {
+                OffsetDateTime s = parseQuietly(r.getStartTime());
+                if (s != null && (earliest == null || s.isBefore(earliest))) earliest = s;
+            }
+        }
+        return earliest != null ? earliest : parseQuietly(firstStartOf(o));
+    }
+
+    /** 该用例所有轮次里最晚的一次结束（无历史/无时间戳时回退用例 endTime）。 */
+    private static OffsetDateTime latestAttemptEnd(TestOutcome o) {
+        OffsetDateTime latest = null;
+        List<AttemptRecord> history = o.getAttemptHistory();
+        if (history != null) {
+            for (AttemptRecord r : history) {
+                OffsetDateTime e = parseQuietly(r.getEndTime());
+                if (e != null && (latest == null || e.isAfter(latest))) latest = e;
+            }
+        }
+        return latest != null ? latest : parseQuietly(o.getEndTime());
+    }
+
+    /** 该用例最后一次执行的开始（无历史时回退当前 startTime）。 */
+    private static OffsetDateTime latestAttemptStart(TestOutcome o) {
+        OffsetDateTime latest = null;
+        List<AttemptRecord> history = o.getAttemptHistory();
+        if (history != null) {
+            for (AttemptRecord r : history) {
+                OffsetDateTime s = parseQuietly(r.getStartTime());
+                if (s != null && (latest == null || s.isAfter(latest))) latest = s;
+            }
+        }
+        return latest != null ? latest : parseQuietly(o.getStartTime());
+    }
+
+    /** 首轮开始（feature 顶栏用；旧数据无历史时回退 firstStartTime/startTime）。 */
+    private static OffsetDateTime firstAttemptStart(TestOutcome o) {
+        List<AttemptRecord> history = o.getAttemptHistory();
+        if (history != null) {
+            for (AttemptRecord r : history) {
+                if (r.getAttempt() != 1) continue;
+                OffsetDateTime s = parseQuietly(r.getStartTime());
+                if (s != null) return s;
+            }
+        }
+        return parseQuietly(firstStartOf(o));
+    }
+
+    /** 首轮结束（feature 顶栏用；旧数据无历史时回退 endTime）。 */
+    private static OffsetDateTime firstAttemptEnd(TestOutcome o) {
+        List<AttemptRecord> history = o.getAttemptHistory();
+        if (history != null) {
+            for (AttemptRecord r : history) {
+                if (r.getAttempt() != 1) continue;
+                OffsetDateTime e = parseQuietly(r.getEndTime());
+                if (e != null) return e;
+            }
+        }
+        return parseQuietly(o.getEndTime());
     }
 
     /** ISO-8601 → {@link OffsetDateTime}；缺失/不可解析时返回 null（不抛，容忍脏数据）。 */

@@ -544,11 +544,16 @@ public final class CodegenScorer {
         // 阶段 1：最近的稳定 id 祖先做前缀（后代组合子）。产物最短、最可读：
         // `#newPasswordForm [class*="title"]` 远比 `html > body > … > div:nth-of-type(7)` 可维护。
         int idTried = 0;
+        List<String> idCandidates = new ArrayList<>();
         for (CodegenFacts.Fact a : facts.ancestors) {
             if (a.id == null || a.id.isEmpty() || !SelectorStability.isStable(a.id)) continue;
             if (idTried >= MAX_ID_PREFIXES) break;
             idTried++;
-            best = idSelector(a.id) + " " + baseCss;
+            idCandidates.add(idSelector(a.id) + " " + baseCss);
+        }
+        counter.prefetch(idCandidates);   // O2：整阶段候选一次往返；顺序与逐条 count 完全一致
+        for (String candidate : idCandidates) {
+            best = candidate;
             count = counter.count(best);
             if (count == 1) return new Unique(best, 1);
             if (count <= 0) return new Unique(best, count);   // 0 命中 / 不可判定：继续加长无意义
@@ -558,6 +563,7 @@ public final class CodegenScorer {
         // 隐藏/显示两个面板的 DOM 结构高度近似时，面板容器上的 data-i18n / aria-label 往往是
         // 唯一能区分"哪个面板"的稳定证据——只靠按钮自身的 class token 必然同时命中两个。
         int scopeTried = 0;
+        List<String> scopeCandidates = new ArrayList<>();
         for (CodegenFacts.Fact a : facts.ancestors) {
             if (scopeTried >= MAX_SCOPE_PREFIXES) break;
             for (Map.Entry<String, String> e : sortedAttrs(a.attrs)) {
@@ -567,11 +573,15 @@ public final class CodegenScorer {
                 if (ARIA_STATE_ONLY.contains(e.getKey().toLowerCase())) continue;
                 if (!SelectorStability.isStable(e.getValue())) continue;
                 scopeTried++;
-                best = attrSelector(e.getKey(), "=", e.getValue()) + " " + baseCss;
-                count = counter.count(best);
-                if (count == 1) return new Unique(best, 1);
-            if (count <= 0) return new Unique(best, count);   // 0 命中 / 不可判定：继续加长无意义
+                scopeCandidates.add(attrSelector(e.getKey(), "=", e.getValue()) + " " + baseCss);
             }
+        }
+        counter.prefetch(scopeCandidates);
+        for (String candidate : scopeCandidates) {
+            best = candidate;
+            count = counter.count(best);
+            if (count == 1) return new Unique(best, 1);
+            if (count <= 0) return new Unique(best, count);   // 0 命中 / 不可判定：继续加长无意义
         }
 
         // 阶段 1c：祖先 :has(后代锚点) 作用域。
@@ -587,6 +597,7 @@ public final class CodegenScorer {
         // 裸 tag 头是弱证据，排在下一轮（其 :has() 实际是一次全页后代搜索）。
         // 两轮共享 MAX_HAS_PREFIXES 额度，弱头不会额外放大往返次数。
         int hasTried = 0;
+        List<String> hasCandidates = new ArrayList<>();
         for (boolean strongHead : new boolean[]{true, false}) {
             // 跨祖先<b>轮转</b>：先让每个祖先的「第一优先锚点」都试一次，再试第二优先……
             // 按祖先顺序逐个灌额度会让近祖先（分区内的按钮容器，锚点多）把额度吃光，
@@ -606,15 +617,15 @@ public final class CodegenScorer {
                     if (head.isEmpty()) continue;
                     // 额度按锚点计：同一锚点的两种写法共享一次，不因新增 `>` 变体挤掉其它锚点。
                     hasTried++;
-                    best = head + ":has(> " + anchor + ") " + baseCss;
-                    count = counter.count(best);
-                    if (count == 1) return new Unique(best, 1);
-                    best = head + ":has(" + anchor + ") " + baseCss;
-                    count = counter.count(best);
-                    if (count == 1) return new Unique(best, 1);
-                    // 该锚点在此祖先下不成立（0 命中）≠ 整条链作废：换下一个锚点继续收窄。
+                    hasCandidates.add(head + ":has(> " + anchor + ") " + baseCss);
+                    hasCandidates.add(head + ":has(" + anchor + ") " + baseCss);
                 }
             }
+        }
+        counter.prefetch(hasCandidates);
+        for (String candidate : hasCandidates) {
+            best = candidate;
+            if (counter.count(best) == 1) return new Unique(best, 1);
         }
 
         // 阶段 1d：状态型作用域（`.page:has([style=""])`）。
@@ -624,6 +635,7 @@ public final class CodegenScorer {
         // `display:block` / `"; display: none"`），但比位置链强得多：靠的是页面切换器写入的<b>状态标记</b>，
         // 不是元素在 DOM 里的序号。故排在所有语义/标题锚点之后、位置链之前，且只用独立小额度。
         int stateTried = 0;
+        List<String> stateCandidates = new ArrayList<>();
         for (boolean strongHead : new boolean[]{true, false}) {
             for (CodegenFacts.Fact a : facts.ancestors) {
                 if (stateTried >= MAX_STATE_SCOPE_TRIES) break;
@@ -632,10 +644,13 @@ public final class CodegenScorer {
                 String head = hasScopeHead(a);
                 if (head.isEmpty()) continue;
                 stateTried++;
-                best = head + ":has(" + STATE_SCOPE_ANCHOR + ") " + baseCss;
-                count = counter.count(best);
-                if (count == 1) return new Unique(best, 1);
+                stateCandidates.add(head + ":has(" + STATE_SCOPE_ANCHOR + ") " + baseCss);
             }
+        }
+        counter.prefetch(stateCandidates);
+        for (String candidate : stateCandidates) {
+            best = candidate;
+            if (counter.count(best) == 1) return new Unique(best, 1);
         }
 
         // 阶段 2：完整祖先路径逐级加长（<b>确定性最强</b>的结构证据：逐级 :nth-of-type 必然指向目标）。
@@ -645,11 +660,16 @@ public final class CodegenScorer {
         // 但它<b>不得压过锚定方案</b>，由 {@link #score} 依据 {@link #introducesPosition} 把它降级为
         // {@link #CSS_STRUCT_POSITIONAL} 并延后裁决（详见 score 内注释）。
         int tried = 0;
+        List<String> nestCandidates = new ArrayList<>();
         for (CodegenFacts.Fact a : facts.ancestors) {
             if (a.cssSelector == null || a.cssSelector.isEmpty() || isMalformedCssSelector(a.cssSelector)) continue;
             if (tried >= MAX_NEST_DEPTH + 1) break;
             tried++;
-            best = a.cssSelector;
+            nestCandidates.add(a.cssSelector);
+        }
+        counter.prefetch(nestCandidates);
+        for (String candidate : nestCandidates) {
+            best = candidate;
             count = counter.count(best);
             if (count == 1) return new Unique(best, 1);
             if (count <= 0) return new Unique(best, count);   // 0 命中 / 不可判定：继续加长无意义
@@ -670,12 +690,12 @@ public final class CodegenScorer {
         //       组合选择器（历史测试 {@code zeroMatchCandidateFallsBackToCandidateWithMatches} 已锁定）。</li>
         // </ol>
         List<String> negations = negationCandidates(facts.self);
+        List<String> notCandidates = new ArrayList<>();
         int negTried = 0;
         for (String negation : negations) {
             if (negTried >= MAX_NEGATION_CANDIDATES) break;
             negTried++;
-            String candidate = baseCss + ":not(" + negation + ")";
-            if (counter.count(candidate) == 1) return new Unique(candidate, 1);
+            notCandidates.add(baseCss + ":not(" + negation + ")");
         }
         // 单个条件都不足以收敛时两两叠加（`button:not([disabled]):not([aria-hidden="true"])`）。
         // 上限 {@link #MAX_NEGATION_COMBOS}，避免候选数平方增长把一次拾取拖慢。
@@ -683,9 +703,12 @@ public final class CodegenScorer {
         for (int i = 0; i < negations.size() && combo < MAX_NEGATION_COMBOS; i++) {
             for (int j = i + 1; j < negations.size() && combo < MAX_NEGATION_COMBOS; j++) {
                 combo++;
-                String candidate = baseCss + ":not(" + negations.get(i) + "):not(" + negations.get(j) + ")";
-                if (counter.count(candidate) == 1) return new Unique(candidate, 1);
+                notCandidates.add(baseCss + ":not(" + negations.get(i) + "):not(" + negations.get(j) + ")");
             }
+        }
+        counter.prefetch(notCandidates);
+        for (String candidate : notCandidates) {
+            if (counter.count(candidate) == 1) return new Unique(candidate, 1);
         }
 
         return new Unique(best, count);

@@ -75,6 +75,10 @@ class ReportBusRerunTest {
         assertThat(rerunB.getResult()).isEqualTo(TestResult.SUCCESS);
         assertThat(rerunB.getFirstStartTime()).isEqualTo(firstRoundBStart);
         assertThat(rerunB.getAttempt()).isEqualTo(2);
+        //  每轮历史精确保留：第 1 轮 FAILURE + 第 2 轮 SUCCESS（index 柱状图数据源）
+        assertThat(rerunB.getAttemptHistory()).extracting("attempt").containsExactly(1, 2);
+        assertThat(rerunB.getAttemptHistory()).extracting("result")
+                .containsExactly(TestResult.FAILURE.name(), TestResult.SUCCESS.name());
         //  未参与重跑的用例时间线不受影响
         assertThat(bus.outcomeSnapshots())
                 .filteredOn(o -> !"B".equals(o.getName()))

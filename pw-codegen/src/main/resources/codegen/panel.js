@@ -1,11 +1,14 @@
 (function () {
     'use strict';
 
-    // 命令桥：面板自己把命令推入 outbox，由 Java 端轮询 panel.evaluate 取走并分发。
-    // 不再依赖 Java 的 exposeBinding（在 --app= 持久上下文窗口里注入不稳定，会导致「点 Start 毫无反应」）。
+    // 命令桥：面板自己把命令推入 outbox；有 __codegenCmdWake 时主动唤醒 Java 立即取走（R5-19）。
+    // binding 只作为唤醒提示、不承载命令数据；注入失败时 Java 侧低频兜底轮询仍可工作。
     window.__codegenOutbox = [];
     window.__codegenCmd = function () {
         window.__codegenOutbox.push(Array.prototype.slice.call(arguments));
+        if (typeof window.__codegenCmdWake === 'function') {
+            try { window.__codegenCmdWake(); } catch (e) { /* 唤醒失败交给兜底轮询 */ }
+        }
     };
 
     var entries = {};            // pickId -> entry（不能用 sigKey：不同容器里同 role+name 的元素 sigKey 相同）
@@ -16,11 +19,14 @@
     var editorFallbacks = {};    // tab -> <pre> 降级容器
     var monacoOk = false;
 
+    // R5-19：本地优先——若 panel.html 同目录放了 Monaco 的 vs/ 目录，则完全离线可用；
+    // 没有本地资源才走 CDN；两者都不可达时降级只读 <pre>（功能不受影响）。
+    var MONACO_LOCAL = './vs';
     var MONACO_CDN = 'https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs';
 
-    function initMonaco() {
+    function initMonaco(base) {
         if (typeof require === 'undefined' || !require.config) { fallback(); return; }
-        require.config({ paths: { vs: MONACO_CDN } });
+        require.config({ paths: { vs: base } });
         require(['vs/editor/editor.main'], function () {
             try {
                 EDITED_TABS.forEach(function (tab) {
@@ -34,13 +40,18 @@
         }, function () { fallback(); });
     }
 
-    /** 动态注入 Monaco loader：不阻塞 load，CDN 不可达时直接降级（公司网常见）。 */
+    /** 动态注入 Monaco loader：本地 vs/ → CDN → 降级，全程不阻塞 load。 */
     function bootMonaco() {
-        var s = document.createElement('script');
-        s.src = MONACO_CDN + '/loader.js';
-        s.onload = initMonaco;
-        s.onerror = fallback;
-        document.head.appendChild(s);
+        var bases = [MONACO_LOCAL, MONACO_CDN];
+        function tryNext(i) {
+            if (i >= bases.length) { fallback(); return; }
+            var s = document.createElement('script');
+            s.src = bases[i] + '/loader.js';
+            s.onload = function () { initMonaco(bases[i]); };
+            s.onerror = function () { tryNext(i + 1); };
+            document.head.appendChild(s);
+        }
+        tryNext(0);
     }
 
     /** Monaco 不可用（公司网常见）时的降级：三栏都退回只读 <pre>，功能不受影响。 */
@@ -342,6 +353,22 @@
         el.textContent = n + ' 步 · 自动跟随';
     }
 
+    /**
+     * O4：把推送拆成「缓存」与「渲染」两步。
+     * 后台 tab 只更新 codeByTab，不 setValue / 不 tokenize；切回该 tab 时 activateTab 会补渲染。
+     */
+    function applyCodeBlocks(tab, blocks) {
+        if (!tab || !blocks) return;
+        // 实时增量生成会反复推送：保留用户当前选中的页面（只要其索引仍有效），避免被冲回第一页。
+        var prev = codeByTab[tab];
+        var current = 0;
+        if (prev && prev.blocks && prev.current != null && prev.current < blocks.length) {
+            current = prev.current;
+        }
+        codeByTab[tab] = { blocks: blocks, current: current };
+        if (tab === activeTab) renderCodeArea(tab);
+    }
+
     /** Java 推送某个 Tab 的产物：缓存起来，仅当它正是当前 Tab 时才立即渲染（不抢焦点）。 */
     window.__onCode = function (p) {
         // 多页面场景：直接收到按页拆好的 blocks；旧单页推送（仅 code 字段）退化为单块。
@@ -351,14 +378,16 @@
         } else {
             blocks = [{ label: '', code: p.code || '' }];
         }
-        // 实时增量生成会反复推送：保留用户当前选中的页面（只要其索引仍有效），避免被冲回第一页。
-        var prev = codeByTab[p.tab];
-        var current = 0;
-        if (prev && prev.blocks && prev.current != null && prev.current < blocks.length) {
-            current = prev.current;
-        }
-        codeByTab[p.tab] = { blocks: blocks, current: current };
-        renderCodeArea(p.tab);
+        applyCodeBlocks(p.tab, blocks);
+    };
+
+    /** O4：一轮 regen 的三栏产物一次推送，Java 侧从 3 次 evaluate 降到 1 次。 */
+    window.__onCodeBatch = function (p) {
+        EDITED_TABS.forEach(function (tab) {
+            if (!p[tab]) return;
+            var blocks = p[tab].map(function (b) { return { label: b.label || '', code: b.code || '' }; });
+            applyCodeBlocks(tab, blocks);
+        });
     };
 
     /**
@@ -383,7 +412,8 @@
             for (var i = 0; i < data.blocks.length; i++) {
                 if (data.blocks[i].label === want) {
                     data.current = i;
-                    renderCodeArea(tab);
+                    // O4：后台 tab 只改选中块，真正渲染留到 activateTab，避免一次 focus 连续刷三栏。
+                    if (tab === activeTab) renderCodeArea(tab);
                     return;
                 }
             }
@@ -415,26 +445,10 @@
      * 便于「点了没反应」时一眼看出是通道问题还是业务问题。
      */
     function send() {
-        var args = Array.prototype.slice.call(arguments);
-        if (typeof window.__codegenCmd !== 'function') {
-            // 桥未就绪（窗口已可见但脚本尚未跑到这里，或换页瞬间）：把命令排队，桥就绪后自动补发一次，
-            // 避免用户这一下点击被直接丢弃而以为「没反应」。
-            if (typeof window.__setStatus === 'function') window.__setStatus('bridge not ready (queued)');
-            if (window.console && console.error) console.error('__codegenCmd not ready, command queued: ' + args[0]);
-            var queued = args;
-            var tries = 0;
-            var q = setInterval(function () {
-                if (typeof window.__codegenCmd === 'function') {
-                    clearInterval(q);
-                    window.__codegenCmd.apply(null, queued);
-                } else if (++tries > 300) { // 60s 仍不行则放弃，避免无限轮询
-                    clearInterval(q);
-                }
-            }, 200);
-            return;
-        }
+        // N-22：__codegenCmd 在本 IIFE 顶部即定义，"桥未就绪排队"分支不可达；
+        // 真有注入失败时由 Java 侧状态推送显示，不再给每条命令起一个 200ms 轮询器。
         try {
-            window.__codegenCmd.apply(null, args);
+            window.__codegenCmd.apply(null, Array.prototype.slice.call(arguments));
         } catch (e) {
             if (typeof window.__setStatus === 'function') window.__setStatus('command failed: ' + (e && e.message));
         }
@@ -450,42 +464,25 @@
     document.getElementById('btn-end-session').onclick = function () { send('endSession'); };
     // 产物出口：Java 侧把最近一次定稿的三栏写成 .java 文件，并把绝对路径回显到状态条。
     document.getElementById('btn-export').onclick = function () { send('export'); };
-    // 录制期 dialog 策略（整场生效）：accept 录确认分支、dismiss 录取消分支。
-    // 默认 accept（业务主流程是「确认」）；Playwright 官方录制器默认 dismiss，此处是产品选择。
-    document.getElementById('sel-dialog-policy').onchange = function () {
-        send('dialogPolicy', this.value);
-    };
+    // P2-04：按弹窗类型分别录制动作，一条用例可同时覆盖 confirm 取消 / alert 确认。
+    // beforeunload 由 Java 侧恒定 accept（放行导航），不在 UI 暴露。
+    function sendDialogPolicies() {
+        send('dialogPolicy', ['alert', 'confirm', 'prompt'].map(function (type) {
+            return type + '=' + document.getElementById('sel-dialog-' + type).value;
+        }).join(','));
+    }
+    ['alert', 'confirm', 'prompt'].forEach(function (type) {
+        document.getElementById('sel-dialog-' + type).onchange = sendDialogPolicies;
+    });
+    sendDialogPolicies();   // 初始默认值同步给 Java（与旧 session 默认 accept 等价）
     document.getElementById('btn-group').onclick = function () {
         var ids = checkedIds();
         if (ids.length < 2) { window.alert('请至少勾选 2 个元素，再「标记为一组」。'); return; }
         send.apply(null, ['group'].concat(ids));
     };
 
-    /**
-     * 桥（Java 侧 exposeBinding 注入的 __codegenCmd）可能比面板窗口晚就绪：
-     * 窗口一出现就能点，若此刻桥未建立，点击会静默丢失。这里先显示「等待通道」，
-     * 一旦可用即恢复 ready，避免"点了没反应"却看不出原因。
-     */
-    function watchBridge() {
-        if (typeof window.__codegenCmd === 'function') return;
-        if (typeof window.__setStatus === 'function') window.__setStatus('waiting for bridge');
-        var ticks = 0;
-        var timer = setInterval(function () {
-            if (typeof window.__codegenCmd === 'function') {
-                clearInterval(timer);
-                // 只在仍停留在「等待」态时复位，避免覆盖 Java 侧已经推送的 inspecting/stopped 等状态。
-                // 注意要比较原始状态值：徽标文字已本地化为中文，不能用 textContent 反查。
-                if (lastRawStatus === 'waiting for bridge'
-                        && typeof window.__setStatus === 'function') {
-                    window.__setStatus('ready');
-                }
-            } else if (++ticks > 300) { // 60s 后放弃提示，避免无限轮询
-                clearInterval(timer);
-            }
-        }, 200);
-    }
-
-    watchBridge();
+    // R5-23 / N-22：watchBridge() 与 send() 排队分支均已删除——脚本顶部自己定义 __codegenCmd，
+    // 桥异常由 Java 侧状态推送显示，不再靠客户端轮询补发。
     initTabs();
     bootMonaco();
 })();

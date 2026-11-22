@@ -52,6 +52,9 @@ public class SelectorStabilityTest {
         assertEquals("userName-input", SelectorStability.stableSuffix("a3f9c1d2-userName-input"));
         assertEquals("尾段随机 ⇒ 没有稳定后缀", "", SelectorStability.stableSuffix("mat-input-3"));
         assertEquals("submit-btn", SelectorStability.stableSuffix("a3f9c1d2-submit-btn"));
+        assertEquals("N-14：太短无区分度 ⇒ 无后缀", "", SelectorStability.stableSuffix("r1-a"));
+        assertEquals("N-14：整值稳定 ⇒ $= 等价 =，不产后缀",
+                "", SelectorStability.stableSuffix("userName-input"));
     }
 
     @Test

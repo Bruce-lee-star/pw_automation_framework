@@ -93,6 +93,8 @@ public final class CdpFrameLocator {
      */
     public ElementRef findBySelector(String cssSelector, List<String> shadowHosts) {
         if (cssSelector == null || cssSelector.isBlank()) return null;
+        // N-02：每次拾取前强制刷新帧树，动态插入/导航后的 iframe 才不会被旧缓存永久漏掉。
+        invalidateTree();
         List<String> hosts = shadowHosts == null ? List.of() : shadowHosts;
         for (String host : hosts) {
             if (host == null || host.isBlank()) {
@@ -115,9 +117,8 @@ public final class CdpFrameLocator {
             // 最典型成因：会话期间导航过（logon → 新页 → 回 logon），缓存里的 frame 树与执行上下文整体过期。
             // 必须清缓存重建再扫一次——否则「导航后的第一次拾取」必然失败，用户看到的就是"点了没反应"
             // （旧实现只在下一次 tree() 调用才重建，本次循环用的是旧 frameId，必然全军覆没）。
-            log.info("[codegen][cdp] all {} frame(s) degraded for '{}' - frame tree likely stale after navigation, "
-                    + "rebuilding and retrying once", t.frameIds.size(), cssSelector);
-            invalidateTree();
+            log.info("[codegen][cdp] all {} frame(s) degraded for '{}' - frame tree was refreshed at pick entry, "
+                    + "retrying once without another rebuild", t.frameIds.size(), cssSelector);
             FrameTree fresh = tree();
             if (fresh != null && !fresh.frameIds.isEmpty()) {
                 ScanResult retry = scanAllFrames(fresh, cssSelector, hosts);
@@ -153,6 +154,7 @@ public final class CdpFrameLocator {
      */
     public ElementRef findBySelector(String cssSelector, List<String> shadowHosts, List<Integer> framePath) {
         if (cssSelector == null || cssSelector.isBlank()) return null;
+        invalidateTree(); // N-02：framePath 按当前树解析，旧树会把新 iframe 解析成旧帧或失败。
         List<String> hosts = shadowHosts == null ? List.of() : shadowHosts;
         for (String host : hosts) {
             if (host == null || host.isBlank()) {
@@ -291,9 +293,13 @@ public final class CdpFrameLocator {
      * <p>执行上下文与文档同寿命：帧树过期通常意味着文档也换了，隔离世界 contextId 全部作废。
      * 若只清帧树不清上下文，重建后的探测仍会拿旧 contextId 求值，继续失败。
      */
-    private void invalidateTree() {
+    void invalidateTree() {
         cachedTree = null;
-        contextByFrame.clear();
+        // N-12：导航后旧 DOM 文档表作废；不复位 documentPrimed 时 ensureDocument() 会直接短路，
+        // describeBackendNodeId 的自愈路径拿不到新文档，第二次拾取仍失败。
+        // 注意：contextByFrame 不能清——隔离世界按 frameId 建一次即可（CDP 自行处理导航失效），
+        // 清掉会让每次拾取都多一次 Page.createIsolatedWorld 往返。
+        documentPrimed = false;
     }
 
     /** 缓存的 frame 树快照：主 frameId + 父子映射 + 文档顺序的 frameId 列表（主 frame 在最前）。 */
@@ -396,7 +402,7 @@ public final class CdpFrameLocator {
             + "  var sel = sels[j];"
             + "  try {"
             + "    if (sel.indexOf('xpath=') === 0) {"
-            + "      var r = document.evaluate(sel.substring(6), document, null, 7, null);"
+            + "      var r = document.evaluate(sel.substring(6), root, null, 7, null);"
             + "      out.push(r.snapshotLength);"
             + "    } else {"
             + "      out.push(root.querySelectorAll(sel).length);"

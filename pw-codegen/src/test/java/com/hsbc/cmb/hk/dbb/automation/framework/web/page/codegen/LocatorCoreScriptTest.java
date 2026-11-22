@@ -54,6 +54,31 @@ public class LocatorCoreScriptTest {
         assertEquals("核心函数不得重复注入", 1, count(js, "function roleOf("));
     }
 
+    /** P1-06：滚动首帧基准与容器选择器必须都在注入脚本里。 */
+    @Test
+    public void scrollRecorderHandlesFirstFrameAndContainers() {
+        String js = LocatorCoreScript.inject();
+        assertTrue("首帧必须以 0 为基准，而不是 lastY || scrollY",
+                js.contains("__scrollLastPos.get(el) || { x: 0, y: 0 }"));
+        assertTrue("必须按 ev.target 区分 window/容器滚动",
+                js.contains("var isWindow = !ev.target || ev.target === document"));
+        assertTrue("容器滚动必须回传选择器", js.contains("selector: __scrollAcc.selector"));
+        assertFalse("旧的丢首帧写法必须移除", js.contains("__scrollAcc.lastY || window.scrollY"));
+    }
+
+    /** P1-11：非输入元素上的空格与单字母按键必须能录到；输入框仍由 input 承载。 */
+    @Test
+    public void keyboardRecorderCoversSpaceAndLettersOutsideInputs() {
+        String js = LocatorCoreScript.inject();
+        assertTrue("单字母必须纳入非输入元素按键白名单",
+                js.contains("/^[0-9a-zA-Z]$/.test(ev.key)"));
+        assertTrue("空格键必须映射为 Playwright 的 Space",
+                js.contains("ev.key === ' '"));
+        assertTrue(js.contains("(ev.key === ' ') ? 'Space' : ev.key"));
+        assertFalse("输入框仍由 input 承载，不应 duplicative 上报",
+                js.contains("if (isInput) key = ev.key;"));
+    }
+
     /** 核心只保留一份：两端产物都必须包含同一个「判据函数」的实现，不允许任一侧私自另存。 */
     @Test
     public void bothSidesShareTheSameCore() {

@@ -6,8 +6,10 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Step 类（Tab2）产物契约：与 Page 同源的字段名、按 role 派生的动作动词、模板渲染，
@@ -89,7 +91,7 @@ public class StepClassGeneratorTest {
         Assert.assertTrue(out.contains("loginPage.usernameInput.fill(\"\");"));
         Assert.assertTrue(out.contains("loginPage.rememberMeCheckbox.check();"));
         // 占位值必须显式留 TODO，不能静默提交空值
-        Assert.assertTrue(out.contains("TODO(review): replace the empty placeholder with the real input value"));
+        Assert.assertTrue(out.contains("[REVIEW]: replace the empty placeholder with the real input value"));
     }
 
     /** 一组元素（PageElementList）在 Step 里取 {@code get(0)} 单项，保证产物可编译。 */
@@ -121,15 +123,80 @@ public class StepClassGeneratorTest {
         Assert.assertTrue(dismiss.contains("loginPage.dismissAlert(() -> loginPage.cancelBtn.click());"));
     }
 
-    /** P0-2 退化路径：找不到触发动作时独立成行，但必须打 TODO 提示人工补武装时机。 */
+    /** P1-02 退化路径：无触发元素不产出裸调用，改为可编译的 BLOCKER。 */
     @Test
-    public void dialogWithoutTriggerEmitsTodo() {
+    public void dialogWithoutTriggerEmitsBlockerInsteadOfBareCall() {
         String out = StepClassGenerator.generateSessions(TARGET, List.of(
                 new MultiPageCodegen.SessionUnit(1, TARGET, List.of(TARGET), List.of(
                         MultiPageCodegen.SessionAction.dialog(TARGET, true)),
                         List.of())));
-        Assert.assertTrue(out.contains("loginPage.acceptAlert();"));
-        Assert.assertTrue("无触发动作必须提示: " + out, out.contains("dialog not bound to a recorded trigger"));
+        Assert.assertFalse("不得生成一次性 yet 无触发的 acceptAlert(): " + out,
+                out.contains("acceptAlert();"));
+        Assert.assertTrue("无触发动作必须打 BLOCKER: " + out,
+                out.contains("[BLOCKER] dialog not bound to a recorded trigger"));
+        Assert.assertTrue("BLOCKER 必须可编译: " + out,
+                out.contains("throw new IllegalStateException(\"[BLOCKER] dialog trigger was not captured"));
+    }
+
+    /** P1-02：无参 waitForDownload() 在 Playwright 1.62 / BasePage 均不存在，产物不得编译失败。 */
+    @Test
+    public void downloadWithoutTriggerEmitsBlockerInsteadOfUncompilableCall() {
+        String out = StepClassGenerator.generateSessions(TARGET, List.of(
+                new MultiPageCodegen.SessionUnit(1, TARGET, List.of(TARGET), List.of(
+                        MultiPageCodegen.SessionAction.download(TARGET, null)),
+                        List.of())));
+        Assert.assertFalse("不得生成无参 waitForDownload(): " + out,
+                out.contains("waitForDownload();"));
+        Assert.assertTrue("无触发下载必须打 BLOCKER: " + out,
+                out.contains("[BLOCKER] download not bound to a recorded trigger"));
+        Assert.assertTrue("BLOCKER 必须可编译: " + out,
+                out.contains("throw new IllegalStateException(\"[BLOCKER] download trigger was not captured"));
+    }
+
+    /** R5-02：同一步内两次下载必须有独立变量名，且都真正 saveAs 落盘。 */
+    @Test
+    public void multipleDownloadsUseUniqueVariablesAndSaveAs() {
+        String out = StepClassGenerator.generateSessions(TARGET, List.of(
+                new MultiPageCodegen.SessionUnit(1, TARGET, List.of(TARGET), List.of(
+                        MultiPageCodegen.SessionAction.downloadWithTrigger(TARGET, "exportBtn", "click()", "a.xlsx"),
+                        MultiPageCodegen.SessionAction.downloadWithTrigger(TARGET, "reportBtn", "click()", "b.xlsx")),
+                        List.of())));
+        Assert.assertTrue("第一个下载变量: " + out, out.contains("Download dl1 = "));
+        Assert.assertTrue("第二个下载变量: " + out, out.contains("Download dl2 = "));
+        Assert.assertFalse("不得重复声明 dl: " + out, out.contains("Download dl = "));
+        Assert.assertTrue("第一个文件落盘: " + out, out.contains("dl1.saveAs(\"a.xlsx\");"));
+        Assert.assertTrue("第二个文件落盘: " + out, out.contains("dl2.saveAs(\"b.xlsx\");"));
+    }
+
+    /** R5-03/R5-04：同一触发的 dialog 链 + download 只生成一份触发调用。 */
+    @Test
+    public void wrappersShareSingleTriggerInvocation() {
+        MultiPageCodegen.SessionAction click =
+                MultiPageCodegen.SessionAction.element(TARGET, "confirmBtn", "click()", null);
+        click.addWrapper(MultiPageCodegen.SessionAction.dialogWithTrigger(TARGET, true, "confirmBtn", "click()"));
+        click.addWrapper(MultiPageCodegen.SessionAction.dialogWithTrigger(TARGET, false, "confirmBtn", "click()"));
+        click.addWrapper(MultiPageCodegen.SessionAction.downloadWithTrigger(TARGET, "confirmBtn", "click()", "a.xlsx"));
+        String out = StepClassGenerator.generateSessions(TARGET, List.of(
+                new MultiPageCodegen.SessionUnit(1, TARGET, List.of(TARGET), List.of(click), List.of())));
+        Assert.assertEquals("触发只能调用一次", 1, countOccurrences(out, "loginPage.confirmBtn.click()"));
+        Assert.assertTrue("dialog 监听必须嵌套",
+                out.contains("waitForDownload(() -> loginPage.acceptAlert(() -> loginPage.dismissAlert("));
+        Assert.assertTrue("download 仍在最外层并落盘: " + out, out.contains("dl1.saveAs(\"a.xlsx\");"));
+        Assert.assertTrue("包装下载也要引入 Download import",
+                out.contains("import com.microsoft.playwright.Download;"));
+    }
+
+    /** P1-06：容器滚动不能伪装成 window 滚动，产物必须留 REVIEW 提示改用 locator.evaluate。 */
+    @Test
+    public void containerScrollEmitsReviewHint() {
+        String out = StepClassGenerator.generateSessions(TARGET, List.of(
+                new MultiPageCodegen.SessionUnit(1, TARGET, List.of(TARGET), List.of(
+                        MultiPageCodegen.SessionAction.scroll(TARGET, 0, 320, "#grid .body")),
+                        List.of())));
+        Assert.assertTrue(out.contains("loginPage.scrollBy(0, 320);"));
+        Assert.assertTrue("容器滚动必须提示人工改写: " + out,
+                out.contains("[REVIEW] scroll happened inside container #grid .body"));
+        Assert.assertTrue(out.contains("locator.evaluate(...)"));
     }
 
     /** P0-3：新标签与旧标签同 Page 类（toTarget == target）也必须 switchToPage，否则 newPageN 悬空、后续打在旧页。 */
@@ -282,6 +349,16 @@ public class StepClassGeneratorTest {
         String out = stepClass(List.of(e));
 
         Assert.assertTrue(out.contains("loginPage.rememberMeCheckbox.check();"));
+    }
+
+    @Test
+    public void downloadNamesAreSanitisedAndUnique() {
+        Set<String> used = new LinkedHashSet<>();
+
+        Assert.assertEquals("report.pdf", StepClassGenerator.downloadName("../../report.pdf", "dl1", used));
+        Assert.assertEquals("quote.pdf", StepClassGenerator.downloadName("C:\\tmp\\quote.pdf", "dl2", used));
+        Assert.assertEquals("report-2.pdf", StepClassGenerator.downloadName("report.pdf", "dl3", used));
+        Assert.assertEquals("download-dl4.bin", StepClassGenerator.downloadName("", "dl4", used));
     }
 
     private static CodegenEntry withChecked(String role, String name, String css, boolean checked) {

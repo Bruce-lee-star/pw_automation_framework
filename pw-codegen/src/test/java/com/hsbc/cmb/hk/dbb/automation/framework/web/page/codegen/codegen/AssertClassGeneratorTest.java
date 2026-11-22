@@ -192,6 +192,20 @@ public class AssertClassGeneratorTest {
                 out.contains("assertThat(loginPage.provinceSelect.getValue(), is(\"HK\"));"));
     }
 
+    /** N-15：contenteditable div 虽是 role=textbox，但没有 value 属性，不能生成 getValue()。 */
+    @Test
+    public void contentEditableDivUsesVisibilityNotGetValue() {
+        CodegenEntry editable = new CodegenEntry("textbox|Editor#0", "textbox", "Editor", "ROLE", 100,
+                "role=textbox[name=\"Editor\"]", "#editor", null, 0,
+                List.of(), List.of(), 1, "div");
+        String out = assertClass(List.of(editable), new String[]{}, Map.of("textbox|Editor#0", "typed"));
+
+        Assert.assertFalse("div textbox 没有 value，断言不得生成 getValue():\n" + out,
+                out.contains("editorInput.getValue()"));
+        Assert.assertTrue("无 value 语义应退化为文本断言，不能读 value:\n" + out,
+                out.contains("editorInput.getText()"));
+    }
+
     /** 没有录制到输入值时，不得编造期望值：退化为可见性断言并标 TODO。 */
     @Test
     public void valueRoleWithoutRecordedValueFallsBackToVisibility() {

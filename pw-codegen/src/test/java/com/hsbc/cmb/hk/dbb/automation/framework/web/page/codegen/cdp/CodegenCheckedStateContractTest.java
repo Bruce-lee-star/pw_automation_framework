@@ -6,6 +6,7 @@ import org.junit.Test;
 
 import java.lang.reflect.Field;
 
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -39,6 +40,25 @@ public class CodegenCheckedStateContractTest {
         assertTrue("CDP 抽取函数必须读取 aria-checked", js.contains("aria-checked"));
         assertTrue("CDP factsOf 必须改用 checkedStateOf",
                 js.contains("checked: checkedStateOf(x)"));
+    }
+
+    @Test
+    public void sameElementCacheRefreshesMutableState() {
+        String js = LocatorCoreScript.inject();
+        assertTrue("缓存命中必须回读 checked", js.contains("_lastInfo.checked = checkedStateOf(picked);"));
+        assertTrue("缓存命中必须回读 selected", js.contains("_lastInfo.selected = !!(picked.selected);"));
+        assertTrue("缓存命中必须回读 disabled", js.contains("_lastInfo.disabled = !!(picked.disabled);"));
+        assertTrue("必须从 pickTarget(node) 读状态，label 转发时不能读 node",
+                js.contains("var picked = pickTarget(node);"));
+    }
+
+    @Test
+    public void pagehideDoesNotDirectlyEmitReload() {
+        String js = LocatorCoreScript.inject();
+        assertTrue("pagehide 只写标记", js.contains("sessionStorage.setItem(RELOAD_MARK"));
+        assertTrue("只有 Navigation Timing 确认 reload 才补报", js.contains("navType === 'reload'"));
+        assertFalse("不得再无条件上报 reload",
+                js.contains("{ type: 'reload', url: eventUrlOf() }"));
     }
 
 }

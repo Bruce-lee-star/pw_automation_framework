@@ -74,21 +74,6 @@ public interface LocatorCounter {
     }
 
     /**
-     * 返回按<b>可见文本</b>匹配的元素个数（{@code getByText(text, exact=true)}），
-     * 用于校验「文本语义定位」是否唯一。
-     *
-     * <p>这是生成 {@code @RoleElement(key=...)}（role 缺省、纯文本策略）的唯一依据：
-     * 文本定位不做唯一性校验的话，一句通用文案（"Continue"/"Submit"）会同时命中多个元素，
-     * 运行期 strict mode 直接失败。故只有 {@code == 1} 才允许生成 key-only 定位器。
-     *
-     * <p>默认返回 {@code -1}（<b>不可判定</b>）：纯 CSS 桩实现无需改动，且调用方只信 {@code == 1}，
-     * "不可判定"不会被误当成唯一。
-     */
-    default int countByText(String text) {
-        return -1;
-    }
-
-    /**
      * 返回<b>绑定了 frame / shadow 作用域</b>的计数视图。
      *
      * <p>作用域必须与元素实际所在的文档一致：页级定位器对 iframe 内元素恒 0 命中，若直接沿用
@@ -111,5 +96,12 @@ public interface LocatorCounter {
      */
     default void prefetch(Collection<String> selectors) {
         // 默认不预热：逐次 count 的语义不受影响
+    }
+
+    /**
+     * 文档切换/刷新后清空计数缓存（R5-18）。默认空实现，桩无需处理。
+     */
+    default void clearCache() {
+        // 无缓存的实现无需处理
     }
 }

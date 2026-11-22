@@ -5,8 +5,6 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.time.DateTimeException;
 import java.time.ZoneId;
 import java.nio.file.Path;
@@ -135,9 +133,12 @@ public final class PwReportsConfig {
      * <p>推导规则：Jenkins 通过 {@code publishHTML}（HTML Publisher）把报告发布到
      * {@code BUILD_URL/<reportName>/}；{@code reportName} 取自配置项
      * {@code jenkins.publish.html.report.name}（环境变量 {@code JENKINS_PUBLISH_HTML_REPORT_NAME}），
-     * 默认 {@code Test Report}（URL 段编码为 {@code Test%20Report}），故基准为
-     * {@code https://jenkins.example/job/regression/123/Test%20Report/}。
-     * 该键专指 Jenkins publishHTML 的 reportName，与页面标题 {@code project.report.name} 相互独立。</p>
+     * 默认 {@code Test Report}。HTML Publisher 对 reportName 中的空格采用自己的转义规则
+     * ——下划线 + 字符的十六进制 ASCII 码，空格即 {@code _20}（对应插件的 {@code escapeUnderscores} 行为），
+     * 故 URL 段为 {@code Test_20Report}，基准为
+     * {@code https://jenkins.example/job/regression/123/Test_20Report/}。
+     * 注意：这里<b>不能</b>用 URL 标准的 {@code %20}——那会指向不存在的路径，导致
+     * {@code <base href>} 下的 CSS / JS / 截图全部 404（报告整页无样式）。</p>
      *
      * <p>非空时，渲染器会在每个 HTML 页 {@code <head>} 注入 {@code <base href>}，使页内相对链接
      * （index.html / feature-*.html / 用例页 / 截图）解析为绝对地址；值被规范化成以 {@code /} 结尾。</p>
@@ -162,9 +163,32 @@ public final class PwReportsConfig {
         return base + encodeSegment(reportName) + "/";
     }
 
-    /** URL 路径段编码：空格编码为 {@code %20}（Jenkins publishHTML 的 reportName 段）。 */
+    /**
+     * Jenkins HTML Publisher 的 reportName 路径段转义：空格 → {@code _20}。
+     *
+     * <p>HTML Publisher 不是按 URL 标准把空格编码成 {@code %20}，而是把特殊字符替换为
+     * {@code _<hex>}（hex 为字符 ASCII 码的大写十六进制），空格 0x20 即 {@code _20}；构建日志里
+     * 形如 {@code [htmlpublisher] Archiving ... to Test_20Report}。若沿用 {@code %20}，{@code <base href>}
+     * 会锚定到错误路径，页面内所有相对资源（CSS / JS / 截图 / 子页）404 —— 报告整页无样式。
+     *
+     * <p>reportName 通常为含空格的普通英文名（Test Report）；此处仅把空格转成 {@code _20}，
+     * 其余字符原样保留（下划线自身是否再转义取决于插件的 {@code escapeUnderscores} 配置，
+     * 在此不重复处理以免双重编码）。
+     */
     private static String encodeSegment(String value) {
-        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == ' ') {
+                sb.append("_20");
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     private static String firstNonBlank(String... values) {

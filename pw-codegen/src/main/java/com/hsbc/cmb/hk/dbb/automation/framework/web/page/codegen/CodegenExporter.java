@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.CodegenMarkers;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.MultiPageCodegen;
 
 import java.io.IOException;
@@ -55,10 +56,14 @@ final class CodegenExporter {
             // 类名是合法 Java 标识符（可含 Unicode 字母），不含路径分隔符，直接用作文件名是安全的。
             String className = publicClassName(b.code);
             String base = (className != null && !className.isBlank()) ? className : sanitize(b.label);
-            String name = uniqueName(base, used);
             Path pkgDir = packageDir(dir, b.code);
             Files.createDirectories(pkgDir);
-            Files.writeString(pkgDir.resolve(name + ".java"), b.code, StandardCharsets.UTF_8);
+            String name = uniqueName(base, used, pkgDir);
+            // R5-20：文件名若因重名变成 Foo_2.java，源码里的 public class 必须同步改成 Foo_2，
+            // 否则拷进工程类名与文件名不一致，整包编译失败。
+            String code = (className != null && !className.equals(name))
+                    ? renamePublicClass(b.code, className, name) : b.code;
+            Files.writeString(pkgDir.resolve(name + ".java"), code, StandardCharsets.UTF_8);
             written++;
         }
         if (written == 0) throw new IllegalStateException("generated code is empty - nothing to export");
@@ -132,10 +137,41 @@ final class CodegenExporter {
                 ? cleaned.substring(0, cleaned.length() - 5) : cleaned;
     }
 
-    private static String uniqueName(String base, Set<String> used) {
+    private static String uniqueName(String base, Set<String> used, Path pkgDir) {
         String candidate = base;
         int n = 2;
-        while (!used.add(candidate)) candidate = base + "_" + n++;
+        // N-07：同批重名仍要让位；磁盘上已有的「本工具生成」文件允许覆盖更新，
+        // 但无 GENERATED_MARKER 的用户文件绝不动（首行标记即冲突判据）。
+        while (used.contains(candidate) || !canOverwrite(pkgDir.resolve(candidate + ".java"))) {
+            candidate = base + "_" + n++;
+        }
+        used.add(candidate);
         return candidate;
+    }
+
+    private static boolean canOverwrite(Path file) {
+        if (!Files.exists(file)) return true;
+        try (var lines = Files.lines(file, StandardCharsets.UTF_8)) {
+            return lines.limit(10).anyMatch(line -> line.contains(CodegenMarkers.GENERATED_MARKER));
+        } catch (IOException e) {
+            return false; // 读不了就当作用户文件，保守让位
+        }
+    }
+
+    /** 把首个 public class/interface/enum 声明的类名改成新文件名（保持 Java 标识符边界）。 */
+    private static String renamePublicClass(String code, String oldName, String newName) {
+        if (code == null || oldName == null || newName == null) return code;
+        for (String kw : new String[]{"public class ", "public interface ", "public enum "}) {
+            String decl = kw + oldName;
+            int idx = code.indexOf(decl);
+            while (idx >= 0) {
+                int after = idx + decl.length();
+                if (after >= code.length() || !Character.isJavaIdentifierPart(code.charAt(after))) {
+                    return code.substring(0, idx + kw.length()) + newName + code.substring(after);
+                }
+                idx = code.indexOf(decl, idx + 1);
+            }
+        }
+        return code;
     }
 }

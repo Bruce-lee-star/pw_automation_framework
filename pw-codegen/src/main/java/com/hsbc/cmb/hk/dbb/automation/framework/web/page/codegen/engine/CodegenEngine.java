@@ -82,12 +82,17 @@ public final class CodegenEngine {
         }
     }
 
-    /** 优雅停：先置 stopped（拒绝新任务），再 drain 在途任务，超时强杀。 */
+    /**
+     * 优雅停：先置 stopped（拒绝新任务），再 drain 在途任务，超时强杀。
+     *
+     * <p>N-19：原 500ms 会在复杂页面 regen 中段把任务掐断，产物可能停在半装配状态。
+     * 恢复 2s 预算：Stop / 关窗时先 drain 当前 REGEN，再关队列；新任务仍由 stopped 立即拒绝。</p>
+     */
     public void shutdownGracefully() {
         stopped = true;
         executor.shutdown();
         try {
-            if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+            if (!executor.awaitTermination(2, TimeUnit.SECONDS)) {
                 executor.shutdownNow();
             }
         } catch (InterruptedException ie) {

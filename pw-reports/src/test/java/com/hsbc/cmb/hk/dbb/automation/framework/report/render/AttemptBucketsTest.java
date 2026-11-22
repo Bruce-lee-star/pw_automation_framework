@@ -1,0 +1,243 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
+
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** 每轮成败分布（index Rerun rounds 柱状图）：精确历史优先 + 旧 JSON 回退口径。 */
+class AttemptBucketsTest {
+
+    @Test
+    @DisplayName("精确历史：按 attemptHistory 逐轮统计成功/失败")
+    void usesExactAttemptHistory() {
+        TestOutcome a = outcome(2);
+        a.setAttemptHistory(List.of(
+                rec(1, TestResult.FAILURE),
+                rec(2, TestResult.SUCCESS)));
+        TestOutcome b = outcome(3);
+        b.setAttemptHistory(List.of(
+                rec(1, TestResult.FAILURE),
+                rec(2, TestResult.FAILURE),
+                rec(3, TestResult.SUCCESS)));
+        TestOutcome c = outcome(1); // 首轮通过、未重跑
+        c.setAttemptHistory(List.of(rec(1, TestResult.SUCCESS)));
+
+        List<Map<String, Object>> buckets = ReportView.attemptBuckets(List.of(a, b, c));
+
+        assertThat(buckets).hasSize(3);
+        // Round1：a失败 b失败 c通过 => 1 pass / 2 fail
+        assertThat(buckets.get(0)).containsEntry("attempt", 1).containsEntry("pass", 1).containsEntry("fail", 2);
+        // Round2：a通过 b失败（c 未参与）=> 1 pass / 1 fail
+        assertThat(buckets.get(1)).containsEntry("attempt", 2).containsEntry("pass", 1).containsEntry("fail", 1);
+        // Round3：b通过 => 1 pass / 0 fail
+        assertThat(buckets.get(2)).containsEntry("attempt", 3).containsEntry("pass", 1).containsEntry("fail", 0);
+    }
+
+    @Test
+    @DisplayName("旧 JSON 无 attemptHistory：按 rerun 语义回退（前 N-1 轮失败，末轮当前结果）")
+    void fallsBackForLegacyOutcomeWithoutHistory() {
+        TestOutcome a = new TestOutcome();
+        a.setAttempt(2);
+        a.setResult(TestResult.SUCCESS); // 首轮失败 → 重跑通过
+
+        List<Map<String, Object>> buckets = ReportView.attemptBuckets(List.of(a));
+
+        assertThat(buckets).hasSize(2);
+        assertThat(buckets.get(0)).containsEntry("pass", 0).containsEntry("fail", 1);
+        assertThat(buckets.get(1)).containsEntry("pass", 1).containsEntry("fail", 0);
+    }
+
+    @Test
+    @DisplayName("无重跑时只有一轮，柱高按总人数归一")
+    void singleRoundWhenNoRerun() {
+        TestOutcome a = outcome(1);
+        a.setAttemptHistory(List.of(rec(1, TestResult.SUCCESS)));
+        TestOutcome b = outcome(1);
+        b.setAttemptHistory(List.of(rec(1, TestResult.FAILURE)));
+
+        List<Map<String, Object>> buckets = ReportView.attemptBuckets(List.of(a, b));
+
+        assertThat(buckets).hasSize(1);
+        assertThat(buckets.get(0))
+                .containsEntry("pass", 1)
+                .containsEntry("fail", 1)
+                .containsEntry("total", 2)
+                .containsEntry("passPct", 50.0)
+                .containsEntry("failPct", 50.0);
+    }
+
+    @Test
+    @DisplayName("每轮累加该轮所有用例的 duration，输出人读运行时间")
+    void sumsDurationPerRound() {
+        AttemptRecord r1 = new AttemptRecord();
+        r1.setAttempt(1);
+        r1.setResult(TestResult.FAILURE.name());
+        r1.setDuration(5_000);
+        AttemptRecord r2 = new AttemptRecord();
+        r2.setAttempt(2);
+        r2.setResult(TestResult.SUCCESS.name());
+        r2.setDuration(12_000);
+        TestOutcome a = outcome(2);
+        a.setAttemptHistory(List.of(r1, r2));
+
+        AttemptRecord r1b = new AttemptRecord();
+        r1b.setAttempt(1);
+        r1b.setResult(TestResult.FAILURE.name());
+        r1b.setDuration(3_000);
+        TestOutcome b = outcome(1);
+        b.setAttemptHistory(List.of(r1b));
+
+        List<Map<String, Object>> buckets = ReportView.attemptBuckets(List.of(a, b));
+
+        // Round1: 5s + 3s = 8s（2 cases → avg 4s）；Round2: 12s（1 case → avg 12s）
+        assertThat(buckets.get(0)).containsEntry("durationMs", 8000L)
+                .containsEntry("durationText", "8s")
+                .containsEntry("avgMs", 4000L).containsEntry("avgText", "4s");
+        assertThat(buckets.get(1)).containsEntry("durationMs", 12000L)
+                .containsEntry("durationText", "12s")
+                .containsEntry("avgMs", 12000L).containsEntry("avgText", "12s");
+    }
+
+    @Test
+    @DisplayName("每轮桶带窗口：该轮最早 start → 最晚 end（无时间戳显示占位）")
+    void bucketsCarryRoundWindow() {
+        TestOutcome a = outcome(2);
+        a.setAttemptHistory(List.of(
+                timedRec(1, "2026-11-21T10:00:00+08:00", "2026-11-21T10:05:00+08:00"),
+                timedRec(2, "2026-11-21T10:20:00+08:00", "2026-11-21T10:31:00+08:00")));
+        TestOutcome b = outcome(2);
+        b.setAttemptHistory(List.of(
+                timedRec(1, "2026-11-21T10:01:00+08:00", "2026-11-21T10:04:00+08:00"),
+                timedRec(2, "2026-11-21T10:25:00+08:00", "2026-11-21T10:30:00+08:00")));
+
+        List<Map<String, Object>> buckets = ReportView.attemptBuckets(List.of(a, b));
+
+        assertThat(buckets.get(0).get("startText")).isNotEqualTo("—");
+        assertThat(buckets.get(0).get("endText")).isNotEqualTo("—");
+        assertThat(buckets.get(0).get("windowText").toString()).contains("→");
+        assertThat(buckets.get(1).get("windowText").toString()).contains("→");
+        // 窗口必须带年月日（2026-11-21 用户反馈），否则跨天重跑看不出日期
+        assertThat(buckets.get(0).get("windowText").toString())
+                .containsPattern("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}");
+        // 右列取窗口墙钟：R1=10:00→10:05=5m；R2=10:20→10:31=11m（不是 case duration 平均值）
+        assertThat(buckets.get(0)).containsEntry("wallMs", 300000L).containsEntry("wallText", "5m 0s");
+        assertThat(buckets.get(1)).containsEntry("wallMs", 660000L).containsEntry("wallText", "11m 0s");
+        // 旧测试数据无时间戳时仍可渲染，不抛异常
+        assertThat(ReportView.attemptBuckets(List.of(outcome(1))).get(0).get("windowText")).isEqualTo("—");
+    }
+
+    @Test
+    @DisplayName("耗时分布自适应秒级分桶：21 个 <1m 的 case 不再全挤在一根柱子里")
+    void durationBucketsAdaptToSubMinuteData() {
+        TestOutcome a = outcome(1);
+        a.setDuration(3_000L);
+        TestOutcome b = outcome(1);
+        b.setDuration(12_000L);
+        TestOutcome c = outcome(1);
+        c.setDuration(35_000L);
+
+        List<Map<String, Object>> buckets = ReportView.durationBuckets(List.of(a, b, c));
+
+        assertThat(buckets.get(0)).containsEntry("label", "<5s").containsEntry("count", 1);
+        assertThat(buckets.get(2)).containsEntry("label", "10-20s").containsEntry("count", 1);
+        assertThat(buckets.get(3)).containsEntry("label", "20-40s").containsEntry("count", 1);
+    }
+
+    @Test
+    @DisplayName("Rerun 横轴默认 1–10：10 个 case 刻度，百分比定位到 track")
+    void attemptAxisDefaultsToOneToTen() {
+        assertThat(ReportView.attemptAxisStep(3)).isEqualTo(1);
+        assertThat(ReportView.attemptAxisMax(3)).isEqualTo(10);
+        assertThat(ReportView.attemptAxisTicks(3)).extracting("label")
+                .containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10");
+        assertThat(ReportView.attemptAxisTicks(3).get(0)).containsEntry("pct", 10.0);
+        assertThat(ReportView.attemptAxisTicks(3).get(9)).containsEntry("pct", 100.0);
+    }
+
+    @Test
+    @DisplayName("Rerun 横轴自适应：>10 按 5 间隔，>50 按 5 的倍数放大")
+    void attemptAxisScalesByFive() {
+        assertThat(ReportView.attemptAxisStep(11)).isEqualTo(5);
+        assertThat(ReportView.attemptAxisMax(11)).isEqualTo(11);
+        assertThat(ReportView.attemptAxisTicks(11)).extracting("label")
+                .containsExactly("5", "10", "11");
+
+        assertThat(ReportView.attemptAxisStep(51)).isEqualTo(10);
+        assertThat(ReportView.attemptAxisMax(51)).isEqualTo(51);
+        assertThat(ReportView.attemptAxisTicks(51)).extracting("label")
+                .containsExactly("10", "20", "30", "40", "50", "51");
+
+        // 101–150 每格 15 个 case（仍是 5 的倍数），末尾补实际最大值对齐条尾。
+        assertThat(ReportView.attemptAxisStep(120)).isEqualTo(15);
+        assertThat(ReportView.attemptAxisMax(120)).isEqualTo(120);
+        assertThat(ReportView.attemptAxisTicks(120)).extracting("label")
+                .containsExactly("15", "30", "45", "60", "75", "90", "105", "120");
+    }
+
+    @Test
+    @DisplayName("条宽严格按 case 数横轴缩放，而不是按本轮总量铺满")
+    void bucketWidthsFollowCaseAxis() {
+        TestOutcome pass = outcome(1);
+        pass.setResult(TestResult.SUCCESS);
+        List<Map<String, Object>> buckets = ReportView.attemptBuckets(
+                List.of(pass, outcome(1))); // 2 cases：1 pass / 1 fail，轴 0..10
+
+        assertThat(buckets.get(0))
+                .containsEntry("total", 2)
+                .containsEntry("axisMax", 10)
+                .containsEntry("passAxisPct", 10.0)
+                .containsEntry("failAxisPct", 10.0);
+    }
+
+    @Test
+    @DisplayName("21 cases 的 highest round 条尾落在刻度 21：18 pass + 3 fail = 100%")
+    void highestRoundEndsAtRealMaxTick() {
+        List<TestOutcome> outcomes = new ArrayList<>();
+        for (int i = 0; i < 18; i++) {
+            TestOutcome o = outcome(1);
+            o.setResult(TestResult.SUCCESS);
+            outcomes.add(o);
+        }
+        for (int i = 0; i < 3; i++) {
+            outcomes.add(outcome(1));
+        }
+
+        List<Map<String, Object>> buckets = ReportView.attemptBuckets(outcomes);
+
+        assertThat(buckets.get(0))
+                .containsEntry("total", 21)
+                .containsEntry("axisMax", 21)
+                .containsEntry("passAxisPct", 85.7)
+                .containsEntry("failAxisPct", 14.3);
+        assertThat(ReportView.attemptAxisTicks(21)).extracting("label")
+                .containsExactly("5", "10", "15", "20", "21");
+    }
+
+    private static AttemptRecord timedRec(int attempt, String start, String end) {
+        AttemptRecord r = rec(attempt, TestResult.FAILURE);
+        r.setStartTime(start);
+        r.setEndTime(end);
+        return r;
+    }
+
+    private static TestOutcome outcome(int attempt) {
+        TestOutcome o = new TestOutcome();
+        o.setAttempt(attempt);
+        return o;
+    }
+
+    private static AttemptRecord rec(int attempt, TestResult result) {
+        AttemptRecord r = new AttemptRecord();
+        r.setAttempt(attempt);
+        r.setResult(result.name());
+        return r;
+    }
+}

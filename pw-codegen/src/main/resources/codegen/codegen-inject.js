@@ -243,17 +243,27 @@
                 // 只取元素自身事实（factsOf）；不要用 getInfo —— 它还会额外算 6 层祖先链，
                 // 而录制只需要 self，白白让每次 click/input 多做一遍 DOM 遍历（大页面上表现为输入卡顿）。
                 // 同元素缓存：一个输入框连续输入（每个按键一次 input 事件）时，元素的静态结构
-                // （cssSelector / role / name / id …）不变，只有 value 在变；value 由事件顶层字段单独回传 Java，
-                // 故这里缓存 factsOf 结果、每次刷新 value 即可，省掉每个按键一整轮 DOM 遍历。
+                // （cssSelector / role / name / id …）不变；缓存的是这层结构快照，省掉每个按键一整轮 DOM 遍历。
+                // 2026-11-21 修复 P0-1：value 之外，checked / selected / disabled 也是可变状态，
+                // 必须从 pickTarget(node) 回读——label 转发 click 时 node 是 label、真实控件是 pickTarget(node)，
+                // 直接读 node.checked 会把状态永远读成 false，第二次 toggle 仍生成 check()。
                 var _lastInfoEl = null, _lastInfo = null;
                 function infoOf(node) {
                     try {
+                        var picked = pickTarget(node);
                         if (node === _lastInfoEl && _lastInfo) {
-                            _lastInfo.value = (typeof node.value === 'string') ? node.value : '';
+                            _lastInfo.value = (typeof picked.value === 'string') ? picked.value : '';
+                            _lastInfo.checked = checkedStateOf(picked);
+                            _lastInfo.selected = !!(picked.selected);
+                            _lastInfo.disabled = !!(picked.disabled);
                             return _lastInfo;
                         }
-                        var info = factsOf(pickTarget(node));
-                        if (info) { _lastInfoEl = node; _lastInfo = info; }
+                        var info = factsOf(picked);
+                        if (info) {
+                            info.selected = !!(picked.selected);
+                            info.disabled = !!(picked.disabled);
+                            _lastInfoEl = node; _lastInfo = info;
+                        }
                         return info;
                     } catch (e) { return null; }
                 }
@@ -341,6 +351,8 @@
                         }
                         // 诊断计数：Java 侧事件泵据此区分「DOM 事件没进来」与「事件进来了但 binding 没派发」。
                         window.__CODEGEN_CLICK_COUNT__ = (window.__CODEGEN_CLICK_COUNT__ || 0) + 1;
+                        // N-09：本次点击的 pickTarget/infoOf 共用一份选择器计数缓存，避免数百次全文档查询。
+                        try { __CODEGEN_CLEAR_COUNT_CACHE__(); } catch (e) { }
                         var resolved = null;
                         try { resolved = pickTarget(target); } catch (ignore) { resolved = null; }
                         // 只上报「事件目标 + 其事实（选择器 / XPath / frame 路径）」：拾取按选择器逐 frame 求值，
@@ -447,14 +459,14 @@
                     try {
                         if (isCodegenUi(ev.target)) return;   // 控制条内的按键不录制
                         var key = RECORDED_KEYS[ev.key] ? ev.key : null;
-                        // 数字 / 符号键（如 1、/）：在输入框里由 input 承载，避免重复；
-                        // 在按钮 / 容器等非输入元素上按下才是独立按键动作，正常上报（P1-16）。
-                        if (!key && (/^[0-9]$/.test(ev.key) || ev.key === '/')) {
+                        // 数字 / 符号 / 单字母 / 空格：在输入框里由 input 承载，避免重复；
+                        // 在按钮 / 容器等非输入元素上按下才是独立按键动作（P1-16 + P1-11）。
+                        if (!key && (/^[0-9a-zA-Z]$/.test(ev.key) || ev.key === '/' || ev.key === ' ')) {
                             var tag = ev.target && ev.target.tagName;
                             var editable = ev.target && (ev.target.isContentEditable === true
                                 || (ev.target.getAttribute && ev.target.getAttribute('contenteditable') === 'true'));
                             var isInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || editable;
-                            if (!isInput) key = ev.key;
+                            if (!isInput) key = (ev.key === ' ') ? 'Space' : ev.key;
                         }
                         if (!key) return;
                         var mods = [];
@@ -470,30 +482,59 @@
                 }, true);
 
                 // C04 滚动：累计位移，静默 200ms 后上报一次（滚动期间高频触发，不能每条都录）。
-                // 记录累计 dx/dy，产物用 mouse.wheel(dx,dy) 一次回放到位。
-                var __scrollAcc = { x: 0, y: 0, timer: null };
-                window.addEventListener('scroll', function () {
+                // P1-06：① 首帧用 0 作为基准，不能用 `lastY || scrollY`（那样首帧差值恒为 0）；
+                // ② scroll 不冒泡但捕获阶段能收到容器事件，按 ev.target 区分 window 与容器滚动，
+                //    并带上容器选择器，避免网格/下拉内部滚动被静默忽略。
+                var __scrollAcc = { x: 0, y: 0, timer: null, selector: '' };
+                var __scrollLastPos = new WeakMap();
+                window.addEventListener('scroll', function (ev) {
                     try {
                         if (isCodegenUi(document.activeElement)) return;
-                        __scrollAcc.x += (window.scrollX - (__scrollAcc.lastX || window.scrollX));
-                        __scrollAcc.y += (window.scrollY - (__scrollAcc.lastY || window.scrollY));
-                        __scrollAcc.lastX = window.scrollX;
-                        __scrollAcc.lastY = window.scrollY;
+                        var isWindow = !ev.target || ev.target === document || ev.target === window
+                            || ev.target === document.documentElement || ev.target === document.body;
+                        var el = isWindow ? (document.scrollingElement || document.documentElement) : ev.target;
+                        if (!el || el.nodeType !== 1) return;
+                        var x = isWindow ? (window.scrollX || 0) : (el.scrollLeft || 0);
+                        var y = isWindow ? (window.scrollY || 0) : (el.scrollTop || 0);
+                        var prev = __scrollLastPos.get(el) || { x: 0, y: 0 };
+                        __scrollAcc.x += Number.isFinite(x) ? (x - (Number.isFinite(prev.x) ? prev.x : 0)) : 0;
+                        __scrollAcc.y += Number.isFinite(y) ? (y - (Number.isFinite(prev.y) ? prev.y : 0)) : 0;
+                        __scrollLastPos.set(el, { x: x, y: y });
+                        __scrollAcc.selector = isWindow ? '' : (hoverSelectorOf(el) || '');
                         if (__scrollAcc.timer) clearTimeout(__scrollAcc.timer);
                         __scrollAcc.timer = setTimeout(function () {
                             if (__scrollAcc.x !== 0 || __scrollAcc.y !== 0) {
                                 window.__codegenEvent({ type: 'scroll',
-                                    dx: __scrollAcc.x, dy: __scrollAcc.y, url: eventUrlOf() });
-                                __scrollAcc.x = 0; __scrollAcc.y = 0;
+                                    dx: __scrollAcc.x, dy: __scrollAcc.y,
+                                    selector: __scrollAcc.selector, url: eventUrlOf() });
+                                __scrollAcc.x = 0; __scrollAcc.y = 0; __scrollAcc.selector = '';
                             }
                         }, 200);
                     } catch (e) {}
                 }, true);
 
-                // C05 刷新 / 关闭：pagehide 在刷新和关闭时都触发，用于产物生成 refresh()。
+                // C05 刷新 / 关闭：pagehide 在「刷新 / 点链接跳页 / 关标签」都会触发，
+                // 一律上报 reload 会让每次导航多一条 refresh()（P0-2；POST 页甚至会二次提交）。
+                // 这里改为两段式：pagehide 只写标记；新文档启动时，只有 URL 未变且 Navigation Timing
+                // 确认为 reload 才补报。跳页 URL 会变、关标签没有新文档，二者都不会产生 refresh()。
+                var RELOAD_MARK = '__codegen_pagehide_url__';
+                try {
+                    var navEntry = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
+                    var navType = navEntry ? navEntry.type
+                            : ((performance.navigation && performance.navigation.type === 1) ? 'reload' : '');
+                    var mark = sessionStorage.getItem(RELOAD_MARK);
+                    sessionStorage.removeItem(RELOAD_MARK);
+                    if (mark && navType === 'reload') {
+                        var parts = mark.split('\u0001');
+                        if (parts[0] === eventUrlOf() && (Date.now() - Number(parts[1] || 0)) < 5000) {
+                            window.__codegenEvent({ type: 'reload', url: eventUrlOf(), reason: 'reload-detected' });
+                        }
+                    }
+                } catch (e) {}
+
                 window.addEventListener('pagehide', function () {
                     try {
-                        window.__codegenEvent({ type: 'reload', url: eventUrlOf() });
+                        sessionStorage.setItem(RELOAD_MARK, eventUrlOf() + '\u0001' + Date.now());
                     } catch (e) {}
                 }, true);
 
@@ -613,6 +654,50 @@
     var hlCurrent = null;   // 当前已高亮的元素：同一元素重入 mouseover 直接跳过
     var hlPending = null;   // rAF 待刷新目标：合并同一帧内的多次 mouseover/scroll
     var hlRaf = 0;
+    // hoverAction 只由「停留计时器」发出：鼠标扫过 / 滚动重定位只刷新预览（type=hover），不再录出动作。
+    // 原先在 hlFlush 里同时发 hover + hoverAction，鼠标划过页面就会生成一串 hover()；
+    // 且 hlOnScroll→hlSchedule(hlCurrent) 能绕过 hlOnOver 的同元素守卫，重复上报同一元素。
+    // N-04/O-03：只读页面不应因为快速扫过就录 hover；≥1.5s 且无移动才算一次动作，
+    // 同一元素只上报一次，不同元素之间也保留 300ms 最小间隔。
+    var HL_HOVER_DWELL_MS = 1500;
+    var HL_HOVER_MIN_INTERVAL_MS = 300;
+    var hlHoverActionTimer = 0;
+    var hlArmedEl = null;
+    var hlArmedX = 0;
+    var hlArmedY = 0;
+    var lastHoverActionAt = 0;
+    var hlHoverSeen = (typeof WeakSet === 'function') ? new WeakSet() : null;
+
+    function hlCancelHoverAction() {
+        if (hlHoverActionTimer) { clearTimeout(hlHoverActionTimer); hlHoverActionTimer = 0; }
+        hlArmedEl = null;
+    }
+
+    function hlHoverAlreadySeen(el) {
+        return !!(hlHoverSeen && hlHoverSeen.has(el));
+    }
+
+    function hlArmHoverAction(el, ev) {
+        hlCancelHoverAction();
+        if (!el || el.nodeType !== 1 || isCodegenUi(el) || hlHoverAlreadySeen(el)) return;
+        if (Date.now() - lastHoverActionAt < HL_HOVER_MIN_INTERVAL_MS) return;
+        hlArmedEl = el;
+        hlArmedX = ev && typeof ev.clientX === 'number' ? ev.clientX : 0;
+        hlArmedY = ev && typeof ev.clientY === 'number' ? ev.clientY : 0;
+        hlHoverActionTimer = setTimeout(function () {
+            hlHoverActionTimer = 0;
+            // 停留期内元素已改变 / 已离开文档 ⇒ 不是一次有效的 hover 操作。
+            if (hlCurrent !== el || !el.isConnected || hlArmedEl !== el) return;
+            if (hlHoverAlreadySeen(el)) return;
+            if (hlHoverSeen) hlHoverSeen.add(el);
+            lastHoverActionAt = Date.now();
+            hlArmedEl = null;
+            try {
+                window.__codegenEvent({ type: 'hoverAction', tag: el.tagName,
+                    framePath: framePathOf(), url: eventUrlOf(), info: infoOf(el) });
+            } catch (e) { }
+        }, HL_HOVER_DWELL_MS);
+    }
 
     function hlFlush() {
         hlRaf = 0;
@@ -636,14 +721,7 @@
             var sel = hoverSelectorOf(el);
             if (sel) window.__codegenEvent({ type: 'hover', selector: sel, framePath: framePathOf() });
         } catch (e) { }
-        // C01 hover 录制：换元素（真实 hover）时上报带定位事实的 hoverAction，供产物生成 hover()。
-        // 与上面的轻量预览（type=hover）分开，避免 Java 把预览当动作。生成期会做「hover 紧跟同元素 click 则丢弃」去重。
-        try {
-            if (!isCodegenUi(el)) {
-                window.__codegenEvent({ type: 'hoverAction', tag: el.tagName,
-                    framePath: framePathOf(), url: eventUrlOf(), info: infoOf(el) });
-            }
-        } catch (e) { }
+        // hoverAction 只由 hlArmHoverAction 的停留计时器发出，hlFlush 绝不发动作事件。
     }
 
     function hlSchedule(el) {
@@ -681,19 +759,43 @@
     function hlOnOver(ev) {
         var el = ev.target;
         if (!el || el.nodeType !== 1 || el.id === HL_ID) return;
-        if (isCodegenUi(el)) return;           // 别给框架自己的控制条画拾取框
+        if (isCodegenUi(el)) { hlCancelHoverAction(); return; }  // 别给框架自己的控制条画拾取框
         if (el === hlCurrent) return;          // 同一元素：mouseover 在元素内移动会高频重入，跳过
         hlSchedule(el);
+        hlArmHoverAction(el, ev);              // 停留后才录一条 hoverAction
+    }
+
+    function hlOnMove(ev) {
+        if (!hlHoverActionTimer) return;
+        // N-10：停留期间鼠标还在动 ⇒ 用户在浏览而不是要录 hover，取消计时器。
+        var dx = typeof ev.clientX === 'number' ? Math.abs(ev.clientX - hlArmedX) : 0;
+        var dy = typeof ev.clientY === 'number' ? Math.abs(ev.clientY - hlArmedY) : 0;
+        if (dx > 4 || dy > 4) hlCancelHoverAction();
+    }
+
+    function hlOnOut(ev) {
+        var to = ev.relatedTarget;
+        if (to && ev.target && ev.target.contains && ev.target.contains(to)) return;
+        hlCancelHoverAction();                 // 离开元素/窗口：绝不补发 hoverAction
+    }
+
+    function hlOnVisibility() {
+        if (document.visibilityState !== 'visible') hlCancelHoverAction();
     }
 
     function hlOnScroll() {
         if (hlCurrent) hlSchedule(hlCurrent);  // 滚动/缩放时只重定位，标签文本复用上次结果
+        hlCancelHoverAction();                 // 页面内容在动，停留语义已失效
     }
 
     function hlAttach() {
         if (hlAttached) return;
         hlAttached = true;
         document.addEventListener('mouseover', hlOnOver, true);
+        document.addEventListener('mousemove', hlOnMove, true);
+        document.addEventListener('mouseout', hlOnOut, true);
+        document.addEventListener('visibilitychange', hlOnVisibility, true);
+        window.addEventListener('blur', hlCancelHoverAction, true);
         window.addEventListener('scroll', hlOnScroll, true);
         window.addEventListener('resize', hlOnScroll, true);
     }
@@ -704,11 +806,16 @@
         hlCurrent = null;
         hlLast = null;
         hlPending = null;
+        hlCancelHoverAction();
         if (hlRaf) {
             if (window.cancelAnimationFrame) window.cancelAnimationFrame(hlRaf);
             hlRaf = 0;
         }
         document.removeEventListener('mouseover', hlOnOver, true);
+        document.removeEventListener('mousemove', hlOnMove, true);
+        document.removeEventListener('mouseout', hlOnOut, true);
+        document.removeEventListener('visibilitychange', hlOnVisibility, true);
+        window.removeEventListener('blur', hlCancelHoverAction, true);
         window.removeEventListener('scroll', hlOnScroll, true);
         window.removeEventListener('resize', hlOnScroll, true);
         var d = document.getElementById(HL_ID);

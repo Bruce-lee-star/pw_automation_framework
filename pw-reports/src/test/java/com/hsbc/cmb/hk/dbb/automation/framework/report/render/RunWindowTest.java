@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -95,6 +96,38 @@ class RunWindowTest {
                 .isEqualTo("2026-11-11 02:00:00 (UTC)");
         assertThat(SummaryHtmlRenderer.humanTs(utc, ZoneId.of("America/New_York")))
                 .isEqualTo("2026-11-10 21:00:00 (UTC-05:00)");
+    }
+
+    @Test
+    @DisplayName("有 attemptHistory 时 Started/Ended/LastStarted 以每轮记录为准")
+    void windowUsesAttemptHistoryWhenPresent() {
+        TestOutcome o = new TestOutcome();
+        o.setOutcomeId("rerun-case");
+        o.setName("rerun case");
+        // 顶层字段故意与历史不一致：验证不会再用 firstStartTime/endTime 兜底覆盖历史。
+        o.setFirstStartTime("2026-11-11T09:59:00+08:00");
+        o.setStartTime("2026-11-11T10:30:00+08:00");
+        o.setEndTime("2026-11-11T10:34:00+08:00");
+        o.setAttempt(3);
+        o.setAttemptHistory(List.of(
+                attempt(1, "10:00:00", "10:05:00"),
+                attempt(2, "10:20:00", "10:31:00"),
+                attempt(3, "10:30:00", "10:35:10")));
+
+        Map<String, Object> window = SummaryHtmlRenderer.runWindow(List.of(o));
+
+        assertThat(window.get("startedAt")).isEqualTo(human("2026-11-11T10:00:00+08:00"));
+        assertThat(window.get("endedAt")).isEqualTo(human("2026-11-11T10:35:10+08:00"));
+        assertThat(window.get("lastStartedAt")).isEqualTo(human("2026-11-11T10:30:00+08:00"));
+        assertThat(window.get("rerunNote")).isEqualTo("rerun ×2 · 1 case");
+    }
+
+    private static AttemptRecord attempt(int n, String start, String end) {
+        AttemptRecord r = new AttemptRecord();
+        r.setAttempt(n);
+        r.setStartTime("2026-11-11T" + start + "+08:00");
+        r.setEndTime("2026-11-11T" + end + "+08:00");
+        return r;
     }
 
     /** 期望值：同一 ISO 时刻换算到本机报告时区（与生产同源算法）。 */

@@ -67,7 +67,8 @@ public record CodegenPanelConfig(
     /** 面板可交互等待上限：判据是命令桥就绪（{@code window.__codegenOutbox}），不是 load 事件。 */
     public static final double DEFAULT_READY_TIMEOUT_MS = 5_000;
     /** 命令 outbox 轮询间隔：面板按钮反馈的延迟上限（本地 evaluate，开销极低）。 */
-    public static final long DEFAULT_COMMAND_POLL_INTERVAL_MS = 100;
+    /** 兜底轮询间隔：命令已改为面板 JS 通过 __codegenCmdWake 主动唤醒，轮询仅防绑定失效。 */
+    public static final long DEFAULT_COMMAND_POLL_INTERVAL_MS = 1000;
 
     /** 从系统属性解析全套配置（默认值 = 既有 {@code CodegenPanel} 行为，无回归）。 */
     public static CodegenPanelConfig fromSystem() {

@@ -320,6 +320,35 @@ public class CodegenLauncherModelTest {
                 CodegenLauncher.parseDialogPolicy("nope"));
     }
 
+    /** P2-04：同一用例可按类型分别录 confirm 取消 / alert 确认。 */
+    @Test
+    public void dialogPolicySupportsPerTypeOverrides() {
+        Map<String, CodegenLauncher.DialogPolicy> overrides = Map.of(
+                "confirm", CodegenLauncher.DialogPolicy.DISMISS,
+                "alert", CodegenLauncher.DialogPolicy.ACCEPT);
+
+        assertFalse("confirm 覆盖为取消",
+                CodegenLauncher.acceptForDialog(CodegenLauncher.DialogPolicy.ACCEPT, overrides, "confirm"));
+        assertTrue("alert 覆盖为确认",
+                CodegenLauncher.acceptForDialog(CodegenLauncher.DialogPolicy.DISMISS, overrides, "alert"));
+        assertTrue("prompt 无覆盖，沿用会话默认",
+                CodegenLauncher.acceptForDialog(CodegenLauncher.DialogPolicy.ACCEPT, overrides, "prompt"));
+        assertTrue("beforeunload 恒 accept",
+                CodegenLauncher.acceptForDialog(CodegenLauncher.DialogPolicy.DISMISS, overrides, "beforeunload"));
+    }
+
+    @Test
+    public void dialogPolicyParsesPerTypeOverrides() {
+        Map<String, CodegenLauncher.DialogPolicy> parsed = CodegenLauncher.parseDialogPolicies(
+                "ALERT=accept, confirm=dismiss, prompt=nope, junk, beforeunload=dismiss");
+
+        assertEquals(3, parsed.size());
+        assertEquals(CodegenLauncher.DialogPolicy.ACCEPT, parsed.get("alert"));
+        assertEquals(CodegenLauncher.DialogPolicy.DISMISS, parsed.get("confirm"));
+        assertEquals(CodegenLauncher.DialogPolicy.ACCEPT, parsed.get("prompt"));
+        assertFalse("beforeunload 不接受覆盖", parsed.containsKey("beforeunload"));
+    }
+
     // ------------------------------------------------------------------
     // P0-3：去重键升级为「元素 + 动作签名」
     // ------------------------------------------------------------------
@@ -623,6 +652,33 @@ public class CodegenLauncherModelTest {
                 result.stepCode.contains("dragSource.dragTo"));
     }
 
+    /** R5-08：两个端点都已拾取时必须生成真正的 dragTo，而不是永远降级成 TODO。 */
+    @Test
+    public void dragWithPickedEndpointsEmitsDragTo() {
+        String url = "https://example.test/portalserver/home";
+        CodegenEntry src = new CodegenEntry("button|Drag#0", "button", "Drag", "ROLE", 100,
+                "role=button[name=\"Drag\"]", "#draggable", null, 0,
+                List.of(), List.of(), 1, "button", false);
+        CodegenEntry dst = new CodegenEntry("button|Drop#0", "button", "Drop", "ROLE", 100,
+                "role=button[name=\"Drop\"]", "#dropzone", null, 0,
+                List.of(), List.of(), 1, "button", false);
+        List<CodegenLauncher.Pick> picks = List.of(
+                new CodegenLauncher.Pick(1L, 1L, 1, src, null, url, null, false, false, "click"),
+                new CodegenLauncher.Pick(2L, 2L, 1, dst, null, url, null, false, false, "click"));
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("sourceInfo", Map.of("cssSelector", "#draggable"));
+        data.put("info", Map.of("cssSelector", "#dropzone"));
+
+        MultiPageCodegen.MultiPageResult result = CodegenLauncher.assembleMultiPage(
+                picks, new CodegenRecorder(), List.of(), List.of(),
+                List.of(new CodegenLauncher.PageActionOp(null, "drag", data, 3L, 1)), null);
+
+        assertTrue("应生成 source.dragTo(target):\n" + result.stepCode,
+                result.stepCode.contains(".dragTo(homePage."));
+        assertFalse("端点已解析时不得再输出 TODO:\n" + result.stepCode,
+                result.stepCode.contains("drag from ["));
+    }
+
     // ------------------------------------------------------------------
     // T08 夹具③ / P1-07/08：press 触发 confirm→alert 链式 dialog，两段都绑定触发
     // ------------------------------------------------------------------
@@ -658,5 +714,18 @@ public class CodegenLauncherModelTest {
         assertTrue("触发动作必须是本步 press(PressKey):\n" + step, step.contains("press(PressKey.ENTER)"));
         assertFalse("不应出现未绑定触发的独立 acceptAlert():\n" + step,
                 step.matches("(?s).*acceptAlert\\(\\);.*"));
+    }
+
+    /** P2-05：键名本身含 '+' 时，末段才是键、前段才是修饰键。 */
+    @Test
+    public void pressActionExprKeepsPlusKeyIntact() {
+        assertEquals("field.press(PressKey.PLUS)",
+                CodegenLauncher.pressActionExpr("field.", "+"));
+        assertEquals("field.press(PressKey.SHIFT, PressKey.PLUS)",
+                CodegenLauncher.pressActionExpr("field.", "Shift++"));
+        assertEquals("field.press(PressKey.CONTROL, PressKey.SHIFT, PressKey.PLUS)",
+                CodegenLauncher.pressActionExpr("field.", "Control+Shift++"));
+        assertEquals("field.press(PressKey.CONTROL, PressKey.ENTER)",
+                CodegenLauncher.pressActionExpr("field.", "Control+Enter"));
     }
 }

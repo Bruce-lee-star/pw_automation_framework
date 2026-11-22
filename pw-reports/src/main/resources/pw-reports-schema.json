@@ -46,6 +46,20 @@
       "minimum": 1,
       "description": "additive: execution count for this case (1 = never rerun). Absent/old JSON means 1."
     },
+    "attemptHistory": {
+      "type": "array",
+      "description": "additive: per-round result history (1..attempt); last entry is the current result. Powers the index rerun bar chart. Old JSON may omit it.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "attempt": { "type": "integer", "minimum": 1 },
+          "result": { "type": ["string", "null"], "enum": ["SUCCESS", "FAILURE", "ERROR", "SKIPPED", "PENDING", "UNDEFINED", "IGNORED", "UNKNOWN", null] },
+          "startTime": { "type": ["string", "null"] },
+          "endTime": { "type": ["string", "null"] },
+          "duration": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
     "duration": { "type": "integer", "minimum": 0, "description": "Milliseconds (Serenity 4.3.4 unit)" },
     "testSteps": {
       "type": "array",

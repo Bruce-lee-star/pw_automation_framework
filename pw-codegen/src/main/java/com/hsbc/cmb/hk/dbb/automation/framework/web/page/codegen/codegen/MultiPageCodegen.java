@@ -118,6 +118,20 @@ public final class MultiPageCodegen {
         public final CodegenTarget toTarget;
         /** NAVIGATION：提示注释（同标签页 URL 跳转说明）。 */
         public final String note;
+        /**
+         * 同一触发动作上捆绑的额外监听（DIALOG / DOWNLOAD），仅 ELEMENT 使用。
+         *
+         * <p>R5-03/R5-04：一个点击可能先触发 dialog、又伴随 download；链式 confirm→alert 也会
+         * 产生多个 dialog。旧实现把触发动作就地替换成其中一种，后到的事件只能再追加一条带同一
+         * 触发的独立动作，回放时触发被执行多次。现在把监听挂在原 ELEMENT 上，渲染时只保留一份
+         * 触发调用，外层按需嵌套多个 once 监听。
+         */
+        public final List<SessionAction> wrappers = new ArrayList<>();
+
+        /** 给该元素动作追加一个监听包装（不会重复执行触发动作）。 */
+        public void addWrapper(SessionAction wrapper) {
+            if (wrapper != null) wrappers.add(wrapper);
+        }
 
         private SessionAction(ActionKind kind, CodegenTarget target, String fieldName, String action,
                               String todo, String frameSelector, String framePath, boolean accept,
@@ -169,16 +183,24 @@ public final class MultiPageCodegen {
                     null, null, null, false, null, suggestedFilename);
         }
 
-        /** 找不到触发动作的下载（定时器 / 异步）：独立 waitForDownload() + TODO。 */
+        /** 找不到触发动作的下载（定时器 / 异步）：Step 侧生成可编译的 BLOCKER，不产出无参 waitForDownload()。 */
         public static SessionAction download(CodegenTarget target, String suggestedFilename) {
             return new SessionAction(ActionKind.DOWNLOAD, target, null, null,
                     null, null, null, false, null, suggestedFilename);
         }
 
-        /** 页面滚动（C04）：action="dx,dy"，note=等待提示。 */
+        /** 页面滚动（C04）：action="dx,dy"。 */
         public static SessionAction scroll(CodegenTarget target, int dx, int dy) {
+            return scroll(target, dx, dy, null);
+        }
+
+        /**
+         * 容器滚动（P1-06）：note 记为注入侧回传的滚动容器选择器。
+         * Step 侧据此产出 REVIEW 注释，因为框架的 page.scrollBy 只能滚 window。
+         */
+        public static SessionAction scroll(CodegenTarget target, int dx, int dy, String containerSelector) {
             return new SessionAction(ActionKind.SCROLL, target, null, dx + "," + dy,
-                    null, null, null, false, null, null);
+                    null, null, null, false, null, containerSelector);
         }
 
         /** 页面刷新（C05）。 */
@@ -208,10 +230,16 @@ public final class MultiPageCodegen {
 
         /** 同标签页导航提示：在步骤体插入「已导航」注释，不生成任何等待 / 切页代码。 */
         public static SessionAction navigation(CodegenTarget from, CodegenTarget to) {
-            String note = "same-tab navigation: now on " + to.pageClassName
+            String note = "[INFO] same-tab navigation: now on " + to.pageClassName
                     + " (was " + from.pageClassName + " on the same tab); the page object is re-fetched below - "
                     + "add waitForLoadState(...) here if the new page needs to settle before the next action";
             return new SessionAction(ActionKind.NAVIGATION, null, null, null, null, null, null, false, null, note);
+        }
+
+        /** 无归属的页面级事件：留一条 REVIEW 注释，绝不回退到任意 target（P1-05）。 */
+        public static SessionAction review(String message) {
+            return new SessionAction(ActionKind.NAVIGATION, null, null, null, null, null, null,
+                    false, null, "[REVIEW] " + message);
         }
     }
 
@@ -291,7 +319,7 @@ public final class MultiPageCodegen {
         List<CodeBlock> pageBlocks = new ArrayList<>(pageList.size());
         StringBuilder pageCode = new StringBuilder();
         for (PageUnit u : pageList) {
-            String code = PageClassGenerator.generate(u.target, u.entries, nlsFiles);
+            String code = PageClassGenerator.generate(u.target, u.entries, nlsFiles, u.plan);
             pageBlocks.add(new CodeBlock(u.target.pageClassName, code));
             if (pageCode.length() > 0) pageCode.append("\n\n");
             pageCode.append(code);

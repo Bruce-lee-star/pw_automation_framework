@@ -6,9 +6,11 @@ import org.slf4j.LoggerFactory;
 
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * ARIA 角色判定：{@code role} 字符串 ⇄ Playwright {@link AriaRole} 常量名。
@@ -69,6 +71,16 @@ public final class AriaRoles {
      */
     private static final Set<String> NOT_LOCATABLE = Set.of("GENERIC", "NONE", "PRESENTATION");
 
+    /** N-18：高频归一路径的静态正则与有界缓存，避免每次 replaceAll 都重新编译 Pattern。 */
+    private static final Pattern NON_ALNUM = Pattern.compile("[^A-Z0-9]");
+    private static final Map<String, String> NORMALIZED = Collections.synchronizedMap(
+            new LinkedHashMap<String, String>(256) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                    return size() > 256;
+                }
+            });
+
     /** AX role → {@link AriaRole} 常量名的别名（大小写/连字符已在 {@link #normalize} 统一）。 */
     private static final Map<String, String> ALIASES = Map.of(
             // Chrome AX 对 <img> 报 "image"，Playwright 常量名是 IMG
@@ -90,8 +102,12 @@ public final class AriaRoles {
      */
     static String normalize(String raw) {
         if (raw == null || raw.isBlank()) return "";
-        String up = raw.trim().toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "");
-        return ALIASES.getOrDefault(up, up);
+        String cached = NORMALIZED.get(raw);
+        if (cached != null) return cached;
+        String up = NON_ALNUM.matcher(raw.trim().toUpperCase(Locale.ROOT)).replaceAll("");
+        String result = ALIASES.getOrDefault(up, up);
+        NORMALIZED.put(raw, result);
+        return result;
     }
 
     /**

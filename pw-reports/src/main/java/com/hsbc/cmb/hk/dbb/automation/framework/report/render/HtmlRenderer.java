@@ -123,9 +123,16 @@ public final class HtmlRenderer {
 
     /** 测试/快照门禁用：渲染为字符串（不落盘）。 */
     public static String renderToString(TestOutcome outcome) throws IOException, TemplateException {
+        return renderToString(outcome, PwReportsConfig.baseUrl());
+    }
+
+    /** 测试用：显式指定 CI 基准 URL，验证托管（含 &lt;base href&gt;）下的资源路径。 */
+    static String renderToString(TestOutcome outcome, String baseHref) throws IOException, TemplateException {
         Template template = FREEMARKER.getTemplate("test-outcome.ftl");
+        Map<String, Object> m = model(outcome);
+        m.put("baseHref", baseHref);
         try (StringWriter sw = new StringWriter()) {
-            template.process(model(outcome), sw);
+            template.process(m, sw);
             return sw.toString();
         }
     }

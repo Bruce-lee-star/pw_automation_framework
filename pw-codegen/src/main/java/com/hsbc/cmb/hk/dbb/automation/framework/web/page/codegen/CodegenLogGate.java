@@ -1,7 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen;
 
 import ch.qos.logback.classic.Level;
-import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.LoggerContext;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import org.slf4j.LoggerFactory;
@@ -36,6 +35,9 @@ public final class CodegenLogGate {
             "com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen";
     private static final String[] MANAGED_PACKAGES = {PKG_CODEGEN};
 
+    /** 非 logback 绑定只告警一次，避免每次 apply 刷同一条 WARN。 */
+    private static boolean warnedNonLogback;
+
     private CodegenLogGate() {}
 
     /**
@@ -43,17 +45,29 @@ public final class CodegenLogGate {
      * 幂等、并发安全（重复调用会重新收敛已被外部配置修改的 logger）。
      */
     public static synchronized void apply() {
+        Object factory = LoggerFactory.getILoggerFactory();
+        if (!(factory instanceof LoggerContext ctx)) {
+            // N-08：log4j2 / slf4j-simple / 无绑定下不再强转，整个 Launcher 静态初始化不能因此炸掉。
+            if (!warnedNonLogback) {
+                LoggerFactory.getLogger(CodegenLogGate.class).warn(
+                        "[codegen] logback not bound; skipping in-code log level gate ({}={})",
+                        PROPERTY, resolveTarget());
+                warnedNonLogback = true;
+            }
+            return;
+        }
         Level target = resolveTarget();
         // 1) 包级：尚未加载的子 logger 沿继承链取到目标级别
         for (String pkg : MANAGED_PACKAGES) {
-            ((Logger) LoggerFactory.getLogger(pkg)).setLevel(target);
+            org.slf4j.Logger slf4j = LoggerFactory.getLogger(pkg);
+            if (slf4j instanceof ch.qos.logback.classic.Logger logback) {
+                logback.setLevel(target);
+            }
         }
         // 2) 已加载的具体 logger：外部配置逐类显式 setLevel（如 INFO）也被强制收敛
-        LoggerContext ctx = (LoggerContext) LoggerFactory.getILoggerFactory();
-        for (Logger logger : ctx.getLoggerList()) {
+        for (ch.qos.logback.classic.Logger logger : ctx.getLoggerList()) {
             String name = logger.getName();
-            if (!name.isEmpty()
-                    && name.startsWith(PKG_CODEGEN)) {
+            if (!name.isEmpty() && name.startsWith(PKG_CODEGEN)) {
                 logger.setLevel(target);
             }
         }

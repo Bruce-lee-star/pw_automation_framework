@@ -1,6 +1,7 @@
 <#--
   feature 详情页 —— Overview → Feature → Scenario 两级下钻。
-  统计区与总览页一致：构成 / 结果 / 耗时（耗时用本 feature 自己的 durationBuckets）。
+  统计区与总览页一致：构成 / 结果 / 耗时（均用本 feature 自己的数据：durationBuckets / attemptBuckets / timings）。
+  Rerun：顶栏不占空间， Statistics 第 4 块显示本 feature 的横向轮次图；场景表用 ×N 角标定位被重跑的用例。
 -->
 <#import "macros.ftl" as m/>
 <!DOCTYPE html>
@@ -32,8 +33,9 @@
   <div class="topbar-side is-right">
     <div class="topbar-stack">
       <span class="topbar-ver">Generated at ${run.generatedAt?html}</span>
-      <#-- 与 index 同口径：本 feature 内首次开始 → 最后结束；有重跑时追加 rerun 标注。 -->
-      <span class="topbar-ver">Started ${run.startedAt?html} · Ended ${run.endedAt?html}<#if run.rerunNote??> · ${run.rerunNote?html}</#if></span>
+      <#-- 与 index / per-case 同口径：Started = 本 feature 最早一轮开始，Ended = 最晚一轮结束。
+           rerun 信息不再占顶栏（与 2026-11-20 index 决策一致），改由下方 Rerun rounds 图承载。 -->
+      <span class="topbar-ver">Started ${run.startedAt?html} · First round ended ${run.endedAt?html}</span>
       <#-- CI / 构建链接：仅 Jenkins / GitLab CI 运行（存在 BUILD_URL 或 JOB_NAME+BUILD_NUMBER）时渲染。
            企业级状态条风格 pill；有构建 URL 才包 <a>（target=_blank + rel=noopener 防反向标签页劫持）。 -->
       <#if ci?? && ci.present>
@@ -81,7 +83,7 @@
   <div class="card">
     <h3><span class="icon"></span>Statistics<span class="aside">composition · results · execution time</span></h3>
     <div class="stats-grid">
-      <div class="stat-block">
+      <div class="stat-block composition-block">
         <div class="stat-title">Automated vs Manual</div>
         <#-- 与右侧 Result distribution 用同一套排版（dist-list 行 + stack-bar 进度条），
              两块才能行对齐、都有进度条（2026-10-22 用户要求）。 -->
@@ -99,7 +101,7 @@
           </#if>
         </div>
       </div>
-      <div class="stat-block">
+      <div class="stat-block result-block">
         <div class="stat-title">Result distribution</div>
         <div class="donut-box">
           <@m.donut resultSegments scenarioCount "${passRate}%" "pass rate"/>
@@ -119,13 +121,67 @@
           </#if>
         </div>
       </div>
-      <div class="stat-block">
+      <div class="stat-block duration-block">
         <div class="stat-title">Duration distribution</div>
         <@m.histogram durationBuckets scenarioCount/>
       </div>
+      <#-- Rerun rounds：本 feature 自己的轮次（模型在 FeatureHtmlRenderer 中按 featureList 重算）。
+           与 index 同款横向条形图：一行=一轮；绿=pass、红=fail（与 Result distribution 同色）；
+           条长按底部 case 数横轴缩放；右侧=该轮 case 执行总时长 + case 数。
+           条下方的 start → end 是墙钟窗口，tooltip 里保留 wall / avg 供核对。
+           无 rerun 不渲染；100/10000 轮仍只在图内滚动。 -->
+      <#if hasRerun>
+      <div class="stat-block rerun-block<#if attemptBuckets?size lt 5> short-rounds</#if>">
+        <div class="stat-title">Rerun rounds</div>
+        <div class="attempt-chart">
+          <div class="attempt-head">
+            <span>Round</span><span>cases · max ${attemptMaxCases}</span><span>total / cases</span>
+          </div>
+          <div class="attempt-rows" role="list" aria-label="Rerun rounds by case result">
+            <#list attemptBuckets as b>
+              <div class="attempt-row" role="listitem"
+                   title="Round ${b.attempt}: ${b.total} cases · ${b.pass} passed / ${b.fail} failed · total exec ${b.durationText?html} · window ${b.startText?html} → ${b.endText?html} · wall ${b.wallText?html} (end-start) · avg ${b.avgText?html}/case">
+                <span class="attempt-label">R${b.attempt}</span>
+                <div class="attempt-mid">
+                  <div class="attempt-track">
+                    <#if b.pass gt 0>
+                      <span class="attempt-seg pass" style="width:${b.passAxisPct?c}%"><i>${b.pass}</i></span>
+                    </#if>
+                    <#if b.fail gt 0>
+                      <span class="attempt-seg fail" style="width:${b.failAxisPct?c}%"><i>${b.fail}</i></span>
+                    </#if>
+                    <#if b.total == 0>
+                      <span class="attempt-empty">0</span>
+                    </#if>
+                  </div>
+                  <div class="attempt-window">${b.windowText?html}</div>
+                </div>
+                <span class="attempt-total"><b>${b.durationText?replace(' ', '')?html}</b><small>${b.total} cases</small></span>
+              </div>
+            </#list>
+          </div>
+          <div class="attempt-axis-row" aria-hidden="true">
+            <span></span>
+            <div class="attempt-axis">
+              <#list attemptAxisTicks as t>
+                <span class="attempt-axis-tick" style="left:${t.pct?c}%">${t.label}</span>
+              </#list>
+            </div>
+            <span></span>
+          </div>
+        </div>
+        <div class="attempt-legend">
+          <span><i class="dot pass"></i>Passed</span>
+          <span><i class="dot fail"></i>Failed</span>
+          <span class="attempt-rounds">${attemptBuckets?size} rounds</span>
+        </div>
+      </div>
+      </#if>
+      <div class="stat-block timing-block">
+        <div class="stat-title">Execution timing</div>
+        <@m.timingSummary timings/>
+      </div>
     </div>
-    <#-- 执行耗时汇总（Total / Clock / Average / Max / Min）：2026-10-22 用户反馈 feature 缺这块 -->
-    <@m.timingSummary timings/>
   </div>
 
   <div class="card">
@@ -174,7 +230,7 @@
       <tbody id="sc-body">
       <#list scenarios as s>
         <tr class="sc-row clickable" data-result="${s.resultKey}" data-auto="<#if s.auto>1<#else>0</#if>" data-name="${s.name?html}" data-duration="${s.durationMs?c}">
-          <td><span class="badge b-${s.resultKey}">${s.resultLabel}</span></td>
+          <td><span class="badge b-${s.resultKey}">${s.resultLabel}</span><#if s.rerun> <span class="badge b-rerun" title="${s.attempt} executions including reruns">×${s.attempt}</span></#if></td>
           <#-- 用真实锚点承载整行跳转：内联 onclick 会被 Jenkins 的 CSP/sandbox 拦掉，
                点击整行毫无反应（2026-10-23 用户反馈）。锚点不依赖 JS、可键盘聚焦。 -->
           <td class="link-cell"><a class="row-link" href="${s.link}"><span class="link">${s.name?html}</span><span class="link-arrow">→</span><#if s.isOutline> <span class="sub">(${s.exampleCount} examples)</span></#if></a></td>

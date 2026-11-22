@@ -43,9 +43,9 @@
   <div class="topbar-side is-right">
     <div class="topbar-stack">
       <span class="topbar-ver">Generated at ${run.generatedAt?html}</span>
-      <#-- Started 取「首次开始」（rerun 后仍是首轮），仅发生重跑时追加 rerun 标注，
-           否则读者会疑惑为什么 Started 比最后一轮早（2026-11-11 用户要求）。 -->
-      <span class="topbar-ver">Started ${run.startedAt?html} · Ended ${run.endedAt?html}<#if run.rerunNote??> · ${run.rerunNote?html}</#if></span>
+      <#-- Started 取「首次开始」（rerun 后仍是首轮）。轮次信息不再放顶栏（占空间），
+           改由下方 Rerun rounds 柱状图承载（2026-11-20 用户要求）。 -->
+      <span class="topbar-ver">Started ${run.startedAt?html} · Ended ${run.endedAt?html}</span>
       <#-- CI / 构建链接：仅 Jenkins / GitLab CI 运行（存在 BUILD_URL 或 JOB_NAME+BUILD_NUMBER）时渲染。
            企业级状态条风格 pill；有构建 URL 才包 <a>（target=_blank + rel=noopener 防反向标签页劫持）。 -->
       <#if ci?? && ci.present>
@@ -95,8 +95,32 @@
   <!-- 统计信息：构成 / 结果 / 耗时，合并为一个模块 -->
   <div class="card">
     <h3><span class="icon"></span>Statistics<span class="aside">composition · results · execution time</span></h3>
+    <#-- 2026-11-22：Environment 移到 Statistics 卡第一行（图表之前），环境信息一眼可见。 -->
+    <div class="env-band">
+      <div class="env-items">
+        <#list env as e>
+          <div class="env-item">
+            <span class="k">${e.k?html}</span>
+            <span class="v"><#if e.v??>${e.v?html}<#else>—</#if></span>
+          </div>
+        </#list>
+        <#if browsers?has_content>
+          <div class="env-item env-item-browsers">
+            <span class="k">Browsers</span>
+            <span class="v">
+              <#list browsers as b>${b.name?html}<#if b.version?has_content> ${b.version?html}</#if><#if b?has_next> · </#if></#list>
+            </span>
+            <#if (browsers?size > 1)>
+              <div class="browser-bar">
+                <#list browsers as b><i style="width:${100 / browsers?size}%;background:#3b82f6"></i></#list>
+              </div>
+            </#if>
+          </div>
+        </#if>
+      </div>
+    </div>
     <div class="stats-grid">
-      <div class="stat-block">
+      <div class="stat-block composition-block">
         <div class="stat-title">Automated vs Manual</div>
         <#-- 与右侧 Result distribution 用同一套排版（dist-list 行 + stack-bar 进度条），
              两块才能行对齐、都有进度条（2026-10-22 用户要求）。 -->
@@ -114,7 +138,7 @@
           </#if>
         </div>
       </div>
-      <div class="stat-block">
+      <div class="stat-block result-block">
         <div class="stat-title">Result distribution</div>
         <div class="donut-box">
           <@m.donut resultSegments count "${passPct}%" "pass rate"/>
@@ -136,41 +160,69 @@
           </#if>
         </div>
       </div>
-      <div class="stat-block">
+      <div class="stat-block duration-block">
         <div class="stat-title">Duration distribution</div>
         <@m.histogram durationBuckets count/>
       </div>
-    </div>
-    <#-- Environment 全宽横带（2026-10-22 二次调整 + 三次：Browsers 并入同行）。
-         每项 label 上 / value 下（与 timing-row 同风格），项间细分割线；
-         宽度 1280 → 1440（同轮用户要求“页面宽度再增大一些”），feature 名很长时更从容。 -->
-    <div class="env-band">
-      <div class="env-items">
-        <#list env as e>
-          <div class="env-item">
-            <span class="k">${e.k?html}</span>
-            <span class="v"><#if e.v??>${e.v?html}<#else>—</#if></span>
+      <#-- Rerun rounds：独占统计区第二行 9/12 宽，右侧 3/12 是 Execution timing。
+           横向条形图：一行=一轮；绿=pass、红=fail（与 Result distribution 同色），条内标数量；
+           条长严格按底部 case 数横轴缩放，18 pass + 3 fail 结束在 21 而不是铺满到 25。
+           条下方的 start → end 是该轮墙钟窗口，tooltip 里同时给出 wall / avg 供核对。
+           下方 Average/Max/Min 是「单次 attempt」口径。
+           行区固定高度 + overflow-y:auto：100/10000 轮时只滚动图表，不撑爆 Statistics。 -->
+      <#if hasRerun>
+      <div class="stat-block rerun-block<#if attemptBuckets?size lt 5> short-rounds</#if>">
+        <div class="stat-title">Rerun rounds</div>
+        <div class="attempt-chart">
+          <div class="attempt-head">
+            <span>Round</span><span>cases · max ${attemptMaxCases}</span><span>total / cases</span>
           </div>
-        </#list>
-        <#-- Browsers 与环境项同行（2026-10-22 用户要求“browser 和 OS 同行”）：
-             单浏览器时色条无信息量，只展示名称/版本；多浏览器才显示按占比的细分段条。 -->
-        <#if browsers?has_content>
-          <div class="env-item env-item-browsers">
-            <span class="k">Browsers</span>
-            <span class="v">
-              <#list browsers as b>${b.name?html}<#if b.version?has_content> ${b.version?html}</#if><#if b?has_next> · </#if></#list>
-            </span>
-            <#if (browsers?size > 1)>
-              <div class="browser-bar">
-                <#list browsers as b><i style="width:${100 / browsers?size}%;background:#3b82f6"></i></#list>
+          <div class="attempt-rows" role="list" aria-label="Rerun rounds by case result">
+            <#list attemptBuckets as b>
+              <div class="attempt-row" role="listitem"
+                   title="Round ${b.attempt}: ${b.total} cases · ${b.pass} passed / ${b.fail} failed · total exec ${b.durationText?html} · window ${b.startText?html} → ${b.endText?html} · wall ${b.wallText?html} (end-start) · avg ${b.avgText?html}/case">
+                <span class="attempt-label">R${b.attempt}</span>
+                <div class="attempt-mid">
+                  <div class="attempt-track">
+                    <#if b.pass gt 0>
+                      <span class="attempt-seg pass" style="width:${b.passAxisPct?c}%"><i>${b.pass}</i></span>
+                    </#if>
+                    <#if b.fail gt 0>
+                      <span class="attempt-seg fail" style="width:${b.failAxisPct?c}%"><i>${b.fail}</i></span>
+                    </#if>
+                    <#if b.total == 0>
+                      <span class="attempt-empty">0</span>
+                    </#if>
+                  </div>
+                  <div class="attempt-window">${b.windowText?html}</div>
+                </div>
+                <span class="attempt-total"><b>${b.durationText?replace(' ', '')?html}</b><small>${b.total} cases</small></span>
               </div>
-            </#if>
+            </#list>
           </div>
-        </#if>
+          <div class="attempt-axis-row" aria-hidden="true">
+            <span></span>
+            <div class="attempt-axis">
+              <#list attemptAxisTicks as t>
+                <span class="attempt-axis-tick" style="left:${t.pct?c}%">${t.label}</span>
+              </#list>
+            </div>
+            <span></span>
+          </div>
+        </div>
+        <div class="attempt-legend">
+          <span><i class="dot pass"></i>Passed</span>
+          <span><i class="dot fail"></i>Failed</span>
+          <span class="attempt-rounds">${attemptBuckets?size} rounds</span>
+        </div>
+      </div>
+      </#if>
+      <#-- 2026-11-22：时间类指标放第二行右侧 3/12，紧跟 Rerun（同为执行时间口径） -->
+      <div class="stat-block timing-block">
+        <div class="stat-title">Execution timing</div>
+        <@m.timingSummary timings/>
       </div>
     </div>
-    <#-- 执行耗时汇总（Total / Clock / Average / Max / Min）：2026-10-22 用户反馈 index 缺这块 -->
-    <@m.timingSummary timings/>
   </div>
 
   <!-- Feature 总览 -->

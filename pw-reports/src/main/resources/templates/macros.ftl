@@ -87,13 +87,15 @@
 <#--
   执行耗时汇总行（Total / Clock / Average / Max / Min），index / feature 共用。
   timings 由 Java 侧 SummaryHtmlRenderer.timings(...) 计算并格式化，模板只展示。
+  2026-11-21：Average/Max/Min 明确加 "/ attempt" 后缀——它们统计的是单次执行，
+  而 Rerun rounds 图右侧显示的是「该轮全部 attempt 之和」，两者口径不同但都正确。
 -->
 <#macro timingSummary timings>
   <div class="timing-row">
     <div class="timing-cell"><span class="k">Total</span><span class="v">${timings.total?html}</span></div>
-    <div class="timing-cell"><span class="k">Clock</span><span class="v">${timings.clock?html}</span></div>
-    <div class="timing-cell"><span class="k">Average</span><span class="v">${timings.avg?html}</span></div>
-    <div class="timing-cell"><span class="k">Max</span><span class="v">${timings.max?html}</span></div>
-    <div class="timing-cell"><span class="k">Min</span><span class="v">${timings.min?html}</span></div>
+    <div class="timing-cell"><span class="k">${timings.clockLabel!'Clock'}</span><span class="v">${timings.clock?html}</span></div>
+    <div class="timing-cell"><span class="k">Average / attempt</span><span class="v">${timings.avg?html}</span></div>
+    <div class="timing-cell"><span class="k">Max / attempt</span><span class="v">${timings.max?html}</span></div>
+    <div class="timing-cell"><span class="k">Min / attempt</span><span class="v">${timings.min?html}</span></div>
   </div>
 </#macro>

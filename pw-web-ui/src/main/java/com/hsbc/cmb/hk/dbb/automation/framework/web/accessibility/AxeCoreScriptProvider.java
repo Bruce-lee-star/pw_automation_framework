@@ -3,6 +3,8 @@ package com.hsbc.cmb.hk.dbb.automation.framework.web.accessibility;
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.config.FrameworkConfigManager;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 import com.microsoft.playwright.Page;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,6 +40,17 @@ import java.util.Map;
 public final class AxeCoreScriptProvider {
 
     private static final Logger logger = LoggerFactory.getLogger(AxeCoreScriptProvider.class);
+
+    //  AxeScan 未启用时本类也不输出任何日志。
+    private static boolean axeLogEnabled() {
+        return FrameworkConfigManager.getBoolean(WebFrameworkConfig.AXE_SCAN_ENABLED);
+    }
+
+    private static void debug(String format, Object... args) {
+        if (axeLogEnabled()) {
+            logger.debug(format, args);
+        }
+    }
 
     /** classpath 资源路径（以 / 开头，对应 web 模块 resources 根）。 */
     static final String AXE_SCRIPT_RESOURCE =
@@ -129,7 +142,7 @@ public final class AxeCoreScriptProvider {
             } catch (Exception e) {
                 throw new AxeCoreException("Failed to inject axe-core script into page: " + page.url(), e);
             }
-            logger.debug("axe-core script injected into page: {}", page.url());
+            debug("axe-core script injected into page: {}", page.url());
         }
     }
 

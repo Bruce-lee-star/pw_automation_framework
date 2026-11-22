@@ -51,6 +51,20 @@ public class PageClassGeneratorTest {
         Assert.assertFalse(out.contains("name = "));
     }
 
+    /** R5-07：传入的装配层 plan 必须原样复用，不得按另一批 entries / NLS 重新规划。 */
+    @Test
+    public void suppliedPlanIsReusedInsteadOfReplanned() {
+        CodegenEntry planned = role("textbox", "username", "#u", "login.username", 0);
+        CodegenFieldPlanner.Plan plan = CodegenFieldPlanner.plan(
+                List.of(planned), new String[]{"nls/login.json"});
+        CodegenEntry other = role("button", "Sign in", "#btn", null, 0);
+
+        String out = PageClassGenerator.generate(TARGET, List.of(other), new String[]{}, plan);
+
+        Assert.assertTrue("必须使用传入 plan 的字段: " + out, out.contains("key = \"login.username\""));
+        Assert.assertFalse("不得用 entries 重新规划: " + out, out.contains("signInBtn"));
+    }
+
     @Test
     public void roleNotLocatable_fallsBackToElementCss() {
         List<CodegenEntry> es = List.of(css("#container > div", 0));
@@ -154,7 +168,7 @@ public class PageClassGeneratorTest {
         List<CodegenEntry> es = List.of(role("button", "提交", "#submit", null, 0));
         String out = PageClassGenerator.generate(TARGET, es, new String[]{});
         Assert.assertTrue(out.contains("name = \"提交\""));
-        Assert.assertTrue(out.contains("TODO(review): CJK element name has no English source"));
+        Assert.assertTrue(out.contains("[REVIEW]: CJK element name has no English source"));
     }
 
     // ------------------------------------------------------------------

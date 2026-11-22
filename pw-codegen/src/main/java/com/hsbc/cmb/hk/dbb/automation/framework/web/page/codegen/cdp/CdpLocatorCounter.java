@@ -49,28 +49,44 @@ public final class CdpLocatorCounter implements LocatorCounter {
     private final String frameId;
     /** 元素所在的 open shadow 宿主链（outermost-first）。 */
     private final List<String> shadowHosts;
-    /** 本次拾取内的计数缓存（选择器 → 命中数）。 */
+    /** 本次拾取内的计数缓存（选择器 → 命中数），按作用域各自独立，避免跨 frame 串味。 */
     private final Map<String, Integer> cache = new HashMap<>();
+    /** 作用域视图缓存（R5-18：同一 frame + shadow 链重复 forFrame 不再新建、丢掉已预热结果）。 */
+    private final Map<String, LocatorCounter> scopeViews;
 
     public CdpLocatorCounter(Page page, CodegenCdpSession session) {
-        this(page, session, null, List.of());
+        this(page, session, null, List.of(), new HashMap<>());
     }
 
-    private CdpLocatorCounter(Page page, CodegenCdpSession session, String frameId, List<String> shadowHosts) {
+    private CdpLocatorCounter(Page page, CodegenCdpSession session, String frameId, List<String> shadowHosts,
+                              Map<String, LocatorCounter> scopeViews) {
         this.page = Objects.requireNonNull(page, "page");
         this.session = Objects.requireNonNull(session, "session");
         this.frameId = frameId;
         this.shadowHosts = shadowHosts == null ? List.of() : List.copyOf(shadowHosts);
+        this.scopeViews = scopeViews;
     }
 
     /**
-     * 绑定到元素自身的作用域，返回<b>带独立缓存</b>的视图（每次拾取一个新实例）。
+     * 绑定到元素自身的作用域，返回该作用域的<b>复用视图</b>。
      *
-     * <p>{@code frameId} 为空时保持未绑定状态：所有计数回退 Playwright 页级语义（行为与改造前一致）。
+     * <p>R5-18：旧实现每次 forFrame 都 new 一个实例、丢掉此前 prefetch 的计数；uniqueCss 的六个阶段
+     * 因此反复发 CDP 批次。现在同一 frame + shadow 链共用同一视图（各自仍有独立 cache，跨作用域不串味）。
+     * {@code frameId} 为空时保持未绑定状态：所有计数回退 Playwright 页级语义。
      */
+    /** R5-18：docId 变化时由拾取线程调用，整页计数缓存与作用域视图一起失效。 */
+    @Override
+    public void clearCache() {
+        cache.clear();
+        scopeViews.clear();
+    }
+
     @Override
     public LocatorCounter forFrame(String frameId, List<String> shadowHosts) {
-        return new CdpLocatorCounter(page, session, frameId, shadowHosts);
+        String scopeKey = String.valueOf(frameId) + "\u0000"
+                + (shadowHosts == null ? "" : String.join("\u0001", shadowHosts));
+        return scopeViews.computeIfAbsent(scopeKey,
+                k -> new CdpLocatorCounter(page, session, frameId, shadowHosts, scopeViews));
     }
 
     /**
@@ -133,23 +149,6 @@ public final class CdpLocatorCounter implements LocatorCounter {
     }
 
     /**
-     * 文本唯一性：<b>必须</b>用 Playwright 真实引擎计数（生成的 key-only {@code @RoleElement} 运行期
-     * 走的就是 {@code getByText}），CDP 自绘文本匹配会与之语义不符。
-     *
-     * <p>异常/不可判定返回 {@code -1}：调用方只信 {@code == 1}，绝不把"查不到"当成唯一。
-     */
-    @Override
-    public int countByText(String text) {
-        if (text == null || text.isBlank()) return -1;
-        try {
-            return page.getByText(text, new Page.GetByTextOptions().setExact(true)).count();
-        } catch (Exception e) {
-            log.debug("[codegen] text count failed for '{}': {}", text, e.getMessage());
-            return -1;
-        }
-    }
-
-    /**
      * 该 CSS 当前是否命中一个<b>可见</b>元素（Playwright 语义：有布局盒 + 非 {@code visibility:hidden}）。
      *
      * <p>只用于判断「页面还停在拾取时那一步吗」，不参与产物生成；异常/空选择器一律
@@ -179,7 +178,7 @@ public final class CdpLocatorCounter implements LocatorCounter {
      * 恒 0 命中，复核误判"role 不可用"并把定位器改写成脆弱长结构链；反过来运行期子串匹配会多命中
      * （strict violation）时精确匹配又报唯一（假阳性）。
      *
-     * <p>异常/不可判定返回 {@code -1}，与本类其余方法（{@link #count} / {@link #countByText}）语义统一：
+     * <p>异常/不可判定返回 {@code -1}，与本类其余方法（{@link #count}）语义统一：
      * 调用方（{@code RoleVerificationPolicy#keepRole}）只把 {@code <0} 当"不可判定 ⇒ 放行"、
      * 把 {@code ==1} 当"确认唯一"。历史实现异常返回 {@code 1} 把不确定伪装成确定。
      */

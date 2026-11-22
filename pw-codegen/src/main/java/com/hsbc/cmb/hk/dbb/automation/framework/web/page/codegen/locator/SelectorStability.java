@@ -26,6 +26,9 @@ import java.util.regex.Pattern;
  */
 public final class SelectorStability {
 
+    /** N-18：按字母数字段切分的高频正则，静态编译一次复用。 */
+    private static final Pattern ALNUM_SEGMENT = Pattern.compile("[A-Za-z0-9]+");
+
     /** UUID（含大小写）。 */
     private static final Pattern UUID = Pattern.compile(
             "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", Pattern.CASE_INSENSITIVE);
@@ -210,6 +213,7 @@ public final class SelectorStability {
      * <p>例：{@code a3f9c1d2-userName-input} → {@code userName-input}。
      */
     public static String stableSuffix(String value) {
+        if (value == null || value.isBlank()) return "";
         List<Part> ps = parts(value);
         int start = -1;
         for (int i = ps.size() - 1; i >= 0; i--) {
@@ -218,7 +222,10 @@ public final class SelectorStability {
             start = p.start;
         }
         if (start < 0) return "";
-        return trimLeadingSeparators(value.substring(start));
+        String suffix = trimLeadingSeparators(value.substring(start));
+        // N-14：与 stablePrefix 对称的两条护栏——太短无区分度、整值稳定时 $= 等价于 =，都不该产出。
+        if (suffix.length() < MIN_FRAGMENT_LENGTH || suffix.equals(value.trim())) return "";
+        return suffix;
     }
 
     /**
@@ -290,7 +297,7 @@ public final class SelectorStability {
     private static List<Part> parts(String value) {
         List<Part> out = new ArrayList<>();
         if (value == null || value.isBlank()) return out;
-        Matcher m = Pattern.compile("[A-Za-z0-9]+").matcher(value);
+        Matcher m = ALNUM_SEGMENT.matcher(value);
         while (m.find()) {
             String text = m.group();
             boolean radixInfix = m.start() >= 2

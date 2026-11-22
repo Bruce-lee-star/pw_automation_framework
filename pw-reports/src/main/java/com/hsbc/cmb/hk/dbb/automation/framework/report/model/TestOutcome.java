@@ -61,6 +61,12 @@ public final class TestOutcome {
      */
     private int attempt = 1;
 
+    /**
+     * 每轮执行结果历史（1..attempt 各一条，最后一条即当前 result）。additive-only：
+     * 旧 JSON 无此字段时为空，渲染层回退为按 attempt + 当前 result 推算。
+     */
+    private List<AttemptRecord> attemptHistory = new CopyOnWriteArrayList<>();
+
     /** 毫秒。 */
     private long duration;
 
@@ -282,6 +288,14 @@ public final class TestOutcome {
 
     public void setAttempt(int attempt) {
         this.attempt = attempt;
+    }
+
+    public List<AttemptRecord> getAttemptHistory() {
+        return attemptHistory;
+    }
+
+    public void setAttemptHistory(List<AttemptRecord> attemptHistory) {
+        this.attemptHistory = attemptHistory;
     }
 
     public long getDuration() {

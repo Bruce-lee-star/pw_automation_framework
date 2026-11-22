@@ -293,6 +293,20 @@ public final class CodegenEntry {
                 index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList);
     }
 
+    /**
+     * 复制并只替换分组身份（{@code sigKey} + {@code index}），其余字段逐字保留。
+     *
+     * <p>专供「手动标记一组 / 自动成组」使用：分组只是把 N 个已拾取元素重写成同一个 list 的
+     * 第 0..N-1 项，不能顺手把 {@link #shadowHosts}、{@link #matchCount}、{@link #checked}、
+     * {@link #tag}、{@link #roleHits}、{@link #autoList} 这些拾取事实清空。历史实现走 10 参构造，
+     * 这六项全部退回默认值，导致勾选态→click、命中数→1、Shadow DOM 宿主链丢失（P0-3）。</p>
+     */
+    public CodegenEntry withGroupIdentity(String sigKey, int index) {
+        String next = (sigKey == null || sigKey.isEmpty()) ? this.sigKey : sigKey;
+        return new CodegenEntry(next, role, name, strategy, score, selector, cssSelector, nlsKey,
+                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList);
+    }
+
     /** 转为面板 evaluate 可直接序列化的 Map（字段名即面板 JS 读取的键）。 */
     public Map<String, Object> toMap() {
         Map<String, Object> m = new LinkedHashMap<>();

@@ -55,7 +55,7 @@ class TraceBarRenderTest {
                 "BUILD_URL", "https://ci.example/job/run42/",
                 "JENKINS_PUBLISH_HTML_REPORT_NAME", "Test Report"));
 
-        assertThat(base).isEqualTo("https://ci.example/job/run42/Test%20Report/");
+        assertThat(base).isEqualTo("https://ci.example/job/run42/Test_20Report/");
     }
 
     @Test
@@ -65,7 +65,7 @@ class TraceBarRenderTest {
                 "BUILD_URL", "https://ci.example/job/run42/",
                 "JENKINS_PUBLISH_HTML_REPORT_NAME", "PW Report"));
 
-        assertThat(base).isEqualTo("https://ci.example/job/run42/PW%20Report/");
+        assertThat(base).isEqualTo("https://ci.example/job/run42/PW_20Report/");
     }
 
     @Test

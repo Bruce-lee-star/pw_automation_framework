@@ -2,9 +2,14 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
 
+import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -111,20 +116,31 @@ public final class ReportView {
     /**
      * 耗时分布直方图（横轴=执行时间分桶，纵轴=用例数）。
      *
-     * <p>分桶固定（<b>分钟</b>为单位）：&lt;1m / 1-2m / 2-5m / 5-10m / 10-30m / &gt;30m。
+     * <p>分桶按本批用例的<b>最长耗时</b>自适应选择秒级 / 分钟级刻度：
+     * 全在 1 分钟内时用 5s/10s/20s/40s/60s，避免像旧版那样 21 个 case 全挤在 &lt;1m 一根柱子里。
      * 每桶给出 count 与 pct（相对最高桶的百分比，用于 CSS 柱高），避免前端再做换算。</p>
      */
     public static List<Map<String, Object>> durationBuckets(List<TestOutcome> outcomes) {
-        String[] labels = {"<1m", "1-2m", "2-5m", "5-10m", "10-30m", ">30m"};
-        long[] upperBounds = {
-                60_000L,        // 1 分钟
-                120_000L,       // 2 分钟
-                300_000L,       // 5 分钟
-                600_000L,       // 10 分钟
-                1_800_000L,     // 30 分钟
-                Long.MAX_VALUE};
+        List<TestOutcome> list = outcomes == null ? List.of() : outcomes;
+        long maxMs = 0;
+        for (TestOutcome o : list) {
+            if (o != null) maxMs = Math.max(maxMs, o.getDuration());
+        }
+        String[] labels;
+        long[] upperBounds;
+        if (maxMs <= 60_000L) {
+            labels = new String[]{"<5s", "5-10s", "10-20s", "20-40s", "40-60s", ">60s"};
+            upperBounds = new long[]{5_000L, 10_000L, 20_000L, 40_000L, 60_000L, Long.MAX_VALUE};
+        } else if (maxMs <= 300_000L) {
+            labels = new String[]{"<30s", "30-60s", "1-2m", "2-3m", "3-5m", ">5m"};
+            upperBounds = new long[]{30_000L, 60_000L, 120_000L, 180_000L, 300_000L, Long.MAX_VALUE};
+        } else {
+            labels = new String[]{"<1m", "1-2m", "2-5m", "5-10m", "10-30m", ">30m"};
+            upperBounds = new long[]{60_000L, 120_000L, 300_000L, 600_000L, 1_800_000L, Long.MAX_VALUE};
+        }
         int[] counts = new int[labels.length];
-        for (TestOutcome o : outcomes) {
+        for (TestOutcome o : list) {
+            if (o == null) continue;
             long ms = o.getDuration();
             for (int i = 0; i < upperBounds.length; i++) {
                 if (ms < upperBounds[i]) {
@@ -146,6 +162,203 @@ public final class ReportView {
             buckets.add(b);
         }
         return buckets;
+    }
+
+    /**
+     * Rerun 横向条形图的 case 数横轴步长。
+     *
+     * <p>默认 1–10 每格 1 个 case；超过 10 后按 5 个一组；超过 50 后按 5 的倍数放大步长
+     * （51–100 用 10，101–150 用 15，依此类推），保证刻度数量始终可读。</p>
+     */
+    public static int attemptAxisStep(int maxCases) {
+        if (maxCases <= 10) {
+            return 1;
+        }
+        if (maxCases <= 50) {
+            return 5;
+        }
+        return (int) (5L * (long) Math.ceil(maxCases / 50.0));
+    }
+
+    /**
+     * Rerun 横轴上限：至少 10，否则取实际最大 case 数。
+     * 不再向上取整到 5 的倍数，否则最高轮条长只到 21/25，视觉上会与 21 cases 的刻度错位。
+     */
+    public static int attemptAxisMax(int maxCases) {
+        return Math.max(10, maxCases);
+    }
+
+    /**
+     * Rerun 横轴刻度：{@code value/label/pct}，pct 是刻度在 track 内的百分比位置。
+     * 默认输出 1..10；case 数超过 10 后按 5 / 5 的倍数间隔输出，并在末尾补实际最大 case 数，
+     * 使最后一轮的条尾与横轴终点严格对齐。
+     */
+    public static List<Map<String, Object>> attemptAxisTicks(int maxCases) {
+        int axisMax = attemptAxisMax(maxCases);
+        int step = attemptAxisStep(maxCases);
+        List<Map<String, Object>> ticks = new ArrayList<>();
+        for (int value = step; value < axisMax; value += step) {
+            Map<String, Object> t = new LinkedHashMap<>();
+            t.put("value", value);
+            t.put("label", String.valueOf(value));
+            t.put("pct", Math.round(value * 1000.0 / axisMax) / 10.0);
+            ticks.add(t);
+        }
+        Map<String, Object> last = new LinkedHashMap<>();
+        last.put("value", axisMax);
+        last.put("label", String.valueOf(axisMax));
+        last.put("pct", 100.0);
+        ticks.add(last);
+        return ticks;
+    }
+
+    /**
+     * 每轮执行成败分布（index rerun 横向条形图数据源）。
+     *
+     * <p>每个桶 = 一轮：{@code attempt/label/pass/fail/total/passPct/failPct}，百分比相对最高桶总人数
+     * （供 CSS 条宽，横向条形图 100% = 最高轮 case 数）。优先用精确的 {@code attemptHistory}；旧 JSON 无历史时按 rerun 语义回退：
+     * 前 attempt-1 轮为 FAILURE（Failsafe 只重跑失败用例），最后一轮为当前 result。</p>
+     */
+    public static List<Map<String, Object>> attemptBuckets(List<TestOutcome> outcomes) {
+        List<TestOutcome> list = outcomes == null ? List.of() : outcomes;
+        int maxAttempt = 1;
+        for (TestOutcome o : list) {
+            int a = Math.max(1, o.getAttempt());
+            if (o.getAttemptHistory() != null && !o.getAttemptHistory().isEmpty()) {
+                for (AttemptRecord r : o.getAttemptHistory()) {
+                    a = Math.max(a, r.getAttempt());
+                }
+            }
+            maxAttempt = Math.max(maxAttempt, a);
+        }
+        int[] pass = new int[maxAttempt + 1];
+        int[] fail = new int[maxAttempt + 1];
+        long[] roundMs = new long[maxAttempt + 1];
+        OffsetDateTime[] roundStart = new OffsetDateTime[maxAttempt + 1];
+        OffsetDateTime[] roundEnd = new OffsetDateTime[maxAttempt + 1];
+        for (TestOutcome o : list) {
+            List<AttemptRecord> history = o.getAttemptHistory();
+            if (history != null && !history.isEmpty()) {
+                for (AttemptRecord r : history) {
+                    if (r.getAttempt() < 1 || r.getAttempt() > maxAttempt) {
+                        continue;
+                    }
+                    String k = normalizeResultKey(r.getResult());
+                    if ("PASS".equals(k)) {
+                        pass[r.getAttempt()]++;
+                    } else {
+                        fail[r.getAttempt()]++;
+                    }
+                    roundMs[r.getAttempt()] += Math.max(0L, r.getDuration());
+                    mergeRoundWindow(roundStart, roundEnd, r.getAttempt(),
+                            parseTime(r.getStartTime()), parseTime(r.getEndTime()));
+                }
+            } else {
+                // 旧 JSON 回退：前 attempt-1 轮失败，最后一轮为当前结果。
+                int a = Math.max(1, o.getAttempt());
+                String current = key(o.getResult());
+                for (int round = 1; round <= a; round++) {
+                    boolean isLast = round == a;
+                    String k = isLast ? current : "FAILURE";
+                    if ("PASS".equals(k)) {
+                        pass[round]++;
+                    } else {
+                        fail[round]++;
+                    }
+                    // 旧 JSON 无每轮耗时：仅末轮有当前 duration，前面轮次未知（记 0）。
+                    if (isLast) {
+                        roundMs[round] += Math.max(0L, o.getDuration());
+                    }
+                    String first = o.getFirstStartTime();
+                    String sRaw = (round == 1 && first != null && !first.isBlank())
+                            ? first : (isLast ? o.getStartTime() : null);
+                    mergeRoundWindow(roundStart, roundEnd, round,
+                            parseTime(sRaw), isLast ? parseTime(o.getEndTime()) : null);
+                }
+            }
+        }
+        int maxTotal = 0;
+        for (int i = 1; i <= maxAttempt; i++) {
+            maxTotal = Math.max(maxTotal, pass[i] + fail[i]);
+        }
+        // 条长与底部 case 数横轴严格同比例：18 pass + 3 fail 必须结束在刻度 21，而不是铺满到刻度 25。
+        // 颜色仍沿用 Result distribution 的实色语义（绿 pass / 红 fail）。
+        int axisMax = attemptAxisMax(maxTotal);
+        List<Map<String, Object>> buckets = new ArrayList<>();
+        for (int i = 1; i <= maxAttempt; i++) {
+            Map<String, Object> b = new LinkedHashMap<>();
+            int cases = pass[i] + fail[i];
+            b.put("attempt", i);
+            b.put("label", "Round " + i);
+            b.put("pass", pass[i]);
+            b.put("fail", fail[i]);
+            b.put("total", cases);
+            b.put("passPct", maxTotal == 0 ? 0 : Math.round(pass[i] * 1000.0 / maxTotal) / 10.0);
+            b.put("failPct", maxTotal == 0 ? 0 : Math.round(fail[i] * 1000.0 / maxTotal) / 10.0);
+            b.put("axisMax", axisMax);
+            // 条宽按 case 数横轴归一，末尾严格落在 ${axisMax} 刻度以内的实际 case 数上。
+            b.put("passAxisPct", Math.round(pass[i] * 1000.0 / axisMax) / 10.0);
+            b.put("failAxisPct", Math.round(fail[i] * 1000.0 / axisMax) / 10.0);
+            long avgMs = cases == 0 ? 0 : Math.round(roundMs[i] / (double) cases);
+            b.put("durationMs", roundMs[i]);
+            b.put("durationText", SummaryHtmlRenderer.formatDuration(roundMs[i]));
+            // 重跑只覆盖失败 case，durationMs 是该轮所有 case 的执行时长之和（与底部 TOTAL 同口径）。
+            // 右列主显该 sum；窗口墙钟与 avg 放条下方/tooltip 供核对，避免与"总时间"混读。
+            b.put("avgMs", avgMs);
+            b.put("avgText", SummaryHtmlRenderer.formatDuration(avgMs));
+            // 每轮可见窗口：该轮所有 case 最早 start → 最晚 end（yyyy-MM-dd HH:mm:ss，tooltip 里同值）。
+            b.put("startText", shortTime(roundStart[i]));
+            b.put("endText", shortTime(roundEnd[i]));
+            b.put("windowText", roundStart[i] == null || roundEnd[i] == null
+                    ? "—" : shortTime(roundStart[i]) + " → " + shortTime(roundEnd[i]));
+            // 保留轮次墙钟（end-start）供 tooltip 核对：与右列执行 sum 的口径不同，
+            // 前者含轮内空档，后者只累计 case 真实执行时长。
+            long wallMs = (roundStart[i] == null || roundEnd[i] == null
+                    || roundEnd[i].isBefore(roundStart[i]))
+                    ? 0 : Duration.between(roundStart[i], roundEnd[i]).toMillis();
+            b.put("wallMs", wallMs);
+            b.put("wallText", wallMs == 0 ? "—" : SummaryHtmlRenderer.formatDuration(wallMs));
+            buckets.add(b);
+        }
+        return buckets;
+    }
+
+    private static void mergeRoundWindow(OffsetDateTime[] starts, OffsetDateTime[] ends,
+                                         int attempt, OffsetDateTime start, OffsetDateTime end) {
+        if (attempt < 1 || attempt >= starts.length) return;
+        if (start != null && (starts[attempt] == null || start.isBefore(starts[attempt]))) {
+            starts[attempt] = start;
+        }
+        if (end != null && (ends[attempt] == null || end.isAfter(ends[attempt]))) {
+            ends[attempt] = end;
+        }
+    }
+
+    private static OffsetDateTime parseTime(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            return OffsetDateTime.parse(raw);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** 报告时区下的 yyyy-MM-dd HH:mm:ss；无时间戳显示占位（旧 JSON 兼容）。 */
+    private static String shortTime(OffsetDateTime t) {
+        if (t == null) return "—";
+        return t.atZoneSameInstant(PwReportsConfig.reportZone())
+                .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT));
+    }
+
+    /** AttemptRecord 里存的是枚举名（SUCCESS→PASS），归一为模板 key。 */
+    private static String normalizeResultKey(String resultName) {
+        if (resultName == null) {
+            return "UNDEFINED";
+        }
+        if ("SUCCESS".equals(resultName)) {
+            return "PASS";
+        }
+        return resultName;
     }
 
     /** Feature 页文件名（与用例页 <outcomeId>.html 同目录）。 */

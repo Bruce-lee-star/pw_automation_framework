@@ -93,11 +93,14 @@ public final class StepClassGenerator {
 
             List<String> body = new ArrayList<>();
             int newPageSeq = 0;
+            // 同一步内所有下载（独立动作 + 触发包装）共享一个序号，保证 dlN 全局唯一。
+            int[] downloadSeq = {0};
+            Set<String> usedDownloadNames = new LinkedHashSet<>();
             for (MultiPageCodegen.SessionAction action : s.actions) {
                 if (action.kind == MultiPageCodegen.ActionKind.PAGE_SWITCH) {
                     newPageSeq++;
                 }
-                body.addAll(render(action, newPageSeq));
+                body.addAll(render(action, newPageSeq, downloadSeq, usedDownloadNames));
             }
 
             Map<String, Object> m = new LinkedHashMap<>();
@@ -143,22 +146,60 @@ public final class StepClassGenerator {
     private static boolean usesDownload(MultiPageCodegen.SessionUnit s) {
         for (MultiPageCodegen.SessionAction a : s.actions) {
             if (a.kind == MultiPageCodegen.ActionKind.DOWNLOAD) return true;
+            for (MultiPageCodegen.SessionAction w : a.wrappers) {
+                if (w.kind == MultiPageCodegen.ActionKind.DOWNLOAD) return true;
+            }
         }
         return false;
     }
 
     /** 单条会话动作 → 方法体行（含必要的 TODO / 注释）。 */
-    private static List<String> render(MultiPageCodegen.SessionAction a, int newPageSeq) {
+    private static List<String> render(MultiPageCodegen.SessionAction a, int newPageSeq, int[] downloadSeq,
+                                       Set<String> usedDownloadNames) {
         List<String> out = new ArrayList<>(2);
         switch (a.kind) {
             case ELEMENT:
                 if (a.todo != null && !a.todo.isEmpty()) {
-                    out.add("        // TODO(review): " + a.todo);
+                    out.add("        // [REVIEW]: " + a.todo);
                 }
-                out.add("        " + pageVar(a.target) + "." + a.fieldName + "." + a.action + ";");
+                if (a.wrappers.isEmpty()) {
+                    out.add("        " + pageVar(a.target) + "." + a.fieldName + "." + a.action + ";");
+                } else {
+                    // R5-03/R5-04：同一触发只生成一份 field.action()，dialog/download 作为外层 once 监听嵌套。
+                    // 链式 confirm→alert 也从「两条各自触发」收敛成「嵌套监听 + 一次触发」。
+                    String pv = pageVar(a.target);
+                    String expr = pv + "." + a.fieldName + "." + a.action;
+                    List<MultiPageCodegen.SessionAction> dialogs = new ArrayList<>();
+                    List<MultiPageCodegen.SessionAction> downloads = new ArrayList<>();
+                    for (MultiPageCodegen.SessionAction w : a.wrappers) {
+                        if (w.kind == MultiPageCodegen.ActionKind.DIALOG) dialogs.add(w);
+                        else if (w.kind == MultiPageCodegen.ActionKind.DOWNLOAD) downloads.add(w);
+                    }
+                    for (int i = dialogs.size() - 1; i >= 0; i--) {
+                        MultiPageCodegen.SessionAction d = dialogs.get(i);
+                        expr = pv + "." + (d.accept ? "acceptAlert" : "dismissAlert") + "(() -> " + expr + ")";
+                    }
+                    MultiPageCodegen.SessionAction outerDownload = null;
+                    for (int i = downloads.size() - 1; i >= 0; i--) {
+                        expr = pv + ".waitForDownload(() -> " + expr + ")";
+                        if (i == 0) outerDownload = downloads.get(i);
+                    }
+                    if (outerDownload != null) {
+                        String dlVar = "dl" + ++downloadSeq[0];
+                        String saveName = downloadName(outerDownload.note, dlVar, usedDownloadNames);
+                        out.add("        Download " + dlVar + " = " + expr + ";");
+                        out.add("        " + dlVar + ".saveAs(\""
+                                + CodegenFieldPlanner.escapeJava(saveName) + "\");");
+                        out.add("        // [INFO] downloaded: "
+                                + (outerDownload.note == null || outerDownload.note.isBlank()
+                                   ? "(name unknown)" : outerDownload.note));
+                    } else {
+                        out.add("        " + expr + ";");
+                    }
+                }
                 break;
             case FRAME_SWITCH:
-                out.add("        // switch to frame: " + (a.framePath == null ? a.frameSelector : a.framePath));
+                out.add("        // [INFO] switch to frame: " + (a.framePath == null ? a.frameSelector : a.framePath));
                 out.add("        " + pageVar(a.target) + ".switchToFrame(\""
                         + CodegenFieldPlanner.escapeJava(a.frameSelector) + "\");");
                 break;
@@ -171,24 +212,34 @@ public final class StepClassGenerator {
                     out.add("        " + pageVar(a.target) + "." + dialogMethod + "(() -> "
                             + pageVar(a.target) + "." + a.fieldName + "." + a.action + ");");
                 } else {
-                    // 找不到触发动作（定时器 / 异步请求触发的弹窗）：退化为独立语句并显式提示。
-                    out.add("        // TODO(review): dialog not bound to a recorded trigger - "
-                            + "the once-dialog handler must be armed BEFORE the real trigger, "
-                            + "otherwise Playwright dismisses it by default");
-                    out.add("        " + pageVar(a.target) + "." + dialogMethod + "();");
+                    // P1-02：无触发元素时独立 acceptAlert()/dismissAlert() 只会武装一个 onceDialog，
+                    // 弹窗早已被 Playwright 默认 dismiss，甚至误接受下一次无关弹窗。
+                    // 改为可编译的 BLOCKER：显式抛错，逼用户补录触发动作，而不是静默跑偏。
+                    out.add("        // [BLOCKER] dialog not bound to a recorded trigger - "
+                            + "arm " + dialogMethod + " BEFORE the real trigger");
+                    out.add("        throw new IllegalStateException(\"[BLOCKER] dialog trigger was not captured; "
+                            + "arm " + dialogMethod + " before the real trigger\");");
                 }
                 break;
             case DOWNLOAD:
                 // C02：waitForDownload 必须先武装再触发；绑定触发动作时把 once 监听包在外面。
                 if (a.fieldName != null && !a.fieldName.isBlank()
                         && a.action != null && !a.action.isBlank()) {
-                    out.add("        Download dl = " + pageVar(a.target) + ".waitForDownload(() -> "
+                    // R5-02：变量名带序号，同一步两次下载不再重复声明；saveAs 真正把文件落盘。
+                    String dlVar = "dl" + ++downloadSeq[0];
+                    String saveName = downloadName(a.note, dlVar, usedDownloadNames);
+                    out.add("        Download " + dlVar + " = " + pageVar(a.target) + ".waitForDownload(() -> "
                             + pageVar(a.target) + "." + a.fieldName + "." + a.action + ");");
-                    out.add("        // downloaded: " + (a.note == null || a.note.isBlank() ? "(name unknown)" : a.note));
+                    out.add("        " + dlVar + ".saveAs(\""
+                            + CodegenFieldPlanner.escapeJava(saveName) + "\");");
+                    out.add("        // [INFO] downloaded: " + (a.note == null || a.note.isBlank() ? "(name unknown)" : a.note));
                 } else {
-                    out.add("        // TODO(review): download not bound to a recorded trigger - "
-                            + "arm waitForDownload BEFORE the real trigger, otherwise the event is missed");
-                    out.add("        Download dl = " + pageVar(a.target) + ".waitForDownload();");
+                    // P1-02：Playwright 1.62 / BasePage 均无无参 waitForDownload()，裸调用直接编译失败。
+                    // 输出可编译的 BLOCKER，要求补录触发动作后重新生成。
+                    out.add("        // [BLOCKER] download not bound to a recorded trigger - "
+                            + "arm waitForDownload BEFORE the real trigger");
+                    out.add("        throw new IllegalStateException(\"[BLOCKER] download trigger was not captured; "
+                            + "wrap the real trigger with waitForDownload(Runnable)\");");
                 }
                 break;
             case SCROLL:
@@ -197,7 +248,12 @@ public final class StepClassGenerator {
                 int dx = parseOrDefault(xy, 0, 0);
                 int dy = parseOrDefault(xy, 1, 0);
                 out.add("        " + pageVar(a.target) + ".scrollBy(" + dx + ", " + dy + ");");
-                out.add("        // TODO(review): wait for lazy-loaded content to settle before the next action");
+                if (a.note != null && !a.note.isBlank()) {
+                    // P1-06：page.scrollBy 只滚 window；容器滚动必须人工改成 locator.evaluate。
+                    out.add("        // [REVIEW] scroll happened inside container " + a.note
+                            + " - page.scrollBy only scrolls the window; use locator.evaluate(...) for replay");
+                }
+                out.add("        // [REVIEW]: wait for lazy-loaded content to settle before the next action");
                 break;
             case RELOAD:
                 // C05：刷新 / beforeunload。
@@ -207,7 +263,7 @@ public final class StepClassGenerator {
                 // C03：把源元素拖到目标元素（PageElement.dragTo）。降级路径（端点未进入字段表）时
                 // action 为 null、note 带选择器摘要——只输出 TODO 注释，不生成非法源码。
                 if (a.fieldName == null || a.action == null) {
-                    out.add("        // TODO(review): " + (a.note == null ? "unresolved drag" : a.note));
+                    out.add("        // [REVIEW]: " + (a.note == null ? "unresolved drag" : a.note));
                 } else {
                     out.add("        " + pageVar(a.target) + "." + a.fieldName + ".dragTo("
                             + pageVar(a.toTarget) + "." + a.action + ");");
@@ -226,18 +282,42 @@ public final class StepClassGenerator {
                 CodegenTarget switchTarget = a.toTarget != null ? a.toTarget : a.target;
                 out.add("        " + pageVar(switchTarget) + ".switchToPage(newPage" + newPageSeq + ");"
                         + (a.toTarget != null && a.toTarget.equals(a.target)
-                           ? "  // TODO(review): same page class in a new tab - this rebinds the single "
+                           ? "  // [REVIEW]: same page class in a new tab - this rebinds the single "
                              + "page object to the new tab; keep both tabs only if the framework supports it"
                            : ""));
                 break;
             case NAVIGATION:
                 // 同标签页内 URL 跳转：不切页、不等待，仅提示（该页对象已声明为类字段）。
-                out.add("        // " + (a.note == null ? "same-tab navigation" : a.note));
+                out.add("        // " + (a.note == null ? "[INFO] same-tab navigation" : a.note));
                 break;
             default:
                 break;
         }
         return out;
+    }
+
+    /**
+     * N-06：下载文件名只保留 basename + ASCII 白名单，避免 {@code ../}、{@code C:\x} 把 saveAs 写到工作目录外。
+     * 同一步内重名追加 {@code -2/-3}，防止后一次下载静默覆盖前一次。
+     */
+    static String downloadName(String note, String dlVar, Set<String> used) {
+        String base = "download-" + dlVar + ".bin";
+        if (note != null && !note.isBlank()) {
+            String raw = note.trim().replace('\\', '/');
+            raw = raw.substring(raw.lastIndexOf('/') + 1);
+            raw = raw.replaceAll("[^A-Za-z0-9._-]", "_");
+            while (raw.startsWith(".")) raw = raw.substring(1);
+            if (!raw.isBlank()) base = raw;
+        }
+        String candidate = base;
+        int n = 2;
+        while (!used.add(candidate)) {
+            int dot = base.lastIndexOf('.');
+            candidate = (dot > 0 ? base.substring(0, dot) + "-" + n + base.substring(dot)
+                                 : base + "-" + n);
+            n++;
+        }
+        return candidate;
     }
 
     private static String pageVar(CodegenTarget target) {

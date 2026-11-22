@@ -106,8 +106,11 @@ public final class AssertClassGenerator {
      * 才能保证字段名 / assertion / listIndex 仍与 Page、Step 严格一致。
      */
     private static CodegenFieldSpec specOf(CodegenFieldPlanner.Plan plan, CodegenEntry entry) {
-        if (plan == null || plan.fields == null || entry == null || entry.sigKey == null) return null;
-        for (CodegenFieldSpec f : plan.fields) {
+        if (plan == null || entry == null || entry.sigKey == null) return null;
+        // P1-01：组内第 2..n 项没有独立字段声明，但断言仍要逐条生成；查 actionFields。
+        List<CodegenFieldSpec> specs = plan.actionFields == null ? plan.fields : plan.actionFields;
+        if (specs == null) return null;
+        for (CodegenFieldSpec f : specs) {
             if (f.entry != null && entry.sigKey.equals(f.entry.sigKey)) return f;
         }
         return null;
@@ -142,7 +145,7 @@ public final class AssertClassGenerator {
                         + CodegenFieldPlanner.escapeJava(recorded) + "\"));";
             }
             return "        assertThat(" + targetExpr + "isVisible(), is(true));"
-                    + "  // TODO(review): no recorded value for this input - value assertion omitted";
+                    + "  // [REVIEW]: no recorded value for this input - value assertion omitted";
         }
 
         String name = entry.name == null ? "" : entry.name;
@@ -180,8 +183,13 @@ public final class AssertClassGenerator {
     private static boolean isValueRole(CodegenEntry entry) {
         if (entry == null) return false;
         String r = entry.role == null ? "" : entry.role.toLowerCase(Locale.ROOT);
-        if (r.equals("textbox") || r.equals("searchbox") || r.equals("spinbutton")) return true;
-        if (r.equals("combobox") || r.equals("listbox")) return "select".equals(entry.tag);
+        String tag = entry.tag == null ? "" : entry.tag.toLowerCase(Locale.ROOT);
+        // N-15：contenteditable div  role=textbox 没有 value；只有 input/textarea（以及 tag 缺省的旧夹具）
+        // 才能 getValue()，避免生成第一次运行即红的断言。
+        if (r.equals("textbox") || r.equals("searchbox") || r.equals("spinbutton")) {
+            return tag.isEmpty() || tag.equals("input") || tag.equals("textarea");
+        }
+        if (r.equals("combobox") || r.equals("listbox")) return "select".equals(tag);
         return false;
     }
 
