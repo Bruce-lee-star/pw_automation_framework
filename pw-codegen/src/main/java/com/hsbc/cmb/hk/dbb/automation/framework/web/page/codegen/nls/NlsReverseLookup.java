@@ -66,6 +66,8 @@ public final class NlsReverseLookup {
         String trimmed = name.trim();
         String hit = valueToKey.get(trimmed);
         if (hit == null) hit = valueToKey.get(NLSUtils.visibleText(trimmed));
+        // 标点兼容：页面 AX name 与 NLS 值的中文/英文标点形态可能不同，归一后再查一次。
+        if (hit == null) hit = valueToKey.get(NLSUtils.normalizePunctuation(trimmed));
         if (hit != null) return hit;
         // 退化兜底：NLS 值常内嵌 HTML（如 {@code <b>Hello</b> World}），其可见文本是元素的超集，
         // 元素拾取的可见名只是其中一段 ⇒ 精确查不到 key。用 containsString 反查：
@@ -76,7 +78,7 @@ public final class NlsReverseLookup {
         // （含 <style> CSS 块，动辄上千字符）。对这类名做子串反查只会误命中某个恰好是其子串的 NLS 值
         // （如 bank_logo），生成永远解析不到的 role 选择器 —— 直接判为「不可反查」，回落 CSS 更稳。
         if (trimmed.length() > MAX_REVERSE_NAME) return null;
-        String lower = trimmed.toLowerCase(Locale.ROOT);
+        String lower = NLSUtils.normalizePunctuation(trimmed).toLowerCase(Locale.ROOT);
         // R7-05：绝大多数拾取文本就是完整词条，精确桶 O(1) 命中；只有子串场景才走 O(N) 回退。
         String exact = exactLowerToKey.get(lower);
         if (exact != null) return exact;
@@ -137,8 +139,8 @@ public final class NlsReverseLookup {
         }
         String visible = keyVisible.get(descendantKey);
         if (name == null || name.isBlank() || visible == null || visible.isEmpty()) return lookup(name);
-        String nl = name.trim().toLowerCase(Locale.ROOT);
-        String vl = visible.toLowerCase(Locale.ROOT);
+        String nl = NLSUtils.normalizePunctuation(name.trim()).toLowerCase(Locale.ROOT);
+        String vl = NLSUtils.normalizePunctuation(visible).toLowerCase(Locale.ROOT);
         if (nl.contains(vl) || vl.contains(nl)) return descendantKey;
         log.debug("[codegen][nls] descendant key '{}' (visible='{}') does not match name '{}', "
                 + "falling back to text reverse lookup", descendantKey, visible, name);
@@ -212,6 +214,14 @@ public final class NlsReverseLookup {
                     lowerValues.putIfAbsent(lv, en.getKey());
                     exactValues.putIfAbsent(lv, en.getKey());
                     n++;
+                }
+                // 标点兼容：登记归一形态（全角/半角标点收敛到同一键），使页面任一标点形态都能反查到 key。
+                String canonical = NLSUtils.normalizePunctuation(visible.isEmpty() ? value.trim() : visible);
+                if (!canonical.isEmpty()) {
+                    values.putIfAbsent(canonical, en.getKey());
+                    String lc = canonical.toLowerCase(Locale.ROOT);
+                    lowerValues.putIfAbsent(lc, en.getKey());
+                    exactValues.putIfAbsent(lc, en.getKey());
                 }
             }
             log.info("[codegen][nls] indexed {} entries from {} (lang={})", n, file, lang);

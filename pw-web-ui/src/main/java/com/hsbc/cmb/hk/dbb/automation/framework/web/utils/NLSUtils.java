@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.text.Normalizer;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -260,6 +261,115 @@ public final class NLSUtils {
     public static String visibleText(String value) {
         if (value == null)  {return "";} 
         return stripHtmlAndNormalize(value).trim();
+    }
+
+    /**
+     * 中英文标点兼容归一：把 NLS 文本与页面可见文本归一到同一「半角标点」形态后再比较。
+     *
+     * <p>背景：同一份 NLS 文案，页面在不同浏览器/输入法/渲染路径下，中文标点可能显示为全角
+     * （{@code ，。：！？（）}）或半角（{@code ,.:!?()}）；弯引号 {@code “”‘’} 与直引号
+     * {@code ""''} 也常混用。若直接按原串比对（{@code getByRole(name=String, exact=true)} /
+     * 反查 key / 断言），全角与半角会判定为不同文本，导致定位 0 命中或断言失败。
+     *
+     * <p>本方法<b>不改 NLS JSON、不改 {@link #get(String, String)} 返回的原文</b>，只在比较/建索引时调用：
+     * <ol>
+     *   <li>{@link Normalizer.Form#NFKC}：全角 ASCII 标点 → 半角（{@code ，→, ：→: ！→! （→(} 等）；</li>
+     *   <li>显式映射 NFKC 不覆盖的 CJK 专属标点：{@code 。→. 、→, ；→; “”→" ‘’→' 《》→<>}。</li>
+     * </ol>
+     * 注意：这里<b>不做空白折叠</b>，避免影响 exact 匹配的分词语义（空白归一仍交给 {@link #visibleText}）。
+     *
+     * @param value 原始文本，可为 null
+     * @return 标点归一后的文本，null 输入返回空串
+     */
+    public static String normalizePunctuation(String value) {
+        if (value == null) return "";
+        String t = Normalizer.normalize(value, Normalizer.Form.NFKC);
+        // NFKC 不转换下列 CJK 专属标点，显式映射到常用半角形态。
+        t = t.replace('。', '.').replace('、', ',').replace('；', ';')
+                .replace('“', '"').replace('”', '"').replace('‘', '\'').replace('’', '\'')
+                .replace('《', '<').replace('》', '>');
+        return t;
+    }
+
+    /**
+     * 标点不敏感的文本相等比较：两侧各自经 {@link #normalizePunctuation(String)} 归一后比较。
+     * 用于「NLS 期望值 vs 页面实际文本」「AX name vs NLS value」等跨渲染路径的比对场景。
+     */
+    public static boolean equalsIgnoringPunctuation(String a, String b) {
+        return normalizePunctuation(a).equals(normalizePunctuation(b));
+    }
+
+    /**
+     * 标点不敏感的包含判断：两侧各自归一后做 {@code text.contains(part)}。
+     * 供反查 key 的子串匹配（{@link #rawTables} 索引）使用。
+     */
+    public static boolean containsIgnoringPunctuation(String text, String part) {
+        if (text == null || part == null) return false;
+        return normalizePunctuation(text).contains(normalizePunctuation(part));
+    }
+
+    /**
+     * 把 NLS 文本编译为<b>标点兼容</b>的正则源：普通字符原样转义，标点位置展开为「全角|半角」字符类。
+     *
+     * <p>用途：运行期 {@code getByRole(name=Pattern)} / {@code getByText(Pattern)} 定位时，页面可能显示
+     * 中文全角或英文半角标点（同一份 NLS 值在不同渲染路径下形态不同）。单纯归一 NLS 值为半角会与
+     * 全角页面失配；本方法让一个正则同时接受两种形态，从而 exact 语义下也能稳定命中。
+     *
+     * <p>字符类逐一列举而非用 NFKC 反推：全角与半角不是简单一一对应（如 {@code 。→.} 但 NFKC 不转），
+     * 显式表更可控。非标点字符保持原样并做正则转义，故不会产生意外通配。
+     */
+    public static String punctuationInsensitiveRegexSource(String value) {
+        if (value == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            String alternatives = PUNCT_VARIANTS.get(c);
+            if (alternatives != null) {
+                sb.append('[').append(alternatives).append(']');
+            } else {
+                sb.append(escapeRegexLiteral(String.valueOf(c)));
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 由 NLS 原文编译<b>标点兼容</b> Pattern：原文每个标点位置展开为全/半角字符类，其余字符转义。
+     *
+     * @param value   NLS 原文（原样传入，不做替换/归一）
+     * @param exact   true：整串锚定 {@code ^(?:…)$}；false：子串匹配
+     * @return 比较时同时接受全角/半角标点的 Pattern
+     */
+    public static Pattern punctuationInsensitivePattern(String value, boolean exact) {
+        String src = punctuationInsensitiveRegexSource(value);
+        if (src.isEmpty()) return Pattern.compile(exact ? "^$" : "");
+        return Pattern.compile(exact ? "^(?:" + src + ")$" : src);
+    }
+
+    /** 标点全/半角等价组：key 为任一形态，value 为放进字符类的全部等价字符（已转义正则元字符）。 */
+    private static final Map<Character, String> PUNCT_VARIANTS = buildPunctVariants();
+
+    private static Map<Character, String> buildPunctVariants() {
+        Map<Character, String> m = new java.util.HashMap<>();
+        addVariants(m, ",，、");
+        addVariants(m, ".。");
+        addVariants(m, ":：");
+        addVariants(m, ";；");
+        addVariants(m, "!！");
+        addVariants(m, "?？");
+        addVariants(m, "(（");
+        addVariants(m, ")）");
+        addVariants(m, "\"“”");
+        addVariants(m, "'‘’");
+        return m;
+    }
+
+    private static void addVariants(Map<Character, String> m, String variants) {
+        // 放进 [] 时需转义反斜杠/]]等；这里全是普通标点，仅需处理 '-' 与 ']'（本表不含）。
+        String inClass = variants;
+        for (int i = 0; i < variants.length(); i++) {
+            m.put(variants.charAt(i), inClass);
+        }
     }
 
     /** 归一化 + 剥 HTML + 解码实体（不 trim，供 {@link #templateRegexSource} 复用，保持历史行为一致）。 */

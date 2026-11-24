@@ -5,8 +5,7 @@ package ${assertPackageName};
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 <#if hasNlsAssert>
-import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.matchesPattern;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.utils.NLSUtils;
 </#if>
 import com.hsbc.cmb.hk.dbb.automation.framework.report.annotation.Step;

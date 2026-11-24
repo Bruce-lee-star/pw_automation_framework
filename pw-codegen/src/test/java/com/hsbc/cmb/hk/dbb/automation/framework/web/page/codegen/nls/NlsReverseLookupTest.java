@@ -127,6 +127,33 @@ public class NlsReverseLookupTest {
         Assert.assertEquals("welcome", lookup.lookup("Welcome back"));
     }
 
+    /** NLS 值用中文标点、页面 AX name 显示半角标点（或反之）时，仍须反查到同一 key，不改 NLS JSON。 */
+    @Test
+    public void lookupIsPunctuationInsensitive() throws Exception {
+        Path f = writeBundle("{\"zh\":{\"security.note\":\"请不要使用下列符号：* / ? & ！\","
+                + "\"common.submit\":\"确认。\"}}");
+        NLSUtils.setLanguage("zh");
+        NlsReverseLookup lookup = new NlsReverseLookup(new String[]{f.toString()});
+
+        Assert.assertEquals("NLS 全角冒号/叹号", "security.note", lookup.lookup("请不要使用下列符号：* / ? & ！"));
+        Assert.assertEquals("页面半角冒号/叹号也应命中", "security.note", lookup.lookup("请不要使用下列符号:* / ? & !"));
+        Assert.assertEquals("句号全角/半角", "common.submit", lookup.lookup("确认."));
+
+        Path q = writeBundle("{\"zh\":{\"tip\":\"请输入“用户名”\"}}");
+        NlsReverseLookup quoteLookup = new NlsReverseLookup(new String[]{q.toString()});
+        Assert.assertEquals("弯引号 vs 直引号", "tip", quoteLookup.lookup("请输入\"用户名\""));
+    }
+
+    /** 后代 key 校验也须标点兼容，否则名字显示半角、NLS 值全角时后代 key 被误拒。 */
+    @Test
+    public void descendantKeyAcceptsPunctuationVariant() throws Exception {
+        Path f = writeBundle("{\"zh\":{\"btn.submit\":\"确认。\"}}");
+        NLSUtils.setLanguage("zh");
+        NlsReverseLookup lookup = new NlsReverseLookup(new String[]{f.toString()});
+        Assert.assertEquals("btn.submit", lookup.lookupByDescendantKey("确认。", "btn.submit"));
+        Assert.assertEquals("btn.submit", lookup.lookupByDescendantKey("确认.", "btn.submit"));
+    }
+
     /** 单字符噪声不参与 containsString 兜底，避免误命中。 */
     @Test
     public void singleCharNameDoesNotTriggerSubstringFallback() throws Exception {

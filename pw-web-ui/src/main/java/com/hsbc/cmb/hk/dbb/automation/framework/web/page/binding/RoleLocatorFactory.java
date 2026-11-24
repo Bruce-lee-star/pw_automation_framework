@@ -133,7 +133,12 @@ public final class RoleLocatorFactory {
         if (NLSUtils.isTemplate(rawValue)) {
             return byPattern(bp, role, NLSUtils.templatePattern(rawValue), level, disabled, pressed, expanded);
         }
-        return byName(bp, role, NLSUtils.visibleText(rawValue), exact, level, disabled, pressed, expanded);
+        String visible = NLSUtils.visibleText(rawValue);
+        // 标点兼容：页面可能把 NLS 的中文标点渲染成半角（或反之），字面 exact 会 0 命中。
+        // 编译为同时接受全/半角的正则，并按 exact 语义锚定整串。
+        Pattern namePattern = Pattern.compile(NLSUtils.punctuationInsensitiveRegexSource(visible));
+        return byPattern(bp, role, RoleLocatorFactory.resolvePattern(namePattern, exact),
+                level, disabled, pressed, expanded);
     }
 
     // ==================== 正则匹配方式（exact 语义） ====================
@@ -145,9 +150,10 @@ public final class RoleLocatorFactory {
      * （官方语义：正则本身即可表达精确/模糊）。故运行期 API 的 {@code exact} 由本方法显式落地：
      * {@code true} → 整串锚定；{@code false} → 原样正则（Playwright 原生子串匹配）。
      *
-     * <p><b>边界（零回归）：</b>注解路径（{@code @RoleElement} 的模板值）与 NLS 路径<b>不</b>经本方法，
-     * 保持既有 Playwright 原生行为——多语言模板在真实站点上常带前后缀文本，锚定会导致失配。
-     * 若运行期确需整串匹配，请显式传 {@code Pattern} 并置 {@code exact=true}。
+     * <p><b>边界：</b>注解路径（{@code @RoleElement} 的模板值）不经本方法，保持 Playwright 原生行为——
+     * 多语言模板在真实站点上常带前后缀文本，锚定会导致失配。NLS 字面值路径经本方法：它由
+     * {@link NLSUtils#punctuationInsensitiveRegexSource(String)} 编译成标点兼容正则后，
+     * 必须锚定才能等价还原原 {@code byName(..., exact)} 的精确/模糊语义。
      *
      * @param namePattern 原始正则（非空）
      * @param exact       true：整串匹配；false：原样子串匹配

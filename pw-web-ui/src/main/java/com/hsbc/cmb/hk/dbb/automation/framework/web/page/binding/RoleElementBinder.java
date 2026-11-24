@@ -282,13 +282,17 @@ public class RoleElementBinder {
         // 非模板值若内嵌 HTML/实体（<a>/<strong>/<img>/&nbsp; 等），必须按可见文本定位，
         // 与浏览器渲染后的实际文本对齐（否则如 tab_security_device 这类值会匹配失败）。
         String visible = NLSUtils.visibleText(resolvedValue);
+        // 标点兼容：同份 NLS 值可能渲染成全角或半角标点，字面 exact 会 0 命中。
+        // 编译为同时接受全/半角的正则并按 exact 语义锚定，保持原有精确/模糊语义。
+        Pattern p2 = RoleLocatorFactory.resolvePattern(
+                Pattern.compile(NLSUtils.punctuationInsensitiveRegexSource(visible)), exact);
         switch (attr) {
-            case "altText":     return LocatorFactory.byAltText(self, visible, exact);
-            case "title":       return LocatorFactory.byTitle(self, visible, exact);
-            case "placeholder": return LocatorFactory.byPlaceholder(self, visible, exact);
-            case "label":       return LocatorFactory.byLabel(self, visible, exact);
+            case "altText":     return LocatorFactory.byAltText(self, p2);
+            case "title":       return LocatorFactory.byTitle(self, p2);
+            case "placeholder": return LocatorFactory.byPlaceholder(self, p2);
+            case "label":       return LocatorFactory.byLabel(self, p2);
             case "text":
-            default:            return LocatorFactory.byText(self, visible, exact);
+            default:            return LocatorFactory.byText(self, p2);
         }
     }
 
