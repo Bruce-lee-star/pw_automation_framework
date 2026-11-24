@@ -277,17 +277,22 @@ public final class CodegenLauncher {
         final java.util.concurrent.ConcurrentMap<String, Pick> byStable = new java.util.concurrent.ConcurrentHashMap<>();
         final java.util.concurrent.ConcurrentMap<String, Pick> lastFill = new java.util.concurrent.ConcurrentHashMap<>();
 
+        /** 首次写入优先：键已存在时保留先前的 pick，避免后到的重复事件改写索引归属。 */
+        private static <K, V> void putFirst(java.util.concurrent.ConcurrentMap<K, V> map, K key, V value) {
+            if (!map.containsKey(key)) map.putIfAbsent(key, value);
+        }
+
         void add(Pick p) {
             if (p == null) return;
-            byId.putIfAbsent(p.id, p);
-            if (p.identified()) byIdentity.putIfAbsent(identityKey(p.docId, p.eid), p);
+            putFirst(byId, p.id, p);
+            if (p.identified()) putFirst(byIdentity, identityKey(p.docId, p.eid), p);
             CodegenEntry e = p.entry;
             if (e != null) {
-                if (e.sigKey != null && !e.sigKey.isEmpty()) bySig.putIfAbsent(e.sigKey, p);
-                if (e.cssSelector != null && !e.cssSelector.isEmpty()) byCss.putIfAbsent(e.cssSelector, p);
-                byRoleName.putIfAbsent(roleNameKey(e.role, e.name), p);
+                if (e.sigKey != null && !e.sigKey.isEmpty()) putFirst(bySig, e.sigKey, p);
+                if (e.cssSelector != null && !e.cssSelector.isEmpty()) putFirst(byCss, e.cssSelector, p);
+                putFirst(byRoleName, roleNameKey(e.role, e.name), p);
                 String stable = stableElementKey(e, p.pageKey);
-                if (stable != null) byStable.putIfAbsent(stable, p);
+                if (stable != null) putFirst(byStable, stable, p);
             }
             if (p.actionOnly && "fill".equals(p.actionType) && e != null && e.sigKey != null) {
                 lastFill.put(e.sigKey + "|" + p.session, p);
@@ -2104,10 +2109,6 @@ public final class CodegenLauncher {
         return null;
     }
 
-    private static Pick findPickBySig(List<Pick> picked, String sigKey) {
-        return findPickBySig(picked, sigKey, null);
-    }
-
     private static Pick findPickBySig(List<Pick> picked, String sigKey, PickIndex index) {
         if (sigKey == null) return null;
         Pick cached = index == null ? null : index.bySig.get(sigKey);
@@ -2134,10 +2135,6 @@ public final class CodegenLauncher {
      * <p>必须限定会话（P1-11）：否则会话2 的第一次输入会被误合并到会话1 的末条 fill 上，
      * 两条本该独立的填表动作被吞成一条。
      */
-    private static Pick lastFillPick(List<Pick> picked, String sigKey, int session) {
-        return lastFillPick(picked, sigKey, session, null);
-    }
-
     private static Pick lastFillPick(List<Pick> picked, String sigKey, int session, PickIndex index) {
         Pick cached = index == null ? null : index.lastFill.get(sigKey + "|" + session);
         if (cached != null && cached.actionOnly && cached.session == session
