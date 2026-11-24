@@ -195,17 +195,14 @@ public class StepClassGeneratorTest {
                 out.contains("import com.microsoft.playwright.Download;"));
     }
 
-    /** P1-06：容器滚动不能伪装成 window 滚动，产物必须留 REVIEW 提示改用 locator.evaluate。 */
+    /** 滚动动作已停用：Step 产物不得再出现 scrollBy。 */
     @Test
-    public void containerScrollEmitsReviewHint() {
+    public void stepOutputNeverContainsScrollBy() {
         String out = StepClassGenerator.generateSessions(TARGET, List.of(
                 new MultiPageCodegen.SessionUnit(1, TARGET, List.of(TARGET), List.of(
-                        MultiPageCodegen.SessionAction.scroll(TARGET, 0, 320, "#grid .body")),
+                        MultiPageCodegen.SessionAction.element(TARGET, "loginBtn", "click", null)),
                         List.of())));
-        Assert.assertTrue(out.contains("loginPage.scrollBy(0, 320);"));
-        Assert.assertTrue("容器滚动必须提示人工改写: " + out,
-                out.contains("[REVIEW] scroll happened inside container #grid .body"));
-        Assert.assertTrue(out.contains("locator.evaluate(...)"));
+        Assert.assertFalse("Step 产物不得再生成 scrollBy:\n" + out, out.contains("scrollBy("));
     }
 
     /** P0-3：新标签与旧标签同 Page 类（toTarget == target）也必须 switchToPage，否则 newPageN 悬空、后续打在旧页。 */
@@ -368,6 +365,24 @@ public class StepClassGeneratorTest {
         Assert.assertEquals("quote.pdf", StepClassGenerator.downloadName("C:\\tmp\\quote.pdf", "dl2", used));
         Assert.assertEquals("report-2.pdf", StepClassGenerator.downloadName("report.pdf", "dl3", used));
         Assert.assertEquals("download-dl4.bin", StepClassGenerator.downloadName("", "dl4", used));
+    }
+
+    /** 不同包但同名 Page 不能同时 import；字段必须用 FQN 引用。 */
+    @Test
+    public void sameSimplePageNameUsesFqnInsteadOfDuplicateImport() {
+        CodegenTarget a = CodegenTarget.ofNamed("com.a.pages", "LoginPage");
+        CodegenTarget b = CodegenTarget.ofNamed("com.b.pages", "LoginPage");
+        MultiPageCodegen.SessionUnit session = new MultiPageCodegen.SessionUnit(
+                1, a, List.of(a, b), List.of(), List.of());
+
+        String out = StepClassGenerator.generateSessions(a, List.of(session));
+
+        Assert.assertFalse("同名 Page 不得产生单类型 import 冲突",
+                out.contains("import com.a.pages.LoginPage;"));
+        Assert.assertFalse(out.contains("import com.b.pages.LoginPage;"));
+        Assert.assertTrue("字段类型必须改为 FQN",
+                out.contains("private final com.a.pages.LoginPage loginPage"));
+        Assert.assertTrue(out.contains("private final com.b.pages.LoginPage loginPage"));
     }
 
     private static CodegenEntry withChecked(String role, String name, String css, boolean checked) {

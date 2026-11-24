@@ -81,7 +81,7 @@ public final class CodegenScorer {
      * <p>页面侧还会额外回传一条「从 {@code documentElement} 到目标的完整路径」作为兜底
      * （逐级 {@code :nth-of-type} 精确，必然唯一），故实际最多尝试 {@code MAX_NEST_DEPTH + 1} 条候选。
      */
-    public static final int MAX_NEST_DEPTH = 8;
+    public static final int MAX_NEST_DEPTH = 12;
 
     // ---- 打分优先级（对齐 Playwright selectorGenerator.ts；分数越低越优）----
     public static final int TESTID = 1;
@@ -536,7 +536,7 @@ public final class CodegenScorer {
         if (baseCss == null || baseCss.isEmpty()) return Unique.NONE;
         int count = counter.count(baseCss);
         if (count == 1) return new Unique(baseCss, 1);          // 唯一命中：采用
-        if (count <= 0) return new Unique(baseCss, count);      // 0 命中 / 不可判定(-1)：加长只会更严格，直接返回
+        if (count <= 0) return new Unique(baseCss, count);      // baseCss 自身 0 命中：后面的前缀/减法也不会命中目标
         if (baseCss.startsWith("xpath=")) return new Unique(baseCss, count);   // XPath 已是绝对路径
 
         String best = baseCss;
@@ -553,10 +553,10 @@ public final class CodegenScorer {
         }
         counter.prefetch(idCandidates);   // O2：整阶段候选一次往返；顺序与逐条 count 完全一致
         for (String candidate : idCandidates) {
-            best = candidate;
-            count = counter.count(best);
-            if (count == 1) return new Unique(best, 1);
-            if (count <= 0) return new Unique(best, count);   // 0 命中 / 不可判定：继续加长无意义
+            int c = counter.count(candidate);
+            if (c == 1) return new Unique(candidate, 1);
+            // 0/-1 候选不写回 best：兜底只能使用真正有命中的候选。
+            if (c > 0) { best = candidate; count = c; }
         }
 
         // 阶段 1b：祖先的稳定语义属性做作用域前缀（业务锚点）。
@@ -578,10 +578,9 @@ public final class CodegenScorer {
         }
         counter.prefetch(scopeCandidates);
         for (String candidate : scopeCandidates) {
-            best = candidate;
-            count = counter.count(best);
-            if (count == 1) return new Unique(best, 1);
-            if (count <= 0) return new Unique(best, count);   // 0 命中 / 不可判定：继续加长无意义
+            int c = counter.count(candidate);
+            if (c == 1) return new Unique(candidate, 1);
+            if (c > 0) { best = candidate; count = c; }
         }
 
         // 阶段 1c：祖先 :has(后代锚点) 作用域。
@@ -624,8 +623,7 @@ public final class CodegenScorer {
         }
         counter.prefetch(hasCandidates);
         for (String candidate : hasCandidates) {
-            best = candidate;
-            if (counter.count(best) == 1) return new Unique(best, 1);
+            if (counter.count(candidate) == 1) return new Unique(candidate, 1);
         }
 
         // 阶段 1d：状态型作用域（`.page:has([style=""])`）。
@@ -649,8 +647,7 @@ public final class CodegenScorer {
         }
         counter.prefetch(stateCandidates);
         for (String candidate : stateCandidates) {
-            best = candidate;
-            if (counter.count(best) == 1) return new Unique(best, 1);
+            if (counter.count(candidate) == 1) return new Unique(candidate, 1);
         }
 
         // 阶段 2：完整祖先路径逐级加长（<b>确定性最强</b>的结构证据：逐级 :nth-of-type 必然指向目标）。
@@ -669,10 +666,9 @@ public final class CodegenScorer {
         }
         counter.prefetch(nestCandidates);
         for (String candidate : nestCandidates) {
-            best = candidate;
-            count = counter.count(best);
-            if (count == 1) return new Unique(best, 1);
-            if (count <= 0) return new Unique(best, count);   // 0 命中 / 不可判定：继续加长无意义
+            int c = counter.count(candidate);
+            if (c == 1) return new Unique(candidate, 1);
+            if (c > 0) { best = candidate; count = c; }
         }
 
         // 阶段 3：`:not()` 减法收窄（原生 CSS 伪类）。

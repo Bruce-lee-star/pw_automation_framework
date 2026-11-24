@@ -4,8 +4,10 @@
     // 命令桥：面板自己把命令推入 outbox；有 __codegenCmdWake 时主动唤醒 Java 立即取走（R5-19）。
     // binding 只作为唤醒提示、不承载命令数据；注入失败时 Java 侧低频兜底轮询仍可工作。
     window.__codegenOutbox = [];
+    var OUTBOX_MAX = 256;   // 面板关闭/Java 侧暂停取命令时不允许无界堆积
     window.__codegenCmd = function () {
         window.__codegenOutbox.push(Array.prototype.slice.call(arguments));
+        if (window.__codegenOutbox.length > OUTBOX_MAX) window.__codegenOutbox.shift();
         if (typeof window.__codegenCmdWake === 'function') {
             try { window.__codegenCmdWake(); } catch (e) { /* 唤醒失败交给兜底轮询 */ }
         }
@@ -85,13 +87,22 @@
         var suffix = 0;
         while (suffix < current.length - prefix && suffix < code.length - prefix
                 && current.charAt(current.length - 1 - suffix) === code.charAt(code.length - 1 - suffix)) suffix++;
-        var start = model.getPositionAt(prefix + 1);
-        var end = model.getPositionAt(current.length - suffix + 1);
-        editor.executeEdits('codegen-regen', [{
-            range: new monaco.Range(start.lineNumber, start.column, end.lineNumber, end.column),
-            text: code.substring(prefix, code.length - suffix),
-            forceMoveMarkers: false
-        }]);
+        // R7-01：getPositionAt 的 offset 是 0-based，不能再 +1，否则替换区间右移一位残留旧首字符。
+        var start = model.getPositionAt(prefix);
+        var end = model.getPositionAt(current.length - suffix);
+        editor.pushUndoStop();
+        try {
+            editor.executeEdits('codegen-regen', [{
+                range: new monaco.Range(start.lineNumber, start.column, end.lineNumber, end.column),
+                text: code.substring(prefix, code.length - suffix),
+                forceMoveMarkers: false
+            }]);
+            // 只读编辑器上 executeEdits 可能被静默忽略：校验最终值，必要时回落 setValue 保证面板一定能显示。
+            if (model.getValue() !== code) editor.setValue(code);
+        } catch (e) {
+            editor.setValue(code);
+        }
+        editor.pushUndoStop();
     }
 
     /** 渲染某一栏的编辑器内容 + 该栏的页内切换器（三栏同时可见、互不影响）。 */
@@ -264,13 +275,28 @@
         renderStepsHint(s);
         // 只在「进入新一轮拾取」时清空步骤：从 paused 恢复拾取属于同一轮，不能清掉已录动作。
         if (s === 'inspecting' && lastStatus !== 'paused') {
+            // R7-04：新一轮拾取同时清空 Elements / Steps 与两侧序号，避免从 501 起编号、entries 泄漏。
             var sl = document.getElementById('steps-list');
             if (sl) sl.innerHTML = '';
+            var tb = document.querySelector('#elements-table tbody');
+            if (tb) tb.innerHTML = '';
+            entries = {};
             window.__codegenStepsSeq = 0;
+            window.__codegenElementsSeq = 0;
             updateStepsCount();
+            updateElementsCount();
         }
         lastStatus = s;
     };
+
+    function fillPickedRow(tr, row, idx) {
+        tr.children[1].textContent = idx;
+        tr.children[2].textContent = row.name || '(no name)';
+        tr.children[3].textContent = row.role;
+        tr.children[4].textContent = row.selector;
+        tr.children[5].textContent = row.score;
+        if (row.revisionReason) markRevised(tr, row.revisionReason);
+    }
 
     window.__onPicked = function (e) {
         var id = String(e.pickId);
@@ -279,25 +305,30 @@
         var row = entries[id] || e;
         entries[id] = row;
         var tbody = document.querySelector('#elements-table tbody');
+        if (!tbody) return;
+        // 同一 pickId 可能因为回放/重复推送再次到达：就地刷新，绝不建重复行、也不重复递增序号。
+        var existing = tbody.querySelector('tr[data-pick-id="' + id + '"]');
+        if (existing) {
+            fillPickedRow(existing, row, existing.children[1].textContent);
+            return;
+        }
         var tr = document.createElement('tr');
         tr.dataset.pickId = id;
         var idx = (window.__codegenElementsSeq = (window.__codegenElementsSeq || 0) + 1);
         tr.innerHTML = '<td><input type="checkbox" class="pick-check" /></td>'
             + '<td></td><td></td><td></td><td></td><td></td>';
-        tr.children[1].textContent = idx;
-        tr.children[2].textContent = row.name || '(no name)';
-        tr.children[3].textContent = row.role;
-        tr.children[4].textContent = row.selector;
-        tr.children[5].textContent = row.score;
-        if (row.revisionReason) markRevised(tr, row.revisionReason);
+        fillPickedRow(tr, row, idx);
         tr.onclick = function (ev) {
             // 勾选框自身不触发「高亮」，否则勾选操作会被当成选择该行
             if (ev && ev.target && ev.target.classList && ev.target.classList.contains('pick-check')) return;
             selectRow(tr, id);
         };
         tbody.appendChild(tr);
-        // N-16：列表只保留最近 500 行，序号仍按全局累计，不让长会话无限增长 DOM。
-        while (tbody.children.length > 500) tbody.removeChild(tbody.firstChild);
+        // N-16/R7-04：列表只保留最近 500 行；同步回收 entries，避免 DOM 裁剪后 map 仍无限增长。
+        while (tbody.children.length > 500) {
+            var removed = tbody.removeChild(tbody.firstChild);
+            if (removed && removed.dataset && removed.dataset.pickId) delete entries[removed.dataset.pickId];
+        }
         updateElementsCount();
     };
 
@@ -326,10 +357,7 @@
         entries[id] = e;
         var tr = document.querySelector('#elements-table tbody tr[data-pick-id="' + id + '"]');
         if (!tr) return;
-        tr.children[2].textContent = e.name || '(no name)';
-        tr.children[3].textContent = e.role;
-        tr.children[4].textContent = e.selector;
-        tr.children[5].textContent = e.score;
+        fillPickedRow(tr, e, tr.children[1].textContent);
         markRevised(tr, e.revisionReason || '引擎复核不唯一');
     };
 
@@ -350,6 +378,19 @@
             }
         }
     };
+
+    var stepsScrollRaf = 0;
+    /** 一帧内多条动作只做一次 scrollHeight 读取 + scrollTop 写入，避免逐条触发布局。 */
+    function scheduleStepsScroll() {
+        if (stepsScrollRaf) return;
+        var run = function () {
+            stepsScrollRaf = 0;
+            var body = document.getElementById('steps-body');
+            if (body) body.scrollTop = body.scrollHeight;
+        };
+        if (window.requestAnimationFrame) stepsScrollRaf = window.requestAnimationFrame(run);
+        else { stepsScrollRaf = 1; setTimeout(run, 16); }
+    }
 
     window.__onAction = function (a) {
         var list = document.getElementById('steps-list');
@@ -372,9 +413,8 @@
         list.appendChild(li);
         while (list.children.length > 500) list.removeChild(list.firstChild);
         updateStepsCount();
-        // 步骤实时跟随：每次新增都把容器滚到底部，始终显示最新一条。
-        var body = document.getElementById('steps-body');
-        if (body) body.scrollTop = body.scrollHeight;
+        // 步骤实时跟随：一帧内多条动作合并为一次滚动，始终显示最新一条。
+        scheduleStepsScroll();
     };
 
     /** 刷新 Recorded Steps 计数（标题右侧「N 步 · 自动跟随」）。 */
@@ -391,11 +431,20 @@
      */
     function applyCodeBlocks(tab, blocks) {
         if (!tab || !blocks) return;
-        // 实时增量生成会反复推送：保留用户当前选中的页面（只要其索引仍有效），避免被冲回第一页。
+        // 实时增量生成会反复推送：按「页面标签」恢复选中块。页面顺序变化后索引会漂移到另一页，
+        // label 才是稳定身份；仅在旧块没有 label（单页历史推送）时才退回索引。
         var prev = codeByTab[tab];
         var current = 0;
-        if (prev && prev.blocks && prev.current != null && prev.current < blocks.length) {
-            current = prev.current;
+        if (prev && prev.blocks && prev.current != null) {
+            var old = prev.blocks[prev.current];
+            var previousLabel = old && old.label;
+            if (previousLabel) {
+                for (var i = 0; i < blocks.length; i++) {
+                    if (blocks[i].label === previousLabel) { current = i; break; }
+                }
+            } else if (prev.current < blocks.length) {
+                current = prev.current;
+            }
         }
         codeByTab[tab] = { blocks: blocks, current: current };
         if (tab === activeTab) renderCodeArea(tab);

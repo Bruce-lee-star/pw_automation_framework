@@ -37,15 +37,13 @@ public final class NlsReverseLookup {
     private static final int MAX_REVERSE_NAME = 120;
 
     private final String[] nlsFiles;
-    /** value→key 索引；用 LinkedHashMap 保留文件声明顺序，使"先到先得"确定可测。 */
-    private final Map<String, String> valueToKey = new LinkedHashMap<>();
-    /** N-13：加载时预建的小写反查索引，避免每次未命中都对全表 toLowerCase。 */
-    private final Map<String, String> lowerValueToKey = new LinkedHashMap<>();
-    /** 当前语言包里存在的 key 集合：用于校验元素自带的 key（如 {@code data-i18n}）是否合法。 */
-    private final Set<String> knownKeys = new HashSet<>();
-    /** key→归一化可见文本：校验「后代 key 是否确实是本元素的文案」（见 {@link #lookupByDescendantKey}）。 */
-    private final Map<String, String> keyVisible = new LinkedHashMap<>();
-    private String loadedLang;
+    /** value→key 索引；整体替换而非原地 clear，避免读线程看到半建索引。 */
+    private volatile Map<String, String> valueToKey = new LinkedHashMap<>();
+    private volatile Map<String, String> lowerValueToKey = new LinkedHashMap<>();
+    private volatile Map<String, String> exactLowerToKey = new LinkedHashMap<>();
+    private volatile Set<String> knownKeys = new HashSet<>();
+    private volatile Map<String, String> keyVisible = new LinkedHashMap<>();
+    private volatile String loadedLang;
 
     public NlsReverseLookup(String[] nlsFiles) {
         this.nlsFiles = (nlsFiles == null) ? new String[0] : nlsFiles.clone();
@@ -79,6 +77,9 @@ public final class NlsReverseLookup {
         // （如 bank_logo），生成永远解析不到的 role 选择器 —— 直接判为「不可反查」，回落 CSS 更稳。
         if (trimmed.length() > MAX_REVERSE_NAME) return null;
         String lower = trimmed.toLowerCase(Locale.ROOT);
+        // R7-05：绝大多数拾取文本就是完整词条，精确桶 O(1) 命中；只有子串场景才走 O(N) 回退。
+        String exact = exactLowerToKey.get(lower);
+        if (exact != null) return exact;
         for (Map.Entry<String, String> en : lowerValueToKey.entrySet()) {
             String v = en.getKey();
             if (v == null || v.isEmpty()) continue;
@@ -154,7 +155,7 @@ public final class NlsReverseLookup {
      *
      * @throws IllegalStateException 语言未设置 —— 强制调用方先用 {@link NLSUtils#setLanguage} 告知框架
      */
-    private void ensureLoaded() {
+    private synchronized void ensureLoaded() {
         String lang = NLSUtils.getLanguage();
         if (lang == null || lang.isBlank()) {
             throw new IllegalStateException("[codegen][nls] current language is not set - "
@@ -162,17 +163,28 @@ public final class NlsReverseLookup {
                     + "because NLS bundles are keyed by language: { lang: { key: value } }.");
         }
         if (lang.equals(loadedLang)) return;
-        valueToKey.clear();
-        lowerValueToKey.clear();
-        knownKeys.clear();
-        keyVisible.clear();
+        Map<String, String> values = new LinkedHashMap<>();
+        Map<String, String> lowerValues = new LinkedHashMap<>();
+        Map<String, String> exactValues = new LinkedHashMap<>();
+        Set<String> keys = new HashSet<>();
+        Map<String, String> visibleByKey = new LinkedHashMap<>();
         boolean allLoaded = true;
-        for (String f : nlsFiles) allLoaded &= load(f, lang);
-        // N-13：任一文件加载失败就不能标记"该语言已加载"，否则索引永久为空且永不重试。
+        for (String f : nlsFiles) {
+            allLoaded &= load(f, lang, values, lowerValues, exactValues, keys, visibleByKey);
+        }
+        // 整体替换：读线程不会看到 clear 之后、填充之前的半索引。
+        valueToKey = values;
+        lowerValueToKey = lowerValues;
+        exactLowerToKey = exactValues;
+        knownKeys = keys;
+        keyVisible = visibleByKey;
         loadedLang = allLoaded ? lang : null;
     }
 
-    private boolean load(String file, String lang) {
+    private boolean load(String file, String lang,
+                         Map<String, String> values, Map<String, String> lowerValues,
+                         Map<String, String> exactValues, Set<String> keys,
+                         Map<String, String> visibleByKey) {
         try {
             Map<String, Map<String, String>> byLang = NLSUtils.rawTables(file);
             Map<String, String> table = byLang.get(lang);
@@ -185,16 +197,20 @@ public final class NlsReverseLookup {
             for (Map.Entry<String, String> en : table.entrySet()) {
                 String value = en.getValue();
                 if (value == null) continue;
-                knownKeys.add(en.getKey());
+                keys.add(en.getKey());
                 // 先登记"可见文本"（最可能被拾取到的形态），再登记原始值兜底。
                 String visible = NLSUtils.visibleText(value);
-                keyVisible.putIfAbsent(en.getKey(), visible.isEmpty() ? value.trim() : visible);
-                if (!visible.isEmpty() && valueToKey.putIfAbsent(visible, en.getKey()) == null) {
-                    lowerValueToKey.putIfAbsent(visible.toLowerCase(Locale.ROOT), en.getKey());
+                visibleByKey.putIfAbsent(en.getKey(), visible.isEmpty() ? value.trim() : visible);
+                if (!visible.isEmpty() && values.putIfAbsent(visible, en.getKey()) == null) {
+                    String lv = visible.toLowerCase(Locale.ROOT);
+                    lowerValues.putIfAbsent(lv, en.getKey());
+                    exactValues.putIfAbsent(lv, en.getKey());
                     n++;
                 }
-                if (!value.trim().isEmpty() && valueToKey.putIfAbsent(value.trim(), en.getKey()) == null) {
-                    lowerValueToKey.putIfAbsent(value.trim().toLowerCase(Locale.ROOT), en.getKey());
+                if (!value.trim().isEmpty() && values.putIfAbsent(value.trim(), en.getKey()) == null) {
+                    String lv = value.trim().toLowerCase(Locale.ROOT);
+                    lowerValues.putIfAbsent(lv, en.getKey());
+                    exactValues.putIfAbsent(lv, en.getKey());
                     n++;
                 }
             }

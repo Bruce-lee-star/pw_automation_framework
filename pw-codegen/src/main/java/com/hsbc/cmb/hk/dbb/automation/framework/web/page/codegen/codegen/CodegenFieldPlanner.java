@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.locator.AriaRoles;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.locator.SelectorStability;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.model.CodegenEntry;
 
 import java.util.ArrayList;
@@ -105,10 +106,28 @@ public final class CodegenFieldPlanner {
         //    仅靠 base-sig 会把「不同容器里同 role+name 的按钮」误判成一组，导致后一个字段被跳过。
         Set<String> listGroups = listGroupKeys(bySig.values());
 
+        // 2b) role+NLS key 冲突：不同 UI 上下文的元素可能反查到同一个 key（modal/page 都有
+        //     data-i18n="continue" → button_continue）。若仍都生成 @RoleElement(key=...)，
+        //     运行期 getByRole 会命中多个且两个字段完全同义；这类条目必须回退带作用域的 CSS。
+        Map<String, Integer> roleKeyCounts = new LinkedHashMap<>();
+        for (CodegenEntry e : bySig.values()) {
+            if (e == null || e.nlsKey == null || e.nlsKey.isBlank() || !e.isRoleStrategy()) continue;
+            if (AriaRoles.ariaConstant(e.role) == null || !AriaRoles.isLocatable(e.role)) continue;
+            String key = roleKeyOf(e);
+            roleKeyCounts.merge(key, 1, Integer::sum);
+        }
+        Set<String> collidingRoleKeys = new HashSet<>();
+        for (Map.Entry<String, Integer> en : roleKeyCounts.entrySet()) {
+            if (en.getValue() > 1) collidingRoleKeys.add(en.getKey());
+        }
+
         List<CodegenFieldSpec> fields = new ArrayList<>();
         List<CodegenFieldSpec> actionFields = new ArrayList<>();
         Set<String> usedNames = new HashSet<>();
         Set<String> emittedListGroups = new HashSet<>();
+        // 同一 List 只有一个 Page 字段；后续成员的动作/断言必须复用组首项的字段名，
+        // 否则 actionFields 会产生 edit2/edit3，而 Page 类只声明 edit（产物编译失败）。
+        Map<String, String> listFieldNames = new LinkedHashMap<>();
         boolean hasAriaRole = false;
         boolean hasRole = false;
         boolean hasElement = false;
@@ -135,21 +154,32 @@ public final class CodegenFieldPlanner {
             boolean textSemanticLocatable = allowNlsKey && hasNlsKey && !roleLocatable
                     && e.framePath.isEmpty() && e.shadowHosts.isEmpty()
                     && textSemantic.contains(e.sigKey);
+            // role 多命中 ≠ 一组：一个 modal footer 的 Continue 与页面底部 Continue 会同时被
+            // getByRole(button, "Continue") 命中，但它们位于不同 UI 上下文，get(0)/get(1) 无意义。
+            // 只有 ARIA 集合项（autoList）或「同一 base-sig + 同一上下文 + 多个互异 index」才是真组。
+            boolean groupedList = e.autoList || listGroups.contains(groupKey);
+            boolean roleKeyCollision = allowNlsKey && hasNlsKey && !groupedList
+                    && collidingRoleKeys.contains(roleKeyOf(e));
+            boolean roleAmbiguous = roleLocatable && !groupedList && !textSemanticLocatable
+                    && (e.roleHits > 1 || roleKeyCollision);
+            if (roleAmbiguous) {
+                roleLocatable = false;              // 本条按 CSS 输出，避免 @RoleElement 触发 strict violation
+                textSemanticLocatable = false;      // role/name 已歧义，文本语义也不能冒充唯一
+            }
+            // role 歧义时优先使用页面侧预计算的全量唯一作用域 CSS：overlay / portal / dialog /
+            // 重复 id 等场景在浏览器实测中都能靠稳定祖先收敛，不再只把问题甩给人工 REVIEW。
+            boolean autoScoped = roleAmbiguous && e.scopedCssSelector != null && !e.scopedCssSelector.isBlank();
+            String fieldCss = autoScoped ? e.scopedCssSelector : e.cssSelector;
             // 语义定位（role 或文本）：用于 List 组语义校验/字段命名，二者都优于 CSS 兜底
             boolean semantic = roleLocatable || textSemanticLocatable;
 
             // 【唯一取数入口】按「产物里实际采用的定位引擎」选计数：
-            // role → roleHits（真实 getByRole 复核值）；其余（CSS / 文本语义）→ matchCount。
-            // 绝不直接读 matchCount —— role 策略下它只是兜底 CSS 的计数，与 getByRole 无关
-            // （CSS 命中 5、role 命中 1 时会被误判成一组 ⇒ PageElementList + get(0)，组语义静默降级）。
-            // role 未复核时返回负数 ⇒ 不判 List，下方还会产出 TODO，避免"没跑过校验却静默当成唯一"。
+            // role → roleHits；其余（CSS / 文本语义）→ matchCount。role 歧义已改走 CSS，故读 matchCount。
             int finalCount = e.effectiveMatchCount(roleLocatable);
-            // 自动成组（见 CodegenEntry#autoList）优先于计数判定：整组定位器在拾取瞬间可能因懒渲染数到
-            // 0/1 个，但「目标是 ARIA 集合里的一项」这个语义本身就该出 PageElementList。
-            // P2-01：文本语义已由引擎复核唯一（textSemanticSigs），此时 CSS matchCount>1 只是兜底定位器的
-            // 命中数，不能据此把唯一文本元素写成 PageElementList，否则断言退化成 get(0)。
-            boolean isList = e.autoList || listGroups.contains(groupKey)
-                    || (!textSemanticLocatable && finalCount > 1);
+            // 自动成组（见 CodegenEntry#autoList）优先于计数判定；role 多命中但未被证明确属一组时
+            // 一律不判 List，回退 CSS 单元素 + REVIEW，由人工补作用域，而不是生成语义错误的列表。
+            boolean isList = groupedList
+                    || (!textSemanticLocatable && !roleAmbiguous && finalCount > 1);
             boolean emitField = true;
             if (isList) {
                 hasList = true;
@@ -206,7 +236,7 @@ public final class CodegenFieldPlanner {
                 hasRole = true;
                 annotation = "@RoleElement(key = \"" + escapeJava(e.nlsKey) + "\")";
             } else {
-                if (e.cssSelector == null || e.cssSelector.isBlank() || "html".equals(e.cssSelector)) {
+                if (fieldCss == null || fieldCss.isBlank() || "html".equals(fieldCss)) {
                     // P2-02：过去直接 continue，用户点了背景/遮罩后「拾取成功但没有代码」。
                     // 改为可编译占位 + REVIEW 注释，把问题暴露出来而不是静默丢失。
                     hasElement = true;
@@ -215,7 +245,7 @@ public final class CodegenFieldPlanner {
                             + "re-pick on the real element";
                 } else {
                     hasElement = true;
-                    annotation = "@Element(" + toJavaStringLiteral(e.cssSelector) + ")";
+                    annotation = "@Element(" + toJavaStringLiteral(fieldCss) + ")";
                 }
             }
 
@@ -226,6 +256,19 @@ public final class CodegenFieldPlanner {
             if (roleUnverified && comment == null) {
                 comment = "    // [REVIEW]: role locator was NOT verified by the Playwright engine "
                         + "before generation - run getByRole(role, name) uniqueness check before replay";
+            }
+            if (roleAmbiguous && autoScoped && comment == null) {
+                comment = "    // role located " + e.roleHits + " elements; auto-scoped under a stable ancestor "
+                        + "(dialog/portal/section/testid) to keep strict mode safe";
+            } else if (roleAmbiguous && comment == null) {
+                if (roleKeyCollision) {
+                    comment = "    // [REVIEW]: role+NLS key '" + e.nlsKey + "' is shared by multiple elements "
+                            + "in different UI contexts - using scoped CSS to avoid duplicate @RoleElement fields";
+                } else {
+                    comment = "    // [REVIEW]: role=button[name='" + e.name + "'] matched " + e.roleHits
+                            + " elements in different UI contexts - using CSS locator for a single element; "
+                            + "add an ancestor scope if replay still matches more than one";
+                }
             }
 
             // 一组元素若拿不到 role 定位器（复核未通过 / 跨 frame），只能退化成组内首条的唯一 CSS：
@@ -238,7 +281,11 @@ public final class CodegenFieldPlanner {
                         + "cross-frame); this @Element matches only one element of the group - review the selector";
             }
 
-            String fieldName = toFieldName(baseFieldName(e, semantic), usedNames);
+            String fieldName = isList ? listFieldNames.get(groupKey) : null;
+            if (fieldName == null) {
+                fieldName = toFieldName(baseFieldName(e, semantic), usedNames);
+                if (isList) listFieldNames.put(groupKey, fieldName);
+            }
 
             String verb = verbFor(e);
             String fillValue = (fillValues != null) ? fillValues.get(e.sigKey) : null;
@@ -483,15 +530,32 @@ public final class CodegenFieldPlanner {
     }
 
     /**
-     * List 分组键 = base-sig + 定位器签名（定位引擎 + 选择器）。
+     * List 分组键 = base-sig + 定位器签名（定位引擎 + 选择器）+ UI 上下文。
      *
-     * <p>真·同一组的成员共用同一「定位引擎 + 选择器」，仅 {@code index} 互异。不同容器里同 role+name、
-     * 但一个回退 CSS、一个保留 role 的按钮定位器不同，分组键也不同，不会被误并成一个 List。
+     * <p>真·同一组的成员共用同一「定位引擎 + 选择器 + 上下文」，仅 {@code index} 互异。不同容器里同
+     * role+name（modal footer vs 页面底部 Continue）的 CSS 上下文不同，分组键也不同，不会被误并成 List。
      */
     public static String listGroupKey(CodegenEntry e) {
         String strategy = e.strategy == null ? "" : e.strategy;
         String selector = e.selector == null ? "" : e.selector;
-        return baseSigOf(e.sigKey) + "|@|" + strategy + '|' + selector;
+        // 用户显式标记的一组不再按 CSS 上下文拆开——这正是「不同容器也算一组」的人工授权。
+        if (e.manualList) return baseSigOf(e.sigKey) + "|@|manual";
+        return baseSigOf(e.sigKey) + "|@|" + strategy + '|' + selector + "|ctx|" + contextKey(e.cssSelector);
+    }
+
+    /** role + NLS key 的冲突键：两个不同元素共用同一注解时会产生同义重复字段。 */
+    private static String roleKeyOf(CodegenEntry e) {
+        String role = e.role == null ? "" : e.role.toLowerCase(Locale.ROOT);
+        return role + "|" + e.nlsKey;
+    }
+
+    /** CSS 上下文签名：动态值归一 + nth 序号抹平，保留 modal/页面等语义父级差异。 */
+    private static String contextKey(String css) {
+        if (css == null || css.isBlank()) return "";
+        String s = SelectorStability.maskGeneratedHash(css);
+        s = s.replaceAll("(?i)(:nth(?:-last)?-(?:child|of-type))\\(\\s*\\d+\\s*\\)", "$1(#)");
+        s = s.replaceAll("\\[\\s*\\d+\\s*\\]", "[#]");
+        return s;
     }
 
     // ------------------------------------------------------------------
@@ -807,7 +871,7 @@ public final class CodegenFieldPlanner {
                 case '\b': sb.append("\\b"); break;
                 case '\f': sb.append("\\f"); break;
                 case '\u0000': sb.append("\\0"); break;
-                case '\u001A': sb.append("\\Z"); break;
+                case '\u001A': sb.append("\\u001a"); break;
                 case '\u2028': sb.append("\\u2028"); break;
                 case '\u2029': sb.append("\\u2029"); break;
                 default:
@@ -822,14 +886,16 @@ public final class CodegenFieldPlanner {
     }
 
     /**
-     * 包成合法 Java 字符串字面量：CSS 属性选择器内的双引号换单引号，避免反斜杠转义。
+     * 包成合法 Java 字符串字面量。
      *
-     * <p>codegen 产出的 CSS 选择器由注入侧按 id / class / role 等结构化信息拼装，不会出现
-     * 属性值内嵌引号的情形（如 {@code [title="it's"]}），故沿用换单引号的既有口径即可。
+     * <p>CSS 属性选择器优先用单引号保持产物可读；仅当属性值本身含单引号（如 {@code [title="it's"]}）
+     * 时保留双引号并交给 {@link #escapeJava} 转义，避免换单引号后生成非法 CSS。
      */
     static String toJavaStringLiteral(String s) {
         if (s == null) return "\"\"";
-        s = s.replace("\"", "'");
+        if (s.indexOf('"') >= 0 && s.indexOf('\'') < 0) {
+            s = s.replace("\"", "'");
+        }
         return "\"" + escapeJava(s) + "\"";
     }
 

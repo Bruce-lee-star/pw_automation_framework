@@ -4,6 +4,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.locator.AriaRol
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.model.TriState;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.score.LocatorCounter;
 import com.microsoft.playwright.Page;
+import com.microsoft.playwright.PlaywrightException;
 import com.microsoft.playwright.options.AriaRole;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -78,6 +79,11 @@ public final class CdpLocatorCounter implements LocatorCounter {
     @Override
     public void clearCache() {
         cache.clear();
+        // 只清每个视图自己的计数缓存，不能调用视图的 clearCache()（会递归清 scopeViews 本身）。
+        // 否则已被引擎持有的 scopeView 仍会读到 docId 切换前的旧命中数。
+        for (LocatorCounter view : new ArrayList<>(scopeViews.values())) {
+            if (view instanceof CdpLocatorCounter) ((CdpLocatorCounter) view).cache.clear();
+        }
         scopeViews.clear();
     }
 
@@ -113,7 +119,8 @@ public final class CdpLocatorCounter implements LocatorCounter {
 
     @Override
     public int count(String cssSelector) {
-        if (cssSelector == null || cssSelector.isEmpty()) return 0;
+        // 空选择器是「不可判定」而不是「0 命中」：写缓存会让 scorer 把无效候选当真实无命中。
+        if (cssSelector == null || cssSelector.isEmpty()) return -1;
         Integer cached = cache.get(cssSelector);
         if (cached != null) return cached;
         int n = frameId == null ? pageCount(cssSelector) : frameCount(cssSelector);
@@ -142,8 +149,11 @@ public final class CdpLocatorCounter implements LocatorCounter {
     private int pageCount(String cssSelector) {
         try {
             return page.locator(cssSelector).count();
-        } catch (Exception e) {
+        } catch (PlaywrightException e) {
             log.debug("[codegen] uniqueness count unavailable for '{}': {}", cssSelector, e.getMessage());
+            return -1;
+        } catch (Exception | LinkageError e) {
+            log.warn("[codegen] uniqueness count failed unexpectedly for '{}': {}", cssSelector, e.toString(), e);
             return -1;
         }
     }
@@ -159,8 +169,11 @@ public final class CdpLocatorCounter implements LocatorCounter {
         if (cssSelector == null || cssSelector.isBlank()) return TriState.UNKNOWN;
         try {
             return TriState.of(page.locator(cssSelector).first().isVisible());
-        } catch (Exception | LinkageError e) {
+        } catch (PlaywrightException e) {
             log.debug("[codegen] visibility check unavailable for '{}': {}", cssSelector, e.toString());
+            return TriState.UNKNOWN;
+        } catch (Exception | LinkageError e) {
+            log.warn("[codegen] visibility check failed unexpectedly for '{}': {}", cssSelector, e.toString(), e);
             return TriState.UNKNOWN;
         }
     }
@@ -191,10 +204,14 @@ public final class CdpLocatorCounter implements LocatorCounter {
             // 隐式可见性过滤也在这一层生效——display:none 的隐藏页/弹窗里的同名按钮不在 AX 树内，不参与计数。
             return page.getByRole(AriaRole.valueOf(constant),
                     new Page.GetByRoleOptions().setName(name)).count();
+        } catch (PlaywrightException e) {
+            log.debug("[codegen] role count unavailable for role={} name='{}': {}", role, name, e.toString());
+            return -1;
         } catch (Exception | LinkageError e) {
             // LinkageError 也接：极简 classpath 下 AriaRole/Playwright 缺席是 Error 而非 Exception，
             // 让它逃出去会让整次拾取静默失败。复核属「尽力而为」，不可判定 ⇒ -1。
-            log.debug("[codegen] role count failed for role={} name='{}': {}", role, name, e.toString());
+            log.warn("[codegen] role count failed unexpectedly for role={} name='{}': {}",
+                    role, name, e.toString(), e);
             return -1;
         }
     }

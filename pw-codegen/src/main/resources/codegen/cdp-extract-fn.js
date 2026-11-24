@@ -102,6 +102,7 @@ function () {
     function factsOf(x) {
         if (!x || x.nodeType !== 1) return null;
         var tag = x.tagName ? x.tagName.toLowerCase() : '';
+        var css = cssSel(x);
         return {
             role: roleOf(x), name: accessibleName(x), tag: tag, id: x.id || '',
             testid: (x.getAttribute && x.getAttribute('data-testid')) || '',
@@ -111,7 +112,8 @@ function () {
             title: (x.getAttribute && x.getAttribute('title')) || '',
             value: (typeof x.value === 'string') ? x.value : '',
             checked: checkedStateOf(x),
-            text: normalizedText(x), label: labelTextOf(x), nth: siblingIndex(x), cssSelector: cssSel(x),
+            text: normalizedText(x), label: labelTextOf(x), nth: siblingIndex(x), cssSelector: css,
+            scopedCssSelector: scopedCssSel(x, css),
             shadowHosts: shadowHostsOf(x),
             className: (typeof x.className === 'string') ? x.className : '',
             xpath: absXPath(x),
@@ -220,5 +222,5 @@ function () {
     if (!el || el.nodeType !== 1) return null;
     var target = pickTarget(el);
     if (!target || target.nodeType !== 1) target = el;
-    return { self: factsOf(target), ancestors: ancestorChain(target, 8), list: listHintOf(target) };
+    return { self: factsOf(target), ancestors: ancestorChain(target, 12), list: listHintOf(target) };
 }

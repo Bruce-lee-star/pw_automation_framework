@@ -86,6 +86,18 @@ public class CdpFrameLocatorTest {
         assertEquals("DOM.getDocument 是幂等预热，不应每次拾取都发", 1, cdp.getDocumentCalls);
     }
 
+    /** R7-02：同页连续 10 次拾取只拉一次 frame 树，缓存不再被入口无条件作废。 */
+    @Test
+    public void frameTreeIsCachedAcrossPicks() {
+        FakeFrames cdp = new FakeFrames();
+        cdp.addFrame("MAIN", null, "#userName", 300L);
+        CdpFrameLocator locator = new CdpFrameLocator(cdp);
+
+        for (int i = 0; i < 10; i++) assertNotNull(locator.findBySelector("#userName"));
+
+        assertEquals("Page.getFrameTree 应在首次拾取后命中缓存", 1, cdp.getFrameTreeCalls);
+    }
+
     /** 节点解析彻底失败（文档树也拉不到）⇒ 返回 null 让调用方按「未拾取」处理，不抛异常。 */
     @Test
     public void nodeResolutionFailureReturnsNull() {
@@ -202,6 +214,50 @@ public class CdpFrameLocatorTest {
     }
 
     @Test
+    public void navigationInvalidatesIsolatedWorldCache() {
+        FakeFrames cdp = new FakeFrames();
+        cdp.addFrame("F1", "MAIN", "#userName", 300L);
+        CdpFrameLocator locator = new CdpFrameLocator(cdp);
+
+        assertNotNull(locator.findBySelector("#userName"));
+        assertEquals("首次拾取只建一次隔离世界", 1L,
+                cdp.createdWorlds.stream().filter("F1"::equals).count());
+
+        locator.invalidateTree();
+
+        assertNotNull("导航后必须重建上下文并仍可拾取", locator.findBySelector("#userName"));
+        assertEquals("导航不得继续复用旧 contextId", 2L,
+                cdp.createdWorlds.stream().filter("F1"::equals).count());
+    }
+
+    @Test
+    public void exceptionDetailsRebuildsIsolatedWorldForProbe() {
+        FakeFrames cdp = new FakeFrames();
+        cdp.addFrame("F1", "MAIN", "#userName", 300L);
+        cdp.throwFirstExceptionFor.add("F1");
+
+        ElementRef ref = new CdpFrameLocator(cdp).findBySelector("#userName");
+
+        assertNotNull("exceptionDetails（context 失效）后应重建隔离世界并重试", ref);
+        assertEquals("F1", ref.frameId());
+        assertEquals(2L, cdp.createdWorlds.stream().filter("F1"::equals).count());
+    }
+
+    @Test
+    public void countSelectorsRebuildsIsolatedWorldOnExceptionDetails() {
+        FakeFrames cdp = new FakeFrames();
+        cdp.addFrame("F1", "MAIN", "#save", 300L);
+        cdp.countsBySelector.put("#save", 1);
+        cdp.throwFirstExceptionFor.add("F1");
+
+        Map<String, Integer> counts = new CdpFrameLocator(cdp)
+                .countSelectors("F1", List.of(), List.of("#save"));
+
+        assertEquals("旧 contextId 失效后重试应拿到真实计数", 1, counts.get("#save").intValue());
+        assertEquals(2L, cdp.createdWorlds.stream().filter("F1"::equals).count());
+    }
+
+    @Test
     public void shadowHostChainIsEvaluatedAsChainedQuery() {
         FakeFrames cdp = new FakeFrames();
         cdp.addFrame("F1", "MAIN", "#inner", 500L);
@@ -212,6 +268,47 @@ public class CdpFrameLocatorTest {
         assertEquals("F1", ref.frameId());
         assertEquals("document.querySelector(\"#host\")?.shadowRoot?.querySelector(\"#inner\")",
                 cdp.lastExpression);
+    }
+
+    @Test
+    public void buildExpressionCarriesClickIdentity() {
+        String expression = CdpFrameLocator.buildExpression("#save", List.of(),
+                CdpFrameLocator.ElementIdentity.of(null, "button", "saveBtn", null, null));
+
+        assertTrue("必须带上身份校验函数", expression.contains("__codegenVerifyIdentity"));
+        assertTrue("必须带上点击时的 id 身份", expression.contains("\"id\":\"saveBtn\""));
+    }
+
+    @Test
+    public void fullScanSkipsSameSelectorWithMismatchedIdentity() {
+        FakeFrames cdp = new FakeFrames();
+        cdp.addFrame("MAIN", null, "#save", 100L);
+        cdp.idByFrame.put("MAIN", "wrongBtn");
+        cdp.addFrame("F1", "MAIN", "#save", 300L);
+        cdp.idByFrame.put("F1", "correctBtn");
+
+        ElementRef ref = new CdpFrameLocator(cdp).findBySelector("#save", List.of(), null,
+                CdpFrameLocator.ElementIdentity.of(null, null, "correctBtn", null, null));
+
+        assertNotNull("错误 frame 的同选择器元素应被身份校验拒绝", ref);
+        assertEquals("F1", ref.frameId());
+        assertEquals("主 frame 与子 frame 都应按序探测", List.of("MAIN", "F1"), cdp.probedFrames);
+    }
+
+    @Test
+    public void framePathMismatchFallsBackToFullScan() {
+        FakeFrames cdp = new FakeFrames();
+        cdp.addFrame("MAIN", null, "#save", 100L);
+        cdp.idByFrame.put("MAIN", "correctBtn");
+        cdp.addFrame("F1", "MAIN", "#save", 300L);
+        cdp.idByFrame.put("F1", "wrongBtn");
+
+        ElementRef ref = new CdpFrameLocator(cdp).findBySelector("#save", List.of(), List.of(0),
+                CdpFrameLocator.ElementIdentity.of(null, null, "correctBtn", null, null));
+
+        assertNotNull("framePath 指向错误元素时应回退全帧扫描", ref);
+        assertEquals("MAIN", ref.frameId());
+        assertTrue("全帧扫描应重新探测主 frame", cdp.probedFrames.contains("MAIN"));
     }
 
     @Test
@@ -263,14 +360,20 @@ public class CdpFrameLocatorTest {
         final Map<String, String> parentByFrame = new LinkedHashMap<>();
         /** frameId → 该 frame 文档里存在的选择器。 */
         final Map<String, String> selectorByFrame = new HashMap<>();
+        /** frameId → 该 frame 命中元素的 id 属性（模拟点击身份校验）。 */
+        final Map<String, String> idByFrame = new HashMap<>();
         final Map<String, Long> nodeByFrame = new HashMap<>();
         final Map<Integer, String> frameByContext = new HashMap<>();
         final List<String> probedFrames = new ArrayList<>();
         final List<String> createdWorlds = new ArrayList<>();
         final Set<String> failFirstEvaluateFor = new HashSet<>();
+        /** 首次求值返回 exceptionDetails（模拟隔离世界 contextId 随导航销毁）。 */
+        final Set<String> throwFirstExceptionFor = new HashSet<>();
         int nextContextId = 100;
         /** {@code DOM.getDocument} 被调用次数（锁定"预热一次"与"失败自愈一次"两条语义）。 */
         int getDocumentCalls;
+        /** {@code Page.getFrameTree} 调用次数（R7-02：同页连续拾取只应 1 次）。 */
+        int getFrameTreeCalls;
         /**
          * true ⇒ 模拟「DOM agent 尚未持有文档树」：未预热前 {@code DOM.describeNode} 解析不到 backendNodeId。
          *
@@ -302,6 +405,7 @@ public class CdpFrameLocatorTest {
         public JsonObject send(String method, Map<String, Object> params) {
             switch (method) {
                 case "Page.getFrameTree": {
+                    getFrameTreeCalls++;
                     JsonObject payload = new JsonObject();
                     payload.add("frameTree", frameTreeOf("MAIN"));
                     return payload;
@@ -354,6 +458,13 @@ public class CdpFrameLocatorTest {
             probedFrames.add(frameId);
             if (failBatchEvaluate) return null;
             if (failFirstEvaluateFor.remove(frameId)) return null;   // 模拟上下文已随导航销毁
+            if (throwFirstExceptionFor.remove(frameId)) {
+                JsonObject exc = new JsonObject();
+                exc.addProperty("text", "Cannot find context with specified id");
+                JsonObject failure = new JsonObject();
+                failure.add("exceptionDetails", exc);
+                return failure;
+            }
             if (returnByValue) {
                 JsonArray counts = new JsonArray();
                 for (Map.Entry<String, Integer> e : countsBySelector.entrySet()) {
@@ -369,7 +480,13 @@ public class CdpFrameLocatorTest {
             String selector = selectorByFrame.get(frameId);
             JsonObject result = new JsonObject();
             JsonObject payload = new JsonObject();
-            if (selector != null && expression.contains("\"" + selector + "\"")) {
+            boolean identityMismatch = false;
+            if (expression.contains("__codegenVerifyIdentity")) {
+                String frameIdValue = idByFrame.get(frameId);
+                identityMismatch = frameIdValue != null
+                        && !expression.contains("\"id\":\"" + frameIdValue + "\"");
+            }
+            if (selector != null && expression.contains("\"" + selector + "\"") && !identityMismatch) {
                 result.addProperty("type", "object");
                 result.addProperty("objectId", "obj-" + frameId);
             } else {

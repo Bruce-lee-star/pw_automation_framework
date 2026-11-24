@@ -108,6 +108,10 @@ public final class CodegenEntry {
      * 否则回放会点错选项。
      */
     public final boolean autoList;
+    /** 用户在面板显式标记的一组：即使 CSS 上下文不同也必须合成一个 PageElementList。 */
+    public final boolean manualList;
+    /** 歧义时由页面侧预计算的作用域 CSS；role 多命中/重复 id 时生成侧自动启用，空串表示无可用作用域。 */
+    public final String scopedCssSelector;
 
     public CodegenEntry(String sigKey, String role, String name, String strategy,
                         int score, String selector, String cssSelector, String nlsKey, int index) {
@@ -196,6 +200,26 @@ public final class CodegenEntry {
                         int score, String selector, String cssSelector, String nlsKey, int index,
                         java.util.List<String> framePath, java.util.List<String> shadowHosts,
                         int matchCount, String tag, boolean checked, int roleHits, boolean autoList) {
+        this(sigKey, role, name, strategy, score, selector, cssSelector, nlsKey, index,
+                framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, false, null);
+    }
+
+    /** 完整构造（含显式分组标记）。 */
+    public CodegenEntry(String sigKey, String role, String name, String strategy,
+                        int score, String selector, String cssSelector, String nlsKey, int index,
+                        java.util.List<String> framePath, java.util.List<String> shadowHosts,
+                        int matchCount, String tag, boolean checked, int roleHits,
+                        boolean autoList, boolean manualList) {
+        this(sigKey, role, name, strategy, score, selector, cssSelector, nlsKey, index,
+                framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, manualList, null);
+    }
+
+    /** 完整构造（含作用域 CSS 候选）。 */
+    public CodegenEntry(String sigKey, String role, String name, String strategy,
+                        int score, String selector, String cssSelector, String nlsKey, int index,
+                        java.util.List<String> framePath, java.util.List<String> shadowHosts,
+                        int matchCount, String tag, boolean checked, int roleHits,
+                        boolean autoList, boolean manualList, String scopedCssSelector) {
         this.sigKey = sigKey;
         this.role = role;
         this.name = name;
@@ -217,6 +241,9 @@ public final class CodegenEntry {
         }
         this.roleHits = roleHits;
         this.autoList = autoList;
+        this.manualList = manualList;
+        this.scopedCssSelector = scopedCssSelector == null || scopedCssSelector.isBlank()
+                ? null : scopedCssSelector;
     }
 
     /** 是否为 role 策略（决定 {@link #effectiveMatchCount()} 该取哪个引擎的计数）。 */
@@ -249,13 +276,13 @@ public final class CodegenEntry {
     /** 复制并替换 CSS 命中数（其余字段含 {@code roleHits} / {@code autoList} 不变）。 */
     public CodegenEntry withMatchCount(int count) {
         return new CodegenEntry(sigKey, role, name, strategy, score, selector, cssSelector, nlsKey,
-                index, framePath, shadowHosts, count, tag, checked, roleHits, autoList);
+                index, framePath, shadowHosts, count, tag, checked, roleHits, autoList, manualList, scopedCssSelector);
     }
 
     /** 复制并替换 role 复核命中数（其余字段逐字保留）。 */
     public CodegenEntry withRoleHits(int hits) {
         return new CodegenEntry(sigKey, role, name, strategy, score, selector, cssSelector, nlsKey,
-                index, framePath, shadowHosts, matchCount, tag, checked, hits, autoList);
+                index, framePath, shadowHosts, matchCount, tag, checked, hits, autoList, manualList, scopedCssSelector);
     }
 
     /**
@@ -269,13 +296,13 @@ public final class CodegenEntry {
      */
     public CodegenEntry withLocator(String strategy, String selector, String cssSelector) {
         return new CodegenEntry(sigKey, role, name, strategy, score, selector, cssSelector, nlsKey,
-                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList);
+                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, manualList, scopedCssSelector);
     }
 
     /** 复制并只替换勾选态，供「同元素多次操作」按末次状态生成断言。 */
     public CodegenEntry withChecked(boolean checked) {
         return new CodegenEntry(sigKey, role, name, strategy, score, selector, cssSelector, nlsKey,
-                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList);
+                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, manualList, scopedCssSelector);
     }
 
     /**
@@ -290,7 +317,7 @@ public final class CodegenEntry {
     public CodegenEntry withSigKey(String sigKey) {
         String next = (sigKey == null || sigKey.isEmpty()) ? this.sigKey : sigKey;
         return new CodegenEntry(next, role, name, strategy, score, selector, cssSelector, nlsKey,
-                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList);
+                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, manualList, scopedCssSelector);
     }
 
     /**
@@ -304,7 +331,7 @@ public final class CodegenEntry {
     public CodegenEntry withGroupIdentity(String sigKey, int index) {
         String next = (sigKey == null || sigKey.isEmpty()) ? this.sigKey : sigKey;
         return new CodegenEntry(next, role, name, strategy, score, selector, cssSelector, nlsKey,
-                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList);
+                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, true);
     }
 
     /** 转为面板 evaluate 可直接序列化的 Map（字段名即面板 JS 读取的键）。 */

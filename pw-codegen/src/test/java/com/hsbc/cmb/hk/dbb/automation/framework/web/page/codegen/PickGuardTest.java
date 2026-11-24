@@ -51,6 +51,20 @@ public class PickGuardTest {
         assertTrue("dblclick 必须放行，否则双击退化成单击", guard.begin(FP, "dblclick"));
     }
 
+    /** dblclick 不占用 inFlight，因此它完成时必须不能释放 click 的在途占位。 */
+    @Test
+    public void doubleClickFinishDoesNotReleaseClickToken() {
+        PickGuard guard = new PickGuard(60_000L);
+        Object clickToken = guard.beginToken(FP, "click");
+        Object dblToken = guard.beginToken(FP, "dblclick");
+
+        guard.finishToken(dblToken, true);
+        assertFalse("click 的在途占位不能被 dblclick 释放", guard.begin(FP, "fill"));
+
+        guard.finishToken(clickToken, true);
+        assertTrue("click 正常完成后才释放占位", guard.begin(FP, "fill"));
+    }
+
     /** 双击同样不受失败冷却压制（与 click / contextmenu 同属明确意图）。 */
     @Test
     public void doubleClickBypassesFailureCooldown() {

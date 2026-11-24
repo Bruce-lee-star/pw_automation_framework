@@ -342,6 +342,21 @@ public class CodegenHasScopeContractTest {
         assertTrue("CDP 可见性必须判祖先 display:none", cdp.contains("pcs.display === 'none'"));
     }
 
+    /** R7-02/T02：两处 JS 深度 + Java Scorer 深度 + 补位上限必须同源。 */
+    @Test
+    public void ancestorBudgetConstantsAreInSync() throws Exception {
+        String inject = LocatorCoreScript.inject();
+        Field f = CodegenCdpNodeExtractor.class.getDeclaredField("SELF_CONTAINED_GET_INFO_FN");
+        f.setAccessible(true);
+        String cdp = (String) f.get(null);
+
+        assertTrue("inject 深度 12", inject.contains("ancestorChain(target, 12)"));
+        assertTrue("CDP 深度 12", cdp.contains("ancestorChain(target, 12)"));
+        assertTrue(inject.contains("var MAX_FILLER_LAYERS = 4;"));
+        assertTrue(cdp.contains("var MAX_FILLER_LAYERS = 4;"));
+        assertEquals(12, com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.score.CodegenScorer.MAX_NEST_DEPTH);
+    }
+
     /**
      * 悬浮即显示 locator（对标 {@code page.pause()}）的<b>页面侧契约</b>。
      *
@@ -362,7 +377,7 @@ public class CodegenHasScopeContractTest {
                 inject.contains("var sel = hoverSelectorOf(el)"));
         // R5-01：hover 预览与 hover 录制拆通道——预览随 mouseover/scroll 刷新，
         // 动作只在元素上停留超过 dwell 后发一次，鼠标扫过页面不再产出一串 hover()。
-        assertTrue("hoverAction 必须由停留计时器发出", inject.contains("var HL_HOVER_DWELL_MS = 1500;"));
+        assertTrue("hoverAction 必须由停留计时器发出", inject.contains("var HL_HOVER_DWELL_MS = 600;"));
         assertTrue("换元素时才重新计时", inject.contains("hlArmHoverAction(el, ev)"));
         assertTrue("鼠标移出/移动必须取消 hoverAction",
                 inject.contains("document.addEventListener('mouseout', hlOnOut, true)"));
@@ -371,8 +386,10 @@ public class CodegenHasScopeContractTest {
                 inject.contains("function isMenuHoverTarget(") && inject.contains("!isMenuHoverTarget(el)"));
         assertTrue("N-09：隐藏排除符合并为一次查询",
                 inject.contains("var HIDDEN_EXCLUDES_ALL = HIDDEN_EXCLUDES.join('');"));
-        assertTrue("N-09：祖先候选上限 8",
-                inject.contains("cands.length < 8") && inject.contains("cands.length > 8"));
+        assertTrue("R7-07：新会话清空 hover 去重表", inject.contains("hlHoverSeen = (typeof WeakSet"));
+        assertTrue("R7-08/O-01：候选分批且加固层预留位",
+                inject.contains("c.plain.slice(0, 4)") && inject.contains("c.hard.slice(0, 2)")
+                        && inject.contains("c.hard.slice(2, 6)"));
         assertTrue("hlFlush 不得发 hoverAction",
                 inject.contains("hlFlush 绝不发动作事件"));
         // 导航型元素（Back/Cancel）点击后立即跳页：必须用捕获阶段的 location.href 归属 Page，
@@ -394,8 +411,15 @@ public class CodegenHasScopeContractTest {
             panel = new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
 
-        assertTrue("不得再用 setValue 全量替换代码区", !panel.contains("editors[tab].setValue(code)"));
+        assertTrue("不得无条件全量替换代码区", !panel.contains("editors[tab].setValue(code)"));
         assertTrue("Monaco 必须走 executeEdits 差量更新", panel.contains("editor.executeEdits('codegen-regen'"));
+        assertTrue("只读编辑器差量失败必须回落 setValue",
+                panel.contains("model.getValue() !== code") && panel.contains("editor.setValue(code)"));
+        assertTrue("R7-01：getPositionAt offset 不再 +1", !panel.contains("getPositionAt(prefix + 1)"));
+        assertTrue("R7-01：差量前后有 undo stop", panel.contains("editor.pushUndoStop()"));
+        assertTrue("R7-04：DOM 裁剪同步回收 entries",
+                panel.contains("delete entries[removed.dataset.pickId]"));
+        assertTrue("R7-04：新会话 elements 序号归零", panel.contains("window.__codegenElementsSeq = 0"));
         assertTrue("Elements 上限 500", panel.contains("tbody.children.length > 500"));
         assertTrue("Steps 上限 500", panel.contains("list.children.length > 500"));
         assertTrue("超限显示最近 500", panel.contains("显示最近 500"));
@@ -414,6 +438,37 @@ public class CodegenHasScopeContractTest {
         assertTrue("剥离后必须生成 ^= 前缀匹配（而非精确匹配整值）",
                 locator.contains("attrs[i].prefix ? '^=' : '='"));
         assertTrue("属性名识别必须兼容 ^=/$/ *=", locator.contains("(?:\\^|\\$|\\*)?="));
+    }
+
+    /** 导航补注要能修复半损坏的命名空间，并保留完整的 UI 恢复 API。 */
+    @Test
+    public void injectScriptSelfHealsPartialNamespaceAndKeepsUiApi() throws Exception {
+        String inject = LocatorCoreScript.inject();
+
+        assertTrue("不得再仅凭对象存在就跳过注入",
+                !inject.contains("if (window.__CODEGEN__) return;"));
+        assertTrue("幂等保护必须校验 getInfo", inject.contains("typeof window.__CODEGEN__.getInfo === 'function'"));
+        assertTrue("幂等保护必须校验 recorder.start",
+                inject.contains("typeof window.__CODEGEN__.recorder.start === 'function'"));
+        assertTrue("幂等保护必须校验高亮 API",
+                inject.contains("typeof window.__CODEGEN_SET_HIGHLIGHT__ === 'function'"));
+        assertTrue("幂等保护必须校验状态条 API",
+                inject.contains("typeof window.__CODEGEN_SET_STATUS__ === 'function'"));
+        assertTrue("导航恢复必须依赖 locator 回显 API",
+                inject.contains("typeof window.__CODEGEN_SET_LOCATOR__ === 'function'"));
+    }
+
+    /** CSS Modules 短 hash 必须双端同口径剥离，否则 Java 仍会写出带 hash 的死定位器。 */
+    @Test
+    public void cssModulesHashTailIsStrippedOnInjectedSide() throws Exception {
+        String inject = LocatorCoreScript.inject();
+
+        assertTrue("注入侧必须有 CSS Modules hash 剥离函数",
+                inject.contains("function cssModuleStableToken("));
+        assertTrue("stableClassTokens 必须用剥离后的 token",
+                inject.contains("var t = cssModuleStableToken(raw[i]);"));
+        assertTrue("混合大小写+数字短 hash 必须识别",
+                inject.contains("[A-Z]/.test(h) && /[a-z]/.test(h) && /[0-9]/.test(h)"));
     }
 
 }

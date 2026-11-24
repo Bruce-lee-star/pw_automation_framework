@@ -85,8 +85,6 @@ public final class MultiPageCodegen {
         DIALOG,
         /** 文件下载（C02）：{@code page.waitForDownload(() -> page.field.action())}。 */
         DOWNLOAD,
-        /** 页面滚动（C04）：{@code page.scrollBy(dx, dy)} + 等待提示。 */
-        SCROLL,
         /** 页面刷新（C05）：{@code page.refresh()}。 */
         RELOAD,
         /** 拖拽（C03）：{@code source.dragTo(target)}。 */
@@ -187,20 +185,6 @@ public final class MultiPageCodegen {
         public static SessionAction download(CodegenTarget target, String suggestedFilename) {
             return new SessionAction(ActionKind.DOWNLOAD, target, null, null,
                     null, null, null, false, null, suggestedFilename);
-        }
-
-        /** 页面滚动（C04）：action="dx,dy"。 */
-        public static SessionAction scroll(CodegenTarget target, int dx, int dy) {
-            return scroll(target, dx, dy, null);
-        }
-
-        /**
-         * 容器滚动（P1-06）：note 记为注入侧回传的滚动容器选择器。
-         * Step 侧据此产出 REVIEW 注释，因为框架的 page.scrollBy 只能滚 window。
-         */
-        public static SessionAction scroll(CodegenTarget target, int dx, int dy, String containerSelector) {
-            return new SessionAction(ActionKind.SCROLL, target, null, dx + "," + dy,
-                    null, null, null, false, null, containerSelector);
         }
 
         /** 页面刷新（C05）。 */

@@ -43,6 +43,32 @@ public class CodegenExporterTest {
         }
     }
 
+    /** 重名让位时，声明/构造器/内部类型引用必须同步改名，字符串和注释不得被误改。 */
+    @Test
+    public void duplicateClassNameRenamesAllJavaReferences() throws Exception {
+        Path dir = Files.createTempDirectory("codegen-export-rename-");
+        try {
+            String code = "package com.example;\n"
+                    + "// Duplicate in comment\n"
+                    + "public class Duplicate {\n"
+                    + "    private Duplicate self = new Duplicate();\n"
+                    + "    private String label = \"Duplicate\";\n"
+                    + "}\n";
+            MultiPageCodegen.MultiPageResult result = new MultiPageCodegen.MultiPageResult(
+                    "", "", "", List.of(block("a", code), block("b", code)), List.of(), List.of());
+
+            CodegenExporter.export(result, dir);
+            String renamed = Files.readString(dir.resolve("com/example/Duplicate_2.java"));
+
+            assertTrue(renamed.contains("public class Duplicate_2 {"));
+            assertTrue(renamed.contains("private Duplicate_2 self = new Duplicate_2();"));
+            assertTrue("字符串字面量不得被重命名", renamed.contains("\"Duplicate\""));
+            assertTrue("注释不得被重命名", renamed.contains("// Duplicate in comment"));
+        } finally {
+            deleteTree(dir);
+        }
+    }
+
     @Test
     public void unsafeLabelsAreSanitizedAndDuplicatesNeverOverwrite() throws Exception {
         Path dir = Files.createTempDirectory("codegen-export-");
@@ -175,6 +201,8 @@ public class CodegenExporterTest {
             assertEquals("登录页", CodegenExporter.publicClassName("public class 登录页 extends Base {}"));
             assertEquals("LoginPage", CodegenExporter.publicClassName("public class LoginPage {"));
             assertEquals(null, CodegenExporter.publicClassName("// public class Fake {"));
+            assertEquals("Real", CodegenExporter.publicClassName(
+                    "/*\npublic class Fake {}\n*/\npublic class Real {}"));
         } finally {
             deleteTree(dir);
         }

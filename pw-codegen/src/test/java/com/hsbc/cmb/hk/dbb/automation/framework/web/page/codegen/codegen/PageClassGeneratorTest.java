@@ -14,6 +14,16 @@ public class PageClassGeneratorTest {
     private static final CodegenTarget TARGET =
             CodegenTarget.of("com.example.pages", "https://host/portalserver/login");
 
+    /** Java 字面量不得产生非法 \Z；CSS 值含单引号时也必须保持合法且可转义。 */
+    @Test
+    public void stringLiteralEscapingIsValidJava() {
+        Assert.assertEquals("\\u001a", CodegenFieldPlanner.escapeJava("\u001A"));
+        Assert.assertEquals("\"[name='inner']\"",
+                CodegenFieldPlanner.toJavaStringLiteral("[name=\"inner\"]"));
+        Assert.assertEquals("\"[title=\\\"it's\\\"]\"",
+                CodegenFieldPlanner.toJavaStringLiteral("[title=\"it's\"]"));
+    }
+
     private static CodegenEntry role(String role, String name, String css, String nlsKey, int index) {
         String sig = role + "|" + (name == null ? "" : name) + "#" + index;
         return new CodegenEntry(sig, role, name, "ROLE", 100, "role=" + role, css, nlsKey, index);

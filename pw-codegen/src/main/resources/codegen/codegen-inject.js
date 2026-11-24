@@ -8,7 +8,15 @@
  */
 (function () {
     'use strict';
-    if (window.__CODEGEN__) return;
+    // 幂等保护必须校验「完整 API」，不能只看 window.__CODEGEN__ 是否是对象：
+    // 若页面脚本/热更新只删掉 recorder 或 SET_STATUS，旧对象仍在时直接 return 会让补注永远修不好。
+    if (window.__CODEGEN__
+            && typeof window.__CODEGEN__.getInfo === 'function'
+            && window.__CODEGEN__.recorder
+            && typeof window.__CODEGEN__.recorder.start === 'function'
+            && typeof window.__CODEGEN_SET_HIGHLIGHT__ === 'function'
+            && typeof window.__CODEGEN_SET_LOCATOR__ === 'function'
+            && typeof window.__CODEGEN_SET_STATUS__ === 'function') return;
 
     // 2026-11-13 / 2026-11-15：记录最近一次「会被 label 转发」的勾选类控件，用于抑制 label 默认行为
     // 向控件转发的「合成 click」——否则点一次 radio/checkbox 的 label（含 label 内任意文本/svg）
@@ -175,6 +183,7 @@
     function factsOf(el) {
         if (!el || el.nodeType !== 1) return null;
         var tag = el.tagName ? el.tagName.toLowerCase() : '';
+        var css = cssSel(el);
         return {
             // 元素身份（文档 + 元素）：Java 侧据此判定「是不是已拾取过的同一个元素」。
             // 必须随每次事件回传——同一元素即使结构路径/文案被页面改写（loading、列表插入兄弟节点），
@@ -195,7 +204,9 @@
             text: normalizedText(el),
             label: labelTextOf(el),
             nth: siblingIndex(el),
-            cssSelector: cssSel(el),
+            cssSelector: css,
+            // 歧义时预计算的稳定作用域 CSS：role 多命中 / 重复 id 时由生成侧自动启用。
+            scopedCssSelector: scopedCssSel(el, css),
             shadowHosts: shadowHostsOf(el),
             className: (typeof el.className === 'string') ? el.className : '',
             xpath: absXPath(el),
@@ -233,7 +244,7 @@
             var target = pickTarget(el);
             var self = factsOf(target);
             if (!self) return null;
-            return { self: self, ancestors: ancestorChain(target, 8), robustXpaths: robustXPaths(target) };
+            return { self: self, ancestors: ancestorChain(target, 12), robustXpaths: robustXPaths(target) };
         },
         recorder: {
             /** 启动录制监听（幂等：脚本在每个新文档都会跑，重复 start 不得重复注册）。 */
@@ -349,6 +360,10 @@
                                 return;
                             }
                         }
+                        // select 的「点击」只表示展开下拉，不是可回放动作；选中值由 change 单一路径上报，
+                        // 否则同一元素会先落 click 再落 fill，生成 click()+fill() 两步。
+                        if (target && (target.tagName === 'SELECT'
+                                || (target.closest && target.closest('select')))) return;
                         // 诊断计数：Java 侧事件泵据此区分「DOM 事件没进来」与「事件进来了但 binding 没派发」。
                         window.__CODEGEN_CLICK_COUNT__ = (window.__CODEGEN_CLICK_COUNT__ || 0) + 1;
                         // N-09：本次点击的 pickTarget/infoOf 共用一份选择器计数缓存，避免数百次全文档查询。
@@ -363,7 +378,7 @@
                         // 异步拾取时 page.url() 已是新页面；必须用这份「点击那一刻」的 URL 归属元素到正确的 Page。
                         window.__codegenEvent({ type: 'click', tag: target && target.tagName,
                             framePath: framePathOf(), hoverKey: hoverSelectorOf(target),
-                            url: eventUrlOf(),
+                            url: eventUrlOf(), ts: Date.now(),   // R7-03：点击→__onPicked 时延埋点
                             info: infoOf(target) });
                         // 登记「即将到来的合成 click」：点包裹式 label（或其内部任意文本/svg）且归一到的控件是
                         // radio/checkbox 时，浏览器随后会向该控件补发一次 click，必须抑制掉（否则两条定位）。
@@ -391,6 +406,7 @@
                     try {
                         var target = ev.target;
                         if (isCodegenUi(target)) return;
+                        try { __CODEGEN_CLEAR_COUNT_CACHE__(); } catch (e) { }
                         window.__CODEGEN_CLICK_COUNT__ = (window.__CODEGEN_CLICK_COUNT__ || 0) + 1;
                         window.__codegenEvent({ type: 'dblclick', tag: target && target.tagName,
                             framePath: framePathOf(), url: eventUrlOf(),
@@ -400,7 +416,14 @@
                 window.addEventListener('input', function (ev) {
                     try {
                         if (isCodegenUi(ev.target)) return;   // 框架自绘 UI 不录制
+                        try { __CODEGEN_CLEAR_COUNT_CACHE__(); } catch (e) { }
                         var el = ev.target;
+                        // 语义控件不走通用 fill：checkbox/radio 由 click 带 checked 表达，select 由 change
+                        // 带语义值表达，color/range 不生成误导性的 fill，file 由 change 的 file 语义表达。
+                        var tag = el && el.tagName ? String(el.tagName).toUpperCase() : '';
+                        var kind = el && el.type ? String(el.type).toLowerCase() : '';
+                        if (tag === 'SELECT' || kind === 'checkbox' || kind === 'radio'
+                                || kind === 'color' || kind === 'range' || kind === 'file') return;
                         // P1-12：contenteditable 的 div 没有 value 属性（恒 undefined），必须取 innerText，
                         // 否则后端 actionValue 为空，产物 fill("") 会在回放时清空富文本正文。
                         var isEditable = el && (el.isContentEditable === true
@@ -419,9 +442,10 @@
                 window.addEventListener('change', function (ev) {
                     try {
                         if (isCodegenUi(ev.target)) return;   // 框架自绘 UI 不录制
+                        try { __CODEGEN_CLEAR_COUNT_CACHE__(); } catch (e) { }
                         var el = ev.target;
                         var kind = (el && el.type ? String(el.type).toLowerCase() : '');
-                        if (kind === 'checkbox' || kind === 'radio') return;
+                        if (kind === 'checkbox' || kind === 'radio' || kind === 'color' || kind === 'range') return;
                         var semantic = 'change';
                         var values = null;
                         if (kind === 'file') {
@@ -481,38 +505,8 @@
                     } catch (e) {}
                 }, true);
 
-                // C04 滚动：累计位移，静默 200ms 后上报一次（滚动期间高频触发，不能每条都录）。
-                // P1-06：① 首帧用 0 作为基准，不能用 `lastY || scrollY`（那样首帧差值恒为 0）；
-                // ② scroll 不冒泡但捕获阶段能收到容器事件，按 ev.target 区分 window 与容器滚动，
-                //    并带上容器选择器，避免网格/下拉内部滚动被静默忽略。
-                var __scrollAcc = { x: 0, y: 0, timer: null, selector: '' };
-                var __scrollLastPos = new WeakMap();
-                window.addEventListener('scroll', function (ev) {
-                    try {
-                        if (isCodegenUi(document.activeElement)) return;
-                        var isWindow = !ev.target || ev.target === document || ev.target === window
-                            || ev.target === document.documentElement || ev.target === document.body;
-                        var el = isWindow ? (document.scrollingElement || document.documentElement) : ev.target;
-                        if (!el || el.nodeType !== 1) return;
-                        var x = isWindow ? (window.scrollX || 0) : (el.scrollLeft || 0);
-                        var y = isWindow ? (window.scrollY || 0) : (el.scrollTop || 0);
-                        var prev = __scrollLastPos.get(el) || { x: 0, y: 0 };
-                        __scrollAcc.x += Number.isFinite(x) ? (x - (Number.isFinite(prev.x) ? prev.x : 0)) : 0;
-                        __scrollAcc.y += Number.isFinite(y) ? (y - (Number.isFinite(prev.y) ? prev.y : 0)) : 0;
-                        __scrollLastPos.set(el, { x: x, y: y });
-                        __scrollAcc.selector = isWindow ? '' : (hoverSelectorOf(el) || '');
-                        if (__scrollAcc.timer) clearTimeout(__scrollAcc.timer);
-                        __scrollAcc.timer = setTimeout(function () {
-                            if (__scrollAcc.x !== 0 || __scrollAcc.y !== 0) {
-                                window.__codegenEvent({ type: 'scroll',
-                                    dx: __scrollAcc.x, dy: __scrollAcc.y,
-                                    selector: __scrollAcc.selector, url: eventUrlOf() });
-                                __scrollAcc.x = 0; __scrollAcc.y = 0; __scrollAcc.selector = '';
-                            }
-                        }, 200);
-                    } catch (e) {}
-                }, true);
-
+                // 滚动动作不再录制：page.scrollBy 只滚 window、容器滚动需要 locator.evaluate，
+                // 自动生成的 scrollBy 无法可靠复现，还会制造大量噪声。高亮预览仍由 hlOnScroll 处理。
                 // C05 刷新 / 关闭：pagehide 在「刷新 / 点链接跳页 / 关标签」都会触发，
                 // 一律上报 reload 会让每次导航多一条 refresh()（P0-2；POST 页甚至会二次提交）。
                 // 这里改为两段式：pagehide 只写标记；新文档启动时，只有 URL 未变且 Navigation Timing
@@ -670,14 +664,15 @@
     }
 
     var hlCurrent = null;   // 当前已高亮的元素：同一元素重入 mouseover 直接跳过
-    var hlPending = null;   // rAF 待刷新目标：合并同一帧内的多次 mouseover/scroll
+    var hlPending = null;   // rAF 待刷新目标：合并同一帧内的多次 mouseover
     var hlRaf = 0;
+    var hlRepositionRaf = 0; // 纯重定位 rAF：滚动时只挪高亮框，不发 hover / 不触发 CDP
     // hoverAction 只由「停留计时器」发出：鼠标扫过 / 滚动重定位只刷新预览（type=hover），不再录出动作。
     // 原先在 hlFlush 里同时发 hover + hoverAction，鼠标划过页面就会生成一串 hover()；
-    // 且 hlOnScroll→hlSchedule(hlCurrent) 能绕过 hlOnOver 的同元素守卫，重复上报同一元素。
-    // N-04/O-03：只读页面不应因为快速扫过就录 hover；≥1.5s 且无移动才算一次动作，
-    // 同一元素只上报一次，不同元素之间也保留 300ms 最小间隔。
-    var HL_HOVER_DWELL_MS = 1500;
+    // 滚动重定位现在走 hlReposition（只挪框，不发 hover），不再绕过同元素守卫。
+    // N-04/O-03/R7-07：只读页面不应因为快速扫过就录 hover；菜单类元素 ≥600ms 且无移动才算一次动作，
+    // 同一元素同一会话只上报一次，不同元素之间保留 300ms 最小间隔；进入新会话时清空 seen。
+    var HL_HOVER_DWELL_MS = 600;
     var HL_HOVER_MIN_INTERVAL_MS = 300;
     var hlHoverActionTimer = 0;
     var hlArmedEl = null;
@@ -754,6 +749,22 @@
         }
     }
 
+    /** 滚动/缩放只更新高亮框位置：不换 hlCurrent、不清 locator 缓存、不发 hover 事件。 */
+    function hlReposition() {
+        if (hlRepositionRaf !== 0) return;
+        var run = function () {
+            hlRepositionRaf = 0;
+            if (!hlCurrent || !hlCurrent.isConnected) return;
+            try { hlShow(hlCurrent); } catch (e) { }
+        };
+        if (window.requestAnimationFrame) {
+            hlRepositionRaf = window.requestAnimationFrame(run);
+        } else {
+            hlRepositionRaf = 1;
+            setTimeout(run, 16);
+        }
+    }
+
     function hlShow(el) {
         if (!el || el.nodeType !== 1) return;
         var r = el.getBoundingClientRect();
@@ -803,7 +814,7 @@
     }
 
     function hlOnScroll() {
-        if (hlCurrent) hlSchedule(hlCurrent);  // 滚动/缩放时只重定位，标签文本复用上次结果
+        if (hlCurrent) hlReposition();         // 滚动/缩放只挪高亮框；hover 预览只在换元素时发一次
         hlCancelHoverAction();                 // 页面内容在动，停留语义已失效
     }
 
@@ -830,6 +841,10 @@
             if (window.cancelAnimationFrame) window.cancelAnimationFrame(hlRaf);
             hlRaf = 0;
         }
+        if (hlRepositionRaf) {
+            if (window.cancelAnimationFrame) window.cancelAnimationFrame(hlRepositionRaf);
+            hlRepositionRaf = 0;
+        }
         document.removeEventListener('mouseover', hlOnOver, true);
         document.removeEventListener('mousemove', hlOnMove, true);
         document.removeEventListener('mouseout', hlOnOut, true);
@@ -848,6 +863,12 @@
     window.__CODEGEN_SET_HIGHLIGHT__ = function (on) {
         if (on === window.__CODEGEN_HL_ON__) return;
         window.__CODEGEN_HL_ON__ = on;
+        // R7-07：每次开启拾取视为新会话，清空 hoverAction 去重表与节流时间，
+        // 同一菜单元素在新会话里再次悬停仍能被录制。
+        if (on) {
+            hlHoverSeen = (typeof WeakSet === 'function') ? new WeakSet() : null;
+            lastHoverActionAt = 0;
+        }
         try { on ? hlAttach() : hlDetach(); } catch (e) { }
     };
 
@@ -888,7 +909,7 @@
                 bar.id = '__codegen_statusbar__';
                 bar.setAttribute('data-codegen-ui', '1');   // 标记为框架 UI：其按钮的点击不录制、不拾取
                 bar.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:2147483646;'
-                    + 'pointer-events:auto;display:flex;align-items:center;gap:10px;height:34px;padding:0 12px;'
+                    + 'pointer-events:none;display:flex;align-items:center;gap:10px;height:34px;padding:0 12px;'
                     + 'font:600 12px/34px -apple-system,"Segoe UI",sans-serif;letter-spacing:.2px;'
                     + 'background:#1f2937;color:#e5e7eb;box-shadow:0 1px 6px rgba(0,0,0,.45);';
                 var txt = document.createElement('span');
@@ -929,7 +950,7 @@
     };
 
     function BTN_CSS() {
-        return 'cursor:pointer;border:1px solid #374151;border-radius:4px;padding:3px 12px;'
+        return 'cursor:pointer;pointer-events:auto;border:1px solid #374151;border-radius:4px;padding:3px 12px;'
             + 'font:600 12px/1 -apple-system,"Segoe UI",sans-serif;background:#2563eb;color:#fff;';
     }
     function sendControl(action) {

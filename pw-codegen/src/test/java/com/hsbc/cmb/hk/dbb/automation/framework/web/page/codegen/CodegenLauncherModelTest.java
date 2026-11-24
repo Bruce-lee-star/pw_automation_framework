@@ -165,6 +165,32 @@ public class CodegenLauncherModelTest {
         assertTrue("不同元素 click 应保留:\n" + diff.stepCode, diff.stepCode.contains("itemBtn.click()"));
     }
 
+    /** click 覆盖 hover 后必须清掉 hover 游标，下一次语义不同的点击不得覆盖已有动作。 */
+    @Test
+    public void secondClickAfterHoverCoveredClickIsNotSwallowed() {
+        String url = "https://example.test/portalserver/home";
+        CodegenEntry checked = new CodegenEntry("checkbox|Remember#0", "checkbox", "Remember", "ROLE", 100,
+                "role=checkbox[name=\"Remember\"]", "#rm", null, 0, List.of(), List.of(),
+                1, "input", true);
+        CodegenEntry unchecked = new CodegenEntry("checkbox|Remember#0", "checkbox", "Remember", "ROLE", 100,
+                "role=checkbox[name=\"Remember\"]", "#rm", null, 0, List.of(), List.of(),
+                1, "input", false);
+
+        MultiPageCodegen.MultiPageResult result = CodegenLauncher.assembleMultiPage(
+                List.of(
+                        new CodegenLauncher.Pick(1L, 1L, 1, checked, null, url, null, false, false, "hoverAction"),
+                        new CodegenLauncher.Pick(2L, 2L, 1, checked, null, url, null, false, true, "click"),
+                        new CodegenLauncher.Pick(3L, 3L, 1, unchecked, null, url, null, false, true, "click")),
+                new CodegenRecorder(), List.of(), null);
+
+        assertTrue("首次点击 check() 必须保留:\n" + result.stepCode,
+                result.stepCode.contains(".check();"));
+        assertTrue("第二次点击 uncheck() 必须保留:\n" + result.stepCode,
+                result.stepCode.contains(".uncheck();"));
+        assertEquals("hover 已被首次 click 覆盖:\n" + result.stepCode, 0,
+                countOccurrences(result.stepCode, ".hover();"));
+    }
+
     private static int countOccurrences(String s, String sub) {
         if (s == null || sub == null || sub.isEmpty()) return 0;
         int count = 0, idx = 0;
@@ -585,12 +611,34 @@ public class CodegenLauncherModelTest {
                 step.contains("        reportPage.downloadBtn.click();"));
     }
 
+    /** 事件序号贯通后：download 与触发 Pick 共用同一 seq 时仍必须绑定到 trigger。 */
+    @Test
+    public void downloadWithSameEventSeqBindsToTrigger() {
+        String url = "https://example.test/portalserver/report";
+        CodegenEntry btn = new CodegenEntry("button|Download#0", "button", "Download", "ROLE", 100,
+                "role=button[name=\"Download\"]", "#dl", null, 0,
+                List.of(), List.of(), 1, "button", false);
+        List<CodegenLauncher.Pick> picks = List.of(
+                new CodegenLauncher.Pick(1L, 7L, 1, btn, null, url, null, false, false, "click"));
+        List<CodegenLauncher.DownloadOp> downloads = List.of(
+                new CodegenLauncher.DownloadOp(null, "report.pdf", 7L, 1));
+
+        MultiPageCodegen.MultiPageResult result = CodegenLauncher.assembleMultiPage(
+                picks, new CodegenRecorder(), List.of(), downloads, null);
+        String step = result.stepCode;
+
+        assertTrue("同 seq 的 download 必须包住触发点击:\n" + step,
+                step.contains("waitForDownload(() -> reportPage.downloadBtn.click())"));
+        assertFalse("不应退化成独立 waitForDownload:\n" + step,
+                step.contains("        reportPage.downloadBtn.click();"));
+    }
+
     // ------------------------------------------------------------------
     // C03/C04/C05 页面级动作：scroll / reload / drag
     // ------------------------------------------------------------------
 
     @Test
-    public void scrollActionEmitsScrollByWithWaitTodo() {
+    public void scrollActionIsIgnored() {
         String url = "https://example.test/portalserver/home";
         CodegenEntry btn = new CodegenEntry("button|Go#0", "button", "Go", "ROLE", 100,
                 "role=button[name=\"Go\"]", "#go", null, 0,
@@ -605,9 +653,8 @@ public class CodegenLauncherModelTest {
 
         MultiPageCodegen.MultiPageResult result = CodegenLauncher.assembleMultiPage(
                 picks, new CodegenRecorder(), List.of(), List.of(), actions, null);
-        assertTrue("应生成 scrollBy(0, 640):\n" + result.stepCode,
-                result.stepCode.contains("homePage.scrollBy(0, 640);"));
-        assertTrue("滚动后应有等待提示:\n" + result.stepCode,
+        assertFalse("不得再生成 scrollBy:\n" + result.stepCode, result.stepCode.contains("scrollBy("));
+        assertFalse("滚动等待提示也不再输出:\n" + result.stepCode,
                 result.stepCode.contains("wait for lazy-loaded content to settle"));
     }
 
@@ -716,6 +763,28 @@ public class CodegenLauncherModelTest {
                 step.matches("(?s).*acceptAlert\\(\\);.*"));
     }
 
+    /** 事件序号贯通后：dialog 与触发 Pick 共用同一 seq 时仍必须绑定到 trigger。 */
+    @Test
+    public void dialogWithSameEventSeqBindsToTrigger() {
+        String url = "https://example.test/portalserver/login";
+        CodegenEntry submit = new CodegenEntry("button|Submit#0", "button", "Submit", "ROLE", 100,
+                "role=button[name=\"Submit\"]", "#submit", null, 0,
+                List.of(), List.of(), 1, "button", false);
+        List<CodegenLauncher.Pick> picks = List.of(
+                new CodegenLauncher.Pick(1L, 7L, 1, submit, null, url, null, false, false, "click"));
+        List<CodegenLauncher.DialogOp> dialogs = List.of(
+                new CodegenLauncher.DialogOp(null, "confirm", true, 7L, 1));
+
+        MultiPageCodegen.MultiPageResult result = CodegenLauncher.assembleMultiPage(
+                picks, new CodegenRecorder(), dialogs, null);
+        String step = result.stepCode;
+
+        assertTrue("同 seq 的 dialog 必须包住触发点击:\n" + step,
+                step.contains("acceptAlert(() -> loginPage.submitBtn.click())"));
+        assertFalse("不应退化成独立 acceptAlert():\n" + step,
+                step.matches("(?s).*acceptAlert\\(\\);.*"));
+    }
+
     /** P2-05：键名本身含 '+' 时，末段才是键、前段才是修饰键。 */
     @Test
     public void pressActionExprKeepsPlusKeyIntact() {
@@ -729,14 +798,279 @@ public class CodegenLauncherModelTest {
                 CodegenLauncher.pressActionExpr("field.", "Control+Enter"));
     }
 
-    /** N-05/O-02：事件泵长阻塞 5s，状态已由命令直接推送，不再每拍同步 __CODEGEN_PUMP_STATE__。 */
+    /** 泵间隔由调度器提供；不得在持有 Page 句柄期间跨间隔等待，否则会制造导航竞态。 */
     @Test
-    public void eventPumpUsesFiveSecondLongBlock() throws Exception {
+    public void eventPumpAvoidsStalePageHandleWindow() throws Exception {
         String src = Files.readString(Path.of(
                 "src/main/java/com/hsbc/cmb/hk/dbb/automation/framework/web/page/codegen/CodegenLauncher.java"));
 
-        assertTrue("长阻塞保活", src.contains("p.waitForTimeout(5_000L)"));
-        assertTrue("5s 采样", src.contains("}, 0, 5_000, java.util.concurrent.TimeUnit.MILLISECONDS)"));
+        assertFalse("不得让同一 Page 句柄跨越整个间隔",
+                src.contains("p.waitForTimeout(pumpIntervalMs)"));
+        assertTrue("P95 超阈值回退 1s",
+                src.contains("pumpIntervalMs.set(PUMP_INTERVAL_FALLBACK_MS)"));
+        assertTrue("自调度泵",
+                src.contains("eventPump.schedule(pumpTask[0], sessions.pumpIntervalMs.get()"));
+        assertTrue("每拍先取活动页并检查关闭状态", src.contains("p == null || p.isClosed()"));
         assertFalse("状态不再由泵同步", src.contains("__CODEGEN_PUMP_STATE__"));
+    }
+
+    /** 导航补注后必须恢复高亮/状态条，且泵要把 UI API 纳入自检。 */
+    @Test
+    public void navigationReinstrumentRestoresPickStatus() throws Exception {
+        String src = Files.readString(Path.of(
+                "src/main/java/com/hsbc/cmb/hk/dbb/automation/framework/web/page/codegen/CodegenLauncher.java"));
+        String injector = Files.readString(Path.of(
+                "src/main/java/com/hsbc/cmb/hk/dbb/automation/framework/web/page/codegen/inject/CodegenScriptInjector.java"));
+
+        assertTrue("泵自检必须覆盖高亮 API",
+                src.contains("typeof window.__CODEGEN_SET_HIGHLIGHT__ === 'function'"));
+        assertTrue("泵自检必须覆盖状态条 API",
+                src.contains("typeof window.__CODEGEN_SET_STATUS__ === 'function'"));
+        assertTrue("泵补注后必须重推状态", src.contains("pushPickStatus(page, statusArg)"));
+        assertTrue("主页导航回调必须恢复状态",
+                src.contains("pushPickStatus(frame, pickStatusArg(sessions.pickOn.get()"));
+        assertTrue("导航回调必须在补注后执行", injector.contains("after.accept(frame)"));
+    }
+
+    /** 同一按钮跨重渲染导致 hash/eid 变化时，必须按稳定定位器复用原字段，不能产出 xxx2。 */
+    @Test
+    public void duplicatePickUsesStableLocatorInsteadOfRawHash() throws Exception {
+        String src = readLauncherSource();
+        assertTrue("入库前必须做同元素去重",
+                src.contains("findDuplicatePick(entry, docId, eid, pickPageKey, picked, pickIndex)"));
+
+        CodegenEntry first = cssEntry("div[class*='uZDO8'] > button[class*='woE5w']");
+        CodegenEntry rerendered = cssEntry("div[class*='aB3dE'] > button[class*='xY9zQ']");
+        CodegenLauncher.PageUrl u1 =
+                new CodegenLauncher.PageUrl(null, "https://example.test/logon?lang=en&t=1");
+        CodegenLauncher.PageUrl u2 =
+                new CodegenLauncher.PageUrl(null, "https://example.test/logon?lang=en&t=2");
+
+        assertTrue("hash 变化不应生成第二个字段",
+                CodegenLauncher.sameStableElement(first, rerendered, u1, u2));
+        assertFalse("nth 序号不同的孪生元素不能合并",
+                CodegenLauncher.sameStableElement(cssEntry("button:nth-of-type(2)"),
+                        cssEntry("button:nth-of-type(3)"), u1, u2));
+    }
+
+    /** 首帧拾取往返期间到达的 fill 必须缓冲并在拾取完成后回放。 */
+    @Test
+    public void pendingActionsAreBufferedUntilPickCompletes() throws Exception {
+        String src = readLauncherSource();
+        assertTrue("未绑定动作必须缓冲", src.contains("bufferPendingAction(pendingActions, pendingKey, a)"));
+        assertTrue("拾取完成后必须回放", src.contains("replayPendingActions.accept(e, info)"));
+
+        Map<String, Object> info = new LinkedHashMap<>();
+        info.put("cssSelector", "#newPassword");
+        info.put("url", "https://example.test/portalserver/reset-password");
+        String key = CodegenLauncher.pendingActionKey(info);
+        assertFalse("pending key must not be null", key == null || key.isEmpty());
+        info.put("docId", "doc-1");
+        info.put("eid", "1");
+        Map<String, Object> twin = new LinkedHashMap<>(info);
+        twin.put("eid", "2");
+        assertFalse("同 CSS 的孪生元素必须使用不同缓冲键",
+                CodegenLauncher.pendingActionKey(info).equals(CodegenLauncher.pendingActionKey(twin)));
+
+        java.util.concurrent.ConcurrentMap<String,
+                java.util.concurrent.ConcurrentLinkedQueue<Map<String, Object>>> pending =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        CodegenLauncher.bufferPendingAction(pending, key, Map.of("type", "fill", "value", "a"));
+        CodegenLauncher.bufferPendingAction(pending, key, Map.of("type", "fill", "value", "ab"));
+        assertEquals(2, pending.get(key).size());
+    }
+
+    /** 导航期对象失效必须按对象状态 + PlaywrightException 类型判断，不能靠错误文本匹配。 */
+    @Test
+    public void transientDriverErrorsUseStateAndTypeChecks() throws Exception {
+        String launcher = readLauncherSource();
+        String injector = Files.readString(Path.of(
+                "src/main/java/com/hsbc/cmb/hk/dbb/automation/framework/web/page/codegen/inject/CodegenScriptInjector.java"));
+        String cdp = Files.readString(Path.of(
+                "src/main/java/com/hsbc/cmb/hk/dbb/automation/framework/web/page/codegen/cdp/CodegenCdpSession.java"));
+
+        assertTrue("泵须先检查 Page 句柄", launcher.contains("p == null || p.isClosed()"));
+        assertTrue("泵须按 PlaywrightException 捕获", launcher.contains("catch (PlaywrightException e)"));
+        assertFalse("不得保留错误文本匹配", launcher.contains("isTransientPlaywrightObjectError"));
+        assertTrue("补注不得持有导航回调的旧 frame 句柄", injector.contains("page.onFrameNavigated(ignored"));
+        assertTrue("补注须重新枚举当前 frame", injector.contains("currentFrames = page.frames()"));
+        assertTrue("补注仍须检查当前 frame 是否 detach", injector.contains("frame.isDetached()"));
+        assertTrue("补注须按 PlaywrightException 捕获", injector.contains("catch (PlaywrightException e)"));
+        assertFalse("不得保留错误文本匹配", injector.contains("isTransientFrameError"));
+        assertTrue("CDP 发送前须检查 Page", cdp.contains("page == null || page.isClosed()"));
+        assertTrue("CDP 须按 PlaywrightException 捕获", cdp.contains("catch (PlaywrightException e)"));
+        assertFalse("不得保留错误文本匹配", cdp.contains("isTransientCdpObjectError"));
+    }
+
+    /** 一个 DOM 事件只分配一次序号：pick/dialog/download/reload/drag 都复用 bridge 入口的 EventRef。 */
+    @Test
+    public void domEventSequenceIsThreadedThroughAllArtifacts() throws Exception {
+        String src = readLauncherSource();
+
+        assertTrue("序号必须在 bridge 入口分配一次",
+                src.contains("EventRef ref = new EventRef(EVENT_SEQ.incrementAndGet(), currentSession(sessionSeq));"));
+        assertTrue("dialog 必须复用事件身份", src.contains("EventRef ref = eventRef(page);"));
+        assertTrue("download 必须复用事件身份", src.contains("new DownloadOp(page, name, ref.seq, ref.session)"));
+        assertTrue("dialog 不得自行递增序号",
+                !src.contains("new DialogOp(page, dialog.type(), accept, EVENT_SEQ.incrementAndGet()"));
+        assertTrue("download 不得自行递增序号",
+                !src.contains("new DownloadOp(page, name, EVENT_SEQ.incrementAndGet()"));
+        assertTrue("首次拾取复用事件身份",
+                src.contains("new Pick(PICK_SEQ.incrementAndGet(), eventRef.seq, eventRef.session,"));
+        assertTrue("重复动作复用事件身份",
+                src.contains("new Pick(PICK_SEQ.incrementAndGet(), ref.seq, ref.session,"));
+        assertTrue("同序号时 pick 必须排在 dialog/download 之前",
+                src.contains("thenComparingInt(SessionItem::order)"));
+        assertTrue("dialog 允许与触发 Pick 同序号", src.contains("item.dialog.seq >= lastElementPick.seq"));
+        assertTrue("download 允许与触发 Pick 同序号", src.contains("item.download.seq >= lastElementPick.seq"));
+    }
+
+    /** CDP 高频往返优化：广播去重、连续导航合并、未启用 Overlay 时空发命令清零。 */
+    @Test
+    public void cdpRoundTripsAvoidRedundantWork() throws Exception {
+        String src = readLauncherSource();
+        assertTrue("活动页已在会话表时不再重复推送",
+                src.contains("active != null && !pages.containsKey(active)"));
+        assertTrue("重复 Stop 不再广播",
+                src.contains("// 状态量没有变化，不重复广播（首轮 Stop 已推过所有页面）"));
+
+        String injector = Files.readString(Path.of(
+                "src/main/java/com/hsbc/cmb/hk/dbb/automation/framework/web/page/codegen/inject/CodegenScriptInjector.java"));
+        assertTrue("导航任务按页序号合并", injector.contains("private static final Map<Page, AtomicInteger> NAV_SEQ"));
+        assertTrue("过期导航任务直接丢弃", injector.contains("if (navSeq.get() != eventSeq) return;"));
+
+        String cdp = Files.readString(Path.of(
+                "src/main/java/com/hsbc/cmb/hk/dbb/automation/framework/web/page/codegen/cdp/CodegenCdpSession.java"));
+        assertTrue("未启用 Overlay 时跳过 disable 往返", cdp.contains("if (!overlayTouched) return;"));
+    }
+
+    /** 拾取主链路的高频查找必须走会话索引，同时保留线性兜底防止 entry 改写后索引陈旧。 */
+    @Test
+    public void pickLookupsUseSessionIndexWithLinearFallback() throws Exception {
+        String src = readLauncherSource();
+
+        assertTrue("必须有拾取索引", src.contains("private static final class PickIndex"));
+        assertTrue("落库时同步索引", src.contains("pickIndex.add(pk)")
+                && src.contains("pickIndex.add(np)"));
+        assertTrue("字段匹配走索引", src.contains("matchFieldKey(info, picked, pickIndex)"));
+        assertTrue("重复判定走索引", src.contains("findDuplicatePick(entry, docId, eid, pickPageKey, picked, pickIndex)"));
+        assertTrue("孪生消歧走索引",
+                src.contains("disambiguateSigKey(entry, docId, eid, picked, pickIndex)"));
+        assertTrue("末条 fill 走索引",
+                src.contains("lastFillPick(picked, matchedKey, pickSession, pickIndex)"));
+        assertTrue("保留线性兜底", src.contains("for (Pick p : picked)"));
+    }
+
+    /** 重建字段视图必须保留 docId/eid，否则 NLS 语义缓存会跨文档复用。 */
+    @Test
+    public void fieldPicksKeepDocumentIdentity() throws Exception {
+        String src = readLauncherSource();
+        assertTrue("fieldPicks 必须复制页面侧身份", src.contains("copy.identify(p.docId, p.eid);"));
+        assertTrue("NLS 缓存键必须包含 docId", src.contains("String cacheKey = p.docId +"));
+    }
+
+    /** 所有结束路径都必须走统一终稿入口，且定稿生成不能被 stopped 状态挡掉。 */
+    @Test
+    public void everyEndPathFinalizesArtifacts() throws Exception {
+        String src = readLauncherSource();
+
+        assertTrue("定稿生成不得被 stopped 闸门挡掉",
+                src.contains("(!finalizing && stopped.get())"));
+        assertTrue("Stop 定稿标记", src.contains("sessions.stopped, /*skipVerify=*/false, /*finalizing=*/true, lastGenerated"));
+        assertTrue("close 必须走终稿入口", src.contains("case \"close\":") && src.contains("finalizeSession.run();"));
+        assertTrue("关窗必须走终稿入口", src.contains("panel.onClose(() ->")
+                && src.contains("// 关窗也是正常结束路径：拆会话前必须定稿"));
+        assertTrue("看门狗兜底也必须走终稿入口",
+                src.contains("// 兜底路径：onClose 未被派发") && src.contains("finalizeSession.run();"));
+        assertTrue("统一终稿入口必须生成并落定产物",
+                src.contains("/*finalizing=*/true, lastGenerated"));
+    }
+
+    /** 空选择器是不可判定；清缓存必须覆盖已持有的 scopeView。 */
+    @Test
+    public void cdpCounterUsesUnknownForEmptySelectorAndClearsScopeViews() throws Exception {
+        String src = Files.readString(Path.of(
+                "src/main/java/com/hsbc/cmb/hk/dbb/automation/framework/web/page/codegen/cdp/CdpLocatorCounter.java"));
+        assertTrue("空选择器返回 -1", src.contains("if (cssSelector == null || cssSelector.isEmpty()) return -1;"));
+        assertTrue("清缓存必须遍历已创建视图", src.contains("new ArrayList<>(scopeViews.values())"));
+        assertTrue("不能递归调用视图 clearCache",
+                !src.contains("view.clearCache()"));
+    }
+
+    /** 泵周期、延迟采样、语义缓存必须按会话保存，不能跨会话复用。 */
+    @Test
+    public void sessionMetricsAndSemanticCacheAreNotStatic() throws Exception {
+        String src = readLauncherSource();
+
+        assertFalse("泵周期不得 static", src.contains("private static volatile int pumpIntervalMs"));
+        assertFalse("语义缓存不得 static",
+                src.contains("private static final Map<String, Boolean> TEXT_SEMANTIC_CACHE"));
+        assertFalse("点击时间戳不得 static", src.contains("private static final AtomicLong LAST_CLICK_PAGE_MS"));
+        assertTrue("语义缓存按会话创建",
+                src.contains("final Map<String, Boolean> textSemanticCache = newSemanticCache();"));
+        assertTrue("生成/装配必须透传会话缓存",
+                src.contains("Map<String, Boolean> semanticCache) {")
+                        && src.contains("resolveTextSemanticSigs(fieldPicks, semanticCache)"));
+    }
+
+    /** 宽泛 catch 必须区分已知驱动异常，程序异常要带堆栈。 */
+    @Test
+    public void broadCatchesKeepUnexpectedFailuresVisible() throws Exception {
+        String counter = Files.readString(Path.of(
+                "src/main/java/com/hsbc/cmb/hk/dbb/automation/framework/web/page/codegen/cdp/CdpLocatorCounter.java"));
+        assertTrue("已知 Playwright 异常单独降级", counter.contains("catch (PlaywrightException e)"));
+        assertTrue("程序异常 WARN 带堆栈", counter.contains("e.toString(), e"));
+
+        String engine = Files.readString(Path.of(
+                "src/main/java/com/hsbc/cmb/hk/dbb/automation/framework/web/page/codegen/engine/CodegenEngine.java"));
+        assertTrue("引擎失败带堆栈", engine.contains("t.toString(), t"));
+        assertTrue("引擎失败写入 lastError", engine.contains("public String lastError()"));
+
+        String extractor = Files.readString(Path.of(
+                "src/main/java/com/hsbc/cmb/hk/dbb/automation/framework/web/page/codegen/cdp/CodegenCdpNodeExtractor.java"));
+        assertTrue("抽取失败带堆栈", extractor.contains("e.toString(), e"));
+    }
+
+    /** 抽取成功/失败都要释放 CDP RemoteObject，长会话不能累积 objectId。 */
+    @Test
+    public void cdpRemoteObjectsAreReleased() throws Exception {
+        String extractor = Files.readString(Path.of(
+                "src/main/java/com/hsbc/cmb/hk/dbb/automation/framework/web/page/codegen/cdp/CodegenCdpNodeExtractor.java"));
+        assertTrue("必须调用 Runtime.releaseObject",
+                extractor.contains("sender.send(\"Runtime.releaseObject\", Map.of(\"objectId\", objectId))"));
+        assertTrue("抽取结束必须统一释放", extractor.contains("finally {")
+                && extractor.contains("releaseRemoteObject(objectId);"));
+        assertTrue("iframe owner 解析也必须释放",
+                extractor.contains("private String iframeOwnerSelector(long ownerBackendNodeId)"));
+
+        String locator = Files.readString(Path.of(
+                "src/main/java/com/hsbc/cmb/hk/dbb/automation/framework/web/page/codegen/cdp/CdpFrameLocator.java"));
+        assertTrue("定位阶段解析失败的 objectId 也要释放",
+                locator.contains("releaseRemoteObject(objectId);"));
+    }
+
+    /** 面板 DOM 更新优化：出站队列有界、pickId 幂等、滚动合并、代码区按 label 恢复。 */
+    @Test
+    public void panelDomUpdatesAreBoundedAndBatched() throws Exception {
+        String panel = Files.readString(Path.of(
+                "src/main/resources/codegen/panel.js"));
+        assertTrue("出站命令队列必须有上限", panel.contains("var OUTBOX_MAX = 256"));
+        assertTrue("超限后丢最旧命令", panel.contains("window.__codegenOutbox.shift()"));
+        assertTrue("同一 pickId 不建重复行",
+                panel.contains("var existing = tbody.querySelector('tr[data-pick-id=\"' + id + '\"]')"));
+        assertTrue("步骤滚动按帧合并", panel.contains("function scheduleStepsScroll()"));
+        assertEquals("scrollHeight 只允许在合并滚动函数里读取一次", 1,
+                countOccurrences(panel, "body.scrollTop = body.scrollHeight;"));
+        assertTrue("代码区按页面标签恢复",
+                panel.contains("if (blocks[i].label === previousLabel) { current = i; break; }"));
+    }
+
+    private static String readLauncherSource() throws Exception {
+        return Files.readString(Path.of(
+                "src/main/java/com/hsbc/cmb/hk/dbb/automation/framework/web/page/codegen/CodegenLauncher.java"));
+    }
+
+    private static CodegenEntry cssEntry(String css) {
+        return new CodegenEntry("button|Change#0", "button", "Change", "CSS", 100, css, css, "", 0);
     }
 }

@@ -2,6 +2,9 @@ package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen;
 
 import org.junit.Test;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -54,16 +57,83 @@ public class LocatorCoreScriptTest {
         assertEquals("核心函数不得重复注入", 1, count(js, "function roleOf("));
     }
 
-    /** P1-06：滚动首帧基准与容器选择器必须都在注入脚本里。 */
+    /** 滚动动作已停用：注入脚本不得再上报 scroll，也不得保留滚动聚合状态。 */
     @Test
-    public void scrollRecorderHandlesFirstFrameAndContainers() {
+    public void scrollRecorderIsRemoved() {
         String js = LocatorCoreScript.inject();
-        assertTrue("首帧必须以 0 为基准，而不是 lastY || scrollY",
-                js.contains("__scrollLastPos.get(el) || { x: 0, y: 0 }"));
-        assertTrue("必须按 ev.target 区分 window/容器滚动",
-                js.contains("var isWindow = !ev.target || ev.target === document"));
-        assertTrue("容器滚动必须回传选择器", js.contains("selector: __scrollAcc.selector"));
-        assertFalse("旧的丢首帧写法必须移除", js.contains("__scrollAcc.lastY || window.scrollY"));
+        assertFalse("不得再上报 scroll 动作", js.contains("type: 'scroll'"));
+        assertFalse("不得再保留滚动聚合状态", js.contains("var __scrollAcc"));
+        assertFalse("不得再保留滚动位置缓存", js.contains("var __scrollLastPos"));
+    }
+
+    /** 动态值规则必须与 Java SelectorStability 覆盖同一批类别。 */
+    @Test
+    public void dynamicValueRulesMatchJavaCategories() {
+        String js = LocatorCoreScript.inject();
+        assertTrue("UUID 规则", js.contains("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"));
+        assertTrue("日期规则", js.contains("^\\d{4}[-_]\\d{1,2}[-_]\\d{1,2}"));
+        assertTrue("版本规则", js.contains("v?\\d+\\.\\d+\\.\\d+"));
+        assertTrue("框架序号规则", js.contains("^(ember|ext-gen|gwt-"));
+        assertTrue("leet hex 规则", js.contains("[0-9a-fo]{6,}"));
+        assertTrue("高熵阈值必须升到 12", js.contains("[A-Za-z0-9]{12,}"));
+        assertFalse("不得保留 8 位高熵阈值", js.contains("[A-Za-z0-9]{8,}"));
+    }
+
+    /** 动态属性值片段必须是真实连续文本，不能把非连续片段拼成零命中伪值。 */
+    @Test
+    public void dynamicAttributeSegmentsAreContiguous() {
+        String js = LocatorCoreScript.inject();
+        assertTrue("按随机段切分", js.contains("var parts = v.split(rand);"));
+        assertFalse("不得把非连续片段拼成伪值",
+                js.contains("var core = parts.join(' ').replace(/\\s+/g, ' ').trim();"));
+        assertTrue("逐段生成真实匹配符",
+                js.contains("var op = i === 0 ? '^=' : (i === parts.length - 1 ? '$=' : '*=')"));
+    }
+
+    /** 选择器生成的热路径必须按事件缓存 DOM 计数、单层段和祖先链。 */
+    @Test
+    public void locatorCoreCachesEventScopedDomWork() {
+        String js = LocatorCoreScript.inject();
+        assertTrue("可见计数缓存", js.contains("__CODEGEN_VISIBLE_COUNT_CACHE__"));
+        assertTrue("单层段缓存", js.contains("__CODEGEN_SEG_CACHE__"));
+        assertTrue("祖先链缓存", js.contains("__CODEGEN_ANCESTOR_CACHE__"));
+        assertTrue("祖先链按深度命中",
+                js.contains("if (byDepth && byDepth[maxDepth]) return byDepth[maxDepth];"));
+        assertTrue("事件开始时统一丢弃缓存",
+                js.contains("__CODEGEN_SEG_CACHE__ = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;"));
+    }
+
+    /** 滚动只更新高亮框，不得重复发 hover 触发 Java/CDP 计算。 */
+    @Test
+    public void scrollOnlyRepositionsHighlight() {
+        String js = LocatorCoreScript.inject();
+        assertTrue("必须有纯重定位函数", js.contains("function hlReposition()"));
+        assertTrue("滚动走纯重定位", js.contains("if (hlCurrent) hlReposition();"));
+        assertFalse("滚动不得再走完整 hover 派发",
+                js.contains("if (hlCurrent) hlSchedule(hlCurrent)"));
+    }
+
+    /** 语义控件不得退化成通用 fill，select 也不得先落 click 再落 fill。 */
+    @Test
+    public void semanticControlsUseSingleActionPath() {
+        String js = LocatorCoreScript.inject();
+        assertTrue("click 不得录 select 的展开动作",
+                js.contains("target.tagName === 'SELECT'"));
+        assertTrue("input 必须排除语义控件",
+                js.contains("tag === 'SELECT' || kind === 'checkbox' || kind === 'radio'"));
+        assertTrue("change 也必须排除 color/range",
+                js.contains("kind === 'radio' || kind === 'color' || kind === 'range'"));
+        assertTrue("file 仍保留独立语义", js.contains("semantic = 'file'"));
+    }
+
+    /** 状态栏不得吞掉视口顶部的页面点击，按钮自身仍须可点。 */
+    @Test
+    public void statusBarDoesNotBlockPageClicks() {
+        String js = LocatorCoreScript.inject();
+        assertTrue("状态栏必须 pointer-events:none",
+                js.contains("+ 'pointer-events:none;display:flex;align-items:center;"));
+        assertTrue("状态栏按钮必须单独恢复 pointer-events:auto",
+                js.contains("'cursor:pointer;pointer-events:auto;border:1px solid #374151;"));
     }
 
     /** P1-11：非输入元素上的空格与单字母按键必须能录到；输入框仍由 input 承载。 */
@@ -90,6 +160,28 @@ public class LocatorCoreScriptTest {
         assertTrue(cdp.contains("var RAND_RE ="));
     }
 
+    /** 歧义场景必须在页面侧预计算作用域 CSS，供生成侧在 role 多命中时自动收敛。 */
+    @Test
+    public void scopedCssIsComputedOnBothSides() {
+        String inject = LocatorCoreScript.inject();
+        String cdp = LocatorCoreScript.cdp();
+        for (String js : new String[]{inject, cdp}) {
+            assertTrue("必须有活动覆盖层识别", js.contains("function activeOverlaySeg("));
+            assertTrue("必须有作用域 CSS 计算", js.contains("function scopedCssSel("));
+            assertTrue("事实必须携带作用域 CSS", js.contains("scopedCssSelector: scopedCssSel("));
+        }
+    }
+
+    /** a[href] 必须走资源锚点（去语言段的文件名），避免退化成脆弱的 nth-of-type；SPA 路由仍被过滤。 */
+    @Test
+    public void linkHrefUsesLocaleNeutralResourceAnchor() {
+        String js = LocatorCoreScript.inject();
+        assertTrue("a[href] 必须纳入资源 URL 锚点池", js.contains("a: ['href']"));
+        assertTrue("必须有语言段归一", js.contains("function srcLocaleNeutralPrefix("));
+        assertTrue("SPA/JS 协议必须被 resourceUrlTail 过滤",
+                js.contains("/^(javascript:|#|mailto:|tel:|data:|blob:)/i.test(s)"));
+    }
+
     @Test
     public void assembleFailsFastOnMissingPlaceholder() {
         expectIse(() -> LocatorCoreScript.assemble("t", "no placeholder here", "x", new String[]{}));
@@ -113,6 +205,30 @@ public class LocatorCoreScriptTest {
             fail("expected IllegalStateException");
         } catch (IllegalStateException expected) {
             // 预期：装配失败必须显式抛出，绝不能静默产出空脚本
+        }
+    }
+
+    /** 综合选择器测试页必须覆盖 role/CSS/动态值/孪生/隐藏/列表/frame/shadow/原生事件。 */
+    @Test
+    public void selectorPlaygroundCoversLocatorRegressionCases() throws Exception {
+        String html = Files.readString(Path.of(
+                "src/test/resources/codegen/selector-playground.html"));
+
+        String[] markers = {
+                "data-testid=\"stable-id-btn\"", "data-testid=\"css-escape-btn\"",
+                "data-testid=\"role-button\"", "data-testid=\"icon-save\"",
+                "data-testid=\"twin-continue-a\"", "data-testid=\"twin-continue-b\"",
+                "data-testid=\"hidden-duplicate-submit\"", "data-testid=\"visible-submit\"",
+                "data-testid=\"user-name\"", "data-testid=\"single-select\"",
+                "data-testid=\"account-edit-3\"", "data-testid='frame-save'",
+                "data-testid=\"shadow-save\"", "data-testid=\"weak-btn-1\"",
+                "data-testid=\"alert-trigger\"", "data-testid=\"download-trigger\"",
+                "data-testid=\"drag-source\"", "data-testid=\"hover-target\"",
+                "data-testid=\"dup-block-display-none\"", "data-testid=\"dup-block-visible\"",
+                "data-testid=\"dup-structure-action\"", "data-testid=\"toggle-hidden-twins\""
+        };
+        for (String marker : markers) {
+            assertTrue("测试页缺少场景: " + marker, html.contains(marker));
         }
     }
 

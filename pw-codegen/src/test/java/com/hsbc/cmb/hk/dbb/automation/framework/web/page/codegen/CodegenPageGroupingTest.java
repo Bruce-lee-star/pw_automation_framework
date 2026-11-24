@@ -39,6 +39,20 @@ public class CodegenPageGroupingTest {
         assertEquals("equals 成立则 hashCode 必须一致", triage.hashCode(), password.hashCode());
     }
 
+    /** key 有无必须走同一判等维度，否则 Map 会因为 equals/hashCode 不一致丢键。 */
+    @Test
+    public void equalsAndHashCodeUseSameDimension() {
+        Page page = fakePage(RESET);
+        CodegenLauncher.PageUrl known = key(page, RESET);
+        CodegenLauncher.PageUrl unknown = key(page, null);
+
+        assertNotEquals(known, unknown);
+        assertNotEquals(unknown, known);
+        Map<CodegenLauncher.PageUrl, String> map = new LinkedHashMap<>();
+        map.put(known, "known");
+        assertNull("不同判等维度不得命中同一桶", map.get(unknown));
+    }
+
     /** query 参数（跟踪参数 / 表单态）同样不构成新页面。 */
     @Test
     public void queryStringIsNotANewPage() {

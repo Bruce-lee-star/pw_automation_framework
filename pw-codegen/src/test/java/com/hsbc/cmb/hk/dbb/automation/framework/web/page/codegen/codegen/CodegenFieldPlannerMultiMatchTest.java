@@ -47,6 +47,26 @@ public class CodegenFieldPlannerMultiMatchTest {
         Assert.assertTrue("产物必须标注 0 命中", f.comment != null && f.comment.contains("matched 0 element(s)"));
     }
 
+    /** role 多命中但页面侧给出全量唯一作用域 CSS 时，自动收敛，不再只留人工 REVIEW。 */
+    @Test
+    public void roleStrategy_multiHitsUseAutoScopedCss() {
+        String scoped = "[data-testid=\"overlay-2-panel\"] button.primary";
+        CodegenEntry e = new CodegenEntry("button|Submit#0", "button", "Submit",
+                LocatorStrategy.ROLE_WITH_NAME, 105, "role=button[name=\"Submit\"]", CSS,
+                null, 0, List.of(), List.of(), 1, "button", false, 3, false, false, scoped);
+
+        CodegenFieldPlanner.Plan plan = CodegenFieldPlanner.plan(List.of(e), new String[]{}, Map.of());
+        CodegenFieldSpec f = plan.fields.get(0);
+
+        Assert.assertFalse(f.isList);
+        Assert.assertTrue("必须使用作用域 CSS: " + f.annotation, f.annotation.contains("overlay-2-panel"));
+        Assert.assertTrue("应标注自动作用域: " + f.comment,
+                f.comment != null && f.comment.contains("auto-scoped"));
+        Assert.assertFalse("已自动收敛时不应再要求人工补作用域: " + f.comment,
+                f.comment.contains("[REVIEW]"));
+        Assert.assertEquals("复制方法必须保留作用域 CSS", scoped, e.withRoleHits(2).scopedCssSelector);
+    }
+
     private static CodegenEntry roleEntry(int cssCount, int roleHits) {
         return new CodegenEntry("button|Delete#0", "button", "Delete",
                 LocatorStrategy.ROLE_WITH_NAME, 105, "role=button[name=\"Delete\"]", CSS,
@@ -73,16 +93,71 @@ public class CodegenFieldPlannerMultiMatchTest {
         Assert.assertEquals(1, e.effectiveMatchCount());
     }
 
-    /** 反向：CSS 唯一但 role 引擎命中 3 个 ⇒ 必须判成一组，否则运行期 strict violation。 */
+    /**
+     * role 命中多个但没有成组证据（如 modal footer 与页面底部两个同名 Continue）⇒ 不能判成 PageElementList。
+     * 这些按钮在不同 UI 上下文，get(0)/get(1) 语义错误；本条回退 CSS 单元素并留 REVIEW。
+     */
     @Test
-    public void roleStrategy_verifiedMultiHits_becomesPageElementList() {
+    public void roleStrategy_verifiedMultiHitsWithoutGroup_staysSingleCssElement() {
         CodegenEntry e = roleEntry(1, 3);
 
         CodegenFieldPlanner.Plan plan = CodegenFieldPlanner.plan(List.of(e), new String[]{}, Map.of());
 
         CodegenFieldSpec f = plan.fields.get(0);
-        Assert.assertEquals("PageElementList", f.fieldType);
-        Assert.assertTrue(f.isList);
+        Assert.assertEquals("PageElement", f.fieldType);
+        Assert.assertFalse(f.isList);
+        Assert.assertTrue("应回退 CSS 单元素", f.annotation.contains("row-action"));
+        Assert.assertTrue("必须显式提示不同上下文歧义: " + f.comment,
+                f.comment != null && f.comment.contains("different UI contexts"));
+    }
+
+    /** 两个同名按钮位于不同 CSS 上下文（modal vs page）：不得因 roleHits>1 或序号不同被并成一组。 */
+    @Test
+    public void sameRoleNameDifferentContexts_areNotGrouped() {
+        String roleSel = "role=button[name=\"Continue\"]";
+        CodegenEntry modal = new CodegenEntry("button|Continue#0", "button", "Continue",
+                LocatorStrategy.ROLE_WITH_NAME, 105, roleSel,
+                "div[id^='modal-submitRequestFormTitle'] button:has(span[data-i18n='continue'])",
+                null, 0, List.of(), List.of(), 1, "button", false, 2);
+        CodegenEntry page = new CodegenEntry("button|Continue#1", "button", "Continue",
+                LocatorStrategy.ROLE_WITH_NAME, 105, roleSel,
+                "div.reset-triage-page button:has(span[data-i18n='continue'])",
+                null, 1, List.of(), List.of(), 1, "button", false, 2);
+
+        CodegenFieldPlanner.Plan plan = CodegenFieldPlanner.plan(
+                List.of(modal, page), new String[]{}, Map.of());
+
+        Assert.assertEquals("应为两个独立 PageElement，而不是一个 PageElementList", 2, plan.fields.size());
+        for (CodegenFieldSpec f : plan.fields) {
+            Assert.assertEquals("PageElement", f.fieldType);
+            Assert.assertFalse(f.isList);
+        }
+    }
+
+    /** 不同上下文但反查到同一 NLS key 的按钮，不得生成两个同义 @RoleElement。 */
+    @Test
+    public void sharedRoleNlsKey_fallsBackToScopedCssFields() {
+        String roleSel = "role=button[name=\"Continue\"]";
+        CodegenEntry modal = new CodegenEntry("button|Continue#0", "button", "Continue",
+                LocatorStrategy.ROLE_WITH_NAME, 105, roleSel,
+                "div.modal button:has(span[data-i18n='continue'])", "button_continue", 0,
+                List.of(), List.of(), 1, "button", false, 1);
+        CodegenEntry page = new CodegenEntry("button|Continue#1", "button", "Continue",
+                LocatorStrategy.ROLE_WITH_NAME, 105, roleSel,
+                "div.reset-triage-page button:has(span[data-i18n='continue'])", "button_continue", 1,
+                List.of(), List.of(), 1, "button", false, 1);
+
+        CodegenFieldPlanner.Plan plan = CodegenFieldPlanner.plan(
+                List.of(modal, page), new String[]{"dummy"}, Map.of());
+
+        Assert.assertEquals(2, plan.fields.size());
+        for (CodegenFieldSpec f : plan.fields) {
+            Assert.assertFalse("不得再出现同义 @RoleElement: " + f.annotation,
+                    f.annotation.contains("@RoleElement"));
+            Assert.assertTrue("必须回退到带上下文的 CSS: " + f.annotation,
+                    f.annotation.startsWith("@Element("));
+            Assert.assertTrue(f.comment != null && f.comment.contains("scoped CSS"));
+        }
     }
 
     /** 未复核 / 不可判定：不得静默当成唯一，产物必须显式标注待人工校验。 */

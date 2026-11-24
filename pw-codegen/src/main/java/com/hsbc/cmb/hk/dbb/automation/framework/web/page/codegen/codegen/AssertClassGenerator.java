@@ -4,6 +4,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.model.CodegenEn
 import com.hsbc.cmb.hk.dbb.automation.framework.web.utils.NLSUtils;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -52,6 +53,7 @@ public final class AssertClassGenerator {
         }
         List<String> imports = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
+        Set<String> ambiguousPageNames = ambiguousPageNames(sessions);
         // 与 Step 一致：Page 对象声明为类字段，不在每个断言方法内重复实例化。
         List<String> fields = new ArrayList<>();
         Set<String> fieldClasses = new LinkedHashSet<>();
@@ -60,12 +62,15 @@ public final class AssertClassGenerator {
 
         for (MultiPageCodegen.SessionUnit s : sessions) {
             for (CodegenTarget page : s.pages) {
-                if (seen.add(page.pageClassName)) {
-                    imports.add(page.packageName + "." + page.pageClassName);
+                String fqn = page.packageName + "." + page.pageClassName;
+                boolean ambiguous = ambiguousPageNames.contains(page.pageClassName);
+                if (seen.add(fqn) && !ambiguous) {
+                    imports.add(fqn);
                 }
-                if (fieldClasses.add(page.pageClassName)) {
-                    fields.add("    private final " + page.pageClassName + " " + page.pageVar
-                            + " = PageObjectFactory.getPage(" + page.pageClassName + ".class);");
+                if (fieldClasses.add(fqn)) {
+                    String type = ambiguous ? fqn : page.pageClassName;
+                    fields.add("    private final " + type + " " + page.pageVar
+                            + " = PageObjectFactory.getPage(" + type + ".class);");
                 }
             }
 
@@ -208,6 +213,23 @@ public final class AssertClassGenerator {
         }
         b.append(")");
         return b.toString();
+    }
+
+    /** 不同包但简单类名相同的 Page：必须改用 FQN 引用，且不能同时 import。 */
+    private static Set<String> ambiguousPageNames(List<MultiPageCodegen.SessionUnit> sessions) {
+        Map<String, String> fqnBySimple = new LinkedHashMap<>();
+        Set<String> ambiguous = new HashSet<>();
+        if (sessions == null) return ambiguous;
+        for (MultiPageCodegen.SessionUnit s : sessions) {
+            if (s == null || s.pages == null) continue;
+            for (CodegenTarget page : s.pages) {
+                if (page == null) continue;
+                String fqn = page.packageName + "." + page.pageClassName;
+                String prev = fqnBySimple.putIfAbsent(page.pageClassName, fqn);
+                if (prev != null && !prev.equals(fqn)) ambiguous.add(page.pageClassName);
+            }
+        }
+        return ambiguous;
     }
 
     /** 生成期解析 key 对应的可见文本，用于决定 {@code equalTo}/{@code containsString}。 */

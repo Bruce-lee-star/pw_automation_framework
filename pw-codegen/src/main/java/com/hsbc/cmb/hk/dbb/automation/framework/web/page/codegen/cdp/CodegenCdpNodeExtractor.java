@@ -342,16 +342,17 @@ public final class CodegenCdpNodeExtractor {
             int roleHits = roleLocatable
                     ? CodegenEntry.ROLE_HITS_UNVERIFIED : CodegenEntry.ROLE_HITS_NOT_APPLICABLE;
             List<String> shadowHosts = self.shadowHosts == null ? List.of() : self.shadowHosts;
+            String scopedCss = CdpJson.stringField(selfJson, "scopedCssSelector");
 
             CodegenEntry entry = new CodegenEntry(sigKey, role, name, strategy, scored.score, selector, css,
                     nlsKey, self.nth, entryFramePath, shadowHosts,
-                    matchCount, self.tag, self.checked, roleHits, false);
+                    matchCount, self.tag, self.checked, roleHits, false, false, scopedCss);
             log.info("[codegen][cdp] recovered nav element from pre-click facts: role={} name='{}' nlsKey={} "
                             + "strategy={} selector='{}' (old DOM already navigated away)",
                     role, name, nlsKey, strategy, selector);
             return entry;
         } catch (Exception e) {
-            log.warn("[codegen][cdp] extractFromClickInfo failed: {}", e.getMessage());
+            log.warn("[codegen][cdp] extractFromClickInfo failed: {}", e.toString(), e);
             return null;
         }
     }
@@ -385,8 +386,8 @@ public final class CodegenCdpNodeExtractor {
     public CodegenEntry extract(long backendNodeId, String frameIdHint, ElementRef.FrameScope scopeHint,
                                 String objectIdHint, Frames framesHint, PreClickSnapshot preClick) {
         long startedNanos = System.nanoTime();
+        String objectId = objectIdHint;
         try {
-            String objectId = objectIdHint;
             JsonObject info = null;
             long afterResolve = startedNanos;
             if (objectId != null && !objectId.isEmpty()) {
@@ -539,14 +540,28 @@ public final class CodegenCdpNodeExtractor {
             // 跨 frame 穿透：元素若位于（跨源）iframe 内，沿父 frame 上行取每层 <iframe> 宿主选择器
             List<String> framePath = inSubFrame ? resolveFramePath(frames, frameId) : List.of();
             // shadow 宿主链随事实一并带出：CDP 侧按选择器反查时 document.querySelector 不穿透 shadow 边界
+            JsonObject selfJson = CdpJson.objectField(info, "self");
+            String scopedCss = CdpJson.stringField(selfJson, "scopedCssSelector");
             CodegenEntry entry = new CodegenEntry(sigKey, role, name, strategy, scored.score, selector, css,
                     nlsKey, index, framePath, self.shadowHosts, matchCount, self.tag, self.checked,
-                    roleHits, listHint != null);
+                    roleHits, listHint != null, false, scopedCss);
             logProfile(startedNanos, afterResolve, afterFacts, afterAx, afterScore, afterRole, counting, entry);
             return entry;
         } catch (Exception e) {
-            log.warn("[codegen][cdp] extract failed: {}", e.getMessage());
+            log.warn("[codegen][cdp] extract failed: {}", e.toString(), e);
             return null;
+        } finally {
+            releaseRemoteObject(objectId);
+        }
+    }
+
+    /** 抽取结束后释放 RemoteObject，避免长会话里 renderer 侧 objectId 持续累积。 */
+    private void releaseRemoteObject(String objectId) {
+        if (objectId == null || objectId.isEmpty()) return;
+        try {
+            sender.send("Runtime.releaseObject", Map.of("objectId", objectId));
+        } catch (Exception e) {
+            log.debug("[codegen][cdp] releaseObject failed: {}", e.getMessage());
         }
     }
 
@@ -937,18 +952,22 @@ public final class CodegenCdpNodeExtractor {
 
     /** 用自包含函数求 iframe 宿主元素的 CSS 选择器。 */
     private String iframeOwnerSelector(long ownerBackendNodeId) {
+        String objectId = null;
         try {
             JsonObject object = CdpJson.objectField(
                     sender.send("DOM.resolveNode", Map.of("backendNodeId", ownerBackendNodeId)), "object");
             if (object == null || !object.has("objectId")) return null;
+            objectId = object.get("objectId").getAsString();
             JsonObject remote = CdpJson.remoteObject(sender.send("Runtime.callFunctionOn", Map.of(
-                    "objectId", object.get("objectId").getAsString(),
+                    "objectId", objectId,
                     "functionDeclaration", IFRAME_OWNER_FN,
                     "returnByValue", true)));
             return CdpJson.stringField(remote, "value");
         } catch (Exception e) {
             log.debug("[codegen][cdp] iframeOwnerSelector failed: {}", e.getMessage());
             return null;
+        } finally {
+            releaseRemoteObject(objectId);
         }
     }
 

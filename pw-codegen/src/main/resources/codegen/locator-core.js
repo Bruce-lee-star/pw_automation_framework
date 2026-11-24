@@ -4,7 +4,16 @@
 // N-09/O-05：一次事件 flush 内选择器→命中数缓存。注入侧在每次 click 入口清空，
 // CDP 侧每次 evaluate 都是新作用域，天然不跨拾取复用。
 var __CODEGEN_COUNT_CACHE__ = Object.create(null);
-function __CODEGEN_CLEAR_COUNT_CACHE__() { __CODEGEN_COUNT_CACHE__ = Object.create(null); }
+var __CODEGEN_VISIBLE_COUNT_CACHE__ = Object.create(null);
+var __CODEGEN_SEG_CACHE__ = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
+var __CODEGEN_ANCESTOR_CACHE__ = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
+function __CODEGEN_CLEAR_COUNT_CACHE__() {
+    __CODEGEN_COUNT_CACHE__ = Object.create(null);
+    __CODEGEN_VISIBLE_COUNT_CACHE__ = Object.create(null);
+    // segOf / ancestorChain 只缓存当前事件内的 DOM 快照；下一事件整体丢弃，避免结构漂移后复用旧段。
+    __CODEGEN_SEG_CACHE__ = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
+    __CODEGEN_ANCESTOR_CACHE__ = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
+}
 
 /** ARIA role 判定（显式 role 或 HTML 标签映射）。 */
     function roleOf(e) {
@@ -237,9 +246,10 @@ function __CODEGEN_CLEAR_COUNT_CACHE__() { __CODEGEN_COUNT_CACHE__ = Object.crea
         if (/\d{4,}-id$/.test(id)) return true;                // 通用: 段内随机数字 + 字面量 -id 后缀（如 modal-forgot_username_title46223-id）
         if (/^[a-z]+(-[a-z]+)*\d{4,}$/.test(id)) return true;  // 通用: 段前缀 + ≥4 位尾随数字（无连字符，如 listitem1234）
         if (/[0-9a-f]{8,}/i.test(id)) return true;             // 十六进制/哈希 token（如 a1b2c3d4e5 / deadbeef）
-        if (/[A-Za-z0-9]{8,}/.test(id)) {                      // 高熵 base62 token：≥8 位无分隔符，且（含大小写+≥2 数字）或（≥3 数字），且数字非纯尾随
+        if (/[A-Za-z0-9]{12,}/.test(id)) {                      // 高熵 base62：与 Java isHighEntropy 同口径（≥12 位、≥3 数字、≥5 字母）
             var d = (id.match(/[0-9]/g) || []).length;
-            if (/[0-9][A-Za-z]/.test(id) && ((/[A-Z]/.test(id) && /[a-z]/.test(id) && d >= 2) || d >= 3)) return true;
+            var l = (id.match(/[A-Za-z]/g) || []).length;
+            if (d >= 3 && l >= 5) return true;
         }
         return false;
     }
@@ -417,12 +427,16 @@ function isVisible(e) {
     }
 
 /**
-     * 资源 URL 锚点池：标签 → 承载 URL 的属性（同类问题一次覆盖，新增标签只加一行）。
-     * 刻意不含 {@code a[href]}：链接尾段与 SPA 路由强相关，稳定性未经样本验证，
-     * 且 a 已有 class / 属性 / role 三层候选。
-     */
+ * 资源 URL 锚点池：标签 → 承载 URL 的属性（同类问题一次覆盖，新增标签只加一行）。
+ *
+ * <p>含 {@code a[href]}：文档链接（PDF/指南）尾段是语义文件名，比 {@code :nth-of-type} 稳定得多；
+ * 与 SPA 路由的区分由 {@link resourceUrlTail} 负责——{@code javascript:/#/mailto:} 等返回空串直接跳过，
+ * 只有形如 {@code .../BIB_Registration_user_guide_EN.pdf} 的路径尾段才进锚点池，并复用
+ * {@link srcLocaleNeutralPrefix} 去掉尾部语言段，使 {@code a[href*="BIB_Registration_user_guide"]}
+ * 在 en/zh-HK/zh-CN 三语下都命中（真实 HSBC 注册页两个 "Click here" 即靠此唯一定位）。
+ */
     var RESOURCE_URL_ATTRS = {
-        img: ['src'], video: ['poster', 'src'], audio: ['src'], source: ['src'],
+        a: ['href'], img: ['src'], video: ['poster', 'src'], audio: ['src'], source: ['src'],
         embed: ['src'], object: ['data'], form: ['action'], track: ['src']
     };
 
@@ -469,13 +483,24 @@ function srcLocaleNeutralPrefix(tail) {
         return prefix.length >= 4 ? prefix : '';
     }
 
+/** CSS Modules 类名尾 hash：{@code DropdownList_dropdown-list__uZDO8 → DropdownList_dropdown-list}。 */
+    function cssModuleStableToken(t) {
+        var m = /^(.*)__([A-Za-z0-9]{4,8})$/.exec(t || '');
+        if (!m || !m[1]) return t;
+        var h = m[2];
+        // 4~8 位混合大小写+数字（webpack/css-loader 常见）或短 hex 片段，都是构建期 hash。
+        var mixedHash = /[A-Z]/.test(h) && /[a-z]/.test(h) && /[0-9]/.test(h);
+        var hexHash = /^[0-9a-f]{4,8}$/i.test(h) && /[0-9]/.test(h);
+        return (mixedHash || hexHash) ? m[1] : t;
+    }
+
 /** class 里的稳定类名（空格切分，滤掉框架随机 token 与过短碎片）。 */
     function stableClassTokens(cls) {
         var out = [], seen = {};
         if (!cls) return out;
         var raw = String(cls).trim().split(/\s+/);
         for (var i = 0; i < raw.length; i++) {
-            var t = raw[i];
+            var t = cssModuleStableToken(raw[i]);
             if (t.length < 3) continue;
             // 随机 token 判据与 id / 属性值同源（RAND_RE）：此前 class 自有一套更宽的正则，导致
             // 同一字符串「作 id 判随机、作 class 判稳定」（如 aZ3kM9xQ），且会把 container 这类
@@ -492,15 +517,15 @@ function srcLocaleNeutralPrefix(tail) {
 
 /**
      * 共享「随机属性值/动态段」判定（单一事实来源，被 {@link attrValueSegments} 与 {@link stableAttrs} 复用，避免两处正则漂移）。
-     * 命中即视为随机段：Radix 夹心（{@code _R_xxxx_}/ {@code :rN:}）、通用 4+ 位数字+连字符、长数字串
-     * （≥6 位连续数字，无需连字符，如 {@code 123456}/ {@code prefix123456}）、长十六进制/哈希串（≥10 位，如
-     * {@code a1b2c3d4e5}/ {@code deadbeef}）、高熵 base62 token（≥8 位无分隔符且字母数字混杂、数字非纯尾随，如
-     * {@code aZ3kM9xQ}/ {@code k7m9p2q5x}）。
+     * 命中即视为随机段：Radix 夹心、React useId、日期/版本号、框架自增序号、UUID、十六进制/leet hash，
+     * 以及高熵 base62 token（≥12 位、≥3 数字、≥5 字母）。规则与 Java {@code SelectorStability} 对齐。
      */
-    var RAND_RE = /_R_[A-Za-z0-9]{4,}_|:r\d+:|\d{4,}-|-\d{4,}|\d{6,}|[0-9a-fA-F]{10,}|(?=[A-Za-z0-9]*[0-9][A-Za-z])(?:(?=(?:[^0-9]*[0-9]){3})|(?=[^A-Z]*[A-Z])(?=[^a-z]*[a-z])(?=(?:[^0-9]*[0-9]){2}))[A-Za-z0-9]{8,}/;
+    // 动态值规则与 Java SelectorStability 对齐：UUID / 日期 / 版本 / 框架序号 / hex / leet hex / 高熵。
+    // 高熵阈值由 8 提到 12，并要求 ≥3 数字 + ≥5 字母，避免把 camelCase 语义名误判成 hash。
+    var RAND_RE = /_R_[A-Za-z0-9]{4,}_|:r\d+:|\d{4,}-|-\d{4,}|\d{6,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|^\d{4}[-_]\d{1,2}[-_]\d{1,2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?$|v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.]+)?|^(ember|ext-gen|gwt-|yui_|j_id_|__bvid__|react-select-|headlessui-|radix-|rc-|downshift-|ng-tns-|_ngcontent-|el-|ant-|mat-|mui-)[A-Za-z0-9_:\-]*\d+.*$|^(css|sc)-[a-z0-9]{4,}$|^\d+-\d+$|(?=(?:[A-Za-z0-9]*[0-9]){3})(?=(?:[A-Za-z0-9]*[A-Za-z]){5})[A-Za-z0-9]{12,}|(?=[0-9a-f]{4,7}$)(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{4,7}|(?=[0-9a-fo]{6,}$)(?=[0-9a-fo]*[0-9])[0-9a-fo]{6,}|[0-9a-f]{8,}/i;
 
-/** 属性值稳定段：值无随机段 → 精确(=)；含随机段（Radix 夹心 / :rN: / 数字段）→ 稳定前缀 ^=、核心 *=、
- * 稳定后缀 $=（段自身无随机段、长度 2~40，避免随机值；^= → *= → $= 顺序）。 */
+/** 属性值稳定段：值无随机段 → 精确(=)；含随机段 → 输出每段真实连续文本的 ^= / *= / $=，
+ * 不再把非连续片段 join(' ') 拼成页面上不存在的伪值（abc_R_xxx_def → "abc def"）。 */
 function attrValueSegments(v) {
         if (!v) return [];
         v = String(v).trim();
@@ -508,13 +533,17 @@ function attrValueSegments(v) {
         var rand = RAND_RE;
         if (!rand.test(v)) return [{ op: '=', seg: v }];
         var parts = v.split(rand);
-        var head = (parts[0] || '').replace(/^[-_ :]+|[-_ :]+$/g, '');
-        var tail = (parts[parts.length - 1] || '').replace(/^[-_ :]+|[-_ :]+$/g, '');
-        var core = parts.join(' ').replace(/\s+/g, ' ').trim();
         var out = [];
-        if (head.length >= 2 && !rand.test(head)) out.push({ op: '^=', seg: head });
-        if (core.length >= 2 && core !== head && !rand.test(core)) out.push({ op: '*=', seg: core });
-        if (tail.length >= 2 && tail !== head && tail !== core && !rand.test(tail)) out.push({ op: '$=', seg: tail });
+        for (var i = 0; i < parts.length; i++) {
+            var seg = (parts[i] || '').replace(/^[-_ :]+|[-_ :]+$/g, '');
+            if (seg.length < 2 || seg.length > 40 || rand.test(seg)) continue;
+            var op = i === 0 ? '^=' : (i === parts.length - 1 ? '$=' : '*=');
+            var duplicate = false;
+            for (var j = 0; j < out.length; j++) {
+                if (out[j].op === op && out[j].seg === seg) { duplicate = true; break; }
+            }
+            if (!duplicate) out.push({ op: op, seg: seg });
+        }
         return out;
     }
 
@@ -713,8 +742,12 @@ function stableAttrs(e, withState) {
     function visibleCount(sel) {
         try {
             if (!sel) return 0;
+            if (Object.prototype.hasOwnProperty.call(__CODEGEN_VISIBLE_COUNT_CACHE__, sel)) {
+                return __CODEGEN_VISIBLE_COUNT_CACHE__[sel];
+            }
             var nodes = document.querySelectorAll(sel), n = 0;
             for (var i = 0; i < nodes.length; i++) if (isVisible(nodes[i])) n++;
+            __CODEGEN_VISIBLE_COUNT_CACHE__[sel] = n;
             return n;
         } catch (e) { return 0; }
     }
@@ -797,17 +830,77 @@ function scopeSegExcludingHidden(seg) {
  * （{@link descendantAnchorCandidates}）——在全局同类元素众多、目标自身属性被隐藏副本淹没时，按钮内的子元素
  * （如图标 {@code span[data-i18n="X"]}）往往更精确；它们同样只在「组合后全量唯一」时才会被接受。
  */
+/** 活动覆盖层（dialog / modal / popover / portal）的唯一作用域段；只取仍位于 AX/渲染树中的顶层容器。 */
+    function activeOverlaySeg(e) {
+        var n = e && e.parentElement, guard = 0;
+        while (n && n.nodeType === 1 && guard++ < 12) {
+            var tag = n.tagName ? n.tagName.toLowerCase() : '';
+            var role = n.getAttribute ? n.getAttribute('role') : '';
+            var modal = role === 'dialog' && n.getAttribute('aria-modal') === 'true';
+            var nativeDialog = tag === 'dialog' && !!n.open;
+            var popover = false;
+            try { popover = typeof n.matches === 'function' && n.matches(':popover-open'); } catch (err) { }
+            var tid = n.getAttribute ? n.getAttribute('data-testid') : '';
+            var looksLikeOverlay = tid && /overlay|portal|modal|dialog|popup/i.test(tid);
+            if (!modal && !nativeDialog && !popover && !looksLikeOverlay) {
+                n = n.parentElement;
+                continue;
+            }
+            var seg = '';
+            if (n.id && !isDynamicId(n.id)) {
+                seg = '#' + (window.CSS ? CSS.escape(n.id) : n.id);
+            } else if (tid) {
+                seg = '[data-testid="' + attrEsc(tid) + '"]';
+            } else if (modal) {
+                seg = '[role="dialog"][aria-modal="true"]';
+            } else if (nativeDialog) {
+                seg = 'dialog[open]';
+            } else if (popover) {
+                seg = '[popover]:popover-open';
+            }
+            if (seg && uniqueSel(seg)) return seg;
+            n = n.parentElement;
+        }
+        return '';
+    }
+
+/** 歧义时预计算的稳定作用域 CSS：活动覆盖层优先，其次通用祖先作用域；全量唯一才返回。 */
+    function scopedCssSel(e, sel) {
+        if (!e || !sel || uniqueSel(sel)) return '';
+        var overlay = activeOverlaySeg(e);
+        if (overlay) {
+            var scoped = overlay + ' ' + sel;
+            if (uniqueSel(scoped)) return scoped;
+        }
+        var ancestor = scopeUnderUniqueAncestor(sel, e);
+        return (ancestor && uniqueSel(ancestor)) ? ancestor : '';
+    }
+
 function scopeUnderUniqueAncestor(sel, e) {
         if (!sel || !e) return '';
-        // 候选集：自身选择器排首位；若自身不是后代锚点形式，再叠加「子元素锚点」候选——当全局同类元素众多、
-        // 自身属性被隐藏副本淹没时，子元素（如按钮内图标）往往更精确。
-        var cands = [sel];
-        if (sel.indexOf(':has') === -1) {
-            var dacs = descendantAnchorCandidates(e);
-            for (var d = 0; d < dacs.length && cands.length < 8; d++) cands.push(dacs[d]);
+        // 活动覆盖层优先于普通祖先：overlay/portal/dialog 的 data-testid、aria-modal、dialog[open]
+        // 是 UI 上下文边界，比就近布局 div 更能表达「当前用户正在操作哪一层」。
+        var active = activeOverlaySeg(e);
+        if (active) {
+            var c0 = descendantAnchorCandidates(e);
+            var ac = [sel].concat(c0.plain.slice(0, 4), c0.hard.slice(0, 2));
+            for (var ai = 0; ai < ac.length; ai++) {
+                var as = active + ' ' + ac[ai];
+                if (uniqueSel(as)) return as;
+            }
         }
-        // N-09/O-05：候选上限 8，避免 12 层祖先 × 大候选集同步查询阻塞点击主线程。
-        if (cands.length > 8) cands.length = 8;
+        // R7-08/O-01：候选分批。第一批保留加固位（纯 :has 4 + AND 加固 2），
+        // 常规页面第一批即命中；只有不唯一时才发第二批，纯 :has ≥7 也不再把加固层挤掉。
+        var c = descendantAnchorCandidates(e);
+        var b1 = [sel].concat(c.plain.slice(0, 4), c.hard.slice(0, 2));
+        var hit = tryScopeCandidates(b1, e);
+        if (hit) return hit;
+        var b2 = c.plain.slice(4, 8).concat(c.hard.slice(2, 6));
+        return b2.length ? tryScopeCandidates(b2, e) : '';
+    }
+
+/** 对一批候选逐祖先尝试；命中即返回，彻底不命中返回空串。 */
+function tryScopeCandidates(cands, e) {
         var n = e.parentElement;
         var guard = 0;
         while (n && n.nodeType === 1 && guard++ < 12) {
@@ -845,19 +938,14 @@ function scopeUnderUniqueAncestor(sel, e) {
                     var combined = seg + ' ' + cands[c];
                     if (uniqueSel(combined)) return combined;
                     if (isDirectParent) {
-                        // 直接父级 + 子代轴（>）：隐藏副本常是目标的兄弟，用父级差异（如 body vs div[display:none]）
-                        // 即可把「该父级下唯一」的目标单独摘出——这是「父级标签+属性」兜底档。
                         var childCombined = seg + ' > ' + cands[c];
                         if (uniqueSel(childCombined)) return childCombined;
-                        // 父级自身带隐藏判别符（父级 display:none / d-none …）时，子代轴进一步收窄。
                         var parentRefined = scopeSegExcludingHidden(seg);
                         if (parentRefined) {
                             var prc = parentRefined + ' > ' + cands[c];
                             if (uniqueSel(prc)) return prc;
                         }
                     }
-                    // 隐藏副本短路补丁（生成侧）：候选仅因「隐藏副本」全量非唯一、且可见命中恰 1 时，
-                    // 给作用域祖先段附加排除隐藏副本的原生判别符，把选择器收窄到可见副本，恢复 strict mode 唯一性。
                     if (visibleCount(combined) === 1) {
                         var refined = scopeSegExcludingHidden(seg);
                         if (refined) {
@@ -918,8 +1006,8 @@ function uniqueOrGroup(sel, e, allowScope) {
         if (allowScope === undefined) allowScope = true;
         if (!e || e.nodeType !== 1) return '';
         var t = e.tagName.toLowerCase();
-        // 资源 URL 锚点（img/video/audio/source/embed/object/form/track）：原先只处理 img.src，
-        // 其余同类标签直接落到 class/结构链。用尾部文件名（去语言段）作锚点，抗资源换版本。
+        // 资源 URL 锚点（a[href]/img/video/audio/source/embed/object/form/track）：用尾部文件名（去语言段）
+        // 作锚点，抗资源换版本；a[href] 的 SPA 路由值由 resourceUrlTail 过滤为空，不进本层。
         var urlAttrs = RESOURCE_URL_ATTRS[t];
         if (urlAttrs) {
             for (var u = 0; u < urlAttrs.length; u++) {
@@ -1023,7 +1111,7 @@ function uniqueOrGroup(sel, e, allowScope) {
      * <b>绝对 XPath</b>（全 nth 路径，更脆）或干脆无候选。折中：允许 ≤2 层补位，且整条链
      * 仍须至少有 1 个锚点——「锚点 + 2 层 nth」远比「绝对路径」可控。
      */
-    var MAX_FILLER_LAYERS = 2;
+    var MAX_FILLER_LAYERS = 4;
 
 /** 单层兜底段：{@code tag:nth-of-type(k)}（无父级时退化为裸 tag，如 {@code html}）。 */
     function fallbackSeg(n) {
@@ -1045,8 +1133,10 @@ function uniqueOrGroup(sel, e, allowScope) {
      */
     function descendantAnchorCandidates(e) {
         var t = e.tagName ? e.tagName.toLowerCase() : '';
-        var out = [];
-        if (!t || t === 'html' || t === 'body') return out;
+        var plain = [], hard = [];
+        if (!t || t === 'html' || t === 'body') return { plain: plain, hard: hard };
+        // R7-08/O-01：加固层单独返回，避免被纯 :has 候选挤掉；同时封顶，防止组合爆炸。
+        function addHard(s) { if (hard.length < 8) hard.push(s); }
         // 目标自身稳定属性（非随机值）+ 稳定 class token，用于与 :has 后代锚点做 AND 复合加固。
         // 自身层（Tier 1）已排除「全局唯一即返回」的情况，故走到此处时自身信号多半非全局唯一；
         // 但与后代锚点复合（t[own]:has(后代) / t[class*=tok]:has(后代)）会更窄，常在「自身信号被全局同类 + 隐藏副本淹没」时收敛为唯一。
@@ -1087,9 +1177,9 @@ function uniqueOrGroup(sel, e, allowScope) {
         }
         // 标题型锚点（分区标识）优先于任意后代（见 anchorPriority）；同优先级保持 DOM 顺序。
         plainDescs.sort(function (a, b) { return a.pri - b.pri; });
-        for (var q0 = 0; q0 < plainDescs.length; q0++) out.push(plainDescs[q0].ds);
+        for (var q0 = 0; q0 < plainDescs.length; q0++) plain.push(plainDescs[q0].ds);
         // 加固层（AND 复合，非 :is 的 OR）：把目标自身稳定属性 / 稳定 class token 与每个后代锚点复合。
-        // 纯 :has 在前（保持原行为，优先返回更短选择器）；复合仅在其非唯一时作为更窄的兜底。
+        // 纯 :has 与加固层分批返回，由调用方先试「纯 4 + 加固 2」，不唯一再放第二批。
         for (var p = 0; p < plainDescs.length; p++) {
             var idx = plainDescs[p].ds.indexOf(':has(');
             if (idx < 0) continue;
@@ -1097,19 +1187,19 @@ function uniqueOrGroup(sel, e, allowScope) {
             // 自身属性复合：t[ownA]:has(...) 与 t[ownA][ownB]:has(...)
             for (var a = 0; a < selfAttrs.length; a++) {
                 var ownA = '[' + selfAttrs[a].name + '="' + attrEsc(selfAttrs[a].value) + '"]';
-                out.push(t + ownA + hasPart);
+                addHard(t + ownA + hasPart);
                 for (var b = a + 1; b < selfAttrs.length; b++) {
                     var ownB = '[' + selfAttrs[b].name + '="' + attrEsc(selfAttrs[b].value) + '"]';
-                    out.push(t + ownA + ownB + hasPart);
+                    addHard(t + ownA + ownB + hasPart);
                 }
             }
             // 自身 class token 复合：t[class*=tok]:has(...) 与 t[class*=tok1][class*=tok2]:has(...)
             for (var x = 0; x < selfCls.length; x++) {
                 var ownC = '[class*="' + attrEsc(selfCls[x]) + '"]';
-                out.push(t + ownC + hasPart);
+                addHard(t + ownC + hasPart);
                 for (var y = x + 1; y < selfCls.length; y++) {
                     var ownD = '[class*="' + attrEsc(selfCls[y]) + '"]';
-                    out.push(t + ownC + ownD + hasPart);
+                    addHard(t + ownC + ownD + hasPart);
                 }
             }
             // 自身属性 × 自身 class token 交叉复合（进一步收窄）
@@ -1117,11 +1207,11 @@ function uniqueOrGroup(sel, e, allowScope) {
                 var oa = '[' + selfAttrs[a2].name + '="' + attrEsc(selfAttrs[a2].value) + '"]';
                 for (var x2 = 0; x2 < selfCls.length; x2++) {
                     var oc = '[class*="' + attrEsc(selfCls[x2]) + '"]';
-                    out.push(t + oa + oc + hasPart);
+                    addHard(t + oa + oc + hasPart);
                 }
             }
         }
-        return out;
+        return { plain: plain, hard: hard };
     }
 
 /**
@@ -1137,7 +1227,8 @@ function uniqueOrGroup(sel, e, allowScope) {
 function descendantAnchorSel(e) {
         // 复用后代锚点候选生成：自身可唯一则直接返回；只因隐藏副本非唯一时，挂到最近的、组合后全量唯一的祖先作用域
         // （如 .modal-x button:has(span[data-i18n="X"])），解除"没通过子元素定位到"的短路。
-        var cands = descendantAnchorCandidates(e);
+        var dc = descendantAnchorCandidates(e);
+        var cands = dc.plain.concat(dc.hard);
         for (var i = 0; i < cands.length; i++) {
             if (uniqueSel(cands[i])) return cands[i];
             var vc = visibleCount(cands[i]);
@@ -1470,12 +1561,19 @@ function checkedStateOf(el) {
 /** 单层选择器段：稳定 id 优先，动态 id 试稳定前缀（唯一才用），否则稳定属性段（含组内索引）；
      * 一律不产出裸 tag:nth-of-type(n) 段——纯 tag 段既无锚点也无属性，不作 CSS 候选（交 Java 侧 XPath/role 兜底）。 */
     function segOf(n) {
-        if (n.id && !isDynamicId(n.id)) return '#' + (window.CSS ? CSS.escape(n.id) : n.id);
-        if (n.id) {
-            var fb = dynamicIdFallbackSel(n.id);
-            if (fb) return fb;
+        if (!n) return '';
+        if (__CODEGEN_SEG_CACHE__ && __CODEGEN_SEG_CACHE__.has(n)) return __CODEGEN_SEG_CACHE__.get(n);
+        var seg;
+        if (n.id && !isDynamicId(n.id)) {
+            seg = '#' + (window.CSS ? CSS.escape(n.id) : n.id);
+        } else if (n.id) {
+            seg = dynamicIdFallbackSel(n.id);
+        } else {
+            seg = attrFallbackSel(n);
         }
-        return attrFallbackSel(n);
+        seg = seg || '';
+        if (__CODEGEN_SEG_CACHE__) __CODEGEN_SEG_CACHE__.set(n, seg);
+        return seg;
     }
 
 /**
@@ -1592,6 +1690,10 @@ function checkedStateOf(el) {
      * {@link MAX_FILLER_LAYERS} 层才停止上溯（<strong>截断而非清空</strong>：已收集的近端路径仍有效）。
      */
     function ancestorChain(el, maxDepth) {
+        if (__CODEGEN_ANCESTOR_CACHE__) {
+            var byDepth = __CODEGEN_ANCESTOR_CACHE__.get(el);
+            if (byDepth && byDepth[maxDepth]) return byDepth[maxDepth];
+        }
         var first = segOf(el) || fallbackSeg(el);
         if (!first) return [];
         var chain = [first], out = [], last = '';
@@ -1613,6 +1715,11 @@ function checkedStateOf(el) {
         }
         if (d > maxDepth && out.length && last !== out[out.length - 1].cssSelector) {
             out.push({ cssSelector: last, id: '' });
+        }
+        if (__CODEGEN_ANCESTOR_CACHE__) {
+            var slot = __CODEGEN_ANCESTOR_CACHE__.get(el);
+            if (!slot) { slot = {}; __CODEGEN_ANCESTOR_CACHE__.set(el, slot); }
+            slot[maxDepth] = out;
         }
         return out;
     }

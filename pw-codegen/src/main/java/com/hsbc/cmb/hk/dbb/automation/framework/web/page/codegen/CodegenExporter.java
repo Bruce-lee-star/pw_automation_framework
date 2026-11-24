@@ -12,6 +12,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 把面板里「只能看」的三栏产物落成可直接拷进工程的 {@code .java} 文件。
@@ -91,7 +93,9 @@ final class CodegenExporter {
      */
     static String publicClassName(String code) {
         if (code == null) return null;
-        for (String line : code.split("\\R")) {
+        // 注释/字符串里的伪声明不能参与文件名决策：先把这些区域按行结构抹掉。
+        String scan = codeOnly(code);
+        for (String line : scan.split("\\R")) {
             String t = line.trim();
             for (String kw : new String[]{"public class ", "public interface ", "public enum "}) {
                 if (!t.startsWith(kw)) continue;
@@ -104,6 +108,39 @@ final class CodegenExporter {
             }
         }
         return null;
+    }
+
+    /** 抹掉注释与字符/字符串字面量内容，保留换行与代码区原样，供声明扫描和标识符替换共用。 */
+    private static String codeOnly(String code) {
+        StringBuilder out = new StringBuilder(code.length());
+        boolean lineComment = false, blockComment = false, inString = false, inChar = false;
+        for (int i = 0; i < code.length(); ) {
+            char c = code.charAt(i);
+            char n = i + 1 < code.length() ? code.charAt(i + 1) : '\0';
+            if (lineComment) {
+                if (c == '\n') { lineComment = false; out.append(c); } else out.append(' ');
+                i++;
+            } else if (blockComment) {
+                if (c == '*' && n == '/') { blockComment = false; out.append("  "); i += 2; }
+                else { out.append(c == '\n' ? '\n' : ' '); i++; }
+            } else if (inString || inChar) {
+                char quote = inString ? '"' : '\'';
+                if (c == '\\' && n != '\0') { out.append("  "); i += 2; }
+                else if (c == quote) { out.append(c); i++; if (inString) inString = false; else inChar = false; }
+                else { out.append(c == '\n' ? '\n' : ' '); i++; }
+            } else if (c == '/' && n == '/') {
+                lineComment = true; out.append("  "); i += 2;
+            } else if (c == '/' && n == '*') {
+                blockComment = true; out.append("  "); i += 2;
+            } else if (c == '"') {
+                inString = true; out.append(c); i++;
+            } else if (c == '\'') {
+                inChar = true; out.append(c); i++;
+            } else {
+                out.append(c); i++;
+            }
+        }
+        return out.toString();
     }
 
     /** 源码首部的 package 声明；没有声明或声明非法时返回空串。 */
@@ -158,20 +195,19 @@ final class CodegenExporter {
         }
     }
 
-    /** 把首个 public class/interface/enum 声明的类名改成新文件名（保持 Java 标识符边界）。 */
+    /** 类名改名：同步替换声明、构造器与所有类型引用（跳过注释/字面量，保留标识符边界）。 */
     private static String renamePublicClass(String code, String oldName, String newName) {
         if (code == null || oldName == null || newName == null) return code;
-        for (String kw : new String[]{"public class ", "public interface ", "public enum "}) {
-            String decl = kw + oldName;
-            int idx = code.indexOf(decl);
-            while (idx >= 0) {
-                int after = idx + decl.length();
-                if (after >= code.length() || !Character.isJavaIdentifierPart(code.charAt(after))) {
-                    return code.substring(0, idx + kw.length()) + newName + code.substring(after);
-                }
-                idx = code.indexOf(decl, idx + 1);
-            }
+        String scan = codeOnly(code);
+        Pattern token = Pattern.compile("(?<![\\w$])" + Pattern.quote(oldName) + "(?![\\w$])");
+        Matcher m = token.matcher(scan);
+        StringBuilder out = new StringBuilder(code.length());
+        int last = 0;
+        while (m.find()) {
+            out.append(code, last, m.start()).append(newName);
+            last = m.end();
         }
-        return code;
+        if (last == 0) return code;
+        return out.append(code, last, code.length()).toString();
     }
 }

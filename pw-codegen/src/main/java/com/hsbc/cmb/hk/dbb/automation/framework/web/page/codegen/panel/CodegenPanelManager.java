@@ -90,6 +90,8 @@ public final class CodegenPanelManager {
     private static final int PUSH_FAIL_LIMIT = 5;
 
     private final Object lifecycleLock = new Object();
+    /** 会话绑定锁：open/release 必须原子替换 activeHandle，不能依赖调用方“天然串行”。 */
+    private final Object sessionLock = new Object();
     private volatile State state = State.IDLE;
     private volatile CompletableFuture<PanelProcess> launchFuture;
     /** launch 代数：每次发起 launch 递增；在途 launch 完成时对比代数，过期则自我作废（防 watchdog 竞态）。 */
@@ -149,6 +151,15 @@ public final class CodegenPanelManager {
      * @param nlsLang    命令线程 NLS 语言（ThreadLocal 传递，null 可）
      */
     public CodegenPanelHandle open(Path panelHtml, Consumer<List<Object>> onCommand, String nlsLang) {
+        synchronized (sessionLock) {
+            if (activeHandle != null) {
+                throw new IllegalStateException("codegen panel session already bound - release previous handle before open()");
+            }
+            return openInternal(panelHtml, onCommand, nlsLang);
+        }
+    }
+
+    private CodegenPanelHandle openInternal(Path panelHtml, Consumer<List<Object>> onCommand, String nlsLang) {
         // 每次会话刷新配置（idle timeout 等 -D 可即时生效）；panelResourceDir 由固定导出的 html 推导。
         CodegenPanelConfig cfg = CodegenPanelConfig.fromSystem();
         //  codegen 的 pick/注入全部依赖 CDP，Firefox/WebKit 无 CDP 支持：明确拒绝并指引改用 chrome，
@@ -188,18 +199,20 @@ public final class CodegenPanelManager {
      * （仅 idle watchdog / ShutdownCoordinator）。
      */
     public void release(CodegenPanelHandle handle) {
-        synchronized (lifecycleLock) {
-            if (handle != null) {
-                handle.markReleased();
-                if (activeHandle == handle) {
-                    activeHandle = null;
-                    if (process != null) {
-                        process.attachCommand(null);
+        synchronized (sessionLock) {
+            synchronized (lifecycleLock) {
+                if (handle != null) {
+                    handle.markReleased();
+                    if (activeHandle == handle) {
+                        activeHandle = null;
+                        if (process != null) {
+                            process.attachCommand(null);
+                        }
                     }
                 }
+                // 无论句柄是否匹配，都会话结束 → idle 计时重新起算（常驻期间最后一次活跃时间点）。
+                lastActiveNanos = System.nanoTime();
             }
-            // 无论句柄是否匹配，都会话结束 → idle 计时重新起算（常驻期间最后一次活跃时间点）。
-            lastActiveNanos = System.nanoTime();
         }
         log.info("[codegen][panel] session released; panel process stays resident (state={})", state);
     }
@@ -268,7 +281,8 @@ public final class CodegenPanelManager {
                 }
                 state = State.STARTING;
                 long gen = launchGeneration.incrementAndGet();
-                launchFuture = CompletableFuture.supplyAsync(() -> launchTask(gen), LAUNCH_EXECUTOR);
+                final CodegenPanelConfig launchConfig = this.config;  // 快照：后续 open 改 config 不影响在途 launch
+                launchFuture = CompletableFuture.supplyAsync(() -> launchTask(gen, launchConfig), LAUNCH_EXECUTOR);
             }
             // join 在锁外；join 后回查。
             CompletableFuture<PanelProcess> f = launchFuture;
@@ -296,9 +310,9 @@ public final class CodegenPanelManager {
     }
 
     /** LAUNCH_EXECUTOR 上的启动任务：launch 成功持锁置 READY；失败持锁置 DEGRADED；过期自我作废。 */
-    private PanelProcess launchTask(long gen) {
+    private PanelProcess launchTask(long gen, CodegenPanelConfig launchConfig) {
         try {
-            PanelProcess np = PanelProcess.launch(CodegenPanelManager.this, config);
+            PanelProcess np = PanelProcess.launch(CodegenPanelManager.this, launchConfig);
             synchronized (lifecycleLock) {
                 if (launchGeneration.get() == gen && state == State.STARTING) {
                     process = np;
@@ -645,13 +659,18 @@ public final class CodegenPanelManager {
          */
         void scheduleWakePoll() {
             if (!wakeScheduled.compareAndSet(false, true)) return;
-            cmdScheduler.execute(() -> {
-                try {
-                    pollCommandsOnce();
-                } finally {
-                    wakeScheduled.set(false);
-                }
-            });
+            try {
+                cmdScheduler.execute(() -> {
+                    try {
+                        pollCommandsOnce();
+                    } finally {
+                        wakeScheduled.set(false);
+                    }
+                });
+            } catch (java.util.concurrent.RejectedExecutionException e) {
+                // 窗口关闭后的迟到 wake：静默降级到既有 1s 轮询，不让异常冒泡到 Playwright 派发线程。
+                wakeScheduled.set(false);
+            }
         }
 
         /**

@@ -93,4 +93,18 @@ public class CodegenEntryTest {
         assertEquals("面板载荷需带出该标记", true, e.toMap().get("autoList"));
         assertFalse("历史构造默认不是自动成组", entry(LocatorStrategy.CSS, 1, 0).autoList);
     }
+
+    /** 手动分组标记必须在 role 复核链上逐字保留，否则生成期会把手动组拆成多个字段。 */
+    @Test
+    public void immutableCopiesPreserveManualList() {
+        CodegenEntry e = new CodegenEntry("button|Submit#1", "button", "Submit", LocatorStrategy.ROLE,
+                500, "role=button[name=\"Submit\"]", "button.submit", null, 1,
+                List.of(), List.of(), 3, "button", false,
+                CodegenEntry.ROLE_HITS_UNVERIFIED, false, true);
+
+        assertTrue(e.withRoleHits(2).manualList);
+        assertTrue(e.withMatchCount(4).manualList);
+        assertTrue(e.withLocator(LocatorStrategy.CSS, "button.submit", "button.submit").manualList);
+        assertTrue(e.withChecked(true).manualList);
+    }
 }

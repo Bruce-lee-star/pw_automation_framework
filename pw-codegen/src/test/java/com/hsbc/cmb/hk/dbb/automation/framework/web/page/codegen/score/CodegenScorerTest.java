@@ -572,7 +572,7 @@ public class CodegenScorerTest {
     @Test
     public void nestingStopsAtMaxDepth() {
         LocatorCounter alwaysNonUnique = css -> 5;
-        CodegenFacts.Fact[] ancestors = new CodegenFacts.Fact[12];
+        CodegenFacts.Fact[] ancestors = new CodegenFacts.Fact[CodegenScorer.MAX_NEST_DEPTH + 1];
         for (int i = 0; i < ancestors.length; i++) {
             ancestors[i] = fact("generic", "", "s" + i, "", "div", "", "", "#s" + i + " > div:nth-of-type(1)");
         }
@@ -870,6 +870,23 @@ public class CodegenScorerTest {
 
         Assert.assertEquals("#user", s.uniqueCss);
         Assert.assertEquals(5, s.matchCount);
+    }
+
+    /** 首个 id 前缀 0 命中不得提前结束：后面的祖先 :has() 锚点仍可能唯一。 */
+    @Test
+    public void zeroIdPrefixDoesNotHideLaterHasAnchor() {
+        CodegenFacts.Fact self = selfFact("span", "span:nth-of-type(1)", Map.of());
+        CodegenFacts.Fact stale = ancestor("div", "stale", "", List.of());
+        CodegenFacts.Fact good = ancestor("section", "panel", "",
+                List.of("[data-i18n=\"anchor\"]"));
+        String badCss = "#stale span:nth-of-type(1)";
+        String goodCss = "#panel:has(> [data-i18n=\"anchor\"]) span:nth-of-type(1)";
+        LocatorCounter c = css -> css.equals(badCss) ? 0 : (css.equals(goodCss) ? 1 : 5);
+
+        CodegenScorer.ScoredLocator s = CodegenScorer.score(facts(self, stale, good), c);
+
+        Assert.assertEquals("0 命中 id 前缀不能吃掉后续锚点阶段", goodCss, s.uniqueCss);
+        Assert.assertEquals(1, s.matchCount);
     }
 
     // ------------------------------------------------------------------

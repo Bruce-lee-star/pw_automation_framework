@@ -47,13 +47,30 @@ final class PickGuard {
      * @return {@code true} 可真正执行；{@code false} 表示同元素正在拾取中或仍在失败冷却期
      */
     boolean begin(String fingerprint, String type) {
-        if (fingerprint == null) return true;
-        // 双击是离散的独立动作：双击序列里第一下 click 的 CDP 拾取还在途中（100~200ms），
-        // dblclick 紧随其后到达。若按「同元素在途」拒绝，dblclick 永远排不上拾取，
-        // 双击就退化成单击。故 dblclick 无视在途占位——多一次 CDP 往返，换动作不丢。
-        if ("dblclick".equals(type)) return true;
-        if (!isClickIntent(type) && coolingDown(fingerprint)) return false;
-        return inFlight.add(fingerprint);
+        return beginToken(fingerprint, type) != null;
+    }
+
+    /**
+     * 抢占并返回本次拾取专属 token；token 明确记录是否拥有 {@code inFlight} 占位。
+     *
+     * <p>双击不占 inFlight（否则会被在途 click 拒绝），因此它完成时也不能释放 click 的占位。
+     * 旧版 finish 按 fingerprint 无差别 remove，会让 dblclick 提前释放同元素 click 的在途标记。
+     */
+    Object beginToken(String fingerprint, String type) {
+        if (fingerprint == null) return new Token(null, false);
+        if ("dblclick".equals(type)) return new Token(fingerprint, false);
+        if (!isClickIntent(type) && coolingDown(fingerprint)) return null;
+        return inFlight.add(fingerprint) ? new Token(fingerprint, true) : null;
+    }
+
+    private static final class Token {
+        final String fingerprint;
+        final boolean ownsInFlight;
+
+        Token(String fingerprint, boolean ownsInFlight) {
+            this.fingerprint = fingerprint;
+            this.ownsInFlight = ownsInFlight;
+        }
     }
 
     /**
@@ -67,10 +84,22 @@ final class PickGuard {
         return "click".equals(type) || "contextmenu".equals(type) || "dblclick".equals(type);
     }
 
-    /** 结束一次拾取：释放占位；失败则进入冷却，成功则清掉历史失败。 */
+    /** 兼容旧调用的 finish；无 token 时只能按 fingerprint 释放。 */
     void finish(String fingerprint, boolean succeeded) {
         if (fingerprint == null) return;
         inFlight.remove(fingerprint);
+        recordOutcome(fingerprint, succeeded);
+    }
+
+    /** 按 token 释放：只有真正占用 inFlight 的拾取才 remove，避免跨动作误释放。 */
+    void finishToken(Object token, boolean succeeded) {
+        if (!(token instanceof Token)) return;
+        Token t = (Token) token;
+        if (t.ownsInFlight && t.fingerprint != null) inFlight.remove(t.fingerprint);
+        if (t.fingerprint != null && t.ownsInFlight) recordOutcome(t.fingerprint, succeeded);
+    }
+
+    private void recordOutcome(String fingerprint, boolean succeeded) {
         if (succeeded) failedAt.remove(fingerprint);
         else failedAt.put(fingerprint, System.currentTimeMillis());
     }

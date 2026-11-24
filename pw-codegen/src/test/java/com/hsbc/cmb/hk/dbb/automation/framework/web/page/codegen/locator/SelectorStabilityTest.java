@@ -172,4 +172,59 @@ public class SelectorStabilityTest {
         assertTrue("sc-1234（4 位）判随机",
                 !SelectorStability.stableClassNames("btn css-abcd sc-1234").contains("sc-1234"));
     }
+
+    /** CSS Modules 短 hash 必须剥离尾缀，保留语义前缀；纯语义双下划线不得误删。 */
+    @Test
+    public void cssModulesShortHashIsStrippedButSemanticDoubleUnderscoreStays() {
+        assertEquals("DropdownList_dropdown-list",
+                SelectorStability.stripCssModuleHash("DropdownList_dropdown-list__uZDO8"));
+        assertEquals("DropdownList_dropdown-list__button",
+                SelectorStability.stripCssModuleHash("DropdownList_dropdown-list__button__woE5w"));
+        assertEquals("语义后缀无数字，不判 hash",
+                "DropdownList_dropdown-list__button",
+                SelectorStability.stripCssModuleHash("DropdownList_dropdown-list__button"));
+        assertEquals(List.of("DropdownList_dropdown-list", "DropdownList_dropdown-list__button"),
+                SelectorStability.stableClassNames(
+                        "DropdownList_dropdown-list__uZDO8 DropdownList_dropdown-list__button__woE5w"));
+    }
+
+    /** Radix 随机段前的分隔符是前缀语义的一部分，不能与 JS stableIdPrefix 漂移。 */
+    @Test
+    public void radixPrefixKeepsTrailingSeparator() {
+        assertEquals("dropdown-list-", SelectorStability.stablePrefix("dropdown-list-_R_kmub7m_"));
+    }
+
+    /** 身份归一化只掩盖动态值，不能把 nth-of-type 序号也抹掉。 */
+    @Test
+    public void maskGeneratedHashKeepsDomIndexes() {
+        assertEquals("div[class*='<hash>'] > button:nth-of-type(2)",
+                SelectorStability.maskGeneratedHash("div[class*='uZDO8'] > button:nth-of-type(2)"));
+        assertEquals("button:nth-of-type(2)",
+                SelectorStability.maskGeneratedHash("button:nth-of-type(2)"));
+        assertEquals("button:nth-of-type(3)",
+                SelectorStability.maskGeneratedHash("button:nth-of-type(3)"));
+        assertEquals("css hash 变化后身份相同",
+                SelectorStability.maskGeneratedHash("button[class*='woE5w__x']"),
+                SelectorStability.maskGeneratedHash("button[class*='uZDO8__x']"));
+    }
+
+    /** 动态值是一类问题：构建 hash、框架 id、Radix 随机段、时间戳都要归一，DOM 序号不能归一。 */
+    @Test
+    public void maskDynamicValueCategories() {
+        assertEquals("框架序号变化后身份相同",
+                SelectorStability.maskGeneratedHash("input[id='mat-input-3']"),
+                SelectorStability.maskGeneratedHash("input[id='mat-input-9']"));
+        assertEquals("react-select 序号变化后身份相同",
+                SelectorStability.maskGeneratedHash("input[id='react-select-2-input']"),
+                SelectorStability.maskGeneratedHash("input[id='react-select-7-input']"));
+        assertEquals("Radix 随机段变化后身份相同",
+                SelectorStability.maskGeneratedHash("button[id='dropdown-list-_R_kmub7m_']"),
+                SelectorStability.maskGeneratedHash("button[id='dropdown-list-_R_x9p2q_']"));
+        assertEquals("时间戳变化后身份相同",
+                SelectorStability.maskGeneratedHash("button[id='btn-1729930000123']"),
+                SelectorStability.maskGeneratedHash("button[id='btn-1729930000999']"));
+        assertFalse("DOM 序号不能归一",
+                SelectorStability.maskGeneratedHash("li:nth-of-type(2)")
+                        .equals(SelectorStability.maskGeneratedHash("li:nth-of-type(3)")));
+    }
 }

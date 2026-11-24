@@ -77,6 +77,18 @@ public final class SelectorStability {
      */
     private static final Pattern LEET_HEX = Pattern.compile("^[0-9a-fo]{6,}$", Pattern.CASE_INSENSITIVE);
 
+    /**
+     * CSS Modules 尾 hash：{@code DropdownList_dropdown-list__uZDO8}。
+     *
+     * <p>hash 只有 4~8 位，且常含非 hex 字符（{@code u/Z/O}），现有 HEX/高熵规则都不命中；
+     * 但不能把整 token 判随机——前缀 {@code DropdownList_dropdown-list} 是语义稳定的，应保留做 {@code *=}。
+     */
+    private static final Pattern CSS_MODULE_HASH = Pattern.compile("^(.*)__([A-Za-z0-9]{4,8})$");
+
+    /** 混合大小写 + 数字短 hash（webpack/css-loader 的典型构建 hash）。 */
+    private static final Pattern MIXED_SHORT_HASH =
+            Pattern.compile("^(?=.*[A-Z])(?=.*[a-z])(?=.*[0-9])[A-Za-z0-9]{4,8}$");
+
     /** 纯数字（≥6 位）——自增序号 / 时间戳。 */
     private static final Pattern PURE_DIGITS = Pattern.compile("^\\d{6,}$");
 
@@ -111,6 +123,20 @@ public final class SelectorStability {
             Pattern.compile("^_ngcontent-.*", Pattern.CASE_INSENSITIVE),
             Pattern.compile("^(css|sc)-[a-z0-9]{4,}$", Pattern.CASE_INSENSITIVE),
             Pattern.compile("^\\d+-\\d+$"));
+
+    /**
+     * 出现在选择器中间的框架动态值（整体形态匹配，不是属性整值匹配）。
+     *
+     * <p>{@link #FRAMEWORK_GENERATED} 用于「属性值整串」判定；这里用于把选择器里的
+     * {@code #mat-input-3} / {@code [id="react-select-2-input"]} 之类归一化，
+     * 让同一控件跨重渲染后仍能按稳定身份去重。
+     */
+    private static final Pattern FRAMEWORK_DYNAMIC_IN_SELECTOR = Pattern.compile(
+            "(?i)\\b(?:ember\\d+|ext-gen\\d+|gwt-\\d+|yui_\\d+|j_id_\\d+|__bvid__\\d+"
+                    + "|react-select-\\d+|headlessui-[a-z0-9_-]*\\d+|mui-\\d+"
+                    + "|mat-input-\\d+|ant-[a-z0-9-]*\\d+|el-[a-z0-9-]*\\d+"
+                    + "|downshift-\\d+|ng-tns-[a-z0-9_-]*)",
+            Pattern.CASE_INSENSITIVE);
 
     /** 部分匹配片段的最小长度（太短会命中一大片，最终也会被唯一性校验否掉，干脆不生成）。 */
     private static final int MIN_FRAGMENT_LENGTH = 3;
@@ -203,6 +229,12 @@ public final class SelectorStability {
         }
         if (end <= 0) return "";
         String prefix = trimTrailingSeparators(value.substring(0, end));
+        // Radix 夹心随机段的「前缀分隔符」是语义的一部分：JS stableIdPrefix 产出 dropdown-list-，
+        // Java 若 trim 成 dropdown-list 会连带命中 dropdown-list-item，与 JS/注释口径漂移。
+        Matcher radix = RADIX_INFIX.matcher(value);
+        if (radix.find() && radix.start() > end) {
+            prefix = value.substring(0, radix.start()); // 保留紧邻 _R_ 前的 '-'/'_'，不含 _R_ 自身
+        }
         if (prefix.length() < MIN_FRAGMENT_LENGTH || prefix.equals(value.trim())) return "";
         return prefix;
     }
@@ -238,14 +270,71 @@ public final class SelectorStability {
         Set<String> out = new LinkedHashSet<>();
         if (className == null || className.isBlank()) return new ArrayList<>();
         for (String raw : className.trim().split("\\s+")) {
-            if (raw.length() < MIN_FRAGMENT_LENGTH) continue;
-            if (isVolatile(raw)) continue;
+            String token = stripCssModuleHash(raw);
+            if (token.length() < MIN_FRAGMENT_LENGTH) continue;
+            if (isVolatile(token)) continue;
             // M1：与 JS stableClassTokens 对齐——≥16 位纯字母是无数字的 hash（RAND_RE/isHighEntropy
             // 都要求含数字，漏判），如 emotion/styled-components 生成的长随机 class。
-            if (raw.length() >= 16 && raw.chars().allMatch(c -> c >= 'a' && c <= 'z')) continue;
-            out.add(raw);
+            if (token.length() >= 16 && token.chars().allMatch(c -> c >= 'a' && c <= 'z')) continue;
+            out.add(token);
         }
         return new ArrayList<>(out);
+    }
+
+    /**
+     * 去掉 CSS Modules 构建 hash 尾缀；非 hash 形态原样返回。
+     *
+     * <p>{@code DropdownList_dropdown-list__uZDO8 → DropdownList_dropdown-list}，
+     * 与 {@code locator-core.js#cssModuleStableToken} 同源。
+     */
+    public static String stripCssModuleHash(String token) {
+        if (token == null) return "";
+        Matcher m = CSS_MODULE_HASH.matcher(token);
+        if (!m.matches()) return token;
+        String hash = m.group(2);
+        boolean stablePrefix = !m.group(1).isEmpty();
+        boolean mixedHash = MIXED_SHORT_HASH.matcher(hash).matches();
+        boolean shortHex = hash.length() >= 4 && hash.length() <= 7
+                && HEX_HASH.matcher(hash).matches() && hasDigit(hash) && hasLetter(hash);
+        return stablePrefix && (mixedHash || shortHex) ? m.group(1) : token;
+    }
+
+    /**
+     * 选择器身份归一化：按「动态值类别」掩盖生成值，不掩盖 {@code nth-of-type(2)} 这类 DOM 序号。
+     *
+     * <p>覆盖四类：① 构建 hash（CSS Modules / Emotion / 高熵 base62）；② 框架运行时 id
+     * （Radix / React useId / MUI / Ant / Headless UI…）；③ 时间戳 / 长数字段；
+     * ④ 语义前缀保留（{@code dropdown-list-} 这类尾分隔符不丢）。
+     *
+     * <p>用于同一元素跨重渲染去重：动态值变了但语义选择器相同才算同一元素；DOM 序号变了仍是两个元素。
+     */
+    public static String maskGeneratedHash(String value) {
+        if (value == null || value.isBlank()) return "";
+        String s = RADIX_INFIX.matcher(value).replaceAll("<hash>");
+        s = REACT_USE_ID.matcher(s).replaceAll("<hash>");
+        s = FRAMEWORK_DYNAMIC_IN_SELECTOR.matcher(s).replaceAll("<framework>");
+        s = TRAILING_TIMESTAMP.matcher(s).replaceAll("<ts>");
+        s = LONG_DIGIT_RUN.matcher(s).replaceAll("<seq>");
+
+        Matcher m = ALNUM_SEGMENT.matcher(s);
+        StringBuffer out = new StringBuffer(s.length() + 32);
+        while (m.find()) {
+            String segment = m.group();
+            String replacement = isGeneratedHashToken(segment) ? "<hash>" : segment;
+            m.appendReplacement(out, Matcher.quoteReplacement(replacement));
+        }
+        m.appendTail(out);
+        return out.toString();
+    }
+
+    private static boolean isGeneratedHashToken(String segment) {
+        if (segment.length() < 4) return false;
+        if (MIXED_SHORT_HASH.matcher(segment).matches()) return true;
+        if (HEX_HASH.matcher(segment).matches()) return true;
+        if (segment.length() <= 7 && SHORT_HEX.matcher(segment).matches()
+                && hasDigit(segment) && hasLetter(segment)) return true;
+        if (LEET_HEX.matcher(segment).matches() && hasDigit(segment)) return true;
+        return isHighEntropy(segment);
     }
 
     // ------------------------------------------------------------------

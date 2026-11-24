@@ -132,6 +132,10 @@ public class CodegenFieldPlannerAutoListTest {
         Assert.assertEquals("两次点击仍要逐条保留在 actionFields", 2, plan.actionFields.size());
         Assert.assertEquals("get(1).click()", plan.actionFields.get(0).action);
         Assert.assertEquals("get(3).click()", plan.actionFields.get(1).action);
+        Assert.assertEquals("第 2 个成员必须复用组首字段名，不能生成 edit2",
+                plan.fields.get(0).fieldName, plan.actionFields.get(0).fieldName);
+        Assert.assertEquals("第 3 个成员必须复用组首字段名，不能生成 edit3",
+                plan.fields.get(0).fieldName, plan.actionFields.get(1).fieldName);
     }
 
     /** 自动成组的条目：整组 CSS + 拾取项序号。 */
@@ -155,6 +159,10 @@ public class CodegenFieldPlannerAutoListTest {
         Assert.assertEquals("get(1).click()", f.action);
         Assert.assertTrue("提示里的序号必须与实际 get(n) 一致",
                 f.comment != null && f.comment.contains("get(1) only"));
+        Assert.assertEquals("手动组的第 2 个成员必须复用组首字段名",
+                plan.fields.get(0).fieldName, plan.actionFields.get(0).fieldName);
+        Assert.assertEquals("手动组的第 1 个成员必须复用组首字段名",
+                plan.fields.get(0).fieldName, plan.actionFields.get(1).fieldName);
     }
 
     /** 多次拾取合成的组成员（roleHits=1 ⇒ 复核通过，单条 role 定位器只命中自己）。 */

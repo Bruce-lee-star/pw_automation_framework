@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -63,6 +64,7 @@ public final class StepClassGenerator {
         }
         List<String> imports = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
+        Set<String> ambiguousPageNames = ambiguousPageNames(sessions);
         // Page 对象按框架约定声明为类字段（见 PageObjectFactory Javadoc）：所有 step 复用同一实例，
         // 不在每个方法内重复 getPage。多个会话涉及同一页类时只声明一次。
         List<String> fields = new ArrayList<>();
@@ -71,12 +73,16 @@ public final class StepClassGenerator {
 
         for (MultiPageCodegen.SessionUnit s : sessions) {
             for (CodegenTarget page : s.pages) {
-                if (seen.add(page.pageClassName)) {
-                    imports.add(page.packageName + "." + page.pageClassName);
+                String fqn = page.packageName + "." + page.pageClassName;
+                boolean ambiguous = ambiguousPageNames.contains(page.pageClassName);
+                // 判重与 import 都用 FQN；同名 Page 不能同时 import，否则 Java 单类型导入直接冲突。
+                if (seen.add(fqn) && !ambiguous) {
+                    imports.add(fqn);
                 }
-                if (fieldClasses.add(page.pageClassName)) {
-                    fields.add("    private final " + page.pageClassName + " " + page.pageVar
-                            + " = PageObjectFactory.getPage(" + page.pageClassName + ".class);");
+                if (fieldClasses.add(fqn)) {
+                    String type = ambiguous ? fqn : page.pageClassName;
+                    fields.add("    private final " + type + " " + page.pageVar
+                            + " = PageObjectFactory.getPage(" + type + ".class);");
                 }
             }
             if (usesPageSwitch(s)) {
@@ -135,11 +141,6 @@ public final class StepClassGenerator {
             }
         }
         return false;
-    }
-
-    private static int parseOrDefault(String[] parts, int idx, int fallback) {
-        if (parts == null || idx >= parts.length) return fallback;
-        try { return Integer.parseInt(parts[idx].trim()); } catch (NumberFormatException e) { return fallback; }
     }
 
     /** 本会话是否存在文件下载动作（决定是否引入 Download import）。 */
@@ -240,19 +241,6 @@ public final class StepClassGenerator {
                             + "wrap the real trigger with waitForDownload(Runnable)\");");
                 }
                 break;
-            case SCROLL:
-                // C04：滚动后需显式等待异步加载完成（框架无法自动判断"加载完"）。
-                String[] xy = (a.action == null ? "0,0" : a.action).split(",", -1);
-                int dx = parseOrDefault(xy, 0, 0);
-                int dy = parseOrDefault(xy, 1, 0);
-                out.add("        " + pageVar(a.target) + ".scrollBy(" + dx + ", " + dy + ");");
-                if (a.note != null && !a.note.isBlank()) {
-                    // P1-06：page.scrollBy 只滚 window；容器滚动必须人工改成 locator.evaluate。
-                    out.add("        // [REVIEW] scroll happened inside container " + a.note
-                            + " - page.scrollBy only scrolls the window; use locator.evaluate(...) for replay");
-                }
-                out.add("        // [REVIEW]: wait for lazy-loaded content to settle before the next action");
-                break;
             case RELOAD:
                 // C05：刷新 / beforeunload。
                 out.add("        " + pageVar(a.target) + ".refresh();");
@@ -340,6 +328,23 @@ public final class StepClassGenerator {
             n++;
         }
         return candidate;
+    }
+
+    /** 不同包但简单类名相同的 Page：必须改用 FQN 引用，且不能同时 import。 */
+    private static Set<String> ambiguousPageNames(List<MultiPageCodegen.SessionUnit> sessions) {
+        Map<String, String> fqnBySimple = new LinkedHashMap<>();
+        Set<String> ambiguous = new HashSet<>();
+        if (sessions == null) return ambiguous;
+        for (MultiPageCodegen.SessionUnit s : sessions) {
+            if (s == null || s.pages == null) continue;
+            for (CodegenTarget page : s.pages) {
+                if (page == null) continue;
+                String fqn = page.packageName + "." + page.pageClassName;
+                String prev = fqnBySimple.putIfAbsent(page.pageClassName, fqn);
+                if (prev != null && !prev.equals(fqn)) ambiguous.add(page.pageClassName);
+            }
+        }
+        return ambiguous;
     }
 
     private static String pageVar(CodegenTarget target) {

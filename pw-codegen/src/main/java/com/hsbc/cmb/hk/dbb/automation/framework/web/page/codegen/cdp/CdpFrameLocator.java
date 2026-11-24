@@ -49,6 +49,42 @@ public final class CdpFrameLocator {
 
     private final CdpTransport transport;
     private final Map<String, Integer> contextByFrame = new ConcurrentHashMap<>();
+
+    /**
+     * 点击瞬间采集的元素身份：CDP 在隔离世界里无法读主世界的 {@code docId/eid} WeakMap，
+     * 因此用绝对 XPath + 稳定属性在命中后二次校验，防止同选择器在另一个 frame 被误命中。
+     */
+    public static final class ElementIdentity {
+        public static final ElementIdentity NONE =
+                new ElementIdentity(null, null, null, null, null);
+
+        final String xpath;
+        final String tag;
+        final String id;
+        final String testid;
+        final String nameAttr;
+
+        private ElementIdentity(String xpath, String tag, String id, String testid, String nameAttr) {
+            this.xpath = emptyToNull(xpath);
+            this.tag = emptyToNull(tag);
+            this.id = emptyToNull(id);
+            this.testid = emptyToNull(testid);
+            this.nameAttr = emptyToNull(nameAttr);
+        }
+
+        public static ElementIdentity of(String xpath, String tag, String id,
+                                         String testid, String nameAttr) {
+            return new ElementIdentity(xpath, tag, id, testid, nameAttr);
+        }
+
+        boolean hasAny() {
+            return xpath != null || tag != null || id != null || testid != null || nameAttr != null;
+        }
+
+        private static String emptyToNull(String s) {
+            return s == null || s.isEmpty() ? null : s;
+        }
+    }
     /**
      * DOM 文档树是否已推给 agent（{@code DOM.getDocument} 成功过）。
      *
@@ -92,36 +128,34 @@ public final class CdpFrameLocator {
      * @return 命中的元素引用（含所属 frameId）；未命中或宿主链不可信返回 {@code null}
      */
     public ElementRef findBySelector(String cssSelector, List<String> shadowHosts) {
+        return findByAllFrames(cssSelector, shadowHosts, ElementIdentity.NONE);
+    }
+
+    private ElementRef findByAllFrames(String cssSelector, List<String> shadowHosts,
+                                       ElementIdentity identity) {
         if (cssSelector == null || cssSelector.isBlank()) return null;
-        // N-02：每次拾取前强制刷新帧树，动态插入/导航后的 iframe 才不会被旧缓存永久漏掉。
-        invalidateTree();
         List<String> hosts = shadowHosts == null ? List.of() : shadowHosts;
         for (String host : hosts) {
             if (host == null || host.isBlank()) {
-                // 宿主链不可信（拼进表达式就是非法选择器）：放弃选择器路径，让调用方按「未拾取」处理。
                 log.debug("[codegen][cdp] unusable shadow host chain {} for selector '{}' - skipped",
                         hosts, cssSelector);
                 return null;
             }
         }
-        // 取（缓存的）frame 树：枚举 frame 逐 frame 求值，并产出 parent 映射快照随 ElementRef 带给抽取阶段。
         FrameTree t = tree();
         if (t == null || t.frameIds.isEmpty()) {
             log.warn("[codegen][cdp] Page.getFrameTree returned no frame - CDP session unavailable, selector reverse lookup skipped");
             return null;
         }
-        ScanResult first = scanAllFrames(t, cssSelector, hosts);
+        ScanResult first = scanAllFrames(t, cssSelector, hosts, identity);
         if (first.hit() != null) return first.hit();
         if (first.degradedAll()) {
-            // 全部 frame 都是「基础设施失败」（建隔离世界失败 / 求值失败），而不是「元素不存在」。
-            // 最典型成因：会话期间导航过（logon → 新页 → 回 logon），缓存里的 frame 树与执行上下文整体过期。
-            // 必须清缓存重建再扫一次——否则「导航后的第一次拾取」必然失败，用户看到的就是"点了没反应"
-            // （旧实现只在下一次 tree() 调用才重建，本次循环用的是旧 frameId，必然全军覆没）。
-            log.info("[codegen][cdp] all {} frame(s) degraded for '{}' - frame tree was refreshed at pick entry, "
-                    + "retrying once without another rebuild", t.frameIds.size(), cssSelector);
+            log.info("[codegen][cdp] all {} frame(s) degraded for '{}' - invalidating cached tree and retrying once",
+                    t.frameIds.size(), cssSelector);
+            invalidateFrameTree();
             FrameTree fresh = tree();
             if (fresh != null && !fresh.frameIds.isEmpty()) {
-                ScanResult retry = scanAllFrames(fresh, cssSelector, hosts);
+                ScanResult retry = scanAllFrames(fresh, cssSelector, hosts, identity);
                 if (retry.hit() != null) {
                     log.info("[codegen][cdp] recovered after frame-tree rebuild: '{}' -> frame {}",
                             cssSelector, retry.hit().frameId());
@@ -131,9 +165,6 @@ public final class CdpFrameLocator {
         }
         int degradedFrames = first.degradedCount();
         if (degradedFrames == t.frameIds.size()) {
-            // 全部 frame 都是"基础设施失败"而非"元素不存在"：必须显性告警，否则看起来和"页面上没这个元素"一样，
-            // 排查时无从区分（这是历史上 selector 反查静默失效、全部退化到坐标法的原因）。
-            // 现在没有坐标兜底：本次拾取会直接失败，所以告警必须把"为什么定位不到"讲清楚。
             log.warn("[codegen][cdp] selector '{}' could not be probed in any of {} frame(s) - "
                             + "isolated world / CDP evaluation failed (page navigating / frame not ready / CDP session error); "
                             + "no coordinate fallback, this pick will fail",
@@ -145,30 +176,30 @@ public final class CdpFrameLocator {
     }
 
     /**
-     * 已知元素所属 frame 路径（outer→inner 的 iframe 序号）时，<b>只探那一帧</b>，把每拾取 CDP 往返从
-     * {@code 2×iframe数 + 1} 降到约 {@code 2}。路径无法自描述（跨源 iframe 内 frameElement 为 null）时为 null，
-     * 直接回退 {@link #findBySelector(String, List)} 的全帧扫描，保持跨源正确性。
-     * 路径过期（iframe 增删）导致解析失败或命中帧内未命中时，同样回退全帧扫描兜底。
+     * 已知元素所属 frame 路径时只探那一帧；路径失效或身份不匹配则回退全帧扫描。
      *
      * @param framePath 浏览器侧算出的 iframe 序号链（主 frame 为 []）；{@code null}/不可信 ⇒ 回退
      */
     public ElementRef findBySelector(String cssSelector, List<String> shadowHosts, List<Integer> framePath) {
+        return findBySelector(cssSelector, shadowHosts, framePath, ElementIdentity.NONE);
+    }
+
+    public ElementRef findBySelector(String cssSelector, List<String> shadowHosts,
+                                     List<Integer> framePath, ElementIdentity identity) {
         if (cssSelector == null || cssSelector.isBlank()) return null;
-        invalidateTree(); // N-02：framePath 按当前树解析，旧树会把新 iframe 解析成旧帧或失败。
         List<String> hosts = shadowHosts == null ? List.of() : shadowHosts;
         for (String host : hosts) {
             if (host == null || host.isBlank()) {
-                // 宿主链不可信：放弃选择器路径，直接回退全帧扫描（同样没有坐标兜底，最坏情况是本次拾取失败）。
                 log.debug("[codegen][cdp] unusable shadow host chain {} for selector '{}' - fall back",
                         hosts, cssSelector);
-                return findBySelector(cssSelector, shadowHosts);
+                return findByAllFrames(cssSelector, shadowHosts, identity);
             }
         }
-        if (framePath == null) return findBySelector(cssSelector, hosts);
+        if (framePath == null) return findByAllFrames(cssSelector, hosts, identity);
         FrameTree t = tree();
         String frameId = (t == null) ? null : resolveFrameId(t, framePath);
         if (frameId != null) {
-            Probe outcome = probe(frameId, cssSelector, hosts);
+            Probe outcome = probe(frameId, cssSelector, hosts, identity);
             if (outcome.hit() != null) {
                 ElementRef hit = outcome.hit();
                 ElementRef.FrameScope scope = frameId.equals(t.mainFrameId)
@@ -177,13 +208,14 @@ public final class CdpFrameLocator {
                 log.debug("[codegen][cdp] resolved by frame-path {} -> frame {} '{}'", framePath, frameId, cssSelector);
                 return new ElementRef(hit.backendNodeId(), hit.frameId(), scope, hit.objectId(), snap);
             }
-            log.debug("[codegen][cdp] frame-path {} -> {} but selector '{}' not hit - fall back to full scan",
+            log.debug("[codegen][cdp] frame-path {} -> {} but selector '{}' not hit/identity mismatch - full scan",
                     framePath, frameId, cssSelector);
+            invalidateFrameTree();
         } else {
-            log.debug("[codegen][cdp] frame-path {} could not be resolved (stale tree?) - fall back to full scan",
-                    framePath);
+            log.debug("[codegen][cdp] frame-path {} could not be resolved (stale tree?) - full scan", framePath);
+            invalidateFrameTree();
         }
-        return findBySelector(cssSelector, hosts);
+        return findByAllFrames(cssSelector, hosts, identity);
     }
 
     /**
@@ -192,11 +224,12 @@ public final class CdpFrameLocator {
      * <p>同时统计「基础设施失败」的 frame 数，供调用方判断这次"未命中"到底是
      * <b>元素不存在</b>（degraded=0）还是 <b>frame 已随导航失效</b>（degraded=全部）。
      */
-    private ScanResult scanAllFrames(FrameTree t, String cssSelector, List<String> hosts) {
+    private ScanResult scanAllFrames(FrameTree t, String cssSelector, List<String> hosts,
+                                     ElementIdentity identity) {
         int degradedFrames = 0;
         for (int i = 0; i < t.frameIds.size(); i++) {
             String frameId = t.frameIds.get(i);
-            Probe outcome = probe(frameId, cssSelector, hosts);
+            Probe outcome = probe(frameId, cssSelector, hosts, identity);
             if (outcome.hit() != null) {
                 if (i > 0) {
                     log.info("[codegen][cdp] selector '{}' matched in sub frame {} ({}/{} frame(s) probed)",
@@ -280,6 +313,8 @@ public final class CdpFrameLocator {
             List<String> ids = new ArrayList<>();
             Map<String, String> parent = new HashMap<>();
             flatten(node, null, ids, parent);
+            // 帧树重建后顺手淘汰已移除 frame 的 context 缓存，避免长期导航后 Map 只增不减。
+            contextByFrame.keySet().retainAll(new java.util.HashSet<>(ids));
             String main = ids.isEmpty() ? null : ids.get(0);
             t = new FrameTree(main, parent, ids);
             cachedTree = t;
@@ -290,16 +325,19 @@ public final class CdpFrameLocator {
     /**
      * 使缓存的 frame 树与执行上下文一起失效（导航 / iframe 增删后重建）。
      *
-     * <p>执行上下文与文档同寿命：帧树过期通常意味着文档也换了，隔离世界 contextId 全部作废。
+     * <p>执行上下文与文档同寿命：帧树过期通常意味着文档也换了，旧隔离世界 contextId 全部作废。
      * 若只清帧树不清上下文，重建后的探测仍会拿旧 contextId 求值，继续失败。
      */
     void invalidateTree() {
-        cachedTree = null;
-        // N-12：导航后旧 DOM 文档表作废；不复位 documentPrimed 时 ensureDocument() 会直接短路，
-        // describeBackendNodeId 的自愈路径拿不到新文档，第二次拾取仍失败。
-        // 注意：contextByFrame 不能清——隔离世界按 frameId 建一次即可（CDP 自行处理导航失效），
-        // 清掉会让每次拾取都多一次 Page.createIsolatedWorld 往返。
+        invalidateFrameTree();
+        contextByFrame.clear();
+        // 只有导航才复位 documentPrimed；iframe 增删/探测失败不应让 DOM.getDocument 重跑。
         documentPrimed = false;
+    }
+
+    /** 仅帧树失效（iframe 增删 / framePath 探测失败），DOM 文档与隔离世界保持。 */
+    void invalidateFrameTree() {
+        cachedTree = null;
     }
 
     /** 缓存的 frame 树快照：主 frameId + 父子映射 + 文档顺序的 frameId 列表（主 frame 在最前）。 */
@@ -338,38 +376,48 @@ public final class CdpFrameLocator {
         if (frameId == null || frameId.isEmpty() || selectors == null || selectors.isEmpty()) return Map.of();
         List<String> hosts = shadowHosts == null ? List.of() : shadowHosts;
         String expression = buildCountExpression(hosts, selectors);
-        int contextId = contextId(frameId);
-        if (contextId == 0) return Map.of();
-        Map<String, Object> params = new LinkedHashMap<>();
-        params.put("expression", expression);
-        params.put("returnByValue", true);
-        if (contextId > 0) params.put("contextId", contextId);  // -1 = 默认主世界，不传 contextId
-        JsonObject evaluated = transport.send("Runtime.evaluate", params);
-        if (evaluated == null) {
-            contextByFrame.remove(frameId);   // 上下文随导航销毁：摘缓存，下一次重建
-            return Map.of();
-        }
-        if (CdpJson.field(evaluated, "exceptionDetails") != null) {
-            log.debug("[codegen][cdp] count evaluate threw in frame {}: {}", frameId,
-                    CdpJson.stringField(CdpJson.objectField(evaluated, "exceptionDetails"), "text"));
-            return Map.of();
-        }
-        JsonObject remote = CdpJson.remoteObject(evaluated);
-        JsonElement value = remote == null ? null : CdpJson.field(remote, "value");
-        if (value == null || !value.isJsonArray()) return Map.of();
-        JsonArray counts = value.getAsJsonArray();
-        Map<String, Integer> out = new java.util.LinkedHashMap<>();
-        for (int i = 0; i < selectors.size() && i < counts.size(); i++) {
-            JsonElement c = counts.get(i);
-            if (c == null || c.isJsonNull()) continue;
-            try {
-                int n = c.getAsInt();
-                if (n >= 0) out.put(selectors.get(i), n);
-            } catch (RuntimeException ignore) {
-                // 非数值（页面被冻结/返回非预期）⇒ 该选择器不可判定，交给调用方兜底
+        for (int attempt = 0; attempt < 2; attempt++) {
+            int contextId = contextId(frameId);
+            if (contextId == 0) return Map.of();
+            Map<String, Object> params = new LinkedHashMap<>();
+            params.put("expression", expression);
+            params.put("returnByValue", true);
+            if (contextId > 0) params.put("contextId", contextId);  // -1 = 默认主世界，不传 contextId
+            JsonObject evaluated = transport.send("Runtime.evaluate", params);
+            if (evaluated == null) {
+                if (contextId > 0) contextByFrame.remove(frameId);
+                continue;
             }
+            JsonObject exc = CdpJson.objectField(evaluated, "exceptionDetails");
+            if (exc != null) {
+                log.debug("[codegen][cdp] count evaluate threw in frame {}: {}", frameId,
+                        CdpJson.stringField(exc, "text"));
+                // 隔离世界里的异常既可能是选择器非法，也可能是 contextId 随导航销毁。
+                // 不做错误文本匹配：首次异常一律摘缓存重建一次；再次异常才按不可判定返回。
+                if (contextId > 0 && attempt == 0) {
+                    contextByFrame.remove(frameId);
+                    continue;
+                }
+                return Map.of();
+            }
+            JsonObject remote = CdpJson.remoteObject(evaluated);
+            JsonElement value = remote == null ? null : CdpJson.field(remote, "value");
+            if (value == null || !value.isJsonArray()) return Map.of();
+            JsonArray counts = value.getAsJsonArray();
+            Map<String, Integer> out = new java.util.LinkedHashMap<>();
+            for (int i = 0; i < selectors.size() && i < counts.size(); i++) {
+                JsonElement c = counts.get(i);
+                if (c == null || c.isJsonNull()) continue;
+                try {
+                    int n = c.getAsInt();
+                    if (n >= 0) out.put(selectors.get(i), n);
+                } catch (RuntimeException ignore) {
+                    // 非数值（页面被冻结/返回非预期）⇒ 该选择器不可判定，交给调用方兜底
+                }
+            }
+            return out;
         }
-        return out;
+        return Map.of();
     }
 
     /**
@@ -450,8 +498,9 @@ public final class CdpFrameLocator {
      * 在指定 frame 求值：主 frame 用默认主世界（隔离世界 objectId 无法被 callFunctionOn / describeNode 可靠使用）；
      * 子 frame 用隔离世界；contextId 失效时重建并重试一次。
      */
-    private Probe probe(String frameId, String cssSelector, List<String> shadowHosts) {
-        String expression = buildExpression(cssSelector, shadowHosts);
+    private Probe probe(String frameId, String cssSelector, List<String> shadowHosts,
+                        ElementIdentity identity) {
+        String expression = buildExpression(cssSelector, shadowHosts, identity);
         if (expression == null) return new Probe(null, false);   // 无选择器可探测 ⇒ 未命中（非基础设施失败）
         boolean degraded = false;
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -474,7 +523,14 @@ public final class CdpFrameLocator {
                 String desc = ex == null ? null : CdpJson.stringField(ex, "description");
                 log.debug("[codegen][cdp] evaluate threw in frame {} for '{}': text={}{}", frameId, cssSelector,
                         text, desc == null ? "" : ("; " + desc));
-                return new Probe(null, false);   // 选择器/表达式在该 frame 无效 ⇒ 视作未命中
+                // 隔离世界异常可能是导航后 contextId 失效，也可能是选择器非法。
+                // 首次统一摘缓存重建一次；第二次仍异常才按「该 frame 未命中」处理，不靠错误文本猜测。
+                if (contextId > 0 && attempt == 0) {
+                    contextByFrame.remove(frameId);
+                    degraded = true;
+                    continue;
+                }
+                return new Probe(null, false);
             }
             JsonObject remote = CdpJson.remoteObject(evaluated);
             String objectId = remote == null ? null : CdpJson.stringField(remote, "objectId");
@@ -483,6 +539,7 @@ public final class CdpFrameLocator {
             if (backendNodeId == null) {
                 log.debug("[codegen][cdp] node resolution failed in frame {} for '{}' (objectId={})",
                         frameId, cssSelector, objectId);
+                releaseRemoteObject(objectId);
                 return new Probe(null, true);
             }
             // objectId 随引用带出：抽取阶段可直接 callFunctionOn（省一次 DOM.resolveNode）。
@@ -492,6 +549,16 @@ public final class CdpFrameLocator {
         log.debug("[codegen][cdp] evaluate failed twice in frame {} (context destroyed?) for '{}'",
                 frameId, cssSelector);
         return new Probe(null, degraded);
+    }
+
+    /** 解析失败等不再交给抽取阶段的 RemoteObject 必须立即释放。 */
+    private void releaseRemoteObject(String objectId) {
+        if (objectId == null || objectId.isEmpty()) return;
+        try {
+            transport.send("Runtime.releaseObject", Map.of("objectId", objectId));
+        } catch (Exception e) {
+            log.debug("[codegen][cdp] releaseObject failed: {}", e.getMessage());
+        }
     }
 
     /**
@@ -505,19 +572,22 @@ public final class CdpFrameLocator {
      * <p>选择器一律经 {@link CdpJson#jsStringLiteral} 转义，宿主链来自页面侧事实，不排除含引号的 id。
      */
     static String buildExpression(String cssSelector, List<String> shadowHosts) {
-        // cssSelector 为空：无选择器可探测，返回 null 交由 probe 视作未命中（避免对 null 解引用引发 NPE）。
+        return buildExpression(cssSelector, shadowHosts, ElementIdentity.NONE);
+    }
+
+    static String buildExpression(String cssSelector, List<String> shadowHosts,
+                                  ElementIdentity identity) {
+        return withIdentityCheck(buildBaseExpression(cssSelector, shadowHosts), identity);
+    }
+
+    private static String buildBaseExpression(String cssSelector, List<String> shadowHosts) {
         if (cssSelector == null) return null;
-        // xpath= 前缀：用 document.evaluate 求值「点击捕获的 ev.target 绝对 XPath」——它来自点击瞬间的 facts，
-        // 仅在 cssSel 缺失/未命中时由调用方作为最后兜底（没有坐标反查这条退路）。
         if (cssSelector.startsWith("xpath=")) {
             String xpath = cssSelector.substring("xpath=".length());
             if (shadowHosts == null || shadowHosts.isEmpty()) {
-                // 结果类型 9 = FIRST_ORDERED_NODE_TYPE：与 .singleNodeValue 配套；类型 7（SNAPSHOT）按规范
-                // 访问 singleNodeValue 会抛 InvalidStateError（日志表现为 "Uncaught"），故不可用。
                 return "document.evaluate(" + CdpJson.jsStringLiteral(xpath)
                         + ", document, null, 9, null).singleNodeValue";
             }
-            // 含 shadow 宿主链时 xpath 无法跨 shadow 边界：表达式无效，返回 null 视作未命中，避免误判。
             return null;
         }
         if (shadowHosts == null || shadowHosts.isEmpty()) {
@@ -536,6 +606,44 @@ public final class CdpFrameLocator {
                 .append(')')
                 .toString();
     }
+
+    /** 命中后再按点击快照校验身份：不匹配则返回 null，让扫描继续找下一个 frame。 */
+    private static String withIdentityCheck(String baseExpression, ElementIdentity identity) {
+        if (baseExpression == null || identity == null || !identity.hasAny()) return baseExpression;
+        JsonObject expected = new JsonObject();
+        if (identity.xpath != null) expected.addProperty("xpath", identity.xpath);
+        if (identity.tag != null) expected.addProperty("tag", identity.tag);
+        if (identity.id != null) expected.addProperty("id", identity.id);
+        if (identity.testid != null) expected.addProperty("testid", identity.testid);
+        if (identity.nameAttr != null) expected.addProperty("nameAttr", identity.nameAttr);
+        return "(function(){"
+                + "var abs=" + ABS_XPATH_FN + ";"
+                + "var verify=" + VERIFY_IDENTITY_FN + ";"
+                + "var el=(" + baseExpression + ");"
+                + "return verify(el," + expected + ")?el:null;})()";
+    }
+
+    private static final String ABS_XPATH_FN = "function __codegenAbsXPath(e){"
+            + "if(!e||e.nodeType!==1)return '';"
+            + "var root=e.getRootNode?e.getRootNode():null;"
+            + "if(root&&root.nodeType===11)return '';"
+            + "var parts=[],n=e,g=0;"
+            + "while(n&&n.nodeType===1&&g++<64){"
+            + "var t=n.tagName.toLowerCase();"
+            + "if(t==='html'){parts.unshift('/html');break;}"
+            + "var same=0,idx=0,s=n.parentElement?n.parentElement.firstElementChild:null;"
+            + "while(s){if(s.tagName===n.tagName){same++;if(s===n)idx=same;}s=s.nextElementSibling;}"
+            + "parts.unshift('/'+t+(same>1?'['+idx+']':''));n=n.parentElement;}"
+            + "return parts.join('');}";
+
+    private static final String VERIFY_IDENTITY_FN = "function __codegenVerifyIdentity(el,exp){"
+            + "if(!el||el.nodeType!==1)return false;"
+            + "if(exp.tag&&el.tagName&&el.tagName.toLowerCase()!==exp.tag.toLowerCase())return false;"
+            + "if(exp.id&&el.id!==exp.id)return false;"
+            + "if(exp.testid&&el.getAttribute('data-testid')!==exp.testid)return false;"
+            + "if(exp.nameAttr&&el.getAttribute('name')!==exp.nameAttr)return false;"
+            + "if(exp.xpath&&abs(el)!==exp.xpath)return false;"
+            + "return true;}";
 
     /**
      * RemoteObject(objectId) → backendNodeId。
