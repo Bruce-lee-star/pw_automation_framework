@@ -287,18 +287,36 @@ public class RoleElementBinder {
      * 带 key 时值走 NLS/Pattern，但 API 类型不变（getByText(Pattern) 仍是 getByText）。
      */
     static String describePlaywrightStrategy(RoleElement a) {
-        if (nonEmpty(a.altText())) return "getByAltText";
-        if (nonEmpty(a.title())) return "getByTitle";
-        if (nonEmpty(a.placeholder())) return "getByPlaceholder";
-        if (nonEmpty(a.testId())) return "getByTestId(.or locator)";
-        if (nonEmpty(a.label())) return "getByLabel";
-        if (nonEmpty(a.text())) return "getByText";
+        if (nonEmpty(a.altText())) {
+            return "getByAltText";
+        }
+        if (nonEmpty(a.title())) {
+            return "getByTitle";
+        }
+        if (nonEmpty(a.placeholder())) {
+            return "getByPlaceholder";
+        }
+        if (nonEmpty(a.testId())) {
+            return "getByTestId(.or locator)";
+        }
+        if (nonEmpty(a.label())) {
+            return "getByLabel";
+        }
+        if (nonEmpty(a.text())) {
+            return "getByText";
+        }
         if (a.role() != AriaRole.NONE) {
-            if (nonEmpty(a.name())) return "getByRole(name:String)";
-            if (nonEmpty(a.key())) return "getByRole(name:Pattern,nls)";
+            if (nonEmpty(a.name())) {
+                return "getByRole(name:String)";
+            }
+            if (nonEmpty(a.key())) {
+                return "getByRole(name:Pattern,nls)";
+            }
             return "getByRole(no-name)";
         }
-        if (nonEmpty(a.key())) return "getByText(Pattern,nls)";
+        if (nonEmpty(a.key())) {
+            return "getByText(Pattern,nls)";
+        }
         return "NONE(invalid)";
     }
 

@@ -282,7 +282,9 @@ public final class NLSUtils {
      * @return 标点归一后的文本，null 输入返回空串
      */
     public static String normalizePunctuation(String value) {
-        if (value == null) return "";
+        if (value == null) {
+            return "";
+        }
         String t = Normalizer.normalize(value, Normalizer.Form.NFKC);
         // NFKC 不转换下列 CJK 专属标点，显式映射到常用半角形态。
         t = t.replace('。', '.').replace('、', ',').replace('；', ';')
@@ -304,7 +306,9 @@ public final class NLSUtils {
      * 供反查 key 的子串匹配（{@link #rawTables} 索引）使用。
      */
     public static boolean containsIgnoringPunctuation(String text, String part) {
-        if (text == null || part == null) return false;
+        if (text == null || part == null) {
+            return false;
+        }
         return normalizePunctuation(text).contains(normalizePunctuation(part));
     }
 
@@ -319,7 +323,9 @@ public final class NLSUtils {
      * 显式表更可控。非标点字符保持原样并做正则转义，故不会产生意外通配。
      */
     public static String punctuationInsensitiveRegexSource(String value) {
-        if (value == null) return "";
+        if (value == null) {
+            return "";
+        }
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
@@ -342,7 +348,9 @@ public final class NLSUtils {
      */
     public static Pattern punctuationInsensitivePattern(String value, boolean exact) {
         String src = punctuationInsensitiveRegexSource(value);
-        if (src.isEmpty()) return Pattern.compile(exact ? "^$" : "");
+        if (src.isEmpty()) {
+            return Pattern.compile(exact ? "^$" : "");
+        }
         return Pattern.compile(exact ? "^(?:" + src + ")$" : src);
     }
 

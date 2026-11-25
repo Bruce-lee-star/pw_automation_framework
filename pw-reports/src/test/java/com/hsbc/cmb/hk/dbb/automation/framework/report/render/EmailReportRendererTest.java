@@ -147,6 +147,19 @@ class EmailReportRendererTest {
     }
 
     @Test
+    @DisplayName("KPI：通过率/失败率是主数字大字（对齐 index.ftl），不再是小字百分比")
+    void kpiPassFailRateUseLargeFont() throws Exception {
+        String html = EmailReportRenderer.renderToString(List.of(OutcomeFixtures.full()));
+        assertThat(html)
+                .contains(">Pass rate</div>")
+                .contains(">Fail rate</div>")
+                // KPI 数字 30px（index.ftl 的 .num 同款），百分比作为主数字呈现
+                .contains("font-size:30px;font-weight:700")
+                // pct 小字由 11px 提到 13px，避免通过率/失败率辅助信息过小
+                .contains("font-size:13px;color:#6b7a90");
+    }
+
+    @Test
     @DisplayName("版式：960 宽正文 + 耗时指标条 + 运行时间行（2026-10-22 用户反馈页面太窄、时间区不好看、缺时间信息）")
     void layoutUsesWideContainerAndTimingStrip() throws Exception {
         String html = EmailReportRenderer.renderToString(List.of(OutcomeFixtures.full()));

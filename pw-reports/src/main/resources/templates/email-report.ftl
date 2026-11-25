@@ -41,9 +41,9 @@
            style="background:#ffffff;border:1px solid #e4e9f0;border-radius:8px;">
         <tr>
             <td style="border-left:4px solid ${color};padding:12px 14px;">
-                <div style="font-size:11px;color:#6b7a90;text-transform:uppercase;letter-spacing:.4px;">${label?html}</div>
-                <div style="font-size:26px;font-weight:700;line-height:1.2;color:${color};margin-top:2px;">${num}</div>
-                <div style="font-size:11px;color:#6b7a90;margin-top:2px;">${pct?html}</div>
+                <div style="font-size:12px;color:#6b7a90;text-transform:uppercase;letter-spacing:.4px;">${label?html}</div>
+                <div style="font-size:30px;font-weight:700;line-height:1.2;color:${color};margin-top:2px;">${num}</div>
+                <div style="font-size:13px;color:#6b7a90;margin-top:2px;">${pct?html}</div>
             </td>
         </tr>
     </table>
@@ -137,10 +137,11 @@
                 <tr>
                     <@kpiCell label="Features" num=featureCount?c pct="executed in this run" color="#3b82f6" w="16.66"/>
                     <@kpiCell label="Scenarios" num=count?c pct=("across " + featureCount?c + (featureCount == 1)?then(" feature", " features")) color="#3b82f6" w="16.66"/>
-                    <@kpiCell label="Passed" num=passCount?c pct=passPct?c + "%" color="#16a34a" w="16.66"/>
-                    <@kpiCell label="Failed" num=failCount?c pct=failPct?c + "%" color="#dc2626" w="16.66"/>
-                    <@kpiCell label="Error" num=errorCount?c pct=errorPct?c + "%" color="#ea580c" w="16.66"/>
-                    <@kpiCell label="Pending / Skipped" num=(pendingCount + skippedCount)?c pct=(pendingPct + skippedPct)?c + "%" color="#d97706" w="16.66"/>
+                    <#-- 与 index.ftl 对齐：通过率/失败率是 KPI 主数字（30px 大字），数量退居 pct 小字 -->
+                    <@kpiCell label="Pass rate" num=passPct?c + "%" pct=passCount?c + " / " + count?c + " passed" color="#16a34a" w="16.66"/>
+                    <@kpiCell label="Fail rate" num=failPct?c + "%" pct=failCount?c + " failed" color="#dc2626" w="16.66"/>
+                    <@kpiCell label="Error" num=errorPct?c + "%" pct=errorCount?c + " error" color="#ea580c" w="16.66"/>
+                    <@kpiCell label="Pending / Skipped" num=(pendingPct + skippedPct)?c + "%" pct=(pendingCount + skippedCount)?c + " cases" color="#d97706" w="16.66"/>
                 </tr>
             </table>
         </td>
