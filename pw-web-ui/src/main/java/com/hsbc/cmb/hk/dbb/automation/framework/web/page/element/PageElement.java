@@ -1448,8 +1448,17 @@ public class PageElement {
         }
     }
 
+    /**
+     * 匹配元素数量。定位器无法解析时抛 {@link ElementOperationException}，消息带完整
+     * {@link #describeLocator()}（含 via:getByXxx / dynamic / frame），便于从异常直接看出是哪个定位策略失败。
+     */
     public int count() {
-        return locatorInternal().count();
+        try {
+            return locatorInternal().count();
+        } catch (RuntimeException e) {
+            throw new ElementOperationException("count", describeLocator(),
+                    "count() failed on " + describeLocator() + ": " + e.getMessage(), e);
+        }
     }
 
     // ==================== Child Element ====================
@@ -1505,8 +1514,37 @@ public class PageElement {
         }
     }
 
+    /**
+     * 静态定位诊断串：<b>不查询 DOM、零副作用</b>，供 IDE 调试（Ctrl+U 求值字段）与异常诊断共用。
+     *
+     * <p>此前 {@code toString()} 只有 {@code PageElement[role=...]}，调试时求值字段看不出
+     * 究竟走 getByRole 还是 getByText；现在把定位模式一并写死在串里：
+     * <ul>
+     *   <li>{@code {dynamic}}：角色/NLS 动态供应商（语言切换/Page 重建后自动重解析）；</li>
+     *   <li>{@code {css}}：常量 CSS 选择器（{@code @Element} 路径）；</li>
+     *   <li>{@code {child}}：子元素链式定位；</li>
+     *   <li>{@code {frame:...}}：iframe 嵌套路径。</li>
+     * </ul>
+     * 其中 {@code [via:getByXxx]} 由 {@code RoleElementBinder} 写入 selector，故本串可见实际 Playwright API。
+     */
+    public String describeLocator() {
+        StringBuilder sb = new StringBuilder(selector);
+        if (locatorSupplier != null) {
+            sb.append(" {dynamic}");
+        } else if (!selector.contains("[via:")) {
+            sb.append(" {css}");
+        }
+        if (this instanceof ChildPageElement) {
+            sb.append(" {child}");
+        }
+        if (frameSegs != null && !frameSegs.isEmpty()) {
+            sb.append(" {frame:").append(String.join(">", frameSegs)).append("}");
+        }
+        return sb.toString();
+    }
+
     @Override
     public String toString() {
-        return "PageElement[" + selector + "]";
+        return "PageElement[" + describeLocator() + "]";
     }
 }
