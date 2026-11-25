@@ -214,15 +214,26 @@ public final class PwStepFactory {
     private static <T> T newInstanceOf(Class<?> type) {
         try {
             return (T) type.getDeclaredConstructor().newInstance();
-        } catch (Throwable t) {
-            // 展开反射包装：直接 newInstance 抛的通常只是 InvocationTargetException，
-            // 根因（如 @RoleElement 漏传 @RoleFile 的 ElementException → ConfigurationException）
-            // 藏在 cause 链里。旧实现只 log.warn(t.toString())，用户只看到
-            // "InvocationTargetException"，无法定位到页面类漏声明 @RoleFile。
-            Throwable root = unwrapCause(t);
-            log.error("cannot instantiate {} (no accessible no-arg constructor or constructor threw): {}: {}",
-                    type.getName(), root.getClass().getName(), root.getMessage(), root);
+        } catch (NoSuchMethodException | InstantiationException | IllegalAccessException e) {
+            // 预期降级：没有无参构造 / 不可访问 / 抽象类——字段保持 null，调用方 warn 跳过。
+            // 这不是"报错"，是框架明确支持的"不注入"分支，故不抛异常、不打 error。
+            log.debug("cannot instantiate {} (no accessible no-arg constructor): {}",
+                    type.getName(), e.toString());
             return null;
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            // 构造器内部抛错（如 @RoleElement 漏传 @RoleFile → ElementException → ConfigurationException）：
+            // 这是真错误，必须抛出让调用方看到，不能被吞成 null 再在业务调用处变成 NPE。
+            // 展开反射包装，把根因作为 cause 抛出，异常链完整保留 "NO @RoleFile" + Fix options。
+            Throwable root = unwrapCause(e);
+            throw new IllegalStateException(
+                    "cannot instantiate " + type.getName() + ": " + root.getClass().getName() + ": "
+                            + root.getMessage(), root);
+        } catch (Throwable t) {
+            // 其余反射异常同样按错误处理抛出，不再静默吞掉。
+            Throwable root = unwrapCause(t);
+            throw new IllegalStateException(
+                    "cannot instantiate " + type.getName() + ": " + root.getClass().getName() + ": "
+                            + root.getMessage(), root);
         }
     }
 

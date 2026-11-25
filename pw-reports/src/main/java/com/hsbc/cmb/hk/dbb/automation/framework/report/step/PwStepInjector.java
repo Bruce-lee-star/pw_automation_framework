@@ -70,14 +70,19 @@ public final class PwStepInjector {
                 return; // proxyFor 内部已 warn
             }
             field.set(glueInstance, proxy);
+        } catch (RuntimeException | Error e) {
+            // 构造器内部抛错（如 @RoleElement 漏传 @RoleFile）由 PwStepFactory 包装为 IllegalStateException
+            // 抛出，必须让它穿透到调用方——否则被吞成 null/日志，调用方只看到后续 NPE，根因不可见。
+            // 不打日志：异常本身带完整 cause 链，由上层测试框架统一报告，避免重复刷屏。
+            throw e;
         } catch (Throwable t) {
             Throwable root = t;
             while (root.getCause() != null && root.getCause() != root) {
                 root = root.getCause();
             }
-            log.warn("@Steps injection failed for {}.{}: {}: {}",
-                    glueInstance.getClass().getName(), field.getName(),
-                    root.getClass().getName(), root.getMessage());
+            throw new IllegalStateException("@Steps injection failed for "
+                    + glueInstance.getClass().getName() + "." + field.getName() + ": "
+                    + root.getClass().getName() + ": " + root.getMessage(), root);
         }
     }
 }
