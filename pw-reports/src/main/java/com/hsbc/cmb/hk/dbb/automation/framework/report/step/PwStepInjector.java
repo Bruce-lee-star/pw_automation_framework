@@ -71,8 +71,13 @@ public final class PwStepInjector {
             }
             field.set(glueInstance, proxy);
         } catch (Throwable t) {
-            log.warn("@Steps injection failed for {}.{}: {}",
-                    glueInstance.getClass().getName(), field.getName(), t.toString());
+            Throwable root = t;
+            while (root.getCause() != null && root.getCause() != root) {
+                root = root.getCause();
+            }
+            log.warn("@Steps injection failed for {}.{}: {}: {}",
+                    glueInstance.getClass().getName(), field.getName(),
+                    root.getClass().getName(), root.getMessage());
         }
     }
 }

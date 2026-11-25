@@ -386,8 +386,12 @@ public class PageObjectFactory {
             //  成为保证。
             return (T) resolveInstance(pageClass, config);
         } catch (Exception e) {
-            logger.error("Failed to create PageObject instance for: {}", pageClass.getSimpleName(), e);
-            throw new ConfigurationException("Failed to create PageObject: " + pageClass.getSimpleName(), e);
+            // 带出根因消息：@RoleElement 漏传 @RoleFile 等错误的根因藏在 cause 里，
+            // 外层若只报 "Failed to create PageObject: XxxPage"，用户看到的是泛化错误。
+            String root = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            logger.error("Failed to create PageObject instance for: {} - {}", pageClass.getSimpleName(), root, e);
+            throw new ConfigurationException(
+                    "Failed to create PageObject: " + pageClass.getSimpleName() + " - " + root, e);
         }
     }
 

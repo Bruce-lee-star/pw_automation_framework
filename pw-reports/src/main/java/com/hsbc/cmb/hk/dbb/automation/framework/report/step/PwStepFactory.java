@@ -215,10 +215,24 @@ public final class PwStepFactory {
         try {
             return (T) type.getDeclaredConstructor().newInstance();
         } catch (Throwable t) {
-            log.warn("cannot instantiate {} (no accessible no-arg constructor?): {}",
-                    type.getName(), t.toString());
+            // 展开反射包装：直接 newInstance 抛的通常只是 InvocationTargetException，
+            // 根因（如 @RoleElement 漏传 @RoleFile 的 ElementException → ConfigurationException）
+            // 藏在 cause 链里。旧实现只 log.warn(t.toString())，用户只看到
+            // "InvocationTargetException"，无法定位到页面类漏声明 @RoleFile。
+            Throwable root = unwrapCause(t);
+            log.error("cannot instantiate {} (no accessible no-arg constructor or constructor threw): {}: {}",
+                    type.getName(), root.getClass().getName(), root.getMessage(), root);
             return null;
         }
+    }
+
+    /** 展开 InvocationTargetException / UndeclaredThrowableException 等反射包装，取最深层根因。 */
+    private static Throwable unwrapCause(Throwable t) {
+        Throwable cur = t;
+        while (cur.getCause() != null && cur.getCause() != cur) {
+            cur = cur.getCause();
+        }
+        return cur;
     }
 
     /** 场景结束回收：移除当前线程的 per-thread 共享实例缓存（线程池复用安全）。 */
