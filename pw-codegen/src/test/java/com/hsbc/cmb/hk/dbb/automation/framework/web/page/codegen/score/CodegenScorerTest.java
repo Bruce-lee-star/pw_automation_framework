@@ -59,6 +59,22 @@ public class CodegenScorerTest {
         Assert.assertEquals(3, s.matchCount);
     }
 
+    /** 兄弟节点的稳定属性可把同构元素收敛到唯一；不依赖 show/active 等具体值。 */
+    @Test
+    public void siblingAttributeScopeUniquifiesGenericElement() {
+        CodegenFacts.Fact self = new CodegenFacts.Fact("generic", "", "a", "", "", "", "", "", "",
+                "", "", "", -1, "a.tooltip-close", List.of(), "", "", "", Map.of(), "", false,
+                List.of(), "", List.of(),
+                List.of(new CodegenFacts.RelFact("a", "", "sibling-marker", Map.of())));
+        LocatorCounter counter = css -> css.contains(":has(+ ") && css.contains("sibling-marker") ? 1 : 3;
+
+        CodegenScorer.ScoredLocator s = CodegenScorer.score(facts(self), counter);
+
+        Assert.assertTrue("应使用兄弟关系属性唯一定位", s.uniqueCss.contains(":has(+ "));
+        Assert.assertTrue(s.uniqueCss.contains("sibling-marker"));
+        Assert.assertEquals(1, s.matchCount);
+    }
+
     // ------------------------------------------------------------------
     // 原生 CSS 伪类收敛：:has(> 锚点) 与 :not(...)
     // ------------------------------------------------------------------
@@ -610,11 +626,12 @@ public class CodegenScorerTest {
     public void volatileId_usesStablePrefixPartialMatch() {
         CodegenFacts.Fact self = rich("textbox", "", "mat-input-3", "", "input", "", "input:nth-of-type(1)",
                 "", "", "userName");
-        // 只有 [id^="mat-input"] 唯一；精确 id 命中 3 个（多语言表单常见）
-        LocatorCounter c = css -> css.equals("[id^=\"mat-input\"]") ? 1 : 3;
+        // 只有 input[id^="mat-input"] 唯一；精确 id 命中 3 个（多语言表单常见）
+        // 部分匹配必须带标签：裸 [id^="mat-input"] 会把同前缀的其它标签（容器/选项）一并命中。
+        LocatorCounter c = css -> css.equals("input[id^=\"mat-input\"]") ? 1 : 3;
         CodegenScorer.ScoredLocator s = CodegenScorer.score(facts(self), c);
 
-        Assert.assertEquals("[id^=\"mat-input\"]", s.uniqueCss);
+        Assert.assertEquals("input[id^=\"mat-input\"]", s.uniqueCss);
         Assert.assertEquals(CodegenScorer.CSS_ID_PARTIAL, s.score);
         Assert.assertFalse("绝不能生成随机值的精确 #id", s.uniqueCss.contains("mat-input-3"));
     }
@@ -629,6 +646,120 @@ public class CodegenScorerTest {
 
         Assert.assertEquals("[data-testid$=\"submit-btn\"]", s.uniqueCss);
         Assert.assertEquals(CodegenScorer.TESTID_VARIANT, s.score);
+    }
+
+    private static CodegenFacts.Fact withChildAnchors(String tag, String id, String testid,
+                                                      List<String> anchors) {
+        return new CodegenFacts.Fact("generic", "", tag, id, testid, "", "", "", "", "", "", "", -1,
+                tag + ":nth-of-type(1)", List.of(), "", "", "", java.util.Map.of(), "", false, anchors);
+    }
+
+    /**
+     * 图标 testid（{@code Icon-ChevronUp}）表示装饰且随展开状态切换（展开 Up / 收起 Down），
+     * 绝不能当元素自身的身份锚点——现场产物靠它定位，录制命中 1、回放 0。
+     */
+    @Test
+    public void iconTestidIsNeverAnIdentityAnchor() {
+        CodegenFacts.Fact self = rich("button", "", "", "Icon-ChevronUp", "button", "",
+                "button:nth-of-type(1)", "", "", "");
+        LocatorCounter counter = css -> css.equals("button:nth-of-type(1)") ? 1 : 5;
+
+        CodegenScorer.ScoredLocator s = CodegenScorer.score(facts(self), counter);
+
+        Assert.assertFalse("图标 testid 不得进入产物: " + s.uniqueCss, s.uniqueCss.contains("Icon-ChevronUp"));
+        Assert.assertEquals("button:nth-of-type(1)", s.uniqueCss);
+    }
+
+    /**
+     * 子代锚点短形式 {@code tag:has(锚点)} 同样不能用图标 testid：
+     * {@code button:has([data-testid="Icon-ChevronUp"])} 在收起态必然 0 命中。
+     */
+    @Test
+    public void iconTestidIsNotUsedAsDescendantAnchor() {
+        CodegenFacts.Fact self = withChildAnchors("button", "", "",
+                List.of("[data-testid=\"Icon-ChevronUp\"]", "[data-i18n=\"change_language\"]"));
+        LocatorCounter counter = css -> css.equals("button:has([data-i18n=\"change_language\"])") ? 1 : 3;
+
+        CodegenScorer.ScoredLocator s = CodegenScorer.score(facts(self), counter);
+
+        Assert.assertEquals("button:has([data-i18n=\"change_language\"])", s.uniqueCss);
+        Assert.assertFalse("图标锚点不得出现在 :has(...) 里: " + s.uniqueCss, s.uniqueCss.contains("Icon-"));
+    }
+
+    /** 图标识别只认「icon + 分隔符」：业务自写锚点（iconfont / submit-primary）不能被误杀。 */
+    @Test
+    public void iconTestidDetectionIsNarrow() {
+        Assert.assertTrue(CodegenScorer.isIconTestid("Icon-ChevronUp"));
+        Assert.assertTrue(CodegenScorer.isIconTestid("Icon-StatusInformationLight"));
+        Assert.assertTrue(CodegenScorer.isIconTestid("icon-close"));
+        Assert.assertFalse(CodegenScorer.isIconTestid("iconfont"));
+        Assert.assertFalse(CodegenScorer.isIconTestid("submit-primary"));
+        Assert.assertTrue(CodegenScorer.usesIconTestid("button:has([data-testid=\"Icon-ChevronUp\"])"));
+        Assert.assertFalse(CodegenScorer.usesIconTestid("[data-i18n=\"change_language\"]"));
+    }
+
+    /**
+     * 现场事故复现（2026-11-27，HSBC 语言下拉触发器）：真实结构是
+     * {@code <button id="dropdown-list-_R_kmub7m_" aria-label="Change language" aria-expanded="true">}
+     * 内含 {@code Icon-ChevronUp}，并且被通告横幅的 {@code Icon-StatusInformationLight} 与它同处
+     * 一个 {@code .layout-header}。旧产物靠这两个图标 testid 拼作用域，录制命中 1、回放 0 命中。
+     *
+     * <p>多语言环境下 {@code aria-label} 参与不了 CSS（值随语言漂移），所以正确落点是
+     * <b>带标签的 id 前缀</b>：{@code button[id^="dropdown-list-"]}——下拉展开时（同前缀共 4 个元素：
+     * 按钮 + 3 个选项）它仍只命中按钮自己。
+     */
+    @Test
+    public void realHeaderLanguageButtonPrefersTagQualifiedIdPrefix() {
+        CodegenFacts.Fact self = new CodegenFacts.Fact("button", "Change language", "button",
+                "dropdown-list-_R_kmub7m_", "", "", "", "", "", "", "", "", -1,
+                "button:nth-of-type(1)", List.of(), "DropdownList_dropdown-list__button__woE5w", "", "",
+                java.util.Map.of("aria-label", "Change language", "aria-expanded", "true",
+                        "aria-haspopup", "listbox"),
+                "", false, List.of("[data-testid=\"Icon-ChevronUp\"]"));
+        LocatorCounter counter = css -> css.equals("button[id^=\"dropdown-list-\"]") ? 1 : 4;
+
+        CodegenScorer.ScoredLocator s = CodegenScorer.score(facts(self), counter, false);
+
+        Assert.assertEquals("button[id^=\"dropdown-list-\"]", s.uniqueCss);
+        Assert.assertFalse("图标锚点不得回流: " + s.uniqueCss, s.uniqueCss.contains("Icon-"));
+    }
+
+    /**
+     * 多语言环境：文案 / 语言型属性（{@code lang}、{@code aria-label}）不得当锚点——它们随界面语言漂移。
+     *
+     * <p>现场事故（2026-11-27）：语言下拉的“中文(简体)”选项被写成
+     * {@code li:has(span[lang="zh-cn"])}。可用的恰好是 {@code data-i18n}（i18n key，跨语言不变）；
+     * 更正确的落点是「整组定位器 + get(下标)」（集合项，见 {@code CodegenFacts.ListHint}）。
+     */
+    @Test
+    public void multilanguage_neverUsesLanguageOrTextAttributeAsAnchor() {
+        CodegenFacts.Fact self = withChildAnchors("li", "dropdown-list-_R_kmub7m_-1", "",
+                List.of("[lang=\"zh-cn\"]", "[aria-label=\"中文(简体)\"]", "[data-i18n=\"lang_zh_cn\"]"));
+        LocatorCounter counter = css -> css.equals("li:has([data-i18n=\"lang_zh_cn\"])") ? 1 : 3;
+
+        CodegenScorer.ScoredLocator s = CodegenScorer.score(facts(self), counter, false);
+
+        Assert.assertEquals("li:has([data-i18n=\"lang_zh_cn\"])", s.uniqueCss);
+    }
+
+    /**
+     * 多语言环境：XPath 是并列产物通道，{@link CodegenScorer#TEXT_LIKE_ATTRS} 的约束必须同样生效，
+     * 否则 CSS 通道被清干净、产物却从 XPath 漏出 {@code //div[@aria-label="Language"]//li}。
+     */
+    @Test
+    public void multilanguage_dropsTextAttributeAnchoredXPath() {
+        CodegenFacts.Fact self = new CodegenFacts.Fact("generic", "", "div", "", "", "", "", "", "", "",
+                "", "", -1, "div:nth-of-type(3)", List.of(), "", "", "",
+                java.util.Map.of("aria-label", "Language"), "", false, List.of());
+        CodegenFacts f = new CodegenFacts(self, List.of(),
+                List.of("//div[@aria-label=\"Language\"]", "//div[@data-i18n=\"language\"]"));
+        LocatorCounter counter = css -> css.equals("xpath=//div[@aria-label=\"Language\"]") ? 1 : 2;
+
+        Assert.assertTrue("单语言下该 XPath 唯一，会被采用",
+                CodegenScorer.score(f, counter, true).uniqueCss.contains("aria-label"));
+        Assert.assertFalse("多语言下文案型谓词在候选阶段就被剔除: "
+                        + CodegenScorer.score(f, counter, false).uniqueCss,
+                CodegenScorer.score(f, counter, false).uniqueCss.contains("aria-label"));
     }
 
     /** 随机值里没有任何语义片段（纯 hash）⇒ 只能用结构 CSS，不能凭空造部分匹配。 */
@@ -1046,6 +1177,66 @@ public class CodegenScorerTest {
     }
 
     /**
+     * 所有子代锚点短形式的 count==1 都是<b>瞬时唯一</b>，不止编号型 i18n：
+     * 交互切换类控件（Show/Hide、Expand/Collapse、Tab…）的同构元素会轮流"唯一"，产出相同定位器。
+     * 参数化覆盖两类：① 编号文案族 reset_password_21；② 语义状态词 show_password（无数字后缀）。
+     * 都必须跳过 early-return、改用祖先作用域拿到各自唯一的 CSS。
+     */
+    private void assertShortFormUsesAncestorScope(String anchor) {
+        String shortForm = "button:has([data-i18n=\"" + anchor + "\"])";
+        CodegenFacts.Fact self = selfWithAnchors("button", "button:nth-of-type(1)", List.of("[data-i18n=\"" + anchor + "\"]"));
+        CodegenFacts.Fact group = scopedPanel("div", "input-group", "div:nth-of-type(1)",
+                List.of("[name=\"newPassword\"]"));
+        LocatorCounter counter = css -> css.contains(shortForm) ? 1 : 3;
+
+        CodegenScorer.ScoredLocator s = CodegenScorer.score(facts(self, group), counter);
+
+        Assert.assertTrue("短形式必须用祖先作用域消歧，实际=" + s.uniqueCss,
+                s.uniqueCss.contains(shortForm) && !s.uniqueCss.equals(shortForm));
+        Assert.assertEquals(1, s.matchCount);
+    }
+
+    @Test
+    public void numberedI18nShortFormDoesNotTrustInstantUniqueness() {
+        assertShortFormUsesAncestorScope("reset_password_21");
+    }
+
+    @Test
+    public void semanticStateShortFormDoesNotTrustInstantUniqueness() {
+        assertShortFormUsesAncestorScope("show_password");
+    }
+
+    /**
+     * 祖先 id 前缀（#password-form button:has(...)）的 count==1 同样是瞬时唯一：
+     * 表单里有 6 个 show/hide 按钮，当前只 1 个匹配是因状态文案互斥。
+     * 必须继续走到 :has(后代锚点) 作用域，用 input[name=newPassword] 这类结构锚点区分，
+     * 不能停在宽泛的 #password-form（那会让多个按钮产出相同定位器）。
+     */
+    @Test
+    public void shortFormIdPrefixAlsoSkipsInstantUniqueness() {
+        String shortForm = "button:has([data-i18n=\"reset_password_21\"])";
+        CodegenFacts.Fact self = selfWithAnchors("button", "button:nth-of-type(1)",
+                List.of("[data-i18n=\"reset_password_21\"]"));
+        // 近祖先 input-group（class 作用域 + input[name] 锚点），远祖先 #password-form（id 作用域）
+        CodegenFacts.Fact group = scopedPanel("div", "input-group", "div:nth-of-type(1)",
+                List.of("[name=\"newPassword\"]"));
+        CodegenFacts.Fact form = ancestor("form", "password-form", "", List.of());
+        LocatorCounter counter = css -> {
+            if (css.startsWith("#password-form ") && !css.contains(":has(")) return 1;  // 宽泛 id 前缀瞬时唯一
+            if (css.contains(shortForm)) return 1;   // 带任意作用域的短形式都唯一
+            return 3;
+        };
+
+        CodegenScorer.ScoredLocator s = CodegenScorer.score(facts(self, group, form), counter);
+
+        Assert.assertTrue("不能停在宽泛 #password-form 作用域，实际=" + s.uniqueCss,
+                !s.uniqueCss.equals("#password-form " + shortForm));
+        Assert.assertTrue("必须用结构锚点消歧，实际=" + s.uniqueCss,
+                s.uniqueCss.contains(":has("));
+        Assert.assertEquals(1, s.matchCount);
+    }
+
+    /**
      * 短形式必须如实回报命中数：后代锚点并非唯一（页面上多个按钮都含该锚点）时，
      * 它仍可作为「比结构链更窄」的尽力而为候选胜出，但 {@code matchCount} 必须是真实值
      * （下游据此生成 {@code PageElementList}），绝不能冒充唯一。
@@ -1060,6 +1251,27 @@ public class CodegenScorerTest {
 
         Assert.assertEquals("2 命中比 3 命中的结构链更窄，可作为尽力而为候选胜出", shortForm, s.uniqueCss);
         Assert.assertEquals("必须如实回报 2 命中（下游生成 PageElementList）", 2, s.matchCount);
+    }
+
+    /**
+     * 短形式自身唯一（1 命中）时，后续阶段那些<b>命中更多</b>的候选不得把它顶掉。
+     *
+     * <p>短形式不早退（瞬时唯一风险），于是会继续走祖先 id/属性作用域；这些作用域候选若命中 3 个，
+     * 历史实现会用 {@code if (c > 0)} 无条件覆盖兜底，最终返回 {@code Unique("#password-form …", 3)}，
+     * 下游按 {@code matchCount=3} 判定成列表并生成 {@code get(0).click()}——明明有一条唯一选择器。
+     * 兜底只允许「严格更少命中」的候选替换。
+     */
+    @Test
+    public void shortFormUnique_isNotOverwrittenByBroaderScopeCandidate() {
+        String shortForm = "button:has([data-i18n=\"close\"])";
+        CodegenFacts.Fact self = selfWithAnchors("button", "button:nth-of-type(2)", List.of("[data-i18n=\"close\"]"));
+        CodegenFacts.Fact form = ancestor("div", "password-form", "", List.of());
+        LocatorCounter counter = css -> css.equals(shortForm) ? 1 : 3;
+
+        CodegenScorer.Unique unique = CodegenScorer.uniqueCss(shortForm, facts(self, form), counter, true);
+
+        Assert.assertEquals("唯一短形式不得被 3 命中的作用域候选覆盖", shortForm, unique.css());
+        Assert.assertEquals(1, unique.count());
     }
 
     /**
@@ -1443,5 +1655,63 @@ public class CodegenScorerTest {
         Assert.assertFalse("父级谓词不得取自目标子树（自指零区分度）：" + out,
                 out.stream().anyMatch(s -> s.startsWith("//div[.//*[@data-i18n=\"continue\"]]")));
         Assert.assertTrue("候选总量必须受上限保护：" + out.size(), out.size() <= 12);
+    }
+
+    /**
+     * 导航恢复路径只能采信「结构上站得住」的选择器：畸形串、生成型 id/class、图标 testid、
+     * 多语言下的文案属性都会在下一次渲染失效；语义前缀部分匹配（动态 id 的唯一可维护写法）必须放行。
+     */
+    @Test
+    public void reusableCss_rejectsSelectorsThatBreakOnNextRender() {
+        Assert.assertFalse("畸形属性串", CodegenScorer.isReusableCss("button[data-x=\"a\" data-y=\"b\"]", true));
+        Assert.assertFalse("框架生成 id", CodegenScorer.isReusableCss("#mat-input-3", true));
+        Assert.assertFalse("框架生成 id（属性形态）", CodegenScorer.isReusableCss("[id=\"mat-input-3\"]", true));
+        Assert.assertFalse("图标 testid 随状态/条件渲染消失",
+                CodegenScorer.isReusableCss("button:has([data-testid=\"Icon-ChevronUp\"])", true));
+        Assert.assertFalse("多语言环境不得靠文案属性",
+                CodegenScorer.isReusableCss("[aria-label=\"Change language\"] button", false));
+        Assert.assertFalse("XPath 不是 CSS", CodegenScorer.isReusableCss("xpath=//div[1]", true));
+        Assert.assertFalse("占位符", CodegenScorer.isReusableCss("html", true));
+
+        Assert.assertTrue("动态 id 的语义前缀必须放行",
+                CodegenScorer.isReusableCss("li[id^=\"dropdown-list-\"]", true));
+        Assert.assertTrue("data-i18n key 跨语言稳定",
+                CodegenScorer.isReusableCss("button:has(span[data-i18n=\"reset_password_10\"])", true));
+        Assert.assertTrue("单语言环境允许文案属性",
+                CodegenScorer.isReusableCss("[aria-label=\"Change language\"] button", true));
+    }
+
+    /**
+     * 页面侧回传的选择器 / 锚点 / XPath 只要身份判据是<b>生成型 id/class</b>（{@code #mat-input-3}），
+     * 一律不得进入候选、作用域或嵌套路径——它们每次渲染都会换号。
+     */
+    @Test
+    public void generatedIdentity_neverEntersCandidatesScopesOrXpaths() {
+        // 1) self.cssSelector
+        CodegenScorer.ScoredLocator selfCss =
+                CodegenScorer.score(facts(selfWithAnchors("input", "#mat-input-3", List.of())), css -> 1);
+        Assert.assertFalse("生成型 id 不得成为自身结构候选: " + selfCss.uniqueCss,
+                selfCss.uniqueCss.contains("mat-input"));
+
+        // 2) childAnchors（:has 短形式）
+        CodegenScorer.ScoredLocator anchorCss = CodegenScorer.score(
+                facts(selfWithAnchors("button", "button:nth-of-type(1)", List.of("#mat-input-3"))), css -> 3);
+        Assert.assertFalse("生成型 id 不得成为 :has 锚点: " + anchorCss.uniqueCss,
+                anchorCss.uniqueCss.contains("mat-input"));
+
+        // 3) ancestors[].cssSelector（完整祖先路径）
+        CodegenFacts.Fact self = fact("generic", "", "", "", "button", "", "", "button");
+        CodegenFacts.Fact volatileAncestor =
+                fact("generic", "", "", "", "div", "", "", "#mat-input-3 > div:nth-of-type(1)");
+        CodegenScorer.ScoredLocator nested = CodegenScorer.score(facts(self, volatileAncestor), css -> 3);
+        Assert.assertFalse("生成型 id 不得进入嵌套路径: " + nested.uniqueCss,
+                nested.uniqueCss.contains("mat-input"));
+
+        // 4) robustXpaths
+        CodegenFacts xpathFacts = new CodegenFacts(self, List.of(), List.of("//*[@id=\"mat-input-3\"]"));
+        CodegenScorer.ScoredLocator xpath =
+                CodegenScorer.score(xpathFacts, css -> css.startsWith("xpath=") ? 1 : 5);
+        Assert.assertFalse("生成型 id 不得进入 XPath 候选: " + xpath.uniqueCss,
+                xpath.uniqueCss.contains("mat-input"));
     }
 }

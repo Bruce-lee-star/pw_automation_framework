@@ -6,14 +6,21 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.locator.Locator
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.model.CodegenEntry;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.nls.NlsReverseLookup;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.score.LocatorCounter;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.utils.NLSUtils;
 import org.junit.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -28,6 +35,13 @@ public class CodegenCdpNodeExtractorRoleDeferralTest {
 
     private static final String BUTTON_FACTS = "{\"self\":{\"role\":\"button\",\"name\":\"Save\","
             + "\"tag\":\"button\",\"cssSelector\":\"#save\"},\"ancestors\":[]}";
+
+    /**
+     * 图标型关闭控件（现场形态）：本元素没有文案，可访问名来自 {@code aria-label="Close tooltip"}，
+     * 内部只有一个图标字形。NLS 包里通常只有通用词条 {@code button_close = "Close"}。
+     */
+    private static final String ICON_CLOSE_FACTS = "{\"self\":{\"role\":\"button\",\"name\":\"Close tooltip\","
+            + "\"tag\":\"a\",\"cssSelector\":\"a.tooltip-close\"},\"ancestors\":[]}";
 
     /** 拾取阶段零复核（不付那 10~90ms），但必须标记为"待生成前复核"。 */
     @Test
@@ -75,6 +89,92 @@ public class CodegenCdpNodeExtractorRoleDeferralTest {
                 .countRoleMatches("button", ""));
         assertEquals("null 条目 ⇒ 不可判定", -1,
                 extractor(new FakeCdp(), counter(new int[]{0}, 1)).countRoleMatches((CodegenEntry) null));
+    }
+
+    /**
+     * 复核的名字必须是产物将解析出的那一个：带 key 的条目按当前语言取词条文案。
+     * 「Close tooltip + button_close("Close")」这种不等价组合，只有按词条文案计数才与产物同源。
+     */
+    @Test
+    public void countRoleMatchesUsesTheNameTheKeyResolvesTo() throws Exception {
+        Path bundle = writeBundle("{\"en\":{\"button_close\":\"Close\"}}");
+        try {
+            NLSUtils.setLanguage("en");
+            List<String> seen = new ArrayList<>();
+            LocatorCounter capturing = new LocatorCounter() {
+                @Override
+                public int count(String cssSelector) {
+                    return 1;
+                }
+
+                @Override
+                public int countByRole(String role, String name) {
+                    seen.add(role + "|" + name);
+                    return 2;
+                }
+            };
+            CodegenCdpNodeExtractor extractor = new CodegenCdpNodeExtractor(new FakeCdp(),
+                    new NlsReverseLookup(new String[]{bundle.toString()}), capturing);
+            CodegenEntry entry = new CodegenEntry("button|Close tooltip#0", "button", "Close tooltip",
+                    LocatorStrategy.ROLE_WITH_NAME, 105, "role=button[name=Nls.t(\"button_close\")]",
+                    "a.tooltip-close", "button_close", 0);
+
+            assertEquals("按词条文案命中 2 个 ⇒ 调用方会回退 CSS", 2, extractor.countRoleMatches(entry));
+            assertEquals("复核必须用词条文案，而不是拾取名", List.of("button|Close"), seen);
+        } finally {
+            NLSUtils.reset();
+            Files.deleteIfExists(bundle);
+        }
+    }
+
+    /** 词条文案与拾取名不等价时，不得把片段词条写成 role 定位键（回落到实测名）。 */
+    @Test
+    public void fragmentaryKeyIsNotUsedAsRoleLocator() throws Exception {
+        Path bundle = writeBundle("{\"en\":{\"button_close\":\"Close\"}}");
+        try {
+            NLSUtils.setLanguage("en");
+            FakeCdp cdp = new FakeCdp();
+            cdp.facts = ICON_CLOSE_FACTS;
+            CodegenCdpNodeExtractor extractor = new CodegenCdpNodeExtractor(cdp,
+                    new NlsReverseLookup(new String[]{bundle.toString()}), counter(new int[]{0}, 1));
+
+            CodegenEntry entry = extractor.extract(300L, "MAIN", ElementRef.FrameScope.MAIN);
+
+            assertNotNull(entry);
+            assertNull("'Close' 只是名字的一段，不能当本元素的 NLS 键", entry.nlsKey);
+            assertEquals("role=button[name=\"Close tooltip\"]", entry.selector);
+        } finally {
+            NLSUtils.reset();
+            Files.deleteIfExists(bundle);
+        }
+    }
+
+    /** 词条文案与可访问名一致时照常使用 key（不是把 NLS 定位整体禁用）。 */
+    @Test
+    public void exactKeyStillDrivesTheRoleLocator() throws Exception {
+        Path bundle = writeBundle("{\"en\":{\"button_close_tooltip\":\"Close tooltip\"}}");
+        try {
+            NLSUtils.setLanguage("en");
+            FakeCdp cdp = new FakeCdp();
+            cdp.facts = ICON_CLOSE_FACTS;
+            CodegenCdpNodeExtractor extractor = new CodegenCdpNodeExtractor(cdp,
+                    new NlsReverseLookup(new String[]{bundle.toString()}), counter(new int[]{0}, 1));
+
+            CodegenEntry entry = extractor.extract(300L, "MAIN", ElementRef.FrameScope.MAIN);
+
+            assertNotNull(entry);
+            assertEquals("button_close_tooltip", entry.nlsKey);
+            assertEquals("role=button[name=Nls.t(\"button_close_tooltip\")]", entry.selector);
+        } finally {
+            NLSUtils.reset();
+            Files.deleteIfExists(bundle);
+        }
+    }
+
+    private static Path writeBundle(String json) throws Exception {
+        Path p = Files.createTempFile("codegen-role-key-", ".json");
+        Files.writeString(p, json, StandardCharsets.UTF_8);
+        return p;
     }
 
     /** 计数本身抛异常 ⇒ 不可判定（环境抖动不该把可靠产物退化成结构 CSS）。 */
@@ -147,6 +247,8 @@ public class CodegenCdpNodeExtractorRoleDeferralTest {
         int resolveNodeCalls;
         int callFunctionOnCalls;
         Set<String> staleObjectIds = Set.of();
+        /** 本次抽取返回的元素事实；默认是 Save 按钮，图标型控件用例会替换它。 */
+        String facts = BUTTON_FACTS;
 
         @Override
         public JsonObject send(String method, Map<String, Object> params) {
@@ -170,7 +272,7 @@ public class CodegenCdpNodeExtractorRoleDeferralTest {
                     }
                     JsonObject remote = new JsonObject();
                     remote.addProperty("type", "object");
-                    remote.add("value", JsonParser.parseString(BUTTON_FACTS).getAsJsonObject());
+                    remote.add("value", JsonParser.parseString(facts).getAsJsonObject());
                     payload.add("result", remote);
                     return payload;
                 }

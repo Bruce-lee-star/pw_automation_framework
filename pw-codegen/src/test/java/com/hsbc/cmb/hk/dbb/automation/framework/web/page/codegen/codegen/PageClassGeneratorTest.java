@@ -24,6 +24,22 @@ public class PageClassGeneratorTest {
                 CodegenFieldPlanner.toJavaStringLiteral("[title=\"it's\"]"));
     }
 
+    /**
+     * 属性值<b>内含</b>双引号时必须保留双引号定界，不能换单引号。
+     *
+     * <p>{@code [data-x="a\"b"]} 表示值 {@code a"b}；换定界符会写出 {@code [data-x='a\'b']}，
+     * 而 CSS 里 {@code \'} 解码为 {@code '} ⇒ 运行时值变成 {@code a'b}，定位器 0 命中。
+     * 这类选择器只影响可读性（多几个反斜杠），语义必须逐字不变。
+     */
+    @Test
+    public void stringLiteralKeepsQuoteDelimitersWhenValueContainsQuote() {
+        Assert.assertEquals("\"[data-x=\\\"a\\\\\\\"b\\\"]\"",
+                CodegenFieldPlanner.toJavaStringLiteral("[data-x=\"a\\\"b\"]"));
+        // 引号成对且无转义 ⇒ 仍是纯定界，照旧换成单引号（保持既有可读性）。
+        Assert.assertEquals("\"[data-x='a']\"",
+                CodegenFieldPlanner.toJavaStringLiteral("[data-x=\"a\"]"));
+    }
+
     private static CodegenEntry role(String role, String name, String css, String nlsKey, int index) {
         String sig = role + "|" + (name == null ? "" : name) + "#" + index;
         return new CodegenEntry(sig, role, name, "ROLE", 100, "role=" + role, css, nlsKey, index);
@@ -193,7 +209,7 @@ public class PageClassGeneratorTest {
      */
     @Test
     public void cjkNameWithoutAsciiSource_fallsBackToRoleName() {
-        List<CodegenEntry> es = List.of(role("button", "保存", "#save", null, 0));
+        List<CodegenEntry> es = List.of(role("button", "保存", "#el0", null, 0));
         String out = PageClassGenerator.generate(TARGET, es, new String[]{});
 
         Assert.assertTrue("中文名转不出 ASCII ⇒ 用角色名", out.contains("public PageElement button;"));
@@ -202,13 +218,25 @@ public class PageClassGeneratorTest {
         Assert.assertTrue(out.contains("name = \"保存\""));
     }
 
-    /** 中文名 + 有 NLS key ⇒ 字段名取自 key（{@code login.username → loginUsernameInput}）。 */
+    /** 中文名且没有邻近英文文本时，有语义的 NLS key 作为 ASCII 兜底。 */
     @Test
-    public void cjkNameWithNlsKey_usesKeyForFieldName() {
+    public void cjkNameWithoutNearbyText_usesSemanticNlsKey() {
         List<CodegenEntry> es = List.of(role("textbox", "用户名", "#u", "login.username", 0));
         String out = PageClassGenerator.generate(TARGET, es, new String[]{"nls/login.json"});
 
         Assert.assertTrue(out.contains("public PageElement loginUsernameInput;"));
+        Assert.assertTrue(out.contains("key = \"login.username\""));
+        Assert.assertFalse(hasCjkDeclaration(out));
+    }
+
+    /** 有邻近英文提示时，提示优先于 NLS key 和 #u 这种弱 id。 */
+    @Test
+    public void cjkNameWithNlsKey_usesNearbyTextForFieldName() {
+        CodegenEntry e = role("textbox", "用户名", "#u", "login.username", 0)
+                .withNameHint("User name");
+        String out = PageClassGenerator.generate(TARGET, List.of(e), new String[]{"nls/login.json"});
+
+        Assert.assertTrue(out.contains("public PageElement userNameInput;"));
         Assert.assertTrue(out.contains("key = \"login.username\""));
         Assert.assertFalse(hasCjkDeclaration(out));
     }
@@ -264,6 +292,25 @@ public class PageClassGeneratorTest {
                 out.contains("@RoleElement"));
     }
 
+    /**
+     * 跨 frame 条目的命中数必须与产物同源：产物是 {@code frame=… :: 内层 CSS}，而 roleHits/matchCount
+     * 都是在主文档上得到的（iframe 内元素在主文档里恒为 0 命中，role 也查不进去）。
+     *
+     * <p>历史实现只看 role 策略就让 {@code finalCount=roleHits=1} 通过，既不提示内层选择器未校验，
+     * 又用 role 语义去判单元素/一组 —— 与产物实际定位的 CSS 完全两张皮。现在一律按「不可判定」处理。
+     */
+    @Test
+    public void framePiercing_roleHitsDoNotMasqueradeAsVerifiedInnerCount() {
+        CodegenEntry e = new CodegenEntry("button|Continue#0", "button", "Continue", "ROLE", 100,
+                "role=button", "#inner .continue", null, 0, List.of("iframe#f")).withRoleHits(1);
+        String out = PageClassGenerator.generate(TARGET, List.of(e), new String[]{});
+
+        Assert.assertTrue(out.contains("@Element(\"frame=iframe#f :: #inner .continue\")"));
+        Assert.assertTrue("内层选择器未在校验范围，必须显式标注:\n" + out,
+                out.contains("counted on the main document, not inside the iframe"));
+        Assert.assertFalse("不得把主文档上的 role 命中数当成已校验", out.contains("matched 0 element(s)"));
+    }
+
     /** 跨 frame 穿透：frame 选择器需保持可读顺序（外层 → 内层）。 */
     @Test
     public void framePiercing_preservesOuterToInnerOrder() {
@@ -272,6 +319,37 @@ public class PageClassGeneratorTest {
         String out = PageClassGenerator.generate(TARGET, es, new String[]{});
         Assert.assertTrue(out.contains(
                 "@Element(\"frame=iframe#a :: iframe#b :: iframe#c :: .deep\")"));
+    }
+
+    /**
+     * 跨 frame 的 {@code body} 占位同样不是「真实定位器」，不能当作合并键。
+     *
+     * <p>两个同帧内、当时都没采到内层 CSS 的<b>不同</b>元素，注解都是
+     * {@code @Element("frame=… :: body")}。旧判据只认裸 {@code @Element("body")}，
+     * 于是第二条被当成「同一元素的重复拾取」并掉——用户点了两个元素，产物只有一个字段。
+     */
+    @Test
+    public void framePiercing_bodyPlaceholdersAreNeverMerged() {
+        // sigKey 基本名不同 ⇒ 走「同定位器合并」路径，而不是「同 base-sig 成组」路径。
+        CodegenEntry first = new CodegenEntry("generic|first#0", "generic", "", "CSS", 510,
+                "", null, null, 0, List.of("iframe#main"));
+        CodegenEntry second = new CodegenEntry("generic|second#1", "generic", "", "CSS", 510,
+                "", null, null, 1, List.of("iframe#main"));
+
+        String out = PageClassGenerator.generate(TARGET, List.of(first, second), new String[]{});
+
+        Assert.assertEquals("两个占位条目必须各自成字段:\n" + out,
+                2, countOf(out, "@Element(\"frame=iframe#main :: body\")"));
+        Assert.assertFalse("占位条目不该出现「合并成一个字段」的说明",
+                out.contains("resolved to the same locator"));
+    }
+
+    private static int countOf(String haystack, String needle) {
+        int n = 0;
+        for (int i = haystack.indexOf(needle); i >= 0; i = haystack.indexOf(needle, i + needle.length())) {
+            n++;
+        }
+        return n;
     }
 
     /** 结构断言：缩进、标记块顺序、基类继承必须稳定（<generated:fields> 供后续增量合并定位边界）。 */

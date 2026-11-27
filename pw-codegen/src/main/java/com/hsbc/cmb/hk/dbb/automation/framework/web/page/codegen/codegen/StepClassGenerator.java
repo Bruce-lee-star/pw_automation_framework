@@ -50,6 +50,8 @@ import java.util.Set;
 public final class StepClassGenerator {
 
     private static final String TEMPLATE = "step-class-sessions.ftl";
+    /** 同标签页导航后的等待上限（毫秒），对齐框架 waitForPageFullyLoaded(int) 的毫秒单位。 */
+    private static final int NAVIGATION_WAIT_MS = 30_000;
 
     private StepClassGenerator() {
     }
@@ -99,6 +101,10 @@ public final class StepClassGenerator {
 
             List<String> body = new ArrayList<>();
             int newPageSeq = 0;
+            // newPageN ← 被 switchToPage 绑定的目标页，供后续 PAGE_CLOSE 精确关闭同一个 raw Page。
+            // 必须在 render(PAGE_SWITCH) 之后登记（序号在 render 内已递增）。
+            // 主键用 Page 对象身份：同 URL 多标签共用 CodegenTarget，按 target 会互相覆盖。
+            Map<Object, String> newPageVars = new LinkedHashMap<>();
             // 同一步内所有下载（独立动作 + 触发包装）共享一个序号，保证 dlN 全局唯一。
             int[] downloadSeq = {0};
             Set<String> usedDownloadNames = new LinkedHashSet<>();
@@ -106,7 +112,13 @@ public final class StepClassGenerator {
                 if (action.kind == MultiPageCodegen.ActionKind.PAGE_SWITCH) {
                     newPageSeq++;
                 }
-                body.addAll(render(action, newPageSeq, downloadSeq, usedDownloadNames));
+                body.addAll(render(action, newPageSeq, downloadSeq, usedDownloadNames, newPageVars));
+                if (action.kind == MultiPageCodegen.ActionKind.PAGE_SWITCH) {
+                    String var = "newPage" + newPageSeq;
+                    if (action.pageIdentity != null) newPageVars.put(action.pageIdentity, var);
+                    CodegenTarget bound = action.toTarget != null ? action.toTarget : action.target;
+                    newPageVars.putIfAbsent(bound, var);   // 无身份时的兜底（旧测试/手工构造）
+                }
             }
 
             Map<String, Object> m = new LinkedHashMap<>();
@@ -136,7 +148,8 @@ public final class StepClassGenerator {
     /** 本会话是否存在跨标签页切换（决定是否引入 {@code com.microsoft.playwright.Page} import）。 */
     private static boolean usesPageSwitch(MultiPageCodegen.SessionUnit s) {
         for (MultiPageCodegen.SessionAction a : s.actions) {
-            if (a.kind == MultiPageCodegen.ActionKind.PAGE_SWITCH) {
+            if (a.kind == MultiPageCodegen.ActionKind.PAGE_SWITCH
+                    || a.kind == MultiPageCodegen.ActionKind.PAGE_CLOSE) {
                 return true;
             }
         }
@@ -156,7 +169,7 @@ public final class StepClassGenerator {
 
     /** 单条会话动作 → 方法体行（含必要的 TODO / 注释）。 */
     private static List<String> render(MultiPageCodegen.SessionAction a, int newPageSeq, int[] downloadSeq,
-                                       Set<String> usedDownloadNames) {
+                                       Set<String> usedDownloadNames, Map<Object, String> newPageVars) {
         List<String> out = new ArrayList<>(2);
         switch (a.kind) {
             case ELEMENT:
@@ -272,9 +285,58 @@ public final class StepClassGenerator {
                              + "page object to the new tab; keep both tabs only if the framework supports it"
                            : ""));
                 break;
+            case PAGE_CLOSE:
+                // 关页顺序【先把全局注册表切到仍会打开的页，再 close 目标页】：
+                // ① newPageN 是 context 最后一个标签时，用框架现有 switchToPage(-2) 直接切回倒数第二个；
+                //    index<0 自带的 isClosed 回退可覆盖目标页已关闭的场景，不新增 getPageRaw()；
+                // ② 关的是较早打开的标签时，-2 会选到待关页本身，改从 context.pages() 里取与
+                //    newPageN 相邻的页，传给现有 switchToPage(Page)，避免 close 后注册表残留已关页；
+                // ③ 只剩待关页时跳过 close，避免关掉 context 最后一页；切回全部发生在 close 之前，
+                //    不存在「切到已关页」的竞态。
+                {
+                    String var = a.pageIdentity != null ? newPageVars.get(a.pageIdentity) : null;
+                    if (var == null) var = newPageVars.get(a.target);
+                    if (var != null) {
+                        String suffix = var.startsWith("newPage") ? var.substring("newPage".length()) : "1";
+                        String pagesVar = "__closePages" + suffix;
+                        String idxVar = "__closeIdx" + suffix;
+                        String switchIdxVar = "__closeSwitchIdx" + suffix;
+                        String pv = pageVar(a.target);
+                        out.add("        java.util.List<com.microsoft.playwright.Page> " + pagesVar + " = "
+                                + pv + ".getContext().pages();");
+                        out.add("        if (" + pagesVar + ".isEmpty()) {");
+                        out.add("            // [INFO] context has no open page; skip close switch");
+                        out.add("        } else {");
+                        out.add("            int " + idxVar + " = " + pagesVar + ".indexOf(" + var + ");");
+                        out.add("            if (" + idxVar + " >= 0 && " + pagesVar + ".size() == 1) {");
+                        out.add("                // [REVIEW] skip closing the only remaining page in context");
+                        out.add("            } else if (" + pagesVar + ".size() > 1 && "
+                                + pagesVar + ".get(" + pagesVar + ".size() - 1) == " + var + ") {");
+                        out.add("                " + pv + ".switchToPage(-2);");
+                        out.add("            } else {");
+                        out.add("                int " + switchIdxVar + " = " + idxVar + " > 0 ? "
+                                + idxVar + " - 1 : (" + idxVar + " == 0 ? 1 : 0);");
+                        out.add("                " + pv + ".switchToPage(" + pagesVar + ".get("
+                                + switchIdxVar + "));");
+                        out.add("            }");
+                        out.add("        }");
+                        out.add("        if (!" + var + ".isClosed() && " + pagesVar + ".size() > 1) "
+                                + var + ".close();");
+                    } else {
+                        out.add("        // [REVIEW]: page close was recorded for "
+                                + pageVar(a.target) + " but no newPageN handle exists in this step "
+                                + "(page was opened without a recorded waitForNewPage) - add close() manually");
+                    }
+                }
+                break;
             case NAVIGATION:
-                // 同标签页内 URL 跳转：不切页、不等待，仅提示（该页对象已声明为类字段）。
+                // 同标签页内 URL 跳转：不切页，但必须等目标页 load 完成再跑下一步。
+                // 否则点击触发的跨域跳转（如 Log on）尚未就绪，紧随其后的 fill/click 会 NOT_VISIBLE。
                 out.add("        // " + (a.note == null ? "[INFO] same-tab navigation" : a.note));
+                if (a.navigationTarget != null) {
+                    out.add("        " + pageVar(a.navigationTarget) + ".waitForPageFullyLoaded("
+                            + NAVIGATION_WAIT_MS + ");");
+                }
                 break;
             default:
                 break;

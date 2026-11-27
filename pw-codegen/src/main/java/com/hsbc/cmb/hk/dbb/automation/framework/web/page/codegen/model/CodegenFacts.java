@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.model;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.locator.AriaRoles;
@@ -17,6 +18,23 @@ import java.util.Map;
  * 不依赖浏览器）。本类只负责从 {@code codegen-inject.js#getInfo} 的 JSON 载荷反序列化。
  */
 public final class CodegenFacts {
+
+    /** 父级/子级/兄弟关系节点的事实；不携带具体值白名单，唯一性由 Java 侧计数裁决。 */
+    public static final class RelFact {
+        public final String tag;
+        public final String id;
+        public final String className;
+        public final Map<String, String> attrs;
+
+        public RelFact(String tag, String id, String className, Map<String, String> attrs) {
+            this.tag = tag == null ? "" : tag;
+            this.id = id == null ? "" : id;
+            this.className = className == null ? "" : className;
+            this.attrs = (attrs == null || attrs.isEmpty())
+                    ? Map.of()
+                    : Collections.unmodifiableMap(new LinkedHashMap<>(attrs));
+        }
+    }
 
     /** 单个元素的事实快照（与注入脚本 factsOf 输出字段一一对应）。 */
     public static final class Fact {
@@ -85,6 +103,10 @@ public final class CodegenFacts {
          * {@code :has()} 是原生 CSS（Chromium 105+），{@code querySelectorAll} 与 Playwright 引擎都支持。
          */
         public final List<String> childAnchors;
+        /** 直接子级的结构化事实，供通用「子级属性组合唯一化」使用。 */
+        public final List<RelFact> children;
+        /** 前/后兄弟的结构化事实，供通用「兄弟属性组合唯一化」使用。 */
+        public final List<RelFact> siblings;
         /**
          * 元素内部「状态播报区」（{@code aria-live} / {@code role=status|alert|log}）的文本，
          * 多个以空格拼接；没有则为空串。
@@ -156,7 +178,7 @@ public final class CodegenFacts {
         }
 
         /**
-         * 全字段构造（含状态播报区文本）。
+         * 全字段构造（含状态播报区文本）；关系事实默认空，兼容旧注入载荷与测试。
          *
          * @param statusText 元素内部 {@code aria-live} / {@code role=status|alert|log} 节点文本；{@code null} 视为空
          */
@@ -165,6 +187,18 @@ public final class CodegenFacts {
                     String text, String label, int nth, String cssSelector, List<String> shadowHosts,
                     String className, String xpath, String nameAttr, Map<String, String> attrs,
                     String src, boolean checked, List<String> childAnchors, String statusText) {
+            this(role, name, tag, id, testid, type, placeholder, alt, title, value, text, label, nth,
+                    cssSelector, shadowHosts, className, xpath, nameAttr, attrs, src, checked,
+                    childAnchors, statusText, List.of(), List.of());
+        }
+
+        /** 全字段构造（含子级/兄弟关系事实）。 */
+        public Fact(String role, String name, String tag, String id, String testid, String type,
+                    String placeholder, String alt, String title, String value,
+                    String text, String label, int nth, String cssSelector, List<String> shadowHosts,
+                    String className, String xpath, String nameAttr, Map<String, String> attrs,
+                    String src, boolean checked, List<String> childAnchors, String statusText,
+                    List<RelFact> children, List<RelFact> siblings) {
             this.role = role;
             this.name = name;
             this.tag = tag;
@@ -194,6 +228,8 @@ public final class CodegenFacts {
             this.childAnchors = (childAnchors == null || childAnchors.isEmpty())
                     ? List.of()
                     : Collections.unmodifiableList(new ArrayList<>(childAnchors));
+            this.children = children == null ? List.of() : List.copyOf(children);
+            this.siblings = siblings == null ? List.of() : List.copyOf(siblings);
             this.statusText = statusText == null ? "" : statusText.trim();
         }
 
@@ -326,7 +362,25 @@ public final class CodegenFacts {
                 str(o, "src", ""),
                 boolOf(o, "checked", false),
                 strList(o, "childAnchors"),
-                str(o, "statusText", ""));
+                str(o, "statusText", ""),
+                relFacts(o, "children"),
+                relFacts(o, "siblings"));
+    }
+
+    /** 关系事实数组解析；旧注入载荷缺字段时返回空列表。 */
+    private static List<RelFact> relFacts(JsonObject o, String key) {
+        if (o == null || !o.has(key) || o.get(key).isJsonNull() || !o.get(key).isJsonArray()) {
+            return List.of();
+        }
+        JsonArray arr = o.getAsJsonArray(key);
+        List<RelFact> out = new ArrayList<>(arr.size());
+        for (JsonElement el : arr) {
+            if (el == null || !el.isJsonObject()) continue;
+            JsonObject f = el.getAsJsonObject();
+            out.add(new RelFact(str(f, "tag", ""), str(f, "id", ""),
+                    str(f, "className", ""), mapOf(f, "attrs")));
+        }
+        return out;
     }
 
     /** 布尔取值：缺失 / 非布尔一律回落默认值（旧版注入脚本没有该字段）。 */

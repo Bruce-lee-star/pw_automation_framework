@@ -73,7 +73,7 @@ public class LocatorCoreScriptTest {
         assertTrue("UUID 规则", js.contains("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"));
         assertTrue("日期规则", js.contains("^\\d{4}[-_]\\d{1,2}[-_]\\d{1,2}"));
         assertTrue("版本规则", js.contains("v?\\d+\\.\\d+\\.\\d+"));
-        assertTrue("框架序号规则", js.contains("^(ember|ext-gen|gwt-"));
+        assertTrue("框架序号规则", js.contains("^(?:ember|ext-gen|gwt-"));
         assertTrue("leet hex 规则", js.contains("[0-9a-fo]{6,}"));
         assertTrue("高熵阈值必须升到 12", js.contains("[A-Za-z0-9]{12,}"));
         assertFalse("不得保留 8 位高熵阈值", js.contains("[A-Za-z0-9]{8,}"));
@@ -88,6 +88,21 @@ public class LocatorCoreScriptTest {
                 js.contains("var core = parts.join(' ').replace(/\\s+/g, ' ').trim();"));
         assertTrue("逐段生成真实匹配符",
                 js.contains("var op = i === 0 ? '^=' : (i === parts.length - 1 ? '$=' : '*=')"));
+    }
+
+    /**
+     * {@code RAND_RE} 被 {@code attrValueSegments} 直接 {@code split}：一旦带捕获组，匹配片段本身会混进
+     * 切分结果，导致 op 判成 {@code ^=/$=} 错位（框架生成 id 会产出 {@code [id*="mat-input"]} 这种伪值）。
+     */
+    @Test
+    public void randRegexStaysCaptureFreeAndCoversBareRadixSuffix() {
+        String js = LocatorCoreScript.inject();
+
+        assertFalse("RAND_RE 不得含捕获组", js.contains("^(ember|ext-gen|gwt-"));
+        assertTrue("框架前缀必须写成非捕获组", js.contains("^(?:ember|ext-gen|gwt-"));
+        assertFalse("css/sc 前缀不得含捕获组", js.contains("|^(css|sc)-[a-z0-9]{4,}$|"));
+        assertTrue("css/sc 必须写成非捕获组", js.contains("^(?:css|sc)-[a-z0-9]{4,}$"));
+        assertTrue("_R_ 随机段允许没有尾随下划线", js.contains("_R_[A-Za-z0-9]{4,}|:r"));
     }
 
     /** 选择器生成的热路径必须按事件缓存 DOM 计数、单层段和祖先链。 */
@@ -124,6 +139,84 @@ public class LocatorCoreScriptTest {
         assertTrue("change 也必须排除 color/range",
                 js.contains("kind === 'radio' || kind === 'color' || kind === 'range'"));
         assertTrue("file 仍保留独立语义", js.contains("semantic = 'file'"));
+    }
+
+    /**
+     * 拾取快照必须是模块级单份实现，且每个录入入口都要先丢过期计数。
+     *
+     * <p>快照/帧路径原先定义在 {@code recorder.start()} 内部：hover 结算的 setTimeout 回调在
+     * start() 之外执行，取不到那两个函数；把同一份定义再抄一份到模块级又会导致同作用域重复
+     * 声明（后者静默覆盖前者，两份实现一旦漂移就是「同一元素两个 framePath」）。故这里锁死
+     * 「只允许一处定义」，并锁住入口集合，避免日后新增入口（右键/键盘/拖拽/停留）继续读到
+     * 上一事件的命中数。
+     */
+    @Test
+    public void pickSnapshotIsModuleScopedAndEveryEntryResetsCounts() {
+        String js = LocatorCoreScript.inject();
+        assertEquals("framePathOf 只允许一处定义", 1, count(js, "function framePathOf("));
+        assertEquals("eventUrlOf 只允许一处定义", 1, count(js, "function eventUrlOf("));
+        assertTrue("快照必须带结构指纹", js.contains("function structureFingerprint("));
+        assertTrue("缓存命中时必须重算组提示", js.contains("cached.list = null;"));
+        assertTrue("录入入口统一走 beginPick", count(js, "beginPick();") >= 7);
+        assertEquals("清缓存只允许在 beginPick 内出现一次", 1,
+                count(js, "__CODEGEN_CLEAR_COUNT_CACHE__();"));
+    }
+
+    /**
+     * hover 轻量路径的序号必须是「同标签」序号。
+     *
+     * <p>{@code :nth-of-type} 数的是 tag 相同的兄弟。用全体元素兄弟序号会产出
+     * {@code body:nth-of-type(2)}（{@code head} 占掉 1）——该选择器恒 0 命中，而这条路径随后既用于
+     * {@code elementBySelector} 解析（hover 细定位），又作为 hover verdict 与点击对齐的身份键：
+     * 解析失败 ⇒ 预览永远停在粗路径、点击永远取不到悬浮裁决。
+     */
+    @Test
+    public void hoverPathUsesNthOfTypeSemantics() {
+        String js = LocatorCoreScript.inject();
+        assertFalse("不得再用全体元素兄弟序号冒充 nth-of-type",
+                js.contains("while (s.previousElementSibling) { idx++; s = s.previousElementSibling; }"));
+        assertTrue("必须按同标签兄弟计数",
+                js.contains("if ((s.tagName || '').toLowerCase() === tag) {"));
+        assertTrue("同标签唯一层省略序号（html/head/body 与独占层）",
+                js.contains("total > 1 ? tag + ':nth-of-type(' + k + ')' : tag"));
+    }
+
+    /**
+     * 悬浮预览的身份路径优先用「稳定且唯一」的 id / name，且必须当场校验唯一。
+     *
+     * <p>这条字符串有两个用途：预览文本、`elementBySelector` 的解析输入。命中多个就会解析到
+     * 「第一个同名元素」（典型是移动端/桌面端两套表单副本），所以非唯一时宁可退回 tag 路径。
+     * 动态 id（{@code :r1:} / {@code mat-input-3}）每次渲染都可能变，写进身份键会让点击取不到悬浮裁决。
+     */
+    @Test
+    public void hoverIdentityPrefersStableUniqueAttribute() {
+        String js = LocatorCoreScript.inject();
+        assertTrue("必须有身份选择器助手", js.contains("function stableIdentitySelOf(el)"));
+        assertTrue("id 必须先过稳定性判据", js.contains("id.length <= 60 && !isDynamicId(id)"));
+        assertTrue("id 必须当场校验唯一", js.contains("if (singletonMatch(byId, el)) return byId;"));
+        assertTrue("name 作为次选", js.contains("if (singletonMatch(byName, el)) return byName;"));
+        assertTrue("身份选择器必须先于结构路径尝试",
+                js.contains("var identity = stableIdentitySelOf(el);"));
+        assertTrue("唯一性校验必须是「恰好命中该元素」",
+                js.contains("return all.length === 1 && all[0] === el;"));
+    }
+
+    /**
+     * 预览提示条必须整体落在元素框外，且粗预览要和最终 locator 可区分。
+     *
+     * <p>旧版把 locator 行放在高亮框内（{@code top:2px}），直接盖住目标输入框的文字、按钮文案——
+     * 拾取时看不到自己要点的内容，也容易被误认为「元素点不到」。
+     */
+    @Test
+    public void locatorTipNeverCoversThePickedElement() {
+        String js = LocatorCoreScript.inject();
+        assertTrue("必须有统一的提示条摆放函数", js.contains("function hlPlaceTips(label, hint, r)"));
+        assertTrue("两行都按元素高度偏移（框外）",
+                js.contains("var labelTop = below ? (r.height + 2) : -(HL_TIP_LABEL_H + 2);"));
+        assertFalse("locator 行不得再压在元素内部",
+                js.contains("left:0;top:2px;background:rgba(17,24,39,.94)"));
+        assertTrue("粗预览必须标记 pending", js.contains("hint.setAttribute('data-pending', pending ? '1' : '0');"));
+        assertTrue("pending 时降不透明度", js.contains("hint.style.opacity = pending ? '0.6' : '1';"));
     }
 
     /** 状态栏不得吞掉视口顶部的页面点击，按钮自身仍须可点。 */

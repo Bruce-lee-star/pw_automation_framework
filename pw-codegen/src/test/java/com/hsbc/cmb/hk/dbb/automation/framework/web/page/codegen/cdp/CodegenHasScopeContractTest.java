@@ -114,7 +114,7 @@ public class CodegenHasScopeContractTest {
      * 于是暂停按钮自己被拾取进面板（停止 / 继续按钮同理）。
      *
      * <p>本测试锁三件事：① 判定助手存在；② 两个自绘容器都打了 {@code data-codegen-ui} 标记；
-     * ③ 四个录制入口（click / input / change / keydown）都真的守卫了。
+     * ③ 五个录制入口（click / input / change / keydown / dragstart）都真的守卫了。
      */
     @Test
     public void codegenOwnUi_isExcludedFromRecordingAndPick() throws Exception {
@@ -127,8 +127,8 @@ public class CodegenHasScopeContractTest {
                 js.contains("bar.setAttribute('data-codegen-ui', '1')"));
 
         assertTrue("click 监听必须守卫", js.contains("if (isCodegenUi(target)) return;"));
-        assertEquals("input / change / keydown 三个监听都要守卫",
-                3, occurrences(js, "if (isCodegenUi(ev.target)) return;"));
+        assertEquals("input / change / keydown / dragstart 四个监听都要守卫",
+                4, occurrences(js, "if (isCodegenUi(ev.target)) return;"));
         assertEquals("悬停高亮也要跳过框架 UI 且撤销待发的 hoverAction", 1,
                 occurrences(js, "if (isCodegenUi(el)) { hlCancelHoverAction(); return; }"));
     }
@@ -372,9 +372,15 @@ public class CodegenHasScopeContractTest {
         assertTrue("必须有 locator 回显 API", inject.contains("__CODEGEN_SET_LOCATOR__"));
         assertTrue("换元素时必须清理旧回显", inject.contains("hint.style.display = 'none'; hint.textContent = ''"));
         // 悬浮裁决 → 点击消费同一条结论：hover 与 click 必须用同一身份函数算出 hoverKey。
-        assertTrue("click 事件必须携带 hoverKey", inject.contains("hoverKey: hoverSelectorOf(target)"));
+        // 兼容两种实现：直接内联，或独立 try/catch 兜底后赋给局部变量（避免单个 facts 异常吞掉整次上报）。
+        assertTrue("click 事件必须携带 hoverKey（同一身份函数）",
+                inject.contains("hoverKey: hoverSelectorOf(target)")
+                        || (inject.contains("hk = hoverSelectorOf(target)") && inject.contains("hoverKey: hk")));
         assertTrue("悬浮上报的 selector 必须来自同一身份函数",
-                inject.contains("var sel = hoverSelectorOf(el)"));
+                inject.contains("var identity = stableIdentitySelOf(el);")
+                        && inject.contains("var sel = identity || hoverSelectorPathOf(el);"));
+        assertTrue("hover 必须标明是否为真·属性身份（决定能否直接当定位器展示）",
+                inject.contains("identity: !!identity"));
         // R5-01：hover 预览与 hover 录制拆通道——预览随 mouseover/scroll 刷新，
         // 动作只在元素上停留超过 dwell 后发一次，鼠标扫过页面不再产出一串 hover()。
         assertTrue("hoverAction 必须由停留计时器发出", inject.contains("var HL_HOVER_DWELL_MS = 600;"));
@@ -469,6 +475,47 @@ public class CodegenHasScopeContractTest {
                 inject.contains("var t = cssModuleStableToken(raw[i]);"));
         assertTrue("混合大小写+数字短 hash 必须识别",
                 inject.contains("[A-Z]/.test(h) && /[a-z]/.test(h) && /[0-9]/.test(h)"));
+    }
+
+    /**
+     * {@code IFRAME_OWNER_FN} 是随机串判据的第 3 份副本：注入侧、CDP 侧、父 frame 侧必须逐字同源，
+     * 否则同一 id 在一侧判「稳定」、另一侧判「随机」，同一元素得到两条不同定位器。
+     *
+     * <p>取值必须走反射：该常量是编译期常量，直接引用会被 javac 内联进测试 class 的常量池，
+     * 于是同一份 5.5KB 脚本在产物里出现三份（SpotBugs {@code HSC_HUGE_SHARED_STRING_CONSTANT}），
+     * 也让「只保留一份实现」的意图在字节码层面失真。
+     */
+    @Test
+    public void iframeOwnerFnStaysAlignedWithCore() throws Exception {
+        String core = LocatorCoreScript.cdp();
+        Field field = CodegenCdpNodeExtractor.class.getDeclaredField("IFRAME_OWNER_FN");
+        field.setAccessible(true);
+        String fn = (String) field.get(null);
+
+        // 高熵：≥12 位、≥3 数字、≥5 字母（旧副本是「≥8 位 + 大小写」）
+        assertTrue("高熵阈值必须与核心同口径", fn.contains("[A-Za-z0-9]{12,}"));
+        assertFalse("不得保留 8 位高熵阈值", fn.contains("[A-Za-z0-9]{8,}"));
+        assertTrue(core.contains("[A-Za-z0-9]{12,}"));
+
+        // Radix 夹心：尾随下划线可有可无
+        assertTrue("_R_ 不得强制尾随下划线", fn.contains("_R_[A-Za-z0-9]{4,}_?"));
+        assertTrue(core.contains("_R_[A-Za-z0-9]{4,}"));
+
+        // 稳定前缀/后缀：同一套正则（1~3 位框架序号 + UUID 无后缀 + 去前导分隔符）
+        String prefixRegex =
+                "var m = id.match(/^(.*?)(?:_R_[A-Za-z0-9]{4,}_|:r\\d+:|\\d{4,}-|-\\d{4,}|\\d{4,}$|[0-9a-f]{8,})/i);";
+        String suffixRegex =
+                "var m = id.match(/^(?:_R_[A-Za-z0-9]{4,}_?|:r\\d+:|\\d{4,}-?|-\\d{4,}-?|[0-9a-f]{8,}-?)(.*)$/i);";
+        String uuidGuard =
+                "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return '';";
+        for (String snippet : new String[]{prefixRegex, suffixRegex, uuidGuard, "replace(/^[-_]+/, '')"}) {
+            assertTrue("副本缺少与核心同源的片段: " + snippet, fn.contains(snippet));
+        }
+        for (String snippet : new String[]{prefixRegex, suffixRegex, uuidGuard,
+                "(?:el|ant|mat|mui|rc|downshift|ng-tns|react-select|headlessui)[-_][a-z0-9_-]*-",
+                "replace(/^[-_]+/, '')"}) {
+            assertTrue("核心缺少契约片段: " + snippet, core.contains(snippet));
+        }
     }
 
 }

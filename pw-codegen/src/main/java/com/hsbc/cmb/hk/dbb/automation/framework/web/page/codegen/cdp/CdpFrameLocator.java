@@ -93,6 +93,11 @@ public final class CdpFrameLocator {
     private volatile boolean documentPrimed;
     /** 缓存的 frame 树快照（导航 / iframe 增删会令其失效，见 {@link #invalidateTree}）。 */
     private volatile FrameTree cachedTree;
+    /**
+     * 最近一次选择器反查是否因「CDP/frame 基础设施失效」而失败（而非元素真的不存在）。
+     * 导航态下 CSS/XPath 全帧扫描必然打空且每次数百毫秒；调用方可据此直接走 pre-click facts。
+     */
+    private volatile boolean lastLookupInfraFailure;
 
     public CdpFrameLocator(CodegenCdpSession session) {
         this(Objects.requireNonNull(session, "session")::send);
@@ -101,6 +106,13 @@ public final class CdpFrameLocator {
     /** 测试 seam：直接注入 CDP 发送通道。 */
     CdpFrameLocator(CdpTransport transport) {
         this.transport = Objects.requireNonNull(transport, "transport");
+    }
+
+    /** 读取并清空「上次反查因导航态/CDP 失效而不可用」标记，避免跨拾取误用。 */
+    boolean consumeLastLookupInfraFailure() {
+        boolean failed = lastLookupInfraFailure;
+        lastLookupInfraFailure = false;
+        return failed;
     }
 
     /**
@@ -128,6 +140,7 @@ public final class CdpFrameLocator {
      * @return 命中的元素引用（含所属 frameId）；未命中或宿主链不可信返回 {@code null}
      */
     public ElementRef findBySelector(String cssSelector, List<String> shadowHosts) {
+        lastLookupInfraFailure = false;
         return findByAllFrames(cssSelector, shadowHosts, ElementIdentity.NONE);
     }
 
@@ -144,7 +157,9 @@ public final class CdpFrameLocator {
         }
         FrameTree t = tree();
         if (t == null || t.frameIds.isEmpty()) {
-            log.warn("[codegen][cdp] Page.getFrameTree returned no frame - CDP session unavailable, selector reverse lookup skipped");
+            lastLookupInfraFailure = true;
+            log.warn("[codegen][cdp] Page.getFrameTree returned no frame - CDP session unavailable, "
+                    + "selector reverse lookup skipped");
             return null;
         }
         ScanResult first = scanAllFrames(t, cssSelector, hosts, identity);
@@ -161,13 +176,21 @@ public final class CdpFrameLocator {
                             cssSelector, retry.hit().frameId());
                     return retry.hit();
                 }
+                if (!retry.degradedAll()) {
+                    // 帧树已恢复且探针可用 ⇒ 是真没命中，不能让调用方走导航快路径。
+                    return null;
+                }
+            } else {
+                lastLookupInfraFailure = true;
+                return null;
             }
         }
         int degradedFrames = first.degradedCount();
         if (degradedFrames == t.frameIds.size()) {
+            lastLookupInfraFailure = true;
             log.warn("[codegen][cdp] selector '{}' could not be probed in any of {} frame(s) - "
                             + "isolated world / CDP evaluation failed (page navigating / frame not ready / CDP session error); "
-                            + "no coordinate fallback, this pick will fail",
+                            + "skipping remaining selector scans for this pick",
                     cssSelector, t.frameIds.size());
         } else {
             log.debug("[codegen][cdp] selector '{}' matched no element in {} frame(s)", cssSelector, t.frameIds.size());
@@ -186,6 +209,7 @@ public final class CdpFrameLocator {
 
     public ElementRef findBySelector(String cssSelector, List<String> shadowHosts,
                                      List<Integer> framePath, ElementIdentity identity) {
+        lastLookupInfraFailure = false;
         if (cssSelector == null || cssSelector.isBlank()) return null;
         List<String> hosts = shadowHosts == null ? List.of() : shadowHosts;
         for (String host : hosts) {

@@ -91,7 +91,9 @@ public final class MultiPageCodegen {
         DRAG,
         /** 跨页切换：{@code from.waitForNewPage(() -> from.trigger.action)}。 */
         PAGE_SWITCH,
-        /** 同标签页导航提示：不切页、不等待，仅注释「已导航到 X 页」（如需要可加 waitForLoadState）。 */
+        /** 手动关闭新标签页：生成 {@code newPageN.close()}，用 waitForNewPage 返回的 raw Page，无全局状态竞态。 */
+        PAGE_CLOSE,
+        /** 同标签页导航：不切页，但等待目标页 load 完成后再执行下一步（避免新页未就绪就操作）。 */
         NAVIGATION
     }
 
@@ -116,6 +118,13 @@ public final class MultiPageCodegen {
         public final CodegenTarget toTarget;
         /** NAVIGATION：提示注释（同标签页 URL 跳转说明）。 */
         public final String note;
+        /** NAVIGATION：目标页（生成 waitForPageFullyLoaded 的调用对象；{@link #review} 时为 null）。 */
+        public final CodegenTarget navigationTarget;
+        /**
+         * 标签页身份（Playwright {@code Page} 对象）。同 URL 多标签共用同一 {@link CodegenTarget}，
+         * 用此字段把 PAGE_CLOSE 精确匹配到打开它的 PAGE_SWITCH，避免关错页。
+         */
+        public final com.microsoft.playwright.Page pageIdentity;
         /**
          * 同一触发动作上捆绑的额外监听（DIALOG / DOWNLOAD），仅 ELEMENT 使用。
          *
@@ -134,6 +143,20 @@ public final class MultiPageCodegen {
         private SessionAction(ActionKind kind, CodegenTarget target, String fieldName, String action,
                               String todo, String frameSelector, String framePath, boolean accept,
                               CodegenTarget toTarget, String note) {
+            this(kind, target, fieldName, action, todo, frameSelector, framePath, accept, toTarget, note, null);
+        }
+
+        private SessionAction(ActionKind kind, CodegenTarget target, String fieldName, String action,
+                              String todo, String frameSelector, String framePath, boolean accept,
+                              CodegenTarget toTarget, String note, CodegenTarget navigationTarget) {
+            this(kind, target, fieldName, action, todo, frameSelector, framePath, accept, toTarget,
+                    note, navigationTarget, null);
+        }
+
+        private SessionAction(ActionKind kind, CodegenTarget target, String fieldName, String action,
+                              String todo, String frameSelector, String framePath, boolean accept,
+                              CodegenTarget toTarget, String note, CodegenTarget navigationTarget,
+                              com.microsoft.playwright.Page pageIdentity) {
             this.kind = kind;
             this.target = target;
             this.fieldName = fieldName;
@@ -144,6 +167,8 @@ public final class MultiPageCodegen {
             this.accept = accept;
             this.toTarget = toTarget;
             this.note = note;
+            this.navigationTarget = navigationTarget;
+            this.pageIdentity = pageIdentity;
         }
 
         public static SessionAction element(CodegenTarget target, String fieldName, String action, String todo) {
@@ -208,16 +233,34 @@ public final class MultiPageCodegen {
 
         public static SessionAction pageSwitch(CodegenTarget from, String triggerField, String triggerAction,
                                                CodegenTarget toTarget) {
-            return new SessionAction(ActionKind.PAGE_SWITCH, from, triggerField, triggerAction, null, null, null,
-                    false, toTarget, null);
+            return pageSwitch(from, triggerField, triggerAction, toTarget, null);
         }
 
-        /** 同标签页导航提示：在步骤体插入「已导航」注释，不生成任何等待 / 切页代码。 */
+        /** 携带新标签页身份的切页：pageIdentity 用于同 URL 多标签时精确匹配后续关页。 */
+        public static SessionAction pageSwitch(CodegenTarget from, String triggerField, String triggerAction,
+                                               CodegenTarget toTarget,
+                                               com.microsoft.playwright.Page newPageIdentity) {
+            return new SessionAction(ActionKind.PAGE_SWITCH, from, triggerField, triggerAction, null, null, null,
+                    false, toTarget, null, null, newPageIdentity);
+        }
+
+        /** 手动关闭新标签页：target = 被关闭页；pageIdentity 精确指向该标签（同 URL 多标签不混淆）。 */
+        public static SessionAction pageClose(CodegenTarget closed) {
+            return pageClose(closed, null);
+        }
+
+        public static SessionAction pageClose(CodegenTarget closed,
+                                              com.microsoft.playwright.Page closedPageIdentity) {
+            return new SessionAction(ActionKind.PAGE_CLOSE, closed, null, "close", null,
+                    null, null, false, null, null, null, closedPageIdentity);
+        }
+
+        /** 同标签页导航：插入「已导航」注释，并等待目标页 load 完成，避免下一步在新页就绪前执行。 */
         public static SessionAction navigation(CodegenTarget from, CodegenTarget to) {
             String note = "[INFO] same-tab navigation: now on " + to.pageClassName
-                    + " (was " + from.pageClassName + " on the same tab); the page object is re-fetched below - "
-                    + "add waitForLoadState(...) here if the new page needs to settle before the next action";
-            return new SessionAction(ActionKind.NAVIGATION, null, null, null, null, null, null, false, null, note);
+                    + " (was " + from.pageClassName + " on the same tab) - waited for the new page to load";
+            return new SessionAction(ActionKind.NAVIGATION, null, null, null, null, null, null,
+                    false, null, note, to);
         }
 
         /** 无归属的页面级事件：留一条 REVIEW 注释，绝不回退到任意 target（P1-05）。 */

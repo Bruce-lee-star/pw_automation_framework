@@ -219,7 +219,10 @@
             // 「自身无稳定属性、但内部有唯一语义锚点」的按钮/容器生成 :has() 短形式，
             // 只能退化成按 div 序号拼的长结构链（modal footer 这类 `button` 直接子级页面必成死链）。
             // 深度 3 / 最多 6 个与祖先侧口径一致，节点访问上限 200 保证成本可控。
-            childAnchors: descendantAnchorsOf(el, 3, 6)
+            childAnchors: descendantAnchorsOf(el, 3, 6),
+            // 关系事实：父级/子级/兄弟的唯一属性或组合属性由 Java 侧计数裁决（不做值白名单）。
+            children: childFactsOf(el, 8),
+            siblings: siblingFactsOf(el)
         };
     }
 
@@ -238,6 +241,145 @@
      * 是白付多轮 DOM 遍历。
      */
     
+    // ------------------------------------------------------------------
+    // 录制拾取快照（模块级：click/contextmenu/input/change/keydown/drag/hover 共用同一份缓存）
+    // ------------------------------------------------------------------
+    var __codegenLastInfoEl = null, __codegenLastInfo = null, __codegenLastInfoKey = '';
+
+    /**
+     * 事件入口：丢弃上一事件的「选择器 → 命中数」缓存。
+     *
+     * <p>缓存只在单个事件内有效：事件之间页面可能已经变化（面板展开、列表插入、状态 class 切换），
+     * 复用上一事件的命中数会让唯一性判定把「现在已经多命中」的选择器当成唯一。
+     * 此前只有 click/dblclick/input/change 清缓存，contextmenu/keydown/drag/hover 会读到过期计数。
+     */
+    function beginPick() {
+        try { __CODEGEN_CLEAR_COUNT_CACHE__(); } catch (e) { }
+    }
+
+    /**
+     * 结构性指纹：只取「会改变定位器身份」的廉价属性 + 父级子节点数。
+     *
+     * <p>同一输入框连续键入（每个按键一次 input）指纹不变 ⇒ 命中缓存，省掉整轮 DOM 遍历；
+     * 页面切换了 class/type/aria 状态、或父级增删了兄弟节点 ⇒ 指纹变化 ⇒ 重新采事实。
+     * 旧实现无条件复用快照，只刷新 value/checked/selected/disabled：密码框被「显示密码」改成
+     * {@code type=text} 之后继续输入，产物仍写着 {@code input[type="password"]}，回放直接 0 命中。
+     */
+    function structureFingerprint(el) {
+        try {
+            var keys = ['id', 'class', 'type', 'name', 'role', 'aria-expanded', 'aria-hidden', 'disabled'];
+            var parts = [];
+            for (var i = 0; i < keys.length; i++) {
+                parts.push((el.getAttribute && el.getAttribute(keys[i])) || '');
+            }
+            // 兄弟节点数量变化 ⇒ nth-of-type 路径可能已漂移。
+            parts.push(el.parentElement ? String(el.parentElement.children.length) : '');
+            return parts.join('\u0001');
+        } catch (e) { return ''; }
+    }
+
+    /**
+     * 附上「这是一组元素」的提示（{@code {selector, count, index}}）。
+     *
+     * <p><b>为什么点击快照必须带它</b>：语言/选项卡/菜单项这类点击会立即导航，拾取回查时旧 DOM
+     * 已销毁，只剩这份点击瞬间的快照可用。缺了组提示，Java 侧只能给每个选项硬凑单元素选择器
+     * （现场：3 个 {@code li[role=option]} 被写成 {@code li:has(span[lang="zh-cn"])}，
+     * 而同前缀的 {@code button[id^="dropdown-list-"]} 又各自成立）——
+     * 正确产物是「整组定位器 + get(下标)」。
+     *
+     * <p>非集合项时 listHintOf 只做一次 role 判定即返回，成本可忽略。
+     */
+    function attachListHint(info, node) {
+        if (!info || info.list) return;
+        try {
+            var lh = listHintOf(node);
+            if (lh) info.list = lh;
+        } catch (ignoreList) { /* 成组提示失败不影响单元素拾取 */ }
+    }
+
+    /** 单个元素的拾取快照（同一元素、同一结构 ⇒ 复用，见 {@link structureFingerprint}）。 */
+    function infoOf(node) {
+        try {
+            var picked = pickTarget(node);
+            var key = structureFingerprint(picked);
+            if (node === __codegenLastInfoEl && __codegenLastInfo && key === __codegenLastInfoKey) {
+                var cached = __codegenLastInfo;
+                cached.value = (typeof picked.value === 'string') ? picked.value : '';
+                cached.checked = checkedStateOf(picked);
+                cached.selected = !!(picked.selected);
+                cached.disabled = !!(picked.disabled);
+                // 组提示依赖容器内的成员集合，两次事件之间可能变化（选项增删）；重算一次，
+                // 否则同组的 get(n) 会指向已不存在/已挪位的项。
+                cached.list = null;
+                attachListHint(cached, picked);
+                return cached;
+            }
+            // 结构已变（或换了元素）：旧快照整体作废，连指针一起清掉，避免下次指纹相同却拿到旧对象。
+            __codegenLastInfoEl = null;
+            __codegenLastInfo = null;
+            var info = factsOf(picked);
+            if (info) {
+                info.selected = !!(picked.selected);
+                info.disabled = !!(picked.disabled);
+                attachListHint(info, picked);
+                __codegenLastInfoEl = node;
+                __codegenLastInfo = info;
+                __codegenLastInfoKey = key;
+            }
+            return info;
+        } catch (e) { return null; }
+    }
+
+    /**
+     * 元素所属 frame 的稳定路径：从内到外每层 iframe 在其父文档中的序号（outer→inner）。
+     * 例：[2, 0] = 「顶层文档第 3 个 iframe」里的「第 1 个 iframe」。
+     * 与 Java 侧 Page.getFrameTree 的 childFrames 文档顺序一致，可据此映射到 CDP frameId，从而只探命中帧、
+     * 省掉全 frame 扫描（iframe 多时显著降低每拾取 CDP 往返）。
+     * 跨源 iframe 内 frameElement 为 null（安全限制）⇒ 返回 null，Java 侧回退全帧扫描（保持跨源正确）；
+     * 顶层文档返回 []（空路径 = 主 frame）。
+     */
+    function framePathOf() {
+        try {
+            var path = [];
+            var w = window;
+            while (w && w !== w.top) {
+                var fe = w.frameElement;            // 父文档里的 <iframe>（跨源父时为 null）
+                if (!fe) return null;
+                var doc = fe.ownerDocument;
+                if (!doc || !doc.querySelectorAll) return null;
+                // iframe 与旧式 frameset 的 frame 同属「子浏览上下文」，序号映射到 CDP frameId 时
+                // 由 Page.getFrameTree 的 childFrames 文档顺序对齐——只数 iframe 会漏 frame。
+                var iframes = doc.querySelectorAll('iframe, frame');
+                var idx = -1;
+                for (var i = 0; i < iframes.length; i++) {
+                    if (iframes[i] === fe) { idx = i; break; }
+                }
+                if (idx < 0) return null;
+                path.unshift(idx);                  // 外层在前
+                w = w.parent;
+            }
+            return path;
+        } catch (e) { return null; }
+    }
+
+    /**
+     * 事件归属 URL：优先取顶层文档的 location.href（元素归属按主页面 path 分组，
+     * 与框架 PageUrl 口径一致）。
+     * P1-15：跨域 iframe 既读不到 window.top.location，也不应回退到自身 href——
+     * 那会把元素按 iframe 内容的 URL 归键（挂到与页面无关的类）。回退空串让 Java 侧
+     * 用 page.url()（被测主页面 URL）兜底，framePath 仍保留元素在 iframe 内的定位链。
+     */
+    function eventUrlOf() {
+        try {
+            if (window.top && window.top.location && window.top.location.href) {
+                return window.top.location.href;
+            }
+        } catch (e) { /* 跨域 iframe：fall through */ }
+        // 同源 iframe 里 top 可读但就是自己时，也优先用 top.href（=自身，等价于旧行为）。
+        // 跨域时返回空串，交由 Java 侧 page.url() 兜底，避免 iframe 自身 URL 污染归属。
+        return '';
+    }
+
     window.__CODEGEN__ = {
         /** 富事实：self + 父级链；Java 侧 CodegenScorer 据此打分/唯一性/嵌套。 */
         getInfo: function (el) {
@@ -251,81 +393,8 @@
             start: function () {
                 if (window.__CODEGEN_RECORDER_STARTED__) return;
                 window.__CODEGEN_RECORDER_STARTED__ = true;
-                // 只取元素自身事实（factsOf）；不要用 getInfo —— 它还会额外算 6 层祖先链，
-                // 而录制只需要 self，白白让每次 click/input 多做一遍 DOM 遍历（大页面上表现为输入卡顿）。
-                // 同元素缓存：一个输入框连续输入（每个按键一次 input 事件）时，元素的静态结构
-                // （cssSelector / role / name / id …）不变；缓存的是这层结构快照，省掉每个按键一整轮 DOM 遍历。
-                // 2026-11-21 修复 P0-1：value 之外，checked / selected / disabled 也是可变状态，
-                // 必须从 pickTarget(node) 回读——label 转发 click 时 node 是 label、真实控件是 pickTarget(node)，
-                // 直接读 node.checked 会把状态永远读成 false，第二次 toggle 仍生成 check()。
-                var _lastInfoEl = null, _lastInfo = null;
-                function infoOf(node) {
-                    try {
-                        var picked = pickTarget(node);
-                        if (node === _lastInfoEl && _lastInfo) {
-                            _lastInfo.value = (typeof picked.value === 'string') ? picked.value : '';
-                            _lastInfo.checked = checkedStateOf(picked);
-                            _lastInfo.selected = !!(picked.selected);
-                            _lastInfo.disabled = !!(picked.disabled);
-                            return _lastInfo;
-                        }
-                        var info = factsOf(picked);
-                        if (info) {
-                            info.selected = !!(picked.selected);
-                            info.disabled = !!(picked.disabled);
-                            _lastInfoEl = node; _lastInfo = info;
-                        }
-                        return info;
-                    } catch (e) { return null; }
-                }
-                /**
-                 * 元素所属 frame 的稳定路径：从内到外每层 iframe 在其父文档中的序号（outer→inner）。
-                 * 例：[2, 0] = 「顶层文档第 3 个 iframe」里的「第 1 个 iframe」。
-                 * 与 Java 侧 Page.getFrameTree 的 childFrames 文档顺序一致，可据此映射到 CDP frameId，从而只探命中帧、
-                 * 省掉全 frame 扫描（iframe 多时显著降低每拾取 CDP 往返）。
-                 * 跨源 iframe 内 frameElement 为 null（安全限制）⇒ 返回 null，Java 侧回退全帧扫描（保持跨源正确）；
-                 * 顶层文档返回 []（空路径 = 主 frame）。
-                 */
-                function framePathOf() {
-                    try {
-                        var path = [];
-                        var w = window;
-                        while (w && w !== w.top) {
-                            var fe = w.frameElement;            // 父文档里的 <iframe>（跨源父时为 null）
-                            if (!fe) return null;
-                            var doc = fe.ownerDocument;
-                            if (!doc || !doc.querySelectorAll) return null;
-                            // iframe 与旧式 frameset 的 frame 同属「子浏览上下文」，序号映射到 CDP frameId 时
-                            // 由 Page.getFrameTree 的 childFrames 文档顺序对齐——只数 iframe 会漏 frame。
-                            var iframes = doc.querySelectorAll('iframe, frame');
-                            var idx = -1;
-                            for (var i = 0; i < iframes.length; i++) {
-                                if (iframes[i] === fe) { idx = i; break; }
-                            }
-                            if (idx < 0) return null;
-                            path.unshift(idx);                  // 外层在前
-                            w = w.parent;
-                        }
-                        return path;
-                    } catch (e) { return null; }
-                }
-                /**
-                 * 事件归属 URL：优先取顶层文档的 location.href（元素归属按主页面 path 分组，
-                 * 与框架 PageUrl 口径一致）。
-                 * P1-15：跨域 iframe 既读不到 window.top.location，也不应回退到自身 href——
-                 * 那会把元素按 iframe 内容的 URL 归键（挂到与页面无关的类）。回退空串让 Java 侧
-                 * 用 page.url()（被测主页面 URL）兜底，framePath 仍保留元素在 iframe 内的定位链。
-                 */
-                function eventUrlOf() {
-                    try {
-                        if (window.top && window.top.location && window.top.location.href) {
-                            return window.top.location.href;
-                        }
-                    } catch (e) { /* 跨域 iframe：fall through */ }
-                    // 同源 iframe 里 top 可读但就是自己时，也优先用 top.href（=自身，等价于旧行为）。
-                    // 跨域时返回空串，交由 Java 侧 page.url() 兜底，避免 iframe 自身 URL 污染归属。
-                    return '';
-                }
+                // 拾取快照（infoOf / beginPick）、framePathOf、eventUrlOf 均为模块级实现：
+                // hover 结算（setTimeout 回调）在 start() 之外，若定义在这里会静默取不到。
                 // 注意：这里绝不 preventDefault / stopPropagation —— 拾取必须与页面交互共存
                 // （早先版本用 CDP Overlay.setInspectMode 拦截鼠标，导致「一进拾取页面就点不动」）。
                 // 注册在 window 捕获层而非 document：跨域官网弹窗（如 business.hsbc.com.hk 的
@@ -365,21 +434,33 @@
                         if (target && (target.tagName === 'SELECT'
                                 || (target.closest && target.closest('select')))) return;
                         // 诊断计数：Java 侧事件泵据此区分「DOM 事件没进来」与「事件进来了但 binding 没派发」。
+                        // 必须在 __codegenEvent 之前自增：桥本身不可达时 DOM +1 / bridge +0 正是要诊断的信号。
                         window.__CODEGEN_CLICK_COUNT__ = (window.__CODEGEN_CLICK_COUNT__ || 0) + 1;
                         // N-09：本次点击的 pickTarget/infoOf 共用一份选择器计数缓存，避免数百次全文档查询。
-                        try { __CODEGEN_CLEAR_COUNT_CACHE__(); } catch (e) { }
+                        beginPick();
                         var resolved = null;
                         try { resolved = pickTarget(target); } catch (ignore) { resolved = null; }
+                        // 每个诊断字段独立兜底：任一 facts 计算抛异常都不能吞掉整次 click 上报。
+                        // 旧版把 framePathOf()/hoverSelectorOf()/eventUrlOf()/infoOf() 直接内联在对象字面量里，
+                        // 其中一个抛错 ⇒ __codegenEvent 根本没调用 ⇒ DOM 计数 +1 但 bridge +0，面板步骤缺失。
                         // 只上报「事件目标 + 其事实（选择器 / XPath / frame 路径）」：拾取按选择器逐 frame 求值，
                         // 绝不带坐标——坐标随滚动/重排漂移，且对跨源 iframe 必然打空。
                         // hoverKey：与悬浮预览同一身份标识（轻量 nth 路径），Java 据此消费悬浮已裁决的定位器，
                         // 保证 tooltip 显示的与点击落库的逐字一致（page.pause 语义）。
                         // url：点击捕获阶段的 location.href——导航型元素（如 Cancel/Back）点击后立即跳页，
                         // 异步拾取时 page.url() 已是新页面；必须用这份「点击那一刻」的 URL 归属元素到正确的 Page。
+                        var fp = [];
+                        try { fp = framePathOf(); } catch (ignore) { fp = []; }
+                        var hk = null;
+                        try { hk = hoverSelectorOf(target); } catch (ignore) { hk = null; }
+                        var eu = null;
+                        try { eu = eventUrlOf(); } catch (ignore) { eu = null; }
+                        var inf = null;
+                        try { inf = infoOf(target); } catch (ignore) { inf = null; }
                         window.__codegenEvent({ type: 'click', tag: target && target.tagName,
-                            framePath: framePathOf(), hoverKey: hoverSelectorOf(target),
-                            url: eventUrlOf(), ts: Date.now(),   // R7-03：点击→__onPicked 时延埋点
-                            info: infoOf(target) });
+                            framePath: fp, hoverKey: hk,
+                            url: eu, ts: Date.now(),   // R7-03：点击→__onPicked 时延埋点
+                            info: inf });
                         // 登记「即将到来的合成 click」：点包裹式 label（或其内部任意文本/svg）且归一到的控件是
                         // radio/checkbox 时，浏览器随后会向该控件补发一次 click，必须抑制掉（否则两条定位）。
                         // 直接点控件本身不会触发转发，故不做登记——避免把用户随后的真实点击误吞。
@@ -393,6 +474,7 @@
                     try {
                         var target = ev.target;
                         if (isCodegenUi(target)) return;
+                        beginPick();
                         window.__CODEGEN_CLICK_COUNT__ = (window.__CODEGEN_CLICK_COUNT__ || 0) + 1;
                         window.__codegenEvent({ type: 'contextmenu', tag: target && target.tagName,
                             framePath: framePathOf(), url: eventUrlOf(),
@@ -406,7 +488,7 @@
                     try {
                         var target = ev.target;
                         if (isCodegenUi(target)) return;
-                        try { __CODEGEN_CLEAR_COUNT_CACHE__(); } catch (e) { }
+                        beginPick();
                         window.__CODEGEN_CLICK_COUNT__ = (window.__CODEGEN_CLICK_COUNT__ || 0) + 1;
                         window.__codegenEvent({ type: 'dblclick', tag: target && target.tagName,
                             framePath: framePathOf(), url: eventUrlOf(),
@@ -416,7 +498,7 @@
                 window.addEventListener('input', function (ev) {
                     try {
                         if (isCodegenUi(ev.target)) return;   // 框架自绘 UI 不录制
-                        try { __CODEGEN_CLEAR_COUNT_CACHE__(); } catch (e) { }
+                        beginPick();
                         var el = ev.target;
                         // 语义控件不走通用 fill：checkbox/radio 由 click 带 checked 表达，select 由 change
                         // 带语义值表达，color/range 不生成误导性的 fill，file 由 change 的 file 语义表达。
@@ -442,7 +524,7 @@
                 window.addEventListener('change', function (ev) {
                     try {
                         if (isCodegenUi(ev.target)) return;   // 框架自绘 UI 不录制
-                        try { __CODEGEN_CLEAR_COUNT_CACHE__(); } catch (e) { }
+                        beginPick();
                         var el = ev.target;
                         var kind = (el && el.type ? String(el.type).toLowerCase() : '');
                         if (kind === 'checkbox' || kind === 'radio' || kind === 'color' || kind === 'range') return;
@@ -482,6 +564,7 @@
                 window.addEventListener('keydown', function (ev) {
                     try {
                         if (isCodegenUi(ev.target)) return;   // 控制条内的按键不录制
+                        beginPick();
                         var key = RECORDED_KEYS[ev.key] ? ev.key : null;
                         // 数字 / 符号 / 单字母 / 空格：在输入框里由 input 承载，避免重复；
                         // 在按钮 / 容器等非输入元素上按下才是独立按键动作（P1-16 + P1-11）。
@@ -533,9 +616,15 @@
                 }, true);
 
                 // C03 拖拽：dragstart 记源元素，drop 上报源+目标（关联成一条）。
+                // 只在 dragstart 清计数缓存：drop 与 dragstart 属同一次拖拽，两处各清一次会让
+                // __dragSource 的命中数与 drop 目标口径不一致（源元素快照可能已经变脏）。
                 var __dragSource = null;
                 window.addEventListener('dragstart', function (ev) {
-                    try { if (!isCodegenUi(ev.target)) __dragSource = infoOf(ev.target); } catch (e) {}
+                    try {
+                        if (isCodegenUi(ev.target)) return;
+                        beginPick();
+                        __dragSource = infoOf(ev.target);
+                    } catch (e) {}
                 }, true);
                 window.addEventListener('drop', function (ev) {
                     try {
@@ -616,7 +705,7 @@
         // 第二行：Java 侧回显的「真实 locator」（对标 page.pause 悬浮 tooltip）。
         var hint = document.createElement('span');
         hint.id = '__codegen_locator_hint__';
-        hint.style.cssText = 'position:absolute;left:0;top:2px;background:rgba(17,24,39,.94);color:#a7f3d0;'
+        hint.style.cssText = 'position:absolute;left:0;top:22px;background:rgba(17,24,39,.94);color:#a7f3d0;'
             + 'font:11px/16px ui-monospace,Consolas,monospace;padding:2px 6px;border-radius:3px;'
             + 'white-space:pre;max-width:520px;overflow:hidden;text-overflow:ellipsis;display:none;';
         d.appendChild(hint);
@@ -639,13 +728,37 @@
     }
 
     /**
-     * hover 预览用的轻量元素标识：从 document root 到目标的 `tag:nth-of-type(k) > …` 路径。
+     * hover 预览 / 点击对齐用的元素身份：稳定且唯一的 {@code #id} / {@code [name]} 优先，
+     * 否则退到轻量结构路径（{@link hoverSelectorPathOf}）。
      *
-     * <p>只遍历祖先链与同级前驱（O(深度×兄弟数)），不遍历后代、不算 cssSel/absXPath——
-     * 与 hlLabelOf 同一约束：mouseover 高频重入时不能把主线程打满。真正的 locator 由 Java 侧
-     * 唯一算法源（CodegenScorer）算出后经 __CODEGEN_SET_LOCATOR__ 回显，此处只负责「指认元素」。
+     * <p>这条字符串是 <b>hover verdict 与点击的对齐键</b>（两侧同一函数），必须稳定：同一元素
+     * 两次算出不同身份，点击就取不到悬浮已裁决的定位器。
      */
     function hoverSelectorOf(el) {
+        var identity = stableIdentitySelOf(el);
+        return identity || hoverSelectorPathOf(el);
+    }
+
+    /**
+     * 纯结构路径：{@code html > body > div:nth-of-type(7) > … > input}。
+     *
+     * <p>只遍历祖先链与同级兄弟（O(深度×兄弟数)），不遍历后代、不算 cssSel/absXPath——
+     * 与 hlLabelOf 同一约束：mouseover 高频重入时不能把主线程打满。
+     *
+     * <p><b>只作内部身份键，绝不回显给用户</b>：它不含任何属性、不是定位结论，展示出来必然被误读成
+     * locator（用户反馈的"为什么一个属性都没有"）。披露给用户的只能是 Java 侧裁决出的最终定位器，
+     * 或 {@link stableIdentitySelOf} 给出的真·属性选择器。
+     *
+     * <p><b>序号必须是「同标签」序号</b>：{@code :nth-of-type} 数的是 tag 相同的兄弟。历史上这里用
+     * 全体元素兄弟序号，于是 {@code html} 下的 {@code head} 占掉 1，生成了
+     * {@code body:nth-of-type(2)}——该选择器恒 0 命中（body 的 nth-of-type 永远是 1），
+     * 而这条路径随后要被 {@code elementBySelector} 解析（hover 细定位）：解析失败 ⇒ 预览永远停在
+     * 粗路径、点击永远对不上悬浮裁决。
+     *
+     * <p>同标签兄弟唯一时不写序号（{@code html} / {@code head} / {@code body} 与独占层），
+     * 既短又不引入会漂移的噪声数字。
+     */
+    function hoverSelectorPathOf(el) {
         try {
             var parts = [], n = el;
             while (n && n.nodeType === 1) {
@@ -654,13 +767,58 @@
                 if (!parent) break;   // shadow root 边界：宿主链由 Java 侧按 framePath/shadowHosts 处理
                 var tag = (n.tagName || '').toLowerCase();
                 if (!tag) return '';
-                var idx = 1, s = n;
-                while (s.previousElementSibling) { idx++; s = s.previousElementSibling; }
-                parts.unshift(tag + ':nth-of-type(' + idx + ')');
+                var k = 0, total = 0, s = parent.firstElementChild;
+                while (s) {
+                    if ((s.tagName || '').toLowerCase() === tag) {
+                        total++;
+                        if (s === n) k = total;
+                    }
+                    s = s.nextElementSibling;
+                }
+                parts.unshift(total > 1 ? tag + ':nth-of-type(' + k + ')' : tag);
                 n = parent;
             }
             return parts.join(' > ');
         } catch (e) { return ''; }
+    }
+
+    /**
+     * 目标自身的「稳定且唯一」身份选择器：{@code #id} → {@code [name="…"]}；不可用返回空串。
+     *
+     * <p>只做两次 `querySelectorAll` 与几个属性读取，成本远低于上溯祖先链，适合 mouseover 高频路径。
+     * <b>必须校验唯一</b>：返回值既是 hover 预览的文本，又是 Java 侧 `elementBySelector` 的解析输入，
+     * 命中多个会解析到「第一个同名元素」（典型：移动端/桌面端两套表单副本）。
+     *
+     * <p>动态 id（{@code :r1:} / {@code mat-input-3} / {@code el0}）与超长值一律不用——
+     * 它们每次渲染都可能变，写进身份键会让点击取不到悬浮裁决。
+     */
+    function stableIdentitySelOf(el) {
+        try {
+            if (!el || el.nodeType !== 1) return '';
+            var id = el.id;
+            if (id && id.length <= 60 && !isDynamicId(id)) {
+                var byId = '#' + (window.CSS ? CSS.escape(id) : id);
+                if (singletonMatch(byId, el)) return byId;
+            }
+            var nm = el.getAttribute && el.getAttribute('name');
+            if (nm) {
+                nm = String(nm).trim();
+                // 值里出现引号/反斜杠需要 CSS 转义，为免拼接出畸形选择器，这类值直接跳过。
+                if (nm && nm.length <= 60 && !/["\\]/.test(nm)) {
+                    var byName = '[name="' + nm + '"]';
+                    if (singletonMatch(byName, el)) return byName;
+                }
+            }
+            return '';
+        } catch (e) { return ''; }
+    }
+
+    /** 选择器在全文档内是否恰好命中 {@code el} 本身。 */
+    function singletonMatch(sel, el) {
+        try {
+            var all = document.querySelectorAll(sel);
+            return all.length === 1 && all[0] === el;
+        } catch (e) { return false; }
     }
 
     var hlCurrent = null;   // 当前已高亮的元素：同一元素重入 mouseover 直接跳过
@@ -707,6 +865,8 @@
             lastHoverActionAt = Date.now();
             hlArmedEl = null;
             try {
+                // 停留计时器与上一次 DOM 事件隔着 600ms 以上，期间的页面变化会让旧计数失效。
+                beginPick();
                 window.__codegenEvent({ type: 'hoverAction', tag: el.tagName,
                     framePath: framePathOf(), url: eventUrlOf(), info: infoOf(el) });
             } catch (e) { }
@@ -725,15 +885,25 @@
             var box = document.getElementById(HL_ID);
             if (box) {
                 var oldHint = box.querySelector('#__codegen_locator_hint__');
-                if (oldHint) { oldHint.removeAttribute('data-locator'); oldHint.textContent = ''; oldHint.style.display = 'none'; }
+                if (oldHint) {
+                    oldHint.removeAttribute('data-locator');
+                    oldHint.removeAttribute('data-pending');
+                    oldHint.style.opacity = '1';
+                    oldHint.textContent = '';
+                    oldHint.style.display = 'none';
+                }
             }
         } catch (e) { }
         try { hlShow(el); } catch (e) { }
         // hover 预览（对标 page.pause 的「悬浮即显示代码」）：只发轻量元素标识，
         // 由 Java 侧唯一算法源算 locator 后回显。同元素守卫 + rAF 合并保证只在「换元素」时发一次。
+        // identity 标记「这条 selector 是真·属性选择器（稳定且唯一）」：只有它可以直接当定位器展示；
+        // 纯结构路径只做内部对齐键，Java 侧据此决定要不要立刻回显（否则用户会把结构路径当成产物）。
         try {
-            var sel = hoverSelectorOf(el);
-            if (sel) window.__codegenEvent({ type: 'hover', selector: sel, framePath: framePathOf() });
+            var identity = stableIdentitySelOf(el);
+            var sel = identity || hoverSelectorPathOf(el);
+            if (sel) window.__codegenEvent({ type: 'hover', selector: sel,
+                identity: !!identity, framePath: framePathOf() });
         } catch (e) { }
         // hoverAction 只由 hlArmHoverAction 的停留计时器发出，hlFlush 绝不发动作事件。
     }
@@ -775,15 +945,47 @@
         d.style.top = r.top + 'px';
         d.style.width = r.width + 'px';
         d.style.height = r.height + 'px';
-        d.firstChild.textContent = hlLabelOf(el);
+        var label = d.firstElementChild;
+        if (label) label.textContent = hlLabelOf(el);
         // 恢复缓存的 locator 回显：Java 回显可能先于 hlShow 到达（异步竞态），
         // 此时 hint 已写入 data-locator 但 display 未变；这里按缓存恢复，避免 tooltip 丢失。
         var hint = d.querySelector('#__codegen_locator_hint__');
         if (hint) {
             var cached = hint.getAttribute('data-locator') || '';
-            if (cached) { hint.textContent = cached; hint.title = cached; hint.style.display = 'block'; }
-            else { hint.style.display = 'none'; hint.textContent = ''; }
+            if (cached) {
+                hint.textContent = cached;
+                hint.title = cached;
+                hint.style.display = 'block';
+                hint.style.opacity = hint.getAttribute('data-pending') === '1' ? '0.6' : '1';
+            } else { hint.style.display = 'none'; hint.textContent = ''; }
         }
+        hlPlaceTips(label, hint, r);
+    }
+
+    /** 提示条两行的高度（含内边距的最小占位，用于判断能否塞进元素下方）。 */
+    var HL_TIP_LABEL_H = 19;
+    var HL_TIP_HINT_H = 21;
+
+    /**
+     * 把标签行与 locator 行摆到元素<b>框外</b>。
+     *
+     * <p>旧实现把 locator 行放在 {@code left:0;top:2px}——相对高亮框就是元素内部，直接盖住目标
+     * 输入框的文字、按钮的文案；拾取时看不到自己要点的内容，也容易误以为「元素被遮挡点不到」。
+     * 现在两行都移到框外：优先元素下方（表单里元素上方通常是别的字段与标签），
+     * 下方空间不足再整体翻到上方；两行相对顺序保持不变（标签在上、locator 在下）。
+     */
+    function hlPlaceTips(label, hint, r) {
+        try {
+            var vh = window.innerHeight
+                || (document.documentElement && document.documentElement.clientHeight) || 0;
+            var need = HL_TIP_LABEL_H + HL_TIP_HINT_H + 4;
+            var below = (vh - r.bottom) >= need || r.top < need;
+            var labelTop = below ? (r.height + 2) : -(HL_TIP_LABEL_H + 2);
+            var hintTop = below ? (r.height + 2 + HL_TIP_LABEL_H)
+                : -(HL_TIP_LABEL_H + HL_TIP_HINT_H + 2);
+            if (label) label.style.top = labelTop + 'px';
+            if (hint) hint.style.top = hintTop + 'px';
+        } catch (e) { }
     }
 
     function hlOnOver(ev) {
@@ -878,7 +1080,7 @@
      * <p>文本由 Java 侧唯一算法源（CodegenScorer + role 引擎复核）生成，因此这里显示的就是
      * 点击会落库、回放会使用的同一条定位器，而不是 JS 侧另算一套近似值。
      */
-    window.__CODEGEN_SET_LOCATOR__ = function (text, note) {
+    window.__CODEGEN_SET_LOCATOR__ = function (text, note, pending) {
         try {
             var d = hlBox();   // 确保高亮框已创建（回显可能先于第一次 hlShow 到达）
             var hint = d.querySelector('#__codegen_locator_hint__');
@@ -887,15 +1089,20 @@
             // 缓存到 hint 上：回显到达时高亮框可能暂未显示（异步竞态），
             // 由 hlShow 在下次显示时恢复，避免"Java 算了但 tooltip 没出现"。
             hint.setAttribute('data-locator', value);
+            // pending = 页面侧粗预览（只按 tag:nth-of-type 指认元素，不读任何属性）：
+            // 真正的 locator 由 Java 侧异步裁决后覆盖。降低不透明度把它与最终结果区分开，
+            // 否则用户会把「临时结构路径」当成产物，并疑惑「为什么一个属性都没有」。
+            hint.setAttribute('data-pending', pending ? '1' : '0');
             hint.textContent = value;
             hint.title = value;
+            hint.style.opacity = pending ? '0.6' : '1';
             hint.style.display = text ? 'block' : 'none';
         } catch (e) { }
     };
 
     // ---- 被测页控制条（对标 page.pause 的调试栏）：开始 / 继续 / 停止，且实时显示拾取态 ----
     // 与面板命令同源：按钮经 window.__codegenEvent({type:'control', action:...}) 回传 Java，
-    // 复用与面板 Start/Pause/Stop 完全相同的会话控制逻辑。state: 'ready' | 'picking' | 'paused' | 'hidden'。
+    // 复用与面板 Start/Pause/Stop 完全相同的会话控制逻辑。state: 'loading' | 'ready' | 'picking' | 'paused' | 'hidden'。
     window.__CODEGEN_SET_STATUS__ = function (state) {
         try {
             if (state === 'hidden') {
@@ -936,6 +1143,10 @@
             if (state === 'ready') {
                 bar.__txt.textContent = '就绪 · 点「开始拾取」后点击页面元素即被记录';
                 toggle.textContent = '开始拾取';
+            } else if (state === 'loading') {
+                // 页面 load 未完成：控制条按钮禁用，避免用户先于面板刷新抢点 start。
+                bar.__txt.textContent = '页面加载中 · 加载完成后才能开始拾取';
+                toggle.textContent = '页面加载中';
             } else if (state === 'picking') {
                 bar.__txt.textContent = '拾取中 · 点击元素加入 Elements；点「暂停」仅停止收集元素，交互与录制保持';
                 toggle.textContent = '暂停拾取';
@@ -945,6 +1156,9 @@
                 bar.__txt.textContent = '已暂停 · 不再收集新元素（页面可正常操作），点「继续拾取」恢复';
                 toggle.textContent = '继续拾取';
             }
+            toggle.disabled = (state === 'loading');
+            toggle.style.opacity = (state === 'loading') ? '0.6' : '1';
+            toggle.style.cursor = (state === 'loading') ? 'not-allowed' : 'pointer';
             bar.dataset.state = state;
         } catch (e) { }
     };

@@ -42,12 +42,19 @@ public class CodegenCheckedStateContractTest {
                 js.contains("checked: checkedStateOf(x)"));
     }
 
+    /**
+     * 同一元素连续事件命中快照缓存时，可变状态必须重新回读。
+     *
+     * <p>快照缓存已从 {@code recorder.start()} 提升到模块级（hover 结算在 start() 之外），
+     * 字段名随之带上 {@code __codegen} 前缀；这里锁的是「回读」这件事本身，不是字段名。
+     */
     @Test
     public void sameElementCacheRefreshesMutableState() {
         String js = LocatorCoreScript.inject();
-        assertTrue("缓存命中必须回读 checked", js.contains("_lastInfo.checked = checkedStateOf(picked);"));
-        assertTrue("缓存命中必须回读 selected", js.contains("_lastInfo.selected = !!(picked.selected);"));
-        assertTrue("缓存命中必须回读 disabled", js.contains("_lastInfo.disabled = !!(picked.disabled);"));
+        assertTrue("缓存命中分支必须取模块级快照", js.contains("var cached = __codegenLastInfo;"));
+        assertTrue("缓存命中必须回读 checked", js.contains("cached.checked = checkedStateOf(picked);"));
+        assertTrue("缓存命中必须回读 selected", js.contains("cached.selected = !!(picked.selected);"));
+        assertTrue("缓存命中必须回读 disabled", js.contains("cached.disabled = !!(picked.disabled);"));
         assertTrue("必须从 pickTarget(node) 读状态，label 转发时不能读 node",
                 js.contains("var picked = pickTarget(node);"));
     }

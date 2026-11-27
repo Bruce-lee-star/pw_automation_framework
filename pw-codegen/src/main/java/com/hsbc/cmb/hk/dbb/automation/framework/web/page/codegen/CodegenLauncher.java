@@ -32,6 +32,7 @@ import com.microsoft.playwright.FrameLocator;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.PlaywrightException;
+import com.microsoft.playwright.options.LoadState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -133,9 +134,15 @@ public final class CodegenLauncher {
      */
     private static final AtomicLong EVENT_SEQ = new AtomicLong();
 
-    /** R7-03/T06：P95 超阈值时泵周期回退到 1s（仅阈值是进程级常量，当前周期按会话保存）。 */
-    private static final int PUMP_INTERVAL_FALLBACK_MS = 1_000;
-    private static final int PUMP_INTERVAL_DEFAULT_MS = 5_000;
+    /**
+     * 事件泵周期（毫秒）：必须<b>毫秒级</b>，否则点击的 binding 回调要等一个泵周期才被派发，
+     * 面板「点了没反应」。旧默认 5000ms 是回显慢的主因，已下调到 {@value #PUMP_INTERVAL_DEFAULT_MS}ms。
+     *
+     * <p>P95 超阈值时进一步加速到 {@value #PUMP_INTERVAL_FALLBACK_MS}ms（注意方向：更短间隔 = 更快派发），
+     * 不再是旧版「5000→1000」那种仍为秒级的所谓回退。仅阈值是进程级常量，当前周期按会话保存。
+     */
+    private static final int PUMP_INTERVAL_FALLBACK_MS = 50;
+    private static final int PUMP_INTERVAL_DEFAULT_MS = 100;
     private static final int PICK_LATENCY_WINDOW = 100;
     private static final long PICK_LATENCY_P95_WARN_MS = 300L;
 
@@ -357,8 +364,9 @@ public final class CodegenLauncher {
     }
 
     /**
-     * 页面级动作（C03/C04/C05）：scroll / reload / drag 共用容器。
-     * data 承载类型相关数据：scroll→dx,dy；drag→sourceInfo/targetInfo 的 JSON 字符串。
+     * 页面级动作（C03/C04/C05 + 关页）：scroll / reload / drag / close 共用容器。
+     * data 承载类型相关数据：scroll→dx,dy；drag→sourceInfo/targetInfo 的 JSON 字符串；
+     * close→{@code fallbackPageKey}（回落后仍打开的页面 URL，用于生成切回原页）。
      */
     static final class PageActionOp {
         final Page page;
@@ -711,10 +719,15 @@ public final class CodegenLauncher {
             /**
              * 悬浮预览（对标 {@code page.pause()} 的「悬浮即显示代码」）。
              *
-             * <p>P1-07 / O1：两段式——① 立即回显页面侧 nth 路径（粗定位，不做 CDP 解析/角色计数）；
+             * <p>P1-07 / O1：两段式——① 页面侧给出「真·属性身份」时立即回显（不做 CDP 解析/角色计数）；
              * ② 鼠标在同一元素稳定 120ms 后，才提交完整 {@code extract + 角色裁决}（细定位）。
              * 这样鼠标快速划过表单不会产生 N 次全量抽取，点击也能优先于旧的 hover 任务。
              * 最终文本仍来自唯一算法源（{@link CodegenScorer} + role 引擎），并写入 hover verdict 供点击复用。
+             *
+             * <p><b>纯结构路径（{@code html > body > div:nth-of-type(7) …}）绝不回显</b>：它不含任何属性、
+             * 不是定位结论，展示出来必然被当成 locator（用户实测反馈"为什么一个属性都没有"）。
+             * 它只作内部对齐键（hover verdict 与点击共用）。无身份时第二行留空，等细定位给出真结论；
+             * 细定位失败则显式说明"未解析"，而不是伪造一条路径。
              */
             void submitHoverPreview(Map<String, Object> payload) {
                 final long seq = hoverSeq.incrementAndGet();
@@ -722,14 +735,18 @@ public final class CodegenLauncher {
                 if (selector == null || selector.isEmpty()) return;
                 @SuppressWarnings("unchecked")
                 List<Integer> framePath = framePathOf(payload);
+                boolean realIdentity = Boolean.TRUE.equals(payload.get("identity"));
 
-                // ① 粗预览：不解析 DOM、不算 role，只把页面侧身份回显，2–8ms 量级。
-                try {
-                    engine.submit(CodegenEngine.Kind.STATUS, page, () -> {
-                        if (seq == hoverSeq.get()) sendLocatorTooltip(selector, "");
-                    });
-                } catch (Exception e) {
-                    log.debug("[codegen][hover] light preview submit failed: {}", e.getMessage());
+                // ① 立即回显：仅当页面侧确认这是「稳定且唯一的 id/name」——它本身就是可用的选择器，
+                //    先给用户即时反馈（仍标 pending：尚未经 role 裁决，最终值可能换成 @RoleElement）。
+                if (realIdentity) {
+                    try {
+                        engine.submit(CodegenEngine.Kind.STATUS, page, () -> {
+                            if (seq == hoverSeq.get()) sendLocatorTooltip(selector, "", true);
+                        });
+                    } catch (Exception e) {
+                        log.debug("[codegen][hover] light preview submit failed: {}", e.getMessage());
+                    }
                 }
 
                 // ② 稳定窗口后才做完整抽取；鼠标移走或点击会让 hoverSeq 失效，旧任务自动丢弃。
@@ -743,15 +760,19 @@ public final class CodegenLauncher {
                                 ElementRef ref = session.elementBySelector(selector, List.of(), framePath);
                                 if (ref == null) {
                                     log.debug("[codegen][hover] selector unresolved '{}' - no tooltip", selector);
+                                    // 解析不到时不能把结构路径留在界面上（那就是用户看到的"怪 locator"）；
+                                    // 明确告知"未解析"，让人知道这条不是结论。
+                                    sendLocatorTooltip("(not resolved - hover the element again)", "", true);
                                     return;
                                 }
                                 CodegenEntry raw = extractor.extract(ref, null);
                                 if (raw == null) {
                                     log.debug("[codegen][hover] extract null for '{}' - no tooltip", selector);
+                                    sendLocatorTooltip("(not resolved - hover the element again)", "", true);
                                     return;
                                 }
                                 CodegenEntry decided = adjudicateRole(raw, null, null, extractor, "hover preview");
-                                // key 与点击 payload 的 hoverKey 同源——都是 hoverSelectorOf(target) 的 nth 路径。
+                                // key 与点击 payload 的 hoverKey 同源——都是 hoverSelectorOf(target)。
                                 putHoverVerdict(selector, decided);
                                 String note = (decided.nlsKey == null || decided.nlsKey.isEmpty())
                                         ? "" : "NLS: " + decided.nlsKey;
@@ -768,17 +789,28 @@ public final class CodegenLauncher {
                 }, 120, TimeUnit.MILLISECONDS);
             }
 
-            /** 回显 tooltip：只做一次 evaluate，粗预览与细预览共用。 */
-            private void sendLocatorTooltip(String text, String note) {
-                if (text == null || text.isEmpty()) return;
-                try {
-                    page.evaluate("a => { try { if (window.__CODEGEN_SET_LOCATOR__) "
-                                    + "window.__CODEGEN_SET_LOCATOR__(a.t, a.n); } catch (e) {} }",
-                            Map.of("t", text, "n", note == null ? "" : note));
-                } catch (Throwable t) {
-                    log.debug("[codegen][hover] tooltip send failed on {}: {}", page.url(), t.getMessage());
-                }
-            }
+    /** 回显 tooltip：只做一次 evaluate（最终结论，不带 pending 标记）。 */
+    private void sendLocatorTooltip(String text, String note) {
+        sendLocatorTooltip(text, note, false);
+    }
+
+    /**
+     * 回显 tooltip。
+     *
+     * @param pending {@code true} = 尚未确认的值（页面侧真·属性身份的即时回显，或「未解析」提示）。
+     *                页面据此降低不透明度，把「临时/未确认」与「Java 侧裁决出的最终 locator」区分开。
+     *                <b>结构路径永远不走这条通道</b>——它只作内部对齐键，展示出来必然被误读成定位器。
+     */
+    private void sendLocatorTooltip(String text, String note, boolean pending) {
+        if (text == null || text.isEmpty()) return;
+        try {
+            page.evaluate("a => { try { if (window.__CODEGEN_SET_LOCATOR__) "
+                            + "window.__CODEGEN_SET_LOCATOR__(a.t, a.n, a.p); } catch (e) {} }",
+                    Map.of("t", text, "n", note == null ? "" : note, "p", pending));
+        } catch (Throwable t) {
+            log.debug("[codegen][hover] tooltip send failed on {}: {}", page.url(), t.getMessage());
+        }
+    }
 
             /**
              * 解析被点元素。
@@ -807,9 +839,20 @@ public final class CodegenLauncher {
                         str(clickInfo, "id", null), str(clickInfo, "testid", null),
                         str(clickInfo, "nameAttr", null));
                 ElementRef ref = session.elementBySelector(selector, shadowHosts, framePath, identity);
+                boolean cdpUnavailable = session.consumeSelectorLookupInfraFailure();
                 if (ref != null) {
                     log.debug("[codegen][cdp] resolved by selector ({}) '{}' shadowHosts={} -> frame={}",
                             type, selector, shadowHosts, ref.frameId());
+                } else if (cdpUnavailable) {
+                    // 导航态 CDP 已整体失效：继续 robustXpath / 绝对 xpath 只会各跑一轮全帧扫描
+                    //（日志中单次 1~2s），而结果必然为空。直接用点击捕获阶段的事实恢复条目。
+                    log.info("[codegen][cdp] selector reverse lookup unavailable ({}): skipping xpath/full scans "
+                                    + "and recovering from pre-click facts", type);
+                    CodegenEntry recovered = recoverFromClickFacts(type, hoverKey, clickInfo, preClick, framePath);
+                    if (recovered != null) return recovered;
+                    log.warn("[codegen][cdp] pick failed ({}) on {} - CDP unavailable and no pre-click facts to recover",
+                            type, page.url());
+                    return null;
                 }
                 // 稳健 XPath 兜底（父级 / 子级属性锚定）：优先于绝对路径，仅在 CSS 全部失效时尝试。
                 if (ref == null && robustXpaths != null) {
@@ -841,17 +884,8 @@ public final class CodegenLauncher {
                 }
                 if (ref == null) {
                     // 点击即导航元素（如 Cancel）：旧 DOM 已被新文档替换，selector/xpath 全部落空。
-                    // 兜底①：悬浮已裁决的条目（hoverKey 命中）——与 tooltip 显示逐字一致。
-                    CodegenEntry hovered = consumeHoverVerdict(hoverKey);
-                    if (hovered != null) {
-                        log.info("[codegen][cdp] recovered nav pick from hover verdict ({}) '{}' "
-                                        + "(old DOM navigated away)", type, hovered.selector);
-                        return hovered;
-                    }
-                    // 兜底②：用点击捕获阶段同步采集的完整 facts 直接构造条目（见 extractFromClickInfo）。
-                    // 这是「导航按钮不丢」的关键——info 是导航前算好的快照，不依赖当前 DOM。
-                    CodegenEntry fromFacts = extractor.extractFromClickInfo(clickInfo, preClick, framePath);
-                    if (fromFacts != null) return fromFacts;
+                    CodegenEntry recovered = recoverFromClickFacts(type, hoverKey, clickInfo, preClick, framePath);
+                    if (recovered != null) return recovered;
                     // 两条兜底都失败：必须可见，静默失败时用户只看到「点了没反应」。
                     log.warn("[codegen][cdp] pick failed ({}) on {} (selector='{}', xpath='{}', shadowHosts={}) - "
                                     + "cssSel and ev.target xpath both unresolved, and no pre-click facts to recover: "
@@ -876,6 +910,19 @@ public final class CodegenLauncher {
                             type, ref.backendNodeId(), e.getMessage());
                     return null;
                 }
+            }
+
+            /** 导航/失效态统一兜底：先复用悬浮裁决，再用点击捕获阶段的完整 facts 恢复条目。 */
+            private CodegenEntry recoverFromClickFacts(String type, String hoverKey,
+                                                       Map<String, Object> clickInfo,
+                                                       PreClickSnapshot preClick, List<Integer> framePath) {
+                CodegenEntry hovered = consumeHoverVerdict(hoverKey);
+                if (hovered != null) {
+                    log.info("[codegen][cdp] recovered nav pick from hover verdict ({}) '{}' "
+                                    + "(old DOM navigated away)", type, hovered.selector);
+                    return hovered;
+                }
+                return extractor.extractFromClickInfo(clickInfo, preClick, framePath);
             }
 
             /** 关闭本页：detach CDP 会话（懒加载可能为 null，即该页从未被拾取）；残留拾取由共享引擎按序排空。 */
@@ -1076,7 +1123,26 @@ public final class CodegenLauncher {
                     PageSession removed = map.remove(newPage);
                     // 释放本页 CDP 会话（拾取任务已统一在引擎线程）：页面关掉后若不 close，其 PageSession（含 CDPSession / 抽取器）
                     // 会悬空泄漏；放到 engine，避免在 onClose 派发线程上同步 shutdown/awaitTermination 阻塞派发。
-                    if (removed != null) engine.submit(CodegenEngine.Kind.CLOSE, newPage, removed::close);
+                    // 关页记录与 CDP 释放在【同一个 engine CLOSE 任务】里：engine 单线程串行，
+                    // 该页此前入队的 PICK 任务会先于此任务完成，避免 onClose 派发线程直接写 pageActions
+                    // 造成与事件泵的竞态；序号也在这个串行点分配，保证产物中关页位于本页全部拾取之后。
+                    final Page closedPage = newPage;
+                    if (removed != null) engine.submit(CodegenEngine.Kind.CLOSE, newPage, () -> {
+                        removed.close();
+                        try {
+                            EventRef ref = standaloneEventRef();
+                            Map<String, Object> data = new LinkedHashMap<>();
+                            data.put("type", "close");
+                            // 关页自身 URL 已不可读，目标页身份由关联它的 pick 的 pageKey 决定，
+                            // data 只保留回落页 URL 作为生成侧「切回原页」的提示（可能为空）。
+                            String url = safeUrl(closedPage);
+                            data.put("closedPageUrl", url == null ? "" : url);
+                            pageActions.add(new PageActionOp(closedPage, "close", data, ref.seq, ref.session));
+                            log.debug("[codegen][close] recorded page close for generation: {}", data.get("closedPageUrl"));
+                        } catch (Throwable t) {
+                            log.debug("[codegen][close] record page close failed: {}", String.valueOf(t));
+                        }
+                    });
                     // 从 MRU 移除已关页
                     synchronized (recentActive) { recentActive.remove(newPage); }
                     // 关掉的是当前活动页 ⇒ 回落到「上一个仍在打开的活动页」（嵌套弹窗：关子弹窗 → 回到父弹窗，
@@ -1303,8 +1369,18 @@ public final class CodegenLauncher {
 
         // 元素落库后回放此前按同一指纹缓冲的动作：它们的真实顺序在当前触发动作之后。
         final java.util.function.BiConsumer<CodegenEntry, Map<String, Object>> replayPendingActions =
-                (entry, info) -> {
-                    if (entry == null || info == null) return;
+                (justPicked, info) -> {
+                    if (info == null) return;
+                    // 本次拾取失败（e==null）时，刚缓冲的同一个元素动作没有绑定目标：
+                    // 若按原逻辑直接 return，它会永久滞留在 pendingActions 里，面板步骤区永远少这条。
+                    // 退到「按本次事件身份从已落库元素反查」——导航恢复/复用 Pick 的场景仍能命中。
+                    CodegenEntry entry = justPicked;
+                    if (entry == null) {
+                        String sig = matchFieldKey(info, picked, pickIndex);
+                        Pick p = sig == null ? null : findPickBySig(picked, sig, pickIndex);
+                        entry = p == null ? null : p.entry;
+                    }
+                    if (entry == null) return;
                     String key = pendingActionKey(info);
                     if (key == null) return;
                     int replayed = 0;
@@ -1395,6 +1471,14 @@ public final class CodegenLauncher {
             String command = String.valueOf(cmd.get(0));
             switch (command) {
                 case "start":
+                    // 页面加载完成前不允许拾取：UI 的 loading 态只是提示，这里是真正的命令门禁，
+                    // 防止用户在面板禁用前/页面控制条未刷新时绕过按钮直接触发 start。
+                    if (!isPageLoaded(sessions.active.get())) {
+                        if (panelRef[0] != null) panelRef[0].setStatus("page-loading");
+                        broadcastPickStatus(sessions.map, sessions.active.get(), false,
+                                sessions.started.get(), sessions.stopped.get(), false);
+                        break;
+                    }
                     if (panelRef[0] != null) panelRef[0].setStatus("starting");
                     try {
                         requireChromium(sessions.active.get());
@@ -1450,7 +1534,13 @@ public final class CodegenLauncher {
                     sessions.pickOn.set(false);
                     if (panelRef[0] != null) panelRef[0].setStatus("paused");
                     broadcastPickStatus(sessions.map, sessions.active.get(), sessions.pickOn.get(), sessions.started.get(), sessions.stopped.get());
-                    log.info("[codegen] pick paused; page interaction kept, recording continues");
+                    // Pause 前最后一次拾取/动作可能还在 regen 队列里；Pause 自身停止了后续拾取触发源，
+                    // 若不显式补一轮，面板会停在旧产物甚至全空。复用现有 regen 单线程异步刷新，
+                    // 不在面板命令线程同步生成（实测 render 可达 1.7s），避免 Start/Pause 按钮卡死。
+                    requestLiveRegeneration(regenExecutor, panelRef, picked, recorder, dialogOps, downloadOps,
+                            pageActions, nlsFiles, lang, sessions.textSemanticCache, sessions.stopped,
+                            regenSeq, regenInflight, lastGenerated);
+                    log.info("[codegen] pick paused; page interaction kept, recording continues, code refresh requested");
                     break;
                 case "export": {
                     // 产物出口（P0-6）：把最近一次定稿的三个栏逐块写成 .java 文件。
@@ -1897,7 +1987,7 @@ public final class CodegenLauncher {
                     log.debug("[codegen][pump] event pump tick failed: {}", ignore.getMessage());
                 }
             } finally {
-                // R7-03：自调度读取 pumpIntervalMs，P95 超阈值时可动态回退到 1s。
+                // R7-03：自调度读取 pumpIntervalMs，P95 超阈值时动态加速（间隔更短）。
                 if (!eventPump.isShutdown()) {
                     eventPump.schedule(pumpTask[0], sessions.pumpIntervalMs.get(), java.util.concurrent.TimeUnit.MILLISECONDS);
                 }
@@ -1969,7 +2059,31 @@ public final class CodegenLauncher {
         final java.util.function.Consumer<Page> newPageListener = p -> sessions.followNewPage(p);
         ctx.onPage(newPageListener);
 
-        panel.setStatus("ready");
+        // 页面加载完成前禁用拾取：面板 Start 与被测页控制条都进入 loading 态，
+        // 命令层的 isPageLoaded 门禁同时生效，避免 UI 尚未刷新时被抢先点中。
+        panel.setStatus("page-loading");
+        broadcastPickStatus(sessions.map, sessions.active.get(), false,
+                sessions.started.get(), sessions.stopped.get(), false);
+        boolean pageLoaded = false;
+        try {
+            if (real != null && !real.isClosed()) {
+                real.waitForLoadState(LoadState.LOAD, new Page.WaitForLoadStateOptions().setTimeout(60_000));
+            }
+            pageLoaded = isPageLoaded(real);
+        } catch (Throwable t) {
+            log.warn("[codegen] page load wait did not complete: {}", t.toString());
+            pageLoaded = isPageLoaded(real);
+            if (!pageLoaded) panel.setStatus("page load timeout - reload to enable pick");
+        }
+        if (pageLoaded) {
+            panel.setStatus("ready");
+            broadcastPickStatus(sessions.map, sessions.active.get(), false,
+                    sessions.started.get(), sessions.stopped.get(), true);
+        } else {
+            // 保持加载态：按钮继续禁用，直到用户刷新页面后重新触发会话/命令。
+            broadcastPickStatus(sessions.map, sessions.active.get(), false,
+                    sessions.started.get(), sessions.stopped.get(), false);
+        }
         log.info("[codegen] V3 Inspector session started; target={}", CodegenTarget.ofPage(real));
         // 交互式会话会在 closeLatch 上阻塞直到用户关闭面板窗口；期间场景线程栈不变属正常，
         // 暂停 HangWatchdog 的卡死判定，避免误报「真卡死」刷屏（也避免硬超时误打断）。
@@ -2458,6 +2572,23 @@ public final class CodegenLauncher {
         return findDuplicatePick(entry, docId, eid, pageKey, picked, null);
     }
 
+    /**
+     * 两侧都有 DOM 身份（docId/eid）但身份不同，必然是不同元素，不能因 CSS 归一化后相同就合并。
+     *
+     * <p>典型场景：reset-password 页有 5 个 show/hide password 按钮，抽取器算出的 CSS 都是
+     * {@code button:has([data-i18n="reset_password_21"])}（丢掉了父级作用域），若只比 CSS 会把
+     * 5 个不同按钮合并成一个字段。DOM 身份是更强的判据，必须优先。
+     */
+    private static boolean differentIdentity(String docId, String eid, Pick p) {
+        return p != null && differentIdentity(docId, eid, p.docId, p.eid, p.identified());
+    }
+
+    static boolean differentIdentity(String docId, String eid,
+                                     String otherDocId, String otherEid, boolean otherIdentified) {
+        boolean mine = docId != null && !docId.isEmpty() && eid != null && !eid.isEmpty();
+        return mine && otherIdentified && !(docId.equals(otherDocId) && eid.equals(otherEid));
+    }
+
     static Pick findDuplicatePick(CodegenEntry entry, String docId, String eid,
                                   PageUrl pageKey, List<Pick> picked, PickIndex index) {
         if (entry == null || picked == null) return null;
@@ -2470,13 +2601,15 @@ public final class CodegenLauncher {
         String stableKey = index == null ? null : stableElementKey(entry, pageKey);
         if (stableKey != null) {
             Pick cached = index.byStable.get(stableKey);
-            if (cached != null && !cached.actionOnly && sameStableElement(entry, cached.entry, pageKey, cached.pageKey)) {
+            if (cached != null && !cached.actionOnly && !differentIdentity(docId, eid, cached)
+                    && sameStableElement(entry, cached.entry, pageKey, cached.pageKey)) {
                 return cached;
             }
         }
         for (Pick p : picked) {
             if (p == null || p.actionOnly || p.entry == null) continue;
             if (identified && p.identified() && docId.equals(p.docId) && eid.equals(p.eid)) return p;
+            if (differentIdentity(docId, eid, p)) continue;
             if (sameStableElement(entry, p.entry, pageKey, p.pageKey)) return p;
         }
         return null;
@@ -2707,7 +2840,7 @@ public final class CodegenLauncher {
                 p95, n, pumpIntervalMs.get());
         if (p95 > PICK_LATENCY_P95_WARN_MS && pumpIntervalMs.get() != PUMP_INTERVAL_FALLBACK_MS) {
             pumpIntervalMs.set(PUMP_INTERVAL_FALLBACK_MS);
-            log.warn("[codegen][latency] P95 > {}ms - event pump fell back to {}ms",
+            log.warn("[codegen][latency] P95 > {}ms - event pump accelerated to {}ms",
                     PICK_LATENCY_P95_WARN_MS, PUMP_INTERVAL_FALLBACK_MS);
         }
     }
@@ -2899,14 +3032,41 @@ public final class CodegenLauncher {
 
     /** 当前拾取状态（用于被测页控制条）：stopped ⇒ hidden，pickOn ⇒ picking，已开启过 ⇒ paused，否则 ready。 */
     private static java.util.Map<String, Object> pickStatusArg(boolean pickOn, boolean started, boolean stopped) {
-        String status = stopped ? "hidden" : (pickOn ? "picking" : (started ? "paused" : "ready"));
-        return java.util.Map.of("on", pickOn, "status", status);
+        return pickStatusArg(pickOn, started, stopped, true);
+    }
+
+    /**
+     * 带页面加载态的拾取状态：页面未加载完成时一律 loading，且不高亮任何元素。
+     * stopped 仍优先于 loading（本轮已定稿的控制条应隐藏，而不是显示加载中）。
+     */
+    private static java.util.Map<String, Object> pickStatusArg(boolean pickOn, boolean started, boolean stopped,
+                                                               boolean pageLoaded) {
+        String status = stopped ? "hidden"
+                : (!pageLoaded ? "loading"
+                : (pickOn ? "picking" : (started ? "paused" : "ready")));
+        return java.util.Map.of("on", pickOn && pageLoaded, "status", status);
+    }
+
+    /** 页面加载完成判据：只认完整 load（readyState=complete）；closed/detached/unknown 一律不放行。 */
+    static boolean isPageLoaded(Page page) {
+        if (page == null || page.isClosed()) return false;
+        try {
+            return "complete".equals(String.valueOf(page.evaluate("() => document.readyState")));
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     /** 向所有已登记页 + 活动页广播拾取控制条（就绪 / 拾取中 / 已暂停 / 隐藏），覆盖导航 / 新页恢复。 */
     private static void broadcastPickStatus(java.util.Map<Page, ?> pages, Page active,
                                            boolean pickOn, boolean started, boolean stopped) {
-        java.util.Map<String, Object> arg = pickStatusArg(pickOn, started, stopped);
+        broadcastPickStatus(pages, active, pickOn, started, stopped, true);
+    }
+
+    /** 带页面加载态的广播；导航/新页恢复仍走旧签名（默认页面已加载）。 */
+    private static void broadcastPickStatus(java.util.Map<Page, ?> pages, Page active,
+                                           boolean pickOn, boolean started, boolean stopped, boolean pageLoaded) {
+        java.util.Map<String, Object> arg = pickStatusArg(pickOn, started, stopped, pageLoaded);
         for (Page p : pages.keySet()) pushPickStatus(p, arg);
         // active 通常已在会话 map 里；重复推送会多一次 frame.evaluate。
         if (active != null && !pages.containsKey(active)) pushPickStatus(active, arg);
@@ -3200,12 +3360,14 @@ public final class CodegenLauncher {
             // O3：再加 docId（页面侧每次文档加载随机生成）：同一 URL 刷新/导航后 DOM 可能已换，
             // 只按 URL 缓存会把上一份文档的唯一性结论误用到新文档。role 保留：同名不同角色结论不同。
             String cacheKey = p.docId + "\u0000" + urlKey(p.url) + "\u0000" + e.role + "\u0000" + e.name;
+            // 命中缓存的「不唯一」结论不再重复打 DEBUG：高频 regen 会把同一条结论刷成几十行。
+            boolean firstCheck = !semanticCache.containsKey(cacheKey);
             boolean unique = semanticCache.computeIfAbsent(cacheKey, k -> isTextSemanticUnique(p, e));
             if (unique) {
                 out.add(e.sigKey);
-            } else {
+            } else if (firstCheck) {
                 log.debug("[codegen] NLS text not unique for key={} name='{}' role={} - keeping CSS fallback",
-                        e.nlsKey, e.name, e.role);
+                        e.nlsKey, oneLine(e.name, 100), e.role);
             }
         }
         return out;
@@ -3216,12 +3378,19 @@ public final class CodegenLauncher {
         if (AriaRoles.isLocatable(e.role) && p.extractor != null) {
             // R5-17：拾取阶段已经用真实引擎复核过 role+name，直接复用 entry.roleHits；
             // 仅历史载荷（未复核）才在这里补一次 count，避免同一条目重复发 CDP 计数。
+            // role 计数因导航态返回 -1 时不能再用 getByText 兜底：后者统计整棵 DOM，既与产物口径
+            // 不一致，又可能在大段文案上耗时 1~2s（日志中的 render=2492ms），宁可退 CSS。
             int roleHits = e.roleHits >= 0 ? e.roleHits : p.extractor.countRoleMatches(e.role, e.name);
-            if (roleHits >= 0) {
-                return roleHits == 1;
-            }
+            return roleHits == 1;
         }
         return countText(p.page, e.name) == 1;
+    }
+
+    /** 日志用：换行/连续空白压成一行，超长文案截断，避免一条 DEBUG 刷十几行控制台。 */
+    private static String oneLine(String text, int maxLen) {
+        if (text == null) return "";
+        String flat = text.replaceAll("\\s+", " ").trim();
+        return flat.length() <= maxLen ? flat : flat.substring(0, maxLen) + "...";
     }
 
     /** 页级文本计数；异常/不可判定返回 -1（调用方只信 {@code == 1}）。 */
@@ -3269,6 +3438,7 @@ public final class CodegenLauncher {
         //    （用户选择：直接 getPage(B.class) 继续，不等待），避免同页内跳转被误判成弹新窗。
         Set<Long> triggerIds = new LinkedHashSet<>();
         Map<Long, CodegenTarget> triggerToPage = new LinkedHashMap<>();
+        Map<Long, Page> triggerNewPage = new LinkedHashMap<>();
         PageUrl currentKey = null;
         Page currentPickPage = null;
         Pick lastOnKey = null;
@@ -3286,6 +3456,9 @@ public final class CodegenLauncher {
                     // 仅跨标签页才升级为 waitForNewPage 触发器；同标签页导航不在此处理
                     triggerIds.add(lastOnKey.id);
                     triggerToPage.put(lastOnKey.id, targets.get(key));
+                    // 记录新标签的真实 Page 身份：同 URL 多标签共用 CodegenTarget，
+                    // 关页时据此精确匹配 newPageN，避免关错页。
+                    triggerNewPage.put(lastOnKey.id, p.page);
                 }
                 currentKey = key;
                 lastOnKey = p;
@@ -3330,7 +3503,26 @@ public final class CodegenLauncher {
         // hover() 是冗余的（click 隐含 hover）。记录最近的 hover 下标/sigKey，点击时覆盖它。
         String lastHoverSig = null;
         int lastHoverActionIndex = -1;
+        // 已记录关页的标签 → 关页 seq。onClose 后晚到的 DOM bridge 回调会拿到更大的 seq，
+        // 若照常生成，产物里会出现「关页之后还在已关页上操作」的倒挂。这里统一丢弃。
+        Map<Page, Long> closedPageSeq = new LinkedHashMap<>();
         for (SessionItem item : items) {
+            if (item.pageAction != null && "close".equals(item.pageAction.type)) {
+                closedPageSeq.put(item.pageAction.page, item.pageAction.seq);
+            }
+        }
+        for (SessionItem item : items) {
+            // 关页之后从该页迟到的事件一律丢弃（onClose 后 DOM bridge 晚到 → seq 更大，
+            // 若不丢弃，产物会出现「页已关还在上面操作」的倒挂；这是录制侧竞态的收敛点）。
+            Page itemPage = item.pick != null ? item.pick.page
+                    : item.dialog != null ? item.dialog.page
+                    : item.download != null ? item.download.page
+                    : item.pageAction != null ? item.pageAction.page : null;
+            Long closeSeq = itemPage == null ? null : closedPageSeq.get(itemPage);
+            if (closeSeq != null && item.seq > closeSeq
+                    && (item.pageAction == null || !"close".equals(item.pageAction.type))) {
+                continue;
+            }
             if (item.pageAction != null) {
                 PageActionOp a = item.pageAction;
                 CodegenTarget t = pageToTarget.get(a.page);
@@ -3347,7 +3539,10 @@ public final class CodegenLauncher {
                     // 兼容旧内存态；scrollBy 已停用，不生成任何动作。
                     continue;
                 }
-                if ("reload".equals(a.type)) {
+                if ("close".equals(a.type)) {
+                    // 手动关新页：生成 Page.close()，排在 engine 串行记录点（本页全部拾取之后）。
+                    actions.add(MultiPageCodegen.SessionAction.pageClose(t, a.page));
+                } else if ("reload".equals(a.type)) {
                     actions.add(MultiPageCodegen.SessionAction.reload(t));
                 } else if ("drag".equals(a.type)) {
                     // R5-08：先尝试把源/目标端点映射到本会话已拾取的元素，生成真正的 source.dragTo(target)；
@@ -3485,7 +3680,7 @@ public final class CodegenLauncher {
                 // 不能用字段模板 spec.action——那是全局末值，会让「填 A 提交切页 / 填 B 提交切页」的
                 // 第一个 waitForNewPage lambda 写成 B；勾选框触发切页还会把 uncheck() 写成 check()。
                 actions.add(MultiPageCodegen.SessionAction.pageSwitch(
-                        t, spec.fieldName, action, triggerToPage.get(p.id)));
+                        t, spec.fieldName, action, triggerToPage.get(p.id), triggerNewPage.get(p.id)));
                 continue;
             }
             String previous = lastActionBySig.put(p.entry.sigKey, signature);
@@ -3957,30 +4152,39 @@ public final class CodegenLauncher {
     private static void verifyPendingRoles(CodegenPanelHandle panel, List<Pick> picks) {
         if (picks == null || picks.isEmpty()) return;
 
-        // 组判定与字段规划同口径（同一 base-sig + 序号互异 ≥2 ⇒ 将合成一个 PageElementList）。
+        // 新一轮生成复核：丢弃上一轮 DOM 快照的 (role,name) 命中数，本轮内重复请求走缓存。
+        Set<CodegenCdpNodeExtractor> verificationExtractors = new HashSet<>();
+        for (Pick pk : picks) {
+            if (pk.rolePending && pk.extractor != null) verificationExtractors.add(pk.extractor);
+        }
+        for (CodegenCdpNodeExtractor ex : verificationExtractors) ex.clearRoleMatchCache();
+
+        // 组判定与字段规划同口径（同一 listGroupKey 且组内共享产物定位器 ⇒ 将合成一个 PageElementList）。
+        // 只按 base-sig 分组会把「同 role+name、产物定位器互异」的两条误当成一组，
+        // 复核随后要求命中数 == 2，而产物其实会拆成两个单元素字段（各自 1 命中）——越权降级。
         List<CodegenEntry> all = new ArrayList<>();
         for (Pick pk : picks) {
             if (pk.entry != null) all.add(pk.entry);
         }
-        Map<String, Integer> groupSizes = groupMemberCounts(all);
+        Map<String, Integer> groupSizes = CodegenFieldPlanner.listGroupMemberCounts(all);
 
-        // 按 base-sig 聚合待复核条目：同组必须一起判定、一起回退，否则同组内策略不一致。
-        Map<String, List<Pick>> pendingByBase = new LinkedHashMap<>();
+        // 按分组键聚合待复核条目：同组必须一起判定、一起回退，否则同组内策略不一致。
+        Map<String, List<Pick>> pendingByGroup = new LinkedHashMap<>();
         for (Pick pk : picks) {
             if (!pk.rolePending) continue;
             pk.rolePending = false;   // 先消欠账：复核本身不会抛（countRoleMatches 内部按不可判定返回 -1）
             if (pk.entry == null) continue;
-            pendingByBase.computeIfAbsent(CodegenFieldPlanner.baseSigOf(pk.entry.sigKey),
+            pendingByGroup.computeIfAbsent(CodegenFieldPlanner.listGroupKey(pk.entry),
                     k -> new ArrayList<>()).add(pk);
         }
 
-        for (Map.Entry<String, List<Pick>> en : pendingByBase.entrySet()) {
+        for (Map.Entry<String, List<Pick>> en : pendingByGroup.entrySet()) {
             Integer members = groupSizes.get(en.getKey());
             if (members != null && members > 1) {
                 if (hasNonRoleMember(picks, en.getKey())) {
                     // 组内已有条目被回退（上一轮复核 / 本就不属于 role 策略）：整组必须一致，
                     // 否则字段规划取首条注解时会生成自相矛盾的产物。
-                    log.warn("[codegen][cdp] group role strategy mismatch (base={}) - falling back to CSS for the whole group",
+                    log.warn("[codegen][cdp] group role strategy mismatch (group={}) - falling back to CSS for the whole group",
                             en.getKey());
                     for (Pick pk : en.getValue()) {
                         reviseToCss(panel, pk, -1, "group already has non-role member");
@@ -3996,27 +4200,11 @@ public final class CodegenLauncher {
         }
     }
 
-    /** 每个「组」的成员数（组内互异序号数）；非组条目不出现在结果里。 */
-    private static Map<String, Integer> groupMemberCounts(List<CodegenEntry> entries) {
-        Set<String> listBases = CodegenFieldPlanner.listGroupBaseSigs(entries);
-        Map<String, Set<Integer>> idxByBase = new LinkedHashMap<>();
-        for (CodegenEntry e : entries) {
-            String base = CodegenFieldPlanner.baseSigOf(e.sigKey);
-            if (!listBases.contains(base)) continue;
-            idxByBase.computeIfAbsent(base, k -> new LinkedHashSet<>()).add(e.index);
-        }
-        Map<String, Integer> out = new LinkedHashMap<>();
-        for (Map.Entry<String, Set<Integer>> en : idxByBase.entrySet()) {
-            out.put(en.getKey(), en.getValue().size());
-        }
-        return out;
-    }
-
     /** 同组内是否已有条目不是 role 策略（本轮回退过 / 角色本身不可定位）。 */
-    private static boolean hasNonRoleMember(List<Pick> picks, String base) {
+    private static boolean hasNonRoleMember(List<Pick> picks, String groupKey) {
         for (Pick pk : picks) {
             CodegenEntry e = pk.entry;
-            if (e == null || !base.equals(CodegenFieldPlanner.baseSigOf(e.sigKey))) continue;
+            if (e == null || !groupKey.equals(CodegenFieldPlanner.listGroupKey(e))) continue;
             if (!LocatorStrategy.ROLE.equals(e.strategy) && !LocatorStrategy.ROLE_WITH_NAME.equals(e.strategy)) {
                 return true;
             }
@@ -4155,6 +4343,7 @@ public final class CodegenLauncher {
         if (pk == null || !pk.rolePending || pk.extractor == null) return;
         pk.rolePending = false;   // 先消欠账：无论结论如何，这次点击已完成复核
         CodegenEntry entry = pk.entry;
+        pk.extractor.clearRoleMatchCache();   // 新点击以当前 DOM 为准，不复用上次快照
         int hits = pk.extractor.countRoleMatches(entry);
         if (hits < 0) {
             pk.entry = entry.withRoleHits(CodegenEntry.ROLE_HITS_UNDETERMINABLE);
@@ -4211,6 +4400,7 @@ public final class CodegenLauncher {
         // 非 role 策略（纯 CSS / 锚定 XPath）无需裁决。
         if (!LocatorStrategy.ROLE.equals(entry.strategy)
                 && !LocatorStrategy.ROLE_WITH_NAME.equals(entry.strategy)) return entry;
+        extractor.clearRoleMatchCache();   // 裁决发生在状态变更后，必须按当前 DOM 重新计数
         int hits = extractor.countRoleMatches(entry);
         if (hits < 0) {
             log.debug("[codegen][{}] role verification undeterminable (role={}, name='{}') - keeping ROLE",

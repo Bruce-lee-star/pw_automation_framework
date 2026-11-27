@@ -171,11 +171,17 @@ public final class CodegenScorer {
      *
      * <p><b>不含 {@code data-i18n}</b>：它的值是 i18n key（如 {@code reset_password_10}），跨语言不变，
      * 恰恰是最可靠的语言无关锚点，必须保留。
+     *
+     * <p><b>含 {@code lang}</b>：它是「这段内容是什么语言」的声明，界面语言一切换就整体翻转
+     * （{@code <span lang="zh-cn">中文(简体)</span>} 在英文界面下仍是 zh-cn，但正文段落的 {@code lang}
+     * 会跟着变）。现场事故（2026-11-27）：语言下拉的“中文(简体)”选项被写成
+     * {@code li:has(span[lang="zh-cn"])}——语言菜单恰恰是最不该用 {@code lang} 当身份的地方，
+     * 正确产物是「整组定位器 + get(下标)」（见 {@link #CSS_DESC_ANCHOR} 与 {@code CodegenFacts.ListHint}）。
      */
     public static final Set<String> TEXT_LIKE_ATTRS = Set.of(
             "aria-label", "aria-labelledby", "aria-describedby", "aria-details",
             "data-i18n-values", "data-i18n-attrs", "data-tooltip", "data-title",
-            "title", "alt", "placeholder", "value");
+            "title", "alt", "placeholder", "value", "lang");
 
     public static final int ROLE_NO_NAME = 510;
     /** 表单 {@code name} 属性：与语言无关，稳定但可能重名 ⇒ 排在 id 之后、结构之前。 */
@@ -259,7 +265,10 @@ public final class CodegenScorer {
      */
     private static final String STATE_SCOPE_ANCHOR = "[style=\"\"]";
 
-    /** 阶段 1d 的独立小额度：它是最后的作用域手段，不值得为它多付计数往返。 */
+    /** 阶段 1d：父/子/兄弟关系属性组合的最大计数候选数（只认 count==1）。 */
+    private static final int MAX_RELATION_CANDIDATES = 12;
+
+    /** 阶段 1e 的独立小额度：历史值级兜底，不值得为它多付计数往返。 */
     private static final int MAX_STATE_SCOPE_TRIES = 2;
 
     /**
@@ -331,6 +340,18 @@ public final class CodegenScorer {
 
     /** 合法 HTML 标签名（用于 {@code tag:has(...)} 短形式的标签头，拒绝注入非法字符）。 */
     private static final Pattern SIMPLE_TAG = Pattern.compile("[a-z][a-z0-9-]{0,15}");
+
+    /**
+     * 子代锚点短形式：{@code tag:has(后代锚点)}（如 {@code button:has([data-i18n="show_password"])}）。
+     *
+     * <p>这类定位器的 {@code count==1} 只是<b>当前 DOM 快照的瞬时唯一</b>，不是结构性唯一：
+     * 只要页面有交互切换（Show/Hide、Expand/Collapse、Tab/分页切换、编号文案族…），同构元素就会
+     * 在不同时刻各自"唯一"，逐个拾取后产出<b>完全相同</b>的无作用域定位器，回放时全部命中同一个。
+     * 因此所有短形式都不能用 count==1 早退，必须先尝试祖先作用域；只有祖先作用域也唯一才用它，
+     * 否则保持短形式（无祖先锚点时仍是最佳兜底，历史行为不变）。
+     */
+    private static final Pattern DESC_ANCHOR_SHORT_FORM = Pattern.compile(
+            "^[a-z][a-z0-9-]{0,15}:has\\(.+\\)$");
 
     /**
      * 图片文件名尾部的「语言 + 可选地区」段（大小写不敏感，分隔符 {@code . _ -} 均可）。
@@ -412,7 +433,7 @@ public final class CodegenScorer {
         List<Candidate> candidates = cssCandidates(self, textAttributesAllowed);
         // 稳健 XPath（父级 / 子级属性锚定）：优先级低于所有 CSS 候选、高于位置型结构链与绝对路径，
         // 仅当 CSS（含 descendantAnchorSel / 祖先作用域前缀）全部失效时才被采用——比绝对路径更稳。
-        for (String rx : anchoredXPathCandidates(facts)) {
+        for (String rx : anchoredXPathCandidates(facts, textAttributesAllowed)) {
             candidates.add(new Candidate(XPATH_ANCHORED, "xpath=" + rx));
         }
         // 按分数排序（稳定排序：同分组内保持 前缀→后缀→包含 的顺序）
@@ -427,7 +448,8 @@ public final class CodegenScorer {
         // 结果缓存下来给循环与兜底分支复用——历史实现里同一选择器会被 count 2~3 次
         // （fallback 一次、循环里 uniqueCss 一次、isUnique 再一次），在 2k+ 元素页面上每次都是
         // 毫秒级开销，且对最终产物没有任何影响。
-        Unique first = candidates.isEmpty() ? Unique.NONE : uniqueCss(candidates.get(0).css(), facts, counter);
+        Unique first = candidates.isEmpty() ? Unique.NONE
+                : uniqueCss(candidates.get(0).css(), facts, counter, textAttributesAllowed);
         int fallbackScore = candidates.isEmpty() ? CSS_FALLBACK : candidates.get(0).score();
 
         // 角色候选按分数插入比较：语义最稳，但 testid/占位等更具体的属性仍优先
@@ -443,7 +465,7 @@ public final class CodegenScorer {
         boolean roleWins = roleLocatable && roleScore <= fallbackScore;
         CssChoice css = (first.count() == 1 && !isPositionalCss(first.css()))
                 ? new CssChoice(first.css(), first.count(), fallbackScore)
-                : selectCss(candidates, facts, counter, first, fallbackScore);
+                : selectCss(candidates, facts, counter, first, fallbackScore, textAttributesAllowed);
 
         if (roleWins) {
             return new ScoredLocator(true, css.css(), roleScore, LocatorStrategy.ROLE_WITH_NAME, css.count());
@@ -465,14 +487,16 @@ public final class CodegenScorer {
      * 本可产出 {@code .page:has([style=""]) button.float-right}——却根本没机会参与比较。
      */
     private static CssChoice selectCss(List<Candidate> candidates, CodegenFacts facts,
-                                       LocatorCounter counter, Unique first, int firstScore) {
+                                       LocatorCounter counter, Unique first, int firstScore,
+                                       boolean textAttributesAllowed) {
         Unique fallback = first;
         int fallbackScoreOfChoice = firstScore;
         Unique positionalOnly = null;
         for (int i = 0; i < candidates.size(); i++) {
             Candidate c = candidates.get(i);
             if (c.css() == null || c.css().isEmpty()) continue;
-            Unique unique = (i == 0) ? first : uniqueCss(c.css(), facts, counter);
+            Unique unique = (i == 0) ? first
+                    : uniqueCss(c.css(), facts, counter, textAttributesAllowed);
             if (unique.count() == 1) {
                 if (introducesPosition(c.css(), unique.css())) {
                     if (positionalOnly == null) positionalOnly = unique;
@@ -480,8 +504,9 @@ public final class CodegenScorer {
                 }
                 return new CssChoice(unique.css(), unique.count(), c.score());
             }
-            // 兜底候选：优先选「当前确实有命中」的那一个，避免最终产物落在 0 命中的选择器上。
-            if (fallback.count() <= 0 && unique.count() > 0) {
+            // 兜底候选：只在「确实有命中且比当前兜底更好」时替换——0 命中的选择器不能当兜底，
+            // 命中更多的选择器也不该顶掉命中更少的（少命中更接近唯一，产物误判成列表的风险更小）。
+            if (unique.count() > 0 && (fallback.count() <= 0 || unique.count() < fallback.count())) {
                 fallback = unique;
                 fallbackScoreOfChoice = c.score();
             }
@@ -531,15 +556,32 @@ public final class CodegenScorer {
      * 两者互补：只有加法时，双胞胎同处一个容器就只能退化到完整结构路径。
      *
      * <p>每个选择器只计数一次，返回值带上最后一次计数，调用方不需要重复查询。
+     *
+     * <p><b>多语言开关</b>（{@code textAttributesAllowed}）：文案/语言型属性（{@link #TEXT_LIKE_ATTRS}）
+     * 随界面语言漂移，多语言环境下<b>所有</b>收窄阶段都必须剔除——作用域前缀 {@code [aria-label="…"] li}、
+     * 祖先 {@code :has([title="…"])}、父子兄弟关系 {@code [lang="zh-cn"] > li} 同样属于「靠文案定位」。
+     * 此前只有候选构造阶段尊重该开关，作用域阶段照样拼出切语言即失效的选择器。
      */
-    static Unique uniqueCss(String baseCss, CodegenFacts facts, LocatorCounter counter) {
+    static Unique uniqueCss(String baseCss, CodegenFacts facts, LocatorCounter counter,
+                            boolean textAttributesAllowed) {
         if (baseCss == null || baseCss.isEmpty()) return Unique.NONE;
         int count = counter.count(baseCss);
-        if (count == 1) return new Unique(baseCss, 1);          // 唯一命中：采用
+        // 子代锚点短形式（tag:has(后代锚点)）的 count==1 只是快照瞬时唯一：交互切换类控件
+        // （Show/Hide、Expand/Collapse、Tab、编号文案族…）的同构元素会轮流"唯一"，产出相同定位器。
+        // 对所有短形式一律跳过早退、先试祖先作用域；无可用作用域时 best 仍是 baseCss，行为不变。
+        boolean descendantShortForm = DESC_ANCHOR_SHORT_FORM.matcher(baseCss).matches();
+        if (count == 1 && !descendantShortForm) return new Unique(baseCss, 1);
         if (count <= 0) return new Unique(baseCss, count);      // baseCss 自身 0 命中：后面的前缀/减法也不会命中目标
         if (baseCss.startsWith("xpath=")) return new Unique(baseCss, count);   // XPath 已是绝对路径
 
+        // 兜底结果与「它当前对应的命中数」成对维护：候选只有在<b>命中数不增加</b>时才替换兜底
+        // （相等时保留后出现的、更具体的候选，与「尽力而为取最长结构路径」的既有约定一致）。
+        // 否则短形式（见 {@link #DESC_ANCHOR_SHORT_FORM}，快照唯一但不早退）会被后续阶段里
+        // 命中更多的候选覆盖：`button:has([data-i18n="x"])` 唯一（1）却让位给
+        // `[data-section="panel"] button:has(...)`（3），最终产物落到一条命中 3 个元素的定位器上，
+        // 下游据此判成列表并生成 {@code get(0).click()}。
         String best = baseCss;
+        int bestCount = count;
 
         // 阶段 1：最近的稳定 id 祖先做前缀（后代组合子）。产物最短、最可读：
         // `#newPasswordForm [class*="title"]` 远比 `html > body > … > div:nth-of-type(7)` 可维护。
@@ -554,9 +596,11 @@ public final class CodegenScorer {
         counter.prefetch(idCandidates);   // O2：整阶段候选一次往返；顺序与逐条 count 完全一致
         for (String candidate : idCandidates) {
             int c = counter.count(candidate);
-            if (c == 1) return new Unique(candidate, 1);
-            // 0/-1 候选不写回 best：兜底只能使用真正有命中的候选。
-            if (c > 0) { best = candidate; count = c; }
+            // 短形式的 id 前缀唯一（#password-form button:has([data-i18n=...])）也可能是瞬时唯一：
+            // 作用域内仍含多个同构控件，当前只匹配 1 个是因为状态文案互斥。暂存为 best 继续走
+            // 阶段 1c 的 :has(后代锚点) 作用域，拿到 input[name] 这类结构锚点后再决定。
+            if (c == 1 && !descendantShortForm) return new Unique(candidate, 1);
+            if (c > 0 && c <= bestCount) { best = candidate; bestCount = c; }
         }
 
         // 阶段 1b：祖先的稳定语义属性做作用域前缀（业务锚点）。
@@ -571,6 +615,11 @@ public final class CodegenScorer {
                 if (!ATTR_NAME.matcher(e.getKey()).matches()) continue;
                 // 状态类 ARIA（aria-hidden/aria-expanded…）区分不了面板，只会误锁"当前恰好展开"的那一个
                 if (ARIA_STATE_ONLY.contains(e.getKey().toLowerCase())) continue;
+                // 图标 testid 同样只反映装饰/状态，不能当祖先作用域
+                if ("data-testid".equalsIgnoreCase(e.getKey()) && isIconTestid(e.getValue())) continue;
+                // 多语言环境：文案/语言型祖先属性（[aria-label="Language"] / [lang="en"]）随界面语言漂移
+                if (!textAttributesAllowed
+                        && TEXT_LIKE_ATTRS.contains(e.getKey().toLowerCase(Locale.ROOT))) continue;
                 if (!SelectorStability.isStable(e.getValue())) continue;
                 scopeTried++;
                 scopeCandidates.add(attrSelector(e.getKey(), "=", e.getValue()) + " " + baseCss);
@@ -579,8 +628,9 @@ public final class CodegenScorer {
         counter.prefetch(scopeCandidates);
         for (String candidate : scopeCandidates) {
             int c = counter.count(candidate);
-            if (c == 1) return new Unique(candidate, 1);
-            if (c > 0) { best = candidate; count = c; }
+            // 同阶段 1：短形式的祖先属性前缀唯一也可能是状态互斥造成的瞬时唯一，不早退。
+            if (c == 1 && !descendantShortForm) return new Unique(candidate, 1);
+            if (c > 0 && c <= bestCount) { best = candidate; bestCount = c; }
         }
 
         // 阶段 1c：祖先 :has(后代锚点) 作用域。
@@ -609,7 +659,14 @@ public final class CodegenScorer {
                     if (round >= a.childAnchors.size()) continue;
                     String anchor = a.childAnchors.get(round);
                     if (anchor == null || !HAS_ANCHOR.matcher(anchor).matches()) continue;
-                    // 状态型锚点由阶段 1d 单独处理：它必须排在「所有」语义/标题锚点之后，
+                    // 图标锚点不能当作用域：{@code .layout-header:has([data-testid="Icon-StatusInformationLight"])}
+                    // 依赖通告横幅在场，横幅一收整条作用域 0 命中（现场事故见 usesIconTestid）。
+                    if (usesIconTestid(anchor)) continue;
+                    // 钉在生成型 id/class 上的锚点同样随渲染漂移（见 usesGeneratedIdOrClass）。
+                    if (usesGeneratedIdOrClass(anchor)) continue;
+                    // 多语言环境：文案/语言型锚点随界面语言漂移，不能当作用域（与自身属性同口径）
+                    if (!textAttributesAllowed && containsTextAttribute(anchor)) continue;
+                    // 状态型锚点由阶段 1e 兜底：它必须排在「所有」语义/标题/关系锚点之后，
                     // 不能占用轮转名额，否则可能凭祖先顺序抢在标题锚点前面。
                     if (STATE_SCOPE_ANCHOR.equals(anchor)) continue;
                     String head = hasScopeHead(a);
@@ -626,12 +683,49 @@ public final class CodegenScorer {
             if (counter.count(candidate) == 1) return new Unique(candidate, 1);
         }
 
-        // 阶段 1d：状态型作用域（`.page:has([style=""])`）。
+        // 阶段 1d：父级 / 子级 / 兄弟的稳定属性或组合属性（通用唯一化）。
         //
-        // 用户 2026-11-17 现场验证：`.page:has([style='']) button.float-right [data-i18n="continue"]`
-        // 能唯一定位激活页的 Continue。语义上它是「可见性代理」——比标题锚点脆（切页时行内样式会写成
-        // `display:block` / `"; display: none"`），但比位置链强得多：靠的是页面切换器写入的<b>状态标记</b>，
-        // 不是元素在 DOM 里的序号。故排在所有语义/标题锚点之后、位置链之前，且只用独立小额度。
+        // 不为 show-/active 等具体值写白名单：关系节点只有 tag/id/class/语义属性等原始事实，
+        // 由 SelectorStability 判断值是否稳定，再由 LocatorCounter 以 count==1 裁决是否唯一。
+        // 这覆盖 tooltip / popover / dropdown / accordion 等所有「同语义、互斥显示」的同构元素。
+        List<String> relationCandidates = new ArrayList<>();
+        int relationTried = 0;
+        if (facts.self != null) {
+            for (CodegenFacts.RelFact child : facts.self.children) {
+                for (String seg : relationSegs(child, textAttributesAllowed)) {
+                    if (relationTried >= MAX_RELATION_CANDIDATES) break;
+                    relationTried++;
+                    relationCandidates.add(baseCss + ":has(> " + seg + ")");
+                }
+            }
+            for (CodegenFacts.RelFact sibling : facts.self.siblings) {
+                for (String seg : relationSegs(sibling, textAttributesAllowed)) {
+                    if (relationTried >= MAX_RELATION_CANDIDATES) break;
+                    relationTried++;
+                    relationCandidates.add(baseCss + ":has(+ " + seg + ")");
+                    relationCandidates.add(baseCss + ":has(~ " + seg + ")");
+                }
+            }
+        }
+        for (int i = 0; i < facts.ancestors.size() && relationTried < MAX_RELATION_CANDIDATES; i++) {
+            CodegenFacts.Fact a = facts.ancestors.get(i);
+            for (String seg : relationSegs(a, textAttributesAllowed)) {
+                if (relationTried >= MAX_RELATION_CANDIDATES) break;
+                relationTried++;
+                // 最近祖先用直接子级关系，更远祖先用后代关系。
+                relationCandidates.add(seg + (i == facts.ancestors.size() - 1 ? " > " : " ") + baseCss);
+            }
+        }
+        counter.prefetch(relationCandidates);
+        for (String candidate : relationCandidates) {
+            if (counter.count(candidate) == 1) return new Unique(candidate, 1);
+        }
+
+        // 阶段 1e：历史状态锚点兜底（`.page:has([style=""])`）。
+        //
+        // 这是值级硬编码，只在通用父/子/兄弟属性全部无法唯一时才尝试；一旦将来稳定关系属性覆盖
+        // 这个历史场景，可直接删除本阶段。用户 2026-11-17 现场验证过它能定位激活页的 Continue，
+        // 因此目前保留为最后兜底，不允许再抢在通用算法前面。
         int stateTried = 0;
         List<String> stateCandidates = new ArrayList<>();
         for (boolean strongHead : new boolean[]{true, false}) {
@@ -660,6 +754,8 @@ public final class CodegenScorer {
         List<String> nestCandidates = new ArrayList<>();
         for (CodegenFacts.Fact a : facts.ancestors) {
             if (a.cssSelector == null || a.cssSelector.isEmpty() || isMalformedCssSelector(a.cssSelector)) continue;
+            // 祖先路径若钉在生成型 id/class 上（#mat-input-3），整条嵌套同样是死链。
+            if (usesGeneratedIdOrClass(a.cssSelector)) continue;
             if (tried >= MAX_NEST_DEPTH + 1) break;
             tried++;
             nestCandidates.add(a.cssSelector);
@@ -668,7 +764,7 @@ public final class CodegenScorer {
         for (String candidate : nestCandidates) {
             int c = counter.count(candidate);
             if (c == 1) return new Unique(candidate, 1);
-            if (c > 0) { best = candidate; count = c; }
+            if (c > 0 && c <= bestCount) { best = candidate; bestCount = c; }
         }
 
         // 阶段 3：`:not()` 减法收窄（原生 CSS 伪类）。
@@ -707,7 +803,7 @@ public final class CodegenScorer {
             if (counter.count(candidate) == 1) return new Unique(candidate, 1);
         }
 
-        return new Unique(best, count);
+        return new Unique(best, bestCount);
     }
 
     // ------------------------------------------------------------------
@@ -718,13 +814,18 @@ public final class CodegenScorer {
         List<Candidate> out = new ArrayList<>();
 
         // 1) data-testid：精确（稳定）或部分匹配（随机但有语义片段）
-        addAttribute(out, "data-testid", self.testid, TESTID, TESTID_VARIANT);
+        //    图标 testid 例外：它描述装饰、随状态/条件渲染变化，不能当身份锚点（见 usesIconTestid）。
+        if (!isIconTestid(self.testid)) {
+            addAttribute(out, "data-testid", self.testid, TESTID, TESTID_VARIANT);
+        }
 
         // 2) id
         if (SelectorStability.isStable(self.id)) {
             out.add(new Candidate(CSS_ID, idSelector(self.id)));
         } else {
-            addPartials(out, "id", self.id, CSS_ID_PARTIAL);
+            // 动态 id 的部分匹配必须带上标签：裸 [id^="dropdown-list-"] 会同时命中触发器、
+            // 列表框与每个选项（现场：4 个），而 button[id^="dropdown-list-"] 只剩目标自己。
+            addPartials(out, "id", self.id, CSS_ID_PARTIAL, tagPrefixOf(self));
         }
 
         // 2b) 语义属性（data-i18n / data-qa / data-test / aria-label …）：业务自写、值稳定，
@@ -737,6 +838,8 @@ public final class CodegenScorer {
             if (!ATTR_NAME.matcher(attr).matches()) continue;
             // 状态类 ARIA（aria-hidden/aria-modal…）单独从不唯一，只进组合，不生成独立候选
             if (ARIA_STATE_ONLY.contains(attr.toLowerCase())) continue;
+            // 图标 testid 不能当身份锚点（状态/条件渲染一变即失效）
+            if ("data-testid".equalsIgnoreCase(attr) && isIconTestid(e.getValue())) continue;
             // H3：多语言环境下剔除文案型属性（aria-label/data-i18n-values/title…）——它们的值随语言
             // /用户输入漂移。data-i18n（i18n key）不在集合内，跨语言稳定，仍作首选锚点。
             if (!textAttributesAllowed && TEXT_LIKE_ATTRS.contains(attr.toLowerCase())) continue;
@@ -757,6 +860,13 @@ public final class CodegenScorer {
             for (String anchor : self.childAnchors) {
                 if (selfHas >= MAX_SELF_HAS_ANCHORS) break;
                 if (anchor == null || !HAS_ANCHOR.matcher(anchor).matches()) continue;
+                // 图标锚点（Icon-ChevronUp / Icon-StatusYesThick …）随状态切换，不能当短形式的唯一证据
+                if (usesIconTestid(anchor)) continue;
+                // 生成型 id/class 锚点（#mat-input-3）同样一次一换，不能当身份证据。
+                if (usesGeneratedIdOrClass(anchor)) continue;
+                // 多语言环境：文案/语言型锚点（[aria-label="Change language"] / [lang="zh-cn"]）随界面语言
+                // 漂移，切语言即 0 命中——与自身属性同口径剔除（见 TEXT_LIKE_ATTRS）。
+                if (!textAttributesAllowed && containsTextAttribute(anchor)) continue;
                 selfHas++;
                 out.add(new Candidate(CSS_DESC_ANCHOR, selfTag + ":has(" + anchor + ")"));
             }
@@ -821,6 +931,7 @@ public final class CodegenScorer {
         // 6) 结构 CSS（标签 + nth-of-type，必要时逐级拼祖先）
         //    位置型（含 :nth-of-type）降权到锚定 XPath 之后：锚点方案永远优先于"按序号猜元素"。
         if (self.cssSelector != null && !self.cssSelector.isEmpty() && !isMalformedCssSelector(self.cssSelector)
+                && !usesGeneratedIdOrClass(self.cssSelector)
                 && (textAttributesAllowed || !containsTextAttribute(self.cssSelector))) {
             // H3：多语言下 JS cssSel 可能已把 aria-label/title/placeholder 拼进选择器；
             // Java 侧无法回传语言开关给 JS，只能在这里对含文案属性的候选做二次过滤。
@@ -963,17 +1074,29 @@ public final class CodegenScorer {
      * 具体用哪一个由唯一性校验决定。候选数量有上限，避免随机值里 token 过多导致大量 CDP 往返。
      */
     private static void addPartials(List<Candidate> out, String attr, String value, int score) {
+        addPartials(out, attr, value, score, "");
+    }
+
+    /**
+     * 同上，但可给部分匹配加<b>标签限定</b>（{@code button[id^="dropdown-list-"]}）。
+     *
+     * <p>动态 id 的稳定片段往往是<b>组件级</b>前缀（React {@code useId}、Radix {@code dropdown-list-}），
+     * 裸 {@code [id^="…"]} 会同时命中触发器、列表框和每个选项——现场一次命中 4 个元素。
+     * 加上目标标签不改变语义（选择器严格变窄），却能把同组件内的不同角色一次分开。
+     */
+    private static void addPartials(List<Candidate> out, String attr, String value, int score, String tagPrefix) {
         if (value == null || value.isBlank()) return;
+        String head = tagPrefix == null ? "" : tagPrefix;
         List<String> seen = new ArrayList<>();
         String prefix = SelectorStability.stablePrefix(value);
         if (usable(prefix, value) && !seen.contains(prefix)) {
             seen.add(prefix);
-            out.add(new Candidate(score, attrSelector(attr, "^=", prefix)));
+            out.add(new Candidate(score, head + attrSelector(attr, "^=", prefix)));
         }
         String suffix = SelectorStability.stableSuffix(value);
         if (usable(suffix, value) && !seen.contains(suffix)) {
             seen.add(suffix);
-            out.add(new Candidate(score, attrSelector(attr, "$=", suffix)));
+            out.add(new Candidate(score, head + attrSelector(attr, "$=", suffix)));
         }
         int used = 0;
         for (String token : SelectorStability.stableTokens(value)) {
@@ -981,8 +1104,16 @@ public final class CodegenScorer {
             if (seen.contains(token)) continue;
             seen.add(token);
             used++;
-            out.add(new Candidate(score, attrSelector(attr, "*=", token)));
+            out.add(new Candidate(score, head + attrSelector(attr, "*=", token)));
         }
+    }
+
+    /** 可用于选择器限定的标签前缀；{@code html}/{@code body} 与非简单标签一律返回空串。 */
+    private static String tagPrefixOf(CodegenFacts.Fact self) {
+        if (self == null || self.tag == null) return "";
+        String tag = self.tag.toLowerCase(Locale.ROOT);
+        if (!SIMPLE_TAG.matcher(tag).matches() || "html".equals(tag) || "body".equals(tag)) return "";
+        return tag;
     }
 
     private static boolean usable(String fragment, String whole) {
@@ -1228,6 +1359,41 @@ public final class CodegenScorer {
         return s;
     }
 
+    /** 关系节点的稳定属性/组合候选段（不按 show/active 等具体值特判）；多语言下剔除文案/语言型属性。 */
+    private static List<String> relationSegs(CodegenFacts.RelFact f, boolean textAttributesAllowed) {
+        return relationSegs(f.tag, f.id, f.className, f.attrs, textAttributesAllowed);
+    }
+
+    /** 祖先同样可参与通用关系唯一化。 */
+    private static List<String> relationSegs(CodegenFacts.Fact f, boolean textAttributesAllowed) {
+        return relationSegs(f.tag, f.id, f.className, f.attrs, textAttributesAllowed);
+    }
+
+    private static List<String> relationSegs(String tag, String id, String className,
+                                              Map<String, String> attrs, boolean textAttributesAllowed) {
+        Set<String> out = new LinkedHashSet<>();
+        if (SelectorStability.isStable(id)) {
+            out.add(idSelector(id));
+        }
+        for (Map.Entry<String, String> e : sortedAttrs(attrs)) {
+            if (!ATTR_NAME.matcher(e.getKey()).matches()) continue;
+            if (ARIA_STATE_ONLY.contains(e.getKey().toLowerCase(Locale.ROOT))) continue;
+            // 图标 testid 随状态/条件渲染变化，不能当关系锚点（子/父/兄弟）
+            if ("data-testid".equalsIgnoreCase(e.getKey()) && isIconTestid(e.getValue())) continue;
+            // 多语言环境：文案/语言型属性随界面语言漂移，不能当关系锚点
+            if (!textAttributesAllowed
+                    && TEXT_LIKE_ATTRS.contains(e.getKey().toLowerCase(Locale.ROOT))) continue;
+            if (!SelectorStability.isStable(e.getValue())) continue;
+            out.add(attrSelector(e.getKey(), "=", e.getValue()));
+        }
+        for (String cls : SelectorStability.stableClassNames(className)) {
+            String tagClass = tagClassSelector(tag, cls);
+            if (!tagClass.isEmpty()) out.add(tagClass);
+            out.add(attrSelector("class", "*=", cls));
+        }
+        return new ArrayList<>(out);
+    }
+
     /** 构造属性选择器 {@code [name op "value"]}，转义双引号与反斜杠。 */
     static String attrSelector(String name, String op, String value) {
         StringBuilder sb = new StringBuilder("[").append(name).append(op).append('"');
@@ -1264,9 +1430,113 @@ public final class CodegenScorer {
         return MALFORMED_CSS.matcher(sel).find();
     }
 
+    /**
+     * 图标组件的 {@code data-testid}：{@code Icon-ChevronUp} / {@code Icon-StatusInformationLight} /
+     * {@code icon-close} 这类「组件库图标名」。
+     *
+     * <p>只匹配 {@code icon} 后接分隔符（或整串就是 icon），因此 {@code icon-button} 会命中、
+     * {@code iconfont} 不会——避免把正常业务锚点误判成装饰图标。
+     */
+    private static final Pattern ICON_TESTID = Pattern.compile("(?i)^icon(?:[-_].*)?$");
+
+    /** 精确匹配的 {@code [data-testid="…"]} 片段（用于判断一条锚点/选择器是否靠图标 testid 成立）。 */
+    private static final Pattern TESTID_ANCHOR =
+            Pattern.compile("\\[\\s*data-testid\\s*=\\s*\"([^\"]*)\"\\s*\\]");
+
+    static boolean isIconTestid(String value) {
+        return value != null && ICON_TESTID.matcher(value.trim()).matches();
+    }
+
+    /**
+     * 选择器 / 锚点片段是否把<b>图标 testid</b>当作定位证据。
+     *
+     * <p>图标 testid 不能当身份锚点，理由是现场事故（2026-11-27）暴露的三类失真：
+     * <ul>
+     *   <li><b>随状态切换</b>：{@code Icon-ChevronUp} ↔ {@code Icon-ChevronDown}，下拉一收起，
+     *       {@code button:has([data-testid="Icon-ChevronUp"])} 立刻 0 命中；</li>
+     *   <li><b>随条件渲染消失</b>：{@code Icon-StatusInformationLight} 只属于通告横幅，横幅不显示时
+     *       {@code .layout-header:has([data-testid="Icon-StatusInformationLight"]) button} 整条打空；</li>
+     *   <li><b>随选中态出现</b>：{@code Icon-StatusYesThick} 只挂在被选中的选项上，换个选项即失效。</li>
+     * </ul>
+     *
+     * <p>真实日志：录制时该选择器命中 1，回放 0 命中——两个锚点全是图标。
+     */
+    static boolean usesIconTestid(String selectorOrAnchor) {
+        if (selectorOrAnchor == null || selectorOrAnchor.isEmpty()) return false;
+        Matcher m = TESTID_ANCHOR.matcher(selectorOrAnchor);
+        while (m.find()) {
+            if (isIconTestid(m.group(1))) return true;
+        }
+        return false;
+    }
+
     /** 选择器属性段（捕获属性名），用于文案属性过滤。 */
     private static final Pattern CSS_ATTR_SEG = Pattern.compile(
             "\\[\\s*([A-Za-z_:][A-Za-z0-9_:.-]*)\\s*(?:[\\^$*]?=)", Pattern.CASE_INSENSITIVE);
+
+    /** 恢复路径选择器的长度上限（正常 CSS 远小于此；超长只可能是畸形串）。 */
+    private static final int MAX_REUSABLE_CSS_LENGTH = 1000;
+
+    /** 选择器里作为「精确定位」使用的 id/class token（{@code #foo} / {@code .bar}）。 */
+    private static final Pattern ID_CLASS_TOKEN = Pattern.compile("(?<![\\w-])[#.]([A-Za-z_][\\w-]*)");
+
+    /** 属性选择器段整体（用于把属性值里的点号排除出 id/class token 扫描）。 */
+    private static final Pattern ATTR_SELECTOR_SEG = Pattern.compile("\\[[^\\]]*\\]");
+
+    /** {@code [id...=value]} / {@code [class...=value]} 里的值。 */
+    private static final Pattern ID_CLASS_ATTR_VALUE = Pattern.compile(
+            "(?i)\\[\\s*(?:id|class)\\b[^=\\]]*=\\s*[\"']?([^\"'\\]]+)");
+
+    /**
+     * 导航恢复路径（旧 DOM 已销毁，无法再计数 / 再纠错）能否直接采用这条选择器。
+     *
+     * <p>点击瞬间算出的选择器虽「当时能解析到元素」，但它只是<b>一次性快照</b>：下一次渲染可能就变了。
+     * 因此只接受结构上站得住的选择器，四类必失效的形态一律拒绝，交给调用方退回
+     * {@code html} 占位（生成侧会补 REVIEW），而不是写进页面对象：
+     * <ul>
+     *   <li><b>畸形</b>：{@code [a="x" b="y"]}（缺 {@code ][}）——浏览器直接抛 {@code SyntaxError}；</li>
+     *   <li><b>生成型 id/class</b>：{@code #mat-input-3} / {@code #react-select-2-input}（框架每次渲染换号）；</li>
+     *   <li><b>图标 testid</b>：{@code :has([data-testid="Icon-ChevronUp"])}（随状态/条件渲染消失）；</li>
+     *   <li><b>文案型属性</b>（仅多语言环境）：{@code [aria-label="Change language"]}（切语言即 0 命中）。</li>
+     * </ul>
+     *
+     * @param css                  待判定的选择器
+     * @param textAttributesAllowed 是否允许文案/语言型属性（单语言环境为 {@code true}）
+     */
+    public static boolean isReusableCss(String css, boolean textAttributesAllowed) {
+        if (css == null) return false;
+        String s = css.trim();
+        if (s.isEmpty() || "html".equalsIgnoreCase(s) || "body".equalsIgnoreCase(s)) return false;
+        if (s.length() > MAX_REUSABLE_CSS_LENGTH) return false;
+        if (s.regionMatches(true, 0, "xpath=", 0, 6)) return false;
+        if (isMalformedCssSelector(s)) return false;
+        if (usesIconTestid(s)) return false;
+        if (!textAttributesAllowed && containsTextAttribute(s)) return false;
+        return !usesGeneratedIdOrClass(s);
+    }
+
+    /**
+     * 选择器是否把<b>生成型</b> id/class 当精确定位（{@code #mat-input-3}、{@code .css-1x2y3z}、
+     * {@code [id="react-select-2-input"]}）。
+     *
+     * <p>只扫 {@code #}/{@code .} 这两种「精确身份」写法，以及 {@code [id=…]}/{@code [class=…]}
+     * 的完整值；{@code [id^="dropdown-list-"]} 这类<b>语义前缀</b>部分匹配是稳定的，必须放行——
+     * 它是动态 id 场景下唯一可维护的写法。
+     */
+    static boolean usesGeneratedIdOrClass(String selector) {
+        if (selector == null || selector.isEmpty()) return false;
+        String bare = ATTR_SELECTOR_SEG.matcher(selector).replaceAll(" ");
+        Matcher token = ID_CLASS_TOKEN.matcher(bare);
+        while (token.find()) {
+            if (SelectorStability.isVolatile(token.group(1))) return true;
+        }
+        Matcher attr = ID_CLASS_ATTR_VALUE.matcher(selector);
+        while (attr.find()) {
+            String value = attr.group(1).trim();
+            if (SelectorStability.isVolatile(value)) return true;
+        }
+        return false;
+    }
 
     /** 选择器是否含文案型属性的<b>精确/部分匹配</b>段（多语言下需剔除，见 H3）。 */
     static boolean containsTextAttribute(String sel) {
@@ -1338,17 +1608,65 @@ public final class CodegenScorer {
      * 重复候选会让同一条选择器被计数两次（违反「每个候选只查一次」的性能契约），
      * 也让 {@code prefetch} 载荷出现重复项。
      */
-    private static List<String> anchoredXPathCandidates(CodegenFacts facts) {
+    /**
+     * 汇总全部锚定 XPath 候选（去重、保序）；多语言环境（{@code false}）下剔除依赖文案/语言型属性的谓词。
+     *
+     * <p>XPath 与 CSS 是两条并列产物通道，{@link #TEXT_LIKE_ATTRS} 的约束必须同样生效，否则
+     * CSS 通道被清干净、最终产物却从 XPath 通道漏出 {@code //div[@aria-label="Language"]//li}。
+     */
+    private static List<String> anchoredXPathCandidates(CodegenFacts facts, boolean textAttributesAllowed) {
         Set<String> out = new LinkedHashSet<>();
         if (facts.robustXpaths != null) {
             for (String rx : facts.robustXpaths) {
-                if (rx != null && !rx.isBlank()) out.add(rx.trim());
+                if (rx == null || rx.isBlank()) continue;
+                if (!textAttributesAllowed && usesTextAttributeInXPath(rx)) continue;
+                // 页面侧自检过「命中 1 个」，但若身份谓词是生成型 id/class，下次渲染照样 0 命中。
+                if (xpathUsesGeneratedIdentity(rx)) continue;
+                out.add(rx.trim());
             }
         }
         for (String rx : anchoredXPaths(facts)) {
-            if (rx != null && !rx.isBlank()) out.add(rx);
+            if (rx == null || rx.isBlank()) continue;
+            if (!textAttributesAllowed && usesTextAttributeInXPath(rx)) continue;
+            if (xpathUsesGeneratedIdentity(rx)) continue;
+            out.add(rx);
         }
         return new ArrayList<>(out);
+    }
+
+    /** XPath 身份谓词里的 {@code @id} / {@code @class} 值。 */
+    private static final Pattern XPATH_ID_PRED = Pattern.compile("@id\\s*=\\s*[\"']([^\"']+)[\"']");
+    private static final Pattern XPATH_CLASS_PRED = Pattern.compile("@class\\s*=\\s*[\"']([^\"']+)[\"']");
+
+    /**
+     * XPath 是否把<b>生成型</b> id/class 当身份谓词（{@code //*[@id="mat-input-3"]}）。
+     *
+     * <p>与 {@link #usesGeneratedIdOrClass} 同源判据（{@link SelectorStability#isVolatile}），
+     * 只是取值形态从 CSS 属性选择器换成 XPath 的 {@code @attr="…"}。
+     */
+    static boolean xpathUsesGeneratedIdentity(String xpath) {
+        if (xpath == null || xpath.isEmpty()) return false;
+        Matcher id = XPATH_ID_PRED.matcher(xpath);
+        while (id.find()) {
+            if (SelectorStability.isVolatile(id.group(1).trim())) return true;
+        }
+        Matcher cls = XPATH_CLASS_PRED.matcher(xpath);
+        while (cls.find()) {
+            for (String token : cls.group(1).trim().split("\\s+")) {
+                if (!token.isEmpty() && SelectorStability.isVolatile(token)) return true;
+            }
+        }
+        return false;
+    }
+
+    /** XPath 谓词是否依赖文案/语言型属性（{@code [@aria-label="…"]} / {@code [.//*[@lang="…"]]}）。 */
+    private static boolean usesTextAttributeInXPath(String xpath) {
+        if (xpath == null || xpath.isEmpty()) return false;
+        String lower = xpath.toLowerCase(Locale.ROOT);
+        for (String attr : TEXT_LIKE_ATTRS) {
+            if (lower.contains("@" + attr + "=")) return true;
+        }
+        return false;
     }
 
     /**
@@ -1469,6 +1787,9 @@ public final class CodegenScorer {
         if (anchors == null) return out;
         for (String a : anchors) {
             if (out.size() >= max) break;
+            // 页面侧传来的锚点同样可能钉在生成型 id/class 上（#mat-input-3），转成 XPath 谓词后
+            // 与 CSS 通道一样失效。
+            if (usesGeneratedIdOrClass(a)) continue;
             String p = anchorToXPathPredicate(a, true);
             if (p != null && !out.contains(p)) out.add(p);
         }

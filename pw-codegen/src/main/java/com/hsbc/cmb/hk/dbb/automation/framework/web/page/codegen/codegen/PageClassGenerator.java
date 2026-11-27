@@ -54,8 +54,8 @@ public final class PageClassGenerator {
      * 生成 Page 类；{@code suppliedPlan} 非空时直接复用装配层已算好的规划。
      *
      * <p>R5-07：装配层已用 {@code fillValues / textSemanticSigs} 做过完整规划，旧实现在这里用二参
-     * {@code plan(entries, nlsFiles)} 重算一遍，语义白名单和输入值全丢，导致 Page 字段与 Step/Assert
-     * 的定位与命名漂移，还白做一次规划。
+     * {@code plan(entries, nlsFiles)} 重算一遍，会丢掉输入值与文本语义白名单，造成定位注解/动作与
+     * Step/Assert 不一致，并白做一次规划。字段名本身只依赖 entry 事实，不会因为这次重算漂移。
      */
     public static String generate(CodegenTarget target, Collection<CodegenEntry> entries, String[] nlsFiles,
                                   CodegenFieldPlanner.Plan suppliedPlan) {

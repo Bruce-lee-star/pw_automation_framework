@@ -25,6 +25,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -69,6 +71,18 @@ public final class CodegenCdpNodeExtractor {
      */
     private static final String SELF_CONTAINED_GET_INFO_FN = LocatorCoreScript.cdp();
 
+    /** 祖先 childAnchors 里的 NLS key：用于把 NLS_item_12 还原成当前语言的 "Authentication code"。 */
+    private static final Pattern ANCHOR_NLS_KEY =
+            Pattern.compile("data-i18n\\s*=\\s*[\"']([^\"']+)[\"']");
+    /** 祖先 childAnchors 里的 label[for]：无 NLS 包时也能拿到稳定字段名。 */
+    private static final Pattern ANCHOR_LABEL_FOR =
+            Pattern.compile("\\bfor\\s*=\\s*[\"']([^\"']+)[\"']");
+    /** 祖先 childAnchors 里的控件 id / name / 可读属性：tooltip 应以所属字段命名。 */
+    private static final Pattern ANCHOR_FIELD_ATTR =
+            Pattern.compile("\\[\\s*(?:id|name|aria-label|title|placeholder)\\s*=\\s*[\"']([^\"']+)[\"']\\s*\\]");
+    /** bestAnchorSeg 对稳定 id 产出 {@code #id}。 */
+    private static final Pattern ANCHOR_ID = Pattern.compile("^#([A-Za-z][A-Za-z0-9_-]*)$");
+
     /**
      * 跨 frame 穿透：给定 `<iframe>` 宿主元素（在父 frame 文档内），返回其"优先、可读<b>且唯一</b>"的 CSS 选择器。
      *
@@ -80,7 +94,15 @@ public final class CodegenCdpNodeExtractor {
      *
      * <p>自包含、不依赖 {@code window.__CODEGEN__}，可直接经 {@code Runtime.callFunctionOn} 在父 frame 执行上下文求值。
      */
-    private static final String IFRAME_OWNER_FN =
+    /**
+     * 父 frame 里为 iframe 宿主求选择器的自包含函数（{@code Runtime.callFunctionOn} 直接执行）。
+     *
+     * <p><b>这是 {@code locator-core.js} 的第 3 份副本</b>（另两份经 {@code LocatorCoreScript} 装配进
+     * 注入脚本与 CDP 脚本）。{@code isDynamicId} / {@code stableIdPrefix} / {@code stableIdSuffix}
+     * 必须与核心逐字一致，否则同一个 id 在注入侧判「稳定」、在这里判「随机」，同一元素会得到两条
+     * 不同定位器。契约由 {@code CodegenHasScopeContractTest#iframeOwnerFnStaysAlignedWithCore} 锁定。
+     */
+    static final String IFRAME_OWNER_FN =
             """
             function () {
                 var el = this;
@@ -100,43 +122,56 @@ public final class CodegenCdpNodeExtractor {
                     if (/\\d{4,}-id$/.test(id)) return true;
                     if (/^[a-z]+(-[a-z]+)*\\d{4,}$/.test(id)) return true; // 通用: 段前缀 + ≥4 位尾随数字（无连字符）
                     if (/[0-9a-f]{8,}/i.test(id)) return true;            // 十六进制/哈希 token
-                    if (/[A-Za-z0-9]{8,}/.test(id)) {                      // 高熵 base62 token：≥8 位无分隔符，且（含大小写+≥2 数字）或（≥3 数字），且数字非纯尾随
+                    // 高熵 base62：≥12 位、≥3 数字、≥5 字母 —— 与 locator-core.js / Java isHighEntropy 同口径
+                    // （旧副本用「≥8 位且含大小写」，会把 WP7UAT2_2 这类语义 id 误判成随机）。
+                    if (/[A-Za-z0-9]{12,}/.test(id)) {
                         var d = (id.match(/[0-9]/g) || []).length;
-                        if (/[0-9][A-Za-z]/.test(id) && ((/[A-Z]/.test(id) && /[a-z]/.test(id) && d >= 2) || d >= 3)) return true;
+                        var l = (id.match(/[A-Za-z]/g) || []).length;
+                        if (d >= 3 && l >= 5) return true;
                     }
                     return false;
                 }
                 function unique(sel) {
                     try { return sel && document.querySelectorAll(sel).length === 1; } catch (e) { return false; }
                 }
+                // 稳定前缀/后缀与 locator-core.js 逐字对齐（改一处必须同步另一处，否则同一 id 在
+                // 注入侧与 CDP 侧会得到不同选择器）。
                 function stableIdPrefix(id) {
-                    var m = id.match(/^(.*?)(?:_R_[A-Za-z0-9]{4,}_|:r\\d+:|-\\d{4,}|\\d{4,}$|[0-9a-f]{8,})/i);
-                    return m ? m[1] : '';
+                    var m = id.match(/^(.*?)(?:_R_[A-Za-z0-9]{4,}_|:r\\d+:|\\d{4,}-|-\\d{4,}|\\d{4,}$|[0-9a-f]{8,})/i);
+                    if (m && m[1]) return m[1];
+                    // 已知框架前缀的 1~3 位序号也是生成型（mat-input-3）；通用规则要 ≥4 位才避开 step2 这类语义 id。
+                    var fw = id.match(/^((?:el|ant|mat|mui|rc|downshift|ng-tns|react-select|headlessui)[-_][a-z0-9_-]*-)\\d{1,3}$/i);
+                    return fw ? fw[1] : '';
                 }
                 // 动态 id 的稳定后缀：截掉开头随机段后，剩余尾部在组件语义上稳定。
                 function stableIdSuffix(id) {
-                    var m = id.match(/^(?:_R_[A-Za-z0-9]{4,}_|:r\\d+:|\\d{4,}-|[0-9a-f]{8,})(.*)$/i);
-                    return m ? m[1] : '';
+                    // UUID 整串都是随机值，没有稳定尾段（否则产出 [id$="-e29b-41d4-…"]）。
+                    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return '';
+                    var m = id.match(/^(?:_R_[A-Za-z0-9]{4,}_?|:r\\d+:|\\d{4,}-?|-\\d{4,}-?|[0-9a-f]{8,}-?)(.*)$/i);
+                    // 截断后会残留前导分隔符（550e8400-…），不能直接拼进 [id$=…]。
+                    return m ? m[1].replace(/^[-_]+/, '') : '';
                 }
                 function attrEsc(v) {
                     return String(v).replace(/["\\\\]/g, function (c) { return '\\\\' + c; });
                 }
-                // 动态 id 的稳定前缀/后缀/包含选择器兜底（唯一才用）：dropdown-list-_R_x_ → [id^="dropdown-list-"]；
-                // a3f9-input-name → [id$="input-name"]。
-                function dynamicIdFallbackSel(id) {
+                // 动态 id 的稳定前缀/后缀/包含选择器兜底（唯一才用）：dropdown-list-_R_x_ → button[id^="dropdown-list-"]；
+                // a3f9-input-name → [id$="input-name"]。必须带标签：组件级前缀（触发器/列表框/选项共用）不加标签会一次命中多个。
+                function dynamicIdFallbackSel(id, tag) {
+                    var head = '';
+                    if (typeof tag === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test(tag.toLowerCase())) head = tag.toLowerCase();
                     var prefix = stableIdPrefix(id);
                     if (prefix) {
-                        var byPrefix = '[id^="' + attrEsc(prefix) + '"]';
+                        var byPrefix = head + '[id^="' + attrEsc(prefix) + '"]';
                         if (unique(byPrefix)) return byPrefix;
                     }
                     var suffix = stableIdSuffix(id);
                     if (suffix) {
-                        var bySuffix = '[id$="' + attrEsc(suffix) + '"]';
+                        var bySuffix = head + '[id$="' + attrEsc(suffix) + '"]';
                         if (unique(bySuffix)) return bySuffix;
                     }
                     var core = (prefix || suffix).replace(/^[-_]+|[-_]+$/g, '');
                     if (core) {
-                        var byCore = '[id*="' + attrEsc(core) + '"]';
+                        var byCore = head + '[id*="' + attrEsc(core) + '"]';
                         if (unique(byCore)) return byCore;
                     }
                     return '';
@@ -155,7 +190,7 @@ public final class CodegenCdpNodeExtractor {
                             if (unique(withId)) return withId;
                         }
                         if (n.id) {
-                            var pf = dynamicIdFallbackSel(n.id);
+                            var pf = dynamicIdFallbackSel(n.id, t);
                             if (pf && parts.length === 1) return pf;
                             if (pf) { var withPf = pf + (parts.length > 1 ? ' > ' + parts.slice(1).join(' > ') : ''); if (unique(withPf)) return withPf; }
                         }
@@ -172,7 +207,7 @@ public final class CodegenCdpNodeExtractor {
                     if (unique(byId)) return byId;
                 }
                 if (el.id) {
-                    var byPf = dynamicIdFallbackSel(el.id);
+                    var byPf = dynamicIdFallbackSel(el.id, t);
                     if (byPf) return byPf;
                 }
                 var nm = el.getAttribute && el.getAttribute('name');
@@ -192,6 +227,8 @@ public final class CodegenCdpNodeExtractor {
     private final CdpTransport sender;
     private final NlsReverseLookup nls;
     private final LocatorCounter counter;
+    /** 同一页面 run 内 (role,name) 命中计数缓存；包括 -1 不可判定，避免重复 CDP 往返。 */
+    private final ConcurrentHashMap<String, Integer> roleMatchCache = new ConcurrentHashMap<>();
 
     /** 无 Page 时（如纯 CDP 调试）默认不做唯一性校验，计数恒为 1（视为唯一）。 */
     public CodegenCdpNodeExtractor(CodegenCdpSession session, NlsReverseLookup nls) {
@@ -304,6 +341,10 @@ public final class CodegenCdpNodeExtractor {
             JsonObject selfJson = new Gson().toJsonTree(info).getAsJsonObject();
             JsonObject wrapped = new JsonObject();
             wrapped.add("self", selfJson);
+            // 点击快照可能带「这是一组元素」的提示（集合项：option/listitem/row/tab…）。
+            // 必须原样转交：导航后无法再采一次，丢了它就只能把组内每一项写成脆弱的单元素选择器。
+            Object listRaw = info.get("list");
+            if (listRaw != null) wrapped.add("list", new Gson().toJsonTree(listRaw));
             CodegenFacts facts = CodegenFacts.fromJson(wrapped);
             if (facts == null || facts.self == null) return null;
 
@@ -319,43 +360,100 @@ public final class CodegenCdpNodeExtractor {
             String role = self.role;
             String name = self.name;
             // NLS 反查（data-i18n / 后代 key）：与常规路径同一逻辑，导航不影响（读的是点击时快照的 attrs）。
+            // 定位键必须解析成实测可访问名（见 NlsReverseLookup#locatorKey）：子串反查只适合命名，
+            // 用作 key 会把 "Close tooltip" 写成通用词条，运行期整串匹配落到 0 命中或另一个同名控件。
             String dataI18n = (self.attrs != null) ? self.attrs.get("data-i18n") : null;
-            String nlsKey = nls.lookup(name, dataI18n);
-            if (nlsKey == null || nlsKey.isEmpty()) {
-                nlsKey = nls.lookupByDescendantKey(name, descendantI18nKey(self.childAnchors));
-            }
+            String nlsKey = nls.locatorKey(name, dataI18n, descendantI18nKey(self.childAnchors));
 
-            String css = (scored.uniqueCss == null || scored.uniqueCss.isEmpty()) ? "html" : scored.uniqueCss;
-            String sigKey = role + "|" + (name == null ? "" : name) + "#" + self.nth;
+            // 集合项（option/listitem/row/tab…）在点击瞬间已由注入脚本算好「整组定位器 + 组内下标」：
+            // 导航后无法重采，但这份提示是在旧 DOM 仍存活时校验过的（容器唯一 + 成员数 + 目标下标），
+            // 因此可直接落成 PageElementList + get(index)，而不是给组内每一项硬凑单元素选择器。
+            CodegenFacts.ListHint listHint = (scoredFacts.list != null && scoredFacts.list.usable())
+                    ? scoredFacts.list : null;
+
+            String css = listHint != null ? listHint.selector() : recoveredCss(info, scored, !nls.enabled());
+            int index = listHint != null ? listHint.index() : self.nth;
+            String sigKey = role + "|" + (name == null ? "" : name) + "#" + index;
             // P1-03：点击 payload 的 Integer 帧序号链不能丢。导航后旧 DOM 已销毁，无法再读 iframe 的
             // 稳定属性，但序号可映射成 iframe:nth-of-type(n) 作为 frameLocator 链——比写死主帧强：
             // 主 frame 上的同名 CSS 会命中错误元素，穿透链至少保留了「当时点在 iframe 里」这一事实。
             List<String> entryFramePath = frameSelectorsOf(framePath);
             boolean inFrame = !entryFramePath.isEmpty();
             if (inFrame && "html".equals(css)) css = "body";
-            boolean roleLocatable = scored.roleLocatable && !inFrame;
+            // 自动成组的条目不参与 role 策略：getByRole(role, name) 命中的是「某一个选项」，
+            // 而 PageElementList 需要「命中整组」的定位器，两者语义冲突（与常规路径同口径）。
+            boolean roleLocatable = scored.roleLocatable && !inFrame && listHint == null;
             String strategy = roleLocatable
                     ? ((nlsKey != null && !nlsKey.isEmpty()) ? LocatorStrategy.ROLE_WITH_NAME : LocatorStrategy.ROLE)
                     : LocatorStrategy.CSS;
-            String selector = buildSelector(role, name, nlsKey);
-            int matchCount = scored.matchCount;
+            String selector = listHint != null ? css : buildSelector(role, name, nlsKey);
+            // 导航恢复路径拿不到任何真实计数（旧文档已销毁），必须标「不可判定」而不是沿用打分阶段的 0：
+            // 生成侧据此补 REVIEW，而不是把一条从未校验过的选择器当成已验证的唯一命中。
+            // 唯一的例外是组提示：它的 count/index 是点击瞬间在活 DOM 里实测出来的，可直接采信。
+            int matchCount = listHint != null ? listHint.count() : CodegenEntry.ROLE_HITS_UNDETERMINABLE;
             int roleHits = roleLocatable
                     ? CodegenEntry.ROLE_HITS_UNVERIFIED : CodegenEntry.ROLE_HITS_NOT_APPLICABLE;
             List<String> shadowHosts = self.shadowHosts == null ? List.of() : self.shadowHosts;
             String scopedCss = CdpJson.stringField(selfJson, "scopedCssSelector");
 
-            CodegenEntry entry = new CodegenEntry(sigKey, role, name, strategy, scored.score, selector, css,
-                    nlsKey, self.nth, entryFramePath, shadowHosts,
-                    matchCount, self.tag, self.checked, roleHits, false, false, scopedCss);
+            CodegenEntry entry = applyNameHint(
+                    new CodegenEntry(sigKey, role, name, strategy, scored.score, selector, css,
+                            nlsKey, index, entryFramePath, shadowHosts,
+                            matchCount, self.tag, self.checked, roleHits, listHint != null, false, scopedCss),
+                    deriveNameHint(scoredFacts))
+                    .withDynamicScopeCss(deriveRelationScopeCss(selector));
             log.info("[codegen][cdp] recovered nav element from pre-click facts: role={} name='{}' nlsKey={} "
-                            + "strategy={} selector='{}' (old DOM already navigated away)",
-                    role, name, nlsKey, strategy, selector);
+                            + "strategy={} selector='{}' autoList={} index={} (old DOM already navigated away)",
+                    role, name, nlsKey, strategy, selector, listHint != null, index);
             return entry;
         } catch (Exception e) {
             log.warn("[codegen][cdp] extractFromClickInfo failed: {}", e.toString(), e);
             return null;
         }
     }
+
+    /**
+     * 导航恢复路径的 CSS：<b>优先用点击时刻真正解析到元素的那条选择器</b>。
+     *
+     * <p>旧文档已销毁，打分用的计数器只能返回 0（{@code noop}），于是 {@code uniqueCss} 退化成
+     * 「分数最高的一条候选」——<b>从未做过唯一性校验</b>。现场事故（2026-11-27）：语言下拉的
+     * “中文(简体)”选项走了恢复路径，产出 {@code [id^="dropdown-list-"]}，而该前缀同时命中触发器与
+     * 3 个选项（回放命中 4 个元素）；点击时刻真正命中的 {@code li:has(span[lang="zh-cn…"])} 被丢掉了。
+     *
+     * <p>调用顺序上，<b>集合项先用点击快照里的组提示</b>（{@link CodegenFacts.ListHint}：整组定位器 +
+     * 组内下标，点击瞬间在活 DOM 里校验过），本方法只在「不是集合项」时兜底。只给组内某一项硬凑
+     * 单元素选择器，正是把「同前缀 4 个元素」这类页面写成脆定位器的根因。
+     *
+     * @param info   点击 payload（{@code cssSelector} 为录制侧算出并实际用于解析元素的选择器）
+     * @param scored 打分结果（兜底；其 {@code uniqueCss} 未经验证）
+     */
+    private static String recoveredCss(Map<String, Object> info, CodegenScorer.ScoredLocator scored,
+                                       boolean textAttributesAllowed) {
+        String clickCss = clickCssOf(info, textAttributesAllowed);
+        if (clickCss != null) return clickCss;
+        String fallback = (scored == null) ? null : scored.uniqueCss;
+        // 打分结果在这条路径上从未校验过（旧文档已销毁，计数器恒 0）：只接受结构上站得住的选择器，
+        // 否则宁可返回 html 占位（生成侧会补 REVIEW），也不写一条注定失效的死定位器。
+        if (CodegenScorer.isReusableCss(fallback, textAttributesAllowed)) return fallback;
+        return "html";
+    }
+
+    /**
+     * 点击时刻用于解析元素的选择器；非 CSS（XPath）/ 占位形态 / 结构上必然失效的形态返回 {@code null}。
+     *
+     * <p>{@link CodegenScorer#isReusableCss} 负责剔除「当时能解析、下次渲染必失效」的四类选择器
+     * （畸形串、生成型 id/class、图标 testid、多语言下的文案属性）。
+     */
+    private static String clickCssOf(Map<String, Object> info, boolean textAttributesAllowed) {
+        Object raw = info == null ? null : info.get("cssSelector");
+        if (!(raw instanceof String)) return null;
+        String css = ((String) raw).trim();
+        if (css.isEmpty() || css.length() > MAX_CLICK_CSS_LENGTH) return null;
+        return CodegenScorer.isReusableCss(css, textAttributesAllowed) ? css : null;
+    }
+
+    /** 点击侧选择器的长度上限：正常 CSS 远小于此，超长只可能是畸形串。 */
+    private static final int MAX_CLICK_CSS_LENGTH = 1000;
 
     /** 把注入侧 outer→inner 的 iframe 序号链映射成 frameLocator 选择器链（空/无效序号直接跳过）。 */
     private static List<String> frameSelectorsOf(List<Integer> framePath) {
@@ -366,6 +464,404 @@ public final class CodegenCdpNodeExtractor {
             out.add("iframe:nth-of-type(" + (idx + 1) + ")");
         }
         return out;
+    }
+
+    /**
+     * 生成字段命名提示：短 NLS/自身属性优先；长文本按「所属上下文 + 文本角色」命名。
+     *
+     * <p>长文本不再一律叫 notice：tooltip 文案用所属字段 + tooltip text；表单内说明用所属字段 + hint text；
+     * 通知/提示条用最近区块标题 + notice；其它介绍性正文用开头关键词 + description。
+     *
+     * <p>祖先一律从最近向外找，避免 header 的 `header_business=Business` 抢在 form-group 的
+     * Principal Account Number 前面（历史 businessLabel / businessTooltipText 的根因）。
+     */
+    private NameHint deriveNameHint(CodegenFacts facts) {
+        if (facts == null || facts.self == null) return null;
+        TextHintKind kind = classifyTextHint(facts);
+        boolean longSelf = isLongSelfNls(facts.self);
+        // 文本角色后缀只给非交互元素：交互控件最终由 kindSuffix 追加 Btn/Input/Radio/Checkbox，
+        // 再叠一层 "hint text" / "notice" 会产出 xxxHintTextBtn 这类双语义名。
+        boolean textRoleSuffix = !isInteractiveControl(facts);
+
+        // tooltip 关闭按钮的 AX 名常是 "Close tooltip"：它和提示正文/触发图标一样属于所属字段，
+        // 不能因为没被判成 TOOLTIP 就直接退到最近的区块标题。
+        boolean tooltipOwner = kind == TextHintKind.TOOLTIP || isTooltipClose(facts);
+        if (tooltipOwner) {
+            String owner = findFieldContextHint(facts, false);
+            if (isUsableHint(owner)) {
+                return nameHint(decorateHint(owner, facts), "field-context", TextHintKind.TOOLTIP);
+            }
+            // 只有页面级区块标题时，宁可不提供语义名：否则会生成 businessTooltipText
+            // 这类看起来像业务字段、实际只是 header 文案的名字。
+            return null;
+        } else if (longSelf && kind == TextHintKind.NOTICE) {
+            String section = findContextHint(facts);
+            if (isUsableHint(section)) {
+                return nameHint(textRoleSuffix ? section + " notice" : section, "context", kind);
+            }
+        } else if (kind == TextHintKind.FIELD_HELP) {
+            String field = findFieldContextHint(facts);
+            if (isUsableHint(field)) {
+                // 字段上下文自身已带 hint（如 #newPasswordHint）时不再叠加 " hint text"，
+                // 否则产物变成 newPasswordHintHintText。
+                boolean needsSuffix = textRoleSuffix && !field.toLowerCase(Locale.ROOT).contains("hint");
+                return nameHint(needsSuffix ? field + " hint text" : field, "field-context", kind);
+            }
+        } else if (longSelf && kind == TextHintKind.DESCRIPTION) {
+            String lead = shortSelfNls(facts.self);
+            if (isUsableHint(lead)) {
+                return nameHint(textRoleSuffix ? lead + " description" : lead, "self-nls", kind);
+            }
+        }
+
+        String selfHint = hintFromSelf(facts.self, true);
+        if (isUsableHint(selfHint) && kind != TextHintKind.TOOLTIP) {
+            return nameHint(decorateHint(selfHint, facts), "self", kind);
+        }
+        String context = findContextHint(facts);
+        if (isUsableHint(context)) return nameHint(decorateHint(context, facts), "context", kind);
+        // TOOLTIP 的自身文案描述的是提示气泡，不是字段；没有所属字段时宁可不命名。
+        if (kind == TextHintKind.TOOLTIP) return null;
+        return isUsableHint(selfHint) ? nameHint(decorateHint(selfHint, facts), "self", kind) : null;
+    }
+
+    /** 元素自身提示：NLS 可见文案 > label > aria-label/title > id/name。 */
+    private String hintFromSelf(CodegenFacts.Fact self, boolean allowLongNls) {
+        String key = attr(self, "data-i18n");
+        String fromNls = nlsHint(key, allowLongNls);
+        if (fromNls != null) return fromNls;
+        return firstNonBlank(self.label, attr(self, "aria-label"), attr(self, "title"),
+                self.id, self.nameAttr);
+    }
+
+    private String hintFromFact(CodegenFacts.Fact f) {
+        if (f == null) return null;
+        // 先认 label[for] / id，再认祖先里的短 NLS 标题；最后是自身语义属性。
+        String forHint = hintFromForAnchors(f.childAnchors);
+        if (forHint != null) return forHint;
+        String childNls = hintFromNlsAnchors(f.childAnchors);
+        if (childNls != null) return childNls;
+        String ownNls = nlsHint(attr(f, "data-i18n"), false);
+        if (ownNls != null) return ownNls;
+        return firstNonBlank(f.label, attr(f, "aria-label"), attr(f, "title"), f.id, f.nameAttr);
+    }
+
+    /** 最近祖先优先的上下文提示。 */
+    private String findContextHint(CodegenFacts facts) {
+        if (facts.ancestors == null) return null;
+        // ancestorChain 是「从近到远」输出的；必须从 0 开始扫，否则页面 header 的
+        // "HSBC HK Business Express" 会压过紧邻的 #newPasswordHint。
+        for (int i = 0; i < facts.ancestors.size(); i++) {
+            String hint = hintFromFact(facts.ancestors.get(i));
+            if (isUsableHint(hint)) return hint;
+        }
+        return null;
+    }
+
+    /** 找所属业务控件：label[for] / input id / name 比说明文案更可靠。 */
+    private String findFieldContextHint(CodegenFacts facts) {
+        return findFieldContextHint(facts, true);
+    }
+
+    /** allowContextFallback=false 时只认字段锚点；tooltip 不能用页面级区块标题冒充所属字段。 */
+    private String findFieldContextHint(CodegenFacts facts, boolean allowContextFallback) {
+        if (facts.ancestors == null) return null;
+        for (int i = 0; i < facts.ancestors.size(); i++) {
+            CodegenFacts.Fact a = facts.ancestors.get(i);
+            if (a == null) continue;
+            String hint = firstNonBlank(hintFromForAnchors(a.childAnchors),
+                    hintFromControlAnchors(a.childAnchors),
+                    hintFromNlsAnchors(a.childAnchors));
+            if (isUsableHint(hint)) return hint;
+        }
+        return allowContextFallback ? findContextHint(facts) : null;
+    }
+
+    private String hintFromForAnchors(List<String> anchors) {
+        if (anchors == null) return null;
+        for (String anchor : anchors) {
+            if (anchor == null || anchor.isBlank()) continue;
+            String forId = matchGroup(ANCHOR_LABEL_FOR, anchor);
+            if (forId != null && !forId.isBlank()) return forId.trim();
+        }
+        return null;
+    }
+
+    private String hintFromNlsAnchors(List<String> anchors) {
+        if (anchors == null) return null;
+        for (String anchor : anchors) {
+            if (anchor == null || anchor.isBlank()) continue;
+            String hint = nlsHint(matchGroup(ANCHOR_NLS_KEY, anchor), false);
+            if (hint != null) return hint;
+        }
+        return null;
+    }
+
+    /** 字段容器里的 input id / name / 可读属性比页面区块标题更贴近 tooltip 所属字段。 */
+    private String hintFromControlAnchors(List<String> anchors) {
+        if (anchors == null) return null;
+        for (String anchor : anchors) {
+            if (anchor == null || anchor.isBlank()) continue;
+            String byId = matchGroup(ANCHOR_ID, anchor);
+            if (byId != null && isSemanticFieldAnchor(byId)) return byId;
+            String byAttr = matchGroup(ANCHOR_FIELD_ATTR, anchor);
+            if (byAttr != null && isSemanticFieldAnchor(byAttr)) return byAttr;
+        }
+        return null;
+    }
+
+    private static boolean isSemanticFieldAnchor(String value) {
+        if (value == null || value.isBlank()) return false;
+        String lower = value.trim().toLowerCase(Locale.ROOT);
+        // 框架自增 id / 组件运行时 id 每次渲染都会变，不能写进字段名。
+        if (lower.matches("(el|field|item|row|col|idx|mat-input|r)[-_]?\\d+")
+                || lower.startsWith(":r") || lower.startsWith("css-")) return false;
+        boolean semantic = false;
+        for (String token : semanticTokens(value)) {
+            if (token.matches("\\d+") || GENERIC_FIELD_ANCHOR_TOKENS.contains(token)) {
+                continue;
+            }
+            semantic = true;
+        }
+        return semantic;
+    }
+
+    private static final Set<String> GENERIC_FIELD_ANCHOR_TOKENS = Set.of(
+            "tooltip", "popover", "trigger", "close", "dismiss", "hide", "open", "icon",
+            "button", "btn", "link", "click", "here", "information", "info", "notice",
+            "alert", "hint", "text", "control",
+            "form", "input", "field", "textbox", "radio", "checkbox", "select",
+            "element", "generic", "other", "nls", "item", "default", "wrapper", "container",
+            "page", "header", "label");
+
+    private boolean isLongSelfNls(CodegenFacts.Fact self) {
+        String visible = nls.visible(attr(self, "data-i18n"));
+        return visible != null && visible.trim().length() > 80;
+    }
+
+    private String shortSelfNls(CodegenFacts.Fact self) {
+        return shortSemanticHint(nls.visible(attr(self, "data-i18n")));
+    }
+
+    private TextHintKind classifyTextHint(CodegenFacts facts) {
+        if (isTooltipBody(facts) || isTooltipTrigger(facts)) return TextHintKind.TOOLTIP;
+        if (containsClassTokenAny(facts, "notification", "notifications", "alert", "information")) {
+            return TextHintKind.NOTICE;
+        }
+        if (containsClassTokenAny(facts, "form-group", "main-sub-title", "help-block")) {
+            return TextHintKind.FIELD_HELP;
+        }
+        if (isLongSelfNls(facts.self)) return TextHintKind.DESCRIPTION;
+        return TextHintKind.NONE;
+    }
+
+    private static boolean containsClassTokenAny(CodegenFacts facts, String... tokens) {
+        if (facts == null || facts.self == null) return false;
+        for (String token : tokens) {
+            if (containsClassToken(facts.self.className, token)) return true;
+        }
+        if (facts.ancestors == null) return false;
+        for (CodegenFacts.Fact a : facts.ancestors) {
+            if (a == null) continue;
+            for (String token : tokens) {
+                if (containsClassToken(a.className, token)) return true;
+            }
+        }
+        return false;
+    }
+
+    /** 长文本字段的命名角色；只影响 Java 变量名后缀。 */
+    private enum TextHintKind { TOOLTIP, NOTICE, FIELD_HELP, DESCRIPTION, NONE }
+
+    /** 命名提示及其来源/文本角色；后续规划与面板排查都读这一份结构。 */
+    private record NameHint(String text, String source, String role) {}
+
+    private static NameHint nameHint(String text, String source, TextHintKind kind) {
+        if (text == null || text.isBlank()) return null;
+        String role = switch (kind) {
+            case TOOLTIP -> "tooltip";
+            case NOTICE -> "notice";
+            case FIELD_HELP -> "field-help";
+            case DESCRIPTION -> "description";
+            case NONE -> "context";
+        };
+        return new NameHint(text, source, role);
+    }
+
+    private static CodegenEntry applyNameHint(CodegenEntry entry, NameHint hint) {
+        return hint == null ? entry : entry.withNameHint(hint.text(), hint.source(), hint.role());
+    }
+
+    /** 这些控件已有 Btn/Input/Radio/Checkbox/Label 等种类后缀，不再叠文本角色后缀。 */
+    private static final Set<String> CONTROL_ROLES_FOR_NAME_SUFFIX = Set.of(
+            "button", "link", "radio", "checkbox", "switch", "label",
+            "textbox", "searchbox", "spinbutton", "combobox", "listbox");
+    /** role 缺失时按标签兜底，避免 role=generic 的 <button> 得到 xxxNoticeBtn。 */
+    private static final Set<String> CONTROL_TAGS_FOR_NAME_SUFFIX = Set.of(
+            "button", "a", "input", "select", "textarea", "label");
+
+    private static boolean isInteractiveControl(CodegenFacts facts) {
+        if (facts == null || facts.self == null) return false;
+        String role = facts.self.role == null ? "" : facts.self.role.toLowerCase(Locale.ROOT);
+        String tag = facts.self.tag == null ? "" : facts.self.tag.toLowerCase(Locale.ROOT);
+        return CONTROL_ROLES_FOR_NAME_SUFFIX.contains(role) || CONTROL_TAGS_FOR_NAME_SUFFIX.contains(tag);
+    }
+
+    private String nlsHint(String key, boolean allowLong) {
+        if (key == null || key.isBlank()) return null;
+        String visible = nls.visible(key);
+        if (visible == null || visible.isBlank()) return null;
+        if (visible.trim().length() > 80) {
+            if (!allowLong) return null;
+            String shortHint = shortSemanticHint(visible);
+            return shortHint == null ? null : shortHint + " notice";
+        }
+        return shortSemanticHint(visible);
+    }
+
+    /** 把长文案压成 6 个词以内的语义线索；用于字段名，不用于定位。 */
+    static String shortSemanticHint(String text) {
+        if (text == null || text.isBlank()) return null;
+        String flat = text.replaceAll("<br\\s*/?>", " ")
+                .replaceAll("\\s+", " ").trim();
+        flat = flat.replaceFirst("^\\d+[.)]\\s*", "");
+        int cut = flat.length();
+        for (String marker : new String[]{".", ";", ":", "(", " - "}) {
+            int idx = flat.indexOf(marker);
+            if (idx > 3 && idx < cut) cut = idx;
+        }
+        String[] words = flat.substring(0, cut).trim().split("\\s+");
+        int limit = Math.min(6, words.length);
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < limit; i++) {
+            if (out.length() > 0) out.append(' ');
+            out.append(words[i]);
+        }
+        String s = out.toString().replaceAll("[^A-Za-z0-9 ]", "").trim();
+        return s.isEmpty() ? null : s;
+    }
+
+    private static boolean isUsableHint(String hint) {
+        if (hint == null || hint.isBlank()) return false;
+        if (hint.trim().matches("[\\d\\W]+")) return false;
+        // 全是控件种类词/提示角色词的短提示没有业务语义；按 token 类别判断，不枚举具体短语。
+        for (String token : semanticTokens(hint)) {
+            if (!GENERIC_HINT_TOKENS.contains(token) && !token.matches("\\d+")) return true;
+        }
+        return false;
+    }
+
+    private static final Set<String> GENERIC_HINT_TOKENS = Set.of(
+            "tooltip", "popover", "trigger", "close", "dismiss", "hide", "open", "icon",
+            "button", "btn", "link", "click", "here", "information", "info", "notice",
+            "alert", "hint", "text", "control");
+
+    /** 把空格/连字符/camelCase 统一切成语义 token，供通用词判定复用。 */
+    private static List<String> semanticTokens(String text) {
+        if (text == null || text.isBlank()) return List.of();
+        String spaced = text.replaceAll("([a-z0-9])([A-Z])", "$1 $2")
+                .replaceAll("([A-Z]+)([A-Z][a-z])", "$1 $2");
+        List<String> out = new ArrayList<>();
+        for (String token : spaced.toLowerCase(Locale.ROOT).split("[^a-z0-9]+")) {
+            if (token.isEmpty()) continue;
+            token = token.replaceFirst("\\d+$", "");
+            if (!token.isEmpty()) out.add(token);
+        }
+        return out;
+    }
+
+    private static String decorateHint(String hint, CodegenFacts facts) {
+        if (hint == null) return null;
+        if (isInteractiveControl(facts)) return hint;
+        String lower = hint.toLowerCase(Locale.ROOT);
+        if (isTooltipBody(facts) && !lower.endsWith("tooltip text")) {
+            return hint + " tooltip text";
+        }
+        if (isTooltipTrigger(facts) && !lower.contains("tooltip")) {
+            return hint + " tooltip";
+        }
+        return hint;
+    }
+
+    private static boolean isTooltipBody(CodegenFacts facts) {
+        String role = facts.self.role == null ? "" : facts.self.role.toLowerCase(Locale.ROOT);
+        if ("button".equals(role) || "link".equals(role)) return false;
+        if (semanticTokens(facts.self.className).contains("tooltip")) return true;
+        if (facts.ancestors == null) return false;
+        for (CodegenFacts.Fact a : facts.ancestors) {
+            if (a != null && semanticTokens(a.className).contains("tooltip")) return true;
+        }
+        return false;
+    }
+
+    private static boolean isTooltipTrigger(CodegenFacts facts) {
+        List<String> tokens = tooltipSelfTokens(facts);
+        if (!tokens.contains("tooltip") || isTooltipCloseTokens(tokens)) return false;
+        return tokens.contains("popover") || tokens.contains("trigger") || tokens.contains("icon")
+                || tokens.size() == 1;
+    }
+
+    private static boolean isTooltipClose(CodegenFacts facts) {
+        return isTooltipCloseTokens(tooltipSelfTokens(facts));
+    }
+
+    private static boolean isTooltipCloseTokens(List<String> tokens) {
+        return tokens.contains("tooltip")
+                && (tokens.contains("close") || tokens.contains("dismiss") || tokens.contains("hide"));
+    }
+
+    /** 触发/关闭角色按 class + aria-label + title + label + AX name 的 token 组合判定，不绑定单个类名。 */
+    private static List<String> tooltipSelfTokens(CodegenFacts facts) {
+        if (facts == null || facts.self == null) return List.of();
+        CodegenFacts.Fact self = facts.self;
+        return semanticTokens(String.join(" ",
+                nullToEmpty(self.className), nullToEmpty(attr(self, "aria-label")),
+                nullToEmpty(attr(self, "title")), nullToEmpty(self.label), nullToEmpty(self.name)));
+    }
+
+    private static String nullToEmpty(String s) {
+        return s == null ? "" : s;
+    }
+
+    private static boolean containsClassToken(String className, String token) {
+        if (className == null || token == null) return false;
+        for (String cls : className.split("[\\s,]+")) {
+            if (token.equalsIgnoreCase(cls)) return true;
+        }
+        return false;
+    }
+
+    private static String attr(CodegenFacts.Fact f, String key) {
+        return f == null || f.attrs == null ? null : f.attrs.get(key);
+    }
+
+    private static String firstNonBlank(String... values) {
+        if (values == null) return null;
+        for (String v : values) {
+            if (v != null && !v.isBlank()) return v.trim();
+        }
+        return null;
+    }
+
+    private static String matchGroup(Pattern pattern, String text) {
+        Matcher m = pattern.matcher(text);
+        return m.find() ? m.group(1) : null;
+    }
+
+    /**
+     * 记录已被 scorer 以 {@code count==1} 验证过的「关系作用域」CSS。
+     *
+     * <p>这里不识别 show-/active 等具体值，也不生成新选择器；只判断最终 CSS 是否确实借用了
+     * 父/子/兄弟关系（{@code :has(>)} / {@code :has(+)} / {@code :has(~)} / 关系前缀），
+     * 供字段规划按「同语义 + 同结构锚点」合并互斥显示态元素。
+     */
+    private static String deriveRelationScopeCss(String uniqueCss) {
+        if (uniqueCss == null || uniqueCss.isBlank()) return null;
+        String lower = uniqueCss.toLowerCase(Locale.ROOT);
+        boolean relationScope = lower.contains(":has(> ") || lower.contains(":has(+ ")
+                || lower.contains(":has(~ ") || lower.contains("[class*=")
+                || lower.contains(" > ");
+        return relationScope ? uniqueCss : null;
     }
 
     /**
@@ -463,16 +959,11 @@ public final class CodegenCdpNodeExtractor {
                 return null;
             }
             // 优先用元素自身 data-i18n（字面即 key，最精确、消歧多 key 同值）；否则按可见文案反查。
+            // 反查/后代 key 只有在解析出的文案与实测名一致时才可作定位键（见 NlsReverseLookup#locatorKey）：
+            // 图标控件（本元素无文案、名字来自 aria-label）很容易被子串反查命中 "Close" 这类通用词条，
+            // 产物写成该 key 后运行期整串匹配会落到 0 命中或页面里另一个同名控件。
             String dataI18n = (self.attrs != null) ? self.attrs.get("data-i18n") : null;
-            String nlsKey = nls.lookup(name, dataI18n);
-            if (nlsKey == null || nlsKey.isEmpty()) {
-                // 交互控件本身通常不带 data-i18n：HSBC 把 i18n 标在按钮文案的 <span> 上
-                // （{@code <button><span data-i18n="continue">Continue</span></button>}）。
-                // 拾取归一后按钮才是拾取对象，自身属性里没有 key；此时若只按可见文案反查，
-                // 同一文案对应多个 key（reset.json 里 8 个 key 都是 "Continue"）时会"文件顺序先到先得"，
-                // 拿到语义不对的 key。故借目标自身采集的后代锚点（childAnchors）取回那个显式 key。
-                nlsKey = nls.lookupByDescendantKey(name, descendantI18nKey(self.childAnchors));
-            }
+            String nlsKey = nls.locatorKey(name, dataI18n, descendantI18nKey(self.childAnchors));
             // 集合项自动成组：目标本身是 ARIA 集合里的一项（如密保问题下拉的 li[role=option]）时，
             // 旧的「多次拾取同一 role|name」成组判据永远不成立（每一项的名字都不同），产物只能退化成
             // 「点中第 5 个选项」的单元素。注入脚本已把「整组定位器 + 组内序号」一并带出，
@@ -542,9 +1033,12 @@ public final class CodegenCdpNodeExtractor {
             // shadow 宿主链随事实一并带出：CDP 侧按选择器反查时 document.querySelector 不穿透 shadow 边界
             JsonObject selfJson = CdpJson.objectField(info, "self");
             String scopedCss = CdpJson.stringField(selfJson, "scopedCssSelector");
-            CodegenEntry entry = new CodegenEntry(sigKey, role, name, strategy, scored.score, selector, css,
-                    nlsKey, index, framePath, self.shadowHosts, matchCount, self.tag, self.checked,
-                    roleHits, listHint != null, false, scopedCss);
+            CodegenEntry entry = applyNameHint(
+                    new CodegenEntry(sigKey, role, name, strategy, scored.score, selector, css,
+                            nlsKey, index, framePath, self.shadowHosts, matchCount, self.tag, self.checked,
+                            roleHits, listHint != null, false, scopedCss),
+                    deriveNameHint(facts))
+                    .withDynamicScopeCss(deriveRelationScopeCss(selector));
             logProfile(startedNanos, afterResolve, afterFacts, afterAx, afterScore, afterRole, counting, entry);
             return entry;
         } catch (Exception e) {
@@ -716,9 +1210,10 @@ public final class CodegenCdpNodeExtractor {
     }
 
     /**
-     * 用真实 Playwright 引擎按 {@code getByRole(role, {name, exact:true})} 复核条目的 role 定位是否唯一。
+     * 用真实 Playwright 引擎复核条目的 role 定位是否唯一。
      *
-     * <p>与框架 {@code @RoleElement} 运行期同源（同一引擎实现）：
+     * <p><b>名字取产物将解析出的那一个</b>（见 {@link #roleNameToVerify(CodegenEntry)}）：条目带 NLS key 时是
+     * 词条文案，否则是拾取名。引擎调用与 {@code @RoleElement} 运行期同源（同一 {@code getByRole}）：
      * <ul>
      *   <li>{@code 1} ⇒ 唯一命中，保留 role 策略；</li>
      *   <li>{@code 0} ⇒ 该 role/name 在引擎侧不成立（AX 与 {@code roleUtils} 口径分歧 / 元素对 ARIA 隐藏 /
@@ -732,7 +1227,27 @@ public final class CodegenCdpNodeExtractor {
      * @return 命中数；{@code -1} 表示不可判定
      */
     public int countRoleMatches(CodegenEntry entry) {
-        return entry == null ? -1 : countRoleMatches(entry.role, entry.name);
+        return entry == null ? -1 : countRoleMatches(entry.role, roleNameToVerify(entry));
+    }
+
+    /**
+     * 产物运行期<b>实际会解析出的</b>可访问名：条目带 NLS key 时是词条在当前语言下的文案
+     * （{@code @RoleElement} binder 走 {@code NLSUtils.get(key)}），否则就是拾取名。
+     *
+     * <p>复核必须用这个名字，而不是无条件用 {@code entry.name}：两者在「key 的文案与拾取名不等价」时
+     * 指向不同定位器，会把一个实际 0 命中/命中别处的 key 判成唯一通过。词条不可用（未加载 / 语言未设置）
+     * 时退回拾取名，保持复核的"尽力而为"语义。
+     */
+    private String roleNameToVerify(CodegenEntry entry) {
+        if (entry.nlsKey == null || entry.nlsKey.isBlank() || !nls.enabled()) return entry.name;
+        try {
+            String visible = nls.visible(entry.nlsKey);
+            return (visible == null || visible.isBlank()) ? entry.name : visible;
+        } catch (RuntimeException e) {
+            log.debug("[codegen][cdp] nls value unavailable for key '{}' - verifying with the picked name '{}'",
+                    entry.nlsKey, entry.name);
+            return entry.name;
+        }
     }
 
     /**
@@ -742,8 +1257,12 @@ public final class CodegenCdpNodeExtractor {
      */
     public int countRoleMatches(String role, String name) {
         if (role == null || role.isBlank() || name == null || name.isBlank()) return -1;
+        String key = role + '\u0000' + name;
+        Integer cached = roleMatchCache.get(key);
+        if (cached != null) return cached;
+        int hits;
         try {
-            int hits = counter.countByRole(role, name);
+            hits = counter.countByRole(role, name);
             if (hits == 0) {
                 log.info("[codegen][cdp] role locator does not resolve (role={}, name='{}') - "
                         + "AX and Playwright roleUtils disagree or element is ARIA-hidden, falling back to CSS", role, name);
@@ -753,13 +1272,20 @@ public final class CodegenCdpNodeExtractor {
             } else if (hits < 0) {
                 log.debug("[codegen][cdp] role count unavailable (role={}, name='{}', hits={}) - keeping role locator",
                         role, name, hits);
-                return -1;
+                hits = -1;
             }
-            return hits;
         } catch (Exception | LinkageError e) {
             log.debug("[codegen][cdp] role count failed (role={}): {}", role, e.toString());
-            return -1;
+            hits = -1;
         }
+        // 连 -1 一起缓存：引擎不可用时不应在生成期反复重试。
+        roleMatchCache.put(key, hits);
+        return hits;
+    }
+
+    /** 页面状态变化 / 新一轮复核前调用，避免复用上一轮 DOM 的命中数。 */
+    public void clearRoleMatchCache() {
+        roleMatchCache.clear();
     }
 
     /**

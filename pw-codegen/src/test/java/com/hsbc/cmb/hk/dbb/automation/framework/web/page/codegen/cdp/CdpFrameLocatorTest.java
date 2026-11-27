@@ -109,6 +109,24 @@ public class CdpFrameLocatorTest {
         assertEquals("失败时也应尝试过补文档树（一次性）", 1, cdp.getDocumentCalls);
     }
 
+    /** 导航态拿不到 frame 树 ⇒ 打「基础设施失效」标记，让拾取层跳过后续 XPath 全帧扫描。 */
+    @Test
+    public void navigationStateMarksReverseLookupInfraFailure() {
+        CdpFrameLocator locator = new CdpFrameLocator((method, params) -> {
+            if ("Page.getFrameTree".equals(method)) {
+                JsonObject result = new JsonObject();
+                result.add("frameTree", new JsonObject());
+                return result;
+            }
+            return null;
+        });
+
+        assertNull(locator.findBySelector("#userName"));
+        assertTrue("导航态失效必须上报，拾取层才能走 pre-click facts 快路径",
+                locator.consumeLastLookupInfraFailure());
+        assertFalse("标记只能消费一次，不能污染下一次拾取", locator.consumeLastLookupInfraFailure());
+    }
+
     /**
      * 批量计数：整条候选链只发<b>一次</b> {@code Runtime.evaluate}，并按选择器返回命中数。
      *

@@ -172,13 +172,109 @@ public class MultiPageCodegenTest {
                 result.stepCode.contains("private final BusinessIntegratedAccountPage businessIntegratedAccountPage = PageObjectFactory.getPage(BusinessIntegratedAccountPage.class);"));
         String step1 = methodBody(result.stepCode, "step1");
         assertFalse("step1 方法体内不应再实例化页面类", step1.contains("PageObjectFactory.getPage"));
-        // 同标签页导航：不生成 waitForNewPage，而是「已导航」注释
+        // 同标签页导航：不生成 waitForNewPage，但生成「已导航」注释 + 目标页 load 等待
         assertFalse("同标签页导航不应生成 waitForNewPage", step1.contains("waitForNewPage"));
         assertTrue("同标签页导航应插入「已导航」注释",
                 step1.contains("same-tab navigation: now on BusinessIntegratedAccountPage"));
+        assertTrue("同标签页导航应等待目标页 load 完成",
+                step1.contains("businessIntegratedAccountPage.waitForPageFullyLoaded(30000);"));
+        // 等待必须排在后续新页操作之前
+        assertTrue("load 等待须早于新页操作",
+                step1.indexOf("waitForPageFullyLoaded") < step1.indexOf(
+                        "businessIntegratedAccountPage." + submit.fieldName + "." + submit.action + ";"));
         // 导航后继续操作新页元素
         assertTrue("导航后应继续操作 B 页元素",
                 step1.contains("businessIntegratedAccountPage." + submit.fieldName + "." + submit.action + ";"));
+    }
+
+    @Test
+    public void closingNewTabSwitchesBackBeforeClosingRawPageHandle() {
+        // 打开新标签 → 拾取元素 → 手动关闭新标签：先用框架现有 switchToPage（-2 或 context 中相邻页）
+        // 把全局当前页切到仍会打开的标签，再用 waitForNewPage 接住的 raw Page 关闭新标签，
+        // 避免注册表残留已关页；不新增 getPageRaw()。
+        CodegenEntry aClick = entry("link#go", "link", "goToPopup", "#go");
+        CodegenEntry bSubmit = entry("button#s", "button", "submit", "#s");
+        List<CodegenEntry> pageA = List.of(aClick);
+        List<CodegenEntry> pageB = List.of(bSubmit);
+        String[] nls = new String[0];
+        CodegenFieldPlanner.Plan planA = CodegenFieldPlanner.plan(pageA, nls, Map.of());
+        CodegenFieldPlanner.Plan planB = CodegenFieldPlanner.plan(pageB, nls, Map.of());
+        CodegenTarget tA = CodegenTarget.ofNamed("com.example.pages", "MainPage");
+        CodegenTarget tB = CodegenTarget.ofNamed("com.example.pages", "PopupPage");
+        CodegenFieldSpec go = spec(planA, aClick);
+        CodegenFieldSpec submit = spec(planB, bSubmit);
+        assertNotNull(go);
+        assertNotNull(submit);
+
+        List<MultiPageCodegen.SessionAction> actions = List.of(
+                MultiPageCodegen.SessionAction.pageSwitch(tA, go.fieldName, go.action, tB),
+                MultiPageCodegen.SessionAction.element(tB, submit.fieldName, submit.action, ""),
+                MultiPageCodegen.SessionAction.pageClose(tB));
+        MultiPageCodegen.SessionUnit s = new MultiPageCodegen.SessionUnit(1, tA, List.of(tA, tB), actions,
+                List.of(new MultiPageCodegen.PageEntries(tA, pageA, planA),
+                        new MultiPageCodegen.PageEntries(tB, pageB, planB)));
+
+        MultiPageCodegen.MultiPageResult result = MultiPageCodegen.build(
+                List.of(new MultiPageCodegen.PageUnit(tA, pageA, planA),
+                        new MultiPageCodegen.PageUnit(tB, pageB, planB)),
+                List.of(s), nls);
+
+        String step1 = methodBody(result.stepCode, "step1");
+        assertTrue("应生成 newPage1.close() 关页",
+                step1.contains("if (!newPage1.isClosed() && __closePages1.size() > 1) newPage1.close();"));
+        assertTrue("关页 mustFollow 新页操作",
+                step1.indexOf("newPage1.close()") > step1.indexOf(
+                        "popupPage." + submit.fieldName + "." + submit.action + ";"));
+        assertTrue("应从 context.pages() 判断切回目标（不新增 getPageRaw）",
+                step1.contains("java.util.List<com.microsoft.playwright.Page> __closePages1 = "
+                        + "popupPage.getContext().pages();"));
+        assertTrue("最后一个标签时用现有 switchToPage(-2) 切回倒数第二个标签",
+                step1.contains("popupPage.switchToPage(-2);"));
+        assertTrue("切回须发生在 close 之前",
+                step1.indexOf("popupPage.switchToPage(-2);") < step1.indexOf("newPage1.close()"));
+        assertFalse("不得新增 getPageRaw 捕获原始页",
+                step1.contains("getPageRaw") || step1.contains("originPage"));
+    }
+
+    @Test
+    public void sameUrlMultiTabCloseTargetsTheExactPageHandle() {
+        // 两个同 URL 新标签共用 CodegenTarget；关第一个必须关 newPage1 而非被覆盖的 newPage2。
+        CodegenEntry aClick = entry("link#go", "link", "goToPopup", "#go");
+        CodegenEntry bSubmit = entry("button#s", "button", "submit", "#s");
+        List<CodegenEntry> pageA = List.of(aClick);
+        List<CodegenEntry> pageB = List.of(bSubmit);
+        String[] nls = new String[0];
+        CodegenFieldPlanner.Plan planA = CodegenFieldPlanner.plan(pageA, nls, Map.of());
+        CodegenFieldPlanner.Plan planB = CodegenFieldPlanner.plan(pageB, nls, Map.of());
+        CodegenTarget tA = CodegenTarget.ofNamed("com.example.pages", "MainPage");
+        CodegenTarget tB = CodegenTarget.ofNamed("com.example.pages", "PopupPage");
+        CodegenFieldSpec go = spec(planA, aClick);
+        CodegenFieldSpec submit = spec(planB, bSubmit);
+
+        com.microsoft.playwright.Page id1 = pageIdentity();
+        com.microsoft.playwright.Page id2 = pageIdentity();
+        List<MultiPageCodegen.SessionAction> actions = List.of(
+                MultiPageCodegen.SessionAction.pageSwitch(tA, go.fieldName, go.action, tB, id1),
+                MultiPageCodegen.SessionAction.pageSwitch(tA, go.fieldName, go.action, tB, id2),
+                MultiPageCodegen.SessionAction.element(tB, submit.fieldName, submit.action, ""),
+                MultiPageCodegen.SessionAction.pageClose(tB, id1));
+        MultiPageCodegen.SessionUnit s = new MultiPageCodegen.SessionUnit(1, tA, List.of(tA, tB), actions,
+                List.of(new MultiPageCodegen.PageEntries(tA, pageA, planA),
+                        new MultiPageCodegen.PageEntries(tB, pageB, planB)));
+        MultiPageCodegen.MultiPageResult result = MultiPageCodegen.build(
+                List.of(new MultiPageCodegen.PageUnit(tA, pageA, planA),
+                        new MultiPageCodegen.PageUnit(tB, pageB, planB)),
+                List.of(s), nls);
+
+        String step1 = methodBody(result.stepCode, "step1");
+        assertTrue("关第一个标签应关 newPage1",
+                step1.contains("if (!newPage1.isClosed() && __closePages1.size() > 1) newPage1.close();"));
+        assertFalse("不应关成 newPage2",
+                step1.contains("newPage2.close()"));
+        assertTrue("switchToPage(-2) 仅用于待关页是最后一个标签的场景",
+                step1.contains("__closePages1.get(__closePages1.size() - 1) == newPage1"));
+        assertTrue("关较早标签时须切到 context 中相邻的其它页（不能停在待关页）",
+                step1.contains("popupPage.switchToPage(__closePages1.get(__closeSwitchIdx1));"));
     }
 
     @Test
@@ -207,6 +303,19 @@ public class MultiPageCodegenTest {
                 step1.contains("[BLOCKER] dialog not bound to a recorded trigger"));
         assertFalse("无触发 dialog 不得再生成裸 acceptAlert()", step1.contains("acceptAlert();"));
         assertFalse("单页单会话不应出现 waitForNewPage", step1.contains("waitForNewPage"));
+    }
+
+    /** 构造一个仅用于身份区分的 Page 代理（本测试不调用任何 Page 方法）。 */
+    private static com.microsoft.playwright.Page pageIdentity() {
+        return (com.microsoft.playwright.Page) java.lang.reflect.Proxy.newProxyInstance(
+                MultiPageCodegenTest.class.getClassLoader(),
+                new Class<?>[]{com.microsoft.playwright.Page.class},
+                (proxy, method, args) -> {
+                    if ("toString".equals(method.getName())) return "page@" + System.identityHashCode(proxy);
+                    if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
+                    if ("equals".equals(method.getName())) return proxy == args[0];
+                    return null;
+                });
     }
 
     /** 从生成源码里抽出某个方法的完整方法体（含花括号）。 */

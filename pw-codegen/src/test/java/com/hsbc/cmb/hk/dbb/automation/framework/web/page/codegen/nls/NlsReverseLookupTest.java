@@ -237,4 +237,89 @@ public class NlsReverseLookupTest {
         NlsReverseLookup lookup = new NlsReverseLookup(new String[]{});
         Assert.assertNull(lookup.lookupByDescendantKey("Continue", "continue"));
     }
+
+    // ------------------------------------------------------------------
+    // 定位键（@RoleElement key）必须解析成本元素的可访问名
+    // ------------------------------------------------------------------
+
+    /**
+     * 现场回归：工具提示关闭按钮是图标控件，可访问名来自 {@code aria-label="Close tooltip"}；
+     * 子串反查会命中通用词条 {@code button_close = "Close"}。这种 key 只能用于命名提示，
+     * 不能作 role 定位键——运行期 {@code exact} 默认 true，整串匹配会落到 0 命中或页面里另一个
+     * 名字恰为 "Close" 的控件，而复核阶段比对的却是拾取名，错误因此被漏过。
+     */
+    @Test
+    public void locatorKeyRejectsFragmentaryTextLookup() throws Exception {
+        Path f = writeBundle("{\"en\":{\"button_close\":\"Close\"}}");
+        NLSUtils.setLanguage("en");
+        NlsReverseLookup lookup = new NlsReverseLookup(new String[]{f.toString()});
+
+        Assert.assertEquals("文案反查保留子串兜底（供命名提示用）", "button_close", lookup.lookup("Close tooltip"));
+        Assert.assertNull("片段词条不得作定位键", lookup.locatorKey("Close tooltip", null, null));
+    }
+
+    /** 词条文案与可访问名完全一致时才是合格定位键。 */
+    @Test
+    public void locatorKeyAcceptsKeyWhoseTextIsTheName() throws Exception {
+        Path f = writeBundle("{\"en\":{\"button_close_tooltip\":\"Close tooltip\"}}");
+        NLSUtils.setLanguage("en");
+        NlsReverseLookup lookup = new NlsReverseLookup(new String[]{f.toString()});
+
+        Assert.assertEquals("button_close_tooltip", lookup.locatorKey("Close tooltip", null, null));
+    }
+
+    /** 元素自身的 {@code data-i18n} 是开发者显式绑定，代表"本元素用这个词条"，直接采纳。 */
+    @Test
+    public void locatorKeyTrustsElementOwnI18n() throws Exception {
+        Path f = writeBundle("{\"en\":{\"button_close\":\"Close\"}}");
+        NLSUtils.setLanguage("en");
+        NlsReverseLookup lookup = new NlsReverseLookup(new String[]{f.toString()});
+
+        Assert.assertEquals("button_close", lookup.locatorKey("Close tooltip", "button_close", null));
+    }
+
+    /** 装饰性后代节点（图标）的 key 值只是本元素名的一段 ⇒ 不采纳，继续找真正等价的词条。 */
+    @Test
+    public void locatorKeySkipsDescendantKeyOfDecorativeChild() throws Exception {
+        Path f = writeBundle("{\"en\":{\"icon.close\":\"Close\","
+                + "\"button_close_tooltip\":\"Close tooltip\"}}");
+        NLSUtils.setLanguage("en");
+        NlsReverseLookup lookup = new NlsReverseLookup(new String[]{f.toString()});
+
+        Assert.assertEquals("button_close_tooltip", lookup.locatorKey("Close tooltip", null, "icon.close"));
+    }
+
+    /** 后代 key 的文案与本元素名等价（标点/大小写差异）时采纳——与运行期标点兼容正则同源。 */
+    @Test
+    public void locatorKeyAcceptsEquivalentDescendantKey() throws Exception {
+        Path f = writeBundle("{\"zh\":{\"btn.close\":\"确认。\"}}");
+        NLSUtils.setLanguage("zh");
+        NlsReverseLookup lookup = new NlsReverseLookup(new String[]{f.toString()});
+
+        Assert.assertEquals("btn.close", lookup.locatorKey("确认.", null, "btn.close"));
+    }
+
+    /** 模板词条的页面文案由变量填充：按正则整串匹配成功才可作定位键。 */
+    @Test
+    public void locatorKeyAcceptsTemplateKeyMatchingRenderedName() throws Exception {
+        Path f = writeBundle("{\"en\":{\"welcome_user\":\"Welcome, {{name}}\"}}");
+        NLSUtils.setLanguage("en");
+        NlsReverseLookup lookup = new NlsReverseLookup(new String[]{f.toString()});
+
+        Assert.assertEquals("welcome_user", lookup.locatorKey("Welcome, Alice", null, "welcome_user"));
+        Assert.assertNull("渲染文案只是模板的一部分 ⇒ 不是本元素的词条",
+                lookup.locatorKey("Alice", null, "welcome_user"));
+    }
+
+    /** 没有可访问名 / 没有 nls 文件时不产生定位键，也不触碰语言状态。 */
+    @Test
+    public void locatorKeyNeedsNameAndBundle() throws Exception {
+        Assert.assertNull(new NlsReverseLookup(new String[]{}).locatorKey("Continue", null, null));
+
+        Path f = writeBundle("{\"en\":{\"continue\":\"Continue\"}}");
+        NLSUtils.setLanguage("en");
+        NlsReverseLookup lookup = new NlsReverseLookup(new String[]{f.toString()});
+        Assert.assertNull(lookup.locatorKey("", null, "continue"));
+        Assert.assertNull(lookup.locatorKey(null, null, "continue"));
+    }
 }

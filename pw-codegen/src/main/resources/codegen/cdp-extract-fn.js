@@ -123,6 +123,9 @@ function () {
             // 目标自身的后代锚点：供 Java 侧生成 `tag:has([data-i18n="x"])` 短形式。
             // 深度 3 / 最多 6 个，与注入脚本 factsOf 同口径（两端必须同步）。
             childAnchors: descendantAnchorsOf(x, 3, 6),
+            // 与注入脚本 factsOf 同口径：子级/兄弟事实交给 Java 侧按唯一性裁决。
+            children: childFactsOf(x, 8),
+            siblings: siblingFactsOf(x),
             // 状态播报区文本：name 已剔除它，Java 侧据此验证「AX 名 = 播报文本 + 稳定标签」再收窄。
             statusText: statusTextOf(x)
         };
@@ -145,80 +148,8 @@ function () {
     // 历史上任一层失败即返回空数组，复杂页面（中间是纯布局 div）一条祖先候选都产不出。
     // 注意「截断而非清空」：已收集的近端路径仍然有效。
     
-    /**
-     * 容器作用域段：只返回「全文档唯一」的稳定段（#id → tag[稳定属性] → tag[class*=稳定类]）。
-     *
-     * <p>为什么不直接拼整条祖先链：列表选择器必须能<i>唯一定位到这一个容器</i>，
-     * 否则会跨到同类容器里（HSBC 重置密码页有两个 security-question 下拉，不设作用域就是 20 命中）。
-     * 找不到唯一段就返回空串 ⇒ 放弃成组（宁可不生成列表，也不生成会点错项的序号）。
-     */
-    function listScopeSeg(n) {
-        var t = n.tagName ? n.tagName.toLowerCase() : '';
-        if (!t) return '';
-        if (n.id && !isDynamicId(n.id)) {
-            var byId = '#' + (window.CSS ? CSS.escape(n.id) : n.id);
-            if (uniqueSel(byId)) return byId;
-        }
-        var attrs = stableAttrs(n);
-        for (var i = 0; i < attrs.length && !attrs[i].rand; i++) {
-            var s = t + '[' + attrs[i].name + '="' + attrEsc(attrs[i].value) + '"]';
-            if (uniqueSel(s)) return s;
-        }
-        var toks = stableClassTokens((typeof n.className === 'string') ? n.className : '');
-        for (var j = 0; j < toks.length; j++) {
-            var sc = t + '[class*="' + attrEsc(toks[j]) + '"]';
-            if (uniqueSel(sc)) return sc;
-        }
-        return '';
-    }
-    /**
-     * 列表项成组提示（2026-11-15 用户规则）：ARIA 集合里的一项 ⇒ 应生成 {@code PageElementList}。
-     *
-     * <p>现场：10 个 {@code li[role=option]} 的可访问名各不相同（"Name a memorable city or country"…），
-     * 以 {@code role|name} 为基座的组判定永远不成立，于是点一个选项只得到单元素
-     * {@code @Element("#security-question-1_option_4")}，既看不到整组，也无法 {@code get(i)} 按题号取项。
-     *
-     * <p>三条同时成立才给提示（缺一就放弃，退回单元素——组语义错误比"没有组"更糟）：
-     * <ol>
-     *   <li>目标 role 是集合项（option/listitem/row/cell/tab/treeitem/menuitem…）；</li>
-     *   <li>最近的集合容器（listbox/list/grid/table/tablist/tree/menu/ul/ol/table/tbody/select）可唯一分段；</li>
-     *   <li>容器的元素子节点<b>全是同类项</b>（混入别的标签时 nth 与下标不一致，{@code get(n)} 会点错项）。</li>
-     * </ol>
-     *
-     * @return {@code {selector, count, index}} 或 {@code null}
-     */
-    function listHintOf(x) {
-        var ITEM = { option: 1, listitem: 1, row: 1, cell: 1, tab: 1, treeitem: 1, radio: 1,
-                     menuitem: 1, menuitemcheckbox: 1, menuitemradio: 1 };
-        var role = roleOf(x);
-        if (!ITEM[role]) return null;
-        var tag = x.tagName ? x.tagName.toLowerCase() : '';
-        if (!tag) return null;
-        var COLL = { listbox: 1, list: 1, grid: 1, table: 1, tablist: 1, tree: 1, menu: 1,
-                     rowgroup: 1, radiogroup: 1 };
-        var p = x.parentElement, depth = 0;
-        while (p && p.nodeType === 1 && depth < 4) {
-            var pr = ((p.getAttribute && p.getAttribute('role')) || '').toLowerCase();
-            var pt = p.tagName ? p.tagName.toLowerCase() : '';
-            if (COLL[pr] || pt === 'ul' || pt === 'ol' || pt === 'table' || pt === 'tbody' || pt === 'select') break;
-            p = p.parentElement;
-            depth++;
-        }
-        if (!p || p.nodeType !== 1) return null;
-        var kids = p.children || [], same = 0, idx = -1;
-        for (var i = 0; i < kids.length; i++) {
-            if (kids[i].tagName !== x.tagName) continue;
-            if (kids[i] === x) idx = same;
-            same++;
-        }
-        if (same < 2 || same !== kids.length || idx < 0) return null;
-        var scope = listScopeSeg(p);
-        if (!scope) return null;
-        // 条目选择器只按标签：容器子节点已保证「全是同标签」，此时 nth 与组内下标严格一致。
-        // 不能拼 [role="…"]——隐式 ARIA 角色（<ul role="listbox"> 里的 <li>、<table> 里的 <tr>）
-        // 的元素身上并没有这个属性，拼上会让整组选择器命中 0 个，get(n) 直接越界。
-        return { selector: scope + ' > ' + tag, count: same, index: idx };
-    }
+    // 容器作用域段 + 列表项成组提示：唯一来源在 locator-core.js（listScopeSeg / listHintOf），
+    // 注入侧点击快照（codegen-inject.js#infoOf）与这里共用同一份实现，避免两侧口径漂移。
     if (!el || el.nodeType !== 1) return null;
     var target = pickTarget(el);
     if (!target || target.nodeType !== 1) target = el;

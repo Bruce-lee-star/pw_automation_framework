@@ -73,7 +73,11 @@ public class CodegenPickTargetBrowserTest {
             + "<ul id=\"sq3\"><li>Alpha</li><li>Beta</li><li>Gamma</li></ul>"
             // 混入非同类子节点：nth 与组内下标不再一致 ⇒ 必须放弃成组
             + "<ul id=\"sq2\" role=\"listbox\"><li role=\"option\">A</li><li role=\"option\">B</li>"
-            + "<div>note</div></ul>";
+            + "<div>note</div></ul>"
+            // 集合项外层只有普通 div（上溯 4 层内没有任何集合容器）⇒ 不得凭空造组
+            + "<div id=\"deep-plain\"><div><div><div><div>"
+            + "<div role=\"option\" id=\"dp_a\">A</div><div role=\"option\" id=\"dp_b\">B</div>"
+            + "</div></div></div></div></div>";
 
     private Playwright pw;
     private Browser browser;
@@ -251,6 +255,19 @@ public class CodegenPickTargetBrowserTest {
         JsonObject root = info("ul#sq2 > li:first-child");
 
         assertTrue("混合子节点时不得给出成组提示",
+                !root.has("list") || root.get("list").isJsonNull());
+    }
+
+    /**
+     * 上溯 4 层都遇不到集合容器时，旧实现会把停在的那个普通 div 当容器，
+     * 凭空拼出 {@code #deep-plain [role="option"]} —— 「看起来是整组」，count/index 却只是后代序号。
+     * 组语义错误比"没有组"更糟，必须放弃提示退回单元素。
+     */
+    @Test
+    public void noCollectionContainerWithinDepthLimitSuppressesListHint() {
+        JsonObject root = info("#dp_a");
+
+        assertTrue("普通 div 包装层不是集合容器，不得凭空造组",
                 !root.has("list") || root.get("list").isJsonNull());
     }
 

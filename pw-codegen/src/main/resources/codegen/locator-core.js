@@ -258,16 +258,33 @@ function __CODEGEN_CLEAR_COUNT_CACHE__() {
      * 动态 id 的稳定前缀：截掉随机夹心（Radix {@code _R_xxxx_}/ {@code :rN:}、数字后缀）后，
      * 剩余部分在组件语义上稳定（如 {@code dropdown-list-_R_kmub7m_} → {@code dropdown-list-}）。
      * 无稳定前缀时返回空串。
+     *
+     * <p>已知框架前缀的序号哪怕只有 1~3 位也是生成型（{@code mat-input-3} / {@code ant-input-1}）：
+     * 通用规则要求 ≥4 位是为了避开 {@code step2} 这类语义 id，框架前缀可以精确放行。
+     * 不补这一档时，这类 id 会完全没有前缀候选，只能退回结构链。
      */
     function stableIdPrefix(id) {
-        var m = id.match(/^(.*?)(?:_R_[A-Za-z0-9]{4,}_|:r\d+:|-\d{4,}|\d{4,}$|[0-9a-f]{8,})/i);
-        return m ? m[1] : '';
+        var m = id.match(/^(.*?)(?:_R_[A-Za-z0-9]{4,}_|:r\d+:|\d{4,}-|-\d{4,}|\d{4,}$|[0-9a-f]{8,})/i);
+        if (m && m[1]) return m[1];
+        var fw = id.match(/^((?:el|ant|mat|mui|rc|downshift|ng-tns|react-select|headlessui)[-_][a-z0-9_-]*-)\d{1,3}$/i);
+        return fw ? fw[1] : '';
     }
 
-/** 动态 id 的稳定后缀：截掉开头随机段（Radix 夹心/`:rN:`/数字段+连字符）后，剩余尾部在组件语义上稳定。 */
+/**
+     * 动态 id 的稳定后缀：截掉开头随机段（Radix 夹心/`:rN:`/数字段+连字符）后，剩余尾部在组件语义上稳定。
+     *
+     * <p>两条护栏：
+     * <ul>
+     *   <li>UUID（{@code 550e8400-e29b-41d4-a716-446655440000}）整串都是随机值，不存在稳定尾段——
+     *       否则会产出 {@code [id$="-e29b-41d4-a716-446655440000"]} 这种「看似有语义、实则逐次失效」的选择器；</li>
+     *   <li>截断后必须去掉残留的前导分隔符：{@code 550e8400-...} 截掉 hex 段后剩 {@code -e29b-…}，
+     *       直接拼进 {@code [id$=…]} 会多出一个运行期不存在的连字符。</li>
+     * </ul>
+     */
     function stableIdSuffix(id) {
-        var m = id.match(/^(?:_R_[A-Za-z0-9]{4,}_|:r\d+:|\d{4,}-|[0-9a-f]{8,})(.*)$/i);
-        return m ? m[1] : '';
+        if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return '';
+        var m = id.match(/^(?:_R_[A-Za-z0-9]{4,}_?|:r\d+:|\d{4,}-?|-\d{4,}-?|[0-9a-f]{8,}-?)(.*)$/i);
+        return m ? m[1].replace(/^[-_]+/, '') : '';
     }
 
 function attrEsc(v) {
@@ -403,24 +420,35 @@ function isVisible(e) {
     }
 
 /**
-     * 动态 id 的 CSS 兜底：优先稳定前缀 {@code [id^="…"]}（组件语义前缀，如 {@code dropdown-list-}），
-     * 前缀不唯一时再试包含 {@code [id*="…"]}（去尾部分隔符的核心词）。每个候选都做文档唯一性校验，
+     * 动态 id 的 CSS 兜底：优先稳定前缀 {@code tag[id^="…"]}（组件语义前缀，如 {@code dropdown-list-}），
+     * 前缀不唯一时再试后缀 {@code $=} / 包含 {@code *=}（去尾部分隔符的核心词）。每个候选都做文档唯一性校验，
      * 唯一才采用 —— 保证生成的选择器回放时命中且不歧义；全部不唯一则返回空串交给结构链兜底。
+     *
+     * <p><b>必须带标签</b>：动态 id 的稳定片段通常是<b>组件级</b>前缀（React {@code useId}、Radix 组件名），
+     * 同一组件里的触发器、列表框、每个选项共享它。裸 {@code [id^="dropdown-list-"]} 现场一次命中 4 个
+     * （语言按钮 + 3 个语言选项）；{@code button[id^="dropdown-list-"]} 只剩按钮本身。
+     *
+     * @param id  元素 id
+     * @param tag 元素标签（可选；非法标签名会被忽略，退化为原来的裸属性选择器）
      */
-    function dynamicIdFallbackSel(id) {
+    function dynamicIdFallbackSel(id, tag) {
+        var head = '';
+        if (typeof tag === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test(tag.toLowerCase())) {
+            head = tag.toLowerCase();
+        }
         var prefix = stableIdPrefix(id);
         if (prefix) {
-            var byPrefix = '[id^="' + attrEsc(prefix) + '"]';
+            var byPrefix = head + '[id^="' + attrEsc(prefix) + '"]';
             if (uniqueSel(byPrefix)) return byPrefix;
         }
         var suffix = stableIdSuffix(id);
         if (suffix) {
-            var bySuffix = '[id$="' + attrEsc(suffix) + '"]';
+            var bySuffix = head + '[id$="' + attrEsc(suffix) + '"]';
             if (uniqueSel(bySuffix)) return bySuffix;
         }
         var core = (prefix || suffix).replace(/^[-_]+|[-_]+$/g, '');
         if (core) {
-            var byCore = '[id*="' + attrEsc(core) + '"]';
+            var byCore = head + '[id*="' + attrEsc(core) + '"]';
             if (uniqueSel(byCore)) return byCore;
         }
         return '';
@@ -522,7 +550,10 @@ function srcLocaleNeutralPrefix(tail) {
      */
     // 动态值规则与 Java SelectorStability 对齐：UUID / 日期 / 版本 / 框架序号 / hex / leet hex / 高熵。
     // 高熵阈值由 8 提到 12，并要求 ≥3 数字 + ≥5 字母，避免把 camelCase 语义名误判成 hash。
-    var RAND_RE = /_R_[A-Za-z0-9]{4,}_|:r\d+:|\d{4,}-|-\d{4,}|\d{6,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|^\d{4}[-_]\d{1,2}[-_]\d{1,2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?$|v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.]+)?|^(ember|ext-gen|gwt-|yui_|j_id_|__bvid__|react-select-|headlessui-|radix-|rc-|downshift-|ng-tns-|_ngcontent-|el-|ant-|mat-|mui-)[A-Za-z0-9_:\-]*\d+.*$|^(css|sc)-[a-z0-9]{4,}$|^\d+-\d+$|(?=(?:[A-Za-z0-9]*[0-9]){3})(?=(?:[A-Za-z0-9]*[A-Za-z]){5})[A-Za-z0-9]{12,}|(?=[0-9a-f]{4,7}$)(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{4,7}|(?=[0-9a-fo]{6,}$)(?=[0-9a-fo]*[0-9])[0-9a-fo]{6,}|[0-9a-f]{8,}/i;
+    // Radix 夹心不要求尾随下划线：{@code _R_kmub7m}（id 恰好以随机段结尾）同样是生成值。
+    // ⚠ 本正则必须保持<b>无捕获组</b>：{@code attrValueSegments} 用 {@code split(rand)} 切分，
+    //    一旦出现捕获组，split 结果会混入匹配片段本身，下标错位、op 判成 '^=' / '$=' 全错。
+    var RAND_RE = /_R_[A-Za-z0-9]{4,}|:r\d+:|\d{4,}-|-\d{4,}|\d{6,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|^\d{4}[-_]\d{1,2}[-_]\d{1,2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?$|v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.]+)?|^(?:ember|ext-gen|gwt-|yui_|j_id_|__bvid__|react-select-|headlessui-|radix-|rc-|downshift-|ng-tns-|_ngcontent-|el-|ant-|mat-|mui-)[A-Za-z0-9_:\-]*\d+.*$|^(?:css|sc)-[a-z0-9]{4,}$|^\d+-\d+$|(?=(?:[A-Za-z0-9]*[0-9]){3})(?=(?:[A-Za-z0-9]*[A-Za-z]){5})[A-Za-z0-9]{12,}|(?=[0-9a-f]{4,7}$)(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{4,7}|(?=[0-9a-fo]{6,}$)(?=[0-9a-fo]*[0-9])[0-9a-fo]{6,}|[0-9a-f]{8,}/i;
 
 /** 属性值稳定段：值无随机段 → 精确(=)；含随机段 → 输出每段真实连续文本的 ^= / *= / $=，
  * 不再把非连续片段 join(' ') 拼成页面上不存在的伪值（abc_R_xxx_def → "abc def"）。 */
@@ -910,7 +941,7 @@ function tryScopeCandidates(cands, e) {
             if (n.id && !isDynamicId(n.id)) {
                 seg = '#' + (window.CSS ? CSS.escape(n.id) : n.id);
             } else if (n.id) {
-                var pf = dynamicIdFallbackSel(n.id);
+                var pf = dynamicIdFallbackSel(n.id, t);
                 if (pf) seg = pf;
             }
             if (!seg && t) {
@@ -1659,6 +1690,145 @@ function checkedStateOf(el) {
         if (seg.charAt(0) === '#') return p + 4;
         if (seg.indexOf('[aria-label=') === 0) return p + 6;
         return p + 10;
+    }
+
+    /**
+     * 单个关系节点的事实：只采原始 tag/id/class/语义属性，不按具体值（show/active…）特判。
+     * 是否稳定、是否唯一由 Java 侧 SelectorStability + LocatorCounter 裁决。
+     */
+    function relationFactOf(n) {
+        if (!n || n.nodeType !== 1) return null;
+        return {
+            tag: n.tagName ? n.tagName.toLowerCase() : '',
+            id: n.id || '',
+            className: (typeof n.className === 'string') ? n.className : '',
+            attrs: semanticAttrsOf(n, 10)
+        };
+    }
+
+    /** 目标的子级兄弟事实（直接 children，最多 8 个），用于 `base:has(> seg)` 唯一性候选。 */
+    function childFactsOf(el, maxCount) {
+        var out = [];
+        if (!el || !el.children) return out;
+        for (var i = 0; i < el.children.length && out.length < maxCount; i++) {
+            var f = relationFactOf(el.children[i]);
+            if (f) out.push(f);
+        }
+        return out;
+    }
+
+    /** 目标的相邻/后继兄弟事实，用于 `base:has(+ seg)` / `base:has(~ seg)` 唯一性候选。 */
+    function siblingFactsOf(el) {
+        var out = [];
+        var p = el && el.previousElementSibling;
+        var n = el && el.nextElementSibling;
+        var pf = relationFactOf(p), nf = relationFactOf(n);
+        if (pf) out.push(pf);
+        if (nf) out.push(nf);
+        return out;
+    }
+
+    /**
+     * 容器作用域段：只返回「全文档唯一」的稳定段（#id → tag[稳定属性] → tag[class*=稳定类]）。
+     *
+     * <p>为什么不直接拼整条祖先链：列表选择器必须能<i>唯一定位到这一个容器</i>，
+     * 否则会跨到同类容器里（HSBC 重置密码页有两个 security-question 下拉，不设作用域就是 20 命中）。
+     * 找不到唯一段就返回空串 ⇒ 放弃成组（宁可不生成列表，也不生成会点错项的序号）。
+     */
+    function listScopeSeg(n) {
+        var t = n.tagName ? n.tagName.toLowerCase() : '';
+        if (!t) return '';
+        if (n.id && !isDynamicId(n.id)) {
+            var byId = '#' + (window.CSS ? CSS.escape(n.id) : n.id);
+            if (uniqueSel(byId)) return byId;
+        }
+        var attrs = stableAttrs(n);
+        for (var i = 0; i < attrs.length && !attrs[i].rand; i++) {
+            var s = t + '[' + attrs[i].name + '="' + attrEsc(attrs[i].value) + '"]';
+            if (uniqueSel(s)) return s;
+        }
+        var toks = stableClassTokens((typeof n.className === 'string') ? n.className : '');
+        for (var j = 0; j < toks.length; j++) {
+            var sc = t + '[class*="' + attrEsc(toks[j]) + '"]';
+            if (uniqueSel(sc)) return sc;
+        }
+        return '';
+    }
+
+    /**
+     * 列表项成组提示（2026-11-15 用户规则）：ARIA 集合里的一项 ⇒ 应生成 {@code PageElementList}。
+     *
+     * <p>现场：10 个 {@code li[role=option]} 的可访问名各不相同（"Name a memorable city or country"…），
+     * 以 {@code role|name} 为基座的组判定永远不成立，于是点一个选项只得到单元素
+     * {@code @Element("#security-question-1_option_4")}，既看不到整组，也无法 {@code get(i)} 按题号取项。
+     *
+     * <p><b>唯一来源</b>：本函数被两侧共用——CDP 抽取模板（{@code cdp-extract-fn.js#collect}）与
+     * 注入侧点击快照（{@code codegen-inject.js#infoOf}）。后者是「点击即导航」元素的唯一存活证据：
+     * 旧 DOM 在拾取回查时已销毁，只有点击瞬间算出的组提示还能保住组语义（现场：语言下拉的
+     * 3 个 {@code li[role=option]} 各带 {@code dropdown-list-_R_x_-0/1/2}，丢失组提示后只能给每一项硬凑
+     * {@code li:has(span[lang="zh-cn"])} 这种依赖内容的单元素选择器）。
+     *
+     * <p>三条同时成立才给提示（缺一就放弃，退回单元素——组语义错误比"没有组"更糟）：
+     * <ol>
+     *   <li>目标 role 是集合项（option/listitem/row/cell/tab/treeitem/menuitem…）；</li>
+     *   <li>最近的集合容器（listbox/list/grid/table/tablist/tree/menu/ul/ol/table/tbody/select）可唯一分段；</li>
+     *   <li>容器内同类项 ≥2，且能算出用户点中项在组内的下标。</li>
+     * </ol>
+     * 显式 {@code role="option"} 的自定义下拉常被 div 包一层、且混有头/尾节点：按「子节点必须同标签」
+     * 判定会漏掉整组。此时按 role 选后代项，下标仍与 Playwright {@code PageElementList.nth} 一致；
+     * 隐式角色（ul&gt;li / table&gt;tr）仍只按同标签直接子节点，避免深层后代错位。
+     *
+     * @return {@code {selector, count, index}} 或 {@code null}
+     */
+    function listHintOf(x) {
+        var ITEM = { option: 1, listitem: 1, row: 1, cell: 1, tab: 1, treeitem: 1, radio: 1,
+                     menuitem: 1, menuitemcheckbox: 1, menuitemradio: 1 };
+        var role = roleOf(x);
+        if (!ITEM[role]) return null;
+        var tag = x.tagName ? x.tagName.toLowerCase() : '';
+        if (!tag) return null;
+        var COLL = { listbox: 1, list: 1, grid: 1, table: 1, tablist: 1, tree: 1, menu: 1,
+                     rowgroup: 1, radiogroup: 1 };
+        var p = x.parentElement, pr = '', depth = 0, found = false;
+        while (p && p.nodeType === 1 && depth < 4) {
+            pr = ((p.getAttribute && p.getAttribute('role')) || '').toLowerCase();
+            var pt = p.tagName ? p.tagName.toLowerCase() : '';
+            if (COLL[pr] || pt === 'ul' || pt === 'ol' || pt === 'table' || pt === 'tbody' || pt === 'select') {
+                found = true;
+                break;
+            }
+            p = p.parentElement;
+            depth++;
+        }
+        // 深度耗尽时 p 停在某个普通 div 上（无集合语义）。此前会把它当容器，凭空拼出
+        // `#outer [role="option"]` 这种「看起来是整组」的提示，count/index 也只是后代序号——
+        // 组语义错误比"没有组"更糟，必须放弃提示退回单元素。
+        if (!found || !p || p.nodeType !== 1) return null;
+        // 容器自身有显式集合 role 时优先用 [role=...]：比动态 id 前缀（[id^='dropdown-list-']）
+        // 更稳定，也不会在 DOM 重建后失配；仅当该 role 选择器和 id/属性都不唯一时才放弃成组。
+        var scope = '';
+        if (COLL[pr]) {
+            var roleScope = '[role="' + attrEsc(pr) + '"]';
+            if (uniqueSel(roleScope)) scope = roleScope;
+        }
+        if (!scope) scope = listScopeSeg(p);
+        if (!scope) return null;
+        var explicitRole = ((x.getAttribute && x.getAttribute('role')) || '').toLowerCase();
+        var rel, suffix;
+        if (explicitRole && ITEM[explicitRole]) {
+            rel = '[role="' + attrEsc(explicitRole) + '"]';
+            suffix = ' ' + rel;
+        } else {
+            rel = ':scope > ' + tag;
+            suffix = ' > ' + tag;
+        }
+        var items = [];
+        try {
+            items = p.querySelectorAll ? Array.prototype.slice.call(p.querySelectorAll(rel)) : [];
+        } catch (ignore) { return null; }
+        var idx = items.indexOf(x);
+        if (items.length < 2 || idx < 0) return null;
+        return { selector: scope + suffix, count: items.length, index: idx };
     }
 
 /** 祖先事实（比 factsOf 轻）：供 Java 侧 {@code :has()} 作用域与祖先属性前缀使用。 */

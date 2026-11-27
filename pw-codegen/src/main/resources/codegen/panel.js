@@ -176,16 +176,19 @@
 
     // ---- 状态语义 ----
     // Java 推送的状态分两类：
-    // ① 生命周期状态（ready/inspecting/paused/stopped）：决定「页面能否操作」、Start 按钮文案、提示条；
+    // ① 生命周期状态（page-loading/ready/inspecting/paused/stopped/ended）：决定「页面能否操作」、Start 按钮文案、提示条；
     // ② 瞬时消息（starting / grouped N / start failed: ... / bridge 相关）：只更新徽标文字，
     //    不得改动生命周期状态——否则点一次「标记为一组」就会把 paused 冲成非 paused，
     //    连 Start 按钮文案都退回 Start，用户会以为拾取态丢了。
+    // page-loading 是会话启动后的初态：被测页 load 未完成前 Start 按钮必须禁用；Java 等状态里只有 ready
+    // 会将其重新放行，命令层也有同源门禁，避免 UI 抢跑。
     // ended 也属生命周期状态：点「结束会话」后面板进程常驻但本轮已收尾，Start 按钮须复位为「开始拾取」，
     // 且提示条/录制指示要跟随（否则按钮会卡在结束前的「暂停拾取」文案）。
-    var LIFECYCLE_STATES = { ready: true, inspecting: true, paused: true, stopped: true, ended: true };
+    var LIFECYCLE_STATES = { 'page-loading': true, ready: true, inspecting: true, paused: true, stopped: true, ended: true };
 
     // 状态原值 → 徽标文案。Java 侧可能推送未登记的状态/错误文本，此时原样显示。
     var STATUS_LABELS = {
+        'page-loading': '页面加载中',
         'ready': '就绪',
         'starting': '启动中',
         'inspecting': '拾取中',
@@ -198,6 +201,7 @@
 
     /** 工具栏下方的一行说明：直接回答用户最关心的问题「现在页面能不能操作」。 */
     var STATE_HINTS = {
+        'page-loading': '页面加载中 · 加载完成后才能开始拾取，请等待页面就绪。',
         'ready': '就绪：点「开始拾取」后，页面照常操作，点到的元素会自动加入 Elements 并录制动作。',
         'inspecting': '拾取中：页面可正常操作。每次点击/输入都会录制，且点到的元素自动加入 Elements。',
         'paused': '已暂停拾取：页面可正常操作，动作仍会录制；点「开始拾取」可继续收集元素。',
@@ -266,9 +270,16 @@
                 btn.textContent = '本轮已结束';
                 btn.disabled = true;
                 btn.classList.add('ended');
+            } else if (s === 'page-loading') {
+                // 页面 load 未完成：按钮保持禁用，文案自解释为什么点不动；Java 推 ready 后才放行。
+                btn.textContent = '页面加载中';
+                btn.disabled = true;
+                btn.title = '页面加载完成后才能开始拾取';
+                btn.classList.remove('ended');
             } else {
                 btn.textContent = inspectActive ? '暂停拾取' : '开始拾取';
                 btn.disabled = false;
+                btn.title = '';
                 btn.classList.remove('ended');
             }
         }

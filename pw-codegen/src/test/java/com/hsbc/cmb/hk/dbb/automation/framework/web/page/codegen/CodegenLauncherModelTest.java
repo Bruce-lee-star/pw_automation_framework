@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.CodegenFieldPlanner;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.CodegenFieldSpec;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.MultiPageCodegen;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.model.CodegenEntry;
@@ -520,6 +521,24 @@ public class CodegenLauncherModelTest {
         assertEquals("不同元素的两条动作都要保留", 2, merged.size());
     }
 
+    /** 「标记为一组」仍会走 groupAsList → manualList → planner，最终必须产出 PageElementList。 */
+    @Test
+    public void markedGroupStillProducesPageElementList() {
+        CodegenEntry first = new CodegenEntry("button|Item#0", "button", "Item", "ROLE", 100,
+                "role=button[name=\"Item\"]", "li.item", null, 0, List.of(), List.of(), 5, "li", false);
+        CodegenEntry second = new CodegenEntry("button|Item#1", "button", "Item", "ROLE", 100,
+                "role=button[name=\"Item\"]", "li.item", null, 1, List.of(), List.of(), 5, "li", false);
+
+        List<CodegenEntry> grouped = CodegenLauncher.groupAsList(List.of(first, second));
+        CodegenFieldPlanner.Plan plan = CodegenFieldPlanner.plan(grouped, new String[]{}, Map.of());
+
+        assertTrue("groupAsList 必须标记 manualList", grouped.stream().allMatch(e -> e.manualList));
+        assertEquals("一个手动组只声明一个字段", 1, plan.fields.size());
+        assertEquals("PageElementList", plan.fields.get(0).fieldType);
+        assertTrue(plan.fields.get(0).isList);
+        assertEquals("两次拾取的动作都要保留", 2, plan.actionFields.size());
+    }
+
     private static CodegenEntry checkbox(boolean checked) {
         return new CodegenEntry("checkbox|Remember me#0", "checkbox", "Remember me", "ROLE", 100,
                 "role=checkbox[name=\"Remember me\"]", "#rm", null, 0,
@@ -806,7 +825,7 @@ public class CodegenLauncherModelTest {
 
         assertFalse("不得让同一 Page 句柄跨越整个间隔",
                 src.contains("p.waitForTimeout(pumpIntervalMs)"));
-        assertTrue("P95 超阈值回退 1s",
+        assertTrue("P95 超阈值加速泵（间隔更短）",
                 src.contains("pumpIntervalMs.set(PUMP_INTERVAL_FALLBACK_MS)"));
         assertTrue("自调度泵",
                 src.contains("eventPump.schedule(pumpTask[0], sessions.pumpIntervalMs.get()"));
@@ -832,6 +851,38 @@ public class CodegenLauncherModelTest {
         assertTrue("导航回调必须在补注后执行", injector.contains("after.accept(frame)"));
     }
 
+    /** 页面加载完成前禁止拾取：面板、页面控制条与 Java 命令门禁必须同源。 */
+    @Test
+    public void pickingIsGatedUntilPageLoadComplete() throws Exception {
+        String launcher = readLauncherSource();
+        String panelHtml = Files.readString(Path.of("src/main/resources/codegen/panel.html"));
+        String panel = Files.readString(Path.of("src/main/resources/codegen/panel.js"));
+        String inject = Files.readString(Path.of("src/main/resources/codegen/codegen-inject.js"));
+
+        assertTrue("面板初始按钮必须禁用且文案为加载中",
+                panelHtml.contains("id=\"btn-start\"") && panelHtml.contains("disabled>页面加载中"));
+        assertTrue("面板必须识别 page-loading 生命周期", panel.contains("'page-loading': true"));
+        assertTrue("加载态必须禁用面板按钮",
+                panel.contains("s === 'page-loading'") && panel.contains("btn.disabled = true"));
+        assertTrue("页面控制条必须识别 loading", inject.contains("state === 'loading'"));
+        assertTrue("页面控制条按钮必须禁用", inject.contains("toggle.disabled = (state === 'loading')"));
+
+        assertTrue("Java 必须等待页面 load 完成", launcher.contains("waitForLoadState(LoadState.LOAD"));
+        assertTrue("Java 必须有 readyState 判据", launcher.contains("isPageLoaded(Page page)"));
+        assertTrue("start 命令必须拦截未加载页面",
+                launcher.contains("if (!isPageLoaded(sessions.active.get()))"));
+        assertFalse("无页面句柄不得放行", CodegenLauncher.isPageLoaded(null));
+
+        java.lang.reflect.Method arg = CodegenLauncher.class.getDeclaredMethod(
+                "pickStatusArg", boolean.class, boolean.class, boolean.class, boolean.class);
+        arg.setAccessible(true);
+        Map<?, ?> loading = (Map<?, ?>) arg.invoke(null, true, false, false, false);
+        assertEquals("loading", loading.get("status"));
+        assertEquals(Boolean.FALSE, loading.get("on"));
+        Map<?, ?> ready = (Map<?, ?>) arg.invoke(null, false, false, false, true);
+        assertEquals("ready", ready.get("status"));
+    }
+
     /** 同一按钮跨重渲染导致 hash/eid 变化时，必须按稳定定位器复用原字段，不能产出 xxx2。 */
     @Test
     public void duplicatePickUsesStableLocatorInsteadOfRawHash() throws Exception {
@@ -851,6 +902,20 @@ public class CodegenLauncherModelTest {
         assertFalse("nth 序号不同的孪生元素不能合并",
                 CodegenLauncher.sameStableElement(cssEntry("button:nth-of-type(2)"),
                         cssEntry("button:nth-of-type(3)"), u1, u2));
+    }
+
+    /** 5 个 show/hide password 按钮 CSS 相同但 DOM 身份不同，绝不能被判为同一元素去重。 */
+    @Test
+    public void differentDomIdentityDefeatsCssDeduplication() {
+        assertTrue("不同 eid 的同类按钮必须判为不同元素",
+                CodegenLauncher.differentIdentity("doc-1", "btn-new-password",
+                        "doc-1", "btn-retype-password", true));
+        assertFalse("同 docId/eid 才是同一元素",
+                CodegenLauncher.differentIdentity("doc-1", "btn-new-password",
+                        "doc-1", "btn-new-password", true));
+        assertFalse("对方无身份时不能据 CSS 判不同（保留原逻辑）",
+                CodegenLauncher.differentIdentity("doc-1", "btn-new-password",
+                        "", "", false));
     }
 
     /** 首帧拾取往返期间到达的 fill 必须缓冲并在拾取完成后回放。 */

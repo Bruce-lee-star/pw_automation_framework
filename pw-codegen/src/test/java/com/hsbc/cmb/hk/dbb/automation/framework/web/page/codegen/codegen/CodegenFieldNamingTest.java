@@ -61,6 +61,15 @@ public class CodegenFieldNamingTest {
                 "termsAndConditionsSubtitle"), names);
     }
 
+    /** 整句 name 只对标题/正文有意义，交互控件应退到角色兜底。 */
+    @Test
+    public void sentenceNameIsNotUsedForInteractiveControl() {
+        List<String> names = fieldNames(
+                entry("button", "Please input the 6-digit code", "button", 0));
+
+        Assert.assertEquals(List.of("button"), names);
+    }
+
     /** 角色兜底名本身已是角色词 ⇒ 不再叠加后缀（{@code button} 而不是 {@code buttonBtn}）。 */
     @Test
     public void roleWordBaseNameIsNotSuffixedTwice() {
@@ -80,6 +89,106 @@ public class CodegenFieldNamingTest {
         Assert.assertEquals(List.of("privacyLink", "userInput"), names);
     }
 
+    /** 同类词抑制，跨种类不抑制：button  named "Privacy link" 必须仍是 xxxBtn。 */
+    @Test
+    public void kindSuffixIsSuppressedOnlyForSameKind() {
+        List<String> names = fieldNames(
+                entry("button", "Privacy link", "button", 0),
+                entry("button", "Continue button", "button", 1),
+                entry("radio", "Push auth radio", "input", 2));
+
+        Assert.assertEquals(List.of("privacyLinkBtn", "continueButton", "pushAuthRadio"), names);
+    }
+
+    /** 短 token id 没有业务语义，不能压过角色兜底；有语义的 id 仍可命名。 */
+    @Test
+    public void weakIdIsJudgedBySemanticTokens() {
+        CodegenEntry shortId = new CodegenEntry("textbox|中文#0", "textbox", "中文", "ROLE", 100,
+                "role=textbox", "#u", null, 0);
+        CodegenEntry semanticId = new CodegenEntry("textbox|中文#1", "textbox", "中文", "ROLE", 100,
+                "role=textbox", "#user_name", null, 1);
+
+        Assert.assertEquals("textbox", CodegenFieldPlanner.baseFieldName(shortId, true));
+        Assert.assertEquals("userNameInput", CodegenFieldPlanner.baseFieldName(semanticId, true));
+    }
+
+    /** 角色兜底命名不随 NLS 配置漂移：无 key 的 CJK 按钮仍应命名为 button。 */
+    @Test
+    public void roleFallbackDoesNotDependOnNlsConfig() {
+        CodegenEntry e = new CodegenEntry("button|保存#0", "button", "保存", "ROLE", 100,
+                "role=button", "#el0", null, 0);
+        CodegenFieldPlanner.Plan plan = CodegenFieldPlanner.plan(
+                List.of(e), new String[]{"nls/login.json"}, Map.of());
+
+        Assert.assertEquals("button", plan.fields.get(0).fieldName);
+    }
+
+    /** 弱 id 在任何路径都不能泄漏成字段名；[id="el0"] 与 #el0 行为一致。 */
+    @Test
+    public void weakSelectorNeverLeaksAsFieldName() {
+        CodegenEntry hashId = new CodegenEntry("generic|el0#0", "generic", "", "CSS", 530,
+                "#el0", "#el0", null, 0);
+        CodegenEntry attrId = new CodegenEntry("generic|el0#1", "generic", "", "CSS", 530,
+                "[id=\"el0\"]", "[id=\"el0\"]", null, 1);
+
+        Assert.assertEquals("element", CodegenFieldPlanner.baseFieldName(hashId, false));
+        Assert.assertEquals("element", CodegenFieldPlanner.baseFieldName(attrId, false));
+    }
+
+    /**
+     * 框架运行时 id 同样不能命名，哪怕它含 {@code input} / {@code mat} 这类看着像语义的 token。
+     *
+     * <p>{@code mat-input-3}、{@code :r1:}、{@code css-1a2b3c} 的序号每次渲染都可能变：
+     * 写进字段名后名字与元素永久错位，评审还会把它当成业务字段。判据与定位器侧同一份
+     * {@code SelectorStability}（不另造正则族）。
+     */
+    @Test
+    public void generatedIdTokensNeverBecomeFieldNames() {
+        Assert.assertEquals("element", CodegenFieldPlanner.selectorLabel("#mat-input-3"));
+        Assert.assertEquals("element", CodegenFieldPlanner.baseFieldName(new CodegenEntry(
+                "generic|#0", "generic", "", "CSS", 530, "#mat-input-3", "#mat-input-3", null, 0), false));
+        Assert.assertEquals("element", CodegenFieldPlanner.baseFieldName(new CodegenEntry(
+                "generic|#1", "generic", "", "CSS", 530, "[id=\"css-1a2b3c\"]",
+                "[id=\"css-1a2b3c\"]", null, 1), false));
+        // 稳定的语义 id 仍照旧参与命名（判据只排除生成值，不误杀语义值）。
+        Assert.assertEquals("userNameInput", CodegenFieldPlanner.baseFieldName(new CodegenEntry(
+                "textbox|中文#9", "textbox", "中文", "ROLE", 100, "role=textbox",
+                "#user_name", null, 9), true));
+    }
+
+    /** HSBC 模板通知 id 的私有前缀不进字段名：使用更精确的业务段 inputPageDefaultNotification。 */
+    @Test
+    public void templateNotificationIdUsesSemanticPartAsFieldName() {
+        CodegenEntry hashId = new CodegenEntry("generic|#0", "generic", "", "CSS", 530,
+                "#_n_inputPageDefaultNotification", "#_n_inputPageDefaultNotification", null, 0);
+        CodegenEntry attrId = new CodegenEntry("generic|#1", "generic", "", "CSS", 530,
+                "[id=\"_n_inputPageDefaultNotification\"]", "[id=\"_n_inputPageDefaultNotification\"]", null, 1);
+
+        Assert.assertEquals("inputPageDefaultNotification",
+                CodegenFieldPlanner.baseFieldName(hashId, false));
+        Assert.assertEquals("inputPageDefaultNotification",
+                CodegenFieldPlanner.baseFieldName(attrId, false));
+        Assert.assertEquals("inputPageDefaultNotification",
+                CodegenFieldPlanner.selectorLabel("#_n_inputPageDefaultNotification"));
+
+        // 同类模板私有前缀同样剥离，不绑定 _n_ 字面量。
+        CodegenEntry review = new CodegenEntry("generic|#2", "generic", "", "CSS", 530,
+                "#_p_reviewPageDefaultNotification", "#_p_reviewPageDefaultNotification", null, 2);
+        Assert.assertEquals("reviewPageDefaultNotification",
+                CodegenFieldPlanner.baseFieldName(review, false));
+    }
+
+    /** 角色兜底命名只看 role 本身，CSS 策略的按钮也不该退化成 element。 */
+    @Test
+    public void roleNamingDoesNotDependOnLocatorStrategy() {
+        CodegenEntry e = new CodegenEntry("button|保存#0", "button", "保存", "CSS", 530,
+                "#el0", "#el0", null, 0);
+        CodegenFieldPlanner.Plan plan = CodegenFieldPlanner.plan(
+                List.of(e), new String[]{"nls/login.json"}, Map.of());
+
+        Assert.assertEquals("button", plan.fields.get(0).fieldName);
+    }
+
     /**
      * 同名不同元素（不是一组：sigKey 的 base 不同）⇒ 去重追加序号，且序号在后缀之后
      * （{@code continueBtn2}，而不是 {@code continue2Btn}）。
@@ -90,10 +199,10 @@ public class CodegenFieldNamingTest {
     @Test
     public void duplicateNamesKeepSuffixBeforeCounter() {
         CodegenEntry byName = entry("button", "Continue", "button", 0);
-        CodegenEntry byKey = new CodegenEntry("button|#1", "button", " ", "ROLE", 100,
-                "role=button", "#continue2", "continue", 0, List.of(), List.of(), 1, "button");
+        CodegenEntry second = new CodegenEntry("button|other#1", "button", "Continue", "ROLE", 100,
+                "role=button", "#other", null, 1, List.of(), List.of(), 1, "button");
 
-        Assert.assertEquals(List.of("continueBtn", "continueBtn2"), fieldNames(byName, byKey));
+        Assert.assertEquals(List.of("continueBtn", "continueBtn2"), fieldNames(byName, second));
     }
 
     /** 非交互元素（div / span / img）不加后缀：字段名本身来自业务文案，加 Div/Span 只是噪声。 */
@@ -104,5 +213,33 @@ public class CodegenFieldNamingTest {
                 entry("img", "Bank logo", "img", 1));
 
         Assert.assertEquals(List.of("notificationBanner", "bankLogo"), names);
+    }
+
+    /**
+     * 目标段只剩裸标签时不能拿来命名。
+     *
+     * <p>两种现场形态：{@code a:has(span[data-i18n="…"])} 剥掉数据属性后剩 {@code a}；结构链
+     * {@code nav > ul > li:nth-of-type(1) > a} 的目标段也只有 {@code a}。旧实现直接把 {@code a}
+     * 当基名，叠加 Link 后缀得到 {@code aLink}（2026-11-27 现场：页脚 Privacy and Security 链接）。
+     * 正确做法是顺延到 NLS key / 邻近提示 / 角色兜底。
+     */
+    @Test
+    public void bareTagTargetIsNotUsedAsFieldName() {
+        String longName = "Privacy and Security Privacy and Security. This link will open in a new window.";
+        CodegenEntry withKey = new CodegenEntry("link|Privacy and Security…#0", "link", longName,
+                "CSS", 530, "a:has(span[data-i18n='footer_privacy_link'])",
+                "a:has(span[data-i18n='footer_privacy_link'])", "Privacy and Security footer", 0);
+        CodegenEntry structural = new CodegenEntry("link|Privacy and Security…#1", "link", longName,
+                "CSS", 530, "nav > ul > li:nth-of-type(1) > a",
+                "nav > ul > li:nth-of-type(1) > a", "", 1);
+        CodegenEntry positional = new CodegenEntry("link|Privacy and Security…#2", "link", longName,
+                "CSS", 530, "a:nth-of-type(3)", "a:nth-of-type(3)", "", 2);
+
+        Assert.assertEquals("privacyAndSecurityFooterLink",
+                CodegenFieldPlanner.baseFieldName(withKey, false));
+        Assert.assertNotEquals("aLink", CodegenFieldPlanner.baseFieldName(structural, true));
+        Assert.assertEquals("link", CodegenFieldPlanner.baseFieldName(structural, true));
+        // 带伪类的裸标签同样是残渣：a:nth-of-type(3) 不能变成 aNthOfType3Link
+        Assert.assertEquals("link", CodegenFieldPlanner.baseFieldName(positional, true));
     }
 }

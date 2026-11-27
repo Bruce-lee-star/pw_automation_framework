@@ -160,6 +160,11 @@ public final class CodegenCdpSession {
         return frameLocator.findBySelector(cssSelector, shadowHosts, framePath, identity);
     }
 
+    /** 上次选择器反查是否因导航态/CDP 失效而不可用（一次性读取）。 */
+    public boolean consumeSelectorLookupInfraFailure() {
+        return frameLocator.consumeLastLookupInfraFailure();
+    }
+
     /** 发送 CDP 命令（带 Map 参数，自动转 Gson JsonObject），失败返回 null。 */
     JsonObject send(String method, Map<String, Object> params) {
         // 页面已关闭时不再向 driver 发送 CDP 命令，避免主动触碰即将/已经回收的协议对象。

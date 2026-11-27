@@ -165,6 +165,52 @@ public class CodegenFieldPlannerAutoListTest {
                 plan.fields.get(0).fieldName, plan.actionFields.get(1).fieldName);
     }
 
+    /**
+     * get(n) 取的是「定位器第 n 个匹配」，不是 DOM 兄弟序号。同名按钮夹在其它兄弟之间时
+     * （本例两个成员是第 6、第 9 个兄弟，而 @RoleElement 只命中 2 个），旧实现会生成
+     * get(5)/get(8)，回放直接越界。必须按组内次序压缩成 get(0)/get(1)。
+     */
+    @Test
+    public void groupedPicksUseCompactOrdinalSoGetIndexNeverExceedsMatchCount() {
+        CodegenFieldPlanner.Plan plan = CodegenFieldPlanner.plan(
+                List.of(member(5), member(8)), new String[]{}, Map.of());
+
+        Assert.assertEquals("同定位器的两个成员 ⇒ 一个 List 字段", 1, plan.fields.size());
+        Assert.assertEquals("PageElementList", plan.fields.get(0).fieldType);
+        Assert.assertEquals("get(0).click()", plan.fields.get(0).action);
+        Assert.assertEquals("get(0).click()", plan.actionFields.get(0).action);
+        Assert.assertEquals("get(1).click()", plan.actionFields.get(1).action);
+    }
+
+    /**
+     * role 不可定位的"伪组"：两条记录仅因 nth 被 contextKey 抹平而并到一起，实际各自产出唯一 CSS
+     * （字段只声明首条、只命中 1 个元素）。此时判 List 会让第二条动作生成 get(1)，回放越界；
+     * 必须退回两个独立 PageElement。
+     */
+    @Test
+    public void cssFallbackPseudoGroupDoesNotBecomeList() {
+        CodegenEntry first = cssSibling(1);
+        CodegenEntry second = cssSibling(2);
+
+        CodegenFieldPlanner.Plan plan =
+                CodegenFieldPlanner.plan(List.of(first, second), new String[]{}, Map.of());
+
+        Assert.assertEquals("各自唯一定位器 ⇒ 两个字段", 2, plan.fields.size());
+        Assert.assertEquals("PageElement", plan.fields.get(0).fieldType);
+        Assert.assertEquals("PageElement", plan.fields.get(1).fieldType);
+        Assert.assertFalse("不得生成 get(n) 动作: " + plan.fields.get(1).action,
+                plan.fields.get(1).action.startsWith("get("));
+        Assert.assertTrue("第二条必须用自己的选择器: " + plan.fields.get(1).annotation,
+                plan.fields.get(1).annotation.contains("nth-of-type(2)"));
+    }
+
+    /** role 不可定位、兄弟序号互异的两条记录（nth 会被 contextKey 抹平 ⇒ 曾误判成一组）。 */
+    private static CodegenEntry cssSibling(int index) {
+        String css = "div.row:nth-of-type(" + index + ") > span";
+        return new CodegenEntry("generic|#" + index, "generic", "", LocatorStrategy.CSS, 510,
+                "role=generic", css, null, index, List.of(), List.of(), 1, "span");
+    }
+
     /** 多次拾取合成的组成员（roleHits=1 ⇒ 复核通过，单条 role 定位器只命中自己）。 */
     private static CodegenEntry member(int index) {
         return new CodegenEntry("listitem|Item#" + index, "listitem", "Item", LocatorStrategy.ROLE,
@@ -183,5 +229,115 @@ public class CodegenFieldPlannerAutoListTest {
         Assert.assertEquals("PageElement", f.fieldType);
         Assert.assertEquals("", f.listTarget());
         Assert.assertEquals("click()", f.action);
+    }
+
+    /**
+     * 复核侧口径必须与生成侧一致：只有「真的会产出 PageElementList」的组才按组要求命中数。
+     *
+     * <p>两条同 base-sig 的条目，若产物定位器互异（{@code li:nth-child(1)} / {@code (2)}），
+     * 生成侧会拆成两个单元素字段（各自 1 命中）。复核侧若仍按「一组 2 个」要求 role 命中 2，
+     * 就会把本来正确的 role 定位器整体降级成 CSS。
+     */
+    @Test
+    public void groupMemberCountsOnlyCoverGroupsThatBecomeAList() {
+        CodegenEntry first = nthOption(1);
+        CodegenEntry second = nthOption(2);
+
+        Assert.assertTrue("产物定位器互异 ⇒ 不该算作会成组的成员",
+                CodegenFieldPlanner.listGroupMemberCounts(List.of(first, second)).isEmpty());
+
+        CodegenFieldPlanner.Plan plan = CodegenFieldPlanner.plan(
+                List.of(first, second), new String[]{}, Map.of());
+        Assert.assertEquals("拆成两个单元素字段", 2, plan.fields.size());
+        for (CodegenFieldSpec f : plan.fields) {
+            Assert.assertEquals("PageElement", f.fieldType);
+        }
+    }
+
+    /** 共用同一产物定位器的两条 ⇒ 确实合成一个 PageElementList，成员数为 2。 */
+    @Test
+    public void sharedLocatorGroupCountsEveryMember() {
+        CodegenEntry a = new CodegenEntry("option|City#0", "option", "City", LocatorStrategy.CSS,
+                500, GROUP_CSS, GROUP_CSS, null, 0, List.of(), List.of(), 5, "li", false,
+                CodegenEntry.ROLE_HITS_NOT_APPLICABLE);
+        CodegenEntry b = new CodegenEntry("option|City#1", "option", "City", LocatorStrategy.CSS,
+                500, GROUP_CSS, GROUP_CSS, null, 1, List.of(), List.of(), 5, "li", false,
+                CodegenEntry.ROLE_HITS_NOT_APPLICABLE);
+
+        Map<String, Integer> counts = CodegenFieldPlanner.listGroupMemberCounts(List.of(a, b));
+
+        Assert.assertEquals(1, counts.size());
+        Assert.assertEquals(2, counts.values().iterator().next().intValue());
+        Assert.assertEquals(1, CodegenFieldPlanner.plan(List.of(a, b), new String[]{}, Map.of())
+                .fields.size());
+    }
+
+    /**
+     * 集合项字段名必须来自选项文案，不能退化成 role 词。
+     *
+     * <p>现场产物 {@code @Element("ul[aria-labelledby='label_sq1'] [role='option']") public
+     * PageElementList option;} —— 密保问题的选项文案本身就是这一项的业务语义，
+     * 但它是一整句（6 个词），被「整句 name 不参与命名」的规则挡掉，最后退到角色兜底 {@code option}。
+     */
+    @Test
+    public void listFieldNameComesFromOptionTextNotRoleWord() {
+        CodegenEntry e = new CodegenEntry(
+                "option|Name a memorable city or country#4", "option",
+                "Name a memorable city or country", LocatorStrategy.CSS, 500, GROUP_CSS, GROUP_CSS,
+                null, 4, List.of(), List.of(), 10, "li", false,
+                CodegenEntry.ROLE_HITS_NOT_APPLICABLE, true);
+
+        CodegenFieldSpec f = CodegenFieldPlanner.plan(List.of(e), new String[]{}, Map.of()).fields.get(0);
+
+        Assert.assertEquals("PageElementList", f.fieldType);
+        Assert.assertEquals("nameAMemorableCityOrCountry", f.fieldName);
+    }
+
+    /** 集合项没有可访问名时，也不允许把角色词当字段名（否则同页多个列表会撞成 option2/option3）。 */
+    @Test
+    public void collectionRoleWithoutNameNeverBecomesTheFieldName() {
+        CodegenEntry e = new CodegenEntry("option|#0", "option", "", LocatorStrategy.CSS, 500,
+                GROUP_CSS, GROUP_CSS, null, 0, List.of(), List.of(), 3, "li", false,
+                CodegenEntry.ROLE_HITS_NOT_APPLICABLE, true);
+
+        CodegenFieldSpec f = CodegenFieldPlanner.plan(List.of(e), new String[]{}, Map.of()).fields.get(0);
+
+        Assert.assertNotEquals("option", f.fieldName);
+        Assert.assertNotEquals("option2", f.fieldName);
+    }
+
+    /** 同 role+name、仅 nth 序号不同的两条选项（各自唯一）。 */
+    private static CodegenEntry nthOption(int n) {
+        String css = "ul[aria-labelledby=\"label_sq1\"] > li:nth-child(" + n + ")";
+        return new CodegenEntry("option|City#" + n, "option", "City", LocatorStrategy.CSS,
+                500, GROUP_CSS, css, null, n, List.of(), List.of(), 1, "li", false,
+                CodegenEntry.ROLE_HITS_NOT_APPLICABLE);
+    }
+
+    /**
+     * 成组只改「身份」，不得丢拾取事实。
+     *
+     * <p>{@code withGroupIdentity} 曾被改成 18 参构造却漏了最后一个参数，
+     * {@code scopedCssSelector} 静默变 null：成组后条目失去页面侧收敛过的唯一作用域 CSS，
+     * 列表字段只能回落更宽的选择器（组内 get(n) 与单元素场景不一致）。
+     */
+    @Test
+    public void groupIdentityKeepsScopedCssAndPickFacts() {
+        CodegenEntry e = new CodegenEntry("option|City#2", "option", "City", LocatorStrategy.CSS,
+                500, GROUP_CSS, GROUP_CSS, null, 2, List.of("iframe#main"), List.of("host-a"), 10,
+                "li", true, 7, true, false, "div.dialog li[role=\"option\"]");
+
+        CodegenEntry g = e.withGroupIdentity("option|City#0", 0);
+
+        Assert.assertEquals("作用域 CSS 必须随身份复制", "div.dialog li[role=\"option\"]",
+                g.scopedCssSelector);
+        Assert.assertEquals("命中数不得清零", 10, g.matchCount);
+        Assert.assertEquals("role 复核值不得清零", 7, g.roleHits);
+        Assert.assertEquals("勾选态不得丢失", true, g.checked);
+        Assert.assertEquals("标签不得丢失", "li", g.tag);
+        Assert.assertEquals("frame 链不得丢失", List.of("iframe#main"), g.framePath);
+        Assert.assertEquals("shadow 宿主链不得丢失", List.of("host-a"), g.shadowHosts);
+        Assert.assertEquals("组内序号必须是新的", 0, g.index);
+        Assert.assertTrue("成组条目必须标记为手动组", g.manualList);
     }
 }

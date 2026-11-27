@@ -34,7 +34,13 @@ public final class LocatorCoreScript {
     private static final String[] INJECT_REQUIRED = {
             "function roleOf(",
             "function descendantAnchorsOf(",
+            "function relationFactOf(",
+            "function childFactsOf(",
+            "function siblingFactsOf(",
             "function pickTarget(",
+            // 点击快照要带「集合项成组」提示（整组定位器 + 组内下标）：缺了它，点击即导航的元素
+            // 只能落成脆弱的单元素选择器（现场：3 个语言选项各写一条 li:has(span[lang=…])）。
+            "function listHintOf(",
             "window.addEventListener('click'",
             "window.addEventListener('contextmenu'",
             "window.__CODEGEN__"
@@ -44,6 +50,10 @@ public final class LocatorCoreScript {
     private static final String[] CDP_REQUIRED = {
             "function roleOf(",
             "function descendantAnchorsOf(",
+            "function relationFactOf(",
+            "function childFactsOf(",
+            "function siblingFactsOf(",
+            "function listHintOf(",
             "function factsOf(",
             "function ancestorChain("
     };

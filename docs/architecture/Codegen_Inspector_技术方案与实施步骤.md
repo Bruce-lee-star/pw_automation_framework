@@ -658,8 +658,10 @@ Playwright 严格模式只有两种合法形态，复核必须分别对待（一
 | 单个字段 `PageElement` | `locator().click()` / `fill()` | **恰好 1** |
 | 一组 `PageElementList` | `locator().nth(i)` / `allLocators()` | **等于组内拾取数** |
 
-- **组判定与字段规划同口径**：直接复用 `CodegenFieldPlanner.listGroupBaseSigs`（同 base-sig + 序号互异 ≥2），
-  为此把 `baseSigOf` / `listGroupBaseSigs` 提升为 `public`。两处各写一套判定必然漂移。
+- **组判定与字段规划同口径**：直接复用 `CodegenFieldPlanner.listGroupMemberCounts`（同一 `listGroupKey`
+  且组内共享产物定位器 ⇒ 才会计成 `PageElementList`），分组键由 `listGroupKey` 统一给出。
+  不能只按 base-sig 分组：同 role+name 但产物定位器互异的两条会被拆成两个单元素字段（各自 1 命中），
+  复核若按「一组 N 个」要求命中数就会把正确的 role 定位器误降级成 CSS。两处各写一套判定必然漂移。
 - **"少命中 / 多命中"都算组被污染**：
   - 少 → 组内有元素不被该 role/name 命中（典型：不可见元素被 `getByRole` 的 `includeHidden=false` 排除，
     或它根本不是这个 role）⇒ 后续 `get(i)` 错位；
@@ -841,6 +843,8 @@ eset_password_5/11/23/28/49" + 、 + "
 eset_token_5/13" + 、 + "continue" + ），反查只能\"文件顺序先到先得\"，拿到语义不对的 key。
 
 处置： + "CodegenCdpNodeExtractor.descendantI18nKey(self.childAnchors)" +  从目标自身的后代锚点取第一个  + "[data-i18n=\"...\"]" + ，再经  + "NlsReverseLookup.lookupByDescendantKey" +  校验「该 key 的可见文本与元素可访问名互相包含」后才采纳；不匹配/不存在则回落文案反查——**绝不产出运行期解析不到文案的 key**。
+
+**定位键的硬约束（2026-11-27 现场回归）**：后代 key 与纯文案反查都只是**候选**。写入 `@RoleElement(key=…)` 前必须经 `NlsReverseLookup.locatorKey(name, dataI18n, descendantKey)` 复核「词条在当前语言的可见文案与实测可访问名**整串等价**」（忽略大小写/空白/标点；模板值按 `templatePattern` 整串匹配）。仅"互相包含"不够：图标控件（自身无文案、名字来自 `aria-label="Close tooltip"`）会被子串反查命中通用词条 `button_close = "Close"`，而运行期 `@RoleElement` 的 `exact` 默认 `true`（整串匹配），该 key 只会命中页面里名字恰为 `Close` 的另一个控件（或 0 命中）；复核却拿拾取名去计数，错误因此被漏过。没有等价词条时 `locatorKey` 返回 `null`，产物回退 `name=` / CSS。复核侧同步改为按「产物将解析出的名字」计数（`CodegenCdpNodeExtractor#roleNameToVerify`：有 key 用词条文案，无 key 用拾取名），保证验证与产物同源。
 
 ### 16.4 字段命名规范（用户定稿）
 

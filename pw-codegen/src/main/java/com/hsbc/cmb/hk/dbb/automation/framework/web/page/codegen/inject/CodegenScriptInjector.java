@@ -129,6 +129,13 @@ public final class CodegenScriptInjector {
                                 log.trace("[codegen][inject] page frames unavailable after navigation: {}",
                                         e.getMessage());
                                 return;
+                            } catch (RuntimeException e) {
+                                // Playwright 的 PageImpl.frames() 在 frame detach 竞态下会抛
+                                // ArrayIndexOutOfBoundsException（非 PlaywrightException）。不能让它冲出
+                                // 后台线程，否则 codegen-reinject 线程直接终止，后续导航全部失去补注。
+                                log.debug("[codegen][inject] page frames enumeration failed after navigation"
+                                                + " ({}): {}", e.getClass().getSimpleName(), e.getMessage());
+                                return;
                             }
                             for (Frame frame : currentFrames) {
                                 if (frame == null || frame.isDetached()) continue;

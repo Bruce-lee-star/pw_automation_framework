@@ -112,6 +112,19 @@ public final class CodegenEntry {
     public final boolean manualList;
     /** 歧义时由页面侧预计算的作用域 CSS；role 多命中/重复 id 时生成侧自动启用，空串表示无可用作用域。 */
     public final String scopedCssSelector;
+    /**
+     * 字段命名提示（邻近 label / 表单控件语义 / tooltip 归属），仅用于生成可读字段名，
+     * <b>不参与定位</b>。null 表示无提示，字段规划按 name → 邻近提示 → 语义 NLS key 降级。
+     */
+    private volatile String nameHint;
+    /** 命名提示来源类别：self / field-context / context / self-nls 等。 */
+    private volatile String nameHintSource;
+    /** 命名提示的文本角色：tooltip / notice / field-help / description / context。 */
+    private volatile String nameHintRole;
+    /**
+     * 已经由 scorer 以 count==1 验证过的关系作用域 CSS；供字段规划合并"同语义、互斥显示"的元素。
+     */
+    private volatile String dynamicScopeCss;
 
     public CodegenEntry(String sigKey, String role, String name, String strategy,
                         int score, String selector, String cssSelector, String nlsKey, int index) {
@@ -276,13 +289,13 @@ public final class CodegenEntry {
     /** 复制并替换 CSS 命中数（其余字段含 {@code roleHits} / {@code autoList} 不变）。 */
     public CodegenEntry withMatchCount(int count) {
         return new CodegenEntry(sigKey, role, name, strategy, score, selector, cssSelector, nlsKey,
-                index, framePath, shadowHosts, count, tag, checked, roleHits, autoList, manualList, scopedCssSelector);
+                index, framePath, shadowHosts, count, tag, checked, roleHits, autoList, manualList, scopedCssSelector).withNameHint(nameHint, nameHintSource, nameHintRole).withDynamicScopeCss(dynamicScopeCss);
     }
 
     /** 复制并替换 role 复核命中数（其余字段逐字保留）。 */
     public CodegenEntry withRoleHits(int hits) {
         return new CodegenEntry(sigKey, role, name, strategy, score, selector, cssSelector, nlsKey,
-                index, framePath, shadowHosts, matchCount, tag, checked, hits, autoList, manualList, scopedCssSelector);
+                index, framePath, shadowHosts, matchCount, tag, checked, hits, autoList, manualList, scopedCssSelector).withNameHint(nameHint, nameHintSource, nameHintRole).withDynamicScopeCss(dynamicScopeCss);
     }
 
     /**
@@ -296,13 +309,13 @@ public final class CodegenEntry {
      */
     public CodegenEntry withLocator(String strategy, String selector, String cssSelector) {
         return new CodegenEntry(sigKey, role, name, strategy, score, selector, cssSelector, nlsKey,
-                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, manualList, scopedCssSelector);
+                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, manualList, scopedCssSelector).withNameHint(nameHint, nameHintSource, nameHintRole).withDynamicScopeCss(dynamicScopeCss);
     }
 
     /** 复制并只替换勾选态，供「同元素多次操作」按末次状态生成断言。 */
     public CodegenEntry withChecked(boolean checked) {
         return new CodegenEntry(sigKey, role, name, strategy, score, selector, cssSelector, nlsKey,
-                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, manualList, scopedCssSelector);
+                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, manualList, scopedCssSelector).withNameHint(nameHint, nameHintSource, nameHintRole).withDynamicScopeCss(dynamicScopeCss);
     }
 
     /**
@@ -317,7 +330,7 @@ public final class CodegenEntry {
     public CodegenEntry withSigKey(String sigKey) {
         String next = (sigKey == null || sigKey.isEmpty()) ? this.sigKey : sigKey;
         return new CodegenEntry(next, role, name, strategy, score, selector, cssSelector, nlsKey,
-                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, manualList, scopedCssSelector);
+                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, manualList, scopedCssSelector).withNameHint(nameHint, nameHintSource, nameHintRole).withDynamicScopeCss(dynamicScopeCss);
     }
 
     /**
@@ -326,12 +339,63 @@ public final class CodegenEntry {
      * <p>专供「手动标记一组 / 自动成组」使用：分组只是把 N 个已拾取元素重写成同一个 list 的
      * 第 0..N-1 项，不能顺手把 {@link #shadowHosts}、{@link #matchCount}、{@link #checked}、
      * {@link #tag}、{@link #roleHits}、{@link #autoList} 这些拾取事实清空。历史实现走 10 参构造，
-     * 这六项全部退回默认值，导致勾选态→click、命中数→1、Shadow DOM 宿主链丢失（P0-3）。</p>
+     * 这六项全部退回默认值，导致勾选态→click、命中数→1、Shadow DOM 宿主链丢失（P0-3）。
+     * 同一处还漏了 {@code scopedCssSelector}：成组后条目失去「页面侧收敛过的唯一作用域 CSS」，
+     * 列表字段只能回落更宽的选择器，组内 get(n) 与单元素场景不一致。</p>
      */
     public CodegenEntry withGroupIdentity(String sigKey, int index) {
         String next = (sigKey == null || sigKey.isEmpty()) ? this.sigKey : sigKey;
         return new CodegenEntry(next, role, name, strategy, score, selector, cssSelector, nlsKey,
-                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, true);
+                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, true, scopedCssSelector).withNameHint(nameHint, nameHintSource, nameHintRole).withDynamicScopeCss(dynamicScopeCss);
+    }
+
+    /**
+     * 原地写入命名提示并返回自身；定位相关字段完全不变。
+     *
+     * <p>注意：与 {@code withMatchCount()} 等 {@code withXxx()} 不同，本方法<b>不创建新对象</b>，
+     * 调用方持有的引用会即时看到新提示。
+     */
+    public CodegenEntry withNameHint(String hint) {
+        return withNameHint(hint, null, null);
+    }
+
+    /**
+     * 原地写入带来源 / 文本角色的命名提示并返回自身。
+     *
+     * <p>{@code source} / {@code role} 目前仅作诊断元数据导出到面板（{@link #toMap()}），
+     * 字段规划只读取 {@link #getNameHint()} 的文本，不据二者改变命名决策。
+     */
+    public CodegenEntry withNameHint(String hint, String source, String role) {
+        this.nameHint = hint == null || hint.isBlank() ? null : hint;
+        this.nameHintSource = this.nameHint == null ? null : source;
+        this.nameHintRole = this.nameHint == null ? null : role;
+        return this;
+    }
+
+    /** 写入动态显示态作用域 CSS；不改变 nameHint / 定位字段。 */
+    public CodegenEntry withDynamicScopeCss(String css) {
+        this.dynamicScopeCss = css == null || css.isBlank() ? null : css;
+        return this;
+    }
+
+    /** 字段命名提示；null 表示无提示。 */
+    public String getNameHint() {
+        return nameHint;
+    }
+
+    /** 命名提示来源类别；null 表示手工设置或历史载荷。 */
+    public String getNameHintSource() {
+        return nameHintSource;
+    }
+
+    /** 命名提示的文本角色；null 表示未分类。 */
+    public String getNameHintRole() {
+        return nameHintRole;
+    }
+
+    /** 已唯一化的关系作用域 CSS；null 表示未捕获。 */
+    public String getDynamicScopeCss() {
+        return dynamicScopeCss;
     }
 
     /** 转为面板 evaluate 可直接序列化的 Map（字段名即面板 JS 读取的键）。 */
@@ -340,6 +404,10 @@ public final class CodegenEntry {
         m.put("sigKey", sigKey);
         m.put("role", role);
         m.put("name", name == null ? "" : name);
+        m.put("nameHint", nameHint == null ? "" : nameHint);
+        m.put("nameHintSource", nameHintSource == null ? "" : nameHintSource);
+        m.put("nameHintRole", nameHintRole == null ? "" : nameHintRole);
+        m.put("dynamicScopeCss", dynamicScopeCss == null ? "" : dynamicScopeCss);
         m.put("strategy", strategy);
         m.put("score", score);
         m.put("selector", selector);
