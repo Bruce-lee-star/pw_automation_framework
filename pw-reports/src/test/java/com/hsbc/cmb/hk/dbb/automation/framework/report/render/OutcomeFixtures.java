@@ -26,7 +26,8 @@ final class OutcomeFixtures {
         TestOutcome o = new TestOutcome();
         o.setOutcomeId("login-12-user-logs-in-with-valid-credentials");
         o.setName("User logs in with valid credentials");
-        o.setUserStory(new UserStory("Authentication", "Authentication", "features/login.feature"));
+        //  storyName 是稳定键；displayName 是含后缀的展示名（与 RecordingSession 口径一致）。
+        o.setUserStory(new UserStory("Authentication", "Authentication.feature", "features/login.feature"));
         o.setTags(List.of("smoke", "login"));
         o.setResult(TestResult.FAILURE);
         o.setStartTime("2026-10-15T10:15:30.123+08:00");

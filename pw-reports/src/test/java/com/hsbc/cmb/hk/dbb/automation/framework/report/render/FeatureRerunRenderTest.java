@@ -37,6 +37,7 @@ class FeatureRerunRenderTest {
                 .contains("attempt-axis-tick")
                 .contains("total / cases")
                 .contains("<b>10s</b>") // R1：plain 5s + retryable 5s 的执行总时长
+                .contains("<h2 class=\"feature-title\">Authentication.feature</h2>")
                 .contains("R1")
                 .contains("R2")
                 .contains("R3")
@@ -77,7 +78,7 @@ class FeatureRerunRenderTest {
         o.setOutcomeId("plain-1");
         o.setName("Ordinary scenario");
         o.setUserStory(new com.hsbc.cmb.hk.dbb.automation.framework.report.model.UserStory(
-                "Authentication", "Authentication", "features/login.feature"));
+                "Authentication", "Authentication.feature", "features/login.feature"));
         o.setResult(TestResult.SUCCESS);
         o.setStartTime("2026-11-11T10:02:00+08:00");
         o.setFirstStartTime("2026-11-11T10:02:00+08:00");
@@ -93,7 +94,7 @@ class FeatureRerunRenderTest {
         o.setOutcomeId("rerun-1");
         o.setName("Retryable scenario");
         o.setUserStory(new com.hsbc.cmb.hk.dbb.automation.framework.report.model.UserStory(
-                "Authentication", "Authentication", "features/login.feature"));
+                "Authentication", "Authentication.feature", "features/login.feature"));
         o.setResult(TestResult.SUCCESS);
         o.setStartTime("2026-11-11T10:30:00+08:00");
         o.setFirstStartTime("2026-11-11T10:00:00+08:00");

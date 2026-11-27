@@ -110,6 +110,8 @@
   <#return "na">
 </#function>
 <#-- 单个 API 调用卡片（数据为 Java 侧解析好的 ApiCallBlock：method/url/status/elapsed/rows）。
+     rows 可来自结构化 ApiOperationRecord（ApiCallBlock.from）或历史字符串块（ApiCallBlock.parse），
+     模板对两者一视同仁：只按 label/value/json 渲染，不区分来源。
      渲染成结构化卡片而不是一整段 pre——方法要有自己的徽标、URL/状态/耗时单独一栏、
      Request/Response 分区明确（2026-10-20 用户反馈"没有区分 request method、
      request headers 等信息"）。解析逻辑在 Java（ApiCallBlock），模板只取值展示。 -->

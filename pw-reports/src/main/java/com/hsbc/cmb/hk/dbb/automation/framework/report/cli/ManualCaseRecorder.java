@@ -122,12 +122,16 @@ public final class ManualCaseRecorder {
                 System.exit(2);
             }
             String outcomeId = OutcomeIdFactory.timestampedId(feature + ":" + scenario);
+            //  --feature 是人工输入的展示名：补齐 .feature，避免手工用例报告又缺后缀。
+            //  storyName / outcomeId 仍取原输入，保持手工报告的稳定身份不漂移。
+            String featureFile = feature.toLowerCase(Locale.ROOT).endsWith(".feature")
+                    ? feature : feature + ".feature";
             TestResult tr = "PASS".equalsIgnoreCase(result) ? TestResult.SUCCESS : TestResult.FAILURE;
             ZonedDateTime now = ZonedDateTime.now();
             outcome = new TestOutcome();
             outcome.setOutcomeId(outcomeId);
             outcome.setName(feature + " - " + scenario);
-            outcome.setUserStory(new UserStory(feature, feature, null));
+            outcome.setUserStory(new UserStory(feature, featureFile, featureFile));
             outcome.setResult(tr);
             outcome.setStartTime(now.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME));
             outcome.setEndTime(now.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME));

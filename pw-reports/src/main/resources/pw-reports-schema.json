@@ -22,7 +22,7 @@
       "type": ["object", "null"],
       "properties": {
         "storyName": { "type": "string" },
-        "displayName": { "type": "string" },
+        "displayName": { "type": "string", "description": "feature file name including .feature extension" },
         "path": { "type": ["string", "null"] },
         "type": { "type": "string" }
       }
@@ -84,6 +84,11 @@
       "type": "array",
       "items": { "type": "string" },
       "description": "API operation records, scrubbed, max 500 entries"
+    },
+    "apiRequests": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/apiOperationRecord" },
+      "description": "additive: structured REST request records, scrubbed; parallel to apiOperations"
     },
     "apiMonitorFailures": {
       "type": "array",
@@ -201,6 +206,35 @@
         "timestamp": { "type": "string", "description": "ISO-8601 attach timestamp" }
       }
     },
+    "apiOperationRecord": {
+      "type": "object",
+      "description": "Structured REST request/response record (additive-only; scrubbed before persistence)",
+      "properties": {
+        "kind": { "type": "string" },
+        "entityName": { "type": "string" },
+        "method": { "type": "string" },
+        "baseUri": { "type": "string" },
+        "basePath": { "type": "string" },
+        "endpoint": { "type": "string" },
+        "url": { "type": "string" },
+        "status": { "type": "string" },
+        "error": { "type": "string" },
+        "proxyHost": { "type": "string" },
+        "proxySchema": { "type": "string" },
+        "proxyPort": { "type": "integer" },
+        "responseCode": { "type": "integer" },
+        "elapsedMs": { "type": "integer", "minimum": 0 },
+        "requestBody": { "type": "string" },
+        "responseBody": { "type": "string" },
+        "pathParams": { "type": "object", "additionalProperties": { "type": "string" } },
+        "queryParams": { "type": "object", "additionalProperties": { "type": "string" } },
+        "formParams": { "type": "object", "additionalProperties": { "type": "string" } },
+        "cookies": { "type": "object", "additionalProperties": { "type": "string" } },
+        "requestHeaders": { "type": "object", "additionalProperties": { "type": "string" } },
+        "responseHeaders": { "type": "object", "additionalProperties": { "type": "string" } },
+        "responseCookies": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    },
     "testStep": {
       "type": "object",
       "required": ["stepId", "description"],
@@ -244,6 +278,11 @@
           "type": "array",
           "items": { "type": "string" },
           "description": "Step-level API operation records (REST Assured / route capture attributed to this step), scrubbed, line-capped"
+        },
+        "apiRequests": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/apiOperationRecord" },
+          "description": "additive: step-level structured REST request records, scrubbed"
         },
         "routeRegistrations": {
           "type": "array",

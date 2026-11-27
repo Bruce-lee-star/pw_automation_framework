@@ -1,10 +1,13 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.event;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -118,6 +121,94 @@ public final class ScrubGate {
     /** 堆栈脱敏——断言消息里也可能带 token/URL，与 scrubLine 同规则同上限。 */
     public String scrubStackTrace(String stack) {
         return scrubLine(stack);
+    }
+
+    /**
+     * 结构化 REST 记录的脱敏（{@code apiRequests} 入 bus 的唯一入口）——返回<b>新实例</b>，
+     * 绝不改写调用方持有的 DTO。
+     *
+     * <p>规则与字符串链路同源：URL query 经 {@link #scrubText(String)} 内的
+     * {@link #scrubUrl(String)} 按名掩码；敏感头按 {@link #SENSITIVE_HEADERS} 大小写不敏感
+     * <b>全匹配</b>掩码；query/form 参数经 {@link #isSensitiveParam(String)} 按名掩码；
+     * cookies / responseCookies 一律掩码（值本身即会话凭据）；body / error 走现有文本规则；
+     * proxyHost / proxySchema / entityName 也走文本规则。kind / method / status /
+     * responseCode / elapsedMs / proxyPort 是结构元数据，原样保留。幂等：对已脱敏记录再跑一次
+     * 结果相同（掩码文本不再触发任何模式）。
+     *
+     * @param record 原始结构化记录；{@code null} 安全返回 {@code null}
+     * @return 脱敏后的新记录
+     */
+    public ApiOperationRecord scrub(ApiOperationRecord record) {
+        if (record == null) {
+            return null;
+        }
+        return ApiOperationRecord.builder()
+                .kind(record.getKind())
+                .entityName(scrubText(record.getEntityName()))
+                .method(record.getMethod())
+                .baseUri(scrubText(record.getBaseUri()))
+                .basePath(scrubText(record.getBasePath()))
+                .endpoint(scrubText(record.getEndpoint()))
+                .url(scrubText(record.getUrl()))
+                .status(record.getStatus())
+                .error(scrubText(record.getError()))
+                .proxyHost(scrubText(record.getProxyHost()))
+                .proxySchema(scrubText(record.getProxySchema()))
+                .proxyPort(record.getProxyPort())
+                .responseCode(record.getResponseCode())
+                .elapsedMs(record.getElapsedMs())
+                .requestBody(scrubText(record.getRequestBody()))
+                .responseBody(scrubText(record.getResponseBody()))
+                .pathParams(scrubParamMap(record.getPathParams(), false, false))
+                .queryParams(scrubParamMap(record.getQueryParams(), true, false))
+                .formParams(scrubParamMap(record.getFormParams(), true, false))
+                .cookies(scrubParamMap(record.getCookies(), false, true))
+                .requestHeaders(scrubHeaderMap(record.getRequestHeaders()))
+                .responseHeaders(scrubHeaderMap(record.getResponseHeaders()))
+                .responseCookies(scrubParamMap(record.getResponseCookies(), false, true))
+                .build();
+    }
+
+    /** Map 值脱敏：maskAll 用于 cookie，maskByName 用于 query/form 敏感参数名。 */
+    private Map<String, String> scrubParamMap(Map<String, String> source,
+                                              boolean maskByName, boolean maskAll) {
+        if (source == null || source.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : source.entrySet()) {
+            String name = entry.getKey();
+            String value = maskAll || (maskByName && isSensitiveParam(name))
+                    ? MASK : scrubText(entry.getValue());
+            out.put(String.valueOf(name), value);
+        }
+        return out;
+    }
+
+    /** 头名大小写不敏感全匹配 {@link #SENSITIVE_HEADERS}；非敏感头值仍过文本规则。 */
+    private Map<String, String> scrubHeaderMap(Map<String, String> source) {
+        if (source == null || source.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : source.entrySet()) {
+            String name = entry.getKey();
+            out.put(String.valueOf(name), isSensitiveHeader(name) ? MASK : scrubText(entry.getValue()));
+        }
+        return out;
+    }
+
+    private static boolean isSensitiveHeader(String name) {
+        if (name == null) {
+            return false;
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        for (String header : SENSITIVE_HEADERS) {
+            if (lower.equals(header)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** body 摘要：永不内联，hash + 脱敏后预览。 */

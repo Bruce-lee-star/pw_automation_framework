@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.integration;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.CapturedScreenshot;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ReportingBridge;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
@@ -221,6 +222,14 @@ public final class ReportingBridgeImpl implements ReportingBridge {
     }
 
     @Override
+    public void recordApiOperation(ApiOperationRecord record) {
+        if (record == null) {
+            return;
+        }
+        bus.recordApiOperation(record);
+    }
+
+    @Override
     public void recordApiOperation(String stepId, String line) {
         if (line == null || line.isEmpty()) {
             return;
@@ -230,6 +239,18 @@ public final class ReportingBridgeImpl implements ReportingBridge {
             return;
         }
         bus.recordApiOperationByStep(stepId, line);
+    }
+
+    @Override
+    public void recordApiOperation(String stepId, ApiOperationRecord record) {
+        if (record == null) {
+            return;
+        }
+        if (stepId == null || stepId.isBlank()) {
+            bus.recordApiOperation(record);
+            return;
+        }
+        bus.recordApiOperationByStep(stepId, record);
     }
 
     @Override

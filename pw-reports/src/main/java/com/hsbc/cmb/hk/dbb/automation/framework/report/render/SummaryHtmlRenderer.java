@@ -164,18 +164,32 @@ public final class SummaryHtmlRenderer {
         return model;
     }
 
-    /** feature 分组（保持首现顺序）；组内是场景行。 */
+    /** feature 稳定分组键（= storyName）；展示名变化不得影响分组与文件名。 */
+    static String featureKey(TestOutcome o) {
+        String key = o.getUserStory() == null ? null : o.getUserStory().getStoryName();
+        return key == null ? "(unknown feature)" : key;
+    }
+
+    /** feature 展示名（= displayName，含 .feature）；缺字段时回退稳定键，兼容旧 JSON。 */
+    static String featureDisplayName(TestOutcome o) {
+        String display = ReportView.featureDisplayName(o.getUserStory());
+        return display == null || display.isBlank() ? featureKey(o) : display;
+    }
+
+    /** feature 分组（按 storyName 保持首现顺序）；组内是场景行。 */
     static List<Map<String, Object>> featureGroups(List<TestOutcome> outcomes) {
         Map<String, List<Map<String, Object>>> byFeature = new LinkedHashMap<>();
+        Map<String, String> displayByFeature = new LinkedHashMap<>();
         for (TestOutcome o : outcomes) {
-            String feature = o.getUserStory() == null || o.getUserStory().getStoryName() == null
-                    ? "(unknown feature)" : o.getUserStory().getStoryName();
-            byFeature.computeIfAbsent(feature, f -> new ArrayList<>()).add(scenarioRow(o));
+            String key = featureKey(o);
+            displayByFeature.putIfAbsent(key, featureDisplayName(o));
+            byFeature.computeIfAbsent(key, f -> new ArrayList<>()).add(scenarioRow(o));
         }
         List<Map<String, Object>> groups = new ArrayList<>();
         for (Map.Entry<String, List<Map<String, Object>>> e : byFeature.entrySet()) {
             Map<String, Object> g = new LinkedHashMap<>();
-            g.put("feature", e.getKey());
+            g.put("featureKey", e.getKey());
+            g.put("feature", displayByFeature.get(e.getKey()));
             g.put("scenarios", e.getValue());
             g.put("failed", e.getValue().stream()
                     .anyMatch(r -> Boolean.TRUE.equals(r.get("isFailure"))));
@@ -223,7 +237,8 @@ public final class SummaryHtmlRenderer {
             }
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("name", o.getName());
-            row.put("feature", o.getUserStory() == null ? "" : o.getUserStory().getStoryName());
+            row.put("featureKey", featureKey(o));
+            row.put("feature", featureDisplayName(o));
             row.put("result", o.getResult().name());
             row.put("link", o.getOutcomeId() + "/" + o.getOutcomeId() + ".html");
             String message = o.getTestFailureCause() == null || o.getTestFailureCause().getMessage() == null
@@ -558,8 +573,12 @@ public final class SummaryHtmlRenderer {
 
     // ---------------------------------------------------------------- monitor model
 
-    /** 监控失败扁平条目：一个 entry = 一条失败记录。 */
-    record MonitorEntry(String scenario, String feature, String line, String link) {
+    /**
+     * 监控失败扁平条目：一个 entry = 一条失败记录。
+     *
+     * <p>{@code featureKey} 是 storyName（分组键），{@code feature} 是含后缀的展示名。
+     */
+    record MonitorEntry(String scenario, String feature, String featureKey, String line, String link) {
     }
 
     static List<MonitorEntry> monitorEntries(List<TestOutcome> outcomes) {
@@ -568,26 +587,29 @@ public final class SummaryHtmlRenderer {
             if (o.getApiMonitorFailures() == null) {
                 continue;
             }
-            String feature = o.getUserStory() == null || o.getUserStory().getStoryName() == null
-                    ? "(unknown feature)" : o.getUserStory().getStoryName();
+            String key = featureKey(o);
+            String display = featureDisplayName(o);
             for (String line : o.getApiMonitorFailures()) {
-                entries.add(new MonitorEntry(o.getName(), feature, line,
+                entries.add(new MonitorEntry(o.getName(), display, key, line,
                         o.getOutcomeId() + "/" + o.getOutcomeId() + ".html"));
             }
         }
         return entries;
     }
 
-    /** feature 分组视图（无 owner 维度，2026-10-16 决策）；items 已转 Map（record 模板兼容）。 */
+    /** feature 分组视图（按 storyName 分组；无 owner 维度，2026-10-16 决策）；items 已转 Map。 */
     static List<Map<String, Object>> monitorGroups(List<MonitorEntry> entries) {
         Map<String, List<MonitorEntry>> byFeature = new LinkedHashMap<>();
+        Map<String, String> displayByFeature = new LinkedHashMap<>();
         for (MonitorEntry e : entries) {
-            byFeature.computeIfAbsent(e.feature(), f -> new ArrayList<>()).add(e);
+            displayByFeature.putIfAbsent(e.featureKey(), e.feature());
+            byFeature.computeIfAbsent(e.featureKey(), f -> new ArrayList<>()).add(e);
         }
         List<Map<String, Object>> groups = new ArrayList<>();
         for (Map.Entry<String, List<MonitorEntry>> e : byFeature.entrySet()) {
             Map<String, Object> g = new LinkedHashMap<>();
-            g.put("feature", e.getKey());
+            g.put("featureKey", e.getKey());
+            g.put("feature", displayByFeature.get(e.getKey()));
             g.put("items", entriesAsMaps(e.getValue()));
             groups.add(g);
         }

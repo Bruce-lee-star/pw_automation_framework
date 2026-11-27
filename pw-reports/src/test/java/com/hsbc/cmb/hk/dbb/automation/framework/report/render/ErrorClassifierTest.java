@@ -117,12 +117,38 @@ class ErrorClassifierTest {
     // ---- 4) 边界与展示名 ----
 
     @Test
-    @DisplayName("全空输入 -> UNKNOWN；null outcome -> UNKNOWN")
+    @DisplayName("全空输入与非元素未知失败 -> UNKNOWN；null outcome -> UNKNOWN")
     void unknownsAndNulls() {
         assertThat(ErrorClassifier.classify(null, null, null)).isEqualTo(ErrorClassifier.Category.UNKNOWN);
         assertThat(ErrorClassifier.classify(null)).isEqualTo(ErrorClassifier.Category.UNKNOWN);
-        assertThat(ErrorClassifier.classify("element is not visible", "java.lang.RuntimeException", null))
+        assertThat(ErrorClassifier.classify("unclassified business failure", "java.lang.RuntimeException", null))
                 .isEqualTo(ErrorClassifier.Category.UNKNOWN);
+    }
+
+    @Test
+    @DisplayName("框架元素操作报文（含 [NOT_FOUND_IN_DOM] / waitFor 家族）-> ELEMENT_NOT_FOUND")
+    void frameworkElementOperationMessages() {
+        String cls = "com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.ElementOperationException";
+        assertThat(ErrorClassifier.classify(
+                "[NOT_FOUND_IN_DOM] click failed after 2 attempts on '#el' | page=unknown title=unknown | cause=TimeoutError",
+                cls, "ERROR"))
+                .isEqualTo(ErrorClassifier.Category.ELEMENT_NOT_FOUND);
+        assertThat(ErrorClassifier.classify("Element not visible within 5 seconds: #el", cls, "ERROR"))
+                .isEqualTo(ErrorClassifier.Category.ELEMENT_NOT_FOUND);
+        assertThat(ErrorClassifier.classify("Failed to wait for element exists: #el", cls, "ERROR"))
+                .isEqualTo(ErrorClassifier.Category.ELEMENT_NOT_FOUND);
+        assertThat(ErrorClassifier.classify("Failed to check element state: #el", cls, "ERROR"))
+                .isEqualTo(ErrorClassifier.Category.ELEMENT_NOT_FOUND);
+        assertThat(ErrorClassifier.classify("element is not visible", cls, "ERROR"))
+                .isEqualTo(ErrorClassifier.Category.ELEMENT_NOT_FOUND);
+    }
+
+    @Test
+    @DisplayName("真实超时报文仍优先 TIMEOUT，不被元素/导航规则抢走")
+    void timeoutStillWinsOverElementMessages() {
+        assertThat(ErrorClassifier.classify(
+                "Locator.click: Timeout 30000ms exceeded", "com.microsoft.playwright.TimeoutError", "ERROR"))
+                .isEqualTo(ErrorClassifier.Category.TIMEOUT);
     }
 
     @Test

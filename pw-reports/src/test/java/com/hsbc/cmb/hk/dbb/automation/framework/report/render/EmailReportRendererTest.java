@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.FailureCause;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.UserStory;
@@ -65,7 +66,7 @@ class EmailReportRendererTest {
                 .contains("Test Failure Overview")
                 .contains("User logs in with valid credentials")
                 .contains("expected status 200 but was 401")
-                .contains("Authentication");
+                .contains("Authentication.feature");
         //  2026-10-22 用户决定：feature 统计并入顶部 KPI 卡后删除 Functional Coverage；
         //  并"email report 去除环境信息这一块"
         assertThat(html)
@@ -74,12 +75,36 @@ class EmailReportRendererTest {
     }
 
     @Test
+    @DisplayName("Test Failure Overview：元素操作失败归 Element not found，不再显示 UNKNOWN")
+    void elementFailureIsNotUnknownInOverview() throws Exception {
+        TestOutcome o = new TestOutcome();
+        o.setOutcomeId("element-not-found-overview");
+        o.setName("click login button");
+        o.setUserStory(new UserStory("Login", "Login.feature", "features/login.feature"));
+        o.setResult(TestResult.FAILURE);
+        o.setDuration(120);
+        o.setTestFailureCause(new FailureCause(
+                "[NOT_FOUND_IN_DOM] click failed after 2 attempts on '#login' | page=unknown title=unknown | cause=TimeoutError",
+                "ERROR"));
+        o.setTestFailureMessage(o.getTestFailureCause().getMessage());
+        o.setTestFailureClassname(
+                "com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.ElementOperationException");
+
+        String html = EmailReportRenderer.renderToString(List.of(o));
+
+        assertThat(html)
+                .contains("Test Failure Overview")
+                .contains("Element not found")
+                .doesNotContain(">UNKNOWN<");
+    }
+
+    @Test
     @DisplayName("无失败时展示全绿横幅，而非空的失败表")
     void showsAllPassedBannerWhenNoFailures() throws Exception {
         TestOutcome ok = new TestOutcome();
         ok.setOutcomeId("demo-1-passes-cleanly");
         ok.setName("Passes cleanly");
-        ok.setUserStory(new UserStory("Demo", "Demo", "features/demo.feature"));
+        ok.setUserStory(new UserStory("Demo", "Demo.feature", "features/demo.feature"));
         ok.setResult(TestResult.SUCCESS);
         ok.setDuration(500);
 
@@ -212,6 +237,36 @@ class EmailReportRendererTest {
             assertThat(html)
                     .contains("Most Frequent Failure Types")
                     .contains("AuthFailure");
+        } finally {
+            if (saved == null) {
+                System.clearProperty("report.error.types");
+            } else {
+                System.setProperty("report.error.types", saved);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("自定义规则按完整 token 匹配：cause=TimeoutError 不抢走元素失败分类")
+    void customRuleDoesNotMatchInsideTimeoutErrorToken() throws Exception {
+        String saved = System.getProperty("report.error.types");
+        System.setProperty("report.error.types", "ConfiguredTimeout=timeout");
+        try {
+            TestOutcome o = new TestOutcome();
+            o.setOutcomeId("element-with-cause-timeout");
+            o.setName("click login button");
+            o.setUserStory(new UserStory("Login", "Login.feature", "features/login.feature"));
+            o.setResult(TestResult.FAILURE);
+            o.setTestFailureCause(new FailureCause(
+                    "[NOT_FOUND_IN_DOM] click failed on '#login' | cause=TimeoutError", "ERROR"));
+            o.setTestFailureClassname(
+                    "com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.ElementOperationException");
+
+            String html = EmailReportRenderer.renderToString(List.of(o));
+
+            assertThat(html)
+                    .contains("Element not found")
+                    .doesNotContain("ConfiguredTimeout");
         } finally {
             if (saved == null) {
                 System.clearProperty("report.error.types");

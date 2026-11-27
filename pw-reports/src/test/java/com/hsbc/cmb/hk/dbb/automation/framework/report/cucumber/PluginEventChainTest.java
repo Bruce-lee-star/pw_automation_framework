@@ -356,7 +356,8 @@ class PluginEventChainTest {
         assertThat(o.getResult()).isEqualTo(TestResult.SUCCESS);
         assertThat(o.getDuration()).isEqualTo(130);
         assertThat(o.getTags()).containsExactly("@smoke", "@auth");
-        assertThat(o.getUserStory().getDisplayName()).as("feature 基名去扩展名").isEqualTo("login");
+        assertThat(o.getUserStory().getStoryName()).as("稳定分组键仍是不带后缀的 basename").isEqualTo("login");
+        assertThat(o.getUserStory().getDisplayName()).as("展示名是含 .feature 的文件名").isEqualTo("login.feature");
         assertThat(o.getUserStory().getPath()).isEqualTo("file:features/login.feature");
 
         List<TestStep> steps = o.getTestSteps();
@@ -512,8 +513,8 @@ class PluginEventChainTest {
 
         assertThat(read("first case").getTestSteps()).hasSize(1);
         assertThat(read("second case").getTestSteps()).hasSize(1);
-        assertThat(read("first case").getUserStory().getDisplayName()).isEqualTo("a");
-        assertThat(read("second case").getUserStory().getDisplayName()).isEqualTo("b");
+        assertThat(read("first case").getUserStory().getDisplayName()).isEqualTo("a.feature");
+        assertThat(read("second case").getUserStory().getDisplayName()).isEqualTo("b.feature");
     }
 
     @Test

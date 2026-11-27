@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -88,6 +89,9 @@ public final class TestOutcome {
 
     /** API 操作记录（脱敏后，完整保留不设上限）——承接 SerenityReporter.recordApiOperation。 */
     private List<String> apiOperations = new CopyOnWriteArrayList<>();
+
+    /** 用例级结构化 REST 请求（脱敏后，与 apiOperations 并行保留）。additive-only。 */
+    private List<ApiOperationRecord> apiRequests = new CopyOnWriteArrayList<>();
 
     /** API 监控失败条目（脱敏后，完整保留不设上限）。additive-only。 */
     private List<String> apiMonitorFailures = new CopyOnWriteArrayList<>();
@@ -360,6 +364,14 @@ public final class TestOutcome {
 
     public void setApiOperations(List<String> apiOperations) {
         this.apiOperations = apiOperations;
+    }
+
+    public List<ApiOperationRecord> getApiRequests() {
+        return apiRequests;
+    }
+
+    public void setApiRequests(List<ApiOperationRecord> apiRequests) {
+        this.apiRequests = apiRequests;
     }
 
     public List<String> getApiMonitorFailures() {

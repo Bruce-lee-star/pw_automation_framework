@@ -59,6 +59,20 @@ class OutcomeIdTest {
     }
 
     @Test
+    @DisplayName("feature 展示名取 basename 且保留扩展名，与稳定 baseName 分离")
+    void featureFileNameKeepsExtension() {
+        assertThat(OutcomeIdFactory.featureFileName("file:///a/b/login.feature")).isEqualTo("login.feature");
+        assertThat(OutcomeIdFactory.featureFileName("classpath:features/login.feature")).isEqualTo("login.feature");
+        assertThat(OutcomeIdFactory.featureFileName("classpath:login.feature")).isEqualTo("login.feature");
+        assertThat(OutcomeIdFactory.featureFileName("C:\\proj\\features\\login.feature")).isEqualTo("login.feature");
+        assertThat(OutcomeIdFactory.featureFileName("features/odd.name.feature")).isEqualTo("odd.name.feature");
+        assertThat(OutcomeIdFactory.featureFileName(null)).isEqualTo("feature");
+        assertThat(OutcomeIdFactory.featureFileName("  ")).isEqualTo("feature");
+        //  稳定身份口径不变：baseId / featureBaseName 仍去掉扩展名
+        assertThat(OutcomeIdFactory.featureBaseName("file:///a/b/login.feature")).isEqualTo("login");
+    }
+
+    @Test
     @DisplayName("冲突 id（同名 outline / 重试重发）自动 -2/-3 后缀，且不改变首例")
     void conflictSuffix() {
         ReportBus bus = new ReportBus(PwReportsConfig.builder().build());

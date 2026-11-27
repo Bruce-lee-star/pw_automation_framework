@@ -5,6 +5,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.UserStory;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
 
 import java.time.Duration;
@@ -368,6 +369,20 @@ public final class ReportView {
                 .replaceAll("[^a-z0-9]+", "-")
                 .replaceAll("^-+|-+$", "");
         return "feature-" + (slug.isEmpty() ? "unknown" : slug);
+    }
+
+    /**
+     * feature 展示名：优先 {@code displayName}（含 {@code .feature}），缺失时回退稳定键
+     * {@code storyName}。所有渲染出口共用这一处回退口径，避免各自拼出不同名字。
+     *
+     * <p>文件名生成始终用 {@link #featureSlug(String)} 传 {@code storyName}，绝不传展示名。
+     */
+    public static String featureDisplayName(UserStory story) {
+        if (story == null) {
+            return null;
+        }
+        String display = story.getDisplayName();
+        return display == null || display.isBlank() ? story.getStoryName() : display;
     }
 
     /**

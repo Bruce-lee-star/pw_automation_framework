@@ -32,7 +32,7 @@ class CsvRenderTest {
 
         String row = lines.get(1);
         assertTrue(row.contains("User logs in with valid credentials"), "scenario name");
-        assertTrue(row.contains("Authentication"), "feature");
+        assertTrue(row.contains("Authentication.feature"), "feature 列展示完整文件名");
         assertTrue(row.contains(",FAILURE,"), "result column");
         assertTrue(row.contains("java.lang.AssertionError"), "failure class");
         assertTrue(row.contains("smoke;login"), "tags joined by ;");
@@ -43,7 +43,7 @@ class CsvRenderTest {
         TestOutcome o = new TestOutcome();
         o.setOutcomeId("o1");
         o.setName("open, then close");
-        o.setUserStory(new UserStory("F", "F", "f.feature"));
+        o.setUserStory(new UserStory("F", "F.feature", "f.feature"));
         o.setResult(TestResult.SUCCESS);
         o.setDuration(10);
         o.setTags(List.of("a", "b"));

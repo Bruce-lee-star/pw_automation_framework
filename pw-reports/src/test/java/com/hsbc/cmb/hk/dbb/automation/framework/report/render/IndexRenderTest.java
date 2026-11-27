@@ -260,6 +260,18 @@ class IndexRenderTest {
         assertThat(stackBars).isEqualTo(2);
     }
 
+    @Test
+    @DisplayName("Feature overview 显示完整文件名，链接仍由 storyName 生成 feature-login.html")
+    void featureGroupShowsFileNameButKeepsSlugLink() throws Exception {
+        String html = AggregateBuilder.renderIndexToString(List.of(OutcomeFixtures.full()));
+
+        assertThat(html)
+                .contains(">Authentication.feature</span>")
+                .contains("<option value=\"Authentication\">Authentication.feature</option>")
+                .contains("data-name=\"Authentication\"")
+                .contains("href=\"feature-authentication.html\"");
+    }
+
     private static int countOccurrences(String haystack, String needle) {
         int n = 0;
         int i = haystack.indexOf(needle);

@@ -40,7 +40,12 @@ class ReportLayoutTest {
                 .contains("stats-grid")
                 .contains("Duration distribution")
                 .contains("hist2-bar")
-                .contains("href=\"index.html\"");
+                .contains("href=\"index.html\"")
+                //  页面标题 / h2 / 面包屑展示完整 feature 文件名，链接文件名仍走稳定 slug
+                .contains("<title>Authentication.feature · Feature</title>")
+                .contains("<h2 class=\"feature-title\">Authentication.feature</h2>")
+                .contains("class=\"crumbs\"")
+                .contains("<b>Authentication.feature</b>");
         // Feature 页的耗时桶必须是本 feature 自己的（模板变量存在即渲染）
         assertThat(html).contains("Execution time");
     }
@@ -241,7 +246,7 @@ class ReportLayoutTest {
         TestOutcome checkout = new TestOutcome();
         checkout.setOutcomeId("checkout-1-user-checks-out");
         checkout.setName("User checks out");
-        checkout.setUserStory(new UserStory("Checkout", "Checkout", "features/checkout.feature"));
+        checkout.setUserStory(new UserStory("Checkout", "Checkout.feature", "features/checkout.feature"));
         checkout.setResult(TestResult.SUCCESS);
         checkout.setStartTime("2026-10-15T11:00:00.000+08:00");
         checkout.setEndTime("2026-10-15T11:05:00.000+08:00");
@@ -474,7 +479,7 @@ class ReportLayoutTest {
         // 指向仍必须是当前 scenario 所属 feature 页。
         assertThat(html).contains("← back to feature");
         assertThat(html).contains("../feature-authentication.html");
-        assertThat(html).contains("<a href=\"../feature-authentication.html\">Authentication</a>");
+        assertThat(html).contains("<a href=\"../feature-authentication.html\">Authentication.feature</a>");
         // 仍保留回 Overview 的路径
         assertThat(html).contains("<a href=\"../index.html\">Overview</a>");
     }

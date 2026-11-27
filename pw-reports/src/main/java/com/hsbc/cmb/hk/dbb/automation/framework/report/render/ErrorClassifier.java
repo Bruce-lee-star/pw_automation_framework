@@ -14,7 +14,8 @@ import java.util.regex.Pattern;
  *   <li><b>异常类名</b>——最可靠信号（Playwright 结构化子类如 {@code TimeoutError}、
  *       JUnit {@code AssertionError}、{@code NoSuchElementException}），任何消息措辞都不得覆盖；</li>
  *   <li><b>消息精确短语</b>——预编译 Pattern、大小写不敏感；只匹配有把握的完整语义短语
- *       （如 {@code execution context ... destroyed}），不再用裸子串（裸 {@code "navigation"}
+ *       （如 {@code execution context ... destroyed}、框架元素状态 token
+ *       {@code [NOT_FOUND_IN_DOM]}），不再用裸子串（裸 {@code "navigation"}
  *       会误伤 {@code class='navigatetab'} 这类报文，见 {@code ElementOperationSupportTest}
  *       收窄先例）；</li>
  *   <li><b>语义类别兜底</b>——{@code testFailureCause.errorType}（FAILURE / ERROR / COMPROMISED），
@@ -69,7 +70,12 @@ public final class ErrorClassifier {
             "has been closed|target page.{0,40}closed|context is closed|browser has closed");
     private static final Pattern MSG_FRAME_DETACHED = Pattern.compile("frame (was )?detached");
     private static final Pattern MSG_ELEMENT_NOT_FOUND = Pattern.compile(
-            "element.{0,40}not found|no such element|locator.{0,40}not found");
+            "element.{0,40}not found|no such element|locator.{0,40}not found"
+                    + "|\\[not_found_in_dom\\]"
+                    + "|element (is )?not (visible|enabled|editable|interactable|attached)"
+                    + "|element still (visible|exists in dom)"
+                    + "|failed to (wait for|check) element"
+                    + "|frame not found|upload file not found");
     private static final Pattern MSG_DRIVER_INFRA = Pattern.compile(
             "connection refused|websocket.{0,40}(error|closed|failed)|internal server error");
 

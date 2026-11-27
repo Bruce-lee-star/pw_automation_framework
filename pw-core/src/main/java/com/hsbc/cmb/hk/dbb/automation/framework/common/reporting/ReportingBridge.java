@@ -303,6 +303,33 @@ public interface ReportingBridge {
     }
 
     /**
+     * 记录一条<b>结构化 REST 请求</b>（{@link ApiOperationRecord}）。
+     *
+     * <p>与 {@link #recordApiOperation(String)} 的区别：String 重载承载的是「抓包/历史摘要行」
+     * （{@code REST|...} 管道块、{@code NET ...} Route Captured、旧 Serenity 单行），
+     * 进 {@code apiOperations}；本重载承载 {@code AbstractRestJob} 主动发出的完整请求/响应
+     * （headers 带值、path/query/form/cookie、代理、body 预览、错误），进独立的
+     * {@code apiRequests}，两者并行保留、互不覆盖。报告侧统一经 ScrubGate 脱敏。
+     *
+     * <p>默认 no-op：未装配结构化报告实现的桥无需改动。
+     *
+     * @param record 结构化记录；{@code null} 由实现方安全忽略
+     */
+    default void recordApiOperation(ApiOperationRecord record) {
+    }
+
+    /**
+     * 结构化 REST 请求的显式步骤归属版；语义对齐 {@link #recordApiOperation(String, String)}，
+     * stepId 为空时实现方按 {@link #recordApiOperation(ApiOperationRecord)} 处理。
+     *
+     * @param stepId 归属步骤 id；{@code null}/空表示用例级
+     * @param record 结构化记录；{@code null} 由实现方安全忽略
+     */
+    default void recordApiOperation(String stepId, ApiOperationRecord record) {
+        recordApiOperation(record);
+    }
+
+    /**
      * 冲刷待报告 API 操作队列（须在测试主线程调用）。
      *
      * <p>具体引擎若无独立队列（如 v2 经 {@code NetworkEvidenceBridge} 自治），本方法为 no-op。

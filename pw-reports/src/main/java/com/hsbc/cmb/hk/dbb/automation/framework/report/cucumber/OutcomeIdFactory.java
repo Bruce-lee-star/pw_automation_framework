@@ -70,6 +70,30 @@ public final class OutcomeIdFactory {
         return dot > 0 ? s.substring(0, dot) : s;
     }
 
+    /**
+     * feature 文件名（basename，<b>保留</b>扩展名）用作展示名——与
+     * {@link #featureBaseName(String)} 的稳定身份口径刻意分开：前者给报告读者看
+     * （{@code login.feature}），后者参与 outcomeId / rerun 身份与 slug（{@code login}）。
+     *
+     * <p>兼容正斜杠与反斜杠分隔、{@code file:} / {@code classpath:} 等 scheme
+     * 及 Windows 盘符；null/blank 或只有目录时回退 {@code feature}。
+     */
+    public static String featureFileName(String featureUri) {
+        if (featureUri == null || featureUri.isBlank()) {
+            return "feature";
+        }
+        String s = featureUri.strip().replace('\\', '/');
+        int scheme = s.indexOf(':');
+        if (scheme >= 0) {
+            s = s.substring(scheme + 1); // file:/... · classpath:... · C:/...
+        }
+        int slash = s.lastIndexOf('/');
+        if (slash >= 0) {
+            s = s.substring(slash + 1);
+        }
+        return s.isEmpty() ? "feature" : s;
+    }
+
     /** slug 化：小写 + 折叠 + 限长。 */
     public static String slug(String raw) {
         if (raw == null || raw.isBlank()) {

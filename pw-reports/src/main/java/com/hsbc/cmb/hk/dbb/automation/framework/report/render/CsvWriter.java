@@ -32,7 +32,8 @@ public final class CsvWriter {
         StringBuilder sb = new StringBuilder();
         sb.append(String.join(",", HEADER)).append('\n');
         for (TestOutcome o : outcomes) {
-            String feature = o.getUserStory() == null ? "" : o.getUserStory().getStoryName();
+            //  CSV 是给人/CI 读的展示出口：feature 列写完整文件名（含 .feature）。
+            String feature = ReportView.featureDisplayName(o.getUserStory());
             String result = o.getResult() == null ? "UNKNOWN" : o.getResult().name();
             String tags = o.getTags() == null ? "" : String.join(";", o.getTags());
             sb.append(csvField(o.getOutcomeId())).append(',')

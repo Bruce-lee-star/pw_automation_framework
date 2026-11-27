@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -50,6 +51,9 @@ public final class TestStep {
     private List<String> consoleError = new CopyOnWriteArrayList<>();
     /** 步骤级 API 操作记录（REST Assured / route 抓包按发生步骤归位到此；脱敏，限行）。additive-only。 */
     private List<String> apiOperations = new CopyOnWriteArrayList<>();
+
+    /** 步骤级结构化 REST 请求（additive-only，已脱敏；与 apiOperations 并行保留）。 */
+    private List<ApiOperationRecord> apiRequests = new CopyOnWriteArrayList<>();
 
     /**
      * 步骤级 RouteDsl 路由注册行（注册发生在哪个步骤就归到哪个步骤；脱敏，限行）。additive-only。
@@ -181,6 +185,14 @@ public final class TestStep {
 
     public void setApiOperations(List<String> apiOperations) {
         this.apiOperations = apiOperations;
+    }
+
+    public List<ApiOperationRecord> getApiRequests() {
+        return apiRequests;
+    }
+
+    public void setApiRequests(List<ApiOperationRecord> apiRequests) {
+        this.apiRequests = apiRequests;
     }
 
     public List<String> getRouteRegistrations() {

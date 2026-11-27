@@ -59,7 +59,10 @@ public final class JsonWriter {
         m.put("duration", o.getDuration());
         m.put("startTime", o.getStartTime());
         m.put("endTime", o.getEndTime());
+        //  feature 保持 storyName：Serenity 迁移门禁按 feature::name 联结，不能漂移。
         m.put("feature", o.getUserStory() == null ? null : o.getUserStory().getStoryName());
+        //  additive：展示名单独给需要完整文件名的消费方（per-case JSON 的 userStory.displayName 同源）。
+        m.put("featureDisplayName", ReportView.featureDisplayName(o.getUserStory()));
         return m;
     }
 

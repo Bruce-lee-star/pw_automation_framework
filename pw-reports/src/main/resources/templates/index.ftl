@@ -16,7 +16,8 @@
     mixSegments/resultSegments（环形图分段：key/color/value）、
     durationBuckets（耗时直方图：label/count/pct）、
     env（运行环境行 k/v，空值渲染为 —）、browsers（可为空）、
-    groups（feature 分组，含 scenarioCount/autoCount/manualCount/passCount/
+    groups（feature 分组：featureKey=storyName 稳定键、feature=含 .feature 的展示名，
+            含 scenarioCount/autoCount/manualCount/passCount/
             failCount/errorCount/pendingCount/issueCount/passRate/link 与 scenarios）、
     totalDurationText、tags、projectName、reportVersion。
 -->
@@ -244,7 +245,8 @@
           <th>
             <select id="fo-name" aria-label="Filter by feature">
               <option value="all">All features</option>
-              <#list groups as g><option value="${g.feature?html}">${g.feature?html}</option></#list>
+              <#-- value 用稳定键 storyName，文案用含后缀的展示名；筛选 data-name 同样按稳定键。 -->
+              <#list groups as g><option value="${g.featureKey?html}">${g.feature?html}</option></#list>
             </select>
           </th>
           <th></th>
@@ -281,7 +283,7 @@
       </thead>
       <tbody id="fo-body">
       <#list groups as g>
-        <tr class="fo-row clickable" data-name="${g.feature?html}" data-issues="${g.issueCount}"
+        <tr class="fo-row clickable" data-name="${g.featureKey?html}" data-issues="${g.issueCount}"
             data-manual="${g.manualCount}" data-auto="${g.autoCount}" data-rate="${g.passRate}">
           <#-- 用真实锚点承载整行跳转：Jenkins 对归档 HTML 的 CSP/sandbox 会拦掉内联 onclick，
                点击整行会毫无反应（2026-10-23 用户反馈）。锚点不依赖 JS、可键盘聚焦。 -->

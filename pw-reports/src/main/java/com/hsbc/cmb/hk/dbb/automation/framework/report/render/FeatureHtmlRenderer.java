@@ -59,7 +59,7 @@ public final class FeatureHtmlRenderer {
                 Map<String, Object> model = new LinkedHashMap<>(index);
                 model.putAll(featureModel(g));
                 // 本 feature 自己的耗时分布与耗时汇总（覆盖继承来的全量口径）。
-                List<TestOutcome> featureList = featureOutcomes(outcomes, String.valueOf(g.get("feature")));
+                List<TestOutcome> featureList = featureOutcomes(outcomes, String.valueOf(g.get("featureKey")));
                 model.put("durationBuckets", ReportView.durationBuckets(featureList));
                 // P2：feature 的 Clock 只累计本 feature 各轮真实执行跨度。重跑只跑失败 case 且跨 feature
                 // 交错，用墙钟会把其它 feature 的执行/等待时间算进来（2026-11-21 用户反馈）。
@@ -104,6 +104,7 @@ public final class FeatureHtmlRenderer {
         int manual = num(g.get("manualCount"));
 
         Map<String, Object> m = new LinkedHashMap<>();
+        //  页面 title / h2 / 面包屑显示 feature 文件名；物理文件名仍由 g.link（storyName slug）决定。
         m.put("featureName", g.get("feature"));
         m.put("scenarios", g.get("scenarios"));
         m.put("scenarioCount", total);

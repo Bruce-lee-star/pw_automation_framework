@@ -32,7 +32,7 @@ class MonitorFailuresHtmlTest {
         o.setOutcomeId(id);
         o.setName(scenario);
         o.setTitle(scenario);
-        o.setUserStory(new UserStory(feature, feature, null));
+        o.setUserStory(new UserStory(feature, feature + ".feature", feature + ".feature"));
         o.setResult(result);
         o.setDuration(50L);
         if (monitorFailures != null) {
@@ -68,8 +68,9 @@ class MonitorFailuresHtmlTest {
         assertThat(html).contains("MONITOR FAIL GET /api/pay/retry timeout");
         assertThat(html).contains("MONITOR FAIL POST /api/auth token=invalid");
         // feature 分组且首现顺序
-        int payIdx = html.indexOf("Payment");
-        int authIdx = html.indexOf("Auth");
+        assertThat(html).contains("Payment.feature").contains("Auth.feature");
+        int payIdx = html.indexOf("Payment.feature");
+        int authIdx = html.indexOf("Auth.feature");
         assertThat(payIdx).isBetween(0, authIdx);
         // 场景回链（per-case 嵌套目录）
         assertThat(html).contains("<a class=\"scenario\" href=\"pay-10-f/pay-10-f.html\">pay failed</a>");
@@ -86,6 +87,8 @@ class MonitorFailuresHtmlTest {
         assertThat(entries).extracting(SummaryHtmlRenderer.MonitorEntry::line)
                 .containsExactly("f1", "f2", "f3");
         assertThat(entries).extracting(SummaryHtmlRenderer.MonitorEntry::feature)
+                .containsExactly("X.feature", "X.feature", "Y.feature");
+        assertThat(entries).extracting(SummaryHtmlRenderer.MonitorEntry::featureKey)
                 .containsExactly("X", "X", "Y");
         assertThat(entries).extracting(SummaryHtmlRenderer.MonitorEntry::scenario)
                 .containsExactly("a", "a", "b");
@@ -98,8 +101,10 @@ class MonitorFailuresHtmlTest {
                 outcome("x-2-a", "X", "a", TestResult.FAILURE, List.of("f-x"))));
         List<Map<String, Object>> groups = SummaryHtmlRenderer.monitorGroups(entries);
         assertThat(groups).hasSize(2);
-        assertThat(groups.get(0).get("feature")).isEqualTo("Y");
-        assertThat(groups.get(1).get("feature")).isEqualTo("X");
+        assertThat(groups.get(0).get("featureKey")).isEqualTo("Y");
+        assertThat(groups.get(0).get("feature")).isEqualTo("Y.feature");
+        assertThat(groups.get(1).get("featureKey")).isEqualTo("X");
+        assertThat(groups.get(1).get("feature")).isEqualTo("X.feature");
     }
 
     @Test

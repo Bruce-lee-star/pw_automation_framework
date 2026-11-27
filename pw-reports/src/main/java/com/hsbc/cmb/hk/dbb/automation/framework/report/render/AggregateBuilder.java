@@ -177,7 +177,8 @@ public final class AggregateBuilder {
 
     /** Feature 行统计（新设计：总览表需自动/手工、通过/失败/出错/待定、通过率与详情页链接）。 */
     private static void featureStats(Map<String, Object> g, List<TestOutcome> outcomes) {
-        String feature = String.valueOf(g.get("feature"));
+        //  分组/链接只认稳定键 storyName；g.feature 是展示名，参与统计会漂移。
+        String featureKey = String.valueOf(g.get("featureKey"));
         int total = ((List<?>) g.get("scenarios")).size();
         int auto = 0;
         int manual = 0;
@@ -186,9 +187,8 @@ public final class AggregateBuilder {
         int err = 0;
         int pend = 0;
         for (TestOutcome o : outcomes) {
-            String f = o.getUserStory() == null || o.getUserStory().getStoryName() == null
-                    ? "(unknown feature)" : o.getUserStory().getStoryName();
-            if (!feature.equals(f)) {
+            String f = SummaryHtmlRenderer.featureKey(o);
+            if (!featureKey.equals(f)) {
                 continue;
             }
             if (o.isManual()) {
@@ -214,7 +214,7 @@ public final class AggregateBuilder {
         g.put("pendingCount", pend);
         g.put("issueCount", fail + err + pend);
         g.put("passRate", ReportView.pct(pass, total));
-        g.put("link", ReportView.featureSlug(feature) + ".html");
+        g.put("link", ReportView.featureSlug(featureKey) + ".html");
     }
 
     /** 把用例的步骤树拍平为带层级深度的列表（仅取渲染所需字段）。 */

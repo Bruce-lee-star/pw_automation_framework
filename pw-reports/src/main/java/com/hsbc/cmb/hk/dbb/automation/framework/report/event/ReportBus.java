@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.event;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.DownloadRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestAttachment;
@@ -539,6 +540,22 @@ public final class ReportBus {
         }
     }
 
+    /** 结构化 REST 请求（{@code apiRequests}）：与 String 版同归属语义，但经 {@link ScrubGate#scrub} 全字段脱敏。 */
+    public void recordApiOperation(ApiOperationRecord record) {
+        recordApiOperation(captureHandle(), record);
+    }
+
+    /** 显式句柄版结构化 REST 请求：跨线程须先 {@link #captureHandle()}，再在回调内传回。 */
+    public void recordApiOperation(StepHandle handle, ApiOperationRecord record) {
+        if (!enabled || handle == null || handle.isNoop() || record == null) {
+            return;
+        }
+        RecordingSession session = sessions.get(handle.outcomeId());
+        if (session != null) {
+            session.appendApiOperation(handle.stepId(), scrub.scrub(record));
+        }
+    }
+
     /** RouteDsl 路由注册记录（承接框架 {@code ReportingBridge.recordRouteRegistration}；用例级，always-rendered）。 */
     public void recordRouteRegistration(String raw) {
         recordRouteRegistration(captureHandle(), raw);
@@ -611,6 +628,25 @@ public final class ReportBus {
         RecordingSession session = sessions.get(handle.outcomeId());
         if (session != null) {
             session.appendApiOperation(stepId, scrub.scrubLine(raw));
+        }
+    }
+
+    /** 按显式 stepId 上报结构化 REST 请求；stepId 为空 / 步骤不存在时回落用例级，语义同 String 版。 */
+    public void recordApiOperationByStep(String stepId, ApiOperationRecord record) {
+        if (!enabled || record == null) {
+            return;
+        }
+        if (stepId == null || stepId.isBlank()) {
+            recordApiOperation(captureHandle(), record);
+            return;
+        }
+        StepHandle handle = captureHandle();
+        if (handle == null || handle.isNoop()) {
+            return;
+        }
+        RecordingSession session = sessions.get(handle.outcomeId());
+        if (session != null) {
+            session.appendApiOperation(stepId, scrub.scrub(record));
         }
     }
 

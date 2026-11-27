@@ -1,5 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.event;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.cucumber.OutcomeIdFactory;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.DownloadRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.FailureCause;
@@ -44,6 +46,8 @@ final class RecordingSession {
     private final Map<String, Long> stepStartMs = new ConcurrentHashMap<>();
     private final List<String> evidence = new CopyOnWriteArrayList<>();
     private final List<String> apiOperations = new CopyOnWriteArrayList<>();
+    /** 结构化 REST 请求（与 apiOperations 并行；入 bus 前已经 ScrubGate 脱敏）。 */
+    private final List<ApiOperationRecord> apiRequests = new CopyOnWriteArrayList<>();
     /** API 监控失败条目（独立于 apiOperations：这里只收失败，monitor-failures.html 数据源）。 */
     private final List<String> apiMonitorFailures = new CopyOnWriteArrayList<>();
     /**
@@ -181,6 +185,19 @@ final class RecordingSession {
             step.getApiOperations().add(scrubbedLine);
         } else {
             apiOperations.add(scrubbedLine);
+        }
+    }
+
+    /** 结构化 REST 请求：归位规则与 {@link #appendApiOperation(String, String)} 完全一致。 */
+    void appendApiOperation(String stepId, ApiOperationRecord scrubbedRecord) {
+        if (scrubbedRecord == null) {
+            return;
+        }
+        TestStep step = (stepId != null) ? stepIndex.get(stepId) : null;
+        if (step != null) {
+            step.getApiRequests().add(scrubbedRecord);
+        } else {
+            apiRequests.add(scrubbedRecord);
         }
     }
 
@@ -413,6 +430,7 @@ final class RecordingSession {
         o.setTestSteps(rootSteps);
         o.setEvidence(evidence);
         o.setApiOperations(apiOperations);
+        o.setApiRequests(apiRequests);
         o.setApiMonitorFailures(apiMonitorFailures);
         o.setRouteRegistrations(routeRegistrations);
         o.setAttachments(attachments);
@@ -449,17 +467,17 @@ final class RecordingSession {
         return o;
     }
 
+    /**
+     * feature 展示名：取路径末段的完整文件名（含 {@code .feature}）。
+     *
+     * <p>与 {@code feature}（= storyName，稳定分组键 / slug 来源）刻意分离：
+     * featurePath 缺失时才回退 {@code feature}，不再从展示名里抹掉扩展名。
+     */
     private String featureDisplayName() {
-        if (featurePath == null || featurePath.isEmpty()) {
-            return feature;
+        if (featurePath == null || featurePath.isBlank()) {
+            return "feature";
         }
-        String name = featurePath.replace('\\', '/');
-        int slash = name.lastIndexOf('/');
-        if (slash >= 0) {
-            name = name.substring(slash + 1);
-        }
-        int dot = name.lastIndexOf('.');
-        return dot > 0 ? name.substring(0, dot) : name;
+        return OutcomeIdFactory.featureFileName(featurePath);
     }
 
     private static String toStackTrace(Throwable t) {
