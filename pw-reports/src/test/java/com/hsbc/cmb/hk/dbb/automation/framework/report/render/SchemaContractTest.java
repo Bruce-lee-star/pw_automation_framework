@@ -211,6 +211,10 @@ class SchemaContractTest {
         int guard = 0;
         while (current != null && current.has("$ref") && guard++ < 16) {
             String pointer = current.get("$ref").asText();
+            if (pointer.equals("#")) {
+                current = schemaDoc;
+                continue;
+            }
             if (!pointer.startsWith("#/")) {
                 return current;
             }

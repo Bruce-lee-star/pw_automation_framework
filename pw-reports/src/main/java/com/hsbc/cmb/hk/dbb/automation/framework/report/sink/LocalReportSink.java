@@ -6,6 +6,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseFinishedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseStartedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.RunFinishedEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.report.render.AggregateBuilder;
@@ -134,12 +135,30 @@ public final class LocalReportSink implements ReportSink {
         for (TestOutcome o : aggregated) {
             tasks.add(Executors.callable(() -> renderOutcomeSafe(o)));
         }
+        //  每轮独立 per-case JSON + HTML（快照来自 attemptHistory[].outcome；旧 JSON 回退轻量快照）。
+        for (TestOutcome o : outcomes) {
+            List<AttemptRecord> history = o.getAttemptHistory();
+            if (history == null) {
+                continue;
+            }
+            for (AttemptRecord r : history) {
+                if (r.getAttempt() < 1) {
+                    continue;
+                }
+                TestOutcome snapshot = com.hsbc.cmb.hk.dbb.automation.framework.report.render.ReportView
+                        .attemptOutcome(o, r);
+                int attempt = r.getAttempt();
+                tasks.add(Executors.callable(() -> renderAttemptSafe(snapshot, attempt)));
+            }
+        }
         tasks.add(Executors.callable(() -> runRender("pw-summary.json", true,
                 () -> { JsonWriter.writeSummary(dir(), aggregated); return null; })));
         tasks.add(Executors.callable(() -> runRender("index.html", false,
                 () -> { AggregateBuilder.writeIndex(dir(), aggregated); return null; })));
         tasks.add(Executors.callable(() -> runRender("feature pages", false,
                 () -> { FeatureHtmlRenderer.writeFeatures(dir(), aggregated); return null; })));
+        tasks.add(Executors.callable(() -> runRender("rerun attempt feature pages", false,
+                () -> { FeatureHtmlRenderer.writeRerunAttemptFeatures(dir(), outcomes); return null; })));
         tasks.add(Executors.callable(() -> runRender("email-report.html", false,
                 () -> { EmailReportRenderer.writeEmailReport(dir(), aggregated); return null; })));
         tasks.add(Executors.callable(() -> runRender("monitor-failures.html", false,
@@ -184,6 +203,14 @@ public final class LocalReportSink implements ReportSink {
                 log.info("Case report: {}", reportLink(id + "/" + id + ".html"));
             }
         }
+    }
+
+    /** 单轮 JSON + HTML：JSON 仍是真相源，模板失败时由 HtmlRenderer 降级最小页。 */
+    private void renderAttemptSafe(TestOutcome snapshot, int attempt) {
+        runRender("per-case JSON R" + attempt + " " + snapshot.getOutcomeId(), false,
+                () -> { JsonWriter.writeAttemptOutcome(dir(), snapshot, attempt); return null; });
+        runRender("per-case HTML R" + attempt + " " + snapshot.getOutcomeId(), false,
+                () -> { HtmlRenderer.renderAttemptOutcome(dir(), snapshot, attempt); return null; });
     }
 
     /**

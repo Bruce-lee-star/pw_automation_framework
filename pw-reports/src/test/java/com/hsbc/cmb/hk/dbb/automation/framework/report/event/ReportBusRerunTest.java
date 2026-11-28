@@ -44,15 +44,23 @@ class ReportBusRerunTest {
 
     @Test
     @DisplayName("rerun：保留首轮全部用例，重跑用例按身份覆盖为最新结果")
-    void rerunKeepsFirstRoundAndOverwritesRerunCase() {
+    void rerunKeepsFirstRoundAndOverwritesRerunCase() throws Exception {
         String idA = "20261111-100000-" + sha("A");
         String idB = "20261111-100000-" + sha("B");
         String idC = "20261111-100000-" + sha("C");
 
-        //  首轮：A 通过、B 失败、C 通过
+        //  首轮：A 通过、B 失败、C 通过；B 带一轮独有步骤/证据/trace
         bus.startRun();
         pass(bus.startCase(idA, "features/login", "A", List.of()));
-        fail(bus.startCase(idB, "features/login", "B", List.of()));
+        StepHandle bFirst = bus.startCase(idB, "features/login", "B", List.of());
+        StepHandle firstStep = bus.stepStarted("round-one step");
+        bus.attachEvidence(firstStep, "round-one evidence");
+        bus.stepFinished(firstStep, TestResult.FAILURE, null);
+        Path firstTrace = tempDir.resolve("trace-r1.zip");
+        Files.writeString(firstTrace, "round-one trace");
+        bus.attachTrace(bFirst, firstTrace, "10:00:00.000", "10:00:01.000", 1000L);
+        fail(bFirst);
+        String bId = bFirst.outcomeId();
         pass(bus.startCase(idC, "features/login", "C", List.of()));
         bus.finishRun();
 
@@ -63,9 +71,13 @@ class ReportBusRerunTest {
         String firstRoundBStart = bus.outcomeSnapshots().stream()
                 .filter(o -> "B".equals(o.getName())).findFirst().orElseThrow().getStartTime();
 
-        //  rerun：只重跑 B（新时间戳，身份不变），本轮通过
+        //  rerun：只重跑 B（新时间戳，身份不变），本轮通过且带本轮独有证据
         bus.startRun();
-        pass(bus.startCase("20261111-101500-" + sha("B"), "features/login", "B", List.of()));
+        StepHandle bRetry = bus.startCase("20261111-101500-" + sha("B"), "features/login", "B", List.of());
+        StepHandle retryStep = bus.stepStarted("round-two step");
+        bus.attachEvidence(retryStep, "round-two evidence");
+        bus.stepFinished(retryStep, TestResult.SUCCESS, null);
+        pass(bRetry);
         bus.finishRun();
 
         //  首轮 A/C 不丢，B 只有一条且为最新结果
@@ -79,6 +91,24 @@ class ReportBusRerunTest {
         assertThat(rerunB.getAttemptHistory()).extracting("attempt").containsExactly(1, 2);
         assertThat(rerunB.getAttemptHistory()).extracting("result")
                 .containsExactly(TestResult.FAILURE.name(), TestResult.SUCCESS.name());
+
+        //  每轮完整证据快照：旧轮不会被最新一轮覆盖，trace 已归档到 attempt-1/
+        var firstRound = rerunB.getAttemptHistory().get(0).getOutcome();
+        var secondRound = rerunB.getAttemptHistory().get(1).getOutcome();
+        assertThat(firstRound).isNotNull();
+        assertThat(secondRound).isNotNull();
+        assertThat(firstRound.getTestSteps()).extracting("description").containsExactly("round-one step");
+        assertThat(secondRound.getTestSteps()).extracting("description").containsExactly("round-two step");
+        assertThat(firstRound.getTestSteps().get(0).getEvidence()).containsExactly("round-one evidence");
+        assertThat(secondRound.getTestSteps().get(0).getEvidence()).containsExactly("round-two evidence");
+        assertThat(firstRound.getTracePath()).isEqualTo(bId + "/attempt-1/trace.zip");
+        assertThat(tempDir.resolve(bId).resolve("attempt-1/trace.zip")).exists();
+        assertThat(tempDir.resolve(bId).resolve(bId + "-r1.html")).exists();
+        assertThat(tempDir.resolve(bId).resolve(bId + "-r2.html")).exists();
+        assertThat(tempDir.resolve(bId).resolve(bId + "-r1.json")).exists();
+        assertThat(tempDir.resolve(bId).resolve(bId + "-r2.json")).exists();
+        assertThat(tempDir.resolve("feature-features-login-r1.html")).exists();
+        assertThat(tempDir.resolve("feature-features-login-r2.html")).exists();
         //  未参与重跑的用例时间线不受影响
         assertThat(bus.outcomeSnapshots())
                 .filteredOn(o -> !"B".equals(o.getName()))

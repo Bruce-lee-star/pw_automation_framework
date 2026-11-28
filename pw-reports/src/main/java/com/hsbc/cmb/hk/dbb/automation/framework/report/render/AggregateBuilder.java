@@ -87,6 +87,29 @@ public final class AggregateBuilder {
 
     /** index 模型：totals + feature 分组（含内联步骤）+ 标签云 + 成功率 + 项目名。 */
     static Map<String, Object> indexModel(List<TestOutcome> outcomes) {
+        return summaryModel(outcomes, true);
+    }
+
+    /**
+     * 单个 rerun 轮次的 mini index 模型。
+     *
+     * <p>输入是「该轮 attempt 的快照用例」（每条只有本轮 result/duration/window），
+     * 因此 KPI、统计与 Feature overview 全部按该轮口径计算；不再嵌 Rerun tab，
+     * 避免轮内二次递归。</p>
+     */
+    static Map<String, Object> rerunRoundModel(List<TestOutcome> outcomes) {
+        return rerunRoundModel(outcomes, 0);
+    }
+
+    /** @param round 轮次号（&gt;1 时把 feature / scenario 链接改写到该轮独立页面）。 */
+    static Map<String, Object> rerunRoundModel(List<TestOutcome> outcomes, int round) {
+        Map<String, Object> model = summaryModel(outcomes, false);
+        ReportView.applyRoundLinks(model, round);
+        return model;
+    }
+
+    /** index / rerun 共用汇总模型；includeRerunRounds=false 时不递归构造 rerunRounds。 */
+    private static Map<String, Object> summaryModel(List<TestOutcome> outcomes, boolean includeRerunRounds) {
         Map<String, Object> totals = JsonWriter.totals(outcomes);
         List<Map<String, Object>> groups = SummaryHtmlRenderer.featureGroups(outcomes);
         Map<String, TestOutcome> byId = new LinkedHashMap<>();
@@ -142,7 +165,7 @@ public final class AggregateBuilder {
         //  Rerun 明细（2026-11-28 用户要求）：只含 attempt>=2 的轮次，按「轮次 → feature → case」
         //  聚合，供 Statistics 卡的 Rerun tab（rerun.ftl）按轮次切换展示；无重跑时为空列表，
         //  模板据此不渲染 tab 栏。
-        model.put("rerunRounds", ReportView.rerunRounds(outcomes));
+        model.put("rerunRounds", includeRerunRounds ? ReportView.rerunRounds(outcomes) : List.of());
         model.put("env", ReportView.environment());
         model.put("browsers", ReportView.browsers());
         //  CI / 构建信息（顶栏构建链接）；本地运行无 Jenkins/GitLab 变量时 present=false，不渲染

@@ -734,6 +734,8 @@ th.sortable:hover { color: var(--primary); }
 .report-tabs .tab-btn.is-active, .rerun-tabs .tab-btn.is-active { color:#4f46e5; border-bottom-color:#4f46e5; }
 .report-tabs .tab-pane, .rerun-tabs .tab-pane { display:none; }
 .report-tabs .tab-pane.is-active, .rerun-tabs .tab-pane.is-active { display:block; }
+/* 每轮复用 index 的 KPI / Statistics / Feature overview，三块之间保持同样呼吸感。 */
+.rerun-dashboard { display:flex; flex-direction:column; gap:16px; }
 
 /* ---------- Rerun 轮次明细卡片（rerun.ftl）----------
    一轮一个 tab；轮内每个被重跑的 feature 是一张同级卡片，卡片里列出该轮重跑的 case。

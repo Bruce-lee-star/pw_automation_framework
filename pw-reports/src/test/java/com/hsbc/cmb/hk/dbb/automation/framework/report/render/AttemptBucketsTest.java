@@ -250,13 +250,13 @@ class AttemptBucketsTest {
         assertThat(auth).containsEntry("caseCount", 2)
                 .containsEntry("passCount", 1)
                 .containsEntry("failCount", 1)
-                .containsEntry("link", "feature-authentication.html");
+                .containsEntry("link", "feature-authentication-r2.html");
         List<Map<String, Object>> authCases = cast(auth.get("cases"));
         assertThat(authCases).extracting(c -> c.get("name")).containsExactly("Login", "Logout");
         assertThat(authCases.get(0)).containsEntry("resultKey", "PASS")
                 .containsEntry("resultLabel", "Passed")
                 .containsEntry("pass", true)
-                .containsEntry("link", "auth-1/auth-1.html");
+                .containsEntry("link", "auth-1/auth-1-r2.html");
         assertThat(authCases.get(1)).containsEntry("resultKey", "FAILURE").containsEntry("pass", false);
 
         // R3 只有 Payment（前两轮失败的用例重跑到成功）

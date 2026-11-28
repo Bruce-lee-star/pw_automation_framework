@@ -106,6 +106,253 @@
 </#macro>
 
 <#--
+  KPI 卡（index 与 rerun 每轮共用）：一眼结论。
+  scopeText 只改副标题，数字一律取传入 model，避免 rerun 再算一套。
+-->
+<#macro kpiCards model scopeText="in this run">
+  <div class="kpis">
+    <div class="kpi" style="--c:var(--primary)">
+      <div class="label">Features</div><div class="num">${model.groups?size}</div>
+      <div class="pct">executed ${scopeText}</div>
+    </div>
+    <div class="kpi" style="--c:var(--primary)">
+      <div class="label">Scenarios</div><div class="num">${model.count}</div>
+      <div class="pct">across ${model.groups?size} features</div>
+    </div>
+    <div class="kpi" style="--c:var(--primary)">
+      <div class="label">Automated</div><div class="num">${model.autoCount}</div>
+      <div class="pct">${model.autoPct}%</div>
+    </div>
+    <div class="kpi" style="--c:var(--manual)">
+      <div class="label">Manual</div><div class="num" style="color:var(--manual)">${model.manualCount}</div>
+      <div class="pct">${model.manualPct}%</div>
+    </div>
+    <div class="kpi" style="--c:var(--success)">
+      <div class="label">Pass rate</div><div class="num" style="color:var(--success)">${model.passPct}%</div>
+      <div class="pct">${model.passCount} / ${model.count}</div>
+    </div>
+    <div class="kpi" style="--c:var(--failure)">
+      <div class="label">Failed / Error</div><div class="num" style="color:var(--failure)">${model.failCount + model.errorCount}</div>
+      <div class="pct">${model.failCount} failed · ${model.errorCount} error</div>
+    </div>
+  </div>
+</#macro>
+
+<#-- 运行环境横带（index / rerun 每轮共用；每轮环境相同，但保持与 index 一致的信息架构）。 -->
+<#macro envBand env browsers=[]>
+  <div class="env-band">
+    <div class="env-items">
+      <#list env as e>
+        <div class="env-item">
+          <span class="k">${e.k?html}</span>
+          <span class="v"><#if e.v??>${e.v?html}<#else>—</#if></span>
+        </div>
+      </#list>
+      <#if browsers?has_content>
+        <div class="env-item env-item-browsers">
+          <span class="k">Browsers</span>
+          <span class="v">
+            <#list browsers as b>${b.name?html}<#if b.version?has_content> ${b.version?html}</#if><#if b?has_next> · </#if></#list>
+          </span>
+          <#if (browsers?size > 1)>
+            <div class="browser-bar">
+              <#list browsers as b><i style="width:${100 / browsers?size}%;background:#3b82f6"></i></#list>
+            </div>
+          </#if>
+        </div>
+      </#if>
+    </div>
+  </div>
+</#macro>
+
+<#-- Statistics 的四块图（index 的 Overview pane 与 rerun 每轮共用；不含 env / 外层 Rerun tab）。 -->
+<#macro statsBlocks model>
+  <div class="stats-grid">
+    <div class="stat-block composition-block">
+      <div class="stat-title">Automated vs Manual</div>
+      <div class="donut-box">
+        <@donut model.mixSegments model.count "${model.autoPct}%" "automated"/>
+        <ul class="dist-list">
+          <li><span class="dot" style="background:#3b82f6"></span>Automated<span class="n">${model.autoCount}</span><span class="pct2">${model.autoPct}%</span></li>
+          <li><span class="dot" style="background:#0d9488"></span>Manual<span class="n">${model.manualCount}</span><span class="pct2">${model.manualPct}%</span></li>
+        </ul>
+      </div>
+      <div class="stack-bar">
+        <#if model.count gt 0>
+          <i style="width:${model.autoPct}%;background:#3b82f6"></i>
+          <i style="width:${model.manualPct}%;background:#0d9488"></i>
+        </#if>
+      </div>
+    </div>
+    <div class="stat-block result-block">
+      <div class="stat-title">Result distribution</div>
+      <div class="donut-box">
+        <@donut model.resultSegments model.count "${model.passPct}%" "pass rate"/>
+        <ul class="dist-list">
+          <li><span class="dot" style="background:#16a34a"></span>Passed<span class="n">${model.passCount}</span><span class="pct2">${model.passPct}%</span></li>
+          <li><span class="dot" style="background:#dc2626"></span>Failed<span class="n">${model.failCount}</span><span class="pct2">${model.failPct}%</span></li>
+          <li><span class="dot" style="background:#ea580c"></span>Error<span class="n">${model.errorCount}</span><span class="pct2">${model.errorPct}%</span></li>
+          <li><span class="dot" style="background:#d97706"></span>Pending<span class="n">${model.pendingCount}</span><span class="pct2">${model.pendingPct}%</span></li>
+          <li><span class="dot" style="background:#94a3b8"></span>Skipped<span class="n">${model.skippedCount}</span><span class="pct2">${model.skippedPct}%</span></li>
+        </ul>
+      </div>
+      <div class="stack-bar">
+        <#if model.count gt 0>
+          <i style="width:${model.passPct}%;background:#16a34a"></i>
+          <i style="width:${model.failPct}%;background:#dc2626"></i>
+          <i style="width:${model.errorPct}%;background:#ea580c"></i>
+          <i style="width:${model.pendingPct}%;background:#d97706"></i>
+          <i style="width:${model.skippedPct}%;background:#94a3b8"></i>
+        </#if>
+      </div>
+    </div>
+    <div class="stat-block duration-block">
+      <div class="stat-title">Duration distribution</div>
+      <@histogram model.durationBuckets model.count/>
+    </div>
+    <div class="stat-block timing-block">
+      <div class="stat-title">Execution timing</div>
+      <@timingSummary model.timings/>
+    </div>
+  </div>
+</#macro>
+
+<#--
+  Feature overview 表（index / rerun 每轮共用）。idPrefix 用来避免同页多个实例的元素 id 冲突：
+  index 传空串 => fo-name；rerun 传 "r2-" => r2-fo-name。
+-->
+<#macro featureOverview groups idPrefix="">
+  <table class="tbl">
+    <thead>
+      <tr>
+        <th>Feature</th><th class="num-cell">Scenarios</th><th>Automated / Manual</th>
+        <th class="num-cell">Passed</th><th class="num-cell">Issues</th><th>Pass rate</th>
+        <th class="num-cell" style="width:130px"></th>
+      </tr>
+      <tr class="filter-row">
+        <th>
+          <select id="${idPrefix}fo-name" aria-label="Filter by feature">
+            <option value="all">All features</option>
+            <#list groups as g><option value="${g.featureKey?html}">${g.feature?html}</option></#list>
+          </select>
+        </th>
+        <th></th>
+        <th>
+          <select id="${idPrefix}fo-type" aria-label="Filter by type">
+            <option value="all">All types</option>
+            <option value="manual">Has manual</option>
+            <option value="auto">Fully automated</option>
+          </select>
+        </th>
+        <th></th>
+        <th>
+          <select id="${idPrefix}fo-issues" aria-label="Filter by issues">
+            <option value="all">Any issues</option>
+            <option value="has">With issues</option>
+            <option value="none">All passed</option>
+          </select>
+        </th>
+        <th>
+          <select id="${idPrefix}fo-rate" aria-label="Filter by pass rate">
+            <option value="all">Any rate</option>
+            <option value="lt100">&lt; 100%</option>
+            <option value="lt50">&lt; 50%</option>
+            <option value="full">100%</option>
+          </select>
+        </th>
+        <th>
+          <div class="flt-actions">
+            <span class="sub flt-count" id="${idPrefix}fo-shown"></span>
+            <button type="button" class="flt-reset" id="${idPrefix}fo-reset">Reset</button>
+          </div>
+        </th>
+      </tr>
+    </thead>
+    <tbody id="${idPrefix}fo-body">
+      <#list groups as g>
+        <tr class="fo-row clickable" data-name="${g.featureKey?html}" data-issues="${g.issueCount}"
+            data-manual="${g.manualCount}" data-auto="${g.autoCount}" data-rate="${g.passRate}">
+          <td class="link-cell"><a class="row-link" href="${g.link}"><span class="link">${g.feature?html}</span><span class="link-arrow">→</span></a></td>
+          <td class="num-cell">${g.scenarioCount}</td>
+          <td><span class="badge b-auto">${g.autoCount} automated</span> <span class="badge b-manual">${g.manualCount} manual</span></td>
+          <td class="num-cell">${g.passCount}</td>
+          <td class="num-cell">
+            <#if g.issueCount gt 0>
+              <#if g.failCount gt 0><span style="color:var(--failure)">${g.failCount} failed</span>
+              <#elseif g.errorCount gt 0><span style="color:var(--error)">${g.errorCount} error</span>
+              <#else><span style="color:var(--pending)">${g.pendingCount} pending</span></#if>
+            <#else>0</#if>
+          </td>
+          <td>
+            <div class="bar-mini">
+              <i style="width:${g.passRate}%;background:var(--success)"></i><i style="width:${100 - g.passRate}%;background:var(--failure)"></i>
+            </div>${g.passRate}%
+          </td>
+          <td><a class="btn sm" href="${g.link}">Open →</a></td>
+        </tr>
+      </#list>
+    </tbody>
+  </table>
+</#macro>
+
+<#-- Feature overview 表头筛选脚本；idPrefix 与 featureOverview 保持一致。 -->
+<#macro featureOverviewScript idPrefix="">
+<script>
+(function () {
+    var body = document.getElementById('${idPrefix}fo-body');
+    if (!body) { return; }
+    var nameEl = document.getElementById('${idPrefix}fo-name');
+    var typeEl = document.getElementById('${idPrefix}fo-type');
+    var issuesEl = document.getElementById('${idPrefix}fo-issues');
+    var rateEl = document.getElementById('${idPrefix}fo-rate');
+    var resetEl = document.getElementById('${idPrefix}fo-reset');
+    var shownEl = document.getElementById('${idPrefix}fo-shown');
+    var rows = [].slice.call(body.querySelectorAll('tr.fo-row'));
+    var selects = [nameEl, typeEl, issuesEl, rateEl];
+
+    function apply() {
+        var fv = nameEl ? nameEl.value : 'all';
+        var tv = typeEl ? typeEl.value : 'all';
+        var iv = issuesEl ? issuesEl.value : 'all';
+        var rv = rateEl ? rateEl.value : 'all';
+        var shown = 0;
+        rows.forEach(function (tr) {
+            var ok = true;
+            if (fv !== 'all' && tr.getAttribute('data-name') !== fv) { ok = false; }
+            var issues = Number(tr.getAttribute('data-issues') || 0);
+            if (iv === 'has' && issues <= 0) { ok = false; }
+            if (iv === 'none' && issues > 0) { ok = false; }
+            var manual = Number(tr.getAttribute('data-manual') || 0);
+            var auto = Number(tr.getAttribute('data-auto') || 0);
+            if (tv === 'manual' && manual <= 0) { ok = false; }
+            if (tv === 'auto' && !(manual === 0 && auto > 0)) { ok = false; }
+            var rate = Number(tr.getAttribute('data-rate') || 0);
+            if (rv === 'lt100' && rate >= 100) { ok = false; }
+            if (rv === 'lt50' && rate >= 50) { ok = false; }
+            if (rv === 'full' && rate < 100) { ok = false; }
+            tr.style.display = ok ? '' : 'none';
+            if (ok) { shown++; }
+        });
+        if (shownEl) { shownEl.textContent = shown + ' / ' + rows.length; }
+        if (resetEl) { resetEl.disabled = fv === 'all' && tv === 'all' && iv === 'all' && rv === 'all'; }
+    }
+
+    selects.forEach(function (el) {
+        if (!el) { return; }
+        el.addEventListener('change', apply);
+    });
+    if (resetEl) {
+        resetEl.addEventListener('click', function () {
+            selects.forEach(function (el) { if (el) { el.value = 'all'; } });
+            apply();
+        });
+    }
+    apply();
+})();
+</script>
+</#macro>
+
+<#--
   通用 Tab 切换（index 的 Overview/Rerun、rerun.ftl 的 R2…Rn 共用）。
 
   只在带 data-tab-group 的容器内找「直接子元素」的 .tab-bar / .tab-pane，

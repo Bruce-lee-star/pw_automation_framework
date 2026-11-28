@@ -78,16 +78,20 @@ class IndexRenderTest {
                 .contains("data-tab=\"2\"")
                 .contains(">R2</button>")
                 .doesNotContain("data-tab=\"1\"")
-                // 该轮重跑了哪个 feature、哪个 case、成功还是失败
-                .contains("class=\"rerun-card\"")
+                // 每轮是一份 mini index：KPI + Statistics + Feature overview
+                .contains("class=\"rerun-dashboard\"")
+                .contains("executed in this rerun round")
+                .contains(">Statistics<")
+                .contains(">Feature overview<")
+                .contains("id=\"r2-fo-name\"")
+                .contains("id=\"r2-fo-body\"")
                 .contains("Authentication.feature")
-                .contains("User logs in with valid credentials")
-                .contains("1 case(s)")
-                .contains("badge b-FAILURE");
+                .contains("data-issues=\"1\"")
+                .contains("1 failed");
     }
 
     @Test
-    @DisplayName("100 轮 rerun 生成 99 个轮次 tab（R2…R100），每轮一张 feature 卡片")
+    @DisplayName("100 轮 rerun 生成 99 个轮次 tab（R2…R100），每轮一份 mini index")
     void manyRerunRoundsStayTabbable() throws Exception {
         TestOutcome o = OutcomeFixtures.full();
         o.setAttempt(100);
@@ -103,13 +107,15 @@ class IndexRenderTest {
 
         String html = AggregateBuilder.renderIndexToString(List.of(o));
 
-        // R2…R100：100 轮里首轮不是 rerun
-        assertThat(countOccurrences(html, "class=\"rerun-card\"")).isEqualTo(99);
-        assertThat(countOccurrences(html, "class=\"rerun-case ")).isEqualTo(99);
+        // R2…R100：100 轮里首轮不是 rerun；每轮各一份 KPI / 统计 / Feature overview
+        assertThat(countOccurrences(html, "class=\"rerun-dashboard\"")).isEqualTo(99);
+        assertThat(countOccurrences(html, "executed in this rerun round")).isEqualTo(99);
         assertThat(html)
                 .contains("data-tab=\"100\"")
                 .contains(">R100</button>")
-                .contains("Round 100");
+                .contains("id=\"r100-fo-name\"")
+                //  Feature overview 链接落到该轮独立页面
+                .contains("href=\"feature-authentication-r2.html\"");
     }
 
     @Test

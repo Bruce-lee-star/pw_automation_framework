@@ -40,6 +40,18 @@ final class OutcomeFixtures {
         attempt.setStartTime(o.getStartTime());
         attempt.setEndTime(o.getEndTime());
         attempt.setDuration(o.getDuration());
+        //  轮次快照（additive）：覆盖 attemptHistory[].outcome.* 的 schema 路径。
+        //  snapshot 自带空 attemptHistory，避免 JSON 递归。
+        TestOutcome snapshot = new TestOutcome();
+        snapshot.setOutcomeId(o.getOutcomeId());
+        snapshot.setName(o.getName());
+        snapshot.setUserStory(o.getUserStory());
+        snapshot.setResult(TestResult.FAILURE);
+        snapshot.setStartTime(o.getStartTime());
+        snapshot.setEndTime(o.getEndTime());
+        snapshot.setDuration(o.getDuration());
+        snapshot.setTestSteps(List.of(step("s-r1", "round one step", TestResult.FAILURE, 1333)));
+        attempt.setOutcome(snapshot);
         o.setAttemptHistory(List.of(attempt));
 
         // 根 1：成功步骤，带截图 + 两个子步骤（其中一个带证据）

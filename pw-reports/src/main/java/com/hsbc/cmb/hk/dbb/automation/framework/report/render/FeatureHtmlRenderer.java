@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import freemarker.template.Configuration;
 import freemarker.template.Template;
@@ -81,6 +82,66 @@ public final class FeatureHtmlRenderer {
             }
         } catch (Throwable t) {
             log.warn("feature page render failed (non-fatal)", t);
+        }
+        return written;
+    }
+
+    /**
+     * 为每个 attempt 生成独立 feature 页（{@code feature-<slug>-r<n>.html}）。
+     *
+     * <p>页面数据与 rerun mini-index 同源：attemptHistory[].outcome 快照（旧 JSON 回退元数据
+     * 快照）；页内 scenario 链接也由 {@link AggregateBuilder#rerunRoundModel(List, int)} 改写到
+     * 该轮 per-case 页。第 1 轮同样产出，便于按轮次直接访问完整历史。</p>
+     */
+    public static List<Path> writeRerunAttemptFeatures(Path dir, List<TestOutcome> outcomes) {
+        List<Path> written = new ArrayList<>();
+        if (outcomes == null || outcomes.isEmpty()) {
+            return written;
+        }
+        Map<Integer, Map<String, List<TestOutcome>>> byRound = new LinkedHashMap<>();
+        for (TestOutcome o : outcomes) {
+            List<AttemptRecord> history = o.getAttemptHistory();
+            if (history == null || history.isEmpty()) {
+                continue;
+            }
+            for (AttemptRecord r : history) {
+                int attempt = r.getAttempt();
+                if (attempt < 1) {
+                    continue;
+                }
+                byRound.computeIfAbsent(attempt, k -> new LinkedHashMap<>())
+                        .computeIfAbsent(SummaryHtmlRenderer.featureKey(o), k -> new ArrayList<>())
+                        .add(ReportView.attemptOutcome(o, r));
+            }
+        }
+        if (byRound.isEmpty()) {
+            return written;
+        }
+        try {
+            Template template = FREEMARKER.getTemplate("feature.ftl");
+            Files.createDirectories(dir);
+            for (Map.Entry<Integer, Map<String, List<TestOutcome>>> round : byRound.entrySet()) {
+                List<TestOutcome> roundOutcomes = new ArrayList<>();
+                round.getValue().values().forEach(roundOutcomes::addAll);
+                Map<String, Object> index = AggregateBuilder.rerunRoundModel(roundOutcomes, round.getKey());
+                for (Map<String, Object> g : castGroups(index.get("groups"))) {
+                    Map<String, Object> model = new LinkedHashMap<>(index);
+                    model.putAll(featureModel(g));
+                    // 轮次页只看本轮：耗时分布与 Clock 都按本轮快照重算。
+                    model.put("durationBuckets", ReportView.durationBuckets(roundOutcomes));
+                    Map<String, Object> timings = SummaryHtmlRenderer.timings(roundOutcomes, true);
+                    timings.put("clockLabel", "Active");
+                    model.put("timings", timings);
+                    model.put("rerunRounds", List.of());
+                    model.put("run", SummaryHtmlRenderer.runWindow(roundOutcomes));
+                    model.put("roundLabel", "Round " + round.getKey());
+                    String file = String.valueOf(g.get("link"));
+                    Files.writeString(dir.resolve(file), render(template, model), StandardCharsets.UTF_8);
+                    written.add(dir.resolve(file));
+                }
+            }
+        } catch (Throwable t) {
+            log.warn("rerun feature pages render failed (non-fatal)", t);
         }
         return written;
     }

@@ -39,6 +39,19 @@ public final class JsonWriter {
         return target;
     }
 
+    /**
+     * 写单个重跑轮次的 JSON（{@code <dir>/<outcomeId>/<outcomeId>-r<n>.json}）。
+     *
+     * <p>内容与轮次 HTML 同源（attemptHistory[].outcome 快照），供 CI / 调试直接取某一轮数据。</p>
+     */
+    public static Path writeAttemptOutcome(Path dir, TestOutcome outcome, int attempt) throws IOException {
+        Path caseDir = dir.resolve(outcome.getOutcomeId());
+        Files.createDirectories(caseDir);
+        Path target = caseDir.resolve(outcome.getOutcomeId() + "-r" + attempt + ".json");
+        writeAtomic(target, MAPPER.writeValueAsBytes(outcome));
+        return target;
+    }
+
     /** 写汇总 JSON（Serenity 口径文件名，DR-1）。 */
     public static Path writeSummary(Path dir, List<TestOutcome> outcomes) throws IOException {
         Files.createDirectories(dir);

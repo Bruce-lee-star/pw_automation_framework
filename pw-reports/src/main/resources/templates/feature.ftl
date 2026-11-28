@@ -62,8 +62,8 @@
        还和下面的 Statistics 卡贴在一起看不出分层。改用与 overview 完全同款的 KPI 磁贴，
        概要一眼可读，且与 Statistics 之间有明确的卡片分隔。 -->
   <div class="card">
-    <div class="crumbs"><a href="index.html">Overview</a><span class="sep">›</span><b>${featureName?html}</b></div>
-    <h2 class="feature-title">${featureName?html}</h2>
+    <div class="crumbs"><a href="index.html">Overview</a><span class="sep">›</span><b>${featureName?html}</b><#if roundLabel?? && roundLabel?has_content> <span class="badge b-rerun">${roundLabel?html}</span></#if></div>
+    <h2 class="feature-title">${featureName?html}<#if roundLabel?? && roundLabel?has_content> <span class="badge b-rerun">${roundLabel?html}</span></#if></h2>
     <div class="kpis kpis-4">
       <div class="kpi" style="--c:var(--primary)">
         <div class="label">Scenarios</div><div class="num">${scenarioCount}</div>

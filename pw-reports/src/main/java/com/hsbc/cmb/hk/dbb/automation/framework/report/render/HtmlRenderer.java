@@ -5,6 +5,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRec
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.console.ConsoleClassifier;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ScrubGate;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestStep;
 import freemarker.template.Configuration;
@@ -117,6 +118,47 @@ public final class HtmlRenderer {
                 Files.writeString(target, minimalHtml(outcome), StandardCharsets.UTF_8);
             } catch (IOException io) {
                 log.error("even minimal HTML write failed for {}", outcome.getOutcomeId(), io);
+            }
+        }
+        return target;
+    }
+
+    /**
+     * 渲染单个重跑轮次的 per-case 页：{@code <dir>/<outcomeId>/<outcomeId>-r<n>.html}。
+     *
+     * <p>入参是该轮的证据快照（见 {@link AttemptRecord#getOutcome()}），页面与截图/trace/
+     * 录屏仍同处 per-case 目录，但通过 {@code attempt-<n>/} 子目录引用该轮归档产物；
+     * Feature 面包屑也指向同轮 feature 页。</p>
+     */
+    public static Path renderAttemptOutcome(Path dir, TestOutcome snapshot, int attempt) {
+        String id = snapshot.getOutcomeId();
+        Path caseDir = dir.resolve(id);
+        Path target = caseDir.resolve(id + "-r" + attempt + ".html");
+        try {
+            Template template = FREEMARKER.getTemplate("test-outcome.ftl");
+            Map<String, Object> m = model(snapshot);
+            m.put("roundLabel", "Round " + attempt);
+            m.put("screenshotBase", "attempt-" + attempt + "/screenshots/");
+            m.put("downloadBase", "attempt-" + attempt + "/");
+            var story = snapshot.getUserStory();
+            String featureKey = story == null ? null : story.getStoryName();
+            if (featureKey != null && !featureKey.isBlank()) {
+                m.put("featureLink", ReportView.featureSlug(featureKey) + "-r" + attempt + ".html");
+            }
+            String html;
+            try (StringWriter sw = new StringWriter()) {
+                template.process(m, sw);
+                html = sw.toString();
+            }
+            Files.createDirectories(caseDir);
+            Files.writeString(target, html, StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            log.warn("HTML render failed for attempt {} of {}, degrading to minimal page", attempt, id, t);
+            try {
+                Files.createDirectories(caseDir);
+                Files.writeString(target, minimalHtml(snapshot), StandardCharsets.UTF_8);
+            } catch (IOException io) {
+                log.error("even minimal attempt HTML write failed for {}", id, io);
             }
         }
         return target;

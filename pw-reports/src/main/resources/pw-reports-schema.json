@@ -48,7 +48,7 @@
     },
     "attemptHistory": {
       "type": "array",
-      "description": "additive: per-round result history (1..attempt); last entry is the current result. Powers the index rerun bar chart. Old JSON may omit it.",
+      "description": "additive: per-round result history (1..attempt); last entry is the current result. Powers the index rerun chart and per-round feature/case pages. Old JSON may omit it.",
       "items": {
         "type": "object",
         "properties": {
@@ -56,7 +56,11 @@
           "result": { "type": ["string", "null"], "enum": ["SUCCESS", "FAILURE", "ERROR", "SKIPPED", "PENDING", "UNDEFINED", "IGNORED", "UNKNOWN", null] },
           "startTime": { "type": ["string", "null"] },
           "endTime": { "type": ["string", "null"] },
-          "duration": { "type": "integer", "minimum": 0 }
+          "duration": { "type": "integer", "minimum": 0 },
+          "outcome": {
+            "$ref": "#",
+            "description": "additive: full evidence snapshot for this attempt. Its own attemptHistory is intentionally empty to avoid recursion."
+          }
         }
       }
     },

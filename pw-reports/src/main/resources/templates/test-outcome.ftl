@@ -17,9 +17,15 @@
      Jenkins HTML Publisher 的 <base href> 锚定到报告根（见 head），若仍写相对
      "screenshots/x.png" 会被解析成 <报告根>/screenshots/x.png → 404（文件其实在
      <报告根>/<outcomeId>/screenshots/）。这就是"有截图却裂图"的根因。 -->
-<#assign shotBase = "screenshots/">
+<#-- 重跑轮次页把截图指向 attempt-<n>/screenshots/，普通页仍用 screenshots/。 -->
+<#assign shotBase = screenshotBase!"screenshots/">
 <#if baseHref?? && baseHref?has_content>
-  <#assign shotBase = baseHref + outcome.outcomeId + "/screenshots/">
+  <#assign shotBase = baseHref + outcome.outcomeId + "/" + shotBase>
+</#if>
+<#-- 下载文件同理：普通页同目录，轮次页指向 attempt-<n>/；托管时 <base> 锚定报告根，需带 case 目录。 -->
+<#assign downloadBase = downloadBase!"">
+<#if baseHref?? && baseHref?has_content>
+  <#assign downloadBase = baseHref + outcome.outcomeId + "/" + downloadBase>
 </#if>
 <#-- 导航链接同理：per-case 页在 <outcomeId>/ 子目录，本地需 ../ 回退一级；
      CI 下 <base href> 已锚定报告根，必须直接用 baseHref + 目标文件，
@@ -470,7 +476,7 @@
 <div class="wrap">
 
   <div class="card">
-    <div class="crumbs"><a href="${indexLink?html}">Overview</a><#if featureLink??><span class="sep">›</span><a href="${featurePageLink?html}">${featureName?html}</a></#if><span class="sep">›</span><b>${outcome.name?html}</b></div>
+    <div class="crumbs"><a href="${indexLink?html}">Overview</a><#if featureLink??><span class="sep">›</span><a href="${featurePageLink?html}">${featureName?html}</a></#if><span class="sep">›</span><b>${outcome.name?html}</b><#if roundLabel?? && roundLabel?has_content> <span class="badge b-rerun">${roundLabel?html}</span></#if></div>
     <div class="case-head">
       <#-- result 可能尚未落定（已有失败原因但结果为 null）：此时按“有失败原因即失败”推导，
            避免详情页显示 Undefined 而总览页显示 Failed 的自相矛盾。 -->
@@ -482,7 +488,7 @@
     <div class="case-meta">
       <#-- duration 是「最后一次执行」的时长；被重跑时标注 last attempt，
            避免与顶栏总窗口跨度（可能含 20 分钟空档）被误读成同一次执行。 -->
-      <span class="chip"><#if outcome.duration gt 0>${(outcome.duration / 1000)?string["0.#"]}s<#else>—</#if><#if (outcome.attempt!1) gt 1> · last attempt</#if></span>
+      <span class="chip"><#if outcome.duration gt 0>${(outcome.duration / 1000)?string["0.#"]}s<#else>—</#if><#if roundLabel?? && roundLabel?has_content> · ${roundLabel?html}<#elseif (outcome.attempt!1) gt 1> · last attempt</#if></span>
       <#-- 与顶栏同格式（人读 + 首次开始）：原先直接吐原始 ISO 串（带 T 与时区偏移），
            既与顶栏风格不一致，rerun 后还会显示成重跑时刻（2026-11-11 用户反馈）。 -->
       <#if outcome.startTime??><span class="chip">started ${run.startedAt?html}</span></#if>
@@ -725,7 +731,7 @@
           <tbody>
             <#list outcome.downloads as dl>
               <tr>
-                <td><a href="${dl.fileName?html}" download="${dl.fileName?html}">${dl.fileName?html}</a></td>
+                <td><a href="${downloadBase}${dl.fileName?html}" download="${dl.fileName?html}">${dl.fileName?html}</a></td>
                 <td><code>${(dl.relativePath?html)!''}</code></td>
                 <td>${(dl.timestamp?html)!''}</td>
               </tr>

@@ -327,7 +327,8 @@ public final class ReportBus {
                 //  重跑同一用例：沿用首轮 outcomeId（产物文件名稳定），整体覆盖为最新一轮结果。
                 //  时间线元数据例外——继承首轮「首次开始时刻」并 attempt+1，否则整个运行的
                 //  Started 会退化成最后一轮的重跑时刻（2026-11-11 用户反馈 index start 不对）。
-                RecordingSession fresh = new RecordingSession(previousId, feature, scenario, tags, featurePath);
+                RecordingSession fresh = new RecordingSession(previousId, feature, scenario, tags,
+                        featurePath, scrub, config.getOutputDir());
                 fresh.inheritRunHistory(sessions.get(previousId));
                 sessions.put(previousId, fresh);
                 return fresh;
@@ -336,7 +337,8 @@ public final class ReportBus {
         String id = baseId;
         int suffix = 1;
         while (true) {
-            RecordingSession candidate = new RecordingSession(id, feature, scenario, tags, featurePath);
+            RecordingSession candidate = new RecordingSession(id, feature, scenario, tags,
+                    featurePath, scrub, config.getOutputDir());
             RecordingSession prev = sessions.putIfAbsent(id, candidate);
             if (prev == null) {
                 sessionIdentities.put(identity, id);

@@ -341,6 +341,7 @@ public final class ReportView {
     public static List<Map<String, Object>> rerunRounds(List<TestOutcome> outcomes) {
         List<TestOutcome> list = outcomes == null ? List.of() : outcomes;
         Map<Integer, Map<String, Map<String, Object>>> byRound = new TreeMap<>();
+        Map<Integer, List<TestOutcome>> roundOutcomes = new TreeMap<>();
         for (TestOutcome o : list) {
             if (o == null) {
                 continue;
@@ -352,6 +353,8 @@ public final class ReportView {
                         continue;
                     }
                     addRerunCase(byRound, r.getAttempt(), o, r.getResult(), r.getDuration());
+                    roundOutcomes.computeIfAbsent(r.getAttempt(), k -> new ArrayList<>())
+                            .add(attemptOutcome(o, r));
                 }
             } else {
                 int attempts = Math.max(1, o.getAttempt());
@@ -359,6 +362,8 @@ public final class ReportView {
                     boolean last = round == attempts;
                     String result = last && o.getResult() != null ? o.getResult().name() : "FAILURE";
                     addRerunCase(byRound, round, o, result, last ? o.getDuration() : 0L);
+                    roundOutcomes.computeIfAbsent(round, k -> new ArrayList<>())
+                            .add(rerunFallbackOutcome(o, round, result));
                 }
             }
         }
@@ -379,7 +384,9 @@ public final class ReportView {
                 pass += ((Number) f.get("passCount")).intValue();
                 fail += ((Number) f.get("failCount")).intValue();
             }
-            Map<String, Object> m = new LinkedHashMap<>();
+            // 每轮一份 mini index 模型：KPI / 统计 / Feature overview 全部按本轮 attempt 口径计算。
+            Map<String, Object> m = new LinkedHashMap<>(
+                    AggregateBuilder.rerunRoundModel(roundOutcomes.getOrDefault(e.getKey(), List.of()), e.getKey()));
             m.put("round", e.getKey());
             m.put("label", "R" + e.getKey());
             m.put("features", features);
@@ -405,7 +412,7 @@ public final class ReportView {
             f = new LinkedHashMap<>();
             f.put("featureKey", featureKey);
             f.put("feature", SummaryHtmlRenderer.featureDisplayName(o));
-            f.put("link", featureSlug(featureKey) + ".html");
+            f.put("link", reportLinkForRound(featureSlug(featureKey) + ".html", round));
             f.put("cases", new ArrayList<Map<String, Object>>());
             f.put("passCount", 0);
             f.put("failCount", 0);
@@ -420,13 +427,74 @@ public final class ReportView {
         c.put("resultKey", resultKey);
         c.put("resultLabel", label(resultKey));
         c.put("pass", pass);
-        c.put("link", o.getOutcomeId() + "/" + o.getOutcomeId() + ".html");
+        c.put("link", reportLinkForRound(
+                o.getOutcomeId() + "/" + o.getOutcomeId() + ".html", round));
         c.put("durationMs", ms);
         c.put("durationText", SummaryHtmlRenderer.formatDuration(ms));
         ((List<Map<String, Object>>) f.get("cases")).add(c);
         f.put("passCount", ((Number) f.get("passCount")).intValue() + (pass ? 1 : 0));
         f.put("failCount", ((Number) f.get("failCount")).intValue() + (pass ? 0 : 1));
         f.put("caseCount", ((Number) f.get("caseCount")).intValue() + 1);
+    }
+
+    /**
+     * 取某次 attempt 的快照用例：优先使用录制期保存的完整证据快照，
+     * 旧 JSON（无 snapshot）才用元数据字段构造轻量快照。
+     */
+    public static TestOutcome attemptOutcome(TestOutcome source, AttemptRecord record) {
+        if (source == null || record == null) {
+            return source;
+        }
+        if (record.getOutcome() != null) {
+            return record.getOutcome();
+        }
+        TestOutcome snapshot = rerunSnapshotBase(source);
+        snapshot.setResult(parseResult(record.getResult(), source.getResult()));
+        snapshot.setDuration(Math.max(0L, record.getDuration()));
+        snapshot.setStartTime(record.getStartTime());
+        snapshot.setFirstStartTime(record.getStartTime());
+        snapshot.setEndTime(record.getEndTime());
+        snapshot.setAttempt(record.getAttempt());
+        return snapshot;
+    }
+
+    /** 旧 JSON 无 attemptHistory 时的轮次快照：前几轮按失败，末轮用当前结果。 */
+    private static TestOutcome rerunFallbackOutcome(TestOutcome source, int round, String rawResult) {
+        TestOutcome snapshot = rerunSnapshotBase(source);
+        boolean last = round == Math.max(1, source.getAttempt());
+        snapshot.setResult(parseResult(rawResult, source.getResult()));
+        snapshot.setDuration(last ? Math.max(0L, source.getDuration()) : 0L);
+        snapshot.setStartTime(last ? source.getStartTime() : null);
+        snapshot.setFirstStartTime(last ? source.getStartTime() : null);
+        snapshot.setEndTime(last ? source.getEndTime() : null);
+        snapshot.setAttempt(round);
+        return snapshot;
+    }
+
+    /** 快照只复制汇总所需身份字段，不携带步骤/证据，避免把完整 case 数据复制 N 份。 */
+    private static TestOutcome rerunSnapshotBase(TestOutcome source) {
+        TestOutcome snapshot = new TestOutcome();
+        snapshot.setReportVersion(source.getReportVersion());
+        snapshot.setOutcomeId(source.getOutcomeId());
+        snapshot.setName(source.getName());
+        snapshot.setUserStory(source.getUserStory());
+        snapshot.setManual(source.isManual());
+        if (source.getTags() != null) {
+            snapshot.setTags(new ArrayList<>(source.getTags()));
+        }
+        return snapshot;
+    }
+
+    /** AttemptRecord 存的是枚举名；非法值回退到用例当前结果，绝不因脏数据炸掉渲染。 */
+    private static TestResult parseResult(String raw, TestResult fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            return TestResult.valueOf(raw);
+        } catch (IllegalArgumentException e) {
+            return fallback;
+        }
     }
 
     private static void mergeRoundWindow(OffsetDateTime[] starts, OffsetDateTime[] ends,
@@ -465,6 +533,52 @@ public final class ReportView {
             return "PASS";
         }
         return resultName;
+    }
+
+    /** 把普通页面链接改写成该轮的独立页面链接（如 feature-x.html → feature-x-r2.html）。 */
+    public static String reportLinkForRound(String link, int round) {
+        if (round <= 0 || link == null || link.isBlank()) {
+            return link;
+        }
+        int dot = link.lastIndexOf('.');
+        if (dot <= 0) {
+            return link;
+        }
+        return link.substring(0, dot) + "-r" + round + link.substring(dot);
+    }
+
+    /**
+     * 把汇总模型里的 feature / scenario 链接改写到该轮独立页面。
+     *
+     * <p>由 rerun mini-index 与每轮 feature 页共用，避免两处各自拼文件名。
+     * 只改模型 Map，不修改 underlying TestOutcome。</p>
+     */
+    @SuppressWarnings("unchecked")
+    public static void applyRoundLinks(Map<String, Object> model, int round) {
+        if (model == null || round <= 0) {
+            return;
+        }
+        Object raw = model.get("groups");
+        if (!(raw instanceof List<?> groups)) {
+            return;
+        }
+        for (Object item : groups) {
+            if (!(item instanceof Map<?, ?> g)) {
+                continue;
+            }
+            Object link = g.get("link");
+            if (link instanceof String s) {
+                ((Map<String, Object>) g).put("link", reportLinkForRound(s, round));
+            }
+            Object scenarios = g.get("scenarios");
+            if (scenarios instanceof List<?> rows) {
+                for (Object row : rows) {
+                    if (row instanceof Map<?, ?> r && r.get("link") instanceof String s) {
+                        ((Map<String, Object>) r).put("link", reportLinkForRound(s, round));
+                    }
+                }
+            }
+        }
     }
 
     /** Feature 页文件名（与用例页 <outcomeId>.html 同目录）。 */
