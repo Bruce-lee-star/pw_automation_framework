@@ -160,16 +160,17 @@ public final class AssertClassGenerator {
             nls[0] = true;
             String getter = isValueRole(entry) ? "getValue()" : "getText()";
             String stripped = safeVisibleText(nlsKey, nlsFiles);
-            // 标点兼容用 matchesPattern 在「比较时」同时接受全角/半角，NLS 原文不替换（见 nlsValueExpr）。
+            // 标点 / 空白 / 隐藏说明的兼容在「比较时」由 NLSUtils.matchesText / containsText 完成，
+            // NLS 原文不替换（见 nlsTextMatcherExpr）。
             if (stripped != null && !name.isBlank()
-                    && NLSUtils.equalsIgnoringPunctuation(stripped, name.trim())) {
-                return "        assertThat(" + targetExpr + getter + ", matchesPattern("
-                        + nlsPatternExpr(nlsKey, true) + "));";
+                    && NLSUtils.isSameText(stripped, name.trim())) {
+                return "        assertThat(" + targetExpr + getter + ", "
+                        + nlsTextMatcherExpr(nlsKey, true) + ");";
             }
             // P1-02：方向必须是「页面文本匹配词典文本」。页面常带动态前后缀（如 "Continue (3)"），
             // 词典文本才是稳定的期望子串。反写会假绿/假红（评审 P1-02）。
-            return "        assertThat(" + targetExpr + getter + ", matchesPattern("
-                    + nlsPatternExpr(nlsKey, false) + "));";
+            return "        assertThat(" + targetExpr + getter + ", "
+                    + nlsTextMatcherExpr(nlsKey, false) + ");";
         }
         if (!name.isBlank()) {
             String getter = isValueRole(entry) ? "getValue()" : "getText()";
@@ -201,12 +202,15 @@ public final class AssertClassGenerator {
     }
 
     /**
-     * 运行期按 key 取「标点兼容 Pattern」的调用：NLS 原文原样传入，由 NLSUtils 编译成
-     * 同时接受全角/半角标点的正则——这是<b>比较时兼容</b>，不是把原文替换成半角。
+     * 运行期按 key 取「文本 matcher」的调用：NLS 原文原样传入，由 NLSUtils 在比较时归一
+     * （标点全/半角、空白、零宽字符、元素内隐藏说明文本），业务侧不必再写正则/布尔开关。
+     *
+     * @param exact true → {@code matchesText}（整串相等）；false → {@code containsText}（子串包含）
      */
-    private static String nlsPatternExpr(String nlsKey, boolean exact) {
-        return "NLSUtils.punctuationInsensitivePattern(NLS.getTextByKey(\""
-                + CodegenFieldPlanner.escapeJava(nlsKey) + "\"), " + exact + ")";
+    private static String nlsTextMatcherExpr(String nlsKey, boolean exact) {
+        return (exact ? "matchesText(" : "containsText(")
+                + "NLS.getTextByKey(\""
+                + CodegenFieldPlanner.escapeJava(nlsKey) + "\"))";
     }
 
     /** 生成 {@code NLSUtils.bind("f1", "f2")} 表达式：bind 一次性抽为生成类的 NLS 字段。 */

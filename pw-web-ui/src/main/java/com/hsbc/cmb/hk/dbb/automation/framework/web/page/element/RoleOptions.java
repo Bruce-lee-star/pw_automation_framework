@@ -26,7 +26,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.web.page.element;
  *   <li>{@link #expanded()} / {@link #collapsed()} → {@code aria-expanded}（菜单/树/手风琴，{@code setExpanded(true/false)}）；</li>
  *   <li>{@link #level(int)} → 标题层级（仅 {@link com.microsoft.playwright.options.AriaRole#HEADING} 有意义）；</li>
  *   <li>{@link #exact()} / {@link #partial()} → 整串 / 子串匹配（字面名对应 {@code setExact}；
- *       正则模式下由框架锚定整串，见 {@code RoleLocatorFactory#resolvePattern}）。</li>
+ *       正则模式下由框架锚定为「可见文本整串」，见 {@code RoleLocatorFactory#resolvePattern}）。</li>
  * </ul>
  *
  * <p><b>可变对象：</b>按调用点即时构造并立即使用（与 Playwright 的 options 类同样式），不做跨线程共享。
@@ -51,7 +51,7 @@ public final class RoleOptions {
 
     // ==================== 匹配方式 ====================
 
-    /** 精确匹配（默认）：字面名整串相等；正则整串锚定。 */
+    /** 精确匹配（默认）：字面名整串相等；正则锚定为「可见文本整串」（容忍隐藏说明挂首/尾）。 */
     public RoleOptions exact() {
         this.exact = true;
         return this;

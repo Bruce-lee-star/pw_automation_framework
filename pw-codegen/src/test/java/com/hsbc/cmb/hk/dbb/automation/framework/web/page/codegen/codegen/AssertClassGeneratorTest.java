@@ -261,40 +261,40 @@ public class AssertClassGeneratorTest {
         Assert.assertFalse(out.contains("@Step"));
     }
 
-    /** 有 NLS key 且可见文本精确相等 ⇒ 直接用已 bind 的 NLS 字段取文本、用 equalTo 断言（语言无关）。 */
+    /** 有 NLS key 且可见文本精确相等 ⇒ 直接用已 bind 的 NLS 字段取文本、用 matchesText 断言（语言无关）。 */
     @Test
-    public void nlsTextAssertionUsesEqualToWhenExact() throws Exception {
+    public void nlsTextAssertionUsesMatchesTextWhenExact() throws Exception {
         Path f = writeBundle("{\"en\":{\"signin\":\"Sign in\"}}");
         NLSUtils.setLanguage("en");
         String out = assertClass(List.of(roleWithKey("button", "Sign in", "#btn", 0, "signin")),
                 new String[]{f.toString()});
         Assert.assertTrue(out.contains("import com.hsbc.cmb.hk.dbb.automation.framework.web.utils.NLSUtils;"));
-        Assert.assertTrue(out.contains("import static org.hamcrest.Matchers.matchesPattern;"));
+        Assert.assertTrue(out.contains(
+                "import static com.hsbc.cmb.hk.dbb.automation.framework.web.utils.NLSUtils.matchesText;"));
         // bind 抽为一次性字段，不重复出现在每条断言
         Assert.assertTrue(out.contains("private static final NLSUtils.NlsBundle NLS = NLSUtils.bind("));
         // 不再生成冗余的 getKey(key) 私有透传方法
         Assert.assertFalse(out.contains("private static String getKey("));
         // 断言处直接走 NLS.getTextByKey，无重复的 NLSUtils.bind(...)
         Assert.assertTrue(out.contains("loginPage.signInBtn.getText(), "
-                + "matchesPattern(NLSUtils.punctuationInsensitivePattern("
-                + "NLS.getTextByKey(\"signin\"), true)));"));
+                + "matchesText(NLS.getTextByKey(\"signin\")));"));
         Assert.assertFalse("bind 不应出现在断言行", out.contains("equalTo(NLSUtils.bind("));
     }
 
-    /** NLS 值含 HTML（可见文本是元素可见名的超集）⇒ 用 containsString 断言页面文本包含词典文本（P1-02）。 */
+    /** NLS 值含 HTML（可见文本是元素可见名的超集）⇒ 用 containsText 断言页面文本包含词典文本（P1-02）。 */
     @Test
-    public void nlsTextAssertionUsesContainsStringWhenHtmlWrapsValue() throws Exception {
+    public void nlsTextAssertionUsesContainsTextWhenHtmlWrapsValue() throws Exception {
         Path f = writeBundle("{\"en\":{\"greet\":\"Hello <b>World</b>\"}}");
         NLSUtils.setLanguage("en");
         String out = assertClass(List.of(roleWithKey("heading", "World", "#h", 0, "greet")),
                 new String[]{f.toString()});
-        Assert.assertTrue(out.contains("import static org.hamcrest.Matchers.matchesPattern;"));
+        Assert.assertTrue(out.contains(
+                "import static com.hsbc.cmb.hk.dbb.automation.framework.web.utils.NLSUtils.containsText;"));
         Assert.assertTrue(out.contains("private static final NLSUtils.NlsBundle NLS = NLSUtils.bind("));
         Assert.assertFalse(out.contains("private static String getKey("));
         // P1-02：方向必须是「页面文本 contains 词典文本」——页面可带动态前后缀，词典文本才是稳定子串。
         Assert.assertTrue(out.contains("assertThat(loginPage.worldTitle.getText(), "
-                + "matchesPattern(NLSUtils.punctuationInsensitivePattern("
-                + "NLS.getTextByKey(\"greet\"), false)));"));
+                + "containsText(NLS.getTextByKey(\"greet\")));"));
         Assert.assertFalse("旧的反方向断言不得再出现",
                 out.contains("assertThat(NLS.getTextByKey(\"greet\"), containsString("));
         Assert.assertFalse("bind 不应出现在断言行", out.contains("containsString(NLSUtils.bind("));

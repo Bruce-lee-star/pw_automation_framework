@@ -129,7 +129,7 @@ public class NlsReverseLookupTest {
 
     /** NLS 值用中文标点、页面 AX name 显示半角标点（或反之）时，仍须反查到同一 key，不改 NLS JSON。 */
     @Test
-    public void lookupIsPunctuationInsensitive() throws Exception {
+    public void lookupIgnoresSymbolWidthVariants() throws Exception {
         Path f = writeBundle("{\"zh\":{\"security.note\":\"请不要使用下列符号：* / ? & ！\","
                 + "\"common.submit\":\"确认。\"}}");
         NLSUtils.setLanguage("zh");
@@ -144,9 +144,9 @@ public class NlsReverseLookupTest {
         Assert.assertEquals("弯引号 vs 直引号", "tip", quoteLookup.lookup("请输入\"用户名\""));
     }
 
-    /** 后代 key 校验也须标点兼容，否则名字显示半角、NLS 值全角时后代 key 被误拒。 */
+    /** 后代 key 校验也须形态兼容，否则名字显示半角、NLS 值全角时后代 key 被误拒。 */
     @Test
-    public void descendantKeyAcceptsPunctuationVariant() throws Exception {
+    public void descendantKeyAcceptsSymbolVariant() throws Exception {
         Path f = writeBundle("{\"zh\":{\"btn.submit\":\"确认。\"}}");
         NLSUtils.setLanguage("zh");
         NlsReverseLookup lookup = new NlsReverseLookup(new String[]{f.toString()});

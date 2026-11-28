@@ -75,6 +75,12 @@
             <artifactId>junit</artifactId>
             <scope>provided</scope>
         </dependency>
+        <!-- NLSUtils.matchesText / containsText 直接返回 Hamcrest Matcher，src/main 编译期需要 org.hamcrest.*。
+             由根 dependencyManagement 管理版本（2.2，与 pw-api-core 一致）。 -->
+        <dependency>
+            <groupId>org.hamcrest</groupId>
+            <artifactId>hamcrest</artifactId>
+        </dependency>
         
         <dependency>
             <groupId>com.tngtech.archunit</groupId>

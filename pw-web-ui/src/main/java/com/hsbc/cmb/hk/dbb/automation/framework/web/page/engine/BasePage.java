@@ -399,7 +399,8 @@ public abstract class BasePage {
 
     /**
      * 按角色 + 正则可访问名 + 匹配方式 + 标题层级定位。
-     * <p>{@code exact=true} 由框架把正则锚定为整串匹配（{@code ^(?:…)$}）——Playwright 原生对正则
+     * <p>{@code exact=true} 由框架把正则锚定为「可见文本整串匹配」（命中可访问名首部或尾部，
+     * 容忍读屏器补在可见文本前后的隐藏说明）——Playwright 原生对正则
      * 忽略 {@code exact}，故框架显式实现；{@code false} 为 Playwright 原生子串匹配。
      */
     public PageElement elementByRole(AriaRole role, Pattern namePattern, boolean exact, int level) {
