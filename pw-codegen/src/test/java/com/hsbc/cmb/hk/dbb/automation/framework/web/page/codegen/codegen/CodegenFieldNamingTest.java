@@ -123,6 +123,24 @@ public class CodegenFieldNamingTest {
         Assert.assertEquals("button", plan.fields.get(0).fieldName);
     }
 
+    /**
+     * 通用动作词（Close / Dismiss）必须并入邻近语义，而不是只按邻近标题取名后靠序号区分。
+     *
+     * <p>现场：NLS {@code forgot_username_button = "Close"} 的弹窗关闭按钮，邻近语义是弹窗标题
+     * "Forgot username"。只按邻近语义命名会与真正的 Forgot username 按钮撞成
+     * {@code forgotUsernameBtn} / {@code forgotUsernameBtn2}；并入动作词后两者各自可读：
+     * {@code forgotUsernameBtn} / {@code forgotUsernameCloseBtn}。
+     */
+    @Test
+    public void genericActionMergesIntoNearbyContextInsteadOfNumbering() {
+        CodegenEntry forgot = entry("button", "Forgot username", "button", 0);
+        CodegenEntry close = entry("button", "Close", "button", 1);
+        close.withNameHint("Forgot username");
+
+        Assert.assertEquals(List.of("forgotUsernameBtn", "forgotUsernameCloseBtn"),
+                fieldNames(forgot, close));
+    }
+
     /** 弱 id 在任何路径都不能泄漏成字段名；[id="el0"] 与 #el0 行为一致。 */
     @Test
     public void weakSelectorNeverLeaksAsFieldName() {

@@ -1076,7 +1076,10 @@ public final class CodegenFieldPlanner {
      * </ol>
      *
      * <p>最终再由 {@link #withKindSuffix(String, CodegenEntry)} 按控件种类追加
-     * {@code Btn / Input / Radio / Checkbox / Label / Select / Title / Subtitle}。
+     * {@code Btn / Input / Radio / Checkbox / Label / Select / Title / Subtitle}；
+     * 元素自身的 AX 名若是纯通用控件名（{@code Close} / {@code Close tooltip}），同一处会把动作词
+     * 并入语义名（{@link #withAffordanceAction(String, CodegenEntry)}），避免 {@code forgotUsernameBtn2}
+     * 这类靠序号区分的产物。
      *
      * @param allowRoleFallback 是否允许用角色词兜底；由 {@link #hasNamingRoleFallback(CodegenEntry)}
      *                          按 role 本身判定，不依赖定位策略或 NLS 配置。
@@ -1330,16 +1333,49 @@ public final class CodegenFieldPlanner {
 
     static String withKindSuffix(String base, CodegenEntry e) {
         if (base == null || base.isEmpty()) return base;
+        String merged = withAffordanceAction(base, e);
         String suffix = kindSuffix(e);
-        String lower = base.toLowerCase(Locale.ROOT);
-        if (suffix.isEmpty() || GENERIC_BASE_NAMES.contains(lower)) return base;
+        String lower = merged.toLowerCase(Locale.ROOT);
+        if (suffix.isEmpty() || GENERIC_BASE_NAMES.contains(lower)) return merged;
         Set<String> sameKind = KIND_EQUIVALENTS.get(suffix);
         if (sameKind != null) {
             for (String kind : sameKind) {
-                if (lower.contains(kind)) return base;
+                if (lower.contains(kind)) return merged;
             }
         }
-        return base + suffix;
+        return merged + suffix;
+    }
+
+    /**
+     * 通用控件名里的「动作词」：其余 token（tooltip / icon / button / info …）是控件种类或修饰，不是动作。
+     */
+    private static final Set<String> AFFORDANCE_ACTION_TOKENS = Set.of(
+            "close", "dismiss", "hide", "open", "show", "toggle");
+
+    /**
+     * 邻近语义 + 动作词：{@code "Forgot username"} + {@code "Close"} → {@code forgotUsernameClose}。
+     *
+     * <p>两者缺一都会让名字失真：只留邻近语义得到 {@code forgotUsernameBtn}，与同区域的业务按钮撞车后
+     * 只能退化成无信息量的 {@code forgotUsernameBtn2}；只留 AX 名得到 {@code closeBtn}，
+     * 页面上多个 Close 时同样分不清属于哪个弹窗/字段。故元素自身的 AX 名是纯通用控件名
+     * （Close / Close tooltip / Dismiss popover）时，把其中的动作词并入语义名——
+     * 「哪个区域的哪个动作」才是可读且唯一的字段名。
+     *
+     * <p>动作词已在语义里出现时不重复（{@code passwordClose} + Close）；基名本身就是控件种类词
+     * （{@code button} / {@code element}）时保持原样，避免 {@code buttonCloseBtn}。
+     */
+    private static String withAffordanceAction(String base, CodegenEntry e) {
+        if (base == null || base.isEmpty() || e == null) return base;
+        if (GENERIC_BASE_NAMES.contains(base.toLowerCase(Locale.ROOT))) return base;
+        if (!isGenericAffordanceName(e.name)) return base;
+        Set<String> baseTokens = new HashSet<>(wordTokens(base));
+        StringBuilder out = null;
+        for (String token : wordTokens(e.name)) {
+            if (!AFFORDANCE_ACTION_TOKENS.contains(token) || baseTokens.contains(token)) continue;
+            if (out == null) out = new StringBuilder(base);
+            out.append(Character.toUpperCase(token.charAt(0))).append(token.substring(1));
+        }
+        return out == null ? base : out.toString();
     }
 
     /** 「本身就是角色名」的兜底标识符：与后缀叠加会得到 {@code buttonBtn} / {@code textboxInput} 这类噪声。 */

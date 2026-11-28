@@ -5,6 +5,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.model.CodegenEn
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -70,14 +71,14 @@ public class CodegenFieldPlannerTooltipStateTest {
         Assert.assertEquals("authenticationCodeBtn", CodegenFieldPlanner.baseFieldName(e, false));
     }
 
-    /** tooltip 关闭图标的 AX 名是通用的 Close tooltip，同样必须让位给所属字段语义。 */
+    /** tooltip 关闭图标的 AX 名是通用的 Close tooltip，同样必须让位给所属字段语义（并并入动作词）。 */
     @Test
     public void tooltipCloseUsesNearbyNameHintInsteadOfGenericAxName() {
         CodegenEntry e = new CodegenEntry("button|close#0", "button", "Close tooltip",
                 LocatorStrategy.ROLE, 105, "role=button[name=\"Close tooltip\"]", "a.tooltip-close", "", -1);
         e.withNameHint("Authentication code");
 
-        Assert.assertEquals("authenticationCodeBtn", CodegenFieldPlanner.baseFieldName(e, false));
+        Assert.assertEquals("authenticationCodeCloseBtn", CodegenFieldPlanner.baseFieldName(e, false));
     }
 
     /** 没有邻近语义时仍保留旧行为，避免通用 tooltip 名被过滤后退化成 button。 */
@@ -89,15 +90,26 @@ public class CodegenFieldPlannerTooltipStateTest {
         Assert.assertEquals("tooltipBtn", CodegenFieldPlanner.baseFieldName(e, false));
     }
 
-    /** 同类通用控件词（不限 Tooltip/Close tooltip 字面量）都不得压过邻近语义。 */
+    /**
+     * 同类通用控件名（不限 Tooltip/Close tooltip 字面量）都不得压过邻近语义；
+     * 名字里带动作词（Close / Dismiss）时还要保留动作，否则「区域 + 控件」仍然分不清做什么。
+     */
     @Test
     public void genericAffordanceNamesYieldToNearbyHint() {
-        for (String name : new String[]{"Tooltip icon", "Dismiss popover", "Info button", "CloseTooltip2"}) {
-            CodegenEntry e = new CodegenEntry("button|generic#0", "button", name,
-                    LocatorStrategy.ROLE, 105, "role=button[name=\"" + name + "\"]", "button.icon", "", -1);
+        // 原名 → 期望字段名：无动作词的保持旧行为，有动作词的并入语义名
+        Map<String, String> expected = new LinkedHashMap<>();
+        expected.put("Tooltip icon", "authenticationCodeBtn");
+        expected.put("Info button", "authenticationCodeBtn");
+        expected.put("Close tooltip", "authenticationCodeCloseBtn");
+        expected.put("Dismiss popover", "authenticationCodeDismissBtn");
+        expected.put("CloseTooltip2", "authenticationCodeCloseBtn");
+
+        for (Map.Entry<String, String> c : expected.entrySet()) {
+            CodegenEntry e = new CodegenEntry("button|generic#0", "button", c.getKey(),
+                    LocatorStrategy.ROLE, 105, "role=button[name=\"" + c.getKey() + "\"]", "button.icon", "", -1);
             e.withNameHint("Authentication code");
 
-            Assert.assertEquals(name, "authenticationCodeBtn", CodegenFieldPlanner.baseFieldName(e, false));
+            Assert.assertEquals(c.getKey(), c.getValue(), CodegenFieldPlanner.baseFieldName(e, false));
         }
     }
 
