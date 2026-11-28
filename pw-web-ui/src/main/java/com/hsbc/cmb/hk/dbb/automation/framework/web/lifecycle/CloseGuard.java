@@ -19,6 +19,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * JVM 退出后由 Playwright driver 进程树回收兜底），并记 ERROR + 计入 {@link ShutdownCoordinator} 失败计数 ——
  * 关键是<b>绝不阻断</b>调用方线程（scenario 线程必须被释放）。</p>
  *
+ * <p><b>复用边界</b>：同一套「daemon + join(limitMs) + interrupt + 失败语义」原语也用于 codegen 启动期的
+ * NO_TIMEOUT 调用（{@code exposeBinding} / {@code addInitScript}）——Playwright 在这些 API 上同样把超时
+ * 边界留给调用方。类名保留 CloseGuard 是因为绝大多数调用点在关闭路径；非关闭用途在 step 名里标出模块。</p>
+ *
  * <p><b>不死后台线程（本次加固）</b>：超时后看门狗会<b>主动中断</b> worker（解阻塞任何可中断段）；worker 结束（正常或中断）
  * 时<b>自行从在途集合移除</b>，故后台线程<b>确定性回收、不残留</b>。对原生 CDP 调用（中断无效），worker 终将随
  * 调用方在超时路径<b>强收本线程 driver</b>（{@code BrowserCleanupImpl.forceReapThreadPlaywright}）使 {@code close()} 返回而死亡；
@@ -42,6 +46,9 @@ public final class CloseGuard {
 
     /** 超时后强关本线程 Playwright driver 的兜底上限（毫秒）。 */
     public static final long FORCE_REAP_LIMIT_MS = 2_000L;
+
+    /** codegen 启动期 NO_TIMEOUT 调用（exposeBinding / addInitScript）的等待上限（毫秒）。 */
+    public static final long CODEGEN_SETUP_LIMIT_MS = 2_000L;
 
     /**
      * 在途 worker 线程跟踪：仅用于确定性回收与可观测性，杜绝"超时后后台线程放任不管"成为泄漏。
@@ -128,7 +135,7 @@ public final class CloseGuard {
                 action.run();
             } catch (Throwable t) {
                 err.set(t);
-                logger.warn("[close-bounded] Cleanup step '{}' failed (continuing): {}", step, t.getMessage());
+                logger.warn("[close-bounded] Bounded step '{}' failed (continuing): {}", step, t.getMessage());
             } finally {
                 IN_FLIGHT.remove(Thread.currentThread());
             }

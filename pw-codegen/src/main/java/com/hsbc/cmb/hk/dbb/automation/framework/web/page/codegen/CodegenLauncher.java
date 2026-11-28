@@ -22,6 +22,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.nls.NlsReverseL
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.panel.CodegenPanelHandle;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.panel.CodegenPanelManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.panel.PanelResource;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.quiet.CodegenQuiet;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.recorder.CodegenRecorder;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.element.PressKey;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.utils.NLSUtils;
@@ -1210,7 +1211,8 @@ public final class CodegenLauncher {
                         //  且不覆盖会话启动时已存在的主页，故全局统一只用 page 级）。
                         // 若同页被重复暴露会抛 already-registered，捕获忽略（幂等）；若页面已关闭则 warn 不阻断注入。
                         try {
-                            np.exposeBinding("__codegenEvent", codegenEventBridge);
+                            CodegenQuiet.bounded("codegen-expose-binding:new-page",
+                                    () -> np.exposeBinding("__codegenEvent", codegenEventBridge));
                         } catch (Throwable ignore) {
                             log.debug("[codegen][follow] __codegenEvent already exposed on {}", np.url());
                         }
@@ -1880,7 +1882,8 @@ public final class CodegenLauncher {
         //    故 context 级在此架构下永远不可能生效，不再尝试。
         // ③ 新页（弹窗 / 新标签页）由 followNewPage 对每页调 page 级 exposeBinding 暴露，同源与跨域均覆盖。
         try {
-            real.exposeBinding("__codegenEvent", bridge);
+            CodegenQuiet.bounded("codegen-expose-binding:main-page",
+                    () -> real.exposeBinding("__codegenEvent", bridge));
         } catch (Throwable t) {
             log.warn("[codegen][bridge] exposeBinding on main page failed: {}", t.getMessage());
         }
@@ -2891,7 +2894,8 @@ public final class CodegenLauncher {
             log.warn("[codegen][pump] instrumentation missing on {} - re-exposing bridge and re-injecting",
                     page.url());
             try {
-                page.exposeBinding("__codegenEvent", bridge);
+                CodegenQuiet.bounded("codegen-expose-binding:reinstrument",
+                        () -> page.exposeBinding("__codegenEvent", bridge));
             } catch (Throwable already) {
                 log.debug("[codegen][pump] __codegenEvent already registered on {}: {}",
                         page.url(), already.getMessage());

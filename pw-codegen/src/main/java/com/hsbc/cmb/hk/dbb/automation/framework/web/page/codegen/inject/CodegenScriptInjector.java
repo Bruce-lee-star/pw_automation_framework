@@ -85,7 +85,7 @@ public final class CodegenScriptInjector {
         String js = readScript();
         if (js.isEmpty()) return;
         try {
-            page.addInitScript(js);
+            CodegenQuiet.bounded("codegen-add-init-script:page", () -> page.addInitScript(js));
             page.evaluate(js);
             // 已存在的子 frame（含 iframe 承载的登录表单）在本次注入之前就加载完了，addInitScript 覆盖不到，
             // 必须逐个求值；否则 iframe 内的点击/输入没有任何监听器 → 拾取与录制双双静默失效。
@@ -184,7 +184,7 @@ public final class CodegenScriptInjector {
         String js = readScript();
         if (js.isEmpty()) return;
         try {
-            context.addInitScript(js);
+            CodegenQuiet.bounded("codegen-add-init-script:context", () -> context.addInitScript(js));
             log.info("[codegen][inject] codegen-inject.js injected into browser context (covers popups/new tabs)");
         } catch (Exception e) {
             CodegenQuiet.ignore("CodegenScriptInjector#injectContext", e);

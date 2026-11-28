@@ -597,10 +597,11 @@ public final class CodegenPanelManager {
                 // 立即取走并分发（R5-19）。exposeBinding 只作为「唤醒提示」，不承载命令数据本身：
                 // 它在 --app= 持久窗口里偶发注入失败时仍有低频兜底轮询，不会回到「点了没反应」。
                 try {
-                    p.exposeBinding("__codegenCmdWake", (source, arg) -> {
-                        ready.scheduleWakePoll();
-                        return null;
-                    });
+                    CodegenQuiet.bounded("codegen-expose-binding:panel-wake", () ->
+                            p.exposeBinding("__codegenCmdWake", (source, arg) -> {
+                                ready.scheduleWakePoll();
+                                return null;
+                            }));
                 } catch (Throwable t) {
                     log.debug("[codegen][panel] wake binding unavailable ({}), fallback polling only: {}",
                             p.url(), t.getMessage());
