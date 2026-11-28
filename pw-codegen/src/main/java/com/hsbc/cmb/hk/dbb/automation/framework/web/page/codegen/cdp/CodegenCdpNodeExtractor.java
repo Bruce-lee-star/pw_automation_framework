@@ -516,6 +516,18 @@ public final class CodegenCdpNodeExtractor {
 
         String selfHint = hintFromSelf(facts.self, true);
         if (isUsableHint(selfHint) && kind != TextHintKind.TOOLTIP) {
+            // 词典文案（data-i18n）只说「这个控件叫什么」，容器标题才说「在哪个区域」。
+            // 只留任一半都会让同一区域里的多个控件（Continue / Cancel / Close）重名，最终只能靠序号区分；
+            // 故短文案控件在有明确边界容器时取「容器标题 + 控件文案」。
+            String container = kind == TextHintKind.NONE && isNlsSelfHint(facts.self, selfHint)
+                    ? findContainerTitleHint(facts) : null;
+            if (isUsableHint(container)) {
+                String merged = mergeContainerContext(container, selfHint);
+                // 合并后超过 6 词会被规划侧整体丢弃（usableHintBase 的词数界线）：宁可保留控件文案本身。
+                if (semanticTokens(merged).size() <= 6) {
+                    return nameHint(decorateHint(merged, facts), "container", kind);
+                }
+            }
             return nameHint(decorateHint(selfHint, facts), "self", kind);
         }
         String context = findContextHint(facts);
@@ -523,6 +535,61 @@ public final class CodegenCdpNodeExtractor {
         // TOOLTIP 的自身文案描述的是提示气泡，不是字段；没有所属字段时宁可不命名。
         if (kind == TextHintKind.TOOLTIP) return null;
         return isUsableHint(selfHint) ? nameHint(decorateHint(selfHint, facts), "self", kind) : null;
+    }
+
+    /** 自身提示是否来自词典文案（只有这种才需要容器标题补足「区域」语义）。 */
+    private boolean isNlsSelfHint(CodegenFacts.Fact self, String selfHint) {
+        String fromNls = nlsHint(attr(self, "data-i18n"), true);
+        return fromNls != null && fromNls.equals(selfHint);
+    }
+
+    /**
+     * 容器标题 + 控件文案：{@code "Forgot username"} + {@code "Close"} → {@code "Forgot username Close"}。
+     *
+     * <p>不是用标题覆盖文案：覆盖会得到只有区域、没有动作的名字（{@code forgotUsernameBtn}），
+     * 同区域多个按钮又退回序号；拼起来才是「哪个区域的哪个动作」。
+     * 二者互相包含（标题本身就是控件名，或反之）时不重复。
+     */
+    private static String mergeContainerContext(String container, String self) {
+        String c = container == null ? "" : container.trim();
+        String s = self == null ? "" : self.trim();
+        if (c.isEmpty()) return s;
+        if (s.isEmpty()) return c;
+        String cl = c.toLowerCase(Locale.ROOT);
+        String sl = s.toLowerCase(Locale.ROOT);
+        if (cl.equals(sl) || cl.contains(sl)) return c;
+        if (sl.contains(cl)) return s;
+        return c + " " + s;
+    }
+
+    /** 有边界容器的 class / 角色 token：它们的标题才是「附近语义」，页面 header / 面包屑不算。 */
+    private static final Set<String> CONTAINER_TOKENS = Set.of(
+            "dialog", "modal", "popover", "drawer", "sheet", "overlay");
+
+    /**
+     * 只在有边界的容器里取标题（弹窗 / 抽屉 / 覆盖层）：页面级 header 的文案若被当成区域语义，
+     * 会产出 {@code businessTooltipText} 这类看着像业务字段、实际只是页面标题的名字（见 tooltip 分支注释）。
+     */
+    private String findContainerTitleHint(CodegenFacts facts) {
+        if (facts.ancestors == null) return null;
+        for (CodegenFacts.Fact a : facts.ancestors) {
+            if (!isBoundedContainer(a)) continue;
+            String hint = hintFromFact(a);
+            if (isUsableHint(hint)) return hint;
+        }
+        return null;
+    }
+
+    /** 弹窗/抽屉类容器判定：AX 角色优先，其次 {@code <dialog>} 与容器类名 token。 */
+    private static boolean isBoundedContainer(CodegenFacts.Fact f) {
+        if (f == null) return false;
+        String role = f.role == null ? "" : f.role.toLowerCase(Locale.ROOT);
+        if (role.equals("dialog") || role.equals("alertdialog")) return true;
+        if (f.tag != null && f.tag.equalsIgnoreCase("dialog")) return true;
+        for (String token : semanticTokens(f.className)) {
+            if (CONTAINER_TOKENS.contains(token)) return true;
+        }
+        return false;
     }
 
     /** 元素自身提示：NLS 可见文案 > label > aria-label/title > id/name。 */

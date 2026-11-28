@@ -8,9 +8,13 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.model.CodegenEn
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.model.CodegenFacts;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.nls.NlsReverseLookup;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.score.LocatorCounter;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.utils.NLSUtils;
 import org.junit.Test;
 
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
@@ -430,15 +434,90 @@ public class CodegenCdpNodeExtractorAxTest {
         return (String) method.invoke(extractor, facts);
     }
 
+    /**
+     * 弹窗里的词典文案控件：容器标题必须补足「区域」语义。
+     *
+     * <p>只取控件文案会得到 {@code continueBtn}（多个弹窗分不清属于哪个流程），只取容器标题会得到
+     * {@code forgotUsernameBtn}（同弹窗的 Continue / Cancel 又会撞名），故合成为
+     * {@code Forgot username Continue}。
+     */
+    @Test
+    public void nlsControlInsideDialogMergesContainerTitle() throws Exception {
+        CodegenFacts facts = CodegenFacts.fromJson(json("""
+                {"self":{"role":"button","name":"Continue","tag":"button",
+                         "cssSelector":"div[role='dialog'] button:nth-of-type(1)",
+                         "attrs":{"data-i18n":"continue_button"}},
+                 "ancestors":[
+                   {"role":"dialog","className":"dialog","cssSelector":"div[role='dialog']",
+                    "childAnchors":["[data-i18n='forgot_username']"]}
+                 ]}
+                """));
+
+        assertEquals("Forgot username Continue", deriveHint(facts,
+                "{\"en\":{\"forgot_username\":\"Forgot username\","
+                        + "\"continue_button\":\"Continue\"}}"));
+    }
+
+    /**
+     * 通用控件词（Close）本身不承载业务语义：提示只取容器标题，
+     * 动作词由规划阶段的 {@code withAffordanceAction} 从 AX 名并入（见 CodegenFieldNamingTest）。
+     */
+    @Test
+    public void genericNlsControlInsideDialogKeepsOnlyContainerTitle() throws Exception {
+        CodegenFacts facts = CodegenFacts.fromJson(json("""
+                {"self":{"role":"button","name":"Close","tag":"button",
+                         "cssSelector":"div[role='dialog'] button:nth-of-type(2)",
+                         "attrs":{"data-i18n":"forgot_username_button"}},
+                 "ancestors":[
+                   {"role":"dialog","className":"dialog","cssSelector":"div[role='dialog']",
+                    "childAnchors":["[data-i18n='forgot_username']"]}
+                 ]}
+                """));
+
+        assertEquals("Forgot username", deriveHint(facts,
+                "{\"en\":{\"forgot_username\":\"Forgot username\","
+                        + "\"forgot_username_button\":\"Close\"}}"));
+    }
+
+    /** 没有边界容器时不得借页面 header 标题命名：仍用控件自身文案。 */
+    @Test
+    public void nlsControlOutsideContainerKeepsOwnText() throws Exception {
+        CodegenFacts facts = CodegenFacts.fromJson(json("""
+                {"self":{"role":"button","name":"Continue","tag":"button","cssSelector":"button.continue",
+                         "attrs":{"data-i18n":"continue_button"}},
+                 "ancestors":[{"label":"Business","className":"header","cssSelector":"header"}]}
+                """));
+
+        assertEquals("Continue", deriveHint(facts, "{\"en\":{\"continue_button\":\"Continue\"}}"));
+    }
+
     private static String deriveHint(CodegenFacts facts) throws Exception {
-        CodegenCdpNodeExtractor extractor = new CodegenCdpNodeExtractor(
-                new FakeAx(), new NlsReverseLookup(new String[0]), sel -> 1);
-        Method method = CodegenCdpNodeExtractor.class.getDeclaredMethod("deriveNameHint", CodegenFacts.class);
-        method.setAccessible(true);
-        Object hint = method.invoke(extractor, facts);
-        if (hint == null) return null;
-        Method text = hint.getClass().getDeclaredMethod("text");
-        text.setAccessible(true);
-        return (String) text.invoke(hint);
+        return deriveHint(facts, null);
+    }
+
+    /** 带 NLS 词条的提示推导：词典文案需要真实 bundle 才能解析 data-i18n。 */
+    private static String deriveHint(CodegenFacts facts, String nlsJson) throws Exception {
+        Path bundle = nlsJson == null ? null : Files.createTempFile("codegen-hint-", ".json");
+        try {
+            NlsReverseLookup lookup;
+            if (bundle == null) {
+                lookup = new NlsReverseLookup(new String[0]);
+            } else {
+                Files.writeString(bundle, nlsJson, StandardCharsets.UTF_8);
+                NLSUtils.setLanguage("en");
+                lookup = new NlsReverseLookup(new String[]{bundle.toString()});
+            }
+            CodegenCdpNodeExtractor extractor = new CodegenCdpNodeExtractor(new FakeAx(), lookup, sel -> 1);
+            Method method = CodegenCdpNodeExtractor.class.getDeclaredMethod("deriveNameHint", CodegenFacts.class);
+            method.setAccessible(true);
+            Object hint = method.invoke(extractor, facts);
+            if (hint == null) return null;
+            Method text = hint.getClass().getDeclaredMethod("text");
+            text.setAccessible(true);
+            return (String) text.invoke(hint);
+        } finally {
+            NLSUtils.reset();
+            if (bundle != null) Files.deleteIfExists(bundle);
+        }
     }
 }
