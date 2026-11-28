@@ -133,7 +133,7 @@ public final class ApiCallBlock {
      * 从结构化 {@link ApiOperationRecord} 生成与 {@link #parse(String)} <b>同构</b>的卡片模型。
      *
      * <p>{@code kind} 刻意留空（保持 API Request 卡片既有视觉，能力标签只属于 Route Captured）；
-     * method / url / status / elapsed 取 DTO 顶层字段，其余明细进 rows（空值不生成 row）。
+     * method / url / status / elapsed 取 DTO 顶层字段，其余明细进 rows（空值 / none 占位不生成 row）。
      * map 统一 {@code k=v; k=v}；body 复用 {@link #prettyIfJson(String)} 打 JSON 标记。
      *
      * @param record 已脱敏的结构化记录；{@code null} 安全返回空卡片
@@ -143,7 +143,7 @@ public final class ApiCallBlock {
             return new ApiCallBlock("", "", "", "", "", List.of());
         }
         List<Map<String, String>> rows = new ArrayList<>();
-        putRow(rows, "Entity name", record.getEntityName());
+        putApiRow(rows, "Entity name", record.getEntityName());
         putMapRow(rows, "Path params", record.getPathParams());
         putMapRow(rows, "Query params", record.getQueryParams());
         putMapRow(rows, "Form params", record.getFormParams());
@@ -155,17 +155,17 @@ public final class ApiCallBlock {
         putBodyValueRow(rows, "Response body", record.getResponseBody());
 
         Map<String, String> proxy = new LinkedHashMap<>();
-        if (hasText(record.getProxyHost())) {
+        if (hasApiText(record.getProxyHost())) {
             proxy.put("host", record.getProxyHost());
         }
-        if (hasText(record.getProxySchema())) {
+        if (hasApiText(record.getProxySchema())) {
             proxy.put("schema", record.getProxySchema());
         }
         if (record.getProxyPort() != null) {
             proxy.put("port", String.valueOf(record.getProxyPort()));
         }
-        putRow(rows, "Proxy", joinMap(proxy));
-        putRow(rows, "Error", record.getError());
+        putApiRow(rows, "Proxy", joinMap(proxy));
+        putApiRow(rows, "Error", record.getError());
 
         return new ApiCallBlock("",
                 text(record.getMethod()),
@@ -176,7 +176,7 @@ public final class ApiCallBlock {
     }
 
     private static void putMapRow(List<Map<String, String>> rows, String label, Map<String, String> map) {
-        putRow(rows, label, joinMap(map));
+        putApiRow(rows, label, joinMap(map));
     }
 
     private static String joinMap(Map<String, String> map) {
@@ -195,7 +195,7 @@ public final class ApiCallBlock {
 
     /** body 行：JSON 走美化 + json 标记，普通文本原样；空白不生成 row。 */
     private static void putBodyValueRow(List<Map<String, String>> rows, String label, String value) {
-        if (!hasText(value)) {
+        if (!hasApiText(value)) {
             return;
         }
         String pretty = prettyIfJson(value);
@@ -210,6 +210,15 @@ public final class ApiCallBlock {
 
     private static boolean hasText(String value) {
         return value != null && !value.isBlank();
+    }
+
+    /** API Request 的空值占位：{@code none}/{@code <none>} 不生成 row（Route Captured 不受影响）。 */
+    private static boolean hasApiText(String value) {
+        if (!hasText(value)) {
+            return false;
+        }
+        String v = value.strip();
+        return !v.equalsIgnoreCase("none") && !v.equalsIgnoreCase("<none>");
     }
 
     private static String text(String value) {
@@ -236,6 +245,9 @@ public final class ApiCallBlock {
         //  （2026-10-21 用户要求：request payload / response body / JSON 头值能按 JSON 显示就按 JSON 显示）。
         //  是 JSON 时额外打 {@code json} 标记：模板据此改用 <pre> 代码块渲染（保缩进/独立滚动）。
         String raw = decode(cells[2]);
+        if (!hasApiText(raw)) {
+            return;
+        }
         String pretty = prettyIfJson(raw);
         row.put("value", pretty == null ? raw : pretty);
         if (pretty != null) {
@@ -509,7 +521,18 @@ public final class ApiCallBlock {
     }
 
     private static void putRow(List<Map<String, String>> rows, String label, String value) {
-        if (label == null || value == null || value.isBlank()) {
+        if (label == null || !hasText(value)) {
+            return;
+        }
+        Map<String, String> row = new LinkedHashMap<>();
+        row.put("label", label);
+        row.put("value", value.strip());
+        rows.add(row);
+    }
+
+    /** API Request 专用：额外过滤 {@code none}/{@code <none>} 空值占位。 */
+    private static void putApiRow(List<Map<String, String>> rows, String label, String value) {
+        if (label == null || !hasApiText(value)) {
             return;
         }
         Map<String, String> row = new LinkedHashMap<>();

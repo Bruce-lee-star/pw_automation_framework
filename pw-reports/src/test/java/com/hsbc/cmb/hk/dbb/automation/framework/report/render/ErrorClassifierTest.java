@@ -144,6 +144,25 @@ class ErrorClassifierTest {
     }
 
     @Test
+    @DisplayName("click 元素操作无 token 时也归 ELEMENT_NOT_FOUND；非元素类不误判")
+    void clickElementOperationWithoutNotFoundToken() {
+        String cls = "com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.ElementOperationException";
+        assertThat(ErrorClassifier.classify("Operation [click] failed on element [#login]", cls, "ERROR"))
+                .isEqualTo(ErrorClassifier.Category.ELEMENT_NOT_FOUND);
+        assertThat(ErrorClassifier.classify("Failed: click", cls, "ERROR"))
+                .isEqualTo(ErrorClassifier.Category.ELEMENT_NOT_FOUND);
+        assertThat(ErrorClassifier.classify("click failed after 2 attempts on '#login'", cls, "ERROR"))
+                .isEqualTo(ErrorClassifier.Category.ELEMENT_NOT_FOUND);
+        //  非元素异常即使消息含 click 也不冒充分类
+        assertThat(ErrorClassifier.classify("Operation [click] failed on element [#login]",
+                "java.lang.RuntimeException", "ERROR"))
+                .isEqualTo(ErrorClassifier.Category.UNKNOWN);
+        //  元素操作类里的真实超时仍优先 TIMEOUT
+        assertThat(ErrorClassifier.classify("Timeout 30000ms exceeded", cls, "ERROR"))
+                .isEqualTo(ErrorClassifier.Category.TIMEOUT);
+    }
+
+    @Test
     @DisplayName("真实超时报文仍优先 TIMEOUT，不被元素/导航规则抢走")
     void timeoutStillWinsOverElementMessages() {
         assertThat(ErrorClassifier.classify(

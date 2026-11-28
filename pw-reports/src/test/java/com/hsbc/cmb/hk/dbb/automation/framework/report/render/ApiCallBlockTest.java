@@ -72,10 +72,33 @@ class ApiCallBlockTest {
                         + "ERR|Error|java.net.SocketTimeoutException: timeout");
 
         assertThat(call.getStatus()).isEqualTo("FAILED");
-        assertThat(call.getRows()).hasSize(3);
-        assertThat(call.getRows().get(2))
+        assertThat(call.getRows()).hasSize(1);
+        assertThat(call.getRows().get(0))
                 .containsEntry("label", "Error")
                 .containsEntry("value", "java.net.SocketTimeoutException: timeout");
+    }
+
+    @Test
+    @DisplayName("none / <none> 占位不显示（历史字符串与结构化 DTO 一致）")
+    void nonePlaceholderRowsAreHidden() {
+        ApiCallBlock legacy = ApiCallBlock.parse(
+                "REST|GET|https://api.example.com/health|200|5 ms\n"
+                        + "REQH|Request headers|<none>\n"
+                        + "REQB|Request body|none\n"
+                        + "RESH|Response headers|<none>\n"
+                        + "RESB|Response body|NONE");
+        assertThat(legacy.getRows()).isEmpty();
+
+        ApiCallBlock dto = ApiCallBlock.from(ApiOperationRecord.builder()
+                .method("GET")
+                .url("https://api.example.com/health")
+                .status("200")
+                .entityName("<none>")
+                .requestBody("none")
+                .responseBody("<none>")
+                .error("none")
+                .build());
+        assertThat(dto.getRows()).isEmpty();
     }
 
     @Test

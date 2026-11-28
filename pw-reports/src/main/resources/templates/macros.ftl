@@ -32,10 +32,15 @@
 <#--
   CI / 构建徽标：顶栏构建链接的内部内容（Jenkins / GitLab CI 通用）。
   ci: { ciName, job, number, commitShort, url }；有 url 时外层包 <a>，否则 <span>。
+  number 存在时统一显示 Build number: #<n>；无 number 才回退 job 名。
 -->
 <#macro ciBadge ci>
   <span class="tb-ci">${ci.ciName?html}</span>
-  <#if ci.job??><span class="tb-job">${ci.job?html}<#if ci.number??> #${ci.number?html}</#if></span></#if>
+  <#if ci.number??>
+    <span class="tb-job">Build number: #${ci.number?html}</span>
+  <#elseif ci.job??>
+    <span class="tb-job">${ci.job?html}</span>
+  </#if>
   <#if ci.commitShort??><span class="tb-commit">${ci.commitShort?html}</span></#if>
   <#if ci.url??><span class="tb-ext" aria-hidden="true">↗</span></#if>
 </#macro>

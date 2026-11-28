@@ -99,6 +99,27 @@ class EmailReportRendererTest {
     }
 
     @Test
+    @DisplayName("Test Failure Overview：click 元素操作无结构 token 也归 Element not found")
+    void clickElementFailureIsNotUnknownInOverview() throws Exception {
+        TestOutcome o = new TestOutcome();
+        o.setOutcomeId("click-element-not-found-overview");
+        o.setName("click login button");
+        o.setUserStory(new UserStory("Login", "Login.feature", "features/login.feature"));
+        o.setResult(TestResult.FAILURE);
+        o.setTestFailureCause(new FailureCause(
+                "Operation [click] failed on element [#login]", "ERROR"));
+        o.setTestFailureClassname(
+                "com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.ElementOperationException");
+
+        String html = EmailReportRenderer.renderToString(List.of(o));
+
+        assertThat(html)
+                .contains("Test Failure Overview")
+                .contains("Element not found")
+                .doesNotContain(">UNKNOWN<");
+    }
+
+    @Test
     @DisplayName("无失败时展示全绿横幅，而非空的失败表")
     void showsAllPassedBannerWhenNoFailures() throws Exception {
         TestOutcome ok = new TestOutcome();

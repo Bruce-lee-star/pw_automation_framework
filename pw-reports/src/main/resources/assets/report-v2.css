@@ -188,7 +188,7 @@ a.row-link:focus-visible { outline:2px solid var(--primary); outline-offset:2px;
          font-size:12px; font-weight:600; color:#fff; white-space:nowrap; }
 .b-PASS{background:var(--success);} .b-FAILURE{background:var(--failure);} .b-ERROR{background:var(--error);}
 .b-COMPROMISED{background:var(--compromised);} .b-PENDING{background:var(--pending);}
-.b-IGNORED,.b-SKIPPED{background:var(--skipped);} .b-manual{background:var(--manual);}
+.b-IGNORED,.b-SKIPPED,.b-UNDEFINED{background:var(--skipped);} .b-manual{background:var(--manual);}
 .b-auto{background:var(--primary);}
 /* 2026-11-21：feature 场景表里被重跑的用例角标（轮次明细看 Statistics 的 Rerun rounds）。 */
 .b-rerun{background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:2px 7px;font-size:11px;}
