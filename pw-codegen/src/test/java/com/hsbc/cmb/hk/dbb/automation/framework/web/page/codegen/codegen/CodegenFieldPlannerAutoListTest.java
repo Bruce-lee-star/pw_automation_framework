@@ -273,7 +273,7 @@ public class CodegenFieldPlannerAutoListTest {
     }
 
     /**
-     * 集合项字段名必须来自选项文案，不能退化成 role 词。
+     * 集合项字段名必须来自选项文案（+ 形态后缀），不能退化成 role 词。
      *
      * <p>现场产物 {@code @Element("ul[aria-labelledby='label_sq1'] [role='option']") public
      * PageElementList option;} —— 密保问题的选项文案本身就是这一项的业务语义，
@@ -290,7 +290,7 @@ public class CodegenFieldPlannerAutoListTest {
         CodegenFieldSpec f = CodegenFieldPlanner.plan(List.of(e), new String[]{}, Map.of()).fields.get(0);
 
         Assert.assertEquals("PageElementList", f.fieldType);
-        Assert.assertEquals("nameAMemorableCityOrCountry", f.fieldName);
+        Assert.assertEquals("nameAMemorableCityOrCountryOption", f.fieldName);
     }
 
     /** 集合项没有可访问名时，也不允许把角色词当字段名（否则同页多个列表会撞成 option2/option3）。 */

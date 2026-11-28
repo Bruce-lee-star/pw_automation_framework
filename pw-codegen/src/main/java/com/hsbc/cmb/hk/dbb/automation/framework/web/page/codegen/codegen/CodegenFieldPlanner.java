@@ -1076,7 +1076,8 @@ public final class CodegenFieldPlanner {
      * </ol>
      *
      * <p>最终再由 {@link #withKindSuffix(String, CodegenEntry)} 按控件种类追加
-     * {@code Btn / Input / Radio / Checkbox / Label / Select / Title / Subtitle}；
+     * {@code Btn / Input / Radio / Checkbox / Switch / Select / Tab / MenuItem / Option / Label /
+     * Title / Subtitle}；
      * 元素自身的 AX 名若是纯通用控件名（{@code Close} / {@code Close tooltip}），同一处会把动作词
      * 并入语义名（{@link #withAffordanceAction(String, CodegenEntry)}），避免 {@code forgotUsernameBtn2}
      * 这类靠序号区分的产物。
@@ -1244,14 +1245,22 @@ public final class CodegenFieldPlanner {
      *   <li>{@code button}（含 {@code <button>} / {@code input[type=submit|button]}）⇒ {@code Btn}</li>
      *   <li>{@code link}（{@code <a href>}）⇒ {@code Link}</li>
      *   <li>{@code textbox} / {@code searchbox} / {@code spinbutton} / {@code <textarea>} ⇒ {@code Input}</li>
-     *   <li>{@code radio} ⇒ {@code Radio}；{@code checkbox} / {@code switch} ⇒ {@code Checkbox}</li>
+     *   <li>{@code radio} ⇒ {@code Radio}；{@code checkbox} ⇒ {@code Checkbox}；{@code switch} ⇒ {@code Switch}</li>
      *   <li>{@code combobox} / {@code listbox} / {@code <select>} ⇒ {@code Select}</li>
      *   <li>{@code label} ⇒ {@code Label}</li>
      *   <li>{@code heading} / {@code <h1>}~{@code <h6>} ⇒ {@code Title}（h1/h2）/{@code Subtitle}（h3~h6）</li>
+     *   <li>{@code tab} / {@code tablist} / {@code tabpanel} ⇒ {@code Tab} / {@code TabList} / {@code TabPanel}</li>
+     *   <li>{@code menuitem} / {@code menuitemcheckbox} / {@code menuitemradio} ⇒ {@code MenuItem} 系</li>
+     *   <li>{@code option} / {@code treeitem} / {@code tree} ⇒ {@code Option} / {@code TreeItem} / {@code Tree}</li>
+     *   <li>{@code slider} / {@code scrollbar} / {@code progressbar} / {@code meter} / {@code separator} /
+     *       {@code search} ⇒ 同名后缀（{@code Slider} / {@code Scrollbar} / {@code ProgressBar} /
+     *       {@code Meter} / {@code Separator} / {@code Search}）</li>
      * </ul>
      *
-     * <p>其余元素（普通 div / span / img / 容器）不加后缀：它们的字段名本身就来自业务文案，
-     * 硬加 {@code Div}/{@code Span} 只会制造噪声。
+     * <p>角色<b>已知</b>（能映射到 Playwright {@code AriaRole}）却没有形态词的元素不加后缀：它们的字段名
+     * 本身就来自业务文案，硬加 {@code Div}/{@code Span} 只会制造噪声。标签兜底只服务<b>无角色</b>元素
+     * （缺失 / generic / none / presentation）——否则 {@code role=tab} 的 {@code <a>} 会被标签兜底标成
+     * {@code xxxLink}，字段名与控件形态、与产物里的 {@code getByRole(TAB)} 都对不上。
      */
     static String kindSuffix(CodegenEntry e) {
         if (e == null) return "";
@@ -1265,8 +1274,9 @@ public final class CodegenFieldPlanner {
             case "radio":
                 return "Radio";
             case "checkbox":
-            case "switch":
                 return "Checkbox";
+            case "switch":
+                return "Switch";
             case "textbox":
             case "searchbox":
             case "spinbutton":
@@ -1278,9 +1288,41 @@ public final class CodegenFieldPlanner {
                 return "Label";
             case "heading":
                 return headingSuffix(tag);
+            case "tab":
+                return "Tab";
+            case "tablist":
+                return "TabList";
+            case "tabpanel":
+                return "TabPanel";
+            case "menuitem":
+                return "MenuItem";
+            case "menuitemcheckbox":
+                return "MenuItemCheckbox";
+            case "menuitemradio":
+                return "MenuItemRadio";
+            case "option":
+                return "Option";
+            case "treeitem":
+                return "TreeItem";
+            case "tree":
+                return "Tree";
+            case "slider":
+                return "Slider";
+            case "scrollbar":
+                return "Scrollbar";
+            case "progressbar":
+                return "ProgressBar";
+            case "meter":
+                return "Meter";
+            case "separator":
+                return "Separator";
+            case "search":
+                return "Search";
             default:
                 break;
         }
+        // 角色已知但没有形态词：不能用标签的形态顶替（role=tab 的 <a> 不该叫 xxxLink）。
+        if (AriaRoles.isLocatable(role)) return "";
         switch (tag) {
             case "button":
                 return "Btn";
@@ -1320,16 +1362,32 @@ public final class CodegenFieldPlanner {
      * {@code forgotUsernameButton + button → forgotUsernameButton}，
      * 但 {@code privacyLink + button → privacyLinkBtn}。
      */
-    private static final Map<String, Set<String>> KIND_EQUIVALENTS = Map.of(
-            "Btn", Set.of("btn", "button"),
-            "Link", Set.of("link"),
-            "Input", Set.of("input", "textbox"),
-            "Select", Set.of("select", "combobox", "listbox"),
-            "Radio", Set.of("radio"),
-            "Checkbox", Set.of("checkbox", "switch"),
-            "Label", Set.of("label"),
-            "Title", Set.of("title"),
-            "Subtitle", Set.of("subtitle"));
+    private static final Map<String, Set<String>> KIND_EQUIVALENTS = Map.ofEntries(
+            Map.entry("Btn", Set.of("btn", "button")),
+            Map.entry("Link", Set.of("link")),
+            Map.entry("Input", Set.of("input", "textbox")),
+            Map.entry("Select", Set.of("select", "combobox", "listbox")),
+            Map.entry("Radio", Set.of("radio")),
+            Map.entry("Checkbox", Set.of("checkbox")),
+            Map.entry("Switch", Set.of("switch")),
+            Map.entry("Label", Set.of("label")),
+            Map.entry("Title", Set.of("title")),
+            Map.entry("Subtitle", Set.of("subtitle")),
+            Map.entry("Tab", Set.of("tab")),
+            Map.entry("TabList", Set.of("tablist")),
+            Map.entry("TabPanel", Set.of("tabpanel")),
+            Map.entry("MenuItem", Set.of("menuitem")),
+            Map.entry("MenuItemCheckbox", Set.of("menuitemcheckbox")),
+            Map.entry("MenuItemRadio", Set.of("menuitemradio")),
+            Map.entry("Option", Set.of("option")),
+            Map.entry("TreeItem", Set.of("treeitem")),
+            Map.entry("Tree", Set.of("tree")),
+            Map.entry("Slider", Set.of("slider")),
+            Map.entry("Scrollbar", Set.of("scrollbar")),
+            Map.entry("ProgressBar", Set.of("progressbar", "progress")),
+            Map.entry("Meter", Set.of("meter")),
+            Map.entry("Separator", Set.of("separator")),
+            Map.entry("Search", Set.of("search")));
 
     static String withKindSuffix(String base, CodegenEntry e) {
         if (base == null || base.isEmpty()) return base;
@@ -1382,7 +1440,10 @@ public final class CodegenFieldPlanner {
     private static final Set<String> GENERIC_BASE_NAMES = Collections.unmodifiableSet(Set.of(
             "element", "button", "link", "radio", "checkbox", "switch", "textbox", "searchbox",
             "spinbutton", "combobox", "listbox", "label", "heading", "title", "subtitle",
-            "input", "select", "textarea"));
+            "input", "select", "textarea",
+            "tab", "tablist", "tabpanel", "menuitem", "menuitemcheckbox", "menuitemradio",
+            "option", "tree", "treeitem", "slider", "scrollbar", "progressbar", "meter",
+            "separator", "search"));
 
     /**
      * 生成最终字段名（唯一化）。

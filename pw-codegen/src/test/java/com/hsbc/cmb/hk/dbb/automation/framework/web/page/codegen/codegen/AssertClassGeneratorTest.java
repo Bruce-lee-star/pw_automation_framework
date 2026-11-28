@@ -79,8 +79,8 @@ public class AssertClassGeneratorTest {
                 "li", false, CodegenEntry.ROLE_HITS_NOT_APPLICABLE, true);
         String out = assertClass(List.of(picked), new String[]{});
         Assert.assertTrue("断言必须指向用户点的第 5 项 get(4)，而非 get(0): " + out,
-                out.contains("country.get(4)."));
-        Assert.assertFalse("不应出现 get(0) 断言", out.contains("country.get(0)"));
+                out.contains(".get(4)."));
+        Assert.assertFalse("不应出现 get(0) 断言", out.contains(".get(0)"));
     }
 
     @Test

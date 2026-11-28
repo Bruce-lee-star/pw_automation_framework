@@ -11,7 +11,8 @@ import java.util.Map;
 /**
  * 字段命名规范契约（用户 2026-11-15 定稿）：
  * 按钮 {@code xxxBtn}、输入 {@code xxxInput}、链接 {@code xxxLink}、label {@code xxxLabel}、
- * 单选 {@code xxxRadio}、复选 {@code xxxCheckbox}，标题按层级 {@code xxxTitle} / {@code xxxSubtitle}。
+ * 单选 {@code xxxRadio}、复选 {@code xxxCheckbox}、开关 {@code xxxSwitch}、页签 {@code xxxTab}、
+ * 菜单项 {@code xxxMenuItem}、选项 {@code xxxOption}，标题按层级 {@code xxxTitle} / {@code xxxSubtitle}。
  *
  * <p>判定顺序是<b>角色优先、标签兜底</b>：同一个 {@code <input>} 可能是按钮 / 单选框 / 复选框 / 文本框，
  * 只看标签无法区分；AX 角色才是运行期 {@code getByRole} 用的同一套语义。
@@ -98,6 +99,59 @@ public class CodegenFieldNamingTest {
                 entry("radio", "Push auth radio", "input", 2));
 
         Assert.assertEquals(List.of("privacyLinkBtn", "continueButton", "pushAuthRadio"), names);
+    }
+
+    /** 非表单类交互控件同样要有形态词：缺后缀时同类元素只能靠序号区分。 */
+    @Test
+    public void interactiveRolesGetTheirOwnKindSuffix() {
+        List<String> names = fieldNames(
+                // 页签常写成 <a href="#tab1">：形态必须来自 role=tab，不能被标签兜底成 Link
+                entry("tab", "HSBC App", "a", 0),
+                entry("menuitem", "Manage devices", "li", 1),
+                entry("option", "Hong Kong", "li", 2),
+                entry("treeitem", "Retail Banking", "div", 3),
+                entry("slider", "Transfer amount", "input", 4),
+                entry("progressbar", "Uploading files", "div", 5));
+
+        Assert.assertEquals(List.of("hsbcAppTab", "manageDevicesMenuItem", "hongKongOption",
+                "retailBankingTreeItem", "transferAmountSlider", "uploadingFilesProgressBar"), names);
+    }
+
+    /** switch 是独立形态：Playwright 有 AriaRole.SWITCH，叫 Checkbox 会描述错控件。 */
+    @Test
+    public void switchIsNotCheckbox() {
+        List<String> names = fieldNames(
+                entry("switch", "Remember device", "input", 0),
+                entry("checkbox", "Remember me", "input", 1));
+
+        Assert.assertEquals(List.of("rememberDeviceSwitch", "rememberMeCheckbox"), names);
+    }
+
+    /** 角色未知（generic / 缺失）时标签兜底仍生效，历史载荷不丢形态。 */
+    @Test
+    public void unknownRoleStillFallsBackToTag() {
+        List<String> names = fieldNames(
+                entry("generic", "Privacy and Security", "a", 0),
+                entry("", "Continue", "button", 1));
+
+        Assert.assertEquals(List.of("privacyAndSecurityLink", "continueBtn"), names);
+    }
+
+    /** 新形态词同样遵守「名字已带本族词不叠加」。 */
+    @Test
+    public void newKindsDoNotDuplicateTheirOwnWord() {
+        List<String> names = fieldNames(
+                entry("tab", "HSBC app tab", "a", 0),
+                entry("option", "Hong Kong option", "li", 1),
+                entry("menuitem", "Menu item", "li", 2));
+
+        Assert.assertEquals(List.of("hsbcAppTab", "hongKongOption", "menuItem"), names);
+    }
+
+    /** 角色词兜底名本身不能加后缀，否则会得到 tabTab。 */
+    @Test
+    public void roleWordBaseIsNotSuffixedForNewKinds() {
+        Assert.assertEquals("tab", CodegenFieldPlanner.baseFieldName(entry("tab", "选项卡", "a", 0), true));
     }
 
     /** 短 token id 没有业务语义，不能压过角色兜底；有语义的 id 仍可命名。 */
