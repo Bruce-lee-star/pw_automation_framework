@@ -5,7 +5,7 @@ type: index
 status: active
 owner: team-automation
 created: 2026-10-22
-updated: 2026-10-22
+updated: 2026-11-28
 applies_to: repo
 tags: [index]
 supersedes: []
@@ -52,7 +52,7 @@ superseded_by: null
 
 | 文档 | 主题 |
 |---|---|
-| [Java Playwright 1.62 网络 API 分层使用指南](architecture/Java-Playwright-1.62-网络API分层指南.md) | 请求时序 × API 分层、线程铁律 |
+| [Java Playwright 1.62 网络 API 分层使用指南](architecture/Java-Playwright-1.62-网络API分层指南.md) | 请求时序 × API 分层、线程铁律；含 1.62→1.65 差异与升级影响 |
 | [Playwright 导航对全量 API 监控的影响与生命周期设计](architecture/Playwright导航对全量API监控的影响与生命周期设计.md) | 导航事件与监控 |
 | [Playwright 全量 API 监控与 waitForCondition 方案](architecture/Playwright全量API监控与waitForCondition方案.md) | 监控与条件等待 |
 | [Playwright Monitor / Mock / Delay / Modify 修复方案](architecture/Playwright_Monitor_Mock_Delay_Modify_修复方案.md) | 路由拦截能力修复 |

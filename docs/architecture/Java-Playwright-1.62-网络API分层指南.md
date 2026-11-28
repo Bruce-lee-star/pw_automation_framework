@@ -1,7 +1,8 @@
 # Java Playwright 1.62 网络 API 分层使用指南
 
-> 本文所有 API 签名与行为均基于 Playwright **1.62** 官方 Java 文档核实（浏览器基线：Chromium 151 / Firefox 153 / WebKit 26.5）。
+> 本文主体所有 API 签名与行为均基于 Playwright **1.62** 官方 Java 文档核实（浏览器基线：Chromium 151 / Firefox 153 / WebKit 26.5）。
 > 网络 API 面在 1.62 无破坏性变更，分层模型可直接落地。
+> §11 单独记录 **1.62 → 1.65** 的源码与 release note 差异，供升级评估；主体结论仍以 1.62 为基线。
 
 ---
 
@@ -396,6 +397,64 @@ consumers.submit(() -> {
 
 ---
 
+## 11. 1.62 → 1.65 版本变化与升级影响
+
+> 结论先行：**1.65 没有修复 route 获取 response 的竞态源**。升级不能替代“响应体改为 `APIResponse` 自有快照”的架构收敛；但 1.65 的 cookie、actionability、accessible name 变化会直接影响本框架用例与 codegen，需要单独回归。
+
+### 11.1 源码核对：哪些没变，哪些变了
+
+对照本地 1.62 / 1.65 Java release 源码目录：
+
+| 对象 | 差异 | 对本文结论的影响 |
+|---|---|---|
+| `RequestImpl.java` / `ResponseImpl.java` / `RouteImpl.java` / `APIResponseImpl.java` | **diff 为空** | `existingResponse()` 仍读普通字段；`Response.body()` 仍是 `sendMessage("body")`；`Route.fetch()` 仍走 `browserContext.request().fetch(...)`；`fulfill(response)` 仍用 `fetchResponseUid`；`APIResponse.body()` 仍按 `fetchUid` 读 driver buffer。**§3.2 / §3.3 的竞态分析在 1.65 完全成立。** |
+| `Request.java` / `Response.java` / `Route.java` / `APIResponse.java` | 主要是 JSpecify `@Nullable` 注解与文档修正；`Request.existingResponse()` 标注为 `@Nullable Response`；`resourceType` 文档补 `beacon / ping / cspreport`；`Response.headersArray()` 文档修正 | 只是空值契约显式化；`Route.fetch/fulfill` 无新语义、无新 option。 |
+| `APIRequestContext.java` | 1.64 新增 `addCookies()` / `cookies()` / `clearCookies()`；`storageState` 增 `opfs`；其余多为 `@Nullable` | 1.64 起可以独立管理 APIRequestContext 的 cookie，升级后必须重测鉴权链路。 |
+| `Connection.java` | call id 从 `int` 改为带客户端随机前缀的 `String`；`sendMessage` 对有限超时增加 `10s` driver grace；新增 `supportsLoneSurrogates=true`；`connect()` 场景 trace stack 改走正确 connection | 改善 driver 卡死诊断与 trace id 冲突；但 `callbacks` / `objects` **仍是 `HashMap`**，并发泵同一 Connection 的竞态未被修复，§3.3 的“协议调用单线程串行”铁律不变。 |
+
+### 11.2 Release notes 主题变化
+
+- **1.63**：
+  - `frameLocator()` 可不传 selector，在整棵 frame 子树中查找；新增 `Locator.visible()`；
+  - `Tracing.start()` 支持 aria snapshot / screen snapshot；
+  - Java 专属：公开 API 包标记 `@NullMarked`，可空返回值/参数标 `@Nullable`；
+  - `setHttpCredentials` 支持按 origin 配多组凭据；storage state 支持 OPFS；新增 `onDialogClosed`；
+  - 不再支持 Ubuntu 20.04。
+- **1.64**：
+  - 新增 WebMCP；`Screencast.start()` 支持 `setFps`，视频改 VP9；
+  - 新增 `Locator.within()`、`Page.getByRef()`，`content()` 支持 `setIncludeShadow`；
+  - `APIRequestContext` 新增 cookie 增/查/删（见 §11.1）；
+  - 不可见 iframe 内的元素现在视为隐藏。
+- **1.65**：
+  - `Locator.normalize().toString()` 输出 Java locator 代码，配合 `Page.getByRef()` 做 codegen；
+  - `CDPSession.send()` 新增 `setTimeout`；
+  - 浏览器基线升至 Chromium 158 / Firefox 159 / WebKit 27.2；
+  - 破坏性变更见 §11.3。
+
+### 11.3 本框架必须关注的破坏性变化
+
+1. **Cookie 严格 RFC 6265**：带 URL 调 `BrowserContext.cookies()` / `APIRequestContext.cookies()` 时，host-only cookie 不再下发到子域，`Path=/api` 不再匹配 `/apiv2`，`Path=/foo/` 不再匹配 `/foo`；无名 cookie 写成 `Cookie: x` 而非 `Cookie: =x`。<br>
+   **落点**：`RouteAction.fetch()` 刻意跳过 `cookie` header，依赖 `context.request()` 的 cookie jar；升级后鉴权类用例、`fromCaptured` 重放用例必须回归。
+2. **代理凭据不再发给网站**：`setProxy` 的凭据只用于代理挑战，网站认证改用 `setHttpCredentials`。<br>
+   **落点**：SIT 代理 + 站点双重认证环境需要重新配置。
+3. **`inert` 进入 actionability**：`click/check/tap/fill/clear/selectOption` 会等待元素非 `inert`。<br>
+   **落点**：弹层/骨架屏场景不能再靠“碰巧点中”，要等 `inert` 解除。
+4. **未渲染文本不计入 accessible name / aria snapshot**：关闭的 `<details>`、未分配 slot 的文本不再参与命名。<br>
+   **落点**：直接影响 `getByRole(name)`、codegen 的 AX 命名与 `ariaSnapshot()` 断言，需重跑 codegen 相关用例。
+5. **JSpecify 空值注解生效**：若启用 NullAway / Kotlin 严格检查，`@Nullable` 会变成编译期约束。<br>
+   **落点**：本框架现有 null 防御写法仍正确，但新增适配层时要按新注解签名编码。
+
+### 11.4 升级检查清单
+
+- [ ] 不把 1.65 当作 route response 竞态修复：仍需把需要 body 的响应统一收敛到 `APIResponse` 自有快照 + `fulfill`，不要继续依赖浏览器 `Response` 句柄延迟读；
+- [ ] 鉴权 / Cookie / API 重放用例全量回归，重点看 host-only、`Path` 前缀和无名 cookie；
+- [ ] 代理环境确认站点认证已走 `setHttpCredentials`；
+- [ ] `inert` 弹层与骨架屏场景重跑动作等待；
+- [ ] codegen / AX 命名相关用例重跑，核对 accessible name 变化；
+- [ ] 如启用 NullAway 等检查器，先按 1.65 的 `@Nullable` 签名编译一次。
+
+---
+
 ## 附录：已核实的官方事实清单
 
 | # | 事实 | 来源 |
@@ -434,3 +493,6 @@ consumers.submit(() -> {
   - 澄清不可压缩的边界：body 读取受"必须业务线程、禁后台泵 Connection"约束，故"**网络到达→本次业务 drain**"窗口不可再压（要压＝ reintroduce 并发泵竞态）；本改动只保证"**一旦 drain 检出到达，同批内即读**"。采集查询 seam（dump/peek/waitFor 等）本就是 drain→flush 背靠背，此次把该保证推广到所有 drain。
   - 线程安全：首轮轮询在 dispatch 线程只做 `existingResponse()`（本地字段）+ `onResponseForSpec` 持句柄（零协议），body 一律在业务线程 drain 读——未引入任何跨线程泵连接。验证：新增 `RouteRuntimeArrivalMaterializeTest`(1：dispatch `never().body()` + drain `atLeastOnce().body()`)，pw-route 344 tests 0 失败。
   - **Monitor 也到达即读入快照**（用户拍板）：`BodySnapshot` 提取为顶层包级私有 record；`MonitorSink.materializeArrivedBodies()`（drain 收尾调用）对"有 body 断言、已到达、未结算"的 exchange 就地读 body 成快照存入 `CapturedExchange.prefetchedBody` 并释放句柄；`settleBodyAssertionNow` **优先消费预取快照**，无预取则回退现读持有句柄（首轮 dispatch 交付未及预取等边缘路径，行为与历史一致）。只读 body 不跑断言（断言仍在结算处），3xx/流式/失败由 `takeBodySnapshot` 归一、计数仍在结算处不重复。`settleFailure`/`drainSettledFailures` 的句柄补读有 `responseBodyPreview==null && held!=null` 双守卫，句柄被预取取走也不崩。验证：`MonitorSinkArrivalMaterializeTest`(2：到达即读+零二次读 / 回退仍通过)，pw-route 346 tests 0 失败。
+- **2026-11-28**：
+  - 新增 §11「1.62 → 1.65 版本变化与升级影响」：源码核对确认 `RequestImpl / ResponseImpl / RouteImpl / APIResponseImpl` 在 1.62 与 1.65 之间逐字节相同——**1.65 不修复 route response 的 `existingResponse()` / `Response.body()` 竞态源**，§3.2 / §3.3 结论继续有效；
+  - 记录 1.63 / 1.64 / 1.65 release note 主题、`Connection` 与公开 API 的实际差异，以及 cookie RFC 6265、代理凭据、`inert`、accessible name、JSpecify 对本框架的回归要求与升级检查清单。
