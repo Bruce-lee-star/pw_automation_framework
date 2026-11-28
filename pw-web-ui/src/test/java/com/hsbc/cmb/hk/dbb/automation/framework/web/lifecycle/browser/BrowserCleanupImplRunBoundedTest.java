@@ -50,7 +50,10 @@ public class BrowserCleanupImplRunBoundedTest {
         long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
 
         assertFalse("超限必须返回 false（= 放弃等待），否则继续阻塞就还会越过 surefire 宽限", completed);
-        assertTrue("必须在上限附近返回（实测 " + elapsedMs + "ms，上限 300ms）", elapsedMs < 3_000);
+        //  只验证「不会永久阻塞」：Thread.join(limitMs) 在高负载 / STW 下会明显超调（曾实测 7543ms），
+        //  把返回时刻当成行为契约会让本用例随机失败。300ms 上限的语义由 completed=false + 失败计数锁定，
+        //  这里只留一个足够宽的防挂死网（50 倍余量），绝不因调度抖动判红。
+        assertTrue("放弃等待必须在有限时间内返回（实测 " + elapsedMs + "ms）", elapsedMs < 15_000);
         assertEquals("放弃必须记账 -- 否则『关闭没做完』仍是零信号", before + 1, ShutdownCoordinator.getFailureCount());
     }
 
