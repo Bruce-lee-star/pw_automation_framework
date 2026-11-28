@@ -14,8 +14,9 @@ import java.util.Map;
  * Route Captured / 旧 Serenity 证据，本 DTO 只承载 {@code AbstractRestJob} 主动发出的
  * 请求/响应明细，落到独立的 {@code apiRequests: List<ApiOperationRecord>} 字段。
  *
- * <p>不可变：所有字段 final、无 setter，Map 入参做防御性副本；不含运行时对象
- * （如 RestAssured {@code ValidatableResponse}），Jackson 可直接序列化为基础字段。
+ * <p>不可变：所有字段 final、无 setter；Map 在 <b>Builder 入口</b>做防御性副本（{@link #copyOf(Map)}），
+ * getter 返回只读视图（{@link #view(Map)}），调用方既拿不到内部集合、也不影响已构建对象。
+ * 不含运行时对象（如 RestAssured {@code ValidatableResponse}），Jackson 可直接序列化为基础字段。
  * null 安全：所有 Map / 字符串字段允许 {@code null}，序列化时由报告侧按 NON_NULL 省略。
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -62,13 +63,13 @@ public final class ApiOperationRecord {
         this.elapsedMs = builder.elapsedMs;
         this.requestBody = builder.requestBody;
         this.responseBody = builder.responseBody;
-        this.pathParams = copyOf(builder.pathParams);
-        this.queryParams = copyOf(builder.queryParams);
-        this.formParams = copyOf(builder.formParams);
-        this.cookies = copyOf(builder.cookies);
-        this.requestHeaders = copyOf(builder.requestHeaders);
-        this.responseHeaders = copyOf(builder.responseHeaders);
-        this.responseCookies = copyOf(builder.responseCookies);
+        this.pathParams = builder.pathParams;
+        this.queryParams = builder.queryParams;
+        this.formParams = builder.formParams;
+        this.cookies = builder.cookies;
+        this.requestHeaders = builder.requestHeaders;
+        this.responseHeaders = builder.responseHeaders;
+        this.responseCookies = builder.responseCookies;
     }
 
     /**
@@ -143,6 +144,18 @@ public final class ApiOperationRecord {
         return Collections.unmodifiableMap(copy);
     }
 
+    /**
+     * getter 对外返回的只读视图：7 个 Map 字段统一走这里。
+     *
+     * <p>字段本身已经是 {@link #copyOf(Map)} 产生的不可变副本，但字段类型是 {@code Map}，
+     * 直接 return 会被 SpotBugs 判为 {@code EI_EXPOSE_REP}（返回内部可变集合）。包一层
+     * {@code unmodifiableMap} 让"调用方拿到的引用不能改"成为 API 契约的一部分，
+     * 而不是靠逐个 getter 打抑制注解（同类问题统一处理，新加 Map 字段也走同一入口）。</p>
+     */
+    private static Map<String, String> view(Map<String, String> map) {
+        return Collections.unmodifiableMap(map == null ? Map.of() : map);
+    }
+
     public String getKind() {
         return kind;
     }
@@ -208,31 +221,31 @@ public final class ApiOperationRecord {
     }
 
     public Map<String, String> getPathParams() {
-        return pathParams;
+        return view(pathParams);
     }
 
     public Map<String, String> getQueryParams() {
-        return queryParams;
+        return view(queryParams);
     }
 
     public Map<String, String> getFormParams() {
-        return formParams;
+        return view(formParams);
     }
 
     public Map<String, String> getCookies() {
-        return cookies;
+        return view(cookies);
     }
 
     public Map<String, String> getRequestHeaders() {
-        return requestHeaders;
+        return view(requestHeaders);
     }
 
     public Map<String, String> getResponseHeaders() {
-        return responseHeaders;
+        return view(responseHeaders);
     }
 
     public Map<String, String> getResponseCookies() {
-        return responseCookies;
+        return view(responseCookies);
     }
 
     /** DTO builder：字段与 {@code Entity}（除日志开关 / 运行时响应对象）一一对应。 */
@@ -346,37 +359,37 @@ public final class ApiOperationRecord {
         }
 
         public Builder pathParams(Map<String, String> value) {
-            this.pathParams = value;
+            this.pathParams = copyOf(value);
             return this;
         }
 
         public Builder queryParams(Map<String, String> value) {
-            this.queryParams = value;
+            this.queryParams = copyOf(value);
             return this;
         }
 
         public Builder formParams(Map<String, String> value) {
-            this.formParams = value;
+            this.formParams = copyOf(value);
             return this;
         }
 
         public Builder cookies(Map<String, String> value) {
-            this.cookies = value;
+            this.cookies = copyOf(value);
             return this;
         }
 
         public Builder requestHeaders(Map<String, String> value) {
-            this.requestHeaders = value;
+            this.requestHeaders = copyOf(value);
             return this;
         }
 
         public Builder responseHeaders(Map<String, String> value) {
-            this.responseHeaders = value;
+            this.responseHeaders = copyOf(value);
             return this;
         }
 
         public Builder responseCookies(Map<String, String> value) {
-            this.responseCookies = value;
+            this.responseCookies = copyOf(value);
             return this;
         }
 

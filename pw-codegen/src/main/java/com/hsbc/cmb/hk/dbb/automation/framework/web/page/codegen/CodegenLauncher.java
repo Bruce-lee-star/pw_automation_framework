@@ -2066,7 +2066,9 @@ public final class CodegenLauncher {
                 sessions.started.get(), sessions.stopped.get(), false);
         boolean pageLoaded = false;
         try {
-            if (real != null && !real.isClosed()) {
+            // real 在方法开头已解引用（real.context()），不可能为 null；页面是否已关闭由 isClosed() 判断，
+            // 关闭竞态下的异常仍由下面的 catch 兜底（SpotBugs RCN_REDUNDANT_NULLCHECK 也指向这里）。
+            if (!real.isClosed()) {
                 real.waitForLoadState(LoadState.LOAD, new Page.WaitForLoadStateOptions().setTimeout(60_000));
             }
             pageLoaded = isPageLoaded(real);
