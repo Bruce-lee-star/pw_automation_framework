@@ -1059,7 +1059,7 @@ public final class CodegenFieldPlanner {
      *   <li>可读语义属性（aria-label / title / placeholder / alt / testid / id / name）；</li>
      *   <li>非弱选择器标签；</li>
      *   <li>邻近提示 {@code nameHint}；</li>
-     *   <li>有语义的 {@code nlsKey}；</li>
+     *   <li>能被自身文案印证的 {@code nlsKey}；</li>
      *   <li>角色词兜底 / {@code element}。</li>
      * </ol>
      *
@@ -1071,7 +1071,7 @@ public final class CodegenFieldPlanner {
      *   <li>邻近提示 {@code nameHint}；</li>
      *   <li>标题/正文类角色的整句 {@code name}（仅在邻近提示不可用时退到它；
      *       提示已提炼过语义，比原始整句短，故不该压过提示）；</li>
-     *   <li>有语义的 {@code nlsKey}；</li>
+     *   <li>能被自身文案印证的 {@code nlsKey}；</li>
      *   <li>角色词兜底 / {@code element}。</li>
      * </ol>
      *
@@ -1448,6 +1448,10 @@ public final class CodegenFieldPlanner {
     /**
      * NLS key 是语言无关的稳定语义候选；可读文本/选择器拿不到更具体的 ASCII 语义时启用。
      * 中文环境只是常见场景之一。只过滤结构词与数字，不写死任何具体 key。
+     *
+     * <p>启用前还要求 key <b>自证</b>：它的 token 必须出现在元素自身文案里（见 {@link #isBorrowedNlsKey}）。
+     * key 只是词条 id，页面上借用别处词条的情况真实存在，按一个与文案无关的 id 命名会得到
+     * 牛头不对马嘴的业务名。
      */
     private static String semanticNlsKeyBase(CodegenEntry e) {
         String raw = e == null ? null : e.nlsKey;
@@ -1457,9 +1461,30 @@ public final class CodegenFieldPlanner {
             if (token.isEmpty() || token.matches("\\d+")) continue;
             if (!NLS_STRUCTURAL_TOKENS.contains(token)) tokens.add(token);
         }
-        if (tokens.isEmpty()) return "";
+        if (tokens.isEmpty() || isBorrowedNlsKey(e, tokens)) return "";
         String base = toIdentifier(String.join(" ", tokens));
         return base.length() <= MAX_NAME_IDENTIFIER ? base : "";
+    }
+
+    /**
+     * key 是否从别处「借」来的：{@code data-i18n} 只说明本元素用哪个词条，不保证词条描述本元素。
+     *
+     * <p>现场两例：{@code forgot_username_button} 的文案是 {@code Close}（弹窗里的关闭按钮复用了
+     * 「忘记用户名」的词条），{@code tab_hsbc_app} 的文案是一整句安全设备提示。按 key 命名分别会产出
+     * 与控件无关的 {@code forgotUsernameBtn}、与文案无关的 {@code tabHsbcAppLink}。
+     *
+     * <p>判据：元素自身文案（AX name，没有则邻近提示）的 ASCII token 与 key token 完全不相交。
+     * 文案里没有 ASCII token（纯中文/日文等）时<b>不作判定</b>——中文页面上 key 是唯一的 ASCII 语义来源，
+     * 用英文共享词硬门禁会让整站命名退化成 {@code element}。
+     */
+    private static boolean isBorrowedNlsKey(CodegenEntry e, List<String> keyTokens) {
+        List<String> own = wordTokens(e.name);
+        if (own.isEmpty()) own = wordTokens(e.getNameHint());
+        if (own.isEmpty()) return false;
+        for (String token : own) {
+            if (keyTokens.contains(token)) return false;
+        }
+        return true;
     }
 
     /**

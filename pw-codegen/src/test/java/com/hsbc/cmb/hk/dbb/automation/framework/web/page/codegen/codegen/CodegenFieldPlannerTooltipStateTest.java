@@ -238,15 +238,16 @@ public class CodegenFieldPlannerTooltipStateTest {
         Assert.assertEquals("newToOnlineBankingTitle", CodegenFieldPlanner.baseFieldName(e, false));
     }
 
-    /** DOM 结构型 selector 不是业务语义；有语义 NLS key 时应压过它。 */
+    /** DOM 结构型 selector 不是业务语义；key 的 token 与文案吻合时仍压过它。 */
     @Test
-    public void structuralCssSelectorYieldsToSemanticNlsKey() {
-        CodegenEntry e = new CodegenEntry("link|tab#0", "link",
+    public void structuralCssSelectorYieldsToCorroboratedNlsKey() {
+        String key = "mobile_security_key";
+        CodegenEntry e = new CodegenEntry("link|mobile#0", "link",
                 "Replace security device with Mobile Security Key", LocatorStrategy.ROLE_WITH_NAME, 530,
-                "role=link[name=Nls.t(\"tab_hsbc_app\")]",
-                "#namecheck-right-heading-1 a[class*=\"sub-title4\"]", "tab_hsbc_app", -1);
+                "role=link[name=Nls.t(\"" + key + "\")]",
+                "#namecheck-right-heading-1 a[class*=\"sub-title4\"]", key, -1);
 
-        Assert.assertEquals("tabHsbcAppLink", CodegenFieldPlanner.baseFieldName(e, false));
+        Assert.assertEquals("mobileSecurityKeyLink", CodegenFieldPlanner.baseFieldName(e, false));
     }
 
     /** 通道词 + 控件词是弱 id；有语义的邻近提示应压过它。 */

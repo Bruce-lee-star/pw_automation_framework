@@ -20,12 +20,27 @@ public class CodegenFieldPlannerLogonPageTest {
         Assert.assertEquals("logoHeader", CodegenFieldPlanner.baseFieldName(e, false));
     }
 
+    /**
+     * key 的 token（tab/hsbc/app）与元素文案毫无交集：它只是拿来定位的词条 id，
+     * 按它命名会得到与文案无关的 tabHsbcAppLink，故必须弃用。
+     */
     @Test
-    public void structuralSelectorYieldsToNlsKey() {
+    public void borrowedNlsKeyDoesNotNameTheField() {
         CodegenEntry e = entry("link", "Replace security device with Mobile Security Key",
                 LocatorStrategy.ROLE_WITH_NAME, "role=link[name=Nls.t(\"tab_hsbc_app\")]",
                 "#namecheck-right-heading-1 a[class*=\"sub-title4\"]", "tab_hsbc_app");
-        Assert.assertEquals("tabHsbcAppLink", CodegenFieldPlanner.baseFieldName(e, false));
+        Assert.assertEquals("element", CodegenFieldPlanner.baseFieldName(e, false));
+    }
+
+    /** 同一元素在真实抽取链路里带着文案提示：命名回到文案本身，进一步说明 key 不参与。 */
+    @Test
+    public void textHintNamesTheElementWithBorrowedKey() {
+        CodegenEntry e = entry("link", "Replace security device with Mobile Security Key",
+                LocatorStrategy.ROLE_WITH_NAME, "role=link[name=Nls.t(\"tab_hsbc_app\")]",
+                "#namecheck-right-heading-1 a[class*=\"sub-title4\"]", "tab_hsbc_app")
+                .withNameHint("Replace security device with Mobile Security");
+        Assert.assertEquals("replaceSecurityDeviceWithMobileSecurityLink",
+                CodegenFieldPlanner.baseFieldName(e, false));
     }
 
     @Test
