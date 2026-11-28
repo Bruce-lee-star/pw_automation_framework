@@ -21,6 +21,7 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -139,6 +140,8 @@ public class RouteMockModifyTest {
         verify(route).fulfill(captor.capture());
         assertEquals("真实响应必须被字段替换", (Object) "{\"code\":1,\"name\":\"real\"}", (Object) captor.getValue().body);
         assertEquals((long) 200L, (long) captor.getValue().status);
+        //  内容类型嗅探 + 字段替换共用同一次 body() 快照，不再重复发起协议调用。
+        verify(apiResponse, times(1)).body();
     }
 
     /**

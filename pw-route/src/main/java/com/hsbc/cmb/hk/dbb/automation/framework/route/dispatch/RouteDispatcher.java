@@ -534,9 +534,11 @@ public final class RouteDispatcher {
                                         + " full body in the matching CAPTURE block)", trace);
                         return;
                     }
-                    String contentType = resolveInterceptContentType(apiResponse.headers(), spec, apiResponse.body());
+                    //  body() 是协议调用：快照一次后同时供内容类型嗅探与字段替换使用，避免重复往返。
+                    byte[] rawBody = apiResponse.body();
+                    String contentType = resolveInterceptContentType(apiResponse.headers(), spec, rawBody);
                     MediaType mediaType = MediaType.parse(contentType);
-                    String body = new String(apiResponse.body(), mediaType.charset());
+                    String body = new String(rawBody, mediaType.charset());
                     FieldReplacer.ReplaceResult replaced = FieldReplacer.replace(mediaType, body, spec.mockReplacements(),
                             spec.conditionalReplacements());
                     logReplacementFailures(spec.pattern(), replaced.failures());
