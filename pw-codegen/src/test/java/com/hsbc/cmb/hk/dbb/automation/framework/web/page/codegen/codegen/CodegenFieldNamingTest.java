@@ -154,6 +154,16 @@ public class CodegenFieldNamingTest {
         Assert.assertEquals("tab", CodegenFieldPlanner.baseFieldName(entry("tab", "选项卡", "a", 0), true));
     }
 
+    /** 弹窗容器被拾取时要能看出它是弹框，而不是又一个同名文案。 */
+    @Test
+    public void dialogContainerGetsDialogSuffix() {
+        List<String> names = fieldNames(
+                entry("dialog", "Forgot username", "div", 0),
+                entry("alertdialog", "Session expired", "div", 1));
+
+        Assert.assertEquals(List.of("forgotUsernameDialog", "sessionExpiredDialog"), names);
+    }
+
     /** 短 token id 没有业务语义，不能压过角色兜底；有语义的 id 仍可命名。 */
     @Test
     public void weakIdIsJudgedBySemanticTokens() {

@@ -491,6 +491,36 @@ public class CodegenCdpNodeExtractorAxTest {
         assertEquals("Continue", deriveHint(facts, "{\"en\":{\"continue_button\":\"Continue\"}}"));
     }
 
+    /**
+     * 词条 key 尾部的部件词只存在于 key 里：{@code forgot_username_title} 的文案只有
+     * "Forgot username"，不补 title 就会与弹窗本体、与触发按钮共用 {@code forgotUsername} 基名。
+     */
+    @Test
+    public void nlsTitleKeyAddsPartWordToHint() throws Exception {
+        CodegenFacts facts = CodegenFacts.fromJson(json("""
+                {"self":{"role":"generic","name":"Forgot username","tag":"div",
+                         "cssSelector":"div.dialog__title",
+                         "attrs":{"data-i18n":"forgot_username_title"}},
+                 "ancestors":[]}
+                """));
+
+        assertEquals("Forgot username title", deriveHint(facts,
+                "{\"en\":{\"forgot_username_title\":\"Forgot username\"}}"));
+    }
+
+    /** key 尾部不是部件词（page / button）时不得凭空加 title：页标题、按钮保持原标题。 */
+    @Test
+    public void keyWithoutPartWordKeepsPlainHint() throws Exception {
+        CodegenFacts heading = CodegenFacts.fromJson(json("""
+                {"self":{"role":"heading","name":"Log on to Business Internet Banking","tag":"h1",
+                         "cssSelector":"h1.page-title","attrs":{"data-i18n":"title_username_page"}},
+                 "ancestors":[]}
+                """));
+
+        assertEquals("Log on to Business Internet Banking", deriveHint(heading,
+                "{\"en\":{\"title_username_page\":\"Log on to Business Internet Banking\"}}"));
+    }
+
     private static String deriveHint(CodegenFacts facts) throws Exception {
         return deriveHint(facts, null);
     }

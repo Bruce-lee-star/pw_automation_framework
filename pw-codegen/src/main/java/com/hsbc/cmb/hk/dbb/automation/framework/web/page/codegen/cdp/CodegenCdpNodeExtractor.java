@@ -524,11 +524,12 @@ public final class CodegenCdpNodeExtractor {
             if (isUsableHint(container)) {
                 String merged = mergeContainerContext(container, selfHint);
                 // 合并后超过 6 词会被规划侧整体丢弃（usableHintBase 的词数界线）：宁可保留控件文案本身。
+                merged = withPartWord(merged, facts.self);
                 if (semanticTokens(merged).size() <= 6) {
                     return nameHint(decorateHint(merged, facts), "container", kind);
                 }
             }
-            return nameHint(decorateHint(selfHint, facts), "self", kind);
+            return nameHint(decorateHint(withPartWord(selfHint, facts.self), facts), "self", kind);
         }
         String context = findContextHint(facts);
         if (isUsableHint(context)) return nameHint(decorateHint(context, facts), "context", kind);
@@ -541,6 +542,28 @@ public final class CodegenCdpNodeExtractor {
     private boolean isNlsSelfHint(CodegenFacts.Fact self, String selfHint) {
         String fromNls = nlsHint(attr(self, "data-i18n"), true);
         return fromNls != null && fromNls.equals(selfHint);
+    }
+
+    /** 词条 key 尾部的「部件词」：它说明这是弹窗/区块的哪一部分，而词条文案常常只有标题本身。 */
+    private static final Set<String> PART_WORDS = Set.of("title", "subtitle", "message");
+
+    /**
+     * 把词条 key 的部件词补进提示：{@code data-i18n="forgot_username_title"} 的文案是
+     * {@code Forgot username}，{@code title} 只存在于 key 里；不补就会得到与弹窗、与触发按钮同基名的
+     * {@code forgotUsername}，读产物的人分不清它是弹窗标题还是弹窗本身。
+     *
+     * <p>只在该元素确实用这个词条（文案与词条文案等价）、key 未被借用（见规划侧
+     * {@code semanticNlsKeyBase} 的自证规则）且文案里还没有该词时补；只影响命名提示，不参与定位。
+     */
+    private String withPartWord(String hint, CodegenFacts.Fact self) {
+        if (!isUsableHint(hint) || self == null || isLongSelfNls(self)) return hint;
+        String key = attr(self, "data-i18n");
+        if (key == null || key.isBlank() || !isNlsSelfHint(self, hint)) return hint;
+        List<String> tokens = semanticTokens(key);
+        if (tokens.isEmpty()) return hint;
+        String part = tokens.get(tokens.size() - 1);
+        if (!PART_WORDS.contains(part) || semanticTokens(hint).contains(part)) return hint;
+        return hint + ' ' + part;
     }
 
     /**

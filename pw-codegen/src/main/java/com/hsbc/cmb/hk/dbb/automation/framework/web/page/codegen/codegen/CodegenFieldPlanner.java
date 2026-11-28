@@ -1255,6 +1255,7 @@ public final class CodegenFieldPlanner {
      *   <li>{@code slider} / {@code scrollbar} / {@code progressbar} / {@code meter} / {@code separator} /
      *       {@code search} ⇒ 同名后缀（{@code Slider} / {@code Scrollbar} / {@code ProgressBar} /
      *       {@code Meter} / {@code Separator} / {@code Search}）</li>
+     *   <li>{@code dialog} / {@code alertdialog} ⇒ {@code Dialog}</li>
      * </ul>
      *
      * <p>角色<b>已知</b>（能映射到 Playwright {@code AriaRole}）却没有形态词的元素不加后缀：它们的字段名
@@ -1318,6 +1319,9 @@ public final class CodegenFieldPlanner {
                 return "Separator";
             case "search":
                 return "Search";
+            case "dialog":
+            case "alertdialog":
+                return "Dialog";
             default:
                 break;
         }
@@ -1387,7 +1391,8 @@ public final class CodegenFieldPlanner {
             Map.entry("ProgressBar", Set.of("progressbar", "progress")),
             Map.entry("Meter", Set.of("meter")),
             Map.entry("Separator", Set.of("separator")),
-            Map.entry("Search", Set.of("search")));
+            Map.entry("Search", Set.of("search")),
+            Map.entry("Dialog", Set.of("dialog")));
 
     static String withKindSuffix(String base, CodegenEntry e) {
         if (base == null || base.isEmpty()) return base;
@@ -1443,7 +1448,7 @@ public final class CodegenFieldPlanner {
             "input", "select", "textarea",
             "tab", "tablist", "tabpanel", "menuitem", "menuitemcheckbox", "menuitemradio",
             "option", "tree", "treeitem", "slider", "scrollbar", "progressbar", "meter",
-            "separator", "search"));
+            "separator", "search", "dialog", "alertdialog"));
 
     /**
      * 生成最终字段名（唯一化）。
