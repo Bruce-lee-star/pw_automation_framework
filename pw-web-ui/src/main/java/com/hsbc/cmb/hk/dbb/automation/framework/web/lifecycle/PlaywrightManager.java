@@ -426,7 +426,10 @@ public class PlaywrightManager {
         if (page != null && !page.isClosed()) {
             try {
                 logger.debug("Closing current page for in-place session switch");
-                page.close();
+                //  PageImpl.close() 走 NO_TIMEOUT（未决导航 / beforeunload 对话框会无限等），
+                //  与 PlaywrightContextManager 的 page 关闭一样由看门狗设限；超时即放弃等待，
+                //  本方法仍照常移除 PAGE_KEY（资源由 driver 进程树回收兜底）。
+                CloseGuard.runBounded("page-close:session-switch", page::close, CloseGuard.PAGE_CLOSE_LIMIT_MS);
             } catch (Exception e) {
                 logger.warn("Failed to close page on session switch: {}", e.getMessage());
             }

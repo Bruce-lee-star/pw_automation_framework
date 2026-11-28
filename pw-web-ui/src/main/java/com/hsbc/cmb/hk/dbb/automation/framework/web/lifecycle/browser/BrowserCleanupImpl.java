@@ -184,15 +184,24 @@ public final class BrowserCleanupImpl implements BrowserCleanup {
         }
         PlaywrightRuntime.instance().state.clearBrowsers();
 
-        // 关闭所有 Playwright 实例
-        PlaywrightRuntime.instance().state.allPlaywrights().forEach(playwright -> {
+        // 关闭所有 Playwright 实例。PlaywrightImpl.close() 内部 waitFor(driver, 30s)
+        // （1.62.0 源码），逐个裸调会串行吃掉 N×30s 并撞上 Surefire 宽限；与 browser/context
+        // 同口径由看门狗设限，且受同一份内部预算约束，超时记账后继续下一个。
+        for (Playwright playwright : new ArrayList<>(PlaywrightRuntime.instance().state.allPlaywrights())) {
+            if (!hasBudgetLeft(cleanupStartNanos, CLEANUP_INTERNAL_BUDGET_MS)) {
+                reportBudgetExhausted.run();
+                break;
+            }
             try {
-                playwright.close();
+                long playwrightLimitMs = Math.max(1, Math.min(CloseGuard.FORCE_REAP_LIMIT_MS,
+                        CLEANUP_INTERNAL_BUDGET_MS - TimeUnit.NANOSECONDS.toMillis(
+                                System.nanoTime() - cleanupStartNanos)));
+                CloseGuard.runBounded("playwright-close", () -> playwright.close(), playwrightLimitMs);
                 logger.debug("Playwright instance closed");
             } catch (Exception e) {
                 logger.warn("Error closing Playwright instance", e);
             }
-        });
+        }
         PlaywrightRuntime.instance().state.clearPlaywrights();
 
         // 统一清理所有 ThreadLocal（防止线程复用/线程池场景下的内存泄漏）

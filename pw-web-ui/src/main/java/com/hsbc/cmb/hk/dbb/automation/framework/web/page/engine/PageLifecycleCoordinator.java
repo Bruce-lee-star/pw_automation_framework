@@ -4,6 +4,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.config.FrameworkConfigManage
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.TimeoutException;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.codegen.spi.RoleCodegenBridgeRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.CloseGuard;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 import com.microsoft.playwright.Download;
 import com.microsoft.playwright.Page;
@@ -346,7 +347,9 @@ public final class PageLifecycleCoordinator {
                         b.markFrameworkClose(bp.page);
                     }
                 });
-                bp.page.close();
+                //  PageImpl.close() 无 timeout：未决导航 / beforeunload 对话框会无限等，
+                //  与 context / browser 关闭同口径由看门狗设限；超时后下方照常刷新 page 引用。
+                CloseGuard.runBounded("page-close:current", bp.page::close, CloseGuard.PAGE_CLOSE_LIMIT_MS);
             } else {
                 log.debug("Current page reference is null or already closed, skip close()");
             }
