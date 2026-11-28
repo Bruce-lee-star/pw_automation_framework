@@ -12,7 +12,7 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** 每轮成败分布（index Rerun rounds 柱状图）：精确历史优先 + 旧 JSON 回退口径。 */
+/** 每轮成败分布与 rerun 轮次明细：精确历史优先 + 旧 JSON 回退口径。 */
 class AttemptBucketsTest {
 
     @Test
@@ -219,6 +219,100 @@ class AttemptBucketsTest {
                 .containsEntry("failAxisPct", 14.3);
         assertThat(ReportView.attemptAxisTicks(21)).extracting("label")
                 .containsExactly("5", "10", "15", "20", "21");
+    }
+
+    @Test
+    @DisplayName("rerun 明细：只含 attempt>=2 的轮次，按轮次 → feature → case 聚合")
+    void rerunRoundsGroupFeaturesAndCases() {
+        TestOutcome login = featuredOutcome("auth-1", "Login", "Authentication", 2);
+        login.setAttemptHistory(List.of(rec(1, TestResult.FAILURE), rec(2, TestResult.SUCCESS)));
+        TestOutcome logout = featuredOutcome("auth-2", "Logout", "Authentication", 2);
+        logout.setAttemptHistory(List.of(rec(1, TestResult.FAILURE), rec(2, TestResult.FAILURE)));
+        TestOutcome pay = featuredOutcome("pay-1", "Pay", "Payment", 3);
+        pay.setAttemptHistory(List.of(
+                rec(1, TestResult.FAILURE), rec(2, TestResult.FAILURE), rec(3, TestResult.SUCCESS)));
+
+        List<Map<String, Object>> rounds = ReportView.rerunRounds(List.of(login, logout, pay));
+
+        // R1 是首跑，不算 rerun
+        assertThat(rounds).hasSize(2);
+        Map<String, Object> r2 = rounds.get(0);
+        assertThat(r2).containsEntry("round", 2).containsEntry("label", "R2")
+                .containsEntry("featureCount", 2)
+                .containsEntry("caseCount", 3)
+                .containsEntry("passCount", 1)
+                .containsEntry("failCount", 2);
+        // 同一 feature 的两个 case 聚在同一张卡片里
+        List<Map<String, Object>> r2Features = cast(r2.get("features"));
+        assertThat(r2Features).extracting(f -> f.get("feature"))
+                .containsExactly("Authentication.feature", "Payment.feature");
+        Map<String, Object> auth = r2Features.get(0);
+        assertThat(auth).containsEntry("caseCount", 2)
+                .containsEntry("passCount", 1)
+                .containsEntry("failCount", 1)
+                .containsEntry("link", "feature-authentication.html");
+        List<Map<String, Object>> authCases = cast(auth.get("cases"));
+        assertThat(authCases).extracting(c -> c.get("name")).containsExactly("Login", "Logout");
+        assertThat(authCases.get(0)).containsEntry("resultKey", "PASS")
+                .containsEntry("resultLabel", "Passed")
+                .containsEntry("pass", true)
+                .containsEntry("link", "auth-1/auth-1.html");
+        assertThat(authCases.get(1)).containsEntry("resultKey", "FAILURE").containsEntry("pass", false);
+
+        // R3 只有 Payment（前两轮失败的用例重跑到成功）
+        Map<String, Object> r3 = rounds.get(1);
+        assertThat(r3).containsEntry("round", 3)
+                .containsEntry("featureCount", 1)
+                .containsEntry("caseCount", 1)
+                .containsEntry("passCount", 1)
+                .containsEntry("failCount", 0);
+        assertThat(cast(cast(r3.get("features")).get(0).get("cases")))
+                .singleElement()
+                .satisfies(c -> assertThat(c).containsEntry("name", "Pay")
+                        .containsEntry("resultKey", "PASS"));
+    }
+
+    @Test
+    @DisplayName("rerun 明细：无重跑（或只有首跑记录）时为空，模板据此不出 Rerun tab")
+    void rerunRoundsEmptyWithoutRerun() {
+        TestOutcome o = outcome(1);
+        o.setAttemptHistory(List.of(rec(1, TestResult.SUCCESS)));
+
+        assertThat(ReportView.rerunRounds(List.of(o))).isEmpty();
+        assertThat(ReportView.rerunRounds(List.of())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("rerun 明细旧 JSON 回退：attempt=2 且无历史 → 只有 R2，末轮结果即当前结果")
+    void rerunRoundsLegacyFallback() {
+        TestOutcome o = featuredOutcome("legacy-1", "Legacy", "Authentication", 2);
+        o.setResult(TestResult.SUCCESS);
+
+        List<Map<String, Object>> rounds = ReportView.rerunRounds(List.of(o));
+
+        assertThat(rounds).singleElement().satisfies(r -> {
+            assertThat(r).containsEntry("round", 2)
+                    .containsEntry("caseCount", 1)
+                    .containsEntry("passCount", 1)
+                    .containsEntry("failCount", 0);
+            assertThat(cast(cast(r.get("features")).get(0).get("cases")))
+                    .singleElement()
+                    .satisfies(c -> assertThat(c).containsEntry("resultKey", "PASS"));
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> cast(Object raw) {
+        return (List<Map<String, Object>>) raw;
+    }
+
+    private static TestOutcome featuredOutcome(String id, String name, String story, int attempt) {
+        TestOutcome o = outcome(attempt);
+        o.setOutcomeId(id);
+        o.setName(name);
+        o.setUserStory(new com.hsbc.cmb.hk.dbb.automation.framework.report.model.UserStory(
+                story, story + ".feature", "features/" + story + ".feature"));
+        return o;
     }
 
     private static AttemptRecord timedRec(int attempt, String start, String end) {

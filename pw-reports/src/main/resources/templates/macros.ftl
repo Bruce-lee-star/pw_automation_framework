@@ -99,3 +99,48 @@
     <div class="timing-cell"><span class="k">Min / attempt</span><span class="v">${timings.min?html}</span></div>
   </div>
 </#macro>
+
+<#--
+  通用 Tab 切换（index 的 Overview/Rerun、rerun.ftl 的 R2…Rn 共用）。
+
+  只在带 data-tab-group 的容器内找「直接子元素」的 .tab-bar / .tab-pane，
+  因此嵌套两级 tab（外层 Overview/Rerun、内层 R2…Rn）互不干扰。
+  用页面内 <script> 而非内联 onclick：Jenkins 归档页会拦内联事件属性（2026-10-23 用户反馈），
+  但页面脚本本身可执行（per-case 底部 tab 同款做法）。
+-->
+<#macro tabScript>
+<script>
+(function () {
+    function directChildren(el, sel) {
+        var out = [];
+        for (var i = 0; i < el.children.length; i++) {
+            if (el.children[i].matches(sel)) { out.push(el.children[i]); }
+        }
+        return out;
+    }
+    function activate(group, key) {
+        directChildren(group, '.tab-bar').forEach(function (bar) {
+            directChildren(bar, '.tab-btn').forEach(function (btn) {
+                var on = btn.getAttribute('data-tab') === key;
+                btn.classList.toggle('is-active', on);
+                btn.setAttribute('aria-selected', on ? 'true' : 'false');
+            });
+        });
+        directChildren(group, '.tab-pane').forEach(function (pane) {
+            pane.classList.toggle('is-active', pane.getAttribute('data-tab') === key);
+        });
+    }
+    [].slice.call(document.querySelectorAll('[data-tab-group]')).forEach(function (group) {
+        var bar = directChildren(group, '.tab-bar')[0];
+        if (!bar) { return; }
+        var buttons = directChildren(bar, '.tab-btn');
+        buttons.forEach(function (btn) {
+            btn.setAttribute('aria-selected', btn.classList.contains('is-active') ? 'true' : 'false');
+            btn.addEventListener('click', function () {
+                activate(group, btn.getAttribute('data-tab'));
+            });
+        });
+    });
+})();
+</script>
+</#macro>

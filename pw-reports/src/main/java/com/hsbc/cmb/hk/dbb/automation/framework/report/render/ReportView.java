@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -214,7 +215,8 @@ public final class ReportView {
     }
 
     /**
-     * 每轮执行成败分布（index rerun 横向条形图数据源）。
+     * 每轮执行成败分布 —— rerun 轮次汇总数据源（{@link #rerunRounds(List)} 复用其中的
+     * 轮次总数、耗时与窗口，不再由模板直接画图）。
      *
      * <p>每个桶 = 一轮：{@code attempt/label/pass/fail/total/passPct/failPct}，百分比相对最高桶总人数
      * （供 CSS 条宽，横向条形图 100% = 最高轮 case 数）。优先用精确的 {@code attemptHistory}；旧 JSON 无历史时按 rerun 语义回退：
@@ -322,6 +324,109 @@ public final class ReportView {
             buckets.add(b);
         }
         return buckets;
+    }
+
+    /**
+     * Rerun 轮次明细（index 的 Rerun tab 与 feature 页共用）。
+     *
+     * <p>只收 {@code attempt >= 2} 的轮次：第 1 轮是首跑，不属于 rerun。每轮输出
+     * {@code round/label/featureCount/caseCount/passCount/failCount/durationText/windowText}
+     * 与 {@code features[]}；feature 卡片内是 {@code cases[]}（{@code name/resultKey/resultLabel/
+     * pass/link/durationText}）。feature 顺序 = 该轮首次出现顺序，同一 feature 的 case 聚在一张卡片里。</p>
+     *
+     * <p>口径与 {@link #attemptBuckets(List)} 严格一致：优先 {@code attemptHistory}；旧 JSON 无历史时
+     * 按 rerun 语义回退（前 attempt-1 轮失败、末轮为当前结果）。轮次耗时/窗口直接复用 bucket，
+     * 避免两处各算一套。</p>
+     */
+    public static List<Map<String, Object>> rerunRounds(List<TestOutcome> outcomes) {
+        List<TestOutcome> list = outcomes == null ? List.of() : outcomes;
+        Map<Integer, Map<String, Map<String, Object>>> byRound = new TreeMap<>();
+        for (TestOutcome o : list) {
+            if (o == null) {
+                continue;
+            }
+            List<AttemptRecord> history = o.getAttemptHistory();
+            if (history != null && !history.isEmpty()) {
+                for (AttemptRecord r : history) {
+                    if (r.getAttempt() < 2) {
+                        continue;
+                    }
+                    addRerunCase(byRound, r.getAttempt(), o, r.getResult(), r.getDuration());
+                }
+            } else {
+                int attempts = Math.max(1, o.getAttempt());
+                for (int round = 2; round <= attempts; round++) {
+                    boolean last = round == attempts;
+                    String result = last && o.getResult() != null ? o.getResult().name() : "FAILURE";
+                    addRerunCase(byRound, round, o, result, last ? o.getDuration() : 0L);
+                }
+            }
+        }
+        if (byRound.isEmpty()) {
+            return List.of();
+        }
+        Map<Integer, Map<String, Object>> stats = new LinkedHashMap<>();
+        for (Map<String, Object> b : attemptBuckets(list)) {
+            stats.put(((Number) b.get("attempt")).intValue(), b);
+        }
+        List<Map<String, Object>> rounds = new ArrayList<>();
+        for (Map.Entry<Integer, Map<String, Map<String, Object>>> e : byRound.entrySet()) {
+            Map<String, Object> bucket = stats.get(e.getKey());
+            List<Map<String, Object>> features = new ArrayList<>(e.getValue().values());
+            int pass = 0;
+            int fail = 0;
+            for (Map<String, Object> f : features) {
+                pass += ((Number) f.get("passCount")).intValue();
+                fail += ((Number) f.get("failCount")).intValue();
+            }
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("round", e.getKey());
+            m.put("label", "R" + e.getKey());
+            m.put("features", features);
+            m.put("featureCount", features.size());
+            m.put("caseCount", pass + fail);
+            m.put("passCount", pass);
+            m.put("failCount", fail);
+            m.put("durationText", bucket == null ? "—" : bucket.get("durationText"));
+            m.put("windowText", bucket == null ? "—" : bucket.get("windowText"));
+            rounds.add(m);
+        }
+        return rounds;
+    }
+
+    /** 往「轮次 → feature」聚合里追加一条 case 明细；feature 首次出现时建卡片。 */
+    @SuppressWarnings("unchecked")
+    private static void addRerunCase(Map<Integer, Map<String, Map<String, Object>>> byRound,
+                                     int round, TestOutcome o, String rawResult, long durationMs) {
+        String featureKey = SummaryHtmlRenderer.featureKey(o);
+        Map<String, Map<String, Object>> features = byRound.computeIfAbsent(round, k -> new LinkedHashMap<>());
+        Map<String, Object> f = features.get(featureKey);
+        if (f == null) {
+            f = new LinkedHashMap<>();
+            f.put("featureKey", featureKey);
+            f.put("feature", SummaryHtmlRenderer.featureDisplayName(o));
+            f.put("link", featureSlug(featureKey) + ".html");
+            f.put("cases", new ArrayList<Map<String, Object>>());
+            f.put("passCount", 0);
+            f.put("failCount", 0);
+            f.put("caseCount", 0);
+            features.put(featureKey, f);
+        }
+        String resultKey = normalizeResultKey(rawResult);
+        boolean pass = "PASS".equals(resultKey);
+        long ms = Math.max(0L, durationMs);
+        Map<String, Object> c = new LinkedHashMap<>();
+        c.put("name", o.getName());
+        c.put("resultKey", resultKey);
+        c.put("resultLabel", label(resultKey));
+        c.put("pass", pass);
+        c.put("link", o.getOutcomeId() + "/" + o.getOutcomeId() + ".html");
+        c.put("durationMs", ms);
+        c.put("durationText", SummaryHtmlRenderer.formatDuration(ms));
+        ((List<Map<String, Object>>) f.get("cases")).add(c);
+        f.put("passCount", ((Number) f.get("passCount")).intValue() + (pass ? 1 : 0));
+        f.put("failCount", ((Number) f.get("failCount")).intValue() + (pass ? 0 : 1));
+        f.put("caseCount", ((Number) f.get("caseCount")).intValue() + 1);
     }
 
     private static void mergeRoundWindow(OffsetDateTime[] starts, OffsetDateTime[] ends,

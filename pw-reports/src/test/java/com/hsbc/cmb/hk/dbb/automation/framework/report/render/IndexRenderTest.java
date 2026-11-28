@@ -40,14 +40,14 @@ class IndexRenderTest {
     }
 
     @Test
-    @DisplayName("rerun 后 index 顶栏 Started 取首轮首次开始；轮次改由横向条形图承载（2026-11-21）")
-    void rerunWindowIsLabelledInTopbar() throws Exception {
+    @DisplayName("rerun 明细收进独立 Rerun tab：按轮次展示被重跑的 feature 与 case（2026-11-28）")
+    void rerunDetailLivesInItsOwnTab() throws Exception {
         TestOutcome o = OutcomeFixtures.full();
         o.setFirstStartTime("2026-11-11T10:00:00+08:00"); // 首轮开始
         o.setStartTime("2026-11-11T10:30:00+08:00");      // 重跑时刻（已被覆盖）
         o.setEndTime("2026-11-11T10:35:00+08:00");
         o.setAttempt(2);
-        // 显式构造两轮：R1 成功、R2 失败，确保横向条形图同时出现 green pass / red fail 段。
+        // 显式构造两轮：R1 成功、R2 失败。
         AttemptRecord first = new AttemptRecord();
         first.setAttempt(1);
         first.setResult("SUCCESS");
@@ -68,28 +68,27 @@ class IndexRenderTest {
         assertThat(html)
                 .contains("Started " + started)
                 .contains("Ended " + ended)
-                // 轮次信息不再占顶栏，改由 Rerun rounds 横向条形图精确展示每轮成败
-                .doesNotContain("rerun ×1")
-                .contains("Rerun rounds")
-                .contains("stat-block rerun-block short-rounds") // 轮次少于 5：放大条宽/行高
-                .contains("attempt-chart")
-                .contains("attempt-rows")     // 固定高度滚动容器（极限轮次不撑爆页面）
-                .contains("attempt-track")    // 横向条形
-                .contains("attempt-seg pass") // 条内标成功数
-                .contains("attempt-seg fail") // 条内标失败数
-                .contains("attempt-window")   // 条下显示该轮 start → end
-                .contains("attempt-axis-row") // 横轴固定在滚动区下方，代表 case 个数
-                .contains("attempt-axis-tick")
-                .contains("total / cases")    // 右列主显示该轮 case 执行总时长，不是 avg / 墙钟
-                .contains("<b>3s</b>")        // R1 sum
-                .contains("<b>2s</b>")        // R2 sum
-                .contains("R1")
-                .contains("R2");
+                // 轮次信息不再占顶栏，也不再挤占 Statistics 图表区
+                .doesNotContain("rerun ×")
+                .doesNotContain("attempt-chart")
+                .contains("class=\"report-tabs\"")
+                .contains("data-tab=\"stats\"")
+                .contains("data-tab=\"rerun\"")
+                // 轮次 tab：R1 是首跑不算 rerun，只出 R2
+                .contains("data-tab=\"2\"")
+                .contains(">R2</button>")
+                .doesNotContain("data-tab=\"1\"")
+                // 该轮重跑了哪个 feature、哪个 case、成功还是失败
+                .contains("class=\"rerun-card\"")
+                .contains("Authentication.feature")
+                .contains("User logs in with valid credentials")
+                .contains("1 case(s)")
+                .contains("badge b-FAILURE");
     }
 
     @Test
-    @DisplayName("100 轮 rerun 渲染 100 行横向条形，保留滚动容器与轮数提示")
-    void manyRerunRoundsStayScrollable() throws Exception {
+    @DisplayName("100 轮 rerun 生成 99 个轮次 tab（R2…R100），每轮一张 feature 卡片")
+    void manyRerunRoundsStayTabbable() throws Exception {
         TestOutcome o = OutcomeFixtures.full();
         o.setAttempt(100);
         List<AttemptRecord> history = new ArrayList<>();
@@ -104,24 +103,26 @@ class IndexRenderTest {
 
         String html = AggregateBuilder.renderIndexToString(List.of(o));
 
-        assertThat(countOccurrences(html, "class=\"attempt-row\"")).isEqualTo(100);
+        // R2…R100：100 轮里首轮不是 rerun
+        assertThat(countOccurrences(html, "class=\"rerun-card\"")).isEqualTo(99);
+        assertThat(countOccurrences(html, "class=\"rerun-case ")).isEqualTo(99);
         assertThat(html)
-                .contains("class=\"attempt-rows\"")
-                .contains("100 rounds")
-                .contains("R1")
-                .contains("R100");
+                .contains("data-tab=\"100\"")
+                .contains(">R100</button>")
+                .contains("Round 100");
     }
 
     @Test
-    @DisplayName("无 rerun 时不渲染 Rerun rounds 横向条形图（stats-grid 退回三列）")
-    void noRerunBarChartWhenNoRerun() throws Exception {
+    @DisplayName("无 rerun 时不渲染 Rerun tab（统计区保持单块布局）")
+    void noRerunTabWhenNoRerun() throws Exception {
         TestOutcome o = OutcomeFixtures.full(); // 默认 attempt=1，无重跑
         String html = AggregateBuilder.renderIndexToString(List.of(o));
 
         assertThat(html)
-                .doesNotContain("Rerun rounds")
+                .doesNotContain("data-tab=\"rerun\"")
+                .doesNotContain("class=\"tab-bar\"")
+                .doesNotContain("rerun-card")
                 .doesNotContain("attempt-chart")
-                .doesNotContain("rerun-block")
                 // 三块统计仍在
                 .contains("Automated vs Manual")
                 .contains("Result distribution")
@@ -178,7 +179,10 @@ class IndexRenderTest {
         assertThat(html)
                 .contains("Generated at ")
                 .contains("Started ")
-                .contains(" · Ended ");
+                .contains("Ended ")
+                //  Started / Ended 分两行，不能再用单行中点连接
+                .doesNotContain(" · Ended ");
+        assertThat(html.indexOf("Started ")).isLessThan(html.indexOf("Ended "));
         //  2026-10-22 用户要求"放在最右边"：右侧承载时间栈，左侧留空占位
         assertThat(html).contains("<div class=\"topbar-side\"></div>");
         assertThat(html).doesNotContain("<div class=\"topbar-side is-right\"></div>");

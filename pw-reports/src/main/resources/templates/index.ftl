@@ -5,8 +5,9 @@
 
   信息架构（本次调整）：
     · 顶部 KPI：一眼结论；
-    · Statistics 单个模块：自动化构成 / 结果分布 / 耗时分布（三图并列，不再分散成多张卡）；
-    · Environment：运行环境；
+    · Statistics 卡：Environment 横带 + Overview / Rerun 两个 tab
+      （Overview = 自动化构成 / 结果分布 / 耗时分布 + 执行耗时汇总；
+       Rerun = 按轮次切换的 feature→case 重跑明细，模板见 rerun.ftl，2026-11-28 用户要求）；
     · Feature overview：Feature → Scenario 下钻；
     · All scenarios：可筛选/排序的明细表。
 
@@ -15,6 +16,8 @@
     autoCount/manualCount/autoPct/manualPct/passPct/failPct/errorPct/pendingPct/skippedPct/issuePct、
     mixSegments/resultSegments（环形图分段：key/color/value）、
     durationBuckets（耗时直方图：label/count/pct）、
+    rerunRounds（rerun 轮次明细：round/label/featureCount/caseCount/passCount/failCount/
+                 durationText/windowText + features[]，features[] 内含 cases[]）、
     env（运行环境行 k/v，空值渲染为 —）、browsers（可为空）、
     groups（feature 分组：featureKey=storyName 稳定键、feature=含 .feature 的展示名，
             含 scenarioCount/autoCount/manualCount/passCount/
@@ -22,6 +25,7 @@
     totalDurationText、tags、projectName、reportVersion。
 -->
 <#import "macros.ftl" as m/>
+<#import "rerun.ftl" as rerun/>
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -45,8 +49,10 @@
     <div class="topbar-stack">
       <span class="topbar-ver">Generated at ${run.generatedAt?html}</span>
       <#-- Started 取「首次开始」（rerun 后仍是首轮）。轮次信息不再放顶栏（占空间），
-           改由下方 Rerun rounds 柱状图承载（2026-11-20 用户要求）。 -->
-      <span class="topbar-ver">Started ${run.startedAt?html} · Ended ${run.endedAt?html}</span>
+           改由下方 Statistics 卡的 Rerun tab 承载（2026-11-20 起不再占顶栏，2026-11-28 收进独立 tab）。
+           Started / Ended 分两行：单行时间过长会挤压右侧顶栏（2026-11-28 用户要求）。 -->
+      <span class="topbar-ver">Started ${run.startedAt?html}</span>
+      <span class="topbar-ver">Ended ${run.endedAt?html}</span>
       <#-- CI / 构建链接：仅 Jenkins / GitLab CI 运行（存在 BUILD_URL 或 JOB_NAME+BUILD_NUMBER）时渲染。
            企业级状态条风格 pill；有构建 URL 才包 <a>（target=_blank + rel=noopener 防反向标签页劫持）。 -->
       <#if ci?? && ci.present>
@@ -93,7 +99,7 @@
     </div>
   </div>
 
-  <!-- 统计信息：构成 / 结果 / 耗时，合并为一个模块 -->
+  <!-- 统计信息：Environment 横带 + Overview / Rerun 两个 tab -->
   <div class="card">
     <h3><span class="icon"></span>Statistics<span class="aside">composition · results · execution time</span></h3>
     <#-- 2026-11-22：Environment 移到 Statistics 卡第一行（图表之前），环境信息一眼可见。 -->
@@ -120,109 +126,74 @@
         </#if>
       </div>
     </div>
-    <div class="stats-grid">
-      <div class="stat-block composition-block">
-        <div class="stat-title">Automated vs Manual</div>
-        <#-- 与右侧 Result distribution 用同一套排版（dist-list 行 + stack-bar 进度条），
-             两块才能行对齐、都有进度条（2026-10-22 用户要求）。 -->
-        <div class="donut-box">
-          <@m.donut mixSegments count "${autoPct}%" "automated"/>
-          <ul class="dist-list">
-            <li><span class="dot" style="background:#3b82f6"></span>Automated<span class="n">${autoCount}</span><span class="pct2">${autoPct}%</span></li>
-            <li><span class="dot" style="background:#0d9488"></span>Manual<span class="n">${manualCount}</span><span class="pct2">${manualPct}%</span></li>
-          </ul>
+    <#-- 2026-11-28 用户要求：Rerun 不再挤在 Statistics 里，单独一个 tab，内容由 rerun.ftl 承载。
+         无重跑时不显示 tab 栏，统计区仍是原来的单块布局（不出现只有一个 tab 的空壳）。
+         外层 tab 与 rerun.ftl 的 R2…Rn 是嵌套关系，共用 macros.ftl#tabScript 的切换逻辑。 -->
+    <div class="report-tabs" data-tab-group>
+      <#if rerunRounds?has_content>
+        <div class="tab-bar" role="tablist" aria-label="Statistics sections">
+          <button type="button" class="tab-btn is-active" role="tab" data-tab="stats" aria-selected="true">Overview</button>
+          <button type="button" class="tab-btn" role="tab" data-tab="rerun" aria-selected="false">Rerun</button>
         </div>
-        <div class="stack-bar">
-          <#if count gt 0>
-            <i style="width:${autoPct}%;background:#3b82f6"></i>
-            <i style="width:${manualPct}%;background:#0d9488"></i>
-          </#if>
-        </div>
-      </div>
-      <div class="stat-block result-block">
-        <div class="stat-title">Result distribution</div>
-        <div class="donut-box">
-          <@m.donut resultSegments count "${passPct}%" "pass rate"/>
-          <ul class="dist-list">
-            <li><span class="dot" style="background:#16a34a"></span>Passed<span class="n">${passCount}</span><span class="pct2">${passPct}%</span></li>
-            <li><span class="dot" style="background:#dc2626"></span>Failed<span class="n">${failCount}</span><span class="pct2">${failPct}%</span></li>
-            <li><span class="dot" style="background:#ea580c"></span>Error<span class="n">${errorCount}</span><span class="pct2">${errorPct}%</span></li>
-            <li><span class="dot" style="background:#d97706"></span>Pending<span class="n">${pendingCount}</span><span class="pct2">${pendingPct}%</span></li>
-            <li><span class="dot" style="background:#94a3b8"></span>Skipped<span class="n">${skippedCount}</span><span class="pct2">${skippedPct}%</span></li>
-          </ul>
-        </div>
-        <div class="stack-bar">
-          <#if count gt 0>
-            <i style="width:${passPct}%;background:#16a34a"></i>
-            <i style="width:${failPct}%;background:#dc2626"></i>
-            <i style="width:${errorPct}%;background:#ea580c"></i>
-            <i style="width:${pendingPct}%;background:#d97706"></i>
-            <i style="width:${skippedPct}%;background:#94a3b8"></i>
-          </#if>
-        </div>
-      </div>
-      <div class="stat-block duration-block">
-        <div class="stat-title">Duration distribution</div>
-        <@m.histogram durationBuckets count/>
-      </div>
-      <#-- Rerun rounds：独占统计区第二行 9/12 宽，右侧 3/12 是 Execution timing。
-           横向条形图：一行=一轮；绿=pass、红=fail（与 Result distribution 同色），条内标数量；
-           条长严格按底部 case 数横轴缩放，18 pass + 3 fail 结束在 21 而不是铺满到 25。
-           条下方的 start → end 是该轮墙钟窗口，tooltip 里同时给出 wall / avg 供核对。
-           下方 Average/Max/Min 是「单次 attempt」口径。
-           行区固定高度 + overflow-y:auto：100/10000 轮时只滚动图表，不撑爆 Statistics。 -->
-      <#if hasRerun>
-      <div class="stat-block rerun-block<#if attemptBuckets?size lt 5> short-rounds</#if>">
-        <div class="stat-title">Rerun rounds</div>
-        <div class="attempt-chart">
-          <div class="attempt-head">
-            <span>Round</span><span>cases · max ${attemptMaxCases}</span><span>total / cases</span>
-          </div>
-          <div class="attempt-rows" role="list" aria-label="Rerun rounds by case result">
-            <#list attemptBuckets as b>
-              <div class="attempt-row" role="listitem"
-                   title="Round ${b.attempt}: ${b.total} cases · ${b.pass} passed / ${b.fail} failed · total exec ${b.durationText?html} · window ${b.startText?html} → ${b.endText?html} · wall ${b.wallText?html} (end-start) · avg ${b.avgText?html}/case">
-                <span class="attempt-label">R${b.attempt}</span>
-                <div class="attempt-mid">
-                  <div class="attempt-track">
-                    <#if b.pass gt 0>
-                      <span class="attempt-seg pass" style="width:${b.passAxisPct?c}%"><i>${b.pass}</i></span>
-                    </#if>
-                    <#if b.fail gt 0>
-                      <span class="attempt-seg fail" style="width:${b.failAxisPct?c}%"><i>${b.fail}</i></span>
-                    </#if>
-                    <#if b.total == 0>
-                      <span class="attempt-empty">0</span>
-                    </#if>
-                  </div>
-                  <div class="attempt-window">${b.windowText?html}</div>
-                </div>
-                <span class="attempt-total"><b>${b.durationText?replace(' ', '')?html}</b><small>${b.total} cases</small></span>
-              </div>
-            </#list>
-          </div>
-          <div class="attempt-axis-row" aria-hidden="true">
-            <span></span>
-            <div class="attempt-axis">
-              <#list attemptAxisTicks as t>
-                <span class="attempt-axis-tick" style="left:${t.pct?c}%">${t.label}</span>
-              </#list>
-            </div>
-            <span></span>
-          </div>
-        </div>
-        <div class="attempt-legend">
-          <span><i class="dot pass"></i>Passed</span>
-          <span><i class="dot fail"></i>Failed</span>
-          <span class="attempt-rounds">${attemptBuckets?size} rounds</span>
-        </div>
-      </div>
       </#if>
-      <#-- 2026-11-22：时间类指标放第二行右侧 3/12，紧跟 Rerun（同为执行时间口径） -->
-      <div class="stat-block timing-block">
-        <div class="stat-title">Execution timing</div>
-        <@m.timingSummary timings/>
+      <div class="tab-pane is-active" data-tab="stats">
+        <div class="stats-grid">
+          <div class="stat-block composition-block">
+            <div class="stat-title">Automated vs Manual</div>
+            <#-- 与右侧 Result distribution 用同一套排版（dist-list 行 + stack-bar 进度条），
+                 两块才能行对齐、都有进度条（2026-10-22 用户要求）。 -->
+            <div class="donut-box">
+              <@m.donut mixSegments count "${autoPct}%" "automated"/>
+              <ul class="dist-list">
+                <li><span class="dot" style="background:#3b82f6"></span>Automated<span class="n">${autoCount}</span><span class="pct2">${autoPct}%</span></li>
+                <li><span class="dot" style="background:#0d9488"></span>Manual<span class="n">${manualCount}</span><span class="pct2">${manualPct}%</span></li>
+              </ul>
+            </div>
+            <div class="stack-bar">
+              <#if count gt 0>
+                <i style="width:${autoPct}%;background:#3b82f6"></i>
+                <i style="width:${manualPct}%;background:#0d9488"></i>
+              </#if>
+            </div>
+          </div>
+          <div class="stat-block result-block">
+            <div class="stat-title">Result distribution</div>
+            <div class="donut-box">
+              <@m.donut resultSegments count "${passPct}%" "pass rate"/>
+              <ul class="dist-list">
+                <li><span class="dot" style="background:#16a34a"></span>Passed<span class="n">${passCount}</span><span class="pct2">${passPct}%</span></li>
+                <li><span class="dot" style="background:#dc2626"></span>Failed<span class="n">${failCount}</span><span class="pct2">${failPct}%</span></li>
+                <li><span class="dot" style="background:#ea580c"></span>Error<span class="n">${errorCount}</span><span class="pct2">${errorPct}%</span></li>
+                <li><span class="dot" style="background:#d97706"></span>Pending<span class="n">${pendingCount}</span><span class="pct2">${pendingPct}%</span></li>
+                <li><span class="dot" style="background:#94a3b8"></span>Skipped<span class="n">${skippedCount}</span><span class="pct2">${skippedPct}%</span></li>
+              </ul>
+            </div>
+            <div class="stack-bar">
+              <#if count gt 0>
+                <i style="width:${passPct}%;background:#16a34a"></i>
+                <i style="width:${failPct}%;background:#dc2626"></i>
+                <i style="width:${errorPct}%;background:#ea580c"></i>
+                <i style="width:${pendingPct}%;background:#d97706"></i>
+                <i style="width:${skippedPct}%;background:#94a3b8"></i>
+              </#if>
+            </div>
+          </div>
+          <div class="stat-block duration-block">
+            <div class="stat-title">Duration distribution</div>
+            <@m.histogram durationBuckets count/>
+          </div>
+          <#-- 2026-11-22：时间类指标放第二行整行（rerun 图表已移入 Rerun tab）。 -->
+          <div class="stat-block timing-block">
+            <div class="stat-title">Execution timing</div>
+            <@m.timingSummary timings/>
+          </div>
+        </div>
       </div>
+      <#if rerunRounds?has_content>
+        <div class="tab-pane" data-tab="rerun">
+          <@rerun.panel rerunRounds/>
+        </div>
+      </#if>
     </div>
   </div>
 
@@ -368,5 +339,6 @@
     apply();
 })();
 </script>
+<@m.tabScript/>
 </body>
 </html>

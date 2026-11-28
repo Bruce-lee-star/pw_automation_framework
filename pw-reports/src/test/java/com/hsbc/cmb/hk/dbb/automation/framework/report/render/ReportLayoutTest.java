@@ -231,7 +231,7 @@ class ReportLayoutTest {
                     .contains("Generated at ")
                     .contains("Started ");
         }
-        assertThat(index).contains(" · Ended ");
+        assertThat(index).contains("Ended ").doesNotContain(" · Ended ");
         assertThat(feature).contains("First round ended");   // feature 不含跨 feature 重跑间隔
         assertThat(perCase).contains(" · Ended ");
         //  per-case 的窗口来自用例自身时间（fixture：2026-10-15T10:15:30.123+08:00 → 报告时区人读格式）
@@ -255,8 +255,10 @@ class ReportLayoutTest {
 
         //  index：整个运行（最早开始 → 最晚结束）；时间按报告时区换算并带 (UTC±hh:mm) 后缀
         String index = AggregateBuilder.renderIndexToString(outcomes);
-        assertThat(index).contains("Started " + ts("2026-10-15T10:15:30.123+08:00")
-                + " · Ended " + ts("2026-10-15T11:05:00.000+08:00"));
+        assertThat(index)
+                .contains("Started " + ts("2026-10-15T10:15:30.123+08:00"))
+                .contains("Ended " + ts("2026-10-15T11:05:00.000+08:00"))
+                .doesNotContain(" · Ended ");
 
         //  feature 页：各自的窗口，不再与 index 相同（2026-10-22 用户核对发现两者一模一样）
         List<Path> pages = FeatureHtmlRenderer.writeFeatures(dir, outcomes);

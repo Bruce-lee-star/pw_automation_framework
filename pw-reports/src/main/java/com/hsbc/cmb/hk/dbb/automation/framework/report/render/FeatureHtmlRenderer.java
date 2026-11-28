@@ -66,19 +66,10 @@ public final class FeatureHtmlRenderer {
                 Map<String, Object> timings = SummaryHtmlRenderer.timings(featureList, true);
                 timings.put("clockLabel", "Active");
                 model.put("timings", timings);
-                //  Rerun rounds 必须按本 feature 重新分桶：indexModel 里继承来的是「整个运行」的桶，
-                //  若不覆盖，任意 feature 页都会显示全局轮次（2026-11-21 用户反馈）。
-                List<Map<String, Object>> attemptBuckets = ReportView.attemptBuckets(featureList);
-                model.put("attemptBuckets", attemptBuckets);
-                //  与首页同款 x 轴：默认 1–10，case 数更多时按 5 / 5 的倍数自适应。
-                int attemptMaxCases = attemptBuckets.stream()
-                        .mapToInt(b -> ((Number) b.get("total")).intValue()).max().orElse(0);
-                model.put("attemptMaxCases", attemptMaxCases);
-                model.put("attemptAxisMax", ReportView.attemptAxisMax(attemptMaxCases));
-                model.put("attemptAxisTicks", ReportView.attemptAxisTicks(attemptMaxCases));
-                model.put("hasRerun", featureList.stream()
-                        .anyMatch(o -> o.getAttempt() > 1
-                                || (o.getAttemptHistory() != null && o.getAttemptHistory().size() > 1)));
+                //  Rerun 明细必须按本 feature 重新聚合：indexModel 里继承来的是「整个运行」的轮次，
+                //  若不覆盖，任意 feature 页都会列出其它 feature 的重跑 case（2026-11-28 用户要求：
+                //  feature 页只看本 feature 在当前轮重跑了哪些 case、成功/失败）。
+                model.put("rerunRounds", ReportView.rerunRounds(featureList));
                 //  顶栏时间用【本 feature 首轮】窗口：Started = 首轮最早开始，Ended = 首轮最晚结束。
                 //  重跑只跑失败 case 且跨 feature 交错，若把重跑结束算进 Ended，会把其它 feature 的
                 //  执行/等待时间混进来（2026-11-21 用户反馈）。重跑明细仍看 Rerun rounds 图。

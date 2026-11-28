@@ -19,32 +19,38 @@ import static org.assertj.core.api.Assertions.assertThat;
 class FeatureRerunRenderTest {
 
     @Test
-    @DisplayName("feature 页显示本 feature 的横向 Rerun rounds，topbar 不再显示 rerun 文案")
-    void featureShowsLocalRerunChartAndCompactTopbar(@TempDir Path dir) throws Exception {
+    @DisplayName("feature 页 Rerun tab 只看本 feature 在各轮重跑的 case，topbar 不再显示 rerun 文案")
+    void featureShowsLocalRerunCardsAndCompactTopbar(@TempDir Path dir) throws Exception {
         List<Path> files = FeatureHtmlRenderer.writeFeatures(dir, List.of(
                 plainOutcome(), rerunOutcome()));
         assertThat(files).hasSize(1);
         String html = Files.readString(files.get(0), StandardCharsets.UTF_8);
 
         assertThat(html)
-                .contains("Rerun rounds")
-                .contains("stat-block rerun-block short-rounds")
-                .contains("attempt-rows")
-                .contains("attempt-seg pass")
-                .contains("attempt-seg fail")
-                .contains("attempt-window")
-                .contains("attempt-axis-row")
-                .contains("attempt-axis-tick")
-                .contains("total / cases")
-                .contains("<b>10s</b>") // R1：plain 5s + retryable 5s 的执行总时长
+                // 统计区拆成 Overview / Rerun，重跑明细按轮次 R2/R3 切换
+                .contains("data-tab=\"rerun\"")
+                .contains("data-tab=\"2\"")
+                .contains("data-tab=\"3\"")
+                .contains(">R2</button>")
+                .contains(">R3</button>")
+                // 原来的横向轮次图已被卡片取代
+                .doesNotContain("attempt-chart")
+                .doesNotContain("Rerun rounds")
+                // 每轮一张卡片（本 feature），卡片内是该轮重跑的那个 case
+                .contains("class=\"rerun-card\"")
+                .contains("1 case(s) rerun")
+                .contains("Retryable scenario")
+                .contains("badge b-FAILURE") // R2 仍失败
+                .contains("badge b-PASS")    // R3 通过
                 .contains("<h2 class=\"feature-title\">Authentication.feature</h2>")
-                .contains("R1")
-                .contains("R2")
-                .contains("R3")
                 .contains("class=\"badge b-rerun\"")
                 .contains("×3")
                 .contains("First round ended")
                 .contains(">Active<");
+
+        // R2 失败、R3 通过 → 两张卡片各一个 case
+        assertThat(countOccurrences(html, "class=\"rerun-card\"")).isEqualTo(2);
+        assertThat(countOccurrences(html, "class=\"rerun-case ")).isEqualTo(2);
 
         assertThat(html)
                 .doesNotContain("rerun ×")
@@ -61,16 +67,27 @@ class FeatureRerunRenderTest {
     }
 
     @Test
-    @DisplayName("feature 无 rerun 时不渲染 Rerun rounds 图块")
-    void noRerunNoChart(@TempDir Path dir) throws Exception {
+    @DisplayName("feature 无 rerun 时不渲染 Rerun tab")
+    void noRerunNoTab(@TempDir Path dir) throws Exception {
         List<Path> files = FeatureHtmlRenderer.writeFeatures(dir, List.of(OutcomeFixtures.full()));
         assertThat(files).hasSize(1);
         String html = Files.readString(files.get(0), StandardCharsets.UTF_8);
 
         assertThat(html)
-                .doesNotContain("Rerun rounds")
-                .doesNotContain("attempt-rows")
+                .doesNotContain("data-tab=\"rerun\"")
+                .doesNotContain("class=\"tab-bar\"")
+                .doesNotContain("rerun-card")
                 .doesNotContain("b-rerun");
+    }
+
+    private static int countOccurrences(String haystack, String needle) {
+        int n = 0;
+        int i = haystack.indexOf(needle);
+        while (i >= 0) {
+            n++;
+            i = haystack.indexOf(needle, i + needle.length());
+        }
+        return n;
     }
 
     private static TestOutcome plainOutcome() {

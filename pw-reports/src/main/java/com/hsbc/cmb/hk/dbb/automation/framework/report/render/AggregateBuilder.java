@@ -139,16 +139,10 @@ public final class AggregateBuilder {
                 "PENDING", "#d97706", pendingCount,
                 "SKIPPED", "#94a3b8", skippedCount));
         model.put("durationBuckets", ReportView.durationBuckets(outcomes));
-        List<Map<String, Object>> attemptBuckets = ReportView.attemptBuckets(outcomes);
-        model.put("attemptBuckets", attemptBuckets);
-        //  横轴刻度上限 = 各轮最大 case 数（通常首轮 = 全部用例）；axisMax 是 x 轴显示范围，
-        //  默认 1–10，超过 10 后按 5 / 5 的倍数自适应，与条形宽度共用同一比例。
-        int attemptMaxCases = attemptBuckets.stream()
-                .mapToInt(b -> ((Number) b.get("total")).intValue()).max().orElse(0);
-        model.put("attemptMaxCases", attemptMaxCases);
-        model.put("attemptAxisMax", ReportView.attemptAxisMax(attemptMaxCases));
-        model.put("attemptAxisTicks", ReportView.attemptAxisTicks(attemptMaxCases));
-        model.put("hasRerun", outcomes.stream().anyMatch(o -> o.getAttempt() > 1));
+        //  Rerun 明细（2026-11-28 用户要求）：只含 attempt>=2 的轮次，按「轮次 → feature → case」
+        //  聚合，供 Statistics 卡的 Rerun tab（rerun.ftl）按轮次切换展示；无重跑时为空列表，
+        //  模板据此不渲染 tab 栏。
+        model.put("rerunRounds", ReportView.rerunRounds(outcomes));
         model.put("env", ReportView.environment());
         model.put("browsers", ReportView.browsers());
         //  CI / 构建信息（顶栏构建链接）；本地运行无 Jenkins/GitLab 变量时 present=false，不渲染
