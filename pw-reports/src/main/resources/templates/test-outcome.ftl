@@ -449,8 +449,10 @@
     <div class="topbar-stack">
       <span class="topbar-ver">Generated at ${run.generatedAt?html}</span>
       <#-- Started / Ended = 本用例首次开始 → 最后一轮结束（含 rerun 之间的空档）。
-           轮次信息不再放顶栏（占空间），改由 index 的 Rerun rounds 柱状图承载（2026-11-20 用户要求）。 -->
-      <span class="topbar-ver">Started ${run.startedAt?html} · Ended ${run.endedAt?html}</span>
+           轮次信息不再放顶栏（占空间），改由 index 的 Rerun rounds 柱状图承载（2026-11-20 用户要求）。
+           2026-11-28 与 index 同步：Started / Ended 分两行，单行过长会挤压中间的标题列。 -->
+      <span class="topbar-ver">Started ${run.startedAt?html}</span>
+      <span class="topbar-ver">Ended ${run.endedAt?html}</span>
       <#-- CI / 构建链接：仅 Jenkins / GitLab CI 运行（存在 BUILD_URL 或 JOB_NAME+BUILD_NUMBER）时渲染。
            企业级状态条风格 pill；有构建 URL 才包 <a>（target=_blank + rel=noopener 防反向标签页劫持）。 -->
       <#if ci?? && ci.present>

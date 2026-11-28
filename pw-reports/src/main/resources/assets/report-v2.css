@@ -104,7 +104,8 @@ a { color:var(--primary); }
 /* ---------- 运行环境 ---------- */
 /* 环境横带（Statistics 卡内、图表下方全宽）：label 上 / value 下，与 timing-row 同一排版语言；
    项间用细分割线区分，避免挤在一行里读不出分组（2026-10-22 用户反馈四列并置"不协调"）。 */
-.env-band { margin:0 0 22px; padding:0 0 18px; border-bottom:1px solid var(--border); }
+/* 环境横带：与下方图表之间只留一个栅格间距（原 18+22=40px 底部空白过宽，2026-11-28 用户反馈）。 */
+.env-band { margin:0 0 12px; padding:0 0 10px; border-bottom:1px solid var(--border); }
 /* auto-fit：环境项与 Browsers 共用一行按需铺开（6 项在 1440 宽下正好一行）；
    minmax(160px,1fr) 保证窄屏自动换到 2 列，不会挤压换行。 */
 .env-items { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:14px 20px; }

@@ -37,8 +37,10 @@
     <div class="topbar-stack">
       <span class="topbar-ver">Generated at ${run.generatedAt?html}</span>
       <#-- 与 index / per-case 同口径：Started = 本 feature 最早一轮开始，Ended = 最晚一轮结束。
-           rerun 信息不再占顶栏（与 2026-11-20 index 决策一致），改由下方 Statistics 卡的 Rerun tab 承载。 -->
-      <span class="topbar-ver">Started ${run.startedAt?html} · First round ended ${run.endedAt?html}</span>
+           rerun 信息不再占顶栏（与 2026-11-20 index 决策一致），改由下方 Statistics 卡的 Rerun tab 承载。
+           2026-11-28 与 index 同步：Started / Ended 分两行，单行过长会挤压中间的标题列。 -->
+      <span class="topbar-ver">Started ${run.startedAt?html}</span>
+      <span class="topbar-ver">First round ended ${run.endedAt?html}</span>
       <#-- CI / 构建链接：仅 Jenkins / GitLab CI 运行（存在 BUILD_URL 或 JOB_NAME+BUILD_NUMBER）时渲染。
            企业级状态条风格 pill；有构建 URL 才包 <a>（target=_blank + rel=noopener 防反向标签页劫持）。 -->
       <#if ci?? && ci.present>

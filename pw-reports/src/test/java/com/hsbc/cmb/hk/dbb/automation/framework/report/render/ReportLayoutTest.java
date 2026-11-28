@@ -233,7 +233,11 @@ class ReportLayoutTest {
         }
         assertThat(index).contains("Ended ").doesNotContain(" · Ended ");
         assertThat(feature).contains("First round ended");   // feature 不含跨 feature 重跑间隔
-        assertThat(perCase).contains(" · Ended ");
+        //  per-case 与 index 一致：Started / Ended 各占一行（2026-11-28 用户要求）
+        assertThat(perCase)
+                .contains("topbar-ver\">Started ")
+                .contains("topbar-ver\">Ended ")
+                .doesNotContain(" · Ended ");
         //  per-case 的窗口来自用例自身时间（fixture：2026-10-15T10:15:30.123+08:00 → 报告时区人读格式）
         assertThat(perCase).contains("Started " + ts("2026-10-15T10:15:30.123+08:00"));
     }
@@ -269,15 +273,23 @@ class ReportLayoutTest {
         }
         assertThat(featurePages)
                 .as("Authentication feature 页应显示该 feature 自己的首轮窗口")
-                .anySatisfy(h -> assertThat(h).contains("Started " + ts("2026-10-15T10:15:30.123+08:00")
-                        + " · First round ended " + ts("2026-10-15T10:15:31.456+08:00")))
+                .anySatisfy(h -> assertThat(h)
+                        .contains("Started " + ts("2026-10-15T10:15:30.123+08:00"))
+                        .contains("First round ended " + ts("2026-10-15T10:15:31.456+08:00")))
                 .as("Checkout feature 页应显示该 feature 自己的首轮窗口")
-                .anySatisfy(h -> assertThat(h).contains("Started " + ts("2026-10-15T11:00:00.000+08:00")
-                        + " · First round ended " + ts("2026-10-15T11:05:00.000+08:00")));
+                .anySatisfy(h -> assertThat(h)
+                        .contains("Started " + ts("2026-10-15T11:00:00.000+08:00"))
+                        .contains("First round ended " + ts("2026-10-15T11:05:00.000+08:00")));
+        //  Started / Ended 分两行：各自独立的 topbar-ver，不再拼成一行（2026-11-28 用户要求）
+        assertThat(featurePages).allSatisfy(h -> assertThat(h)
+                .contains("topbar-ver\">Started ")
+                .contains("topbar-ver\">First round ended ")
+                .doesNotContain(" · First round ended "));
         //  两个 feature 页都不是 index 的全量窗口
         assertThat(featurePages)
-                .noneSatisfy(h -> assertThat(h).contains("Started " + ts("2026-10-15T10:15:30.123+08:00")
-                        + " · First round ended " + ts("2026-10-15T11:05:00.000+08:00")));
+                .noneSatisfy(h -> assertThat(h)
+                        .contains("Started " + ts("2026-10-15T10:15:30.123+08:00"))
+                        .contains("First round ended " + ts("2026-10-15T11:05:00.000+08:00")));
     }
 
     @Test
