@@ -86,7 +86,9 @@
 
   <!-- 统计信息：构成 / 结果 / 耗时，合并为一个模块；rerun 明细收进单独 tab -->
   <div class="card">
-    <h3><span class="icon"></span>Statistics<span class="aside">composition · results · execution time</span></h3>
+    <#-- 2026-11-28 与 index 同步：删除标题右上的 "composition · results · execution time"，
+         与下方三块图表标题重复，且卡片首行不是这三块。 -->
+    <h3><span class="icon"></span>Statistics</h3>
     <#-- 2026-11-28 与 index 同步：Rerun 从统计区拆出去，单独 tab，模板复用 rerun.ftl。
          rerunRounds 由 FeatureHtmlRenderer 按本 feature 重算，故卡片里只有本 feature；
          无重跑时不出 tab 栏，统计区保持单块布局。 -->

@@ -140,7 +140,9 @@ class IndexRenderTest {
                 .contains("Automated vs Manual")
                 .contains("Result distribution")
                 .contains("Duration distribution")
-                .contains("hist2-bar");
+                .contains("hist2-bar")
+                // 标题右上的 "composition · results · execution time" 与三块图表标题重复，已删除
+                .doesNotContain("composition · results · execution time");
         // 旧版“独立耗时卡 + flex 直方图”已移除
         assertThat(html).doesNotContain("class=\"hist\"").doesNotContain("hist-col");
     }

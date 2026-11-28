@@ -101,7 +101,10 @@
 
   <!-- 统计信息：Environment 横带 + Overview / Rerun 两个 tab -->
   <div class="card">
-    <h3><span class="icon"></span>Statistics<span class="aside">composition · results · execution time</span></h3>
+    <#-- 2026-11-28 用户反馈：标题右上的 "composition · results · execution time" 与下方三块
+         （Result distribution / Duration distribution / Execution timing）重复，且卡片首行是环境信息，
+         旁注挂在整卡标题上会误导；已删除。 -->
+    <h3><span class="icon"></span>Statistics</h3>
     <#-- 2026-11-22：Environment 移到 Statistics 卡第一行（图表之前），环境信息一眼可见。 -->
     <div class="env-band">
       <div class="env-items">
