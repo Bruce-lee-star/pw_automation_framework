@@ -7,7 +7,7 @@ import org.junit.Test;
  * 框架形态守卫（pw-codegen）：线程优先级只能由 {@code FrameworkThreads} 决定，
  * 当前时间只能由 {@code FrameworkClock} 读取。
  */
-public class ThreadPolicyShapeTest {
+public class FrameworkSourceShapeTest {
 
     /** 必有的源文件：证明扫描根指向本模块，避免守卫静默通过。 */
     private static final String SCAN_SENTINEL = "CodegenLauncher.java";
