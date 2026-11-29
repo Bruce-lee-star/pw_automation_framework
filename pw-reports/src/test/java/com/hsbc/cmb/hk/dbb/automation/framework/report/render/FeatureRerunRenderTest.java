@@ -51,6 +51,8 @@ class FeatureRerunRenderTest {
                 .contains("class=\"rr-rate is-fail\"")
                 .contains("Pass rate ")
                 .contains("Fail rate ")
+                //  率与数量之间必须有可见分隔，否则会贴成 "76.2%16 / 21 passed"
+                .contains("</b> · ")
                 .contains("class=\"rr-axis-scale\"")
                 .doesNotContain("rr-bar-pct")
                 .doesNotContain("rr-bar-rate")

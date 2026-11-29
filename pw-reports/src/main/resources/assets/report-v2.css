@@ -702,10 +702,12 @@ a.rr-bar:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
 .rr-bar-seg { display:block; height:100%; }
 .rr-bar-seg.is-pass { background:#22c55e; }
 .rr-bar-seg.is-fail { background:#ef4444; }
-/* 率的排版照邮件报告的 KPI：大字是率、小字是数量（Pass rate 76.2% / 16 / 21 passed）。 */
+/* 率的排版照邮件报告的 KPI：大字是率、小字是数量（Pass rate 76.2% · 16 / 21 passed）。
+   率与数量之间必须有可见分隔：只靠 margin 时 FreeMarker 输出的两个节点会贴成
+   "76.2%16 / 21 passed"（2026-11-29 用户反馈）。模板里已写入 " · "，这里只留 2px。 */
 .rr-bar-sub { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 14px;
               font-size:10.5px; color:var(--text-2); }
-.rr-rate b { margin-right:4px; font-size:11.5px; font-weight:700; }
+.rr-rate b { margin-right:2px; font-size:11.5px; font-weight:700; }
 .rr-rate.is-pass b { color:var(--success); }
 .rr-rate.is-fail b { color:var(--failure); }
 .rr-bar-dur { font-size:12px; font-weight:600; color:var(--text); }

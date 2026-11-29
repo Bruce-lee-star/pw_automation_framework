@@ -174,22 +174,48 @@ public final class ReportView {
     }
 
     /**
-     * Rerun 横轴刻度：{@code 0 / 中点 / 上限} 三个点，上限随数据动态变化
-     * （至少 10，否则取最大轮的 case 数）。
+     * Rerun 横轴刻度：{@code 0} 起步、按动态步长等距、末端严格落在上限
+     * （上限 = {@link #attemptAxisMax(int)}，至少 10，否则取最大轮的 case 数）。
      *
-     * <p>只给三个点而不是每 5 个一档：条本身已经带通过率与成败数，刻度只回答
-     * "这条有多长"；轮次一多，密集刻度会挤成一排读不清，反而干扰。</p>
+     * <p>刻度密度跟着轴长走：以前固定「0 / 中点 / 上限」三点，21 条 case 会被画成
+     * 0 / 10 / 21，一格跨 10 条，读不出 15 条落在哪（2026-11-29 用户反馈"以 10 为单位
+     * 跨有点大"）。现在按「约 4~5 格」反推步长，并只取 1/2/2.5/5×10^n 这类好读的整数；
+     * 步长下限 5，保证 10 这条最短的轴仍是熟悉的 0/5/10。</p>
+     *
+     * <p>末端固定写上限本身（而不是最后一个整步长）：最高一轮的条尾就落在最后一个刻度上，
+     * 条长与刻度不会各说各话。离上限不足半格的整步长会被丢掉，避免出现 "20 21" 这种
+     * 几乎贴在一起的标签。</p>
      */
     public static List<Map<String, Object>> attemptAxisTicks(int maxCases) {
         int axisMax = attemptAxisMax(maxCases);
+        int step = attemptAxisStep(axisMax);
         List<Map<String, Object>> ticks = new ArrayList<>();
         ticks.add(axisTick(0, axisMax));
-        int mid = axisMax / 2;
-        if (mid > 0) {
-            ticks.add(axisTick(mid, axisMax));
+        for (int v = step; v < axisMax - step / 2.0; v += step) {
+            ticks.add(axisTick(v, axisMax));
         }
         ticks.add(axisTick(axisMax, axisMax));
         return ticks;
+    }
+
+    /**
+     * 刻度步长：{@code axisMax / 5} 向上靠到最近的「好读整数」（1/2/2.5/5 × 10^n），
+     * 下限 5。21 → 5（0/5/10/15/21），51 → 10，120 → 25，1000 → 200。
+     */
+    private static int attemptAxisStep(int axisMax) {
+        double rough = axisMax / 5.0;
+        int magnitude = 1;
+        while (magnitude * 10 <= rough) {
+            magnitude *= 10;
+        }
+        int best = 10 * magnitude;
+        for (double factor : new double[]{1, 2, 2.5, 5, 10}) {
+            double candidate = factor * magnitude;
+            if (Math.abs(candidate - rough) < Math.abs(best - rough)) {
+                best = (int) candidate;
+            }
+        }
+        return Math.max(5, best);
     }
 
     private static Map<String, Object> axisTick(int value, int axisMax) {

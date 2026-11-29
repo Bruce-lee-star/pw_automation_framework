@@ -94,6 +94,8 @@ class IndexRenderTest {
                 .contains("class=\"rr-rate is-fail\"")
                 .contains("Pass rate ")
                 .contains("Fail rate ")
+                //  率与数量之间必须有可见分隔，否则会贴成 "76.2%16 / 21 passed"
+                .contains("</b> · ")
                 .doesNotContain("rr-bar-pct")
                 .contains("class=\"rr-axis-scale\"")
                 // 刻度用百分比落格（数量与具体格式由 ReportView.attemptAxisTicks 决定）

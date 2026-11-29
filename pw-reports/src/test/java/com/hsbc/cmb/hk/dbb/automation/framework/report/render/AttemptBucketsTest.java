@@ -189,18 +189,34 @@ class AttemptBucketsTest {
     }
 
     @Test
-    @DisplayName("Rerun 横轴上限跟着最长条走：刻度 0 / 中点 / 实际最大 case 数")
+    @DisplayName("Rerun 横轴上限跟着最长条走，刻度按动态步长铺满：0 / 5 / … / 实际上限")
     void attemptAxisScalesToBusiestRound() {
+        //  11 条：步长仍是下限 5，10 离上限不足半格 → 0 / 5 / 11
         assertThat(ReportView.attemptAxisMax(11)).isEqualTo(11);
         assertThat(ReportView.attemptAxisTicks(11)).extracting("label")
                 .containsExactly("0", "5", "11");
-
+        //  51 条：步长 10，最后一格离上限不足半格所以丢掉（51 直接落在末端刻度上）
         assertThat(ReportView.attemptAxisMax(51)).isEqualTo(51);
         assertThat(ReportView.attemptAxisTicks(51)).extracting("label")
-                .containsExactly("0", "25", "51");
+                .containsExactly("0", "10", "20", "30", "40", "51");
 
+        assertThat(ReportView.attemptAxisMax(120)).isEqualTo(120);
         assertThat(ReportView.attemptAxisTicks(120)).extracting("label")
-                .containsExactly("0", "60", "120");
+                .containsExactly("0", "25", "50", "75", "100", "120");
+    }
+
+    @Test
+    @DisplayName("21 条 case 的横轴不再按 10 一跳：0 / 5 / 10 / 15 / 21")
+    void axisTicksDensifyInsteadOfHalving() {
+        assertThat(ReportView.attemptAxisTicks(21)).extracting("label")
+                .containsExactly("0", "5", "10", "15", "21");
+        //  刻度位置仍是 value/上限 的百分比，末刻度必然落在 100%
+        assertThat(ReportView.attemptAxisTicks(21)).extracting("pct")
+                .containsExactly(0.0, 23.8, 47.6, 71.4, 100.0);
+        //  轴长越大步长越粗，但始终控制在 4~6 个刻度，不会排成一排
+        assertThat(ReportView.attemptAxisTicks(1000)).hasSize(6);
+        assertThat(ReportView.attemptAxisTicks(1000)).last()
+                .satisfies(t -> assertThat(t).containsEntry("label", "1000"));
     }
 
     @Test
@@ -214,7 +230,7 @@ class AttemptBucketsTest {
         List<Map<String, Object>> buckets = ReportView.attemptBuckets(outcomes);
 
         assertThat(ReportView.rerunAxisTicks(buckets)).extracting("label")
-                .containsExactly("0", "10", "21");
+                .containsExactly("0", "5", "10", "15", "21");
         // 没有轮次时不画轴（模板靠 ticks?has_content 判断）
         assertThat(ReportView.rerunAxisTicks(List.of())).isEmpty();
     }
@@ -260,7 +276,7 @@ class AttemptBucketsTest {
                 .doesNotContainKey("fillPct")
                 .doesNotContainKey("pctOutside");
         assertThat(ReportView.attemptAxisTicks(21)).extracting("label")
-                .containsExactly("0", "10", "21");
+                .containsExactly("0", "5", "10", "15", "21");
     }
 
     @Test

@@ -24,7 +24,7 @@
     overview[] = ReportView.attemptBuckets：{attempt,short,first,label,pass,fail,total,
                   passAxisPct,failAxisPct,axisMax,ratePct,failRatePct,windowText,durationText,...}
                  —— 含首跑 R1，与 rounds 同源同口径；条宽与横轴共用 axisMax。
-    ticks[]    = ReportView.rerunAxisTicks(rerunOverview)：{value,label,pct}，横轴刻度（0/中点/上限）。
+    ticks[]    = ReportView.rerunAxisTicks(rerunOverview)：{value,label,pct}，横轴刻度（0 … 上限，动态步长）。
 -->
 
 <#import "macros.ftl" as m/>
@@ -45,8 +45,8 @@
       <i class="rr-bar-seg is-fail" style="width:${o.failAxisPct}%" aria-hidden="true"></i>
     </span>
     <span class="rr-bar-sub">
-      <span class="rr-rate is-pass"><b>Pass rate ${o.ratePct}%</b>${o.pass} / ${o.total} passed</span>
-      <span class="rr-rate is-fail"><b>Fail rate ${o.failRatePct}%</b>${o.fail} failed</span>
+      <span class="rr-rate is-pass"><b>Pass rate ${o.ratePct}%</b> · ${o.pass} / ${o.total} passed</span>
+      <span class="rr-rate is-fail"><b>Fail rate ${o.failRatePct}%</b> · ${o.fail} failed</span>
     </span>
   </span>
   <span class="rr-bar-dur">${o.durationText?html}</span>
@@ -106,8 +106,10 @@
       </#list>
     </div>
     <#if ticks?has_content>
-      <#-- 横轴：刻度是 case 数（0 / 中点 / 上限），上限 = 最长那条条代表的 case 数，
-           随数据变化；位置用百分比落格，与上方条共用同一条网格列。 -->
+      <#-- 横轴：刻度是 case 数，上限 = 最长那条条代表的 case 数、末刻度就写这个上限；
+           中间按动态步长等距（21 条 → 0/5/10/15/21，不是 0/10/21），步长由
+           ReportView.attemptAxisTicks 按轴长算好，模板不做算术。
+           位置用百分比落格，与上方条共用同一条网格列。 -->
       <div class="rr-axis" aria-hidden="true">
         <span class="rr-axis-scale">
           <#list ticks as t><i style="left:${t.pct}%">${t.label}</i></#list>
