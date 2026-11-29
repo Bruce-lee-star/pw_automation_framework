@@ -4,6 +4,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.RoutePatterns;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dispatch.RouteDispatcher;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.RouteDsl;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.exec.RouteDelayScheduler;
+import com.hsbc.cmb.hk.dbb.automation.framework.testsupport.TestAwaits;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Frame;
 import com.microsoft.playwright.Request;
@@ -31,34 +32,21 @@ import static org.mockito.Mockito.when;
  * DELAY 真实时延契约（P1 修复回归）：
  * <ul>
  *   <li><b>修复断言①</b>：dispatch（事件线程）返回后，延迟窗口内 <b>绝不能发生</b> resume——
- *       历史缺陷是 delayedExecutor 调度后又立即同步 resume + 终结，delay 空操作；</li>
+ *       历史缺陷是 delayedExecutor 调度后又立即 resume + 终结，delay 空操作；</li>
  *   <li><b>修复断言②</b>：延迟窗口结束后 resume 必然发生，且真实时延 ≥ delay 值
  *       （允许调度余量，取 delay 的 5/6 作为下限）；</li>
  *   <li><b>对照 playwright-java-1.62.0</b> {@code Router.handle}：handler 返回 pending 后
  *       请求由驱动挂起，只能被异步终结——本测试断言的就是这条契约。</li>
  * </ul>
+ *
+ * <p><b>墙钟抖动治理（2026-11-29）</b>：本类曾用「固定 5s 窗口 + 轮询 drain」断言"到点必 resume"，
+ * 在全模块同一 JVM 重复跑时约 1/5 概率偶发失败（单独跑本类恒绿）。抓到现场后确认<b>不是 delay 语义回归</b>：
+ * {@code startedDelta=0, backlog=1, rejected=0}、{@code System.nanoTime()} 全程单调、队列里任务剩余延迟为负
+ * （已到期），而 {@code route-delay} 线程仍停在 {@code DelayedWorkQueue.take → awaitNanos} ——
+ * 即 <b>helper 线程唤醒被拖后</b>（实测常态 100ms 量级、极端数秒）。
+ * 现统一走 {@link TestAwaits}：等的是 resume <b>事件</b>，失败判定上限由该原语统一提供，语义断言一条未放宽。</p>
  */
 public class DelayAppliesWaitTest {
-
-    /**
-     * 「延迟到点后 resume 必然发生」这条契约的<b>失败判定上限</b>（毫秒），不是被测时延本身。
-     *
-     * <p><b>为什么不是固定 5s 窗口（2026-11-29 墙钟抖动治理）</b>：本类原先用 5s 固定窗口轮询 drain，
-     * 在全模块同一 JVM 重复跑时约 1/5 概率偶发失败（单独跑本类恒绿）。抓到现场后确认<b>不是 delay 语义回归</b>：
-     * <pre>
-     *   startedDelta=0, backlog=1, rejected=0, clock(backwardJumps=0), queue=&lt;1&gt;: -135ms
-     *   route-delay-1/TIMED_WAITING @ ScheduledThreadPoolExecutor$DelayedWorkQueue.take → awaitNanos
-     * </pre>
-     * 含义：任务已通过准入（未被软上限丢弃、{@code rejectedCount}=0）、在 JDK 队列里已到期
-     * （剩余延迟为负）、{@code System.nanoTime()} 全程单调，但调度线程（{@code NORM_PRIORITY-1} 的
-     * helper 线程）的 park 唤醒被拖后——窄窗口会把「helper 线程唤醒慢」误判成「delay 空操作/任务丢失」。
-     *
-     * <p>故改为<b>事件驱动</b>等待：等的是 resume/{@code startedCount} 这个<b>事件</b>，本常量只用于
-     * 判定「框架确实没做这件事」。语义断言一条未放宽——延迟窗口内不得 resume、真实时延 ≥ delay 的 5/6；
-     * 真正的 delay 空操作回归仍会在第一条断言被抓住。调度侧的准点性用
-     * {@link RouteDelayScheduler#maxStartLatenessNanos()} 观测（失败信息里已带出）。
-     */
-    private static final long DELIVERY_WAIT_MS = 30_000;
 
     private BrowserContext ctx;
     private RouteRuntime rt;
@@ -115,49 +103,32 @@ public class DelayAppliesWaitTest {
     }
 
     /**
-     * 事件驱动等待 resume：main 业务线程循环 drain（方案 B：协议动作在 main 串行执行），直到 resume 发生
-     * 或到达 {@link #DELIVERY_WAIT_MS}。
+     * 事件驱动等待 resume：main 业务线程循环 drain（方案 B：协议动作在 main 串行执行），直到 resume 发生。
      *
-     * <p>等待本身不断言——失败由调用方的语义断言给出，并带上 {@link #schedulerDiagnostics} 现场，
-     * 从而把「调度线程唤醒慢」与「任务被丢弃/从未调度」区分开。
+     * <p>等待上限由 {@link TestAwaits#FAILURE_DETECTOR_MS} 统一提供（只作失败判定，不是被测时延）；
+     * 超时由 {@link TestAwaits} 抛出带现场的断言（已等时长/轮次/nanoTime 单调性 + 调度池现场）。
+     *
+     * @param description 事件描述，需自带业务含义（它就是失败时的断言文案）
      */
-    private void awaitResume(AtomicLong resumeAtNanos, long startedBefore, ClockProbe probe)
+    private void awaitResume(String description, AtomicLong resumeAtNanos, long startedBefore)
             throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(DELIVERY_WAIT_MS);
-        while (resumeAtNanos.get() < 0 && System.nanoTime() < deadline) {
-            rt.drainMainThreadActions(); // main 业务线程 seam（方案 B：协议动作在 main 串行执行）
-            Thread.sleep(20);
-            probe.sample();
-        }
+        TestAwaits.event(description)
+                .pump(rt::drainMainThreadActions)
+                .diagnostics(() -> schedulerDiagnostics(startedBefore))
+                .until(() -> resumeAtNanos.get() >= 0L);
         rt.drainMainThreadActions();
-        probe.sample();
     }
 
-    /**
-     * 失败现场诊断：调度池积压/启动计数/拒绝计数 + 队列剩余延迟 + 调度线程栈 + 单调时钟跳变样本。
-     */
-    private static String schedulerDiagnostics(long startedBefore, ClockProbe probe) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("startedDelta=").append(RouteDelayScheduler.startedCount() - startedBefore)
-                .append(", backlog=").append(RouteDelayScheduler.backlog())
-                .append(", started=").append(RouteDelayScheduler.startedCount())
-                .append(", rejected=").append(RouteDelayScheduler.rejectedCount())
-                .append(", maxStartLatenessMs=")
-                .append(TimeUnit.NANOSECONDS.toMillis(RouteDelayScheduler.maxStartLatenessNanos()))
-                .append(", ").append(probe.report())
-                .append(", queue=").append(schedulerQueueSnapshot())
-                .append(", threads=[");
-        Thread.getAllStackTraces().forEach((thread, stack) -> {
-            if (thread.getName().startsWith(RouteDelayScheduler.THREAD_NAME_PREFIX)) {
-                sb.append(thread.getName()).append('/').append(thread.getState()).append('@');
-                int frames = Math.min(6, stack.length);
-                for (int i = 0; i < frames; i++) {
-                    sb.append(stack[i]).append(i + 1 < frames ? " | " : "");
-                }
-                sb.append("; ");
-            }
-        });
-        return sb.append(']').toString();
+    /** 失败现场：调度池计数 + 队列剩余延迟 + 调度线程栈（区分"没入队/没被取出/被占死"）。 */
+    private static String schedulerDiagnostics(long startedBefore) {
+        return "startedDelta=" + (RouteDelayScheduler.startedCount() - startedBefore)
+                + ", backlog=" + RouteDelayScheduler.backlog()
+                + ", started=" + RouteDelayScheduler.startedCount()
+                + ", rejected=" + RouteDelayScheduler.rejectedCount()
+                + ", maxStartLatenessMs="
+                + TimeUnit.NANOSECONDS.toMillis(RouteDelayScheduler.maxStartLatenessNanos())
+                + ", queue=" + schedulerQueueSnapshot()
+                + ", threads=" + TestAwaits.threadStacks(RouteDelayScheduler.THREAD_NAME_PREFIX);
     }
 
     /**
@@ -185,32 +156,6 @@ public class DelayAppliesWaitTest {
         }
     }
 
-    /** 单调时钟探针：记录两次采样之间 {@code System.nanoTime()} 是否倒退及倒退幅度。 */
-    private static final class ClockProbe {
-
-        private final long startNs = System.nanoTime();
-        private long lastNs = startNs;
-        private int backwardJumps;
-        private long maxBackwardNanos;
-
-        void sample() {
-            long now = System.nanoTime();
-            long step = now - lastNs;
-            if (step < 0) {
-                backwardJumps++;
-                maxBackwardNanos = Math.max(maxBackwardNanos, -step);
-            }
-            lastNs = now;
-        }
-
-        String report() {
-            return "clock(backwardJumps=" + backwardJumps
-                    + ", maxBackwardMs=" + TimeUnit.NANOSECONDS.toMillis(maxBackwardNanos)
-                    + ", monoElapsedMs=" + TimeUnit.NANOSECONDS.toMillis(lastNs - startNs)
-                    + ", lastNanoTime=" + lastNs + ")";
-        }
-    }
-
     @Test
     public void delayActuallyWaitsBeforeResume() throws Exception {
         long delayMs = 1000; // DSL 单位为秒：delay(1) = 1000ms
@@ -230,23 +175,18 @@ public class DelayAppliesWaitTest {
 
         long t0 = System.nanoTime();
         long startedBefore = RouteDelayScheduler.startedCount();
-        ClockProbe probe = new ClockProbe();
         handler.accept(route); // 事件线程：应返回 pending，不阻塞
 
         // 修复断言①：dispatch 返回后延迟窗口内绝不可 resume（历史缺陷=立即放行）
         Thread.sleep(120);
-        probe.sample();
         assertEquals("DELAY 期间请求被立即放行--delay 空操作（P1 缺陷未修复或回归）", -1L, resumeAtNanos.get());
 
         // 修复断言②：延迟窗口结束后 resume 必然发生，真实时延 ≥ delay 的 5/6
-        awaitResume(resumeAtNanos, startedBefore, probe);
+        awaitResume("延迟任务未执行（claim 被 sweep 兜底或异常，resume 从未发生）", resumeAtNanos, startedBefore);
         long elapsedMs = TimeUnit.NANOSECONDS.toMillis(resumeAtNanos.get() - t0);
-        assertTrue("延迟任务未执行（claim 被 sweep 兜底或异常，resume 从未发生）| "
-                        + schedulerDiagnostics(startedBefore, probe),
-                resumeAtNanos.get() > 0);
         assertTrue(
                 "真实时延不足: " + elapsedMs + "ms（要求 delay=" + delayMs + "ms）| "
-                        + schedulerDiagnostics(startedBefore, probe), elapsedMs >= delayMs * 5 / 6);
+                        + schedulerDiagnostics(startedBefore), elapsedMs >= delayMs * 5 / 6);
     }
 
     @Test
@@ -269,20 +209,16 @@ public class DelayAppliesWaitTest {
 
         long t0 = System.nanoTime();
         long startedBefore = RouteDelayScheduler.startedCount();
-        ClockProbe probe = new ClockProbe();
         handler.accept(route);
 
         Thread.sleep(100);
-        probe.sample();
         assertEquals("randomDelay 配置反转时仍立即放行--负延迟未被钳制", -1L, resumeAtNanos.get());
 
-        awaitResume(resumeAtNanos, startedBefore, probe);
+        awaitResume("randomDelay 任务未执行（resume 从未发生）", resumeAtNanos, startedBefore);
         long elapsedMs = TimeUnit.NANOSECONDS.toMillis(resumeAtNanos.get() - t0);
-        assertTrue("randomDelay 任务未执行 | " + schedulerDiagnostics(startedBefore, probe),
-                resumeAtNanos.get() > 0);
         // 钳制后 min=1000ms、max=1000ms → delay=1000ms；断言真实等待 ≥ 800ms（钳制语义生效，非负）
         assertTrue("randomDelay 反转区间钳制后时延仍不足: " + elapsedMs + "ms | "
-                + schedulerDiagnostics(startedBefore, probe), elapsedMs >= 800);
+                + schedulerDiagnostics(startedBefore), elapsedMs >= 800);
     }
 
     /**
@@ -315,23 +251,18 @@ public class DelayAppliesWaitTest {
 
             long t0 = System.nanoTime();
             long startedBefore = RouteDelayScheduler.startedCount();
-            ClockProbe probe = new ClockProbe();
             handler.accept(route);
 
             // 到点后（未 drain）：resume 不得由调度线程执行（入队模式 = 调度线程零协议调用）
             Thread.sleep(1_100);
-            probe.sample();
             assertEquals("main-queue 模式：未 drain 时调度线程不得执行 resume（协议调用只在 main）",
                     -1L, resumeAtNanos.get());
 
             // main drain → resume 在 main 串行执行（≥ delay 的 5/6，语义不变）
-            awaitResume(resumeAtNanos, startedBefore, probe);
-            assertTrue("main-queue 模式：drain 后 resume 必须发生 | "
-                            + schedulerDiagnostics(startedBefore, probe),
-                    resumeAtNanos.get() > 0);
+            awaitResume("main-queue 模式：drain 后 resume 必须发生", resumeAtNanos, startedBefore);
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(resumeAtNanos.get() - t0);
             assertTrue("main-queue 模式真实时延不足: " + elapsedMs + "ms（要求 delay=1000ms）| "
-                            + schedulerDiagnostics(startedBefore, probe),
+                            + schedulerDiagnostics(startedBefore),
                     elapsedMs >= 800);
         } finally {
             RouteDispatcher.setDelayDeliveryMainQueue(false);

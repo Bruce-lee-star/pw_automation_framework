@@ -42,4 +42,23 @@
             <scope>test</scope>
         </dependency>
     </dependencies>
+
+    <build>
+        <plugins>
+            <!-- 测试支持类（com.hsbc.cmb.hk.dbb.automation.framework.testsupport）以 test-jar 发布，
+                 供 pw-route 等下游模块的测试复用同一套等待/场景判定原语，避免各模块各写一份。 -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>test-jar</id>
+                        <goals>
+                            <goal>test-jar</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
 </project>
