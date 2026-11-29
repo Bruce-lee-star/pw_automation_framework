@@ -72,7 +72,10 @@ public final class FeatureHtmlRenderer {
                 //  feature 页只看本 feature 在当前轮重跑了哪些 case、成功/失败）。
                 model.put("rerunRounds", ReportView.rerunRounds(featureList));
                 //  跨轮总览同样换成本 feature 口径，否则柱状图/汇总表会显示整个运行的数字。
-                model.put("rerunOverview", ReportView.attemptBuckets(featureList));
+                List<Map<String, Object>> overview = ReportView.attemptBuckets(featureList);
+                model.put("rerunOverview", overview);
+                //  横轴刻度必须跟着这条柱状图的上限走，否则 feature 页会沿用 index 的刻度。
+                model.put("rerunAxisTicks", ReportView.rerunAxisTicks(overview));
                 //  顶栏时间用【本 feature 首轮】窗口：Started = 首轮最早开始，Ended = 首轮最晚结束。
                 //  重跑只跑失败 case 且跨 feature 交错，若把重跑结束算进 Ended，会把其它 feature 的
                 //  执行/等待时间混进来（2026-11-21 用户反馈）。重跑明细仍看 Rerun rounds 图。

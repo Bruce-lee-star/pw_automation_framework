@@ -44,6 +44,10 @@ class FeatureRerunRenderTest {
                 .contains("class=\"rr-bar-track\"")
                 .contains("class=\"rr-bar-seg is-pass\"")
                 .contains("class=\"rr-bar-seg is-fail\"")
+                //  通过率压在条上，横轴刻度跟着本 feature 最长条走（不用 index 的口径）
+                .contains("class=\"rr-bar-pct\"")
+                .contains("class=\"rr-axis-scale\"")
+                .doesNotContain("rr-bar-rate")
                 .contains("first run")
                 // 2. 轮次 tab：R2 / R3（首跑不是 rerun），点条同样能切到该轮
                 .contains("class=\"rr-page\"")
@@ -73,6 +77,9 @@ class FeatureRerunRenderTest {
 
         // 横条 3 根、轮次 tab 2 个（R2/R3）、feature 区块 2 个（每轮一个）
         assertThat(countOccurrences(html, "class=\"rr-bar-track\"")).isEqualTo(3);
+        // 横轴只有一根（跟着整张 Rounds 卡），刻度 0 / 中点 / 上限共 3 个
+        assertThat(countOccurrences(html, "class=\"rr-axis-scale\"")).isEqualTo(1);
+        assertThat(countOccurrences(html, "<i style=\"left:")).isEqualTo(3);
         assertThat(countOccurrences(html, "data-tab=\"rr-")).isEqualTo(2 * 2);
         // 用例行（带 is-collapsed 的也算），不能连滚动容器 .rr-cases-scroll 一起数
         assertThat(countOccurrences(html, "<tr class=\"rr-cases")).isEqualTo(2);

@@ -116,7 +116,7 @@
 
   <#if rerunRounds?has_content>
     <div class="tab-pane" data-tab="rerun">
-      <@rerun.panel rerunRounds rerunOverview/>
+      <@rerun.panel rerunRounds rerunOverview rerunAxisTicks/>
     </div>
   </#if>
 </div>

@@ -10,10 +10,10 @@
   本次全部替换；信息结构（横向柱 / 轮次 tab / feature → case 下钻）保持不变。
 
   页面结构（与 index.ftl 的 Overview 对应）：
-    1. Card "Rounds"          跨轮横向柱：一轮一行，条内 Passed/Failed，行内带通过率/耗时/起止时刻；
-                              非首跑行点击 = 切到该轮 tab；
+    1. Card "Rounds"          跨轮横向柱：一轮一行，条内 Passed/Failed + 通过率，行内带耗时/起止时刻；
+                              条下方是 case 数横轴（刻度随最长条动态变化）；非首跑行点击 = 切到该轮 tab；
     2. 轮次 tab               R2…Rn（首跑不属于 rerun，只有总览条里有 R1 基线）；
-    3. 轮内 KPI 卡            .kpis/.kpi，口径全部换成该轮；
+    3. 轮内 KPI 卡            .kpis/.kpi，口径全部换成该轮（耗时放在 Feature overview 副标题，不单开卡）；
     4. Card "Feature overview" 与 Overview 同一张 .tbl：feature 行可展开，展开行里是该 feature 的
                               case 表（attempt 时间线 / 本轮结论 / 耗时 / 打开），case 落该轮 per-case 页。
 
@@ -26,28 +26,35 @@
                   history[],stateKey,stateLabel}
     history[]  = {round,label,resultKey,pass,current}
     overview[] = ReportView.attemptBuckets：{attempt,short,first,label,pass,fail,total,
-                  passPct,failPct,ratePct,failRatePct,startText,endText,clockText,durationText,...}
-                 —— 含首跑 R1，与 rounds 同源同口径。
+                  passAxisPct,failAxisPct,axisMax,fillPct,pctOutside,ratePct,failRatePct,
+                  startText,endText,clockText,durationText,...}
+                 —— 含首跑 R1，与 rounds 同源同口径；条宽与横轴共用 axisMax。
+    ticks[]    = ReportView.rerunAxisTicks(rerunOverview)：{value,label,pct}，横轴刻度（0/中点/上限）。
 -->
 
 <#-- 横条的行内容。单独拆出来，是因为首跑行是 <div>（无 tab 可切）、重跑行是 <a>：
-     两种外壳共用同一份格子，避免两处各写一遍导致列宽/字段漂移。 -->
+     两种外壳共用同一份格子，避免两处各写一遍导致列宽/字段漂移。
+     条宽用 passAxisPct/failAxisPct（与底部横轴同分母），通过率标签贴在条尾
+     （用户 2026-11-29 要求"百分比显示在进度条上"）；条快铺满时 pctOutside=false，
+     标签翻到条内右侧，避免被 track 裁掉。 -->
 <#macro rrBarBody o>
   <span class="rr-bar-label">
     <b>${o.short}</b>
     <#if o.first><em class="rr-tag">first run</em></#if>
   </span>
-  <span class="rr-bar-track" aria-hidden="true">
-    <i class="rr-bar-seg is-pass" style="width:${o.passPct}%"></i>
-    <i class="rr-bar-seg is-fail" style="width:${o.failPct}%"></i>
+  <span class="rr-bar-track">
+    <i class="rr-bar-seg is-pass" style="width:${o.passAxisPct}%" aria-hidden="true"></i>
+    <i class="rr-bar-seg is-fail" style="width:${o.failAxisPct}%" aria-hidden="true"></i>
+    <b class="rr-bar-pct<#if !o.pctOutside> is-inside</#if>" style="--rr-fill:${o.fillPct}%">${o.ratePct}%</b>
   </span>
   <span class="rr-bar-nums" title="${o.failRatePct}% of this round failed"><b class="is-pass">${o.pass}</b><span class="sep">/</span><b class="is-fail">${o.fail}</b></span>
-  <span class="rr-bar-rate"><span class="rr-rate-bar"><i style="width:${o.ratePct}%"></i></span><b>${o.ratePct}%</b></span>
   <span class="rr-bar-dur">${o.durationText?html}</span>
   <span class="rr-bar-window">${o.clockText?html}</span>
 </#macro>
 
-<#-- 轮内 KPI：与 Overview 首屏同一套 .kpis/.kpi，只是数字换成该轮口径。 -->
+<#-- 轮内 KPI：与 Overview 首屏同一套 .kpis/.kpi，只是数字换成该轮口径。
+     不放 Duration：耗时是「这一轮何时跑、跑了多久」的上下文，写在下方 Feature overview
+     的副标题里（跨轮总览条的行内也各带一份），单开一张 30px 的卡只占位置。 -->
 <#macro rrRoundKpis r>
 <div class="kpis rr-kpis">
   <div class="kpi" style="--c:var(--primary)">
@@ -69,10 +76,6 @@
   <div class="kpi" style="--c:var(--success)">
     <div class="label">Pass rate</div><div class="num" style="color:var(--success)">${r.passPct}%</div>
     <div class="pct">${r.passCount} / ${r.caseCount}</div>
-  </div>
-  <div class="kpi" style="--c:var(--primary)">
-    <div class="label">Duration</div><div class="num rr-num-sm">${r.durationText?html}</div>
-    <div class="pct">${r.startClock?html} → ${r.endClock?html}</div>
   </div>
 </div>
 </#macro>
@@ -97,6 +100,7 @@
       <tr class="clickable rr-feat-row<#if f?is_first> is-open</#if>">
         <td class="link-cell">
           <button type="button" class="rr-expand" data-rr-feat="${key}"
+                  title="Show this feature's cases"
                   aria-expanded="<#if f?is_first>true<#else>false</#if>">
             <span class="rr-caret" aria-hidden="true"></span>${f.feature?html}
           </button>
@@ -154,7 +158,7 @@
 </table>
 </#macro>
 
-<#macro panel rounds overview scope="all">
+<#macro panel rounds overview ticks scope="all">
 <div class="rr-page" data-tab-group>
 
   <#-- 1. 跨轮总览（Card "Rounds"）。条与下面的轮次 pane 同属一个 tab 组：
@@ -177,6 +181,15 @@
         </#if>
       </#list>
     </div>
+    <#if ticks?has_content>
+      <#-- 横轴：刻度是 case 数（0 / 中点 / 上限），上限 = 最长那条条代表的 case 数，
+           随数据变化；位置用百分比落格，与上方条共用同一条网格列。 -->
+      <div class="rr-axis" aria-hidden="true">
+        <span class="rr-axis-scale">
+          <#list ticks as t><i style="left:${t.pct}%">${t.label}</i></#list>
+        </span>
+      </div>
+    </#if>
   </div>
 
   <#-- 2. 轮次 tab（R2…Rn） -->
@@ -194,7 +207,7 @@
          id="rr-round-${r.round}" role="tabpanel">
       <@rrRoundKpis r/>
       <div class="card">
-        <h3><span class="icon"></span>Feature overview<span class="aside">${r.caseCount} scenario<#if r.caseCount != 1>s</#if> · click a feature to see its cases</span></h3>
+        <h3><span class="icon"></span>Feature overview<span class="aside">${r.caseCount} scenario<#if r.caseCount != 1>s</#if> · Duration ${r.durationText?html} · ${r.startClock?html} → ${r.endClock?html}</span></h3>
         <@rrFeatureTable r/>
       </div>
     </div>

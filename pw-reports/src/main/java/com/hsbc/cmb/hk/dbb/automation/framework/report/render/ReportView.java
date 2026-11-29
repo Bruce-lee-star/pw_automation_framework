@@ -167,22 +167,6 @@ public final class ReportView {
     }
 
     /**
-     * Rerun 横向条形图的 case 数横轴步长。
-     *
-     * <p>默认 1–10 每格 1 个 case；超过 10 后按 5 个一组；超过 50 后按 5 的倍数放大步长
-     * （51–100 用 10，101–150 用 15，依此类推），保证刻度数量始终可读。</p>
-     */
-    public static int attemptAxisStep(int maxCases) {
-        if (maxCases <= 10) {
-            return 1;
-        }
-        if (maxCases <= 50) {
-            return 5;
-        }
-        return (int) (5L * (long) Math.ceil(maxCases / 50.0));
-    }
-
-    /**
      * Rerun 横轴上限：至少 10，否则取实际最大 case 数。
      * 不再向上取整到 5 的倍数，否则最高轮条长只到 21/25，视觉上会与 21 cases 的刻度错位。
      */
@@ -191,37 +175,56 @@ public final class ReportView {
     }
 
     /**
-     * Rerun 横轴刻度：{@code value/label/pct}，pct 是刻度在 track 内的百分比位置。
-     * 默认输出 1..10；case 数超过 10 后按 5 / 5 的倍数间隔输出，并在末尾补实际最大 case 数，
-     * 使最后一轮的条尾与横轴终点严格对齐。
+     * Rerun 横轴刻度：{@code 0 / 中点 / 上限} 三个点，上限随数据动态变化
+     * （至少 10，否则取最大轮的 case 数）。
+     *
+     * <p>只给三个点而不是每 5 个一档：条本身已经带通过率与成败数，刻度只回答
+     * "这条有多长"；轮次一多，密集刻度会挤成一排读不清，反而干扰。</p>
      */
     public static List<Map<String, Object>> attemptAxisTicks(int maxCases) {
         int axisMax = attemptAxisMax(maxCases);
-        int step = attemptAxisStep(maxCases);
         List<Map<String, Object>> ticks = new ArrayList<>();
-        for (int value = step; value < axisMax; value += step) {
-            Map<String, Object> t = new LinkedHashMap<>();
-            t.put("value", value);
-            t.put("label", String.valueOf(value));
-            t.put("pct", Math.round(value * 1000.0 / axisMax) / 10.0);
-            ticks.add(t);
+        ticks.add(axisTick(0, axisMax));
+        int mid = axisMax / 2;
+        if (mid > 0) {
+            ticks.add(axisTick(mid, axisMax));
         }
-        Map<String, Object> last = new LinkedHashMap<>();
-        last.put("value", axisMax);
-        last.put("label", String.valueOf(axisMax));
-        last.put("pct", 100.0);
-        ticks.add(last);
+        ticks.add(axisTick(axisMax, axisMax));
         return ticks;
+    }
+
+    private static Map<String, Object> axisTick(int value, int axisMax) {
+        Map<String, Object> t = new LinkedHashMap<>();
+        t.put("value", value);
+        t.put("label", String.valueOf(value));
+        t.put("pct", Math.round(value * 1000.0 / axisMax) / 10.0);
+        return t;
+    }
+
+    /**
+     * 横轴刻度（按 overview 桶自身的 {@code axisMax} 生成）。
+     *
+     * <p>刻度必须跟着条走：上限取自 {@link #attemptBuckets(List)} 写进桶里的 {@code axisMax}，
+     * 而条宽也由同一个值算出，两处只认一个数，模板里不再做任何算术。index 与 feature 两个
+     * 渲染入口都只调这一个方法，避免某一侧忘了换成本 feature 口径。</p>
+     */
+    public static List<Map<String, Object>> rerunAxisTicks(List<Map<String, Object>> buckets) {
+        if (buckets == null || buckets.isEmpty()) {
+            return List.of();
+        }
+        Object axisMax = buckets.get(0).get("axisMax");
+        return attemptAxisTicks(axisMax instanceof Number n ? n.intValue() : 0);
     }
 
     /**
      * 每轮执行成败分布 —— rerun 轮次汇总数据源（{@link #rerunRounds(List)} 复用其中的
      * 轮次总数、耗时与窗口，不再由模板直接画图）。
      *
-     * <p>每个桶 = 一轮：{@code attempt/short/first/label/pass/fail/total/passPct/failPct/ratePct/
-     * failRatePct}，其中 {@code passPct/failPct} 相对最高桶总人数（供 CSS 条宽，横向条形图
-     * 100% = 最高轮 case 数），{@code ratePct/failRatePct} 才是本轮真实通过率/失败率；
-     * 时间侧同时给 {@code startText/endText/windowText}（含日期，tooltip 用）与
+     * <p>每个桶 = 一轮：{@code attempt/short/first/label/pass/fail/total/passAxisPct/failAxisPct/
+     * axisMax/fillPct/pctOutside/ratePct/failRatePct}，其中 {@code passAxisPct/failAxisPct} 与
+     * {@code axisMax} 共用同一分母（横轴 = max(10, 最长一轮的 case 数)），条宽与刻度因此天然对齐；
+     * {@code ratePct/failRatePct} 才是本轮真实通过率/失败率。时间侧同时给
+     * {@code startText/endText/windowText}（含日期，tooltip 用）与
      * {@code startClock/endClock/clockText}（只到时分秒，横向条行内用）。优先用精确的
      * {@code attemptHistory}；旧 JSON 无历史时按 rerun 语义回退：前 attempt-1 轮为 FAILURE
      * （Failsafe 只重跑失败用例），最后一轮为当前 result。</p>
@@ -303,16 +306,21 @@ public final class ReportView {
             // short = 柱状图/表头用的短标签（R1…Rn）；first 标出首跑轮次（不属于 rerun）。
             b.put("short", "R" + i);
             b.put("first", i == 1);
-            // passPct/failPct 相对「最高轮的 case 数」归一，仅用于堆叠柱的绝对高度（跨轮可比）；
-            // ratePct/failRatePct 相对本轮 total，才是真正的通过率/失败率，二者不可混用。
-            b.put("passPct", maxTotal == 0 ? 0 : Math.round(pass[i] * 1000.0 / maxTotal) / 10.0);
-            b.put("failPct", maxTotal == 0 ? 0 : Math.round(fail[i] * 1000.0 / maxTotal) / 10.0);
+            // 条宽只有一个分母：底部 case 数横轴（axisMax = max(10, 最长一轮)）。
+            // ratePct/failRatePct 相对本轮 total，是该轮真实通过率/失败率，二者不可混用。
+            // 曾经另有一对「相对最长一轮」的 passPct/failPct 供条宽，横轴却是 axisMax 口径：
+            // 不到 10 个 case 的运行会把条画满而刻度写着 10。现只保留横轴口径。
             b.put("ratePct", pct(pass[i], cases));
             b.put("failRatePct", pct(fail[i], cases));
             b.put("axisMax", axisMax);
             // 条宽按 case 数横轴归一，末尾严格落在 ${axisMax} 刻度以内的实际 case 数上。
             b.put("passAxisPct", Math.round(pass[i] * 1000.0 / axisMax) / 10.0);
             b.put("failAxisPct", Math.round(fail[i] * 1000.0 / axisMax) / 10.0);
+            // 通过率标签默认贴在条尾右侧；条已占到 80% 以上就翻到条内右侧，
+            // 否则标签会越过 track 被 overflow 裁掉（≤820px 时 track 只有几百像素）。
+            double fillPct = (pass[i] + fail[i]) * 100.0 / axisMax;
+            b.put("fillPct", Math.round(fillPct * 10) / 10.0);
+            b.put("pctOutside", fillPct <= 80.0);
             long avgMs = cases == 0 ? 0 : Math.round(roundMs[i] / (double) cases);
             b.put("durationMs", roundMs[i]);
             b.put("durationText", SummaryHtmlRenderer.formatDuration(roundMs[i]));

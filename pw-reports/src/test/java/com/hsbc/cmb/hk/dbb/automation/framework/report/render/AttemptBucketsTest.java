@@ -56,7 +56,7 @@ class AttemptBucketsTest {
     }
 
     @Test
-    @DisplayName("无重跑时只有一轮，柱高按总人数归一")
+    @DisplayName("无重跑时只有一轮，条宽按 case 数横轴（最少 10）归一，不铺满")
     void singleRoundWhenNoRerun() {
         TestOutcome a = outcome(1);
         a.setAttemptHistory(List.of(rec(1, TestResult.SUCCESS)));
@@ -70,8 +70,12 @@ class AttemptBucketsTest {
                 .containsEntry("pass", 1)
                 .containsEntry("fail", 1)
                 .containsEntry("total", 2)
-                .containsEntry("passPct", 50.0)
-                .containsEntry("failPct", 50.0);
+                //  2 个 case 的轴仍是 0–10：条只画到 20%，与底部刻度同分母
+                .containsEntry("passAxisPct", 10.0)
+                .containsEntry("failAxisPct", 10.0)
+                .containsEntry("fillPct", 20.0)
+                //  条短 → 通过率标签贴在条尾右侧，不进条内
+                .containsEntry("pctOutside", true);
     }
 
     @Test
@@ -152,34 +156,45 @@ class AttemptBucketsTest {
     }
 
     @Test
-    @DisplayName("Rerun 横轴默认 1–10：10 个 case 刻度，百分比定位到 track")
-    void attemptAxisDefaultsToOneToTen() {
-        assertThat(ReportView.attemptAxisStep(3)).isEqualTo(1);
+    @DisplayName("Rerun 横轴最少铺到 10：3 个 case 也按 0–10 画，刻度 0/5/10")
+    void attemptAxisDefaultsToTen() {
         assertThat(ReportView.attemptAxisMax(3)).isEqualTo(10);
         assertThat(ReportView.attemptAxisTicks(3)).extracting("label")
-                .containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10");
-        assertThat(ReportView.attemptAxisTicks(3).get(0)).containsEntry("pct", 10.0);
-        assertThat(ReportView.attemptAxisTicks(3).get(9)).containsEntry("pct", 100.0);
+                .containsExactly("0", "5", "10");
+        // 刻度位置用百分比落格，直接喂给 CSS left
+        assertThat(ReportView.attemptAxisTicks(3)).extracting("pct")
+                .containsExactly(0.0, 50.0, 100.0);
     }
 
     @Test
-    @DisplayName("Rerun 横轴自适应：>10 按 5 间隔，>50 按 5 的倍数放大")
-    void attemptAxisScalesByFive() {
-        assertThat(ReportView.attemptAxisStep(11)).isEqualTo(5);
+    @DisplayName("Rerun 横轴上限跟着最长条走：刻度 0 / 中点 / 实际最大 case 数")
+    void attemptAxisScalesToBusiestRound() {
         assertThat(ReportView.attemptAxisMax(11)).isEqualTo(11);
         assertThat(ReportView.attemptAxisTicks(11)).extracting("label")
-                .containsExactly("5", "10", "11");
+                .containsExactly("0", "5", "11");
 
-        assertThat(ReportView.attemptAxisStep(51)).isEqualTo(10);
         assertThat(ReportView.attemptAxisMax(51)).isEqualTo(51);
         assertThat(ReportView.attemptAxisTicks(51)).extracting("label")
-                .containsExactly("10", "20", "30", "40", "50", "51");
+                .containsExactly("0", "25", "51");
 
-        // 101–150 每格 15 个 case（仍是 5 的倍数），末尾补实际最大值对齐条尾。
-        assertThat(ReportView.attemptAxisStep(120)).isEqualTo(15);
-        assertThat(ReportView.attemptAxisMax(120)).isEqualTo(120);
         assertThat(ReportView.attemptAxisTicks(120)).extracting("label")
-                .containsExactly("15", "30", "45", "60", "75", "90", "105", "120");
+                .containsExactly("0", "60", "120");
+    }
+
+    @Test
+    @DisplayName("横轴刻度只认 overview 桶的 axisMax：index / feature 两个入口不会各算一套")
+    void axisTicksFollowBucketAxis() {
+        List<TestOutcome> outcomes = new ArrayList<>();
+        for (int i = 0; i < 21; i++) {
+            outcomes.add(outcome(1));
+        }
+
+        List<Map<String, Object>> buckets = ReportView.attemptBuckets(outcomes);
+
+        assertThat(ReportView.rerunAxisTicks(buckets)).extracting("label")
+                .containsExactly("0", "10", "21");
+        // 没有轮次时不画轴（模板靠 ticks?has_content 判断）
+        assertThat(ReportView.rerunAxisTicks(List.of())).isEmpty();
     }
 
     @Test
@@ -216,9 +231,12 @@ class AttemptBucketsTest {
                 .containsEntry("total", 21)
                 .containsEntry("axisMax", 21)
                 .containsEntry("passAxisPct", 85.7)
-                .containsEntry("failAxisPct", 14.3);
+                .containsEntry("failAxisPct", 14.3)
+                //  条已铺满 → 通过率标签翻到条内右侧（否则会被 track 裁掉）
+                .containsEntry("fillPct", 100.0)
+                .containsEntry("pctOutside", false);
         assertThat(ReportView.attemptAxisTicks(21)).extracting("label")
-                .containsExactly("5", "10", "15", "20", "21");
+                .containsExactly("0", "10", "21");
     }
 
     @Test

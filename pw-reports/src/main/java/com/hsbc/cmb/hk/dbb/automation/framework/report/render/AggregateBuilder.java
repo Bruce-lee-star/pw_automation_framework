@@ -167,7 +167,12 @@ public final class AggregateBuilder {
         model.put("rerunRounds", includeRerunRounds ? ReportView.rerunRounds(outcomes) : List.of());
         //  跨轮总览（2026-11-29 用户要求"增加总览每轮柱状图"）：含首跑 R1，用于堆叠柱状图与
         //  「每轮开始/结束/通过数/失败数/成功率/失败率」汇总表；与 rerunRounds 同源同口径。
-        model.put("rerunOverview", includeRerunRounds ? ReportView.attemptBuckets(outcomes) : List.of());
+        List<Map<String, Object>> rerunOverview =
+                includeRerunRounds ? ReportView.attemptBuckets(outcomes) : List.of();
+        model.put("rerunOverview", rerunOverview);
+        //  横轴刻度随数据动态变化（用户 2026-11-29 要求）：取自 overview 桶里的 axisMax，
+        //  与条宽同一个数，模板只负责摆位置。
+        model.put("rerunAxisTicks", ReportView.rerunAxisTicks(rerunOverview));
         model.put("env", ReportView.environment());
         model.put("browsers", ReportView.browsers());
         //  CI / 构建信息（顶栏构建链接）；本地运行无 Jenkins/GitLab 变量时 present=false，不渲染

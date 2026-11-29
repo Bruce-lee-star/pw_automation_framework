@@ -86,8 +86,13 @@ class IndexRenderTest {
                 .contains(">R1<")
                 .contains(">R2<")
                 .contains("first run")
-                // 时间与通过率写在条行内（用户口径），不再另开一张每轮汇总表
-                .contains("class=\"rr-bar-rate\"")
+                // 时间与通过率写在条行内（用户口径），不再另开一张每轮汇总表；
+                // 通过率压在条上、横轴刻度随最长条动态变化（2026-11-29 用户要求）
+                .contains("class=\"rr-bar-pct\"")
+                .contains("class=\"rr-axis-scale\"")
+                // 刻度用百分比落格（数量与具体格式由 ReportView.attemptAxisTicks 决定）
+                .contains("<i style=\"left:")
+                .doesNotContain("rr-bar-rate")
                 .contains("class=\"rr-bar-dur\"")
                 .contains("class=\"rr-bar-window\"")
                 .doesNotContain("tbl rr-sum")
@@ -100,7 +105,10 @@ class IndexRenderTest {
                 // 3. 轮内与 Overview 同源：KPI 卡用 .kpis/.kpi，feature 列表用 Overview 的 .tbl
                 .contains("class=\"kpis rr-kpis\"")
                 .contains("<div class=\"label\">Pass rate</div>")
-                .contains("<div class=\"label\">Duration</div>")
+                //  Duration 不再是独立卡片：挪到 Feature overview 的副标题里（2026-11-29 用户要求）
+                .doesNotContain("<div class=\"label\">Duration</div>")
+                .doesNotContain("rr-num-sm")
+                .contains(" · Duration ")
                 .contains("class=\"card\"")
                 .contains("class=\"tbl rr-feat-tbl\"")
                 .contains("class=\"rr-expand\"")
@@ -169,6 +177,8 @@ class IndexRenderTest {
 
         // R1…R100 每轮一根横条；R2…R100 一轮一个 tab + pane（首跑不属于 rerun）
         assertThat(countOccurrences(html, "class=\"rr-bar-track\"")).isEqualTo(100);
+        // 横轴只画一根，不随轮次重复
+        assertThat(countOccurrences(html, "class=\"rr-axis-scale\"")).isEqualTo(1);
         assertThat(countOccurrences(html, "data-tab=\"rr-")).isEqualTo(99 * 2);
         // 每个轮次 pane 的第一个 feature 默认展开，其余折叠：切到某轮就能直接看到 case
         // （数 <tr class="rr-cases，别把滚动容器 .rr-cases-scroll 也算进去）
