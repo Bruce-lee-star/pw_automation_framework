@@ -354,7 +354,8 @@ class ReportLayoutTest {
                 .contains(".rr-bar-seg.is-fail { background:#ef4444; }")
                 //  通过率压在条内右侧，横轴刻度百分比落格（2026-11-29 用户要求）
                 .contains(".rr-bar-pct { position:absolute;")
-                .contains(".rr-bar-pct.is-inside { left:auto; right:4px;")
+                //  条内标签只靠字色区分，不垫底色（半透明白底会被读成一段新的条）
+                .contains(".rr-bar-pct.is-inside { left:auto; right:4px; }")
                 .contains(".rr-axis-scale { grid-column:2; position:relative;")
                 .contains(".rr-axis-scale i:first-child { transform:none; }")
                 .contains(".rr-axis-scale i:last-child { transform:translateX(-100%); }")

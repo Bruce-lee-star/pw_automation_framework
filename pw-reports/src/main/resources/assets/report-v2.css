@@ -697,8 +697,8 @@ a.rr-bar:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
                 text-align:right; font-size:12.5px; font-weight:800; color:var(--text); }
 .rr-bar.is-first .rr-bar-label { font-weight:600; color:var(--text-2); }
 /* 通过率标签贴在条尾右侧（--rr-fill 由模板写成本轮的条长百分比）。
-   条已接近铺满时模板加 is-inside：翻到条内右侧并垫一层半透明白底，
-   既不被 track 的 overflow 裁掉，压在绿/红段上也读得清。 */
+   条已接近铺满时模板加 is-inside：翻到条内右侧，仅靠文字颜色区分，
+   不垫任何底色——半透明白底压在条上会被读成一段新的条（2026-11-29 用户反馈"会有误解"）。 */
 .rr-bar-track { position:relative; display:flex; height:20px; border-radius:4px;
                 background:#f1f5f9; overflow:hidden; }
 .rr-bar-seg { display:block; height:100%; }
@@ -708,7 +708,8 @@ a.rr-bar:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
               height:14px; padding:0 4px; border-radius:3px;
               font-size:11px; font-weight:700; line-height:14px; color:var(--text);
               font-variant-numeric:tabular-nums; white-space:nowrap; }
-.rr-bar-pct.is-inside { left:auto; right:4px; background:rgba(255,255,255,.9); }
+/* 深色字压绿(#22c55e)/红(#ef4444)都够对比，不需要描边或底色。 */
+.rr-bar-pct.is-inside { left:auto; right:4px; }
 .rr-bar-nums { font-size:12px; }
 .rr-bar-nums b { font-weight:700; }
 .rr-bar-nums .is-pass { color:var(--success); }

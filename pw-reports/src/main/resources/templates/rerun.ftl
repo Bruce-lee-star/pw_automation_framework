@@ -36,7 +36,7 @@
      两种外壳共用同一份格子，避免两处各写一遍导致列宽/字段漂移。
      条宽用 passAxisPct/failAxisPct（与底部横轴同分母），通过率标签贴在条尾
      （用户 2026-11-29 要求"百分比显示在进度条上"）；条快铺满时 pctOutside=false，
-     标签翻到条内右侧，避免被 track 裁掉。 -->
+     标签翻到条内右侧、只靠字色区分（不垫底色，否则会被读成一段条）。 -->
 <#macro rrBarBody o>
   <span class="rr-bar-label">
     <b>${o.short}</b>
