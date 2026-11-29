@@ -14,7 +14,6 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
@@ -104,13 +103,6 @@ public final class CaptureSink {
     /** 采集策略（不可变冻结快照）：请求侧与响应侧两个闸门共用同一份，杜绝口径漂移。 */
     private final com.hsbc.cmb.hk.dbb.automation.framework.route.RouteCapturePolicy capturePolicy;
 
-    /**
-     * 响应体读取器（framework-internal）：读一次 + 失败分类。跨浏览器<b>无挽回</b>——页面关闭三浏览器俱败、
-     * Chromium 重取仅限 GET 静态安全类型（不含 JSON/XHR/POST），故不做失败后重试；真正的 mitigation 是
-     * "立即读、自己存"（压缩到达→读取窗口），详见《网络API分层指南》§3.1。
-     */
-    private final ResponseBodyReader bodyReader = new ResponseBodyReader();
-
     /** 便捷构造：策略在本类内冻结一次（等价 {@code RouteCapturePolicy.resolveNow()}）。 */
     public CaptureSink(int maxCaptured, long defaultTimeoutMs) {
         this(maxCaptured, defaultTimeoutMs,
@@ -186,6 +178,15 @@ public final class CaptureSink {
      * @param response 已到达的真实响应（本地持有）；null 安全（忽略）
      */
     public void onResponseForSpec(ApiSpec spec, Request request, Response response) {
+        onResponseForSpec(spec, request, response, null);
+    }
+
+    /**
+     * 响应侧投递（双 sink 共享响应体路径）：{@code sharedBody} 非空时不再持有活句柄，
+     * 也不再调用 {@code Response.body()}——同一次读取结果已由 runtime 生成并同时交给 Monitor。
+     */
+    public void onResponseForSpec(ApiSpec spec, Request request, Response response,
+                                  ResponseBodySnapshot sharedBody) {
         // 与 recordRequest 完全同一口径：显式 capture() / 主渠道 MONITOR / route.capture.all.type=true
         // 三者之一才归档响应侧（spec 为空的场景仍先短路）。
         if (spec == null || response == null) {
@@ -212,7 +213,11 @@ public final class CaptureSink {
         CapturedExchange snapshot = matchByRequest(pending, request);
         if (snapshot != null) {
             snapshot.markResponse(response.status(), response.headers());
-            snapshot.holdResponse(response); // 持有句柄：业务线程（flush）延迟读 body
+            if (sharedBody != null) {
+                snapshot.holdSharedBody(sharedBody); // 双 sink 共享：body 已读，不再持有活句柄
+            } else {
+                snapshot.holdResponse(response); // 持有句柄：业务线程（flush）延迟读 body
+            }
             pendingMaterialization.add(snapshot);
             // 唤醒所有等待者：记录已到达（待业务线程 flush 物化）——waitFor 循环会先 flush
             // 再扫描，唤醒后即可命中；与 enqueue 的 release 同款（queueLength+1 = 唤醒全部）。
@@ -261,62 +266,60 @@ public final class CaptureSink {
      * <p>读取失败保持 fail-open：保留核心快照（body=null）并计数，绝不抛异常、绝不判场景失败。</p>
      */
     private void captureBodyNow(CapturedExchange snapshot, ApiSpec spec) {
-        Response response = snapshot.takeHeldResponse();
-        if (response == null) {
-            // 句柄已被回收（页面跳转 / 驱动清理）：body 不可读，保留 status/headers 快照
-            bodyReadFailures.incrementAndGet();
-            handleReclaimedBodyReads.incrementAndGet();
-            LOGGER.warn("[Route] capture body unavailable (response handle reclaimed) "
-                            + "pattern='{}' url='{}'",
-                    spec.pattern(), snapshot.url());
-            snapshot.markBodyUnavailable(REASON_HANDLE_RECLAIMED);
-            enqueue(snapshot, null, null, false);
-            return;
-        }
-        String contentType = null;
-        try {
-            contentType = response.headers().get("content-type");
-        } catch (Throwable ignored) {
-            // headers() 为客户端本地快照（协议事件已携带），正常不抛；防御性兜底。
-            LOGGER.trace("[Route] response.headers() defensive fallback: {}", DriverErrors.shortMessage(ignored));
-        }
-        // 3xx 重定向：响应体通常不可用（官方语义：重定向响应无 body 或 body 不可读）。
-        // 显式短路、不发起 body() 协议调用 —— 避免无谓驱动往返 + 误计 bodyReadFailures；
-        // location 等头已由 markResponse 保留，业务断言直接可用。
-        int status = response.status(); // status() 为本地快照（事件已携带），零协议往返
-        if (status >= 300 && status < 400) {
-            // 已知事实（重定向响应无 body），单独计数，不计入 bodyReadFailures 竞态桶
-            redirectNotAvailableBodyReads.incrementAndGet();
-            snapshot.markBodyUnavailable(REASON_REDIRECT);
-            enqueue(snapshot, null, contentType, false);
-            return;
-        }
-        // SSE/流式（text/event-stream）：体永不结束，调 body() 会钉死线程直到 close 掐流
-        // 才抛 TargetClosedError（E2E 实证：capture body unavailable WARN 即由此而来，2026-10-10）。
-        // 刻意不读体，只按 status/headers 定案，证据侧注明原因（阶段停在 ARRIVED）。
-        if (isStreamingContentType(contentType)) {
-            snapshot.markBodyUnavailable(REASON_EVENT_STREAM);
-            enqueue(snapshot, null, contentType, false);
-            return;
-        }
-        // 读响应体（ResponseBodyReader：只读一次 + 失败分类；跨浏览器无挽回，见 §3.1）。
-        // 语义：仅"抛错"才 fail-open；body() 未抛而返回 null/空则照常入队（不当失败）。
-        ResponseBodyReader.Result read = bodyReader.read(response);
-        if (read.failed()) {
-            bodyReadFailures.incrementAndGet();
-            if (DriverErrors.isHandleReclaimed(read.failure)) {
+        ResponseBodySnapshot shared = snapshot.takeSharedBody();
+        if (shared == null) {
+            Response response = snapshot.takeHeldResponse();
+            if (response == null) {
+                // 句柄已被回收（页面跳转 / 驱动清理）：body 不可读，保留 status/headers 快照
+                bodyReadFailures.incrementAndGet();
                 handleReclaimedBodyReads.incrementAndGet();
-            } else {
-                protocolErrorBodyReads.incrementAndGet();
+                LOGGER.warn("[Route] capture body unavailable (response handle reclaimed) "
+                                + "pattern='{}' url='{}'",
+                        spec.pattern(), snapshot.url());
+                snapshot.markBodyUnavailable(REASON_HANDLE_RECLAIMED);
+                enqueue(snapshot, null, null, false);
+                return;
             }
-            LOGGER.warn("[Route] capture body unavailable (driver handle reclaimed / page closed) "
-                            + "pattern='{}' url='{}': {}",
-                    spec.pattern(), snapshot.url(), DriverErrors.shortMessage(read.failure));
-            snapshot.markBodyUnavailable(REASON_READ_FAILED);
-            enqueue(snapshot, null, contentType, false);
-            return;
+            shared = ResponseBodySnapshot.read(response);
         }
-        byte[] bytes = read.bytes;
+        captureBodyFromSnapshot(snapshot, spec, shared);
+    }
+
+    /** 消费共享响应体快照并完成留存/定案（双 sink 与单 sink 路径共用，语义完全一致）。 */
+    private void captureBodyFromSnapshot(CapturedExchange snapshot, ApiSpec spec, ResponseBodySnapshot shared) {
+        String contentType = shared.contentType();
+        switch (shared.outcome()) {
+            case REDIRECT -> {
+                // 已知事实（重定向响应无 body），单独计数，不计入 bodyReadFailures 竞态桶
+                redirectNotAvailableBodyReads.incrementAndGet();
+                snapshot.markBodyUnavailable(REASON_REDIRECT);
+                enqueue(snapshot, null, contentType, false);
+                return;
+            }
+            case STREAMING -> {
+                snapshot.markBodyUnavailable(REASON_EVENT_STREAM);
+                enqueue(snapshot, null, contentType, false);
+                return;
+            }
+            case FAILED -> {
+                bodyReadFailures.incrementAndGet();
+                if (shared.isHandleReclaimed()) {
+                    handleReclaimedBodyReads.incrementAndGet();
+                } else {
+                    protocolErrorBodyReads.incrementAndGet();
+                }
+                LOGGER.warn("[Route] capture body unavailable (driver handle reclaimed / page closed) "
+                                + "pattern='{}' url='{}': {}",
+                        spec.pattern(), snapshot.url(), DriverErrors.shortMessage(shared.failure()));
+                snapshot.markBodyUnavailable(REASON_READ_FAILED);
+                enqueue(snapshot, null, contentType, false);
+                return;
+            }
+            case READ -> {
+                // 继续走下方留存逻辑
+            }
+        }
+        byte[] bytes = shared.bytes();
         CapturedBody created = null;
         try {
             // 【不截断】整响应保留 —— 供业务"取整响应 -> 改指定节点 -> 当 mock 回放"使用。
@@ -385,8 +388,7 @@ public final class CaptureSink {
      * 故<b>刻意不读体</b>（只按 status/headers 定案，证据侧注明原因）。
      */
     private static boolean isStreamingContentType(String contentType) {
-        return contentType != null
-                && contentType.toLowerCase(Locale.ROOT).contains("text/event-stream");
+        return ResponseBodySnapshot.isStreamingContentType(contentType);
     }
 
     /** 定案入队（队列满则丢弃并计数）；定案即打一行日志（请求/响应头 + 体 + 耗时，头已脱敏、体已截断）。 */

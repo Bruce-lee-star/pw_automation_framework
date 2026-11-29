@@ -21,6 +21,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.route.monitor.CaptureSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.monitor.CapturedApiCall;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.monitor.CapturedExchange;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.monitor.MonitorSink;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.monitor.ResponseBodySnapshot;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.reporting.RouteMonitorFailureReportSink;
 import com.microsoft.playwright.APIRequestContext;
 import com.microsoft.playwright.BrowserContext;
@@ -252,6 +253,50 @@ public final class RouteRuntimeImpl implements RouteRuntime {
     /** 按 spec 投递响应；单条管道异常不得影响另一条，更不得逃逸到调度线程。request 透传以支持按请求身份精确配对。 */
     private void deliverResponse(ApiSpec spec, Request request, Response response,
                                  boolean monitorPending, boolean capturePending) {
+        if (monitorPending && capturePending && response != null) {
+            // 双 sink 命中时只读一次 body；但 body() 必须在业务线程调用：
+            // 事件线程的首轮命中只入队，main drain 内（已持锁）则就地交付。
+            Runnable sharedDelivery = () ->
+                    deliverWithSharedBody(spec, request, response, monitorPending, capturePending);
+            if (mainActionLock.isHeldByCurrentThread()) {
+                sharedDelivery.run();
+            } else {
+                enqueueMainAction(sharedDelivery);
+            }
+            return;
+        }
+        deliverWithoutSharedBody(spec, request, response, monitorPending, capturePending);
+    }
+
+    /** 双 sink 共享路径：读一次 body 生成快照，同时喂给 Monitor 与 Capture（单条失败不影响另一条）。 */
+    private void deliverWithSharedBody(ApiSpec spec, Request request, Response response,
+                                       boolean monitorPending, boolean capturePending) {
+        ResponseBodySnapshot sharedBody = null;
+        try {
+            sharedBody = ResponseBodySnapshot.read(response);
+        } catch (Throwable t) {
+            LOGGER.warn("[Route] shared body snapshot failed for pattern='{}' (sinks fall back): {}",
+                    spec.pattern(), t.toString());
+        }
+        if (monitorPending) {
+            try {
+                monitor.onResponseForSpec(spec, request, response, sharedBody);
+            } catch (Throwable t) {
+                LOGGER.warn("[Route] monitor onResponse failed for pattern='{}': {}", spec.pattern(), t.toString());
+            }
+        }
+        if (capturePending) {
+            try {
+                capture.onResponseForSpec(spec, request, response, sharedBody);
+            } catch (Throwable t) {
+                LOGGER.warn("[Route] capture onResponse failed for pattern='{}': {}", spec.pattern(), t.toString());
+            }
+        }
+    }
+
+    /** 单 sink 路径：保持原有"投递只持句柄、业务线程延迟读 body"语义。 */
+    private void deliverWithoutSharedBody(ApiSpec spec, Request request, Response response,
+                                          boolean monitorPending, boolean capturePending) {
         if (monitorPending) {
             try {
                 monitor.onResponseForSpec(spec, request, response);

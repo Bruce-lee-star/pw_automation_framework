@@ -64,6 +64,11 @@ public final class CapturedExchange {
      * <b>绝不跨线程做协议调用</b>：body() 是协议调用，必须由业务线程（main，串行安全）在结算时读取。
      */
     private volatile Response heldResponse;
+    /**
+     * 双 sink 命中时由 runtime 一次读取并共享的响应体快照（替代活句柄，避免两个 sink 各读一次 body）。
+     * volatile 写发生在响应投递线程，读发生在业务线程物化/结算。
+     */
+    private volatile ResponseBodySnapshot sharedBody;
     /** "到达即读"预取的 body 快照（业务线程 drain 收尾生成；非空则 body 断言消费它而非活句柄）。 */
     private volatile BodySnapshot prefetchedBody;
     /** body 断言是否待业务线程结算（轮询线程只写本地字段，不读 body）。 */
@@ -221,6 +226,18 @@ public final class CapturedExchange {
         Response r = heldResponse;
         heldResponse = null;
         return r;
+    }
+
+    /** 持有 runtime 生成的一次性响应体快照（双 sink 共享路径；与活句柄二选一）。 */
+    void holdSharedBody(ResponseBodySnapshot snapshot) {
+        this.sharedBody = snapshot;
+    }
+
+    /** 取走共享响应体快照（业务线程物化/结算调用；取走后不重复消费）。 */
+    ResponseBodySnapshot takeSharedBody() {
+        ResponseBodySnapshot snapshot = sharedBody;
+        sharedBody = null;
+        return snapshot;
     }
 
     /**
