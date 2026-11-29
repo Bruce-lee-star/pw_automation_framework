@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.route;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteAssertionFailure;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.DriverFailureSignal;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.GenerationRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.GuardedDriverCallRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.PatternBinder;
@@ -39,7 +40,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -137,14 +137,9 @@ public final class RouteRuntimeImpl implements RouteRuntime {
         // monitor 观测队列上限回落 MonitorSink 默认（1000）；断言体上限来自冻结策略（超限降级 status/headers）
         this.monitor = new MonitorSink(this::retireByPurpose, 0, this.capturePolicy.assertBodyMaxBytes());
         this.capture = new CaptureSink(config.maxCaptured(), config.captureTimeoutMs(), this.capturePolicy);
-        this.sweeper = Executors.newSingleThreadScheduledExecutor(new ThreadFactory() {
-            @Override
-            public Thread newThread(Runnable r) {
-                Thread t = new Thread(r, "route-sweep-" + tag);
-                t.setDaemon(true);
-                return t;
-            }
-        });
+        //  角色 = 承载截止时间：本线程既做 35s 巡检兜底，也排 monitorTimeoutMs 的到期动作（见 retireByPurpose）。
+        this.sweeper = Executors.newSingleThreadScheduledExecutor(
+                FrameworkThreads.factory("route-sweep-" + tag, FrameworkThreads.Role.LATENCY_CRITICAL));
         this.sweeper.scheduleWithFixedDelay(this::sweep, config.sweepIntervalMs(), config.sweepIntervalMs(),
                 TimeUnit.MILLISECONDS);
         // context 关闭 → 运行时自动关闭（幂等）

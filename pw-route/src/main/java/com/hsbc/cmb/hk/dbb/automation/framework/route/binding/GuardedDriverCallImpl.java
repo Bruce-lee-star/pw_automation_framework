@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.binding;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -8,7 +9,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -83,13 +83,11 @@ public final class GuardedDriverCallImpl implements GuardedDriverCall {
 
     private static ExecutorService newDriverExecutor(GuardedDriverCallImpl self) {
         int epoch = self.driverEpoch.incrementAndGet();
-        ThreadFactory tf = r -> {
-            Thread t = new Thread(r, "route-driver-" + epoch);
-            t.setDaemon(true);
-            t.setPriority(Thread.NORM_PRIORITY - 1);
-            return t;
-        };
-        return Executors.newSingleThreadExecutor(tf);
+        //  角色 = 承载截止时间：本线程是所有 guarded 驱动协议调用的唯一执行者，
+        //  其唤醒延迟直接体现为"界内无回包"。曾按 NORM_PRIORITY-1 降级（无设计记录）。
+        //  名称沿用「代际号」而非自增序号：同一执行器内线程重建后名字不变，便于按代际对齐日志。
+        return Executors.newSingleThreadExecutor(
+                FrameworkThreads.factory("route-driver-" + epoch, FrameworkThreads.Role.LATENCY_CRITICAL));
     }
 
     @Override

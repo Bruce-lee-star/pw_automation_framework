@@ -9,11 +9,15 @@ import java.util.function.Supplier;
  * 时序敏感用例的<b>统一等待/场景判定原语</b>（墙钟抖动治理，2026-11-29）。
  *
  * <p><b>它治理的是哪一类问题</b>：框架把"非阻塞"动作交给模块自有的 daemon helper 线程
- * （{@code route-delay} / {@code route-driver} / {@code async-pool}，均 {@code NORM_PRIORITY-1}），
- * 而用例常用"睡 N 毫秒 + 单次检查"或"很小的时间窗"来断言这些线程已经做完事。一旦宿主机/VM
+ * （{@code route-delay} / {@code route-driver} / {@code async-pool}），
+ * 而用例常用"睡 N 毫秒 + 单次检查"或"很小的时间窗"来断言这些线程已经做完事。宿主机/VM 只要
  * 把 helper 线程的唤醒拖后（实测常态 100ms 量级，极端数秒；`LockSupport.parkNanos` 与
  * `ScheduledThreadPoolExecutor` 的 `awaitNanos` 都会超时迟到），用例就会把
  * <b>"helper 线程醒得慢"误判成"被测语义回归"</b>，且失败信息里没有任何现场。
+ *
+ * <p><b>注意</b>：{@code NORM_PRIORITY-1} 这一诱因已在框架侧收口（{@code FrameworkThreads}
+ * 角色化：承载截止时间的线程恒为 normal 优先级，见 {@code ThreadPriorityPolicyTest}）。
+ * 但等待原语仍然必需 —— 唤醒延迟剩下的来源（GC、宿主机调度、容器配额）框架层消除不掉。
  *
  * <p><b>因此这里固化三条规则</b>（新增时序敏感用例必须走本类，不要再写固定 sleep + 单次断言）：
  * <ol>

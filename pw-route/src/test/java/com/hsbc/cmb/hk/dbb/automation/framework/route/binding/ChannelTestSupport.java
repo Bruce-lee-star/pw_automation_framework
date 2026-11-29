@@ -8,8 +8,8 @@ import java.util.concurrent.TimeUnit;
 /**
  * 驱动信道相关用例的共用前置/现场（{@link GuardedDriverCallImpl}）。
  *
- * <p><b>为什么需要</b>（2026-11-29 墙钟抖动治理）：{@code route-driver-N} 是 {@code NORM_PRIORITY-1}
- * 的 daemon 单线程执行器，<b>首个任务</b>要先建线程才会跑。用例若用很小的界（50–100ms）断言
+ * <p><b>为什么需要</b>（2026-11-29 墙钟抖动治理）：{@code route-driver-N} 是 daemon 单线程执行器，
+ * <b>首个任务</b>要先建线程才会跑。用例若用很小的界（50–100ms）断言
  * "界内无回包 ⇒ 走超时处置"，就可能被"线程还没起来"干扰，把环境慢误判成语义错。
  * 故统一：① 先用 {@link #warmUpDriverThread} 预热（建线程延迟移出被测窗口）；
  * ② 用例再判定"动作是否真的进入任务体"，未进入则声明场景未覆盖（见 {@link TestAwaits#retryScenario}）。</p>

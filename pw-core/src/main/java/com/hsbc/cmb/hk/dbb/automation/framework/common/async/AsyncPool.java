@@ -5,6 +5,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.FrameworkFlags;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.LazyInit;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.CapturedContext;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.TestContextHolder;
 import org.slf4j.Logger;
@@ -151,12 +152,8 @@ public final class AsyncPool {
         ThreadPoolExecutor executor = new ThreadPoolExecutor(
                 coreThreads, maxThreads, KEEP_ALIVE_SECONDS, TimeUnit.SECONDS,
                 new LinkedBlockingQueue<>(queueCapacity),
-                r -> {
-                    Thread t = new Thread(r, "async-pool");
-                    t.setDaemon(true);
-                    t.setPriority(Thread.NORM_PRIORITY - 1);
-                    return t;
-                },
+                //  角色 = 通用后台池：无截止时间契约，按设计可被让路（唯一允许降级的角色）。
+                FrameworkThreads.factory("async-pool", FrameworkThreads.Role.BEST_EFFORT),
                 (r, threadPoolExecutor) -> {
                     long count = rejectedCount.incrementAndGet();
                     LOGGER.error("[AsyncPool] TASK REJECTED - discarding oldest. Rejected: {}, Active: {}, "
@@ -168,11 +165,9 @@ public final class AsyncPool {
                 });
         executor.allowCoreThreadTimeOut(true);
 
-        ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(2, r -> {
-            Thread t = new Thread(r, "async-sched");
-            t.setDaemon(true);
-            return t;
-        });
+        //  角色 = 承载截止时间：超时裁决器（TimeoutReaper）等定时任务跑在这里，降级会让"到期"变成"空闲才到期"。
+        ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(
+                2, FrameworkThreads.factory("async-sched", FrameworkThreads.Role.LATENCY_CRITICAL));
         scheduler.setRemoveOnCancelPolicy(true);
 
         //  发布（此后对其它线程可见：LazyInit 借 volatile initialized 建立 happens-before）
@@ -423,12 +418,8 @@ public final class AsyncPool {
     public static ScheduledThreadPoolExecutor newContextScheduler(String contextId, int coreThreads) {
         ScheduledThreadPoolExecutor ex = new ScheduledThreadPoolExecutor(
                 Math.max(1, coreThreads),
-                r -> {
-                    Thread t = new Thread(r, "async-ctx-" + contextId);
-                    t.setDaemon(true);
-                    t.setPriority(Thread.NORM_PRIORITY - 1);
-                    return t;
-                });
+                //  角色 = 承载截止时间：供 ContextRouteEngine 承载 per-context 延迟/轮询任务，不得降级。
+                FrameworkThreads.factory("async-ctx-" + contextId, FrameworkThreads.Role.LATENCY_CRITICAL));
         ex.setRemoveOnCancelPolicy(true);
         ScheduledThreadPoolExecutor previous = CONTEXT_SCHEDULERS.put(contextId, ex);
         if (previous != null) {

@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.diag;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -8,7 +9,6 @@ import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -38,14 +38,8 @@ public final class HangWatchdog {
 
     /** 进程级共享 daemon 调度池（诊断设施，单线程足够；避免每 runtime 建池）。 */
     private static final ScheduledExecutorService SCHED = Executors.newSingleThreadScheduledExecutor(
-            new ThreadFactory() {
-                @Override
-                public Thread newThread(Runnable r) {
-                    Thread t = new Thread(r, "route-hang-watchdog");
-                    t.setDaemon(true);
-                    return t;
-                }
-            });
+            //  角色 = 诊断：被饿死的看门狗抓不到线程栈，故不降级。
+            FrameworkThreads.factory("route-hang-watchdog", FrameworkThreads.Role.DIAGNOSTIC));
 
     /** 概览中刻意跳过的 JVM 内务 / 自身线程（对定位卡住无价值，只增加噪音）。 */
     private static final String[] NOISE_THREAD_PREFIXES = {

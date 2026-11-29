@@ -2,13 +2,13 @@ package com.hsbc.cmb.hk.dbb.automation.framework.route.exec;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
-import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -93,17 +93,10 @@ public final class RouteDelayScheduler {
     /** 有界线程数的 daemon 调度池（见类注释：任务极小，2 线程足够；绝不用 commonPool）。 */
     private static final ScheduledThreadPoolExecutor SCHED =
             (ScheduledThreadPoolExecutor) Executors.newScheduledThreadPool(
-            2, new ThreadFactory() {
-                private final AtomicInteger seq = new AtomicInteger(0);
-
-                @Override
-                public Thread newThread(Runnable r) {
-                    Thread t = new Thread(r, THREAD_NAME_PREFIX + "-" + seq.incrementAndGet());
-                    t.setDaemon(true);
-                    t.setPriority(Thread.NORM_PRIORITY - 1);
-                    return t;
-                }
-            });
+            2,
+            //  角色 = 承载截止时间：本池是 DELAY/randomDelay 的<b>唯一</b>执行者，唤醒延迟即"到点未执行"。
+            //  曾按 NORM_PRIORITY-1 降级（无设计记录），会在 CPU 争用时把到期任务排到队尾。
+            FrameworkThreads.sequenced(THREAD_NAME_PREFIX, FrameworkThreads.Role.LATENCY_CRITICAL));
 
     private RouteDelayScheduler() {
     }
