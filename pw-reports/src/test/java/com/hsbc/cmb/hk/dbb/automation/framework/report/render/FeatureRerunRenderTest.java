@@ -44,9 +44,15 @@ class FeatureRerunRenderTest {
                 .contains("class=\"rr-bar-track\"")
                 .contains("class=\"rr-bar-seg is-pass\"")
                 .contains("class=\"rr-bar-seg is-fail\"")
-                //  通过率压在条上，横轴刻度跟着本 feature 最长条走（不用 index 的口径）
-                .contains("class=\"rr-bar-pct\"")
+                //  通过率/失败率按邮件报告口径写在条下方（条内不再压百分比标签），
+                //  横轴刻度跟着本 feature 最长条走（不用 index 的口径）
+                .contains("class=\"rr-bar-sub\"")
+                .contains("class=\"rr-rate is-pass\"")
+                .contains("class=\"rr-rate is-fail\"")
+                .contains("Pass rate ")
+                .contains("Fail rate ")
                 .contains("class=\"rr-axis-scale\"")
+                .doesNotContain("rr-bar-pct")
                 .doesNotContain("rr-bar-rate")
                 .contains("first run")
                 // 2. 轮次 tab：R2 / R3（首跑不是 rerun），点条同样能切到该轮
@@ -55,18 +61,11 @@ class FeatureRerunRenderTest {
                 .contains("data-tab=\"rr-3\"")
                 .contains("data-tab-target=\"rr-3\"")
                 .doesNotContain("data-tab-target=\"rr-1\"")
-                // 3. 轮内与 Overview 同源：KPI 卡 + Feature overview 表（feature 行可展开）
+                // 3. 轮内与 Overview 同源：KPI 卡 + Feature overview 表（与 index 同一宏，只列 feature 行）
                 .contains("class=\"kpis rr-kpis\"")
-                .contains("class=\"tbl rr-feat-tbl\"")
-                .contains("class=\"rr-expand\"")
-                .contains("aria-expanded=\"true\"")
-                .contains("<tr class=\"rr-cases")
-                // R2 仍失败 → Still failing；R3 转通过 → Fixed
-                .contains(">Still failing<")
-                .contains(">Fixed<")
-                .contains("class=\"rr-chip is-fail\"")
-                .contains("class=\"rr-chip is-pass\"")
-                .contains("href=\"rerun-1/rerun-1-r2.html\"")
+                .contains("class=\"tbl fo-tbl\"")
+                .contains("class=\"filter-row\"")
+                .contains("href=\"feature-authentication-r2.html\"")
                 .contains("<h2 class=\"feature-title\">Authentication.feature</h2>")
                 .contains("class=\"badge b-rerun\"")
                 .contains("×3")
@@ -75,17 +74,25 @@ class FeatureRerunRenderTest {
         // feature 名只出现在轮内 feature 行（case 行不再重复 feature 名）
         assertThat(html).doesNotContain("rr-case-feature");
 
-        // 横条 3 根、轮次 tab 2 个（R2/R3）、feature 区块 2 个（每轮一个）
+        // 横条 3 根、轮次 tab 2 个（R2/R3）、feature 表 2 张（每轮一张，只列 feature 行）
         assertThat(countOccurrences(html, "class=\"rr-bar-track\"")).isEqualTo(3);
         // 横轴只有一根（跟着整张 Rounds 卡），刻度 0 / 中点 / 上限共 3 个
         assertThat(countOccurrences(html, "class=\"rr-axis-scale\"")).isEqualTo(1);
         assertThat(countOccurrences(html, "<i style=\"left:")).isEqualTo(3);
         assertThat(countOccurrences(html, "data-tab=\"rr-")).isEqualTo(2 * 2);
-        // 用例行（带 is-collapsed 的也算），不能连滚动容器 .rr-cases-scroll 一起数
-        assertThat(countOccurrences(html, "<tr class=\"rr-cases")).isEqualTo(2);
-        assertThat(countOccurrences(html, "rr-feat-row is-open")).isEqualTo(2);
-        // 每轮只显示本轮（时间线的 is-current 各一个）
-        assertThat(countOccurrences(html, "is-current")).isEqualTo(2);
+        //  每轮一张 Feature overview：表体随该轮的 feature 前缀各自独立（r2-fo-body / r3-fo-body）
+        assertThat(countOccurrences(html, "class=\"tbl fo-tbl\"")).isEqualTo(2);
+        //  2 张 Feature overview 各一份筛选行 + Overview 的 Scenarios 表自己那份 = 3
+        assertThat(countOccurrences(html, "class=\"filter-row\"")).isEqualTo(3);
+        assertThat(html)
+                .contains("id=\"r2-fo-body\"")
+                .contains("id=\"r3-fo-body\"")
+                //  旧的可展开 case 行（rr-cases / rr-expand / 时间线 chip）已彻底移除
+                .doesNotContain("rr-feat-tbl")
+                .doesNotContain("rr-expand")
+                .doesNotContain("<tr class=\"rr-cases")
+                .doesNotContain("rr-chip")
+                .doesNotContain("is-current");
 
         assertThat(html)
                 .doesNotContain("rerun ×")

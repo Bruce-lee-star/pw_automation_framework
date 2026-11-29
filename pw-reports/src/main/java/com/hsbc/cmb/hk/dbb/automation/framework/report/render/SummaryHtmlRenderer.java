@@ -377,6 +377,10 @@ public final class SummaryHtmlRenderer {
     private static final DateTimeFormatter HUMAN_TS =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT);
 
+    /** 只到时分秒：窗口串里同一天的第二段用它，日期与时区各写一次就够。 */
+    private static final DateTimeFormatter CLOCK_TS =
+            DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT);
+
     /**
      * 运行窗口（index / feature / per-case / 邮件四份报告顶栏共用，2026-10-22 用户要求：
      * 「顶部除报告名外，显示生成时间、从什么时间开始测试、什么时间结束」）。
@@ -448,6 +452,26 @@ public final class SummaryHtmlRenderer {
     static String humanTs(OffsetDateTime ts, ZoneId zone) {
         ZonedDateTime zoned = ts.atZoneSameInstant(zone);
         return HUMAN_TS.format(zoned) + " (" + zoneLabel(zoned.getOffset()) + ")";
+    }
+
+    /**
+     * 起止时刻串：与页面顶部 Started / Ended 同一格式——起点写全
+     * {@code yyyy-MM-dd HH:mm:ss}，终点同一天只写 {@code HH:mm:ss}，末尾统一一个
+     * {@code (UTC±hh:mm)} 后缀；跨天则两段都写全，否则看不出跨了哪天。
+     *
+     * <p>重跑条的每一行、轮内 Feature overview 的副标题都用它：同一份数据在页面上
+     * 只允许一种时间写法（2026-11-29 用户反馈"进度条开始时间和结束时间和顶部时间格式没有对齐"）。</p>
+     */
+    static String windowLabel(OffsetDateTime start, OffsetDateTime end, ZoneId zone) {
+        if (start == null || end == null) {
+            return "—";
+        }
+        ZonedDateTime from = start.atZoneSameInstant(zone);
+        ZonedDateTime to = end.atZoneSameInstant(zone);
+        String endText = from.toLocalDate().equals(to.toLocalDate())
+                ? CLOCK_TS.format(to) : HUMAN_TS.format(to);
+        return HUMAN_TS.format(from) + " → " + endText
+                + " (" + zoneLabel(from.getOffset()) + ")";
     }
 
     /** 时区标签：{@code UTC} / {@code UTC+08:00} / {@code UTC-05:00}。 */

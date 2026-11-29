@@ -340,8 +340,8 @@ class ReportLayoutTest {
                 .doesNotContain(":has(.rerun-block)")
                 .doesNotContain(".attempt-track")
                 .doesNotContain(".attempt-axis-row");
-        //  新 Rerun 组件样式（2026-11-29 四次重设计）：横向柱 + 轮次 tab + feature 行展开；
-        //  KPI 卡与 feature 表复用 Overview 的 .kpis/.tbl，本节不再有自己的指标带/网格样式。
+        //  新 Rerun 组件样式（2026-11-29 五次重设计）：横向柱 + 条下率文案 + 轮次 tab；
+        //  KPI 卡与 feature 表复用 Overview 的 .kpis/.tbl.fo-tbl，本节不再有自己的指标带/网格/表格样式。
         assertThat(css)
                 .contains(".page-tabs > .tab-bar > .tab-btn.is-active {")
                 .contains(".page-tabs > .tab-pane.is-active { display:block; }")
@@ -349,28 +349,35 @@ class ReportLayoutTest {
                 //  列宽只写在 --rr-cols：条行与横轴共用，避免条与刻度错位
                 .contains(".rr-page { --rr-cols:")
                 .contains("grid-template-columns:var(--rr-cols)")
-                .contains(".rr-bar-track { position:relative; display:flex; height:20px;")
+                .contains(".rr-bar-track { display:flex; height:20px;")
                 .contains(".rr-bar-seg.is-pass { background:#22c55e; }")
                 .contains(".rr-bar-seg.is-fail { background:#ef4444; }")
-                //  通过率压在条内右侧，横轴刻度百分比落格（2026-11-29 用户要求）
-                .contains(".rr-bar-pct { position:absolute;")
-                //  条内标签只靠字色区分，不垫底色（半透明白底会被读成一段新的条）
-                .contains(".rr-bar-pct.is-inside { left:auto; right:4px; }")
+                //  通过率/失败率写在条下方（与邮件报告同口径），条内不再压百分比标签（2026-11-29 用户要求）
+                .contains(".rr-bar-sub { display:flex; flex-wrap:wrap; align-items:baseline;")
+                .contains(".rr-rate.is-pass b { color:var(--success); }")
+                .contains(".rr-rate.is-fail b { color:var(--failure); }")
                 .contains(".rr-axis-scale { grid-column:2; position:relative;")
                 .contains(".rr-axis-scale i:first-child { transform:none; }")
                 .contains(".rr-axis-scale i:last-child { transform:translateX(-100%); }")
                 .contains(".rr-page > .tab-pane.is-active { display:block; }")
-                .contains(".rr-expand { display:inline-flex;")
-                .contains(".rr-feat-row.is-open .rr-caret {")
-                .contains(".rr-cases.is-collapsed { display:none; }")
-                .contains(".rr-chip.is-current { border-color:#4f46e5;")
-                .contains(".rr-state.is-fixed {")
-                .contains(".rr-state.is-still-failing, .rr-state.is-failing {")
-                .contains(".rr-row.is-fail td { background:#fffafa; }")
+                //  窄屏逐级收起起止时刻 / 耗时 / 首跑标记，条本身始终保留
+                .contains("@media (max-width:1280px)")
+                .contains(".rr-bar-window { display:none; }")
+                .contains("@media (max-width:860px)")
                 //  上一版（竖柱 / 汇总表 / 折叠轮次区块 / 8 格指标带 / 自定义 feature 网格）的样式必须清干净
                 .doesNotContain(".rr-col-plot")
                 .doesNotContain(".rr-sum")
                 .doesNotContain(".rr-round-sum")
+                //  条内百分比标签与 case 折叠表随"只显示 feature"下线（2026-11-29 用户要求）
+                .doesNotContain(".rr-bar-pct")
+                .doesNotContain(".rr-bar-nums")
+                .doesNotContain(".rr-expand")
+                .doesNotContain(".rr-caret")
+                .doesNotContain(".rr-feat-row")
+                .doesNotContain(".rr-cases")
+                .doesNotContain(".rr-chip")
+                .doesNotContain(".rr-state")
+                .doesNotContain(".rr-feat-tbl")
                 //  单独的通过率 mini 条与"耗时字号补丁"随 Duration 卡一起下线
                 .doesNotContain(".rr-bar-rate")
                 .doesNotContain(".rr-rate-bar")

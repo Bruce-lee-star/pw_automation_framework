@@ -73,9 +73,11 @@ class AttemptBucketsTest {
                 //  2 个 case 的轴仍是 0–10：条只画到 20%，与底部刻度同分母
                 .containsEntry("passAxisPct", 10.0)
                 .containsEntry("failAxisPct", 10.0)
-                .containsEntry("fillPct", 20.0)
-                //  条短 → 通过率标签贴在条尾右侧，不进条内
-                .containsEntry("pctOutside", true);
+                //  率的文案写在条下方（与邮件报告同口径），条内不再有百分比标签
+                .containsEntry("ratePct", 50.0)
+                .containsEntry("failRatePct", 50.0)
+                .doesNotContainKey("pctOutside")
+                .doesNotContainKey("fillPct");
     }
 
     @Test
@@ -124,18 +126,38 @@ class AttemptBucketsTest {
 
         List<Map<String, Object>> buckets = ReportView.attemptBuckets(List.of(a, b));
 
-        assertThat(buckets.get(0).get("startText")).isNotEqualTo("—");
-        assertThat(buckets.get(0).get("endText")).isNotEqualTo("—");
-        assertThat(buckets.get(0).get("windowText").toString()).contains("→");
-        assertThat(buckets.get(1).get("windowText").toString()).contains("→");
-        // 窗口必须带年月日（2026-11-21 用户反馈），否则跨天重跑看不出日期
+        // 窗口只有 windowText 一个字段，格式与页面顶部 Started/Ended 完全一致：
+        // 起点写全日期时刻 → 终点（同一天）只到时分秒，末尾一个时区后缀。
+        assertThat(buckets.get(0))
+                .doesNotContainKey("startText")
+                .doesNotContainKey("startClock")
+                .doesNotContainKey("clockText");
         assertThat(buckets.get(0).get("windowText").toString())
-                .containsPattern("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}");
+                .matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} → \\d{2}:\\d{2}:\\d{2} \\(UTC[^)]*\\)");
+        assertThat(buckets.get(1).get("windowText").toString())
+                .matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} → \\d{2}:\\d{2}:\\d{2} \\(UTC[^)]*\\)");
         // 右列取窗口墙钟：R1=10:00→10:05=5m；R2=10:20→10:31=11m（不是 case duration 平均值）
         assertThat(buckets.get(0)).containsEntry("wallMs", 300000L).containsEntry("wallText", "5m 0s");
         assertThat(buckets.get(1)).containsEntry("wallMs", 660000L).containsEntry("wallText", "11m 0s");
         // 旧测试数据无时间戳时仍可渲染，不抛异常
         assertThat(ReportView.attemptBuckets(List.of(outcome(1))).get(0).get("windowText")).isEqualTo("—");
+    }
+
+    @Test
+    @DisplayName("跨天窗口两段都写全日期：只写一次会把第二段误读成同一天")
+    void crossDayWindowWritesBothDates() {
+        TestOutcome before = outcome(1);
+        before.setAttemptHistory(List.of(
+                timedRec(1, "2026-11-21T23:50:00+08:00", "2026-11-21T23:58:00+08:00")));
+        TestOutcome after = outcome(1);
+        after.setAttemptHistory(List.of(
+                timedRec(1, "2026-11-22T00:05:00+08:00", "2026-11-22T00:09:00+08:00")));
+
+        String window = ReportView.attemptBuckets(List.of(before, after)).get(0)
+                .get("windowText").toString();
+
+        assertThat(window).matches(
+                "\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} → \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} \\(UTC[^)]*\\)");
     }
 
     @Test
@@ -232,9 +254,11 @@ class AttemptBucketsTest {
                 .containsEntry("axisMax", 21)
                 .containsEntry("passAxisPct", 85.7)
                 .containsEntry("failAxisPct", 14.3)
-                //  条已铺满 → 通过率标签翻到条内右侧（否则会被 track 裁掉）
-                .containsEntry("fillPct", 100.0)
-                .containsEntry("pctOutside", false);
+                //  通过率/失败率写在条下方，相对本轮 total（不是横轴）；条内不再有百分比标签
+                .containsEntry("ratePct", 85.7)
+                .containsEntry("failRatePct", 14.3)
+                .doesNotContainKey("fillPct")
+                .doesNotContainKey("pctOutside");
         assertThat(ReportView.attemptAxisTicks(21)).extracting("label")
                 .containsExactly("0", "10", "21");
     }

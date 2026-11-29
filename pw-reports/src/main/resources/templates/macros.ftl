@@ -222,7 +222,7 @@
   index 传空串 => fo-name；rerun 传 "r2-" => r2-fo-name。
 -->
 <#macro featureOverview groups idPrefix="">
-  <table class="tbl">
+  <table class="tbl fo-tbl">
     <thead>
       <tr>
         <th>Feature</th><th class="num-cell">Scenarios</th><th>Automated / Manual</th>
@@ -295,59 +295,68 @@
   </table>
 </#macro>
 
-<#-- Feature overview 表头筛选脚本；idPrefix 与 featureOverview 保持一致。 -->
-<#macro featureOverviewScript idPrefix="">
+<#-- Feature overview 表头筛选脚本：按表绑定，一页有多少张 Feature overview 就初始化多少张
+     （index 一张；rerun 每个轮次 pane 一张，一次调用全部接上）。
+     不靠 id 找元素——轮次表必须带 id 前缀避免 id 重复，脚本就无法用固定 id；
+     改为在表内按 aria-label / class 取控件，表自身即作用域。 -->
+<#macro featureOverviewScript>
 <script>
 (function () {
-    var body = document.getElementById('${idPrefix}fo-body');
-    if (!body) { return; }
-    var nameEl = document.getElementById('${idPrefix}fo-name');
-    var typeEl = document.getElementById('${idPrefix}fo-type');
-    var issuesEl = document.getElementById('${idPrefix}fo-issues');
-    var rateEl = document.getElementById('${idPrefix}fo-rate');
-    var resetEl = document.getElementById('${idPrefix}fo-reset');
-    var shownEl = document.getElementById('${idPrefix}fo-shown');
-    var rows = [].slice.call(body.querySelectorAll('tr.fo-row'));
-    var selects = [nameEl, typeEl, issuesEl, rateEl];
+    [].slice.call(document.querySelectorAll('table.fo-tbl')).forEach(function (table) {
+        // 同一个页面可能由多个组件（Overview 卡 / Rerun 每轮）各自触发一次脚本，只初始化一次。
+        if (table.getAttribute('data-fo-ready')) { return; }
+        table.setAttribute('data-fo-ready', '1');
+        var body = table.querySelector('tbody');
+        if (!body) { return; }
+        function sel(label) { return table.querySelector('select[aria-label="' + label + '"]'); }
+        var nameEl = sel('Filter by feature');
+        var typeEl = sel('Filter by type');
+        var issuesEl = sel('Filter by issues');
+        var rateEl = sel('Filter by pass rate');
+        var resetEl = table.querySelector('.flt-reset');
+        var shownEl = table.querySelector('.flt-count');
+        var rows = [].slice.call(body.querySelectorAll('tr.fo-row'));
+        var selects = [nameEl, typeEl, issuesEl, rateEl];
 
-    function apply() {
-        var fv = nameEl ? nameEl.value : 'all';
-        var tv = typeEl ? typeEl.value : 'all';
-        var iv = issuesEl ? issuesEl.value : 'all';
-        var rv = rateEl ? rateEl.value : 'all';
-        var shown = 0;
-        rows.forEach(function (tr) {
-            var ok = true;
-            if (fv !== 'all' && tr.getAttribute('data-name') !== fv) { ok = false; }
-            var issues = Number(tr.getAttribute('data-issues') || 0);
-            if (iv === 'has' && issues <= 0) { ok = false; }
-            if (iv === 'none' && issues > 0) { ok = false; }
-            var manual = Number(tr.getAttribute('data-manual') || 0);
-            var auto = Number(tr.getAttribute('data-auto') || 0);
-            if (tv === 'manual' && manual <= 0) { ok = false; }
-            if (tv === 'auto' && !(manual === 0 && auto > 0)) { ok = false; }
-            var rate = Number(tr.getAttribute('data-rate') || 0);
-            if (rv === 'lt100' && rate >= 100) { ok = false; }
-            if (rv === 'lt50' && rate >= 50) { ok = false; }
-            if (rv === 'full' && rate < 100) { ok = false; }
-            tr.style.display = ok ? '' : 'none';
-            if (ok) { shown++; }
+        function apply() {
+            var fv = nameEl ? nameEl.value : 'all';
+            var tv = typeEl ? typeEl.value : 'all';
+            var iv = issuesEl ? issuesEl.value : 'all';
+            var rv = rateEl ? rateEl.value : 'all';
+            var shown = 0;
+            rows.forEach(function (tr) {
+                var ok = true;
+                if (fv !== 'all' && tr.getAttribute('data-name') !== fv) { ok = false; }
+                var issues = Number(tr.getAttribute('data-issues') || 0);
+                if (iv === 'has' && issues <= 0) { ok = false; }
+                if (iv === 'none' && issues > 0) { ok = false; }
+                var manual = Number(tr.getAttribute('data-manual') || 0);
+                var auto = Number(tr.getAttribute('data-auto') || 0);
+                if (tv === 'manual' && manual <= 0) { ok = false; }
+                if (tv === 'auto' && !(manual === 0 && auto > 0)) { ok = false; }
+                var rate = Number(tr.getAttribute('data-rate') || 0);
+                if (rv === 'lt100' && rate >= 100) { ok = false; }
+                if (rv === 'lt50' && rate >= 50) { ok = false; }
+                if (rv === 'full' && rate < 100) { ok = false; }
+                tr.style.display = ok ? '' : 'none';
+                if (ok) { shown++; }
+            });
+            if (shownEl) { shownEl.textContent = shown + ' / ' + rows.length; }
+            if (resetEl) { resetEl.disabled = fv === 'all' && tv === 'all' && iv === 'all' && rv === 'all'; }
+        }
+
+        selects.forEach(function (el) {
+            if (!el) { return; }
+            el.addEventListener('change', apply);
         });
-        if (shownEl) { shownEl.textContent = shown + ' / ' + rows.length; }
-        if (resetEl) { resetEl.disabled = fv === 'all' && tv === 'all' && iv === 'all' && rv === 'all'; }
-    }
-
-    selects.forEach(function (el) {
-        if (!el) { return; }
-        el.addEventListener('change', apply);
+        if (resetEl) {
+            resetEl.addEventListener('click', function () {
+                selects.forEach(function (el) { if (el) { el.value = 'all'; } });
+                apply();
+            });
+        }
+        apply();
     });
-    if (resetEl) {
-        resetEl.addEventListener('click', function () {
-            selects.forEach(function (el) { if (el) { el.value = 'all'; } });
-            apply();
-        });
-    }
-    apply();
 })();
 </script>
 </#macro>

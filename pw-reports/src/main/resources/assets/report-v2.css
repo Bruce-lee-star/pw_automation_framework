@@ -567,7 +567,6 @@ th.sortable:hover { color: var(--primary); }
                      white-space:nowrap; }
 .hist2-axis { display:flex; justify-content:space-between; font-size:11px; color:var(--text-2); margin-top:8px; }
 
-
 /* ---------- 控制台 / API 分组 ---------- */
 /* 浅色代码面板：与整页浅色卡片同调，避免深色"黑板"块；类别差异由左侧色条 + 标题色 + 底色共同表达。 */
 .con-group { margin:8px 0 0; border:1px solid var(--border); border-left:3px solid var(--con-accent,var(--text-2));
@@ -654,24 +653,25 @@ th.sortable:hover { color: var(--primary); }
              background:#eef2ff; color:#4338ca; font-size:10.5px; font-weight:700;
              font-variant-numeric:tabular-nums; }
 
-/* ---------- Rerun（rerun.ftl，2026-11-29 四次重设计）----------
+/* ---------- Rerun（rerun.ftl，2026-11-29 五次重设计）----------
    与 index 的 Overview 同源，不再自造一套：
      · 轮内 KPI 直接复用 .kpis/.kpi（Overview 首屏那一排）；
      · 分区复用 .card + h3.icon + .aside；
-     · feature 列表复用 .tbl + .bar-mini + .btn.sm（Feature overview 同款）。
-   本节只补 Overview 没有的三样：跨轮横向柱、轮次 tab 栏、feature 行展开交互。
+     · feature 列表直接调 macros.ftl#featureOverview —— 与 Overview 列/顺序/筛选完全相同。
+   本节只补 Overview 没有的：跨轮横向柱（含 case 数横轴）与轮次 tab 栏。
    环境横带、自动化构成、耗时直方图属运行级信息，只在 Overview 里出现一次。 */
 
-/* 1. 跨轮横向柱：一行一轮，格子固定（轮次 | 条 | 成败数 | 耗时 | 起止时刻）。
+/* 1. 跨轮横向柱：一行一轮，格子固定（轮次 | 条+通过失败率 | 耗时 | 起止时刻）。
    条长 = 该轮 case 数 / 横轴上限（max(10, 最长一轮)），与下方刻度同分母，左对齐 → 跨轮可直接比长短；
-   数字同时写在行内，短条（1 条 case）也不至于读不出量。
+   通过率/失败率写在条下方（与邮件报告 Pass rate / Fail rate 同口径），条本身只表达体量。
    首跑 R1 没有对应轮次 tab，用 <div> 渲染并降一档字重，避免出现点了没反应的行。
 
    列宽只写在 --rr-cols 一处：条行与下方 case 数横轴共用它，两边各自写死像素，
    改一列（比如窄屏收起起止时刻）就会条与刻度错位。
    轮次标签右对齐贴住条：标签列再窄也会留出对齐用的空白，只有把文字推到
-   列右缘，条起点才紧跟在 "R2" 后面（2026-11-29 用户反馈"空白太多"）。 */
-.rr-page { --rr-cols: 64px minmax(140px,1fr) 76px 88px 172px; }
+   列右缘，条起点才紧跟在 "R2" 后面（2026-11-29 用户反馈"空白太多"）。
+   起止时刻用与页面顶部相同的完整格式（日期 + 时区），因此列宽固定 268px。 */
+.rr-page { --rr-cols: 64px minmax(160px,1fr) 92px 268px; }
 .rr-bars-head { display:flex; align-items:center; justify-content:space-between;
                 gap:16px; flex-wrap:wrap; margin:0 0 12px; }
 .rr-scale { font-size:12px; color:var(--text-2); }
@@ -696,25 +696,18 @@ a.rr-bar:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
 .rr-bar-label { display:flex; flex-direction:column; gap:2px; align-items:flex-end;
                 text-align:right; font-size:12.5px; font-weight:800; color:var(--text); }
 .rr-bar.is-first .rr-bar-label { font-weight:600; color:var(--text-2); }
-/* 通过率标签贴在条尾右侧（--rr-fill 由模板写成本轮的条长百分比）。
-   条已接近铺满时模板加 is-inside：翻到条内右侧，仅靠文字颜色区分，
-   不垫任何底色——半透明白底压在条上会被读成一段新的条（2026-11-29 用户反馈"会有误解"）。 */
-.rr-bar-track { position:relative; display:flex; height:20px; border-radius:4px;
-                background:#f1f5f9; overflow:hidden; }
+/* 条 + 条下方的通过/失败率一格：两者必须同一列宽，率才落在条的正下方。 */
+.rr-bar-plot { display:flex; flex-direction:column; gap:3px; min-width:0; }
+.rr-bar-track { display:flex; height:20px; border-radius:4px; background:#f1f5f9; overflow:hidden; }
 .rr-bar-seg { display:block; height:100%; }
 .rr-bar-seg.is-pass { background:#22c55e; }
 .rr-bar-seg.is-fail { background:#ef4444; }
-.rr-bar-pct { position:absolute; top:3px; left:calc(var(--rr-fill, 0%) + 5px);
-              height:14px; padding:0 4px; border-radius:3px;
-              font-size:11px; font-weight:700; line-height:14px; color:var(--text);
-              font-variant-numeric:tabular-nums; white-space:nowrap; }
-/* 深色字压绿(#22c55e)/红(#ef4444)都够对比，不需要描边或底色。 */
-.rr-bar-pct.is-inside { left:auto; right:4px; }
-.rr-bar-nums { font-size:12px; }
-.rr-bar-nums b { font-weight:700; }
-.rr-bar-nums .is-pass { color:var(--success); }
-.rr-bar-nums .is-fail { color:var(--failure); }
-.rr-bar-nums .sep { color:#cbd5e1; margin:0 2px; }
+/* 率的排版照邮件报告的 KPI：大字是率、小字是数量（Pass rate 76.2% / 16 / 21 passed）。 */
+.rr-bar-sub { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 14px;
+              font-size:10.5px; color:var(--text-2); }
+.rr-rate b { margin-right:4px; font-size:11.5px; font-weight:700; }
+.rr-rate.is-pass b { color:var(--success); }
+.rr-rate.is-fail b { color:var(--failure); }
 .rr-bar-dur { font-size:12px; font-weight:600; color:var(--text); }
 .rr-bar-window { font-size:11px; color:var(--text-2); white-space:nowrap; }
 
@@ -741,11 +734,11 @@ a.rr-bar:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
    断点必须排在条与 .rr-tag 的基础规则之后：同优先级下后来者生效，否则
    ".rr-tag { display:inline-block }" 会把收起规则覆盖回去（实测 540px 仍显示标签）。 */
 @media (max-width:1280px) {
-  .rr-page { --rr-cols: 58px minmax(100px,1fr) 72px 84px; }
+  .rr-page { --rr-cols: 58px minmax(120px,1fr) 84px; }
   .rr-bar-window { display:none; }
 }
 @media (max-width:860px) {
-  .rr-page { --rr-cols: 52px minmax(80px,1fr) 66px; }
+  .rr-page { --rr-cols: 52px minmax(100px,1fr); }
   .rr-bar-dur { display:none; }
   .rr-tag { display:none; }
 }
@@ -769,74 +762,14 @@ a.rr-bar:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
 .rr-page > .tab-pane { display:none; }
 .rr-page > .tab-pane.is-active { display:block; }
 
-/* 3. feature 行：整表就是 Overview 的 .tbl，这里只补展开交互与展开行的缩进。 */
-.rr-feat-tbl td { vertical-align:middle; }
-.rr-expand { display:inline-flex; align-items:center; gap:8px;
-             padding:0; border:none; background:none; font:inherit;
-             color:var(--text); font-weight:600; cursor:pointer; text-align:left; }
-.rr-expand:hover { color:var(--primary); }
-.rr-expand:focus-visible { outline:2px solid var(--primary); outline-offset:2px; border-radius:6px; }
-.rr-expand .rr-caret { margin-left:0; }
-.rr-caret { flex:none; width:7px; height:7px;
-            border-right:1.6px solid var(--text-2); border-bottom:1.6px solid var(--text-2);
-            transform:rotate(-45deg); transition:transform .15s; }
-.rr-feat-row.is-open .rr-caret { transform:rotate(45deg); }
-/* 展开容器：浅底 + 左缩进，一眼看出 case 表属于上面那个 feature。
-   内层表放在 overflow-x 容器里：块级滚动容器的 min-content 为 0，
-   内层列再多也只会让这一行自己横向滚动，不会把外层表/整页顶宽。 */
-.rr-cases > td { padding:0 12px 12px 28px; background:#fbfcfe; }
-.rr-cases.is-collapsed { display:none; }
-.rr-cases-scroll { overflow-x:auto; }
-/* 窄屏：Passed/Failed 与 Open 先收起来（feature 页链接在 case 页面包屑里仍可达），
-   保证 Scenario / Scenarios / Pass rate 三列在手机宽度下也读得清。 */
-@media (max-width:820px) {
-  .rr-feat-tbl th:nth-child(3), .rr-feat-tbl td:nth-child(3),
-  .rr-feat-tbl th:nth-child(4), .rr-feat-tbl td:nth-child(4),
-  .rr-feat-tbl th:nth-child(6), .rr-feat-tbl td:nth-child(6) { display:none; }
-}
+/* 3. feature 表：直接是 macros.ftl#featureOverview 产出的 .tbl.fo-tbl，本节不再有自有样式
+   （2026-11-29 用户要求"和 index.ftl 对齐"：列、表头筛选、行样式全部由那一个宏决定，
+   rerun 只负责按轮传入数据）。 */
 
 /* 轮内 KPI 比 Overview 少一张（Duration 移到了 Feature overview 的副标题），
    5 格铺满一行；≤1020px 时由文件末尾的 .kpis 断点统一收成 2 列。 */
 .rr-kpis { grid-template-columns:repeat(5,1fr); }
 
-/* 4. 用例时间线表：Scenario | R1…Rn | Outcome | Duration | Open
-   （feature 已由 feature 行承载，表内不再重复 feature 名）。
-   列宽一律用百分比：固定像素列在窄卡里会把 Open 列挤出表外（上一版实测被裁）。 */
-.rr-table { margin-top:0; }
-.rr-table th { padding:8px 12px; font-size:11px; font-weight:700; letter-spacing:.05em;
-               text-transform:uppercase; color:var(--text-2);
-               border-bottom:1px solid var(--border); }
-.rr-table td { padding:9px 12px; }
-.rr-hint { display:block; margin-top:2px; font-size:10px; font-weight:400;
-           letter-spacing:0; text-transform:none; white-space:normal; color:var(--text-2); }
-.rr-row.is-fail td { background:#fffafa; }
-.rr-case-cell { min-width:0; }
-.rr-case-name { font-weight:600; color:var(--text); overflow-wrap:anywhere; }
-.rr-case-name:hover { color:var(--primary); text-decoration:underline; }
-/* 时间线 chip：一轮一个方块，编号即轮次；当前轮加内圈描边（.is-current）。
-   轮次多时换行展示（最多两行，超出纵向滚动），不把 chip 压成不可读的小点。 */
-.rr-track { display:flex; flex-wrap:wrap; align-items:center; gap:4px; max-height:52px;
-            overflow-y:auto; padding:2px 0; scrollbar-width:thin; }
-.rr-track::-webkit-scrollbar { height:4px; width:4px; }
-.rr-track::-webkit-scrollbar-thumb { background:#cbd5e1; border-radius:2px; }
-.rr-chip { flex:none; min-width:22px; height:22px; padding:0 4px; border-radius:6px;
-           border:1px solid transparent;
-           display:inline-flex; align-items:center; justify-content:center;
-           font-size:10.5px; font-weight:700; font-variant-numeric:tabular-nums;
-           font-family:inherit; }
-.rr-chip.is-pass { background:#dcfce7; border-color:#bbf7d0; color:#15803d; }
-.rr-chip.is-fail { background:#fee2e2; border-color:#fecaca; color:#b91c1c; }
-.rr-chip.is-current { border-color:#4f46e5; box-shadow:0 0 0 1px #4f46e5; font-weight:800; }
-.rr-state { display:inline-flex; align-items:center; padding:2px 9px; border-radius:999px;
-            border:1px solid; font-size:11.5px; font-weight:700; white-space:nowrap; }
-.rr-state.is-fixed { background:#f0fdfa; border-color:#99f6e4; color:#0f766e; }
-.rr-state.is-passed { background:#f0fdf4; border-color:#bbf7d0; color:var(--success); }
-.rr-state.is-still-failing, .rr-state.is-failing {
-  background:#fef2f2; border-color:#fecaca; color:var(--failure);
-}
-.rr-state.is-regressed { background:#fff7ed; border-color:#fed7aa; color:#c2410c; }
-.rr-dur { color:var(--text-2); white-space:nowrap; font-variant-numeric:tabular-nums; }
-.rr-open { text-align:right; white-space:nowrap; }
 .record-video { width:100%; max-width:880px; border:1px solid var(--border); border-radius:8px;
                 background:#0f172a; }
 

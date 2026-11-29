@@ -10,7 +10,6 @@ import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
 
 import java.time.Duration;
 import java.time.OffsetDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -221,13 +220,12 @@ public final class ReportView {
      * 轮次总数、耗时与窗口，不再由模板直接画图）。
      *
      * <p>每个桶 = 一轮：{@code attempt/short/first/label/pass/fail/total/passAxisPct/failAxisPct/
-     * axisMax/fillPct/pctOutside/ratePct/failRatePct}，其中 {@code passAxisPct/failAxisPct} 与
+     * axisMax/ratePct/failRatePct}，其中 {@code passAxisPct/failAxisPct} 与
      * {@code axisMax} 共用同一分母（横轴 = max(10, 最长一轮的 case 数)），条宽与刻度因此天然对齐；
-     * {@code ratePct/failRatePct} 才是本轮真实通过率/失败率。时间侧同时给
-     * {@code startText/endText/windowText}（含日期，tooltip 用）与
-     * {@code startClock/endClock/clockText}（只到时分秒，横向条行内用）。优先用精确的
-     * {@code attemptHistory}；旧 JSON 无历史时按 rerun 语义回退：前 attempt-1 轮为 FAILURE
-     * （Failsafe 只重跑失败用例），最后一轮为当前 result。</p>
+     * {@code ratePct/failRatePct} 是本轮真实通过率/失败率，写在条下方（与邮件报告同一口径）。
+     * 时间侧只给一个 {@code windowText}（与页面顶部 Started/Ended 同格式的起止串）。
+     * 优先用精确的 {@code attemptHistory}；旧 JSON 无历史时按 rerun 语义回退：前 attempt-1 轮
+     * 为 FAILURE（Failsafe 只重跑失败用例），最后一轮为当前 result。</p>
      */
     public static List<Map<String, Object>> attemptBuckets(List<TestOutcome> outcomes) {
         List<TestOutcome> list = outcomes == null ? List.of() : outcomes;
@@ -316,29 +314,19 @@ public final class ReportView {
             // 条宽按 case 数横轴归一，末尾严格落在 ${axisMax} 刻度以内的实际 case 数上。
             b.put("passAxisPct", Math.round(pass[i] * 1000.0 / axisMax) / 10.0);
             b.put("failAxisPct", Math.round(fail[i] * 1000.0 / axisMax) / 10.0);
-            // 通过率标签默认贴在条尾右侧；条已占到 80% 以上就翻到条内右侧，
-            // 否则标签会越过 track 被 overflow 裁掉（≤820px 时 track 只有几百像素）。
-            double fillPct = (pass[i] + fail[i]) * 100.0 / axisMax;
-            b.put("fillPct", Math.round(fillPct * 10) / 10.0);
-            b.put("pctOutside", fillPct <= 80.0);
             long avgMs = cases == 0 ? 0 : Math.round(roundMs[i] / (double) cases);
             b.put("durationMs", roundMs[i]);
             b.put("durationText", SummaryHtmlRenderer.formatDuration(roundMs[i]));
             // 重跑只覆盖失败 case，durationMs 是该轮所有 case 的执行时长之和（与底部 TOTAL 同口径）。
-            // 右列主显该 sum；窗口墙钟与 avg 放条下方/tooltip 供核对，避免与"总时间"混读。
+            // 右列主显该 sum；窗口墙钟与 avg 放 tooltip 供核对，避免与"总时间"混读。
             b.put("avgMs", avgMs);
             b.put("avgText", SummaryHtmlRenderer.formatDuration(avgMs));
-            // 每轮可见窗口：该轮所有 case 最早 start → 最晚 end（yyyy-MM-dd HH:mm:ss，tooltip 里同值）。
-            b.put("startText", shortTime(roundStart[i]));
-            b.put("endText", shortTime(roundEnd[i]));
-            b.put("windowText", roundStart[i] == null || roundEnd[i] == null
-                    ? "—" : shortTime(roundStart[i]) + " → " + shortTime(roundEnd[i]));
-            //  横向柱状图一行要放下「条 + 通过率 + 耗时 + 时间」：日期留给 tooltip 的 windowText，
-            //  行内只放时分秒，否则一条 43 字符的窗口串会把条挤没。
-            b.put("startClock", clock(roundStart[i]));
-            b.put("endClock", clock(roundEnd[i]));
-            b.put("clockText", roundStart[i] == null || roundEnd[i] == null
-                    ? "—" : clock(roundStart[i]) + " → " + clock(roundEnd[i]));
+            // 每轮可见窗口（该轮所有 case 最早 start → 最晚 end）。只有这一个字段：
+            // 行内显示、tooltip、轮内副标题都用它，且格式与页面顶部 Started/Ended 完全一致
+            // （日期 + 时区只写一次，跨天两段都写全）。此前"行内只有时分秒、tooltip 才有日期"
+            // 造成同一份数据两种写法（2026-11-29 用户反馈"和顶部时间格式没有对齐"）。
+            b.put("windowText", SummaryHtmlRenderer.windowLabel(
+                    roundStart[i], roundEnd[i], PwReportsConfig.reportZone()));
             // 保留轮次墙钟（end-start）供 tooltip 核对：与右列执行 sum 的口径不同，
             // 前者含轮内空档，后者只累计 case 真实执行时长。
             long wallMs = (roundStart[i] == null || roundEnd[i] == null
@@ -416,9 +404,12 @@ public final class ReportView {
                 int fFail = ((Number) f.get("failCount")).intValue();
                 pass += fPass;
                 fail += fFail;
-                //  feature 行要显示本 feature 的通过率条：模板不做除法，口径统一走 pct()。
-                f.put("passPct", pct(fPass, fPass + fFail));
-                f.put("failPct", pct(fFail, fPass + fFail));
+                //  feature 行与 index 的 Feature overview 用同一个宏（macros.ftl#featureOverview），
+                //  字段名必须对齐：scenarioCount / passCount / issueCount / passRate 一套；
+                //  轮次口径里没通过就是 issues（含 error/pending，统一按"这一轮没通过"记）。
+                f.put("scenarioCount", f.get("caseCount"));
+                f.put("issueCount", fFail);
+                f.put("passRate", pct(fPass, fPass + fFail));
                 for (Object raw : (List<?>) f.get("cases")) {
                     if (!(raw instanceof Map<?, ?> c)) {
                         continue;
@@ -449,14 +440,8 @@ public final class ReportView {
             m.put("stillFailCount", stillFail);
             m.put("regressedCount", regressed);
             m.put("durationText", bucket == null ? "—" : bucket.get("durationText"));
+            // 窗口串与总览条行内、页面顶部同源同格式（日期 + 时区只写一次）。
             m.put("windowText", bucket == null ? "—" : bucket.get("windowText"));
-            // 每轮区块要独立成篇（用户 2026-11-29 要求）：开始/结束时间、均耗时与墙钟都给出来，
-            // 主显 durationText（该轮所有 case 执行时长之和），wallText 供核对含空档的轮次窗口。
-            m.put("startText", bucket == null ? "—" : bucket.get("startText"));
-            m.put("endText", bucket == null ? "—" : bucket.get("endText"));
-            // 轮内 KPI 卡的副标题只放时分秒（日期在 windowText / startText 里），与总览条同一口径。
-            m.put("startClock", bucket == null ? "—" : bucket.get("startClock"));
-            m.put("endClock", bucket == null ? "—" : bucket.get("endClock"));
             m.put("avgText", bucket == null ? "—" : bucket.get("avgText"));
             m.put("wallText", bucket == null ? "—" : bucket.get("wallText"));
             rounds.add(m);
@@ -479,11 +464,19 @@ public final class ReportView {
             f.put("cases", new ArrayList<Map<String, Object>>());
             f.put("passCount", 0);
             f.put("failCount", 0);
+            f.put("errorCount", 0);
+            f.put("pendingCount", 0);
             f.put("caseCount", 0);
+            // Automated / Manual 与 index 的 Feature overview 同一列，按本轮跑过的 case 现算。
+            f.put("autoCount", 0);
+            f.put("manualCount", 0);
             features.put(featureKey, f);
         }
         String resultKey = normalizeResultKey(rawResult);
         boolean pass = "PASS".equals(resultKey);
+        boolean error = "ERROR".equals(resultKey);
+        boolean pending = "PENDING".equals(resultKey) || "SKIPPED".equals(resultKey)
+                || "IGNORED".equals(resultKey) || "UNDEFINED".equals(resultKey);
         long ms = Math.max(0L, durationMs);
         List<Map<String, Object>> history = attemptTimeline(o, round);
         Map<String, Object> c = new LinkedHashMap<>();
@@ -502,6 +495,10 @@ public final class ReportView {
         ((List<Map<String, Object>>) f.get("cases")).add(c);
         f.put("passCount", ((Number) f.get("passCount")).intValue() + (pass ? 1 : 0));
         f.put("failCount", ((Number) f.get("failCount")).intValue() + (pass ? 0 : 1));
+        f.put("errorCount", ((Number) f.get("errorCount")).intValue() + (error ? 1 : 0));
+        f.put("pendingCount", ((Number) f.get("pendingCount")).intValue() + (pending ? 1 : 0));
+        f.put("autoCount", ((Number) f.get("autoCount")).intValue() + (o.isManual() ? 0 : 1));
+        f.put("manualCount", ((Number) f.get("manualCount")).intValue() + (o.isManual() ? 1 : 0));
         f.put("caseCount", ((Number) f.get("caseCount")).intValue() + 1);
     }
 
@@ -641,20 +638,6 @@ public final class ReportView {
         } catch (RuntimeException e) {
             return null;
         }
-    }
-
-    /** 报告时区下的 yyyy-MM-dd HH:mm:ss；无时间戳显示占位（旧 JSON 兼容）。 */
-    private static String shortTime(OffsetDateTime t) {
-        if (t == null) return "—";
-        return t.atZoneSameInstant(PwReportsConfig.reportZone())
-                .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT));
-    }
-
-    /** 轮次窗口的时分秒：日期在 tooltip 的 windowText 里，行内只留时分秒。 */
-    private static String clock(OffsetDateTime t) {
-        if (t == null) return "—";
-        return t.atZoneSameInstant(PwReportsConfig.reportZone())
-                .format(DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT));
     }
 
     /** AttemptRecord 里存的是枚举名（SUCCESS→PASS），归一为模板 key。 */

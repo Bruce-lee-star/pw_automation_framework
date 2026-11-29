@@ -87,8 +87,14 @@ class IndexRenderTest {
                 .contains(">R2<")
                 .contains("first run")
                 // 时间与通过率写在条行内（用户口径），不再另开一张每轮汇总表；
-                // 通过率压在条上、横轴刻度随最长条动态变化（2026-11-29 用户要求）
-                .contains("class=\"rr-bar-pct\"")
+                // 通过率/失败率按邮件报告口径写在条下方（不再压在条上），
+                // 行内起止时刻与页面顶部 Started/Ended 同格式；横轴刻度随最长条动态变化
+                .contains("class=\"rr-bar-sub\"")
+                .contains("class=\"rr-rate is-pass\"")
+                .contains("class=\"rr-rate is-fail\"")
+                .contains("Pass rate ")
+                .contains("Fail rate ")
+                .doesNotContain("rr-bar-pct")
                 .contains("class=\"rr-axis-scale\"")
                 // 刻度用百分比落格（数量与具体格式由 ReportView.attemptAxisTicks 决定）
                 .contains("<i style=\"left:")
@@ -102,7 +108,7 @@ class IndexRenderTest {
                 .contains("data-tab-target=\"rr-2\"")
                 .doesNotContain("data-tab-target=\"rr-1\"")
                 .contains("title=\"Round 2 · ")
-                // 3. 轮内与 Overview 同源：KPI 卡用 .kpis/.kpi，feature 列表用 Overview 的 .tbl
+                // 3. 轮内与 Overview 同源：KPI 卡用 .kpis/.kpi，feature 列表复用 Overview 的 .tbl
                 .contains("class=\"kpis rr-kpis\"")
                 .contains("<div class=\"label\">Pass rate</div>")
                 //  Duration 不再是独立卡片：挪到 Feature overview 的副标题里（2026-11-29 用户要求）
@@ -110,24 +116,33 @@ class IndexRenderTest {
                 .doesNotContain("rr-num-sm")
                 .contains(" · Duration ")
                 .contains("class=\"card\"")
-                .contains("class=\"tbl rr-feat-tbl\"")
-                .contains("class=\"rr-expand\"")
-                .contains("data-rr-cases=\"2-0\"")
+                //  轮内 Feature overview 与 Overview 同一宏：同样 7 列表头 + 筛选行 + feature 行
+                .contains("class=\"tbl fo-tbl\"")
+                .contains("<th class=\"num-cell\">Scenarios</th>")
+                .contains("<th class=\"num-cell\">Issues</th>")
+                .contains("class=\"filter-row\"")
+                .contains("id=\"r2-fo-name\"")
                 .contains("class=\"bar-mini\"")
-                .contains(">Attempts<")
-                .contains("class=\"rr-chip is-pass\"")
-                .contains("is-current")
-                .contains(">Regressed<")
                 .contains("Authentication.feature")
-                .contains("href=\"feature-authentication-r2.html\"");
+                .contains("href=\"feature-authentication-r2.html\"")
+                //  旧的可展开 case 行与时间线 chip 已移除（用户明确"不需要折叠展开"）
+                .doesNotContain("rr-feat-tbl")
+                .doesNotContain("rr-expand")
+                .doesNotContain("data-rr-cases")
+                .doesNotContain("rr-chip")
+                .doesNotContain(">Attempts<")
+                .doesNotContain(">Regressed<")
+                .doesNotContain("is-current");
 
         //  重设计核心：KPI / 环境 / 构成环形图 / Feature overview 属运行级信息，
         //  只出现一次，不能随 rerun 轮次重复（旧版每轮复制一份整页）。
         assertThat(countOccurrences(html, "class=\"kpis\"")).isEqualTo(1);
         assertThat(countOccurrences(html, "class=\"env-band\"")).isEqualTo(1);
+        //  Feature overview 表：Overview 一张 + 第 2 轮 pane 一张，各带自己的筛选行
+        assertThat(countOccurrences(html, "class=\"tbl fo-tbl\"")).isEqualTo(2);
+        assertThat(countOccurrences(html, "class=\"filter-row\"")).isEqualTo(2);
         assertThat(html)
                 .doesNotContain("in this rerun round")
-                .doesNotContain("r2-fo-name")
                 .doesNotContain("class=\"rerun-dashboard\"");
     }
 
@@ -159,7 +174,7 @@ class IndexRenderTest {
     }
 
     @Test
-    @DisplayName("100 轮 rerun：100 根横条 + 99 个轮次 tab（R2…R100），一轮一个 feature 区块")
+    @DisplayName("100 轮 rerun：100 根横条 + 99 个轮次 tab（R2…R100），一轮一张 Feature overview")
     void manyRerunRoundsStayReadable() throws Exception {
         TestOutcome o = OutcomeFixtures.full();
         o.setAttempt(100);
@@ -180,16 +195,19 @@ class IndexRenderTest {
         // 横轴只画一根，不随轮次重复
         assertThat(countOccurrences(html, "class=\"rr-axis-scale\"")).isEqualTo(1);
         assertThat(countOccurrences(html, "data-tab=\"rr-")).isEqualTo(99 * 2);
-        // 每个轮次 pane 的第一个 feature 默认展开，其余折叠：切到某轮就能直接看到 case
-        // （数 <tr class="rr-cases，别把滚动容器 .rr-cases-scroll 也算进去）
-        assertThat(countOccurrences(html, "<tr class=\"rr-cases")).isEqualTo(99);
-        assertThat(countOccurrences(html, "rr-feat-row is-open")).isEqualTo(99);
+        // 每轮一张 Feature overview（99 张）+ Overview 自己那张 = 100 张，
+        // 每张带一份表头筛选（id 以轮次为前缀，互不冲突）
+        assertThat(countOccurrences(html, "class=\"tbl fo-tbl\"")).isEqualTo(100);
+        assertThat(countOccurrences(html, "class=\"filter-row\"")).isEqualTo(100);
         assertThat(html)
                 .contains("id=\"rr-round-100\"")
                 .contains(">R100<")
+                .contains("id=\"r100-fo-name\"")
                 //  用例链接仍落到该轮独立页面
                 .contains("-r2.html")
-                .doesNotContain("r100-fo-name");
+                .doesNotContain("rr-feat-tbl")
+                .doesNotContain("rr-expand")
+                .doesNotContain("rr-cases");
     }
 
     @Test

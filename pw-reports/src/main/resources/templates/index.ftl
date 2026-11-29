@@ -124,7 +124,7 @@
   <footer>Test report · reportVersion ${reportVersion} · offline capable (no server required)</footer>
 </div>
 
-<@m.featureOverviewScript ""/>
+<@m.featureOverviewScript/>
 <@m.tabScript/>
 </body>
 </html>
