@@ -654,29 +654,27 @@ th.sortable:hover { color: var(--primary); }
              background:#eef2ff; color:#4338ca; font-size:10.5px; font-weight:700;
              font-variant-numeric:tabular-nums; }
 
-/* ---------- Rerun（rerun.ftl，2026-11-29 三次重设计）----------
-   用户口径：
-     · 竖向堆叠柱换成【横向柱状图】：一轮一行，条内绿=Passed / 红=Failed，
-       行内直接标出通过率、耗时与该轮开始 → 结束时刻；
-     · 轮次切换用【tab】（R2…Rn），不再用一层层折叠区块；
-     · 明细照 index 的层级：feature 行可展开 → 该 feature 的 case → rerun per-case 页。
+/* ---------- Rerun（rerun.ftl，2026-11-29 四次重设计）----------
+   与 index 的 Overview 同源，不再自造一套：
+     · 轮内 KPI 直接复用 .kpis/.kpi（Overview 首屏那一排）；
+     · 分区复用 .card + h3.icon + .aside；
+     · feature 列表复用 .tbl + .bar-mini + .btn.sm（Feature overview 同款）。
+   本节只补 Overview 没有的三样：跨轮横向柱、轮次 tab 栏、feature 行展开交互。
    环境横带、自动化构成、耗时直方图属运行级信息，只在 Overview 里出现一次。 */
 
-/* 总览标题行 + 图例 */
-.rr-bars-head { display:flex; align-items:flex-end; justify-content:space-between;
-                gap:16px; flex-wrap:wrap; }
-.rr-chart-title { font-size:12.5px; font-weight:700; color:var(--text); }
-.rr-chart-sub { margin-top:3px; font-size:11.5px; color:var(--text-2); }
-.rr-legend { display:flex; align-items:center; gap:14px; font-size:11.5px; color:var(--text-2); }
+/* 1. 跨轮横向柱：一行一轮，格子固定（轮次 | 条 | 成败数 | 通过率 | 耗时 | 起止时刻）。
+   条长 = 该轮 case 数 / 各轮最大 case 数，左对齐 → 跨轮可直接比长短；
+   数字同时写在行内，短条（1 条 case）也不至于读不出量。
+   首跑 R1 没有对应轮次 tab，用 <div> 渲染并降一档字重，避免出现点了没反应的行。 */
+.rr-bars-head { display:flex; align-items:center; justify-content:space-between;
+                gap:16px; flex-wrap:wrap; margin:0 0 12px; }
+.rr-scale { font-size:12px; color:var(--text-2); }
+.rr-legend { display:flex; align-items:center; gap:14px; font-size:12px; color:var(--text-2); }
 .rr-legend i { display:inline-block; width:9px; height:9px; margin-right:5px; border-radius:2px; }
 .rr-legend i.is-pass { background:#22c55e; }
 .rr-legend i.is-fail { background:#ef4444; }
 
-/* 横向柱：一行一轮，格子固定（轮次 | 条 | 成败数 | 通过率 | 耗时 | 起止时刻）。
-   条长 = 该轮 case 数 / 各轮最大 case 数，左对齐 → 跨轮可直接比长短；
-   数字同时写在行内，短条（1 条 case）也不至于读不出量。
-   首跑 R1 没有对应轮次 tab，用 <div> 渲染并降一档字重，避免出现点了没反应的行。 */
-.rr-bars { display:flex; flex-direction:column; gap:2px; margin:14px 0 20px; }
+.rr-bars { display:flex; flex-direction:column; gap:2px; }
 .rr-bar {
   display:grid;
   grid-template-columns:104px minmax(120px,1fr) 74px 132px 92px 188px;
@@ -713,12 +711,12 @@ a.rr-bar:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
   .rr-bar-dur { display:none; }
 }
 
-/* 成功率条 + 数字同行：不再让 bar-mini 与百分比换行（1680px 下原来会拆成两行）。 */
-.rr-rate { display:flex; align-items:center; gap:9px; }
-.rr-rate-bar { flex:none; width:92px; height:5px; border-radius:3px;
+/* 成功率条 + 数字同行：与 Overview 的 Feature overview 同一套 .bar-mini 视觉。 */
+.rr-bar-rate { display:flex; align-items:center; gap:8px; }
+.rr-rate-bar { flex:none; width:64px; height:5px; border-radius:3px;
                background:#fee2e2; overflow:hidden; }
 .rr-rate-bar i { display:block; height:100%; background:#16a34a; }
-.rr-rate b { min-width:44px; font-size:12px; font-variant-numeric:tabular-nums;
+.rr-bar-rate b { min-width:40px; font-size:12px; font-variant-numeric:tabular-nums;
              white-space:nowrap; }
 
 /* 首跑标记：跟在 R1 下面，说明这一根条不是 rerun。 */
@@ -726,14 +724,13 @@ a.rr-bar:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
           background:#f1f5f9; color:var(--text-2); font-size:10px; font-weight:600;
           white-space:nowrap; }
 
-/* 轮次 tab（R2…Rn）：一轮一个 pane。轮次多时 tab 栏换行，不会把内容区挤成一列。
-   总览横条也在这层容器里（点条切 tab 要靠它解析所属组），故容器本身不再加上边距。 */
-.rr-round-tabs { margin-top:0; }
-.rr-round-tabs > .tab-bar {
+/* 2. 轮次 tab 栏（R2…Rn）：位于两张卡之间，比页面级 tab 轻一档，但同样走
+      [data-tab-group] 的直接子元素隔离（见 macros.ftl#tabScript）。 */
+.rr-page > .tab-bar {
   display:flex; flex-wrap:wrap; align-items:center; gap:2px;
   margin:0 0 16px; border-bottom:1px solid var(--border);
 }
-.rr-round-tabs > .tab-bar > .tab-btn {
+.rr-page > .tab-bar > .tab-btn {
   display:inline-flex; align-items:center; gap:6px;
   padding:7px 13px; margin-bottom:-1px;
   border:none; background:none; cursor:pointer; font-family:inherit;
@@ -741,90 +738,52 @@ a.rr-bar:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
   border-bottom:2px solid transparent; transition:color .12s;
   font-variant-numeric:tabular-nums;
 }
-.rr-round-tabs > .tab-bar > .tab-btn:hover { color:var(--text); }
-.rr-round-tabs > .tab-bar > .tab-btn.is-active { color:#4f46e5; border-bottom-color:#4f46e5; }
-.rr-round-tabs > .tab-pane { display:none; }
-.rr-round-tabs > .tab-pane.is-active { display:block; }
+.rr-page > .tab-bar > .tab-btn:hover { color:var(--text); }
+.rr-page > .tab-bar > .tab-btn.is-active { color:#4f46e5; border-bottom-color:#4f46e5; }
+.rr-page > .tab-pane { display:none; }
+.rr-page > .tab-pane.is-active { display:block; }
 
-/* feature 列表：列与 index 的 Feature overview 同构（feature | 场景数 | 通过率 | 展开箭头），
-   每行可展开，展开后才是该 feature 的 case 表 —— 先 feature、再 case，和 index 一个层级。 */
-.rr-feats { border:1px solid var(--border); border-radius:10px; overflow:hidden;
-            background:var(--surface); }
-.rr-feats-head, .rr-feat-row {
-  display:grid;
-  grid-template-columns:minmax(0,1fr) 258px 158px 26px;
-  align-items:center; gap:12px;
-  padding:9px 14px;
-}
-.rr-feats-head { background:#f8fafc; border-bottom:1px solid var(--border);
-                 font-size:11px; font-weight:700; letter-spacing:.05em;
-                 text-transform:uppercase; color:var(--text-2); }
-.rr-feat { border-top:1px solid var(--border); }
-.rr-feat:first-of-type { border-top:none; }
-.rr-feat-row { cursor:pointer; list-style:none; }
-.rr-feat-row::-webkit-details-marker { display:none; }
-.rr-feat-row:hover { background:#f8fafc; }
-.rr-feat-row:hover .rr-feat-name { color:var(--primary); }
-.rr-feat-name { font-size:13px; font-weight:700; color:var(--text); overflow-wrap:anywhere; }
-.rr-feat-nums { display:flex; align-items:baseline; gap:12px; font-size:11.5px;
-                color:var(--text-2); font-variant-numeric:tabular-nums; }
-.rr-feat-nums .is-pass, .rr-feat-nums .is-fail { font-weight:700; }
-.rr-feat-nums .is-pass { color:var(--success); }
-.rr-feat-nums .is-fail { color:var(--failure); }
-.rr-feat-rate { display:flex; align-items:center; gap:9px; }
-.rr-feat-bar { display:flex; align-items:center; justify-content:space-between; gap:12px;
-               padding:0 14px 10px; font-size:11.5px; color:var(--text-2); }
-.rr-feat-body { padding:0 0 12px; border-top:1px solid var(--border); background:#fff; }
-.rr-caret { flex:none; width:7px; height:7px; margin-left:4px;
+/* 3. feature 行：整表就是 Overview 的 .tbl，这里只补展开交互与展开行的缩进。 */
+.rr-feat-tbl td { vertical-align:middle; }
+.rr-expand { display:inline-flex; align-items:center; gap:8px;
+             padding:0; border:none; background:none; font:inherit;
+             color:var(--text); font-weight:600; cursor:pointer; text-align:left; }
+.rr-expand:hover { color:var(--primary); }
+.rr-expand:focus-visible { outline:2px solid var(--primary); outline-offset:2px; border-radius:6px; }
+.rr-expand .rr-caret { margin-left:0; }
+.rr-caret { flex:none; width:7px; height:7px;
             border-right:1.6px solid var(--text-2); border-bottom:1.6px solid var(--text-2);
-            transform:rotate(45deg) translateY(-2px); transition:transform .15s; }
-.rr-feat[open] .rr-caret { transform:rotate(-135deg) translateY(-2px); }
-@media (max-width:900px) {
-  .rr-feats-head, .rr-feat-row { grid-template-columns:minmax(0,1fr) 132px 26px; }
-  .rr-feat-nums { display:none; }
+            transform:rotate(-45deg); transition:transform .15s; }
+.rr-feat-row.is-open .rr-caret { transform:rotate(45deg); }
+/* 展开容器：浅底 + 左缩进，一眼看出 case 表属于上面那个 feature。
+   内层表放在 overflow-x 容器里：块级滚动容器的 min-content 为 0，
+   内层列再多也只会让这一行自己横向滚动，不会把外层表/整页顶宽。 */
+.rr-cases > td { padding:0 12px 12px 28px; background:#fbfcfe; }
+.rr-cases.is-collapsed { display:none; }
+.rr-cases-scroll { overflow-x:auto; }
+/* 窄屏：Passed/Failed 与 Open 先收起来（feature 页链接在 case 页面包屑里仍可达），
+   保证 Scenario / Scenarios / Pass rate 三列在手机宽度下也读得清。 */
+@media (max-width:820px) {
+  .rr-feat-tbl th:nth-child(3), .rr-feat-tbl td:nth-child(3),
+  .rr-feat-tbl th:nth-child(4), .rr-feat-tbl td:nth-child(4),
+  .rr-feat-tbl th:nth-child(6), .rr-feat-tbl td:nth-child(6) { display:none; }
 }
 
-/* 轮内指标带：与 index 的 KPI 同源视觉（浅底 + 大号数字），但只放本轮口径的数字。 */
-.rr-kpis { display:grid; grid-template-columns:repeat(8,minmax(0,1fr)); gap:1px;
-           margin:14px 0 16px; overflow:hidden;
-           background:var(--border); border:1px solid var(--border); border-radius:8px; }
-.rr-kpi { min-width:0; padding:9px 11px; background:var(--surface); }
-.rr-kpi .k { display:block; font-size:10px; font-weight:700; letter-spacing:.04em;
-             text-transform:uppercase; color:var(--text-2); white-space:nowrap; }
-.rr-kpi .v { display:block; margin-top:3px; font-size:17px; font-weight:800; color:var(--text);
-             font-variant-numeric:tabular-nums; line-height:1.2; }
-.rr-kpi .v.is-sm { font-size:12px; font-weight:600; color:var(--text); }
-.rr-kpi .s { display:block; margin-top:1px; font-size:10.5px; color:var(--text-2); }
-.rr-kpi.is-pass .v { color:var(--success); }
-.rr-kpi.is-fail .v { color:var(--failure); }
-@media (max-width:1200px) { .rr-kpis { grid-template-columns:repeat(4,minmax(0,1fr)); } }
-@media (max-width:680px) { .rr-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+/* 轮内时长：Overview 的 .kpi .num 是 30px，放不下 "1m 20s" 这类文本数字。 */
+.kpis .kpi .num.rr-num-sm { font-size:20px; }
 
-/* 用例时间线表：Scenario | R1…Rn | Outcome | Duration | Open
-   （feature 已由外层 feature 行承载，表内不再重复 feature 名）。 */
-.rr-table { margin-top:0; table-layout:fixed; background:#fff; }
+/* 4. 用例时间线表：Scenario | R1…Rn | Outcome | Duration | Open
+   （feature 已由 feature 行承载，表内不再重复 feature 名）。
+   列宽一律用百分比：固定像素列在窄卡里会把 Open 列挤出表外（上一版实测被裁）。 */
+.rr-table { margin-top:0; }
 .rr-table th { padding:8px 12px; font-size:11px; font-weight:700; letter-spacing:.05em;
                text-transform:uppercase; color:var(--text-2);
                border-bottom:1px solid var(--border); }
 .rr-table td { padding:9px 12px; }
-/* 固定列宽：场景自适应吃满剩余宽度，时间线/结论/耗时/操作各留够位置，
-   避免自动布局把时间线挤到列中间、右侧留一大片空白。 */
-.rr-table th:nth-child(1) { width:auto; }
-.rr-table th:nth-child(2) { width:38%; }
-.rr-table th:nth-child(3) { width:150px; }
-.rr-table th:nth-child(4) { width:104px; }
-.rr-table th:nth-child(5) { width:92px; }
-/* 窄屏：固定列宽之和会超过表宽，Scenario 列被压到 0（实测 540px 下逐字换行）。
-   退回自动列宽，溢出只发生在 feature 区块内部（横向滚动），不把整页顶宽。 */
-@media (max-width:900px) {
-  .rr-table { table-layout:auto; }
-  .rr-feat-body { overflow-x:auto; }
-}
-.rr-table .rr-hist-head { width:auto; }
 .rr-hint { display:block; margin-top:2px; font-size:10px; font-weight:400;
-           letter-spacing:0; text-transform:none; color:var(--text-2); }
+           letter-spacing:0; text-transform:none; white-space:normal; color:var(--text-2); }
 .rr-row.is-fail td { background:#fffafa; }
-.rr-case-cell { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.rr-case-cell { min-width:0; }
 .rr-case-name { font-weight:600; color:var(--text); overflow-wrap:anywhere; }
 .rr-case-name:hover { color:var(--primary); text-decoration:underline; }
 /* 时间线 chip：一轮一个方块，编号即轮次；当前轮加内圈描边（.is-current）。

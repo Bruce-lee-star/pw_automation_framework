@@ -1,24 +1,26 @@
 <#--
-  rerun.ftl —— Rerun 页（index / feature 的页面级 Rerun tab 共用，2026-11-29 三次重设计）。
+  rerun.ftl —— Rerun 页（index / feature 的页面级 Rerun tab 共用，2026-11-29 四次重设计）。
 
-  用户口径（2026-11-29 第三轮）：
-    · 竖向堆叠柱换【横向柱状图】：一轮一行，条内绿=Passed / 红=Failed，行内直接给出
-      通过率、耗时、该轮开始 → 结束时刻（"时间/通过率这些信息在柱状图体现"）；
-    · 轮次切换用【tab】：点 R2 就直接到 R2，不再靠折叠区块一层层展开；
-    · 明细照 index 的层级：先列本轮 feature，展开 feature 才是 case，点 case 进 rerun per-case 页。
+  用户口径（2026-11-29 第四轮）：Rerun 与 index 的 Overview 视觉差距太大，要"同源"——
+  不是长得像，而是用同一批构件：
+    · 轮内 KPI 用 macros.ftl 的 .kpis/.kpi（Overview 首屏那一排）；
+    · 分区用 .card + h3.icon + .aside（Statistics / Feature overview 同款）；
+    · feature 列表用 .tbl + .bar-mini + .btn.sm（Feature overview 同款）。
+  上一版自造了 8 格指标带、自定义 feature 网格和悬浮按钮，与 Overview 完全不同源，
+  本次全部替换；信息结构（横向柱 / 轮次 tab / feature → case 下钻）保持不变。
 
-  结构：
-    1. 总览横条  每轮一行（含首跑 R1，标 first run）：条长按各轮最大 case 数归一 → 跨轮可比；
-                 行内 = 通过/失败数 + 通过率 + 该轮执行耗时 + 开始→结束时刻；
-                 非首跑行整行是链接，点它切到该轮 tab（无 JS 时退回锚点定位，不报错）；
-    2. 轮次 tab  R2…Rn 一轮一个 pane（首跑不属于 rerun，故不进 tab）；
-    3. 轮内明细  该轮指标带 + feature 列表；feature 行可展开，展开后是该 feature 的 case 表
-                 （attempt 时间线 / 本轮结论 / 耗时 / 打开）。
+  页面结构（与 index.ftl 的 Overview 对应）：
+    1. Card "Rounds"          跨轮横向柱：一轮一行，条内 Passed/Failed，行内带通过率/耗时/起止时刻；
+                              非首跑行点击 = 切到该轮 tab；
+    2. 轮次 tab               R2…Rn（首跑不属于 rerun，只有总览条里有 R1 基线）；
+    3. 轮内 KPI 卡            .kpis/.kpi，口径全部换成该轮；
+    4. Card "Feature overview" 与 Overview 同一张 .tbl：feature 行可展开，展开行里是该 feature 的
+                              case 表（attempt 时间线 / 本轮结论 / 耗时 / 打开），case 落该轮 per-case 页。
 
   数据（ReportView）：
     rounds[]   = {round,label,featureCount,caseCount,passCount,failCount,passPct,failPct,
-                  fixedCount,stillFailCount,regressedCount,
-                  durationText,windowText,startText,endText,avgText,wallText,features[]}
+                  fixedCount,stillFailCount,regressedCount,durationText,windowText,
+                  startText,endText,startClock,endClock,avgText,wallText,features[]}
     features[] = {featureKey,feature,link,cases[],passCount,failCount,caseCount,passPct,failPct}
     cases[]    = {name,resultKey,resultLabel,pass,link,durationMs,durationText,attempts,
                   history[],stateKey,stateLabel}
@@ -45,24 +47,123 @@
   <span class="rr-bar-window">${o.clockText?html}</span>
 </#macro>
 
-<#macro panel rounds overview scope="all">
-<div class="card rr">
-  <h3><span class="icon"></span>Rerun<span class="aside"><#if scope == "feature">this feature · </#if>${rounds?size} rerun round<#if rounds?size != 1>s</#if> · ${overview?size} round<#if overview?size != 1>s</#if> total</span></h3>
+<#-- 轮内 KPI：与 Overview 首屏同一套 .kpis/.kpi，只是数字换成该轮口径。 -->
+<#macro rrRoundKpis r>
+<div class="kpis rr-kpis">
+  <div class="kpi" style="--c:var(--primary)">
+    <div class="label">Scenarios</div><div class="num">${r.caseCount}</div>
+    <div class="pct">in ${r.label} · ${r.featureCount} feature<#if r.featureCount != 1>s</#if></div>
+  </div>
+  <div class="kpi" style="--c:var(--success)">
+    <div class="label">Passed</div><div class="num" style="color:var(--success)">${r.passCount}</div>
+    <div class="pct">${r.passPct}%</div>
+  </div>
+  <div class="kpi" style="--c:var(--failure)">
+    <div class="label">Failed</div><div class="num" style="color:var(--failure)">${r.failCount}</div>
+    <div class="pct">${r.failPct}% · ${r.stillFailCount} still failing</div>
+  </div>
+  <div class="kpi" style="--c:var(--manual)">
+    <div class="label">Fixed</div><div class="num" style="color:var(--manual)">${r.fixedCount}</div>
+    <div class="pct">${r.regressedCount} regressed</div>
+  </div>
+  <div class="kpi" style="--c:var(--success)">
+    <div class="label">Pass rate</div><div class="num" style="color:var(--success)">${r.passPct}%</div>
+    <div class="pct">${r.passCount} / ${r.caseCount}</div>
+  </div>
+  <div class="kpi" style="--c:var(--primary)">
+    <div class="label">Duration</div><div class="num rr-num-sm">${r.durationText?html}</div>
+    <div class="pct">${r.startClock?html} → ${r.endClock?html}</div>
+  </div>
+</div>
+</#macro>
 
-  <#-- 2 + 3. 轮次 tab（R2…Rn）+ 轮内明细。总览条也放在同一个 tab 组容器里：
-       点条要切的是【这一层】的 pane，data-tab-target 靠 closest('[data-tab-group]') 解析所属组。
-       若把条放到组外面，closest 会命中外层 Overview/Rerun 组，切 tab 就静默失效。 -->
-  <div class="rr-round-tabs" data-tab-group>
-    <#-- 1. 总览：一轮一条横向柱。条长按各轮最大 case 数归一，数字在行内，跨轮可直接比。 -->
+<#-- 轮内 feature 表：列与 Overview 的 Feature overview 一致（去掉本运行无关的自动化构成）。
+     feature 行可展开 → 紧跟的一行是折叠容器，里面才是该 feature 的 case 表。 -->
+<#macro rrFeatureTable r>
+<table class="tbl rr-feat-tbl">
+  <thead>
+    <tr>
+      <th>Feature</th>
+      <th class="num-cell">Scenarios</th>
+      <th class="num-cell">Passed</th>
+      <th class="num-cell">Failed</th>
+      <th>Pass rate</th>
+      <th class="num-cell" style="width:130px"></th>
+    </tr>
+  </thead>
+  <tbody>
+    <#list r.features as f>
+      <#local key = "${r.round}-${f?index}">
+      <tr class="clickable rr-feat-row<#if f?is_first> is-open</#if>">
+        <td class="link-cell">
+          <button type="button" class="rr-expand" data-rr-feat="${key}"
+                  aria-expanded="<#if f?is_first>true<#else>false</#if>">
+            <span class="rr-caret" aria-hidden="true"></span>${f.feature?html}
+          </button>
+        </td>
+        <td class="num-cell">${f.caseCount}</td>
+        <td class="num-cell" style="color:var(--success)">${f.passCount}</td>
+        <td class="num-cell" style="color:var(--failure)">${f.failCount}</td>
+        <td>
+          <div class="bar-mini">
+            <i style="width:${f.passPct}%;background:var(--success)"></i><i style="width:${f.failPct}%;background:var(--failure)"></i>
+          </div>${f.passPct}%
+        </td>
+        <td class="rr-open"><a class="btn sm" href="${f.link?html}">Open →</a></td>
+      </tr>
+      <tr class="rr-cases<#if !f?is_first> is-collapsed</#if>" data-rr-cases="${key}">
+        <td colspan="6">
+          <#-- 滚动容器：块级 overflow 的 min-content 为 0，内层表格再宽也不会把外层表/整页顶宽。 -->
+          <div class="rr-cases-scroll">
+          <table class="tbl rr-table">
+            <thead>
+              <tr>
+                <th>Scenario</th>
+                <th class="rr-hist-head">Attempts<span class="rr-hint">outlined = this round</span></th>
+                <th>Outcome</th>
+                <th class="num-cell">Duration</th>
+                <th class="rr-open-head"></th>
+              </tr>
+            </thead>
+            <tbody>
+              <#list f.cases as c>
+                <tr class="rr-row<#if !c.pass> is-fail</#if>">
+                  <td class="rr-case-cell">
+                    <a class="rr-case-name" href="${c.link?html}">${c.name?html}</a>
+                  </td>
+                  <td>
+                    <div class="rr-track">
+                      <#list c.history as h>
+                        <span class="rr-chip<#if h.pass> is-pass<#else> is-fail</#if><#if h.current> is-current</#if>"
+                              title="${h.label} · ${h.pass?then('Passed', 'Failed')}">${h.round}</span>
+                      </#list>
+                    </div>
+                  </td>
+                  <td><span class="rr-state is-${c.stateKey}">${c.stateLabel}</span></td>
+                  <td class="num-cell rr-dur"><#if c.durationMs gt 0>${c.durationText?html}<#else>—</#if></td>
+                  <td class="rr-open"><a class="btn sm" href="${c.link?html}">Open →</a></td>
+                </tr>
+              </#list>
+            </tbody>
+          </table>
+          </div>
+        </td>
+      </tr>
+    </#list>
+  </tbody>
+</table>
+</#macro>
+
+<#macro panel rounds overview scope="all">
+<div class="rr-page" data-tab-group>
+
+  <#-- 1. 跨轮总览（Card "Rounds"）。条与下面的轮次 pane 同属一个 tab 组：
+       点条切 tab 靠 data-tab-target + closest('[data-tab-group]')，放到组外会命中外层组。 -->
+  <div class="card">
+    <h3><span class="icon"></span>Rounds<span class="aside"><#if scope == "feature">this feature · </#if>${rounds?size} rerun round<#if rounds?size != 1>s</#if> · ${overview?size} round<#if overview?size != 1>s</#if> total</span></h3>
     <div class="rr-bars-head">
-      <div>
-        <div class="rr-chart-title">Scenarios per round</div>
-        <div class="rr-chart-sub"><#if scope == "feature">This feature's<#else>Every round of this run,</#if> scenarios split by outcome · R1 is the first run, not a rerun · bar length scales to the busiest round</div>
-      </div>
-      <div class="rr-legend">
-        <span><i class="is-pass"></i>Passed</span>
-        <span><i class="is-fail"></i>Failed</span>
-      </div>
+      <span class="rr-scale">Bar length = scenarios in that round, scaled to the busiest round · R1 is the first run, not a rerun</span>
+      <span class="rr-legend"><i class="is-pass"></i>Passed<i class="is-fail"></i>Failed</span>
     </div>
     <div class="rr-bars">
       <#list overview as o>
@@ -76,93 +177,58 @@
         </#if>
       </#list>
     </div>
+  </div>
 
-    <div class="tab-bar" role="tablist" aria-label="Rerun round detail">
-      <#list rounds as r>
-        <button type="button" class="tab-btn<#if r?is_first> is-active</#if>" role="tab"
-                data-tab="rr-${r.round}"<#if r?is_first> aria-selected="true"<#else> aria-selected="false"</#if>
-                title="Round ${r.round} · ${r.caseCount} case(s) · ${r.passPct}% pass">${r.label}</button>
-      </#list>
-    </div>
-
+  <#-- 2. 轮次 tab（R2…Rn） -->
+  <div class="tab-bar rr-round-bar" role="tablist" aria-label="Rerun round detail">
     <#list rounds as r>
-      <div class="tab-pane<#if r?is_first> is-active</#if>" data-tab="rr-${r.round}"
-           id="rr-round-${r.round}" role="tabpanel">
-        <#-- 轮内指标带：与 index 的 KPI 同源视觉，但全部换成该轮口径。 -->
-        <div class="rr-kpis">
-          <div class="rr-kpi"><span class="k">Cases</span><span class="v">${r.caseCount}</span></div>
-          <div class="rr-kpi is-pass"><span class="k">Passed</span><span class="v">${r.passCount}</span><span class="s">${r.passPct}%</span></div>
-          <div class="rr-kpi is-fail"><span class="k">Failed</span><span class="v">${r.failCount}</span><span class="s">${r.failPct}%</span></div>
-          <div class="rr-kpi"><span class="k">Pass rate</span><span class="v">${r.passPct}%</span></div>
-          <div class="rr-kpi"><span class="k">Fail rate</span><span class="v">${r.failPct}%</span></div>
-          <div class="rr-kpi"><span class="k">Started</span><span class="v is-sm">${r.startText?html}</span></div>
-          <div class="rr-kpi"><span class="k">Ended</span><span class="v is-sm">${r.endText?html}</span></div>
-          <div class="rr-kpi"><span class="k">Duration</span><span class="v is-sm">${r.durationText?html}</span></div>
-        </div>
-
-        <#-- feature → case 下钻：先给本轮 feature（列与 index 的 Feature overview 同构），
-             展开才加载该 feature 的 case 表；case 链接落该轮独立 per-case 页。 -->
-        <div class="rr-feats">
-          <div class="rr-feats-head" aria-hidden="true">
-            <span>Feature</span>
-            <span class="rr-feat-nums">Scenarios</span>
-            <span>Pass rate</span>
-            <span></span>
-          </div>
-          <#list r.features as f>
-            <details class="rr-feat"<#if f?is_first> open</#if>>
-              <summary class="rr-feat-row">
-                <span class="rr-feat-name">${f.feature?html}</span>
-                <span class="rr-feat-nums">
-                  <span>${f.caseCount} cases</span>
-                  <span class="is-pass">${f.passCount} passed</span>
-                  <span class="is-fail">${f.failCount} failed</span>
-                </span>
-                <span class="rr-feat-rate"><span class="rr-rate-bar"><i style="width:${f.passPct}%"></i></span><b>${f.passPct}%</b></span>
-                <span class="rr-caret" aria-hidden="true"></span>
-              </summary>
-              <div class="rr-feat-body">
-                <div class="rr-feat-bar">
-                  <span>${f.caseCount} case<#if f.caseCount != 1>s</#if> of ${r.label} in ${f.feature?html}</span>
-                  <a class="btn sm" href="${f.link?html}">Open feature →</a>
-                </div>
-                <table class="tbl rr-table">
-                  <thead>
-                    <tr>
-                      <th>Scenario</th>
-                      <th class="rr-hist-head">Attempts<span class="rr-hint">outlined = this round</span></th>
-                      <th>Outcome</th>
-                      <th class="num-cell">Duration</th>
-                      <th class="rr-open-head"></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <#list f.cases as c>
-                      <tr class="rr-row<#if !c.pass> is-fail</#if>">
-                        <td class="rr-case-cell">
-                          <a class="rr-case-name" href="${c.link?html}">${c.name?html}</a>
-                        </td>
-                        <td>
-                          <div class="rr-track">
-                            <#list c.history as h>
-                              <span class="rr-chip<#if h.pass> is-pass<#else> is-fail</#if><#if h.current> is-current</#if>"
-                                    title="${h.label} · ${h.pass?then('Passed', 'Failed')}">${h.round}</span>
-                            </#list>
-                          </div>
-                        </td>
-                        <td><span class="rr-state is-${c.stateKey}">${c.stateLabel}</span></td>
-                        <td class="num-cell rr-dur"><#if c.durationMs gt 0>${c.durationText?html}<#else>—</#if></td>
-                        <td class="rr-open"><a class="btn sm" href="${c.link?html}">Open →</a></td>
-                      </tr>
-                    </#list>
-                  </tbody>
-                </table>
-              </div>
-            </details>
-          </#list>
-        </div>
-      </div>
+      <button type="button" class="tab-btn<#if r?is_first> is-active</#if>" role="tab"
+              data-tab="rr-${r.round}"<#if r?is_first> aria-selected="true"<#else> aria-selected="false"</#if>
+              title="Round ${r.round} · ${r.caseCount} case(s) · ${r.passPct}% pass">${r.label}</button>
     </#list>
   </div>
+
+  <#-- 3 + 4. 轮内：KPI 卡 + Feature overview 表（与 Overview 同一套构件） -->
+  <#list rounds as r>
+    <div class="tab-pane<#if r?is_first> is-active</#if>" data-tab="rr-${r.round}"
+         id="rr-round-${r.round}" role="tabpanel">
+      <@rrRoundKpis r/>
+      <div class="card">
+        <h3><span class="icon"></span>Feature overview<span class="aside">${r.caseCount} scenario<#if r.caseCount != 1>s</#if> · click a feature to see its cases</span></h3>
+        <@rrFeatureTable r/>
+      </div>
+    </div>
+  </#list>
 </div>
+<script>
+/* feature 行展开/收起。用页面内 <script> + addEventListener 而非内联 onclick：
+   Jenkins 归档页会拦内联事件属性（与 tabScript 同一原因）。
+   默认第一条 feature 展开——脚本被拦时页面仍能看到 case 表。 */
+(function () {
+    [].slice.call(document.querySelectorAll('table.rr-feat-tbl')).forEach(function (table) {
+        [].slice.call(table.querySelectorAll('button.rr-expand')).forEach(function (btn) {
+            var key = btn.getAttribute('data-rr-feat');
+            var body = table.querySelector('tr[data-rr-cases="' + key + '"]');
+            var row = btn.closest('tr');
+            if (!body) { return; }
+            function toggle() {
+                var open = body.classList.toggle('is-collapsed') === false;
+                btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+                if (row) { row.classList.toggle('is-open', open); }
+            }
+            btn.addEventListener('click', function (ev) {
+                ev.stopPropagation();
+                toggle();
+            });
+            // 整行也可点；行内的链接/按钮保持各自行为。
+            if (row) {
+                row.addEventListener('click', function (ev) {
+                    if (ev.target.closest('a,button')) { return; }
+                    toggle();
+                });
+            }
+        });
+    });
+})();
+</script>
 </#macro>

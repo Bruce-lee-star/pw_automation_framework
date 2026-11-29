@@ -340,7 +340,8 @@ class ReportLayoutTest {
                 .doesNotContain(":has(.rerun-block)")
                 .doesNotContain(".attempt-track")
                 .doesNotContain(".attempt-axis-row");
-        //  新 Rerun 组件样式（2026-11-29 三次重设计）：横向柱 + 轮次 tab + feature 下钻
+        //  新 Rerun 组件样式（2026-11-29 四次重设计）：横向柱 + 轮次 tab + feature 行展开；
+        //  KPI 卡与 feature 表复用 Overview 的 .kpis/.tbl，本节不再有自己的指标带/网格样式。
         assertThat(css)
                 .contains(".page-tabs > .tab-bar > .tab-btn.is-active {")
                 .contains(".page-tabs > .tab-pane.is-active { display:block; }")
@@ -348,18 +349,21 @@ class ReportLayoutTest {
                 .contains(".rr-bar-track { display:flex; height:14px;")
                 .contains(".rr-bar-seg.is-pass { background:#22c55e; }")
                 .contains(".rr-bar-seg.is-fail { background:#ef4444; }")
-                .contains(".rr-round-tabs > .tab-pane.is-active { display:block; }")
-                .contains(".rr-feat-row { cursor:pointer; list-style:none; }")
-                .contains(".rr-feat[open] .rr-caret {")
-                .contains(".rr-kpis { display:grid; grid-template-columns:repeat(8,minmax(0,1fr));")
+                .contains(".rr-page > .tab-pane.is-active { display:block; }")
+                .contains(".rr-expand { display:inline-flex;")
+                .contains(".rr-feat-row.is-open .rr-caret {")
+                .contains(".rr-cases.is-collapsed { display:none; }")
                 .contains(".rr-chip.is-current { border-color:#4f46e5;")
                 .contains(".rr-state.is-fixed {")
                 .contains(".rr-state.is-still-failing, .rr-state.is-failing {")
                 .contains(".rr-row.is-fail td { background:#fffafa; }")
-                //  上一版（竖柱 / 汇总表 / 折叠轮次区块）的样式必须清干净，防止死样式回流
+                //  上一版（竖柱 / 汇总表 / 折叠轮次区块 / 8 格指标带 / 自定义 feature 网格）的样式必须清干净
                 .doesNotContain(".rr-col-plot")
                 .doesNotContain(".rr-sum")
                 .doesNotContain(".rr-round-sum")
+                .doesNotContain(".rr-kpi ")
+                .doesNotContain(".rr-feats-head")
+                .doesNotContain(".rr-round-tabs")
                 .doesNotContain(".rr-rail")
                 .doesNotContain(".rr-pill")
                 .doesNotContain(".rerun-tabs")

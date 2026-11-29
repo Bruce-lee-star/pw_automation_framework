@@ -92,19 +92,20 @@ class IndexRenderTest {
                 .contains("class=\"rr-bar-window\"")
                 .doesNotContain("tbl rr-sum")
                 // 2. 轮次 tab：R2 一个 tab（首跑不属于 rerun）；点条也能切到该轮
-                .contains("class=\"rr-round-tabs\"")
+                .contains("class=\"rr-page\"")
                 .contains("data-tab=\"rr-2\"")
                 .contains("data-tab-target=\"rr-2\"")
                 .doesNotContain("data-tab-target=\"rr-1\"")
                 .contains("title=\"Round 2 · ")
-                // 3. 轮内明细：指标带 + feature 行（展开才是 case，和 index 同一层级）
-                .contains("class=\"rr-kpis\"")
-                .contains("<details class=\"rr-feat\" open>")
-                .contains("class=\"rr-feat-row\"")
-                .contains(">Started<")
-                .contains(">Ended<")
-                .contains(">Pass rate<")
-                .contains(">Fail rate<")
+                // 3. 轮内与 Overview 同源：KPI 卡用 .kpis/.kpi，feature 列表用 Overview 的 .tbl
+                .contains("class=\"kpis rr-kpis\"")
+                .contains("<div class=\"label\">Pass rate</div>")
+                .contains("<div class=\"label\">Duration</div>")
+                .contains("class=\"card\"")
+                .contains("class=\"tbl rr-feat-tbl\"")
+                .contains("class=\"rr-expand\"")
+                .contains("data-rr-cases=\"2-0\"")
+                .contains("class=\"bar-mini\"")
                 .contains(">Attempts<")
                 .contains("class=\"rr-chip is-pass\"")
                 .contains("is-current")
@@ -139,7 +140,7 @@ class IndexRenderTest {
 
         //  点的条必须先经过轮次 tab 组容器，才能命中本层的 pane；
         //  组外（例如挂在整张卡上）时 closest 会命中外层 Overview/Rerun 组，点击无任何反应。
-        int group = html.indexOf("class=\"rr-round-tabs\"");
+        int group = html.indexOf("class=\"rr-page\"");
         int bar = html.indexOf("data-tab-target=\"rr-2\"");
         int pane = html.indexOf("id=\"rr-round-2\"");
         assertThat(group).isGreaterThan(-1);
@@ -170,7 +171,9 @@ class IndexRenderTest {
         assertThat(countOccurrences(html, "class=\"rr-bar-track\"")).isEqualTo(100);
         assertThat(countOccurrences(html, "data-tab=\"rr-")).isEqualTo(99 * 2);
         // 每个轮次 pane 的第一个 feature 默认展开，其余折叠：切到某轮就能直接看到 case
-        assertThat(countOccurrences(html, "<details class=\"rr-feat\" open>")).isEqualTo(99);
+        // （数 <tr class="rr-cases，别把滚动容器 .rr-cases-scroll 也算进去）
+        assertThat(countOccurrences(html, "<tr class=\"rr-cases")).isEqualTo(99);
+        assertThat(countOccurrences(html, "rr-feat-row is-open")).isEqualTo(99);
         assertThat(html)
                 .contains("id=\"rr-round-100\"")
                 .contains(">R100<")

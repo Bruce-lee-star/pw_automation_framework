@@ -46,14 +46,17 @@ class FeatureRerunRenderTest {
                 .contains("class=\"rr-bar-seg is-fail\"")
                 .contains("first run")
                 // 2. 轮次 tab：R2 / R3（首跑不是 rerun），点条同样能切到该轮
-                .contains("class=\"rr-round-tabs\"")
+                .contains("class=\"rr-page\"")
                 .contains("data-tab=\"rr-2\"")
                 .contains("data-tab=\"rr-3\"")
                 .contains("data-tab-target=\"rr-3\"")
                 .doesNotContain("data-tab-target=\"rr-1\"")
-                // 3. 轮内明细：feature 行（展开才是本 feature 的 case 表），两轮各一个
-                .contains("<details class=\"rr-feat\" open>")
-                .contains("class=\"rr-feat-row\"")
+                // 3. 轮内与 Overview 同源：KPI 卡 + Feature overview 表（feature 行可展开）
+                .contains("class=\"kpis rr-kpis\"")
+                .contains("class=\"tbl rr-feat-tbl\"")
+                .contains("class=\"rr-expand\"")
+                .contains("aria-expanded=\"true\"")
+                .contains("<tr class=\"rr-cases")
                 // R2 仍失败 → Still failing；R3 转通过 → Fixed
                 .contains(">Still failing<")
                 .contains(">Fixed<")
@@ -71,7 +74,9 @@ class FeatureRerunRenderTest {
         // 横条 3 根、轮次 tab 2 个（R2/R3）、feature 区块 2 个（每轮一个）
         assertThat(countOccurrences(html, "class=\"rr-bar-track\"")).isEqualTo(3);
         assertThat(countOccurrences(html, "data-tab=\"rr-")).isEqualTo(2 * 2);
-        assertThat(countOccurrences(html, "<details class=\"rr-feat\"")).isEqualTo(2);
+        // 用例行（带 is-collapsed 的也算），不能连滚动容器 .rr-cases-scroll 一起数
+        assertThat(countOccurrences(html, "<tr class=\"rr-cases")).isEqualTo(2);
+        assertThat(countOccurrences(html, "rr-feat-row is-open")).isEqualTo(2);
         // 每轮只显示本轮（时间线的 is-current 各一个）
         assertThat(countOccurrences(html, "is-current")).isEqualTo(2);
 

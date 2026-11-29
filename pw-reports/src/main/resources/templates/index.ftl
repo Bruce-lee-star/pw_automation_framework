@@ -7,8 +7,9 @@
     · 页面级 tab：Overview / Rerun（Rerun 单独一页，不再嵌在 Statistics 卡里）；
     · Overview：顶部 KPI 一眼结论 + Statistics 卡（Environment 横带 + 构成 / 结果 / 耗时 / 执行耗时）
       + Feature overview（Feature → Scenario 下钻）；
-    · Rerun：横向柱状图（一轮一行，条内成败分段，行内带通过率 / 耗时 / 起止时刻）
-      + R2…Rn 轮次 tab（一轮一页：轮内指标带 + feature → case 下钻），模板见 rerun.ftl。
+    · Rerun：横向柱总览卡（一轮一行，行内带通过率 / 耗时 / 起止时刻）+ R2…Rn 轮次 tab
+      + 轮内 KPI 卡与 Feature overview 表（与 Overview 同一套 .kpis/.card/.tbl 构件），
+      模板见 rerun.ftl。
     · 无重跑时不出 tab 栏，Overview 直接铺开。
 
   数据模型（见 AggregateBuilder.indexModel）：

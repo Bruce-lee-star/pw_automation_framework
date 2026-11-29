@@ -446,6 +446,9 @@ public final class ReportView {
             // 主显 durationText（该轮所有 case 执行时长之和），wallText 供核对含空档的轮次窗口。
             m.put("startText", bucket == null ? "—" : bucket.get("startText"));
             m.put("endText", bucket == null ? "—" : bucket.get("endText"));
+            // 轮内 KPI 卡的副标题只放时分秒（日期在 windowText / startText 里），与总览条同一口径。
+            m.put("startClock", bucket == null ? "—" : bucket.get("startClock"));
+            m.put("endClock", bucket == null ? "—" : bucket.get("endClock"));
             m.put("avgText", bucket == null ? "—" : bucket.get("avgText"));
             m.put("wallText", bucket == null ? "—" : bucket.get("wallText"));
             rounds.add(m);
