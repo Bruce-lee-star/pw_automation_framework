@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.cloud;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserType;
 import com.microsoft.playwright.Playwright;
@@ -28,7 +29,7 @@ public class CloudBrowserStrategy implements BrowserStrategy {
     @Override
     public Browser connect(Playwright playwright, String browserType, BrowserType.LaunchOptions launchOptions) {
         logger.info("Using BrowserStack for browser: {}", browserType);
-        BrowserStackManager.setCurrentSessionId("auto-" + System.currentTimeMillis());
+        BrowserStackManager.setCurrentSessionId("auto-" + FrameworkClock.currentTimeMillis());
         Browser browser = BrowserStackManager.connect(playwright);
         logger.info("[BrowserStack] Connected successfully via CDP");
         return browser;

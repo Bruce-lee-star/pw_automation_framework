@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.event;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.async.AsyncPool;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 import org.slf4j.Logger;
@@ -99,7 +100,7 @@ public final class HangWatchdog {
         frozenStreak = 0;
         frozenReported = false;
         scenarioThread = Thread.currentThread();
-        scenarioStartMs = System.currentTimeMillis();
+        scenarioStartMs = FrameworkClock.currentTimeMillis();
         scenarioId = id;
         final long token = ARM_TOKEN.incrementAndGet();
         try {
@@ -187,7 +188,7 @@ public final class HangWatchdog {
                 onScenarioEnd(); // 场景线程已终止而收尾未到：自动解除武装，避免无意义刷屏
                 return;
             }
-            long elapsed = System.currentTimeMillis() - scenarioStartMs;
+            long elapsed = FrameworkClock.currentTimeMillis() - scenarioStartMs;
             long hard = hardTimeoutMs();
             if (hard > 0 && !hardFired && elapsed >= hard) {
                 fireHardTimeout(owner, scenarioId, elapsed);
@@ -320,7 +321,7 @@ public final class HangWatchdog {
         } catch (Throwable ignored) {
             logger.debug("[HangWatchdog] thread interrupt ignored (non-fatal)", ignored);
         }
-        lastHang = new HangEvent(id, elapsed, System.currentTimeMillis());
+        lastHang = new HangEvent(id, elapsed, FrameworkClock.currentTimeMillis());
     }
 
     /** 硬超时阈值（≤0 = 禁用）；与 interval 同源系统属性，默认关闭以保持向后兼容。 */

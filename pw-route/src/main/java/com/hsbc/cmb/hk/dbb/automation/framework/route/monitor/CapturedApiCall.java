@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.monitor;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParser;
@@ -209,7 +210,7 @@ public record CapturedApiCall(String pattern, String method, String url,
                                      long durationMs, boolean timedOut) {
         return new CapturedApiCall(pattern, method, url, requestHeaders, requestBodyPreview,
                 responseStatus, responseHeaders, responseBody, responseBodyTruncated,
-                durationMs, timedOut, System.currentTimeMillis());
+                durationMs, timedOut, FrameworkClock.currentTimeMillis());
     }
 
     /**
@@ -228,7 +229,7 @@ public record CapturedApiCall(String pattern, String method, String url,
                 request == null ? null : request.url(),
                 request == null ? Map.of() : request.headers(),
                 preview, responseStatus, responseHeaders, responseBody, responseBodyTruncated,
-                durationMs, timedOut, System.currentTimeMillis());
+                durationMs, timedOut, FrameworkClock.currentTimeMillis());
     }
 
     /** 在 {@link #detail()} 尾部追加自定义行（如 rule / applied / result），供路由证据使用。 */

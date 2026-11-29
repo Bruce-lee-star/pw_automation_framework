@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.cdp;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -971,7 +972,7 @@ public final class CodegenCdpNodeExtractor {
      */
     public CodegenEntry extract(long backendNodeId, String frameIdHint, ElementRef.FrameScope scopeHint,
                                 String objectIdHint, Frames framesHint, PreClickSnapshot preClick) {
-        long startedNanos = System.nanoTime();
+        long startedNanos = FrameworkClock.nanoTime();
         String objectId = objectIdHint;
         try {
             JsonObject info = null;
@@ -979,7 +980,7 @@ public final class CodegenCdpNodeExtractor {
             if (objectId != null && !objectId.isEmpty()) {
                 // 直传：定位阶段已经把元素做成了 RemoteObject，省掉一次 DOM.resolveNode。
                 info = infoOf(objectId);
-                afterResolve = System.nanoTime();
+                afterResolve = FrameworkClock.nanoTime();
                 if (info == null) {
                     log.debug("[codegen][cdp] objectId {} unusable (context destroyed?) - falling back to "
                             + "DOM.resolveNode", objectId);
@@ -992,13 +993,13 @@ public final class CodegenCdpNodeExtractor {
                 if (object == null || !object.has("objectId")) return null;
                 objectId = object.get("objectId").getAsString();
                 info = infoOf(objectId);
-                afterResolve = System.nanoTime();
+                afterResolve = FrameworkClock.nanoTime();
             }
             if (info == null) return null;
 
             CodegenFacts facts = CodegenFacts.fromJson(info);
             if (facts == null || facts.self == null) return null;
-            long afterFacts = System.nanoTime();
+            long afterFacts = FrameworkClock.nanoTime();
 
             // AX 权威语义：与 Playwright getByRole 同源。页面侧 roleOf 只是标签推断（label/div/span 会落到
             // AriaRole 里不存在或无语义的角色，最终只能生成又长又脆的结构 CSS）；AX 给出的才是浏览器实际
@@ -1016,7 +1017,7 @@ public final class CodegenCdpNodeExtractor {
                         preClick == null ? null : preClick.name());
             }
             CodegenFacts scoredFacts = new CodegenFacts(namedSelf, facts.ancestors, facts.robustXpaths, facts.list);
-            long afterAx = System.nanoTime();
+            long afterAx = FrameworkClock.nanoTime();
 
             // frame 归属：主 frame 元素不必读 frame 树（定位阶段已告知），子 frame 元素才需要为穿透路径读一次。
             // 必须早于计数：唯一性计数要绑定元素自身作用域（frame + shadow 链），否则 iframe 内元素恒 0 命中。
@@ -1033,7 +1034,7 @@ public final class CodegenCdpNodeExtractor {
             CountingCounter counting = new CountingCounter(
                     counter.forFrame(frameId, facts.self.shadowHosts));
             CodegenScorer.ScoredLocator scored = CodegenScorer.score(scoredFacts, counting, !nls.enabled());
-            long afterScore = System.nanoTime();
+            long afterScore = FrameworkClock.nanoTime();
             CodegenFacts.Fact self = scoredFacts.self;
 
             String role = self.role;
@@ -1088,7 +1089,7 @@ public final class CodegenCdpNodeExtractor {
                 log.debug("[codegen][cdp] role verification deferred to generation for role={} name='{}'",
                         role, name);
             }
-            long afterRole = System.nanoTime();
+            long afterRole = FrameworkClock.nanoTime();
 
             String strategy = roleLocatable
                     ? ((nlsKey != null && !nlsKey.isEmpty()) ? LocatorStrategy.ROLE_WITH_NAME : LocatorStrategy.ROLE)
@@ -1604,7 +1605,7 @@ public final class CodegenCdpNodeExtractor {
      */
     private void logProfile(long started, long afterResolve, long afterFacts, long afterAx,
                             long afterScore, long afterRole, CountingCounter counting, CodegenEntry entry) {
-        long end = System.nanoTime();
+        long end = FrameworkClock.nanoTime();
         long totalMs = (end - started) / 1_000_000L;
         if (totalMs < SLOW_PICK_WARN_MS && !log.isDebugEnabled()) return;
         String detail = String.format(Locale.ROOT,

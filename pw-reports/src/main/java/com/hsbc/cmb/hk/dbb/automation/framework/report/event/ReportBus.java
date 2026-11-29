@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.event;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.DownloadRecord;
@@ -18,7 +19,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -346,7 +346,7 @@ public final class ReportBus {
             }
             id = baseId + "-" + (++suffix);
             if (suffix > 999) {
-                id = baseId + "-" + System.nanoTime(); // 理论兜底，不进正常路径
+                id = baseId + "-" + FrameworkClock.nanoTime(); // 理论兜底，不进正常路径
             }
         }
     }
@@ -1010,7 +1010,7 @@ public final class ReportBus {
                     "DOWNLOAD: " + file.getFileName(),
                     file.getFileName().toString(),
                     session.outcomeId() + "/" + file.getFileName(),
-                    Instant.now().toString()));
+                    FrameworkClock.instant().toString()));
         } catch (Throwable t) {
             log.warn("attachDownloadableFile failed for {}: {}", session.outcomeId(), t.toString());
         }

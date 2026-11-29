@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.element;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.ElementNotFoundException;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.ElementOperationException;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
@@ -1103,10 +1104,10 @@ public class PageElement {
         if (!NAV_RETRY_ENABLED) {
             return waitForStateOnce(expect, timeoutSec, onTimeout, onOther);
         }
-        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSec);
+        long deadlineNanos = FrameworkClock.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSec);
         int attempts = 0;
         while (true) {
-            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - FrameworkClock.nanoTime());
             if (remainingMs <= 0) {
                 throw onTimeout.apply(null, timeoutSec);
             }

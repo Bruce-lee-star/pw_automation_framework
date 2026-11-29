@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.session;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.google.common.cache.CacheBuilder;
 import com.google.common.cache.CacheLoader;
 import com.google.common.cache.Cache;
@@ -242,7 +243,7 @@ final class SessionStore {
      * <b>绝对最大持续时间</b>；不再参考 storageState 的 {@code cookies[].expires}（原因见类注释）。</p>
      */
     private static boolean isSessionExpired(SessionMeta meta) {
-        return isSessionExpired(meta.lastAccessTime, System.currentTimeMillis());
+        return isSessionExpired(meta.lastAccessTime, FrameworkClock.currentTimeMillis());
     }
 
     /**
@@ -817,7 +818,7 @@ final class SessionStore {
                         SESSION_INCLUDE_INDEXED_DB);
             }
 
-            long savedAt = System.currentTimeMillis();
+            long savedAt = FrameworkClock.currentTimeMillis();
             //  T8-6 代际：完整登录成功才自增（复用不递增），使"凭证被替换过几次"可观测。
             saveMeta(sessionKey, homeUrl, savedAt);
             META_CACHE.put(sessionKey, new SessionMeta(homeUrl, savedAt, true));

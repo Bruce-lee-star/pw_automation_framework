@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.listener;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.cucumber.OutcomeIdFactory;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.StepHandle;
@@ -68,7 +69,7 @@ public final class ReportBusLifecycleListener implements FrameworkListener {
         String baseId = OutcomeIdFactory.timestampedId(stripScenarioSuffix(scenarioName));
         StepHandle handle = bus.startCase(baseId, "generic", scenarioName, List.of(), null);
         caseHandle.set(handle);
-        caseStartNanos.set(System.nanoTime());
+        caseStartNanos.set(FrameworkClock.nanoTime());
         scenarioFailed.get().set(false);
     }
 
@@ -87,7 +88,7 @@ public final class ReportBusLifecycleListener implements FrameworkListener {
             return;
         }
         long durationMs = caseStartNanos.get() == null ? 0L
-                : (System.nanoTime() - caseStartNanos.get()) / 1_000_000;
+                : (FrameworkClock.nanoTime() - caseStartNanos.get()) / 1_000_000;
         caseStartNanos.remove();
         TestResult result = failed ? TestResult.FAILURE : TestResult.SUCCESS;
         bus.finishCase(handle, result, null, durationMs);

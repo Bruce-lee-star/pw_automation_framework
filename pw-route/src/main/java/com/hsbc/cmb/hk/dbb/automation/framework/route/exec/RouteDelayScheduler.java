@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.exec;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
@@ -125,9 +126,9 @@ public final class RouteDelayScheduler {
         }
         try {
             long delayNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(0L, millis));
-            long deadlineNanos = System.nanoTime() + delayNanos;
+            long deadlineNanos = FrameworkClock.nanoTime() + delayNanos;
             SCHED.schedule(() -> {
-                long latenessNanos = Math.max(0L, System.nanoTime() - deadlineNanos);
+                long latenessNanos = Math.max(0L, FrameworkClock.nanoTime() - deadlineNanos);
                 TOTAL_START_LATENESS_NANOS.addAndGet(latenessNanos);
                 MAX_START_LATENESS_NANOS.accumulateAndGet(latenessNanos, Math::max);
                 STARTED.incrementAndGet();

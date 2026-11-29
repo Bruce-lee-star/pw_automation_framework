@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.route.monitor;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SensitiveDataSanitizer;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.ApiSpec;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.RouteCapability;
+import com.hsbc.cmb.hk.dbb.automation.framework.testsupport.ManualClock;
 import com.microsoft.playwright.Request;
 import com.microsoft.playwright.Response;
 import org.junit.After;
@@ -140,16 +141,19 @@ public class CaptureSinkTest {
                 .build();
         CaptureSink sink = newSink(100, 50); // 50ms 超时窗口
 
-        sink.recordRequest(mockRequest("https://host/api/slow"), spec);
-        Thread.sleep(120); // 超过超时窗口
+        ManualClock clock = new ManualClock(1_000L);
+        try (AutoCloseable ignored = clock.install()) {
+            sink.recordRequest(mockRequest("https://host/api/slow"), spec);
+            clock.advanceMillis(120); // 越过 50ms 超时窗口：到期是确定事件
 
-        List<CapturedApiCall> calls = sink.dump();
-        assertEquals("超时未响应必须定案为 timedOut 快照", (long) 1, (long) calls.size());
-        CapturedApiCall call = calls.get(0);
-        assertTrue(call.timedOut());
-        assertNull(call.responseStatus());
-        assertEquals((long) -1, (long) call.durationMs());
-        assertTrue(sink.timedOutCount() >= 1);
+            List<CapturedApiCall> calls = sink.dump();
+            assertEquals("超时未响应必须定案为 timedOut 快照", (long) 1, (long) calls.size());
+            CapturedApiCall call = calls.get(0);
+            assertTrue(call.timedOut());
+            assertNull(call.responseStatus());
+            assertEquals((long) -1, (long) call.durationMs());
+            assertTrue(sink.timedOutCount() >= 1);
+        }
     }
 
     @Test

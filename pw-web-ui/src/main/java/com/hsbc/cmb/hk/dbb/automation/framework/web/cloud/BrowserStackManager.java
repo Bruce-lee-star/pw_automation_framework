@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.cloud;
 
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.FrameworkConfigManager;
@@ -377,7 +378,7 @@ public class BrowserStackManager {
 
         // 项目信息
         caps.put("projectName", getStringValue(WebFrameworkConfig.FRAMEWORK_PROJECT_NAME, "Automation Project"));
-        caps.put("buildName", "Build-" + System.currentTimeMillis());
+        caps.put("buildName", "Build-" + FrameworkClock.currentTimeMillis());
 
         // 会话名称
         caps.put("name", getStringValue(WebFrameworkConfig.BROWSERSTACK_SESSION_NAME, "Test Session"));

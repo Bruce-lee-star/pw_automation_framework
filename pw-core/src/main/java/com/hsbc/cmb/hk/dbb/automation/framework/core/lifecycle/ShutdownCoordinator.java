@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -181,12 +182,12 @@ public final class ShutdownCoordinator {
         try {
             long taskTimeoutMs = resolveBudget(TASK_TIMEOUT_PROPERTY, DEFAULT_TASK_TIMEOUT_MS);
             long totalBudgetMs = resolveBudget(TOTAL_BUDGET_PROPERTY, DEFAULT_TOTAL_BUDGET_MS);
-            long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(totalBudgetMs);
+            long deadlineNanos = FrameworkClock.nanoTime() + TimeUnit.MILLISECONDS.toNanos(totalBudgetMs);
             LOGGER.info("[ShutdownCoordinator] Running {} shutdown task(s) (per-task limit {}ms, total budget {}ms)",
                     TASKS.size(), taskTimeoutMs, totalBudgetMs);
             for (int i = 0; i < TASKS.size(); i++) {
                 Task t = TASKS.get(i);
-                long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+                long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - FrameworkClock.nanoTime());
                 if (remainingMs <= 0) {
                     //  N-22：预算耗尽 —— 显式记账后停止。此前这是"被硬杀后静默截断"，无任何信号。
                     failureCount.incrementAndGet();
@@ -215,7 +216,7 @@ public final class ShutdownCoordinator {
      */
     private static void runTaskBounded(Task task, long timeoutMs) {
         LOGGER.info("[ShutdownCoordinator] -> {}", task.name);
-        long startNanos = System.nanoTime();
+        long startNanos = FrameworkClock.nanoTime();
         Thread worker = new Thread(() -> {
             try {
                 task.action.run();
@@ -232,7 +233,7 @@ public final class ShutdownCoordinator {
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
         }
-        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(FrameworkClock.nanoTime() - startNanos);
         if (worker.isAlive()) {
             failureCount.incrementAndGet();
             LOGGER.error("[ShutdownCoordinator] Task '{}' exceeded the {}ms limit (elapsed {}ms) - ABANDONED so that JVM exit is "

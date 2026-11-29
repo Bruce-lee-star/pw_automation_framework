@@ -1,5 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.trace;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.TestContextHolder;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.FrameworkConfigManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
@@ -165,7 +167,7 @@ public final class ScenarioTraceRecorder {
      */
     public static void onScenarioStart(String scenarioId) {
         SCENARIO_ID.set(scenarioId);
-        CHUNK_START_MS.set(System.currentTimeMillis());
+        CHUNK_START_MS.set(FrameworkClock.currentTimeMillis());
         if (!traceEnabled() || !chunkPerScenario()) {
             return;
         }
@@ -192,7 +194,7 @@ public final class ScenarioTraceRecorder {
     public static void onScenarioEnd(String scenarioId, Boolean failed) {
         String id = scenarioId != null ? scenarioId : SCENARIO_ID.get();
         Long startMs = CHUNK_START_MS.get();
-        long endMs = System.currentTimeMillis();
+        long endMs = FrameworkClock.currentTimeMillis();
         String outcome = failed == null ? "UNKNOWN" : (failed ? "FAIL" : "PASS");
         try {
             BrowserContext context = currentContext();
@@ -227,7 +229,7 @@ public final class ScenarioTraceRecorder {
                     id = SCENARIO_ID.get();
                 }
                 Long startMs = CHUNK_START_MS.get();
-                long endMs = System.currentTimeMillis();
+                long endMs = FrameworkClock.currentTimeMillis();
                 Path file = resolveTraceTarget(context,
                         traceFileName(id, startMs == null ? endMs : startMs, "ONCLOSE"));
                 exportChunk(context, file, id, startMs, endMs);
@@ -256,14 +258,16 @@ public final class ScenarioTraceRecorder {
             //    删除残片 → 后续场景 trace 全丢。改为「每导出独立守护线程 + 有界 join」：卡住的线程是 daemon，
             //    JVM 退出后由 Playwright driver 进程树回收，不阻塞后续导出、也不阻塞 JVM 退出
             //    （线程动态调整：按需创建、无硬编码池大小）。
-            Thread exporter = new Thread(() -> {
-                try {
-                    context.tracing().stopChunk(new Tracing.StopChunkOptions().setPath(file));
-                } catch (Throwable t) {
-                    logger.warn("[trace] stopChunk failed for {}: {}", file.getFileName(), t.getMessage());
-                }
-            }, "pw-context-trace-" + (scenarioId == null ? "unknown" : sanitizeForFileName(scenarioId)));
-            exporter.setDaemon(true);
+            //  角色 = 承载截止时间：导出与调用方的有界 join 赛跑，降级会让导出更常被放弃（丢产物）。
+            Thread exporter = FrameworkThreads.newThread(
+                    "pw-context-trace-" + (scenarioId == null ? "unknown" : sanitizeForFileName(scenarioId)),
+                    () -> {
+                        try {
+                            context.tracing().stopChunk(new Tracing.StopChunkOptions().setPath(file));
+                        } catch (Throwable t) {
+                            logger.warn("[trace] stopChunk failed for {}: {}", file.getFileName(), t.getMessage());
+                        }
+                    }, FrameworkThreads.Role.LATENCY_CRITICAL);
             exporter.start();
             try {
                 exporter.join(TimeUnit.SECONDS.toMillis(exportTimeoutSeconds()));

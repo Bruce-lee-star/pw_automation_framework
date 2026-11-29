@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.monitor;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.CaptureStage;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SensitiveDataSanitizer;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.diag.RequestOrigin;
@@ -132,7 +133,7 @@ public final class CapturedExchange {
         this.requestTimeNanos = requestTimeNanos;
         this.expectStatus = expectStatus;
         this.monitorTimeoutMs = monitorTimeoutMs;
-        this.recordedAtMillis = System.currentTimeMillis();
+        this.recordedAtMillis = FrameworkClock.currentTimeMillis();
         this.channels = channels == null ? java.util.Set.of()
                 : Collections.unmodifiableSet(new java.util.LinkedHashSet<>(channels));
         this.primaryChannel = primaryChannel;
@@ -311,7 +312,7 @@ public final class CapturedExchange {
     void markResponse(int status, Map<String, String> headers) {
         this.responseStatus = status;
         this.responseHeaders = Collections.unmodifiableMap(new LinkedHashMap<>(headers));
-        this.responseTimeNanos = System.nanoTime();
+        this.responseTimeNanos = FrameworkClock.nanoTime();
         this.assertionPassed = expectStatus == null || expectStatus == status;
         this.stage = CaptureStage.ARRIVED;   // 响应已到达，body 仍待业务线程物化
     }
@@ -485,7 +486,7 @@ public final class CapturedExchange {
         // 分渠道标注：把命中规则的渠道集合与主渠道一次带进快照（后续 dump/peek 与 View 转换直接可用）。
         // 连同请求身份（request 引用）一并带入，供响应侧按"同一请求"精确配对。
         return new CapturedExchange(request.method(), request.url(), spec.pattern(),
-                request.headers(), preview, System.nanoTime(), spec.expectStatus(), spec.monitorTimeoutMs(),
+                request.headers(), preview, FrameworkClock.nanoTime(), spec.expectStatus(), spec.monitorTimeoutMs(),
                 spec.activeChannels(), spec.primaryChannel(), request);
     }
 }

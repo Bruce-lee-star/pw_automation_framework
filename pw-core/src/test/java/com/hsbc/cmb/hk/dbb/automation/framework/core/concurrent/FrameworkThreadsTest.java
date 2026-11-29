@@ -1,6 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent;
 
-import com.hsbc.cmb.hk.dbb.automation.framework.testsupport.ThreadPolicyScan;
+import com.hsbc.cmb.hk.dbb.automation.framework.testsupport.FrameworkSourceScan;
 import org.junit.Test;
 
 import java.util.concurrent.ThreadFactory;
@@ -61,7 +61,13 @@ public class FrameworkThreadsTest {
 
     @Test
     public void priorityIsOnlyDecidedByPolicyClass() {
-        ThreadPolicyScan.assertOnlyPolicyClassSetsPriority(
-                ThreadPolicyScan.moduleSourceRoot(), ThreadPolicyScan.POLICY_CLASS);
+        FrameworkSourceScan.assertPriorityOnlyByPolicyClass(
+                FrameworkSourceScan.moduleSourceRoot(), FrameworkSourceScan.THREAD_POLICY_CLASS);
+    }
+
+    @Test
+    public void timeIsOnlyReadThroughPolicyClass() {
+        FrameworkSourceScan.assertTimeOnlyByPolicyClass(
+                FrameworkSourceScan.moduleSourceRoot(), FrameworkSourceScan.THREAD_POLICY_CLASS);
     }
 }

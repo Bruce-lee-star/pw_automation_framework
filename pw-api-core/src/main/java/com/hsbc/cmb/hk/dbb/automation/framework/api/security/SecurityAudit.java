@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.api.security;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -49,7 +50,7 @@ public final class SecurityAudit {
         String env = (environment == null || environment.isBlank()) ? "<unspecified>" : environment;
         String message = "TLS certificate validation RELAXED (config=" + configKey
                 + ", environment=" + env + "). API traffic is exposed to MITM.";
-        SecurityEvent event = new SecurityEvent(Instant.now(), "RELAXED_TLS", message);
+        SecurityEvent event = new SecurityEvent(FrameworkClock.instant(), "RELAXED_TLS", message);
         EVENTS.add(event);
         LOGGER.warn("[SECURITY AUDIT] {}", message);
     }

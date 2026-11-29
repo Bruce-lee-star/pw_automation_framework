@@ -3,7 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.route;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.GuardedDriverCall;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.GuardedDriverCallImpl;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.exec.RouteDelayScheduler;
-import com.hsbc.cmb.hk.dbb.automation.framework.testsupport.ThreadPolicyScan;
+import com.hsbc.cmb.hk.dbb.automation.framework.testsupport.FrameworkSourceScan;
 import org.junit.Test;
 
 import java.util.concurrent.CountDownLatch;
@@ -62,8 +62,14 @@ public class ThreadPriorityPolicyTest {
 
     @Test
     public void priorityIsOnlyDecidedByPolicyClass() {
-        ThreadPolicyScan.assertOnlyPolicyClassSetsPriority(
-                ThreadPolicyScan.moduleSourceRoot(), SCAN_SENTINEL);
+        FrameworkSourceScan.assertPriorityOnlyByPolicyClass(
+                FrameworkSourceScan.moduleSourceRoot(), SCAN_SENTINEL);
+    }
+
+    @Test
+    public void timeIsOnlyReadThroughPolicyClass() {
+        FrameworkSourceScan.assertTimeOnlyByPolicyClass(
+                FrameworkSourceScan.moduleSourceRoot(), SCAN_SENTINEL);
     }
 
     private static void assertThreadPolicy(Thread worker, String expectedNamePrefix, String role) {

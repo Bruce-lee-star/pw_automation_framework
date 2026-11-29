@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.engine;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.context.LanguageState;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import com.microsoft.playwright.Page;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -34,11 +35,9 @@ public final class CodegenEngine {
 
     private static final Logger log = LoggerFactory.getLogger(CodegenEngine.class);
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "codegen-engine");   // 统一命名，固定 1 线程
-        t.setDaemon(true);
-        return t;
-    });
+    private final ExecutorService executor = Executors.newSingleThreadExecutor(
+            //  角色 = 承载截止时间：拾取/生成/注入串行于此，唤醒延迟直接外溢为交互卡顿。
+            FrameworkThreads.factory("codegen-engine", FrameworkThreads.Role.LATENCY_CRITICAL));
     private final AtomicLong seq = new AtomicLong();   // 引擎内单调序号 = 全局事件顺序
     private final AtomicReference<String> lastError = new AtomicReference<>();
     private final String nlsLang;

@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.common.async;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.assertion.SoftAssertions;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
@@ -217,7 +218,7 @@ public final class AsyncPool {
         if (future == null) {
             return;
         }
-        PENDING_TIMEOUTS.put(future, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs));
+        PENDING_TIMEOUTS.put(future, FrameworkClock.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs));
         pendingTimeoutCount.incrementAndGet();
     }
 
@@ -230,7 +231,7 @@ public final class AsyncPool {
      */
     private static void reapExpiredTimeouts() {
         try {
-            long now = System.nanoTime();
+            long now = FrameworkClock.nanoTime();
             for (Map.Entry<Future<?>, Long> entry : PENDING_TIMEOUTS.entrySet()) {
                 Future<?> future = entry.getKey();
                 Long deadline = entry.getValue();

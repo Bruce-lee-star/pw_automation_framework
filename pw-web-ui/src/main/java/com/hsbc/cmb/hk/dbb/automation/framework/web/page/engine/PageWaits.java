@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.engine;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.ElementException;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bridge.MonitorAssertionCheckpoint;
@@ -164,8 +165,8 @@ public final class PageWaits {
      * 与用户配置的轮询间隔脱节，且 50ms 的步长会把条件探测（可能触达浏览器）打到 20 次/秒。</p>
      */
     private static void waitUntil(BasePage bp, BooleanSupplier condition, int maxWaitMs) {
-        long deadline = System.currentTimeMillis() + Math.max(0, maxWaitMs);
-        while (System.currentTimeMillis() < deadline) {
+        long deadline = FrameworkClock.currentTimeMillis() + Math.max(0, maxWaitMs);
+        while (FrameworkClock.currentTimeMillis() < deadline) {
             // 小步长轮询天然是业务线程安全点：每个切片都推进一次 MONITOR 断言结算。
             MonitorAssertionCheckpoint.checkNow();
             try {
@@ -176,7 +177,7 @@ public final class PageWaits {
                 // 条件校验本身抛异常：继续等至超时
                 log.debug("[PageWaits] validation check threw during wait: {}", e.toString());
             }
-            long remaining = deadline - System.currentTimeMillis();
+            long remaining = deadline - FrameworkClock.currentTimeMillis();
             if (remaining <= 0) {
                 break;
             }

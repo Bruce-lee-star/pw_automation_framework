@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.accessibility;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 // 注：本类已彻底移除对 com.deque.html.axecore:playwright Java 包装器的依赖，
 //     扫描经 AxeCoreScriptProvider 注入自带 axe.min.js 实现，结果模型为自有 AxeRule/AxeNode。
@@ -14,7 +15,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
@@ -304,7 +304,7 @@ public class AxeCoreScanner {
         AxeScanConfig scanConfig = TestContextHolder.get().get(CONFIG_KEY);
         List<AxeScanResult> allResults = results();
 
-        String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+        String timestamp = FrameworkClock.localDateTime().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
 
         StringBuilder html = new StringBuilder();
         html.append("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n");
@@ -493,7 +493,7 @@ public class AxeCoreScanner {
             }
 
             String fileName = "axe-accessibility-report-" + 
-                LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".html";
+                FrameworkClock.localDateTime().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".html";
             Path filePath = dirPath.resolve(fileName);
 
             try (FileWriter writer = new FileWriter(filePath.toFile(), java.nio.charset.StandardCharsets.UTF_8)) {

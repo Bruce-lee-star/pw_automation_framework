@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.monitor;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.CaptureStage;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteEvidenceRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.diag.OriginResolver;
@@ -618,7 +619,7 @@ public final class CaptureSink {
 
     /** 超时扫描（dump 内调用；弱一致遍历可接受）。 */
     private void sweepPendingTimeouts() {
-        long now = System.nanoTime();
+        long now = FrameworkClock.nanoTime();
         for (ConcurrentLinkedQueue<CapturedExchange> pending : pendingByPattern.values()) {
             for (CapturedExchange snapshot : pending) {
                 if (snapshot.responseStatus() != null || snapshot.responseTimedOut()) {
@@ -812,7 +813,7 @@ public final class CaptureSink {
         if (predicate == null) {
             return null;
         }
-        long deadline = System.nanoTime() + Math.max(0L, timeoutMs) * 1_000_000L;
+        long deadline = FrameworkClock.nanoTime() + Math.max(0L, timeoutMs) * 1_000_000L;
         while (true) {
             // 0) 物化已到达响应的 body（业务线程 main，串行安全）——轮询线程零协议调用
             //    （2026-10-11 定稿：body() 是协议调用，不再在响应轮询线程读取）
@@ -827,7 +828,7 @@ public final class CaptureSink {
                     return c;
                 }
             }
-            long remainingNs = deadline - System.nanoTime();
+            long remainingNs = deadline - FrameworkClock.nanoTime();
             if (remainingNs <= 0L) {
                 return null;
             }
@@ -849,7 +850,7 @@ public final class CaptureSink {
                 Thread.currentThread().interrupt();
                 return null;
             }
-            if (!signalled && System.nanoTime() >= deadline) {
+            if (!signalled && FrameworkClock.nanoTime() >= deadline) {
                 return null;   // 等待超时且无新信号 ⇒ 无匹配记录
             }
         }

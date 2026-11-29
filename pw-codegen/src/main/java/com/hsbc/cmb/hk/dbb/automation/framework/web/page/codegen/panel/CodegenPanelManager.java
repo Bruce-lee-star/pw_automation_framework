@@ -1,6 +1,8 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.panel;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.context.LanguageState;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.ShutdownCoordinator;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.quiet.CodegenQuiet;
 import com.microsoft.playwright.BrowserContext;
@@ -99,27 +101,21 @@ public final class CodegenPanelManager {
     private volatile PanelProcess process;
     /** 当前活跃会话句柄（单例串行：同时至多一个）。 */
     private volatile CodegenPanelHandle activeHandle;
-    /** 最后一次会话活跃时间（watchdog idle 判据；{@code System.nanoTime()}）。 */
-    private volatile long lastActiveNanos = System.nanoTime();
+    /** 最后一次会话活跃时间（watchdog idle 判据；{@code FrameworkClock.nanoTime()}）。 */
+    private volatile long lastActiveNanos = FrameworkClock.nanoTime();
     private volatile CodegenPanelConfig config = CodegenPanelConfig.fromSystem();
     private final AtomicInteger pushConsecutiveFailures = new AtomicInteger();
 
     /** launch 专用单线程（daemon）：保证一次只跑一个 launch，且不占用调用方线程。 */
-    private static final ExecutorService LAUNCH_EXECUTOR = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "codegen-panel-launch");
-        t.setDaemon(true);
-        return t;
-    });
+    private static final ExecutorService LAUNCH_EXECUTOR = java.util.concurrent.Executors.newSingleThreadExecutor(
+            FrameworkThreads.factory("codegen-panel-launch", FrameworkThreads.Role.LATENCY_CRITICAL));
 
     /**
      * R5-10：Playwright 消息派发线程上触发的录制动作不得同步 {@code page.evaluate}。
      * 单独用一条单线程推送执行器承接，顺序仍由面板侧 PUSH_LOCK 串行化，且不会阻塞事件派发。
      */
-    private static final ExecutorService PUSH_EXECUTOR = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "codegen-panel-push");
-        t.setDaemon(true);
-        return t;
-    });
+    private static final ExecutorService PUSH_EXECUTOR = java.util.concurrent.Executors.newSingleThreadExecutor(
+            FrameworkThreads.factory("codegen-panel-push", FrameworkThreads.Role.LATENCY_CRITICAL));
 
     /** watchdog（2.5）：idle 超时回收；0 = 常驻时不启动。惰性创建（首次 open 时）。 */
     private volatile ScheduledExecutorService watchdog;
@@ -179,13 +175,13 @@ public final class CodegenPanelManager {
                 cfg.browserExecutablePath(), cfg.browserType());
         this.config = cfg;
         // 活跃标记提前（watchdog 竞态防护）：ensureProcess 在途期间不回收新进程。
-        lastActiveNanos = System.nanoTime();
+        lastActiveNanos = FrameworkClock.nanoTime();
 
         PanelProcess p = ensureProcess();
         p.attachCommand(onCommand);
         CodegenPanelHandle handle = new CodegenPanelHandle(this, p.page);
         activeHandle = handle;
-        lastActiveNanos = System.nanoTime();
+        lastActiveNanos = FrameworkClock.nanoTime();
         ensureWatchdog();
         log.info("[codegen][panel] session bound to resident panel process (serveDir={}, profile={})",
                 cfg.panelResourceDir(), cfg.profileDir());
@@ -211,7 +207,7 @@ public final class CodegenPanelManager {
                     }
                 }
                 // 无论句柄是否匹配，都会话结束 → idle 计时重新起算（常驻期间最后一次活跃时间点）。
-                lastActiveNanos = System.nanoTime();
+                lastActiveNanos = FrameworkClock.nanoTime();
             }
         }
         log.info("[codegen][panel] session released; panel process stays resident (state={})", state);
@@ -374,7 +370,7 @@ public final class CodegenPanelManager {
         if (idleMillis <= 0 || state != State.READY || activeHandle != null) {
             return;
         }
-        long elapsedNanos = System.nanoTime() - lastActiveNanos;
+        long elapsedNanos = FrameworkClock.nanoTime() - lastActiveNanos;
         if (elapsedNanos >= TimeUnit.MILLISECONDS.toNanos(idleMillis)) {
             log.info("[codegen][panel] no active session for {}ms - idle timeout reached, reclaiming panel process",
                     idleMillis);
@@ -391,11 +387,10 @@ public final class CodegenPanelManager {
         if (wd == null) {
             synchronized (this) {
                 if (watchdog == null) {
-                    wd = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
-                        Thread t = new Thread(r, "codegen-panel-watchdog");
-                        t.setDaemon(true);
-                        return t;
-                    });
+                    wd = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(
+                            //  角色 = 诊断：idle 回收巡检，被饿死只会推迟回收。
+                            FrameworkThreads.factory("codegen-panel-watchdog",
+                                    FrameworkThreads.Role.DIAGNOSTIC));
                     watchdog = wd;
                     wd.scheduleWithFixedDelay(this::idleCheck, 1_000, 1_000, TimeUnit.MILLISECONDS);
                 }
@@ -555,7 +550,7 @@ public final class CodegenPanelManager {
          * —— 全链路回归第 1 项「启动耗时」的观测依据）。
          */
         static PanelProcess launch(CodegenPanelManager owner, CodegenPanelConfig cfg) {
-            long tStart = System.currentTimeMillis();
+            long tStart = FrameworkClock.currentTimeMillis();
             Path serveDir = cfg.panelResourceDir();
             if (serveDir == null) {
                 throw new IllegalStateException("panel resource dir is not set (PanelResource must resolve panel.html first)");
@@ -568,29 +563,29 @@ public final class CodegenPanelManager {
             try {
                 server = startPanelServer(serveDir);
                 String panelUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/panel.html";
-                long tServer = System.currentTimeMillis();
+                long tServer = FrameworkClock.currentTimeMillis();
                 // 命令轮询调度器（单线程）：命令处理必须脱离 Playwright 连接（消息派发）线程——若在派发线程上
                 // 同步调用 panel.evaluate / cdp.send 并阻塞等响应，会收不到响应而死锁（表现即「点 Start 面板冻结」）。
                 // 用固定延迟调度而非自旋 + Thread.sleep：不忙等、可精确取消；单线程天然串行，
                 // 保证 start/stop/group 的先后顺序。NLS 语言是 ThreadLocal，命令线程必须带语言（null 可）。
-                cmdScheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
-                    Thread t = new Thread(() -> {
-                        if (cfg.nlsLang() != null) LanguageState.setLanguage(cfg.nlsLang());
-                        r.run();
-                    }, "codegen-panel-cmd");
-                    t.setDaemon(true);
-                    return t;
-                });
+                //  线程创建仍走唯一出口；命令线程需要在线程启动时把 NLS 语言落到线程本地，故在体上包一层。
+                java.util.concurrent.ThreadFactory cmdThreads = FrameworkThreads.factory(
+                        "codegen-panel-cmd", FrameworkThreads.Role.LATENCY_CRITICAL);
+                cmdScheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(
+                        r -> cmdThreads.newThread(() -> {
+                            if (cfg.nlsLang() != null) LanguageState.setLanguage(cfg.nlsLang());
+                            r.run();
+                        }));
 
                 pw = createPanelPlaywright(cfg);
-                long tPlaywright = System.currentTimeMillis();
+                long tPlaywright = FrameworkClock.currentTimeMillis();
                 ctx = launchPanelContext(pw, panelUrl, cfg);
-                long tLaunch = System.currentTimeMillis();
+                long tLaunch = FrameworkClock.currentTimeMillis();
                 // --app= 通常会自动打开该 URL 的首页；若只建了空白页（或未建页）则自己建/导航。
                 // 必须按 URL 认页：直接把 pages().get(0) 当面板页，在某些 Chromium 版本上会拿到 about:blank，
                 // 导致面板看得见、按钮全无反应（命令桥落到了空白页）。
                 Page p = resolvePanelPage(ctx, panelUrl, cfg);
-                long tPage = System.currentTimeMillis();
+                long tPage = FrameworkClock.currentTimeMillis();
                 np = new PanelProcess(owner, pw, ctx, p, server, serveDir, cmdScheduler);
                 PanelProcess ready = np;
                 // 命令桥：面板 JS 把命令推入 window.__codegenOutbox 后调用 __codegenCmdWake 主动唤醒 Java，
@@ -612,7 +607,7 @@ public final class CodegenPanelManager {
                 // 就绪判据是「命令桥可用」（panel.js 顶部定义的 window.__codegenOutbox），而不是 load/DOMContentLoaded
                 // 事件：Monaco 等增强资源从 CDN 注入、公司网不可达时 load 事件会被拖很久，但拾取/录制根本不需要它。
                 waitPanelInteractive(p, cfg);
-                long tReady = System.currentTimeMillis();
+                long tReady = FrameworkClock.currentTimeMillis();
                 // 窗口关闭监听：进程级注册一次（会话级回调经 Manager.onPageClosed 派发，避免监听器累积）。
                 p.onClose(closed -> ready.ownerCallback().onPageClosed(ready));
                 log.info("[codegen][panel] startup timings(ms): server={} playwright={} launch={} page={} ready={} total={} (profile={})",

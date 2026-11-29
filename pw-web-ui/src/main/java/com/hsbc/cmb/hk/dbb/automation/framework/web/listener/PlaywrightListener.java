@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.listener;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.logging.LogContext;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bridge.MonitorAssertionCheckpoint;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bridge.PlaywrightLifecycleBridge;
@@ -27,7 +28,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Files;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -121,7 +121,7 @@ public class PlaywrightListener implements
             resetCurrentScenarioState();
 
             // 记录场景开始时间（性能统计）
-            long start = System.currentTimeMillis();
+            long start = FrameworkClock.currentTimeMillis();
             TestContextHolder.get().set(CURRENT_TEST_START_TIME_KEY, start);
             ListenerPerfStats.markTotal();
 
@@ -147,7 +147,7 @@ public class PlaywrightListener implements
             }
 
             // 记录场景开始的面包屑（便于失败排障）
-            recordTestData("scenarioStartTimestamp", Instant.now().toString());
+            recordTestData("scenarioStartTimestamp", FrameworkClock.instant().toString());
 
             logger.debug("Scenario started: {}", uniqueName);
         } catch (Exception e) {
@@ -180,7 +180,7 @@ public class PlaywrightListener implements
         try {
             // 重置步骤级状态（截图计数 / 失败截图标记 / 步骤处理标记）
             TestContextHolder.get().set(CURRENT_STEP_KEY, stepTitle);
-            TestContextHolder.get().set(CURRENT_STEP_START_TIME_KEY, System.currentTimeMillis());
+            TestContextHolder.get().set(CURRENT_STEP_START_TIME_KEY, FrameworkClock.currentTimeMillis());
             TestContextHolder.get().set(CURRENT_STEP_SCREENSHOTS_TAKEN_KEY, 0);
             TestContextHolder.get().set(FAILURE_SCREENSHOTS_ALREADY_SENT_KEY, Boolean.FALSE);
             TestContextHolder.get().set(STEP_FINISH_PROCESSED_KEY, Boolean.FALSE);
@@ -197,7 +197,7 @@ public class PlaywrightListener implements
             }
 
             // 记录步骤开始的面包屑
-            recordTestData("stepStartTimestamp", Instant.now().toString());
+            recordTestData("stepStartTimestamp", FrameworkClock.instant().toString());
 
             logger.debug("Step started: {}", stepTitle);
         } catch (Exception e) {
@@ -288,7 +288,7 @@ public class PlaywrightListener implements
             currentStepScreenshots().clear();
             mergeAndAttachScreenshots(screenshots);
 
-            recordTestData("stepFinishTimestamp", String.valueOf(System.currentTimeMillis()));
+            recordTestData("stepFinishTimestamp", String.valueOf(FrameworkClock.currentTimeMillis()));
             logger.debug("Step finished: {} (success={})",
                     stepTitle, isSuccess);
         } catch (Exception e) {
@@ -316,7 +316,7 @@ public class PlaywrightListener implements
             return;
         }
 
-        long stop = System.currentTimeMillis();
+        long stop = FrameworkClock.currentTimeMillis();
         Long start = TestContextHolder.get().get(CURRENT_TEST_START_TIME_KEY);
         long durationMs = start != null ? (stop - start) : 0;
 
@@ -359,7 +359,7 @@ public class PlaywrightListener implements
             //  清空 per-scenario 路由状态与截图守卫（场景边界统一释放）
             TestContextHolder.get().set(FAILURE_SCREENSHOTS_ALREADY_SENT_KEY, Boolean.FALSE);
 
-            recordTestData("scenarioFinishTimestamp", Instant.now().toString());
+            recordTestData("scenarioFinishTimestamp", FrameworkClock.instant().toString());
             logger.debug("Scenario finished: {} (result={}, durationMs={})",
                     scenarioName, frameworkResult, durationMs);
         } catch (Exception e) {
@@ -542,7 +542,7 @@ public class PlaywrightListener implements
                     FailureScreenshotHandler.sanitizeFilename(
                             TestContextHolder.get().get(ListenerGuard.CURRENT_TEST_NAME_KEY) != null
                                     ? TestContextHolder.get().get(ListenerGuard.CURRENT_TEST_NAME_KEY) : "scenario"),
-                    System.currentTimeMillis());
+                    FrameworkClock.currentTimeMillis());
             CapturedScreenshot screenshot = FailureScreenshotHandler.capture(uniqueName);
             if (screenshot != null) {
                 currentStepScreenshots().add(screenshot);

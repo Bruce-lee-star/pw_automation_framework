@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteAssertionFailure;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.RouteCapability;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.GuardedDriverCallImpl;
@@ -303,7 +304,7 @@ public final class RouteEngine {
         //  重复触发本方法，每次无条件换驱动线程 + 报 ERROR 会把例行清理伪装成故障（E2E 实证单轮
         //  1 ERROR + 3 WARN、epoch 2→5）。故：runtime 关闭仍每次执行（幂等无害），驱动信道复位走
         //  teardown 专用入口（TRACE 静默）并做 1s 窗口去重 —— 真信号（换连接后的显式 reset）不受影响。
-        long now = System.currentTimeMillis();
+        long now = FrameworkClock.currentTimeMillis();
         long last = LAST_TEARDOWN_RESET_MS.get();
         if (now - last <= TEARDOWN_RESET_DEDUP_MS) {
             return; // 同一收尾窗口已复位过驱动信道

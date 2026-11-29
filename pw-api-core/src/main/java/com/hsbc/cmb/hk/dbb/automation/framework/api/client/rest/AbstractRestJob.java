@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.api.client.rest;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.config.ConfigProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.config.ApiFrameworkConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.security.SecurityAudit;
@@ -189,7 +190,7 @@ public abstract class AbstractRestJob {
     protected void execute(Entity entity,
                            Function<RequestSpecification, ValidatableResponse> invoker,
                            boolean idempotent) {
-        long startedAt = System.nanoTime();
+        long startedAt = FrameworkClock.nanoTime();
         ValidatableResponse response;
         try {
             response = executeWithRetry(entity, invoker, idempotent);
@@ -211,7 +212,7 @@ public abstract class AbstractRestJob {
     }
 
     private static long elapsedMillis(long startedAtNanos) {
-        return Math.max(0L, (System.nanoTime() - startedAtNanos) / 1_000_000L);
+        return Math.max(0L, (FrameworkClock.nanoTime() - startedAtNanos) / 1_000_000L);
     }
 
     /**

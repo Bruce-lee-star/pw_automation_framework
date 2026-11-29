@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.event;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.cucumber.OutcomeIdFactory;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
@@ -87,7 +88,7 @@ final class RecordingSession {
     /** 浏览器错误（page-error，脱敏，完整保留）。additive-only。 */
     private final List<String> browserErrors = new CopyOnWriteArrayList<>();
 
-    private final long startTimeMs = System.currentTimeMillis();
+    private final long startTimeMs = FrameworkClock.currentTimeMillis();
     /**
      * 首次执行的开始时刻。rerun 轮次覆盖同一用例时由上一轮继承
      * （{@link #inheritRunHistory}），使报告运行窗口的 Started 仍落在首轮。
@@ -133,7 +134,7 @@ final class RecordingSession {
         step.setStepId("s" + stepCounter.incrementAndGet());
         step.setDescription(description);
         step.setLineNumber(lineNumber);
-        step.setStartTime(ISO.format(Instant.now()));
+        step.setStartTime(ISO.format(FrameworkClock.instant()));
         if (parent != null && parent.stepId() != null) {
             TestStep p = stepIndex.get(parent.stepId());
             if (p != null) {
@@ -145,7 +146,7 @@ final class RecordingSession {
             rootSteps.add(step);
         }
         stepIndex.put(step.getStepId(), step);
-        stepStartMs.put(step.getStepId(), System.currentTimeMillis());
+        stepStartMs.put(step.getStepId(), FrameworkClock.currentTimeMillis());
         return step;
     }
 
@@ -156,7 +157,7 @@ final class RecordingSession {
         }
         step.setResult(result);
         Long start = stepStartMs.get(stepId);
-        step.setDuration(start == null ? 0L : Math.max(0L, System.currentTimeMillis() - start));
+        step.setDuration(start == null ? 0L : Math.max(0L, FrameworkClock.currentTimeMillis() - start));
         if (error != null) {
             FailureCause cause = FailureCause.from(error);
             step.setException(cause);
@@ -357,7 +358,7 @@ final class RecordingSession {
     }
 
     void finish(TestResult result, Throwable error, long durationMs) {
-        this.endTimeMs = System.currentTimeMillis();
+        this.endTimeMs = FrameworkClock.currentTimeMillis();
         this.result = result;
         if (error != null) {
             this.error = error;
@@ -593,7 +594,7 @@ final class RecordingSession {
             recordAttempt();
         }
         o.setAttemptHistory(attemptHistory);
-        o.setEndTime(ISO.format(Instant.ofEpochMilli(endTimeMs == 0 ? System.currentTimeMillis() : endTimeMs)));
+        o.setEndTime(ISO.format(Instant.ofEpochMilli(endTimeMs == 0 ? FrameworkClock.currentTimeMillis() : endTimeMs)));
         o.setDuration(durationOverride > 0 ? durationOverride : Math.max(0L, endTimeMs - startTimeMs));
         o.setTestSteps(rootSteps);
         o.setEvidence(evidence);

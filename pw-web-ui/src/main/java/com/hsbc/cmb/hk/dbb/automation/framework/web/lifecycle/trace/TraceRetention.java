@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.trace;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,7 +33,7 @@ public final class TraceRetention {
     private static final Logger logger = LoggerFactory.getLogger(TraceRetention.class);
 
     /** 本次 run 起点（JVM 加载本类时记录，早于第一个 scenario）。 */
-    private static final long RUN_START_MS = System.currentTimeMillis();
+    private static final long RUN_START_MS = FrameworkClock.currentTimeMillis();
 
     private TraceRetention() {
     }

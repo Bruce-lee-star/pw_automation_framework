@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.monitor;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteEvidenceRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.ApiSpec;
@@ -674,7 +675,7 @@ public final class MonitorSink {
     public List<CapturedExchange> drain() {
         settlePendingBodyAssertions(); // 业务线程：延迟结算 body 断言（读 body 在 main，串行安全）
         List<CapturedExchange> result = new ArrayList<>();
-        long now = System.nanoTime();
+        long now = FrameworkClock.nanoTime();
         CapturedExchange exchange;
         while ((exchange = exchanges.poll()) != null) {
             if (exchange.responseStatus() == null && !exchange.responseTimedOut()) {
@@ -820,7 +821,7 @@ public final class MonitorSink {
      */
     public List<CapturedExchange> drainSettledFailures() {
         settlePendingBodyAssertions(); // 业务线程：延迟结算 body 断言（读 body 在 main，串行安全）
-        long now = System.nanoTime();
+        long now = FrameworkClock.nanoTime();
         for (CapturedExchange exchange : exchanges) {
             if (exchange.responseStatus() == null && !exchange.responseTimedOut()) {
                 long timeoutMs = exchange.monitorTimeoutMs();

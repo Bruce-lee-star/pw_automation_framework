@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.event;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 
@@ -49,7 +50,7 @@ public final class ConsoleScenarioListener implements FrameworkLifecycleListener
         if (!enabled()) {
             return;
         }
-        scenarioStartNanos.set(System.nanoTime());
+        scenarioStartNanos.set(FrameworkClock.nanoTime());
         String name = info == null ? "?" : info.name();
         String tags = (info == null || info.tags() == null || info.tags().isEmpty())
                 ? "" : "   " + String.join(" ", info.tags());
@@ -104,7 +105,7 @@ public final class ConsoleScenarioListener implements FrameworkLifecycleListener
             return "";
         }
         scenarioStartNanos.remove();
-        return "  (" + (System.nanoTime() - start) / 1_000_000 + " ms)";
+        return "  (" + (FrameworkClock.nanoTime() - start) / 1_000_000 + " ms)";
     }
 
     /** 失败行附异常类简名（不含 message，避免泄露 URL/token）。 */

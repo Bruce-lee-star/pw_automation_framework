@@ -1,6 +1,8 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.PageRefs;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.cdp.CdpFrameLocator.ElementIdentity;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.cdp.CdpLocatorCounter;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.cdp.CodegenCdpNodeExtractor;
@@ -113,11 +115,10 @@ public final class CodegenLauncher {
      * 不占引擎线程——引擎队列里等待的应是点击拾取，而不是“用户已经把鼠标移走”的旧 hover。
      */
     private static final ScheduledExecutorService HOVER_DEBOUNCE =
-            Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "codegen-hover-debounce");
-                t.setDaemon(true);
-                return t;
-            });
+            Executors.newSingleThreadScheduledExecutor(
+                    //  角色 = 承载截止时间：120ms 稳定窗口决定 hover 何时出预览，降级会拉长用户可感延迟。
+                    FrameworkThreads.factory("codegen-hover-debounce",
+                            FrameworkThreads.Role.LATENCY_CRITICAL));
 
     /**
      * v2.17 代码级日志死开关兜底：不依赖 classpath 实际加载的 logback 配置来源
@@ -482,11 +483,9 @@ public final class CodegenLauncher {
         CodegenEngine engine = new CodegenEngine(lang);
         // 实时代码生成专用单线程（与拾取引擎分离）：REGEN 实测 300–370ms，若与拾取同线程会推迟下一次拾取解析；
         // 独立后拾取解析永不被生成阻塞。共享态 picked/dialogOps/recorder 均为 CopyOnWriteArrayList，并发安全。
-        ExecutorService regenExecutor = Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "codegen-regen");
-            t.setDaemon(true);
-            return t;
-        });
+        ExecutorService regenExecutor = Executors.newSingleThreadExecutor(
+                //  角色 = 承载截止时间：生成结果要跟上拾取节奏，被饿死会堆积 REGEN。
+                FrameworkThreads.factory("codegen-regen", FrameworkThreads.Role.LATENCY_CRITICAL));
         // binding 回调计数（事件泵日志里与页面侧点击计数对照，用于区分「DOM 事件没进来」与「binding 未派发」）
         final AtomicLong bridgeCalls = new AtomicLong(0);
         // 页面侧（顶层文档）累计 click 计数，事件泵据此判断注入的监听器是否真的在工作
@@ -524,7 +523,7 @@ public final class CodegenLauncher {
 
                 HoverVerdict(CodegenEntry entry) {
                     this.entry = entry;
-                    this.atNanos = System.nanoTime();
+                    this.atNanos = FrameworkClock.nanoTime();
                 }
             }
 
@@ -543,7 +542,7 @@ public final class CodegenLauncher {
 
             /** 先清过期项；仍超上限时淘汰任意一项（ConcurrentHashMap 无稳定顺序，淘汰谁都不影响正确性）。 */
             private void pruneHoverVerdicts() {
-                long now = System.nanoTime();
+                long now = FrameworkClock.nanoTime();
                 for (Map.Entry<String, HoverVerdict> e : hoverVerdicts.entrySet()) {
                     if (now - e.getValue().atNanos > HOVER_VERDICT_TTL_NANOS) {
                         hoverVerdicts.remove(e.getKey(), e.getValue());
@@ -566,7 +565,7 @@ public final class CodegenLauncher {
                 if (cssSelector == null || cssSelector.isEmpty()) return null;
                 HoverVerdict v = hoverVerdicts.remove(cssSelector);
                 if (v == null) return null;
-                if (System.nanoTime() - v.atNanos > HOVER_VERDICT_TTL_NANOS) {
+                if (FrameworkClock.nanoTime() - v.atNanos > HOVER_VERDICT_TTL_NANOS) {
                     log.debug("[codegen][hover] verdict expired (TTL) for '{}' - discarding stale DOM conclusion",
                             cssSelector);
                     return null;
@@ -1266,7 +1265,8 @@ public final class CodegenLauncher {
             //   一律 UNREACHABLE」的假阳性（已实测：探针 32.25 开火、exposeBinding 32.895 才执行）。
             final long probeBaseline = bridgeCalls.get();
             final String probeUrl = np.url();
-            Thread probeThread = new Thread(() -> {
+            //  角色 = 诊断：探针只用于判定 binding 可达性，不得与应用线程争抢。
+            Thread probeThread = FrameworkThreads.newThread("codegen-probe", () -> {
                 try {
                     if (!injected.await(5, TimeUnit.SECONDS)) {
                         log.debug("[codegen][follow] probe on {} started before INJECT completed (timed out waiting)", probeUrl);
@@ -1291,8 +1291,7 @@ public final class CodegenLauncher {
                             + "window.__codegenEvent did not deliver to Java; clicks here will be silently dropped "
                             + "(see codegen-inject.js note about unestablished binding).", probeUrl);
                 }
-            }, "codegen-probe");
-            probeThread.setDaemon(true);
+            }, FrameworkThreads.Role.DIAGNOSTIC);
             probeThread.start();
             }
             void closeAll() {
@@ -2040,11 +2039,10 @@ public final class CodegenLauncher {
         // 安全网：极少数情况下 --app= 窗口关闭事件（page.onClose）未被 Playwright 派发，主线程会永久阻塞在
         // closeLatch 上。这里兜底轮询面板是否已关闭，一旦关闭立即释放闩锁，确保"关掉窗口绝不再卡住"。
         closeWatchdog = java.util.concurrent.Executors
-                .newSingleThreadScheduledExecutor(r -> {
-                    Thread t = new Thread(r, "codegen-close-watchdog");
-                    t.setDaemon(true);
-                    return t;
-                });
+                .newSingleThreadScheduledExecutor(
+                        //  角色 = 诊断：兜底轮询窗口关闭事件，被饿死会削弱"关窗不卡住"的保证。
+                        FrameworkThreads.factory("codegen-close-watchdog",
+                                FrameworkThreads.Role.DIAGNOSTIC));
         final ScheduledExecutorService wd = closeWatchdog;   // lambda 需捕获 effectively-final 引用
         wd.scheduleWithFixedDelay(() -> {
             try {
@@ -2705,7 +2703,7 @@ public final class CodegenLauncher {
      * 抽成可注入时间的纯函数，便于不依赖真实时钟验证「已存在则加序号」分支。
      */
     static Path allocateExportDir(Path root) {
-        return allocateExportDir(root, java.time.LocalDateTime.now());
+        return allocateExportDir(root, FrameworkClock.localDateTime());
     }
 
     static Path allocateExportDir(Path root, java.time.LocalDateTime now) {
@@ -2831,7 +2829,7 @@ public final class CodegenLauncher {
                                           AtomicInteger count, AtomicInteger pumpIntervalMs) {
         long pageTs = lastClickPageMs.getAndSet(0L);
         if (pageTs <= 0) return;
-        long ms = System.currentTimeMillis() - pageTs;
+        long ms = FrameworkClock.currentTimeMillis() - pageTs;
         if (ms < 0 || ms > 60_000L) return;
         latencies.add(ms);
         while (latencies.size() > PICK_LATENCY_WINDOW) latencies.poll();
@@ -2860,11 +2858,9 @@ public final class CodegenLauncher {
      * 折叠进引擎的泵会被饿死 → 点击回调不被派发（R1 回归）。独立泵保住点击派发窗口。
      */
     private static ScheduledExecutorService createEventPump() {
-        return java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, "codegen-event-pump");
-            t.setDaemon(true);
-            return t;
-        });
+        return java.util.concurrent.Executors.newSingleThreadScheduledExecutor(
+                //  角色 = 承载截止时间：泵被饿死 = 点击回调不被派发（R1 回归的直接机制）。
+                FrameworkThreads.factory("codegen-event-pump", FrameworkThreads.Role.LATENCY_CRITICAL));
     }
 
     /**
@@ -2932,12 +2928,12 @@ public final class CodegenLauncher {
     // 输出一条合并 INFO，既降频又保留「regen 是否在持续跑」的诊断能力。
     private static final AtomicInteger REGEN_LOG_CNT = new AtomicInteger();
     private static final AtomicLong REGEN_LOG_SUM_MS = new AtomicLong();
-    private static final AtomicLong REGEN_LOG_LAST_AT = new AtomicLong(System.currentTimeMillis());
+    private static final AtomicLong REGEN_LOG_LAST_AT = new AtomicLong(FrameworkClock.currentTimeMillis());
 
     private static void regenLogBucket(int ms) {
         int n = REGEN_LOG_CNT.incrementAndGet();
         REGEN_LOG_SUM_MS.addAndGet(ms);
-        long now = System.currentTimeMillis();
+        long now = FrameworkClock.currentTimeMillis();
         long last = REGEN_LOG_LAST_AT.get();
         if (n >= 25 || now - last >= 8000) {
             int cnt = REGEN_LOG_CNT.getAndSet(0);
@@ -2985,9 +2981,9 @@ public final class CodegenLauncher {
                     }
                     long started = renderedSeq;
                     // 首推：跳过全量复核（verify 是 CDP 往返、首推瓶颈），先把代码推上面板（快，目标 <500ms）。
-                    long tFirst = System.nanoTime();
+                    long tFirst = FrameworkClock.nanoTime();
                     generateMultiPage(panelRef[0], picks, recorder, dialogOps, downloadOps, pageActions, nlsFiles, semanticCache, stopped, /*skipVerify=*/true, /*finalizing=*/false, lastGenerated);
-                    long firstMs = (System.nanoTime() - tFirst) / 1_000_000;
+                    long firstMs = (FrameworkClock.nanoTime() - tFirst) / 1_000_000;
                     if (firstMs > 500) {
                         log.warn("[codegen][regen] first push (skipVerify) took {} ms (>500ms) - "
                                 + "push/assemble bottleneck, not verify", firstMs);
@@ -3001,18 +2997,18 @@ public final class CodegenLauncher {
                     boolean anyPending = picks.stream().anyMatch(p -> p.rolePending);
                     boolean willVerify = anyPending && !stopped.get();
                     if (seqChanged && !willVerify) {
-                        long tMerge = System.nanoTime();
+                        long tMerge = FrameworkClock.nanoTime();
                         generateMultiPage(panelRef[0], picks, recorder, dialogOps, downloadOps, pageActions, nlsFiles, semanticCache, stopped, /*skipVerify=*/true, /*finalizing=*/false, lastGenerated);
-                        log.debug("[codegen][regen] merged re-push took {} ms", (System.nanoTime() - tMerge) / 1_000_000);
+                        log.debug("[codegen][regen] merged re-push took {} ms", (FrameworkClock.nanoTime() - tMerge) / 1_000_000);
                     }
                     // 首推完成后，若有未复核 role，后台补复核 + 重推修订（不阻塞首推；verify 是 CDP 往返，
                     // 落在首推路径之外，用户先把代码看到、再被修订覆盖）。Stop 定稿走 skipVerify=false 已含复核。
                     if (willVerify) {
-                        long tBack = System.nanoTime();
+                        long tBack = FrameworkClock.nanoTime();
                         generateMultiPage(panelRef[0], picks, recorder, dialogOps, downloadOps, pageActions, nlsFiles, semanticCache, stopped, /*skipVerify=*/false, /*finalizing=*/false, lastGenerated);
                         // 后台 verify+repush 并入明细桶：高频时不再逐条 INFO（汇总条里已含耗时），
                         // 慢轮在 generateMultiPage 内以 (slow) INFO 单独呈现。
-                        regenLogBucket((int) ((System.nanoTime() - tBack) / 1_000_000));
+                        regenLogBucket((int) ((FrameworkClock.nanoTime() - tBack) / 1_000_000));
                     }
                     renderedSeq = regenSeq.get();
                 } catch (Throwable t) {
@@ -3131,12 +3127,12 @@ public final class CodegenLauncher {
         long tVerify = 0L, tRender = 0L, tPush = 0L;
         if (!skipVerify) {
             // 生成前必须把未复核的 role 条目复核掉，产物才能与"拾取时同步复核"逐字一致。
-            long tv = System.nanoTime();
+            long tv = FrameworkClock.nanoTime();
             verifyPendingRoles(panel, picks);
-            tVerify = (System.nanoTime() - tv) / 1_000_000;
+            tVerify = (FrameworkClock.nanoTime() - tv) / 1_000_000;
         }
         MultiPageCodegen.MultiPageResult result;
-        long tr = System.nanoTime();
+        long tr = FrameworkClock.nanoTime();
         try {
             result = assembleMultiPage(picks, recorder, dialogOps, downloadOps, pageActions, nlsFiles,
                     semanticCache);
@@ -3144,8 +3140,8 @@ public final class CodegenLauncher {
             log.warn("[codegen] live regeneration skipped (generation failed): {}", e.toString());
             return;
         }
-        tRender = (System.nanoTime() - tr) / 1_000_000;
-        long tp = System.nanoTime();
+        tRender = (FrameworkClock.nanoTime() - tr) / 1_000_000;
+        long tp = FrameworkClock.nanoTime();
         // O4：三栏一次推送；面板只渲染活动 tab，其余缓存，省掉 2 次 evaluate 与 2/3 的 tokenize。
         try {
             panel.onCodeBatch(Map.of("page", result.pageBlocks, "step", result.stepBlocks,
@@ -3158,7 +3154,7 @@ public final class CodegenLauncher {
                 result.stepBlocks == null ? 0 : result.stepBlocks.size(),
                 result.assertBlocks == null ? 0 : result.assertBlocks.size());
         lastGenerated.set(result);   // 供「导出代码」命令落盘（P0-6）
-        tPush = (System.nanoTime() - tp) / 1_000_000;
+        tPush = (FrameworkClock.nanoTime() - tp) / 1_000_000;
         long regenTotal = tVerify + tRender + tPush;
         if (regenTotal > 500) {
             // 慢轮（verify/render/push 任一瓶颈，>500ms 首推警戒线）：保留完整明细 INFO，逐轮可见。

@@ -1,4 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.browser;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.lock.LifecycleLockMediator;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightRuntime;
@@ -149,7 +150,7 @@ public final class BrowserRestartImpl implements BrowserRestart {
 
                 //  修复 L1/H9：newConfigId 生成 + 初始化必须在 BROWSER_LOCK 内原子完成；
                 // 附加 nanoTime 后缀确保与旧 key 不碰撞（配置未变时 generateConfigId 可能复用旧值）。
-                String newConfigId = PlaywrightRuntime.instance().browserStartup.generateConfigId() + "_r" + System.nanoTime();
+                String newConfigId = PlaywrightRuntime.instance().browserStartup.generateConfigId() + "_r" + FrameworkClock.nanoTime();
                 logger.debug("Generating new configId: {} (old was: {})", newConfigId, oldConfigId);
 
                 PlaywrightRuntime.instance().browserStartup.initializePlaywright(newConfigId);

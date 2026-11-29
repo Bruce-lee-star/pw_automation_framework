@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.inject;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.LocatorCoreScript;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.quiet.CodegenQuiet;
 import com.microsoft.playwright.BrowserContext;
@@ -30,11 +31,9 @@ public final class CodegenScriptInjector {
     private static final Logger log = LoggerFactory.getLogger(CodegenScriptInjector.class);
 
     /** 导航事件回调运行在 Playwright 派发线程：补注必须切到后台线程，不能在那里 evaluate。 */
-    private static final ExecutorService REINJECT = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "codegen-reinject");
-        t.setDaemon(true);
-        return t;
-    });
+    private static final ExecutorService REINJECT = Executors.newSingleThreadExecutor(
+            //  角色 = 承载截止时间：补注迟了，新文档上的拾取会静默失效（binding 未建立）。
+            FrameworkThreads.factory("codegen-reinject", FrameworkThreads.Role.LATENCY_CRITICAL));
     /** 每个 Page 只注册一次导航监听，避免多次 inject 叠加回调。 */
     private static final Set<Page> NAV_LISTENERS = Collections.newSetFromMap(new WeakHashMap<>());
     /** 每页导航任务序号：连续导航时只执行最后一条，避免排队任务重复 probe/inject/status evaluate。 */

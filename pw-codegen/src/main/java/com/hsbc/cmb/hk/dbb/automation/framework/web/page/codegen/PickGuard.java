@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -101,14 +102,14 @@ final class PickGuard {
 
     private void recordOutcome(String fingerprint, boolean succeeded) {
         if (succeeded) failedAt.remove(fingerprint);
-        else failedAt.put(fingerprint, System.currentTimeMillis());
+        else failedAt.put(fingerprint, FrameworkClock.currentTimeMillis());
     }
 
     /** 该元素是否仍在失败冷却期（过期即顺势清理）。 */
     boolean coolingDown(String fingerprint) {
         Long failedAtMs = failedAt.get(fingerprint);
         if (failedAtMs == null) return false;
-        if (System.currentTimeMillis() - failedAtMs < failureCooldownMs) return true;
+        if (FrameworkClock.currentTimeMillis() - failedAtMs < failureCooldownMs) return true;
         failedAt.remove(fingerprint);
         return false;
     }

@@ -1,4 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.media;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ReportingBridgeRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 
@@ -58,8 +59,8 @@ public class PlaywrightScreenshotManager {
             return hexString.toString();
         } catch (Exception e) {
             logger.warn("Failed to generate hash, using fallback method", e);
-            return Long.toHexString(System.currentTimeMillis()) +
-                    Long.toHexString(System.nanoTime()) +
+            return Long.toHexString(FrameworkClock.currentTimeMillis()) +
+                    Long.toHexString(FrameworkClock.nanoTime()) +
                     Long.toHexString(Thread.currentThread().threadId());
         }
     }
@@ -285,7 +286,7 @@ public class PlaywrightScreenshotManager {
                                             ScreenshotType type, Integer quality, boolean fullPage, long timeoutMs) {
         // 唯一文件名
         String uniqueId = getScenarioIdentifier();
-        String uniqueSource = title + "_" + uniqueId + "_" + System.currentTimeMillis();
+        String uniqueSource = title + "_" + uniqueId + "_" + FrameworkClock.currentTimeMillis();
         String sha256 = generateHash(uniqueSource);
         String screenshotName = sha256 + extension;
         Path screenshotPath = screenshotDir.resolve(screenshotName);

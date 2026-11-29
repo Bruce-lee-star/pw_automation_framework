@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.dispatch;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.claim.RouteClaim;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.ApiSpec;
@@ -106,7 +107,7 @@ public final class RouteAction {
      */
     public static void noteApiResponseDisposed(String url) {
         if (FETCH_PROBE) {
-            LAST_DISPOSE.set(url + " @" + System.currentTimeMillis());
+            LAST_DISPOSE.set(url + " @" + FrameworkClock.currentTimeMillis());
         }
     }
 

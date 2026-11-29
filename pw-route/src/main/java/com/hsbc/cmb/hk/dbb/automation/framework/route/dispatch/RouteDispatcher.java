@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.dispatch;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.RouteRuntime;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.claim.RouteClaim;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.ApiSpec;
@@ -316,7 +317,7 @@ public final class RouteDispatcher {
      */
     private static final class HitTrace {
 
-        private final long startNs = System.nanoTime();
+        private final long startNs = FrameworkClock.nanoTime();
 
         /** DELAY 申请值（-1 = 本次命中不是 DELAY）。 */
         private volatile long delayRequestedMs = -1L;
@@ -326,7 +327,7 @@ public final class RouteDispatcher {
 
         /** 「命中 → 动作落地」耗时（毫秒）。 */
         long elapsedMs() {
-            return (System.nanoTime() - startNs) / 1_000_000L;
+            return (FrameworkClock.nanoTime() - startNs) / 1_000_000L;
         }
 
         void markDelay(long requestedMs, long actualMs) {
@@ -507,12 +508,12 @@ public final class RouteDispatcher {
                 // fetchMs 计入结果证据：这是框架**在调用线程上就地**真做的一次网络往返（O1：不派发到
                 // IO 池，以免并发驱动同一条连接），是 intercept 的主成本项。
                 Optional<APIResponse> response = Optional.empty();
-                long fetchStartNs = System.nanoTime();
+                long fetchStartNs = FrameworkClock.nanoTime();
                 if (fallbackCtx != null && fallbackSnapshot != null) {
                     response = runtime.guarded().run("route.fetch",
                             () -> RouteAction.fetch(fallbackCtx, fallbackSnapshot));
                 }
-                long fetchMs = (System.nanoTime() - fetchStartNs) / 1_000_000L;
+                long fetchMs = (FrameworkClock.nanoTime() - fetchStartNs) / 1_000_000L;
                 if (response.isEmpty()) {
                     // fetch 失败 / 预算耗尽 → fail-open（若尚未被巡检兜底）
                     if (!claim.isTerminal()) {
@@ -608,11 +609,11 @@ public final class RouteDispatcher {
         // 事件线程（此刻 Request 句柄仍有效）取快照（值类型、复制 headers）
         final RouteAction.RequestSnapshot snapshot = RouteAction.RequestSnapshot.of(route.request());
         final APIRequestContext ctx = runtime.request();
-        long fetchStartNs = System.nanoTime();
+        long fetchStartNs = FrameworkClock.nanoTime();
         Optional<APIResponse> response = (ctx == null || snapshot == null)
                 ? Optional.empty()
                 : runtime.guarded().run("route.fetch", () -> RouteAction.fetch(ctx, snapshot));
-        long fetchMs = (System.nanoTime() - fetchStartNs) / 1_000_000L;
+        long fetchMs = (FrameworkClock.nanoTime() - fetchStartNs) / 1_000_000L;
         if (response.isEmpty()) {
             return Optional.empty();
         }
@@ -750,13 +751,13 @@ public final class RouteDispatcher {
             return; // sweep 已兜底（fallback 已放行）
         }
         // 计时起点取"投递调度之前"：实测值因此同时含调度池排队时间 —— 正是要观测的"延迟是否准时"。
-        final long scheduledNs = System.nanoTime();
+        final long scheduledNs = FrameworkClock.nanoTime();
         com.hsbc.cmb.hk.dbb.automation.framework.route.exec.RouteDelayScheduler
                 .delay(effectiveDelay, () -> {
                     if (claim.isTerminal()) {
                         return; // sweep already settled (fallback resumed)
                     }
-                    trace.markDelay(requestedMs, (System.nanoTime() - scheduledNs) / 1_000_000L);
+                    trace.markDelay(requestedMs, (FrameworkClock.nanoTime() - scheduledNs) / 1_000_000L);
                     //  2026-10-15 定稿（默认 main 队列）：默认走下方 if 分支 —— 到点回调只入队
                     //  （enqueueMainAction），resume 由 main drain 串行执行（零非 main 协议调用，
                     //  消除调度线程写 Connection 的并发窗口）。UI 及时性约束：业务 UI 等待须改用
@@ -804,13 +805,13 @@ public final class RouteDispatcher {
         if (claim.isTerminal()) {
             return; // sweep 已兜底
         }
-        final long scheduledNs = System.nanoTime();
+        final long scheduledNs = FrameworkClock.nanoTime();
         com.hsbc.cmb.hk.dbb.automation.framework.route.exec.RouteDelayScheduler
                 .delay(effectiveDelay, () -> {
                     if (claim.isTerminal()) {
                         return; // sweep already settled (fallback resumed)
                     }
-                    trace.markDelay(requestedMs, (System.nanoTime() - scheduledNs) / 1_000_000L);
+                    trace.markDelay(requestedMs, (FrameworkClock.nanoTime() - scheduledNs) / 1_000_000L);
                     //  2026-10-15 定稿（默认 main 队列）：默认走下方 if 分支 —— 到点只入队（enqueueMainAction），
                     //  fulfillWithBody 由 main drain 串行执行（零非 main 协议调用，消除调度线程写 Connection 并发窗口）。
                     //  opt-out（setDelayDeliveryMainQueue(false)）：调度线程直发 fulfillWithBody（sendMessageAsync，

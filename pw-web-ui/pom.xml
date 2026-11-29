@@ -21,6 +21,14 @@
             <artifactId>pw-core</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- pw-core 的测试支持类（线程策略形态守卫）：test-jar，仅测试期可见。 -->
+        <dependency>
+            <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>
+            <artifactId>pw-core</artifactId>
+            <version>${project.version}</version>
+            <type>test-jar</type>
+            <scope>test</scope>
+        </dependency>
         <!-- 报告引擎（v2，零 serenity 依赖）：提供 ReportingBridge SPI 实现，经 ReportingBridgeRegistry 自动发现。
              替代原 pw-reports（Serenity 适配器）。 -->
         <dependency>

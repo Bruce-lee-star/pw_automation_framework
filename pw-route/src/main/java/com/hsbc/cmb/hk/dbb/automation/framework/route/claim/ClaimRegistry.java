@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.claim;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dispatch.RouteAction;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.claim.RouteClaim;
 import com.microsoft.playwright.Route;
@@ -82,7 +83,7 @@ public final class ClaimRegistry {
      * <p>仅调度线程调用；内部用 {@code tryTerminal} 抢占，不会与 fetch 调用线程并发终结同一 Route。
      */
     public void sweep() {
-        long now = System.nanoTime();
+        long now = FrameworkClock.nanoTime();
         for (RouteClaim claim : claims.values()) {
             if (!claim.isIoAwait()) {
                 continue;

@@ -1,4 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.browser;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightRuntime;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.browser.BrowserStartup;
@@ -215,7 +216,7 @@ public final class BrowserStartupImpl implements BrowserStartup {
         int maxRetries = resolveStrategy().maxRetries();
         Exception lastException = null;
 
-        long initStart = System.currentTimeMillis();
+        long initStart = FrameworkClock.currentTimeMillis();
         for (int attempt = 1; attempt <= maxRetries; attempt++) {
             try {
                 logger.debug("[Browser Init] Launching browser (attempt {}/{}): type={}, channel={}, headless={}",
@@ -226,7 +227,7 @@ public final class BrowserStartupImpl implements BrowserStartup {
                 PlaywrightRuntime.instance().state.putBrowser(PlaywrightRuntime.instance().browserRegistry.keyFor(configId), browser);
                 recordBrowserForReport(browser, browserType);
 
-                long elapsed = System.currentTimeMillis() - initStart;
+                long elapsed = FrameworkClock.currentTimeMillis() - initStart;
                 logger.debug("[Browser Init] Browser initialized in {}ms: {} for config: {}",
                     elapsed, browserType, configId);
                 return;

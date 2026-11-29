@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.ShutdownCoordinator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -67,7 +68,9 @@ public final class CloseGuard {
         if (HOOK_REGISTERED.compareAndSet(false, true)) {
             try {
                 Runtime.getRuntime().addShutdownHook(
-                        new Thread(CloseGuard::drainInFlight, "close-guard-shutdown-drain"));
+                        //  角色 = 诊断：JVM 关闭序列会 join 该钩子，daemon 属性不影响其执行。
+                        FrameworkThreads.newThread("close-guard-shutdown-drain",
+                                CloseGuard::drainInFlight, FrameworkThreads.Role.DIAGNOSTIC));
             } catch (IllegalStateException e) {
                 // JVM 已处于关闭序列，忽略
                 logger.debug("[close-guard] shutdown hook registration skipped (JVM already shutting down)");
@@ -130,7 +133,8 @@ public final class CloseGuard {
     public static Result runBoundedCapture(String step, Runnable action, long limitMs,
                                            boolean recordFailureOnTimeout) {
         AtomicReference<Throwable> err = new AtomicReference<>();
-        Thread worker = new Thread(() -> {
+        //  角色 = 承载截止时间：本线程要与调用方的有界 join 赛跑，被饿死会把"关闭超时"变成常态。
+        Thread worker = FrameworkThreads.newThread("close-bounded-" + step, () -> {
             try {
                 action.run();
             } catch (Throwable t) {
@@ -139,8 +143,7 @@ public final class CloseGuard {
             } finally {
                 IN_FLIGHT.remove(Thread.currentThread());
             }
-        }, "close-bounded-" + step);
-        worker.setDaemon(true);
+        }, FrameworkThreads.Role.LATENCY_CRITICAL);
         IN_FLIGHT.add(worker);
         worker.start();
         try {

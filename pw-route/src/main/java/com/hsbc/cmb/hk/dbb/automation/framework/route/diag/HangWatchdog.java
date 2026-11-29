@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.diag;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -83,7 +84,7 @@ public final class HangWatchdog {
         frozenStreak.set(0);
         frozenReported = false;
         ownerThread = Thread.currentThread();
-        startMs = System.currentTimeMillis();
+        startMs = FrameworkClock.currentTimeMillis();
         long t = token.incrementAndGet();
         try {
             sampler = SCHED.scheduleWithFixedDelay(() -> sample(t, interval), interval, interval, TimeUnit.MILLISECONDS);
@@ -123,7 +124,7 @@ public final class HangWatchdog {
                 disarm(); // 业务线程已终止而 close 未到：自动解除武装，避免无意义刷屏
                 return;
             }
-            long elapsed = System.currentTimeMillis() - startMs;
+            long elapsed = FrameworkClock.currentTimeMillis() - startMs;
             long hard = hardTimeoutMs();
             if (hard > 0 && !hardFired && elapsed >= hard) {
                 fireHardTimeout(owner, elapsed);
@@ -232,7 +233,7 @@ public final class HangWatchdog {
             // interrupt 失败不影响诊断
             LOGGER.debug("[Route-HangWatchdog] interrupt failed (non-fatal): {}", ignored.getMessage());
         }
-        lastHang = new HangEvent(id, elapsed, System.currentTimeMillis());
+        lastHang = new HangEvent(id, elapsed, FrameworkClock.currentTimeMillis());
     }
 
     /** 采样间隔（≤0 = 关闭）；系统属性不可读时按关闭处理，绝不让诊断设施影响主流程。 */

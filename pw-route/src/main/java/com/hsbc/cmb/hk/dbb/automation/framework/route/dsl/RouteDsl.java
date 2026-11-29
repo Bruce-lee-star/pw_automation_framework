@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.dsl;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ReportingBridgeRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SensitiveDataSanitizer;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.RouteEngine;
@@ -184,7 +185,7 @@ public final class RouteDsl {
     public static void waitForUiFunction(Page page, String pageFunction, Object arg, long timeoutMs) {
         Objects.requireNonNull(page, "page");
         Objects.requireNonNull(pageFunction, "pageFunction");
-        long deadlineNs = System.nanoTime() + Math.max(0L, timeoutMs) * 1_000_000L;
+        long deadlineNs = FrameworkClock.nanoTime() + Math.max(0L, timeoutMs) * 1_000_000L;
         while (true) {
             // main 业务 seam：执行入队的 DELAY resume/fulfill（方案 B 可选启用通道）
             RouteEngine.drainMainThreadActions(page.context());
@@ -193,7 +194,7 @@ public final class RouteDsl {
             com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteAssertionCheckpoint
                     .checkNow(page.context());
             long remainingMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
-                    deadlineNs - System.nanoTime());
+                    deadlineNs - FrameworkClock.nanoTime());
             if (remainingMs <= 0L) {
                 throw new com.microsoft.playwright.TimeoutError(
                         "waitForUiFunction timed out after " + timeoutMs + "ms: " + pageFunction);
@@ -204,7 +205,7 @@ public final class RouteDsl {
                 return; // 条件满足
             } catch (com.microsoft.playwright.TimeoutError e) {
                 // 短窗口超时 → 回循环（先 drain 再等）；总超时由 deadline 判定
-                if (System.nanoTime() >= deadlineNs) {
+                if (FrameworkClock.nanoTime() >= deadlineNs) {
                     throw new com.microsoft.playwright.TimeoutError(
                             "waitForUiFunction timed out after " + timeoutMs + "ms: " + pageFunction, e);
                 }

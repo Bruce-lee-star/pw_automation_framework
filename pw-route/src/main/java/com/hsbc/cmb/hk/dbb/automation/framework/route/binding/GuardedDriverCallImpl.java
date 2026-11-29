@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.binding;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -265,7 +266,7 @@ public final class GuardedDriverCallImpl implements GuardedDriverCall {
             previous.shutdownNow();
         }
         unusable.set(false);
-        long now = System.currentTimeMillis();
+        long now = FrameworkClock.currentTimeMillis();
         long last = lastResetErrorMs.get();
         if (warn) {
             if (now - last > RESET_ERROR_DEDUP_MS && lastResetErrorMs.compareAndSet(last, now)) {

@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteAssertionFailure;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.DriverFailureSignal;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
@@ -224,7 +225,7 @@ public final class RouteRuntimeImpl implements RouteRuntime {
             deliverResponse(spec, request, response, monitorPending, capturePending);
             return;
         }
-        if (System.nanoTime() >= deadlineNs) {
+        if (FrameworkClock.nanoTime() >= deadlineNs) {
             return; // 窗口内未到达：交由 sink 的超时定案
         }
         long next = Math.min(RESPONSE_POLL_MAX_MS, intervalMs * 2);
@@ -386,7 +387,7 @@ public final class RouteRuntimeImpl implements RouteRuntime {
         // 等待窗口：monitor 规则用其 timeout（0=永不超时 → 退化为采集超时窗口，避免无限轮询）；
         // 纯 capture 规则用采集超时窗口。窗口外未到达由 sink 的 drain 超时定案路径兜底。
         long capMs = spec.monitorTimeoutMs() > 0 ? spec.monitorTimeoutMs() : config.captureTimeoutMs();
-        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(capMs);
+        long deadlineNs = FrameworkClock.nanoTime() + TimeUnit.MILLISECONDS.toNanos(capMs);
         scheduleResponsePoll(request, spec, monitorPending, capturePending, deadlineNs, RESPONSE_POLL_INITIAL_MS);
     }
 
@@ -454,10 +455,10 @@ public final class RouteRuntimeImpl implements RouteRuntime {
         //  方案 B（2026-10-11）：等待期间<b>周期</b>执行 main 队列（DELAY resume）——只开头 drain 一次不够：
         //  delay 到点可能在等待途中发生，resume 入队后若无人执行 ⇒ 请求继续挂起、响应永不到达 ⇒ waitFor 超时。
         //  短窗口（≤50ms）事件驱动等待 + 每窗口前 drain，delay 到点至多滞后一个窗口即被 main 执行。
-        long deadlineNs = System.nanoTime() + Math.max(0L, timeoutMs) * 1_000_000L;
+        long deadlineNs = FrameworkClock.nanoTime() + Math.max(0L, timeoutMs) * 1_000_000L;
         while (true) {
             drainMainThreadActions();
-            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime());
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - FrameworkClock.nanoTime());
             if (remainingMs <= 0L) {
                 return null;
             }
@@ -597,7 +598,7 @@ public final class RouteRuntimeImpl implements RouteRuntime {
             }
             //  T2+ 规则生命上限（2026-09-29 裁定）：带监控窗口的 MONITOR 规则若在 monitorTimeoutMs
             //  内既未匹配、也未定案，同样"清理结束"该规则 —— 确保每条规则都有确定生命终点。
-            armedAtNs.put(spec.pattern(), System.nanoTime()); // T1：规则 armed 计时起点
+            armedAtNs.put(spec.pattern(), FrameworkClock.nanoTime()); // T1：规则 armed 计时起点
             schedulePurposeDeadline(spec);
             LOGGER.debug("[Route] registered pattern='{}' capability={}", spec.pattern(), spec.capability());
             return () -> {
@@ -912,7 +913,7 @@ public final class RouteRuntimeImpl implements RouteRuntime {
     private void recordArmedDuration(String pattern) {
         Long start = armedAtNs.remove(pattern);
         if (start != null) {
-            armedDurationsMs.put(pattern, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
+            armedDurationsMs.put(pattern, TimeUnit.NANOSECONDS.toMillis(FrameworkClock.nanoTime() - start));
         }
     }
 
