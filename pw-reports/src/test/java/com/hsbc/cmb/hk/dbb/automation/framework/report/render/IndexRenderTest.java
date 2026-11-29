@@ -40,14 +40,14 @@ class IndexRenderTest {
     }
 
     @Test
-    @DisplayName("rerun 明细收进独立 Rerun tab：按轮次展示被重跑的 feature 与 case（2026-11-28）")
-    void rerunDetailLivesInItsOwnTab() throws Exception {
+    @DisplayName("Rerun 是页面级 tab：横向柱总览 + 轮次 tab + feature→case 下钻，不再嵌进 Statistics（2026-11-29）")
+    void rerunIsPageLevelTab() throws Exception {
         TestOutcome o = OutcomeFixtures.full();
         o.setFirstStartTime("2026-11-11T10:00:00+08:00"); // 首轮开始
         o.setStartTime("2026-11-11T10:30:00+08:00");      // 重跑时刻（已被覆盖）
         o.setEndTime("2026-11-11T10:35:00+08:00");
         o.setAttempt(2);
-        // 显式构造两轮：R1 成功、R2 失败。
+        // 显式构造两轮：R1 成功、R2 失败（= 回归）。
         AttemptRecord first = new AttemptRecord();
         first.setAttempt(1);
         first.setResult("SUCCESS");
@@ -68,31 +68,90 @@ class IndexRenderTest {
         assertThat(html)
                 .contains("Started " + started)
                 .contains("Ended " + ended)
-                // 轮次信息不再占顶栏，也不再挤占 Statistics 图表区
+                // 轮次信息不再占顶栏
                 .doesNotContain("rerun ×")
                 .doesNotContain("attempt-chart")
-                .contains("class=\"report-tabs\"")
+                // 页面级 tab：Overview / Rerun 与内容区同级，页面上只有这一层 tab
+                .contains("class=\"page-tabs\"")
                 .contains("data-tab=\"stats\"")
                 .contains("data-tab=\"rerun\"")
-                // 轮次 tab：R1 是首跑不算 rerun，只出 R2
-                .contains("data-tab=\"2\"")
-                .contains(">R2</button>")
-                .doesNotContain("data-tab=\"1\"")
-                // 每轮是一份 mini index：KPI + Statistics + Feature overview
-                .contains("class=\"rerun-dashboard\"")
-                .contains("executed in this rerun round")
-                .contains(">Statistics<")
-                .contains(">Feature overview<")
-                .contains("id=\"r2-fo-name\"")
-                .contains("id=\"r2-fo-body\"")
+                .doesNotContain("class=\"report-tabs\"")
+                .doesNotContain("rr-rail")
+                .doesNotContain("rerun-tabs")
+                // 1. 总览：横向柱，一轮一行（含首跑 R1），条内绿=PASSED / 红=FAILED
+                .contains("class=\"rr-bars\"")
+                .contains("class=\"rr-bar-track\"")
+                .contains("class=\"rr-bar-seg is-pass\"")
+                .contains("class=\"rr-bar-seg is-fail\"")
+                .contains(">R1<")
+                .contains(">R2<")
+                .contains("first run")
+                // 时间与通过率写在条行内（用户口径），不再另开一张每轮汇总表
+                .contains("class=\"rr-bar-rate\"")
+                .contains("class=\"rr-bar-dur\"")
+                .contains("class=\"rr-bar-window\"")
+                .doesNotContain("tbl rr-sum")
+                // 2. 轮次 tab：R2 一个 tab（首跑不属于 rerun）；点条也能切到该轮
+                .contains("class=\"rr-round-tabs\"")
+                .contains("data-tab=\"rr-2\"")
+                .contains("data-tab-target=\"rr-2\"")
+                .doesNotContain("data-tab-target=\"rr-1\"")
+                .contains("title=\"Round 2 · ")
+                // 3. 轮内明细：指标带 + feature 行（展开才是 case，和 index 同一层级）
+                .contains("class=\"rr-kpis\"")
+                .contains("<details class=\"rr-feat\" open>")
+                .contains("class=\"rr-feat-row\"")
+                .contains(">Started<")
+                .contains(">Ended<")
+                .contains(">Pass rate<")
+                .contains(">Fail rate<")
+                .contains(">Attempts<")
+                .contains("class=\"rr-chip is-pass\"")
+                .contains("is-current")
+                .contains(">Regressed<")
                 .contains("Authentication.feature")
-                .contains("data-issues=\"1\"")
-                .contains("1 failed");
+                .contains("href=\"feature-authentication-r2.html\"");
+
+        //  重设计核心：KPI / 环境 / 构成环形图 / Feature overview 属运行级信息，
+        //  只出现一次，不能随 rerun 轮次重复（旧版每轮复制一份整页）。
+        assertThat(countOccurrences(html, "class=\"kpis\"")).isEqualTo(1);
+        assertThat(countOccurrences(html, "class=\"env-band\"")).isEqualTo(1);
+        assertThat(html)
+                .doesNotContain("in this rerun round")
+                .doesNotContain("r2-fo-name")
+                .doesNotContain("class=\"rerun-dashboard\"");
     }
 
     @Test
-    @DisplayName("100 轮 rerun 生成 99 个轮次 tab（R2…R100），每轮一份 mini index")
-    void manyRerunRoundsStayTabbable() throws Exception {
+    @DisplayName("总览条落在轮次 tab 组内：data-tab-target 靠 closest 解析所属组，放到组外会静默失效")
+    void rerunBarTargetsLiveInsideRoundTabGroup() throws Exception {
+        TestOutcome o = OutcomeFixtures.full();
+        o.setAttempt(2);
+        AttemptRecord first = new AttemptRecord();
+        first.setAttempt(1);
+        first.setResult("SUCCESS");
+        AttemptRecord second = new AttemptRecord();
+        second.setAttempt(2);
+        second.setResult("FAILURE");
+        o.setAttemptHistory(List.of(first, second));
+
+        String html = AggregateBuilder.renderIndexToString(List.of(o));
+
+        //  点的条必须先经过轮次 tab 组容器，才能命中本层的 pane；
+        //  组外（例如挂在整张卡上）时 closest 会命中外层 Overview/Rerun 组，点击无任何反应。
+        int group = html.indexOf("class=\"rr-round-tabs\"");
+        int bar = html.indexOf("data-tab-target=\"rr-2\"");
+        int pane = html.indexOf("id=\"rr-round-2\"");
+        assertThat(group).isGreaterThan(-1);
+        assertThat(bar).isGreaterThan(group);
+        assertThat(bar).isLessThan(pane);
+        //  首跑没有 tab，不能挂 target（否则点了也切不到任何 pane）
+        assertThat(html).doesNotContain("data-tab-target=\"rr-1\"");
+    }
+
+    @Test
+    @DisplayName("100 轮 rerun：100 根横条 + 99 个轮次 tab（R2…R100），一轮一个 feature 区块")
+    void manyRerunRoundsStayReadable() throws Exception {
         TestOutcome o = OutcomeFixtures.full();
         o.setAttempt(100);
         List<AttemptRecord> history = new ArrayList<>();
@@ -107,26 +166,32 @@ class IndexRenderTest {
 
         String html = AggregateBuilder.renderIndexToString(List.of(o));
 
-        // R2…R100：100 轮里首轮不是 rerun；每轮各一份 KPI / 统计 / Feature overview
-        assertThat(countOccurrences(html, "class=\"rerun-dashboard\"")).isEqualTo(99);
-        assertThat(countOccurrences(html, "executed in this rerun round")).isEqualTo(99);
+        // R1…R100 每轮一根横条；R2…R100 一轮一个 tab + pane（首跑不属于 rerun）
+        assertThat(countOccurrences(html, "class=\"rr-bar-track\"")).isEqualTo(100);
+        assertThat(countOccurrences(html, "data-tab=\"rr-")).isEqualTo(99 * 2);
+        // 每个轮次 pane 的第一个 feature 默认展开，其余折叠：切到某轮就能直接看到 case
+        assertThat(countOccurrences(html, "<details class=\"rr-feat\" open>")).isEqualTo(99);
         assertThat(html)
-                .contains("data-tab=\"100\"")
-                .contains(">R100</button>")
-                .contains("id=\"r100-fo-name\"")
-                //  Feature overview 链接落到该轮独立页面
-                .contains("href=\"feature-authentication-r2.html\"");
+                .contains("id=\"rr-round-100\"")
+                .contains(">R100<")
+                //  用例链接仍落到该轮独立页面
+                .contains("-r2.html")
+                .doesNotContain("r100-fo-name");
     }
 
     @Test
-    @DisplayName("无 rerun 时不渲染 Rerun tab（统计区保持单块布局）")
+    @DisplayName("无 rerun 时不渲染 Rerun tab（Overview 直接铺开，不出现空壳 tab 栏）")
     void noRerunTabWhenNoRerun() throws Exception {
         TestOutcome o = OutcomeFixtures.full(); // 默认 attempt=1，无重跑
         String html = AggregateBuilder.renderIndexToString(List.of(o));
 
         assertThat(html)
                 .doesNotContain("data-tab=\"rerun\"")
+                // 无重跑：保留 pane 容器（它本身不可见）但不渲染 tab 栏 —— 不能出现只有一个 tab 的空壳
                 .doesNotContain("class=\"tab-bar\"")
+                .doesNotContain("rr-bars")
+                .doesNotContain("rr-feat")
+                .doesNotContain("rr-rail")
                 .doesNotContain("rerun-card")
                 .doesNotContain("attempt-chart")
                 // 三块统计仍在

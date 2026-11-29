@@ -163,9 +163,11 @@ public final class AggregateBuilder {
                 "SKIPPED", "#94a3b8", skippedCount));
         model.put("durationBuckets", ReportView.durationBuckets(outcomes));
         //  Rerun 明细（2026-11-28 用户要求）：只含 attempt>=2 的轮次，按「轮次 → feature → case」
-        //  聚合，供 Statistics 卡的 Rerun tab（rerun.ftl）按轮次切换展示；无重跑时为空列表，
-        //  模板据此不渲染 tab 栏。
+        //  聚合，供页面级 Rerun tab（rerun.ftl）逐轮展示；无重跑时为空列表，模板据此不渲染 tab。
         model.put("rerunRounds", includeRerunRounds ? ReportView.rerunRounds(outcomes) : List.of());
+        //  跨轮总览（2026-11-29 用户要求"增加总览每轮柱状图"）：含首跑 R1，用于堆叠柱状图与
+        //  「每轮开始/结束/通过数/失败数/成功率/失败率」汇总表；与 rerunRounds 同源同口径。
+        model.put("rerunOverview", includeRerunRounds ? ReportView.attemptBuckets(outcomes) : List.of());
         model.put("env", ReportView.environment());
         model.put("browsers", ReportView.browsers());
         //  CI / 构建信息（顶栏构建链接）；本地运行无 Jenkins/GitLab 变量时 present=false，不渲染

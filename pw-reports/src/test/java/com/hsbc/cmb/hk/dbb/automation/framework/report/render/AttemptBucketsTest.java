@@ -241,7 +241,12 @@ class AttemptBucketsTest {
                 .containsEntry("featureCount", 2)
                 .containsEntry("caseCount", 3)
                 .containsEntry("passCount", 1)
-                .containsEntry("failCount", 2);
+                .containsEntry("failCount", 2)
+                //  本轮相对上一轮的变化：1 条修好、2 条仍失败
+                .containsEntry("passPct", 33.3)
+                .containsEntry("fixedCount", 1)
+                .containsEntry("stillFailCount", 2)
+                .containsEntry("regressedCount", 0);
         // 同一 feature 的两个 case 聚在同一张卡片里
         List<Map<String, Object>> r2Features = cast(r2.get("features"));
         assertThat(r2Features).extracting(f -> f.get("feature"))
@@ -256,8 +261,24 @@ class AttemptBucketsTest {
         assertThat(authCases.get(0)).containsEntry("resultKey", "PASS")
                 .containsEntry("resultLabel", "Passed")
                 .containsEntry("pass", true)
-                .containsEntry("link", "auth-1/auth-1-r2.html");
-        assertThat(authCases.get(1)).containsEntry("resultKey", "FAILURE").containsEntry("pass", false);
+                .containsEntry("link", "auth-1/auth-1-r2.html")
+                //  R1 失败 → R2 通过 = Fixed，时间线两轮且当前轮带 current 标记
+                .containsEntry("attempts", 2)
+                .containsEntry("stateKey", "fixed")
+                .containsEntry("stateLabel", "Fixed");
+        List<Map<String, Object>> loginHistory = cast(authCases.get(0).get("history"));
+        assertThat(loginHistory).hasSize(2);
+        assertThat(loginHistory.get(0)).containsEntry("round", 1)
+                .containsEntry("label", "R1")
+                .containsEntry("pass", false)
+                .containsEntry("current", false);
+        assertThat(loginHistory.get(1)).containsEntry("round", 2)
+                .containsEntry("pass", true)
+                .containsEntry("current", true);
+        assertThat(authCases.get(1)).containsEntry("resultKey", "FAILURE")
+                .containsEntry("pass", false)
+                .containsEntry("stateKey", "still-failing")
+                .containsEntry("stateLabel", "Still failing");
 
         // R3 只有 Payment（前两轮失败的用例重跑到成功）
         Map<String, Object> r3 = rounds.get(1);
@@ -265,11 +286,15 @@ class AttemptBucketsTest {
                 .containsEntry("featureCount", 1)
                 .containsEntry("caseCount", 1)
                 .containsEntry("passCount", 1)
-                .containsEntry("failCount", 0);
+                .containsEntry("failCount", 0)
+                .containsEntry("passPct", 100.0)
+                .containsEntry("fixedCount", 1);
         assertThat(cast(cast(r3.get("features")).get(0).get("cases")))
                 .singleElement()
                 .satisfies(c -> assertThat(c).containsEntry("name", "Pay")
-                        .containsEntry("resultKey", "PASS"));
+                        .containsEntry("resultKey", "PASS")
+                        .containsEntry("stateKey", "fixed")
+                        .containsEntry("attempts", 3));
     }
 
     @Test

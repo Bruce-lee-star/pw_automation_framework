@@ -57,12 +57,25 @@
 
 <div class="wrap">
 
+<#-- 面包屑放在 tab 之外：切到 Rerun 页时也要知道当前是哪个 feature
+     （feature 名与 KPI 磁贴属 Overview 内容，留在 pane 内）。 -->
+<div class="crumbs"><a href="index.html">Overview</a><span class="sep">›</span><b>${featureName?html}</b><#if roundLabel?? && roundLabel?has_content> <span class="badge b-rerun">${roundLabel?html}</span></#if></div>
+
+<#-- 页面级 Tab（2026-11-29 与 index 同步）：Overview | Rerun；无重跑时不出 tab 栏。 -->
+<div class="page-tabs" data-tab-group>
+  <#if rerunRounds?has_content>
+    <div class="tab-bar" role="tablist" aria-label="Report sections">
+      <button type="button" class="tab-btn is-active" role="tab" data-tab="stats" aria-selected="true">Overview</button>
+      <button type="button" class="tab-btn" role="tab" data-tab="rerun" aria-selected="false">Rerun<span class="tab-count">${rerunRounds?size}</span></button>
+    </div>
+  </#if>
+  <div class="tab-pane is-active" data-tab="stats">
+
   <#-- 头部改为 KPI 条（2026-10-22 用户反馈"上方不好看、且与下方统计挤在一起"）：
        原方案是「左标题 + 右一个 24px 大号通过率」，大号数字悬在卡片右侧既空又压不住版面，
        还和下面的 Statistics 卡贴在一起看不出分层。改用与 overview 完全同款的 KPI 磁贴，
        概要一眼可读，且与 Statistics 之间有明确的卡片分隔。 -->
   <div class="card">
-    <div class="crumbs"><a href="index.html">Overview</a><span class="sep">›</span><b>${featureName?html}</b><#if roundLabel?? && roundLabel?has_content> <span class="badge b-rerun">${roundLabel?html}</span></#if></div>
     <h2 class="feature-title">${featureName?html}<#if roundLabel?? && roundLabel?has_content> <span class="badge b-rerun">${roundLabel?html}</span></#if></h2>
     <div class="kpis kpis-4">
       <div class="kpi" style="--c:var(--primary)">
@@ -89,17 +102,8 @@
     <#-- 2026-11-28 与 index 同步：删除标题右上的 "composition · results · execution time"，
          与下方三块图表标题重复，且卡片首行不是这三块。 -->
     <h3><span class="icon"></span>Statistics</h3>
-    <#-- 2026-11-28 与 index 同步：Rerun 从统计区拆出去，单独 tab，模板复用 rerun.ftl。
-         rerunRounds 由 FeatureHtmlRenderer 按本 feature 重算，故卡片里只有本 feature；
-         无重跑时不出 tab 栏，统计区保持单块布局。 -->
-    <div class="report-tabs" data-tab-group>
-      <#if rerunRounds?has_content>
-        <div class="tab-bar" role="tablist" aria-label="Statistics sections">
-          <button type="button" class="tab-btn is-active" role="tab" data-tab="stats" aria-selected="true">Overview</button>
-          <button type="button" class="tab-btn" role="tab" data-tab="rerun" aria-selected="false">Rerun</button>
-        </div>
-      </#if>
-      <div class="tab-pane is-active" data-tab="stats">
+    <#-- 2026-11-29 与 index 同步：Rerun 提升为页面级 tab（单独一页），这里只剩运行级统计，
+         不再有内层 tab，页面上也不会出现两层外观相同的 tab 栏。 -->
         <div class="stats-grid">
           <div class="stat-block composition-block">
             <div class="stat-title">Automated vs Manual</div>
@@ -148,13 +152,6 @@
             <@m.timingSummary timings/>
           </div>
         </div>
-      </div>
-      <#if rerunRounds?has_content>
-        <div class="tab-pane" data-tab="rerun">
-          <@rerun.panel rerunRounds "feature"/>
-        </div>
-      </#if>
-    </div>
   </div>
 
   <div class="card">
@@ -214,6 +211,15 @@
       </tbody>
     </table>
   </div>
+
+  </div><#-- /Overview pane -->
+
+  <#if rerunRounds?has_content>
+    <div class="tab-pane" data-tab="rerun">
+      <@rerun.panel rerunRounds rerunOverview "feature"/>
+    </div>
+  </#if>
+</div>
 
   <footer>Feature page · reportVersion ${reportVersion}</footer>
 </div>

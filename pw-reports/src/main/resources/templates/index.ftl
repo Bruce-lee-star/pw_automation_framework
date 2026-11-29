@@ -3,21 +3,24 @@
   服务端渲染：所有行、环形图、进度条均直接输出最终 HTML（离线 file:// 打开也有完整内容），
   筛选器只做行的显隐，不重新渲染。
 
-  信息架构（本次调整）：
-    · 顶部 KPI：一眼结论；
-    · Statistics 卡：Environment 横带 + Overview / Rerun 两个 tab
-      （Overview = 自动化构成 / 结果分布 / 耗时分布 + 执行耗时汇总；
-       Rerun = 按轮次切换的 feature→case 重跑明细，模板见 rerun.ftl，2026-11-28 用户要求）；
-    · Feature overview：Feature → Scenario 下钻；
-    · All scenarios：可筛选/排序的明细表。
+  信息架构（2026-11-29 二次重设计）：
+    · 页面级 tab：Overview / Rerun（Rerun 单独一页，不再嵌在 Statistics 卡里）；
+    · Overview：顶部 KPI 一眼结论 + Statistics 卡（Environment 横带 + 构成 / 结果 / 耗时 / 执行耗时）
+      + Feature overview（Feature → Scenario 下钻）；
+    · Rerun：横向柱状图（一轮一行，条内成败分段，行内带通过率 / 耗时 / 起止时刻）
+      + R2…Rn 轮次 tab（一轮一页：轮内指标带 + feature → case 下钻），模板见 rerun.ftl。
+    · 无重跑时不出 tab 栏，Overview 直接铺开。
 
   数据模型（见 AggregateBuilder.indexModel）：
     count/passCount/failCount/errorCount/pendingCount/skippedCount、
     autoCount/manualCount/autoPct/manualPct/passPct/failPct/errorPct/pendingPct/skippedPct/issuePct、
     mixSegments/resultSegments（环形图分段：key/color/value）、
     durationBuckets（耗时直方图：label/count/pct）、
-    rerunRounds（rerun 轮次明细：round/label/featureCount/caseCount/passCount/failCount/
-                 durationText/windowText + features[]，features[] 内含 cases[]）、
+    rerunRounds（rerun 轮次明细：round/label/featureCount/caseCount/passCount/failCount/passPct/
+                 fixedCount/stillFailCount/regressedCount/durationText/windowText + features[]，
+                 features[].cases[] 含 history[] attempt 时间线与 state 变化）、
+    rerunOverview（跨轮总览 = ReportView.attemptBuckets：含首跑 R1、起止时刻、通过率/失败率，
+                 供 Rerun 页横向柱使用）、
     env（运行环境行 k/v，空值渲染为 —）、browsers（可为空）、
     groups（feature 分组：featureKey=storyName 稳定键、feature=含 .feature 的展示名，
             含 scenarioCount/autoCount/manualCount/passCount/
@@ -69,10 +72,23 @@
 
 <div class="wrap">
 
+<#-- 页面级 Tab（2026-11-29 二次重设计，用户口径）：Rerun 单独一页，与 Overview 同级；
+     不再嵌在 Statistics 卡里做第二个 tab，页面上也不会出现"tab 里套一排一样的 tab"。
+     无重跑时不出 tab 栏，Overview 直接铺开（不留只有一个 tab 的空壳）。 -->
+<div class="page-tabs" data-tab-group>
+  <#if rerunRounds?has_content>
+    <div class="tab-bar" role="tablist" aria-label="Report sections">
+      <button type="button" class="tab-btn is-active" role="tab" data-tab="stats" aria-selected="true">Overview</button>
+      <button type="button" class="tab-btn" role="tab" data-tab="rerun" aria-selected="false">Rerun<span class="tab-count">${rerunRounds?size}</span></button>
+    </div>
+  </#if>
+
+  <div class="tab-pane is-active" data-tab="stats">
+
   <!-- KPI：与 rerun 每轮共用同一宏，避免两处口径漂移。 -->
   <@m.kpiCards .data_model "in this run"/>
 
-  <!-- 统计信息：Environment 横带 + Overview / Rerun 两个 tab -->
+  <!-- 统计信息：Environment 横带 + 构成 / 结果 / 耗时 / 执行耗时 -->
   <div class="card">
     <#-- 2026-11-28 用户反馈：标题右上的 "composition · results · execution time" 与下方三块
          （Result distribution / Duration distribution / Execution timing）重复，且卡片首行是环境信息，
@@ -80,25 +96,8 @@
     <h3><span class="icon"></span>Statistics</h3>
     <#-- 2026-11-22：Environment 移到 Statistics 卡第一行（图表之前），环境信息一眼可见。 -->
     <@m.envBand env browsers/>
-    <#-- 2026-11-28 用户要求：Rerun 不再挤在 Statistics 里，单独一个 tab，内容由 rerun.ftl 承载。
-         无重跑时不显示 tab 栏，统计区仍是原来的单块布局（不出现只有一个 tab 的空壳）。
-         外层 tab 与 rerun.ftl 的 R2…Rn 是嵌套关系，共用 macros.ftl#tabScript 的切换逻辑。 -->
-    <div class="report-tabs" data-tab-group>
-      <#if rerunRounds?has_content>
-        <div class="tab-bar" role="tablist" aria-label="Statistics sections">
-          <button type="button" class="tab-btn is-active" role="tab" data-tab="stats" aria-selected="true">Overview</button>
-          <button type="button" class="tab-btn" role="tab" data-tab="rerun" aria-selected="false">Rerun</button>
-        </div>
-      </#if>
-      <div class="tab-pane is-active" data-tab="stats">
-        <@m.statsBlocks .data_model/>
-      </div>
-      <#if rerunRounds?has_content>
-        <div class="tab-pane" data-tab="rerun">
-          <@rerun.panel rerunRounds/>
-        </div>
-      </#if>
-    </div>
+    <#-- 2026-11-29：Rerun 已提升为页面级 tab，这里只剩运行级统计，不再有内层 tab。 -->
+    <@m.statsBlocks .data_model/>
   </div>
 
   <!-- Feature 总览 -->
@@ -111,6 +110,15 @@
 
     <@m.featureOverview groups ""/>
   </div>
+
+  </div><#-- /Overview pane -->
+
+  <#if rerunRounds?has_content>
+    <div class="tab-pane" data-tab="rerun">
+      <@rerun.panel rerunRounds rerunOverview/>
+    </div>
+  </#if>
+</div>
 
   <footer>Test report · reportVersion ${reportVersion} · offline capable (no server required)</footer>
 </div>

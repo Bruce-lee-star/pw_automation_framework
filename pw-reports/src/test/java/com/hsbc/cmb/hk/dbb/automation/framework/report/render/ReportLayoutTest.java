@@ -319,39 +319,52 @@ class ReportLayoutTest {
             assertThat(in).isNotNull();
             css = new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
-        //  2026-11-22：统计区分两行——构成 2 块 + 时间类 3 块（Duration/Rerun/Timing）同行。
-        //  Environment 仍是全宽横带（.env-band），不占图表列。
+        //  2026-11-29：Rerun 已移出统计栅格（独立 tab + 轮次胶囊 + 用例时间线），
+        //  统计区回到「第一行三块 4/4/4 + 第二行 Execution timing 独占整行」。
         assertThat(css)
                 .contains(".stats-grid { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); gap:22px 20px")
                 .contains(".stats-grid > .composition-block { grid-row:1; grid-column:1 / span 4; }")
                 .contains(".stats-grid > .duration-block { grid-row:1; grid-column:9 / span 4; }")
-                .contains(".stats-grid:has(.rerun-block) > .rerun-block { grid-row:2; grid-column:1 / span 8; }")
-                .contains(".stats-grid:has(.rerun-block) > .timing-block { grid-column:9 / span 4; }")
-                .contains(".timing-block .timing-row { display:flex; flex-direction:column; justify-content:space-between;")
-                .contains("flex:1 1 auto; gap:0; margin-top:0; padding-top:0; border-top:none; }")
-                .contains(".stats-grid:not(:has(.rerun-block)) > .timing-block { grid-row:2; grid-column:1 / -1; }")
-                .contains(".stats-grid:not(:has(.rerun-block)) > .timing-block .timing-row {")
+                .contains(".stats-grid > .timing-block { grid-row:2; grid-column:1 / span 12; }")
+                .contains(".stats-grid > .timing-block .timing-row {")
                 .contains(".wrap { max-width:1680px;")
-                .doesNotContain(".rerun-block { grid-column:1 / -1; }")
-                .doesNotContain(".rerun-block { grid-column:span 2; }")
                 .contains(".stat-block > .donut-box { flex:1; align-items:center; }")
                 .contains(".stat-block > .hist2 { flex:1; align-items:flex-start; }")
                 .contains(".stat-block > .hist2-axis { margin-top:auto; }")
                 .contains(".hist2-tracks { display:flex; gap:10px; height:128px;")
-                .contains(".attempt-rows { flex:1; min-height:110px; max-height:200px; overflow-y:auto")
-                .contains(".attempt-track { display:flex; align-items:stretch; height:18px; min-width:0; }")
-                .doesNotContain(".attempt-track { display:flex; align-items:stretch; height:20px;")
-                .contains(".attempt-axis-row { display:grid; grid-template-columns:30px minmax(0,1fr) 82px; gap:8px;")
-                .contains(".attempt-axis { position:relative; height:15px; border-top:1px solid var(--border); }")
-                .contains(".stats-grid:has(.rerun-block.short-rounds) > .rerun-block .attempt-row,")
-                .contains("grid-template-columns:26px minmax(0,1fr) 74px; gap:6px;")
-                .contains(".stats-grid:has(.rerun-block.short-rounds) > .rerun-block .attempt-track { height:20px; }")
-                .contains(".attempt-axis-tick { position:absolute; top:2px; transform:translateX(-50%); white-space:nowrap;")
-                .contains(".attempt-total b { font-size:13px; font-weight:800; color:var(--primary);")
-                .contains(".attempt-window { display:inline-block; max-width:100%; margin-top:3px; padding:1px 6px;")
-                .contains("font-size:10.5px; font-weight:700; color:var(--text);")
                 .contains(".env-band {")
-                .doesNotContain("grid-template-columns:1fr 1fr 1.2fr");
+                .doesNotContain("grid-template-columns:1fr 1fr 1.2fr")
+                //  旧「Rerun rounds 横向条形图」样式及其 :has() 分支已彻底移除，
+                //  防止死样式回流（模板已不再产出 .rerun-block）。
+                .doesNotContain(".rerun-block")
+                .doesNotContain(":has(.rerun-block)")
+                .doesNotContain(".attempt-track")
+                .doesNotContain(".attempt-axis-row");
+        //  新 Rerun 组件样式（2026-11-29 三次重设计）：横向柱 + 轮次 tab + feature 下钻
+        assertThat(css)
+                .contains(".page-tabs > .tab-bar > .tab-btn.is-active {")
+                .contains(".page-tabs > .tab-pane.is-active { display:block; }")
+                .contains(".rr-bar {")
+                .contains(".rr-bar-track { display:flex; height:14px;")
+                .contains(".rr-bar-seg.is-pass { background:#22c55e; }")
+                .contains(".rr-bar-seg.is-fail { background:#ef4444; }")
+                .contains(".rr-round-tabs > .tab-pane.is-active { display:block; }")
+                .contains(".rr-feat-row { cursor:pointer; list-style:none; }")
+                .contains(".rr-feat[open] .rr-caret {")
+                .contains(".rr-kpis { display:grid; grid-template-columns:repeat(8,minmax(0,1fr));")
+                .contains(".rr-chip.is-current { border-color:#4f46e5;")
+                .contains(".rr-state.is-fixed {")
+                .contains(".rr-state.is-still-failing, .rr-state.is-failing {")
+                .contains(".rr-row.is-fail td { background:#fffafa; }")
+                //  上一版（竖柱 / 汇总表 / 折叠轮次区块）的样式必须清干净，防止死样式回流
+                .doesNotContain(".rr-col-plot")
+                .doesNotContain(".rr-sum")
+                .doesNotContain(".rr-round-sum")
+                .doesNotContain(".rr-rail")
+                .doesNotContain(".rr-pill")
+                .doesNotContain(".rerun-tabs")
+                .doesNotContain(".report-tabs")
+                .doesNotContain(".rerun-dashboard");
         //  渲染出的页面确实引用该样式表
         assertThat(index).contains("assets/report-v2.css");
     }

@@ -218,9 +218,13 @@ public final class ReportView {
      * 每轮执行成败分布 —— rerun 轮次汇总数据源（{@link #rerunRounds(List)} 复用其中的
      * 轮次总数、耗时与窗口，不再由模板直接画图）。
      *
-     * <p>每个桶 = 一轮：{@code attempt/label/pass/fail/total/passPct/failPct}，百分比相对最高桶总人数
-     * （供 CSS 条宽，横向条形图 100% = 最高轮 case 数）。优先用精确的 {@code attemptHistory}；旧 JSON 无历史时按 rerun 语义回退：
-     * 前 attempt-1 轮为 FAILURE（Failsafe 只重跑失败用例），最后一轮为当前 result。</p>
+     * <p>每个桶 = 一轮：{@code attempt/short/first/label/pass/fail/total/passPct/failPct/ratePct/
+     * failRatePct}，其中 {@code passPct/failPct} 相对最高桶总人数（供 CSS 条宽，横向条形图
+     * 100% = 最高轮 case 数），{@code ratePct/failRatePct} 才是本轮真实通过率/失败率；
+     * 时间侧同时给 {@code startText/endText/windowText}（含日期，tooltip 用）与
+     * {@code startClock/endClock/clockText}（只到时分秒，横向条行内用）。优先用精确的
+     * {@code attemptHistory}；旧 JSON 无历史时按 rerun 语义回退：前 attempt-1 轮为 FAILURE
+     * （Failsafe 只重跑失败用例），最后一轮为当前 result。</p>
      */
     public static List<Map<String, Object>> attemptBuckets(List<TestOutcome> outcomes) {
         List<TestOutcome> list = outcomes == null ? List.of() : outcomes;
@@ -296,8 +300,15 @@ public final class ReportView {
             b.put("pass", pass[i]);
             b.put("fail", fail[i]);
             b.put("total", cases);
+            // short = 柱状图/表头用的短标签（R1…Rn）；first 标出首跑轮次（不属于 rerun）。
+            b.put("short", "R" + i);
+            b.put("first", i == 1);
+            // passPct/failPct 相对「最高轮的 case 数」归一，仅用于堆叠柱的绝对高度（跨轮可比）；
+            // ratePct/failRatePct 相对本轮 total，才是真正的通过率/失败率，二者不可混用。
             b.put("passPct", maxTotal == 0 ? 0 : Math.round(pass[i] * 1000.0 / maxTotal) / 10.0);
             b.put("failPct", maxTotal == 0 ? 0 : Math.round(fail[i] * 1000.0 / maxTotal) / 10.0);
+            b.put("ratePct", pct(pass[i], cases));
+            b.put("failRatePct", pct(fail[i], cases));
             b.put("axisMax", axisMax);
             // 条宽按 case 数横轴归一，末尾严格落在 ${axisMax} 刻度以内的实际 case 数上。
             b.put("passAxisPct", Math.round(pass[i] * 1000.0 / axisMax) / 10.0);
@@ -314,6 +325,12 @@ public final class ReportView {
             b.put("endText", shortTime(roundEnd[i]));
             b.put("windowText", roundStart[i] == null || roundEnd[i] == null
                     ? "—" : shortTime(roundStart[i]) + " → " + shortTime(roundEnd[i]));
+            //  横向柱状图一行要放下「条 + 通过率 + 耗时 + 时间」：日期留给 tooltip 的 windowText，
+            //  行内只放时分秒，否则一条 43 字符的窗口串会把条挤没。
+            b.put("startClock", clock(roundStart[i]));
+            b.put("endClock", clock(roundEnd[i]));
+            b.put("clockText", roundStart[i] == null || roundEnd[i] == null
+                    ? "—" : clock(roundStart[i]) + " → " + clock(roundEnd[i]));
             // 保留轮次墙钟（end-start）供 tooltip 核对：与右列执行 sum 的口径不同，
             // 前者含轮内空档，后者只累计 case 真实执行时长。
             long wallMs = (roundStart[i] == null || roundEnd[i] == null
@@ -330,9 +347,17 @@ public final class ReportView {
      * Rerun 轮次明细（index 的 Rerun tab 与 feature 页共用）。
      *
      * <p>只收 {@code attempt >= 2} 的轮次：第 1 轮是首跑，不属于 rerun。每轮输出
-     * {@code round/label/featureCount/caseCount/passCount/failCount/durationText/windowText}
-     * 与 {@code features[]}；feature 卡片内是 {@code cases[]}（{@code name/resultKey/resultLabel/
-     * pass/link/durationText}）。feature 顺序 = 该轮首次出现顺序，同一 feature 的 case 聚在一张卡片里。</p>
+     * {@code round/label/featureCount/caseCount/passCount/failCount/passPct/
+     * fixedCount/stillFailCount/regressedCount/durationText/windowText} 与 {@code features[]}；
+     * feature 内是 {@code cases[]}（{@code name/resultKey/resultLabel/pass/link/durationText/
+     * attempts/history[]/stateKey/stateLabel}），feature 自身带 {@code passCount/failCount/
+     * caseCount/passPct/failPct}（feature 行直接画通过率条）。feature 顺序 = 该轮首次出现顺序。</p>
+     *
+     * <p><b>history / state（2026-11-29 重设计）</b>：只看一轮的 pass/fail 说明不了 rerun 的价值，
+     * 用户真正要看的是「这条用例 R1 红、R2 红、R3 绿」的过程。故每条 case 额外带一条
+     * 全轮次时间线（{@code history: [{round,label,resultKey,pass,current}]}）与本轮相对上一轮的
+     * 变化（{@code stateKey}：{@code fixed/passed/still-failing/regressed/failing}），
+     * 轮次上再聚合 {@code fixedCount/stillFailCount/regressedCount}。</p>
      *
      * <p>口径与 {@link #attemptBuckets(List)} 严格一致：优先 {@code attemptHistory}；旧 JSON 无历史时
      * 按 rerun 语义回退（前 attempt-1 轮失败、末轮为当前结果）。轮次耗时/窗口直接复用 bucket，
@@ -341,7 +366,6 @@ public final class ReportView {
     public static List<Map<String, Object>> rerunRounds(List<TestOutcome> outcomes) {
         List<TestOutcome> list = outcomes == null ? List.of() : outcomes;
         Map<Integer, Map<String, Map<String, Object>>> byRound = new TreeMap<>();
-        Map<Integer, List<TestOutcome>> roundOutcomes = new TreeMap<>();
         for (TestOutcome o : list) {
             if (o == null) {
                 continue;
@@ -353,8 +377,6 @@ public final class ReportView {
                         continue;
                     }
                     addRerunCase(byRound, r.getAttempt(), o, r.getResult(), r.getDuration());
-                    roundOutcomes.computeIfAbsent(r.getAttempt(), k -> new ArrayList<>())
-                            .add(attemptOutcome(o, r));
                 }
             } else {
                 int attempts = Math.max(1, o.getAttempt());
@@ -362,8 +384,6 @@ public final class ReportView {
                     boolean last = round == attempts;
                     String result = last && o.getResult() != null ? o.getResult().name() : "FAILURE";
                     addRerunCase(byRound, round, o, result, last ? o.getDuration() : 0L);
-                    roundOutcomes.computeIfAbsent(round, k -> new ArrayList<>())
-                            .add(rerunFallbackOutcome(o, round, result));
                 }
             }
         }
@@ -380,13 +400,34 @@ public final class ReportView {
             List<Map<String, Object>> features = new ArrayList<>(e.getValue().values());
             int pass = 0;
             int fail = 0;
+            int fixed = 0;
+            int stillFail = 0;
+            int regressed = 0;
             for (Map<String, Object> f : features) {
-                pass += ((Number) f.get("passCount")).intValue();
-                fail += ((Number) f.get("failCount")).intValue();
+                int fPass = ((Number) f.get("passCount")).intValue();
+                int fFail = ((Number) f.get("failCount")).intValue();
+                pass += fPass;
+                fail += fFail;
+                //  feature 行要显示本 feature 的通过率条：模板不做除法，口径统一走 pct()。
+                f.put("passPct", pct(fPass, fPass + fFail));
+                f.put("failPct", pct(fFail, fPass + fFail));
+                for (Object raw : (List<?>) f.get("cases")) {
+                    if (!(raw instanceof Map<?, ?> c)) {
+                        continue;
+                    }
+                    Object state = c.get("stateKey");
+                    if ("fixed".equals(state)) {
+                        fixed++;
+                    } else if ("still-failing".equals(state)) {
+                        stillFail++;
+                    } else if ("regressed".equals(state)) {
+                        regressed++;
+                    }
+                }
             }
-            // 每轮一份 mini index 模型：KPI / 统计 / Feature overview 全部按本轮 attempt 口径计算。
-            Map<String, Object> m = new LinkedHashMap<>(
-                    AggregateBuilder.rerunRoundModel(roundOutcomes.getOrDefault(e.getKey(), List.of()), e.getKey()));
+            // 轮次模型只保模板用得上的字段：旧的 mini index（KPI/统计/Feature overview 全套）
+            // 已在 2026-11-29 重设计中移除——一轮只有几条 case 时它既臃肿又重复首页信息。
+            Map<String, Object> m = new LinkedHashMap<>();
             m.put("round", e.getKey());
             m.put("label", "R" + e.getKey());
             m.put("features", features);
@@ -394,8 +435,19 @@ public final class ReportView {
             m.put("caseCount", pass + fail);
             m.put("passCount", pass);
             m.put("failCount", fail);
+            m.put("passPct", pct(pass, pass + fail));
+            m.put("failPct", pct(fail, pass + fail));
+            m.put("fixedCount", fixed);
+            m.put("stillFailCount", stillFail);
+            m.put("regressedCount", regressed);
             m.put("durationText", bucket == null ? "—" : bucket.get("durationText"));
             m.put("windowText", bucket == null ? "—" : bucket.get("windowText"));
+            // 每轮区块要独立成篇（用户 2026-11-29 要求）：开始/结束时间、均耗时与墙钟都给出来，
+            // 主显 durationText（该轮所有 case 执行时长之和），wallText 供核对含空档的轮次窗口。
+            m.put("startText", bucket == null ? "—" : bucket.get("startText"));
+            m.put("endText", bucket == null ? "—" : bucket.get("endText"));
+            m.put("avgText", bucket == null ? "—" : bucket.get("avgText"));
+            m.put("wallText", bucket == null ? "—" : bucket.get("wallText"));
             rounds.add(m);
         }
         return rounds;
@@ -422,6 +474,7 @@ public final class ReportView {
         String resultKey = normalizeResultKey(rawResult);
         boolean pass = "PASS".equals(resultKey);
         long ms = Math.max(0L, durationMs);
+        List<Map<String, Object>> history = attemptTimeline(o, round);
         Map<String, Object> c = new LinkedHashMap<>();
         c.put("name", o.getName());
         c.put("resultKey", resultKey);
@@ -431,10 +484,85 @@ public final class ReportView {
                 o.getOutcomeId() + "/" + o.getOutcomeId() + ".html", round));
         c.put("durationMs", ms);
         c.put("durationText", SummaryHtmlRenderer.formatDuration(ms));
+        c.put("attempts", history.size());
+        c.put("history", history);
+        c.put("stateKey", rerunStateKey(history, round));
+        c.put("stateLabel", rerunStateLabel(rerunStateKey(history, round)));
         ((List<Map<String, Object>>) f.get("cases")).add(c);
         f.put("passCount", ((Number) f.get("passCount")).intValue() + (pass ? 1 : 0));
         f.put("failCount", ((Number) f.get("failCount")).intValue() + (pass ? 0 : 1));
         f.put("caseCount", ((Number) f.get("caseCount")).intValue() + 1);
+    }
+
+    /**
+     * 一条用例的全轮次时间线（R1…Rn）；{@code current=true} 标出当前查看的轮次。
+     *
+     * <p>优先 {@code attemptHistory}；旧 JSON 无历史时按 rerun 语义回退（前 attempt-1 轮失败、
+     * 末轮为当前结果），与 {@link #rerunRounds(List)} 的明细口径一致。缺失的轮次不补空 chip，
+     * 因为「这轮没跑」和「这轮失败」是两件事，混在一起会误导。</p>
+     */
+    private static List<Map<String, Object>> attemptTimeline(TestOutcome o, int currentRound) {
+        Map<Integer, String> byRound = new TreeMap<>();
+        List<AttemptRecord> history = o.getAttemptHistory();
+        if (history != null && !history.isEmpty()) {
+            for (AttemptRecord r : history) {
+                if (r == null || r.getAttempt() < 1) {
+                    continue;
+                }
+                byRound.put(r.getAttempt(), r.getResult());
+            }
+        }
+        if (byRound.isEmpty()) {
+            int attempts = Math.max(1, o.getAttempt());
+            for (int i = 1; i <= attempts; i++) {
+                boolean last = i == attempts;
+                byRound.put(i, last && o.getResult() != null ? o.getResult().name() : "FAILURE");
+            }
+        }
+        List<Map<String, Object>> chips = new ArrayList<>();
+        for (Map.Entry<Integer, String> e : byRound.entrySet()) {
+            String key = normalizeResultKey(e.getValue());
+            Map<String, Object> chip = new LinkedHashMap<>();
+            chip.put("round", e.getKey());
+            chip.put("label", "R" + e.getKey());
+            chip.put("resultKey", key);
+            chip.put("pass", "PASS".equals(key));
+            chip.put("current", e.getKey() == currentRound);
+            chips.add(chip);
+        }
+        return chips;
+    }
+
+    /** 本轮相对上一轮的变化：修好 / 仍失败 / 回归 / 一直通过 / 首次失败。 */
+    private static String rerunStateKey(List<Map<String, Object>> history, int round) {
+        boolean currentPass = false;
+        Boolean prevPass = null;
+        for (Map<String, Object> chip : history) {
+            int r = ((Number) chip.get("round")).intValue();
+            boolean pass = Boolean.TRUE.equals(chip.get("pass"));
+            if (r == round) {
+                currentPass = pass;
+            } else if (r == round - 1) {
+                prevPass = pass;
+            }
+        }
+        if (currentPass) {
+            return prevPass != null && !prevPass ? "fixed" : "passed";
+        }
+        if (prevPass == null) {
+            return "failing";
+        }
+        return prevPass ? "regressed" : "still-failing";
+    }
+
+    private static String rerunStateLabel(String stateKey) {
+        return switch (stateKey) {
+            case "fixed" -> "Fixed";
+            case "passed" -> "Passed";
+            case "regressed" -> "Regressed";
+            case "still-failing" -> "Still failing";
+            default -> "Failing";
+        };
     }
 
     /**
@@ -455,19 +583,6 @@ public final class ReportView {
         snapshot.setFirstStartTime(record.getStartTime());
         snapshot.setEndTime(record.getEndTime());
         snapshot.setAttempt(record.getAttempt());
-        return snapshot;
-    }
-
-    /** 旧 JSON 无 attemptHistory 时的轮次快照：前几轮按失败，末轮用当前结果。 */
-    private static TestOutcome rerunFallbackOutcome(TestOutcome source, int round, String rawResult) {
-        TestOutcome snapshot = rerunSnapshotBase(source);
-        boolean last = round == Math.max(1, source.getAttempt());
-        snapshot.setResult(parseResult(rawResult, source.getResult()));
-        snapshot.setDuration(last ? Math.max(0L, source.getDuration()) : 0L);
-        snapshot.setStartTime(last ? source.getStartTime() : null);
-        snapshot.setFirstStartTime(last ? source.getStartTime() : null);
-        snapshot.setEndTime(last ? source.getEndTime() : null);
-        snapshot.setAttempt(round);
         return snapshot;
     }
 
@@ -522,6 +637,13 @@ public final class ReportView {
         if (t == null) return "—";
         return t.atZoneSameInstant(PwReportsConfig.reportZone())
                 .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT));
+    }
+
+    /** 轮次窗口的时分秒：日期在 tooltip 的 windowText 里，行内只留时分秒。 */
+    private static String clock(OffsetDateTime t) {
+        if (t == null) return "—";
+        return t.atZoneSameInstant(PwReportsConfig.reportZone())
+                .format(DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT));
     }
 
     /** AttemptRecord 里存的是枚举名（SUCCESS→PASS），归一为模板 key。 */

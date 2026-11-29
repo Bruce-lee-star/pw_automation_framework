@@ -353,10 +353,11 @@
 </#macro>
 
 <#--
-  通用 Tab 切换（index 的 Overview/Rerun、rerun.ftl 的 R2…Rn 共用）。
+  通用 Tab 切换（index / feature 的页面级 Overview/Rerun、rerun 的 R2…Rn 共用）。
 
   只在带 data-tab-group 的容器内找「直接子元素」的 .tab-bar / .tab-pane，
-  因此嵌套两级 tab（外层 Overview/Rerun、内层 R2…Rn）互不干扰。
+  因此嵌套 tab（外层 Overview/Rerun、内层 R2…Rn）互不干扰；组内任意带
+  data-tab-target 的元素（如 rerun 的横向柱）也等同于点了对应的 tab。
   用页面内 <script> 而非内联 onclick：Jenkins 归档页会拦内联事件属性（2026-10-23 用户反馈），
   但页面脚本本身可执行（per-case 底部 tab 同款做法）。
 -->
@@ -391,6 +392,29 @@
             btn.addEventListener('click', function () {
                 activate(group, btn.getAttribute('data-tab'));
             });
+        });
+    });
+
+    //  页面里任意元素都可以带 data-tab-target="<key>" 切到所属 tab 组的目标 pane
+    //  （rerun 横向柱：点一根条就跳到该轮 tab）。所属组在点击时用 closest 解析，
+    //  所以嵌套 tab 组里写的目标只会激活最近的那一层，不会把外层组一起清空。
+    [].slice.call(document.querySelectorAll('[data-tab-target]')).forEach(function (el) {
+        el.addEventListener('click', function (ev) {
+            var group = el.closest('[data-tab-group]');
+            var key = el.getAttribute('data-tab-target');
+            if (!group || !key) { return; }
+            var pane = directChildren(group, '.tab-pane').filter(function (p) {
+                return p.getAttribute('data-tab') === key;
+            })[0];
+            if (!pane) { return; }
+            ev.preventDefault();
+            activate(group, key);
+            //  轮次很多时被点的条可能在 tab 栏视口之外，切完了得让用户看见切换结果。
+            var bar = directChildren(group, '.tab-bar')[0];
+            var box = bar && bar.getBoundingClientRect();
+            if (box && (box.top < 0 || box.top > window.innerHeight - 60)) {
+                bar.scrollIntoView({ block: 'start' });
+            }
         });
     });
 })();

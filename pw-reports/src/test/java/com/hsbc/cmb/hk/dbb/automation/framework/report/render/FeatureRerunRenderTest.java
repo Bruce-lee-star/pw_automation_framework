@@ -16,11 +16,11 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Feature 页 rerun 展示门禁：每轮 mini index、本 feature 精确分桶、顶栏精简、场景表 ×N 角标。 */
+/** Feature 页 rerun 展示门禁：横向柱总览、轮次 tab、feature → case 下钻、本 feature 精确分桶、顶栏精简。 */
 class FeatureRerunRenderTest {
 
     @Test
-    @DisplayName("feature 页 Rerun tab 每轮展示 mini index，topbar 不再显示 rerun 文案")
+    @DisplayName("feature 页 Rerun tab：轮次胶囊 + 用例时间线（只列本 feature），topbar 不含 rerun 文案")
     void featureShowsLocalRerunCardsAndCompactTopbar(@TempDir Path dir) throws Exception {
         List<Path> files = FeatureHtmlRenderer.writeFeatures(dir, List.of(
                 plainOutcome(), rerunOutcome()));
@@ -28,40 +28,52 @@ class FeatureRerunRenderTest {
         String html = Files.readString(files.get(0), StandardCharsets.UTF_8);
 
         assertThat(html)
-                // 统计区拆成 Overview / Rerun，重跑明细按轮次 R2/R3 切换
+                // 页面级 tab：Overview / Rerun 同级，不再嵌在 Statistics 卡里
+                .contains("class=\"page-tabs\"")
                 .contains("data-tab=\"rerun\"")
-                .contains("data-tab=\"2\"")
-                .contains("data-tab=\"3\"")
-                .contains(">R2</button>")
-                .contains(">R3</button>")
-                // 原来的横向轮次图 / feature 卡片都已被 mini index 取代
+                .contains("class=\"tab-count\">2<")
+                // 旧的横向轮次图 / feature 卡片 / 每轮 mini index / 胶囊条都已移除
                 .doesNotContain("attempt-chart")
                 .doesNotContain("Rerun rounds")
                 .doesNotContain("class=\"rerun-card\"")
-                // 每轮一份 mini index：KPI + Statistics + Feature overview
-                .contains("class=\"rerun-dashboard\"")
-                .contains("in this feature rerun round")
-                .contains(">Statistics<")
-                .contains(">Feature overview<")
-                .contains("id=\"r2-fo-name\"")
-                .contains("id=\"r3-fo-name\"")
-                //  每轮 mini-index 的 Feature overview 指向该轮独立 feature 页
-                .contains("href=\"feature-authentication-r2.html\"")
-                .contains("href=\"feature-authentication-r3.html\"")
-                // R2 失败、R3 通过的 Feature overview 行指标
-                .contains("data-issues=\"1\"")
-                .contains("data-rate=\"0\"")
-                .contains("data-issues=\"0\"")
-                .contains("data-rate=\"100\"")
+                .doesNotContain("class=\"rerun-dashboard\"")
+                .doesNotContain("class=\"report-tabs\"")
+                .doesNotContain("rr-rail")
+                // 1. 总览横条：本 feature 三轮各一根条（R1 首跑 + R2/R3 重跑）
+                .contains("class=\"rr-bars\"")
+                .contains("class=\"rr-bar-track\"")
+                .contains("class=\"rr-bar-seg is-pass\"")
+                .contains("class=\"rr-bar-seg is-fail\"")
+                .contains("first run")
+                // 2. 轮次 tab：R2 / R3（首跑不是 rerun），点条同样能切到该轮
+                .contains("class=\"rr-round-tabs\"")
+                .contains("data-tab=\"rr-2\"")
+                .contains("data-tab=\"rr-3\"")
+                .contains("data-tab-target=\"rr-3\"")
+                .doesNotContain("data-tab-target=\"rr-1\"")
+                // 3. 轮内明细：feature 行（展开才是本 feature 的 case 表），两轮各一个
+                .contains("<details class=\"rr-feat\" open>")
+                .contains("class=\"rr-feat-row\"")
+                // R2 仍失败 → Still failing；R3 转通过 → Fixed
+                .contains(">Still failing<")
+                .contains(">Fixed<")
+                .contains("class=\"rr-chip is-fail\"")
+                .contains("class=\"rr-chip is-pass\"")
+                .contains("href=\"rerun-1/rerun-1-r2.html\"")
                 .contains("<h2 class=\"feature-title\">Authentication.feature</h2>")
                 .contains("class=\"badge b-rerun\"")
                 .contains("×3")
                 .contains("First round ended")
                 .contains(">Active<");
+        // feature 名只出现在轮内 feature 行（case 行不再重复 feature 名）
+        assertThat(html).doesNotContain("rr-case-feature");
 
-        // R2 失败、R3 通过 → 两轮各一份 mini index
-        assertThat(countOccurrences(html, "class=\"rerun-dashboard\"")).isEqualTo(2);
-        assertThat(countOccurrences(html, "in this feature rerun round")).isEqualTo(2);
+        // 横条 3 根、轮次 tab 2 个（R2/R3）、feature 区块 2 个（每轮一个）
+        assertThat(countOccurrences(html, "class=\"rr-bar-track\"")).isEqualTo(3);
+        assertThat(countOccurrences(html, "data-tab=\"rr-")).isEqualTo(2 * 2);
+        assertThat(countOccurrences(html, "<details class=\"rr-feat\"")).isEqualTo(2);
+        // 每轮只显示本轮（时间线的 is-current 各一个）
+        assertThat(countOccurrences(html, "is-current")).isEqualTo(2);
 
         assertThat(html)
                 .doesNotContain("rerun ×")
@@ -112,7 +124,10 @@ class FeatureRerunRenderTest {
 
         assertThat(html)
                 .doesNotContain("data-tab=\"rerun\"")
+                // 无重跑：pane 容器本身不可见，可以留着；但不能渲染 tab 栏（空壳 tab）
                 .doesNotContain("class=\"tab-bar\"")
+                .doesNotContain("rr-bars")
+                .doesNotContain("rr-feat")
                 .doesNotContain("rerun-card")
                 .doesNotContain("b-rerun");
     }
