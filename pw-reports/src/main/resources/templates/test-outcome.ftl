@@ -370,12 +370,16 @@
            失败面板仍完整占据左侧可读宽度（.failure-body min-width:0 + .failure-msg overflow-wrap:anywhere
            已在 assets/report-v2.css 保证长 URL / 堆栈自动折行，不会横向溢出）。 */
         /* 点击放大（2026-10-22 用户要求"点击放大，再点击恢复原来的"）：
-           点截图 → 铺满视口的完整预览；再点一下（或按 Esc）→ 恢复原状。
-           指针事件必须可用（原 hover 方案是 pointer-events:none，点了没反应）。 */
-        #shot-hover { position:fixed; inset:0; z-index:999; display:none; align-items:center; justify-content:center;
-                      background:rgba(15,23,42,.82); pointer-events:auto; cursor:zoom-out; }
-        #shot-hover.on { display:flex; }
-        #shot-hover img { max-width:98vw; max-height:96vh; object-fit:contain; background:#fff;
+           点截图 → 原尺寸预览；再点一下（或按 Esc）→ 恢复原状。
+           2026-11-30：Playwright 整页截图是长图，原先 max-height:96vh 会把长图压成
+           一条窄带，比旧报告的放大效果小很多。改为按宽度放大、纵向滚动查看，
+           预览层自身可滚，避免 flex 居中把长图顶部裁掉。 */
+        #shot-hover { position:fixed; inset:0; z-index:999; display:none; overflow:auto;
+                      background:rgba(15,23,42,.82); pointer-events:auto; cursor:zoom-out;
+                      text-align:center; padding:48px 24px 32px; box-sizing:border-box; }
+        #shot-hover.on { display:block; }
+        #shot-hover img { display:block; width:auto; height:auto; max-width:min(1600px,100%); max-height:none;
+                          margin:0 auto; object-fit:contain; background:#fff;
                           border-radius:8px; box-shadow:0 20px 60px rgba(0,0,0,.5); cursor:zoom-out; }
         /* 放大态提示：告诉用户"再点一下就回去" */
         #shot-hover .zoom-tip { position:absolute; top:18px; left:50%; transform:translateX(-50%);
