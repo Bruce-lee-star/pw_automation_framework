@@ -169,12 +169,11 @@
     <table class="tbl">
       <thead>
         <tr>
-          <th style="width:100px">Result</th><th>Scenario</th>
-          <#-- 2026-11-29 用户要求：per feature 直接给出每轮成败（轮次 chip）与本轮相对上一轮的结论，
-               不用切到 Statistics → Rerun 再去猜。两列只在真的重跑过时出现。 -->
+          <th style="width:128px">Result</th><th>Scenario</th>
+          <#-- 2026-11-29 用户要求：per feature 直接给出每轮成败（轮次 chip），不用切到
+               Statistics → Rerun 再去猜。Outcome 与 Result 重复，已删。 -->
           <#if showAttempts>
-            <th style="width:150px">Attempts <span class="sub">· outlined = this round</span></th>
-            <th style="width:120px">Outcome</th>
+            <th style="width:190px">Attempts <span class="sub">· outlined = this round</span></th>
           </#if>
           <th style="width:110px">Type</th>
           <#-- Duration 可排序：点击在升/降序间切换 -->
@@ -206,13 +205,6 @@
                 <#list attemptCounts as n><option value="${n?c}">${n?c} attempt<#if n gt 1>s</#if></option></#list>
               </select>
             </th>
-            <th>
-              <select id="flt-outcome" aria-label="Filter by outcome">
-                <option value="all">Any outcome</option>
-                <option value="passed">Passed</option>
-                <option value="failed">Failed</option>
-              </select>
-            </th>
           </#if>
           <th>
             <select id="flt-type" aria-label="Filter by type">
@@ -231,14 +223,13 @@
       </thead>
       <tbody id="sc-body">
       <#list scenarios as s>
-        <tr class="sc-row clickable" data-result="${s.resultKey}" data-auto="<#if s.auto>1<#else>0</#if>" data-name="${s.name?html}" data-duration="${s.durationMs?c}"<#if showAttempts> data-attempts="${s.attemptCount}" data-outcome="${s.outcomeKey}"</#if>>
-          <td><span class="badge b-${s.resultKey}">${s.resultLabel}</span><#if s.rerun> <span class="badge b-rerun" title="${s.attempt} executions including reruns">×${s.attempt}</span></#if></td>
+        <tr class="sc-row clickable" data-result="${s.resultKey}" data-auto="<#if s.auto>1<#else>0</#if>" data-name="${s.name?html}" data-duration="${s.durationMs?c}"<#if showAttempts> data-attempts="${s.attemptCount}"</#if>>
+          <td><span class="result-mark"><span class="badge b-${s.resultKey}">${s.resultLabel}</span><#if s.rerun><span class="att-total" title="${s.attempt} executions including reruns">×${s.attempt}</span></#if></span></td>
           <#-- 用真实锚点承载整行跳转：内联 onclick 会被 Jenkins 的 CSP/sandbox 拦掉，
                点击整行毫无反应（2026-10-23 用户反馈）。锚点不依赖 JS、可键盘聚焦。 -->
           <td class="link-cell"><a class="row-link" href="${s.link}"><span class="link">${s.name?html}</span><span class="link-arrow">→</span><#if s.isOutline> <span class="sub">(${s.exampleCount} examples)</span></#if></a></td>
           <#if showAttempts>
-            <td class="att-cell"><#list s.attempts as a><span class="att-chip<#if a.pass> is-pass<#else> is-fail</#if><#if a.current> is-current</#if>" title="${a.label}: ${a.resultKey}">${a.round}</span><#if a?has_next> </#if></#list></td>
-            <td><span class="badge b-${s.outcomeKey}">${s.outcomeLabel}</span></td>
+            <td class="att-cell"><span class="att-track"><#list s.attempts as a><span class="att-chip<#if a.pass> is-pass<#else> is-fail</#if><#if a.current> is-current</#if>" title="${a.label}: ${a.resultKey}">${a.round}</span><#if a?has_next><i class="att-link" aria-hidden="true"></i></#if></#list></span></td>
           </#if>
           <td><#if s.auto><span class="badge b-auto">automated</span><#else><span class="badge b-manual">manual</span></#if></td>
           <td class="num-cell sub"><#if s.durationSec?has_content>${s.durationSec}s<#else>—</#if></td>
@@ -261,25 +252,23 @@
 </div>
 
 <script>
-/* 表头筛选：Result / Scenario / Attempts / Outcome / Type + Reset。
-   Attempts 与 Outcome 只在发生过重跑时出现；无重跑时元素不存在，走 all 分支即可。
+/* 表头筛选：Result / Scenario / Attempts / Type + Reset。
+   Attempts 只在发生过重跑时出现；无重跑时元素不存在，走 all 分支即可。
    与 index.html 的 Feature overview 同一套交互与视觉（列内筛选、末尾 Reset）。 */
 (function () {
     var r = document.getElementById('flt-result');
     var q = document.getElementById('flt-scenario');
     var t = document.getElementById('flt-type');
     var a = document.getElementById('flt-attempts');
-    var o = document.getElementById('flt-outcome');
     var resetEl = document.getElementById('flt-reset');
     var rows = [].slice.call(document.querySelectorAll('#sc-body tr.sc-row'));
     var shownEl = document.getElementById('shown');
-    var selects = [r, q, t, a, o];
+    var selects = [r, q, t, a];
     function apply() {
         var rv = r ? r.value : 'all';
         var qv = q ? q.value : 'all';
         var tv = t ? t.value : 'all';
         var av = a ? a.value : 'all';
-        var ov = o ? o.value : 'all';
         var shown = 0;
         rows.forEach(function (tr) {
             var res = tr.getAttribute('data-result');
@@ -291,14 +280,12 @@
             if (tv === 'manual' && auto !== '0') { ok = false; }
             if (qv !== 'all' && tr.getAttribute('data-name') !== qv) { ok = false; }
             if (av !== 'all' && tr.getAttribute('data-attempts') !== av) { ok = false; }
-            if (ov !== 'all' && tr.getAttribute('data-outcome') !== ov) { ok = false; }
             tr.style.display = ok ? '' : 'none';
             if (ok) { shown++; }
         });
         if (shownEl) { shownEl.textContent = shown + ' / ' + rows.length; }
         if (resetEl) {
-            resetEl.disabled = rv === 'all' && qv === 'all' && tv === 'all'
-                               && av === 'all' && ov === 'all';
+            resetEl.disabled = rv === 'all' && qv === 'all' && tv === 'all' && av === 'all';
         }
     }
     selects.forEach(function (el) {

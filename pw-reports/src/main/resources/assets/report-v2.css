@@ -193,17 +193,25 @@ a.row-link:focus-visible { outline:2px solid var(--primary); outline-offset:2px;
 .b-auto{background:var(--primary);}
 /* 2026-11-21：feature 场景表里被重跑的用例角标（轮次明细看 Statistics 的 Rerun rounds）。 */
 .b-rerun{background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:2px 7px;font-size:11px;}
-/* rerun 下钻页 per feature 的 Attempts / Outcome 两列（2026-11-29 用户要求）：
-   chip 上的数字就是轮次，绿=该轮通过、红=未通过，蓝描边=当前查看的这一轮；
-   Outcome 写相对上一轮的结论，不是重复 Result 列。 */
-.att-chip { display:inline-flex; align-items:center; justify-content:center; min-width:20px;
-            height:20px; padding:0 5px; border:1px solid #fecaca; border-radius:5px;
-            background:#fee2e2; color:#b91c1c; font-size:11px; font-weight:700;
-            font-variant-numeric:tabular-nums; }
-.att-chip.is-pass { border-color:#bbf7d0; background:#dcfce7; color:#15803d; }
-.att-chip.is-current { border:2px solid #4f46e5; background:#fff; color:#4f46e5; padding:0 4px; }
-.badge.b-passed { background:var(--success); }
-.badge.b-failed { background:var(--failure); }
+/* per feature 场景表的 Result / Attempts 两列（2026-11-30 调整）：
+   Result = 终态徽章 + 重跑次数（左右并排）；Attempts = 每轮 chip 时间线，
+   绿=该轮通过、红=未通过，蓝描边+外圈=当前查看的这一轮。Outcome 与 Result 重复，已删。 */
+.result-mark { display:inline-flex; align-items:center; gap:6px; white-space:nowrap; }
+.att-total { display:inline-flex; align-items:center; justify-content:center; min-width:22px;
+             height:20px; padding:0 6px; border:1px solid #e2e8f0; border-radius:999px;
+             background:linear-gradient(180deg,#fff,#f8fafc); color:#64748b;
+             font-size:11px; font-weight:700; font-variant-numeric:tabular-nums;
+             box-shadow:0 1px 2px rgba(15,23,42,.05); }
+.att-track { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; }
+.att-chip { display:inline-flex; align-items:center; justify-content:center; width:22px;
+            height:22px; padding:0; border:1px solid #fecaca; border-radius:7px;
+            background:#fef2f2; color:#b91c1c; font-size:11px; font-weight:700;
+            font-variant-numeric:tabular-nums; box-shadow:0 1px 2px rgba(15,23,42,.05); }
+.att-chip.is-pass { border-color:#bbf7d0; background:#f0fdf4; color:#15803d; }
+.att-chip.is-current { border:2px solid #4f46e5; background:#fff; color:#4f46e5;
+                       box-shadow:0 0 0 3px rgba(79,70,229,.12); }
+.att-link { display:block; width:12px; height:2px; border-radius:2px;
+            background:linear-gradient(90deg,#cbd5e1,#94a3b8); }
 .chip { display:inline-flex; align-items:center; gap:4px; background:#f1f5f9; border:1px solid var(--border);
         border-radius:999px; padding:2px 12px; font-size:12px; color:var(--text-2); }
 .chip.tag { color:var(--primary); border-color:#bfdbfe; background:#eff6ff; }

@@ -529,14 +529,14 @@ public final class ReportView {
     }
 
     /**
-     * 场景行的全轮次时间与本轮结论：Attempts 列（每位一轮，当前轮 outlined）和
-     * Outcome 列（相对上一轮 Passed / Failed …）共用这一份数据，模板不做判断。
+     * 场景行的全轮次时间：Attempts 列（每位一轮，当前轮 outlined）直接使用这份数据。
+     * outcomeKey / outcomeLabel 仅保留给统计与历史数据兼容，UI 不再渲染 Outcome 列。
      *
      * @param currentRound 当前查看的轮次；传 0 表示没有当前轮（chip 都不描边）
      */
     public static Map<String, Object> scenarioAttemptState(TestOutcome o, int currentRound) {
         List<Map<String, Object>> history = attemptTimeline(o, currentRound);
-        //  用户口径：Outcome 只说本轮成败，不引入 Fixed / Regressed / Failing 这类变化态。
+        //  用户口径：结果只说本轮成败，不引入 Fixed / Regressed / Failing 这类变化态。
         //  变化的语义仍留在 stateKey（KPI 需要按变化类型计数），但显示一律二分。
         boolean pass = false;
         for (int i = 0; i < history.size(); i++) {

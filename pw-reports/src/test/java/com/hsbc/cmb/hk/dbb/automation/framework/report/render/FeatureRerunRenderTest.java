@@ -69,7 +69,8 @@ class FeatureRerunRenderTest {
                 .contains("class=\"filter-row\"")
                 .contains("href=\"feature-authentication-r2.html\"")
                 .contains("<h2 class=\"feature-title\">Authentication.feature</h2>")
-                .contains("class=\"badge b-rerun\"")
+                //  普通 feature 页不带具体轮次徽章；轮次徽章只在 R2/R3 独立页出现
+                .doesNotContain("class=\"badge b-rerun\"")
                 .contains("×3")
                 .contains("First round ended")
                 .contains(">Active<");
@@ -97,17 +98,22 @@ class FeatureRerunRenderTest {
                 .doesNotContain("rr-state")
                 //  新的 Attempts chip 用的是 .att-chip.is-current，和旧的 rr-chip 不是一回事
                 .contains("class=\"att-chip is-pass is-current\"")
+                .contains("class=\"att-track\"")
+                .contains("class=\"att-link\"")
                 .contains(">Attempts <span class=\"sub\">· outlined = this round</span>")
-                .contains(">Outcome</th>")
-                .contains("b-passed\">Passed</span>")
-                //  新两列各自有表头筛选；选项/行数据都来自 attemptHistory，不写死档位
+                .contains("class=\"result-mark\"")
+                .contains("class=\"att-total\" title=\"3 executions including reruns\">×3<")
+                .contains("b-PASS\">Passed</span>")
+                //  Attempts 保留表头筛选；选项/行数据都来自 attemptHistory，不写死档位。
+                //  Outcome 与 Result 重复：表头、筛选、行属性都必须消失。
                 .contains("id=\"flt-attempts\"")
                 .contains("aria-label=\"Filter by attempts\"")
                 .contains("value=\"3\">3 attempts</option>")
-                .contains("id=\"flt-outcome\"")
-                .contains("aria-label=\"Filter by outcome\"")
                 .contains("data-attempts=\"3\"")
-                .contains("data-outcome=\"passed\"")
+                .doesNotContain(">Outcome</th>")
+                .doesNotContain("id=\"flt-outcome\"")
+                .doesNotContain("aria-label=\"Filter by outcome\"")
+                .doesNotContain("data-outcome=")
                 .doesNotContain(">Fixed<")
                 .doesNotContain(">Regressed<")
                 .doesNotContain("still failing");
@@ -144,22 +150,25 @@ class FeatureRerunRenderTest {
         String featureR2 = Files.readString(dir.resolve("feature-authentication-r2.html"), StandardCharsets.UTF_8);
         assertThat(featureR2)
                 .contains("Round 2")
+                .contains("class=\"badge b-rerun\"")
                 .contains("href=\"rerun-1/rerun-1-r2.html\"")
                 //  从 R2 下钻：顶栏与面包屑都回 index 的 Rerun → R2
                 .contains("href=\"index.html#rerun-R2\">← back to rerun R2</a>")
                 .contains("href=\"index.html#rerun-R2\">Rerun R2</a>")
                 .doesNotContain("← back to overview")
-                //  Attempts 列来自原始用例的全部三轮，R2 的 chip 描边；Outcome 只看 R2 成败
+                //  Attempts 列来自原始用例的全部三轮，R2 的 chip 描边；Result 只看 R2 成败
                 .contains("outlined = this round")
                 .contains("class=\"att-chip is-fail is-current\"")
                 .contains(">2</span>")
-                .contains("b-failed\">Failed</span>")
-                .contains("data-outcome=\"failed\"");
+                .contains("class=\"result-mark\"")
+                .contains("b-FAILURE\">Failed</span>")
+                .doesNotContain("data-outcome=")
+                .doesNotContain(">Outcome</th>");
         String featureR3 = Files.readString(dir.resolve("feature-authentication-r3.html"), StandardCharsets.UTF_8);
         assertThat(featureR3)
                 .contains("href=\"index.html#rerun-R3\"")
                 .contains("class=\"att-chip is-pass is-current\"")
-                .contains("b-passed\">Passed</span>");
+                .contains("b-PASS\">Passed</span>");
 
         Path caseR2 = HtmlRenderer.renderAttemptOutcome(
                 dir, o.getAttemptHistory().get(1).getOutcome(), 2);
