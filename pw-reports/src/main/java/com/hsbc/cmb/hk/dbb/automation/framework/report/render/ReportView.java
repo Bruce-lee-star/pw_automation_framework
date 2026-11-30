@@ -536,12 +536,21 @@ public final class ReportView {
      */
     public static Map<String, Object> scenarioAttemptState(TestOutcome o, int currentRound) {
         List<Map<String, Object>> history = attemptTimeline(o, currentRound);
-        String stateKey = rerunStateKey(history, currentRound);
+        //  用户口径：Outcome 只说本轮成败，不引入 Fixed / Regressed / Failing 这类变化态。
+        //  变化的语义仍留在 stateKey（KPI 需要按变化类型计数），但显示一律二分。
+        boolean pass = false;
+        for (int i = 0; i < history.size(); i++) {
+            Map<String, Object> chip = history.get(i);
+            if (Boolean.TRUE.equals(chip.get("current")) || i == history.size() - 1) {
+                pass = Boolean.TRUE.equals(chip.get("pass"));
+                break;
+            }
+        }
         Map<String, Object> state = new LinkedHashMap<>();
         state.put("attempts", history);
         state.put("attemptCount", history.size());
-        state.put("outcomeKey", stateKey);
-        state.put("outcomeLabel", rerunStateLabel(stateKey));
+        state.put("outcomeKey", pass ? "passed" : "failed");
+        state.put("outcomeLabel", pass ? "Passed" : "Failed");
         return state;
     }
 
@@ -638,15 +647,9 @@ public final class ReportView {
         return prevPass ? "regressed" : "still-failing";
     }
 
-    /** Outcome 列按用户口径只写本轮成败：Fixed → Passed，Still failing → Failed。
-     *  内部 stateKey 保留 fixed / still-failing（KPI 仍按变化类型统计），只换显示文案。 */
+    /** 用户可见结果只有 Passed / Failed：stateKey 仅用于内部变化统计，不再外露为第三种文案。 */
     private static String rerunStateLabel(String stateKey) {
-        return switch (stateKey) {
-            case "fixed", "passed" -> "Passed";
-            case "still-failing" -> "Failed";
-            case "regressed" -> "Regressed";
-            default -> "Failing";
-        };
+        return "fixed".equals(stateKey) || "passed".equals(stateKey) ? "Passed" : "Failed";
     }
 
     /**

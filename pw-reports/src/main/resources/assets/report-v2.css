@@ -202,8 +202,8 @@ a.row-link:focus-visible { outline:2px solid var(--primary); outline-offset:2px;
             font-variant-numeric:tabular-nums; }
 .att-chip.is-pass { border-color:#bbf7d0; background:#dcfce7; color:#15803d; }
 .att-chip.is-current { border:2px solid #4f46e5; background:#fff; color:#4f46e5; padding:0 4px; }
-.badge.b-fixed, .badge.b-passed { background:var(--success); }
-.badge.b-regressed, .badge.b-still-failing, .badge.b-failing { background:var(--failure); }
+.badge.b-passed { background:var(--success); }
+.badge.b-failed { background:var(--failure); }
 .chip { display:inline-flex; align-items:center; gap:4px; background:#f1f5f9; border:1px solid var(--border);
         border-radius:999px; padding:2px 12px; font-size:12px; color:var(--text-2); }
 .chip.tag { color:var(--primary); border-color:#bfdbfe; background:#eff6ff; }
@@ -779,9 +779,10 @@ a.rr-bar:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
    （2026-11-29 用户要求"和 index.ftl 对齐"：列、表头筛选、行样式全部由那一个宏决定，
    rerun 只负责按轮传入数据）。 */
 
-/* 轮内 KPI 比 Overview 少一张（Duration 移到了 Feature overview 的副标题），
-   5 格铺满一行；≤1020px 时由文件末尾的 .kpis 断点统一收成 2 列。 */
-.rr-kpis { grid-template-columns:repeat(5,1fr); }
+/* 轮内 KPI 只有 Scenarios / Passed / Failed / Pass rate 四格：Duration 在 Feature overview
+   副标题里，Fixed / regressed 属于跨轮变化不是本轮结果（2026-11-29 用户要求）。
+   ≤1020px 时由文件末尾的 .kpis 断点统一收成 2 列。 */
+.rr-kpis { grid-template-columns:repeat(4,1fr); }
 
 .record-video { width:100%; max-width:880px; border:1px solid var(--border); border-radius:8px;
                 background:#0f172a; }

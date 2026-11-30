@@ -99,7 +99,10 @@ class FeatureRerunRenderTest {
                 .contains("class=\"att-chip is-pass is-current\"")
                 .contains(">Attempts <span class=\"sub\">· outlined = this round</span>")
                 .contains(">Outcome</th>")
-                .contains("b-fixed\">Passed</span>");
+                .contains("b-passed\">Passed</span>")
+                .doesNotContain(">Fixed<")
+                .doesNotContain(">Regressed<")
+                .doesNotContain("still failing");
 
         assertThat(html)
                 .doesNotContain("rerun ×")
@@ -138,16 +141,16 @@ class FeatureRerunRenderTest {
                 .contains("href=\"index.html#rerun-R2\">← back to rerun R2</a>")
                 .contains("href=\"index.html#rerun-R2\">Rerun R2</a>")
                 .doesNotContain("← back to overview")
-                //  Attempts 列来自原始用例的全部三轮，R2 的 chip 描边；Outcome 是相对 R1 的结论
+                //  Attempts 列来自原始用例的全部三轮，R2 的 chip 描边；Outcome 只看 R2 成败
                 .contains("outlined = this round")
                 .contains("class=\"att-chip is-fail is-current\"")
                 .contains(">2</span>")
-                .contains("b-still-failing\">Failed</span>");
+                .contains("b-failed\">Failed</span>");
         String featureR3 = Files.readString(dir.resolve("feature-authentication-r3.html"), StandardCharsets.UTF_8);
         assertThat(featureR3)
                 .contains("href=\"index.html#rerun-R3\"")
                 .contains("class=\"att-chip is-pass is-current\"")
-                .contains("b-fixed\">Passed</span>");
+                .contains("b-passed\">Passed</span>");
 
         Path caseR2 = HtmlRenderer.renderAttemptOutcome(
                 dir, o.getAttemptHistory().get(1).getOutcome(), 2);

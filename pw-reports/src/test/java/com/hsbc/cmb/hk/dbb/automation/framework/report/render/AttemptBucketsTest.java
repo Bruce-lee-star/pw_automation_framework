@@ -356,7 +356,7 @@ class AttemptBucketsTest {
     }
 
     @Test
-    @DisplayName("per feature 的 Attempts / Outcome：全轮次 chip、当前轮描边、结论看相对上一轮")
+    @DisplayName("per feature 的 Attempts / Outcome：全轮次 chip、当前轮描边，结果只写 Passed / Failed")
     void scenarioAttemptStateDrivesFeatureColumns() {
         TestOutcome o = featuredOutcome("rerun-1", "Retryable", "Authentication", 3);
         o.setAttemptHistory(List.of(rec(1, TestResult.FAILURE),
@@ -369,10 +369,10 @@ class AttemptBucketsTest {
                 .containsExactly(false, true, false);
         assertThat(atR2)
                 .containsEntry("attemptCount", 3)
-                .containsEntry("outcomeKey", "still-failing")
+                .containsEntry("outcomeKey", "failed")
                 .containsEntry("outcomeLabel", "Failed");
         assertThat(ReportView.scenarioAttemptState(o, 3))
-                .containsEntry("outcomeKey", "fixed")
+                .containsEntry("outcomeKey", "passed")
                 .containsEntry("outcomeLabel", "Passed");
 
         //  轮次页的行 link 已带 -rN 后缀，覆盖时必须还原成 outcomeId 才能找到原始用例
@@ -384,7 +384,7 @@ class AttemptBucketsTest {
         model.put("groups", List.of(group));
         ReportView.applyRoundScenarioStates(model, Map.of("rerun-1", o), 2);
         assertThat(row).containsEntry("attemptCount", 3)
-                .containsEntry("outcomeKey", "still-failing");
+                .containsEntry("outcomeKey", "failed");
         assertThat(cast(row.get("attempts"))).extracting(c -> c.get("current"))
                 .containsExactly(false, true, false);
     }

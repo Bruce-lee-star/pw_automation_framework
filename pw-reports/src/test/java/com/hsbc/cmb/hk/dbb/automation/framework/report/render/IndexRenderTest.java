@@ -133,7 +133,11 @@ class IndexRenderTest {
                 .doesNotContain("data-rr-cases")
                 .doesNotContain("rr-chip")
                 .doesNotContain(">Attempts<")
+                //  结果只有 Passed / Failed：变化态（Fixed / regressed / still failing）不再出现在 UI
+                .doesNotContain(">Fixed<")
                 .doesNotContain(">Regressed<")
+                .doesNotContain("regressed")
+                .doesNotContain("still failing")
                 .doesNotContain("is-current");
 
         //  重设计核心：KPI / 环境 / 构成环形图 / Feature overview 属运行级信息，

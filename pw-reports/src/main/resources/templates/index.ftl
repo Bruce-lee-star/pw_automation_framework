@@ -19,7 +19,7 @@
     durationBuckets（耗时直方图：label/count/pct）、
     rerunRounds（rerun 轮次明细：round/label/featureCount/caseCount/passCount/failCount/passPct/
                  fixedCount/stillFailCount/regressedCount/durationText/windowText + features[]，
-                 features[].cases[] 含 history[] attempt 时间线与 state 变化）、
+                 features[].cases[] 含 history[] attempt 时间线；变化态仅内部统计，页面只写 Passed/Failed）、
     rerunOverview（跨轮总览 = ReportView.attemptBuckets：含首跑 R1、起止时刻、通过率/失败率，
                  供 Rerun 页横向柱使用）、
     env（运行环境行 k/v，空值渲染为 —）、browsers（可为空）、

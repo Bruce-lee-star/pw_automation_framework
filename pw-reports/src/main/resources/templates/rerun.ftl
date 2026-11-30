@@ -18,6 +18,7 @@
   数据（ReportView）：
     rounds[]   = {round,label,featureCount,caseCount,passCount,failCount,passPct,failPct,
                   fixedCount,stillFailCount,regressedCount,durationText,windowText,avgText,wallText,features[]}
+                 —— 变化态计数字段仅为数据兼容保留，页面结果一律 Passed / Failed，不再渲染。
     features[] = {featureKey,feature,link,scenarioCount,autoCount,manualCount,passCount,failCount,
                   errorCount,pendingCount,issueCount,passRate,cases[]}
                  —— 字段名与 macros.ftl#featureOverview 对齐，模板不做除法。
@@ -54,8 +55,10 @@
 </#macro>
 
 <#-- 轮内 KPI：与 Overview 首屏同一套 .kpis/.kpi，只是数字换成该轮口径。
-     不放 Duration：耗时是「这一轮何时跑、跑了多久」的上下文，写在下方 Feature overview
-     的副标题里（跨轮总览条的行内也各带一份），单开一张 30px 的卡只占位置。 -->
+     只保留能二分的东西：Scenarios / Passed / Failed / Pass rate。Fixed / regressed /
+     still failing 是「相对上一轮的变化」，不是本轮结果，混在结果 KPI 里会让人以为它们是
+     第三种测试结果（2026-11-29 用户反馈）；需要看跨轮变化就看上方每轮的横向柱。
+      Duration 也不单开卡：耗时写在下方 Feature overview 的副标题里。 -->
 <#macro rrRoundKpis r>
 <div class="kpis rr-kpis">
   <div class="kpi" style="--c:var(--primary)">
@@ -68,11 +71,7 @@
   </div>
   <div class="kpi" style="--c:var(--failure)">
     <div class="label">Failed</div><div class="num" style="color:var(--failure)">${r.failCount}</div>
-    <div class="pct">${r.failPct}% · ${r.stillFailCount} still failing</div>
-  </div>
-  <div class="kpi" style="--c:var(--manual)">
-    <div class="label">Fixed</div><div class="num" style="color:var(--manual)">${r.fixedCount}</div>
-    <div class="pct">${r.regressedCount} regressed</div>
+    <div class="pct">${r.failPct}%</div>
   </div>
   <div class="kpi" style="--c:var(--success)">
     <div class="label">Pass rate</div><div class="num" style="color:var(--success)">${r.passPct}%</div>
