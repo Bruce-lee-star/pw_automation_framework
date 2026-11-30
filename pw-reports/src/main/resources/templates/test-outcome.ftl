@@ -39,6 +39,16 @@
   <#assign indexLink = baseHref + "index.html">
   <#assign featurePageLink = baseHref + (featureLink!"index.html")>
 </#if>
+<#-- 轮次独立页从 Rerun R<n> 下钻进来：顶栏和面包屑都回到那一轮（tabScript 解析 hash），
+     普通用例页仍回 Overview。 -->
+<#assign backLink = indexLink>
+<#assign backLabel = "overview">
+<#assign crumbLabel = "Overview">
+<#if round?? && round gt 1>
+  <#assign backLink = indexLink + "#rerun-R" + round?c>
+  <#assign backLabel = "rerun R" + round?c>
+  <#assign crumbLabel = "Rerun R" + round?c>
+</#if>
 
 <#function rkey r = "">
   <#-- 步骤/用例的 result 可能为 null：FreeMarker 会把 null 实参视为“缺失参数”，
@@ -442,7 +452,9 @@
      ③ 顶部整体绿色（绿色=PASS 的语义直觉）。 -->
 <div class="topbar">
   <div class="topbar-side">
-    <#if featureLink??>
+    <#if round?? && round gt 1>
+      <a href="${backLink?html}">← back to ${backLabel?html}</a>
+    <#elseif featureLink??>
       <a href="${featurePageLink?html}">← back to feature</a>
     <#else>
       <a href="${indexLink?html}">← back to overview</a>
@@ -476,7 +488,7 @@
 <div class="wrap">
 
   <div class="card">
-    <div class="crumbs"><a href="${indexLink?html}">Overview</a><#if featureLink??><span class="sep">›</span><a href="${featurePageLink?html}">${featureName?html}</a></#if><span class="sep">›</span><b>${outcome.name?html}</b><#if roundLabel?? && roundLabel?has_content> <span class="badge b-rerun">${roundLabel?html}</span></#if></div>
+    <div class="crumbs"><a href="${backLink?html}">${crumbLabel?html}</a><#if featureLink??><span class="sep">›</span><a href="${featurePageLink?html}">${featureName?html}</a></#if><span class="sep">›</span><b>${outcome.name?html}</b><#if roundLabel?? && roundLabel?has_content> <span class="badge b-rerun">${roundLabel?html}</span></#if></div>
     <div class="case-head">
       <#-- result 可能尚未落定（已有失败原因但结果为 null）：此时按“有失败原因即失败”推导，
            避免详情页显示 Undefined 而总览页显示 Failed 的自相矛盾。 -->

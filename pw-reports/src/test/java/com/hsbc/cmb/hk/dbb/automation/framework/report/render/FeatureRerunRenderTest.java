@@ -94,7 +94,12 @@ class FeatureRerunRenderTest {
                 .doesNotContain("rr-expand")
                 .doesNotContain("<tr class=\"rr-cases")
                 .doesNotContain("rr-chip")
-                .doesNotContain("is-current");
+                .doesNotContain("rr-state")
+                //  新的 Attempts chip 用的是 .att-chip.is-current，和旧的 rr-chip 不是一回事
+                .contains("class=\"att-chip is-pass is-current\"")
+                .contains(">Attempts <span class=\"sub\">· outlined = this round</span>")
+                .contains(">Outcome</th>")
+                .contains("b-fixed\">Fixed</span>");
 
         assertThat(html)
                 .doesNotContain("rerun ×")
@@ -111,7 +116,7 @@ class FeatureRerunRenderTest {
     }
 
     @Test
-    @DisplayName("每轮生成独立 feature / per-case 页，链接指向该轮页面")
+    @DisplayName("每轮生成独立 feature / per-case 页，链接指向该轮页面，返回也回到该轮")
     void rerunRoundsGenerateDedicatedPages(@TempDir Path dir) throws Exception {
         TestOutcome o = rerunOutcome();
         List<Path> pages = FeatureHtmlRenderer.writeRerunAttemptFeatures(dir, List.of(o));
@@ -120,10 +125,29 @@ class FeatureRerunRenderTest {
                 "feature-authentication-r1.html",
                 "feature-authentication-r2.html",
                 "feature-authentication-r3.html");
+        String featureR1 = Files.readString(dir.resolve("feature-authentication-r1.html"), StandardCharsets.UTF_8);
+        assertThat(featureR1)
+                //  首跑没有轮次 tab，仍按普通 feature 页回 Overview
+                .contains("← back to overview")
+                .doesNotContain("back to rerun R");
         String featureR2 = Files.readString(dir.resolve("feature-authentication-r2.html"), StandardCharsets.UTF_8);
         assertThat(featureR2)
                 .contains("Round 2")
-                .contains("href=\"rerun-1/rerun-1-r2.html\"");
+                .contains("href=\"rerun-1/rerun-1-r2.html\"")
+                //  从 R2 下钻：顶栏与面包屑都回 index 的 Rerun → R2
+                .contains("href=\"index.html#rerun-R2\">← back to rerun R2</a>")
+                .contains("href=\"index.html#rerun-R2\">Rerun R2</a>")
+                .doesNotContain("← back to overview")
+                //  Attempts 列来自原始用例的全部三轮，R2 的 chip 描边；Outcome 是相对 R1 的结论
+                .contains("outlined = this round")
+                .contains("class=\"att-chip is-fail is-current\"")
+                .contains(">2</span>")
+                .contains("b-still-failing\">Still failing</span>");
+        String featureR3 = Files.readString(dir.resolve("feature-authentication-r3.html"), StandardCharsets.UTF_8);
+        assertThat(featureR3)
+                .contains("href=\"index.html#rerun-R3\"")
+                .contains("class=\"att-chip is-pass is-current\"")
+                .contains("b-fixed\">Fixed</span>");
 
         Path caseR2 = HtmlRenderer.renderAttemptOutcome(
                 dir, o.getAttemptHistory().get(1).getOutcome(), 2);
@@ -133,6 +157,10 @@ class FeatureRerunRenderTest {
                 .contains("Round 2")
                 .contains("round 2 step")
                 .contains("href=\"../feature-authentication-r2.html\"")
+                //  per-case 页同样回到该轮，而不是只回 Overview
+                .contains("href=\"../index.html#rerun-R2\">← back to rerun R2</a>")
+                .contains("href=\"../index.html#rerun-R2\">Rerun R2</a>")
+                .doesNotContain("← back to overview")
                 .doesNotContain("round 1 step");
     }
 

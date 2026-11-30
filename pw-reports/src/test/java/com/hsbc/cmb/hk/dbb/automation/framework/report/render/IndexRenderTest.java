@@ -149,6 +149,22 @@ class IndexRenderTest {
     }
 
     @Test
+    @DisplayName("Rerun 深链 #rerun-Rn：下钻页返回时打开 Rerun tab 并定位到那一轮")
+    void rerunDeepLinkRestoresRound() throws Exception {
+        String html = AggregateBuilder.renderIndexToString(List.of(OutcomeFixtures.full()));
+        assertThat(html)
+                //  从 hash 解析轮次号，而不是只打开 Rerun tab 让默认 R2 顶上
+                .contains("function openFromHash()")
+                .contains("location.hash")
+                .contains("rerun(?:-R(")
+                .contains("activate(top, 'rerun')")
+                .contains("activate(roundGroup, 'rr-' + Number(match[1]))")
+                //  页面加载和 hash 变化都要生效（返回时是整页加载，页内改 hash 是 change）
+                .contains("window.addEventListener('hashchange', openFromHash)")
+                .contains("openFromHash();");
+    }
+
+    @Test
     @DisplayName("总览条落在轮次 tab 组内：data-tab-target 靠 closest 解析所属组，放到组外会静默失效")
     void rerunBarTargetsLiveInsideRoundTabGroup() throws Exception {
         TestOutcome o = OutcomeFixtures.full();

@@ -7,6 +7,16 @@
 -->
 <#import "macros.ftl" as m/>
 <#import "rerun.ftl" as rerun/>
+<#-- 轮次独立页从 Rerun R<n> 下钻进来，返回也要回到那一轮（hash 由 tabScript 解析）。
+     R1 是首跑、没有轮次 tab，仍按普通 feature 页回 Overview。 -->
+<#assign backLink = "index.html">
+<#assign backLabel = "overview">
+<#assign crumbLabel = "Overview">
+<#if round?? && round gt 1>
+  <#assign backLink = "index.html#rerun-R" + round?c>
+  <#assign backLabel = "rerun R" + round?c>
+  <#assign crumbLabel = "Rerun R" + round?c>
+</#if>
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -29,7 +39,7 @@
   <#-- 三栏与 per-case / overview 完全一致：左=返回、中=报告名、右=空占位（保持标题真正居中）。
        2026-10-22 用户要求：feature 顶部不要 "route_testbed_e2e · 18 scenarios" 与 "reportVersion 1"
        ——概要改由下方 KPI 条承载（与 overview 同款），版本只留页脚。 -->
-  <div class="topbar-side"><a href="index.html">← back to overview</a></div>
+  <div class="topbar-side"><a href="${backLink?html}">← back to ${backLabel?html}</a></div>
   <div class="topbar-title">${projectName?html}</div>
   <#-- 2026-10-22 用户要求"三个 report 都要在顶部显示生成/开始/结束时间"：
        左侧保留返回链接，时间信息放右侧（与 index 左右对称、不挤压标题）。 -->
@@ -59,7 +69,7 @@
 
 <#-- 面包屑放在 tab 之外：切到 Rerun 页时也要知道当前是哪个 feature
      （feature 名与 KPI 磁贴属 Overview 内容，留在 pane 内）。 -->
-<div class="crumbs"><a href="index.html">Overview</a><span class="sep">›</span><b>${featureName?html}</b><#if roundLabel?? && roundLabel?has_content> <span class="badge b-rerun">${roundLabel?html}</span></#if></div>
+<div class="crumbs"><a href="${backLink?html}">${crumbLabel?html}</a><span class="sep">›</span><b>${featureName?html}</b><#if roundLabel?? && roundLabel?has_content> <span class="badge b-rerun">${roundLabel?html}</span></#if></div>
 
 <#-- 页面级 Tab（2026-11-29 与 index 同步）：Overview | Rerun；无重跑时不出 tab 栏。 -->
 <div class="page-tabs" data-tab-group>
@@ -159,7 +169,14 @@
     <table class="tbl">
       <thead>
         <tr>
-          <th style="width:100px">Result</th><th>Scenario</th><th style="width:110px">Type</th>
+          <th style="width:100px">Result</th><th>Scenario</th>
+          <#-- 2026-11-29 用户要求：per feature 直接给出每轮成败（轮次 chip）与本轮相对上一轮的结论，
+               不用切到 Statistics → Rerun 再去猜。两列只在真的重跑过时出现。 -->
+          <#if showAttempts>
+            <th style="width:150px">Attempts <span class="sub">· outlined = this round</span></th>
+            <th style="width:120px">Outcome</th>
+          </#if>
+          <th style="width:110px">Type</th>
           <#-- Duration 可排序：点击在升/降序间切换 -->
           <#-- 宽度 80 → 130：表头筛选行在该列放「命中数 + Reset」两个控件（2026-10-22） -->
           <th class="num-cell sortable" id="sort-duration" style="width:130px;cursor:pointer" title="Sort by duration">Duration &#8597;</th>
@@ -182,6 +199,7 @@
               <#list scenarios as s><option value="${s.name?html}">${s.name?html}</option></#list>
             </select>
           </th>
+          <#if showAttempts><th></th><th></th></#if>
           <th>
             <select id="flt-type" aria-label="Filter by type">
               <option value="all">All types</option>
@@ -204,6 +222,10 @@
           <#-- 用真实锚点承载整行跳转：内联 onclick 会被 Jenkins 的 CSP/sandbox 拦掉，
                点击整行毫无反应（2026-10-23 用户反馈）。锚点不依赖 JS、可键盘聚焦。 -->
           <td class="link-cell"><a class="row-link" href="${s.link}"><span class="link">${s.name?html}</span><span class="link-arrow">→</span><#if s.isOutline> <span class="sub">(${s.exampleCount} examples)</span></#if></a></td>
+          <#if showAttempts>
+            <td class="att-cell"><#list s.attempts as a><span class="att-chip<#if a.pass> is-pass<#else> is-fail</#if><#if a.current> is-current</#if>" title="${a.label}: ${a.resultKey}">${a.round}</span><#if a?has_next> </#if></#list></td>
+            <td><span class="badge b-${s.outcomeKey}">${s.outcomeLabel}</span></td>
+          </#if>
           <td><#if s.auto><span class="badge b-auto">automated</span><#else><span class="badge b-manual">manual</span></#if></td>
           <td class="num-cell sub"><#if s.durationSec?has_content>${s.durationSec}s<#else>—</#if></td>
         </tr>

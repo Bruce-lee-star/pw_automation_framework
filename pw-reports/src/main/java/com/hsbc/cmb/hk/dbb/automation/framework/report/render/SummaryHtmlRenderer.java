@@ -225,6 +225,9 @@ public final class SummaryHtmlRenderer {
         }
         row.put("attempt", attempts);
         row.put("rerun", attempts > 1);
+        //  Attempts / Outcome 两列共用一份全轮次时间线（最后一轮即当前结果）。
+        //  rerun 独立页会再用原始用例覆盖成「查看的那一轮」，见 ReportView.applyRoundScenarioStates。
+        row.putAll(ReportView.scenarioAttemptState(o, attempts));
         return row;
     }
 

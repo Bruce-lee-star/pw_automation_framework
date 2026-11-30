@@ -356,6 +356,40 @@ class AttemptBucketsTest {
     }
 
     @Test
+    @DisplayName("per feature 的 Attempts / Outcome：全轮次 chip、当前轮描边、结论看相对上一轮")
+    void scenarioAttemptStateDrivesFeatureColumns() {
+        TestOutcome o = featuredOutcome("rerun-1", "Retryable", "Authentication", 3);
+        o.setAttemptHistory(List.of(rec(1, TestResult.FAILURE),
+                rec(2, TestResult.FAILURE), rec(3, TestResult.SUCCESS)));
+
+        Map<String, Object> atR2 = ReportView.scenarioAttemptState(o, 2);
+        List<Map<String, Object>> chips = cast(atR2.get("attempts"));
+        assertThat(chips).extracting(c -> c.get("round")).containsExactly(1, 2, 3);
+        assertThat(chips).extracting(c -> c.get("current"))
+                .containsExactly(false, true, false);
+        assertThat(atR2)
+                .containsEntry("attemptCount", 3)
+                .containsEntry("outcomeKey", "still-failing")
+                .containsEntry("outcomeLabel", "Still failing");
+        assertThat(ReportView.scenarioAttemptState(o, 3))
+                .containsEntry("outcomeKey", "fixed")
+                .containsEntry("outcomeLabel", "Fixed");
+
+        //  轮次页的行 link 已带 -rN 后缀，覆盖时必须还原成 outcomeId 才能找到原始用例
+        Map<String, Object> row = new java.util.LinkedHashMap<>();
+        row.put("link", "rerun-1/rerun-1-r2.html");
+        Map<String, Object> group = new java.util.LinkedHashMap<>();
+        group.put("scenarios", List.of(row));
+        Map<String, Object> model = new java.util.LinkedHashMap<>();
+        model.put("groups", List.of(group));
+        ReportView.applyRoundScenarioStates(model, Map.of("rerun-1", o), 2);
+        assertThat(row).containsEntry("attemptCount", 3)
+                .containsEntry("outcomeKey", "still-failing");
+        assertThat(cast(row.get("attempts"))).extracting(c -> c.get("current"))
+                .containsExactly(false, true, false);
+    }
+
+    @Test
     @DisplayName("rerun 明细：无重跑（或只有首跑记录）时为空，模板据此不出 Rerun tab")
     void rerunRoundsEmptyWithoutRerun() {
         TestOutcome o = outcome(1);

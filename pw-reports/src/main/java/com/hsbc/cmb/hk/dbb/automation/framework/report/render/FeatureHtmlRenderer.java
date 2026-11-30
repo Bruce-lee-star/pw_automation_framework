@@ -122,6 +122,10 @@ public final class FeatureHtmlRenderer {
         if (byRound.isEmpty()) {
             return written;
         }
+        Map<String, TestOutcome> originals = new LinkedHashMap<>();
+        for (TestOutcome o : outcomes) {
+            originals.put(o.getOutcomeId(), o);
+        }
         try {
             Template template = FREEMARKER.getTemplate("feature.ftl");
             Files.createDirectories(dir);
@@ -129,6 +133,8 @@ public final class FeatureHtmlRenderer {
                 List<TestOutcome> roundOutcomes = new ArrayList<>();
                 round.getValue().values().forEach(roundOutcomes::addAll);
                 Map<String, Object> index = AggregateBuilder.rerunRoundModel(roundOutcomes, round.getKey());
+                //  Attempts / Outcome 列必须看原始用例的全轮次历史，而不是本轮快照（快照只有本轮结果）。
+                ReportView.applyRoundScenarioStates(index, originals, round.getKey());
                 for (Map<String, Object> g : castGroups(index.get("groups"))) {
                     Map<String, Object> model = new LinkedHashMap<>(index);
                     model.putAll(featureModel(g));
@@ -141,6 +147,7 @@ public final class FeatureHtmlRenderer {
                     model.put("rerunOverview", List.of());
                     model.put("run", SummaryHtmlRenderer.runWindow(roundOutcomes));
                     model.put("roundLabel", "Round " + round.getKey());
+                    model.put("round", round.getKey());
                     String file = String.valueOf(g.get("link"));
                     Files.writeString(dir.resolve(file), render(template, model), StandardCharsets.UTF_8);
                     written.add(dir.resolve(file));
@@ -181,6 +188,18 @@ public final class FeatureHtmlRenderer {
         m.put("autoPct", ReportView.pct(auto, total));
         m.put("manualPct", ReportView.pct(manual, total));
         m.put("baseHref", PwReportsConfig.baseUrl());
+        //  只有真的发生过重跑才占两列 Attempts / Outcome，普通运行保持原来的 4 列
+        boolean showAttempts = false;
+        if (g.get("scenarios") instanceof List<?> rows) {
+            for (Object row : rows) {
+                if (row instanceof Map<?, ?> s && s.get("attempts") instanceof List<?> history
+                        && history.size() > 1) {
+                    showAttempts = true;
+                    break;
+                }
+            }
+        }
+        m.put("showAttempts", showAttempts);
         m.put("traceViewerBaseUrl", PwReportsConfig.traceViewerBaseUrl());
         //  CI / 构建信息（顶栏构建链接）；per-case / feature / index / 邮件四处同源
         m.put("ci", ReportView.ciBuild());

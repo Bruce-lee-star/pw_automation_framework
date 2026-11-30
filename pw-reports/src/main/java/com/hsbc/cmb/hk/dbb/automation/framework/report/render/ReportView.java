@@ -529,6 +529,55 @@ public final class ReportView {
     }
 
     /**
+     * 场景行的全轮次时间与本轮结论：Attempts 列（每位一轮，当前轮 outlined）和
+     * Outcome 列（相对上一轮 Fixed / Still failing …）共用这一份数据，模板不做判断。
+     *
+     * @param currentRound 当前查看的轮次；传 0 表示没有当前轮（chip 都不描边）
+     */
+    public static Map<String, Object> scenarioAttemptState(TestOutcome o, int currentRound) {
+        List<Map<String, Object>> history = attemptTimeline(o, currentRound);
+        String stateKey = rerunStateKey(history, currentRound);
+        Map<String, Object> state = new LinkedHashMap<>();
+        state.put("attempts", history);
+        state.put("attemptCount", history.size());
+        state.put("outcomeKey", stateKey);
+        state.put("outcomeLabel", rerunStateLabel(stateKey));
+        return state;
+    }
+
+    /**
+     * 把轮次独立页面的场景行换成「原始用例」的全轮次时间（快照自身只有本轮结果）。
+     * 与 {@link #applyRoundLinks(Map, int)} 同形：只改模型 Map，不修改 underlying TestOutcome。
+     *
+     * @param byId 按 outcomeId 索引的原始用例（带 attemptHistory）
+     */
+    @SuppressWarnings("unchecked")
+    public static void applyRoundScenarioStates(Map<String, Object> model,
+                                                Map<String, TestOutcome> byId, int round) {
+        if (model == null || byId == null || round <= 0
+                || !(model.get("groups") instanceof List<?> groups)) {
+            return;
+        }
+        for (Object item : groups) {
+            if (!(item instanceof Map<?, ?> g)
+                    || !(g.get("scenarios") instanceof List<?> rows)) {
+                continue;
+            }
+            for (Object row : rows) {
+                if (!(row instanceof Map<?, ?> s) || !(s.get("link") instanceof String link)) {
+                    continue;
+                }
+                String id = link.substring(link.lastIndexOf('/') + 1)
+                        .replace(".html", "").replaceFirst("-r\\d+$", "");
+                TestOutcome original = byId.get(id);
+                if (original != null) {
+                    ((Map<String, Object>) s).putAll(scenarioAttemptState(original, round));
+                }
+            }
+        }
+    }
+
+    /**
      * 一条用例的全轮次时间线（R1…Rn）；{@code current=true} 标出当前查看的轮次。
      *
      * <p>优先 {@code attemptHistory}；旧 JSON 无历史时按 rerun 语义回退（前 attempt-1 轮失败、

@@ -138,6 +138,8 @@ public final class HtmlRenderer {
             Template template = FREEMARKER.getTemplate("test-outcome.ftl");
             Map<String, Object> m = model(snapshot);
             m.put("roundLabel", "Round " + attempt);
+            //  下钻页的返回导航要用轮次号拼 #rerun-R<n> 深链，不能只靠显示文案
+            m.put("round", attempt);
             m.put("screenshotBase", "attempt-" + attempt + "/screenshots/");
             m.put("downloadBase", "attempt-" + attempt + "/");
             var story = snapshot.getUserStory();

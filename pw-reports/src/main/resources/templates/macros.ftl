@@ -426,6 +426,32 @@
             }
         });
     });
+
+    //  从 rerun 下钻出来的 per-feature / per-case 页用 index.html#rerun-R<n> 返回：
+    //  先打开外层 Rerun tab，再定位到该轮 pane。首跑 R1 没有轮次 tab，只打开 Rerun 总览。
+    //  static report 没有服务端，hash 是唯一能跨文件带状态的载体（2026-11-29 用户反馈）。
+    function openFromHash() {
+        var raw = decodeURIComponent(location.hash || '').replace(/^#/, '');
+        var match = /^rerun(?:-R(\d+))?$/.exec(raw);
+        if (!match) { return; }
+        var top = [].slice.call(document.querySelectorAll('[data-tab-group]')).filter(function (g) {
+            return directChildren(g, '.tab-pane').some(function (p) {
+                return p.getAttribute('data-tab') === 'rerun';
+            });
+        })[0];
+        if (!top) { return; }
+        activate(top, 'rerun');
+        if (!match[1]) { return; }
+        var rerunPane = directChildren(top, '.tab-pane').filter(function (p) {
+            return p.getAttribute('data-tab') === 'rerun';
+        })[0];
+        var roundGroup = rerunPane && directChildren(rerunPane, '[data-tab-group]')[0];
+        if (roundGroup) {
+            activate(roundGroup, 'rr-' + Number(match[1]));
+        }
+    }
+    window.addEventListener('hashchange', openFromHash);
+    openFromHash();
 })();
 </script>
 </#macro>
