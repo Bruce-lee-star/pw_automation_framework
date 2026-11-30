@@ -199,7 +199,21 @@
               <#list scenarios as s><option value="${s.name?html}">${s.name?html}</option></#list>
             </select>
           </th>
-          <#if showAttempts><th></th><th></th></#if>
+          <#if showAttempts>
+            <th>
+              <select id="flt-attempts" aria-label="Filter by attempts">
+                <option value="all">Any attempts</option>
+                <#list attemptCounts as n><option value="${n?c}">${n?c} attempt<#if n gt 1>s</#if></option></#list>
+              </select>
+            </th>
+            <th>
+              <select id="flt-outcome" aria-label="Filter by outcome">
+                <option value="all">Any outcome</option>
+                <option value="passed">Passed</option>
+                <option value="failed">Failed</option>
+              </select>
+            </th>
+          </#if>
           <th>
             <select id="flt-type" aria-label="Filter by type">
               <option value="all">All types</option>
@@ -217,7 +231,7 @@
       </thead>
       <tbody id="sc-body">
       <#list scenarios as s>
-        <tr class="sc-row clickable" data-result="${s.resultKey}" data-auto="<#if s.auto>1<#else>0</#if>" data-name="${s.name?html}" data-duration="${s.durationMs?c}">
+        <tr class="sc-row clickable" data-result="${s.resultKey}" data-auto="<#if s.auto>1<#else>0</#if>" data-name="${s.name?html}" data-duration="${s.durationMs?c}"<#if showAttempts> data-attempts="${s.attemptCount}" data-outcome="${s.outcomeKey}"</#if>>
           <td><span class="badge b-${s.resultKey}">${s.resultLabel}</span><#if s.rerun> <span class="badge b-rerun" title="${s.attempt} executions including reruns">×${s.attempt}</span></#if></td>
           <#-- 用真实锚点承载整行跳转：内联 onclick 会被 Jenkins 的 CSP/sandbox 拦掉，
                点击整行毫无反应（2026-10-23 用户反馈）。锚点不依赖 JS、可键盘聚焦。 -->
@@ -247,20 +261,25 @@
 </div>
 
 <script>
-/* 表头筛选：Result（结果）/ Scenario（下拉选具体场景）/ Type（自动化类型）+ Reset。
+/* 表头筛选：Result / Scenario / Attempts / Outcome / Type + Reset。
+   Attempts 与 Outcome 只在发生过重跑时出现；无重跑时元素不存在，走 all 分支即可。
    与 index.html 的 Feature overview 同一套交互与视觉（列内筛选、末尾 Reset）。 */
 (function () {
     var r = document.getElementById('flt-result');
     var q = document.getElementById('flt-scenario');
     var t = document.getElementById('flt-type');
+    var a = document.getElementById('flt-attempts');
+    var o = document.getElementById('flt-outcome');
     var resetEl = document.getElementById('flt-reset');
     var rows = [].slice.call(document.querySelectorAll('#sc-body tr.sc-row'));
     var shownEl = document.getElementById('shown');
-    var selects = [r, q, t];
+    var selects = [r, q, t, a, o];
     function apply() {
         var rv = r ? r.value : 'all';
         var qv = q ? q.value : 'all';
         var tv = t ? t.value : 'all';
+        var av = a ? a.value : 'all';
+        var ov = o ? o.value : 'all';
         var shown = 0;
         rows.forEach(function (tr) {
             var res = tr.getAttribute('data-result');
@@ -271,11 +290,16 @@
             if (tv === 'auto' && auto !== '1') { ok = false; }
             if (tv === 'manual' && auto !== '0') { ok = false; }
             if (qv !== 'all' && tr.getAttribute('data-name') !== qv) { ok = false; }
+            if (av !== 'all' && tr.getAttribute('data-attempts') !== av) { ok = false; }
+            if (ov !== 'all' && tr.getAttribute('data-outcome') !== ov) { ok = false; }
             tr.style.display = ok ? '' : 'none';
             if (ok) { shown++; }
         });
         if (shownEl) { shownEl.textContent = shown + ' / ' + rows.length; }
-        if (resetEl) { resetEl.disabled = rv === 'all' && qv === 'all' && tv === 'all'; }
+        if (resetEl) {
+            resetEl.disabled = rv === 'all' && qv === 'all' && tv === 'all'
+                               && av === 'all' && ov === 'all';
+        }
     }
     selects.forEach(function (el) {
         if (!el) { return; }

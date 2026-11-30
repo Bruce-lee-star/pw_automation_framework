@@ -100,6 +100,14 @@ class FeatureRerunRenderTest {
                 .contains(">Attempts <span class=\"sub\">· outlined = this round</span>")
                 .contains(">Outcome</th>")
                 .contains("b-passed\">Passed</span>")
+                //  新两列各自有表头筛选；选项/行数据都来自 attemptHistory，不写死档位
+                .contains("id=\"flt-attempts\"")
+                .contains("aria-label=\"Filter by attempts\"")
+                .contains("value=\"3\">3 attempts</option>")
+                .contains("id=\"flt-outcome\"")
+                .contains("aria-label=\"Filter by outcome\"")
+                .contains("data-attempts=\"3\"")
+                .contains("data-outcome=\"passed\"")
                 .doesNotContain(">Fixed<")
                 .doesNotContain(">Regressed<")
                 .doesNotContain("still failing");
@@ -145,7 +153,8 @@ class FeatureRerunRenderTest {
                 .contains("outlined = this round")
                 .contains("class=\"att-chip is-fail is-current\"")
                 .contains(">2</span>")
-                .contains("b-failed\">Failed</span>");
+                .contains("b-failed\">Failed</span>")
+                .contains("data-outcome=\"failed\"");
         String featureR3 = Files.readString(dir.resolve("feature-authentication-r3.html"), StandardCharsets.UTF_8);
         assertThat(featureR3)
                 .contains("href=\"index.html#rerun-R3\"")

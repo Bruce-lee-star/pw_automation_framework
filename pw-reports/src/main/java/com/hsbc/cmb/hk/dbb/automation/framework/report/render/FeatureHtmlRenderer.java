@@ -188,18 +188,22 @@ public final class FeatureHtmlRenderer {
         m.put("autoPct", ReportView.pct(auto, total));
         m.put("manualPct", ReportView.pct(manual, total));
         m.put("baseHref", PwReportsConfig.baseUrl());
-        //  只有真的发生过重跑才占两列 Attempts / Outcome，普通运行保持原来的 4 列
+        //  只有真的发生过重跑才占两列 Attempts / Outcome，普通运行保持原来的 4 列。
+        //  Attempts 筛选的选项取本 feature 实际出现的轮次数（倒序），不写死档位。
         boolean showAttempts = false;
+        java.util.Set<Integer> counts = new java.util.TreeSet<>(java.util.Comparator.reverseOrder());
         if (g.get("scenarios") instanceof List<?> rows) {
             for (Object row : rows) {
-                if (row instanceof Map<?, ?> s && s.get("attempts") instanceof List<?> history
-                        && history.size() > 1) {
-                    showAttempts = true;
-                    break;
+                if (row instanceof Map<?, ?> s && s.get("attempts") instanceof List<?> history) {
+                    counts.add(history.size());
+                    if (history.size() > 1) {
+                        showAttempts = true;
+                    }
                 }
             }
         }
         m.put("showAttempts", showAttempts);
+        m.put("attemptCounts", new ArrayList<>(counts));
         m.put("traceViewerBaseUrl", PwReportsConfig.traceViewerBaseUrl());
         //  CI / 构建信息（顶栏构建链接）；per-case / feature / index / 邮件四处同源
         m.put("ci", ReportView.ciBuild());
