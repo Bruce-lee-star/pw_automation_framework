@@ -320,10 +320,10 @@ class AttemptBucketsTest {
                 .containsEntry("resultLabel", "Passed")
                 .containsEntry("pass", true)
                 .containsEntry("link", "auth-1/auth-1-r2.html")
-                //  R1 失败 → R2 通过 = Fixed，时间线两轮且当前轮带 current 标记
+                //  R1 失败 → R2 通过：stateKey 仍是 fixed（KPI 要按变化类型统计），显示文案为 Passed
                 .containsEntry("attempts", 2)
                 .containsEntry("stateKey", "fixed")
-                .containsEntry("stateLabel", "Fixed");
+                .containsEntry("stateLabel", "Passed");
         List<Map<String, Object>> loginHistory = cast(authCases.get(0).get("history"));
         assertThat(loginHistory).hasSize(2);
         assertThat(loginHistory.get(0)).containsEntry("round", 1)
@@ -336,7 +336,7 @@ class AttemptBucketsTest {
         assertThat(authCases.get(1)).containsEntry("resultKey", "FAILURE")
                 .containsEntry("pass", false)
                 .containsEntry("stateKey", "still-failing")
-                .containsEntry("stateLabel", "Still failing");
+                .containsEntry("stateLabel", "Failed");
 
         // R3 只有 Payment（前两轮失败的用例重跑到成功）
         Map<String, Object> r3 = rounds.get(1);
@@ -370,10 +370,10 @@ class AttemptBucketsTest {
         assertThat(atR2)
                 .containsEntry("attemptCount", 3)
                 .containsEntry("outcomeKey", "still-failing")
-                .containsEntry("outcomeLabel", "Still failing");
+                .containsEntry("outcomeLabel", "Failed");
         assertThat(ReportView.scenarioAttemptState(o, 3))
                 .containsEntry("outcomeKey", "fixed")
-                .containsEntry("outcomeLabel", "Fixed");
+                .containsEntry("outcomeLabel", "Passed");
 
         //  轮次页的行 link 已带 -rN 后缀，覆盖时必须还原成 outcomeId 才能找到原始用例
         Map<String, Object> row = new java.util.LinkedHashMap<>();

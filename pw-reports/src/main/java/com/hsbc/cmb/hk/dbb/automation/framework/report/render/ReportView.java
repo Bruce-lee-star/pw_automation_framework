@@ -530,7 +530,7 @@ public final class ReportView {
 
     /**
      * 场景行的全轮次时间与本轮结论：Attempts 列（每位一轮，当前轮 outlined）和
-     * Outcome 列（相对上一轮 Fixed / Still failing …）共用这一份数据，模板不做判断。
+     * Outcome 列（相对上一轮 Passed / Failed …）共用这一份数据，模板不做判断。
      *
      * @param currentRound 当前查看的轮次；传 0 表示没有当前轮（chip 都不描边）
      */
@@ -638,12 +638,13 @@ public final class ReportView {
         return prevPass ? "regressed" : "still-failing";
     }
 
+    /** Outcome 列按用户口径只写本轮成败：Fixed → Passed，Still failing → Failed。
+     *  内部 stateKey 保留 fixed / still-failing（KPI 仍按变化类型统计），只换显示文案。 */
     private static String rerunStateLabel(String stateKey) {
         return switch (stateKey) {
-            case "fixed" -> "Fixed";
-            case "passed" -> "Passed";
+            case "fixed", "passed" -> "Passed";
+            case "still-failing" -> "Failed";
             case "regressed" -> "Regressed";
-            case "still-failing" -> "Still failing";
             default -> "Failing";
         };
     }

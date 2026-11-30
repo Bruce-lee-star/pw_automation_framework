@@ -99,7 +99,7 @@ class FeatureRerunRenderTest {
                 .contains("class=\"att-chip is-pass is-current\"")
                 .contains(">Attempts <span class=\"sub\">· outlined = this round</span>")
                 .contains(">Outcome</th>")
-                .contains("b-fixed\">Fixed</span>");
+                .contains("b-fixed\">Passed</span>");
 
         assertThat(html)
                 .doesNotContain("rerun ×")
@@ -142,12 +142,12 @@ class FeatureRerunRenderTest {
                 .contains("outlined = this round")
                 .contains("class=\"att-chip is-fail is-current\"")
                 .contains(">2</span>")
-                .contains("b-still-failing\">Still failing</span>");
+                .contains("b-still-failing\">Failed</span>");
         String featureR3 = Files.readString(dir.resolve("feature-authentication-r3.html"), StandardCharsets.UTF_8);
         assertThat(featureR3)
                 .contains("href=\"index.html#rerun-R3\"")
                 .contains("class=\"att-chip is-pass is-current\"")
-                .contains("b-fixed\">Fixed</span>");
+                .contains("b-fixed\">Passed</span>");
 
         Path caseR2 = HtmlRenderer.renderAttemptOutcome(
                 dir, o.getAttemptHistory().get(1).getOutcome(), 2);
