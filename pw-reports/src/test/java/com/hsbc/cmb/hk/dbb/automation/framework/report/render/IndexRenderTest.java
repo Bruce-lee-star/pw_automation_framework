@@ -85,7 +85,11 @@ class IndexRenderTest {
                 .contains("class=\"rr-bar-seg is-fail\"")
                 .contains(">R1<")
                 .contains(">R2<")
-                .contains("first run")
+                .contains("Execution attempts")
+                .contains("attempts total")
+                .contains("Baseline")
+                .contains("rerun details start at R2.")
+                .doesNotContain("first run")
                 // 时间与通过率写在条行内（用户口径），不再另开一张每轮汇总表；
                 // 通过率/失败率按邮件报告口径写在条下方（不再压在条上），
                 // 行内起止时刻与页面顶部 Started/Ended 同格式；横轴刻度随最长条动态变化

@@ -38,7 +38,7 @@
 <#macro rrBarBody o>
   <span class="rr-bar-label">
     <b>${o.short}</b>
-    <#if o.first><em class="rr-tag">first run</em></#if>
+    <#if o.first><em class="rr-tag" title="Initial run · not a rerun">Baseline</em></#if>
   </span>
   <span class="rr-bar-plot">
     <span class="rr-bar-track">
@@ -84,12 +84,12 @@
 <#macro panel rounds overview ticks scope="all">
 <div class="rr-page" data-tab-group>
 
-  <#-- 1. 跨轮总览（Card "Rounds"）。条与下面的轮次 pane 同属一个 tab 组：
+  <#-- 1. 跨轮总览（Card "Execution attempts"）。条与下面的重跑 pane 同属一个 tab 组：
        点条切 tab 靠 data-tab-target + closest('[data-tab-group]')，放到组外会命中外层组。 -->
   <div class="card">
-    <h3><span class="icon"></span>Rounds<span class="aside"><#if scope == "feature">this feature · </#if>${rounds?size} rerun round<#if rounds?size != 1>s</#if> · ${overview?size} round<#if overview?size != 1>s</#if> total</span></h3>
+    <h3><span class="icon"></span>Execution attempts<span class="aside"><#if scope == "feature">this feature · </#if>${rounds?size} rerun<#if rounds?size != 1>s</#if> · ${overview?size} attempt<#if overview?size != 1>s</#if> total</span></h3>
     <div class="rr-bars-head">
-      <span class="rr-scale">Bar length = scenarios in that round, scaled to the busiest round · R1 is the first run, not a rerun</span>
+      <span class="rr-scale">Bar length = scenarios in that attempt, scaled to the busiest attempt · R1 is the initial run, shown for comparison only; rerun details start at R2.</span>
       <span class="rr-legend"><i class="is-pass"></i>Passed<i class="is-fail"></i>Failed</span>
     </div>
     <div class="rr-bars">

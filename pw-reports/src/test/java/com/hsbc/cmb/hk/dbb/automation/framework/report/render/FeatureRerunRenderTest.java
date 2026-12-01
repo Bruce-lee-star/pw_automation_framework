@@ -56,7 +56,11 @@ class FeatureRerunRenderTest {
                 .contains("class=\"rr-axis-scale\"")
                 .doesNotContain("rr-bar-pct")
                 .doesNotContain("rr-bar-rate")
-                .contains("first run")
+                .contains("Execution attempts")
+                .contains("2 reruns · 3 attempts total")
+                .contains("Baseline")
+                .contains("rerun details start at R2.")
+                .doesNotContain("first run")
                 // 2. 轮次 tab：R2 / R3（首跑不是 rerun），点条同样能切到该轮
                 .contains("class=\"rr-page\"")
                 .contains("data-tab=\"rr-2\"")
@@ -79,7 +83,7 @@ class FeatureRerunRenderTest {
 
         // 横条 3 根、轮次 tab 2 个（R2/R3）、feature 表 2 张（每轮一张，只列 feature 行）
         assertThat(countOccurrences(html, "class=\"rr-bar-track\"")).isEqualTo(3);
-        // 横轴只有一根（跟着整张 Rounds 卡），刻度 0 / 中点 / 上限共 3 个
+        // 横轴只有一根（跟着整张 Execution attempts 卡），刻度 0 / 中点 / 上限共 3 个
         assertThat(countOccurrences(html, "class=\"rr-axis-scale\"")).isEqualTo(1);
         assertThat(countOccurrences(html, "<i style=\"left:")).isEqualTo(3);
         assertThat(countOccurrences(html, "data-tab=\"rr-")).isEqualTo(2 * 2);
