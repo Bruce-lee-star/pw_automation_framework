@@ -10,6 +10,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.report.render.AggregateBuilder;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.render.AttemptArtifactArchiver;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.render.CsvWriter;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.render.EmailReportRenderer;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.render.FeatureHtmlRenderer;
@@ -136,10 +137,18 @@ public final class LocalReportSink implements ReportSink {
             tasks.add(Executors.callable(() -> renderOutcomeSafe(o)));
         }
         //  每轮独立 per-case JSON + HTML（快照来自 attemptHistory[].outcome；旧 JSON 回退轻量快照）。
+        //  最后一轮没有「下一次重跑」来触发上一轮归档，这里先把它自己的证据从共享目录
+        //  复制进 attempt-<n>/，否则 R<n> 页引用的截图/录屏/页面源码全部 404。
         for (TestOutcome o : outcomes) {
             List<AttemptRecord> history = o.getAttemptHistory();
             if (history == null) {
                 continue;
+            }
+            AttemptRecord latest = null;
+            for (AttemptRecord r : history) {
+                if (r.getAttempt() >= 1 && (latest == null || r.getAttempt() > latest.getAttempt())) {
+                    latest = r;
+                }
             }
             for (AttemptRecord r : history) {
                 if (r.getAttempt() < 1) {
@@ -148,6 +157,9 @@ public final class LocalReportSink implements ReportSink {
                 TestOutcome snapshot = com.hsbc.cmb.hk.dbb.automation.framework.report.render.ReportView
                         .attemptOutcome(o, r);
                 int attempt = r.getAttempt();
+                if (r == latest) {
+                    AttemptArtifactArchiver.archive(dir(), snapshot, attempt);
+                }
                 tasks.add(Executors.callable(() -> renderAttemptSafe(snapshot, attempt)));
             }
         }

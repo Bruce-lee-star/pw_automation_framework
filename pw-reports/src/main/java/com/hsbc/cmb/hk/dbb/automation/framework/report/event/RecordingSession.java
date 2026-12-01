@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.event;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.cucumber.OutcomeIdFactory;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.render.AttemptArtifactArchiver;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.DownloadRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.FailureCause;
@@ -451,123 +452,10 @@ final class RecordingSession {
 
     /**
      * 把共用目录里的上一轮产物复制到 attempt 子目录，并改写快照里的引用路径。
-     *
-     * <p>截图文件名只有basename（模板以 screenshots/ 为基准），故保留其原始值，
-     * 由轮次页的 screenshotBase 指向 attempt 子目录；trace/video/pageSource/download
-     * 存的是运行根相对路径，这里直接改写到归档副本。</p>
+     * 归档规则与报告收尾阶段共用 {@link AttemptArtifactArchiver}，避免两条路径漂移。
      */
     private void archiveArtifacts(TestOutcome snapshot, int attempt) {
-        String id = snapshot.getOutcomeId() == null ? outcomeId : snapshot.getOutcomeId();
-        String relPrefix = id + "/attempt-" + attempt + "/";
-        Path caseDir = outputDir.resolve(id);
-        Path attemptDir = caseDir.resolve("attempt-" + attempt);
-        try {
-            java.nio.file.Files.createDirectories(attemptDir);
-            copyScreenshots(snapshot, caseDir.resolve("screenshots"),
-                    attemptDir.resolve("screenshots"));
-            String trace = copyArtifact(relPrefix, outputDir.resolve(snapshot.getTracePath() == null
-                    ? "" : snapshot.getTracePath()), attemptDir.resolve("trace.zip"));
-            if (trace != null) {
-                snapshot.setTracePath(trace);
-            }
-            copyNamedArtifacts(snapshot.getVideoPath(), outputDir, attemptDir.resolve("records"),
-                    relPrefix + "records/", path -> snapshot.setVideoPath(path));
-            String pageSource = copyArtifact(relPrefix,
-                    outputDir.resolve(snapshot.getPageSourcePath() == null
-                            ? "" : snapshot.getPageSourcePath()),
-                    attemptDir.resolve("page-source.html"));
-            if (pageSource != null) {
-                snapshot.setPageSourcePath(pageSource);
-            }
-            archiveDownloads(snapshot, relPrefix, attemptDir);
-        } catch (Throwable t) {
-            org.slf4j.LoggerFactory.getLogger(RecordingSession.class)
-                    .warn("archive attempt {} artifacts failed for {}", attempt, id, t);
-        }
-    }
-
-    /** 只复制快照实际引用的截图，避免把同名覆盖后的其它轮次文件混进归档目录。 */
-    private void copyScreenshots(TestOutcome snapshot, Path sourceDir, Path targetDir) {
-        List<String> names = new ArrayList<>();
-        collectScreenshots(snapshot.getTestSteps(), names);
-        for (String name : names) {
-            String safe = java.nio.file.Path.of(name).getFileName().toString();
-            Path source = sourceDir.resolve(safe);
-            if (java.nio.file.Files.isRegularFile(source)) {
-                copyFile(source, targetDir.resolve(safe));
-            }
-        }
-    }
-
-    private void collectScreenshots(List<TestStep> steps, List<String> out) {
-        if (steps == null) {
-            return;
-        }
-        for (TestStep step : steps) {
-            if (step == null) {
-                continue;
-            }
-            if (step.getScreenshot() != null && !step.getScreenshot().isBlank()) {
-                out.add(step.getScreenshot());
-            }
-            collectScreenshots(step.getChildren(), out);
-        }
-    }
-
-    /** 归档 trace / pageSource 这类目标文件名固定的产物。 */
-    private String copyArtifact(String relPrefix, Path source, Path target) {
-        if (source == null || !java.nio.file.Files.isRegularFile(source)) {
-            return null;
-        }
-        copyFile(source, target);
-        return relPrefix + target.getFileName();
-    }
-
-    /** 归档录屏这类文件名由采集方决定的产物。 */
-    private void copyNamedArtifacts(String relativePath, Path root, Path targetDir,
-                                    String relPrefix, java.util.function.Consumer<String> onCopied) {
-        if (relativePath == null || relativePath.isBlank()) {
-            return;
-        }
-        Path source = root.resolve(relativePath);
-        if (!java.nio.file.Files.isRegularFile(source)) {
-            return;
-        }
-        String name = source.getFileName().toString();
-        copyFile(source, targetDir.resolve(name));
-        onCopied.accept(relPrefix + name);
-    }
-
-    /** 归档下载文件，并让快照的 relativePath 指向归档副本（fileName 保持不变，便于页面展示）。 */
-    private void archiveDownloads(TestOutcome snapshot, String relPrefix, Path attemptDir) {
-        List<DownloadRecord> downloads = snapshot.getDownloads();
-        if (downloads == null || downloads.isEmpty()) {
-            return;
-        }
-        List<DownloadRecord> archived = new ArrayList<>();
-        for (DownloadRecord d : downloads) {
-            String name = d.fileName() == null ? "" : java.nio.file.Path.of(d.fileName()).getFileName().toString();
-            Path source = d.relativePath() == null ? null : outputDir.resolve(d.relativePath());
-            if (!name.isEmpty() && source != null && java.nio.file.Files.isRegularFile(source)) {
-                copyFile(source, attemptDir.resolve(name));
-            }
-            archived.add(new DownloadRecord(d.title(), d.fileName(),
-                    !name.isEmpty() && source != null && java.nio.file.Files.isRegularFile(source)
-                            ? relPrefix + name : d.relativePath(),
-                    d.timestamp()));
-        }
-        snapshot.setDownloads(archived);
-    }
-
-    private static void copyFile(Path source, Path target) {
-        try {
-            java.nio.file.Files.createDirectories(target.getParent());
-            java.nio.file.Files.copy(source, target,
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        } catch (Throwable t) {
-            org.slf4j.LoggerFactory.getLogger(RecordingSession.class)
-                    .warn("artifact copy {} -> {} failed", source, target, t);
-        }
+        AttemptArtifactArchiver.archive(outputDir, snapshot, attempt);
     }
 
     boolean isFinished() {
