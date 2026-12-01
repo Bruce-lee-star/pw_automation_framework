@@ -462,27 +462,6 @@ class AttemptBucketsTest {
                 .containsEntry("outcomeKey", "passed");
     }
 
-    @Test
-    @DisplayName("rerun 计数封顶 50：页面数字最多 50，明细轮次一条不少")
-    void rerunCountCapsAtFifty() {
-        assertThat(ReportView.RERUN_COUNT_CAP).isEqualTo(50);
-        assertThat(ReportView.rerunCount(0)).isZero();
-        assertThat(ReportView.rerunCount(7)).isEqualTo(7);
-        assertThat(ReportView.rerunCount(ReportView.RERUN_COUNT_CAP)).isEqualTo(50);
-        assertThat(ReportView.rerunCount(51)).isEqualTo(50);
-
-        // 61 轮 = R1 baseline + 60 rerun：计数封顶 50，但明细仍是 60 条
-        TestOutcome o = featuredOutcome("rerun-61", "Many", "Authentication", 61);
-        List<AttemptRecord> history = new ArrayList<>();
-        for (int i = 1; i <= 61; i++) {
-            history.add(rec(i, TestResult.FAILURE));
-        }
-        o.setAttemptHistory(history);
-        List<Map<String, Object>> rounds = ReportView.rerunRounds(List.of(o));
-        assertThat(rounds).hasSize(60);
-        assertThat(ReportView.rerunCount(rounds.size())).isEqualTo(50);
-    }
-
     @SuppressWarnings("unchecked")
     private static List<Map<String, Object>> cast(Object raw) {
         return (List<Map<String, Object>>) raw;

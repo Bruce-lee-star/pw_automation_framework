@@ -73,10 +73,8 @@ public final class FeatureHtmlRenderer {
                 List<Map<String, Object>> featureRerunRounds = ReportView.rerunRounds(featureList);
                 model.put("rerunRounds", featureRerunRounds);
                 model.put("attemptRounds", ReportView.rerunRounds(featureList, true));
-                //  与 index 同一口径：计数封顶、明细全保留（rerunCountTotal 供 tooltip 说明真实轮数）。
-                model.put("rerunCount", ReportView.rerunCount(featureRerunRounds.size()));
-                model.put("rerunCountTotal", featureRerunRounds.size());
-                model.put("rerunCountCapped", featureRerunRounds.size() > ReportView.RERUN_COUNT_CAP);
+                //  与 index 同一口径：rerun 次数按真实轮数显示，不封顶。
+                model.put("rerunCount", featureRerunRounds.size());
                 //  跨轮总览同样换成本 feature 口径，否则柱状图/汇总表会显示整个运行的数字。
                 List<Map<String, Object>> overview = ReportView.attemptBuckets(featureList);
                 model.put("rerunOverview", overview);

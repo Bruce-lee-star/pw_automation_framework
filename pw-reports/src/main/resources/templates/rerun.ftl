@@ -87,7 +87,7 @@
   <#-- 1. 跨轮总览（Card "Execution attempts"）。条与下面的重跑 pane 同属一个 tab 组：
        点条切 tab 靠 data-tab-target + closest('[data-tab-group]')，放到组外会命中外层组。 -->
   <div class="card">
-    <h3><span class="icon"></span>Execution attempts<span class="aside"<#if rerunCountCapped> title="${rerunCountTotal} reruns recorded · the counter stops at ${rerunCount}; every round is still listed below"</#if>><#if scope == "feature">this feature · </#if>${rerunCount} rerun<#if rerunCount != 1>s</#if> · ${overview?size} attempt<#if overview?size != 1>s</#if> total</span></h3>
+    <h3><span class="icon"></span>Execution attempts<span class="aside"><#if scope == "feature">this feature · </#if>${rerunCount} rerun<#if rerunCount != 1>s</#if> · ${overview?size} attempt<#if overview?size != 1>s</#if> total</span></h3>
     <div class="rr-bars-head">
       <span class="rr-scale">Bar length = scenarios in that attempt, scaled to the busiest attempt · R1 is the baseline; rerun count starts at R2.<#if overview?size gt 10> · Scroll inside the chart to see every round.</#if></span>
       <span class="rr-legend"><i class="is-pass"></i>Passed<i class="is-fail"></i>Failed</span>

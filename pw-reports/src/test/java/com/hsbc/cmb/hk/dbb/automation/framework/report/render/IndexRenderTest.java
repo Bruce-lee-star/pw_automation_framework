@@ -221,10 +221,8 @@ class IndexRenderTest {
 
         // R1…R100 每轮一根横条；R1 Baseline + R2…R100 一轮一个 tab + pane
         assertThat(countOccurrences(html, "class=\"rr-bar-track\"")).isEqualTo(100);
-        // 计数封顶 50：页面上的 rerun 数字不再随轮次线性上涨，但明细（条/tab/pane）全量保留
-        assertThat(html)
-                .contains("50 reruns · 100 attempts total")
-                .contains("title=\"99 rerun rounds\"");
+        // rerun 次数按真实轮数显示（R1 baseline 不计入），100 轮 = 99 reruns，不做封顶
+        assertThat(html).contains("99 reruns · 100 attempts total");
         // 横轴只画一根，不随轮次重复
         assertThat(countOccurrences(html, "class=\"rr-axis-scale\"")).isEqualTo(1);
         assertThat(countOccurrences(html, "data-tab=\"rr-")).isEqualTo(100 * 2);

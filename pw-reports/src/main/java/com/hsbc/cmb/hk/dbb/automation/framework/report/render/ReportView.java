@@ -38,15 +38,6 @@ public final class ReportView {
     }
 
     /**
-     * 页面上的 rerun 计数上限。
-     *
-     * <p>用户口径（2026-12-01）：轮次极多时数字本身没有信息量，超过 50 一律显示 50；
-     * <b>明细不截断</b>——横条、轮次 Tab、pane 仍然 R1…Rn 全量渲染，只有计数封顶。
-     * 「实际重跑了多少次」仍可从上方条数与 attempts total 读到，页头数字不会失控。</p>
-     */
-    public static final int RERUN_COUNT_CAP = 50;
-
-    /**
      * per-feature 的 Attempts 列只显示「当前轮前后各 5 轮」。
      *
      * <p>一条用例重跑几十轮时，全量 chip 会把表格行撑爆且看不出当前轮在哪；窗口里当前轮
@@ -54,11 +45,6 @@ public final class ReportView {
      * 合计最多 {@code 2 * ATTEMPT_WINDOW_RADIUS + 1} 个 chip。</p>
      */
     public static final int ATTEMPT_WINDOW_RADIUS = 5;
-
-    /** 展示用 rerun 计数：真实轮数超过 {@link #RERUN_COUNT_CAP} 时按上限显示。 */
-    public static int rerunCount(int actual) {
-        return Math.min(Math.max(0, actual), RERUN_COUNT_CAP);
-    }
 
     /** 结果键：{@code SUCCESS} 归一为模板约定的 {@code PASS}；null 视为 UNDEFINED。 */
     public static String key(TestResult r) {
