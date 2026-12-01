@@ -81,27 +81,23 @@
 </#macro>
 
 
-<#macro panel rounds overview ticks scope="all">
+<#macro panel rounds overview ticks scope attempts rerunCount>
 <div class="rr-page" data-tab-group>
 
   <#-- 1. 跨轮总览（Card "Execution attempts"）。条与下面的重跑 pane 同属一个 tab 组：
        点条切 tab 靠 data-tab-target + closest('[data-tab-group]')，放到组外会命中外层组。 -->
   <div class="card">
-    <h3><span class="icon"></span>Execution attempts<span class="aside"><#if scope == "feature">this feature · </#if>${rounds?size} rerun<#if rounds?size != 1>s</#if> · ${overview?size} attempt<#if overview?size != 1>s</#if> total</span></h3>
+    <h3><span class="icon"></span>Execution attempts<span class="aside"><#if scope == "feature">this feature · </#if>${rerunCount} rerun<#if rerunCount != 1>s</#if> · ${overview?size} attempt<#if overview?size != 1>s</#if> total</span></h3>
     <div class="rr-bars-head">
-      <span class="rr-scale">Bar length = scenarios in that attempt, scaled to the busiest attempt · R1 is the initial run, shown for comparison only; rerun details start at R2.</span>
+      <span class="rr-scale">Bar length = scenarios in that attempt, scaled to the busiest attempt · R1 is the baseline; rerun count starts at R2.</span>
       <span class="rr-legend"><i class="is-pass"></i>Passed<i class="is-fail"></i>Failed</span>
     </div>
     <div class="rr-bars">
       <#list overview as o>
-        <#if o.first>
-          <#-- 首跑不是 rerun，没有对应 tab，整行只读。 -->
-          <div class="rr-bar is-first"><@rrBarBody o/></div>
-        <#else>
-          <#-- 点条 = 切到该轮 tab；href 指向 pane 的 id，脚本被拦时退回锚点。 -->
-          <a class="rr-bar" href="#rr-round-${o.attempt}" data-tab-target="rr-${o.attempt}"
-             title="Round ${o.attempt} · ${o.total} case(s) · ${o.pass} passed · ${o.fail} failed · ${o.ratePct}% pass · ${o.failRatePct}% fail · ${o.windowText?html}"><@rrBarBody o/></a>
-        </#if>
+        <#-- 每根条都可点：R1 虽不计入 rerun，但也有 Baseline Tab 可看该轮 case 成败。
+             href 指向 pane 的 id，脚本被拦时退回锚点。 -->
+        <a class="rr-bar<#if o.first> is-first</#if>" href="#rr-round-${o.attempt}" data-tab-target="rr-${o.attempt}"
+           title="<#if o.first>Baseline · </#if>Round ${o.attempt} · ${o.total} case(s) · ${o.pass} passed · ${o.fail} failed · ${o.ratePct}% pass · ${o.failRatePct}% fail · ${o.windowText?html}"><@rrBarBody o/></a>
       </#list>
     </div>
     <#if ticks?has_content>
@@ -117,17 +113,18 @@
     </#if>
   </div>
 
-  <#-- 2. 轮次 tab（R2…Rn） -->
-  <div class="tab-bar rr-round-bar" role="tablist" aria-label="Rerun round detail">
-    <#list rounds as r>
-      <button type="button" class="tab-btn<#if r?is_first> is-active</#if>" role="tab"
+  <#-- 2. 执行轮次 tab（R1 Baseline + R2…Rn rerun）：R1 可看首跑 case 成败，
+       但 rerun 计数仍只算 R2+。 -->
+  <div class="tab-bar rr-round-bar" role="tablist" aria-label="Execution attempt detail">
+    <#list attempts as r>
+      <button type="button" class="tab-btn<#if r?is_first> is-active</#if><#if r.first> is-baseline</#if>" role="tab"
               data-tab="rr-${r.round}"<#if r?is_first> aria-selected="true"<#else> aria-selected="false"</#if>
-              title="Round ${r.round} · ${r.caseCount} case(s) · ${r.passPct}% pass">${r.label}</button>
+              title="<#if r.first>Baseline · </#if>Round ${r.round} · ${r.caseCount} case(s) · ${r.passPct}% pass">${r.label}<#if r.first><span class="rr-baseline-tag">Baseline</span></#if></button>
     </#list>
   </div>
 
   <#-- 3 + 4. 轮内：KPI 卡 + Feature overview（直接复用 Overview 那张表） -->
-  <#list rounds as r>
+  <#list attempts as r>
     <div class="tab-pane<#if r?is_first> is-active</#if>" data-tab="rr-${r.round}"
          id="rr-round-${r.round}" role="tabpanel">
       <@rrRoundKpis r/>

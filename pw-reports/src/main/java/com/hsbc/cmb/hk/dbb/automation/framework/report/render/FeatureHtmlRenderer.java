@@ -70,7 +70,10 @@ public final class FeatureHtmlRenderer {
                 //  Rerun 明细必须按本 feature 重新聚合：indexModel 里继承来的是「整个运行」的轮次，
                 //  若不覆盖，任意 feature 页都会列出其它 feature 的重跑 case（2026-11-28 用户要求：
                 //  feature 页只看本 feature 在当前轮重跑了哪些 case、成功/失败）。
-                model.put("rerunRounds", ReportView.rerunRounds(featureList));
+                List<Map<String, Object>> featureRerunRounds = ReportView.rerunRounds(featureList);
+                model.put("rerunRounds", featureRerunRounds);
+                model.put("attemptRounds", ReportView.rerunRounds(featureList, true));
+                model.put("rerunCount", featureRerunRounds.size());
                 //  跨轮总览同样换成本 feature 口径，否则柱状图/汇总表会显示整个运行的数字。
                 List<Map<String, Object>> overview = ReportView.attemptBuckets(featureList);
                 model.put("rerunOverview", overview);

@@ -164,7 +164,15 @@ public final class AggregateBuilder {
         model.put("durationBuckets", ReportView.durationBuckets(outcomes));
         //  Rerun 明细（2026-11-28 用户要求）：只含 attempt>=2 的轮次，按「轮次 → feature → case」
         //  聚合，供页面级 Rerun tab（rerun.ftl）逐轮展示；无重跑时为空列表，模板据此不渲染 tab。
-        model.put("rerunRounds", includeRerunRounds ? ReportView.rerunRounds(outcomes) : List.of());
+        List<Map<String, Object>> rerunRounds =
+                includeRerunRounds ? ReportView.rerunRounds(outcomes) : List.of();
+        model.put("rerunRounds", rerunRounds);
+        //  2026-12-01：R1 首跑只作 baseline，不计入 rerun 数量，但要能看该轮 case 成败。
+        //  attemptRounds = R1 + 所有 rerun，专供 Rerun 面板内的「执行轮次」Tab；
+        //  rerunCount 始终按 R2+ 算，页面级 Rerun 徽标与卡片副标题都用它。
+        model.put("attemptRounds", includeRerunRounds
+                ? ReportView.rerunRounds(outcomes, true) : List.of());
+        model.put("rerunCount", rerunRounds.size());
         //  跨轮总览（2026-11-29 用户要求"增加总览每轮柱状图"）：含首跑 R1，用于堆叠柱状图与
         //  「每轮开始/结束/通过数/失败数/成功率/失败率」汇总表；与 rerunRounds 同源同口径。
         List<Map<String, Object>> rerunOverview =

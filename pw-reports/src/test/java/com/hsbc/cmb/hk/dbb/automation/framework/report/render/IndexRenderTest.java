@@ -88,7 +88,7 @@ class IndexRenderTest {
                 .contains("Execution attempts")
                 .contains("attempts total")
                 .contains("Baseline")
-                .contains("rerun details start at R2.")
+                .contains("rerun count starts at R2.")
                 .doesNotContain("first run")
                 // 时间与通过率写在条行内（用户口径），不再另开一张每轮汇总表；
                 // 通过率/失败率按邮件报告口径写在条下方（不再压在条上），
@@ -108,11 +108,13 @@ class IndexRenderTest {
                 .contains("class=\"rr-bar-dur\"")
                 .contains("class=\"rr-bar-window\"")
                 .doesNotContain("tbl rr-sum")
-                // 2. 轮次 tab：R2 一个 tab（首跑不属于 rerun）；点条也能切到该轮
+                // 2. 执行轮次 tab：R1 Baseline + R2 rerun；点条也能切到该轮
                 .contains("class=\"rr-page\"")
+                .contains("data-tab=\"rr-1\"")
+                .contains("class=\"rr-baseline-tag\">Baseline</span>")
                 .contains("data-tab=\"rr-2\"")
                 .contains("data-tab-target=\"rr-2\"")
-                .doesNotContain("data-tab-target=\"rr-1\"")
+                .contains("data-tab-target=\"rr-1\"")
                 .contains("title=\"Round 2 · ")
                 // 3. 轮内与 Overview 同源：KPI 卡用 .kpis/.kpi，feature 列表复用 Overview 的 .tbl
                 .contains("class=\"kpis rr-kpis\"")
@@ -148,9 +150,9 @@ class IndexRenderTest {
         //  只出现一次，不能随 rerun 轮次重复（旧版每轮复制一份整页）。
         assertThat(countOccurrences(html, "class=\"kpis\"")).isEqualTo(1);
         assertThat(countOccurrences(html, "class=\"env-band\"")).isEqualTo(1);
-        //  Feature overview 表：Overview 一张 + 第 2 轮 pane 一张，各带自己的筛选行
-        assertThat(countOccurrences(html, "class=\"tbl fo-tbl\"")).isEqualTo(2);
-        assertThat(countOccurrences(html, "class=\"filter-row\"")).isEqualTo(2);
+        //  Feature overview 表：Overview 一张 + R1 Baseline pane 一张 + 第 2 轮 pane 一张
+        assertThat(countOccurrences(html, "class=\"tbl fo-tbl\"")).isEqualTo(3);
+        assertThat(countOccurrences(html, "class=\"filter-row\"")).isEqualTo(3);
         assertThat(html)
                 .doesNotContain("in this rerun round")
                 .doesNotContain("class=\"rerun-dashboard\"");
@@ -195,12 +197,13 @@ class IndexRenderTest {
         assertThat(group).isGreaterThan(-1);
         assertThat(bar).isGreaterThan(group);
         assertThat(bar).isLessThan(pane);
-        //  首跑没有 tab，不能挂 target（否则点了也切不到任何 pane）
-        assertThat(html).doesNotContain("data-tab-target=\"rr-1\"");
+        //  首跑也有 Baseline Tab，柱状条可以切到对应 pane
+        assertThat(html).contains("data-tab-target=\"rr-1\"")
+                .contains("id=\"rr-round-1\"");
     }
 
     @Test
-    @DisplayName("100 轮 rerun：100 根横条 + 99 个轮次 tab（R2…R100），一轮一张 Feature overview")
+    @DisplayName("100 轮执行：100 根横条 + 100 个轮次 tab（R1 Baseline + R2…R100），一轮一张 Feature overview")
     void manyRerunRoundsStayReadable() throws Exception {
         TestOutcome o = OutcomeFixtures.full();
         o.setAttempt(100);
@@ -216,15 +219,15 @@ class IndexRenderTest {
 
         String html = AggregateBuilder.renderIndexToString(List.of(o));
 
-        // R1…R100 每轮一根横条；R2…R100 一轮一个 tab + pane（首跑不属于 rerun）
+        // R1…R100 每轮一根横条；R1 Baseline + R2…R100 一轮一个 tab + pane
         assertThat(countOccurrences(html, "class=\"rr-bar-track\"")).isEqualTo(100);
         // 横轴只画一根，不随轮次重复
         assertThat(countOccurrences(html, "class=\"rr-axis-scale\"")).isEqualTo(1);
-        assertThat(countOccurrences(html, "data-tab=\"rr-")).isEqualTo(99 * 2);
-        // 每轮一张 Feature overview（99 张）+ Overview 自己那张 = 100 张，
+        assertThat(countOccurrences(html, "data-tab=\"rr-")).isEqualTo(100 * 2);
+        // 每轮一张 Feature overview（100 张）+ Overview 自己那张 = 101 张，
         // 每张带一份表头筛选（id 以轮次为前缀，互不冲突）
-        assertThat(countOccurrences(html, "class=\"tbl fo-tbl\"")).isEqualTo(100);
-        assertThat(countOccurrences(html, "class=\"filter-row\"")).isEqualTo(100);
+        assertThat(countOccurrences(html, "class=\"tbl fo-tbl\"")).isEqualTo(101);
+        assertThat(countOccurrences(html, "class=\"filter-row\"")).isEqualTo(101);
         assertThat(html)
                 .contains("id=\"rr-round-100\"")
                 .contains(">R100<")

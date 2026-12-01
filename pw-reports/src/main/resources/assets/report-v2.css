@@ -749,6 +749,11 @@ a.rr-bar:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
 .rr-tag { display:inline-block; padding:1px 6px; border-radius:4px;
           background:#f1f5f9; color:var(--text-2); font-size:10px; font-weight:600;
           white-space:nowrap; }
+/* Baseline Tab 上的同款小标签：与柱状图的 first-run 标记视觉一致。 */
+.rr-baseline-tag { display:inline-block; padding:1px 5px; border-radius:4px;
+                   background:#f1f5f9; color:var(--text-2); font-size:10px; font-weight:600;
+                   white-space:nowrap; }
+.rr-page > .tab-bar > .tab-btn.is-baseline { color:var(--text-2); }
 
 /* 窄屏逐级收起：先丢起止时刻（tooltip 仍有），再丢耗时与 first run 标记，条本身始终保留。
    列宽同步收缩 —— 隐藏的列若还留在 --rr-cols 里，1fr 的条就拿不到腾出来的空间。

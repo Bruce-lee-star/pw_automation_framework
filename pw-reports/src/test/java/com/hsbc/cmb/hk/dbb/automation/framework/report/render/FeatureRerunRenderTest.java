@@ -59,14 +59,16 @@ class FeatureRerunRenderTest {
                 .contains("Execution attempts")
                 .contains("2 reruns · 3 attempts total")
                 .contains("Baseline")
-                .contains("rerun details start at R2.")
+                .contains("rerun count starts at R2.")
                 .doesNotContain("first run")
-                // 2. 轮次 tab：R2 / R3（首跑不是 rerun），点条同样能切到该轮
+                // 2. 执行轮次 tab：R1 Baseline + R2 / R3 rerun，点条同样能切到该轮
                 .contains("class=\"rr-page\"")
+                .contains("data-tab=\"rr-1\"")
+                .contains("class=\"rr-baseline-tag\">Baseline</span>")
                 .contains("data-tab=\"rr-2\"")
                 .contains("data-tab=\"rr-3\"")
                 .contains("data-tab-target=\"rr-3\"")
-                .doesNotContain("data-tab-target=\"rr-1\"")
+                .contains("data-tab-target=\"rr-1\"")
                 // 3. 轮内与 Overview 同源：KPI 卡 + Feature overview 表（与 index 同一宏，只列 feature 行）
                 .contains("class=\"kpis rr-kpis\"")
                 .contains("class=\"tbl fo-tbl\"")
@@ -81,17 +83,18 @@ class FeatureRerunRenderTest {
         // feature 名只出现在轮内 feature 行（case 行不再重复 feature 名）
         assertThat(html).doesNotContain("rr-case-feature");
 
-        // 横条 3 根、轮次 tab 2 个（R2/R3）、feature 表 2 张（每轮一张，只列 feature 行）
+        // 横条 3 根、执行轮次 tab 3 个（R1 Baseline / R2 / R3）、feature 表 3 张
         assertThat(countOccurrences(html, "class=\"rr-bar-track\"")).isEqualTo(3);
         // 横轴只有一根（跟着整张 Execution attempts 卡），刻度 0 / 中点 / 上限共 3 个
         assertThat(countOccurrences(html, "class=\"rr-axis-scale\"")).isEqualTo(1);
         assertThat(countOccurrences(html, "<i style=\"left:")).isEqualTo(3);
-        assertThat(countOccurrences(html, "data-tab=\"rr-")).isEqualTo(2 * 2);
-        //  每轮一张 Feature overview：表体随该轮的 feature 前缀各自独立（r2-fo-body / r3-fo-body）
-        assertThat(countOccurrences(html, "class=\"tbl fo-tbl\"")).isEqualTo(2);
-        //  2 张 Feature overview 各一份筛选行 + Overview 的 Scenarios 表自己那份 = 3
-        assertThat(countOccurrences(html, "class=\"filter-row\"")).isEqualTo(3);
+        assertThat(countOccurrences(html, "data-tab=\"rr-")).isEqualTo(3 * 2);
+        //  每轮一张 Feature overview：R1 Baseline 也能看该轮 case 成败
+        assertThat(countOccurrences(html, "class=\"tbl fo-tbl\"")).isEqualTo(3);
+        //  3 张 Feature overview 各一份筛选行 + Overview 的 Scenarios 表自己那份 = 4
+        assertThat(countOccurrences(html, "class=\"filter-row\"")).isEqualTo(4);
         assertThat(html)
+                .contains("id=\"r1-fo-body\"")
                 .contains("id=\"r2-fo-body\"")
                 .contains("id=\"r3-fo-body\"")
                 //  旧的可展开 case 行（rr-cases / rr-expand / 时间线 chip）已彻底移除

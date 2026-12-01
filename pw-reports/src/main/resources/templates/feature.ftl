@@ -243,7 +243,7 @@
 
   <#if rerunRounds?has_content>
     <div class="tab-pane" data-tab="rerun">
-      <@rerun.panel rerunRounds rerunOverview rerunAxisTicks "feature"/>
+      <@rerun.panel rerunRounds rerunOverview rerunAxisTicks "feature" attemptRounds rerunCount/>
     </div>
   </#if>
 </div>

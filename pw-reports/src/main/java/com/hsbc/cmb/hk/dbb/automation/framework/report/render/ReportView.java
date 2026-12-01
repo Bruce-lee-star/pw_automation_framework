@@ -386,7 +386,16 @@ public final class ReportView {
      * 避免两处各算一套。</p>
      */
     public static List<Map<String, Object>> rerunRounds(List<TestOutcome> outcomes) {
+        return rerunRounds(outcomes, false);
+    }
+
+    /**
+     * @param includeBaseline true 时把 R1 首跑也纳入轮次明细，供 Baseline Tab 查看每轮 case 成败；
+     *                        为 false 时维持 rerun 口径（只含 R2+）。
+     */
+    public static List<Map<String, Object>> rerunRounds(List<TestOutcome> outcomes, boolean includeBaseline) {
         List<TestOutcome> list = outcomes == null ? List.of() : outcomes;
+        int firstRound = includeBaseline ? 1 : 2;
         Map<Integer, Map<String, Map<String, Object>>> byRound = new TreeMap<>();
         for (TestOutcome o : list) {
             if (o == null) {
@@ -395,14 +404,14 @@ public final class ReportView {
             List<AttemptRecord> history = o.getAttemptHistory();
             if (history != null && !history.isEmpty()) {
                 for (AttemptRecord r : history) {
-                    if (r.getAttempt() < 2) {
+                    if (r.getAttempt() < firstRound) {
                         continue;
                     }
                     addRerunCase(byRound, r.getAttempt(), o, r.getResult(), r.getDuration());
                 }
             } else {
                 int attempts = Math.max(1, o.getAttempt());
-                for (int round = 2; round <= attempts; round++) {
+                for (int round = firstRound; round <= attempts; round++) {
                     boolean last = round == attempts;
                     String result = last && o.getResult() != null ? o.getResult().name() : "FAILURE";
                     addRerunCase(byRound, round, o, result, last ? o.getDuration() : 0L);
@@ -455,6 +464,8 @@ public final class ReportView {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("round", e.getKey());
             m.put("label", "R" + e.getKey());
+            m.put("first", e.getKey() == 1);
+            m.put("isRerun", e.getKey() > 1);
             m.put("features", features);
             m.put("featureCount", features.size());
             m.put("caseCount", pass + fail);
