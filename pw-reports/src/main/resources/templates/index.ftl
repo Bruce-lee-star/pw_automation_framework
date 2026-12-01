@@ -80,7 +80,7 @@
   <#if rerunRounds?has_content>
     <div class="tab-bar" role="tablist" aria-label="Report sections">
       <button type="button" class="tab-btn is-active" role="tab" data-tab="stats" aria-selected="true">Overview</button>
-      <button type="button" class="tab-btn" role="tab" data-tab="rerun" aria-selected="false">Rerun<span class="tab-count">${rerunRounds?size}</span></button>
+      <button type="button" class="tab-btn" role="tab" data-tab="rerun" aria-selected="false">Rerun<span class="tab-count"<#if rerunCountCapped> title="${rerunCountTotal} rerun rounds"</#if>>${rerunCount}</span></button>
     </div>
   </#if>
 

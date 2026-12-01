@@ -76,7 +76,7 @@
   <#if rerunRounds?has_content>
     <div class="tab-bar" role="tablist" aria-label="Report sections">
       <button type="button" class="tab-btn is-active" role="tab" data-tab="stats" aria-selected="true">Overview</button>
-      <button type="button" class="tab-btn" role="tab" data-tab="rerun" aria-selected="false">Rerun<span class="tab-count">${rerunRounds?size}</span></button>
+      <button type="button" class="tab-btn" role="tab" data-tab="rerun" aria-selected="false">Rerun<span class="tab-count"<#if rerunCountCapped> title="${rerunCountTotal} rerun rounds"</#if>>${rerunCount}</span></button>
     </div>
   </#if>
   <div class="tab-pane is-active" data-tab="stats">
@@ -229,7 +229,11 @@
                点击整行毫无反应（2026-10-23 用户反馈）。锚点不依赖 JS、可键盘聚焦。 -->
           <td class="link-cell"><a class="row-link" href="${s.link}"><span class="link">${s.name?html}</span><span class="link-arrow">→</span><#if s.isOutline> <span class="sub">(${s.exampleCount} examples)</span></#if></a></td>
           <#if showAttempts>
-            <td class="att-cell"><span class="att-track"><#list s.attempts as a><span class="att-chip<#if a.pass> is-pass<#else> is-fail</#if><#if a.current> is-current</#if>" title="${a.label}: ${a.resultKey}">${a.round}</span><#if a?has_next><i class="att-link" aria-hidden="true"></i></#if></#list></span></td>
+            <#-- 只画「当前轮前后各 5 轮」：轮次很多时全量 chip 会把行撑爆且看不出当前轮在哪。
+                 被省掉的区间用虚线省略 chip 标注（R1–R3），总轮次仍在 data-attempts 与 tooltip 里。
+                 窗口化时两侧加箭头：在同一个 ±5 窗口上前后翻页（全量历史压缩在 data-att-history），
+                 与 Rerun 页轮次 tab 的箭头是同一套手感；筛选只看 data-attempts，翻页不改变筛选结果。 -->
+            <td class="att-cell"><span class="att-track"<#if s.attemptWindowed> data-att-track data-att-history="${s.attemptsCode}" data-att-anchor="${s.attemptAnchor?c}" data-att-radius="${s.attemptWindowRadius?c}" data-att-total="${s.attemptCount?c}"</#if>><#if s.attemptWindowed><button type="button" class="att-nav is-prev" data-att-step="-1" aria-label="Earlier attempts" title="Earlier attempts"<#if s.attemptsOmittedBefore == 0> disabled</#if>>‹</button></#if><span class="att-chips"<#if s.attemptWindowed> data-att-chips</#if>><#if s.attemptsOmittedBefore gt 0><span class="att-chip is-gap" title="${s.attemptsOmittedBeforeLabel} omitted · ${s.attemptCount} attempts total">…</span><i class="att-link" aria-hidden="true"></i></#if><#list s.attempts as a><span class="att-chip<#if a.pass> is-pass<#else> is-fail</#if><#if a.current> is-current</#if>" title="${a.label}: ${a.resultKey}">${a.round}</span><#if a?has_next><i class="att-link" aria-hidden="true"></i></#if></#list><#if s.attemptsOmittedAfter gt 0><i class="att-link" aria-hidden="true"></i><span class="att-chip is-gap" title="${s.attemptsOmittedAfterLabel} omitted · ${s.attemptCount} attempts total">…</span></#if></span><#if s.attemptWindowed><button type="button" class="att-nav is-next" data-att-step="1" aria-label="Later attempts" title="Later attempts"<#if s.attemptsOmittedAfter == 0> disabled</#if>>›</button></#if></span></td>
           </#if>
           <td><#if s.auto><span class="badge b-auto">automated</span><#else><span class="badge b-manual">manual</span></#if></td>
           <td class="num-cell sub"><#if s.durationSec?has_content>${s.durationSec}s<#else>—</#if></td>
@@ -316,6 +320,87 @@
         });
         rows.forEach(function (row) { body.appendChild(row); });
         th.innerHTML = 'Duration ' + (asc ? '&#8593;' : '&#8595;');
+    });
+})();
+/* Attempts 时间线翻页：服务端只画当前轮 ±5 轮，两侧箭头在同一个窗口上前后移动。
+   全量历史压缩在 [data-att-history]（"1:F|2:P"），所以翻页不需要重新请求、也不把
+   几十个 chip 全塞进行里。筛选（Result / Scenario / Attempts / Type）读的是
+   data-attempts = 真实总轮次，翻页不会改变筛选口径，被筛掉的行也不会被画出来。 */
+(function () {
+    function parseHistory(raw) {
+        if (!raw) { return []; }
+        return raw.split('|').map(function (pair) {
+            var parts = pair.split(':');
+            return { round: Number(parts[0]), pass: parts[1] === 'P' };
+        });
+    }
+    function node(tag, cls, text) {
+        var el = document.createElement(tag);
+        if (cls) { el.className = cls; }
+        if (text !== undefined) { el.textContent = text; }
+        return el;
+    }
+    function separator() {
+        var el = node('i', 'att-link');
+        el.setAttribute('aria-hidden', 'true');
+        return el;
+    }
+    function gapChip(from, to, total) {
+        var label = from === to ? 'R' + from : 'R' + from + '–R' + to;
+        var el = node('span', 'att-chip is-gap', '…');
+        el.title = label + ' omitted · ' + total + ' attempts total';
+        return el;
+    }
+    function render(track) {
+        var box = track.querySelector('[data-att-chips]');
+        if (!box) { return; }
+        var history = track.attHistory;
+        var radius = Number(track.getAttribute('data-att-radius')) || 5;
+        var total = Number(track.getAttribute('data-att-total')) || history.length;
+        var from = track.attCenter - radius;
+        var to = track.attCenter + radius;
+        var visible = history.filter(function (h) { return h.round >= from && h.round <= to; });
+        var before = history.filter(function (h) { return h.round < from; });
+        var after = history.filter(function (h) { return h.round > to; });
+        while (box.firstChild) { box.removeChild(box.firstChild); }
+        if (before.length) {
+            box.appendChild(gapChip(before[0].round, before[before.length - 1].round, total));
+            box.appendChild(separator());
+        }
+        visible.forEach(function (h, i) {
+            // 描边只认「真正查看的这一轮」，翻页后不跟着窗口中心跑，否则会被读成本轮结果。
+            var chip = node('span', 'att-chip ' + (h.pass ? 'is-pass' : 'is-fail')
+                    + (h.round === track.attCurrent ? ' is-current' : ''), h.round);
+            chip.title = 'R' + h.round + ': ' + (h.pass ? 'PASS' : 'FAILURE');
+            box.appendChild(chip);
+            if (i < visible.length - 1) { box.appendChild(separator()); }
+        });
+        if (after.length) {
+            box.appendChild(separator());
+            box.appendChild(gapChip(after[0].round, after[after.length - 1].round, total));
+        }
+        var prev = track.querySelector('.att-nav.is-prev');
+        var next = track.querySelector('.att-nav.is-next');
+        if (prev) { prev.disabled = before.length === 0; }
+        if (next) { next.disabled = after.length === 0; }
+    }
+    [].slice.call(document.querySelectorAll('[data-att-track]')).forEach(function (track) {
+        track.attHistory = parseHistory(track.getAttribute('data-att-history'));
+        track.attCurrent = Number(track.getAttribute('data-att-anchor')) || 0;
+        track.attCenter = track.attCurrent;
+        if (!track.attHistory.length) { return; }
+        var radius = Number(track.getAttribute('data-att-radius')) || 5;
+        var first = track.attHistory[0].round;
+        var last = track.attHistory[track.attHistory.length - 1].round;
+        [].slice.call(track.querySelectorAll('.att-nav')).forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                var step = Number(btn.getAttribute('data-att-step')) || 1;
+                // 只有窗口中心跟着箭头走，停在历史首/末轮，避免翻出空窗口。
+                track.attCenter = Math.min(Math.max(track.attCenter + step * radius, first), last);
+                render(track);
+            });
+        });
+        render(track);
     });
 })();
 </script>

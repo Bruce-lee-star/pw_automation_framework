@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -207,6 +208,40 @@ class FeatureRerunRenderTest {
                 .doesNotContain("rr-feat")
                 .doesNotContain("rerun-card")
                 .doesNotContain("b-rerun");
+    }
+
+    @Test
+    @DisplayName("Attempts 长过 ±5 才出箭头：只画窗口内 chip，翻页数据压缩在 data-att-history")
+    void attemptsTimelinePagesWithArrows(@TempDir Path dir) throws Exception {
+        TestOutcome o = rerunOutcome();
+        List<AttemptRecord> history = new ArrayList<>();
+        for (int i = 1; i <= 20; i++) {
+            history.add(attempt(o, i, "10:00:00", "10:01:00",
+                    i < 20 ? TestResult.FAILURE : TestResult.SUCCESS));
+        }
+        o.setAttempt(20);
+        o.setAttemptHistory(history);
+
+        List<Path> files = FeatureHtmlRenderer.writeFeatures(dir, List.of(o));
+        String html = Files.readString(files.get(0), StandardCharsets.UTF_8);
+
+        assertThat(html)
+                .contains("data-att-track")
+                .contains("data-att-anchor=\"20\"")
+                .contains("data-att-radius=\"5\"")
+                .contains("data-att-total=\"20\"")
+                // 全量历史都在，箭头翻页不依赖服务端；筛选仍读 data-attempts = 20
+                .contains("data-att-history=\"1:F|2:F|")
+                .contains("data-attempts=\"20\"")
+                .contains("class=\"att-nav is-prev\"")
+                .contains("class=\"att-nav is-next\"")
+                .contains("R1–R14 omitted · 20 attempts total");
+        // 窗口内只有 R15…R20 六个 chip + 一个省略 chip，前 14 轮不逐个画
+        // （带上类名后的空格，避免把 .att-chips 容器也算进来）
+        assertThat(countOccurrences(html, "class=\"att-chip ")).isEqualTo(7);
+        // 筛选档位取真实总轮次，不能被窗口里的 6 个 chip 带偏
+        assertThat(html).contains("<option value=\"20\">20 attempts</option>")
+                .doesNotContain("<option value=\"6\">");
     }
 
     private static int countOccurrences(String haystack, String needle) {

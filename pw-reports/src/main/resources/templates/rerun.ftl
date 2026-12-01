@@ -87,40 +87,52 @@
   <#-- 1. 跨轮总览（Card "Execution attempts"）。条与下面的重跑 pane 同属一个 tab 组：
        点条切 tab 靠 data-tab-target + closest('[data-tab-group]')，放到组外会命中外层组。 -->
   <div class="card">
-    <h3><span class="icon"></span>Execution attempts<span class="aside"><#if scope == "feature">this feature · </#if>${rerunCount} rerun<#if rerunCount != 1>s</#if> · ${overview?size} attempt<#if overview?size != 1>s</#if> total</span></h3>
+    <h3><span class="icon"></span>Execution attempts<span class="aside"<#if rerunCountCapped> title="${rerunCountTotal} reruns recorded · the counter stops at ${rerunCount}; every round is still listed below"</#if>><#if scope == "feature">this feature · </#if>${rerunCount} rerun<#if rerunCount != 1>s</#if> · ${overview?size} attempt<#if overview?size != 1>s</#if> total</span></h3>
     <div class="rr-bars-head">
-      <span class="rr-scale">Bar length = scenarios in that attempt, scaled to the busiest attempt · R1 is the baseline; rerun count starts at R2.</span>
+      <span class="rr-scale">Bar length = scenarios in that attempt, scaled to the busiest attempt · R1 is the baseline; rerun count starts at R2.<#if overview?size gt 10> · Scroll inside the chart to see every round.</#if></span>
       <span class="rr-legend"><i class="is-pass"></i>Passed<i class="is-fail"></i>Failed</span>
     </div>
-    <div class="rr-bars">
-      <#list overview as o>
-        <#-- 每根条都可点：R1 虽不计入 rerun，但也有 Baseline Tab 可看该轮 case 成败。
-             href 指向 pane 的 id，脚本被拦时退回锚点。 -->
-        <a class="rr-bar<#if o.first> is-first</#if>" href="#rr-round-${o.attempt}" data-tab-target="rr-${o.attempt}"
-           title="<#if o.first>Baseline · </#if>Round ${o.attempt} · ${o.total} case(s) · ${o.pass} passed · ${o.fail} failed · ${o.ratePct}% pass · ${o.failRatePct}% fail · ${o.windowText?html}"><@rrBarBody o/></a>
-      </#list>
-    </div>
-    <#if ticks?has_content>
-      <#-- 横轴：刻度是 case 数，上限 = 最长那条条代表的 case 数、末刻度就写这个上限；
-           中间按动态步长等距（21 条 → 0/5/10/15/21，不是 0/10/21），步长由
-           ReportView.attemptAxisTicks 按轴长算好，模板不做算术。
-           位置用百分比落格，与上方条共用同一条网格列。 -->
-      <div class="rr-axis" aria-hidden="true">
-        <span class="rr-axis-scale">
-          <#list ticks as t><i style="left:${t.pct}%">${t.label}</i></#list>
-        </span>
+    <#-- 条与横轴放进同一个滚动容器：两者始终共用同一条被滚动条收窄的可用宽度，
+         条与刻度才不会因为多出一根 15px 滚动条而错位。横轴 sticky 贴底，滚动时仍可读。 -->
+    <div class="rr-scroll">
+      <div class="rr-bars">
+        <#list overview as o>
+          <#-- 每根条都可点：R1 虽不计入 rerun，但也有 Baseline Tab 可看该轮 case 成败。
+               href 指向 pane 的 id，脚本被拦时退回锚点。 -->
+          <a class="rr-bar<#if o.first> is-first</#if>" href="#rr-round-${o.attempt}" data-tab-target="rr-${o.attempt}"
+             title="<#if o.first>Baseline · </#if>Round ${o.attempt} · ${o.total} case(s) · ${o.pass} passed · ${o.fail} failed · ${o.ratePct}% pass · ${o.failRatePct}% fail · ${o.windowText?html}"><@rrBarBody o/></a>
+        </#list>
       </div>
-    </#if>
+      <#if ticks?has_content>
+        <#-- 横轴：刻度是 case 数，上限 = 最长那条条代表的 case 数、末刻度就写这个上限；
+             中间按动态步长等距（21 条 → 0/5/10/15/21，不是 0/10/21），步长由
+             ReportView.attemptAxisTicks 按轴长算好，模板不做算术。
+             位置用百分比落格，与上方条共用同一条网格列。 -->
+        <div class="rr-axis" aria-hidden="true">
+          <span class="rr-axis-scale">
+            <#list ticks as t><i style="left:${t.pct}%">${t.label}</i></#list>
+          </span>
+        </div>
+      </#if>
+    </div>
   </div>
 
   <#-- 2. 执行轮次 tab（R1 Baseline + R2…Rn rerun）：R1 可看首跑 case 成败，
-       但 rerun 计数仍只算 R2+。 -->
-  <div class="tab-bar rr-round-bar" role="tablist" aria-label="Execution attempt detail">
-    <#list attempts as r>
-      <button type="button" class="tab-btn<#if r?is_first> is-active</#if><#if r.first> is-baseline</#if>" role="tab"
-              data-tab="rr-${r.round}"<#if r?is_first> aria-selected="true"<#else> aria-selected="false"</#if>
-              title="<#if r.first>Baseline · </#if>Round ${r.round} · ${r.caseCount} case(s) · ${r.passPct}% pass">${r.label}<#if r.first><span class="rr-baseline-tag">Baseline</span></#if></button>
-    </#list>
+       但 rerun 计数仍只算 R2+。
+       轮次多到一屏放不下时不再换行堆叠：tab 栏单行横向滚动，两侧箭头切换相邻轮次
+       （溢出与否由 tabScript 实测宽度决定，不溢出时箭头隐藏）。 -->
+  <div class="tab-bar-wrap rr-round-nav">
+    <button type="button" class="tab-nav is-prev" data-tab-step="-1"
+            aria-label="Previous attempt" title="Previous attempt">‹</button>
+    <div class="tab-bar rr-round-bar" role="tablist" aria-label="Execution attempt detail">
+      <#list attempts as r>
+        <button type="button" class="tab-btn<#if r?is_first> is-active</#if><#if r.first> is-baseline</#if>" role="tab"
+                data-tab="rr-${r.round}"<#if r?is_first> aria-selected="true"<#else> aria-selected="false"</#if>
+                title="<#if r.first>Baseline · </#if>Round ${r.round} · ${r.caseCount} case(s) · ${r.passPct}% pass">${r.label}<#if r.first><span class="rr-baseline-tag">Baseline</span></#if></button>
+      </#list>
+    </div>
+    <button type="button" class="tab-nav is-next" data-tab-step="1"
+            aria-label="Next attempt" title="Next attempt">›</button>
   </div>
 
   <#-- 3 + 4. 轮内：KPI 卡 + Feature overview（直接复用 Overview 那张表） -->

@@ -370,7 +370,10 @@ class AttemptBucketsTest {
         assertThat(atR2)
                 .containsEntry("attemptCount", 3)
                 .containsEntry("outcomeKey", "failed")
-                .containsEntry("outcomeLabel", "Failed");
+                .containsEntry("outcomeLabel", "Failed")
+                //  短历史不出箭头：没有省略轮次就不带翻页数据，行内保持干净
+                .containsEntry("attemptWindowed", false)
+                .containsEntry("attemptsCode", "");
         assertThat(ReportView.scenarioAttemptState(o, 3))
                 .containsEntry("outcomeKey", "passed")
                 .containsEntry("outcomeLabel", "Passed");
@@ -416,6 +419,68 @@ class AttemptBucketsTest {
                     .singleElement()
                     .satisfies(c -> assertThat(c).containsEntry("resultKey", "PASS"));
         });
+    }
+
+    @Test
+    @DisplayName("Attempts 只给当前轮前后各 5 轮，被省略区间用范围标签表达，总轮次仍记在 attemptCount")
+    void scenarioAttemptsWindowAroundCurrentRound() {
+        TestOutcome o = featuredOutcome("rerun-window", "Windowed", "Authentication", 20);
+        List<AttemptRecord> history = new ArrayList<>();
+        for (int i = 1; i <= 20; i++) {
+            history.add(rec(i, i <= 10 ? TestResult.FAILURE : TestResult.SUCCESS));
+        }
+        o.setAttemptHistory(history);
+
+        Map<String, Object> atR10 = ReportView.scenarioAttemptState(o, 10);
+        assertThat(cast(atR10.get("attempts"))).extracting(c -> c.get("round"))
+                .containsExactly(5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+        assertThat(atR10)
+                .containsEntry("attemptCount", 20)
+                .containsEntry("attemptsOmittedBefore", 4)
+                .containsEntry("attemptsOmittedAfter", 5)
+                .containsEntry("attemptsOmittedBeforeLabel", "R1–R4")
+                .containsEntry("attemptsOmittedAfterLabel", "R16–R20")
+                .containsEntry("outcomeKey", "failed")
+                //  翻页数据：窗口中心 + 全量历史的紧凑编码（行内箭头据此前后移动）
+                .containsEntry("attemptWindowed", true)
+                .containsEntry("attemptAnchor", 10)
+                .containsEntry("attemptWindowRadius", ReportView.ATTEMPT_WINDOW_RADIUS);
+        assertThat((String) atR10.get("attemptsCode")).startsWith("1:F|2:F|")
+                .endsWith("19:P|20:P");
+        // 当前轮仍在窗口里且只描边一次：窗口截断不能把当前轮切掉
+        assertThat(cast(atR10.get("attempts"))).extracting(c -> c.get("current"))
+                .containsOnlyOnce(true);
+
+        // 末轮：窗口只剩前 5 轮 + 自己，没有"后面省略"
+        Map<String, Object> atR20 = ReportView.scenarioAttemptState(o, 20);
+        assertThat(cast(atR20.get("attempts"))).extracting(c -> c.get("round"))
+                .containsExactly(15, 16, 17, 18, 19, 20);
+        assertThat(atR20)
+                .containsEntry("attemptsOmittedBefore", 14)
+                .containsEntry("attemptsOmittedAfter", 0)
+                .containsEntry("attemptsOmittedAfterLabel", "")
+                .containsEntry("outcomeKey", "passed");
+    }
+
+    @Test
+    @DisplayName("rerun 计数封顶 50：页面数字最多 50，明细轮次一条不少")
+    void rerunCountCapsAtFifty() {
+        assertThat(ReportView.RERUN_COUNT_CAP).isEqualTo(50);
+        assertThat(ReportView.rerunCount(0)).isZero();
+        assertThat(ReportView.rerunCount(7)).isEqualTo(7);
+        assertThat(ReportView.rerunCount(ReportView.RERUN_COUNT_CAP)).isEqualTo(50);
+        assertThat(ReportView.rerunCount(51)).isEqualTo(50);
+
+        // 61 轮 = R1 baseline + 60 rerun：计数封顶 50，但明细仍是 60 条
+        TestOutcome o = featuredOutcome("rerun-61", "Many", "Authentication", 61);
+        List<AttemptRecord> history = new ArrayList<>();
+        for (int i = 1; i <= 61; i++) {
+            history.add(rec(i, TestResult.FAILURE));
+        }
+        o.setAttemptHistory(history);
+        List<Map<String, Object>> rounds = ReportView.rerunRounds(List.of(o));
+        assertThat(rounds).hasSize(60);
+        assertThat(ReportView.rerunCount(rounds.size())).isEqualTo(50);
     }
 
     @SuppressWarnings("unchecked")

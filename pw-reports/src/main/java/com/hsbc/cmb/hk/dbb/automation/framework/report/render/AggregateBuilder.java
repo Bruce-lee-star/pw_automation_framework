@@ -172,7 +172,11 @@ public final class AggregateBuilder {
         //  rerunCount 始终按 R2+ 算，页面级 Rerun 徽标与卡片副标题都用它。
         model.put("attemptRounds", includeRerunRounds
                 ? ReportView.rerunRounds(outcomes, true) : List.of());
-        model.put("rerunCount", rerunRounds.size());
+        //  计数封顶、明细全保留：超过 RERUN_COUNT_CAP 只封页头上的数字，横条/Tab/pane 仍是全量。
+        //  rerunCountTotal 留给 tooltip 说明真实轮数，页面不会因此显示一个假的 50。
+        model.put("rerunCount", ReportView.rerunCount(rerunRounds.size()));
+        model.put("rerunCountTotal", rerunRounds.size());
+        model.put("rerunCountCapped", rerunRounds.size() > ReportView.RERUN_COUNT_CAP);
         //  跨轮总览（2026-11-29 用户要求"增加总览每轮柱状图"）：含首跑 R1，用于堆叠柱状图与
         //  「每轮开始/结束/通过数/失败数/成功率/失败率」汇总表；与 rerunRounds 同源同口径。
         List<Map<String, Object>> rerunOverview =

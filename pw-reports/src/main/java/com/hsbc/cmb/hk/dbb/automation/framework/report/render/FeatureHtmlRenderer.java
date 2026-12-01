@@ -73,7 +73,10 @@ public final class FeatureHtmlRenderer {
                 List<Map<String, Object>> featureRerunRounds = ReportView.rerunRounds(featureList);
                 model.put("rerunRounds", featureRerunRounds);
                 model.put("attemptRounds", ReportView.rerunRounds(featureList, true));
-                model.put("rerunCount", featureRerunRounds.size());
+                //  与 index 同一口径：计数封顶、明细全保留（rerunCountTotal 供 tooltip 说明真实轮数）。
+                model.put("rerunCount", ReportView.rerunCount(featureRerunRounds.size()));
+                model.put("rerunCountTotal", featureRerunRounds.size());
+                model.put("rerunCountCapped", featureRerunRounds.size() > ReportView.RERUN_COUNT_CAP);
                 //  跨轮总览同样换成本 feature 口径，否则柱状图/汇总表会显示整个运行的数字。
                 List<Map<String, Object>> overview = ReportView.attemptBuckets(featureList);
                 model.put("rerunOverview", overview);
@@ -193,13 +196,16 @@ public final class FeatureHtmlRenderer {
         m.put("baseHref", PwReportsConfig.baseUrl());
         //  只有真的发生过重跑才占两列 Attempts / Outcome，普通运行保持原来的 4 列。
         //  Attempts 筛选的选项取本 feature 实际出现的轮次数（倒序），不写死档位。
+        //  必须用 attemptCount（真实总轮次）：行内 chip 只画当前轮 ±5，按 chip 数取档位会把
+        //  60 轮的长历史列成 "6 attempts"，筛选与 data-attempts 对不上（2026-12-01 用户提醒）。
         boolean showAttempts = false;
         java.util.Set<Integer> counts = new java.util.TreeSet<>(java.util.Comparator.reverseOrder());
         if (g.get("scenarios") instanceof List<?> rows) {
             for (Object row : rows) {
-                if (row instanceof Map<?, ?> s && s.get("attempts") instanceof List<?> history) {
-                    counts.add(history.size());
-                    if (history.size() > 1) {
+                if (row instanceof Map<?, ?> s && s.get("attemptCount") instanceof Number n) {
+                    int attempts = n.intValue();
+                    counts.add(attempts);
+                    if (attempts > 1) {
                         showAttempts = true;
                     }
                 }

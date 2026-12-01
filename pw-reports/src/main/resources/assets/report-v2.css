@@ -203,6 +203,10 @@ a.row-link:focus-visible { outline:2px solid var(--primary); outline-offset:2px;
              font-size:11px; font-weight:700; font-variant-numeric:tabular-nums;
              box-shadow:0 1px 2px rgba(15,23,42,.05); }
 .att-track { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; }
+/* 窗口包装必须是 inline-flex：普通 span 允许 chip 在本行内折行，表格列宽一被压缩
+   就会把 10 个 chip 竖着堆成一列（2026-12-01 实测）。inline-flex + nowrap 让整条
+   时间线作为一个不可断的宽度参与表格布局，与未窗口化时的占宽一致。 */
+.att-chips { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; }
 .att-chip { display:inline-flex; align-items:center; justify-content:center; width:22px;
             height:22px; padding:0; border:1px solid #fecaca; border-radius:7px;
             background:#fef2f2; color:#b91c1c; font-size:11px; font-weight:700;
@@ -210,8 +214,23 @@ a.row-link:focus-visible { outline:2px solid var(--primary); outline-offset:2px;
 .att-chip.is-pass { border-color:#bbf7d0; background:#f0fdf4; color:#15803d; }
 .att-chip.is-current { border:2px solid #4f46e5; background:#fff; color:#4f46e5;
                        box-shadow:0 0 0 3px rgba(79,70,229,.12); }
+/* 省略 chip：当前轮 ±5 之外的轮次不逐个画，只留一个省略号说明被省掉的区间
+   （tooltip 写 R1–R3，总轮次仍以 data-attempts 为准）。虚线边框与实心成败 chip 区分，
+   避免被读成第三轮结果（2026-12-01 用户要求"只看当前轮前后 5 个"）。 */
+.att-chip.is-gap { width:auto; min-width:22px; padding:0 4px; border-style:dashed;
+                   border-color:#cbd5e1; background:#f8fafc; color:#64748b;
+                   font-weight:700; cursor:default; }
 .att-link { display:block; width:12px; height:2px; border-radius:2px;
             background:linear-gradient(90deg,#cbd5e1,#94a3b8); }
+/* Attempts 行内翻页箭头：历史长过 ±5 窗口时才出现，视觉与 Rerun 轮次 tab 的箭头同档
+   （2026-12-01 用户要求"Attempts 这块也加箭头"）；翻页只移动窗口，筛选口径不变。 */
+.att-nav { display:inline-flex; align-items:center; justify-content:center;
+           width:16px; height:20px; padding:0; margin:0 2px;
+           border:1px solid var(--border); border-radius:5px; background:#fff;
+           color:var(--text-2); font-size:12px; line-height:1; cursor:pointer;
+           transition:color .12s, border-color .12s; }
+.att-nav:hover:not([disabled]) { color:var(--text); border-color:#cbd5e1; }
+.att-nav[disabled] { opacity:.3; cursor:default; }
 .chip { display:inline-flex; align-items:center; gap:4px; background:#f1f5f9; border:1px solid var(--border);
         border-radius:999px; padding:2px 12px; font-size:12px; color:var(--text-2); }
 .chip.tag { color:var(--primary); border-color:#bfdbfe; background:#eff6ff; }
@@ -699,6 +718,10 @@ th.sortable:hover { color: var(--primary); }
 .rr-legend i.is-pass { background:#22c55e; }
 .rr-legend i.is-fail { background:#ef4444; }
 
+/* 轮次很多时柱状图改成自身纵向滚动（2026-12-01 用户要求），不再把页面拉长；
+   条与横轴放进同一个滚动容器，两者共享被滚动条收窄后的宽度，条宽与刻度才不会错位
+   （各自为政时滚动条会让条比刻度少一格宽）。 */
+.rr-scroll { max-height:clamp(240px, 58vh, 560px); overflow-y:auto; overflow-x:hidden; }
 .rr-bars { display:flex; flex-direction:column; gap:2px; }
 .rr-bar {
   display:grid;
@@ -734,9 +757,11 @@ a.rr-bar:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
 
 /* 横轴：case 数刻度（0 / 中点 / 上限），上限 = 最长那条代表的 case 数，随数据变化。
    与条行同网格、同内边距，刻度就落在条的列上；首末刻度分别贴左/右缘，
-   否则 translateX(-50%) 会把它们推出条两端。 */
+   否则 translateX(-50%) 会把它们推出条两端。
+   sticky 贴底：柱状图滚动时刻度不跟着滚走，条上的长度始终有参照。 */
 .rr-axis { display:grid; grid-template-columns:var(--rr-cols); gap:12px;
-           padding:0 10px; margin-top:6px; }
+           padding:0 10px; margin-top:6px;
+           position:sticky; bottom:0; z-index:1; background:var(--surface); }
 .rr-axis-scale { grid-column:2; position:relative; height:14px;
                  border-top:1px solid var(--border); }
 .rr-axis-scale i { position:absolute; top:4px; font-style:normal;
@@ -753,7 +778,7 @@ a.rr-bar:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
 .rr-baseline-tag { display:inline-block; padding:1px 5px; border-radius:4px;
                    background:#f1f5f9; color:var(--text-2); font-size:10px; font-weight:600;
                    white-space:nowrap; }
-.rr-page > .tab-bar > .tab-btn.is-baseline { color:var(--text-2); }
+.rr-round-nav > .tab-bar > .tab-btn.is-baseline { color:var(--text-2); }
 
 /* 窄屏逐级收起：先丢起止时刻（tooltip 仍有），再丢耗时与 first run 标记，条本身始终保留。
    列宽同步收缩 —— 隐藏的列若还留在 --rr-cols 里，1fr 的条就拿不到腾出来的空间。
@@ -769,22 +794,46 @@ a.rr-bar:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
   .rr-tag { display:none; }
 }
 
-/* 2. 轮次 tab 栏（R2…Rn）：位于两张卡之间，比页面级 tab 轻一档，但同样走
-      [data-tab-group] 的直接子元素隔离（见 macros.ftl#tabScript）。 */
-.rr-page > .tab-bar {
-  display:flex; flex-wrap:wrap; align-items:center; gap:2px;
+/* 2. 轮次 tab 栏（R1 Baseline + R2…Rn）：位于两张卡之间，比页面级 tab 轻一档，但同样走
+      [data-tab-group] 的直接子元素隔离（见 macros.ftl#tabScript）。
+      轮次一多不再换行堆叠（2026-12-01 用户要求）：tab 栏单行横向滚动，两侧箭头切换相邻轮次。
+      箭头是否出现由 tabScript 实测溢出宽度决定（加 is-static 时整块隐藏），
+      放不下却看不见箭头等于没做，所以这里不做纯 CSS 的猜断。 */
+.tab-bar-wrap.rr-round-nav {
+  display:flex; align-items:stretch; gap:4px;
   margin:0 0 16px; border-bottom:1px solid var(--border);
 }
-.rr-page > .tab-bar > .tab-btn {
+.rr-round-nav > .tab-bar {
+  flex:1 1 auto; min-width:0;
+  display:flex; flex-wrap:nowrap; align-items:center; gap:2px;
+  overflow-x:auto; overflow-y:hidden; scroll-behavior:smooth;
+  scrollbar-width:none; -ms-overflow-style:none;
+}
+.rr-round-nav > .tab-bar::-webkit-scrollbar { height:0; }
+.rr-round-nav > .tab-bar > .tab-btn {
+  flex:0 0 auto;
   display:inline-flex; align-items:center; gap:6px;
-  padding:7px 13px; margin-bottom:-1px;
+  padding:7px 13px;
   border:none; background:none; cursor:pointer; font-family:inherit;
   font-size:12.5px; font-weight:700; color:var(--text-2);
   border-bottom:2px solid transparent; transition:color .12s;
   font-variant-numeric:tabular-nums;
 }
-.rr-page > .tab-bar > .tab-btn:hover { color:var(--text); }
-.rr-page > .tab-bar > .tab-btn.is-active { color:#4f46e5; border-bottom-color:#4f46e5; }
+.rr-round-nav > .tab-bar > .tab-btn:hover { color:var(--text); }
+.rr-round-nav > .tab-bar > .tab-btn.is-active { color:#4f46e5; border-bottom-color:#4f46e5; }
+/* 两侧箭头：与 tab 等高的一枚小按钮，兼作"还有更多轮次"的可视提示。 */
+.rr-round-nav > .tab-nav {
+  flex:0 0 auto; align-self:center;
+  width:26px; height:26px; padding:0;
+  display:inline-flex; align-items:center; justify-content:center;
+  border:1px solid var(--border); border-radius:6px; background:#fff;
+  color:var(--text-2); font-size:15px; line-height:1; cursor:pointer;
+  transition:color .12s, border-color .12s;
+}
+.rr-round-nav > .tab-nav:hover:not([disabled]) { color:var(--text); border-color:#cbd5e1; }
+.rr-round-nav > .tab-nav[disabled] { opacity:.35; cursor:default; }
+/* 不溢出时箭头没有意义（点不动），整块收掉，tab 栏仍占满整行。 */
+.tab-bar-wrap.is-static > .tab-nav { display:none; }
 .rr-page > .tab-pane { display:none; }
 .rr-page > .tab-pane.is-active { display:block; }
 

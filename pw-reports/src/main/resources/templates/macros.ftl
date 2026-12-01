@@ -380,20 +380,66 @@
         }
         return out;
     }
+    //  tab 栏既可以直接是 [data-tab-group] 的子元素，也可以包一层 .tab-bar-wrap
+    //  （轮次很多时两侧要放箭头）。两种结构都算同一个 tab 栏，页面级 tab 不受影响。
+    function barsOf(group) {
+        var out = directChildren(group, '.tab-bar');
+        directChildren(group, '.tab-bar-wrap').forEach(function (wrap) {
+            out = out.concat(directChildren(wrap, '.tab-bar'));
+        });
+        return out;
+    }
+    function activeButton(bar) {
+        var found = null;
+        directChildren(bar, '.tab-btn').forEach(function (btn) {
+            if (btn.classList.contains('is-active')) { found = btn; }
+        });
+        return found;
+    }
+    //  被选中的 tab 可能落在横向滚动区之外：切完把它滚进可视区，否则点了也看不到结果。
+    function revealTab(bar, btn) {
+        if (!btn || bar.scrollWidth <= bar.clientWidth + 1) { return; }
+        var box = bar.getBoundingClientRect();
+        var tab = btn.getBoundingClientRect();
+        if (tab.left < box.left) {
+            bar.scrollLeft -= (box.left - tab.left) + 12;
+        } else if (tab.right > box.right) {
+            bar.scrollLeft += (tab.right - box.right) + 12;
+        }
+    }
+    //  只有真正溢出时才显示两侧箭头；首/尾轮次把对应箭头置灰（保位，避免整行跳动）。
+    function syncNav(bar) {
+        var wrap = bar.parentNode;
+        if (!wrap || !wrap.classList || !wrap.classList.contains('tab-bar-wrap')) { return; }
+        var buttons = directChildren(bar, '.tab-btn');
+        var idx = buttons.indexOf(activeButton(bar));
+        var overflow = bar.scrollWidth > bar.clientWidth + 1;
+        wrap.classList.toggle('is-static', !overflow);
+        var prev = directChildren(wrap, '.tab-nav.is-prev')[0];
+        var next = directChildren(wrap, '.tab-nav.is-next')[0];
+        if (prev) { prev.disabled = !overflow || idx <= 0; }
+        if (next) { next.disabled = !overflow || idx < 0 || idx >= buttons.length - 1; }
+    }
     function activate(group, key) {
-        directChildren(group, '.tab-bar').forEach(function (bar) {
+        barsOf(group).forEach(function (bar) {
+            var target = null;
             directChildren(bar, '.tab-btn').forEach(function (btn) {
                 var on = btn.getAttribute('data-tab') === key;
                 btn.classList.toggle('is-active', on);
                 btn.setAttribute('aria-selected', on ? 'true' : 'false');
+                if (on) { target = btn; }
             });
+            revealTab(bar, target);
+            syncNav(bar);
         });
         directChildren(group, '.tab-pane').forEach(function (pane) {
             pane.classList.toggle('is-active', pane.getAttribute('data-tab') === key);
         });
+        //  刚显示的 pane 之前是 display:none，宽度量不到；下一次绘制后再量一遍箭头状态。
+        window.requestAnimationFrame(syncAll);
     }
     [].slice.call(document.querySelectorAll('[data-tab-group]')).forEach(function (group) {
-        var bar = directChildren(group, '.tab-bar')[0];
+        var bar = barsOf(group)[0];
         if (!bar) { return; }
         var buttons = directChildren(bar, '.tab-btn');
         buttons.forEach(function (btn) {
@@ -419,13 +465,35 @@
             ev.preventDefault();
             activate(group, key);
             //  轮次很多时被点的条可能在 tab 栏视口之外，切完了得让用户看见切换结果。
-            var bar = directChildren(group, '.tab-bar')[0];
+            var bar = barsOf(group)[0];
             var box = bar && bar.getBoundingClientRect();
             if (box && (box.top < 0 || box.top > window.innerHeight - 60)) {
                 bar.scrollIntoView({ block: 'start' });
             }
         });
     });
+
+    //  轮次 tab 溢出时两侧箭头切换相邻轮次（2026-12-01 用户要求"可以切换 tab"）：
+    //  走的是同一套 activate，不另开一套状态，点箭头 = 点那个 tab。
+    [].slice.call(document.querySelectorAll('.tab-bar-wrap > .tab-nav')).forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var bar = directChildren(btn.parentNode, '.tab-bar')[0];
+            if (!bar) { return; }
+            var buttons = directChildren(bar, '.tab-btn');
+            var idx = buttons.indexOf(activeButton(bar));
+            var step = Number(btn.getAttribute('data-tab-step')) || 1;
+            var target = idx < 0 ? 0 : idx + step;
+            if (target < 0 || target >= buttons.length) { return; }
+            buttons[target].click();
+        });
+    });
+    //  隐藏 pane 里量不到宽度：切 tab、改窗口、以及首屏 hash 定位之后都要重新量一次。
+    function syncAll() {
+        [].slice.call(document.querySelectorAll('.tab-bar-wrap > .tab-bar')).forEach(function (bar) {
+            syncNav(bar);
+        });
+    }
+    window.addEventListener('resize', syncAll);
 
     //  从 rerun 下钻出来的 per-feature / per-case 页用 index.html#rerun-R<n> 返回：
     //  先打开外层 Rerun tab，再定位到该轮 pane。首跑 R1 没有轮次 tab，只打开 Rerun 总览。
@@ -452,6 +520,7 @@
     }
     window.addEventListener('hashchange', openFromHash);
     openFromHash();
+    syncAll();
 })();
 </script>
 </#macro>

@@ -37,6 +37,29 @@ public final class ReportView {
     private ReportView() {
     }
 
+    /**
+     * 页面上的 rerun 计数上限。
+     *
+     * <p>用户口径（2026-12-01）：轮次极多时数字本身没有信息量，超过 50 一律显示 50；
+     * <b>明细不截断</b>——横条、轮次 Tab、pane 仍然 R1…Rn 全量渲染，只有计数封顶。
+     * 「实际重跑了多少次」仍可从上方条数与 attempts total 读到，页头数字不会失控。</p>
+     */
+    public static final int RERUN_COUNT_CAP = 50;
+
+    /**
+     * per-feature 的 Attempts 列只显示「当前轮前后各 5 轮」。
+     *
+     * <p>一条用例重跑几十轮时，全量 chip 会把表格行撑爆且看不出当前轮在哪；窗口里当前轮
+     * 永远带描边，窗口外被省略的轮次用省略 chip 标出范围（数据不丢，tooltip 仍写总轮次）。
+     * 合计最多 {@code 2 * ATTEMPT_WINDOW_RADIUS + 1} 个 chip。</p>
+     */
+    public static final int ATTEMPT_WINDOW_RADIUS = 5;
+
+    /** 展示用 rerun 计数：真实轮数超过 {@link #RERUN_COUNT_CAP} 时按上限显示。 */
+    public static int rerunCount(int actual) {
+        return Math.min(Math.max(0, actual), RERUN_COUNT_CAP);
+    }
+
     /** 结果键：{@code SUCCESS} 归一为模板约定的 {@code PASS}；null 视为 UNDEFINED。 */
     public static String key(TestResult r) {
         if (r == null) {
@@ -543,7 +566,16 @@ public final class ReportView {
      * 场景行的全轮次时间：Attempts 列（每位一轮，当前轮 outlined）直接使用这份数据。
      * outcomeKey / outcomeLabel 仅保留给统计与历史数据兼容，UI 不再渲染 Outcome 列。
      *
-     * @param currentRound 当前查看的轮次；传 0 表示没有当前轮（chip 都不描边）
+     * <p>chip 只给「当前轮前后各 {@link #ATTEMPT_WINDOW_RADIUS} 轮」：轮次很多时全量 chip
+     * 既撑爆行宽又看不出当前轮在哪。被省略的部分不丢数据，用 {@code attemptsOmittedBefore/After}
+     * 与对应的 {@code …Label}（如 {@code R1–R3}）交给模板画一个省略 chip；
+     * {@code attemptCount} 始终是真实总轮次，Attempts 筛选用它，不受窗口影响。</p>
+     *
+     * <p>窗口化时（{@code attemptWindowed}）额外给 {@code attemptsCode}（全量历史的紧凑编码
+     * {@code round:P|round:F}）与 {@code attemptAnchor}（窗口中心）：行内两侧箭头据此翻页，
+     * 把窗口前后移动而不是重新请求，筛选读的仍是 {@code attemptCount}。</p>
+     *
+     * @param currentRound 当前查看的轮次；传 0 表示没有当前轮（以末轮为锚点，chip 都不描边）
      */
     public static Map<String, Object> scenarioAttemptState(TestOutcome o, int currentRound) {
         List<Map<String, Object>> history = attemptTimeline(o, currentRound);
@@ -557,12 +589,87 @@ public final class ReportView {
                 break;
             }
         }
+        // 锚点：当前轮；没有当前轮时用末轮，窗口仍然以「最后看到的这一轮」为中心。
+        int anchor = 0;
+        if (!history.isEmpty()) {
+            anchor = roundOf(history.get(history.size() - 1));
+            for (Map<String, Object> chip : history) {
+                if (Boolean.TRUE.equals(chip.get("current"))) {
+                    anchor = roundOf(chip);
+                    break;
+                }
+            }
+        }
+        int from = anchor - ATTEMPT_WINDOW_RADIUS;
+        int to = anchor + ATTEMPT_WINDOW_RADIUS;
+        List<Map<String, Object>> visible = new ArrayList<>();
+        int omittedBefore = 0;
+        int omittedAfter = 0;
+        int firstBefore = 0;
+        int lastBefore = 0;
+        int firstAfter = 0;
+        int lastAfter = 0;
+        for (Map<String, Object> chip : history) {
+            int round = roundOf(chip);
+            if (round < from) {
+                if (omittedBefore == 0) {
+                    firstBefore = round;
+                }
+                lastBefore = round;
+                omittedBefore++;
+            } else if (round > to) {
+                if (omittedAfter == 0) {
+                    firstAfter = round;
+                }
+                lastAfter = round;
+                omittedAfter++;
+            } else {
+                visible.add(chip);
+            }
+        }
         Map<String, Object> state = new LinkedHashMap<>();
-        state.put("attempts", history);
+        state.put("attempts", visible);
         state.put("attemptCount", history.size());
+        state.put("attemptsOmittedBefore", omittedBefore);
+        state.put("attemptsOmittedAfter", omittedAfter);
+        state.put("attemptsOmittedBeforeLabel", roundRangeLabel(firstBefore, lastBefore));
+        state.put("attemptsOmittedAfterLabel", roundRangeLabel(firstAfter, lastAfter));
+        //  窗口化时给模板一份可翻页的全量历史（"1:F|2:P"）与锚点：
+        //  行内箭头据此在 ±5 的窗口上前后移动，不用把全部 chip 都塞进 HTML。
+        //  只有长历史才带，常见的一两次重跑仍是零额外负载。
+        boolean windowed = omittedBefore > 0 || omittedAfter > 0;
+        state.put("attemptWindowed", windowed);
+        state.put("attemptWindowRadius", ATTEMPT_WINDOW_RADIUS);
+        state.put("attemptAnchor", anchor);
+        state.put("attemptsCode", windowed ? attemptHistoryCode(history) : "");
         state.put("outcomeKey", pass ? "passed" : "failed");
         state.put("outcomeLabel", pass ? "Passed" : "Failed");
         return state;
+    }
+
+    /** 全量轮次压缩成 {@code round:P|round:F}：行内翻页只需要轮次与成败两件事。 */
+    private static String attemptHistoryCode(List<Map<String, Object>> history) {
+        StringBuilder code = new StringBuilder();
+        for (Map<String, Object> chip : history) {
+            if (code.length() > 0) {
+                code.append('|');
+            }
+            code.append(roundOf(chip)).append(':').append(Boolean.TRUE.equals(chip.get("pass")) ? "P" : "F");
+        }
+        return code.toString();
+    }
+
+    private static int roundOf(Map<String, Object> chip) {
+        Object raw = chip == null ? null : chip.get("round");
+        return raw instanceof Number n ? n.intValue() : 0;
+    }
+
+    /** 省略轮次的范围文案：{@code R1–R3}；单轮就是 {@code R1}；没有省略返回空串。 */
+    private static String roundRangeLabel(int first, int last) {
+        if (first <= 0 || last <= 0) {
+            return "";
+        }
+        return first == last ? "R" + first : "R" + first + "–R" + last;
     }
 
     /**
