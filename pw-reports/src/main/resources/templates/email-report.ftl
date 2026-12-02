@@ -12,7 +12,6 @@
   · 布局一律 table + inline style，禁用 flex/grid/SVG（环形图退化为分段条）；
   · 无交互：筛选/折叠一律不做，服务端渲染完成。
 -->
-
 <#-- 结果徽章底色：由展示标签反查（避免模板里再依赖 resultKey） -->
 <#function badgeBg label>
   <#switch label>
@@ -42,9 +41,9 @@
            style="background:#ffffff;border:1px solid #e4e9f0;border-radius:8px;">
         <tr>
             <td style="border-left:4px solid ${color};padding:12px 14px;">
-                <div style="font-size:11px;color:#6b7a90;text-transform:uppercase;letter-spacing:.4px;">${label?html}</div>
-                <div style="font-size:26px;font-weight:700;line-height:1.2;color:${color};margin-top:2px;">${num}</div>
-                <div style="font-size:11px;color:#6b7a90;margin-top:2px;">${pct?html}</div>
+                <div style="font-size:12px;color:#6b7a90;text-transform:uppercase;letter-spacing:.4px;">${label?html}</div>
+                <div style="font-size:30px;font-weight:700;line-height:1.2;color:${color};margin-top:2px;">${num}</div>
+                <div style="font-size:13px;color:#6b7a90;margin-top:2px;">${pct?html}</div>
             </td>
         </tr>
     </table>
@@ -64,8 +63,8 @@
         .card { background:#ffffff; border:1px solid #e4e9f0; border-radius:10px; }
         .sec { padding:18px; }
         .th { background:#f8fafc; text-align:left; padding:9px 12px; font-size:11px; color:#64748b;
-              text-transform:uppercase; letter-spacing:.4px; border-bottom:1px solid #e4e9f0; }
-        .td { padding:10px 12px; border-bottom:1px solid #eef2f7; vertical-align:top; }
+              text-transform:uppercase; letter-spacing:.4px; border:1px solid #e4e9f0; }
+        .td { padding:10px 12px; border:1px solid #eef2f7; vertical-align:top; }
         .num { text-align:right; }
         .sub { color:#6b7a90; font-size:12px; }
         .name { font-weight:600; }
@@ -99,7 +98,7 @@
                  原名太小、没居中，且配置了 name 仍显示 Test Report）。 -->
             <div style="font-size:28px;font-weight:700;color:#ffffff;letter-spacing:.2px;">${projectName?html}</div>
             <div style="font-size:12px;color:#c7d2fe;margin-top:8px;">
-                <#-- generatedAt 已自带 "UTC" 后缀（见 EmailReportRenderer.STAMP），此处不再重复拼接 -->
+                <#-- generatedAt 与 run 行同源（报告时区 + (UTC+08:00) 后缀），此处不再重复拼接时区 -->
                 ${count?c} scenario<#if count != 1>s</#if> &middot; ${featureCount?c} feature<#if featureCount != 1>s</#if> &middot; ${totalDurationText?html} &middot; ${generatedAt?html}
             </div>
         </td>
@@ -138,10 +137,11 @@
                 <tr>
                     <@kpiCell label="Features" num=featureCount?c pct="executed in this run" color="#3b82f6" w="16.66"/>
                     <@kpiCell label="Scenarios" num=count?c pct=("across " + featureCount?c + (featureCount == 1)?then(" feature", " features")) color="#3b82f6" w="16.66"/>
-                    <@kpiCell label="Passed" num=passCount?c pct=passPct?c + "%" color="#16a34a" w="16.66"/>
-                    <@kpiCell label="Failed" num=failCount?c pct=failPct?c + "%" color="#dc2626" w="16.66"/>
-                    <@kpiCell label="Error" num=errorCount?c pct=errorPct?c + "%" color="#ea580c" w="16.66"/>
-                    <@kpiCell label="Pending / Skipped" num=(pendingCount + skippedCount)?c pct=(pendingPct + skippedPct)?c + "%" color="#d97706" w="16.66"/>
+                    <#-- 与 index.ftl 对齐：通过率/失败率是 KPI 主数字（30px 大字），数量退居 pct 小字 -->
+                    <@kpiCell label="Pass rate" num=passPct?c + "%" pct=passCount?c + " / " + count?c + " passed" color="#16a34a" w="16.66"/>
+                    <@kpiCell label="Fail rate" num=failPct?c + "%" pct=failCount?c + " failed" color="#dc2626" w="16.66"/>
+                    <@kpiCell label="Error" num=errorPct?c + "%" pct=errorCount?c + " error" color="#ea580c" w="16.66"/>
+                    <@kpiCell label="Pending / Skipped" num=(pendingPct + skippedPct)?c + "%" pct=(pendingCount + skippedCount)?c + " cases" color="#d97706" w="16.66"/>
                 </tr>
             </table>
         </td>
@@ -179,7 +179,7 @@
                      从什么时间开始测试、什么时间结尾"）：替代原来只有 "executed on <generatedAt>" 的单行。 -->
                 <div class="sub" style="margin-top:12px;">
                     ${count?c} tests executed &middot; Generated at <b>${run.generatedAt?html}</b>
-                    &middot; Started <b>${run.startedAt?html}</b> &middot; Ended <b>${run.endedAt?html}</b>
+                    &middot; Started <b>${run.startedAt?html}</b> &middot; Ended <b>${run.endedAt?html}</b><#if run.rerunNote??> &middot; <b>${run.rerunNote?html}</b></#if>
                 </div>
 
                 <#-- 耗时口径：5 格指标条（标签小字 + 数值加粗、格间细分隔线）。

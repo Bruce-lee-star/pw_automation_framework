@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.route.monitor;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.ApiSpec;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.RouteCapability;
+import com.hsbc.cmb.hk.dbb.automation.framework.testsupport.TestAwaits;
 import com.microsoft.playwright.Request;
 import com.microsoft.playwright.Response;
 import org.junit.Before;
@@ -107,8 +108,10 @@ public class CaptureSinkQueryApiTest {
         long start = System.nanoTime();
         assertNull("无匹配记录应超时返回 null", sink.waitFor(c -> false, 150));
         long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+        // 下界证明"没有提前返回/轮询空转"；上界只防"永不放行"——取统一失败判定预算，
+        // 不用一次性字面量：等待线程的 park 唤醒迟到（实测可达数秒）不得被判成语义错。
         assertTrue("事件驱动等待应贴合设定超时（非轮询空转），实测 " + elapsedMs + "ms",
-                elapsedMs >= 100L && elapsedMs < 2_000L);
+                elapsedMs >= 100L && elapsedMs < TestAwaits.FAILURE_DETECTOR_MS);
     }
 
     @Test

@@ -6,9 +6,11 @@ import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseFinishedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseStartedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.RunFinishedEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.report.render.AggregateBuilder;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.render.AttemptArtifactArchiver;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.render.CsvWriter;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.render.EmailReportRenderer;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.render.FeatureHtmlRenderer;
@@ -136,12 +138,41 @@ public final class LocalReportSink implements ReportSink {
         for (TestOutcome o : aggregated) {
             tasks.add(Executors.callable(() -> renderOutcomeSafe(o)));
         }
+        //  每轮独立 per-case JSON + HTML（快照来自 attemptHistory[].outcome；旧 JSON 回退轻量快照）。
+        //  最后一轮没有「下一次重跑」来触发上一轮归档，这里先把它自己的证据从共享目录
+        //  复制进 attempt-<n>/，否则 R<n> 页引用的截图/录屏/页面源码全部 404。
+        for (TestOutcome o : outcomes) {
+            List<AttemptRecord> history = o.getAttemptHistory();
+            if (history == null) {
+                continue;
+            }
+            AttemptRecord latest = null;
+            for (AttemptRecord r : history) {
+                if (r.getAttempt() >= 1 && (latest == null || r.getAttempt() > latest.getAttempt())) {
+                    latest = r;
+                }
+            }
+            for (AttemptRecord r : history) {
+                if (r.getAttempt() < 1) {
+                    continue;
+                }
+                TestOutcome snapshot = com.hsbc.cmb.hk.dbb.automation.framework.report.render.ReportView
+                        .attemptOutcome(o, r);
+                int attempt = r.getAttempt();
+                if (r == latest) {
+                    AttemptArtifactArchiver.archive(dir(), snapshot, attempt);
+                }
+                tasks.add(Executors.callable(() -> renderAttemptSafe(snapshot, attempt)));
+            }
+        }
         tasks.add(Executors.callable(() -> runRender("pw-summary.json", true,
                 () -> { JsonWriter.writeSummary(dir(), aggregated); return null; })));
         tasks.add(Executors.callable(() -> runRender("index.html", false,
                 () -> { AggregateBuilder.writeIndex(dir(), aggregated); return null; })));
         tasks.add(Executors.callable(() -> runRender("feature pages", false,
                 () -> { FeatureHtmlRenderer.writeFeatures(dir(), aggregated); return null; })));
+        tasks.add(Executors.callable(() -> runRender("rerun attempt feature pages", false,
+                () -> { FeatureHtmlRenderer.writeRerunAttemptFeatures(dir(), outcomes); return null; })));
         tasks.add(Executors.callable(() -> runRender("email-report.html", false,
                 () -> { EmailReportRenderer.writeEmailReport(dir(), aggregated); return null; })));
         tasks.add(Executors.callable(() -> runRender("monitor-failures.html", false,
@@ -163,7 +194,7 @@ public final class LocalReportSink implements ReportSink {
 
         //  2026-11-02 用户需求：单 case 调试已在 renderOutcomeSafe 逐条打印该 case 链接；
         //  整跑（多 case）则在此统一打印聚合报告入口 index.html 与邮件报告 email-report.html，
-        //  CI/托管环境经 pw.report.base.url 绝对化为 http(s) 链接，本地回退 file://。
+        //  CI（Jenkins）由 BUILD_URL 自动绝对化为 http(s) 链接，本地回退 file://。
         if (!single) {
             log.info("Index report: {}", reportLink("index.html"));
             log.info("Email report: {}", reportLink("email-report.html"));
@@ -171,7 +202,7 @@ public final class LocalReportSink implements ReportSink {
 
         //  2026-11-02 用户需求：命令行整跑（多 case）时，控制台只给聚合入口、不逐条打印以免刷屏；
         //  另落盘 report-links.txt，逐条列出每条 case 的可点击链接（带 case 名，便于 grep 定位，如查 77），
-        //  CI/托管环境经 pw.report.base.url 绝对化为 http(s)，本地回退 file://。
+        //  CI（Jenkins）由 BUILD_URL 自动绝对化为 http(s)，本地回退 file://。
         writeReportLinksFile(outcomes, aggregated);
 
         if (errors.get() > 0) {
@@ -190,6 +221,14 @@ public final class LocalReportSink implements ReportSink {
                 log.info("Case report: {}", reportLink(id + "/" + id + ".html"));
             }
         }
+    }
+
+    /** 单轮 JSON + HTML：JSON 仍是真相源，模板失败时由 HtmlRenderer 降级最小页。 */
+    private void renderAttemptSafe(TestOutcome snapshot, int attempt) {
+        runRender("per-case JSON R" + attempt + " " + snapshot.getOutcomeId(), false,
+                () -> { JsonWriter.writeAttemptOutcome(dir(), snapshot, attempt); return null; });
+        runRender("per-case HTML R" + attempt + " " + snapshot.getOutcomeId(), false,
+                () -> { HtmlRenderer.renderAttemptOutcome(dir(), snapshot, attempt); return null; });
     }
 
     /**
@@ -292,8 +331,8 @@ public final class LocalReportSink implements ReportSink {
     }
 
     /**
-     * 报告文件的可点击链接：CI/托管环境（配置了 {@code pw.report.base.url} / {@code PW_REPORT_BASE_URL}）
-     * 经基准 URL 绝对化为 http(s) 链接；本地未配置则回退 {@code file://}。
+     * 报告文件的可点击链接：CI（Jenkins）按 {@code BUILD_URL} 自动推导基准 URL 并绝对化为 http(s)
+     * 链接；本地（无 {@code BUILD_URL}）回退 {@code file://}。
      * 与 {@code HtmlRenderer.cssHref()} 同款约定：baseUrl 已规范为以 {@code /} 结尾。
      */
     private String reportLink(String relativePath) {

@@ -1,11 +1,16 @@
 (function () {
     'use strict';
 
-    // 命令桥：面板自己把命令推入 outbox，由 Java 端轮询 panel.evaluate 取走并分发。
-    // 不再依赖 Java 的 exposeBinding（在 --app= 持久上下文窗口里注入不稳定，会导致「点 Start 毫无反应」）。
+    // 命令桥：面板自己把命令推入 outbox；有 __codegenCmdWake 时主动唤醒 Java 立即取走（R5-19）。
+    // binding 只作为唤醒提示、不承载命令数据；注入失败时 Java 侧低频兜底轮询仍可工作。
     window.__codegenOutbox = [];
+    var OUTBOX_MAX = 256;   // 面板关闭/Java 侧暂停取命令时不允许无界堆积
     window.__codegenCmd = function () {
         window.__codegenOutbox.push(Array.prototype.slice.call(arguments));
+        if (window.__codegenOutbox.length > OUTBOX_MAX) window.__codegenOutbox.shift();
+        if (typeof window.__codegenCmdWake === 'function') {
+            try { window.__codegenCmdWake(); } catch (e) { /* 唤醒失败交给兜底轮询 */ }
+        }
     };
 
     var entries = {};            // pickId -> entry（不能用 sigKey：不同容器里同 role+name 的元素 sigKey 相同）
@@ -16,11 +21,14 @@
     var editorFallbacks = {};    // tab -> <pre> 降级容器
     var monacoOk = false;
 
+    // R5-19：本地优先——若 panel.html 同目录放了 Monaco 的 vs/ 目录，则完全离线可用；
+    // 没有本地资源才走 CDN；两者都不可达时降级只读 <pre>（功能不受影响）。
+    var MONACO_LOCAL = './vs';
     var MONACO_CDN = 'https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs';
 
-    function initMonaco() {
+    function initMonaco(base) {
         if (typeof require === 'undefined' || !require.config) { fallback(); return; }
-        require.config({ paths: { vs: MONACO_CDN } });
+        require.config({ paths: { vs: base } });
         require(['vs/editor/editor.main'], function () {
             try {
                 EDITED_TABS.forEach(function (tab) {
@@ -34,13 +42,18 @@
         }, function () { fallback(); });
     }
 
-    /** 动态注入 Monaco loader：不阻塞 load，CDN 不可达时直接降级（公司网常见）。 */
+    /** 动态注入 Monaco loader：本地 vs/ → CDN → 降级，全程不阻塞 load。 */
     function bootMonaco() {
-        var s = document.createElement('script');
-        s.src = MONACO_CDN + '/loader.js';
-        s.onload = initMonaco;
-        s.onerror = fallback;
-        document.head.appendChild(s);
+        var bases = [MONACO_LOCAL, MONACO_CDN];
+        function tryNext(i) {
+            if (i >= bases.length) { fallback(); return; }
+            var s = document.createElement('script');
+            s.src = bases[i] + '/loader.js';
+            s.onload = function () { initMonaco(bases[i]); };
+            s.onerror = function () { tryNext(i + 1); };
+            document.head.appendChild(s);
+        }
+        tryNext(0);
     }
 
     /** Monaco 不可用（公司网常见）时的降级：三栏都退回只读 <pre>，功能不受影响。 */
@@ -59,13 +72,46 @@
     // 多页面场景下 Page 栏按页面拆成若干块（blocks），由该栏的页内切换器（subswitcher）切换。
     var codeByTab = {};   // tab -> { blocks: [{label, code}], current: <int> }
 
+    /**
+     * N-16：Monaco 走 executeEdits 差量更新，只替换公共前后缀之间的区间，
+     * 不再每次 regen 都 setValue 触发全量 tokenize。
+     */
+    function setEditorCode(editor, code) {
+        var model = editor.getModel();
+        if (!model) return;
+        var current = model.getValue();
+        if (current === code) return;
+        var prefix = 0;
+        while (prefix < current.length && prefix < code.length
+                && current.charAt(prefix) === code.charAt(prefix)) prefix++;
+        var suffix = 0;
+        while (suffix < current.length - prefix && suffix < code.length - prefix
+                && current.charAt(current.length - 1 - suffix) === code.charAt(code.length - 1 - suffix)) suffix++;
+        // R7-01：getPositionAt 的 offset 是 0-based，不能再 +1，否则替换区间右移一位残留旧首字符。
+        var start = model.getPositionAt(prefix);
+        var end = model.getPositionAt(current.length - suffix);
+        editor.pushUndoStop();
+        try {
+            editor.executeEdits('codegen-regen', [{
+                range: new monaco.Range(start.lineNumber, start.column, end.lineNumber, end.column),
+                text: code.substring(prefix, code.length - suffix),
+                forceMoveMarkers: false
+            }]);
+            // 只读编辑器上 executeEdits 可能被静默忽略：校验最终值，必要时回落 setValue 保证面板一定能显示。
+            if (model.getValue() !== code) editor.setValue(code);
+        } catch (e) {
+            editor.setValue(code);
+        }
+        editor.pushUndoStop();
+    }
+
     /** 渲染某一栏的编辑器内容 + 该栏的页内切换器（三栏同时可见、互不影响）。 */
     function renderCodeArea(tab) {
         var data = codeByTab[tab];
         var block = (data && data.blocks && data.blocks[data.current]) ? data.blocks[data.current] : null;
         var code = block ? (block.code || '') : '';
         if (monacoOk && editors[tab]) {
-            editors[tab].setValue(code);
+            setEditorCode(editors[tab], code);
         } else {
             var pre = editorFallbacks[tab] || document.getElementById('editor-fallback-' + tab);
             if (pre) pre.textContent = code;
@@ -130,16 +176,19 @@
 
     // ---- 状态语义 ----
     // Java 推送的状态分两类：
-    // ① 生命周期状态（ready/inspecting/paused/stopped）：决定「页面能否操作」、Start 按钮文案、提示条；
+    // ① 生命周期状态（page-loading/ready/inspecting/paused/stopped/ended）：决定「页面能否操作」、Start 按钮文案、提示条；
     // ② 瞬时消息（starting / grouped N / start failed: ... / bridge 相关）：只更新徽标文字，
     //    不得改动生命周期状态——否则点一次「标记为一组」就会把 paused 冲成非 paused，
     //    连 Start 按钮文案都退回 Start，用户会以为拾取态丢了。
+    // page-loading 是会话启动后的初态：被测页 load 未完成前 Start 按钮必须禁用；Java 等状态里只有 ready
+    // 会将其重新放行，命令层也有同源门禁，避免 UI 抢跑。
     // ended 也属生命周期状态：点「结束会话」后面板进程常驻但本轮已收尾，Start 按钮须复位为「开始拾取」，
     // 且提示条/录制指示要跟随（否则按钮会卡在结束前的「暂停拾取」文案）。
-    var LIFECYCLE_STATES = { ready: true, inspecting: true, paused: true, stopped: true, ended: true };
+    var LIFECYCLE_STATES = { 'page-loading': true, ready: true, inspecting: true, paused: true, stopped: true, ended: true };
 
     // 状态原值 → 徽标文案。Java 侧可能推送未登记的状态/错误文本，此时原样显示。
     var STATUS_LABELS = {
+        'page-loading': '页面加载中',
         'ready': '就绪',
         'starting': '启动中',
         'inspecting': '拾取中',
@@ -152,6 +201,7 @@
 
     /** 工具栏下方的一行说明：直接回答用户最关心的问题「现在页面能不能操作」。 */
     var STATE_HINTS = {
+        'page-loading': '页面加载中 · 加载完成后才能开始拾取，请等待页面就绪。',
         'ready': '就绪：点「开始拾取」后，页面照常操作，点到的元素会自动加入 Elements 并录制动作。',
         'inspecting': '拾取中：页面可正常操作。每次点击/输入都会录制，且点到的元素自动加入 Elements。',
         'paused': '已暂停拾取：页面可正常操作，动作仍会录制；点「开始拾取」可继续收集元素。',
@@ -220,21 +270,44 @@
                 btn.textContent = '本轮已结束';
                 btn.disabled = true;
                 btn.classList.add('ended');
+            } else if (s === 'page-loading') {
+                // 页面 load 未完成：按钮保持禁用，文案自解释为什么点不动；Java 推 ready 后才放行。
+                btn.textContent = '页面加载中';
+                btn.disabled = true;
+                btn.title = '页面加载完成后才能开始拾取';
+                btn.classList.remove('ended');
             } else {
                 btn.textContent = inspectActive ? '暂停拾取' : '开始拾取';
                 btn.disabled = false;
+                btn.title = '';
                 btn.classList.remove('ended');
             }
         }
         renderStepsHint(s);
         // 只在「进入新一轮拾取」时清空步骤：从 paused 恢复拾取属于同一轮，不能清掉已录动作。
         if (s === 'inspecting' && lastStatus !== 'paused') {
+            // R7-04：新一轮拾取同时清空 Elements / Steps 与两侧序号，避免从 501 起编号、entries 泄漏。
             var sl = document.getElementById('steps-list');
             if (sl) sl.innerHTML = '';
+            var tb = document.querySelector('#elements-table tbody');
+            if (tb) tb.innerHTML = '';
+            entries = {};
+            window.__codegenStepsSeq = 0;
+            window.__codegenElementsSeq = 0;
             updateStepsCount();
+            updateElementsCount();
         }
         lastStatus = s;
     };
+
+    function fillPickedRow(tr, row, idx) {
+        tr.children[1].textContent = idx;
+        tr.children[2].textContent = row.name || '(no name)';
+        tr.children[3].textContent = row.role;
+        tr.children[4].textContent = row.selector;
+        tr.children[5].textContent = row.score;
+        if (row.revisionReason) markRevised(tr, row.revisionReason);
+    }
 
     window.__onPicked = function (e) {
         var id = String(e.pickId);
@@ -243,23 +316,30 @@
         var row = entries[id] || e;
         entries[id] = row;
         var tbody = document.querySelector('#elements-table tbody');
+        if (!tbody) return;
+        // 同一 pickId 可能因为回放/重复推送再次到达：就地刷新，绝不建重复行、也不重复递增序号。
+        var existing = tbody.querySelector('tr[data-pick-id="' + id + '"]');
+        if (existing) {
+            fillPickedRow(existing, row, existing.children[1].textContent);
+            return;
+        }
         var tr = document.createElement('tr');
         tr.dataset.pickId = id;
-        var idx = tbody.children.length + 1;
+        var idx = (window.__codegenElementsSeq = (window.__codegenElementsSeq || 0) + 1);
         tr.innerHTML = '<td><input type="checkbox" class="pick-check" /></td>'
             + '<td></td><td></td><td></td><td></td><td></td>';
-        tr.children[1].textContent = idx;
-        tr.children[2].textContent = row.name || '(no name)';
-        tr.children[3].textContent = row.role;
-        tr.children[4].textContent = row.selector;
-        tr.children[5].textContent = row.score;
-        if (row.revisionReason) markRevised(tr, row.revisionReason);
+        fillPickedRow(tr, row, idx);
         tr.onclick = function (ev) {
             // 勾选框自身不触发「高亮」，否则勾选操作会被当成选择该行
             if (ev && ev.target && ev.target.classList && ev.target.classList.contains('pick-check')) return;
             selectRow(tr, id);
         };
         tbody.appendChild(tr);
+        // N-16/R7-04：列表只保留最近 500 行；同步回收 entries，避免 DOM 裁剪后 map 仍无限增长。
+        while (tbody.children.length > 500) {
+            var removed = tbody.removeChild(tbody.firstChild);
+            if (removed && removed.dataset && removed.dataset.pickId) delete entries[removed.dataset.pickId];
+        }
         updateElementsCount();
     };
 
@@ -267,9 +347,8 @@
     function updateElementsCount() {
         var el = document.getElementById('elements-count');
         if (!el) return;
-        var tbody = document.querySelector('#elements-table tbody');
-        var n = tbody ? tbody.children.length : 0;
-        el.textContent = n + ' 项';
+        var total = window.__codegenElementsSeq || 0;
+        el.textContent = total + ' 项' + (total > 500 ? '（显示最近 500）' : '');
     }
 
     /** 就地修订的可见标记：琥珀色左边框 + Locator 列的"复核后"角标（悬停给出原因）。 */
@@ -289,10 +368,7 @@
         entries[id] = e;
         var tr = document.querySelector('#elements-table tbody tr[data-pick-id="' + id + '"]');
         if (!tr) return;
-        tr.children[2].textContent = e.name || '(no name)';
-        tr.children[3].textContent = e.role;
-        tr.children[4].textContent = e.selector;
-        tr.children[5].textContent = e.score;
+        fillPickedRow(tr, e, tr.children[1].textContent);
         markRevised(tr, e.revisionReason || '引擎复核不唯一');
     };
 
@@ -314,6 +390,19 @@
         }
     };
 
+    var stepsScrollRaf = 0;
+    /** 一帧内多条动作只做一次 scrollHeight 读取 + scrollTop 写入，避免逐条触发布局。 */
+    function scheduleStepsScroll() {
+        if (stepsScrollRaf) return;
+        var run = function () {
+            stepsScrollRaf = 0;
+            var body = document.getElementById('steps-body');
+            if (body) body.scrollTop = body.scrollHeight;
+        };
+        if (window.requestAnimationFrame) stepsScrollRaf = window.requestAnimationFrame(run);
+        else { stepsScrollRaf = 1; setTimeout(run, 16); }
+    }
+
     window.__onAction = function (a) {
         var list = document.getElementById('steps-list');
         if (!list) return;
@@ -326,20 +415,50 @@
         var text = (a.seq != null ? a.seq + '. ' : '') + '[' + type + '] ' + label;
         if (a.value) text += ' = "' + String(a.value).replace(/"/g, '\\"') + '"';
         li.textContent = text;
+        if (a.seq != null) {
+            window.__codegenStepsSeq = Math.max(window.__codegenStepsSeq || 0, Number(a.seq) || 0);
+        } else {
+            window.__codegenStepsSeq = (window.__codegenStepsSeq || 0) + 1;
+        }
+        // N-16：Steps 同样只保留最近 500 行，seq 来自 Java，显示真实总步数。
         list.appendChild(li);
+        while (list.children.length > 500) list.removeChild(list.firstChild);
         updateStepsCount();
-        // 步骤实时跟随：每次新增都把容器滚到底部，始终显示最新一条。
-        var body = document.getElementById('steps-body');
-        if (body) body.scrollTop = body.scrollHeight;
+        // 步骤实时跟随：一帧内多条动作合并为一次滚动，始终显示最新一条。
+        scheduleStepsScroll();
     };
 
     /** 刷新 Recorded Steps 计数（标题右侧「N 步 · 自动跟随」）。 */
     function updateStepsCount() {
         var el = document.getElementById('steps-count');
         if (!el) return;
-        var list = document.getElementById('steps-list');
-        var n = list ? list.children.length : 0;
-        el.textContent = n + ' 步 · 自动跟随';
+        var total = window.__codegenStepsSeq || 0;
+        el.textContent = total + ' 步 · 自动跟随' + (total > 500 ? '（显示最近 500）' : '');
+    }
+
+    /**
+     * O4：把推送拆成「缓存」与「渲染」两步。
+     * 后台 tab 只更新 codeByTab，不 setValue / 不 tokenize；切回该 tab 时 activateTab 会补渲染。
+     */
+    function applyCodeBlocks(tab, blocks) {
+        if (!tab || !blocks) return;
+        // 实时增量生成会反复推送：按「页面标签」恢复选中块。页面顺序变化后索引会漂移到另一页，
+        // label 才是稳定身份；仅在旧块没有 label（单页历史推送）时才退回索引。
+        var prev = codeByTab[tab];
+        var current = 0;
+        if (prev && prev.blocks && prev.current != null) {
+            var old = prev.blocks[prev.current];
+            var previousLabel = old && old.label;
+            if (previousLabel) {
+                for (var i = 0; i < blocks.length; i++) {
+                    if (blocks[i].label === previousLabel) { current = i; break; }
+                }
+            } else if (prev.current < blocks.length) {
+                current = prev.current;
+            }
+        }
+        codeByTab[tab] = { blocks: blocks, current: current };
+        if (tab === activeTab) renderCodeArea(tab);
     }
 
     /** Java 推送某个 Tab 的产物：缓存起来，仅当它正是当前 Tab 时才立即渲染（不抢焦点）。 */
@@ -351,14 +470,16 @@
         } else {
             blocks = [{ label: '', code: p.code || '' }];
         }
-        // 实时增量生成会反复推送：保留用户当前选中的页面（只要其索引仍有效），避免被冲回第一页。
-        var prev = codeByTab[p.tab];
-        var current = 0;
-        if (prev && prev.blocks && prev.current != null && prev.current < blocks.length) {
-            current = prev.current;
-        }
-        codeByTab[p.tab] = { blocks: blocks, current: current };
-        renderCodeArea(p.tab);
+        applyCodeBlocks(p.tab, blocks);
+    };
+
+    /** O4：一轮 regen 的三栏产物一次推送，Java 侧从 3 次 evaluate 降到 1 次。 */
+    window.__onCodeBatch = function (p) {
+        EDITED_TABS.forEach(function (tab) {
+            if (!p[tab]) return;
+            var blocks = p[tab].map(function (b) { return { label: b.label || '', code: b.code || '' }; });
+            applyCodeBlocks(tab, blocks);
+        });
     };
 
     /**
@@ -383,7 +504,8 @@
             for (var i = 0; i < data.blocks.length; i++) {
                 if (data.blocks[i].label === want) {
                     data.current = i;
-                    renderCodeArea(tab);
+                    // O4：后台 tab 只改选中块，真正渲染留到 activateTab，避免一次 focus 连续刷三栏。
+                    if (tab === activeTab) renderCodeArea(tab);
                     return;
                 }
             }
@@ -415,26 +537,10 @@
      * 便于「点了没反应」时一眼看出是通道问题还是业务问题。
      */
     function send() {
-        var args = Array.prototype.slice.call(arguments);
-        if (typeof window.__codegenCmd !== 'function') {
-            // 桥未就绪（窗口已可见但脚本尚未跑到这里，或换页瞬间）：把命令排队，桥就绪后自动补发一次，
-            // 避免用户这一下点击被直接丢弃而以为「没反应」。
-            if (typeof window.__setStatus === 'function') window.__setStatus('bridge not ready (queued)');
-            if (window.console && console.error) console.error('__codegenCmd not ready, command queued: ' + args[0]);
-            var queued = args;
-            var tries = 0;
-            var q = setInterval(function () {
-                if (typeof window.__codegenCmd === 'function') {
-                    clearInterval(q);
-                    window.__codegenCmd.apply(null, queued);
-                } else if (++tries > 300) { // 60s 仍不行则放弃，避免无限轮询
-                    clearInterval(q);
-                }
-            }, 200);
-            return;
-        }
+        // N-22：__codegenCmd 在本 IIFE 顶部即定义，"桥未就绪排队"分支不可达；
+        // 真有注入失败时由 Java 侧状态推送显示，不再给每条命令起一个 200ms 轮询器。
         try {
-            window.__codegenCmd.apply(null, args);
+            window.__codegenCmd.apply(null, Array.prototype.slice.call(arguments));
         } catch (e) {
             if (typeof window.__setStatus === 'function') window.__setStatus('command failed: ' + (e && e.message));
         }
@@ -448,37 +554,27 @@
     // v2.20：面板移除「停止」按钮 —— 定稿语义由「结束会话」承载（未定稿会先定稿），
     // 避免两个按钮功能重叠；Java "stop" 命令保留（被测页控制条仍使用），此处不再绑定面板按钮。
     document.getElementById('btn-end-session').onclick = function () { send('endSession'); };
+    // 产物出口：Java 侧把最近一次定稿的三栏写成 .java 文件，并把绝对路径回显到状态条。
+    document.getElementById('btn-export').onclick = function () { send('export'); };
+    // P2-04：按弹窗类型分别录制动作，一条用例可同时覆盖 confirm 取消 / alert 确认。
+    // beforeunload 由 Java 侧恒定 accept（放行导航），不在 UI 暴露。
+    function sendDialogPolicies() {
+        send('dialogPolicy', ['alert', 'confirm', 'prompt'].map(function (type) {
+            return type + '=' + document.getElementById('sel-dialog-' + type).value;
+        }).join(','));
+    }
+    ['alert', 'confirm', 'prompt'].forEach(function (type) {
+        document.getElementById('sel-dialog-' + type).onchange = sendDialogPolicies;
+    });
+    sendDialogPolicies();   // 初始默认值同步给 Java（与旧 session 默认 accept 等价）
     document.getElementById('btn-group').onclick = function () {
         var ids = checkedIds();
         if (ids.length < 2) { window.alert('请至少勾选 2 个元素，再「标记为一组」。'); return; }
         send.apply(null, ['group'].concat(ids));
     };
 
-    /**
-     * 桥（Java 侧 exposeBinding 注入的 __codegenCmd）可能比面板窗口晚就绪：
-     * 窗口一出现就能点，若此刻桥未建立，点击会静默丢失。这里先显示「等待通道」，
-     * 一旦可用即恢复 ready，避免"点了没反应"却看不出原因。
-     */
-    function watchBridge() {
-        if (typeof window.__codegenCmd === 'function') return;
-        if (typeof window.__setStatus === 'function') window.__setStatus('waiting for bridge');
-        var ticks = 0;
-        var timer = setInterval(function () {
-            if (typeof window.__codegenCmd === 'function') {
-                clearInterval(timer);
-                // 只在仍停留在「等待」态时复位，避免覆盖 Java 侧已经推送的 inspecting/stopped 等状态。
-                // 注意要比较原始状态值：徽标文字已本地化为中文，不能用 textContent 反查。
-                if (lastRawStatus === 'waiting for bridge'
-                        && typeof window.__setStatus === 'function') {
-                    window.__setStatus('ready');
-                }
-            } else if (++ticks > 300) { // 60s 后放弃提示，避免无限轮询
-                clearInterval(timer);
-            }
-        }, 200);
-    }
-
-    watchBridge();
+    // R5-23 / N-22：watchBridge() 与 send() 排队分支均已删除——脚本顶部自己定义 __codegenCmd，
+    // 桥异常由 Java 侧状态推送显示，不再靠客户端轮询补发。
     initTabs();
     bootMonaco();
 })();

@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.event;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.ContextKey;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.TestContext;
@@ -181,7 +182,7 @@ public final class PageInteractionMonitor {
      */
     private static final long CHURN_GATE_MAX_MS = 3_000L;
 
-    /** 每页"最近一次主框架导航"的时刻（{@code System.nanoTime()}）；弱引用键，不阻止页面回收。 */
+    /** 每页"最近一次主框架导航"的时刻（{@code FrameworkClock.nanoTime()}）；弱引用键，不阻止页面回收。 */
     private static final Map<Page, AtomicLong> LAST_MAIN_NAV_NANOS =
             Collections.synchronizedMap(new WeakHashMap<>());
 
@@ -217,7 +218,7 @@ public final class PageInteractionMonitor {
     /** 距最近一次主框架导航过去的毫秒数；无记录返回 {@link Long#MAX_VALUE}（诊断/测试用）。 */
     public static long millisSinceLastChurn(Page page) {
         AtomicLong stamp = lastNavStamp(page);
-        return stamp == null ? Long.MAX_VALUE : (System.nanoTime() - stamp.get()) / 1_000_000L;
+        return stamp == null ? Long.MAX_VALUE : (FrameworkClock.nanoTime() - stamp.get()) / 1_000_000L;
     }
 
     /**
@@ -232,15 +233,15 @@ public final class PageInteractionMonitor {
         }
         long stepMs = Math.max(1L, WebFrameworkConfig.PLAYWRIGHT_POLLING_INTERVAL.getLongValue());
         long quietNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(0L, quietMs));
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, maxWaitMs));
-        long start = System.nanoTime();
+        long deadline = FrameworkClock.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, maxWaitMs));
+        long start = FrameworkClock.nanoTime();
         while (true) {
-            if (System.nanoTime() - lastChurnNanos >= quietNanos) {
-                return (System.nanoTime() - start) / 1_000_000L;
+            if (FrameworkClock.nanoTime() - lastChurnNanos >= quietNanos) {
+                return (FrameworkClock.nanoTime() - start) / 1_000_000L;
             }
-            if (System.nanoTime() >= deadline) {
+            if (FrameworkClock.nanoTime() >= deadline) {
                 logger.debug("[churn] gate hit its ceiling ({}ms) while navigations keep coming; proceeding", maxWaitMs);
-                return (System.nanoTime() - start) / 1_000_000L;
+                return (FrameworkClock.nanoTime() - start) / 1_000_000L;
             }
             PlaywrightManager.parkMillis(stepMs);
         }
@@ -248,7 +249,7 @@ public final class PageInteractionMonitor {
 
     /** 记录一次主框架导航（抖动源）。 */
     private static void recordMainFrameChurn(Page page) {
-        stampFor(page).set(System.nanoTime());
+        stampFor(page).set(FrameworkClock.nanoTime());
     }
 
     private static AtomicLong stampFor(Page page) {
@@ -283,7 +284,7 @@ public final class PageInteractionMonitor {
                 // 抖动闸门信号源：记录"最近一次主框架导航"，供元素操作前的 awaitQuiet 落定等待
                 recordMainFrameChurn(page);
                 // 主框架导航轨迹本身已记入 navTrail（失败时回放用）；此处日志默认关闭，
-                // 仅在 serenity.logging=VERBOSE/TRACE 时输出，避免每次跳转刷屏。
+                // 仅在 logging.root.level=DEBUG/TRACE 时输出，避免每次跳转刷屏。
                 logger.debug("[nav] main frame navigated -> {}", url);
             } else {
                 logger.debug("[nav] frame '{}' navigated -> {}", frame.name(), url);

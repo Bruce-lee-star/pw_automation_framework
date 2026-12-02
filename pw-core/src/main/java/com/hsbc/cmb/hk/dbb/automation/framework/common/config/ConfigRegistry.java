@@ -62,15 +62,11 @@ public enum ConfigRegistry {
 
     /**
      * 密文解密失败是否失败快（默认 true）。
-     * <p>P2-1：统一到 {@code framework.} 前缀（框架自有开关一律加前缀，与
-     * {@link FrameworkFlags#PREFIX} 的约定一致）。旧键 {@link #LEGACY_SECURITY_SECRET_STRICT}
-     * 保留向后兼容（命中即告警），排障用法不变。</p>
+     * <p>统一到 {@code framework.} 前缀（框架自有开关一律加前缀，与
+     * {@link FrameworkFlags#PREFIX} 的约定一致）。</p>
      */
     SECURITY_SECRET_STRICT(
         "framework.security.secret.strict", "true", "密文解密失败是否失败快（false 仅排障降级）"),
-    /** 旧键名（无 {@code framework.} 前缀）—— 仅向后兼容；新配置请用 {@link #SECURITY_SECRET_STRICT}。 */
-    LEGACY_SECURITY_SECRET_STRICT(
-        "security.secret.strict", "true", "[deprecated] 旧键名，等价于 framework.security.secret.strict"),
 
 
     // ===================== Web（对应 WebFrameworkConfig）=====================
@@ -80,20 +76,15 @@ public enum ConfigRegistry {
         "",
         "报告项目名称（所有报告统一使用；<b>未配置时报告显示 Test Report</b>）"
     ),
-    LEGACY_FRAMEWORK_PROJECT_NAME(
-        "framework.project.name",
-        "",
-        "[deprecated] 旧报告项目名称，未配置 project.report.name 时兼容读取"
-    ),
     REPORT_BROWSERS(
         "pw.report.browsers",
         "",
         "报告浏览器分布（逗号分隔，格式 name:version）"
     ),
-    REPORT_CI_URL(
-        "pw.report.ci.url",
-        "",
-        "覆盖报告中的 CI 构建链接"
+    JENKINS_PUBLISH_HTML_REPORT_NAME(
+        "jenkins.publish.html.report.name",
+        "Test Report",
+        "Jenkins publishHTML 的 reportName（用于推导报告托管 URL；与页面标题 project.report.name 独立）"
     ),
     REPORT_BROWSER_DRIVER(
         "pw.report.browser.driver",
@@ -102,7 +93,7 @@ public enum ConfigRegistry {
     ),
     REPORT_TEST_FRAMEWORK(
         "pw.report.test.framework",
-        "Cucumber · JUnit",
+        "Cucumber . JUnit",
         "报告中展示的测试框架"
     ),
     REPORT_TARGET(
@@ -115,6 +106,7 @@ public enum ConfigRegistry {
         "300",
         "报告渲染超时（秒）"
     ),
+
     CONSOLE_REPORT_ENABLED(
         "playwright.console.report.enabled",
         "true",
@@ -621,20 +613,10 @@ public enum ConfigRegistry {
         "12000",
         "全页截图最大滚动高度（像素），<=0 表示不限制"
     ),
-    WEB_FRAMEWORK_LOGGING(
-        "framework.logging",
-        "VERBOSE",
-        "[deprecated] 旧报告动作录制设置；请改用 framework.recording.enabled"
-    ),
     FRAMEWORK_RECORDING_ENABLED(
         "framework.recording.enabled",
         "true",
         "是否将浏览器动作写入测试报告；与日志级别无关"
-    ),
-    WEB_FRAMEWORK_OUTPUT_DIRECTORY(
-        "framework.output.directory",
-        "target/reports",
-        "报告输出目录"
     ),
     WEB_FRAMEWORK_FEATURES_ROOT(
         "framework.features.root",
@@ -651,7 +633,7 @@ public enum ConfigRegistry {
     WEB_FRAMEWORK_PLAYWRIGHT_HANG_WATCHDOG_INTERVAL_MS(
         "framework.playwright.hang.watchdog.interval.ms",
         "60000",
-        "卡住诊断看门狗采样间隔（毫秒，≤0 关闭）。用例运行超过该时长后，每间隔打印一次场景线程栈 + 其它线程概览，用于定位无日志的阻塞点"
+        "卡住诊断看门狗采样间隔（毫秒，<=0 关闭）。用例运行超过该时长后，每间隔打印一次场景线程栈 + 其它线程概览，用于定位无日志的阻塞点"
     ),
 
 
@@ -868,12 +850,12 @@ public enum ConfigRegistry {
     /**
      * 并发执行器硬上限（HARD CAP）：同时运行任务数的绝对上限。
      * <p>默认为<b>运行期自适应值</b>——CPU 核数 / 2，钳制于 [2, 32]（见 {@link #adaptiveConcurrentMaxValue()}），
-     * 可经 {@code -Dframework.playwright.concurrent.max} / serenity.properties 覆盖。
+     * 可经 {@code -Dframework.playwright.concurrent.max} / pw.conf 覆盖。
      */
     WEB_PLAYWRIGHT_CONCURRENT_MAX(
         "framework.playwright.concurrent.max",
         adaptiveConcurrentMaxValue(),
-        "并发执行器硬上限（HARD CAP）：同时运行任务数的绝对上限，按 CPU 核数自适应，可经 -D / serenity.properties 覆盖"
+        "并发执行器硬上限（HARD CAP）：同时运行任务数的绝对上限，按 CPU 核数自适应，可经 -D / pw.conf 覆盖"
     ),
 
     /**
@@ -1241,7 +1223,7 @@ public enum ConfigRegistry {
     /**
      * 并发硬上限自适应默认值：CPU 核数 / 2，下限 2、上限 32。
      * <p>作为 {@link #WEB_PLAYWRIGHT_CONCURRENT_MAX} 的默认值，使「零配置」时按运行机核数自适应，
-     * 同时保留经 -D / serenity.properties 显式覆盖的能力。类加载时求值一次。
+     * 同时保留经 -D / pw.conf 显式覆盖的能力。类加载时求值一次。
      */
     private static String adaptiveConcurrentMaxValue() {
         int cores = Runtime.getRuntime().availableProcessors();
@@ -1260,7 +1242,7 @@ public enum ConfigRegistry {
             if (!seen.add(c.key)) {
                 throw new IllegalStateException(
                         "ConfigRegistry 注册表存在重复配置键: '" + c.key + "'"
-                                + " —— 新增配置键前请先查重，避免键名冲突（C-6 / M-2）");
+                                + " -- 新增配置键前请先查重，避免键名冲突（C-6 / M-2）");
             }
         }
     }

@@ -12,6 +12,44 @@
   “Standard output” 里（2026-10-18 用户反馈：Standard out 太通用、日志没有归类）。
 -->
 <#import "macros.ftl" as m/>
+<#-- 截图路径基准：
+     本地预览时 per-case 页与 screenshots/ 同在 <outcomeId>/ 下，用相对路径即可；
+     Jenkins HTML Publisher 的 <base href> 锚定到报告根（见 head），若仍写相对
+     "screenshots/x.png" 会被解析成 <报告根>/screenshots/x.png → 404（文件其实在
+     <报告根>/<outcomeId>/screenshots/）。这就是"有截图却裂图"的根因。 -->
+<#-- 重跑轮次页把截图指向 attempt-<n>/screenshots/，普通页仍用 screenshots/。 -->
+<#assign shotBase = screenshotBase!"screenshots/">
+<#if baseHref?? && baseHref?has_content>
+  <#assign shotBase = baseHref + outcome.outcomeId + "/" + shotBase>
+</#if>
+<#-- 下载文件同理：普通页同目录，轮次页指向 attempt-<n>/；托管时 <base> 锚定报告根，需带 case 目录。 -->
+<#assign downloadBase = downloadBase!"">
+<#if baseHref?? && baseHref?has_content>
+  <#assign downloadBase = baseHref + outcome.outcomeId + "/" + downloadBase>
+</#if>
+<#-- 导航链接同理：per-case 页在 <outcomeId>/ 子目录，本地需 ../ 回退一级；
+     CI 下 <base href> 已锚定报告根，必须直接用 baseHref + 目标文件，
+     否则 ../feature-xxx.html 会跳到构建根目录（Jenkins 落到 Test Report）。 -->
+<#assign indexLink = "../index.html">
+<#assign featurePageLink = "../index.html">
+<#if featureLink?? && featureLink?has_content>
+  <#assign featurePageLink = "../" + featureLink>
+</#if>
+<#if baseHref?? && baseHref?has_content>
+  <#assign indexLink = baseHref + "index.html">
+  <#assign featurePageLink = baseHref + (featureLink!"index.html")>
+</#if>
+<#-- 轮次独立页从 Rerun R<n> 下钻进来：顶栏和面包屑都回到那一轮（tabScript 解析 hash），
+     普通用例页仍回 Overview。 -->
+<#assign backLink = indexLink>
+<#assign backLabel = "overview">
+<#assign crumbLabel = "Overview">
+<#if round?? && round gt 1>
+  <#assign backLink = indexLink + "#rerun-R" + round?c>
+  <#assign backLabel = "rerun R" + round?c>
+  <#assign crumbLabel = "Rerun R" + round?c>
+</#if>
+
 <#function rkey r = "">
   <#-- 步骤/用例的 result 可能为 null：FreeMarker 会把 null 实参视为“缺失参数”，
        故必须给默认值（空串），再在内部判定为 UNDEFINED，否则渲染直接抛错。
@@ -88,6 +126,8 @@
   <#return "na">
 </#function>
 <#-- 单个 API 调用卡片（数据为 Java 侧解析好的 ApiCallBlock：method/url/status/elapsed/rows）。
+     rows 可来自结构化 ApiOperationRecord（ApiCallBlock.from）或历史字符串块（ApiCallBlock.parse），
+     模板对两者一视同仁：只按 label/value/json 渲染，不区分来源。
      渲染成结构化卡片而不是一整段 pre——方法要有自己的徽标、URL/状态/耗时单独一栏、
      Request/Response 分区明确（2026-10-20 用户反馈"没有区分 request method、
      request headers 等信息"）。解析逻辑在 Java（ApiCallBlock），模板只取值展示。 -->
@@ -282,7 +322,7 @@
                      点击放大到全屏、再点一下恢复（2026-10-22 用户要求"点击放大，再点击恢复原来的"）；
                      不再跳转底部 Screenshots 标签——那里现在同样支持点击放大，语义重复。 -->
                 <div class="shot">
-                    <img class="shot-zoom" src="screenshots/${step.screenshot}"
+                    <img class="shot-zoom" src="${shotBase}${step.screenshot?html}"
                          alt="Step screenshot" title="Click to enlarge · click again to restore"/>
                 </div>
             </#if>
@@ -330,12 +370,16 @@
            失败面板仍完整占据左侧可读宽度（.failure-body min-width:0 + .failure-msg overflow-wrap:anywhere
            已在 assets/report-v2.css 保证长 URL / 堆栈自动折行，不会横向溢出）。 */
         /* 点击放大（2026-10-22 用户要求"点击放大，再点击恢复原来的"）：
-           点截图 → 铺满视口的完整预览；再点一下（或按 Esc）→ 恢复原状。
-           指针事件必须可用（原 hover 方案是 pointer-events:none，点了没反应）。 */
-        #shot-hover { position:fixed; inset:0; z-index:999; display:none; align-items:center; justify-content:center;
-                      background:rgba(15,23,42,.82); pointer-events:auto; cursor:zoom-out; }
-        #shot-hover.on { display:flex; }
-        #shot-hover img { max-width:92vw; max-height:90vh; object-fit:contain; background:#fff;
+           点截图 → 原尺寸预览；再点一下（或按 Esc）→ 恢复原状。
+           2026-11-30：Playwright 整页截图是长图，原先 max-height:96vh 会把长图压成
+           一条窄带，比旧报告的放大效果小很多。改为按宽度放大、纵向滚动查看，
+           预览层自身可滚，避免 flex 居中把长图顶部裁掉。 */
+        #shot-hover { position:fixed; inset:0; z-index:999; display:none; overflow:auto;
+                      background:rgba(15,23,42,.82); pointer-events:auto; cursor:zoom-out;
+                      text-align:center; padding:48px 24px 32px; box-sizing:border-box; }
+        #shot-hover.on { display:block; }
+        #shot-hover img { display:block; width:auto; height:auto; max-width:min(1600px,100%); max-height:none;
+                          margin:0 auto; object-fit:contain; background:#fff;
                           border-radius:8px; box-shadow:0 20px 60px rgba(0,0,0,.5); cursor:zoom-out; }
         /* 放大态提示：告诉用户"再点一下就回去" */
         #shot-hover .zoom-tip { position:absolute; top:18px; left:50%; transform:translateX(-50%);
@@ -399,6 +443,9 @@
         .btn-action:hover { background: #f1f5f9; }
         .btn-ok { color: #047857; border-color: #a7f3d0; }
         .btn-ok:hover { background: #ecfdf5; }
+        /* 失败页源码 Tab：iframe 独立文档保留页面样式，可看完整渲染页 */
+        .page-source-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+        .page-source-frame { width: 100%; height: 640px; border: 1px solid var(--border); border-radius: 6px; background: #fff; }
     </style>
 </head>
 <body>
@@ -409,10 +456,12 @@
      ③ 顶部整体绿色（绿色=PASS 的语义直觉）。 -->
 <div class="topbar">
   <div class="topbar-side">
-    <#if featureLink??>
-      <a href="../${featureLink}">← back to feature</a>
+    <#if round?? && round gt 1>
+      <a href="${backLink?html}">← back to ${backLabel?html}</a>
+    <#elseif featureLink??>
+      <a href="${featurePageLink?html}">← back to feature</a>
     <#else>
-      <a href="../index.html">← back to overview</a>
+      <a href="${indexLink?html}">← back to overview</a>
     </#if>
   </div>
   <div class="topbar-title">${projectName?html}</div>
@@ -421,7 +470,11 @@
   <div class="topbar-side is-right">
     <div class="topbar-stack">
       <span class="topbar-ver">Generated at ${run.generatedAt?html}</span>
-      <span class="topbar-ver">Started ${run.startedAt?html} · Ended ${run.endedAt?html}</span>
+      <#-- Started / Ended = 本用例首次开始 → 最后一轮结束（含 rerun 之间的空档）。
+           轮次信息不再放顶栏（占空间），改由 index 的 Rerun rounds 柱状图承载（2026-11-20 用户要求）。
+           2026-11-28 与 index 同步：Started / Ended 分两行，单行过长会挤压中间的标题列。 -->
+      <span class="topbar-ver">Started ${run.startedAt?html}</span>
+      <span class="topbar-ver">Ended ${run.endedAt?html}</span>
       <#-- CI / 构建链接：仅 Jenkins / GitLab CI 运行（存在 BUILD_URL 或 JOB_NAME+BUILD_NUMBER）时渲染。
            企业级状态条风格 pill；有构建 URL 才包 <a>（target=_blank + rel=noopener 防反向标签页劫持）。 -->
       <#if ci?? && ci.present>
@@ -439,7 +492,7 @@
 <div class="wrap">
 
   <div class="card">
-    <div class="crumbs"><a href="../index.html">Overview</a><#if featureLink??><span class="sep">›</span><a href="../${featureLink}">${featureName?html}</a></#if><span class="sep">›</span><b>${outcome.name?html}</b></div>
+    <div class="crumbs"><a href="${backLink?html}">${crumbLabel?html}</a><#if featureLink??><span class="sep">›</span><a href="${featurePageLink?html}">${featureName?html}</a></#if><span class="sep">›</span><b>${outcome.name?html}</b><#if roundLabel?? && roundLabel?has_content> <span class="badge b-rerun">${roundLabel?html}</span></#if></div>
     <div class="case-head">
       <#-- result 可能尚未落定（已有失败原因但结果为 null）：此时按“有失败原因即失败”推导，
            避免详情页显示 Undefined 而总览页显示 Failed 的自相矛盾。 -->
@@ -449,8 +502,12 @@
     </div>
     <#-- 时长 / 开始时间 / 类型 / tags 独占一行（与标题分行的原因：标题长短不一，混排在 flex 行内会被挤压换行） -->
     <div class="case-meta">
-      <span class="chip"><#if outcome.duration gt 0>${(outcome.duration / 1000)?string["0.#"]}s<#else>—</#if></span>
-      <#if outcome.startTime??><span class="chip">started ${outcome.startTime?html}</span></#if>
+      <#-- duration 是「最后一次执行」的时长；被重跑时标注 last attempt，
+           避免与顶栏总窗口跨度（可能含 20 分钟空档）被误读成同一次执行。 -->
+      <span class="chip"><#if outcome.duration gt 0>${(outcome.duration / 1000)?string["0.#"]}s<#else>—</#if><#if roundLabel?? && roundLabel?has_content> · ${roundLabel?html}<#elseif (outcome.attempt!1) gt 1> · last attempt</#if></span>
+      <#-- 与顶栏同格式（人读 + 首次开始）：原先直接吐原始 ISO 串（带 T 与时区偏移），
+           既与顶栏风格不一致，rerun 后还会显示成重跑时刻（2026-11-11 用户反馈）。 -->
+      <#if outcome.startTime??><span class="chip">started ${run.startedAt?html}</span></#if>
       <span class="chip">${outcome.manual?then('Manual','Automated')}</span>
       <#list outcome.tags![] as tag><span class="chip tag">${tag?html}</span></#list>
     </div>
@@ -595,11 +652,16 @@
   <#assign hasRecords = (outcome.videoPath??)!false>
   <#assign hasScreenshots = (screenshots?has_content)!false>
   <#assign hasDownloads = (outcome.downloads?has_content)!false>
-  <#if hasConsole || hasTrace || hasRecords || hasScreenshots || hasDownloads>
+  <#assign hasPageSource = (outcome.pageSourcePath??)!false>
+  <#if hasConsole || hasTrace || hasRecords || hasScreenshots || hasDownloads || hasPageSource>
   <div class="card bottom-tabs">
     <div class="tab-bar" role="tablist">
       <button type="button" class="tab-btn is-active" role="tab" data-tab="tab-console"
               aria-selected="true">Console log</button>
+      <#if hasPageSource>
+      <button type="button" class="tab-btn" role="tab" data-tab="tab-source"
+              aria-selected="false">Page source</button>
+      </#if>
       <#if hasScreenshots>
       <button type="button" class="tab-btn" role="tab" data-tab="tab-screenshots"
               aria-selected="false">Screenshots (${screenshots?size})</button>
@@ -639,7 +701,7 @@
                ③ 图片下方放一行序号按钮，点哪个序号就显示哪个步骤的截图。 -->
           <div class="shot-viewer">
             <#assign firstShot = screenshots?first>
-            <img id="shot-big" src="screenshots/${firstShot.file?html}" alt="screenshot"/>
+            <img id="shot-big" src="${shotBase}${firstShot.file?html}" alt="screenshot"/>
             <#-- 向前 / 向后切图（2026-10-22 用户要求）：叠在大图左右两侧，点一下切上一张/下一张；
                  首/末张时由 JS 置 disabled（避免"看起来能点但没反应"）。 -->
             <button type="button" class="shot-nav shot-prev" id="shot-prev"
@@ -660,9 +722,12 @@
           </div>
           <div class="shot-picker">
             <#list screenshots as shot>
+              <#-- data-index = 真实步骤序号（会跳号，如 1/3/5）；data-badge = 连续截图序号（1/2/3）。
+                   按钮上显示连续序号（2026-11-11 用户反馈"截图序号是 1，3，5"），
+                   真实步骤号只进 tooltip，用于回步骤树定位。 -->
               <button type="button" class="shot-pick<#if shot?is_first> is-active</#if>"
                       data-file="${shot.file?html}" data-index="${shot.index}" data-badge="${shot.badge}"
-                      title="Step ${shot.index}<#if shot.description??> — ${shot.description?html}</#if>">
+                      title="Screenshot ${shot.badge} · Step ${shot.index}<#if shot.description??> — ${shot.description?html}</#if>">
                 <span class="shot-pick-num">${shot.badge}</span>
               </button>
             </#list>
@@ -682,7 +747,7 @@
           <tbody>
             <#list outcome.downloads as dl>
               <tr>
-                <td><a href="${dl.fileName?html}" download="${dl.fileName?html}">${dl.fileName?html}</a></td>
+                <td><a href="${downloadBase}${dl.fileName?html}" download="${dl.fileName?html}">${dl.fileName?html}</a></td>
                 <td><code>${(dl.relativePath?html)!''}</code></td>
                 <td>${(dl.timestamp?html)!''}</td>
               </tr>
@@ -766,6 +831,24 @@
         <p class="tab-empty">No video was recorded. To enable it, set <code>playwright.context.recordVideo.enabled=true</code>.</p>
       </#if>
     </div>
+
+    <#-- ⑤ Page source：失败时页面源码快照。iframe 独立文档渲染，保留页面样式、可看整页；
+         源码里已注入 <base href>，外链 CSS/图片按失败现场 URL 加载（保真）。 -->
+    <#if hasPageSource>
+    <div class="tab-pane" id="tab-source" role="tabpanel">
+      <#if baseHref?? && baseHref?has_content>
+        <#assign sourceSrc = baseHref + outcome.pageSourcePath>
+      <#else>
+        <#assign sourceSrc = "../" + outcome.pageSourcePath>
+      </#if>
+      <div class="page-source-toolbar">
+        <span class="sub">Page HTML at failure (rendered with original styles)</span>
+        <a class="btn-trace ghost" href="${sourceSrc?html}" target="_blank" rel="noopener">Open raw source ↗</a>
+      </div>
+      <iframe class="page-source-frame" src="${sourceSrc?html}" title="Page source at failure"
+              sandbox="allow-same-origin allow-scripts allow-forms"></iframe>
+    </div>
+    </#if>
   </div>
   </#if>
 
@@ -781,6 +864,8 @@
 <script>
 (function(){
   var OUTCOME_ID = "${outcome.outcomeId}";
+  /* 与模板顶部 shotBase 同源：画廊切图时也必须带上 CI 的 <outcomeId>/ 前缀。 */
+  var SHOT_BASE = "${shotBase?js_string}";
   var OUTCOME_OVERRIDE_NOTE = <#if (outcome.overridden!false) && outcome.overrideNote??>"${outcome.overrideNote?js_string}"<#else>null</#if>;
   var VERDICT_KEY = 'pw-manual-scenario-success';
 
@@ -961,7 +1046,7 @@
     if (!shotPicks.length) { return; }
     shotAt = Math.max(0, Math.min(shotAt, shotPicks.length - 1));
     var cur = shotPicks[shotAt];
-    if (shotBig) { shotBig.src = 'screenshots/' + cur.getAttribute('data-file'); }
+    if (shotBig) { shotBig.src = SHOT_BASE + cur.getAttribute('data-file'); }
     if (shotBigNum) { shotBigNum.textContent = cur.getAttribute('data-badge'); }
     shotPicks.forEach(function(t, i) {
       var on = i === shotAt;
@@ -1004,6 +1089,22 @@
   }
   Array.prototype.forEach.call(document.querySelectorAll('.shot-zoom, #shot-big'), function(img) {
     img.addEventListener('click', function() { openZoom(img.getAttribute('src')); });
+    // 截图未加载（文件未归档 / CI 路径被改写 / CSP 拦截）时兜底：隐藏破图并给直达链接。
+    img.addEventListener('error', function() {
+      var box = img.closest('.shot') || img.closest('.shot-viewer');
+      if (!box || box.querySelector('.shot-missing')) return;
+      var hint = document.createElement('div');
+      hint.className = 'shot-missing';
+      hint.appendChild(document.createTextNode('Screenshot could not be loaded — '));
+      var a = document.createElement('a');
+      a.href = img.getAttribute('src');
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.textContent = 'open in new tab';
+      hint.appendChild(a);
+      box.appendChild(hint);
+      img.style.display = 'none';
+    });
   });
   if (shotHover) {
     shotHover.addEventListener('click', closeZoom);

@@ -1,8 +1,10 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.element;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.ElementNotFoundException;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.ElementOperationException;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bridge.MonitorAssertionCheckpoint;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.engine.BasePage;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.engine.PageInteractions;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.utils.TextNormalizer;
@@ -573,7 +575,39 @@ public class PageElement {
     }
 
     // ==================== Keyboard ====================
+    /**
+     * 按键（枚举重载，推荐）。组合键按顺序传入，如 {@code press(PressKey.CONTROL, PressKey.ENTER)}
+     * 生成 Playwright 的 {@code "Control+Enter"}。
+     *
+     * @throws IllegalArgumentException 未传任何键 / 含 null
+     */
+    public PageElement press(PressKey... keys) {
+        if (keys == null || keys.length == 0) {
+            throw new IllegalArgumentException("press: at least one PressKey is required");
+        }
+        StringBuilder combo = new StringBuilder();
+        for (PressKey k : keys) {
+            if (k == null) {
+                throw new IllegalArgumentException("press: null PressKey is not allowed");
+            }
+            if (combo.length() > 0) {
+                combo.append('+');
+            }
+            combo.append(k.keyName());
+        }
+        return pressKeyName(combo.toString());
+    }
+
+    /**
+     * @deprecated 用 {@link #press(PressKey...)}：字符串键名大小写/拼写敏感（如 {@code "enter"} 会抛错），
+     *             枚举在编译期收口合法键名。保留仅为兼容既有调用方。
+     */
+    @Deprecated
     public PageElement press(String key) {
+        return pressKeyName(key);
+    }
+
+    private PageElement pressKeyName(String key) {
         executeWithRetry(() -> {
             locatorInternal().press(key, new Locator.PressOptions().setTimeout(opTimeout()));
             return true;
@@ -831,6 +865,22 @@ public class PageElement {
         return this;
     }
 
+    /**
+     * 多选 select 一次性选中全部指定值。
+     *
+     * <p>Playwright 的 {@code selectOption(String)} 是「替换整组选中项」，链式调用
+     * {@code selectByValue("A").selectByValue("B")} 只会保留 B。多值必须用
+     * {@code selectOption(String...)} 重载一次下发，才能同时选中 A 与 B。
+     * 供 codegen 对多选 select 录制产物使用（P1-13）。
+     */
+    public PageElement selectByValues(String... values) {
+        executeWithRetry(() -> {
+            locatorInternal().selectOption(values, new Locator.SelectOptionOptions().setTimeout(opTimeout()));
+            return true;
+        }, "selectByValues");
+        return this;
+    }
+
     public PageElement selectByIndex(int index) {
         executeWithRetry(() -> {
             locatorInternal().selectOption(new SelectOption().setIndex(index), new Locator.SelectOptionOptions().setTimeout(opTimeout()));
@@ -1049,19 +1099,32 @@ public class PageElement {
     private PageElement waitForState(WaitForSelectorState expect, int timeoutSec, boolean negate,
             BiFunction<TimeoutError, Integer, RuntimeException> onTimeout,
             BiFunction<PlaywrightException, Integer, RuntimeException> onOther) {
+        // 元素自身的等待：沿用原 selector 作为诊断标识。
+        return waitForStateOn(locatorInternal(), selector, expect, timeoutSec, onTimeout, onOther);
+    }
+
+    /**
+     * 在指定 Locator 上等待状态。元素自身与 {@code getByText} 文本定位共用这一份模板：
+     * 总预算、导航韧性重试、MONITOR 结算都只有一处实现，不会因新增文本等待而分叉。
+     */
+    private PageElement waitForStateOn(Locator target, String targetDesc, WaitForSelectorState expect,
+            int timeoutSec, BiFunction<TimeoutError, Integer, RuntimeException> onTimeout,
+            BiFunction<PlaywrightException, Integer, RuntimeException> onOther) {
+        // 全部 waitFor* 的公共入口：等待前先结算本 case 的 MONITOR 断言，避免被长等待拖住。
+        MonitorAssertionCheckpoint.checkNow();
         if (!NAV_RETRY_ENABLED) {
-            return waitForStateOnce(expect, timeoutSec, onTimeout, onOther);
+            return waitForStateOnceOn(target, expect, timeoutSec, onTimeout, onOther);
         }
-        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSec);
+        long deadlineNanos = FrameworkClock.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSec);
         int attempts = 0;
         while (true) {
-            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - FrameworkClock.nanoTime());
             if (remainingMs <= 0) {
                 throw onTimeout.apply(null, timeoutSec);
             }
             try {
                 attempts++;
-                locatorInternal().waitFor(new Locator.WaitForOptions()
+                target.waitFor(new Locator.WaitForOptions()
                         .setState(expect).setTimeout(remainingMs));
                 return this;
             } catch (TimeoutError e) {
@@ -1074,8 +1137,8 @@ public class PageElement {
                         // 对齐 master 分支风格，避免 Thread.sleep 占用调度线程
                         page.waitForTimeout((int) backoff);
                     }
-                    logger.debug("[waitForState] nav/context loss on '{}', retry {} (remaining≈{}ms): {}",
-                            selector, attempts, remainingMs, firstLine(e.getMessage()));
+                    logger.debug("[waitForState] nav/context loss on '{}', retry {} (remaining~={}ms): {}",
+                            targetDesc, attempts, remainingMs, firstLine(e.getMessage()));
                     continue;
                 }
                 throw onOther.apply(e, timeoutSec);
@@ -1087,8 +1150,15 @@ public class PageElement {
     private PageElement waitForStateOnce(WaitForSelectorState expect, int timeoutSec,
             BiFunction<TimeoutError, Integer, RuntimeException> onTimeout,
             BiFunction<PlaywrightException, Integer, RuntimeException> onOther) {
+        return waitForStateOnceOn(locatorInternal(), expect, timeoutSec, onTimeout, onOther);
+    }
+
+    private PageElement waitForStateOnceOn(Locator target, WaitForSelectorState expect, int timeoutSec,
+            BiFunction<TimeoutError, Integer, RuntimeException> onTimeout,
+            BiFunction<PlaywrightException, Integer, RuntimeException> onOther) {
+        MonitorAssertionCheckpoint.checkNow();
         try {
-            locatorInternal().waitFor(new Locator.WaitForOptions()
+            target.waitFor(new Locator.WaitForOptions()
                     .setState(expect).setTimeout((long) timeoutSec * 1000));
             return this;
         } catch (TimeoutError e) {
@@ -1110,6 +1180,7 @@ public class PageElement {
      */
     private PageElement waitForPredicate(Function<Locator, Boolean> check,
             boolean expectTrue, int timeoutSec, String op, String failMsg) {
+        MonitorAssertionCheckpoint.checkNow();
         try {
             boolean actual = Boolean.TRUE.equals(check.apply(locatorInternal()));
             if (actual != expectTrue) {
@@ -1120,6 +1191,66 @@ public class PageElement {
             throw new ElementOperationException(op, selector,
                     "Failed to check element state: " + selector, e);
         }
+    }
+
+    /**
+     * 等待本元素子树内出现<b>可见</b>的指定文本。
+     *
+     * <p>直接用 Playwright 原生的 {@code getByText().waitFor(VISIBLE)}：auto-wait 由浏览器侧完成，
+     * 框架不再自己轮询 {@code innerText}。文本匹配沿用 Playwright 语义（默认大小写不敏感子串，
+     * 空白自动归一）；exact 用 {@link #waitForTextVisible(String, boolean, int)}。</p>
+     *
+     * <p>注意：{@code getByText} 在本元素子树内定位文本节点所属元素；若要等本元素自身
+     * {@code innerText} 的精确变化，用 {@link #getText()} 配合 Step 层断言。</p>
+     */
+    public PageElement waitForTextVisible(String text) {
+        return waitForTextVisible(text, false, defaultTimeoutSec());
+    }
+
+    public PageElement waitForTextVisible(String text, int timeoutSec) {
+        return waitForTextVisible(text, false, timeoutSec);
+    }
+
+    public PageElement waitForTextVisible(String text, boolean exact) {
+        return waitForTextVisible(text, exact, defaultTimeoutSec());
+    }
+
+    public PageElement waitForTextVisible(String text, boolean exact, int timeoutSec) {
+        return waitForTextState(text, exact, timeoutSec, WaitForSelectorState.VISIBLE, "waitForTextVisible");
+    }
+
+    /** 等待本元素子树内存在指定文本（含不可见节点，对齐 Playwright {@code ATTACHED}）。 */
+    public PageElement waitForTextExists(String text) {
+        return waitForTextExists(text, false, defaultTimeoutSec());
+    }
+
+    public PageElement waitForTextExists(String text, int timeoutSec) {
+        return waitForTextExists(text, false, timeoutSec);
+    }
+
+    public PageElement waitForTextExists(String text, boolean exact) {
+        return waitForTextExists(text, exact, defaultTimeoutSec());
+    }
+
+    public PageElement waitForTextExists(String text, boolean exact, int timeoutSec) {
+        return waitForTextState(text, exact, timeoutSec, WaitForSelectorState.ATTACHED, "waitForTextExists");
+    }
+
+    /** 文本等待 = 文本定位 + 复用元素状态的 waitFor 模板（含总预算与导航韧性）。 */
+    private PageElement waitForTextState(String text, boolean exact, int timeoutSec,
+            WaitForSelectorState state, String op) {
+        Objects.requireNonNull(text, "text cannot be null");
+        Locator target = exact
+                ? locatorInternal().getByText(text, new Locator.GetByTextOptions().setExact(true))
+                : locatorInternal().getByText(text);
+        String targetDesc = selector + " >> text=" + text + (exact ? " exact" : "");
+        String stateName = state == WaitForSelectorState.VISIBLE ? "visible" : "attached";
+        return waitForStateOn(target, targetDesc, state, timeoutSec,
+                (e, t) -> new ElementOperationException(op, targetDesc,
+                        "Text '" + text + "' is not " + stateName + " within " + t
+                                + " seconds: " + targetDesc, e),
+                (e, t) -> new ElementOperationException(op, targetDesc,
+                        "Failed to wait for text '" + text + "': " + targetDesc, e));
     }
 
     // ==================== Event & JS ====================
@@ -1308,27 +1439,27 @@ public class PageElement {
                 try {
                     Path p = Paths.get(res.toURI());
                     if (Files.exists(p)) {
-                        logger.debug("[upload] 命中 resources(classpath:/{}): {}", cp, p);
+                        logger.debug("[upload] found in resources (classpath:/{}): {}", cp, p);
                         return p;
                     }
                 } catch (URISyntaxException e) {
-                    logger.debug("[upload] resources 路径转换失败，改走用户指定路径: {}", e.toString());
+                    logger.debug("[upload] resources path conversion failed, falling back to user-specified path: {}", e.toString());
                 }
             } else {
                 // jar 内资源无真实文件路径，无法交 Playwright；跳过，继续尝试用户指定路径
-                logger.debug("[upload] resources 命中但位于 jar(classpath:/{})，不可用，改走用户指定路径", cp);
+                logger.debug("[upload] resources hit but inside jar (classpath:/{}), unusable; falling back to user-specified path", cp);
             }
         }
         // 2) 用户指定路径兜底（按当前系统分隔符归一化，跨系统兼容：Windows 下 '/'→'\'，其余系统保持原样）
         Path userPath = Paths.get(normalizeOsSeparators(raw));
         if (Files.exists(userPath)) {
-            logger.debug("[upload] 命中用户指定路径: {}", userPath.toAbsolutePath());
+            logger.debug("[upload] found at user-specified path: {}", userPath.toAbsolutePath());
             return userPath;
         }
         // 3) 两端皆不存在
         throw new ElementOperationException("uploadFile", selector,
-                "上传文件不存在：既未在 resources(classpath:/" + cp + ") 找到，也未在用户指定路径["
-                        + userPath.toAbsolutePath() + "] 找到。请检查资源名或传入正确的绝对/相对路径。");
+                "Upload file not found: neither in resources (classpath:/" + cp + ") nor at user-specified path ["
+                        + userPath.toAbsolutePath() + "]. Check the resource name or pass a correct absolute/relative path.");
     }
 
     /**
@@ -1395,8 +1526,17 @@ public class PageElement {
         }
     }
 
+    /**
+     * 匹配元素数量。定位器无法解析时抛 {@link ElementOperationException}，消息带完整
+     * {@link #describeLocator()}（含 via:getByXxx / dynamic / frame），便于从异常直接看出是哪个定位策略失败。
+     */
     public int count() {
-        return locatorInternal().count();
+        try {
+            return locatorInternal().count();
+        } catch (RuntimeException e) {
+            throw new ElementOperationException("count", describeLocator(),
+                    "count() failed on " + describeLocator() + ": " + e.getMessage(), e);
+        }
     }
 
     // ==================== Child Element ====================
@@ -1452,8 +1592,37 @@ public class PageElement {
         }
     }
 
+    /**
+     * 静态定位诊断串：<b>不查询 DOM、零副作用</b>，供 IDE 调试（Ctrl+U 求值字段）与异常诊断共用。
+     *
+     * <p>此前 {@code toString()} 只有 {@code PageElement[role=...]}，调试时求值字段看不出
+     * 究竟走 getByRole 还是 getByText；现在把定位模式一并写死在串里：
+     * <ul>
+     *   <li>{@code {dynamic}}：角色/NLS 动态供应商（语言切换/Page 重建后自动重解析）；</li>
+     *   <li>{@code {css}}：常量 CSS 选择器（{@code @Element} 路径）；</li>
+     *   <li>{@code {child}}：子元素链式定位；</li>
+     *   <li>{@code {frame:...}}：iframe 嵌套路径。</li>
+     * </ul>
+     * 其中 {@code [via:getByXxx]} 由 {@code RoleElementBinder} 写入 selector，故本串可见实际 Playwright API。
+     */
+    public String describeLocator() {
+        StringBuilder sb = new StringBuilder(selector);
+        if (locatorSupplier != null) {
+            sb.append(" {dynamic}");
+        } else if (!selector.contains("[via:")) {
+            sb.append(" {css}");
+        }
+        if (this instanceof ChildPageElement) {
+            sb.append(" {child}");
+        }
+        if (frameSegs != null && !frameSegs.isEmpty()) {
+            sb.append(" {frame:").append(String.join(">", frameSegs)).append("}");
+        }
+        return sb.toString();
+    }
+
     @Override
     public String toString() {
-        return "PageElement[" + selector + "]";
+        return "PageElement[" + describeLocator() + "]";
     }
 }

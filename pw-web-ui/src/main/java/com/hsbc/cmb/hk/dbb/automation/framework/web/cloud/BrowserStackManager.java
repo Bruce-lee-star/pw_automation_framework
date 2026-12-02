@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.cloud;
 
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.FrameworkConfigManager;
@@ -45,7 +46,7 @@ import java.util.Locale;
  * 
  * <h2>使用方式</h2>
  * <pre>
- * // 方式1：在 serenity.properties 中配置后自动启用
+ * // 方式1：在 pw.properties 中配置后自动启用
  * browserstack.enabled=true
  * browserstack.username=xxx
  * browserstack.access_key=yyy
@@ -377,7 +378,7 @@ public class BrowserStackManager {
 
         // 项目信息
         caps.put("projectName", getStringValue(WebFrameworkConfig.FRAMEWORK_PROJECT_NAME, "Automation Project"));
-        caps.put("buildName", "Build-" + System.currentTimeMillis());
+        caps.put("buildName", "Build-" + FrameworkClock.currentTimeMillis());
 
         // 会话名称
         caps.put("name", getStringValue(WebFrameworkConfig.BROWSERSTACK_SESSION_NAME, "Test Session"));
@@ -815,7 +816,7 @@ public class BrowserStackManager {
                 if (httpsProxy != null) {
                     env.put("HTTPS_PROXY", httpsProxy);
                 } else {
-                    logger.warn("[Proxy] HTTPS_PROXY not set — wss:// connection may fail without proxy tunnel. "
+                    logger.warn("[Proxy] HTTPS_PROXY not set - wss:// connection may fail without proxy tunnel. "
                             + "Configure playwright.proxy.https or ensure playwright.proxy.http is set for fallback.");
                 }
                 // NO_PROXY：排除内网地址即可。

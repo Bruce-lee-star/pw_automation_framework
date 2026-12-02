@@ -1,6 +1,17 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.locator;
 
-import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.LocatorRoleVocabulary;
+
+import com.microsoft.playwright.options.AriaRole;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * ARIA 角色判定的 <b>codegen 侧适配入口</b>：{@code role} 字符串 ⇄ Playwright {@code AriaRole} 常量名。
@@ -44,12 +55,65 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.LocatorRoleVocabul
  */
 public final class AriaRoles {
 
+    private static final Logger log = LoggerFactory.getLogger(AriaRoles.class);
+
+    /** Playwright {@link AriaRole} 的全部常量名（大写）；反射失败时为空集合（此时一律视为"不能映射"）。 */
+    private static final Set<String> SUPPORTED;
+
+    static {
+        Set<String> names = new HashSet<>();
+        try {
+            for (AriaRole r : AriaRole.values()) names.add(r.name());
+        } catch (Exception | LinkageError e) {
+            // playwright 不在 classpath（极端裁剪场景）：保持空集合 ⇒ 全部回退 CSS 定位，不生成错误注解。
+            log.debug("[codegen] AriaRole unavailable: {}", e.toString());
+        }
+        SUPPORTED = Collections.unmodifiableSet(names);
+    }
+
+    /**
+     * 无语义 / 非控件角色：能映射到常量，但按 role 定位没有业务意义（而且极易误命中或恒不命中）。
+     *
+     * <p>{@code generic} 正是本次问题的核心：页面里 div/span/label 全被推断成 generic，
+     * 若仍生成 {@code @RoleElement(role = AriaRole.GENERIC)}，运行期几乎必然定位不到。
+     */
+    private static final Set<String> NOT_LOCATABLE = Set.of("GENERIC", "NONE", "PRESENTATION");
+
+    /** N-18：高频归一路径的静态正则与有界缓存，避免每次 replaceAll 都重新编译 Pattern。 */
+    private static final Pattern NON_ALNUM = Pattern.compile("[^A-Z0-9]");
+    private static final Map<String, String> NORMALIZED = Collections.synchronizedMap(
+            new LinkedHashMap<String, String>(256) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                    return size() > 256;
+                }
+            });
+
+    /** AX role → {@link AriaRole} 常量名的别名（大小写/连字符已在 {@link #normalize} 统一）。 */
+    private static final Map<String, String> ALIASES = Map.of(
+            // Chrome AX 对 <img> 报 "image"，Playwright 常量名是 IMG
+            "IMAGE", "IMG",
+            // AX 里的容器/文本节点：语义上等价于 generic，交由 NOT_LOCATABLE 判定
+            "GENERICCONTAINER", "GENERIC",
+            "STATICTEXT", "GENERIC",
+            "INLINETEXTBOX", "GENERIC",
+            "LABELTEXT", "GENERIC",
+            "LINEBREAK", "GENERIC",
+            "LISTMARKER", "GENERIC");
+
+
     private AriaRoles() {
     }
 
     /** 规范化（大写 + 去分隔符 + 别名展开），委托 core 唯一规范；同包测试可调用。 */
     static String normalize(String raw) {
-        return LocatorRoleVocabulary.normalize(raw);
+        if (raw == null || raw.isBlank()) return "";
+        String cached = NORMALIZED.get(raw);
+        if (cached != null) return cached;
+        String up = NON_ALNUM.matcher(raw.trim().toUpperCase(Locale.ROOT)).replaceAll("");
+        String result = ALIASES.getOrDefault(up, up);
+        NORMALIZED.put(raw, result);
+        return result;
     }
 
     /**

@@ -31,10 +31,12 @@ public final class JunitXmlWriter {
         Files.createDirectories(dir);
         Path target = dir.resolve("pw-junit.xml");
 
+        //  分组键用 storyName（稳定），testsuite name / testcase classname 用 displayName。
         Map<String, List<TestOutcome>> byFeature = new LinkedHashMap<>();
         for (TestOutcome o : outcomes) {
-            String feature = o.getUserStory() == null ? "Unknown" : o.getUserStory().getStoryName();
-            byFeature.computeIfAbsent(feature, k -> new ArrayList<>()).add(o);
+            String key = o.getUserStory() == null || o.getUserStory().getStoryName() == null
+                    ? "Unknown" : o.getUserStory().getStoryName();
+            byFeature.computeIfAbsent(key, k -> new ArrayList<>()).add(o);
         }
 
         int totalTests = 0;
@@ -45,8 +47,9 @@ public final class JunitXmlWriter {
 
         StringBuilder suites = new StringBuilder();
         for (Map.Entry<String, List<TestOutcome>> entry : byFeature.entrySet()) {
-            String feature = entry.getKey();
+            String featureKey = entry.getKey();
             List<TestOutcome> list = entry.getValue();
+            String suiteName = displayNameOf(list.get(0), featureKey);
             int tests = list.size();
             int failures = 0;
             int errors = 0;
@@ -58,7 +61,7 @@ public final class JunitXmlWriter {
                 double caseTime = o.getDuration() / 1000.0;
                 time += caseTime;
                 cases.append("    <testcase name=\"").append(xml(o.getName()))
-                        .append("\" classname=\"").append(xml(feature))
+                        .append("\" classname=\"").append(xml(displayNameOf(o, featureKey)))
                         .append("\" time=\"").append(fmt(caseTime)).append("\">\n");
                 if (r == TestResult.FAILURE) {
                     failures++;
@@ -84,7 +87,7 @@ public final class JunitXmlWriter {
                 }
                 cases.append("    </testcase>\n");
             }
-            suites.append("  <testsuite name=\"").append(xml(feature))
+            suites.append("  <testsuite name=\"").append(xml(suiteName))
                     .append("\" tests=\"").append(tests)
                     .append("\" failures=\"").append(failures)
                     .append("\" errors=\"").append(errors)
@@ -110,6 +113,12 @@ public final class JunitXmlWriter {
                 .append("</testsuites>\n");
         Files.writeString(target, root.toString(), StandardCharsets.UTF_8);
         return target;
+    }
+
+    /** 展示名缺失（旧 JSON）时回退分组键，保持 JUnit XML 对外形状稳定。 */
+    private static String displayNameOf(TestOutcome o, String featureKey) {
+        String display = ReportView.featureDisplayName(o.getUserStory());
+        return display == null || display.isBlank() ? featureKey : display;
     }
 
     private static String fmt(double v) {

@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -43,28 +44,72 @@ final class PickGuard {
      * 抢占一次拾取。
      *
      * @param fingerprint 元素指纹（{@link #fingerprint(Map)}）；{@code null} 表示无法识别，直接放行
-     * @param type        动作类型（{@code click} / {@code fill}）
+     * @param type        动作类型（{@code click} / {@code contextmenu} / {@code dblclick} / {@code fill} …）
      * @return {@code true} 可真正执行；{@code false} 表示同元素正在拾取中或仍在失败冷却期
      */
     boolean begin(String fingerprint, String type) {
-        if (fingerprint == null) return true;
-        if (!"click".equals(type) && coolingDown(fingerprint)) return false;
-        return inFlight.add(fingerprint);
+        return beginToken(fingerprint, type) != null;
     }
 
-    /** 结束一次拾取：释放占位；失败则进入冷却，成功则清掉历史失败。 */
+    /**
+     * 抢占并返回本次拾取专属 token；token 明确记录是否拥有 {@code inFlight} 占位。
+     *
+     * <p>双击不占 inFlight（否则会被在途 click 拒绝），因此它完成时也不能释放 click 的占位。
+     * 旧版 finish 按 fingerprint 无差别 remove，会让 dblclick 提前释放同元素 click 的在途标记。
+     */
+    Object beginToken(String fingerprint, String type) {
+        if (fingerprint == null) return new Token(null, false);
+        if ("dblclick".equals(type)) return new Token(fingerprint, false);
+        if (!isClickIntent(type) && coolingDown(fingerprint)) return null;
+        return inFlight.add(fingerprint) ? new Token(fingerprint, true) : null;
+    }
+
+    private static final class Token {
+        final String fingerprint;
+        final boolean ownsInFlight;
+
+        Token(String fingerprint, boolean ownsInFlight) {
+            this.fingerprint = fingerprint;
+            this.ownsInFlight = ownsInFlight;
+        }
+    }
+
+    /**
+     * 是否为「用户明确意图的点击类动作」：{@code click} / {@code contextmenu} / {@code dblclick}。
+     *
+     * <p>这类动作不参与失败冷却压制——冷却是为了抑制「同一输入框被每个按键重试一遍」，
+     * 而点击是离散的明确动作，冷却会让用户以为点了没反应。此前只认 {@code click}，
+     * 右键在失败后 1.5s 内会被静默吞掉。
+     */
+    static boolean isClickIntent(String type) {
+        return "click".equals(type) || "contextmenu".equals(type) || "dblclick".equals(type);
+    }
+
+    /** 兼容旧调用的 finish；无 token 时只能按 fingerprint 释放。 */
     void finish(String fingerprint, boolean succeeded) {
         if (fingerprint == null) return;
         inFlight.remove(fingerprint);
+        recordOutcome(fingerprint, succeeded);
+    }
+
+    /** 按 token 释放：只有真正占用 inFlight 的拾取才 remove，避免跨动作误释放。 */
+    void finishToken(Object token, boolean succeeded) {
+        if (!(token instanceof Token)) return;
+        Token t = (Token) token;
+        if (t.ownsInFlight && t.fingerprint != null) inFlight.remove(t.fingerprint);
+        if (t.fingerprint != null && t.ownsInFlight) recordOutcome(t.fingerprint, succeeded);
+    }
+
+    private void recordOutcome(String fingerprint, boolean succeeded) {
         if (succeeded) failedAt.remove(fingerprint);
-        else failedAt.put(fingerprint, System.currentTimeMillis());
+        else failedAt.put(fingerprint, FrameworkClock.currentTimeMillis());
     }
 
     /** 该元素是否仍在失败冷却期（过期即顺势清理）。 */
     boolean coolingDown(String fingerprint) {
         Long failedAtMs = failedAt.get(fingerprint);
         if (failedAtMs == null) return false;
-        if (System.currentTimeMillis() - failedAtMs < failureCooldownMs) return true;
+        if (FrameworkClock.currentTimeMillis() - failedAtMs < failureCooldownMs) return true;
         failedAt.remove(fingerprint);
         return false;
     }

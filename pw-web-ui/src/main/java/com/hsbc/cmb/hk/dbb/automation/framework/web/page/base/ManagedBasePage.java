@@ -103,8 +103,8 @@ public interface ManagedBasePage {
      * 角色 + 正则可访问名 + 匹配方式 + 标题层级。
      *
      * <p><b>exact 语义（框架显式实现）：</b>Playwright 对 {@code name} 传正则时忽略 {@code exact}，
-     * 故本框架把 {@code exact=true} 落地为「整串匹配」（正则锚定 {@code ^(?:…)$}），
-     * {@code false} 为 Playwright 原生子串匹配。
+     * 故本框架把 {@code exact=true} 落地为「可见文本整串匹配」——正则须命中可访问名的首部或尾部
+     * （以空白为界），从而容忍读屏器补在可见文本前后的隐藏说明；{@code false} 为 Playwright 原生子串匹配。
      * 注意：{@code @RoleElement} 注解的模板值与该语义无关（保持 Playwright 原生，见 {@code RoleLocatorFactory}）。
      */
     PageElement elementByRole(AriaRole role, Pattern namePattern, boolean exact, int level);
@@ -124,7 +124,7 @@ public interface ManagedBasePage {
 
     /**
      * 角色 + 正则可访问名 + 选项（层级 / 匹配方式 / 可访问状态三态）。
-     * {@code options.exact()} 时由框架把正则锚定为整串匹配（Playwright 原生对正则忽略 exact）。
+     * {@code options.exact()} 时由框架把正则锚定为「可见文本整串匹配」（Playwright 原生对正则忽略 exact）。
      */
     PageElement elementByRole(AriaRole role, Pattern namePattern, RoleOptions options);
 
@@ -189,6 +189,16 @@ public interface ManagedBasePage {
     void waitForPageFullyLoaded(int timeout);
 
     void waitForDOMContentLoaded(int timeout);
+
+    /** 等待页面出现可见文本；默认超时沿用元素等待配置，显式重载单位为秒。 */
+    void waitForTextVisible(String text);
+
+    void waitForTextVisible(String text, int timeoutSec);
+
+    /** 等待页面存在文本（含不可见节点）。 */
+    void waitForTextExists(String text);
+
+    void waitForTextExists(String text, int timeoutSec);
 
     void waitForTimeout(int milliseconds);
 

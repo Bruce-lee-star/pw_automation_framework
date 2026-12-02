@@ -9,19 +9,15 @@ import static org.junit.Assert.assertTrue;
 public class FrameworkRecordingConfigTest {
 
     private static final String RECORDING_KEY = ConfigRegistry.FRAMEWORK_RECORDING_ENABLED.key();
-    private static final String LEGACY_KEY = ConfigRegistry.WEB_FRAMEWORK_LOGGING.key();
     private final String previousRecording = System.getProperty(RECORDING_KEY);
-    private final String previousLegacy = System.getProperty(LEGACY_KEY);
 
     @After
     public void restoreProperties() {
         restore(RECORDING_KEY, previousRecording);
-        restore(LEGACY_KEY, previousLegacy);
     }
 
     @Test
     public void usesDedicatedRecordingSettingWhenConfigured() {
-        System.setProperty(LEGACY_KEY, "VERBOSE");
         System.setProperty(RECORDING_KEY, "false");
         assertFalse(FrameworkRecordingConfig.isEnabled());
 
@@ -30,13 +26,9 @@ public class FrameworkRecordingConfigTest {
     }
 
     @Test
-    public void fallsBackToLegacyRecordingSettingWhenNewSettingIsAbsent() {
+    public void defaultsToEnabledWhenRecordingSettingIsAbsent() {
         System.clearProperty(RECORDING_KEY);
-        System.setProperty(LEGACY_KEY, "VERBOSE");
         assertTrue(FrameworkRecordingConfig.isEnabled());
-
-        System.setProperty(LEGACY_KEY, "QUIET");
-        assertFalse(FrameworkRecordingConfig.isEnabled());
     }
 
     @Test(expected = IllegalArgumentException.class)

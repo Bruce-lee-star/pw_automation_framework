@@ -1,9 +1,14 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -35,6 +40,229 @@ class IndexRenderTest {
     }
 
     @Test
+    @DisplayName("Rerun 是页面级 tab：横向柱总览 + 轮次 tab + feature→case 下钻，不再嵌进 Statistics（2026-11-29）")
+    void rerunIsPageLevelTab() throws Exception {
+        TestOutcome o = OutcomeFixtures.full();
+        o.setFirstStartTime("2026-11-11T10:00:00+08:00"); // 首轮开始
+        o.setStartTime("2026-11-11T10:30:00+08:00");      // 重跑时刻（已被覆盖）
+        o.setEndTime("2026-11-11T10:35:00+08:00");
+        o.setAttempt(2);
+        // 显式构造两轮：R1 成功、R2 失败（= 回归）。
+        AttemptRecord first = new AttemptRecord();
+        first.setAttempt(1);
+        first.setResult("SUCCESS");
+        first.setDuration(3_000L);
+        AttemptRecord second = new AttemptRecord();
+        second.setAttempt(2);
+        second.setResult("FAILURE");
+        second.setDuration(2_000L);
+        o.setAttemptHistory(List.of(first, second));
+
+        String html = AggregateBuilder.renderIndexToString(List.of(o));
+
+        //  期望值按本机报告时区换算（跨时区机器同样成立），并带 (UTC±hh:mm) 后缀
+        String started = SummaryHtmlRenderer.humanTs(
+                OffsetDateTime.parse("2026-11-11T10:00:00+08:00"), PwReportsConfig.reportZone());
+        String ended = SummaryHtmlRenderer.humanTs(
+                OffsetDateTime.parse("2026-11-11T10:35:00+08:00"), PwReportsConfig.reportZone());
+        assertThat(html)
+                .contains("Started " + started)
+                .contains("Ended " + ended)
+                // 轮次信息不再占顶栏
+                .doesNotContain("rerun ×")
+                .doesNotContain("attempt-chart")
+                // 页面级 tab：Overview / Rerun 与内容区同级，页面上只有这一层 tab
+                .contains("class=\"page-tabs\"")
+                .contains("data-tab=\"stats\"")
+                .contains("data-tab=\"rerun\"")
+                .doesNotContain("class=\"report-tabs\"")
+                .doesNotContain("rr-rail")
+                .doesNotContain("rerun-tabs")
+                // 1. 总览：横向柱，一轮一行（含首跑 R1），条内绿=PASSED / 红=FAILED
+                .contains("class=\"rr-bars\"")
+                .contains("class=\"rr-bar-track\"")
+                .contains("class=\"rr-bar-seg is-pass\"")
+                .contains("class=\"rr-bar-seg is-fail\"")
+                .contains(">R1<")
+                .contains(">R2<")
+                .contains("Execution attempts")
+                .contains("attempts total")
+                .contains("Baseline")
+                .contains("rerun count starts at R2.")
+                .doesNotContain("first run")
+                // 时间与通过率写在条行内（用户口径），不再另开一张每轮汇总表；
+                // 通过率/失败率按邮件报告口径写在条下方（不再压在条上），
+                // 行内起止时刻与页面顶部 Started/Ended 同格式；横轴刻度随最长条动态变化
+                .contains("class=\"rr-bar-sub\"")
+                .contains("class=\"rr-rate is-pass\"")
+                .contains("class=\"rr-rate is-fail\"")
+                .contains("Pass rate ")
+                .contains("Fail rate ")
+                //  率与数量之间必须有可见分隔，否则会贴成 "76.2%16 / 21 passed"
+                .contains("</b> · ")
+                .doesNotContain("rr-bar-pct")
+                .contains("class=\"rr-axis-scale\"")
+                // 刻度用百分比落格（数量与具体格式由 ReportView.attemptAxisTicks 决定）
+                .contains("<i style=\"left:")
+                .doesNotContain("rr-bar-rate")
+                .contains("class=\"rr-bar-dur\"")
+                .contains("class=\"rr-bar-window\"")
+                .doesNotContain("tbl rr-sum")
+                // 2. 执行轮次 tab：R1 Baseline + R2 rerun；点条也能切到该轮
+                .contains("class=\"rr-page\"")
+                .contains("data-tab=\"rr-1\"")
+                .contains("class=\"rr-baseline-tag\">Baseline</span>")
+                .contains("data-tab=\"rr-2\"")
+                .contains("data-tab-target=\"rr-2\"")
+                .contains("data-tab-target=\"rr-1\"")
+                .contains("title=\"Round 2 · ")
+                // 3. 轮内与 Overview 同源：KPI 卡用 .kpis/.kpi，feature 列表复用 Overview 的 .tbl
+                .contains("class=\"kpis rr-kpis\"")
+                .contains("<div class=\"label\">Pass rate</div>")
+                //  Duration 不再是独立卡片：挪到 Feature overview 的副标题里（2026-11-29 用户要求）
+                .doesNotContain("<div class=\"label\">Duration</div>")
+                .doesNotContain("rr-num-sm")
+                .contains(" · Duration ")
+                .contains("class=\"card\"")
+                //  轮内 Feature overview 与 Overview 同一宏：同样 7 列表头 + 筛选行 + feature 行
+                .contains("class=\"tbl fo-tbl\"")
+                .contains("<th class=\"num-cell\">Scenarios</th>")
+                .contains("<th class=\"num-cell\">Issues</th>")
+                .contains("class=\"filter-row\"")
+                .contains("id=\"r2-fo-name\"")
+                .contains("class=\"bar-mini\"")
+                .contains("Authentication.feature")
+                .contains("href=\"feature-authentication-r2.html\"")
+                //  旧的可展开 case 行与时间线 chip 已移除（用户明确"不需要折叠展开"）
+                .doesNotContain("rr-feat-tbl")
+                .doesNotContain("rr-expand")
+                .doesNotContain("data-rr-cases")
+                .doesNotContain("rr-chip")
+                .doesNotContain(">Attempts<")
+                //  结果只有 Passed / Failed：变化态（Fixed / regressed / still failing）不再出现在 UI
+                .doesNotContain(">Fixed<")
+                .doesNotContain(">Regressed<")
+                .doesNotContain("regressed")
+                .doesNotContain("still failing")
+                .doesNotContain("is-current");
+
+        //  重设计核心：KPI / 环境 / 构成环形图 / Feature overview 属运行级信息，
+        //  只出现一次，不能随 rerun 轮次重复（旧版每轮复制一份整页）。
+        assertThat(countOccurrences(html, "class=\"kpis\"")).isEqualTo(1);
+        assertThat(countOccurrences(html, "class=\"env-band\"")).isEqualTo(1);
+        //  Feature overview 表：Overview 一张 + R1 Baseline pane 一张 + 第 2 轮 pane 一张
+        assertThat(countOccurrences(html, "class=\"tbl fo-tbl\"")).isEqualTo(3);
+        assertThat(countOccurrences(html, "class=\"filter-row\"")).isEqualTo(3);
+        assertThat(html)
+                .doesNotContain("in this rerun round")
+                .doesNotContain("class=\"rerun-dashboard\"");
+    }
+
+    @Test
+    @DisplayName("Rerun 深链 #rerun-Rn：下钻页返回时打开 Rerun tab 并定位到那一轮")
+    void rerunDeepLinkRestoresRound() throws Exception {
+        String html = AggregateBuilder.renderIndexToString(List.of(OutcomeFixtures.full()));
+        assertThat(html)
+                //  从 hash 解析轮次号，而不是只打开 Rerun tab 让默认 R2 顶上
+                .contains("function openFromHash()")
+                .contains("location.hash")
+                .contains("rerun(?:-R(")
+                .contains("activate(top, 'rerun')")
+                .contains("activate(roundGroup, 'rr-' + Number(match[1]))")
+                //  页面加载和 hash 变化都要生效（返回时是整页加载，页内改 hash 是 change）
+                .contains("window.addEventListener('hashchange', openFromHash)")
+                .contains("openFromHash();");
+    }
+
+    @Test
+    @DisplayName("总览条落在轮次 tab 组内：data-tab-target 靠 closest 解析所属组，放到组外会静默失效")
+    void rerunBarTargetsLiveInsideRoundTabGroup() throws Exception {
+        TestOutcome o = OutcomeFixtures.full();
+        o.setAttempt(2);
+        AttemptRecord first = new AttemptRecord();
+        first.setAttempt(1);
+        first.setResult("SUCCESS");
+        AttemptRecord second = new AttemptRecord();
+        second.setAttempt(2);
+        second.setResult("FAILURE");
+        o.setAttemptHistory(List.of(first, second));
+
+        String html = AggregateBuilder.renderIndexToString(List.of(o));
+
+        //  点的条必须先经过轮次 tab 组容器，才能命中本层的 pane；
+        //  组外（例如挂在整张卡上）时 closest 会命中外层 Overview/Rerun 组，点击无任何反应。
+        int group = html.indexOf("class=\"rr-page\"");
+        int bar = html.indexOf("data-tab-target=\"rr-2\"");
+        int pane = html.indexOf("id=\"rr-round-2\"");
+        assertThat(group).isGreaterThan(-1);
+        assertThat(bar).isGreaterThan(group);
+        assertThat(bar).isLessThan(pane);
+        //  首跑也有 Baseline Tab，柱状条可以切到对应 pane
+        assertThat(html).contains("data-tab-target=\"rr-1\"")
+                .contains("id=\"rr-round-1\"");
+    }
+
+    @Test
+    @DisplayName("100 轮执行：100 根横条 + 100 个轮次 tab（R1 Baseline + R2…R100），一轮一张 Feature overview")
+    void manyRerunRoundsStayReadable() throws Exception {
+        TestOutcome o = OutcomeFixtures.full();
+        o.setAttempt(100);
+        List<AttemptRecord> history = new ArrayList<>();
+        for (int i = 1; i <= 100; i++) {
+            AttemptRecord r = new AttemptRecord();
+            r.setAttempt(i);
+            r.setResult(i % 2 == 0 ? TestResult.SUCCESS.name() : TestResult.FAILURE.name());
+            r.setDuration(1_000L);
+            history.add(r);
+        }
+        o.setAttemptHistory(history);
+
+        String html = AggregateBuilder.renderIndexToString(List.of(o));
+
+        // R1…R100 每轮一根横条；R1 Baseline + R2…R100 一轮一个 tab + pane
+        assertThat(countOccurrences(html, "class=\"rr-bar-track\"")).isEqualTo(100);
+        // rerun 次数按真实轮数显示（R1 baseline 不计入），100 轮 = 99 reruns，不做封顶
+        assertThat(html).contains("99 reruns · 100 attempts total");
+        // 横轴只画一根，不随轮次重复
+        assertThat(countOccurrences(html, "class=\"rr-axis-scale\"")).isEqualTo(1);
+        assertThat(countOccurrences(html, "data-tab=\"rr-")).isEqualTo(100 * 2);
+        // 每轮一张 Feature overview（100 张）+ Overview 自己那张 = 101 张，
+        // 每张带一份表头筛选（id 以轮次为前缀，互不冲突）
+        assertThat(countOccurrences(html, "class=\"tbl fo-tbl\"")).isEqualTo(101);
+        assertThat(countOccurrences(html, "class=\"filter-row\"")).isEqualTo(101);
+        assertThat(html)
+                .contains("id=\"rr-round-100\"")
+                .contains(">R100<")
+                .contains("id=\"r100-fo-name\"")
+                //  用例链接仍落到该轮独立页面
+                .contains("-r2.html")
+                .doesNotContain("rr-feat-tbl")
+                .doesNotContain("rr-expand")
+                .doesNotContain("rr-cases");
+    }
+
+    @Test
+    @DisplayName("无 rerun 时不渲染 Rerun tab（Overview 直接铺开，不出现空壳 tab 栏）")
+    void noRerunTabWhenNoRerun() throws Exception {
+        TestOutcome o = OutcomeFixtures.full(); // 默认 attempt=1，无重跑
+        String html = AggregateBuilder.renderIndexToString(List.of(o));
+
+        assertThat(html)
+                .doesNotContain("data-tab=\"rerun\"")
+                // 无重跑：保留 pane 容器（它本身不可见）但不渲染 tab 栏 —— 不能出现只有一个 tab 的空壳
+                .doesNotContain("class=\"tab-bar\"")
+                .doesNotContain("rr-bars")
+                .doesNotContain("rr-feat")
+                .doesNotContain("rr-rail")
+                .doesNotContain("rerun-card")
+                .doesNotContain("attempt-chart")
+                // 三块统计仍在
+                .contains("Automated vs Manual")
+                .contains("Result distribution")
+                .contains("Duration distribution");
+    }
+
+    @Test
     @DisplayName("统计信息合并为一个模块：构成/结果/耗时同卡，耗时用直方图")
     void statisticsAreGroupedInOneModule() throws Exception {
         String html = AggregateBuilder.renderIndexToString(List.of(OutcomeFixtures.full()));
@@ -45,7 +273,9 @@ class IndexRenderTest {
                 .contains("Automated vs Manual")
                 .contains("Result distribution")
                 .contains("Duration distribution")
-                .contains("hist2-bar");
+                .contains("hist2-bar")
+                // 标题右上的 "composition · results · execution time" 与三块图表标题重复，已删除
+                .doesNotContain("composition · results · execution time");
         // 旧版“独立耗时卡 + flex 直方图”已移除
         assertThat(html).doesNotContain("class=\"hist\"").doesNotContain("hist-col");
     }
@@ -60,9 +290,9 @@ class IndexRenderTest {
                 .contains("class=\"timing-cell\"")
                 .contains(">Total<")
                 .contains(">Clock<")
-                .contains(">Average<")
-                .contains(">Max<")
-                .contains(">Min<");
+                .contains(">Average / attempt<")
+                .contains(">Max / attempt<")
+                .contains(">Min / attempt<");
     }
 
     @Test
@@ -84,7 +314,10 @@ class IndexRenderTest {
         assertThat(html)
                 .contains("Generated at ")
                 .contains("Started ")
-                .contains(" · Ended ");
+                .contains("Ended ")
+                //  Started / Ended 分两行，不能再用单行中点连接
+                .doesNotContain(" · Ended ");
+        assertThat(html.indexOf("Started ")).isLessThan(html.indexOf("Ended "));
         //  2026-10-22 用户要求"放在最右边"：右侧承载时间栈，左侧留空占位
         assertThat(html).contains("<div class=\"topbar-side\"></div>");
         assertThat(html).doesNotContain("<div class=\"topbar-side is-right\"></div>");
@@ -104,15 +337,17 @@ class IndexRenderTest {
     }
 
     @Test
-    @DisplayName("Environment 为 Statistics 卡内全宽横带（不再挤占图表列）")
-    void environmentIsFullWidthBandUnderCharts() throws Exception {
+    @DisplayName("Environment 为 Statistics 卡内首行全宽横带（图表之前）")
+    void environmentIsFullWidthBandAboveCharts() throws Exception {
         String html = AggregateBuilder.renderIndexToString(List.of(OutcomeFixtures.full()));
 
-        //  2026-10-22：四列并置被用户反馈"不协调"，改为图表下方全宽横带（label 上 / value 下）
+        //  2026-11-22：环境信息移到统计卡第一行，图表排在其后
         assertThat(html)
                 .contains("class=\"env-band\"")
                 .contains("class=\"env-items\"")
                 .contains("class=\"env-item\"");
+        assertThat(html.indexOf("class=\"env-band\""))
+                .isLessThan(html.indexOf("class=\"stats-grid\""));
         //  不再是统计栅格里的第四列，也不是独立卡片
         assertThat(html).doesNotContain("<div class=\"stat-title\">Environment</div>");
         assertThat(html).doesNotContain("<h3><span class=\"icon\"></span>Environment</h3>");
@@ -162,6 +397,18 @@ class IndexRenderTest {
         int stackBars = countOccurrences(html, "class=\"stack-bar\"");
         assertThat(distLists).isEqualTo(2);
         assertThat(stackBars).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("Feature overview 显示完整文件名，链接仍由 storyName 生成 feature-login.html")
+    void featureGroupShowsFileNameButKeepsSlugLink() throws Exception {
+        String html = AggregateBuilder.renderIndexToString(List.of(OutcomeFixtures.full()));
+
+        assertThat(html)
+                .contains(">Authentication.feature</span>")
+                .contains("<option value=\"Authentication\">Authentication.feature</option>")
+                .contains("data-name=\"Authentication\"")
+                .contains("href=\"feature-authentication.html\"");
     }
 
     private static int countOccurrences(String haystack, String needle) {

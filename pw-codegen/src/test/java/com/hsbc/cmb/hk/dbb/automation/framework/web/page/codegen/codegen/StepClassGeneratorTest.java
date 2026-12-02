@@ -6,8 +6,10 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Step 类（Tab2）产物契约：与 Page 同源的字段名、按 role 派生的动作动词、模板渲染，
@@ -65,8 +67,10 @@ public class StepClassGeneratorTest {
         Assert.assertTrue(out.contains(
                 "import com.hsbc.cmb.hk.dbb.automation.framework.web.page.factory.PageObjectFactory;"));
         Assert.assertTrue(out.contains("public class LoginSteps {"));
-        Assert.assertTrue("step 方法内应实例化页面类（局部变量）",
-                out.contains("LoginPage loginPage = PageObjectFactory.getPage(LoginPage.class);"));
+        Assert.assertTrue("页面类应声明为类字段（框架约定），不在方法内实例化",
+                out.contains("    private final LoginPage loginPage = PageObjectFactory.getPage(LoginPage.class);"));
+        Assert.assertFalse("方法体内不应再重复实例化页面类",
+                out.contains("        LoginPage loginPage = PageObjectFactory.getPage(LoginPage.class);"));
         Assert.assertTrue(out.trim().endsWith("}"));
         Assert.assertFalse(out.contains("\r"));
     }
@@ -77,16 +81,17 @@ public class StepClassGeneratorTest {
         List<CodegenEntry> es = Arrays.asList(
                 role("button", "Sign in", "#btn", 0),
                 role("textbox", "Username", "#u", 0),
-                role("checkbox", "Remember me", "#r", 0));
+                withChecked("checkbox", "Remember me", "#r", true));
         String out = stepClass(es);
         // 一次 Start→Pause 只产出一个 @Step 方法：step1
         Assert.assertEquals("一次会话只生成一个 @Step 方法", 1, countOccurrences(out, "@Step"));
         Assert.assertTrue(out.contains("public void step1() {"));
-        Assert.assertTrue(out.contains("loginPage.signIn.click();"));
-        Assert.assertTrue(out.contains("loginPage.username.fill(\"\");"));
-        Assert.assertTrue(out.contains("loginPage.rememberMe.check();"));
+        // 命名规范（2026-11-15）：button→Btn / textbox→Input / checkbox→Checkbox
+        Assert.assertTrue(out.contains("loginPage.signInBtn.click();"));
+        Assert.assertTrue(out.contains("loginPage.usernameInput.fill(\"\");"));
+        Assert.assertTrue(out.contains("loginPage.rememberMeCheckbox.check();"));
         // 占位值必须显式留 TODO，不能静默提交空值
-        Assert.assertTrue(out.contains("TODO(review): replace the empty placeholder with the real input value"));
+        Assert.assertTrue(out.contains("[REVIEW]: replace the empty placeholder with the real input value"));
     }
 
     /** 一组元素（PageElementList）在 Step 里取 {@code get(0)} 单项，保证产物可编译。 */
@@ -100,6 +105,165 @@ public class StepClassGeneratorTest {
         Assert.assertEquals("一组元素只生成一个步骤方法", 1, countOccurrences(out, "@Step"));
     }
 
+    /** P0-2：dialog 必须包住触发点击（先武装 onceDialog 再点击），不能独立排在点击之后。 */
+    @Test
+    public void dialogWrapsItsTriggerClick() {
+        String accept = StepClassGenerator.generateSessions(TARGET, List.of(
+                new MultiPageCodegen.SessionUnit(1, TARGET, List.of(TARGET), List.of(
+                        MultiPageCodegen.SessionAction.dialogWithTrigger(TARGET, true, "confirmBtn", "click()")),
+                        List.of())));
+        Assert.assertTrue("accept 必须先武装监听再触发点击: " + accept,
+                accept.contains("loginPage.acceptAlert(() -> loginPage.confirmBtn.click());"));
+        Assert.assertFalse("不应残留独立的 acceptAlert() 语句", accept.contains("acceptAlert();"));
+
+        String dismiss = StepClassGenerator.generateSessions(TARGET, List.of(
+                new MultiPageCodegen.SessionUnit(1, TARGET, List.of(TARGET), List.of(
+                        MultiPageCodegen.SessionAction.dialogWithTrigger(TARGET, false, "cancelBtn", "click()")),
+                        List.of())));
+        Assert.assertTrue(dismiss.contains("loginPage.dismissAlert(() -> loginPage.cancelBtn.click());"));
+    }
+
+    /** P1-02 退化路径：无触发元素不产出裸调用，改为可编译的 BLOCKER。 */
+    @Test
+    public void dialogWithoutTriggerEmitsBlockerInsteadOfBareCall() {
+        String out = StepClassGenerator.generateSessions(TARGET, List.of(
+                new MultiPageCodegen.SessionUnit(1, TARGET, List.of(TARGET), List.of(
+                        MultiPageCodegen.SessionAction.dialog(TARGET, true)),
+                        List.of())));
+        Assert.assertFalse("不得生成一次性 yet 无触发的 acceptAlert(): " + out,
+                out.contains("acceptAlert();"));
+        Assert.assertTrue("无触发动作必须打 BLOCKER: " + out,
+                out.contains("[BLOCKER] dialog not bound to a recorded trigger"));
+        Assert.assertTrue("BLOCKER 必须可编译: " + out,
+                out.contains("throw new IllegalStateException(\"[BLOCKER] dialog trigger was not captured"));
+    }
+
+    /** P1-02：无参 waitForDownload() 在 Playwright 1.62 / BasePage 均不存在，产物不得编译失败。 */
+    @Test
+    public void downloadWithoutTriggerEmitsBlockerInsteadOfUncompilableCall() {
+        String out = StepClassGenerator.generateSessions(TARGET, List.of(
+                new MultiPageCodegen.SessionUnit(1, TARGET, List.of(TARGET), List.of(
+                        MultiPageCodegen.SessionAction.download(TARGET, null)),
+                        List.of())));
+        Assert.assertFalse("不得生成无参 waitForDownload(): " + out,
+                out.contains("waitForDownload();"));
+        Assert.assertTrue("无触发下载必须打 BLOCKER: " + out,
+                out.contains("[BLOCKER] download not bound to a recorded trigger"));
+        Assert.assertTrue("BLOCKER 必须可编译: " + out,
+                out.contains("throw new IllegalStateException(\"[BLOCKER] download trigger was not captured"));
+    }
+
+    /** R5-02：同一步内两次下载必须有独立变量名，且都真正 saveAs 落盘。 */
+    @Test
+    public void multipleDownloadsUseUniqueVariablesAndSaveAs() {
+        String out = StepClassGenerator.generateSessions(TARGET, List.of(
+                new MultiPageCodegen.SessionUnit(1, TARGET, List.of(TARGET), List.of(
+                        MultiPageCodegen.SessionAction.downloadWithTrigger(TARGET, "exportBtn", "click()", "a.xlsx"),
+                        MultiPageCodegen.SessionAction.downloadWithTrigger(TARGET, "reportBtn", "click()", "b.xlsx")),
+                        List.of())));
+        Assert.assertTrue("第一个下载变量: " + out, out.contains("Download dl1 = "));
+        Assert.assertTrue("第二个下载变量: " + out, out.contains("Download dl2 = "));
+        Assert.assertFalse("不得重复声明 dl: " + out, out.contains("Download dl = "));
+        Assert.assertTrue("第一个文件落盘: " + out,
+                out.contains("__dlTarget1 = __dlDir1.resolve(\"a.xlsx\").normalize();")
+                        && out.contains("dl1.saveAs(__dlTarget1.toString());"));
+        Assert.assertTrue("第二个文件落盘: " + out,
+                out.contains("__dlTarget2 = __dlDir2.resolve(\"b.xlsx\").normalize();")
+                        && out.contains("dl2.saveAs(__dlTarget2.toString());"));
+        Assert.assertTrue("saveAs 前建目录并校验输出目录: " + out,
+                out.contains("java.nio.file.Files.createDirectories(__dlDir1);")
+                        && out.contains("download path escapes output dir"));
+    }
+
+    /** R5-03/R5-04：同一触发的 dialog 链 + download 只生成一份触发调用。 */
+    @Test
+    public void wrappersShareSingleTriggerInvocation() {
+        MultiPageCodegen.SessionAction click =
+                MultiPageCodegen.SessionAction.element(TARGET, "confirmBtn", "click()", null);
+        click.addWrapper(MultiPageCodegen.SessionAction.dialogWithTrigger(TARGET, true, "confirmBtn", "click()"));
+        click.addWrapper(MultiPageCodegen.SessionAction.dialogWithTrigger(TARGET, false, "confirmBtn", "click()"));
+        click.addWrapper(MultiPageCodegen.SessionAction.downloadWithTrigger(TARGET, "confirmBtn", "click()", "a.xlsx"));
+        String out = StepClassGenerator.generateSessions(TARGET, List.of(
+                new MultiPageCodegen.SessionUnit(1, TARGET, List.of(TARGET), List.of(click), List.of())));
+        Assert.assertEquals("触发只能调用一次", 1, countOccurrences(out, "loginPage.confirmBtn.click()"));
+        Assert.assertTrue("dialog 监听必须嵌套",
+                out.contains("waitForDownload(() -> loginPage.acceptAlert(() -> loginPage.dismissAlert("));
+        Assert.assertTrue("download 仍在最外层并落盘: " + out,
+                out.contains("__dlTarget1 = __dlDir1.resolve(\"a.xlsx\").normalize();")
+                        && out.contains("dl1.saveAs(__dlTarget1.toString());"));
+        Assert.assertTrue("包装下载也要引入 Download import",
+                out.contains("import com.microsoft.playwright.Download;"));
+    }
+
+    /** 滚动动作已停用：Step 产物不得再出现 scrollBy。 */
+    @Test
+    public void stepOutputNeverContainsScrollBy() {
+        String out = StepClassGenerator.generateSessions(TARGET, List.of(
+                new MultiPageCodegen.SessionUnit(1, TARGET, List.of(TARGET), List.of(
+                        MultiPageCodegen.SessionAction.element(TARGET, "loginBtn", "click", null)),
+                        List.of())));
+        Assert.assertFalse("Step 产物不得再生成 scrollBy:\n" + out, out.contains("scrollBy("));
+    }
+
+    /** P0-3：新标签与旧标签同 Page 类（toTarget == target）也必须 switchToPage，否则 newPageN 悬空、后续打在旧页。 */
+    @Test
+    public void pageSwitchGeneratesBindingEvenForSameTarget() {
+        String out = StepClassGenerator.generateSessions(TARGET, List.of(
+                new MultiPageCodegen.SessionUnit(1, TARGET, List.of(TARGET), List.of(
+                        MultiPageCodegen.SessionAction.pageSwitch(TARGET, "openTab", "click()", TARGET)),
+                        List.of())));
+        Assert.assertTrue("必须接住新页: " + out, out.contains("Page newPage1 = loginPage.waitForNewPage(() -> loginPage.openTab.click());"));
+        Assert.assertTrue("同页类新标签必须仍生成 switchToPage(newPage1): " + out,
+                out.contains("loginPage.switchToPage(newPage1);"));
+        Assert.assertTrue("同页类新标签应提示单实例重绑定: " + out, out.contains("same page class in a new tab"));
+    }
+
+    /** P0-3：不同 Page 类的切页仍绑定到新页类（保持既有行为）。 */
+    @Test
+    public void pageSwitchBindsToDifferentTarget() {
+        CodegenTarget other = CodegenTarget.of("com.example.pages", "https://host/portalserver/profile");
+        String out = StepClassGenerator.generateSessions(TARGET, List.of(
+                new MultiPageCodegen.SessionUnit(1, TARGET, List.of(TARGET, other), List.of(
+                        MultiPageCodegen.SessionAction.pageSwitch(TARGET, "openTab", "click()", other)),
+                        List.of())));
+        Assert.assertTrue(out.contains("profilePage.switchToPage(newPage1);"));
+    }
+
+    /**
+     * T08 夹具④ / P0-1：两个会话各自「填不同值 → 提交切页」，第一段 waitForNewPage 内必须是本步值。
+     * Launcher 侧已由 actionForPick 保证传入本步值；这里钉住 Step 生成层忠实使用每条动作自带的 action，
+     * 而不是回退到字段模板的全局末值。
+     */
+    @Test
+    public void twoSessionsDifferentFillValuesKeepTheirOwnTriggerAction() {
+        String out = StepClassGenerator.generateSessions(TARGET, List.of(
+                new MultiPageCodegen.SessionUnit(1, TARGET, List.of(TARGET), List.of(
+                        MultiPageCodegen.SessionAction.pageSwitch(TARGET, "accountInput",
+                                "fill(\"alice\")", TARGET)), List.of()),
+                new MultiPageCodegen.SessionUnit(2, TARGET, List.of(TARGET), List.of(
+                        MultiPageCodegen.SessionAction.pageSwitch(TARGET, "accountInput",
+                                "fill(\"bob\")", TARGET)), List.of())));
+
+        Assert.assertTrue("step1 的 lambda 必须是本步值 alice:\n" + out,
+                out.contains("waitForNewPage(() -> loginPage.accountInput.fill(\"alice\"))"));
+        Assert.assertTrue("step2 的 lambda 必须是本步值 bob:\n" + out,
+                out.contains("waitForNewPage(() -> loginPage.accountInput.fill(\"bob\"))"));
+        Assert.assertFalse("step1 不得被末值 bob 污染:\n" + out,
+                out.contains("step1()") && out.indexOf("fill(\"bob\")") < out.indexOf("waitForNewPage"));
+    }
+
+    /** P0-3：跨 frame 字段靠 frame= 全链穿透，不生成 switchToFrame（避免双层 iframe 抛错 / 回主帧污染）。 */
+    @Test
+    public void noFrameSwitchIsGenerated() {
+        CodegenEntry inFrame = new CodegenEntry("button|Ok#0", "button", "Ok", "CSS", 100,
+                "#ok", "#ok", null, 0,
+                List.of("iframe#outer", "iframe#inner"));
+        String step = stepClass(List.of(inFrame));
+        Assert.assertFalse("不应生成 switchToFrame", step.contains("switchToFrame"));
+        String page = PageClassGenerator.generate(TARGET, List.of(inFrame), new String[]{});
+        Assert.assertTrue("Page 字段应带 frame= 穿透前缀: " + page, page.contains("@Element(\"frame="));
+    }
+
     /** Step 引用的字段名必须与 Page 类生成的一致（同源规划的硬保证）。 */
     @Test
     public void fieldNamesMatchPageClass() {
@@ -108,10 +272,10 @@ public class StepClassGeneratorTest {
                 role("textbox", "Username", "#u", 0));
         String page = PageClassGenerator.generate(TARGET, es, new String[]{});
         String step = stepClass(es);
-        Assert.assertTrue(page.contains("public PageElement signIn;"));
-        Assert.assertTrue(page.contains("public PageElement username;"));
-        Assert.assertTrue(step.contains("loginPage.signIn."));
-        Assert.assertTrue(step.contains("loginPage.username."));
+        Assert.assertTrue(page.contains("public PageElement signInBtn;"));
+        Assert.assertTrue(page.contains("public PageElement usernameInput;"));
+        Assert.assertTrue(step.contains("loginPage.signInBtn."));
+        Assert.assertTrue(step.contains("loginPage.usernameInput."));
     }
 
     @Test
@@ -133,10 +297,97 @@ public class StepClassGeneratorTest {
                 "textbox|Username#0", "alice",
                 "textbox|Password#0", "S3cret!");
         String out = stepClass(es, values);
-        Assert.assertTrue(out.contains("loginPage.username.fill(\"alice\");"));
-        Assert.assertTrue(out.contains("loginPage.password.fill(\"S3cret!\");"));
+        Assert.assertTrue(out.contains("loginPage.usernameInput.fill(\"alice\");"));
+        Assert.assertTrue(out.contains("loginPage.passwordInput.fill(\"S3cret!\");"));
         Assert.assertFalse("已回填真实值不应再出现空占位 TODO",
                 out.contains("replace the empty placeholder with the real input value"));
+    }
+
+    /**
+     * 原生 {@code <select>} 必须生成 {@code selectByValue(录制值)}，绝不能生成 {@code fill()}。
+     *
+     * <p>回归评审 P0-1：Playwright 的 {@code fill()} 只接受 input/textarea/contenteditable，
+     * 对 {@code <select>} 直接抛 "Element is not an &lt;input&gt; or &lt;textarea&gt;"，回放必挂。
+     */
+    @Test
+    public void nativeSelectUsesSelectByValueNotFill() {
+        CodegenEntry e = withTag("combobox", "Province", "#prov", 0, "select");
+        String out = stepClass(List.of(e), Map.of("combobox|Province#0", "HK"));
+
+        Assert.assertTrue(out.contains("loginPage.provinceSelect.selectByValue(\"HK\");"));
+        Assert.assertFalse("原生 select 不得生成 fill()", out.contains(".fill("));
+    }
+
+    /** 自定义下拉（div role=combobox）没有可选项列表：只能展开，不能生成必然抛异常的 fill()。 */
+    @Test
+    public void customDropdownExpandsInsteadOfFill() {
+        CodegenEntry e = withTag("combobox", "Province", "div.select", 0, "div");
+        String out = stepClass(List.of(e), Map.of("combobox|Province#0", "HK"));
+
+        Assert.assertTrue(out.contains("loginPage.provinceSelect.click();"));
+        Assert.assertFalse("自定义下拉不得生成 fill()", out.contains(".fill("));
+    }
+
+    private static CodegenEntry withTag(String role, String name, String css, int index, String tag) {
+        return new CodegenEntry(role + "|" + name + "#" + index, role, name, "ROLE", 100,
+                "role=" + role, css, null, index, List.of(), List.of(), 1, tag);
+    }
+
+    /**
+     * 复选框「取消勾选」必须生成 {@code uncheck()}。
+     *
+     * <p>回归评审 P0-4（收窄版）：动词历史实现只由 role 决定，checkbox 恒 {@code check()}；
+     * 用户录的是取消勾选，产物回放后终态与录制相反。
+     */
+    @Test
+    public void uncheckedCheckboxGeneratesUncheck() {
+        CodegenEntry e = withChecked("checkbox", "Remember me", "#rm", false);
+        String out = stepClass(List.of(e));
+
+        Assert.assertTrue(out.contains("loginPage.rememberMeCheckbox.uncheck();"));
+        Assert.assertFalse(out.contains(".check();"));
+    }
+
+    /** 勾选态为 true 时仍生成 check()。 */
+    @Test
+    public void checkedCheckboxGeneratesCheck() {
+        CodegenEntry e = withChecked("checkbox", "Remember me", "#rm", true);
+        String out = stepClass(List.of(e));
+
+        Assert.assertTrue(out.contains("loginPage.rememberMeCheckbox.check();"));
+    }
+
+    @Test
+    public void downloadNamesAreSanitisedAndUnique() {
+        Set<String> used = new LinkedHashSet<>();
+
+        Assert.assertEquals("report.pdf", StepClassGenerator.downloadName("../../report.pdf", "dl1", used));
+        Assert.assertEquals("quote.pdf", StepClassGenerator.downloadName("C:\\tmp\\quote.pdf", "dl2", used));
+        Assert.assertEquals("report-2.pdf", StepClassGenerator.downloadName("report.pdf", "dl3", used));
+        Assert.assertEquals("download-dl4.bin", StepClassGenerator.downloadName("", "dl4", used));
+    }
+
+    /** 不同包但同名 Page 不能同时 import；字段必须用 FQN 引用。 */
+    @Test
+    public void sameSimplePageNameUsesFqnInsteadOfDuplicateImport() {
+        CodegenTarget a = CodegenTarget.ofNamed("com.a.pages", "LoginPage");
+        CodegenTarget b = CodegenTarget.ofNamed("com.b.pages", "LoginPage");
+        MultiPageCodegen.SessionUnit session = new MultiPageCodegen.SessionUnit(
+                1, a, List.of(a, b), List.of(), List.of());
+
+        String out = StepClassGenerator.generateSessions(a, List.of(session));
+
+        Assert.assertFalse("同名 Page 不得产生单类型 import 冲突",
+                out.contains("import com.a.pages.LoginPage;"));
+        Assert.assertFalse(out.contains("import com.b.pages.LoginPage;"));
+        Assert.assertTrue("字段类型必须改为 FQN",
+                out.contains("private final com.a.pages.LoginPage loginPage"));
+        Assert.assertTrue(out.contains("private final com.b.pages.LoginPage loginPage"));
+    }
+
+    private static CodegenEntry withChecked(String role, String name, String css, boolean checked) {
+        return new CodegenEntry(role + "|" + name + "#0", role, name, "ROLE", 100,
+                "role=" + role, css, null, 0, List.of(), List.of(), 1, null, checked);
     }
 
     private static int countOccurrences(String s, String sub) {

@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.engine;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.FrameworkConfigManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.NavigationException;
@@ -61,7 +62,7 @@ public final class PageNavigation {
         //  两步共享同一个 navigationTimeout 预算（deadline 记账），故最坏耗时仍是 1×，不会翻倍。
         options.setWaitUntil(WaitUntilState.COMMIT);
         LoadState configuredState = configuredLoadState(pageLoadState);
-        long deadlineNanos = System.nanoTime() + timeout * 1_000_000L;
+        long deadlineNanos = FrameworkClock.nanoTime() + timeout * 1_000_000L;
         try {
             Response response = bp.getPage().navigate(url, options);
             //  先判拦截状态：403 在这里就抛，绝不等加载状态、更不等元素
@@ -135,9 +136,9 @@ public final class PageNavigation {
     private static PlaywrightException selfHealOnceAfterSettle(BasePage bp, String url, Page.NavigateOptions options,
                                                                LoadState configuredState, long deadlineNanos,
                                                                DriverRaceErrors.Kind race, PlaywrightException original) {
-        logger.warn("[Navigation] driver race detected [{}]: {} — settling (≤{}ms) then retrying once: {}",
+        logger.warn("[Navigation] driver race detected [{}]: {} - settling (<={}ms) then retrying once: {}",
                 race, original.getMessage(), NAVIGATION_SETTLE_TIMEOUT_MS, url);
-        long startMs = System.currentTimeMillis();
+        long startMs = FrameworkClock.currentTimeMillis();
         try {
             bp.getPage().waitForLoadState(LoadState.DOMCONTENTLOADED,
                     new Page.WaitForLoadStateOptions().setTimeout(NAVIGATION_SETTLE_TIMEOUT_MS));
@@ -145,7 +146,7 @@ public final class PageNavigation {
             logger.debug("[Navigation] settle wait before self-heal did not complete (ignored): {}",
                     settleError.getMessage());
         }
-        long settleMs = System.currentTimeMillis() - startMs;
+        long settleMs = FrameworkClock.currentTimeMillis() - startMs;
         try {
             Response response = bp.getPage().navigate(url, options);
             //  自愈成功同样要校验落点状态：驱动竞态掩盖下的 403 不能因为"重试成功"就放行
@@ -155,11 +156,11 @@ public final class PageNavigation {
             waitForConfiguredState(bp, configuredState, remainingMs(deadlineNanos), url);
             bp.resetFrameContextAfterNavigation();
             logger.info("[Navigation] navigation self-healed [{}] in {}ms (settle {}ms): {}",
-                    race, System.currentTimeMillis() - startMs, settleMs, url);
+                    race, FrameworkClock.currentTimeMillis() - startMs, settleMs, url);
             return null;
         } catch (PlaywrightException retryError) {
             logger.warn("[Navigation] navigation self-heal failed [{}] after {}ms: {}",
-                    race, System.currentTimeMillis() - startMs, retryError.getMessage());
+                    race, FrameworkClock.currentTimeMillis() - startMs, retryError.getMessage());
             return retryError;
         }
     }
@@ -213,7 +214,7 @@ public final class PageNavigation {
 
     /** 剩余预算（毫秒，下限 0）：让"提交 + 加载状态"两步共享同一个 navigationTimeout，最坏耗时仍是 1×。 */
     private static long remainingMs(long deadlineNanos) {
-        return Math.max((deadlineNanos - System.nanoTime()) / 1_000_000L, 0);
+        return Math.max((deadlineNanos - FrameworkClock.nanoTime()) / 1_000_000L, 0);
     }
 
     public static String getCurrentUrl(BasePage bp) {
@@ -320,7 +321,7 @@ public final class PageNavigation {
         PlaywrightConfigManager config = bp.getConfig();
         long timeout = resolvedTimeout(config);
         LoadState configuredState = configuredLoadState(config.getPageLoadState());
-        long deadlineNanos = System.nanoTime() + timeout * 1_000_000L;
+        long deadlineNanos = FrameworkClock.nanoTime() + timeout * 1_000_000L;
         // 历史类导航没有显式目标 URL：失败信息用操作发生时的当前地址
         String url = bp.getPage().url();
         try {

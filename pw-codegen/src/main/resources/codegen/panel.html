@@ -12,12 +12,19 @@
 <!-- 顶栏：标题 + 连接状态 + 实时提示 + 操作按钮（开始拾取 / Stop / 标记为一组） -->
 <header class="toolbar">
     <span class="title">Codegen Inspector V3</span>
-    <span id="status" class="status">就绪</span>
-    <span id="state-hint" class="state-hint">就绪：点「开始拾取」后，页面照常操作，点到的元素会自动加入 Elements 并录制动作。</span>
+    <span id="status" class="status">页面加载中</span>
+    <span id="state-hint" class="state-hint">页面加载中 · 加载完成后才能开始拾取。</span>
     <span class="spacer"></span>
-    <button id="btn-start" class="btn primary">开始拾取</button>
+    <button id="btn-start" class="btn primary" title="页面加载完成后才能开始拾取" disabled>页面加载中</button>
     <button id="btn-group" class="btn ghost" title="勾选 ≥2 个元素（如表格行、tab、列表项等同构元素）合成一个 PageElementList 字段，运行期按 x.get(i) 取单项">标记为一组</button>
     <button id="btn-end-session" class="btn ghost" title="结束本次会话：未生成代码会先定稿；面板窗口保留，下次会话可立即复用">结束会话</button>
+    <button id="btn-export" class="btn ghost" title="把当前生成的 Page / Step / Assert 源码写到 target/codegen/&lt;时间戳&gt;/（可用 -Dcodegen.export.dir=绝对路径 改到工程外）">导出代码</button>
+    <label class="dialog-policy" title="P2-04：按弹窗类型分别选择录制动作，可在一条用例里同时录 confirm 取消 + alert 确认。beforeunload 恒 accept 以放行导航。">
+        dialog
+        <select id="sel-dialog-alert" title="alert 录制动作"><option value="accept">alert:accept</option><option value="dismiss">alert:dismiss</option></select>
+        <select id="sel-dialog-confirm" title="confirm 录制动作"><option value="accept">confirm:accept</option><option value="dismiss">confirm:dismiss</option></select>
+        <select id="sel-dialog-prompt" title="prompt 录制动作"><option value="accept">prompt:accept</option><option value="dismiss">prompt:dismiss</option></select>
+    </label>
 </header>
 
 <main class="content">

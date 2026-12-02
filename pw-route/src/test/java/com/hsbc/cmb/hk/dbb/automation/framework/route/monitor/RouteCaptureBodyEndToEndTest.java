@@ -12,9 +12,14 @@ import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.io.IOException;
 import java.net.Socket;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.locks.LockSupport;
+import java.util.stream.Stream;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -42,6 +47,11 @@ public class RouteCaptureBodyEndToEndTest {
     @Before
     public void setup() {
         Assume.assumeTrue("route-testbed 8899 不可达 -> 跳过端到端", isTestbedReachable());
+        // 关键守卫：Playwright.create() 在找不到匹配 chromium 时会同步拉起 `cli.js install`，
+        // 公司网络/无外网时会长时间阻塞在非 daemon 子进程等待上（实测 jstack 卡在
+        // DriverJar.installBrowsers -> ProcessImpl.waitFor）。全量单测必须先判本地已有浏览器再 create。
+        Assume.assumeTrue("Playwright chromium 未安装（避免触发在线下载卡住） -> 跳过端到端",
+                isChromiumInstalled());
         try {
             this.playwright = Playwright.create();
         } catch (Exception e) {
@@ -87,6 +97,35 @@ public class RouteCaptureBodyEndToEndTest {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** 检查 Playwright 会使用的浏览器缓存目录里是否已有 chromium；只做本地目录扫描，零网络开销。 */
+    private static boolean isChromiumInstalled() {
+        String configured = System.getenv("PLAYWRIGHT_BROWSERS_PATH");
+        if (configured != null && !configured.isBlank() && !"0".equals(configured)
+                && hasChromiumDir(Path.of(configured))) {
+            return true;
+        }
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        Path fallback = os.contains("win")
+                ? Path.of(System.getProperty("user.home"), "AppData", "Local", "ms-playwright")
+                : Path.of(System.getProperty("user.home"), ".cache", "ms-playwright");
+        return hasChromiumDir(fallback);
+    }
+
+    private static boolean hasChromiumDir(Path root) {
+        if (root == null || !Files.isDirectory(root)) {
+            return false;
+        }
+        try (Stream<Path> children = Files.list(root)) {
+            return children.anyMatch(p -> Files.isDirectory(p) && isChromiumDirName(p.getFileName().toString()));
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static boolean isChromiumDirName(String name) {
+        return name.startsWith("chromium-") || name.startsWith("chromium_headless_shell-");
     }
 
     /** 轮询至该 context 下出现采集记录（采集落库为消费式 flush，需等待）。 */

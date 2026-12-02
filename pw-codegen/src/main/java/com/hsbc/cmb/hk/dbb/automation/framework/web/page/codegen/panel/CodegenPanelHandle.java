@@ -79,6 +79,14 @@ public final class CodegenPanelHandle {
         owner.pushSafely(this, "action => window.__onAction(action)", action);
     }
 
+    /**
+     * R5-10：供 Playwright 消息派发线程调用——evaluate 推迟到面板专用推送线程，
+     * 绝不阻塞事件派发（同页连续 fill 的高频动作尤其明显）。
+     */
+    public void onActionAsync(Map<String, Object> action) {
+        owner.pushSafelyAsync(this, "action => window.__onAction(action)", action);
+    }
+
     /** 推送生成的代码到对应 Tab（tab ∈ {page,step,assert}）。 */
     public void onCode(String tab, String code) {
         owner.pushSafely(this, "(p) => window.__onCode(p)", Map.of("tab", tab, "code", code));
@@ -98,6 +106,29 @@ public final class CodegenPanelHandle {
             }
         }
         owner.pushSafely(this, "(p) => window.__onCode(p)", Map.of("tab", tab, "blocks", list));
+    }
+
+    /**
+     * O4：一轮 regen 的三栏产物合并成一次 evaluate 推送。
+     * 面板端只渲染当前活动 tab，其余 tab 只缓存，切回时补渲染。
+     */
+    public void onCodeBatch(Map<String, List<MultiPageCodegen.CodeBlock>> tabs) {
+        Map<String, Object> payload = new java.util.LinkedHashMap<>();
+        if (tabs != null) {
+            for (Map.Entry<String, List<MultiPageCodegen.CodeBlock>> en : tabs.entrySet()) {
+                java.util.List<Map<String, Object>> list = new java.util.ArrayList<>();
+                if (en.getValue() != null) {
+                    for (MultiPageCodegen.CodeBlock b : en.getValue()) {
+                        Map<String, Object> m = new java.util.LinkedHashMap<>();
+                        m.put("label", b.label);
+                        m.put("code", b.code);
+                        list.add(m);
+                    }
+                }
+                payload.put(en.getKey(), list);
+            }
+        }
+        owner.pushSafely(this, "(p) => window.__onCodeBatch(p)", payload);
     }
 
     /** 推送状态文案到面板状态条（与旧 {@code CodegenPanel#setStatus} 语义一致）。 */

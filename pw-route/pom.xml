@@ -58,6 +58,14 @@
             <artifactId>mockito-core</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- pw-core 的测试支持类（时序敏感用例的等待/场景判定原语）：test-jar，仅测试期可见。 -->
+        <dependency>
+            <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>
+            <artifactId>pw-core</artifactId>
+            <version>${project.version}</version>
+            <type>test-jar</type>
+            <scope>test</scope>
+        </dependency>
         <!-- ArchUnit core enforces architecture boundaries in tests; JUnit 4 is used directly by the tests. -->
         <dependency>
             <groupId>com.tngtech.archunit</groupId>

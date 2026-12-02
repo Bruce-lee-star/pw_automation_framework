@@ -1,11 +1,15 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.lifecycle;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.route.RouteEngine;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.ChannelTestSupport;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.GuardedDriverCall;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.GuardedDriverCallImpl;
+import com.hsbc.cmb.hk.dbb.automation.framework.testsupport.TestAwaits;
+import com.hsbc.cmb.hk.dbb.automation.framework.testsupport.TestAwaits.Coverage;
 import org.junit.After;
 import org.junit.Test;
 
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -19,8 +23,18 @@ import static org.junit.Assert.assertTrue;
  *
  * <p>注意：恢复动作必须是<b>换连接</b>（重建 {@code Playwright} 实例）；只重建 Context/Browser 无效，
  * 因为 Connection 属于 {@code Playwright} 实例。</p>
+ *
+ * <p><b>时序前提（2026-11-29 墙钟抖动治理）</b>：本用例要求"界内无回包时不可中断的在途调用<b>仍在途</b>"。
+ * 若 {@code route-driver} 线程尚未把任务跑到任务体就被取消，信道会干净换线程（不会标记不可用），
+ * 那是场景没成立而非契约回归。故预热驱动线程，并用 {@link TestAwaits#retryScenario} 判定场景覆盖度。</p>
  */
 public class RouteLifecycleChannelProbeTest {
+
+    /** 在途调用的界内等待值（毫秒）：远小于动作自身 2s 的不可中断窗口，确保一定走超时处置。 */
+    private static final long BOUND_MS = 50L;
+
+    /** 场景未覆盖（动作未在超时前进入任务体）时的最大尝试次数。 */
+    private static final int MAX_ATTEMPTS = 3;
 
     @After
     public void cleanup() {
@@ -36,28 +50,57 @@ public class RouteLifecycleChannelProbeTest {
 
     @Test
     public void unusableChannelIsReportedUnresponsiveSoWebRebuilds() throws Exception {
-        AtomicBoolean stop = new AtomicBoolean(false);
+        TestAwaits.retryScenario("信道不可用 ⇒ 必须让 web 在用例起点重建",
+                MAX_ATTEMPTS, ChannelTestSupport::diagnostics,
+                RouteLifecycleChannelProbeTest::attemptUnusableChannelProbe);
+    }
 
-        new GuardedDriverCallImpl().guarded("bind:stuck", 50L, GuardedDriverCall.OnTimeout.WARN_AND_ABANDON, () -> {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-            while (!stop.get() && System.nanoTime() < deadline) {
-                try {
-                    Thread.sleep(20L);
-                } catch (InterruptedException ignored) {
-                    // 故意吞掉中断：模拟 native 不可中断的在途调用
+    /** 返回 {@link Coverage#NOT_COVERED} 表示动作没在超时前跑起来（场景未成立）；断言失败即真实回归。 */
+    private static Coverage attemptUnusableChannelProbe(int attempt) throws Exception {
+        AtomicBoolean stop = new AtomicBoolean(false);
+        AtomicBoolean entered = new AtomicBoolean(false);
+        CountDownLatch finished = new CountDownLatch(1);
+        GuardedDriverCallImpl call = new GuardedDriverCallImpl();
+        ChannelTestSupport.warmUpDriverThread(call);
+
+        call.guarded("bind:stuck", BOUND_MS, GuardedDriverCall.OnTimeout.WARN_AND_ABANDON, () -> {
+            entered.set(true);
+            try {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                while (!stop.get() && System.nanoTime() < deadline) {
+                    try {
+                        Thread.sleep(20L);
+                    } catch (InterruptedException ignored) {
+                        // 故意吞掉中断：模拟 native 不可中断的在途调用
+                    }
                 }
+                return null;
+            } finally {
+                finished.countDown();
             }
-            return null;
         });
 
-        assertTrue("信道不可用 ⇒ 必须让 web 在用例起点重建，否则卡顿会传染后续用例",
-                new RouteLifecycleImpl().isConnectionUnresponsive(new Object()));
+        if (!entered.get()) {
+            stop.set(true);
+            return Coverage.NOT_COVERED; // 任务被 cancel 在 run() 之前 ⇒ 本次没有"在途调用"，场景未成立
+        }
+        try {
+            assertTrue("信道不可用 ⇒ 必须让 web 在用例起点重建，否则卡顿会传染后续用例",
+                    new RouteLifecycleImpl().isConnectionUnresponsive(new Object()));
 
-        stop.set(true);
-        Thread.sleep(300L);
-        GuardedDriverCallImpl.resetChannel(); // web 换完 Playwright 实例后的等价效果
+            stop.set(true);
+            assertTrue("在途调用应结束 | " + ChannelTestSupport.diagnostics(),
+                    finished.await(5, TimeUnit.SECONDS));
+            GuardedDriverCallImpl.resetChannel(); // web 换完 Playwright 实例后的等价效果
 
-        assertFalse("复位后必须回到「可响应」，避免每次用例都重建",
-                new RouteLifecycleImpl().isConnectionUnresponsive(new Object()));
+            assertFalse("复位后必须回到「可响应」，避免每次用例都重建",
+                    new RouteLifecycleImpl().isConnectionUnresponsive(new Object()));
+            return Coverage.COVERED;
+        } finally {
+            stop.set(true);
+            if (entered.get()) {
+                ChannelTestSupport.awaitQuietly(finished);
+            }
+        }
     }
 }

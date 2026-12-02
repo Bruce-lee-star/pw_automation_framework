@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.accessibility;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 // 注：本类已彻底移除对 com.deque.html.axecore:playwright Java 包装器的依赖，
 //     扫描经 AxeCoreScriptProvider 注入自带 axe.min.js 实现，结果模型为自有 AxeRule/AxeNode。
@@ -14,7 +15,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
@@ -34,6 +34,35 @@ import com.hsbc.cmb.hk.dbb.automation.framework.core.context.TestContextHolder;
 public class AxeCoreScanner {
 
     private static final Logger logger = LoggerFactory.getLogger(AxeCoreScanner.class);
+
+    //  AxeScan 默认关闭：未启用时 debug/info/warn/error 一律不输出，避免污染测试控制台。
+    private static boolean axeLogEnabled() {
+        return FrameworkConfigManager.getBoolean(WebFrameworkConfig.AXE_SCAN_ENABLED);
+    }
+
+    private static void info(String format, Object... args) {
+        if (axeLogEnabled()) {
+            logger.info(format, args);
+        }
+    }
+
+    private static void debug(String format, Object... args) {
+        if (axeLogEnabled()) {
+            logger.debug(format, args);
+        }
+    }
+
+    private static void warn(String format, Object... args) {
+        if (axeLogEnabled()) {
+            logger.warn(format, args);
+        }
+    }
+
+    private static void error(String format, Object... args) {
+        if (axeLogEnabled()) {
+            logger.error(format, args);
+        }
+    }
 
     //  T3-1 收拢：三处 static ThreadLocal 迁入 TestContext（三者原本均为默认 null 语义，迁移后等价）
     private static final ContextKey<List> RESULTS_KEY = ContextKey.of("axeScanner.results", List.class);
@@ -140,13 +169,13 @@ public class AxeCoreScanner {
      */
     public static void initialize(AxeScanConfig scanConfig) {
         if (TestContextHolder.get().get(INITIALIZED_KEY) != null && TestContextHolder.get().get(INITIALIZED_KEY)) {
-            logger.info("AxeCoreScanner already initialized");
+            info("AxeCoreScanner already initialized");
             return;
         }
         TestContextHolder.get().set(RESULTS_KEY, new ArrayList<>());
         TestContextHolder.get().set(CONFIG_KEY, scanConfig);
         TestContextHolder.get().set(INITIALIZED_KEY, true);
-        logger.info("AxeCoreScanner initialized with project: {}", scanConfig.getProjectName());
+        info("AxeCoreScanner initialized with project: {}", scanConfig.getProjectName());
     }
 
     /**
@@ -222,20 +251,20 @@ public class AxeCoreScanner {
 
         try {
             boolean hasContext = contextSelector != null && !contextSelector.isEmpty();
-            logger.info("Starting axe-core scan for: {}{}",
+            info("Starting axe-core scan for: {}{}",
                 pageName, hasContext ? " (context: " + contextSelector + ")" : "");
-            logger.debug("Page URL before scan: {}", page.url());
-            logger.debug("Page count in context before scan: {}", page.context().pages().size());
+            debug("Page URL before scan: {}", page.url());
+            debug("Page count in context before scan: {}", page.context().pages().size());
 
             // 经自带 axe.min.js 注入 + axe.run 执行扫描（解耦 Deque Java 包装器，参见 AxeCoreScriptProvider）
             if (hasContext) {
-                logger.debug("Axe-core context selector: {}", contextSelector);
+                debug("Axe-core context selector: {}", contextSelector);
             }
-            logger.debug("Running axe-core analyze() via injected script...");
+            debug("Running axe-core analyze() via injected script...");
             AxeCoreScriptProvider.AxeRunResult axeResults =
                     AxeCoreScriptProvider.runAxe(page, scanConfig, contextSelector);
-            logger.debug("Axe-core analyze() completed");
-            logger.debug("Page count in context after scan: {}", page.context().pages().size());
+            debug("Axe-core analyze() completed");
+            debug("Page count in context after scan: {}", page.context().pages().size());
 
             // Process results
             result.setViolations(axeResults.violations());
@@ -245,11 +274,11 @@ public class AxeCoreScanner {
             // Store result
             results().add(result);
 
-            logger.info("Axe-core scan completed for {}: {} violations, {} incomplete, {} passes",
+            info("Axe-core scan completed for {}: {} violations, {} incomplete, {} passes",
                 pageName, result.getViolationCount(), result.getIncompleteCount(), result.getPassCount());
 
         } catch (Exception e) {
-            logger.error("Error during axe-core scan for {}: {}", pageName, e.getMessage(), e);
+            error("Error during axe-core scan for {}: {}", pageName, e.getMessage(), e);
             result.setScanError(true, e.getClass().getSimpleName() + ": " + e.getMessage());
         }
 
@@ -268,14 +297,14 @@ public class AxeCoreScanner {
      */
     public static String generateReport() {
         if (!isInitialized() || results() == null || results().isEmpty()) {
-            logger.warn("No results to generate report");
+            warn("No results to generate report");
             return null;
         }
 
         AxeScanConfig scanConfig = TestContextHolder.get().get(CONFIG_KEY);
         List<AxeScanResult> allResults = results();
 
-        String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+        String timestamp = FrameworkClock.localDateTime().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
 
         StringBuilder html = new StringBuilder();
         html.append("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n");
@@ -356,7 +385,7 @@ public class AxeCoreScanner {
 
         // Save report
         String reportPath = saveReport(html.toString(), scanConfig.getReportOutputDir());
-        logger.info("Axe-core report generated: {}", reportPath);
+        info("Axe-core report generated: {}", reportPath);
 
         return html.toString();
     }
@@ -464,16 +493,16 @@ public class AxeCoreScanner {
             }
 
             String fileName = "axe-accessibility-report-" + 
-                LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".html";
+                FrameworkClock.localDateTime().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".html";
             Path filePath = dirPath.resolve(fileName);
 
             try (FileWriter writer = new FileWriter(filePath.toFile(), java.nio.charset.StandardCharsets.UTF_8)) {
                 writer.write(html);
             }
-            logger.info("Accessibility Report saved: {}", filePath.toString());
+            info("Accessibility Report saved: {}", filePath.toString());
             return filePath.toString();
         } catch (IOException e) {
-            logger.error("Failed to save report: {}", e.getMessage());
+            error("Failed to save report: {}", e.getMessage());
             return null;
         }
     }
@@ -488,7 +517,7 @@ public class AxeCoreScanner {
         TestContextHolder.get().remove(RESULTS_KEY);
         TestContextHolder.get().remove(CONFIG_KEY);
         TestContextHolder.get().remove(INITIALIZED_KEY);
-        logger.info("AxeCoreScanner cleanup completed");
+        info("AxeCoreScanner cleanup completed");
     }
 
     private static String escapeHtml(String str) {

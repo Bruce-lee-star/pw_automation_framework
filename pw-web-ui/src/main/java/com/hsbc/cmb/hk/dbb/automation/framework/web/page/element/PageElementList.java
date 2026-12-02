@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.web.page.element;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.engine.BasePage;
 import com.microsoft.playwright.Locator;
+import com.microsoft.playwright.PlaywrightException;
 import com.microsoft.playwright.TimeoutError;
 import com.microsoft.playwright.options.WaitForSelectorState;
 import org.slf4j.Logger;
@@ -151,22 +152,25 @@ public final class PageElementList extends AbstractList<PageElement> {
             int actual = locatorInternal().count();
             if (actual < expectCount) {
                 throw new IllegalStateException(
-                        String.format("Expected ≥ %d, found %d: %s", expectCount, actual, selector));
+                        String.format("Expected >= %d, found %d: %s", expectCount, actual, selector));
             }
         } catch (TimeoutError e) {
             int actual = locatorInternal().count();
             throw new IllegalStateException(
-                    String.format("Timeout after %ds: expected ≥ %d, found %d: %s",
+                    String.format("Timeout after %ds: expected >= %d, found %d: %s",
                             timeoutSec, expectCount, actual, selector), e);
         }
     }
 
     // ========================== 大小（实时查询 DOM） ==========================
     /**
-     * 列表默认大小 = 当前【可见】元素数量。
-     * 被隐藏（display:none / visibility:hidden / opacity:0 / 被遮挡）的元素不计入，
-     * 避免后续 nth()/first() 拿到隐藏元素后，Playwright 在 click/getText 时的
-     * scrollIntoViewIfNeeded 报异常。
+     * 列表大小 = 当前 DOM 中匹配的元素总数（含隐藏副本），<b>并非</b>「可见数量」。
+     * <p>实现：对首个匹配元素 {@code waitFor(VISIBLE)} 做存活保护（确保列表非空时不会因首元素隐藏而抛错），
+     * 随后返回 {@code count()} —— {@code count()} 统计的是 DOM 匹配总数，<b>不过滤</b>可见性，
+     * 因此隐藏（display:none / visibility:hidden / 落在隐藏容器内）的元素也会被计入。
+     * 若需「只统计可见项」，请改用 {@link #visibleSize()}。</p>
+     * <p>注意：{@link #get(int)} 的上界即本方法返回值（总数），调用方若期望「只取可见项」需自行结合
+     * {@link #visibleSize()} 约束索引范围。</p>
      */
     @Override
     public int size() {
@@ -190,6 +194,25 @@ public final class PageElementList extends AbstractList<PageElement> {
             return 0;
         } catch (Exception e) {
             logger.warn("Unexpected error getting size: {}", selector, e);
+            return 0;
+        }
+    }
+
+    // ========================== 可见数量（实时查询 DOM） ==========================
+    /**
+     * 返回当前【真正可见】元素数量（排除 display:none / visibility:hidden / 零尺寸祖先隐藏）。
+     * <p>与 {@link #size()} 的区别：{@code size()} 返回 DOM 匹配总数（含隐藏），本方法只计可见项。</p>
+     * <p>实现：Playwright 原生可见性过滤 {@code locator.filter(setVisible(true))} 后 {@code count()}，
+     * 单次往返、零 JS 注入，判定口径与原生 {@code :visible} 完全同源（浏览器层执行，识别全部祖先隐藏）。
+     * 查询失败（页面已关闭 / 元素 detached）降级为 {@code 0}，不抛异常。</p>
+     */
+    public int visibleSize() {
+        try {
+            return locatorInternal()
+                    .filter(new Locator.FilterOptions().setVisible(true))
+                    .count();
+        } catch (PlaywrightException e) {
+            logger.debug("visibleSize probe failed; treating as zero: {}", selector, e);
             return 0;
         }
     }

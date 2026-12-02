@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.exec;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -43,11 +44,9 @@ public final class RouteRetireExecutor implements AutoCloseable {
     private final AtomicLong rejectedCount = new AtomicLong(0);
 
     public RouteRetireExecutor(String contextTag) {
-        ThreadFactory factory = r -> {
-            Thread t = new Thread(r, "route-retire-" + contextTag);
-            t.setDaemon(true);
-            return t;
-        };
+        //  角色 = 承载截止时间：本线程执行驱动协议调用（撤销），被饿死会让收尾 flush 拖过 context 关闭。
+        ThreadFactory factory = FrameworkThreads.factory(
+                "route-retire-" + contextTag, FrameworkThreads.Role.LATENCY_CRITICAL);
         this.pool = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
                 new LinkedBlockingQueue<>(QUEUE_CAPACITY), factory, new ThreadPoolExecutor.AbortPolicy());
     }

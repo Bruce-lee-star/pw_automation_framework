@@ -1,2 +1,0 @@
-D:\maven\repository\com\microsoft\playwright\playwright\1.62.0\playwright-1.62.0-sources.jar
-D:\maven\repository\com\microsoft\playwright\playwright\1.62.0\playwright-1.62.0.jar

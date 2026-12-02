@@ -28,7 +28,7 @@ class SummaryHtmlRenderTest {
         o.setOutcomeId(id);
         o.setName(scenario);
         o.setTitle(scenario);
-        o.setUserStory(new UserStory(feature, feature, null));
+        o.setUserStory(new UserStory(feature, feature + ".feature", feature + ".feature"));
         o.setResult(result);
         o.setDuration(123L);
         if (failureMessage != null) {
@@ -61,8 +61,11 @@ class SummaryHtmlRenderTest {
                 outcome("b-3-z", "Feature B", "z", TestResult.SKIPPED, null));
         List<Map<String, Object>> groups = SummaryHtmlRenderer.featureGroups(outcomes);
         assertThat(groups).hasSize(2);
-        assertThat(groups.get(0).get("feature")).isEqualTo("Feature B");
-        assertThat(groups.get(1).get("feature")).isEqualTo("Feature A");
+        //  分组键保持 storyName；feature 字段只用于展示（含 .feature）。
+        assertThat(groups.get(0).get("featureKey")).isEqualTo("Feature B");
+        assertThat(groups.get(0).get("feature")).isEqualTo("Feature B.feature");
+        assertThat(groups.get(1).get("featureKey")).isEqualTo("Feature A");
+        assertThat(groups.get(1).get("feature")).isEqualTo("Feature A.feature");
         assertThat(groups.get(0).get("failed")).isEqualTo(false);
         assertThat(groups.get(1).get("failed")).isEqualTo(false);
     }

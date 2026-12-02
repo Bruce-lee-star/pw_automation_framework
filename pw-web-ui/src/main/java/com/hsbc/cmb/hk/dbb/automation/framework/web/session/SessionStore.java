@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.session;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.google.common.cache.CacheBuilder;
 import com.google.common.cache.CacheLoader;
 import com.google.common.cache.Cache;
@@ -242,7 +243,7 @@ final class SessionStore {
      * <b>绝对最大持续时间</b>；不再参考 storageState 的 {@code cookies[].expires}（原因见类注释）。</p>
      */
     private static boolean isSessionExpired(SessionMeta meta) {
-        return isSessionExpired(meta.lastAccessTime, System.currentTimeMillis());
+        return isSessionExpired(meta.lastAccessTime, FrameworkClock.currentTimeMillis());
     }
 
     /**
@@ -443,7 +444,7 @@ final class SessionStore {
         }
         if (!ConcurrencyGate.isEnabled() && GATE_DISABLED_NOTICE.compareAndSet(false, true)) {
             LOGGER.debug("[SessionStore] same-sessionKey concurrency gate is NOT enabled ({} = auto while running "
-                            + "serially) — no in-process mutual exclusion for this session; concurrent logins of the "
+                            + "serially) - no in-process mutual exclusion for this session; concurrent logins of the "
                             + "same identity from other processes / mobile are NOT protected. If a session drops "
                             + "mid-run, rule out external concurrent use of the same identity first.",
                     WebFrameworkConfig.CONCURRENCY_PARTITION_ENABLED.getKey());
@@ -668,7 +669,7 @@ final class SessionStore {
         if (reusePersistedSession(sessionKey)) {
             return true;
         }
-        LOGGER.warn("Session file exists but unusable for: {} — will login", sessionKey);
+        LOGGER.warn("Session file exists but unusable for: {} - will login", sessionKey);
 
         LoginGuard guard = acquireOrAwait(sessionKey);
         if (guard == null) {
@@ -687,7 +688,7 @@ final class SessionStore {
             return true;
         }
         loginGuards.remove(sessionKey, guard);
-        LOGGER.warn("Single-flight leader did not produce a usable session for {} — this thread will login", sessionKey);
+        LOGGER.warn("Single-flight leader did not produce a usable session for {} - this thread will login", sessionKey);
         return false;
     }
 
@@ -720,7 +721,7 @@ final class SessionStore {
             return true;
         }
         loginGuards.remove(sessionKey, guard);
-        LOGGER.warn("Single-flight leader did not produce a usable session for {} — this thread will login", sessionKey);
+        LOGGER.warn("Single-flight leader did not produce a usable session for {} - this thread will login", sessionKey);
         // leader 已结束但未产出可用态：本线程再尝试复用一次（完成守卫），否则执行登录
         if (hasUsableSession(sessionKey) && reusePersistedSession(sessionKey)) {
             completeLoginGuard(sessionKey, true);
@@ -817,7 +818,7 @@ final class SessionStore {
                         SESSION_INCLUDE_INDEXED_DB);
             }
 
-            long savedAt = System.currentTimeMillis();
+            long savedAt = FrameworkClock.currentTimeMillis();
             //  T8-6 代际：完整登录成功才自增（复用不递增），使"凭证被替换过几次"可观测。
             saveMeta(sessionKey, homeUrl, savedAt);
             META_CACHE.put(sessionKey, new SessionMeta(homeUrl, savedAt, true));

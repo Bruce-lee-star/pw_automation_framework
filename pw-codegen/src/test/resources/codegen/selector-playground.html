@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Codegen 选择器综合测试页</title>
+  <style>
+    :root { color-scheme: light; font-family: -apple-system, "Segoe UI", Arial, sans-serif; }
+    body { margin: 0; padding: 24px 32px 80px; color: #1f2937; background: #f8fafc; }
+    h1 { margin: 0 0 4px; font-size: 24px; }
+    h2 { margin: 28px 0 10px; font-size: 18px; border-left: 4px solid #2563eb; padding-left: 8px; }
+    p.hint { margin: 0 0 18px; color: #64748b; font-size: 13px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
+    .card { border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; background: #fff; box-shadow: 0 1px 2px rgba(15,23,42,.04); }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 0; }
+    label { font-size: 13px; }
+    button, input, select, textarea { font: inherit; }
+    button { cursor: pointer; padding: 6px 12px; border: 1px solid #334155; border-radius: 5px; background: #fff; }
+    button.primary { background: #2563eb; color: #fff; border-color: #1d4ed8; }
+    button.danger { background: #dc2626; color: #fff; border-color: #b91c1c; }
+    input[type="text"], input[type="search"], textarea, select { padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 5px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { border: 1px solid #e2e8f0; padding: 6px 8px; text-align: left; }
+    code { background: #f1f5f9; padding: 1px 4px; border-radius: 3px; }
+    .hidden { display: none !important; }
+    .visual-hidden { position: absolute; left: -9999px; }
+    .twin-zone { border: 1px dashed #94a3b8; border-radius: 6px; padding: 10px; margin: 8px 0; }
+    .badge { display: inline-block; padding: 2px 6px; border-radius: 10px; background: #e0f2fe; color: #075985; font-size: 12px; }
+    .drop-target { min-height: 42px; border: 2px dashed #38bdf8; border-radius: 6px; display: flex; align-items: center; padding: 8px; }
+    [draggable="true"] { cursor: grab; }
+    iframe { width: 100%; height: 180px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; }
+    .modal { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(15,23,42,.45); z-index: 1000; }
+    .modal.open { display: flex; }
+    .modal > div { background: #fff; border-radius: 8px; padding: 20px; min-width: 320px; }
+  </style>
+</head>
+<body>
+  <h1>Codegen 选择器综合测试页</h1>
+  <p class="hint">用于人工/自动评审：覆盖 role 定位、CSS 定位、动态值、孪生元素、隐藏副本、列表、iframe、Shadow DOM、表单语义与原生事件。页面完全自包含，无外部资源。</p>
+
+  <h2><span data-i18n="section.stable">稳定身份与 CSS 特殊字符</span></h2>
+  <div class="grid">
+    <div class="card">
+      <button id="stableIdBtn" data-testid="stable-id-btn" class="primary" data-i18n="action.stable">稳定 ID 按钮</button>
+      <button id="user.name@example.com" data-testid="css-escape-btn">CSS 特殊字符 ID</button>
+      <button data-testid="single-quote" data-note="it's stable">单引号属性值</button>
+      <button data-testid='double-quote' data-note='say "hello"'>双引号属性值</button>
+      <button data-testid="spaced" data-note="has spaces">带空格属性值</button>
+    </div>
+    <div class="card">
+      <button class="css-8f14e45f" data-testid="hash-class-btn">CSS Modules hash class</button>
+      <button id="ember1234" data-testid="ember-id-btn">ember 自增 ID</button>
+      <button id="2026-11-24" data-testid="date-id-btn">日期形态 ID</button>
+      <button id="v2.0.0-beta" data-testid="version-id-btn">版本号形态 ID</button>
+      <button id="8f14e45f-ea1b-4c3d-9f2e-1a2b3c4d5e6f" data-testid="uuid-id-btn">UUID 形态 ID</button>
+      <button id="btn_ab12cd34_ef56" data-testid="rerender-btn" onclick="rerenderDynamic(this)">点击后 ID 变化</button>
+    </div>
+  </div>
+
+  <h2><span data-i18n="section.role">Role 定位覆盖</span></h2>
+  <div class="grid">
+    <div class="card">
+      <div class="row">
+        <button data-testid="role-button" data-i18n="role.button">普通 button</button>
+        <a href="#role-section" data-testid="role-link" data-i18n="role.link">链接 role=link</a>
+        <input type="submit" value="submit 按钮" data-testid="role-submit" />
+        <input type="button" value="input button" data-testid="role-input-button" />
+      </div>
+      <div class="row">
+        <button aria-label="保存" data-testid="icon-save" class="primary">💾</button>
+        <div role="button" tabindex="0" data-testid="custom-role-button" data-i18n="role.custom">div[role=button]</div>
+        <button disabled data-testid="disabled-btn">禁用按钮</button>
+        <button aria-hidden="true" data-testid="aria-hidden-btn">ARIA 隐藏按钮</button>
+      </div>
+      <div class="row">
+        <span role="alert" data-testid="role-alert">role=alert 区域</span>
+        <span role="status" data-testid="role-status">role=status 区域</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="twin-zone">
+        <span class="badge">分区 A</span>
+        <button data-testid="twin-continue-a" data-i18n="action.continue">Continue</button>
+      </div>
+      <div class="twin-zone">
+        <span class="badge">分区 B</span>
+        <button data-testid="twin-continue-b" data-i18n="action.continue">Continue</button>
+      </div>
+      <div class="hidden" aria-hidden="true">
+        <button data-testid="hidden-duplicate-submit" data-i18n="action.submit">Submit</button>
+      </div>
+      <button data-testid="visible-submit" data-i18n="action.submit">Submit</button>
+    </div>
+  </div>
+
+  <h2><span data-i18n="section.forms">表单控件与语义</span></h2>
+  <div class="grid">
+    <form class="card" id="profile-form">
+      <div class="row">
+        <label for="userName">用户名</label>
+        <input id="userName" name="username" type="text" data-testid="user-name" placeholder="请输入用户名" />
+      </div>
+      <div class="row">
+        <label for="newPassword">密码</label>
+        <input id="newPassword" name="password" type="password" data-testid="new-password" />
+      </div>
+      <div class="row">
+        <label>搜索框（label 包裹）
+          <input type="search" data-testid="wrapped-search" placeholder="search" />
+        </label>
+      </div>
+      <div class="row">
+        <textarea data-testid="profile-textarea" placeholder="备注"></textarea>
+        <div contenteditable="true" role="textbox" data-testid="contenteditable" class="card">可编辑区域</div>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" data-testid="remember-me" /> 记住我</label>
+        <label><input type="radio" name="gender" value="M" data-testid="gender-m" /> 男</label>
+        <label><input type="radio" name="gender" value="F" data-testid="gender-f" /> 女</label>
+      </div>
+      <div class="row">
+        <select data-testid="single-select">
+          <option value="hk">香港</option>
+          <option value="cn">内地</option>
+        </select>
+        <select multiple data-testid="multi-select">
+          <option value="a">A</option>
+          <option value="b">B</option>
+          <option value="c">C</option>
+        </select>
+      </div>
+      <div class="row">
+        <input type="date" data-testid="date-input" />
+        <input type="range" data-testid="range-input" min="0" max="100" value="40" />
+        <input type="color" data-testid="color-input" value="#2563eb" />
+        <input type="file" data-testid="file-input" />
+      </div>
+      <div class="row">
+        <button type="button" data-testid="check-state" onclick="toggleCheckState()">切换勾选态</button>
+        <button type="button" data-testid="read-only-toggle" onclick="toggleReadonly()">切换只读</button>
+        <input id="readonlyField" type="text" readonly value="readonly" data-testid="readonly-field" />
+      </div>
+    </form>
+
+    <div class="card">
+      <h3>列表 / 表格（同 CSS 多命中）</h3>
+      <table id="accounts-table">
+        <thead><tr><th>账户</th><th>余额</th><th>操作</th></tr></thead>
+        <tbody>
+          <tr data-testid="account-row-1"><td>001</td><td>100</td><td><button data-testid="account-edit-1">编辑</button></td></tr>
+          <tr data-testid="account-row-2"><td>002</td><td>200</td><td><button data-testid="account-edit-2">编辑</button></td></tr>
+          <tr data-testid="account-row-3"><td>003</td><td>300</td><td><button data-testid="account-edit-3">编辑</button></td></tr>
+        </tbody>
+      </table>
+      <div class="row" style="margin-top:12px">
+        <button data-testid="add-row" onclick="addRow()">新增同构行</button>
+        <button data-testid="remove-row" onclick="removeLastRow()">删除末行</button>
+      </div>
+    </div>
+  </div>
+
+  <h2><span data-i18n="section.frame">iframe 与 Shadow DOM</span></h2>
+  <div class="grid">
+    <div class="card">
+      <iframe id="innerFrame" title="内部表单" srcdoc="&lt;!doctype html&gt;&lt;html&gt;&lt;body&gt;&lt;button data-testid='frame-save'&gt;Frame Save&lt;/button&gt;&lt;input data-testid='frame-input' value='frame' /&gt;&lt;button data-testid='frame-twin'&gt;Continue&lt;/button&gt;&lt;/body&gt;&lt;/html&gt;"></iframe>
+    </div>
+    <div class="card">
+      <div id="shadow-host"></div>
+      <p class="hint">Shadow DOM 内按钮带 <code>data-testid=shadow-save</code>，用于验证 shadowHosts 穿透。</p>
+    </div>
+  </div>
+
+  <h2><span data-i18n="section.structure">结构型选择器（弱身份）</span></h2>
+  <div class="card">
+    <div id="weak-root">
+      <div><div><div><span>纯结构节点 1</span><button data-testid="weak-btn-1">弱定位按钮一</button></div></div></div>
+      <div><div><div><span>纯结构节点 2</span><button data-testid="weak-btn-2">弱定位按钮二</button></div></div></div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button data-testid="weak-toggle" onclick="toggleWeakClone()">插入/移除同构兄弟节点</button>
+    </div>
+  </div>
+
+  <h2><span data-i18n="section.hidden-twins">同页同结构：隐藏副本与可见目标</span></h2>
+  <div class="card">
+    <p class="hint">五份完全相同的 HTML 结构，四份处于不同隐藏形态，一份可见。用于评审 role 定位是否排除隐藏副本，CSS 是否需要 <code>:visible</code> 或稳定祖先锚点。</p>
+    <div class="grid">
+      <div class="dup-structure hidden" data-variant="display-none" data-testid="dup-block-display-none">
+        <label>审批意见 <input class="dup-input" data-testid="dup-structure-input" /></label>
+        <button class="dup-action primary" data-testid="dup-structure-action" onclick="log('display-none 副本')">审批</button>
+      </div>
+      <div class="dup-structure visual-hidden" data-variant="offscreen" data-testid="dup-block-offscreen">
+        <label>审批意见 <input class="dup-input" data-testid="dup-structure-input" /></label>
+        <button class="dup-action primary" data-testid="dup-structure-action" onclick="log('offscreen 副本')">审批</button>
+      </div>
+      <div class="dup-structure" data-variant="visibility-hidden" style="visibility:hidden" data-testid="dup-block-visibility-hidden">
+        <label>审批意见 <input class="dup-input" data-testid="dup-structure-input" /></label>
+        <button class="dup-action primary" data-testid="dup-structure-action" onclick="log('visibility-hidden 副本')">审批</button>
+      </div>
+      <div class="dup-structure" data-variant="aria-hidden" aria-hidden="true" data-testid="dup-block-aria-hidden">
+        <label>审批意见 <input class="dup-input" data-testid="dup-structure-input" /></label>
+        <button class="dup-action primary" data-testid="dup-structure-action" onclick="log('aria-hidden 副本')">审批</button>
+      </div>
+      <div class="dup-structure" data-variant="visible" data-testid="dup-block-visible">
+        <label>审批意见 <input class="dup-input" data-testid="dup-structure-input" /></label>
+        <button class="dup-action primary" data-testid="dup-structure-action" onclick="log('可见目标')">审批</button>
+      </div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button data-testid="toggle-hidden-twins" onclick="toggleHiddenTwins()">显示/隐藏 display:none 副本</button>
+      <span class="badge" data-testid="dup-visible-count">可见审批按钮: 1</span>
+    </div>
+  </div>
+
+  <h2><span data-i18n="section.events">原生事件与交互</span></h2>
+  <div class="grid">
+    <div class="card">
+      <div class="row">
+        <button data-testid="alert-trigger" onclick="showAlert()">触发 alert</button>
+        <button data-testid="confirm-trigger" onclick="showConfirm()">触发 confirm</button>
+        <button data-testid="download-trigger" onclick="triggerDownload()">触发 download</button>
+      </div>
+      <div class="row">
+        <button data-testid="hover-target" title="悬浮预览目标">悬浮预览目标</button>
+        <button data-testid="dblclick-target" ondblclick="bumpClickCount(this)">双击目标</button>
+        <span class="badge" data-testid="click-counter">点击次数: 0</span>
+      </div>
+      <div class="row">
+        <div draggable="true" data-testid="drag-source" ondragstart="onDragStart(event)">拖拽源</div>
+        <div class="drop-target" data-testid="drag-target" ondragover="event.preventDefault()" ondrop="onDrop(event)">放置到这里</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row">
+        <button data-testid="open-modal" onclick="openModal()">打开模态框</button>
+        <button data-testid="toast-trigger" onclick="showToast()">显示 toast</button>
+      </div>
+      <div id="live-region" role="status" data-testid="live-region">事件日志将显示在这里</div>
+      <div class="row">
+        <a href="#section-stable" data-testid="anchor-nav">同页锚点导航</a>
+        <a href="#role-section" data-testid="anchor-nav-2">角色区锚点</a>
+      </div>
+    </div>
+  </div>
+
+  <div id="test-modal" class="modal" role="dialog" aria-modal="true" aria-label="测试模态框">
+    <div>
+      <h3 data-i18n="modal.title">测试模态框</h3>
+      <p>这个对话框用于验证隐藏副本、模态框作用域与 role=dialog。</p>
+      <input data-testid="modal-input" placeholder="模态框输入框" />
+      <div class="row">
+        <button data-testid="modal-confirm" class="primary" onclick="closeModal(true)">确认</button>
+        <button data-testid="modal-cancel" onclick="closeModal(false)">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var host = document.getElementById('shadow-host');
+      if (host && host.attachShadow) {
+        var shadow = host.attachShadow({ mode: 'open' });
+        shadow.innerHTML = '<style>button{padding:6px 12px}</style>'
+          + '<button data-testid="shadow-save" data-i18n="shadow.save">Shadow Save</button>'
+          + '<input data-testid="shadow-input" value="shadow" />';
+      }
+    })();
+
+    var dynamicSeq = 0;
+    function rerenderDynamic(btn) {
+      dynamicSeq++;
+      btn.id = 'btn_' + Math.random().toString(16).slice(2, 10) + '_' + dynamicSeq;
+      btn.textContent = 'ID 已变化 #' + dynamicSeq;
+      log('动态按钮 ID 已变化');
+    }
+
+    function toggleCheckState() {
+      var box = document.querySelector('[data-testid="remember-me"]');
+      if (box) box.checked = !box.checked;
+      log('remember-me checked=' + (box ? box.checked : 'missing'));
+    }
+
+    function toggleReadonly() {
+      var input = document.getElementById('readonlyField');
+      if (input) input.readOnly = !input.readOnly;
+      log('readonlyField readOnly=' + (input ? input.readOnly : 'missing'));
+    }
+
+    function addRow() {
+      var tbody = document.querySelector('#accounts-table tbody');
+      if (!tbody) return;
+      var i = tbody.children.length + 1;
+      var tr = document.createElement('tr');
+      tr.setAttribute('data-testid', 'account-row-' + i);
+      tr.innerHTML = '<td>00' + i + '</td><td>0</td><td><button data-testid="account-edit-' + i + '">编辑</button></td>';
+      tbody.appendChild(tr);
+      log('新增账户行 ' + i);
+    }
+
+    function removeLastRow() {
+      var tbody = document.querySelector('#accounts-table tbody');
+      if (tbody && tbody.lastElementChild) {
+        tbody.removeChild(tbody.lastElementChild);
+        log('删除末行');
+      }
+    }
+
+    function toggleWeakClone() {
+      var root = document.getElementById('weak-root');
+      if (!root) return;
+      var existing = root.querySelector('[data-testid="weak-clone"]');
+      if (existing) {
+        root.removeChild(existing);
+        log('移除弱定位兄弟节点');
+      } else {
+        var clone = document.createElement('div');
+        clone.setAttribute('data-testid', 'weak-clone');
+        clone.innerHTML = '<div><div><span>克隆节点</span><button>弱定位克隆按钮</button></div></div>';
+        root.appendChild(clone);
+        log('插入弱定位兄弟节点');
+      }
+    }
+
+    function showAlert() { window.alert('这是一个测试 alert'); }
+    function showConfirm() { var ok = window.confirm('这是一个测试 confirm'); log('confirm=' + ok); }
+    function triggerDownload() {
+      var blob = new Blob(['codegen selector playground\n'], { type: 'text/plain' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = 'codegen-playground.txt';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      log('download 已触发');
+    }
+
+    function bumpClickCount(btn) {
+      var el = document.querySelector('[data-testid="click-counter"]');
+      if (!el) return;
+      var n = Number((el.textContent.match(/\d+/) || [0])[0]) + 1;
+      el.textContent = '点击次数: ' + n;
+      log('dblclick #' + n + ' on ' + (btn && btn.dataset.testid));
+    }
+
+    function onDragStart(ev) {
+      if (ev && ev.dataTransfer) ev.dataTransfer.setData('text/plain', 'drag-source');
+    }
+    function onDrop(ev) {
+      if (ev && ev.dataTransfer) log('drop payload=' + ev.dataTransfer.getData('text/plain'));
+      if (ev && ev.target) ev.target.textContent = '已放置';
+    }
+
+    function openModal() {
+      var modal = document.getElementById('test-modal');
+      if (modal) modal.classList.add('open');
+      log('modal opened');
+    }
+    function closeModal(ok) {
+      var modal = document.getElementById('test-modal');
+      if (modal) modal.classList.remove('open');
+      log('modal closed, confirm=' + ok);
+    }
+    function showToast() {
+      var region = document.getElementById('live-region');
+      if (!region) return;
+      region.textContent = 'toast 已显示';
+      setTimeout(function () { log('toast 已消失'); }, 1200);
+    }
+    function updateDupVisibleCount() {
+      var badge = document.querySelector('[data-testid="dup-visible-count"]');
+      if (!badge) return;
+      var all = document.querySelectorAll('.dup-action');
+      var visible = 0;
+      for (var i = 0; i < all.length; i++) {
+        var el = all[i];
+        if (!el.getClientRects().length) continue;
+        var style = window.getComputedStyle(el);
+        if (style.visibility === 'hidden' || style.display === 'none') continue;
+        visible++;
+      }
+      badge.textContent = '可见审批按钮: ' + visible;
+    }
+
+    function toggleHiddenTwins() {
+      var block = document.querySelector('[data-testid="dup-block-display-none"]');
+      if (!block) return;
+      block.classList.toggle('hidden');
+      updateDupVisibleCount();
+      log('display:none 副本已切换');
+    }
+
+    function log(msg) {
+      var region = document.getElementById('live-region');
+      if (region) region.textContent = new Date().toLocaleTimeString() + ' ' + msg;
+      updateDupVisibleCount();
+    }
+
+    updateDupVisibleCount();
+  </script>
+</body>
+</html>

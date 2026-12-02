@@ -5,10 +5,13 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.DateTimeException;
+import java.time.ZoneId;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
@@ -20,90 +23,32 @@ import java.util.regex.PatternSyntaxException;
  *
  * <h2>配置面设计：只有 4 项需要决策</h2>
  * <p>本类刻意把配置面压到最小——<b>开关与参数不分离</b>（没有 {@code x.enabled} + {@code x.url}
- * 这种二连），<b>同族旋钮合并成档位</b>（三个 {@code max-*} 收为一个 {@code limits}）。
- * 零配置即可跑，剩下 4 项各管一件事：</p>
+ * 这种二连）。报告产物<b>不设体量上限</b>：console / 证据 / API 记录全部完整保留，
+ * 不给"数据被悄悄截断"留任何可能（排障要求看到全量现场）。零配置即可跑，4 项各管一件事：</p>
  *
  * <table border="1">
  *   <caption>配置项（4 项）</caption>
  *   <tr><th>属性</th><th>默认</th><th>作用</th></tr>
  *   <tr><td>{@code pw.report.enabled}</td><td>{@code true}</td><td>kill-switch：false 时整体静默</td></tr>
- *   <tr><td>{@code pw.report.output}</td><td>{@code target/reports}</td><td>产物目录（回落 {@code framework.output.directory}）</td></tr>
+ *   <tr><td>{@code pw.report.output}</td><td>{@code target/reports}</td><td>产物目录</td></tr>
  *   <tr><td>{@code pw.report.screenshot}</td><td>{@code FOR_FAILURES}</td><td>截图策略（见 {@link ScreenshotMode}）</td></tr>
  *   <tr><td>{@code pw.report.push.url}</td><td>空</td><td>非空即启用推送（不再需要单独的 enabled）</td></tr>
  * </table>
  *
  * <p>其余两项<b>通常不用动</b>，只在特殊场景覆盖：{@code pw.report.scrub.extra-patterns}
- * （补脱敏规则）、{@code pw.report.limits}（限额档位）。</p>
+ * （补脱敏规则）、{@code jenkins.publish.html.report.name}
+ * （Jenkins publishHTML 的 reportName，默认 {@code Test Report}；与页面标题 {@code project.report.name} 独立）。</p>
  *
  * <p>历史兼容：旧的 {@code push.enabled} / {@code history.enabled} / {@code screenshot.mode}
- * / {@code max-evidence-lines} 等平铺旋钮已收敛为上述形态——旧键被<b>忽略</b>而非报错
- * （不认识的键静默是配置系统的常态，避免升级即崩），需要迁移的见 README。</p>
+ * / {@code max-evidence-lines} / {@code pw.report.limits} 等体量限制旋钮<b>已移除</b>——证据与日志
+ * 现在一律完整保留；旧键被<b>忽略</b>而非报错（不认识的键静默是配置系统的常态，避免升级即崩），
+ * 需要迁移的见 README。</p>
  */
 public final class PwReportsConfig {
 
     private static final Logger log = LoggerFactory.getLogger(PwReportsConfig.class);
 
     private static final String PREFIX = "pw.report.";
-
-    /**
-     * 产物体量限额：三合一档位（原先是 {@code max-evidence-lines} / {@code max-evidence-bytes} /
-     * {@code max-api-operations} 三个独立旋钮）。这三个值同属「防单例报告爆量」这一个目的，
-     * 放三个旋钮只会诱导逐项微调；实践中它们总是同向调整，故收为一个档位。
-     *
-     * @param evidenceLines 单步骤证据最大行数
-     * @param evidenceBytes 单行证据最大字节（超长截断）
-     * @param apiOperations 单用例 API 操作记录最大条数
-     */
-    public record Limits(int evidenceLines, int evidenceBytes, int apiOperations) {
-
-        public static final Limits DEFAULT = new Limits(50, 2048, 500);
-
-        public Limits {
-            if (evidenceLines <= 0 || evidenceBytes <= 0 || apiOperations <= 0) {
-                throw new IllegalArgumentException("limits must be positive: " + evidenceLines
-                        + "/" + evidenceBytes + "/" + apiOperations);
-            }
-        }
-
-        /**
-         * 解析 {@code lines,bytes,apis}（逗号分隔，缺项沿用默认）。
-         *
-         * <p>格式故意做成<b>位置参数</b>而非 {@code key=value}：值域窄（三个正整数），
-         * 写 {@code 80,4096,1000} 比 {@code evidenceLines=80,evidenceBytes=4096} 省一半字符，
-         * 而非法输入（个数不对/非数字/非正）一律整体回退默认并告警——不会半途生效半个值。</p>
-         */
-        static Limits parse(String raw) {
-            if (raw == null || raw.isBlank()) {
-                return DEFAULT;
-            }
-            String[] parts = raw.split(",");
-            if (parts.length > 3) {
-                log.warn("pw.report.limits: expected up to 3 values 'lines,bytes,apis' but got {} — using default {}",
-                        raw, DEFAULT);
-                return DEFAULT;
-            }
-            int[] vals = new int[] {
-                    DEFAULT.evidenceLines, DEFAULT.evidenceBytes, DEFAULT.apiOperations };
-            for (int i = 0; i < parts.length; i++) {
-                String t = parts[i].trim();
-                if (t.isEmpty()) {
-                    continue;
-                }
-                try {
-                    vals[i] = Integer.parseInt(t);
-                } catch (NumberFormatException e) {
-                    log.warn("pw.report.limits: invalid number '{}' — using default {}", raw, DEFAULT);
-                    return DEFAULT;
-                }
-            }
-            try {
-                return new Limits(vals[0], vals[1], vals[2]);
-            } catch (IllegalArgumentException e) {
-                log.warn("pw.report.limits: {} (must be positive) — using default {}", raw, DEFAULT);
-                return DEFAULT;
-            }
-        }
-    }
 
     private final boolean enabled;
 
@@ -113,8 +58,6 @@ public final class PwReportsConfig {
 
     private final List<Pattern> extraScrubPatterns;
 
-    private final Limits limits;
-
     private final String pushUrl;
 
     private PwReportsConfig(Builder b) {
@@ -122,7 +65,6 @@ public final class PwReportsConfig {
         this.outputDir = b.outputDir;
         this.screenshotMode = b.screenshotMode;
         this.extraScrubPatterns = List.copyOf(b.extraScrubPatterns);
-        this.limits = b.limits;
         this.pushUrl = b.pushUrl;
     }
 
@@ -134,7 +76,6 @@ public final class PwReportsConfig {
         b.screenshotMode = ScreenshotMode.parse(str("screenshot", null),
                 msg -> log.warn("pw.report.screenshot: {}", msg));
         b.extraScrubPatterns = parsePatterns(str("scrub.extra-patterns", null));
-        b.limits = Limits.parse(str("limits", null));
         b.pushUrl = str("push.url", null);
         return new PwReportsConfig(b);
     }
@@ -145,27 +86,15 @@ public final class PwReportsConfig {
     }
 
     /**
-     * 产物目录解析顺序：<b>{@code pw.report.output}</b>（系统属性 / 环境变量 {@code PW_REPORT_OUTPUT}）
-     * → <b>{@code framework.output.directory}</b>（框架通用配置，经 {@link ConfigReader} 解析：
-     * 系统属性 / 环境变量 / 配置源）→ 默认 {@code target/reports}。
+     * 产物目录只由报告模块专用键 {@code pw.report.output}（系统属性 / 环境变量 {@code PW_REPORT_OUTPUT}）
+     * 决定，缺省为 {@code target/reports}。
      *
-     * <p>第二级是刻意保留的兼容：业务侧早已用 {@code framework.output.directory} 表达"报告生成位置"，
-     * 该键此前只在 {@code ConfigRegistry} 登记却<b>无任何读取方</b>（等于死配置）。现在它真正生效，
-     * 且与 {@code pw.report.output} 明确分层——后者是报告模块的专用开关，优先级更高。</p>
+     * <p>旧的通用键 {@code framework.output.directory} 兼容回落已移除：报告目录归属报告模块单一配置，
+     * 不再跨模块回落，避免两处配置含义重叠、优先级难辨。</p>
      */
     private static String resolveOutputDir() {
         String out = str("output", null);
-        if (out != null && !out.isBlank()) {
-            return out.trim();
-        }
-        String frameworkDir = ConfigReader.resolve(
-                ConfigRegistry.WEB_FRAMEWORK_OUTPUT_DIRECTORY.key(),
-                ConfigRegistry.WEB_FRAMEWORK_OUTPUT_DIRECTORY.defaultValue());
-        if (frameworkDir != null && !frameworkDir.isBlank()) {
-            log.debug("pw.report.outputDir falls back to framework.output.directory={}", frameworkDir);
-            return frameworkDir.trim();
-        }
-        return "target/reports";
+        return (out != null && !out.isBlank()) ? out.trim() : "target/reports";
     }
 
     // ---------------------------------------------------------------- getters
@@ -186,22 +115,6 @@ public final class PwReportsConfig {
         return extraScrubPatterns;
     }
 
-    public Limits getLimits() {
-        return limits;
-    }
-
-    public int getMaxEvidenceLines() {
-        return limits.evidenceLines();
-    }
-
-    public int getMaxEvidenceLineBytes() {
-        return limits.evidenceBytes();
-    }
-
-    public int getMaxApiOperations() {
-        return limits.apiOperations();
-    }
-
     /** 推送目标；<b>非空即启用</b>（原 {@code push.enabled} 冗余开关已移除）。 */
     public String getPushUrl() {
         return pushUrl;
@@ -214,19 +127,77 @@ public final class PwReportsConfig {
     // ---------------------------------------------------------------- hosted base url
 
     /**
-     * 报告托管基准 URL（可选）——CI 把报告固定托管到某域名时使用。
-     * 非空时，渲染器会在每个 HTML 页 {@code <head>} 注入 {@code <base href>}，使页内相对链接
-     * （index.html / feature-*.html / 用例页 / 截图）解析为绝对地址；值被规范化成以 {@code /} 结尾。
+     * 报告托管基准 URL：CI（Jenkins）环境<b>自动</b>由构建信息推导，本地返回空串（渲染为相对链接 /
+     * {@code file://} 链接），因此本地与 CI 都<b>不需要额外配置</b>。
      *
-     * <p>对应属性 {@code pw.report.base.url} / 环境变量 {@code PW_REPORT_BASE_URL}。</p>
+     * <p>推导规则：Jenkins 通过 {@code publishHTML}（HTML Publisher）把报告发布到
+     * {@code BUILD_URL/<reportName>/}；{@code reportName} 取自配置项
+     * {@code jenkins.publish.html.report.name}（环境变量 {@code JENKINS_PUBLISH_HTML_REPORT_NAME}），
+     * 默认 {@code Test Report}。HTML Publisher 对 reportName 中的空格采用自己的转义规则
+     * ——下划线 + 字符的十六进制 ASCII 码，空格即 {@code _20}（对应插件的 {@code escapeUnderscores} 行为），
+     * 故 URL 段为 {@code Test_20Report}，基准为
+     * {@code https://jenkins.example/job/regression/123/Test_20Report/}。
+     * 注意：这里<b>不能</b>用 URL 标准的 {@code %20}——那会指向不存在的路径，导致
+     * {@code <base href>} 下的 CSS / JS / 截图全部 404（报告整页无样式）。</p>
+     *
+     * <p>非空时，渲染器会在每个 HTML 页 {@code <head>} 注入 {@code <base href>}，使页内相对链接
+     * （index.html / feature-*.html / 用例页 / 截图）解析为绝对地址；值被规范化成以 {@code /} 结尾。</p>
      */
     public static String baseUrl() {
-        String raw = str("base.url", null);
-        if (raw == null || raw.isBlank()) {
+        return baseUrl(System.getenv());
+    }
+
+    /** 测试 / 嵌入式重载：注入环境变量映射（生产传 {@link System#getenv()}）。 */
+    public static String baseUrl(Map<String, String> env) {
+        if (env == null) {
             return "";
         }
-        raw = raw.trim();
-        return raw.endsWith("/") ? raw : raw + "/";
+        String buildUrl = firstNonBlank(env.get("BUILD_URL"));
+        if (buildUrl == null) {
+            return "";
+        }
+        String base = buildUrl.endsWith("/") ? buildUrl : buildUrl + "/";
+        String reportName = firstNonBlank(env.get("JENKINS_PUBLISH_HTML_REPORT_NAME"),
+                ConfigReader.resolve(ConfigRegistry.JENKINS_PUBLISH_HTML_REPORT_NAME.key(),
+                        ConfigRegistry.JENKINS_PUBLISH_HTML_REPORT_NAME.defaultValue()));
+        return base + encodeSegment(reportName) + "/";
+    }
+
+    /**
+     * Jenkins HTML Publisher 的 reportName 路径段转义：空格 → {@code _20}。
+     *
+     * <p>HTML Publisher 不是按 URL 标准把空格编码成 {@code %20}，而是把特殊字符替换为
+     * {@code _<hex>}（hex 为字符 ASCII 码的大写十六进制），空格 0x20 即 {@code _20}；构建日志里
+     * 形如 {@code [htmlpublisher] Archiving ... to Test_20Report}。若沿用 {@code %20}，{@code <base href>}
+     * 会锚定到错误路径，页面内所有相对资源（CSS / JS / 截图 / 子页）404 —— 报告整页无样式。
+     *
+     * <p>reportName 通常为含空格的普通英文名（Test Report）；此处仅把空格转成 {@code _20}，
+     * 其余字符原样保留（下划线自身是否再转义取决于插件的 {@code escapeUnderscores} 配置，
+     * 在此不重复处理以免双重编码）。
+     */
+    private static String encodeSegment(String value) {
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == ' ') {
+                sb.append("_20");
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String v : values) {
+            if (v != null && !v.isBlank()) {
+                return v.trim();
+            }
+        }
+        return null;
     }
 
     /**
@@ -238,6 +209,28 @@ public final class PwReportsConfig {
      */
     public static String traceViewerBaseUrl() {
         return str("trace.viewer.base.url", "https://trace.playwright.dev");
+    }
+
+    /**
+     * 报告展示时区（默认 JVM 时区）。
+     *
+     * <p>对应属性 {@code pw.report.timezone} / 环境变量 {@code PW_REPORT_TIMEZONE}，
+     * 例如 {@code Asia/Shanghai}、{@code +08:00}。报告里的 Generated / Started / Ended
+     * 统一按该时区渲染并带 {@code (UTC+08:00)} 后缀——CI（常为 UTC）与本机看同一份报告时
+     * 口径一致，不会出现"差 8 小时"。非法值回退 JVM 默认时区并告警。</p>
+     */
+    public static ZoneId reportZone() {
+        String raw = str("timezone", "");
+        if (raw.isEmpty()) {
+            return ZoneId.systemDefault();
+        }
+        try {
+            return ZoneId.of(raw);
+        } catch (DateTimeException e) {
+            log.warn("invalid pw.report.timezone '{}', falling back to JVM default {}",
+                    raw, ZoneId.systemDefault());
+            return ZoneId.systemDefault();
+        }
     }
 
 
@@ -283,7 +276,6 @@ public final class PwReportsConfig {
         private Path outputDir = Paths.get("target/reports");
         private ScreenshotMode screenshotMode = ScreenshotMode.FOR_FAILURES;
         private List<Pattern> extraScrubPatterns = new ArrayList<>();
-        private Limits limits = Limits.DEFAULT;
         private String pushUrl;
 
         public Builder enabled(boolean v) {
@@ -304,17 +296,6 @@ public final class PwReportsConfig {
         public Builder extraScrubPatterns(List<Pattern> v) {
             this.extraScrubPatterns = new ArrayList<>(v);
             return this;
-        }
-
-        /** 三合一限额（见 {@link Limits}）。 */
-        public Builder limits(Limits v) {
-            this.limits = Objects.requireNonNull(v);
-            return this;
-        }
-
-        /** 三合一限额的便捷重载（位置参数）。 */
-        public Builder limits(int evidenceLines, int evidenceBytes, int apiOperations) {
-            return limits(new Limits(evidenceLines, evidenceBytes, apiOperations));
         }
 
         public Builder pushUrl(String v) {

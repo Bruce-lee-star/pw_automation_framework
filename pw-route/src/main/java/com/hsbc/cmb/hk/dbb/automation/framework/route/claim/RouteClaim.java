@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.claim;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.microsoft.playwright.Route;
 
 import java.util.concurrent.atomic.AtomicReference;
@@ -68,7 +69,7 @@ public final class RouteClaim {
 
     RouteClaim(Route route) {
         this.route = route;
-        this.createdAtNanos = System.nanoTime();
+        this.createdAtNanos = FrameworkClock.nanoTime();
     }
 
     public Route route() {

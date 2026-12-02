@@ -30,6 +30,17 @@ public class AssertClassGeneratorTest {
                 nlsKey, index);
     }
 
+    private static CodegenEntry checked(String role, String name, String css, boolean checked) {
+        return new CodegenEntry(role + "|" + name + "#0", role, name, "ROLE", 100,
+                "role=" + role, css, null, 0, List.of(), List.of(), 1, null, checked);
+    }
+
+    private static CodegenEntry checkedWithKey(String role, String name, String css, String nlsKey,
+                                               boolean checked) {
+        return new CodegenEntry(role + "|" + name + "#0", role, name, "ROLE", 100,
+                "role=" + role, css, nlsKey, 0, List.of(), List.of(), 1, null, checked);
+    }
+
     private static Path writeBundle(String json) throws Exception {
         Path dir = Files.createTempDirectory("nls-assert");
         Path f = dir.resolve("x.nls.json");
@@ -49,10 +60,27 @@ public class AssertClassGeneratorTest {
 
     /** 单会话（= 一个 assert 方法）的 Assert 类：构造一个 session 单元再渲染。 */
     private static String assertClass(List<CodegenEntry> entries, String[] nlsFiles) {
-        CodegenFieldPlanner.Plan plan = CodegenFieldPlanner.plan(entries, nlsFiles, Map.of());
+        return assertClass(entries, nlsFiles, Map.of());
+    }
+
+    private static String assertClass(List<CodegenEntry> entries, String[] nlsFiles,
+                                     Map<String, String> fillValues) {
+        CodegenFieldPlanner.Plan plan = CodegenFieldPlanner.plan(entries, nlsFiles, fillValues);
         MultiPageCodegen.SessionUnit s = new MultiPageCodegen.SessionUnit(1, TARGET, List.of(TARGET), List.of(),
                 List.of(new MultiPageCodegen.PageEntries(TARGET, entries, plan)));
         return AssertClassGenerator.generateSessions(TARGET, List.of(s), nlsFiles);
+    }
+
+    /** P1-2：自动成组取用户点的那一项，Assert 必须与 Step 指向同一个 get(n)，不能恒 get(0)。 */
+    @Test
+    public void autoListAssertTargetsSameIndexAsStep() {
+        CodegenEntry picked = new CodegenEntry("option|Country#4", "option", "Country", "CSS", 100,
+                "ul > li[role=option]", "ul > li[role=option]", null, 4, List.of(), List.of(), 10,
+                "li", false, CodegenEntry.ROLE_HITS_NOT_APPLICABLE, true);
+        String out = assertClass(List.of(picked), new String[]{});
+        Assert.assertTrue("断言必须指向用户点的第 5 项 get(4)，而非 get(0): " + out,
+                out.contains(".get(4)."));
+        Assert.assertFalse("不应出现 get(0) 断言", out.contains(".get(0)"));
     }
 
     @Test
@@ -65,8 +93,11 @@ public class AssertClassGeneratorTest {
         Assert.assertTrue(out.contains("import static org.hamcrest.MatcherAssert.assertThat;"));
         Assert.assertTrue(out.contains("import static org.hamcrest.Matchers.is;"));
         Assert.assertTrue(out.contains("public class LoginAssertions {"));
-        // 会话模型：页面对象在该方法内实例化（局部变量），而非字段
-        Assert.assertTrue(out.contains("LoginPage loginPage = PageObjectFactory.getPage(LoginPage.class);"));
+        // 页面对象声明为类字段（与 Step 一致），不在断言方法内实例化
+        Assert.assertTrue("页面类应声明为类字段",
+                out.contains("    private final LoginPage loginPage = PageObjectFactory.getPage(LoginPage.class);"));
+        Assert.assertFalse("方法体内不应再重复实例化页面类",
+                out.contains("        LoginPage loginPage = PageObjectFactory.getPage(LoginPage.class);"));
         Assert.assertTrue(out.trim().endsWith("}"));
         Assert.assertFalse(out.contains("\r"));
     }
@@ -89,15 +120,24 @@ public class AssertClassGeneratorTest {
     public void assertionDerivesFromRole() {
         List<CodegenEntry> es = Arrays.asList(
                 role("button", "Sign in", "#btn", 0),
-                role("checkbox", "Remember me", "#r", 0),
+                checked("checkbox", "Remember me", "#r", true),
                 role("generic", "", "#wrap", 0));
         String out = assertClass(es, new String[]{});
         Assert.assertTrue(out.contains(
-                "assertThat(loginPage.signIn.getText(), is(\"Sign in\"));"));
+                "assertThat(loginPage.signInBtn.getText(), is(\"Sign in\"));"));
         Assert.assertTrue(out.contains(
-                "assertThat(loginPage.rememberMe.isChecked(), is(true));"));
+                "assertThat(loginPage.rememberMeCheckbox.isChecked(), is(true));"));
         Assert.assertTrue(out.contains(
                 "assertThat(loginPage.wrap.isVisible(), is(true));"));
+    }
+
+    /** 取消勾选的断言期望值是 {@code is(false)}，不能恒 {@code is(true)}（否则回放必红）。 */
+    @Test
+    public void uncheckedCheckboxAssertionExpectsFalse() {
+        List<CodegenEntry> es = List.of(checked("checkbox", "Remember me", "#r", false));
+        String out = assertClass(es, new String[]{});
+
+        Assert.assertTrue(out.contains("assertThat(loginPage.rememberMeCheckbox.isChecked(), is(false));"));
     }
 
     /** 方法体顺序 = 传入 entries 顺序（调用方已按真实操作序列排好）。 */
@@ -110,12 +150,70 @@ public class AssertClassGeneratorTest {
         Assert.assertTrue(out.indexOf("loginPage.second") < out.indexOf("loginPage.first"));
     }
 
-    /** 取值型角色（textbox 等）取 getValue() 而非 getText()。 */
+    /**
+     * 取值型角色（textbox 等）的期望值必须来自<b>录制到的输入值</b>，不能是可访问名。
+     *
+     * <p>回归评审 P0-2：历史实现用 {@code entry.name}（label / placeholder / aria-label）当期望值，
+     * 只有在「用户恰好把标签文字敲进框里」的 demo 场景才成立；真实业务（账号框输入 HSBC001、
+     * 标签是 Username）产物从第一次运行就是红的。
+     */
     @Test
-    public void valueRoleUsesGetValue() {
+    public void valueRoleUsesRecordedValue() {
+        List<CodegenEntry> es = List.of(role("textbox", "Username", "#u", 0));
+        String out = assertClass(es, new String[]{}, Map.of("textbox|Username#0", "HSBC001"));
+        Assert.assertTrue(out.contains("assertThat(loginPage.usernameInput.getValue(), is(\"HSBC001\"));"));
+        Assert.assertFalse("可访问名不得被当成输入值",
+                out.contains("getValue(), is(\"Username\")"));
+    }
+
+    /**
+     * P1-03：div 自绘下拉（role=combobox 但无 value 语义）必须走 getText()，不能生成恒空的 getValue()。
+     */
+    @Test
+    public void customComboboxUsesGetTextNotGetValue() {
+        CodegenEntry custom = new CodegenEntry("combobox|Country#0", "combobox", "Country", "ROLE", 100,
+                "role=combobox[name=\"Country\"]", "#country", null, 0,
+                List.of(), List.of(), 1, "div");
+        String out = assertClass(List.of(custom), new String[]{}, Map.of("combobox|Country#0", "Hong Kong"));
+        Assert.assertTrue("自绘下拉没有 value，断言必须走 getText():\n" + out,
+                out.contains("assertThat(loginPage.countrySelect.getText(), is(\"Country\"));"));
+        Assert.assertFalse("不得对自绘下拉生成 getValue():\n" + out,
+                out.contains("countrySelect.getValue()"));
+    }
+
+    /** P1-03 正对照：原生 select（tag=select）有 value，仍走 getValue() + 录制值。 */
+    @Test
+    public void nativeSelectUsesGetValue() {
+        CodegenEntry nativeSelect = new CodegenEntry("combobox|Province#0", "combobox", "Province", "ROLE", 100,
+                "role=combobox[name=\"Province\"]", "#prov", null, 0,
+                List.of(), List.of(), 1, "select");
+        String out = assertClass(List.of(nativeSelect), new String[]{}, Map.of("combobox|Province#0", "HK"));
+        Assert.assertTrue("原生 select 走 getValue() + 录制值:\n" + out,
+                out.contains("assertThat(loginPage.provinceSelect.getValue(), is(\"HK\"));"));
+    }
+
+    /** N-15：contenteditable div 虽是 role=textbox，但没有 value 属性，不能生成 getValue()。 */
+    @Test
+    public void contentEditableDivUsesVisibilityNotGetValue() {
+        CodegenEntry editable = new CodegenEntry("textbox|Editor#0", "textbox", "Editor", "ROLE", 100,
+                "role=textbox[name=\"Editor\"]", "#editor", null, 0,
+                List.of(), List.of(), 1, "div");
+        String out = assertClass(List.of(editable), new String[]{}, Map.of("textbox|Editor#0", "typed"));
+
+        Assert.assertFalse("div textbox 没有 value，断言不得生成 getValue():\n" + out,
+                out.contains("editorInput.getValue()"));
+        Assert.assertTrue("无 value 语义应退化为文本断言，不能读 value:\n" + out,
+                out.contains("editorInput.getText()"));
+    }
+
+    /** 没有录制到输入值时，不得编造期望值：退化为可见性断言并标 TODO。 */
+    @Test
+    public void valueRoleWithoutRecordedValueFallsBackToVisibility() {
         List<CodegenEntry> es = List.of(role("textbox", "Username", "#u", 0));
         String out = assertClass(es, new String[]{});
-        Assert.assertTrue(out.contains("assertThat(loginPage.username.getValue(), is(\"Username\"));"));
+        Assert.assertTrue(out.contains("assertThat(loginPage.usernameInput.isVisible(), is(true));"));
+        Assert.assertTrue(out.contains("no recorded value for this input"));
+        Assert.assertFalse(out.contains("getValue()"));
     }
 
     /** 断言产物使用 hamcrest，失败时由 JUnit 打印 expected 与 actual 文本差异。 */
@@ -146,7 +244,7 @@ public class AssertClassGeneratorTest {
         String page = PageClassGenerator.generate(TARGET, es, new String[]{});
         String step = StepClassGeneratorTest.stepClass(es);
         String asrt = assertClass(es, new String[]{});
-        for (String f : new String[]{"signIn", "username"}) {
+        for (String f : new String[]{"signInBtn", "usernameInput"}) {
             Assert.assertTrue(page.contains("public PageElement " + f + ";"));
             Assert.assertTrue(step.contains("loginPage." + f + "."));
             Assert.assertTrue(asrt.contains("loginPage." + f + "."));
@@ -163,35 +261,42 @@ public class AssertClassGeneratorTest {
         Assert.assertFalse(out.contains("@Step"));
     }
 
-    /** 有 NLS key 且可见文本精确相等 ⇒ 直接用已 bind 的 NLS 字段取文本、用 equalTo 断言（语言无关）。 */
+    /** 有 NLS key 且可见文本精确相等 ⇒ 直接用已 bind 的 NLS 字段取文本、用 matchesText 断言（语言无关）。 */
     @Test
-    public void nlsTextAssertionUsesEqualToWhenExact() throws Exception {
+    public void nlsTextAssertionUsesMatchesTextWhenExact() throws Exception {
         Path f = writeBundle("{\"en\":{\"signin\":\"Sign in\"}}");
         NLSUtils.setLanguage("en");
         String out = assertClass(List.of(roleWithKey("button", "Sign in", "#btn", 0, "signin")),
                 new String[]{f.toString()});
         Assert.assertTrue(out.contains("import com.hsbc.cmb.hk.dbb.automation.framework.web.utils.NLSUtils;"));
-        Assert.assertTrue(out.contains("import static org.hamcrest.Matchers.equalTo;"));
+        Assert.assertTrue(out.contains(
+                "import static com.hsbc.cmb.hk.dbb.automation.framework.web.utils.NLSUtils.matchesText;"));
         // bind 抽为一次性字段，不重复出现在每条断言
         Assert.assertTrue(out.contains("private static final NLSUtils.NlsBundle NLS = NLSUtils.bind("));
         // 不再生成冗余的 getKey(key) 私有透传方法
         Assert.assertFalse(out.contains("private static String getKey("));
-        // 断言处直接走 NLS.visibleText，无重复的 NLSUtils.bind(...)
-        Assert.assertTrue(out.contains("loginPage.signIn.getText(), equalTo(NLS.visibleText(\"signin\")));"));
+        // 断言处直接走 NLS.getTextByKey，无重复的 NLSUtils.bind(...)
+        Assert.assertTrue(out.contains("loginPage.signInBtn.getText(), "
+                + "matchesText(NLS.getTextByKey(\"signin\")));"));
         Assert.assertFalse("bind 不应出现在断言行", out.contains("equalTo(NLSUtils.bind("));
     }
 
-    /** NLS 值含 HTML（可见文本是元素可见名的超集）⇒ 用 containsString 断言 NLS 值包含元素文本。 */
+    /** NLS 值含 HTML（可见文本是元素可见名的超集）⇒ 用 containsText 断言页面文本包含词典文本（P1-02）。 */
     @Test
-    public void nlsTextAssertionUsesContainsStringWhenHtmlWrapsValue() throws Exception {
+    public void nlsTextAssertionUsesContainsTextWhenHtmlWrapsValue() throws Exception {
         Path f = writeBundle("{\"en\":{\"greet\":\"Hello <b>World</b>\"}}");
         NLSUtils.setLanguage("en");
         String out = assertClass(List.of(roleWithKey("heading", "World", "#h", 0, "greet")),
                 new String[]{f.toString()});
-        Assert.assertTrue(out.contains("import static org.hamcrest.Matchers.containsString;"));
+        Assert.assertTrue(out.contains(
+                "import static com.hsbc.cmb.hk.dbb.automation.framework.web.utils.NLSUtils.containsText;"));
         Assert.assertTrue(out.contains("private static final NLSUtils.NlsBundle NLS = NLSUtils.bind("));
         Assert.assertFalse(out.contains("private static String getKey("));
-        Assert.assertTrue(out.contains("assertThat(NLS.visibleText(\"greet\"), containsString(loginPage.world.getText()));"));
+        // P1-02：方向必须是「页面文本 contains 词典文本」——页面可带动态前后缀，词典文本才是稳定子串。
+        Assert.assertTrue(out.contains("assertThat(loginPage.worldTitle.getText(), "
+                + "containsText(NLS.getTextByKey(\"greet\")));"));
+        Assert.assertFalse("旧的反方向断言不得再出现",
+                out.contains("assertThat(NLS.getTextByKey(\"greet\"), containsString("));
         Assert.assertFalse("bind 不应出现在断言行", out.contains("containsString(NLSUtils.bind("));
     }
 
@@ -200,8 +305,8 @@ public class AssertClassGeneratorTest {
     public void checkboxStillAssertsIsCheckedWithNlsKeyPresent() throws Exception {
         Path f = writeBundle("{\"en\":{\"remember\":\"Remember me\"}}");
         NLSUtils.setLanguage("en");
-        String out = assertClass(List.of(roleWithKey("checkbox", "Remember me", "#r", 0, "remember")),
+        String out = assertClass(List.of(checkedWithKey("checkbox", "Remember me", "#r", "remember", true)),
                 new String[]{f.toString()});
-        Assert.assertTrue(out.contains("assertThat(loginPage.rememberMe.isChecked(), is(true));"));
+        Assert.assertTrue(out.contains("assertThat(loginPage.rememberMeCheckbox.isChecked(), is(true));"));
     }
 }

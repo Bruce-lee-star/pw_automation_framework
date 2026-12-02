@@ -4,6 +4,7 @@ import com.google.gson.JsonObject;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.quiet.CodegenQuiet;
 import com.microsoft.playwright.CDPSession;
 import com.microsoft.playwright.Page;
+import com.microsoft.playwright.PlaywrightException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -14,9 +15,11 @@ import java.util.Map;
  * 单页 CDP 会话封装（V3 重写，摒弃 v2 的 setContent 面板方案）。
  *
  * <p>基于 Playwright 的 {@code BrowserContext.newCDPSession(page)} 建立与渲染进程的直接通道，启用
- * {@code DOM}/{@code Accessibility}/{@code Runtime} 域，供「按坐标反查元素」使用：注入脚本在 DOM 捕获阶段
- * 上报真实点击的文档坐标，本类经 {@code DOM.getNodeForLocation}（与 DevTools 的 element-from-point 同源）
- * 得到 {@code backendNodeId}，再交给 {@code CodegenCdpNodeExtractor} 组装 {@code CodegenEntry}。
+ * {@code DOM}/{@code Accessibility}/{@code Runtime} 域，供「从点击捕获的 {@code ev.target} 抽取元素」使用：
+ * 注入脚本在 DOM 捕获阶段上报真实点击的目标元素（cssSel / 绝对 XPath / role / name 等 facts），本类经
+ * {@code DOM.getDocument}/{@code DOM.describeNode}/{@code DOM.requestNode} 反查 {@code backendNodeId}，再交给
+ * {@code CodegenCdpNodeExtractor} 组装 {@code CodegenEntry}。<b>坐标反查（{@code DOM.getNodeForLocation}）已被移除</b>：
+ * 它对着可能已变化的实时 DOM 重新命中、与 {@code ev.target} 已提供的信息重复，且曾产出死选择器（#alttext-container）。
  *
  * <p><b>刻意不使用 {@code Overlay.setInspectMode} 的 inspect 模式</b>：它会接管鼠标事件，使被测页
  * 完全无法交互（用户表现为「一进拾取页面就点不动」）。拾取与页面交互必须同时可用。
@@ -33,6 +36,8 @@ public final class CodegenCdpSession {
     private final CDPSession cdp;
     /** 跨 frame 选择器定位器（内含 frame→隔离世界 contextId 缓存，故随会话长期存在）。 */
     private final CdpFrameLocator frameLocator;
+    /** 本会话是否真的启用过 Overlay；未启用时 disable 不再空发两条清理命令。 */
+    private volatile boolean overlayTouched = false;
 
     /**
      * 在元素所属 frame 的隔离世界里批量统计选择器命中数（一次协议往返）。
@@ -57,6 +62,10 @@ public final class CodegenCdpSession {
         this.page = real;
         this.cdp = real.context().newCDPSession(real);
         this.frameLocator = new CdpFrameLocator(this);
+        // R7-02/O-03：帧树改为事件驱动失效；普通拾取直接命中缓存，省掉每次 2 条 CDP。
+        cdp.on("Page.frameNavigated", event -> frameLocator.invalidateTree());
+        cdp.on("Page.frameAttached", event -> frameLocator.invalidateFrameTree());
+        cdp.on("Page.frameDetached", event -> frameLocator.invalidateFrameTree());
     }
 
     /**
@@ -64,9 +73,11 @@ public final class CodegenCdpSession {
      *
      * <p><b>为什么不再用 {@code Overlay.setInspectMode("searchForNode")}</b>：该模式让 Chromium 的 Overlay
      * 接管鼠标事件，被测页收不到任何 click/pointer 事件，用户侧表现就是「一进拾取，页面完全点不动」。
-     * 而拾取的真实需求是<b>边操作页面、边把点到的元素记下来</b>，所以改为：注入脚本在 DOM 捕获阶段上报
-     * 真实点击的文档坐标，Java 侧用 {@link #backendNodeIdAt(double, double)} 反查 backendNodeId
-     * （与 DevTools 的 element-from-point 同源），页面交互完全不受影响。
+     * 而拾取的真实需求是<b>边操作页面、边把点到的元素记下来</b>，所以改为：注入脚本在 DOM 捕获阶段直接上报
+     * 真实点击的目标元素事实（cssSel / 绝对 XPath / role / name / alt 等），Java 侧用选择器在对应 frame 求值得到
+     * {@code backendNodeId}（跨 frame / shadow 由 {@code CdpFrameLocator} 处理），页面交互完全不受影响。
+     * <b>不再使用 {@code DOM.getNodeForLocation} 坐标反查</b>：它对着可能已变化的实时 DOM 重新命中、且会与
+     * 上报的点击事实重复，曾产出死选择器（#alttext-container）。
      *
      * <p><b>失败必须上浮，绝不静默吞掉</b>：返回 {@code true/false} 让调用方在面板显示 "inspecting"
      * 或 "start failed"，避免「徽标显示拾取中、实际没建立通道」的静默失效。
@@ -78,41 +89,16 @@ public final class CodegenCdpSession {
             cdp.send("DOM.enable");
             cdp.send("Accessibility.enable");
             cdp.send("Runtime.enable");
+            // Page 事件域：frameAttached / frameDetached / frameNavigated 驱动 CdpFrameLocator 失效。
+            cdp.send("Page.enable");
             // 与 DOM.enable 成对：enable 只订阅事件，不会把文档树推给 DOM agent。缺这一步时
-            // DOM.requestNode 恒返回 nodeId=0（按选择器反查整体失效，只能退回坐标 hit-test）。
+            // DOM.requestNode 恒返回 nodeId=0（按选择器反查整体失效——没有坐标兜底，本次拾取直接失败）。
             frameLocator.ensureDocument();
             log.info("[codegen][cdp] pick channel enabled on page: {}", page.url());
             return true;
         } catch (Exception e) {
             log.error("[codegen][cdp] failed to enable pick channel on {}: {}", page.url(), e.getMessage(), e);
             return false;
-        }
-    }
-
-    /**
-     * 以文档坐标（CSS 像素、含滚动偏移，即 DOM 事件里的 {@code pageX/pageY}）反查元素，并带回其所属 frameId。
-     *
-     * <p>走 {@code DOM.getNodeForLocation}：与 Chrome DevTools 的「按坐标取节点」同源，<b>不往页面 DOM 打标记</b>
-     * （零属性污染，不触发业务的 MutationObserver），也不要求元素在点击后仍挂在原父节点上。
-     *
-     * <p><b>不能依赖它命中跨源 iframe</b>：该命令在根 frame 坐标下做 hit-test，跨源 iframe（OOPIF）内只会命中
-     * 宿主 {@code <iframe>} 元素甚至直接返回空。跨 frame 定位请用 {@link #elementBySelector(String)}。
-     *
-     * @return 命中元素（含所属 frameId）；未命中/调用失败返回 {@code null}
-     */
-    public ElementRef elementAt(double x, double y) {
-        try {
-            JsonObject params = new JsonObject();
-            params.addProperty("x", x);
-            params.addProperty("y", y);
-            params.addProperty("includeUserAgentShadowDOM", true);
-            JsonObject payload = cdp.send("DOM.getNodeForLocation", params);
-            Long backendNodeId = CdpJson.longField(payload, "backendNodeId");
-            if (backendNodeId == null) return null;
-            return new ElementRef(backendNodeId, CdpJson.stringField(payload, "frameId"));
-        } catch (Exception e) {
-            log.debug("[codegen][cdp] getNodeForLocation({}, {}) failed: {}", x, y, e.getMessage());
-            return null;
         }
     }
 
@@ -168,12 +154,29 @@ public final class CodegenCdpSession {
         return frameLocator.findBySelector(cssSelector, shadowHosts, framePath);
     }
 
+    /** 带点击身份校验：命中错误 frame 的同选择器元素时继续扫描，避免拾到错误元素。 */
+    public ElementRef elementBySelector(String cssSelector, List<String> shadowHosts,
+                                        List<Integer> framePath, CdpFrameLocator.ElementIdentity identity) {
+        return frameLocator.findBySelector(cssSelector, shadowHosts, framePath, identity);
+    }
+
+    /** 上次选择器反查是否因导航态/CDP 失效而不可用（一次性读取）。 */
+    public boolean consumeSelectorLookupInfraFailure() {
+        return frameLocator.consumeLastLookupInfraFailure();
+    }
+
     /** 发送 CDP 命令（带 Map 参数，自动转 Gson JsonObject），失败返回 null。 */
     JsonObject send(String method, Map<String, Object> params) {
+        // 页面已关闭时不再向 driver 发送 CDP 命令，避免主动触碰即将/已经回收的协议对象。
+        if (page == null || page.isClosed()) return null;
         try {
             return cdp.send(method, toJson(params));
+        } catch (PlaywrightException e) {
+            // 导航期驱动对象失效，CDP 调用是 best-effort；调用方按 null 走重试/降级。
+            log.trace("[codegen][cdp] driver object unavailable for {}: {}", method, e.getMessage());
+            return null;
         } catch (Exception e) {
-            log.debug("[codegen][cdp] send {} failed: {}", method, e.getMessage());
+            log.warn("[codegen][cdp] send {} failed unexpectedly: {}", method, e.toString(), e);
             return null;
         }
     }
@@ -185,6 +188,7 @@ public final class CodegenCdpSession {
      * 万一旧版本 jar 或外部脚本留下了 inspect 模式，这里能保证被测页恢复可交互（发一次失败也无副作用）。
      */
     public void disable() {
+        if (!overlayTouched) return;   // 本会话从未启用 Overlay：关闭页时不必空发两条协议命令
         try {
             JsonObject none = new JsonObject();
             none.addProperty("mode", "none");

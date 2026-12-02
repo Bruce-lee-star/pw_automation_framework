@@ -1,5 +1,10 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.event;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.cucumber.OutcomeIdFactory;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.render.AttemptArtifactArchiver;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.DownloadRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.FailureCause;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestAttachment;
@@ -10,9 +15,11 @@ import com.hsbc.cmb.hk.dbb.automation.framework.report.model.UserStory;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -37,14 +44,18 @@ final class RecordingSession {
     private final String scenario;
     private final List<String> tags;
     private final String featurePath;
-    private final int maxEvidenceLines;
-    private final int maxApiOperations;
+    /** 与 ReportBus 共用同一个脱敏器：轮次快照的失败信息口径必须与主 JSON 完全一致。 */
+    private final ScrubGate scrub;
+    /** 报告输出根：重跑覆盖前把上一轮产物归档到 attempt-&lt;n&gt;/。 */
+    private final java.nio.file.Path outputDir;
 
     private final List<TestStep> rootSteps = new CopyOnWriteArrayList<>();
     private final Map<String, TestStep> stepIndex = new ConcurrentHashMap<>();
     private final Map<String, Long> stepStartMs = new ConcurrentHashMap<>();
     private final List<String> evidence = new CopyOnWriteArrayList<>();
     private final List<String> apiOperations = new CopyOnWriteArrayList<>();
+    /** 结构化 REST 请求（与 apiOperations 并行；入 bus 前已经 ScrubGate 脱敏）。 */
+    private final List<ApiOperationRecord> apiRequests = new CopyOnWriteArrayList<>();
     /** API 监控失败条目（独立于 apiOperations：这里只收失败，monitor-failures.html 数据源）。 */
     private final List<String> apiMonitorFailures = new CopyOnWriteArrayList<>();
     /**
@@ -52,13 +63,14 @@ final class RecordingSession {
      * {@code TestStep#routeRegistrations}，非步骤上下文（钩子等）才落本列表。
      */
     private final List<String> routeRegistrations = new CopyOnWriteArrayList<>();
-    private final AtomicInteger routeDropped = new AtomicInteger();
     private final List<TestAttachment> attachments = new CopyOnWriteArrayList<>();
     /** 挂载到报告的下载文件（{@link DownloadRecord}）；对应 per-case 报告「Downloads」Tab。 */
     private final List<DownloadRecord> downloads = new CopyOnWriteArrayList<>();
     private volatile String tracePath;
     /** 场景录屏相对路径（{@code <outcomeId>/records/<name>.webm}），未采集到时保持 null。 */
     private volatile String videoPath;
+    /** 失败时页面源码快照相对路径（{@code <outcomeId>/page-source.html}），未采集到时保持 null。 */
+    private volatile String pageSourcePath;
     /** trace 录制窗口起点（{@code HH:mm:ss.SSS}），未提供时保持 null。 */
     private volatile String traceStartTime;
     /** trace 录制窗口终点（{@code HH:mm:ss.SSS}），未提供时保持 null。 */
@@ -69,19 +81,24 @@ final class RecordingSession {
     private final List<String> consoleError = new CopyOnWriteArrayList<>();
     private final AtomicInteger stepCounter = new AtomicInteger();
     private final AtomicInteger screenshotCounter = new AtomicInteger();
-    private final AtomicInteger evidenceDropped = new AtomicInteger();
-    private final AtomicInteger apiDropped = new AtomicInteger();
-    private final AtomicInteger monitorDropped = new AtomicInteger();
-    private final AtomicInteger consoleDropped = new AtomicInteger();
 
     /** 手工用例标记（标签 @manual）：不执行、报告记录为手工。 */
     private volatile boolean manual;
-    /** 浏览器控制台输出（page console，脱敏，限行）。additive-only。 */
+    /** 浏览器控制台输出（page console，脱敏，完整保留）。additive-only。 */
     private final List<String> browserConsole = new CopyOnWriteArrayList<>();
-    /** 浏览器错误（page-error，脱敏，限行）。additive-only。 */
+    /** 浏览器错误（page-error，脱敏，完整保留）。additive-only。 */
     private final List<String> browserErrors = new CopyOnWriteArrayList<>();
 
-    private final long startTimeMs = System.currentTimeMillis();
+    private final long startTimeMs = FrameworkClock.currentTimeMillis();
+    /**
+     * 首次执行的开始时刻。rerun 轮次覆盖同一用例时由上一轮继承
+     * （{@link #inheritRunHistory}），使报告运行窗口的 Started 仍落在首轮。
+     */
+    private volatile long firstStartTimeMs = startTimeMs;
+    /** 该用例被执行过的次数（1 = 未重跑）。 */
+    private volatile int attemptCount = 1;
+    /** 每轮执行结果历史（1..attemptCount），rerun 覆盖时从上一轮继承后追加本轮。 */
+    private final List<AttemptRecord> attemptHistory = new CopyOnWriteArrayList<>();
     private volatile long endTimeMs;
     private volatile long durationOverride;
     private volatile TestResult result;
@@ -96,14 +113,14 @@ final class RecordingSession {
     private volatile int exampleRowNumber = -1;
 
     RecordingSession(String outcomeId, String feature, String scenario, List<String> tags,
-                     String featurePath, int maxEvidenceLines, int maxApiOperations) {
+                     String featurePath, ScrubGate scrub, java.nio.file.Path outputDir) {
         this.outcomeId = outcomeId;
         this.feature = feature;
         this.scenario = scenario;
         this.tags = tags == null ? List.of() : List.copyOf(tags);
         this.featurePath = featurePath;
-        this.maxEvidenceLines = maxEvidenceLines;
-        this.maxApiOperations = maxApiOperations;
+        this.scrub = scrub == null ? ScrubGate.defaults() : scrub;
+        this.outputDir = outputDir;
     }
 
     String outcomeId() {
@@ -118,7 +135,7 @@ final class RecordingSession {
         step.setStepId("s" + stepCounter.incrementAndGet());
         step.setDescription(description);
         step.setLineNumber(lineNumber);
-        step.setStartTime(ISO.format(Instant.now()));
+        step.setStartTime(ISO.format(FrameworkClock.instant()));
         if (parent != null && parent.stepId() != null) {
             TestStep p = stepIndex.get(parent.stepId());
             if (p != null) {
@@ -130,7 +147,7 @@ final class RecordingSession {
             rootSteps.add(step);
         }
         stepIndex.put(step.getStepId(), step);
-        stepStartMs.put(step.getStepId(), System.currentTimeMillis());
+        stepStartMs.put(step.getStepId(), FrameworkClock.currentTimeMillis());
         return step;
     }
 
@@ -141,7 +158,7 @@ final class RecordingSession {
         }
         step.setResult(result);
         Long start = stepStartMs.get(stepId);
-        step.setDuration(start == null ? 0L : Math.max(0L, System.currentTimeMillis() - start));
+        step.setDuration(start == null ? 0L : Math.max(0L, FrameworkClock.currentTimeMillis() - start));
         if (error != null) {
             FailureCause cause = FailureCause.from(error);
             step.setException(cause);
@@ -156,7 +173,7 @@ final class RecordingSession {
     // ---------------------------------------------------------------- evidence / api
 
     void appendEvidence(String scrubbedLine) {
-        appendBounded(evidence, scrubbedLine, maxEvidenceLines, evidenceDropped, "evidence");
+        evidence.add(scrubbedLine);
     }
 
     void appendStepEvidence(String stepId, String scrubbedLine) {
@@ -165,58 +182,69 @@ final class RecordingSession {
             appendEvidence(scrubbedLine);
             return;
         }
-        appendBounded(step.getEvidence(), scrubbedLine, maxEvidenceLines, evidenceDropped, "evidence");
+        step.getEvidence().add(scrubbedLine);
     }
 
     /**
      * API 操作记录：若已知所属步骤（{@code stepId} 非 null 且该步骤存在）则归位到步骤级，
-     * 否则回落用例级列表（脱敏、限行）。
+     * 否则回落用例级列表（脱敏）。全部完整保留，不设上限。
      */
     void appendApiOperation(String stepId, String scrubbedLine) {
         TestStep step = (stepId != null) ? stepIndex.get(stepId) : null;
         if (step != null) {
-            appendBounded(step.getApiOperations(), scrubbedLine, maxApiOperations, apiDropped, "apiOperation");
+            step.getApiOperations().add(scrubbedLine);
         } else {
-            appendBounded(apiOperations, scrubbedLine, maxApiOperations, apiDropped, "apiOperation");
+            apiOperations.add(scrubbedLine);
         }
     }
 
-    /** API 监控失败条目：用例级（监控失败是端点级事实，不挂步骤树），上限 200。 */
+    /** 结构化 REST 请求：归位规则与 {@link #appendApiOperation(String, String)} 完全一致。 */
+    void appendApiOperation(String stepId, ApiOperationRecord scrubbedRecord) {
+        if (scrubbedRecord == null) {
+            return;
+        }
+        TestStep step = (stepId != null) ? stepIndex.get(stepId) : null;
+        if (step != null) {
+            step.getApiRequests().add(scrubbedRecord);
+        } else {
+            apiRequests.add(scrubbedRecord);
+        }
+    }
+
+    /** API 监控失败条目：用例级（监控失败是端点级事实，不挂步骤树）。完整保留。 */
     void appendApiMonitorFailure(String scrubbedLine) {
-        appendBounded(apiMonitorFailures, scrubbedLine, 200, monitorDropped, "apiMonitorFailure");
+        apiMonitorFailures.add(scrubbedLine);
     }
 
     /**
      * RouteDsl 路由注册（API 注册）行：注册发生在哪个步骤就归到哪个步骤
      * （{@code stepId} 为 null 或步骤不存在 → 回落用例级列表，如 {@code @Before} 钩子内注册）。
-     * 上限同 apiOperations。
+     * 完整保留，不设上限。
      */
     void appendRouteRegistration(String stepId, String scrubbedLine) {
         TestStep step = (stepId != null) ? stepIndex.get(stepId) : null;
         if (step != null) {
-            appendBounded(step.getRouteRegistrations(), scrubbedLine, maxApiOperations, routeDropped, "routeRegistration");
+            step.getRouteRegistrations().add(scrubbedLine);
         } else {
-            appendBounded(routeRegistrations, scrubbedLine, maxApiOperations, routeDropped, "routeRegistration");
+            routeRegistrations.add(scrubbedLine);
         }
     }
 
     // ---------------------------------------------------------------- console
 
-    /** 用例级控制台输出（stdout/stderr 经 ScrubGate 脱敏后入此）。 */
+    /** 用例级控制台输出（stdout/stderr 经 ScrubGate 脱敏后入此）。console 不设行数上限，完整保留。 */
     void appendConsole(boolean isError, String scrubbedLine) {
-        appendBounded(isError ? consoleError : consoleOutput, scrubbedLine,
-                maxEvidenceLines, consoleDropped, "console");
+        (isError ? consoleError : consoleOutput).add(scrubbedLine);
     }
 
-    /** 步骤级控制台输出：归到指定步骤；步骤不存在则降级到用例级。 */
+    /** 步骤级控制台输出：归到指定步骤；步骤不存在则降级到用例级。不设上限。 */
     void appendStepConsole(String stepId, boolean isError, String scrubbedLine) {
         TestStep step = stepIndex.get(stepId);
         if (step == null) {
             appendConsole(isError, scrubbedLine);
             return;
         }
-        appendBounded(isError ? step.getConsoleError() : step.getConsoleOutput(),
-                scrubbedLine, maxEvidenceLines, consoleDropped, "console");
+        (isError ? step.getConsoleError() : step.getConsoleOutput()).add(scrubbedLine);
     }
 
     /** 标注本 case 为手工用例（标签 @manual）：不执行、报告记录为手工。 */
@@ -224,10 +252,9 @@ final class RecordingSession {
         this.manual = true;
     }
 
-    /** 浏览器控制台输出（page console / page-error，经脱敏入此，限行）。 */
+    /** 浏览器控制台输出（page console / page-error，经脱敏入此）。不设上限，完整保留。 */
     void appendBrowserConsole(boolean isError, String scrubbedLine) {
-        appendBounded(isError ? browserErrors : browserConsole, scrubbedLine,
-                maxEvidenceLines, consoleDropped, "browserLog");
+        (isError ? browserErrors : browserConsole).add(scrubbedLine);
     }
 
     // ---------------------------------------------------------------- attachments
@@ -255,6 +282,10 @@ final class RecordingSession {
         this.videoPath = path;
     }
 
+    void setPageSourcePath(String path) {
+        this.pageSourcePath = path;
+    }
+
     /**
      * 登记 trace 录制窗口（起止时刻 + 时长）。任一时点为 {@code null} 表示采集方未提供窗口，
      * 报告侧相应省略该行，不影响 path / 播放按钮。
@@ -269,14 +300,6 @@ final class RecordingSession {
         if (durationMs > 0) {
             this.traceDurationMs = durationMs;
         }
-    }
-
-    private void appendBounded(List<String> target, String line, int max, AtomicInteger dropped, String kind) {
-        if (target.size() >= max) {
-            dropped.incrementAndGet();
-            return;
-        }
-        target.add(line);
     }
 
     // ---------------------------------------------------------------- screenshots
@@ -336,7 +359,7 @@ final class RecordingSession {
     }
 
     void finish(TestResult result, Throwable error, long durationMs) {
-        this.endTimeMs = System.currentTimeMillis();
+        this.endTimeMs = FrameworkClock.currentTimeMillis();
         this.result = result;
         if (error != null) {
             this.error = error;
@@ -345,6 +368,94 @@ final class RecordingSession {
             durationMs = endTimeMs - startTimeMs;
         }
         this.durationOverride = durationMs;
+        recordAttempt();
+    }
+
+    /** 把当前这一轮的结果与完整证据快照追加进历史（attempt 号取当前 attemptCount）。 */
+    private void recordAttempt() {
+        AttemptRecord rec = metadataRecord(attemptCount,
+                result == null ? null : result.name(),
+                ISO.format(Instant.ofEpochMilli(startTimeMs)),
+                ISO.format(Instant.ofEpochMilli(endTimeMs)),
+                durationOverride);
+        attemptHistory.add(rec);
+        attachCurrentSnapshot(rec);
+    }
+
+    /** 生成 attempt 元数据记录（不含证据快照，避免快照投影时递归追加历史）。 */
+    private static AttemptRecord metadataRecord(int attempt, String result, String start,
+                                                String end, long duration) {
+        AttemptRecord rec = new AttemptRecord();
+        rec.setAttempt(attempt);
+        rec.setResult(result);
+        rec.setStartTime(start);
+        rec.setEndTime(end);
+        rec.setDuration(duration);
+        return rec;
+    }
+
+    /** 把当前 session 的完整证据投影挂到 attempt 记录上（快照的 attemptHistory 刻意置空）。 */
+    private void attachCurrentSnapshot(AttemptRecord rec) {
+        TestOutcome snapshot = toOutcome(scrub);
+        snapshot.setAttemptHistory(new CopyOnWriteArrayList<>());
+        rec.setOutcome(snapshot);
+    }
+
+    /**
+     * rerun 轮次覆盖同一用例时，继承上一轮的「首次开始时刻」、执行次数与全部 attempt 历史，
+     * 并把上一轮产物归档到 {@code <outcomeId>/attempt-<n>/}。
+     *
+     * <p>步骤/API/日志等证据保存在上一轮 {@link AttemptRecord#getOutcome()} 快照中，故可完整继承；
+     * 当前 session 仍是全新的，重跑轮的产物不会混入上一轮。</p>
+     */
+    void inheritRunHistory(RecordingSession previous) {
+        if (previous == null) {
+            return;
+        }
+        this.firstStartTimeMs = previous.firstStartTimeMs;
+        this.attemptCount = previous.attemptCount + 1;
+        // 继承上一轮已 finish 的全部结果历史，随后本轮 finish() 再追加一条，
+        // 得到 1..attemptCount 的完整 per-round 序列（供 index 柱状图精确统计每轮成败）。
+        if (previous.attemptHistory != null && !previous.attemptHistory.isEmpty()) {
+            this.attemptHistory.addAll(previous.attemptHistory);
+        } else if (previous.result != null) {
+            // 兜底：上一轮未走标准 finish（异常路径）但已有结果，补其当前轮。
+            AttemptRecord rec = metadataRecord(previous.attemptCount, previous.result.name(),
+                    ISO.format(Instant.ofEpochMilli(previous.startTimeMs)),
+                    ISO.format(Instant.ofEpochMilli(previous.endTimeMs == 0
+                            ? previous.startTimeMs : previous.endTimeMs)),
+                    previous.durationOverride);
+            TestOutcome snapshot = previous.toOutcome(scrub);
+            snapshot.setAttemptHistory(new CopyOnWriteArrayList<>());
+            rec.setOutcome(snapshot);
+            this.attemptHistory.add(rec);
+        }
+        archivePreviousRound(previous);
+    }
+
+    /** 归档上一轮已落盘的产物；任何 IO 失败都只告警，绝不阻断重跑。 */
+    private void archivePreviousRound(RecordingSession previous) {
+        if (outputDir == null) {
+            return;
+        }
+        AttemptRecord last = null;
+        for (AttemptRecord r : previous.attemptHistory) {
+            if (r.getAttempt() == previous.attemptCount) {
+                last = r;
+            }
+        }
+        if (last == null || last.getOutcome() == null) {
+            return;
+        }
+        archiveArtifacts(last.getOutcome(), previous.attemptCount);
+    }
+
+    /**
+     * 把共用目录里的上一轮产物复制到 attempt 子目录，并改写快照里的引用路径。
+     * 归档规则与报告收尾阶段共用 {@link AttemptArtifactArchiver}，避免两条路径漂移。
+     */
+    private void archiveArtifacts(TestOutcome snapshot, int attempt) {
+        AttemptArtifactArchiver.archive(outputDir, snapshot, attempt);
     }
 
     boolean isFinished() {
@@ -363,11 +474,20 @@ final class RecordingSession {
         o.setTags(tags);
         o.setResult(result);
         o.setStartTime(ISO.format(Instant.ofEpochMilli(startTimeMs)));
-        o.setEndTime(ISO.format(Instant.ofEpochMilli(endTimeMs == 0 ? System.currentTimeMillis() : endTimeMs)));
+        o.setFirstStartTime(ISO.format(Instant.ofEpochMilli(firstStartTimeMs)));
+        o.setAttempt(attemptCount);
+        // 投影每轮历史；若 session 未走 finish（collectOutcomes 对未结束 session 直接投影）且历史为空，
+        // 补一条当前快照，保证 attemptHistory 至少有与本轮一致的一条结果。
+        if (attemptHistory.isEmpty() && result != null) {
+            recordAttempt();
+        }
+        o.setAttemptHistory(attemptHistory);
+        o.setEndTime(ISO.format(Instant.ofEpochMilli(endTimeMs == 0 ? FrameworkClock.currentTimeMillis() : endTimeMs)));
         o.setDuration(durationOverride > 0 ? durationOverride : Math.max(0L, endTimeMs - startTimeMs));
         o.setTestSteps(rootSteps);
         o.setEvidence(evidence);
         o.setApiOperations(apiOperations);
+        o.setApiRequests(apiRequests);
         o.setApiMonitorFailures(apiMonitorFailures);
         o.setRouteRegistrations(routeRegistrations);
         o.setAttachments(attachments);
@@ -379,6 +499,7 @@ final class RecordingSession {
         o.setBrowserErrors(browserErrors);
         o.setTracePath(tracePath);
         o.setVideoPath(videoPath);
+        o.setPageSourcePath(pageSourcePath);
         o.setTraceStartTime(traceStartTime);
         o.setTraceEndTime(traceEndTime);
         o.setTraceDurationMs(traceDurationMs);
@@ -403,30 +524,22 @@ final class RecordingSession {
         return o;
     }
 
+    /**
+     * feature 展示名：取路径末段的完整文件名（含 {@code .feature}）。
+     *
+     * <p>与 {@code feature}（= storyName，稳定分组键 / slug 来源）刻意分离：
+     * featurePath 缺失时才回退 {@code feature}，不再从展示名里抹掉扩展名。
+     */
     private String featureDisplayName() {
-        if (featurePath == null || featurePath.isEmpty()) {
-            return feature;
+        if (featurePath == null || featurePath.isBlank()) {
+            return "feature";
         }
-        String name = featurePath.replace('\\', '/');
-        int slash = name.lastIndexOf('/');
-        if (slash >= 0) {
-            name = name.substring(slash + 1);
-        }
-        int dot = name.lastIndexOf('.');
-        return dot > 0 ? name.substring(0, dot) : name;
+        return OutcomeIdFactory.featureFileName(featurePath);
     }
 
     private static String toStackTrace(Throwable t) {
         StringWriter sw = new StringWriter();
         t.printStackTrace(new PrintWriter(sw));
         return sw.toString();
-    }
-
-    int evidenceDropped() {
-        return evidenceDropped.get();
-    }
-
-    int apiDropped() {
-        return apiDropped.get();
     }
 }

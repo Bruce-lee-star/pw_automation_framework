@@ -29,9 +29,14 @@ public final class PanelResource {
 
     private static final String[] RESOURCE_NAMES = {"panel.html", "panel.js", "panel.css"};
 
+    /** N-23：资源内容 hash 决定固定目录，首次导出后直接复用，不再每次 open 重算 SHA-256 + 覆盖三份文件。 */
+    private static volatile Path cachedExport;
+
     private PanelResource() {}
 
     public static Path resolvePanelHtml() {
+        Path cached = cachedExport;
+        if (cached != null && Files.exists(cached)) return cached;
         try {
             Path dev = Path.of("src/main/resources/codegen/panel.html");
             if (Files.exists(dev)) {
@@ -48,6 +53,7 @@ public final class PanelResource {
                 dir.resolve(name).toFile().deleteOnExit();
             }
             log.info("[codegen][panel] exported panel resources to fixed dir: {}", dir);
+            cachedExport = html;
             return html;
         } catch (IOException e) {
             throw new RuntimeException("cannot resolve panel.html resource", e);

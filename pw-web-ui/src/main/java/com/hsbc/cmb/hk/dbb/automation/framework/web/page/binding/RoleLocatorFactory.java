@@ -133,33 +133,48 @@ public final class RoleLocatorFactory {
         if (NLSUtils.isTemplate(rawValue)) {
             return byPattern(bp, role, NLSUtils.templatePattern(rawValue), level, disabled, pressed, expanded);
         }
-        return byName(bp, role, NLSUtils.visibleText(rawValue), exact, level, disabled, pressed, expanded);
+        String visible = NLSUtils.visibleText(rawValue);
+        // 标点兼容：页面可能把 NLS 的中文标点渲染成半角（或反之），字面 exact 会 0 命中。
+        // 编译为同时接受全/半角的正则，并按 exact 语义锚定为「可见文本整串」（隐藏说明可挂首/尾）。
+        return byPattern(bp, role, RoleLocatorFactory.resolvePattern(NLSUtils.textPattern(visible), exact),
+                level, disabled, pressed, expanded);
     }
 
     // ==================== 正则匹配方式（exact 语义） ====================
 
     /**
-     * 正则匹配方式归一：{@code exact=true} 时把正则锚定为<b>整串匹配</b>（{@code ^(?:…)$}）。
+     * 正则匹配方式归一：{@code exact=true} → 「可见文本整串匹配」，{@code false} → 原样正则（原生子串）。
      *
      * <p><b>为何由框架实现：</b>Playwright 对 {@code name} 传入正则时<b>忽略</b> {@code exact} 选项
-     * （官方语义：正则本身即可表达精确/模糊）。故运行期 API 的 {@code exact} 由本方法显式落地：
-     * {@code true} → 整串锚定；{@code false} → 原样正则（Playwright 原生子串匹配）。
+     * （官方语义：正则本身即可表达精确/模糊）。故运行期 API 的 {@code exact} 由本方法显式落地。
      *
-     * <p><b>边界（零回归）：</b>注解路径（{@code @RoleElement} 的模板值）与 NLS 路径<b>不</b>经本方法，
-     * 保持既有 Playwright 原生行为——多语言模板在真实站点上常带前后缀文本，锚定会导致失配。
-     * 若运行期确需整串匹配，请显式传 {@code Pattern} 并置 {@code exact=true}。
+     * <p><b>「整串」为何不是 {@code ^(?:…)$}：</b>元素的可访问名会把读屏器补充说明（视觉隐藏但仍在
+     * AX 树的 sr-only 文本）拼在可见文本前或后，例如
+     * {@code "Privacy and Security This link will open in a new window."}。硬锚定会让这类元素 0 命中，
+     * 而断言侧 {@link NLSUtils#matchesText(String)} 是按「可见文本」判定的——定位失败而断言本可通过，
+     * 两侧语义就漂移了。故这里用<b>词边界</b>锚定：正则须命中首部（其后是空白或结尾）或尾部
+     * （其前是空白或开头）——与 {@link NLSUtils#matchesText(String)} 同源。
+     * 夹在中间的同名片段不匹配（那是 {@code exact=false} 的模糊语义）。
+     *
+     * <p><b>边界：</b>注解路径（{@code @RoleElement} 的模板值）不经本方法，保持 Playwright 原生行为——
+     * 多语言模板在真实站点上常带前后缀文本，锚定会导致失配。
      *
      * @param namePattern 原始正则（非空）
-     * @param exact       true：整串匹配；false：原样子串匹配
+     * @param exact       true：可见文本整串匹配；false：原样子串匹配
      * @return 用于 {@code getByRole(role, setName(...))} 的正则
      */
     public static Pattern resolvePattern(Pattern namePattern, boolean exact) {
         if (namePattern == null) {
             throw new ElementException("Role name pattern must not be null");
         }
-        return exact
-                ? Pattern.compile("^(?:" + namePattern.pattern() + ")$", namePattern.flags())
-                : namePattern;
+        if (!exact) {
+            return namePattern;
+        }
+        String src = namePattern.pattern();
+        // (?<!\S) / (?!\S) 即「串首/尾或空白之后/之前」；\s 含全角空格，与归一管道一致。
+        // 两个分支：命中首部（其后无粘连字符）、命中尾部（其前无粘连字符）。
+        return Pattern.compile(
+                "(?:^(?:" + src + ")(?!\\S)|(?<!\\S)(?:" + src + ")$)", namePattern.flags());
     }
 
     // ==================== 诊断描述（日志 / 报告测试数据 / 截图命名） ====================

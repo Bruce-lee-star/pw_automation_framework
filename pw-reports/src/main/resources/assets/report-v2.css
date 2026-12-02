@@ -33,27 +33,35 @@ a { color:var(--primary); }
 /* 三栏：左=返回（flex:1）、中=报告名（真正居中）、右=版本（flex:1 右对齐） */
 .topbar-side { flex:1 1 0; display:flex; align-items:center; min-width:0; }
 .topbar-side.is-right { justify-content:flex-end; }
-/* 右侧多行概要：flex 容器里 <br> 会退化成匿名 flex item、不可靠，改用块级堆叠 */
-.topbar-stack { line-height:1.6; }
+/* 右侧多行概要：flex 容器里 <br> 会退化成匿名 flex item、不可靠，改用块级堆叠。
+   min-width:0 让 build 区在空间紧张时可收缩（否则 flex item 默认 min-width:auto 拒绝收缩、撑破标题）。 */
+.topbar-stack { line-height:1.6; min-width:0; }
 .topbar-side.is-right .topbar-stack { text-align:right; }
 .topbar-stack .topbar-ver { display:block; }
-.topbar-title { flex:0 1 auto; text-align:center; font-size:18px; font-weight:700;
-                letter-spacing:.3px; white-space:nowrap; }
-.topbar-ver { font-size:12px; opacity:.85; white-space:nowrap; }
+/* 报告名（project.report.name）：过长时自动换行 + 字体随视口收缩，不与右侧 build 信息重叠。
+   min-width:0 覆盖 flex item 默认 min-width:auto（否则不收缩）；overflow-wrap:anywhere 连无空格长串也能断行；
+   clamp(13px,1.5vw,18px) 让窄屏/长名时字号从 18px 平滑降到 13px。 */
+.topbar-title { flex:0 1 auto; min-width:0; text-align:center;
+                font-size:clamp(13px,1.5vw,18px); font-weight:700;
+                letter-spacing:.3px; white-space:normal; overflow-wrap:anywhere; word-break:break-word;
+                max-width:100%; }
+/* build 信息（时间行）允许换行收缩：去掉 nowrap，长 job/build 信息不会撑破右栏。 */
+.topbar-ver { font-size:12px; opacity:.85; white-space:normal; overflow-wrap:anywhere; }
 /* CI / 构建链接（顶栏右侧，仅 Jenkins / GitLab CI 运行且存在 BUILD_URL 时渲染）：
    企业级状态条风格的 pill；有构建 URL 才是 <a>（target=_blank + rel=noopener 防反向标签页劫持），
    hover 微亮。 */
 .topbar .topbar-build { display:inline-flex; align-items:center; gap:6px; margin-top:3px;
                         padding:2px 10px; border:1px solid rgba(255,255,255,.5); border-radius:999px;
-                        font-size:12px; line-height:1.5; color:#fff; opacity:.95; }
+                        font-size:12px; line-height:1.5; color:#fff; opacity:.95;
+                        max-width:100%; flex-wrap:wrap; overflow-wrap:anywhere; }
 .topbar a.topbar-build { text-decoration:none; }
 .topbar a.topbar-build:hover { background:rgba(255,255,255,.18); opacity:1; text-decoration:none; }
 .topbar .topbar-build .tb-ci { font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
 .topbar .topbar-build .tb-job { font-weight:600; }
 .topbar .topbar-build .tb-commit { font-family:ui-monospace,Consolas,monospace; opacity:.82; }
 .topbar .topbar-build .tb-ext { font-size:11px; margin-left:1px; }
-/* 2026-10-22：页面正文宽度 1280 → 1440（用户要求“整个页面宽度再增大一些”，feature 名很长时更从容） */
-.wrap { max-width:1440px; margin:24px auto; padding:0 24px; }
+/* 2026-11-21：页面正文宽度 1440 → 1680（用户再次要求加宽；rerun 跨 2 列后需要更多横向空间） */
+.wrap { max-width:1680px; margin:24px auto; padding:0 24px; }
 
 /* ---------- KPI ---------- */
 /* 2026-10-22：KPI 行新增 Features 卡（feature 统计并入顶部，Feature overview 下不再放统计卡），5 → 6 列 */
@@ -96,7 +104,8 @@ a { color:var(--primary); }
 /* ---------- 运行环境 ---------- */
 /* 环境横带（Statistics 卡内、图表下方全宽）：label 上 / value 下，与 timing-row 同一排版语言；
    项间用细分割线区分，避免挤在一行里读不出分组（2026-10-22 用户反馈四列并置"不协调"）。 */
-.env-band { margin-top:22px; padding-top:18px; border-top:1px solid var(--border); }
+/* 环境横带：与下方图表之间只留一个栅格间距（原 18+22=40px 底部空白过宽，2026-11-28 用户反馈）。 */
+.env-band { margin:0 0 12px; padding:0 0 10px; border-bottom:1px solid var(--border); }
 /* auto-fit：环境项与 Browsers 共用一行按需铺开（6 项在 1440 宽下正好一行）；
    minmax(160px,1fr) 保证窄屏自动换到 2 列，不会挤压换行。 */
 .env-items { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:14px 20px; }
@@ -127,6 +136,12 @@ table.tbl { width:100%; border-collapse:collapse; font-size:13px; }
 .tbl th { text-align:left; color:var(--text-2); font-weight:500; padding:10px 12px;
           border-bottom:2px solid var(--border); white-space:nowrap; }
 .tbl td { padding:12px; border-bottom:1px solid var(--border); vertical-align:middle; }
+/* dataTable（Gherkin 步骤参数表）：完整网格线，列之间也要有明显 border */
+.tbl.step-table th, .tbl.step-table td {
+  border:1px solid var(--border);
+  padding:7px 10px;
+}
+.tbl.step-table th { background:#f8fafc; color:var(--text-2); font-weight:600; }
 .tbl tbody tr:hover td { background:#f8fafc; }
 .tbl .num-cell { text-align:right; font-variant-numeric:tabular-nums; }
 /* ---------- 表头内嵌筛选（index 的 Feature overview + per-feature 的 Scenarios 共用） ----------
@@ -174,8 +189,48 @@ a.row-link:focus-visible { outline:2px solid var(--primary); outline-offset:2px;
          font-size:12px; font-weight:600; color:#fff; white-space:nowrap; }
 .b-PASS{background:var(--success);} .b-FAILURE{background:var(--failure);} .b-ERROR{background:var(--error);}
 .b-COMPROMISED{background:var(--compromised);} .b-PENDING{background:var(--pending);}
-.b-IGNORED,.b-SKIPPED{background:var(--skipped);} .b-manual{background:var(--manual);}
+.b-IGNORED,.b-SKIPPED,.b-UNDEFINED{background:var(--skipped);} .b-manual{background:var(--manual);}
 .b-auto{background:var(--primary);}
+/* 2026-11-21：feature 场景表里被重跑的用例角标（轮次明细看 Statistics 的 Rerun rounds）。 */
+.b-rerun{background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:2px 7px;font-size:11px;}
+/* per feature 场景表的 Result / Attempts 两列（2026-11-30 调整）：
+   Result = 终态徽章 + 重跑次数（左右并排）；Attempts = 每轮 chip 时间线，
+   绿=该轮通过、红=未通过，蓝描边+外圈=当前查看的这一轮。Outcome 与 Result 重复，已删。 */
+.result-mark { display:inline-flex; align-items:center; gap:6px; white-space:nowrap; }
+.att-total { display:inline-flex; align-items:center; justify-content:center; min-width:22px;
+             height:20px; padding:0 6px; border:1px solid #e2e8f0; border-radius:999px;
+             background:linear-gradient(180deg,#fff,#f8fafc); color:#64748b;
+             font-size:11px; font-weight:700; font-variant-numeric:tabular-nums;
+             box-shadow:0 1px 2px rgba(15,23,42,.05); }
+.att-track { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; }
+/* 窗口包装必须是 inline-flex：普通 span 允许 chip 在本行内折行，表格列宽一被压缩
+   就会把 10 个 chip 竖着堆成一列（2026-12-01 实测）。inline-flex + nowrap 让整条
+   时间线作为一个不可断的宽度参与表格布局，与未窗口化时的占宽一致。 */
+.att-chips { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; }
+.att-chip { display:inline-flex; align-items:center; justify-content:center; width:22px;
+            height:22px; padding:0; border:1px solid #fecaca; border-radius:7px;
+            background:#fef2f2; color:#b91c1c; font-size:11px; font-weight:700;
+            font-variant-numeric:tabular-nums; box-shadow:0 1px 2px rgba(15,23,42,.05); }
+.att-chip.is-pass { border-color:#bbf7d0; background:#f0fdf4; color:#15803d; }
+.att-chip.is-current { border:2px solid #4f46e5; background:#fff; color:#4f46e5;
+                       box-shadow:0 0 0 3px rgba(79,70,229,.12); }
+/* 省略 chip：当前轮 ±5 之外的轮次不逐个画，只留一个省略号说明被省掉的区间
+   （tooltip 写 R1–R3，总轮次仍以 data-attempts 为准）。虚线边框与实心成败 chip 区分，
+   避免被读成第三轮结果（2026-12-01 用户要求"只看当前轮前后 5 个"）。 */
+.att-chip.is-gap { width:auto; min-width:22px; padding:0 4px; border-style:dashed;
+                   border-color:#cbd5e1; background:#f8fafc; color:#64748b;
+                   font-weight:700; cursor:default; }
+.att-link { display:block; width:12px; height:2px; border-radius:2px;
+            background:linear-gradient(90deg,#cbd5e1,#94a3b8); }
+/* Attempts 行内翻页箭头：历史长过 ±5 窗口时才出现，视觉与 Rerun 轮次 tab 的箭头同档
+   （2026-12-01 用户要求"Attempts 这块也加箭头"）；翻页只移动窗口，筛选口径不变。 */
+.att-nav { display:inline-flex; align-items:center; justify-content:center;
+           width:16px; height:20px; padding:0; margin:0 2px;
+           border:1px solid var(--border); border-radius:5px; background:#fff;
+           color:var(--text-2); font-size:12px; line-height:1; cursor:pointer;
+           transition:color .12s, border-color .12s; }
+.att-nav:hover:not([disabled]) { color:var(--text); border-color:#cbd5e1; }
+.att-nav[disabled] { opacity:.3; cursor:default; }
 .chip { display:inline-flex; align-items:center; gap:4px; background:#f1f5f9; border:1px solid var(--border);
         border-radius:999px; padding:2px 12px; font-size:12px; color:var(--text-2); }
 .chip.tag { color:var(--primary); border-color:#bfdbfe; background:#eff6ff; }
@@ -316,6 +371,11 @@ body.drawer-open .drawer { right:0; }
 .shot { position:relative; }
 .shot img { display:block; width:100%; border:1px solid var(--border); border-radius:6px;
             cursor:zoom-in; }
+/* 截图文件缺失 / 被 Jenkins CSP 拦截时，用占位替代浏览器破图图标（2026-11-21 用户反馈）。 */
+.shot-missing { display:flex; align-items:center; justify-content:center; min-height:96px;
+                border:1px dashed var(--border); border-radius:6px; background:#fff8f8;
+                color:var(--text-2); font-size:12px; text-align:center; padding:8px; }
+.shot-missing a { color:var(--primary); text-decoration:underline; margin-left:4px; }
 /* 悬浮放大改为「铺满视口的完整预览」（见 per-case 模板 #shot-hover）：
    原 transform:scale(2.2) 会被 .shot 的 overflow 裁掉，且放大后溢出屏幕、看不到整页
    （2026-10-22 用户反馈）。此处只保留指针语义。 */
@@ -425,19 +485,21 @@ body.drawer-open .drawer { right:0; }
 .shot-stat { font-size:12px; color:var(--text-2); white-space:nowrap; }
 
 /* ---------- 环形图（SVG，圆角端点 + 间隙 + 阴影） ---------- */
-.donut-wrap { position:relative; width:148px; height:148px; flex:none; }
+/* 2026-11-21：横向条形图需要更宽的行区，故环形图从 148px 收到 128px、间距 20→14px；
+   否则 rerun 块跨 2 列、左侧三列被压到 ~260px 时，图例会折行到环形图下方。 */
+.donut-wrap { position:relative; width:128px; height:128px; flex:none; }
 .donut-svg { width:100%; height:100%; display:block;
              filter:drop-shadow(0 3px 10px rgba(31,45,61,.14)); }
 .donut-center { position:absolute; inset:0; display:flex; flex-direction:column;
                 align-items:center; justify-content:center; pointer-events:none; }
-.donut-center b { font-size:22px; font-weight:700; line-height:1.15; }
+.donut-center b { font-size:20px; font-weight:700; line-height:1.15; }
 .donut-center span { font-size:11px; color:var(--text-2); margin-top:2px; }
-.donut-box { display:flex; align-items:flex-start; gap:20px; min-width:0; flex-wrap:wrap; }
+.donut-box { display:flex; align-items:flex-start; gap:14px; min-width:0; flex-wrap:wrap; }
 .legend { list-style:none; font-size:13px; flex:1; min-width:0; }
 .legend li { display:flex; align-items:center; gap:8px; margin:7px 0; }
 .legend .dot { width:10px; height:10px; border-radius:3px; flex:none; }
 .legend .v { margin-left:auto; font-weight:700; font-variant-numeric:tabular-nums; }
-.legend .p { color:var(--text-2); font-size:12px; width:44px; text-align:right;
+.legend .p { color:var(--text-2); font-size:12px; width:40px; text-align:right;
              font-variant-numeric:tabular-nums; }
 
 /* ---------- 结果分布明细 ---------- */
@@ -449,10 +511,10 @@ body.drawer-open .drawer { right:0; }
 .dist-list .pct2 { width:46px; text-align:right; color:var(--text-2); font-size:12px;
                    font-variant-numeric:tabular-nums; }
 /* 图例撑满环形图高度并均匀分布（2026-10-22 用户反馈 Statistics 不协调）：
-   2 项图例（Automated/Manual）原先缩在顶部、旁边一大块空白；撑到 148px 后与 5 项
-   图例的视觉重量一致，三列的高度感才齐平。 */
+   2 项图例（Automated/Manual）原先缩在顶部、旁边一大块空白；撑到与环形图等高后与 5 项
+   图例的视觉重量一致，三列的高度感才齐平（2026-11-21 随环形图缩到 128px）。 */
 .donut-box .dist-list { align-self:stretch; display:flex; flex-direction:column;
-                        justify-content:space-evenly; min-height:148px; }
+                        justify-content:space-evenly; min-height:128px; }
 .stack-bar { display:flex; height:10px; border-radius:5px; overflow:hidden; margin:4px 0 14px; }
 .stack-bar i { display:block; height:100%; }
 .donor-note { font-size:12px; color:var(--text-2); margin-top:10px; line-height:1.7; }
@@ -475,11 +537,27 @@ footer { text-align:center; color:var(--text-2); font-size:12px; padding:16px 0 
 /* 三列等高：Automated vs Manual（2 行图例）与 Result distribution（5 行图例）图例行数不同，
    若各占各的高度，环形图与底部进度条会一高一低。改为 stretch 等高 + stat-block 纵向 flex，
    底部 stack-bar 用 margin-top:auto 钉到同一条基线，两块才真正对齐（2026-10-22 用户反馈）。 */
-/* 2026-10-22：Environment 曾并入第四列，用户反馈"不协调"（窄列里值被折断、与三张图权重失衡），
-   改回 3 列图表栅格 + 全宽环境横带（见 .env-band）。页面宽度 1280 → 1440（同轮用户要求加宽）。 */
-.stats-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:24px; align-items:stretch; }
+/* 2026-11-22 / 2026-11-29：按内容需求分两行——
+   第一行 Automated / Result / Duration 各 4/12，三个统计块宽度均衡；
+   第二行 Execution timing 横向 5 列独占整行。
+   旧版第二行曾留给「Rerun rounds 横向条形图」，2026-11-29 重设计后 Rerun 已移到独立 tab
+   （rerun.ftl），统计区内不再有轮次块，相关条件分支一并删除。 */
+.stats-grid { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); gap:22px 20px; align-items:stretch; }
+.stats-grid > .composition-block { grid-row:1; grid-column:1 / span 4; }
+.stats-grid > .result-block { grid-row:1; grid-column:5 / span 4; }
+.stats-grid > .duration-block { grid-row:1; grid-column:9 / span 4; }
+.stats-grid > .timing-block { grid-row:2; grid-column:1 / span 12; }
 .stat-block { min-width:0; display:flex; flex-direction:column; }
 .stat-block > .stack-bar { margin-top:auto; }
+/* 2026-11-21 二次修正：只钉底还不够——四块主体内容原来都贴各自顶部，
+   2 行图例的环形图、128px 直方图、rerun 行区的主体底部仍然高低不齐。
+   统一让主体区 flex:1 撑满标题与底栏之间，并在主体区内垂直居中。 */
+.stat-block > .donut-box { flex:1; align-items:center; }
+/* 直方图必须顶部对齐：scale 高 128px 与 tracks 等高，若用 align-items:center，
+   body（tracks + x 标签）比 scale 高，y 轴基线会被抬高、柱子与刻度错位（用户反馈"变形"）。 */
+.stat-block > .hist2 { flex:1; align-items:flex-start; }
+/* 底栏仍贴同一条基线：环形图进度条 / 直方图轴标签 / rerun 图例。 */
+.stat-block > .hist2-axis { margin-top:auto; }
 .stat-title { font-size:11px; font-weight:700; letter-spacing:.06em; text-transform:uppercase;
               color:var(--text-2); margin-bottom:14px; }
 /* 执行耗时汇总（Total / Clock / Average / Max / Min）：Statistics 卡底部一行，
@@ -494,6 +572,12 @@ footer { text-align:center; color:var(--text-2); font-size:12px; padding:16px 0 
 .timing-cell .v { font-size:18px; font-weight:700; color:var(--text);
                   font-variant-numeric:tabular-nums; }
 @media (max-width:1020px) { .timing-row { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+/* Execution timing 恒定横向 5 列、独占统计区第二行（不再随有无 Rerun 切换形态）。 */
+.stats-grid > .timing-block .timing-row {
+  display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:12px;
+  margin-top:2px; padding-top:14px; border-top:1px solid var(--border);
+}
+.stats-grid > .timing-block .timing-cell { flex-direction:column; align-items:flex-start; gap:6px; }
 .env-grid { display:grid; grid-template-columns:1fr 1fr; gap:0 28px; }
 
 /* ---------- 可排序表头（overview / feature 的 Duration 列共用） ---------- */
@@ -502,7 +586,7 @@ th.sortable:hover { color: var(--primary); }
 
 /* ---------- 耗时分布直方图 ---------- */
 /* 耗时分布直方图（2026-10-22 重绘）：左侧 y 轴刻度 + 绘图区（网格线）+ 底部 x 标签。
-   绘图区固定 128px，柱高按「桶计数/最大桶」缩放；数值标签贴在柱顶上方。 */
+   绘图区保持 128px（与环形图同高）；底部对齐交给 .hist2-axis { margin-top:auto }。 */
 /* 顶部留 24px：最高柱到 100% 时，其数值标签（absolute + bottom:100% + 5px 外边距，
    行高约 22px）会向上占一截，不预留就会顶到 stat-title（2026-10-22 用户反馈“数量与标题有点挤”）。 */
 .hist2 { display:flex; gap:10px; padding-top:24px; }
@@ -586,6 +670,187 @@ th.sortable:hover { color: var(--primary); }
 .bottom-tabs .tab-pane { display:none; }
 .bottom-tabs .tab-pane.is-active { display:block; }
 .bottom-tabs .tab-empty { font-size:13px; color:var(--text-2); padding:14px 2px; margin:0; }
+
+/* ---------- 页面级 Tab（Overview / Rerun，2026-11-29 重设计）----------
+   用户要求：Rerun 不再是 Statistics 卡里的第二个 tab，而是与 Overview 同级的页面级 tab；
+   页面上因此只有这一层 tab，"tab 里再套一排一样的 tab" 的歧义被彻底消除。
+   切换逻辑仍走 macros.ftl#tabScript（按 data-tab-group 的直接子元素隔离作用域）。 */
+.page-tabs > .tab-bar {
+  display:flex; flex-wrap:wrap; align-items:center; gap:0;
+  margin:0 0 18px; border-bottom:1px solid var(--border);
+}
+.page-tabs > .tab-bar > .tab-btn {
+  display:inline-flex; align-items:center; gap:7px;
+  padding:10px 16px; margin-bottom:-1px;
+  border:none; background:none; cursor:pointer; font-family:inherit;
+  font-size:13.5px; font-weight:600; color:var(--text-2);
+  border-bottom:2px solid transparent; transition:color .12s;
+}
+.page-tabs > .tab-bar > .tab-btn:hover { color:var(--text); }
+.page-tabs > .tab-bar > .tab-btn.is-active { color:#4f46e5; border-bottom-color:#4f46e5; }
+.page-tabs > .tab-pane { display:none; }
+.page-tabs > .tab-pane.is-active { display:block; }
+/* 页签计数：Rerun 有几轮必须一眼看到，否则没人会点进去。 */
+.tab-count { min-width:18px; height:18px; padding:0 5px; border-radius:9px;
+             display:inline-flex; align-items:center; justify-content:center;
+             background:#eef2ff; color:#4338ca; font-size:10.5px; font-weight:700;
+             font-variant-numeric:tabular-nums; }
+
+/* ---------- Rerun（rerun.ftl，2026-11-29 五次重设计）----------
+   与 index 的 Overview 同源，不再自造一套：
+     · 轮内 KPI 直接复用 .kpis/.kpi（Overview 首屏那一排）；
+     · 分区复用 .card + h3.icon + .aside；
+     · feature 列表直接调 macros.ftl#featureOverview —— 与 Overview 列/顺序/筛选完全相同。
+   本节只补 Overview 没有的：跨轮横向柱（含 case 数横轴）与轮次 tab 栏。
+   环境横带、自动化构成、耗时直方图属运行级信息，只在 Overview 里出现一次。 */
+
+/* 1. 跨轮横向柱：一行一轮，格子固定（轮次 | 条+通过失败率 | 耗时 | 起止时刻）。
+   条长 = 该轮 case 数 / 横轴上限（max(10, 最长一轮)），与下方刻度同分母，左对齐 → 跨轮可直接比长短；
+   通过率/失败率写在条下方（与邮件报告 Pass rate / Fail rate 同口径），条本身只表达体量。
+   首跑 R1 没有对应轮次 tab，用 <div> 渲染并降一档字重，避免出现点了没反应的行。
+
+   列宽只写在 --rr-cols 一处：条行与下方 case 数横轴共用它，两边各自写死像素，
+   改一列（比如窄屏收起起止时刻）就会条与刻度错位。
+   轮次标签右对齐贴住条：标签列再窄也会留出对齐用的空白，只有把文字推到
+   列右缘，条起点才紧跟在 "R2" 后面（2026-11-29 用户反馈"空白太多"）。
+   起止时刻用与页面顶部相同的完整格式（日期 + 时区），因此列宽固定 268px。 */
+.rr-page { --rr-cols: 64px minmax(160px,1fr) 92px 268px; }
+.rr-bars-head { display:flex; align-items:center; justify-content:space-between;
+                gap:16px; flex-wrap:wrap; margin:0 0 12px; }
+.rr-scale { font-size:12px; color:var(--text-2); }
+.rr-legend { display:flex; align-items:center; gap:14px; font-size:12px; color:var(--text-2); }
+.rr-legend i { display:inline-block; width:9px; height:9px; margin-right:5px; border-radius:2px; }
+.rr-legend i.is-pass { background:#22c55e; }
+.rr-legend i.is-fail { background:#ef4444; }
+
+/* 轮次很多时柱状图改成自身纵向滚动（2026-12-01 用户要求），不再把页面拉长；
+   条与横轴放进同一个滚动容器，两者共享被滚动条收窄后的宽度，条宽与刻度才不会错位
+   （各自为政时滚动条会让条比刻度少一格宽）。 */
+.rr-scroll { max-height:clamp(240px, 58vh, 560px); overflow-y:auto; overflow-x:hidden; }
+.rr-bars { display:flex; flex-direction:column; gap:2px; }
+.rr-bar {
+  display:grid;
+  grid-template-columns:var(--rr-cols);
+  align-items:center; gap:12px;
+  padding:7px 10px; border-radius:8px;
+  color:inherit; text-decoration:none;
+  font-variant-numeric:tabular-nums;
+}
+a.rr-bar { cursor:pointer; transition:background .12s; }
+a.rr-bar:hover { background:#f8fafc; }
+a.rr-bar:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
+.rr-bar.is-first { background:#fbfcfe; }
+.rr-bar-label { display:flex; flex-direction:column; gap:2px; align-items:flex-end;
+                text-align:right; font-size:12.5px; font-weight:800; color:var(--text); }
+.rr-bar.is-first .rr-bar-label { font-weight:600; color:var(--text-2); }
+/* 条 + 条下方的通过/失败率一格：两者必须同一列宽，率才落在条的正下方。 */
+.rr-bar-plot { display:flex; flex-direction:column; gap:3px; min-width:0; }
+.rr-bar-track { display:flex; height:20px; border-radius:4px; background:#f1f5f9; overflow:hidden; }
+.rr-bar-seg { display:block; height:100%; }
+.rr-bar-seg.is-pass { background:#22c55e; }
+.rr-bar-seg.is-fail { background:#ef4444; }
+/* 率的排版照邮件报告的 KPI：大字是率、小字是数量（Pass rate 76.2% · 16 / 21 passed）。
+   率与数量之间必须有可见分隔：只靠 margin 时 FreeMarker 输出的两个节点会贴成
+   "76.2%16 / 21 passed"（2026-11-29 用户反馈）。模板里已写入 " · "，这里只留 2px。 */
+.rr-bar-sub { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 14px;
+              font-size:10.5px; color:var(--text-2); }
+.rr-rate b { margin-right:2px; font-size:11.5px; font-weight:700; }
+.rr-rate.is-pass b { color:var(--success); }
+.rr-rate.is-fail b { color:var(--failure); }
+.rr-bar-dur { font-size:12px; font-weight:600; color:var(--text); }
+.rr-bar-window { font-size:11px; color:var(--text-2); white-space:nowrap; }
+
+/* 横轴：case 数刻度（0 / 中点 / 上限），上限 = 最长那条代表的 case 数，随数据变化。
+   与条行同网格、同内边距，刻度就落在条的列上；首末刻度分别贴左/右缘，
+   否则 translateX(-50%) 会把它们推出条两端。
+   sticky 贴底：柱状图滚动时刻度不跟着滚走，条上的长度始终有参照。 */
+.rr-axis { display:grid; grid-template-columns:var(--rr-cols); gap:12px;
+           padding:0 10px; margin-top:6px;
+           position:sticky; bottom:0; z-index:1; background:var(--surface); }
+.rr-axis-scale { grid-column:2; position:relative; height:14px;
+                 border-top:1px solid var(--border); }
+.rr-axis-scale i { position:absolute; top:4px; font-style:normal;
+                   font-size:10.5px; font-weight:600; color:var(--text-2);
+                   font-variant-numeric:tabular-nums; transform:translateX(-50%); }
+.rr-axis-scale i:first-child { transform:none; }
+.rr-axis-scale i:last-child { transform:translateX(-100%); }
+
+/* 首跑标记：跟在 R1 下面，说明这一根条不是 rerun。 */
+.rr-tag { display:inline-block; padding:1px 6px; border-radius:4px;
+          background:#f1f5f9; color:var(--text-2); font-size:10px; font-weight:600;
+          white-space:nowrap; }
+/* Baseline Tab 上的同款小标签：与柱状图的 first-run 标记视觉一致。 */
+.rr-baseline-tag { display:inline-block; padding:1px 5px; border-radius:4px;
+                   background:#f1f5f9; color:var(--text-2); font-size:10px; font-weight:600;
+                   white-space:nowrap; }
+.rr-round-nav > .tab-bar > .tab-btn.is-baseline { color:var(--text-2); }
+
+/* 窄屏逐级收起：先丢起止时刻（tooltip 仍有），再丢耗时与 first run 标记，条本身始终保留。
+   列宽同步收缩 —— 隐藏的列若还留在 --rr-cols 里，1fr 的条就拿不到腾出来的空间。
+   断点必须排在条与 .rr-tag 的基础规则之后：同优先级下后来者生效，否则
+   ".rr-tag { display:inline-block }" 会把收起规则覆盖回去（实测 540px 仍显示标签）。 */
+@media (max-width:1280px) {
+  .rr-page { --rr-cols: 58px minmax(120px,1fr) 84px; }
+  .rr-bar-window { display:none; }
+}
+@media (max-width:860px) {
+  .rr-page { --rr-cols: 52px minmax(100px,1fr); }
+  .rr-bar-dur { display:none; }
+  .rr-tag { display:none; }
+}
+
+/* 2. 轮次 tab 栏（R1 Baseline + R2…Rn）：位于两张卡之间，比页面级 tab 轻一档，但同样走
+      [data-tab-group] 的直接子元素隔离（见 macros.ftl#tabScript）。
+      轮次一多不再换行堆叠（2026-12-01 用户要求）：tab 栏单行横向滚动，两侧箭头切换相邻轮次。
+      箭头是否出现由 tabScript 实测溢出宽度决定（加 is-static 时整块隐藏），
+      放不下却看不见箭头等于没做，所以这里不做纯 CSS 的猜断。 */
+.tab-bar-wrap.rr-round-nav {
+  display:flex; align-items:stretch; gap:4px;
+  margin:0 0 16px; border-bottom:1px solid var(--border);
+}
+.rr-round-nav > .tab-bar {
+  flex:1 1 auto; min-width:0;
+  display:flex; flex-wrap:nowrap; align-items:center; gap:2px;
+  overflow-x:auto; overflow-y:hidden; scroll-behavior:smooth;
+  scrollbar-width:none; -ms-overflow-style:none;
+}
+.rr-round-nav > .tab-bar::-webkit-scrollbar { height:0; }
+.rr-round-nav > .tab-bar > .tab-btn {
+  flex:0 0 auto;
+  display:inline-flex; align-items:center; gap:6px;
+  padding:7px 13px;
+  border:none; background:none; cursor:pointer; font-family:inherit;
+  font-size:12.5px; font-weight:700; color:var(--text-2);
+  border-bottom:2px solid transparent; transition:color .12s;
+  font-variant-numeric:tabular-nums;
+}
+.rr-round-nav > .tab-bar > .tab-btn:hover { color:var(--text); }
+.rr-round-nav > .tab-bar > .tab-btn.is-active { color:#4f46e5; border-bottom-color:#4f46e5; }
+/* 两侧箭头：与 tab 等高的一枚小按钮，兼作"还有更多轮次"的可视提示。 */
+.rr-round-nav > .tab-nav {
+  flex:0 0 auto; align-self:center;
+  width:26px; height:26px; padding:0;
+  display:inline-flex; align-items:center; justify-content:center;
+  border:1px solid var(--border); border-radius:6px; background:#fff;
+  color:var(--text-2); font-size:15px; line-height:1; cursor:pointer;
+  transition:color .12s, border-color .12s;
+}
+.rr-round-nav > .tab-nav:hover:not([disabled]) { color:var(--text); border-color:#cbd5e1; }
+.rr-round-nav > .tab-nav[disabled] { opacity:.35; cursor:default; }
+/* 不溢出时箭头没有意义（点不动），整块收掉，tab 栏仍占满整行。 */
+.tab-bar-wrap.is-static > .tab-nav { display:none; }
+.rr-page > .tab-pane { display:none; }
+.rr-page > .tab-pane.is-active { display:block; }
+
+/* 3. feature 表：直接是 macros.ftl#featureOverview 产出的 .tbl.fo-tbl，本节不再有自有样式
+   （2026-11-29 用户要求"和 index.ftl 对齐"：列、表头筛选、行样式全部由那一个宏决定，
+   rerun 只负责按轮传入数据）。 */
+
+/* 轮内 KPI 只有 Scenarios / Passed / Failed / Pass rate 四格：Duration 在 Feature overview
+   副标题里，Fixed / regressed 属于跨轮变化不是本轮结果（2026-11-29 用户要求）。
+   ≤1020px 时由文件末尾的 .kpis 断点统一收成 2 列。 */
+.rr-kpis { grid-template-columns:repeat(4,1fr); }
+
 .record-video { width:100%; max-width:880px; border:1px solid var(--border); border-radius:8px;
                 background:#0f172a; }
 
@@ -691,6 +956,10 @@ th.sortable:hover { color: var(--primary); }
 @media (max-width:1020px) {
   .kpis { grid-template-columns:repeat(2,1fr); }
   .grid-3, .grid-2, .stats-grid, .env-grid, .case-layout { grid-template-columns:1fr; }
+  .stats-grid > .composition-block,
+  .stats-grid > .result-block,
+  .stats-grid > .duration-block,
+  .stats-grid > .timing-block { grid-column:1 / -1; grid-row:auto; }
   .con-lines li.con-kv { grid-template-columns:1fr; gap:0; }
   .con-lines li.con-cont { padding-left:0; }
 }

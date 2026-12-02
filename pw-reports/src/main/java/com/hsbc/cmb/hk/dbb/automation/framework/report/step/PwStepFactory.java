@@ -214,11 +214,36 @@ public final class PwStepFactory {
     private static <T> T newInstanceOf(Class<?> type) {
         try {
             return (T) type.getDeclaredConstructor().newInstance();
-        } catch (Throwable t) {
-            log.warn("cannot instantiate {} (no accessible no-arg constructor?): {}",
-                    type.getName(), t.toString());
+        } catch (NoSuchMethodException | InstantiationException | IllegalAccessException e) {
+            // 预期降级：没有无参构造 / 不可访问 / 抽象类——字段保持 null，调用方 warn 跳过。
+            // 这不是"报错"，是框架明确支持的"不注入"分支，故不抛异常、不打 error。
+            log.debug("cannot instantiate {} (no accessible no-arg constructor): {}",
+                    type.getName(), e.toString());
             return null;
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            // 构造器内部抛错（如 @RoleElement 漏传 @RoleFile → ElementException → ConfigurationException）：
+            // 这是真错误，必须抛出让调用方看到，不能被吞成 null 再在业务调用处变成 NPE。
+            // 展开反射包装，把根因作为 cause 抛出，异常链完整保留 "NO @RoleFile" + Fix options。
+            Throwable root = unwrapCause(e);
+            throw new IllegalStateException(
+                    "cannot instantiate " + type.getName() + ": " + root.getClass().getName() + ": "
+                            + root.getMessage(), root);
+        } catch (Throwable t) {
+            // 其余反射异常同样按错误处理抛出，不再静默吞掉。
+            Throwable root = unwrapCause(t);
+            throw new IllegalStateException(
+                    "cannot instantiate " + type.getName() + ": " + root.getClass().getName() + ": "
+                            + root.getMessage(), root);
         }
+    }
+
+    /** 展开 InvocationTargetException / UndeclaredThrowableException 等反射包装，取最深层根因。 */
+    private static Throwable unwrapCause(Throwable t) {
+        Throwable cur = t;
+        while (cur.getCause() != null && cur.getCause() != cur) {
+            cur = cur.getCause();
+        }
+        return cur;
     }
 
     /** 场景结束回收：移除当前线程的 per-thread 共享实例缓存（线程池复用安全）。 */

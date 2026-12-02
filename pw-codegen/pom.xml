@@ -29,6 +29,14 @@
             <artifactId>pw-core</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- pw-core 的测试支持类（线程策略形态守卫）：test-jar，仅测试期可见。 -->
+        <dependency>
+            <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>
+            <artifactId>pw-core</artifactId>
+            <version>${project.version}</version>
+            <type>test-jar</type>
+            <scope>test</scope>
+        </dependency>
 
         <dependency>
             <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>

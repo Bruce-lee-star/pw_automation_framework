@@ -1,10 +1,13 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.event;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -16,11 +19,11 @@ import java.util.regex.Pattern;
  *
  * <p>规则（方案 v3 §6）：
  * <ol>
- *   <li>URL query 敏感参数名（token/sig/signature/key/secret/password/pwd/code/state）值 → {@code ***}；</li>
- *   <li>敏感头名（Authorization/Cookie/Set-Cookie/X-Api-Key/X-CSRF-Token/Proxy-Authorization）值 → {@code ***}；</li>
- *   <li>模式匹配：{@code Bearer <token>}、JWT（{@code eyJ…}）、{@code sk-…}、长 base64 串 → {@code [SCRUBBED]}；</li>
- *   <li>行长 ≤ maxLineBytes（UTF-8 边界安全截断 + 标记）；</li>
- *   <li>body 永不内联：sha256 摘要 + 脱敏后 256B 预览。</li>
+ *   <li>URL query 敏感参数名（token/sig/signature/key/secret/password/pwd/code/state）值 → {@link #MASK}；</li>
+ *   <li>敏感头名（Authorization/Cookie/Set-Cookie/X-Api-Key/X-CSRF-Token/Proxy-Authorization）值 → {@link #MASK}；</li>
+ *   <li>模式匹配：{@code Bearer <token>}、JWT（{@code eyJ…}）、{@code sk-…}、长 base64 串 → {@link #MASK}；</li>
+ *   <li>行长<b>不设上限</b>：只脱敏、不截断——排障要求看到全量现场，任何裁剪都可能丢关键线索；</li>
+ *   <li>body 永不内联：sha256 摘要 + 脱敏后 256B 预览（摘要预览是安全设计，非数据截断）。</li>
  * </ol>
  *
  * <p>规则集可配置扩展（{@code pw.report.scrub.extra-patterns}，逗号分隔正则）；
@@ -28,7 +31,25 @@ import java.util.regex.Pattern;
  */
 public final class ScrubGate {
 
-    private static final String SCRUBBED = "[SCRUBBED]";
+    /**
+     * 报告里统一的掩码文本：敏感值、query/header 值、超长行的省略尾部一律用它。
+     *
+     * <p>刻意<b>不</b>再用框架内部占位词 / 截断词：它们会混在数据值里被读者误当成
+     * 业务内容或调试残留。所有出口（HTML / JSON / CSV / 日志）共用这一个字面量，
+     * 展示层无需任何翻译。
+     */
+    public static final String MASK = "*****";
+
+    /** 敏感值（Bearer / JWT / sk- / 长 base64 / 扩展模式）整段替换后的占位符。 */
+    public static final String PATTERN_MASK = MASK;
+
+    /** 敏感 query 参数 / 敏感头值替换后的占位符。 */
+    public static final String MASK_MARKER = MASK;
+
+    /** body 预览超过 {@code previewBytes} 时追加的截断标记（UTF-8 边界安全）。 */
+    public static final String TRUNCATION_MARKER = MASK;
+
+    private static final byte[] MARKER_BYTES = TRUNCATION_MARKER.getBytes(StandardCharsets.UTF_8);
 
     /** query 参数名敏感词（大小写不敏感，contains 匹配）。 */
     private static final List<String> SENSITIVE_PARAM_TOKENS = List.of(
@@ -59,40 +80,135 @@ public final class ScrubGate {
             "\\b(?!(?:[0-9a-f]{40,}|[0-9]{40,})\\b)[A-Za-z0-9+/]{40,}={0,2}\\b");
 
     private final List<Pattern> extraPatterns;
-    private final int maxLineBytes;
     private final int previewBytes;
 
-    public ScrubGate(List<Pattern> extraPatterns, int maxLineBytes, int previewBytes) {
+    public ScrubGate(List<Pattern> extraPatterns, int previewBytes) {
         this.extraPatterns = extraPatterns == null ? List.of() : List.copyOf(extraPatterns);
-        this.maxLineBytes = Math.max(64, maxLineBytes);
         this.previewBytes = Math.max(32, previewBytes);
     }
 
-    /** 默认配置（2048B / 256B 预览）。 */
+    /** 默认配置（256B body 预览；行长不设上限）。 */
     public static ScrubGate defaults() {
-        return new ScrubGate(List.of(), 2048, 256);
+        return new ScrubGate(List.of(), 256);
     }
 
     /**
-     * 脱敏 + 截断单行文本。null 安全（→ 空串）。
+     * 脱敏单行文本（<b>不截断</b>）。null 安全（→ 空串）。
      *
-     * <p>顺序固定：URL query → 敏感头 → 模式匹配（Bearer/JWT/sk-/base64/扩展）→ 截断。
-     * URL 先行保证 query 里的 token 先被参数名规则吃掉，避免被 base64 规则误伤成 [SCRUBBED]
-     * （两种结果都安全，但参数名规则信息量更高）。
+     * <p>顺序固定：URL query → 敏感头 → 模式匹配（Bearer/JWT/sk-/base64/扩展）。
+     * URL 先行保证 query 里的 token 先被参数名规则吃掉，避免被 base64 规则误伤成掩码
+     * （两种结果都安全，但参数名规则信息量更高）。行长不设上限——脱敏后原样返回。</p>
      */
     public String scrubLine(String raw) {
+        return scrubText(raw);
+    }
+
+    /**
+     * 脱敏实现（{@link #scrubLine(String)} 与展示层 {@code scrub(...)} 共用）。
+     *
+     * <p>全部脱敏规则都在此，不绕过闸门、不做任何长度裁剪：展示层调用时绝不改变已入库数据的信息量。
+     * null / 空串安全返回空串；同规则、同幂等。
+     */
+    public String scrubText(String raw) {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
         String s = scrubUrls(raw);
         s = scrubHeaders(s);
-        s = applyPatterns(s);
-        return truncateUtf8(s, maxLineBytes);
+        return applyPatterns(s);
     }
 
     /** 堆栈脱敏——断言消息里也可能带 token/URL，与 scrubLine 同规则同上限。 */
     public String scrubStackTrace(String stack) {
         return scrubLine(stack);
+    }
+
+    /**
+     * 结构化 REST 记录的脱敏（{@code apiRequests} 入 bus 的唯一入口）——返回<b>新实例</b>，
+     * 绝不改写调用方持有的 DTO。
+     *
+     * <p>规则与字符串链路同源：URL query 经 {@link #scrubText(String)} 内的
+     * {@link #scrubUrl(String)} 按名掩码；敏感头按 {@link #SENSITIVE_HEADERS} 大小写不敏感
+     * <b>全匹配</b>掩码；query/form 参数经 {@link #isSensitiveParam(String)} 按名掩码；
+     * cookies / responseCookies 一律掩码（值本身即会话凭据）；body / error 走现有文本规则；
+     * proxyHost / proxySchema / entityName 也走文本规则。kind / method / status /
+     * responseCode / elapsedMs / proxyPort 是结构元数据，原样保留。幂等：对已脱敏记录再跑一次
+     * 结果相同（掩码文本不再触发任何模式）。
+     *
+     * @param record 原始结构化记录；{@code null} 安全返回 {@code null}
+     * @return 脱敏后的新记录
+     */
+    public ApiOperationRecord scrub(ApiOperationRecord record) {
+        if (record == null) {
+            return null;
+        }
+        return ApiOperationRecord.builder()
+                .kind(record.getKind())
+                .entityName(scrubText(record.getEntityName()))
+                .method(record.getMethod())
+                .baseUri(scrubText(record.getBaseUri()))
+                .basePath(scrubText(record.getBasePath()))
+                .endpoint(scrubText(record.getEndpoint()))
+                .url(scrubText(record.getUrl()))
+                .status(record.getStatus())
+                .error(scrubText(record.getError()))
+                .proxyHost(scrubText(record.getProxyHost()))
+                .proxySchema(scrubText(record.getProxySchema()))
+                .proxyPort(record.getProxyPort())
+                .responseCode(record.getResponseCode())
+                .elapsedMs(record.getElapsedMs())
+                .requestBody(scrubText(record.getRequestBody()))
+                .responseBody(scrubText(record.getResponseBody()))
+                .pathParams(scrubParamMap(record.getPathParams(), false, false))
+                .queryParams(scrubParamMap(record.getQueryParams(), true, false))
+                .formParams(scrubParamMap(record.getFormParams(), true, false))
+                .cookies(scrubParamMap(record.getCookies(), false, true))
+                .requestHeaders(scrubHeaderMap(record.getRequestHeaders()))
+                .responseHeaders(scrubHeaderMap(record.getResponseHeaders()))
+                .responseCookies(scrubParamMap(record.getResponseCookies(), false, true))
+                .build();
+    }
+
+    /** Map 值脱敏：maskAll 用于 cookie，maskByName 用于 query/form 敏感参数名。 */
+    private Map<String, String> scrubParamMap(Map<String, String> source,
+                                              boolean maskByName, boolean maskAll) {
+        if (source == null || source.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : source.entrySet()) {
+            String name = entry.getKey();
+            String value = maskAll || (maskByName && isSensitiveParam(name))
+                    ? MASK : scrubText(entry.getValue());
+            out.put(String.valueOf(name), value);
+        }
+        return out;
+    }
+
+    /** 头名大小写不敏感全匹配 {@link #SENSITIVE_HEADERS}；非敏感头值仍过文本规则。 */
+    private Map<String, String> scrubHeaderMap(Map<String, String> source) {
+        if (source == null || source.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : source.entrySet()) {
+            String name = entry.getKey();
+            out.put(String.valueOf(name), isSensitiveHeader(name) ? MASK : scrubText(entry.getValue()));
+        }
+        return out;
+    }
+
+    private static boolean isSensitiveHeader(String name) {
+        if (name == null) {
+            return false;
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        for (String header : SENSITIVE_HEADERS) {
+            if (lower.equals(header)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** body 摘要：永不内联，hash + 脱敏后预览。 */
@@ -146,7 +262,7 @@ public final class ScrubGate {
             String k = pair.substring(0, eq);
             String v = pair.substring(eq + 1);
             out.append(k).append('=');
-            out.append(isSensitiveParam(k) ? "***" : v);
+            out.append(isSensitiveParam(k) ? MASK_MARKER : v);
         }
         return out.toString();
     }
@@ -166,7 +282,7 @@ public final class ScrubGate {
         StringBuilder sb = new StringBuilder();
         while (m.find()) {
             String name = m.group(1);
-            String replacement = name + ": " + "***";
+            String replacement = name + ": " + MASK_MARKER;
             m.appendReplacement(sb, Matcher.quoteReplacement(replacement));
         }
         m.appendTail(sb);
@@ -174,18 +290,18 @@ public final class ScrubGate {
     }
 
     private String applyPatterns(String s) {
-        String r = BEARER_PATTERN.matcher(s).replaceAll(SCRUBBED);
-        r = JWT_PATTERN.matcher(r).replaceAll(SCRUBBED);
-        r = SK_KEY_PATTERN.matcher(r).replaceAll(SCRUBBED);
-        r = BASE64_PATTERN.matcher(r).replaceAll(SCRUBBED);
+        String r = BEARER_PATTERN.matcher(s).replaceAll(PATTERN_MASK);
+        r = JWT_PATTERN.matcher(r).replaceAll(PATTERN_MASK);
+        r = SK_KEY_PATTERN.matcher(r).replaceAll(PATTERN_MASK);
+        r = BASE64_PATTERN.matcher(r).replaceAll(PATTERN_MASK);
         for (Pattern extra : extraPatterns) {
-            r = extra.matcher(r).replaceAll(SCRUBBED);
+            r = extra.matcher(r).replaceAll(PATTERN_MASK);
         }
         return r;
     }
 
     /**
-     * UTF-8 边界安全截断：不把多字节字符切成乱码；超限时追加 {@code …[truncated]} 标记。
+     * UTF-8 边界安全截断：不把多字节字符切成乱码；超限时追加 {@link #MASK} 标记。
      */
     static String truncateUtf8(String s, int maxBytes) {
         byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
@@ -201,11 +317,8 @@ public final class ScrubGate {
             cut--; // 回退到字符边界（不落在 continuation byte 上）
         }
         String out = new String(bytes, 0, cut, StandardCharsets.UTF_8);
-        return limit == maxBytes ? out : out + MARKER;
+        return limit == maxBytes ? out : out + TRUNCATION_MARKER;
     }
-
-    private static final String MARKER = "…[truncated]";
-    private static final byte[] MARKER_BYTES = MARKER.getBytes(StandardCharsets.UTF_8);
 
     private static String sha256(byte[] body) {
         try {

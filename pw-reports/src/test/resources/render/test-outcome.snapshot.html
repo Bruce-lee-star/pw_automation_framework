@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -31,12 +32,16 @@
            失败面板仍完整占据左侧可读宽度（.failure-body min-width:0 + .failure-msg overflow-wrap:anywhere
            已在 assets/report-v2.css 保证长 URL / 堆栈自动折行，不会横向溢出）。 */
         /* 点击放大（2026-10-22 用户要求"点击放大，再点击恢复原来的"）：
-           点截图 → 铺满视口的完整预览；再点一下（或按 Esc）→ 恢复原状。
-           指针事件必须可用（原 hover 方案是 pointer-events:none，点了没反应）。 */
-        #shot-hover { position:fixed; inset:0; z-index:999; display:none; align-items:center; justify-content:center;
-                      background:rgba(15,23,42,.82); pointer-events:auto; cursor:zoom-out; }
-        #shot-hover.on { display:flex; }
-        #shot-hover img { max-width:92vw; max-height:90vh; object-fit:contain; background:#fff;
+           点截图 → 原尺寸预览；再点一下（或按 Esc）→ 恢复原状。
+           2026-11-30：Playwright 整页截图是长图，原先 max-height:96vh 会把长图压成
+           一条窄带，比旧报告的放大效果小很多。改为按宽度放大、纵向滚动查看，
+           预览层自身可滚，避免 flex 居中把长图顶部裁掉。 */
+        #shot-hover { position:fixed; inset:0; z-index:999; display:none; overflow:auto;
+                      background:rgba(15,23,42,.82); pointer-events:auto; cursor:zoom-out;
+                      text-align:center; padding:48px 24px 32px; box-sizing:border-box; }
+        #shot-hover.on { display:block; }
+        #shot-hover img { display:block; width:auto; height:auto; max-width:min(1600px,100%); max-height:none;
+                          margin:0 auto; object-fit:contain; background:#fff;
                           border-radius:8px; box-shadow:0 20px 60px rgba(0,0,0,.5); cursor:zoom-out; }
         /* 放大态提示：告诉用户"再点一下就回去" */
         #shot-hover .zoom-tip { position:absolute; top:18px; left:50%; transform:translateX(-50%);
@@ -100,6 +105,9 @@
         .btn-action:hover { background: #f1f5f9; }
         .btn-ok { color: #047857; border-color: #a7f3d0; }
         .btn-ok:hover { background: #ecfdf5; }
+        /* 失败页源码 Tab：iframe 独立文档保留页面样式，可看完整渲染页 */
+        .page-source-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+        .page-source-frame { width: 100%; height: 640px; border: 1px solid var(--border); border-radius: 6px; background: #fff; }
     </style>
 </head>
 <body>
@@ -112,7 +120,8 @@
   <div class="topbar-side is-right">
     <div class="topbar-stack">
       <span class="topbar-ver">Generated at <TS></span>
-      <span class="topbar-ver">Started <TS> · Ended <TS></span>
+      <span class="topbar-ver">Started <TS></span>
+      <span class="topbar-ver">Ended <TS></span>
     </div>
   </div>
 </div>
@@ -120,7 +129,7 @@
 <div class="wrap">
 
   <div class="card">
-    <div class="crumbs"><a href="../index.html">Overview</a><span class="sep">›</span><a href="../feature-authentication.html">Authentication</a><span class="sep">›</span><b>User logs in with valid credentials</b></div>
+    <div class="crumbs"><a href="../index.html">Overview</a><span class="sep">›</span><a href="../feature-authentication.html">Authentication.feature</a><span class="sep">›</span><b>User logs in with valid credentials</b></div>
     <div class="case-head">
       <span class="badge b-FAILURE" id="case-result-badge" style="padding:4px 14px;font-size:14px">Failed</span>
       <div class="case-title">User logs in with valid credentials</div>
@@ -346,6 +355,8 @@
     <div class="tab-bar" role="tablist">
       <button type="button" class="tab-btn is-active" role="tab" data-tab="tab-console"
               aria-selected="true">Console log</button>
+      <button type="button" class="tab-btn" role="tab" data-tab="tab-source"
+              aria-selected="false">Page source</button>
       <button type="button" class="tab-btn" role="tab" data-tab="tab-screenshots"
               aria-selected="false">Screenshots (2)</button>
       <button type="button" class="tab-btn" role="tab" data-tab="tab-trace"
@@ -381,13 +392,13 @@
           <div class="shot-picker">
               <button type="button" class="shot-pick is-active"
                       data-file="step-<N>.png" data-index="1" data-badge="1"
-                      title="Step 1 — open the login page">
+                      title="Screenshot 1 · Step 1 — open the login page">
                 <span class="shot-pick-num">1</span>
               </button>
               <button type="button" class="shot-pick"
-                      data-file="step-<N>.png" data-index="4" data-badge="4"
-                      title="Step 4 — click sign in">
-                <span class="shot-pick-num">4</span>
+                      data-file="step-<N>.png" data-index="4" data-badge="2"
+                      title="Screenshot 2 · Step 4 — click sign in">
+                <span class="shot-pick-num">2</span>
               </button>
           </div>
         </div>
@@ -423,6 +434,15 @@
     <div class="tab-pane" id="tab-records" role="tabpanel">
         <p class="tab-empty">No video was recorded. To enable it, set <code>playwright.context.recordVideo.enabled=true</code>.</p>
     </div>
+
+    <div class="tab-pane" id="tab-source" role="tabpanel">
+      <div class="page-source-toolbar">
+        <span class="sub">Page HTML at failure (rendered with original styles)</span>
+        <a class="btn-trace ghost" href="../login-12-x/page-source.html" target="_blank" rel="noopener">Open raw source ↗</a>
+      </div>
+      <iframe class="page-source-frame" src="../login-12-x/page-source.html" title="Page source at failure"
+              sandbox="allow-same-origin allow-scripts allow-forms"></iframe>
+    </div>
   </div>
 
   <footer>Scenario page · reportVersion <V> · outcomeId login-12-user-logs-in-with-valid-credentials</footer>
@@ -436,6 +456,8 @@
 <script>
 (function(){
   var OUTCOME_ID = "login-12-user-logs-in-with-valid-credentials";
+  /* 与模板顶部 shotBase 同源：画廊切图时也必须带上 CI 的 <outcomeId>/ 前缀。 */
+  var SHOT_BASE = "screenshots/";
   var OUTCOME_OVERRIDE_NOTE = null;
   var VERDICT_KEY = 'pw-manual-scenario-success';
 
@@ -616,7 +638,7 @@
     if (!shotPicks.length) { return; }
     shotAt = Math.max(0, Math.min(shotAt, shotPicks.length - 1));
     var cur = shotPicks[shotAt];
-    if (shotBig) { shotBig.src = 'screenshots/' + cur.getAttribute('data-file'); }
+    if (shotBig) { shotBig.src = SHOT_BASE + cur.getAttribute('data-file'); }
     if (shotBigNum) { shotBigNum.textContent = cur.getAttribute('data-badge'); }
     shotPicks.forEach(function(t, i) {
       var on = i === shotAt;
@@ -659,6 +681,22 @@
   }
   Array.prototype.forEach.call(document.querySelectorAll('.shot-zoom, #shot-big'), function(img) {
     img.addEventListener('click', function() { openZoom(img.getAttribute('src')); });
+    // 截图未加载（文件未归档 / CI 路径被改写 / CSP 拦截）时兜底：隐藏破图并给直达链接。
+    img.addEventListener('error', function() {
+      var box = img.closest('.shot') || img.closest('.shot-viewer');
+      if (!box || box.querySelector('.shot-missing')) return;
+      var hint = document.createElement('div');
+      hint.className = 'shot-missing';
+      hint.appendChild(document.createTextNode('Screenshot could not be loaded — '));
+      var a = document.createElement('a');
+      a.href = img.getAttribute('src');
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.textContent = 'open in new tab';
+      hint.appendChild(a);
+      box.appendChild(hint);
+      img.style.display = 'none';
+    });
   });
   if (shotHover) {
     shotHover.addEventListener('click', closeZoom);

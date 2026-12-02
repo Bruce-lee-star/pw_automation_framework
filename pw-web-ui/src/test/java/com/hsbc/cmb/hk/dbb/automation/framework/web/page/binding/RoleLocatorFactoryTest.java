@@ -175,11 +175,29 @@ public class RoleLocatorFactoryTest {
                 RoleLocatorFactory.describeKey(AriaRole.TEXTBOX, "nls/login.nls.json", "username"));
     }
 
-    // ==================== exact 语义（整串锚定） ====================
+    // ==================== exact 语义（可见文本整串） ====================
+    /**
+     * {@code exact=true} 锚定的是「可见文本整串」：命中可访问名首部或尾部即可。
+     *
+     * <p>可访问名会把读屏器补充说明（视觉隐藏但仍在 AX 树的 sr-only 文本）拼在可见文本前或后；
+     * 硬锚定 {@code ^(?:…)$} 会让这类元素 0 命中，而断言侧 {@code NLSUtils.matchesText} 又会判过——
+     * 定位/断言语义必须同源，故用词边界而非串边界。
+     */
     @Test
-    public void resolvePattern_exact_anchorsWholeString() {
-        Pattern anchored = RoleLocatorFactory.resolvePattern(Pattern.compile("Sign\\s+in"), true);
-        assertEquals("exact=true 须锚定为整串匹配（Playwright 原生对正则忽略 exact，由框架显式落地）", "^(?:Sign\\s+in)$", anchored.pattern());
+    public void resolvePattern_exact_matchesVisibleTextAtEitherBoundary() {
+        Pattern exact = RoleLocatorFactory.resolvePattern(Pattern.compile("Sign\\s+in"), true);
+
+        assertTrue("整串命中", exact.matcher("Sign in").find());
+        assertTrue("读屏器说明挂在尾部时命中", exact.matcher("Sign in This link will open in a new window.").find());
+        assertTrue("读屏器说明挂在首部时命中", exact.matcher("This link will open in a new window. Sign in").find());
+        assertTrue("重复的可见文本（隐藏节点 + 可见节点）也命中",
+                exact.matcher("Sign in Sign in This link will open in a new window.").find());
+        assertFalse("夹在中间的同名片段不算整串（那是 exact=false 的语义）",
+                exact.matcher("Please Sign in to continue").find());
+        assertFalse("粘连字符不构成边界（尾部）", exact.matcher("Sign inX").find());
+        assertFalse("粘连字符不构成边界（首部）", exact.matcher("XSign in").find());
+        assertFalse("大小写不同不得命中", exact.matcher("sign in").find());
+        assertFalse("缺字不得命中", exact.matcher("Signin").find());
     }
 
     @Test
@@ -193,6 +211,7 @@ public class RoleLocatorFactoryTest {
                 Pattern.compile("sign in", Pattern.CASE_INSENSITIVE | Pattern.DOTALL), true);
 
         assertEquals("锚定不得丢失原正则标志位", Pattern.CASE_INSENSITIVE | Pattern.DOTALL, anchored.flags());
+        assertTrue("标志位必须对锚定后的正则生效", anchored.matcher("SIGN IN Sign in").find());
         assertThrows(ElementException.class, () -> RoleLocatorFactory.resolvePattern(null, true));
     }
 
@@ -232,7 +251,7 @@ public class RoleLocatorFactoryTest {
         assertEquals(",not-pressed", RoleLocatorFactory.describeOptionsSuffix(RoleOptions.defaults().notPressed()));
         assertEquals(",expanded", RoleLocatorFactory.describeOptionsSuffix(RoleOptions.defaults().expanded()));
         assertEquals(",collapsed", RoleLocatorFactory.describeOptionsSuffix(RoleOptions.defaults().collapsed()));
-        assertEquals("后缀顺序固定：层级 → disabled → pressed → expanded", ",level:3,pressed,expanded", RoleLocatorFactory.describeOptionsSuffix(RoleOptions.defaults().level(3).pressed().expanded()));
+        assertEquals("后缀顺序固定：层级 -> disabled -> pressed -> expanded", ",level:3,pressed,expanded", RoleLocatorFactory.describeOptionsSuffix(RoleOptions.defaults().level(3).pressed().expanded()));
     }
 
     private static BasePage bpWith(Page page) {

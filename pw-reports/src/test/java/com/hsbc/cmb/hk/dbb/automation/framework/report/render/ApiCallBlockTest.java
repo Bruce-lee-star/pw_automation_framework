@@ -1,8 +1,10 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -70,10 +72,33 @@ class ApiCallBlockTest {
                         + "ERR|Error|java.net.SocketTimeoutException: timeout");
 
         assertThat(call.getStatus()).isEqualTo("FAILED");
-        assertThat(call.getRows()).hasSize(3);
-        assertThat(call.getRows().get(2))
+        assertThat(call.getRows()).hasSize(1);
+        assertThat(call.getRows().get(0))
                 .containsEntry("label", "Error")
                 .containsEntry("value", "java.net.SocketTimeoutException: timeout");
+    }
+
+    @Test
+    @DisplayName("none / <none> 占位不显示（历史字符串与结构化 DTO 一致）")
+    void nonePlaceholderRowsAreHidden() {
+        ApiCallBlock legacy = ApiCallBlock.parse(
+                "REST|GET|https://api.example.com/health|200|5 ms\n"
+                        + "REQH|Request headers|<none>\n"
+                        + "REQB|Request body|none\n"
+                        + "RESH|Response headers|<none>\n"
+                        + "RESB|Response body|NONE");
+        assertThat(legacy.getRows()).isEmpty();
+
+        ApiCallBlock dto = ApiCallBlock.from(ApiOperationRecord.builder()
+                .method("GET")
+                .url("https://api.example.com/health")
+                .status("200")
+                .entityName("<none>")
+                .requestBody("none")
+                .responseBody("<none>")
+                .error("none")
+                .build());
+        assertThat(dto.getRows()).isEmpty();
     }
 
     @Test
@@ -90,11 +115,11 @@ class ApiCallBlockTest {
     @Test
     @DisplayName("历史单行格式降级：整体作 URL，无分区行，不抛异常")
     void legacySingleLineFallsBackToUrl() {
-        ApiCallBlock call = ApiCallBlock.parse("POST /api/session?token=*** -> 401");
+        ApiCallBlock call = ApiCallBlock.parse("POST /api/session?token=***** -> 401");
 
         assertThat(call.getMethod()).isEmpty();
         assertThat(call.getStatus()).isEmpty();
-        assertThat(call.getUrl()).isEqualTo("POST /api/session?token=*** -> 401");
+        assertThat(call.getUrl()).isEqualTo("POST /api/session?token=***** -> 401");
         assertThat(call.getRows()).isEmpty();
     }
 
@@ -110,7 +135,7 @@ class ApiCallBlockTest {
     @DisplayName("Route Captured 结构化块：与 API Request 同构（能力标签 + 方法/URL/状态/耗时 + 分区）")
     void parsesCapturedRouteBlock() {
         ApiCallBlock call = ApiCallBlock.parseCaptured(
-                "[Route MONITOR] https://host/api/v2/auth/assert?*** — {\n"
+                "[Route MONITOR] https://host/api/v2/auth/assert?***** - {\n"
                         + "  pattern   : auth/assert\n"
                         + "  request   : POST https://host/api/v2/auth/assert?ad=webapplication_cxp_sit1&did=56ab36e6\n"
                         + "  duration  : 417ms\n"
@@ -169,7 +194,7 @@ class ApiCallBlockTest {
     void capturedTailAfterClosingBraceIsPreserved() {
         //  模拟 MonitorSink.resultDetail() 经 detailWith 追加到 '}' 之后的 tail：
         //  通过态且仅校验 status 的 monitor 不读响应体，应给出 (not read — ...) 说明而非静默缺失。
-        String raw = "[Route MONITOR] https://host/x — {\n"
+        String raw = "[Route MONITOR] https://host/x - {\n"
                 + "  pattern   : auth/assert\n"
                 + "  reqHeaders:\n"
                 + "    accept: application/json\n"
@@ -178,7 +203,7 @@ class ApiCallBlockTest {
                 + "    content-type: application/json\n"
                 + "}\n"
                 + "  result    : PASS actual=200 expect=200 elapsed=417ms\n"
-                + "  respBody  : (not read — event-stream bodies are deliberately not read)";
+                + "  respBody  : (not read - event-stream bodies are deliberately not read)";
         ApiCallBlock call = ApiCallBlock.parseCaptured(raw);
 
         assertThat(call.getKind()).isEqualTo("MONITOR");
@@ -197,7 +222,7 @@ class ApiCallBlockTest {
     @Test
     @DisplayName("请求/响应头渲染为 JSON 对象（而非 k=v 拼接）")
     void headersAreRenderedAsJson() {
-        String raw = "[Route CAPTURED] https://host/x — {\n"
+        String raw = "[Route CAPTURED] https://host/x - {\n"
                 + "  reqHeaders:\n"
                 + "    accept: */*\n"
                 + "    content-type: application/json\n"
@@ -219,7 +244,7 @@ class ApiCallBlockTest {
     @Test
     @DisplayName("Route Captured 无法解析时降级为 Detail 分区：不抛异常、原文不丢")
     void capturedUnknownShapeKeepsDetail() {
-        ApiCallBlock call = ApiCallBlock.parseCaptured("[Route MOCK] https://host/x — {not-a-section}");
+        ApiCallBlock call = ApiCallBlock.parseCaptured("[Route MOCK] https://host/x - {not-a-section}");
 
         assertThat(call.getKind()).isEqualTo("MOCK");
         assertThat(call.getRows()).hasSize(1);
@@ -232,7 +257,7 @@ class ApiCallBlockTest {
     void capturedResponseBodyIsNeverTruncated() {
         String longValue = "a".repeat(6000);
         ApiCallBlock call = ApiCallBlock.parseCaptured(
-                "[Route MONITOR] https://host/x — {\n"
+                "[Route MONITOR] https://host/x - {\n"
                         + "  response  : 200\n"
                         + "  respBody:\n"
                         + "    {\n"
@@ -248,5 +273,59 @@ class ApiCallBlockTest {
         assertThat(call.getRows().get(0).get("value"))
                 .contains("\"note\": \"" + longValue + "\"")
                 .endsWith("}");
+    }
+
+    @Test
+    @DisplayName("结构化 DTO → 同构卡片：全部明细行、map 拼接、JSON body 标记、空值不生成行")
+    void buildsCardFromStructuredRecord() {
+        Map<String, String> queryParams = new LinkedHashMap<>();
+        queryParams.put("token", "*****");
+        queryParams.put("page", "2");
+        ApiOperationRecord record = ApiOperationRecord.builder()
+                .kind("REST")
+                .entityName("orders")
+                .method("POST")
+                .url("https://api.example.test/orders?token=*****")
+                .status("201")
+                .elapsedMs(86L)
+                .pathParams(Map.of("id", "42"))
+                .queryParams(queryParams)
+                .formParams(Map.of("channel", "web"))
+                .cookies(Map.of("session", "*****"))
+                .requestHeaders(Map.of("Content-Type", "application/json"))
+                .requestBody("{\"ok\":true}")
+                .responseHeaders(Map.of("Content-Type", "application/json"))
+                .responseCookies(Map.of("JSESSIONID", "*****"))
+                .responseBody("not-json-body")
+                .proxyHost("proxy.internal")
+                .proxySchema("http")
+                .proxyPort(3128)
+                .error("TimeoutException: remote timeout")
+                .build();
+
+        ApiCallBlock call = ApiCallBlock.from(record);
+
+        assertThat(call.getKind()).isEmpty(); // API Request 视觉与历史卡片一致，不带能力标签
+        assertThat(call.getMethod()).isEqualTo("POST");
+        assertThat(call.getUrl()).isEqualTo("https://api.example.test/orders?token=*****");
+        assertThat(call.getStatus()).isEqualTo("201");
+        assertThat(call.getElapsed()).isEqualTo("86 ms");
+        assertThat(call.getRows()).extracting(row -> row.get("label")).containsExactly(
+                "Entity name", "Path params", "Query params", "Form params", "Request cookies",
+                "Request headers", "Request body", "Response headers", "Response cookies",
+                "Response body", "Proxy", "Error");
+        assertThat(call.getRows().get(1)).containsEntry("value", "id=42");
+        assertThat(call.getRows().get(2)).containsEntry("value", "token=*****; page=2");
+        assertThat(call.getRows().get(6)).containsEntry("json", "true");
+        assertThat((String) call.getRows().get(6).get("value")).contains("\"ok\": true");
+        assertThat(call.getRows().get(9)).doesNotContainKey("json");
+        assertThat(call.getRows().get(10)).containsEntry(
+                "value", "host=proxy.internal; schema=http; port=3128");
+
+        //  空值不生成 row
+        ApiCallBlock minimal = ApiCallBlock.from(ApiOperationRecord.builder()
+                .method("GET").url("https://api.example.test/health").status("200").build());
+        assertThat(minimal.getRows()).isEmpty();
+        assertThat(minimal.getElapsed()).isEqualTo("0 ms");
     }
 }

@@ -3,24 +3,33 @@
   服务端渲染：所有行、环形图、进度条均直接输出最终 HTML（离线 file:// 打开也有完整内容），
   筛选器只做行的显隐，不重新渲染。
 
-  信息架构（本次调整）：
-    · 顶部 KPI：一眼结论；
-    · Statistics 单个模块：自动化构成 / 结果分布 / 耗时分布（三图并列，不再分散成多张卡）；
-    · Environment：运行环境；
-    · Feature overview：Feature → Scenario 下钻；
-    · All scenarios：可筛选/排序的明细表。
+  信息架构（2026-11-29 二次重设计）：
+    · 页面级 tab：Overview / Rerun（Rerun 单独一页，不再嵌在 Statistics 卡里）；
+    · Overview：顶部 KPI 一眼结论 + Statistics 卡（Environment 横带 + 构成 / 结果 / 耗时 / 执行耗时）
+      + Feature overview（Feature → Scenario 下钻）；
+    · Rerun：横向柱总览卡（一轮一行，行内带通过率 / 耗时 / 起止时刻）+ R2…Rn 轮次 tab
+      + 轮内 KPI 卡与 Feature overview 表（与 Overview 同一套 .kpis/.card/.tbl 构件），
+      模板见 rerun.ftl。
+    · 无重跑时不出 tab 栏，Overview 直接铺开。
 
   数据模型（见 AggregateBuilder.indexModel）：
     count/passCount/failCount/errorCount/pendingCount/skippedCount、
     autoCount/manualCount/autoPct/manualPct/passPct/failPct/errorPct/pendingPct/skippedPct/issuePct、
     mixSegments/resultSegments（环形图分段：key/color/value）、
     durationBuckets（耗时直方图：label/count/pct）、
+    rerunRounds（rerun 轮次明细：round/label/featureCount/caseCount/passCount/failCount/passPct/
+                 fixedCount/stillFailCount/regressedCount/durationText/windowText + features[]，
+                 features[].cases[] 含 history[] attempt 时间线；变化态仅内部统计，页面只写 Passed/Failed）、
+    rerunOverview（跨轮总览 = ReportView.attemptBuckets：含首跑 R1、起止时刻、通过率/失败率，
+                 供 Rerun 页横向柱使用）、
     env（运行环境行 k/v，空值渲染为 —）、browsers（可为空）、
-    groups（feature 分组，含 scenarioCount/autoCount/manualCount/passCount/
+    groups（feature 分组：featureKey=storyName 稳定键、feature=含 .feature 的展示名，
+            含 scenarioCount/autoCount/manualCount/passCount/
             failCount/errorCount/pendingCount/issueCount/passRate/link 与 scenarios）、
     totalDurationText、tags、projectName、reportVersion。
 -->
 <#import "macros.ftl" as m/>
+<#import "rerun.ftl" as rerun/>
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -43,7 +52,11 @@
   <div class="topbar-side is-right">
     <div class="topbar-stack">
       <span class="topbar-ver">Generated at ${run.generatedAt?html}</span>
-      <span class="topbar-ver">Started ${run.startedAt?html} · Ended ${run.endedAt?html}</span>
+      <#-- Started 取「首次开始」（rerun 后仍是首轮）。轮次信息不再放顶栏（占空间），
+           改由下方 Statistics 卡的 Rerun tab 承载（2026-11-20 起不再占顶栏，2026-11-28 收进独立 tab）。
+           Started / Ended 分两行：单行时间过长会挤压右侧顶栏（2026-11-28 用户要求）。 -->
+      <span class="topbar-ver">Started ${run.startedAt?html}</span>
+      <span class="topbar-ver">Ended ${run.endedAt?html}</span>
       <#-- CI / 构建链接：仅 Jenkins / GitLab CI 运行（存在 BUILD_URL 或 JOB_NAME+BUILD_NUMBER）时渲染。
            企业级状态条风格 pill；有构建 URL 才包 <a>（target=_blank + rel=noopener 防反向标签页劫持）。 -->
       <#if ci?? && ci.present>
@@ -60,115 +73,32 @@
 
 <div class="wrap">
 
-  <!-- KPI -->
-  <div class="kpis">
-    <#-- Features 卡（2026-10-22 用户要求"feature 的统计增加到顶部卡片"）：
-         feature 级统计（Features 数）并入 KPI 行，Feature overview 下不再重复放统计卡。 -->
-    <div class="kpi" style="--c:var(--primary)">
-      <div class="label">Features</div><div class="num">${groups?size}</div>
-      <div class="pct">executed in this run</div>
+<#-- 页面级 Tab（2026-11-29 二次重设计，用户口径）：Rerun 单独一页，与 Overview 同级；
+     不再嵌在 Statistics 卡里做第二个 tab，页面上也不会出现"tab 里套一排一样的 tab"。
+     无重跑时不出 tab 栏，Overview 直接铺开（不留只有一个 tab 的空壳）。 -->
+<div class="page-tabs" data-tab-group>
+  <#if rerunRounds?has_content>
+    <div class="tab-bar" role="tablist" aria-label="Report sections">
+      <button type="button" class="tab-btn is-active" role="tab" data-tab="stats" aria-selected="true">Overview</button>
+      <button type="button" class="tab-btn" role="tab" data-tab="rerun" aria-selected="false">Rerun<span class="tab-count">${rerunCount}</span></button>
     </div>
-    <div class="kpi" style="--c:var(--primary)">
-      <div class="label">Scenarios</div><div class="num">${count}</div>
-      <div class="pct">across ${groups?size} features</div>
-    </div>
-    <div class="kpi" style="--c:var(--primary)">
-      <div class="label">Automated</div><div class="num">${autoCount}</div>
-      <div class="pct">${autoPct}%</div>
-    </div>
-    <div class="kpi" style="--c:var(--manual)">
-      <div class="label">Manual</div><div class="num" style="color:var(--manual)">${manualCount}</div>
-      <div class="pct">${manualPct}%</div>
-    </div>
-    <div class="kpi" style="--c:var(--success)">
-      <div class="label">Pass rate</div><div class="num" style="color:var(--success)">${passPct}%</div>
-      <div class="pct">${passCount} / ${count}</div>
-    </div>
-    <div class="kpi" style="--c:var(--failure)">
-      <div class="label">Failed / Error</div><div class="num" style="color:var(--failure)">${failCount + errorCount}</div>
-      <div class="pct">${failCount} failed · ${errorCount} error</div>
-    </div>
-  </div>
+  </#if>
 
-  <!-- 统计信息：构成 / 结果 / 耗时，合并为一个模块 -->
+  <div class="tab-pane is-active" data-tab="stats">
+
+  <!-- KPI：与 rerun 每轮共用同一宏，避免两处口径漂移。 -->
+  <@m.kpiCards .data_model "in this run"/>
+
+  <!-- 统计信息：Environment 横带 + 构成 / 结果 / 耗时 / 执行耗时 -->
   <div class="card">
-    <h3><span class="icon"></span>Statistics<span class="aside">composition · results · execution time</span></h3>
-    <div class="stats-grid">
-      <div class="stat-block">
-        <div class="stat-title">Automated vs Manual</div>
-        <#-- 与右侧 Result distribution 用同一套排版（dist-list 行 + stack-bar 进度条），
-             两块才能行对齐、都有进度条（2026-10-22 用户要求）。 -->
-        <div class="donut-box">
-          <@m.donut mixSegments count "${autoPct}%" "automated"/>
-          <ul class="dist-list">
-            <li><span class="dot" style="background:#3b82f6"></span>Automated<span class="n">${autoCount}</span><span class="pct2">${autoPct}%</span></li>
-            <li><span class="dot" style="background:#0d9488"></span>Manual<span class="n">${manualCount}</span><span class="pct2">${manualPct}%</span></li>
-          </ul>
-        </div>
-        <div class="stack-bar">
-          <#if count gt 0>
-            <i style="width:${autoPct}%;background:#3b82f6"></i>
-            <i style="width:${manualPct}%;background:#0d9488"></i>
-          </#if>
-        </div>
-      </div>
-      <div class="stat-block">
-        <div class="stat-title">Result distribution</div>
-        <div class="donut-box">
-          <@m.donut resultSegments count "${passPct}%" "pass rate"/>
-          <ul class="dist-list">
-            <li><span class="dot" style="background:#16a34a"></span>Passed<span class="n">${passCount}</span><span class="pct2">${passPct}%</span></li>
-            <li><span class="dot" style="background:#dc2626"></span>Failed<span class="n">${failCount}</span><span class="pct2">${failPct}%</span></li>
-            <li><span class="dot" style="background:#ea580c"></span>Error<span class="n">${errorCount}</span><span class="pct2">${errorPct}%</span></li>
-            <li><span class="dot" style="background:#d97706"></span>Pending<span class="n">${pendingCount}</span><span class="pct2">${pendingPct}%</span></li>
-            <li><span class="dot" style="background:#94a3b8"></span>Skipped<span class="n">${skippedCount}</span><span class="pct2">${skippedPct}%</span></li>
-          </ul>
-        </div>
-        <div class="stack-bar">
-          <#if count gt 0>
-            <i style="width:${passPct}%;background:#16a34a"></i>
-            <i style="width:${failPct}%;background:#dc2626"></i>
-            <i style="width:${errorPct}%;background:#ea580c"></i>
-            <i style="width:${pendingPct}%;background:#d97706"></i>
-            <i style="width:${skippedPct}%;background:#94a3b8"></i>
-          </#if>
-        </div>
-      </div>
-      <div class="stat-block">
-        <div class="stat-title">Duration distribution</div>
-        <@m.histogram durationBuckets count/>
-      </div>
-    </div>
-    <#-- Environment 全宽横带（2026-10-22 二次调整 + 三次：Browsers 并入同行）。
-         每项 label 上 / value 下（与 timing-row 同风格），项间细分割线；
-         宽度 1280 → 1440（同轮用户要求“页面宽度再增大一些”），feature 名很长时更从容。 -->
-    <div class="env-band">
-      <div class="env-items">
-        <#list env as e>
-          <div class="env-item">
-            <span class="k">${e.k?html}</span>
-            <span class="v"><#if e.v??>${e.v?html}<#else>—</#if></span>
-          </div>
-        </#list>
-        <#-- Browsers 与环境项同行（2026-10-22 用户要求“browser 和 OS 同行”）：
-             单浏览器时色条无信息量，只展示名称/版本；多浏览器才显示按占比的细分段条。 -->
-        <#if browsers?has_content>
-          <div class="env-item env-item-browsers">
-            <span class="k">Browsers</span>
-            <span class="v">
-              <#list browsers as b>${b.name?html}<#if b.version?has_content> ${b.version?html}</#if><#if b?has_next> · </#if></#list>
-            </span>
-            <#if (browsers?size > 1)>
-              <div class="browser-bar">
-                <#list browsers as b><i style="width:${100 / browsers?size}%;background:#3b82f6"></i></#list>
-              </div>
-            </#if>
-          </div>
-        </#if>
-      </div>
-    </div>
-    <#-- 执行耗时汇总（Total / Clock / Average / Max / Min）：2026-10-22 用户反馈 index 缺这块 -->
-    <@m.timingSummary timings/>
+    <#-- 2026-11-28 用户反馈：标题右上的 "composition · results · execution time" 与下方三块
+         （Result distribution / Duration distribution / Execution timing）重复，且卡片首行是环境信息，
+         旁注挂在整卡标题上会误导；已删除。 -->
+    <h3><span class="icon"></span>Statistics</h3>
+    <#-- 2026-11-22：Environment 移到 Statistics 卡第一行（图表之前），环境信息一眼可见。 -->
+    <@m.envBand env browsers/>
+    <#-- 2026-11-29：Rerun 已提升为页面级 tab，这里只剩运行级统计，不再有内层 tab。 -->
+    <@m.statsBlocks .data_model/>
   </div>
 
   <!-- Feature 总览 -->
@@ -179,138 +109,22 @@
          且筛选全部下沉到表头列内（与 per-feature 页同一套视觉），末尾提供 Reset。 -->
     <h3><span class="icon"></span>Feature overview<span class="aside">Feature → Scenario · click to open</span></h3>
 
-    <table class="tbl">
-      <thead>
-        <tr>
-          <th>Feature</th><th class="num-cell">Scenarios</th><th>Automated / Manual</th>
-          <th class="num-cell">Passed</th><th class="num-cell">Issues</th><th>Pass rate</th>
-          <th class="num-cell" style="width:130px"></th>
-        </tr>
-        <tr class="filter-row">
-          <th>
-            <select id="fo-name" aria-label="Filter by feature">
-              <option value="all">All features</option>
-              <#list groups as g><option value="${g.feature?html}">${g.feature?html}</option></#list>
-            </select>
-          </th>
-          <th></th>
-          <th>
-            <select id="fo-type" aria-label="Filter by type">
-              <option value="all">All types</option>
-              <option value="manual">Has manual</option>
-              <option value="auto">Fully automated</option>
-            </select>
-          </th>
-          <th></th>
-          <th>
-            <select id="fo-issues" aria-label="Filter by issues">
-              <option value="all">Any issues</option>
-              <option value="has">With issues</option>
-              <option value="none">All passed</option>
-            </select>
-          </th>
-          <th>
-            <select id="fo-rate" aria-label="Filter by pass rate">
-              <option value="all">Any rate</option>
-              <option value="lt100">&lt; 100%</option>
-              <option value="lt50">&lt; 50%</option>
-              <option value="full">100%</option>
-            </select>
-          </th>
-          <th>
-            <div class="flt-actions">
-              <span class="sub flt-count" id="fo-shown"></span>
-              <button type="button" class="flt-reset" id="fo-reset">Reset</button>
-            </div>
-          </th>
-        </tr>
-      </thead>
-      <tbody id="fo-body">
-      <#list groups as g>
-        <tr class="fo-row clickable" data-name="${g.feature?html}" data-issues="${g.issueCount}"
-            data-manual="${g.manualCount}" data-auto="${g.autoCount}" data-rate="${g.passRate}">
-          <#-- 用真实锚点承载整行跳转：Jenkins 对归档 HTML 的 CSP/sandbox 会拦掉内联 onclick，
-               点击整行会毫无反应（2026-10-23 用户反馈）。锚点不依赖 JS、可键盘聚焦。 -->
-          <td class="link-cell"><a class="row-link" href="${g.link}"><span class="link">${g.feature?html}</span><span class="link-arrow">→</span></a></td>
-          <td class="num-cell">${g.scenarioCount}</td>
-          <td><span class="badge b-auto">${g.autoCount} automated</span> <span class="badge b-manual">${g.manualCount} manual</span></td>
-          <td class="num-cell">${g.passCount}</td>
-          <td class="num-cell">
-            <#if g.issueCount gt 0>
-              <#if g.failCount gt 0><span style="color:var(--failure)">${g.failCount} failed</span>
-              <#elseif g.errorCount gt 0><span style="color:var(--error)">${g.errorCount} error</span>
-              <#else><span style="color:var(--pending)">${g.pendingCount} pending</span></#if>
-            <#else>0</#if>
-          </td>
-          <td>
-            <div class="bar-mini">
-              <i style="width:${g.passRate}%;background:var(--success)"></i><i style="width:${100 - g.passRate}%;background:var(--failure)"></i>
-            </div>${g.passRate}%
-          </td>
-          <td><a class="btn sm" href="${g.link}">Open →</a></td>
-        </tr>
-      </#list>
-      </tbody>
-    </table>
+    <@m.featureOverview groups ""/>
   </div>
+
+  </div><#-- /Overview pane -->
+
+  <#if rerunRounds?has_content>
+    <div class="tab-pane" data-tab="rerun">
+      <@rerun.panel rerunRounds rerunOverview rerunAxisTicks "all" attemptRounds rerunCount/>
+    </div>
+  </#if>
+</div>
 
   <footer>Test report · reportVersion ${reportVersion} · offline capable (no server required)</footer>
 </div>
 
-<script>
-/* Feature overview 表头筛选（2026-10-22）：Feature（下拉选具体 feature）/ 类型 / 问题 / 通过率 + Reset。
-   移除 All scenarios 明细表后，这里是定位 feature 的唯一入口；纯前端过滤、无依赖。 */
-(function () {
-    var body = document.getElementById('fo-body');
-    if (!body) { return; }
-    var nameEl = document.getElementById('fo-name');
-    var typeEl = document.getElementById('fo-type');
-    var issuesEl = document.getElementById('fo-issues');
-    var rateEl = document.getElementById('fo-rate');
-    var resetEl = document.getElementById('fo-reset');
-    var shownEl = document.getElementById('fo-shown');
-    var rows = [].slice.call(body.querySelectorAll('tr.fo-row'));
-    var selects = [nameEl, typeEl, issuesEl, rateEl];
-
-    function apply() {
-        var fv = nameEl ? nameEl.value : 'all';
-        var tv = typeEl ? typeEl.value : 'all';
-        var iv = issuesEl ? issuesEl.value : 'all';
-        var rv = rateEl ? rateEl.value : 'all';
-        var shown = 0;
-        rows.forEach(function (tr) {
-            var ok = true;
-            if (fv !== 'all' && tr.getAttribute('data-name') !== fv) { ok = false; }
-            var issues = Number(tr.getAttribute('data-issues') || 0);
-            if (iv === 'has' && issues <= 0) { ok = false; }
-            if (iv === 'none' && issues > 0) { ok = false; }
-            var manual = Number(tr.getAttribute('data-manual') || 0);
-            var auto = Number(tr.getAttribute('data-auto') || 0);
-            if (tv === 'manual' && manual <= 0) { ok = false; }
-            if (tv === 'auto' && !(manual === 0 && auto > 0)) { ok = false; }
-            var rate = Number(tr.getAttribute('data-rate') || 0);
-            if (rv === 'lt100' && rate >= 100) { ok = false; }
-            if (rv === 'lt50' && rate >= 50) { ok = false; }
-            if (rv === 'full' && rate < 100) { ok = false; }
-            tr.style.display = ok ? '' : 'none';
-            if (ok) { shown++; }
-        });
-        if (shownEl) { shownEl.textContent = shown + ' / ' + rows.length; }
-        if (resetEl) { resetEl.disabled = fv === 'all' && tv === 'all' && iv === 'all' && rv === 'all'; }
-    }
-
-    selects.forEach(function (el) {
-        if (!el) { return; }
-        el.addEventListener('change', apply);
-    });
-    if (resetEl) {
-        resetEl.addEventListener('click', function () {
-            selects.forEach(function (el) { if (el) { el.value = 'all'; } });
-            apply();
-        });
-    }
-    apply();
-})();
-</script>
+<@m.featureOverviewScript/>
+<@m.tabScript/>
 </body>
 </html>

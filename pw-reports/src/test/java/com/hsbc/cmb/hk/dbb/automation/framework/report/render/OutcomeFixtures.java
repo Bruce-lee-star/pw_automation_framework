@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.FailureCause;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
@@ -25,12 +26,33 @@ final class OutcomeFixtures {
         TestOutcome o = new TestOutcome();
         o.setOutcomeId("login-12-user-logs-in-with-valid-credentials");
         o.setName("User logs in with valid credentials");
-        o.setUserStory(new UserStory("Authentication", "Authentication", "features/login.feature"));
+        //  storyName 是稳定键；displayName 是含后缀的展示名（与 RecordingSession 口径一致）。
+        o.setUserStory(new UserStory("Authentication", "Authentication.feature", "features/login.feature"));
         o.setTags(List.of("smoke", "login"));
         o.setResult(TestResult.FAILURE);
         o.setStartTime("2026-10-15T10:15:30.123+08:00");
         o.setEndTime("2026-10-15T10:15:31.456+08:00");
         o.setDuration(1333);
+        //  每轮历史（additive 字段，供 schema 门禁覆盖 JSON 序列化）：本 fixture 未重跑，仅 1 条 FAILURE。
+        AttemptRecord attempt = new AttemptRecord();
+        attempt.setAttempt(1);
+        attempt.setResult(TestResult.FAILURE.name());
+        attempt.setStartTime(o.getStartTime());
+        attempt.setEndTime(o.getEndTime());
+        attempt.setDuration(o.getDuration());
+        //  轮次快照（additive）：覆盖 attemptHistory[].outcome.* 的 schema 路径。
+        //  snapshot 自带空 attemptHistory，避免 JSON 递归。
+        TestOutcome snapshot = new TestOutcome();
+        snapshot.setOutcomeId(o.getOutcomeId());
+        snapshot.setName(o.getName());
+        snapshot.setUserStory(o.getUserStory());
+        snapshot.setResult(TestResult.FAILURE);
+        snapshot.setStartTime(o.getStartTime());
+        snapshot.setEndTime(o.getEndTime());
+        snapshot.setDuration(o.getDuration());
+        snapshot.setTestSteps(List.of(step("s-r1", "round one step", TestResult.FAILURE, 1333)));
+        attempt.setOutcome(snapshot);
+        o.setAttemptHistory(List.of(attempt));
 
         // 根 1：成功步骤，带截图 + 两个子步骤（其中一个带证据）
         TestStep open = step("s1", "open the login page", TestResult.SUCCESS, 210);
@@ -44,7 +66,7 @@ final class OutcomeFixtures {
         TestStep signIn = step("s4", "click sign in", TestResult.FAILURE, 1020);
         signIn.setScreenshot("step-002.png");
         signIn.setException(new FailureCause("expected status 200 but was 401", "FAILURE"));
-        signIn.getEvidence().add("POST /api/session?token=*** -> 401");
+        signIn.getEvidence().add("POST /api/session?token=***** -> 401");
         //  主动请求（REST，管道分隔多行块 → 渲染成 api-card 结构化卡片）→ 进 API Request 面板
         signIn.getApiOperations().add("REST|POST|https://api.example.com/api/session|401|86 ms\n"
                 + "REQH|Request headers|Content-Type=application/json; Accept=application/json\n"
@@ -71,6 +93,8 @@ final class OutcomeFixtures {
         o.setTraceStartTime("10:15:30.100");
         o.setTraceEndTime("10:16:00.291");
         o.setTraceDurationMs(30191);
+        // 失败页源码快照（"Page source" Tab 的 iframe 数据源）
+        o.setPageSourcePath("login-12-x/page-source.html");
         o.setTestFailureCause(new FailureCause("expected status 200 but was 401", "FAILURE"));
         o.setTestFailureClassname("java.lang.AssertionError");
         o.setTestFailureMessage("expected status 200 but was 401");

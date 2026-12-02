@@ -33,6 +33,29 @@ public final class AxeCoreListener implements FrameworkLifecycleListener {
 
     private static final Logger logger = LoggerFactory.getLogger(AxeCoreListener.class);
 
+    //  AxeScan 未启用时本类不输出任何日志（含错误），避免污染测试控制台。
+    private static boolean axeLogEnabled() {
+        return FrameworkConfigManager.getBoolean(WebFrameworkConfig.AXE_SCAN_ENABLED);
+    }
+
+    private static void info(String format, Object... args) {
+        if (axeLogEnabled()) {
+            logger.info(format, args);
+        }
+    }
+
+    private static void debug(String format, Object... args) {
+        if (axeLogEnabled()) {
+            logger.debug(format, args);
+        }
+    }
+
+    private static void error(String format, Object... args) {
+        if (axeLogEnabled()) {
+            logger.error(format, args);
+        }
+    }
+
     //  T3-1 收拢：由 static ThreadLocal 迁入 TestContext；原 withInitial(() -> false) 的默认 false
     // 语义由布尔 helper（Boolean.TRUE.equals）等价保证，避免未设值时 null 自动拆箱 NPE。
     //  A-08（doc 22）：AXE_ENABLED 是【进程级】标志（全局配置 WebFrameworkConfig.AXE_SCAN_ENABLED +
@@ -83,10 +106,10 @@ public final class AxeCoreListener implements FrameworkLifecycleListener {
                     }
 
                     AxeCoreScanner.initialize(config);
-                    logger.info("AxeCoreListener initialized with project: {}, tags: {}", projectName, tags);
+                    info("AxeCoreListener initialized with project: {}, tags: {}", projectName, tags);
                 }
             } catch (Exception e) {
-                logger.error("Failed to initialize AxeCoreListener: {}", e.getMessage(), e);
+                error("Failed to initialize AxeCoreListener: {}", e.getMessage(), e);
                 axeEnabled = false;
             }
         }
@@ -99,14 +122,13 @@ public final class AxeCoreListener implements FrameworkLifecycleListener {
         initializeIfNeeded();
 
         if (!isAxeEnabled()) {
-            logger.debug("Axe-core scanning is disabled");
             return null;
         }
 
         try {
             return AxeCoreScanner.scanPage(pageName);
         } catch (Exception e) {
-            logger.error("Error during axe-core scan: {}", e.getMessage());
+            error("Error during axe-core scan: {}", e.getMessage());
         }
         return null;
     }
@@ -118,14 +140,13 @@ public final class AxeCoreListener implements FrameworkLifecycleListener {
         initializeIfNeeded();
 
         if (!isAxeEnabled()) {
-            logger.debug("Axe-core scanning is disabled");
             return null;
         }
 
         try {
             return AxeCoreScanner.scanPage(pageName, contextSelector);
         } catch (Exception e) {
-            logger.error("Error during axe-core scan: {}", e.getMessage());
+            error("Error during axe-core scan: {}", e.getMessage());
         }
         return null;
     }
@@ -136,7 +157,7 @@ public final class AxeCoreListener implements FrameworkLifecycleListener {
     public static void generateFinalReport() {
         // Prevent duplicate report generation
         if (isReportGenerated()) {
-            logger.debug("Report already generated, skipping");
+            debug("Report already generated, skipping");
             return;
         }
 
@@ -145,7 +166,7 @@ public final class AxeCoreListener implements FrameworkLifecycleListener {
                 AxeCoreScanner.generateReport();
                 TestContextHolder.get().set(REPORT_GENERATED_KEY,true);
             } catch (Exception e) {
-                logger.error("Failed to generate axe-core report: {}", e.getMessage(), e);
+                error("Failed to generate axe-core report: {}", e.getMessage(), e);
             }
         }
     }
@@ -159,7 +180,7 @@ public final class AxeCoreListener implements FrameworkLifecycleListener {
                 AxeCoreScanner.cleanup();
             }
         } catch (Exception e) {
-            logger.error("Error during AxeCoreScanner cleanup: {}", e.getMessage(), e);
+            error("Error during AxeCoreScanner cleanup: {}", e.getMessage(), e);
         } finally {
             // Always clean up ThreadLocals to prevent memory leaks
             axeEnabled = null;  // A-08：进程级复位

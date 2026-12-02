@@ -50,8 +50,11 @@ public class BrowserCleanupImplRunBoundedTest {
         long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
 
         assertFalse("超限必须返回 false（= 放弃等待），否则继续阻塞就还会越过 surefire 宽限", completed);
-        assertTrue("必须在上限附近返回（实测 " + elapsedMs + "ms，上限 300ms）", elapsedMs < 3_000);
-        assertEquals("放弃必须记账 —— 否则『关闭没做完』仍是零信号", before + 1, ShutdownCoordinator.getFailureCount());
+        //  只验证「不会永久阻塞」：Thread.join(limitMs) 在高负载 / STW 下会明显超调（曾实测 7543ms），
+        //  把返回时刻当成行为契约会让本用例随机失败。300ms 上限的语义由 completed=false + 失败计数锁定，
+        //  这里只留一个足够宽的防挂死网（50 倍余量），绝不因调度抖动判红。
+        assertTrue("放弃等待必须在有限时间内返回（实测 " + elapsedMs + "ms）", elapsedMs < 15_000);
+        assertEquals("放弃必须记账 -- 否则『关闭没做完』仍是零信号", before + 1, ShutdownCoordinator.getFailureCount());
     }
 
     @Test
@@ -78,7 +81,7 @@ public class BrowserCleanupImplRunBoundedTest {
                 }, 2_000);
 
         assertTrue("线程已结束即视为完成；异常由看门狗内兜住并 warn（与原先 cleanupAll 的 catch 同语义）", completed);
-        assertEquals("异常本身不由看门狗记账 —— 避免与既有 warn 语义双重记账", before, ShutdownCoordinator.getFailureCount());
+        assertEquals("异常本身不由看门狗记账 -- 避免与既有 warn 语义双重记账", before, ShutdownCoordinator.getFailureCount());
     }
 
     @Test
@@ -86,7 +89,7 @@ public class BrowserCleanupImplRunBoundedTest {
     public void internalBudgetWindowIsHonoured() {
         assertTrue("刚起步必须在预算内，否则会把「正常关闭」误判为超预算而跳过", BrowserCleanupImpl.hasBudgetLeft(System.nanoTime(), 5_000));
 
-        assertFalse("已超预算必须判 false —— 否则慢关闭会吃光预算、连带跳过后续收尾步骤", BrowserCleanupImpl.hasBudgetLeft(System.nanoTime() - TimeUnit.SECONDS.toNanos(10), 5_000));
+        assertFalse("已超预算必须判 false -- 否则慢关闭会吃光预算、连带跳过后续收尾步骤", BrowserCleanupImpl.hasBudgetLeft(System.nanoTime() - TimeUnit.SECONDS.toNanos(10), 5_000));
     }
 
     private static void awaitQuietly(CountDownLatch latch) {

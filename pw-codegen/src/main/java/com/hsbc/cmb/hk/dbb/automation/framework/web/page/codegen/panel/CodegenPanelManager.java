@@ -1,6 +1,8 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.panel;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.context.LanguageState;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.ShutdownCoordinator;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.quiet.CodegenQuiet;
 import com.microsoft.playwright.BrowserContext;
@@ -28,6 +30,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
@@ -89,6 +92,8 @@ public final class CodegenPanelManager {
     private static final int PUSH_FAIL_LIMIT = 5;
 
     private final Object lifecycleLock = new Object();
+    /** 会话绑定锁：open/release 必须原子替换 activeHandle，不能依赖调用方“天然串行”。 */
+    private final Object sessionLock = new Object();
     private volatile State state = State.IDLE;
     private volatile CompletableFuture<PanelProcess> launchFuture;
     /** launch 代数：每次发起 launch 递增；在途 launch 完成时对比代数，过期则自我作废（防 watchdog 竞态）。 */
@@ -96,17 +101,21 @@ public final class CodegenPanelManager {
     private volatile PanelProcess process;
     /** 当前活跃会话句柄（单例串行：同时至多一个）。 */
     private volatile CodegenPanelHandle activeHandle;
-    /** 最后一次会话活跃时间（watchdog idle 判据；{@code System.nanoTime()}）。 */
-    private volatile long lastActiveNanos = System.nanoTime();
+    /** 最后一次会话活跃时间（watchdog idle 判据；{@code FrameworkClock.nanoTime()}）。 */
+    private volatile long lastActiveNanos = FrameworkClock.nanoTime();
     private volatile CodegenPanelConfig config = CodegenPanelConfig.fromSystem();
     private final AtomicInteger pushConsecutiveFailures = new AtomicInteger();
 
     /** launch 专用单线程（daemon）：保证一次只跑一个 launch，且不占用调用方线程。 */
-    private static final ExecutorService LAUNCH_EXECUTOR = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "codegen-panel-launch");
-        t.setDaemon(true);
-        return t;
-    });
+    private static final ExecutorService LAUNCH_EXECUTOR = java.util.concurrent.Executors.newSingleThreadExecutor(
+            FrameworkThreads.factory("codegen-panel-launch", FrameworkThreads.Role.LATENCY_CRITICAL));
+
+    /**
+     * R5-10：Playwright 消息派发线程上触发的录制动作不得同步 {@code page.evaluate}。
+     * 单独用一条单线程推送执行器承接，顺序仍由面板侧 PUSH_LOCK 串行化，且不会阻塞事件派发。
+     */
+    private static final ExecutorService PUSH_EXECUTOR = java.util.concurrent.Executors.newSingleThreadExecutor(
+            FrameworkThreads.factory("codegen-panel-push", FrameworkThreads.Role.LATENCY_CRITICAL));
 
     /** watchdog（2.5）：idle 超时回收；0 = 常驻时不启动。惰性创建（首次 open 时）。 */
     private volatile ScheduledExecutorService watchdog;
@@ -138,23 +147,41 @@ public final class CodegenPanelManager {
      * @param nlsLang    命令线程 NLS 语言（ThreadLocal 传递，null 可）
      */
     public CodegenPanelHandle open(Path panelHtml, Consumer<List<Object>> onCommand, String nlsLang) {
+        synchronized (sessionLock) {
+            if (activeHandle != null) {
+                throw new IllegalStateException("codegen panel session already bound - release previous handle before open()");
+            }
+            return openInternal(panelHtml, onCommand, nlsLang);
+        }
+    }
+
+    private CodegenPanelHandle openInternal(Path panelHtml, Consumer<List<Object>> onCommand, String nlsLang) {
         // 每次会话刷新配置（idle timeout 等 -D 可即时生效）；panelResourceDir 由固定导出的 html 推导。
         CodegenPanelConfig cfg = CodegenPanelConfig.fromSystem();
+        //  codegen 的 pick/注入全部依赖 CDP，Firefox/WebKit 无 CDP 支持：明确拒绝并指引改用 chrome，
+        //  不静默回退 Chromium（避免用户以为录的是 firefox/webkit 的页面）。
+        if (!CodegenPanelConfig.isChromiumFamily(cfg.browserType())) {
+            throw new IllegalStateException("Codegen panel requires CDP and only supports Chromium-based "
+                    + "browsers (chromium/chrome/edge); current playwright.browser.type=" + cfg.browserType()
+                    + ". Please switch to chrome, e.g. playwright.browser.channel=chrome "
+                    + "or playwright.browser.type=chromium.");
+        }
         Path panelParent = panelHtml == null ? null : panelHtml.getParent();
         Path serveDir = (panelParent == null) ? null : panelParent.toAbsolutePath().normalize();
         cfg = new CodegenPanelConfig(
                 serveDir, cfg.profileDir(), cfg.idleTimeoutMillis(),
                 cfg.launchTimeoutMs(), cfg.navigateTimeoutMs(), cfg.readyTimeoutMs(),
-                cfg.commandPollIntervalMs(), nlsLang);
+                cfg.commandPollIntervalMs(), nlsLang, cfg.browserChannel(),
+                cfg.browserExecutablePath(), cfg.browserType());
         this.config = cfg;
         // 活跃标记提前（watchdog 竞态防护）：ensureProcess 在途期间不回收新进程。
-        lastActiveNanos = System.nanoTime();
+        lastActiveNanos = FrameworkClock.nanoTime();
 
         PanelProcess p = ensureProcess();
         p.attachCommand(onCommand);
         CodegenPanelHandle handle = new CodegenPanelHandle(this, p.page);
         activeHandle = handle;
-        lastActiveNanos = System.nanoTime();
+        lastActiveNanos = FrameworkClock.nanoTime();
         ensureWatchdog();
         log.info("[codegen][panel] session bound to resident panel process (serveDir={}, profile={})",
                 cfg.panelResourceDir(), cfg.profileDir());
@@ -168,18 +195,20 @@ public final class CodegenPanelManager {
      * （仅 idle watchdog / ShutdownCoordinator）。
      */
     public void release(CodegenPanelHandle handle) {
-        synchronized (lifecycleLock) {
-            if (handle != null) {
-                handle.markReleased();
-                if (activeHandle == handle) {
-                    activeHandle = null;
-                    if (process != null) {
-                        process.attachCommand(null);
+        synchronized (sessionLock) {
+            synchronized (lifecycleLock) {
+                if (handle != null) {
+                    handle.markReleased();
+                    if (activeHandle == handle) {
+                        activeHandle = null;
+                        if (process != null) {
+                            process.attachCommand(null);
+                        }
                     }
                 }
+                // 无论句柄是否匹配，都会话结束 → idle 计时重新起算（常驻期间最后一次活跃时间点）。
+                lastActiveNanos = FrameworkClock.nanoTime();
             }
-            // 无论句柄是否匹配，都会话结束 → idle 计时重新起算（常驻期间最后一次活跃时间点）。
-            lastActiveNanos = System.nanoTime();
         }
         log.info("[codegen][panel] session released; panel process stays resident (state={})", state);
     }
@@ -216,7 +245,7 @@ public final class CodegenPanelManager {
                     if (state == State.READY && process == p) {
                         process = null;
                         state = State.DEGRADED;
-                        log.info("[codegen][panel] resident panel process is dead — DEGRADED, next open will relaunch");
+                        log.info("[codegen][panel] resident panel process is dead - DEGRADED, next open will relaunch");
                     }
                 }
                 continue;
@@ -248,7 +277,8 @@ public final class CodegenPanelManager {
                 }
                 state = State.STARTING;
                 long gen = launchGeneration.incrementAndGet();
-                launchFuture = CompletableFuture.supplyAsync(() -> launchTask(gen), LAUNCH_EXECUTOR);
+                final CodegenPanelConfig launchConfig = this.config;  // 快照：后续 open 改 config 不影响在途 launch
+                launchFuture = CompletableFuture.supplyAsync(() -> launchTask(gen, launchConfig), LAUNCH_EXECUTOR);
             }
             // join 在锁外；join 后回查。
             CompletableFuture<PanelProcess> f = launchFuture;
@@ -276,9 +306,9 @@ public final class CodegenPanelManager {
     }
 
     /** LAUNCH_EXECUTOR 上的启动任务：launch 成功持锁置 READY；失败持锁置 DEGRADED；过期自我作废。 */
-    private PanelProcess launchTask(long gen) {
+    private PanelProcess launchTask(long gen, CodegenPanelConfig launchConfig) {
         try {
-            PanelProcess np = PanelProcess.launch(CodegenPanelManager.this, config);
+            PanelProcess np = PanelProcess.launch(CodegenPanelManager.this, launchConfig);
             synchronized (lifecycleLock) {
                 if (launchGeneration.get() == gen && state == State.STARTING) {
                     process = np;
@@ -340,9 +370,9 @@ public final class CodegenPanelManager {
         if (idleMillis <= 0 || state != State.READY || activeHandle != null) {
             return;
         }
-        long elapsedNanos = System.nanoTime() - lastActiveNanos;
+        long elapsedNanos = FrameworkClock.nanoTime() - lastActiveNanos;
         if (elapsedNanos >= TimeUnit.MILLISECONDS.toNanos(idleMillis)) {
-            log.info("[codegen][panel] no active session for {}ms — idle timeout reached, reclaiming panel process",
+            log.info("[codegen][panel] no active session for {}ms - idle timeout reached, reclaiming panel process",
                     idleMillis);
             shutdownProcess();
         }
@@ -357,11 +387,10 @@ public final class CodegenPanelManager {
         if (wd == null) {
             synchronized (this) {
                 if (watchdog == null) {
-                    wd = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
-                        Thread t = new Thread(r, "codegen-panel-watchdog");
-                        t.setDaemon(true);
-                        return t;
-                    });
+                    wd = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(
+                            //  角色 = 诊断：idle 回收巡检，被饿死只会推迟回收。
+                            FrameworkThreads.factory("codegen-panel-watchdog",
+                                    FrameworkThreads.Role.DIAGNOSTIC));
                     watchdog = wd;
                     wd.scheduleWithFixedDelay(this::idleCheck, 1_000, 1_000, TimeUnit.MILLISECONDS);
                 }
@@ -396,7 +425,7 @@ public final class CodegenPanelManager {
         // 仍存活，若无人回收会泄漏 driver 进程且 JVM 无法干净退出。shutdownProcess() 在
         // process 已为 null 时是 no-op，此处是唯一回收点。offload 到 LAUNCH_EXECUTOR，
         // 避免在本 Playwright 事件派发线程上同步发 close 协议引发潜在死锁（closeNow 各段已吞异常）。
-        log.info("[codegen][panel] panel window closed by OS — reclaiming driver/server resources");
+        log.info("[codegen][panel] panel window closed by OS - reclaiming driver/server resources");
         LAUNCH_EXECUTOR.submit(p::closeNow);
         if (cb != null) {
             try {
@@ -435,6 +464,12 @@ public final class CodegenPanelManager {
                 log.warn("[codegen][panel] push to panel failed ({}): {}", expr, e.getMessage());
             }
         }
+    }
+
+    /** 派发线程安全版：把 evaluate 推迟到专用单线程；已释放的句柄直接丢弃。 */
+    void pushSafelyAsync(CodegenPanelHandle h, String expr, Object arg) {
+        if (h.isReleased()) return;
+        PUSH_EXECUTOR.execute(() -> pushSafely(h, expr, arg));
     }
 
     /**
@@ -482,6 +517,8 @@ public final class CodegenPanelManager {
         final Path serveDir;
         final ScheduledExecutorService cmdScheduler;
         private volatile Consumer<List<Object>> activeCommand;
+        /** R5-19：命令入队时由面板 JS 主动唤醒，合并同一批唤醒，避免高频 evaluate。 */
+        private final AtomicBoolean wakeScheduled = new AtomicBoolean(false);
 
         private PanelProcess(CodegenPanelManager owner, Playwright pw, BrowserContext ctx, Page page,
                              HttpServer server, Path serveDir, ScheduledExecutorService cmdScheduler) {
@@ -513,55 +550,97 @@ public final class CodegenPanelManager {
          * —— 全链路回归第 1 项「启动耗时」的观测依据）。
          */
         static PanelProcess launch(CodegenPanelManager owner, CodegenPanelConfig cfg) {
-            long tStart = System.currentTimeMillis();
+            long tStart = FrameworkClock.currentTimeMillis();
             Path serveDir = cfg.panelResourceDir();
             if (serveDir == null) {
                 throw new IllegalStateException("panel resource dir is not set (PanelResource must resolve panel.html first)");
             }
-            HttpServer server = startPanelServer(serveDir);
-            String panelUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/panel.html";
-            long tServer = System.currentTimeMillis();
-            // 命令轮询调度器（单线程）：命令处理必须脱离 Playwright 连接（消息派发）线程——若在派发线程上
-            // 同步调用 panel.evaluate / cdp.send 并阻塞等响应，会收不到响应而死锁（表现即「点 Start 面板冻结」）。
-            // 用固定延迟调度而非自旋 + Thread.sleep：不忙等、可精确取消；单线程天然串行，
-            // 保证 start/stop/group 的先后顺序。NLS 语言是 ThreadLocal，命令线程必须带语言（null 可）。
-            ScheduledExecutorService cmdScheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(() -> {
-                    if (cfg.nlsLang() != null) LanguageState.setLanguage(cfg.nlsLang());
-                    r.run();
-                }, "codegen-panel-cmd");
-                t.setDaemon(true);
-                return t;
-            });
+            HttpServer server = null;
+            ScheduledExecutorService cmdScheduler = null;
+            Playwright pw = null;
+            BrowserContext ctx = null;
+            PanelProcess np = null;
+            try {
+                server = startPanelServer(serveDir);
+                String panelUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/panel.html";
+                long tServer = FrameworkClock.currentTimeMillis();
+                // 命令轮询调度器（单线程）：命令处理必须脱离 Playwright 连接（消息派发）线程——若在派发线程上
+                // 同步调用 panel.evaluate / cdp.send 并阻塞等响应，会收不到响应而死锁（表现即「点 Start 面板冻结」）。
+                // 用固定延迟调度而非自旋 + Thread.sleep：不忙等、可精确取消；单线程天然串行，
+                // 保证 start/stop/group 的先后顺序。NLS 语言是 ThreadLocal，命令线程必须带语言（null 可）。
+                //  线程创建仍走唯一出口；命令线程需要在线程启动时把 NLS 语言落到线程本地，故在体上包一层。
+                java.util.concurrent.ThreadFactory cmdThreads = FrameworkThreads.factory(
+                        "codegen-panel-cmd", FrameworkThreads.Role.LATENCY_CRITICAL);
+                cmdScheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(
+                        r -> cmdThreads.newThread(() -> {
+                            if (cfg.nlsLang() != null) LanguageState.setLanguage(cfg.nlsLang());
+                            r.run();
+                        }));
 
-            Playwright pw = createPanelPlaywright(cfg);
-            long tPlaywright = System.currentTimeMillis();
-            BrowserContext ctx = launchPanelContext(pw, panelUrl, cfg);
-            long tLaunch = System.currentTimeMillis();
-            // --app= 通常会自动打开该 URL 的首页；若只建了空白页（或未建页）则自己建/导航。
-            // 必须按 URL 认页：直接把 pages().get(0) 当面板页，在某些 Chromium 版本上会拿到 about:blank，
-            // 导致面板看得见、按钮全无反应（命令桥落到了空白页）。
-            Page p = resolvePanelPage(ctx, panelUrl, cfg);
-            long tPage = System.currentTimeMillis();
-            PanelProcess np = new PanelProcess(owner, pw, ctx, p, server, serveDir, cmdScheduler);
-            // 命令桥：面板 JS 自己定义 window.__codegenCmd，把命令推入 window.__codegenOutbox 队列；
-            // 这里按固定延迟取走并分发。不再用 exposeBinding —— 它在 --app= 持久上下文窗口里注入不稳定
-            // （命令偶尔根本到不了 Java，表现即「点 Start 毫无反应」徽标停在 ready）。
-            // 会话解绑（activeCommand=null）后轮询继续但不动作：进程常驻，下一会话重新 attach。
-            cmdScheduler.scheduleWithFixedDelay(
-                    np::pollCommandsOnce, 0, cfg.commandPollIntervalMs(), TimeUnit.MILLISECONDS);
-            // 就绪判据是「命令桥可用」（panel.js 顶部定义的 window.__codegenOutbox），而不是 load/DOMContentLoaded
-            // 事件：Monaco 等增强资源从 CDN 注入、公司网不可达时 load 事件会被拖很久，但拾取/录制根本不需要它。
-            waitPanelInteractive(p, cfg);
-            long tReady = System.currentTimeMillis();
-            // 窗口关闭监听：进程级注册一次（会话级回调经 Manager.onPageClosed 派发，避免监听器累积）。
-            p.onClose(closed -> np.ownerCallback().onPageClosed(np));
-            log.info("[codegen][panel] startup timings(ms): server={} playwright={} launch={} page={} ready={} total={} (profile={})",
-                    tServer - tStart, tPlaywright - tServer, tLaunch - tPlaywright,
-                    tPage - tLaunch, tReady - tPage, tReady - tStart, cfg.profileDir());
-            log.info("[codegen][panel] panel window opened (Chrome --app=, served via http://127.0.0.1:{}): {} -> {}",
-                    server.getAddress().getPort(), serveDir.resolve("panel.html"), p.url());
-            return np;
+                pw = createPanelPlaywright(cfg);
+                long tPlaywright = FrameworkClock.currentTimeMillis();
+                ctx = launchPanelContext(pw, panelUrl, cfg);
+                long tLaunch = FrameworkClock.currentTimeMillis();
+                // --app= 通常会自动打开该 URL 的首页；若只建了空白页（或未建页）则自己建/导航。
+                // 必须按 URL 认页：直接把 pages().get(0) 当面板页，在某些 Chromium 版本上会拿到 about:blank，
+                // 导致面板看得见、按钮全无反应（命令桥落到了空白页）。
+                Page p = resolvePanelPage(ctx, panelUrl, cfg);
+                long tPage = FrameworkClock.currentTimeMillis();
+                np = new PanelProcess(owner, pw, ctx, p, server, serveDir, cmdScheduler);
+                PanelProcess ready = np;
+                // 命令桥：面板 JS 把命令推入 window.__codegenOutbox 后调用 __codegenCmdWake 主动唤醒 Java，
+                // 立即取走并分发（R5-19）。exposeBinding 只作为「唤醒提示」，不承载命令数据本身：
+                // 它在 --app= 持久窗口里偶发注入失败时仍有低频兜底轮询，不会回到「点了没反应」。
+                try {
+                    CodegenQuiet.bounded("codegen-expose-binding:panel-wake", () ->
+                            p.exposeBinding("__codegenCmdWake", (source, arg) -> {
+                                ready.scheduleWakePoll();
+                                return null;
+                            }));
+                } catch (Throwable t) {
+                    log.debug("[codegen][panel] wake binding unavailable ({}), fallback polling only: {}",
+                            p.url(), t.getMessage());
+                }
+                // 会话解绑（activeCommand=null）后轮询继续但不动作：进程常驻，下一会话重新 attach。
+                cmdScheduler.scheduleWithFixedDelay(
+                        np::pollCommandsOnce, 0, cfg.commandPollIntervalMs(), TimeUnit.MILLISECONDS);
+                // 就绪判据是「命令桥可用」（panel.js 顶部定义的 window.__codegenOutbox），而不是 load/DOMContentLoaded
+                // 事件：Monaco 等增强资源从 CDN 注入、公司网不可达时 load 事件会被拖很久，但拾取/录制根本不需要它。
+                waitPanelInteractive(p, cfg);
+                long tReady = FrameworkClock.currentTimeMillis();
+                // 窗口关闭监听：进程级注册一次（会话级回调经 Manager.onPageClosed 派发，避免监听器累积）。
+                p.onClose(closed -> ready.ownerCallback().onPageClosed(ready));
+                log.info("[codegen][panel] startup timings(ms): server={} playwright={} launch={} page={} ready={} total={} (profile={})",
+                        tServer - tStart, tPlaywright - tServer, tLaunch - tPlaywright,
+                        tPage - tLaunch, tReady - tPage, tReady - tStart, cfg.profileDir());
+                log.info("[codegen][panel] panel window opened (Chrome --app=, served via http://127.0.0.1:{}): {} -> {}",
+                        server.getAddress().getPort(), serveDir.resolve("panel.html"), p.url());
+                return np;
+            } catch (Throwable t) {
+                // R5-09：launch 中途（resolvePanelPage / waitPanelInteractive 等）失败时，
+                // 已创建的 server / scheduler / Playwright / context 必须全部回收；
+                // 旧实现直接抛给 launchTask（只置 DEGRADED），残留 node 进程与本地监听端口。
+                if (np != null) {
+                    np.closeNow();
+                } else {
+                    closeQuietly(ctx, "ctx");
+                    closeQuietly(pw, "playwright");
+                    if (server != null) server.stop(0);
+                    if (cmdScheduler != null) cmdScheduler.shutdownNow();
+                }
+                if (t instanceof RuntimeException) throw (RuntimeException) t;
+                if (t instanceof Error) throw (Error) t;
+                throw new RuntimeException("panel launch failed", t);
+            }
+        }
+
+        private static void closeQuietly(AutoCloseable c, String what) {
+            if (c == null) return;
+            try {
+                c.close();
+            } catch (Exception ignore) {
+                CodegenQuiet.ignore("CodegenPanelManager#launch-cleanup(" + what + ")", ignore);
+            }
         }
 
         private CodegenPanelManager ownerCallback() {
@@ -569,7 +648,29 @@ public final class CodegenPanelManager {
         }
 
         /**
-         * 取走面板 outbox 中的命令并串行分发（调度器每 {@code commandPollIntervalMs}ms 调一次）。
+         * 面板 JS 通知「有新命令」：只唤醒唯一的 cmdScheduler 线程，不与定时兜底轮询并发消费 outbox。
+         *
+         * <p>唤醒回调仍运行在 Playwright 消息派发线程，绝不在该线程直接 evaluate；
+         * 但真正取命令统一交给 {@code cmdScheduler}（单线程），start/group/endSession 才不会交错。</p>
+         */
+        void scheduleWakePoll() {
+            if (!wakeScheduled.compareAndSet(false, true)) return;
+            try {
+                cmdScheduler.execute(() -> {
+                    try {
+                        pollCommandsOnce();
+                    } finally {
+                        wakeScheduled.set(false);
+                    }
+                });
+            } catch (java.util.concurrent.RejectedExecutionException e) {
+                // 窗口关闭后的迟到 wake：静默降级到既有 1s 轮询，不让异常冒泡到 Playwright 派发线程。
+                wakeScheduled.set(false);
+            }
+        }
+
+        /**
+         * 取走面板 outbox 中的命令并串行分发（调度器每 {@code commandPollIntervalMs}ms 兜底一次）。
          *
          * <p>异常必须被吞掉：{@code scheduleWithFixedDelay} 的任务一旦抛出，后续调度会被静默取消，
          * 命令桥就永久失效了（面板页未就绪、导航中、已关闭都会命中）。会话已解绑（activeCommand==null）
@@ -598,7 +699,8 @@ public final class CodegenPanelManager {
                     }
                 }
             } catch (Throwable ignore) {
-                // 面板页尚未就绪或已关闭：本拍跳过，下一拍继续。
+                // 面板页尚未就绪或已关闭：本拍跳过，下一拍继续；留下诊断避免命令被静默丢弃。
+                log.debug("[codegen][panel] outbox poll skipped on {}: {}", page.url(), ignore.getMessage());
             }
         }
 
@@ -689,6 +791,17 @@ public final class CodegenPanelManager {
                 .setHeadless(false)
                 .setTimeout(cfg.launchTimeoutMs())
                 .setArgs(args);
+        String channel = cfg.browserChannel();
+        if (channel != null && !channel.isBlank()) {
+            //  复用框架主浏览器的 channel（如 chrome/msedge）：直接用系统已安装浏览器，
+            //  避免面板另下 Chromium、与框架浏览器路径/版本不一致。
+            options.setChannel(channel.trim());
+        }
+        String executablePath = cfg.browserExecutablePath();
+        if (executablePath != null && !executablePath.isBlank()) {
+            //  框架显式指定了 chrome/edge 可执行文件路径时，面板同样使用它（优先级高于 channel）。
+            options.setExecutablePath(Path.of(executablePath.trim()));
+        }
         return pw.chromium().launchPersistentContext(profile, options);
     }
 

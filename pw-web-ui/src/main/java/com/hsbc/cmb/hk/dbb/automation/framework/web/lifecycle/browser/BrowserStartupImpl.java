@@ -1,4 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.browser;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightRuntime;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.browser.BrowserStartup;
@@ -200,7 +201,7 @@ public final class BrowserStartupImpl implements BrowserStartup {
             int originalTimeout = timeout;
             timeout = Math.max(timeout, 30000);  // 最小 30s
             if (timeout < 45000)  {timeout = (int)(originalTimeout * 1.5);} 
-            logger.debug("[Browser Init] Firefox detected: auto-adjusting launch timeout {}ms → {}ms", originalTimeout, timeout);
+            logger.debug("[Browser Init] Firefox detected: auto-adjusting launch timeout {}ms -> {}ms", originalTimeout, timeout);
         }
 
         BrowserType.LaunchOptions launchOptions = new BrowserType.LaunchOptions()
@@ -215,7 +216,7 @@ public final class BrowserStartupImpl implements BrowserStartup {
         int maxRetries = resolveStrategy().maxRetries();
         Exception lastException = null;
 
-        long initStart = System.currentTimeMillis();
+        long initStart = FrameworkClock.currentTimeMillis();
         for (int attempt = 1; attempt <= maxRetries; attempt++) {
             try {
                 logger.debug("[Browser Init] Launching browser (attempt {}/{}): type={}, channel={}, headless={}",
@@ -226,7 +227,7 @@ public final class BrowserStartupImpl implements BrowserStartup {
                 PlaywrightRuntime.instance().state.putBrowser(PlaywrightRuntime.instance().browserRegistry.keyFor(configId), browser);
                 recordBrowserForReport(browser, browserType);
 
-                long elapsed = System.currentTimeMillis() - initStart;
+                long elapsed = FrameworkClock.currentTimeMillis() - initStart;
                 logger.debug("[Browser Init] Browser initialized in {}ms: {} for config: {}",
                     elapsed, browserType, configId);
                 return;
@@ -272,6 +273,7 @@ public final class BrowserStartupImpl implements BrowserStartup {
             System.setProperty("pw.report.browsers", merged);
         } catch (Throwable ignored) {
             // 报告环境信息为可观测性增强，缺失不影响执行
+            logger.debug("recordBrowserForReport failed; ignored (non-critical)", ignored);
         }
     }
 
@@ -354,7 +356,7 @@ public final class BrowserStartupImpl implements BrowserStartup {
         String executablePath = PlaywrightManager.config().getBrowserExecutablePath();
         if (executablePath != null && !executablePath.trim().isEmpty()) {
             launchOptions.setExecutablePath(Paths.get(executablePath.trim()));
-            logger.info("Browser executable path: {}", executablePath);  // 保留浏览器路径日志，这很重要
+            logger.info("Browser executable path: {}", executablePath);  // keep this log: browser path is key diagnostic evidence
         }
     }
 

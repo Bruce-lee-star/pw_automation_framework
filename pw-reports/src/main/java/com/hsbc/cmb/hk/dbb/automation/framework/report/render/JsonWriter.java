@@ -39,6 +39,19 @@ public final class JsonWriter {
         return target;
     }
 
+    /**
+     * 写单个重跑轮次的 JSON（{@code <dir>/<outcomeId>/<outcomeId>-r<n>.json}）。
+     *
+     * <p>内容与轮次 HTML 同源（attemptHistory[].outcome 快照），供 CI / 调试直接取某一轮数据。</p>
+     */
+    public static Path writeAttemptOutcome(Path dir, TestOutcome outcome, int attempt) throws IOException {
+        Path caseDir = dir.resolve(outcome.getOutcomeId());
+        Files.createDirectories(caseDir);
+        Path target = caseDir.resolve(outcome.getOutcomeId() + "-r" + attempt + ".json");
+        writeAtomic(target, MAPPER.writeValueAsBytes(outcome));
+        return target;
+    }
+
     /** 写汇总 JSON（Serenity 口径文件名，DR-1）。 */
     public static Path writeSummary(Path dir, List<TestOutcome> outcomes) throws IOException {
         Files.createDirectories(dir);
@@ -59,7 +72,10 @@ public final class JsonWriter {
         m.put("duration", o.getDuration());
         m.put("startTime", o.getStartTime());
         m.put("endTime", o.getEndTime());
+        //  feature 保持 storyName：Serenity 迁移门禁按 feature::name 联结，不能漂移。
         m.put("feature", o.getUserStory() == null ? null : o.getUserStory().getStoryName());
+        //  additive：展示名单独给需要完整文件名的消费方（per-case JSON 的 userStory.displayName 同源）。
+        m.put("featureDisplayName", ReportView.featureDisplayName(o.getUserStory()));
         return m;
     }
 

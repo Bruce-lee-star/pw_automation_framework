@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.element;
 
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.ElementOperationException;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 import com.microsoft.playwright.Frame;
@@ -79,13 +80,13 @@ public class ElementDiagnosticsCollector {
             if (selector == null || selector.isBlank()) {
                 logger.warn("Cannot collect element diagnostics: locator is null and selector is blank");
             } else {
-                logger.debug("[diagnostic] no Locator available for '{}' — native probes need a Locator; "
+                logger.debug("[diagnostic] no Locator available for '{}' - native probes need a Locator; "
                         + "reporting unknown state", selector);
             }
             return info;
         }
 
-        long startedNanos = System.nanoTime();
+        long startedNanos = FrameworkClock.nanoTime();
         int matched = getElementCount();                 // 即时、不等待、不抛
         info.elementCount(matched);
         if (matched <= 0) {
@@ -148,7 +149,7 @@ public class ElementDiagnosticsCollector {
 
     /** 自采集开始至此刻的毫秒数（仅留痕用，不参与判定）。 */
     static long elapsedMs(long startedNanos) {
-        return (System.nanoTime() - startedNanos) / 1_000_000L;
+        return (FrameworkClock.nanoTime() - startedNanos) / 1_000_000L;
     }
 
     /**

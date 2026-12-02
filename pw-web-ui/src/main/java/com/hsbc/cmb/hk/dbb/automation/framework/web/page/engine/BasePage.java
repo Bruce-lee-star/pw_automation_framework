@@ -238,6 +238,26 @@ public abstract class BasePage {
         recorder.waitForDOMContentLoaded(this, timeout);
     }
 
+    /** 等待页面出现可见文本（Playwright getByText + VISIBLE，默认超时沿用元素等待配置）。 */
+    public void waitForTextVisible(String text) {
+        recorder.waitForTextVisible(this, text);
+    }
+
+    /** @param timeoutSec 总超时秒数 */
+    public void waitForTextVisible(String text, int timeoutSec) {
+        recorder.waitForTextVisible(this, text, timeoutSec);
+    }
+
+    /** 等待页面存在文本（含不可见节点，Playwright ATTACHED）。 */
+    public void waitForTextExists(String text) {
+        recorder.waitForTextExists(this, text);
+    }
+
+    /** @param timeoutSec 总超时秒数 */
+    public void waitForTextExists(String text, int timeoutSec) {
+        recorder.waitForTextExists(this, text, timeoutSec);
+    }
+
     public void shouldBeVisible(String selector) {
         recorder.shouldBeVisible(this, selector);
     }
@@ -399,7 +419,8 @@ public abstract class BasePage {
 
     /**
      * 按角色 + 正则可访问名 + 匹配方式 + 标题层级定位。
-     * <p>{@code exact=true} 由框架把正则锚定为整串匹配（{@code ^(?:…)$}）——Playwright 原生对正则
+     * <p>{@code exact=true} 由框架把正则锚定为「可见文本整串匹配」（命中可访问名首部或尾部，
+     * 容忍读屏器补在可见文本前后的隐藏说明）——Playwright 原生对正则
      * 忽略 {@code exact}，故框架显式实现；{@code false} 为 Playwright 原生子串匹配。
      */
     public PageElement elementByRole(AriaRole role, Pattern namePattern, boolean exact, int level) {
@@ -499,6 +520,14 @@ public abstract class BasePage {
 
     public String getTitle() {
         return PageNavigation.getTitle(this);
+    }
+
+    /**
+     * 滚动页面（C04 codegen 产物用）。直接走 Playwright mouse.wheel，不经 recorder——
+     * 回放产物里的滚动不应再被录制一遍。
+     */
+    public void scrollBy(int deltaX, int deltaY) {
+        page.mouse().wheel(deltaX, deltaY);
     }
 
     public void refresh() {

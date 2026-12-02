@@ -16,9 +16,6 @@ import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -51,10 +48,6 @@ public final class EmailReportRenderer {
 
     private static final Logger log = LoggerFactory.getLogger(EmailReportRenderer.class);
 
-    /** 生成时间戳（钉 ROOT，避免不同机器 locale 漂移）。 */
-    private static final DateTimeFormatter STAMP =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss 'UTC'", Locale.ROOT);
-
     private static final Configuration FREEMARKER = new Configuration(Configuration.VERSION_2_3_34);
 
     static {
@@ -62,7 +55,7 @@ public final class EmailReportRenderer {
         FREEMARKER.setDefaultEncoding(StandardCharsets.UTF_8.name());
         FREEMARKER.setLogTemplateExceptions(false);
         FREEMARKER.setLocale(Locale.ROOT);
-    }
+   }
 
     private EmailReportRenderer() {
     }
@@ -100,10 +93,11 @@ public final class EmailReportRenderer {
         List<Map<String, Object>> features = featureRows(outcomes);
         model.put("projectName", AggregateBuilder.projectName());
         model.put("reportVersion", AggregateBuilder.reportVersion(outcomes));
-        model.put("generatedAt", STAMP.format(OffsetDateTime.now(ZoneOffset.UTC)));
-        //  运行窗口（generatedAt / startedAt / endedAt，人读格式）：邮件同样要在顶部给出
-        //  "什么时候生成、测试何时开始/结束"（2026-10-22 用户要求，与三份站点报告同源）。
-        model.put("run", SummaryHtmlRenderer.runWindow(outcomes));
+        //  运行窗口（generatedAt / startedAt / endedAt，人读 + 时区后缀）：邮件与三份站点报告同源同口径。
+        Map<String, Object> run = SummaryHtmlRenderer.runWindow(outcomes);
+        model.put("run", run);
+        //  头部小字沿用同一 generatedAt：原为单独钉 UTC 的 STAMP，与 run 行（报告时区）口径不一致。
+        model.put("generatedAt", run.get("generatedAt"));
         //  env / browsers / coverageFeatures / execTime 已随「Environment 节删除 +
         //  Functional Coverage 节删除」（2026-10-22 用户决定）从模型移除——feature 统计
         //  只保留 featureCount（顶部 Features KPI 卡），不再为已删除的节准备数据。
@@ -116,6 +110,8 @@ public final class EmailReportRenderer {
         model.put("frequentFailures", frequentFailures(outcomes));
         model.put("unstableFeatures", unstableFeatures(outcomes));
         model.put("failureGroups", failureGroups(failureList));
+        //  Full Test Results 的 per-case 链接：邮件页自包含（无 <base href>），需显式绝对化
+        absolutizeLinks(model.get("groups"));
         model.put("links", reportLinks());
         //  CI / 构建信息（邮件页脚构建链接）；无 Jenkins/GitLab 变量时 present=false，不渲染
         model.put("ci", ReportView.ciBuild());
@@ -130,6 +126,7 @@ public final class EmailReportRenderer {
             String key = String.valueOf(r.get("result"));
             row.put("resultKey", key);
             row.put("resultLabel", ReportView.label(key));
+            row.put("link", absoluteLink(String.valueOf(r.getOrDefault("link", ""))));
             rows.add(row);
         }
         return rows;
@@ -160,7 +157,8 @@ public final class EmailReportRenderer {
                 }
             }
             Map<String, Object> row = new LinkedHashMap<>();
-            row.put("feature", e.getKey());
+            row.put("featureKey", e.getKey());
+            row.put("feature", displayOf(e.getValue().get(0), e.getKey()));
             row.put("scenarioCount", total);
             row.put("passCount", pass);
             row.put("failCount", fail);
@@ -173,9 +171,16 @@ public final class EmailReportRenderer {
         return rows;
     }
 
+    /** 邮件内的分组键：始终用 storyName，展示名变化不改变分组合并。 */
     private static String featureOf(TestOutcome o) {
         UserStory story = o.getUserStory();
         return story == null || story.getStoryName() == null ? "(unknown feature)" : story.getStoryName();
+    }
+
+    /** 邮件内的展示名：带 .feature 的 basename；旧数据缺字段时回退分组键。 */
+    private static String displayOf(TestOutcome o, String featureKey) {
+        String display = ReportView.featureDisplayName(o.getUserStory());
+        return display == null || display.isBlank() ? featureKey : display;
     }
 
     /** 耗时口径（沿用旧邮件摘要 timings 表）：总时长 / 时钟 / 平均 / 最大 / 最小。 */
@@ -249,20 +254,47 @@ public final class EmailReportRenderer {
         String haystack = (message + "\n" + classname).toLowerCase(Locale.ROOT);
         for (ErrorTypeRule rule : errorTypeRules()) {
             for (String kw : rule.keywords()) {
-                if (haystack.contains(kw)) {
+                if (matchesKeyword(haystack, kw)) {
                     return rule.type();
                 }
             }
         }
-        return ErrorClassifier.classify(o).name();
+        return ErrorClassifier.displayLabel(ErrorClassifier.classify(o).name());
+    }
+
+    /** 规则关键字按完整 token 匹配，避免 {@code cause=TimeoutError} 被裸 {@code timeout} 规则抢先命中。 */
+    private static boolean matchesKeyword(String haystack, String keyword) {
+        if (keyword == null || keyword.isEmpty()) {
+            return false;
+        }
+        int from = 0;
+        while (true) {
+            int at = haystack.indexOf(keyword, from);
+            if (at < 0) {
+                return false;
+            }
+            int end = at + keyword.length();
+            boolean leftOk = at == 0 || !isWordChar(haystack.charAt(at - 1));
+            boolean rightOk = end == haystack.length() || !isWordChar(haystack.charAt(end));
+            if (leftOk && rightOk) {
+                return true;
+            }
+            from = at + 1;
+        }
+    }
+
+    private static boolean isWordChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_';
     }
 
     /** 最不稳定 Feature（对齐 Serenity 2.0.84 home.ftl 的 Most Unstable Features）：按 feature 聚合失败数、降序、前 5，并附失败百分比。 */
     private static List<Map<String, Object>> unstableFeatures(List<TestOutcome> outcomes) {
         Map<String, Integer> failByFeat = new LinkedHashMap<>();
         Map<String, Integer> totalByFeat = new LinkedHashMap<>();
+        Map<String, String> displayByFeat = new LinkedHashMap<>();
         for (TestOutcome o : outcomes) {
             String f = featureOf(o);
+            displayByFeat.putIfAbsent(f, displayOf(o, f));
             totalByFeat.merge(f, 1, Integer::sum);
             if (o.getResult() != null && o.getResult().isFailure()) {
                 failByFeat.merge(f, 1, Integer::sum);
@@ -272,7 +304,7 @@ public final class EmailReportRenderer {
         failByFeat.entrySet().stream().sorted(Map.Entry.<String, Integer>comparingByValue().reversed())
                 .limit(5).forEach(e -> {
                     Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("name", e.getKey());
+                    m.put("name", displayByFeat.getOrDefault(e.getKey(), e.getKey()));
                     m.put("count", e.getValue());
                     int total = totalByFeat.getOrDefault(e.getKey(), 0);
                     int pct = total == 0 ? 0 : Math.round(e.getValue() * 100f / total);
@@ -314,17 +346,55 @@ public final class EmailReportRenderer {
         return l;
     }
 
+    /** 邮件内链绝对化：CI 用自动推导的 baseUrl 前缀；本地保持相对（自包含附件内仍可用）。 */
+    private static String absoluteLink(String relative) {
+        if (relative == null || relative.isEmpty() || relative.startsWith("http")) {
+            return relative;
+        }
+        String base = PwReportsConfig.baseUrl();
+        return (base == null || base.isEmpty()) ? relative : base + relative;
+    }
+
+    /** 遍历 feature 分组，把每个场景行的相对 {@code link} 绝对化。 */
+    @SuppressWarnings("unchecked")
+    private static void absolutizeLinks(Object groups) {
+        if (!(groups instanceof List<?> list)) {
+            return;
+        }
+        for (Object g : list) {
+            if (!(g instanceof Map<?, ?>)) {
+                continue;
+            }
+            Object scenarios = ((Map<String, Object>) g).get("scenarios");
+            if (!(scenarios instanceof List<?> rows)) {
+                continue;
+            }
+            for (Object r : rows) {
+                if (r instanceof Map<?, ?> row) {
+                    Object link = ((Map<String, Object>) row).get("link");
+                    if (link instanceof String l) {
+                        ((Map<String, Object>) row).put("link", absoluteLink(l));
+                    }
+                }
+            }
+        }
+    }
+
     /** 按 feature 分组的失败列表（沿用旧邮件摘要 Full Failure List），保留首现顺序。 */
     private static List<Map<String, Object>> failureGroups(List<Map<String, Object>> failures) {
         Map<String, List<Map<String, Object>>> byFeat = new LinkedHashMap<>();
+        Map<String, String> displayByFeat = new LinkedHashMap<>();
         for (Map<String, Object> f : failures) {
-            String feat = String.valueOf(f.getOrDefault("feature", "(unknown feature)"));
+            String feat = String.valueOf(f.getOrDefault("featureKey",
+                    f.getOrDefault("feature", "(unknown feature)")));
+            displayByFeat.putIfAbsent(feat, String.valueOf(f.getOrDefault("feature", feat)));
             byFeat.computeIfAbsent(feat, k -> new ArrayList<>()).add(f);
         }
         List<Map<String, Object>> groups = new ArrayList<>();
         for (Map.Entry<String, List<Map<String, Object>>> e : byFeat.entrySet()) {
             Map<String, Object> g = new LinkedHashMap<>();
-            g.put("feature", e.getKey());
+            g.put("featureKey", e.getKey());
+            g.put("feature", displayByFeat.get(e.getKey()));
             g.put("scenarios", e.getValue());
             groups.add(g);
         }

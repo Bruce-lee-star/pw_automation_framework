@@ -10,6 +10,7 @@ import java.io.StringReader;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 代码生成模板的统一渲染入口（FreeMarker，与框架报告侧 pw-reports 共用引擎 {@code 2.3.34}）。
@@ -31,6 +32,8 @@ public final class CodegenTemplates {
     private static final String TEMPLATE_DIR = "/codegen/templates/";
 
     private static final Configuration FM = new Configuration(Configuration.VERSION_2_3_34);
+    /** N-17/O-04：Template 构造后线程安全，按模板名缓存，避免每次 regen 重读 classpath + 解析 FTL。 */
+    private static final ConcurrentHashMap<String, Template> CACHE = new ConcurrentHashMap<>();
     static {
         FM.setDefaultEncoding(StandardCharsets.UTF_8.name());
     }
@@ -38,8 +41,14 @@ public final class CodegenTemplates {
     private CodegenTemplates() {}
 
     public static String render(String templateName, Map<String, Object> model) {
+        Template t = CACHE.computeIfAbsent(templateName, name -> {
+            try {
+                return new Template(name, new StringReader(loadTemplate(name)), FM);
+            } catch (IOException e) {
+                throw new IllegalStateException("failed to render codegen template: " + name, e);
+            }
+        });
         try {
-            Template t = new Template(templateName, new StringReader(loadTemplate(templateName)), FM);
             StringWriter out = new StringWriter();
             t.process(model, out);
             String rendered = out.toString();

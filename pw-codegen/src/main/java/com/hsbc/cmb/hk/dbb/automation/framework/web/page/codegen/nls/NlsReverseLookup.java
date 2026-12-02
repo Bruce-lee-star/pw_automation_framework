@@ -37,11 +37,17 @@ public final class NlsReverseLookup {
     private static final int MAX_REVERSE_NAME = 120;
 
     private final String[] nlsFiles;
-    /** value→key 索引；用 LinkedHashMap 保留文件声明顺序，使"先到先得"确定可测。 */
-    private final Map<String, String> valueToKey = new LinkedHashMap<>();
-    /** 当前语言包里存在的 key 集合：用于校验元素自带的 key（如 {@code data-i18n}）是否合法。 */
-    private final Set<String> knownKeys = new HashSet<>();
-    private String loadedLang;
+    /** value→key 索引；整体替换而非原地 clear，避免读线程看到半建索引。 */
+    private volatile Map<String, String> valueToKey = new LinkedHashMap<>();
+    private volatile Map<String, String> lowerValueToKey = new LinkedHashMap<>();
+    private volatile Map<String, String> exactLowerToKey = new LinkedHashMap<>();
+    private volatile Set<String> knownKeys = new HashSet<>();
+    private volatile Map<String, String> keyVisible = new LinkedHashMap<>();
+    /** 同一语言内相同 name 的反查结果缓存；语言切换时随索引一起整体替换。 */
+    private volatile Map<String, String> lookupCache = new LinkedHashMap<>();
+    private volatile String loadedLang;
+    /** 上一次加载中有多少文件失败（诊断用；失败文件只随语言切换重试，避免每次 lookup 重建索引）。 */
+    private volatile int failedFiles;
 
     public NlsReverseLookup(String[] nlsFiles) {
         this.nlsFiles = (nlsFiles == null) ? new String[0] : nlsFiles.clone();
@@ -57,13 +63,30 @@ public final class NlsReverseLookup {
         return nlsFiles.length > 0;
     }
 
-    /** 反查 name；无 nls 文件或未命中时返回 null（调用方回落为 name= 定位）。 */
-    public String lookup(String name) {
+    /**
+     * 反查 name；无 nls 文件或未命中时返回 null（调用方回落为 name= 定位）。
+     *
+     * <p>所有读路径统一 synchronized（与 {@link #ensureLoaded()} 同一把锁）：否则语言切换时
+     * 「旧语言索引 + 新语言空缓存」交错，会把旧结果写进新语言的 lookupCache（并发污染），
+     * 或读到被整体替换前一刻的半快照。NLS 反查只在生成阶段逐字段调用，锁竞争可忽略。
+     */
+    public synchronized String lookup(String name) {
         if (name == null || name.isBlank() || nlsFiles.length == 0) return null;
         ensureLoaded();
+        String cached = lookupCache.get(name);
+        if (cached != null) return cached.isEmpty() ? null : cached;
+        String hit = lookupUncached(name);
+        lookupCache.put(name, hit == null ? "" : hit);
+        return hit;
+    }
+
+    /** 真正执行反查；命中缓存的语言包索引，不重复做 O(N) 子串扫描。 */
+    private String lookupUncached(String name) {
         String trimmed = name.trim();
         String hit = valueToKey.get(trimmed);
         if (hit == null) hit = valueToKey.get(NLSUtils.visibleText(trimmed));
+        // 形态兼容：页面 AX name 与 NLS 值的中文/英文标点、空白形态可能不同，归一后再查一次。
+        if (hit == null) hit = valueToKey.get(NLSUtils.normalizeText(trimmed));
         if (hit != null) return hit;
         // 退化兜底：NLS 值常内嵌 HTML（如 {@code <b>Hello</b> World}），其可见文本是元素的超集，
         // 元素拾取的可见名只是其中一段 ⇒ 精确查不到 key。用 containsString 反查：
@@ -74,12 +97,21 @@ public final class NlsReverseLookup {
         // （含 <style> CSS 块，动辄上千字符）。对这类名做子串反查只会误命中某个恰好是其子串的 NLS 值
         // （如 bank_logo），生成永远解析不到的 role 选择器 —— 直接判为「不可反查」，回落 CSS 更稳。
         if (trimmed.length() > MAX_REVERSE_NAME) return null;
-        String lower = trimmed.toLowerCase(Locale.ROOT);
-        for (Map.Entry<String, String> en : valueToKey.entrySet()) {
+        String lower = NLSUtils.normalizeText(trimmed).toLowerCase(Locale.ROOT);
+        // R7-05：绝大多数拾取文本就是完整词条，精确桶 O(1) 命中；只有子串场景才走 O(N) 回退。
+        String exact = exactLowerToKey.get(lower);
+        if (exact != null) return exact;
+        for (Map.Entry<String, String> en : lowerValueToKey.entrySet()) {
             String v = en.getKey();
-            if (v == null) continue;
-            String vl = v.toLowerCase(Locale.ROOT);
-            if (vl.contains(lower) || lower.contains(vl)) {
+            if (v == null || v.isEmpty()) continue;
+            // N-13：长度剪枝 + 等长时首字符剪枝，避免对每个 key 都做双向 contains。
+            if (v.length() == lower.length()) {
+                if (v.charAt(0) == lower.charAt(0) && v.equals(lower)) return en.getValue();
+                continue;
+            }
+            if (v.length() > lower.length()) {
+                if (v.indexOf(lower) >= 0) return en.getValue();
+            } else if (lower.indexOf(v) >= 0) {
                 return en.getValue();
             }
         }
@@ -96,7 +128,7 @@ public final class NlsReverseLookup {
      * <p>仅当 {@code explicitKey} 确实存在于当前语言包时才采纳；否则（属性缺失、或它其实是 value 而非 key）
      * 回落到 {@link #lookup(String)} 的文案反查，保持既有行为。无 nls 文件时直接返回 null。
      */
-    public String lookup(String name, String explicitKey) {
+    public synchronized String lookup(String name, String explicitKey) {
         if (nlsFiles.length == 0) return null;
         ensureLoaded();
         if (explicitKey != null && !explicitKey.isBlank() && knownKeys.contains(explicitKey)) {
@@ -105,9 +137,118 @@ public final class NlsReverseLookup {
         return lookup(name);
     }
 
+    /**
+     * 采纳「目标<b>后代</b>节点上的 key」（如 {@code <button><span data-i18n="continue">Continue</span></button>}
+     * 里的 {@code continue}），但必须自证是<b>本元素</b>的文案。
+     *
+     * <p><b>为什么需要</b>：拾取归一后交互控件（button/a/包裹式 label 的控件）成为拾取对象，而 HSBC 把
+     * i18n 标在文案子节点上，控件自身没有 {@code data-i18n}。此时 {@link #lookup(String)} 只能按可见文案反查，
+     * 而同一文案往往对应多个 key（{@code reset.json} 里 8 个 key 的值都是 "Continue"），只能"文件顺序先到先得"，
+     * 拿到 {@code reset_password_5} 这类语义不对的 key。
+     *
+     * <p><b>为什么要校验</b>：后代里可能还有装饰性节点（图标 {@code aria-label} 旁配套的 {@code data-i18n}），
+     * 它的 key 值与本元素可访问名无关。故只有当 key 对应可见文本与该名<b>互相包含</b>（大小写不敏感；模板值按
+     * 正则整串匹配）时才采纳，否则退回 {@link #lookup(String)} 的文案反查。
+     *
+     * <p><b>本方法只产出候选</b>：「互相包含」仍可能是"图标 key=Close 顶替 Close tooltip"这类片段命中，
+     * 用作 {@code @RoleElement(key=…)} 之前必须再经 {@link #locatorKey(String, String, String)} 做整串等价校验。
+     */
+    public synchronized String lookupByDescendantKey(String name, String descendantKey) {
+        if (nlsFiles.length == 0) return null;
+        ensureLoaded();
+        if (descendantKey == null || descendantKey.isBlank() || !knownKeys.contains(descendantKey)) {
+            return lookup(name);
+        }
+        String visible = keyVisible.get(descendantKey);
+        if (name == null || name.isBlank() || visible == null || visible.isEmpty()) return lookup(name);
+        // 模板词条的页面文案由变量填充，与词条原文永远"不互相包含"；必须按正则整串匹配，否则
+        // 每个带 {{var}} 的后代 key 都会被当成装饰性子节点丢弃。与运行期 byNlsValue 同源。
+        if (NLSUtils.isTemplate(visible)) {
+            return NLSUtils.templatePattern(visible).matcher(name.trim()).matches()
+                    ? descendantKey : lookup(name);
+        }
+        String nl = NLSUtils.normalizeText(name.trim()).toLowerCase(Locale.ROOT);
+        String vl = NLSUtils.normalizeText(visible).toLowerCase(Locale.ROOT);
+        if (nl.contains(vl) || vl.contains(nl)) return descendantKey;
+        log.debug("[codegen][nls] descendant key '{}' (visible='{}') does not match name '{}', "
+                + "falling back to text reverse lookup", descendantKey, visible, name);
+        return lookup(name);
+    }
+
+    /**
+     * 为 {@code @RoleElement(role = …, key = …)} 选取 NLS key：<b>key 解析出的文案必须就是该元素实测的可访问名</b>。
+     *
+     * <p><b>为什么不能直接用 {@link #lookup(String)}</b>：文案反查带双向子串兜底
+     * （{@code "Welcome back"} ⇒ {@code welcome}），用于字段命名提示没问题，用作 role <b>定位键</b>却会静默换掉
+     * 定位语义。典型现场：工具提示的关闭按钮是图标控件，可访问名来自 {@code aria-label="Close tooltip"}，
+     * 子串反查命中通用词条 {@code button_close = "Close"}，产物于是写成
+     * {@code @RoleElement(role = BUTTON, key = "button_close")}；运行期 {@code exact} 默认 true（整串匹配），
+     * 该 key 只会命中页面里名字恰为 {@code "Close"} 的另一个控件（或 0 命中），而复核阶段比对的却是拾取名
+     * {@code "Close tooltip"} —— 校验与产物不同源，错误被漏过。
+     *
+     * <p>规则：
+     * <ol>
+     *   <li>元素自身的 {@code data-i18n}（开发者显式绑定）直接采纳：它表达的就是"本元素用这个词条"；</li>
+     *   <li>后代节点的 key 与纯文案反查结果，都必须通过 {@link #keyResolvesToName(String, String)}
+     *       —— 值归一后与实测名<b>完全相等</b>（模板值按正则整串匹配）；</li>
+     *   <li>没有等价词条 ⇒ 返回 {@code null}，由调用方回退 {@code name = …} 或 CSS，绝不猜一个"差不多"的词条。</li>
+     * </ol>
+     *
+     * @param name          实测可访问名（AX 树的 name）
+     * @param explicitKey   元素自身的 {@code data-i18n}，可为 {@code null}
+     * @param descendantKey 后代节点上的 {@code data-i18n} 候选，可为 {@code null}
+     * @return 可用作 role 定位键的 key；没有等价词条时 {@code null}
+     */
+    public synchronized String locatorKey(String name, String explicitKey, String descendantKey) {
+        if (nlsFiles.length == 0 || name == null || name.isBlank()) return null;
+        ensureLoaded();
+        if (explicitKey != null && !explicitKey.isBlank() && knownKeys.contains(explicitKey)) {
+            return explicitKey;
+        }
+        String byDescendant = lookupByDescendantKey(name, descendantKey);
+        if (byDescendant != null && keyResolvesToName(byDescendant, name)) {
+            return byDescendant;
+        }
+        String byText = lookup(name);
+        return (byText != null && keyResolvesToName(byText, name)) ? byText : null;
+    }
+
+    /**
+     * key 在当前语言下的可见文案是否<b>等价于</b>该可访问名（不是"包含"）。
+     *
+     * <p>运行时 {@code @RoleElement(key = …)} 默认 {@code exact = true}：binder 把词条文案编译成标点兼容正则
+     * 并整串锚定。故这里也必须整串比较；只放宽大小写、空白与标点形态。模板值（{@code {{var}}}）在页面里
+     * 被注入真实值，按 {@link NLSUtils#templatePattern(String)} 整串匹配。
+     */
+    private boolean keyResolvesToName(String key, String name) {
+        String visible = keyVisible.get(key);
+        if (visible == null || visible.isBlank()) return false;
+        if (NLSUtils.isTemplate(visible)) {
+            return NLSUtils.templatePattern(visible).matcher(name.trim()).matches();
+        }
+        return comparableText(visible).equals(comparableText(name));
+    }
+
+    /** 比较用归一：与运行期断言同一口径（{@link NLSUtils#normalizeText}），再小写。 */
+    private static String comparableText(String text) {
+        return NLSUtils.normalizeText(text).toLowerCase(Locale.ROOT);
+    }
+
     /** 当前语言。 */
     public String language() {
         return loadedLang;
+    }
+
+    /** 上次加载失败的文件数（诊断用；0 表示全部成功）。 */
+    public int failedFiles() {
+        return failedFiles;
+    }
+
+    /** 取 key 在当前语言下的可见文案；仅用于字段命名提示，未命中返回 null。 */
+    public synchronized String visible(String key) {
+        if (key == null || key.isBlank() || nlsFiles.length == 0) return null;
+        ensureLoaded();
+        return keyVisible.get(key);
     }
 
     /**
@@ -115,42 +256,87 @@ public final class NlsReverseLookup {
      *
      * @throws IllegalStateException 语言未设置 —— 强制调用方先用 {@link NLSUtils#setLanguage} 告知框架
      */
-    private void ensureLoaded() {
+    private synchronized void ensureLoaded() {
         String lang = NLSUtils.getLanguage();
         if (lang == null || lang.isBlank()) {
-            throw new IllegalStateException("[codegen][nls] current language is not set — "
+            throw new IllegalStateException("[codegen][nls] current language is not set - "
                     + "call NLSUtils.setLanguage(\"zh\"/\"en\"/...) before starting the inspector, "
                     + "because NLS bundles are keyed by language: { lang: { key: value } }.");
         }
         if (lang.equals(loadedLang)) return;
-        valueToKey.clear();
-        knownKeys.clear();
-        for (String f : nlsFiles) load(f, lang);
+        lookupCache = new LinkedHashMap<>();
+        Map<String, String> values = new LinkedHashMap<>();
+        Map<String, String> lowerValues = new LinkedHashMap<>();
+        Map<String, String> exactValues = new LinkedHashMap<>();
+        Set<String> keys = new HashSet<>();
+        Map<String, String> visibleByKey = new LinkedHashMap<>();
+        int failed = 0;
+        for (String f : nlsFiles) {
+            if (!load(f, lang, values, lowerValues, exactValues, keys, visibleByKey)) failed++;
+        }
+        // 整体替换：读线程不会看到 clear 之后、填充之前的半索引。
+        valueToKey = values;
+        lowerValueToKey = lowerValues;
+        exactLowerToKey = exactValues;
+        knownKeys = keys;
+        keyVisible = visibleByKey;
+        failedFiles = failed;
+        // 部分文件失败仍按「本语言已加载」处理：失败的 static 资源重试通常永久失败，
+        // 若把 loadedLang 置回 null，lookup 每次都会重建全部索引 + 清空缓存（O(文件数×词条数)）。
+        // 失败文件留到下次语言切换再整体重试；已成功加载的文件继续可用。
         loadedLang = lang;
+        if (failed > 0) {
+            log.warn("[codegen][nls] {}/{} files failed for lang={} - using partial index "
+                    + "(retry on next language switch)", failed, nlsFiles.length, lang);
+        }
     }
 
-    private void load(String file, String lang) {
+    private boolean load(String file, String lang,
+                         Map<String, String> values, Map<String, String> lowerValues,
+                         Map<String, String> exactValues, Set<String> keys,
+                         Map<String, String> visibleByKey) {
         try {
             Map<String, Map<String, String>> byLang = NLSUtils.rawTables(file);
             Map<String, String> table = byLang.get(lang);
             if (table == null) {
                 log.warn("[codegen][nls] no table for lang='{}' in file {} (available: {})",
                         lang, file, byLang.keySet());
-                return;
+                return false;
             }
             int n = 0;
             for (Map.Entry<String, String> en : table.entrySet()) {
                 String value = en.getValue();
                 if (value == null) continue;
-                knownKeys.add(en.getKey());
+                keys.add(en.getKey());
                 // 先登记"可见文本"（最可能被拾取到的形态），再登记原始值兜底。
                 String visible = NLSUtils.visibleText(value);
-                if (!visible.isEmpty() && valueToKey.putIfAbsent(visible, en.getKey()) == null) n++;
-                if (!value.trim().isEmpty() && valueToKey.putIfAbsent(value.trim(), en.getKey()) == null) n++;
+                visibleByKey.putIfAbsent(en.getKey(), visible.isEmpty() ? value.trim() : visible);
+                if (!visible.isEmpty() && values.putIfAbsent(visible, en.getKey()) == null) {
+                    String lv = visible.toLowerCase(Locale.ROOT);
+                    lowerValues.putIfAbsent(lv, en.getKey());
+                    exactValues.putIfAbsent(lv, en.getKey());
+                    n++;
+                }
+                if (!value.trim().isEmpty() && values.putIfAbsent(value.trim(), en.getKey()) == null) {
+                    String lv = value.trim().toLowerCase(Locale.ROOT);
+                    lowerValues.putIfAbsent(lv, en.getKey());
+                    exactValues.putIfAbsent(lv, en.getKey());
+                    n++;
+                }
+                // 形态兼容：登记归一形态（全角/半角标点、空白差异收敛到同一键），使页面任一形态都能反查到 key。
+                String normalized = NLSUtils.normalizeText(visible.isEmpty() ? value.trim() : visible);
+                if (!normalized.isEmpty()) {
+                    values.putIfAbsent(normalized, en.getKey());
+                    String lc = normalized.toLowerCase(Locale.ROOT);
+                    lowerValues.putIfAbsent(lc, en.getKey());
+                    exactValues.putIfAbsent(lc, en.getKey());
+                }
             }
             log.info("[codegen][nls] indexed {} entries from {} (lang={})", n, file, lang);
+            return true;
         } catch (Exception ex) {
             log.warn("[codegen][nls] failed to load {} for lang={}: {}", file, lang, ex.getMessage());
+            return false;
         }
     }
 }

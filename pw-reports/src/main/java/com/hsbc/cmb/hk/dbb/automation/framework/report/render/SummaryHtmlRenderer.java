@@ -1,6 +1,8 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ScrubGate;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import freemarker.template.Configuration;
 import freemarker.template.Template;
@@ -13,9 +15,12 @@ import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -60,7 +65,7 @@ public final class SummaryHtmlRenderer {
         FREEMARKER.setDefaultEncoding(StandardCharsets.UTF_8.name());
         FREEMARKER.setLogTemplateExceptions(false);
         FREEMARKER.setLocale(Locale.ROOT);
-    }
+   }
 
     private SummaryHtmlRenderer() {
     }
@@ -159,18 +164,32 @@ public final class SummaryHtmlRenderer {
         return model;
     }
 
-    /** feature 分组（保持首现顺序）；组内是场景行。 */
+    /** feature 稳定分组键（= storyName）；展示名变化不得影响分组与文件名。 */
+    static String featureKey(TestOutcome o) {
+        String key = o.getUserStory() == null ? null : o.getUserStory().getStoryName();
+        return key == null ? "(unknown feature)" : key;
+    }
+
+    /** feature 展示名（= displayName，含 .feature）；缺字段时回退稳定键，兼容旧 JSON。 */
+    static String featureDisplayName(TestOutcome o) {
+        String display = ReportView.featureDisplayName(o.getUserStory());
+        return display == null || display.isBlank() ? featureKey(o) : display;
+    }
+
+    /** feature 分组（按 storyName 保持首现顺序）；组内是场景行。 */
     static List<Map<String, Object>> featureGroups(List<TestOutcome> outcomes) {
         Map<String, List<Map<String, Object>>> byFeature = new LinkedHashMap<>();
+        Map<String, String> displayByFeature = new LinkedHashMap<>();
         for (TestOutcome o : outcomes) {
-            String feature = o.getUserStory() == null || o.getUserStory().getStoryName() == null
-                    ? "(unknown feature)" : o.getUserStory().getStoryName();
-            byFeature.computeIfAbsent(feature, f -> new ArrayList<>()).add(scenarioRow(o));
+            String key = featureKey(o);
+            displayByFeature.putIfAbsent(key, featureDisplayName(o));
+            byFeature.computeIfAbsent(key, f -> new ArrayList<>()).add(scenarioRow(o));
         }
         List<Map<String, Object>> groups = new ArrayList<>();
         for (Map.Entry<String, List<Map<String, Object>>> e : byFeature.entrySet()) {
             Map<String, Object> g = new LinkedHashMap<>();
-            g.put("feature", e.getKey());
+            g.put("featureKey", e.getKey());
+            g.put("feature", displayByFeature.get(e.getKey()));
             g.put("scenarios", e.getValue());
             g.put("failed", e.getValue().stream()
                     .anyMatch(r -> Boolean.TRUE.equals(r.get("isFailure"))));
@@ -198,6 +217,17 @@ public final class SummaryHtmlRenderer {
         row.put("tags", o.getTags() == null ? List.of() : o.getTags());
         row.put("isOutline", Boolean.TRUE.equals(o.getScenarioOutline()));
         row.put("exampleCount", o.getExamples() == null ? 0 : o.getExamples().size());
+        // P1：rerun 场景在 feature/index 表格里保留一个轻量角标，精确轮次仍看 Statistics 的 Rerun rounds。
+        int attempts = o.getAttempt();
+        List<AttemptRecord> history = o.getAttemptHistory();
+        if (history != null) {
+            for (AttemptRecord r : history) attempts = Math.max(attempts, r.getAttempt());
+        }
+        row.put("attempt", attempts);
+        row.put("rerun", attempts > 1);
+        //  Attempts / Outcome 两列共用一份全轮次时间线（最后一轮即当前结果）。
+        //  rerun 独立页会再用原始用例覆盖成「查看的那一轮」，见 ReportView.applyRoundScenarioStates。
+        row.putAll(ReportView.scenarioAttemptState(o, attempts));
         return row;
     }
 
@@ -210,7 +240,8 @@ public final class SummaryHtmlRenderer {
             }
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("name", o.getName());
-            row.put("feature", o.getUserStory() == null ? "" : o.getUserStory().getStoryName());
+            row.put("featureKey", featureKey(o));
+            row.put("feature", featureDisplayName(o));
             row.put("result", o.getResult().name());
             row.put("link", o.getOutcomeId() + "/" + o.getOutcomeId() + ".html");
             String message = o.getTestFailureCause() == null || o.getTestFailureCause().getMessage() == null
@@ -222,13 +253,19 @@ public final class SummaryHtmlRenderer {
         return rows;
     }
 
+    /**
+     * 失败概览行只取首行并限长 300 字符。
+     *
+     * <p>省略位置刻意复用 {@link ScrubGate#TRUNCATION_MARKER}（即报告掩码 {@code *****}）
+     * 而不是裸的 {@code …}：裸省略号看不出是内容被省略，统一掩码则读者一眼可辨。
+     */
     private static String firstLine(String s) {
         if (s == null) {
             return "";
         }
         int nl = s.indexOf('\n');
         String line = nl >= 0 ? s.substring(0, nl) : s;
-        return line.length() > 300 ? line.substring(0, 300) + "…" : line;
+        return line.length() > 300 ? line.substring(0, 300) + ScrubGate.TRUNCATION_MARKER : line;
     }
 
     /** 成功占比（0–100，保留 1 位小数）；空跑记 0。 */
@@ -254,57 +291,266 @@ public final class SummaryHtmlRenderer {
     }
 
     /**
-     * 执行耗时汇总：Total / Clock / Average / Max / Min（已格式化文本）。
+     * 执行耗时汇总：Total / Clock / Average / Max / Min（已格式化文本）。index / feature / 邮件三处共用。
      *
-     * <p>口径与旧邮件摘要一致：Total = 全部用例 duration 之和，Clock 同 Total（串行墙钟口径下两者一致），
-     * Average = 均值，Max / Min = 最大 / 最小单用例耗时。index / feature / 邮件三处共用，避免各算各的漂移。
+     * <p>口径（2026-11-21 按用户反馈修正 rerun 语义）：
+     * <ul>
+     *   <li>{@code Total} = <b>所有轮次</b>耗时之和（{@code attemptHistory} 每轮 duration 累加；
+     *       旧 JSON 无历史时回退为该用例当前 duration）——重跑轮的耗时不再被漏掉；</li>
+     *   <li>{@code Clock}：index/邮件 = 真实墙钟跨度（最早开始 → 最晚结束，含重跑之间的间隔）；
+     *       feature = <b>本 feature 实际执行跨度之和</b>（每轮 end-start 累加），
+     *       因为重跑只跑失败 case 且跨 feature 交错，墙钟会把其它 feature 的时间算进来；</li>
+     *   <li>{@code Average} = Total / 总执行次数（含重跑），{@code Max/Min} 跨所有轮次取极值。</li>
+     * </ul>
      */
     static Map<String, Object> timings(List<TestOutcome> outcomes) {
+        return timings(outcomes, false);
+    }
+
+    /** @param activeClock true = Clock 只累计本清单各轮真实执行跨度（feature 页用），false = 墙钟跨度。 */
+    static Map<String, Object> timings(List<TestOutcome> outcomes, boolean activeClock) {
         List<TestOutcome> list = outcomes == null ? List.of() : outcomes;
-        long total = list.stream().mapToLong(TestOutcome::getDuration).sum();
-        long max = list.stream().mapToLong(TestOutcome::getDuration).max().orElse(0);
-        long min = list.stream().mapToLong(TestOutcome::getDuration).min().orElse(0);
-        long avg = list.isEmpty() ? 0 : Math.round(total / (double) list.size());
+        long total = 0;
+        long max = 0;
+        long min = Long.MAX_VALUE;
+        int executions = 0;
+        long activeMs = 0;
+        OffsetDateTime minStart = null;
+        OffsetDateTime maxEnd = null;
+        for (TestOutcome o : list) {
+            List<AttemptRecord> history = o.getAttemptHistory();
+            if (history != null && !history.isEmpty()) {
+                for (AttemptRecord r : history) {
+                    long d = Math.max(0L, r.getDuration());
+                    total += d;
+                    max = Math.max(max, d);
+                    min = Math.min(min, d);
+                    executions++;
+                    activeMs += attemptWallSpan(r, d);
+                }
+            } else {
+                long d = Math.max(0L, o.getDuration());
+                total += d;
+                max = Math.max(max, d);
+                min = Math.min(min, d);
+                executions++;
+                OffsetDateTime s = parseQuietly(firstStartOf(o));
+                OffsetDateTime e = parseQuietly(o.getEndTime());
+                activeMs += (s != null && e != null && !e.isBefore(s))
+                        ? Duration.between(s, e).toMillis() : d;
+            }
+            OffsetDateTime s = earliestAttemptStart(o);
+            OffsetDateTime e = latestAttemptEnd(o);
+            if (s != null && (minStart == null || s.isBefore(minStart))) {
+                minStart = s;
+            }
+            if (e != null && (maxEnd == null || e.isAfter(maxEnd))) {
+                maxEnd = e;
+            }
+        }
+        if (min == Long.MAX_VALUE) {
+            min = 0;
+        }
+        long avg = executions == 0 ? 0 : Math.round(total / (double) executions);
+        long wallClock = (minStart != null && maxEnd != null && !maxEnd.isBefore(minStart))
+                ? Duration.between(minStart, maxEnd).toMillis() : total;
+        long clock = activeClock ? (activeMs > 0 ? activeMs : total) : wallClock;
         Map<String, Object> t = new LinkedHashMap<>();
         t.put("total", formatDuration(total));
-        t.put("clock", formatDuration(total));
+        t.put("clock", formatDuration(clock));
         t.put("avg", formatDuration(avg));
         t.put("max", formatDuration(max));
         t.put("min", formatDuration(min));
         return t;
     }
 
-    /** 人读时间戳格式（{@code yyyy-MM-dd HH:mm:ss}，系统默认时区渲染）。 */
+    /** 单轮真实执行跨度：优先 end-start，缺时间戳时回退 duration。 */
+    private static long attemptWallSpan(AttemptRecord r, long fallbackDuration) {
+        OffsetDateTime s = parseQuietly(r.getStartTime());
+        OffsetDateTime e = parseQuietly(r.getEndTime());
+        if (s == null || e == null || e.isBefore(s)) return Math.max(0L, fallbackDuration);
+        return Duration.between(s, e).toMillis();
+    }
+
+    /**
+     * 人读时间戳格式（{@code yyyy-MM-dd HH:mm:ss}）。渲染前统一换算到
+     * {@link PwReportsConfig#reportZone()}，并由 {@link #humanTs} 追加 {@code (UTC+08:00)} 后缀——
+     * 报告里所有时间同区、且读者一眼看出是哪个时区（2026-11-11 用户要求）。
+     */
     private static final DateTimeFormatter HUMAN_TS =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT);
+
+    /** 只到时分秒：窗口串里同一天的第二段用它，日期与时区各写一次就够。 */
+    private static final DateTimeFormatter CLOCK_TS =
+            DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT);
 
     /**
      * 运行窗口（index / feature / per-case / 邮件四份报告顶栏共用，2026-10-22 用户要求：
      * 「顶部除报告名外，显示生成时间、从什么时间开始测试、什么时间结束」）。
      *
-     * <p>口径：{@code startedAt} = 最早用例开始时间、{@code endedAt} = 最晚用例结束时间、
-     * {@code generatedAt} = 报告生成时刻；均已格式化为 {@code yyyy-MM-dd HH:mm:ss}。
+     * <p>口径（2026-11-11 按用户反馈修正 rerun 语义）：
+     * <ul>
+     *   <li>{@code startedAt} = 最早用例的<b>首次</b>开始时间；</li>
+     *   <li>{@code endedAt}：index/per-case = 最晚一轮结束；feature = <b>首轮</b>最晚结束，
+     *       因为重跑只跑失败 case 且跨 feature 交错，末轮结束会把其它 feature 的时间算进来；</li>
+     *   <li>{@code lastStartedAt} = 最后一次执行的开始时刻（per-case 用）；</li>
+     *   <li>{@code rerunNote} 仅在发生过重跑时出现，供 index 汇总；feature 顶栏不用。</li>
+     * </ul>
      * 空跑或无时间戳时 started/ended 为 {@code "—"}，{@code generatedAt} 恒有值。</p>
      */
     static Map<String, Object> runWindow(List<TestOutcome> outcomes) {
+        return runWindow(outcomes, false);
+    }
+
+    /** @param firstRoundOnly true = 只用 attempt=1 的时间（feature 页），false = 含全部轮次（index/per-case）。 */
+    static Map<String, Object> runWindow(List<TestOutcome> outcomes, boolean firstRoundOnly) {
         List<TestOutcome> list = outcomes == null ? List.of() : outcomes;
         OffsetDateTime min = null;
         OffsetDateTime max = null;
+        OffsetDateTime lastStart = null;
+        int rerunCases = 0;
+        int maxAttempt = 1;
         for (TestOutcome o : list) {
-            OffsetDateTime s = parseQuietly(o.getStartTime());
-            OffsetDateTime e = parseQuietly(o.getEndTime());
+            OffsetDateTime s = firstRoundOnly ? firstAttemptStart(o) : earliestAttemptStart(o);
+            OffsetDateTime e = firstRoundOnly ? firstAttemptEnd(o) : latestAttemptEnd(o);
+            OffsetDateTime last = firstRoundOnly ? s : latestAttemptStart(o);
             if (s != null && (min == null || s.isBefore(min))) {
                 min = s;
             }
             if (e != null && (max == null || e.isAfter(max))) {
                 max = e;
             }
+            if (last != null && (lastStart == null || last.isAfter(lastStart))) {
+                lastStart = last;
+            }
+            List<AttemptRecord> history = o.getAttemptHistory();
+            int caseMaxAttempt = o.getAttempt();
+            if (history != null && !history.isEmpty()) {
+                for (AttemptRecord r : history) {
+                    caseMaxAttempt = Math.max(caseMaxAttempt, r.getAttempt());
+                }
+            }
+            maxAttempt = Math.max(maxAttempt, caseMaxAttempt);
+            if (caseMaxAttempt > 1) {
+                rerunCases++;
+            }
         }
+        ZoneId zone = PwReportsConfig.reportZone();
         Map<String, Object> w = new LinkedHashMap<>();
-        w.put("startedAt", min == null ? "—" : HUMAN_TS.format(min));
-        w.put("endedAt", max == null ? "—" : HUMAN_TS.format(max));
-        w.put("generatedAt", HUMAN_TS.format(OffsetDateTime.now()));
+        w.put("startedAt", min == null ? "—" : humanTs(min, zone));
+        w.put("endedAt", max == null ? "—" : humanTs(max, zone));
+        w.put("lastStartedAt", lastStart == null ? "—" : humanTs(lastStart, zone));
+        w.put("generatedAt", humanTs(OffsetDateTime.now(zone), zone));
+        if (rerunCases > 0) {
+            w.put("rerunNote", "rerun ×" + (maxAttempt - 1)
+                    + " · " + rerunCases + (rerunCases == 1 ? " case" : " cases"));
+        }
         return w;
+    }
+
+    /**
+     * 时间戳 → 报告时区的人读串，末尾带时区后缀（{@code 2026-11-11 10:00:00 (UTC+08:00)}）。
+     * 包级可见以便单测直接验证换算与后缀。
+     */
+    static String humanTs(OffsetDateTime ts, ZoneId zone) {
+        ZonedDateTime zoned = ts.atZoneSameInstant(zone);
+        return HUMAN_TS.format(zoned) + " (" + zoneLabel(zoned.getOffset()) + ")";
+    }
+
+    /**
+     * 起止时刻串：与页面顶部 Started / Ended 同一格式——起点写全
+     * {@code yyyy-MM-dd HH:mm:ss}，终点同一天只写 {@code HH:mm:ss}，末尾统一一个
+     * {@code (UTC±hh:mm)} 后缀；跨天则两段都写全，否则看不出跨了哪天。
+     *
+     * <p>重跑条的每一行、轮内 Feature overview 的副标题都用它：同一份数据在页面上
+     * 只允许一种时间写法（2026-11-29 用户反馈"进度条开始时间和结束时间和顶部时间格式没有对齐"）。</p>
+     */
+    static String windowLabel(OffsetDateTime start, OffsetDateTime end, ZoneId zone) {
+        if (start == null || end == null) {
+            return "—";
+        }
+        ZonedDateTime from = start.atZoneSameInstant(zone);
+        ZonedDateTime to = end.atZoneSameInstant(zone);
+        String endText = from.toLocalDate().equals(to.toLocalDate())
+                ? CLOCK_TS.format(to) : HUMAN_TS.format(to);
+        return HUMAN_TS.format(from) + " → " + endText
+                + " (" + zoneLabel(from.getOffset()) + ")";
+    }
+
+    /** 时区标签：{@code UTC} / {@code UTC+08:00} / {@code UTC-05:00}。 */
+    private static String zoneLabel(ZoneOffset offset) {
+        return offset.getTotalSeconds() == 0 ? "UTC" : "UTC" + offset.getId();
+    }
+
+    /** 用例首次开始时间（rerun 后仍指向首轮）；旧 JSON 无该字段时回退 {@code startTime}。 */
+    private static String firstStartOf(TestOutcome o) {
+        String first = o.getFirstStartTime();
+        return first == null || first.isBlank() ? o.getStartTime() : first;
+    }
+
+    /** 该用例所有轮次里最早的一次开始（无历史/无时间戳时回退首轮开始）。 */
+    private static OffsetDateTime earliestAttemptStart(TestOutcome o) {
+        OffsetDateTime earliest = null;
+        List<AttemptRecord> history = o.getAttemptHistory();
+        if (history != null) {
+            for (AttemptRecord r : history) {
+                OffsetDateTime s = parseQuietly(r.getStartTime());
+                if (s != null && (earliest == null || s.isBefore(earliest))) earliest = s;
+            }
+        }
+        return earliest != null ? earliest : parseQuietly(firstStartOf(o));
+    }
+
+    /** 该用例所有轮次里最晚的一次结束（无历史/无时间戳时回退用例 endTime）。 */
+    private static OffsetDateTime latestAttemptEnd(TestOutcome o) {
+        OffsetDateTime latest = null;
+        List<AttemptRecord> history = o.getAttemptHistory();
+        if (history != null) {
+            for (AttemptRecord r : history) {
+                OffsetDateTime e = parseQuietly(r.getEndTime());
+                if (e != null && (latest == null || e.isAfter(latest))) latest = e;
+            }
+        }
+        return latest != null ? latest : parseQuietly(o.getEndTime());
+    }
+
+    /** 该用例最后一次执行的开始（无历史时回退当前 startTime）。 */
+    private static OffsetDateTime latestAttemptStart(TestOutcome o) {
+        OffsetDateTime latest = null;
+        List<AttemptRecord> history = o.getAttemptHistory();
+        if (history != null) {
+            for (AttemptRecord r : history) {
+                OffsetDateTime s = parseQuietly(r.getStartTime());
+                if (s != null && (latest == null || s.isAfter(latest))) latest = s;
+            }
+        }
+        return latest != null ? latest : parseQuietly(o.getStartTime());
+    }
+
+    /** 首轮开始（feature 顶栏用；旧数据无历史时回退 firstStartTime/startTime）。 */
+    private static OffsetDateTime firstAttemptStart(TestOutcome o) {
+        List<AttemptRecord> history = o.getAttemptHistory();
+        if (history != null) {
+            for (AttemptRecord r : history) {
+                if (r.getAttempt() != 1) continue;
+                OffsetDateTime s = parseQuietly(r.getStartTime());
+                if (s != null) return s;
+            }
+        }
+        return parseQuietly(firstStartOf(o));
+    }
+
+    /** 首轮结束（feature 顶栏用；旧数据无历史时回退 endTime）。 */
+    private static OffsetDateTime firstAttemptEnd(TestOutcome o) {
+        List<AttemptRecord> history = o.getAttemptHistory();
+        if (history != null) {
+            for (AttemptRecord r : history) {
+                if (r.getAttempt() != 1) continue;
+                OffsetDateTime e = parseQuietly(r.getEndTime());
+                if (e != null) return e;
+            }
+        }
+        return parseQuietly(o.getEndTime());
     }
 
     /** ISO-8601 → {@link OffsetDateTime}；缺失/不可解析时返回 null（不抛，容忍脏数据）。 */
@@ -354,8 +600,12 @@ public final class SummaryHtmlRenderer {
 
     // ---------------------------------------------------------------- monitor model
 
-    /** 监控失败扁平条目：一个 entry = 一条失败记录。 */
-    record MonitorEntry(String scenario, String feature, String line, String link) {
+    /**
+     * 监控失败扁平条目：一个 entry = 一条失败记录。
+     *
+     * <p>{@code featureKey} 是 storyName（分组键），{@code feature} 是含后缀的展示名。
+     */
+    record MonitorEntry(String scenario, String feature, String featureKey, String line, String link) {
     }
 
     static List<MonitorEntry> monitorEntries(List<TestOutcome> outcomes) {
@@ -364,26 +614,29 @@ public final class SummaryHtmlRenderer {
             if (o.getApiMonitorFailures() == null) {
                 continue;
             }
-            String feature = o.getUserStory() == null || o.getUserStory().getStoryName() == null
-                    ? "(unknown feature)" : o.getUserStory().getStoryName();
+            String key = featureKey(o);
+            String display = featureDisplayName(o);
             for (String line : o.getApiMonitorFailures()) {
-                entries.add(new MonitorEntry(o.getName(), feature, line,
+                entries.add(new MonitorEntry(o.getName(), display, key, line,
                         o.getOutcomeId() + "/" + o.getOutcomeId() + ".html"));
             }
         }
         return entries;
     }
 
-    /** feature 分组视图（无 owner 维度，2026-10-16 决策）；items 已转 Map（record 模板兼容）。 */
+    /** feature 分组视图（按 storyName 分组；无 owner 维度，2026-10-16 决策）；items 已转 Map。 */
     static List<Map<String, Object>> monitorGroups(List<MonitorEntry> entries) {
         Map<String, List<MonitorEntry>> byFeature = new LinkedHashMap<>();
+        Map<String, String> displayByFeature = new LinkedHashMap<>();
         for (MonitorEntry e : entries) {
-            byFeature.computeIfAbsent(e.feature(), f -> new ArrayList<>()).add(e);
+            displayByFeature.putIfAbsent(e.featureKey(), e.feature());
+            byFeature.computeIfAbsent(e.featureKey(), f -> new ArrayList<>()).add(e);
         }
         List<Map<String, Object>> groups = new ArrayList<>();
         for (Map.Entry<String, List<MonitorEntry>> e : byFeature.entrySet()) {
             Map<String, Object> g = new LinkedHashMap<>();
-            g.put("feature", e.getKey());
+            g.put("featureKey", e.getKey());
+            g.put("feature", displayByFeature.get(e.getKey()));
             g.put("items", entriesAsMaps(e.getValue()));
             groups.add(g);
         }

@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.route.monitor;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.ApiSpec;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.RouteCapability;
+import com.hsbc.cmb.hk.dbb.automation.framework.testsupport.ManualClock;
 import com.microsoft.playwright.Request;
 import com.microsoft.playwright.Response;
 import org.junit.Test;
@@ -138,15 +139,18 @@ public class MonitorSinkAssertionSettlementTest {
                 .build();
         MonitorSink sink = newSink();
 
-        sink.recordRequest(mockRequest("https://host/api/slow"), spec);
-        Thread.sleep(120); // 超过 monitorTimeoutMs
+        ManualClock clock = new ManualClock(1_000L);
+        try (AutoCloseable ignored = clock.install()) {
+            sink.recordRequest(mockRequest("https://host/api/slow"), spec);
+            clock.advanceMillis(120); // 越过 monitorTimeoutMs：到期是确定事件
 
-        // 需求（2026-10-26）：监控超时（窗口内未捕获到响应）仅停止观测，不结算为失败
-        assertTrue("超时未响应不得结算为失败", sink.drainSettledFailures().isEmpty());
-        assertEquals((long) 0, (long) sink.settledFailureCount());
-        CapturedExchange exchange = sink.drain().get(0);
-        assertTrue(exchange.responseTimedOut());
-        assertFalse(exchange.assertionPassed());
+            // 需求（2026-10-26）：监控超时（窗口内未捕获到响应）仅停止观测，不结算为失败
+            assertTrue("超时未响应不得结算为失败", sink.drainSettledFailures().isEmpty());
+            assertEquals((long) 0, (long) sink.settledFailureCount());
+            CapturedExchange exchange = sink.drain().get(0);
+            assertTrue(exchange.responseTimedOut());
+            assertFalse(exchange.assertionPassed());
+        }
     }
 
     @Test
@@ -214,7 +218,7 @@ public class MonitorSinkAssertionSettlementTest {
 
     @Test
     public void concurrentAssertionsAreNeverDropped() throws Exception {
-        // 守卫"假绿"回归：同步化消除了"IO 队列满 → 断言被静默丢弃（rejectedBodyAssertions）"。
+        // 守卫"假绿"回归：同步化消除了"IO 队列满 -> 断言被静默丢弃（rejectedBodyAssertions）"。
         // N 路并发失败断言必须【全部】结算，任何一条丢失都意味着断言未执行而场景仍绿。
         ApiSpec spec = ApiSpec.builder("/api/conc", RouteCapability.MONITOR)
                 .expectStatus(200)

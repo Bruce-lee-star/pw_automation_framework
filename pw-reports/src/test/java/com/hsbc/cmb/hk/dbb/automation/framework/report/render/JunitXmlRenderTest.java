@@ -23,9 +23,10 @@ class JunitXmlRenderTest {
 
         String content = Files.readString(xml);
         assertTrue(content.contains("<testsuites"), "root testsuites");
-        assertTrue(content.contains("<testsuite name=\"Authentication\""), "feature suite");
-        assertTrue(content.contains("<testcase name=\"User logs in with valid credentials\""),
-                "testcase name");
+        assertTrue(content.contains("<testsuite name=\"Authentication.feature\""), "feature suite 展示名");
+        assertTrue(content.contains("<testcase name=\"User logs in with valid credentials\""
+                        + " classname=\"Authentication.feature\""),
+                "testcase classname 展示完整文件名");
         assertTrue(content.contains("<failure"), "failure element for FAILURE outcome");
         assertTrue(content.contains("type=\"java.lang.AssertionError\""), "failure type");
     }

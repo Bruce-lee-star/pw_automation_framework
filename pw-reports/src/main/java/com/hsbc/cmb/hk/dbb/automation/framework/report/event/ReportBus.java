@@ -1,5 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.event;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.DownloadRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestAttachment;
@@ -17,7 +19,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -63,12 +64,16 @@ public final class ReportBus {
     private final PwReportsConfig config;
     private final ScrubGate scrub;
     private final ConcurrentHashMap<String, RecordingSession> sessions = new ConcurrentHashMap<>();
+    /** rerun 轮次：identity（baseId 去掉时间戳后的 SHA 摘要）→ 首轮分配的 outcomeId。 */
+    private final ConcurrentHashMap<String, String> sessionIdentities = new ConcurrentHashMap<>();
     private final CopyOnWriteArrayList<ReportSink> sinks = new CopyOnWriteArrayList<>();
     private final ThreadLocal<StepHandle> current = new ThreadLocal<>();
 
     private final AtomicLong sinkErrors = new AtomicLong();
     private final AtomicLong unattributedArtifacts = new AtomicLong();
     private final AtomicBoolean runFinished = new AtomicBoolean(false);
+    /** 本轮是否为 Surefire rerunFailingTestsCount 触发的重跑轮次（保留首轮会话）。 */
+    private volatile boolean rerunRound;
     private volatile boolean enabled;
 
     /** 当前报告数据来源（运行级）。Cucumber 路置 CUCUMBER 以互斥 FrameworkListener 桥接。 */
@@ -76,7 +81,7 @@ public final class ReportBus {
 
     public ReportBus(PwReportsConfig config) {
         this.config = config;
-        this.scrub = new ScrubGate(config.getExtraScrubPatterns(), config.getMaxEvidenceLineBytes(), 256);
+        this.scrub = new ScrubGate(config.getExtraScrubPatterns(), 256);
         this.enabled = config.isEnabled();
         if (this.enabled) {
             ConsoleCapture.install();
@@ -133,7 +138,14 @@ public final class ReportBus {
         if (!enabled) {
             return;
         }
-        sessions.clear();
+        //  Surefire rerunFailingTestsCount 会在同一 JVM 内分多轮重跑：上一轮已 finishRun 后再
+        //  startRun 即 rerun。此时绝不能清空 sessions —— 首轮通过、未参与重跑的用例会被清掉，
+        //  最终报告只剩重跑子集（如 218 → 103）。rerun 轮次保留既有会话，重跑用例按身份覆盖结果。
+        rerunRound = runFinished.get();
+        if (!rerunRound) {
+            sessions.clear();
+            sessionIdentities.clear();
+        }
         runFinished.set(false);
         current.remove(); // 防止本线程残留的用例级 ThreadLocal 句柄
         sinkErrors.set(0); // 让 getSinkErrorCount() 反映"本轮"而非跨轮累计值
@@ -189,13 +201,15 @@ public final class ReportBus {
         Map<String, String> featureFirstSeen = new HashMap<>();
         for (TestOutcome o : ordered) {
             String feature = featureKey(o);
-            //  HashMap.merge 不接受 null 值（startTime 可能为 null）→ 显式 get/put 取更早者
-            featureFirstSeen.put(feature, earlierStart(featureFirstSeen.get(feature), o.getStartTime()));
+            //  HashMap.merge 不接受 null 值（startTime 可能为 null）→ 显式 get/put 取更早者。
+            //  用「首次开始时间」排序：rerun 轮把重跑用例的 startTime 覆盖成重跑时刻，
+            //  若按 startTime 排，重跑的用例会被甩到列表末尾、顺序随重跑跳变（2026-11-11）。
+            featureFirstSeen.put(feature, earlierStart(featureFirstSeen.get(feature), firstStartOf(o)));
         }
         ordered.sort(java.util.Comparator
                 .comparing((TestOutcome o) -> featureFirstSeen.get(featureKey(o)),
                         java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))
-                .thenComparing(TestOutcome::getStartTime,
+                .thenComparing(ReportBus::firstStartOf,
                         java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())));
         return ordered;
     }
@@ -214,6 +228,12 @@ public final class ReportBus {
         UserStory story = o.getUserStory();
         String name = story == null ? null : story.getStoryName();
         return name == null ? "" : name;
+    }
+
+    /** 用例首次开始时间（rerun 后仍指向首轮）；旧数据缺失时回退 {@code startTime}。 */
+    private static String firstStartOf(TestOutcome o) {
+        String first = o.getFirstStartTime();
+        return first == null || first.isBlank() ? o.getStartTime() : first;
     }
 
     /** 取更早的 ISO-8601 时间串（同运行格式一致，字典序=时间序）；任一为 {@code null} 取另一个。 */
@@ -300,20 +320,59 @@ public final class ReportBus {
     /** putIfAbsent 循环占位：并行 startCase 同 baseId 也保证 id 唯一。 */
     private RecordingSession placeSession(String baseId, String feature, String scenario,
                                           List<String> tags, String featurePath) {
+        String identity = identityOf(baseId);
+        if (rerunRound) {
+            String previousId = sessionIdentities.get(identity);
+            if (previousId != null) {
+                //  重跑同一用例：沿用首轮 outcomeId（产物文件名稳定），整体覆盖为最新一轮结果。
+                //  时间线元数据例外——继承首轮「首次开始时刻」并 attempt+1，否则整个运行的
+                //  Started 会退化成最后一轮的重跑时刻（2026-11-11 用户反馈 index start 不对）。
+                RecordingSession fresh = new RecordingSession(previousId, feature, scenario, tags,
+                        featurePath, scrub, config.getOutputDir());
+                fresh.inheritRunHistory(sessions.get(previousId));
+                sessions.put(previousId, fresh);
+                return fresh;
+            }
+        }
         String id = baseId;
         int suffix = 1;
         while (true) {
-            RecordingSession candidate = new RecordingSession(id, feature, scenario, tags, featurePath,
-                    config.getMaxEvidenceLines(), config.getMaxApiOperations());
+            RecordingSession candidate = new RecordingSession(id, feature, scenario, tags,
+                    featurePath, scrub, config.getOutputDir());
             RecordingSession prev = sessions.putIfAbsent(id, candidate);
             if (prev == null) {
+                sessionIdentities.put(identity, id);
                 return candidate;
             }
             id = baseId + "-" + (++suffix);
             if (suffix > 999) {
-                id = baseId + "-" + System.nanoTime(); // 理论兜底，不进正常路径
+                id = baseId + "-" + FrameworkClock.nanoTime(); // 理论兜底，不进正常路径
             }
         }
+    }
+
+    /**
+     * baseId 的稳定身份：{@code yyyyMMdd-HHmmss-<SHA-256>} 去掉时间戳前缀后的摘要。
+     * 用于 rerun 轮次定位同一用例的既有会话；非时间戳格式（测试 / 外部直接传入）原样返回。
+     */
+    private static String identityOf(String baseId) {
+        int idx = baseId.lastIndexOf('-');
+        if (idx > 0 && idx < baseId.length() - 1) {
+            String tail = baseId.substring(idx + 1);
+            if (tail.length() == 64) {
+                boolean hex = true;
+                for (int i = 0; i < tail.length(); i++) {
+                    if (Character.digit(tail.charAt(i), 16) < 0) {
+                        hex = false;
+                        break;
+                    }
+                }
+                if (hex) {
+                    return tail;
+                }
+            }
+        }
+        return baseId;
     }
 
     /**
@@ -483,6 +542,22 @@ public final class ReportBus {
         }
     }
 
+    /** 结构化 REST 请求（{@code apiRequests}）：与 String 版同归属语义，但经 {@link ScrubGate#scrub} 全字段脱敏。 */
+    public void recordApiOperation(ApiOperationRecord record) {
+        recordApiOperation(captureHandle(), record);
+    }
+
+    /** 显式句柄版结构化 REST 请求：跨线程须先 {@link #captureHandle()}，再在回调内传回。 */
+    public void recordApiOperation(StepHandle handle, ApiOperationRecord record) {
+        if (!enabled || handle == null || handle.isNoop() || record == null) {
+            return;
+        }
+        RecordingSession session = sessions.get(handle.outcomeId());
+        if (session != null) {
+            session.appendApiOperation(handle.stepId(), scrub.scrub(record));
+        }
+    }
+
     /** RouteDsl 路由注册记录（承接框架 {@code ReportingBridge.recordRouteRegistration}；用例级，always-rendered）。 */
     public void recordRouteRegistration(String raw) {
         recordRouteRegistration(captureHandle(), raw);
@@ -555,6 +630,25 @@ public final class ReportBus {
         RecordingSession session = sessions.get(handle.outcomeId());
         if (session != null) {
             session.appendApiOperation(stepId, scrub.scrubLine(raw));
+        }
+    }
+
+    /** 按显式 stepId 上报结构化 REST 请求；stepId 为空 / 步骤不存在时回落用例级，语义同 String 版。 */
+    public void recordApiOperationByStep(String stepId, ApiOperationRecord record) {
+        if (!enabled || record == null) {
+            return;
+        }
+        if (stepId == null || stepId.isBlank()) {
+            recordApiOperation(captureHandle(), record);
+            return;
+        }
+        StepHandle handle = captureHandle();
+        if (handle == null || handle.isNoop()) {
+            return;
+        }
+        RecordingSession session = sessions.get(handle.outcomeId());
+        if (session != null) {
+            session.appendApiOperation(stepId, scrub.scrub(record));
         }
     }
 
@@ -646,7 +740,6 @@ public final class ReportBus {
     }
 
     /**
-    /**
      * 当前用例的 trace 落点（{@code <outputDir>/<outcomeId>/trace.zip}）——经 {@code ReportingBridge#traceTarget()}
      * 指导框架<b>直接导出到此</b>，从源头避免"框架 traces/ + per-case"两份（也无须事后移动）。无活动句柄 /
      * 会话不存在时返回 {@code null}（框架落其固定 {@code traces/} 目录作证据兜底，非配置项）。
@@ -702,6 +795,34 @@ public final class ReportBus {
             log.debug("videoTarget dir creation failed for {}: {}", dir, e.toString());
         }
         return dir;
+    }
+
+    /**
+     * 当前用例的失败页源码落点（{@code <outputDir>/<outcomeId>/page-source.html}）——经
+     * {@code ReportingBridge#pageSourceTarget()} 指导框架直接把 {@code page.content()} 写到此处，
+     * 与 trace/video 同源避免两份。无活动句柄 / 会话不存在时返回 {@code null}（框架跳过采集）。
+     */
+    public Path pageSourceTarget(StepHandle handle) {
+        if (!enabled || handle == null || handle.isNoop()) {
+            return null;
+        }
+        RecordingSession session = sessions.get(handle.outcomeId());
+        if (session == null) {
+            return null;
+        }
+        return config.getOutputDir().resolve(session.outcomeId()).resolve("page-source.html");
+    }
+
+    /**
+     * 登记失败页源码：文件已由框架按 {@link #pageSourceTarget} 直接写到 per-case 目录，
+     * 这里只设 {@code pageSourcePath}（文件就位，不拷贝）。兜底：文件在别处则搬入 per-case。
+     */
+    public void attachPageSource(StepHandle handle, java.nio.file.Path html) {
+        if (!enabled || handle == null || handle.isNoop() || html == null) {
+            return;
+        }
+        mountArtifact(handle.outcomeId(), html, "page-source.html", false,
+                session -> session.setPageSourcePath(session.outcomeId() + "/page-source.html"));
     }
 
     /**
@@ -889,7 +1010,7 @@ public final class ReportBus {
                     "DOWNLOAD: " + file.getFileName(),
                     file.getFileName().toString(),
                     session.outcomeId() + "/" + file.getFileName(),
-                    Instant.now().toString()));
+                    FrameworkClock.instant().toString()));
         } catch (Throwable t) {
             log.warn("attachDownloadableFile failed for {}: {}", session.outcomeId(), t.toString());
         }

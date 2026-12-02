@@ -1,9 +1,11 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationKind;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.console.ConsoleClassifier;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ScrubGate;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestStep;
 import freemarker.template.Configuration;
@@ -51,8 +53,10 @@ public final class HtmlRenderer {
         //  模板可直接调 ${scrub(text)}：把 ScrubGate（脱敏唯一实现）暴露给 FreeMarker，
         //   避免在 FTL 里另写一份敏感键正则（两份规则必然漂移）。
         //   典型用途：失败消息/堆栈里内联的 URL（含 key/token/username）。
+        //   【只脱敏、不截断】：证据/日志现在一律完整保留、不设长度上限；展示层只脱敏，
+        //   绝不改变已入库数据的信息量。
         FREEMARKER.setSharedVariable("scrub", (TemplateMethodModelEx) args ->
-                args.isEmpty() ? "" : SCRUB_GATE.scrubLine(String.valueOf(args.get(0))));
+                args.isEmpty() ? "" : SCRUB_GATE.scrubText(String.valueOf(args.get(0))));
         //  模板可直接调 ${failureLines(text)}：把一条失败消息拆成可读的多行。
         //   框架的元素异常是 "原因 | page=… title=… obstruction=… | cause=…" 的三段式
         //   （见 ElementOperationSupport#buildDiagnosticMessage），整段糊在一行里既看不出重点也没法扫读；
@@ -78,7 +82,7 @@ public final class HtmlRenderer {
         if (message == null || message.isBlank()) {
             return List.of();
         }
-        String scrubbed = SCRUB_GATE.scrubLine(message);
+        String scrubbed = SCRUB_GATE.scrubText(message);
         List<String> out = new ArrayList<>();
         for (String part : scrubbed.split(java.util.regex.Pattern.quote(FAILURE_SEGMENT_SEPARATOR), -1)) {
             String trimmed = part.strip();
@@ -119,11 +123,61 @@ public final class HtmlRenderer {
         return target;
     }
 
+    /**
+     * 渲染单个重跑轮次的 per-case 页：{@code <dir>/<outcomeId>/<outcomeId>-r<n>.html}。
+     *
+     * <p>入参是该轮的证据快照（见 {@link AttemptRecord#getOutcome()}），页面与截图/trace/
+     * 录屏仍同处 per-case 目录，但通过 {@code attempt-<n>/} 子目录引用该轮归档产物；
+     * Feature 面包屑也指向同轮 feature 页。</p>
+     */
+    public static Path renderAttemptOutcome(Path dir, TestOutcome snapshot, int attempt) {
+        String id = snapshot.getOutcomeId();
+        Path caseDir = dir.resolve(id);
+        Path target = caseDir.resolve(id + "-r" + attempt + ".html");
+        try {
+            Template template = FREEMARKER.getTemplate("test-outcome.ftl");
+            Map<String, Object> m = model(snapshot);
+            m.put("roundLabel", "Round " + attempt);
+            //  下钻页的返回导航要用轮次号拼 #rerun-R<n> 深链，不能只靠显示文案
+            m.put("round", attempt);
+            m.put("screenshotBase", "attempt-" + attempt + "/screenshots/");
+            m.put("downloadBase", "attempt-" + attempt + "/");
+            var story = snapshot.getUserStory();
+            String featureKey = story == null ? null : story.getStoryName();
+            if (featureKey != null && !featureKey.isBlank()) {
+                m.put("featureLink", ReportView.featureSlug(featureKey) + "-r" + attempt + ".html");
+            }
+            String html;
+            try (StringWriter sw = new StringWriter()) {
+                template.process(m, sw);
+                html = sw.toString();
+            }
+            Files.createDirectories(caseDir);
+            Files.writeString(target, html, StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            log.warn("HTML render failed for attempt {} of {}, degrading to minimal page", attempt, id, t);
+            try {
+                Files.createDirectories(caseDir);
+                Files.writeString(target, minimalHtml(snapshot), StandardCharsets.UTF_8);
+            } catch (IOException io) {
+                log.error("even minimal attempt HTML write failed for {}", id, io);
+            }
+        }
+        return target;
+    }
+
     /** 测试/快照门禁用：渲染为字符串（不落盘）。 */
     public static String renderToString(TestOutcome outcome) throws IOException, TemplateException {
+        return renderToString(outcome, PwReportsConfig.baseUrl());
+    }
+
+    /** 测试用：显式指定 CI 基准 URL，验证托管（含 &lt;base href&gt;）下的资源路径。 */
+    static String renderToString(TestOutcome outcome, String baseHref) throws IOException, TemplateException {
         Template template = FREEMARKER.getTemplate("test-outcome.ftl");
+        Map<String, Object> m = model(outcome);
+        m.put("baseHref", baseHref);
         try (StringWriter sw = new StringWriter()) {
-            template.process(model(outcome), sw);
+            template.process(m, sw);
             return sw.toString();
         }
     }
@@ -141,10 +195,13 @@ public final class HtmlRenderer {
         //  per-case 页的窗口就是本用例自身的开始/结束时间，generatedAt 为报告生成时刻。
         model.put("run", SummaryHtmlRenderer.runWindow(List.of(outcome)));
 
-        String featureName = outcome.getUserStory() == null ? null : outcome.getUserStory().getStoryName();
-        if (featureName != null && !featureName.isBlank()) {
-            model.put("featureName", featureName);
-            model.put("featureLink", ReportView.featureSlug(featureName) + ".html");
+        //  展示名（login.feature）与链接键（login）分离：面包屑显示文件名，
+        //  跳转仍由 storyName 的 slug 生成，物理文件名保持 feature-login.html。
+        String featureKey = outcome.getUserStory() == null ? null : outcome.getUserStory().getStoryName();
+        if (featureKey != null && !featureKey.isBlank()) {
+            String display = ReportView.featureDisplayName(outcome.getUserStory());
+            model.put("featureName", display == null || display.isBlank() ? featureKey : display);
+            model.put("featureLink", ReportView.featureSlug(featureKey) + ".html");
         }
 
         //  抓包/路由相关行（route/net）归位到发生它的步骤（见 capturedApi + 模板步骤树），
@@ -163,7 +220,11 @@ public final class HtmlRenderer {
         //  （2026-10-21 用户反馈"多了一个 Route Captured"）。
         Map<String, Integer> shownInSteps = new LinkedHashMap<>();
         Set<String> shownRoutes = new java.util.LinkedHashSet<>();
-        collectApiPanels(outcome.getTestSteps(), restApi, capturedLines, shownInSteps, shownRoutes);
+        //  结构化 REST 的判重账本单独维护：DTO 与字符串 REST 同源时只展示一份；
+        //  刻意不写入 shownRoutes，避免影响 Route Captured 既有去重行为。
+        Set<String> shownRestRoutes = new java.util.LinkedHashSet<>();
+        collectApiPanels(outcome.getTestSteps(), restApi, capturedLines,
+                shownInSteps, shownRoutes, shownRestRoutes);
         model.put("restApi", restApi);
         //  Route Captured 与 API Request 统一为结构化卡片（2026-10-22 用户要求：
         //  两者显示一致，且每条抓包之间有明显的行/卡片区分）。
@@ -172,8 +233,10 @@ public final class HtmlRenderer {
         //  去重有两级：① 完全相同文本（控制台镜像 vs 结构化上报）；② <b>同一请求路径</b>——
         //  后者才是关键：步骤里是 {@code NET ...} 短行、用例级是 {@code [Route MONITOR RESULT] ...}
         //  长块，文本永远不同，按路径判重才能消掉"下面又多一块 Route Captured"（2026-10-22 用户反馈）。
-        model.put("caseRestApi", toCallBlocks(
-                removeAlreadyShown(splitApiLines(outcome.getApiOperations(), false), shownInSteps, shownRoutes)));
+        model.put("caseRestApi", mergeCaseRestApi(
+                outcome.getApiRequests(),
+                removeAlreadyShown(splitApiLines(outcome.getApiOperations(), false), shownInSteps, shownRoutes),
+                shownRestRoutes));
         model.put("caseCapturedApi", toCapturedBlocks(
                 removeAlreadyShown(splitApiLines(outcome.getApiOperations(), true), shownInSteps, shownRoutes)));
         //  整个运行日志（步骤内 + 步骤外，stdout 全量 + stderr 全量）：扁平兜底视图。
@@ -182,40 +245,51 @@ public final class HtmlRenderer {
         model.put("traceViewerBaseUrl", PwReportsConfig.traceViewerBaseUrl());
         //  CI / 构建信息（顶栏构建链接）；per-case / feature / index / 邮件四处同源
         model.put("ci", ReportView.ciBuild());
-        //  底部 "Screenshots" 标签画廊：该用例全部截图（按文档顺序），附 1-based 步骤序号；
-        //  同时给出 文件名→步骤序号 的映射，供步骤树内联截图点击时定位到画廊对应步骤。
+        //  底部 "Screenshots" 标签画廊：该用例全部截图（按文档顺序），附 1-based 步骤序号。
+        //  注：2026-10-22 起步骤树内联截图改为「就地点击放大 / 再点恢复」的全屏预览，不再跳转画廊，
+        //  故这里只需提供画廊渲染用的列表，无需额外的「文件名→步骤序号」映射。
         List<Map<String, Object>> screenshots = collectScreenshots(outcome);
         model.put("screenshots", screenshots);
         return model;
     }
 
     /**
-     * 收集用例全部截图（按<b>文档顺序</b>扁平遍历，含嵌套子步骤），附 1-based 步骤序号，
-     * 供底部 "Screenshots" 标签画廊展示——用户可在画廊内按步骤序号切换查看任意一张截图。
+     * 收集用例全部截图（按<b>文档顺序</b>扁平遍历，含嵌套子步骤）。
+     *
+     * <p>两个序号刻意分开计数（2026-11-11 用户反馈"截图序号是 1，3，5"——那是步骤序号，
+     * 无截图的步骤被跳过导致跳号）：
+     * <ul>
+     *   <li>{@code shotNo} / {@code badge} —— <b>连续截图序号</b>（1,2,3…），仅对真有截图的步骤递增，
+     *       用于画廊大图角标与序号按钮，保证序号连续、不跳号；</li>
+     *   <li>{@code index} —— 该截图所属<b>步骤</b>的 1-based 序号（会跳号），仅用于 tooltip
+     *       标注"这是第几步"，便于回到步骤树定位。</li>
+     * </ul>
      */
     static List<Map<String, Object>> collectScreenshots(TestOutcome outcome) {
         List<Map<String, Object>> shots = new ArrayList<>();
-        int[] counter = {0};
-        walkSteps(outcome.getTestSteps(), shots, counter);
+        walkSteps(outcome.getTestSteps(), shots, new int[] {0}, new int[] {0});
         return shots;
     }
 
-    private static void walkSteps(List<TestStep> steps, List<Map<String, Object>> shots, int[] counter) {
+    private static void walkSteps(List<TestStep> steps, List<Map<String, Object>> shots,
+                                  int[] stepNo, int[] shotNo) {
         if (steps == null) {
             return;
         }
         for (TestStep step : steps) {
-            counter[0]++;
+            stepNo[0]++;
             String file = step.getScreenshot();
             if (file != null && !file.isBlank()) {
+                shotNo[0]++;
                 Map<String, Object> entry = new LinkedHashMap<>();
-                entry.put("index", counter[0]);
-                entry.put("badge", stepBadge(counter[0]));
+                entry.put("index", stepNo[0]);
+                entry.put("shotNo", shotNo[0]);
+                entry.put("badge", stepBadge(shotNo[0]));
                 entry.put("file", file);
                 entry.put("description", step.getDescription());
                 shots.add(entry);
             }
-            walkSteps(step.getChildren(), shots, counter);
+            walkSteps(step.getChildren(), shots, stepNo, shotNo);
         }
     }
 
@@ -279,24 +353,27 @@ public final class HtmlRenderer {
     }
 
     /**
-     * 步骤级 API 面板数据：把 {@code apiOperations} 与 console net 行按<b>来源</b>拆进两个 map。
+     * 步骤级 API 面板数据：把 {@code apiRequests}（结构化 DTO）、{@code apiOperations} 字符串
+     * 与 console net 行按<b>来源</b>拆进两个 map。
      *
      * <ul>
-     *   <li>{@code restApi} —— RestAssured 主动请求（{@link ApiOperationKind#REST} 前缀，
-     *       及历史无前缀行）→ 报告页 “API Request”；</li>
+     *   <li>{@code restApi} —— RestAssured 主动请求（结构化 DTO，及 {@link ApiOperationKind#REST}
+     *       前缀 / 历史无前缀字符串行）→ 报告页 “API Request”；</li>
      *   <li>{@code capturedApi} —— 页面 route 抓包得到的真实调用
      *       （{@link ApiOperationKind#CAPTURED} 前缀 / {@code [Route <OP>]} 形态，加 console net 行）
      *       → 报告页 “Route Captured”。</li>
      * </ul>
      *
      * <p>拆分只按<b>行首前缀</b>判定（前缀常量由上报方共享，见 {@link ApiOperationKind}），
-     * 不改 JSON schema；空列表不进 map，模板据此决定是否渲染面板。
+     * 不改 JSON schema；空列表不进 map，模板据此决定是否渲染面板。DTO 与字符串 REST 同 URL 时
+     * 以 DTO 为准（信息更全），并把该 URL 记入独立的 {@code shownRestRoutes}，避免用例级再展示一次。
      */
     private static void collectApiPanels(List<TestStep> steps,
                                          Map<String, List<ApiCallBlock>> restApi,
                                          Map<String, List<String>> capturedApi,
                                          Map<String, Integer> shownLines,
-                                         Set<String> shownRoutes) {
+                                         Set<String> shownRoutes,
+                                         Set<String> shownRestRoutes) {
         if (steps == null) {
             return;
         }
@@ -308,6 +385,19 @@ public final class HtmlRenderer {
                 List<String> rest = new ArrayList<>();
                 List<String> captured = new ArrayList<>();
                 appendSplitApiLines(step.getApiOperations(), rest, captured);
+
+                //  结构化 DTO 优先入卡片；用按URL计数的账本与字符串 REST 抵扣同源重复
+                List<ApiCallBlock> stepRest = new ArrayList<>();
+                Map<String, Integer> dtoByRoute = new LinkedHashMap<>();
+                for (ApiOperationRecord record : step.getApiRequests()) {
+                    stepRest.add(ApiCallBlock.from(record));
+                    String key = apiRecordRouteKey(record);
+                    if (key != null) {
+                        dtoByRoute.merge(key, 1, Integer::sum);
+                        shownRestRoutes.add(key);
+                    }
+                }
+
                 //  同一步骤内，控制台 net 行与结构化 apiOperations 往往是同一批抓包的两种来源；
                 //  两者文本形态不同（短行 vs 长块）→ 按<b>请求路径</b>带条数抵扣，只展示一份，
                 //  同时保留"同路径确实调了多次"的多重性。
@@ -334,14 +424,24 @@ public final class HtmlRenderer {
                         }
                     }
                 }
-                if (!rest.isEmpty()) {
-                    restApi.put(step.getStepId(), toCallBlocks(rest));
+
+                List<String> shownRest = new ArrayList<>();
+                for (String line : rest) {
+                    String key = apiLineRouteKey(line);
+                    if (key != null && consume(dtoByRoute, key)) {
+                        continue; // 同一次请求已由结构化 DTO 展示（信息更全）
+                    }
+                    stepRest.add(ApiCallBlock.parse(line));
+                    shownRest.add(line);
+                }
+                if (!stepRest.isEmpty()) {
+                    restApi.put(step.getStepId(), stepRest);
                 }
                 if (!captured.isEmpty()) {
                     capturedApi.put(step.getStepId(), captured);
                 }
-                //  记入"步骤已展示"账本，供用例级兜底区去重
-                for (String line : rest) {
+                //  记入"步骤已展示"账本，供用例级兜底区去重（DTO 走独立 shownRestRoutes）
+                for (String line : shownRest) {
                     shownLines.merge(line, 1, Integer::sum);
                     rememberRoute(shownRoutes, line);
                 }
@@ -350,7 +450,8 @@ public final class HtmlRenderer {
                     rememberRoute(shownRoutes, line);
                 }
             }
-            collectApiPanels(step.getChildren(), restApi, capturedApi, shownLines, shownRoutes);
+            collectApiPanels(step.getChildren(), restApi, capturedApi,
+                    shownLines, shownRoutes, shownRestRoutes);
         }
     }
 
@@ -359,6 +460,58 @@ public final class HtmlRenderer {
         if (key != null) {
             shownRoutes.add(key);
         }
+    }
+
+    /** DTO 的判重键：优先取 URL 路径；相对 URL / 无 scheme 时回退整条 URL（去掉首尾空白）。 */
+    private static String apiRecordRouteKey(ApiOperationRecord record) {
+        if (record == null || record.getUrl() == null || record.getUrl().isBlank()) {
+            return null;
+        }
+        String key = routeKey(record.getUrl());
+        return key != null ? key : record.getUrl().strip();
+    }
+
+    /** 字符串 REST 行的判重键：优先取行内 URL 路径，无 scheme 时回退解析出的 URL 文本。 */
+    private static String apiLineRouteKey(String line) {
+        String key = routeKey(line);
+        if (key != null) {
+            return key;
+        }
+        String url = ApiCallBlock.parse(line).getUrl();
+        return url == null || url.isBlank() ? null : url.strip();
+    }
+
+    /**
+     * 用例级 API Request：合并结构化 DTO 与字符串 REST，按 URL 去重。
+     *
+     * <p>步骤里已展示的 URL（{@code shownRestRoutes}）直接跳过；用例级 DTO 与字符串 REST 同 URL
+     * 时以 DTO 为准，并用计数账本保留「同路径确实调了多次」的多重性。
+     */
+    private static List<ApiCallBlock> mergeCaseRestApi(List<ApiOperationRecord> records,
+                                                       List<String> restLines,
+                                                       Set<String> shownRestRoutes) {
+        List<ApiCallBlock> out = new ArrayList<>();
+        Map<String, Integer> dtoByRoute = new LinkedHashMap<>();
+        if (records != null) {
+            for (ApiOperationRecord record : records) {
+                String key = apiRecordRouteKey(record);
+                if (key != null && shownRestRoutes.contains(key)) {
+                    continue;
+                }
+                out.add(ApiCallBlock.from(record));
+                if (key != null) {
+                    dtoByRoute.merge(key, 1, Integer::sum);
+                }
+            }
+        }
+        for (String line : restLines) {
+            String key = apiLineRouteKey(line);
+            if (key != null && (shownRestRoutes.contains(key) || consume(dtoByRoute, key))) {
+                continue;
+            }
+            out.add(ApiCallBlock.parse(line));
+        }
+        return List.copyOf(out);
     }
 
     /**

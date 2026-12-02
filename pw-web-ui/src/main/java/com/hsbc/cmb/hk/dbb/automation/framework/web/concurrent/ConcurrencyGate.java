@@ -140,7 +140,7 @@ public final class ConcurrencyGate {
     private ConcurrencyGate() {
     }
 
-    /** 闸门是否启用（读取配置，运行期可经系统属性 / serenity.conf 切换）。 */
+    /** 闸门是否启用（读取配置，运行期可经系统属性 / pw.conf 切换）。 */
     public static boolean isEnabled() {
         return isEnabledLive();
     }
@@ -148,8 +148,8 @@ public final class ConcurrencyGate {
     /**
      * 实时解析启用开关：优先读 {@code ConfigReader.getProperty}（系统属性 → 环境变量 → 配置文件；
      * 命令行 {@code -D} 与单测即时切换仍即时生效），
-     * 回退 {@link WebFrameworkConfig}（经 框架 配置体系，含 serenity.conf）。
-     * 双重读取规避 框架 {@code SystemEnvironmentVariables} 单例缓存导致的运行期不可见问题。
+     * 回退 {@link WebFrameworkConfig}（经框架配置体系，含 pw.conf / pw.properties）。
+     * 双重读取规避配置源缓存导致的运行期不可见问题。
      */
     private static boolean isEnabledLive() {
         String override = ConfigReader.getProperty(WebFrameworkConfig.CONCURRENCY_PARTITION_ENABLED.getKey());
@@ -275,16 +275,16 @@ public final class ConcurrencyGate {
             });
             String detail = String.format(
                     "identity %s waited %dms but did NOT acquire the gate on thread %s "
-                            + "(通常为前序同身份场景未释放许可，请检查其收口)",
+                            + "(usually a preceding scenario with the same identity did not release the permit; check its teardown)",
                     key, maxWait, Thread.currentThread().getName());
             if (failClosedLive()) {
-                //  fail-closed（默认）：如实判失败 —— 避免"串行化静默失效 → SSO 互踢/随机 401 却仍可能绿"（F-11）
+                //  fail-closed（默认）：如实判失败 —— 避免"串行化静默失效 -> SSO 互踢/随机 401 却仍可能绿"（F-11）
                 LOGGER.error("[concurrency-gate] {}", detail);
                 throw new ConcurrencyGateTimeoutException("[concurrency-gate] " + detail);
             }
             //  逃生舱（partition.fail.closed=false）：放行并打 ERROR，代价是本场景串行化失效
-            LOGGER.error("[concurrency-gate] {} — proceeding WITHOUT gate "
-                    + "(逃生舱已开启：本场景串行化失效，请确认无会话破坏风险)", detail);
+            LOGGER.error("[concurrency-gate] {} - proceeding WITHOUT gate "
+                    + "(escape hatch enabled: serialization disabled for this scenario; verify no session corruption risk)", detail);
             return;
         }
         recordHeld(key);

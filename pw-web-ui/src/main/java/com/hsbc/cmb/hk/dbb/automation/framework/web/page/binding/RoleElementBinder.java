@@ -10,6 +10,8 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.utils.NLSUtils;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.utils.ReflectiveField;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.options.AriaRole;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.Field;
 import java.util.Arrays;
@@ -28,6 +30,8 @@ import java.util.regex.Pattern;
  * 因此绑定与页面生命周期、iframe 上下文保持一致；Locator 不缓存，页面切换后再次操作会自动重绑新 Page。
  */
 public class RoleElementBinder {
+
+    private static final Logger logger = LoggerFactory.getLogger(RoleElementBinder.class);
 
     /** 页面上下文宿主：用于构建 Locator / 取 Page（组合式下为 POJO 内部的委托 BasePage）。 */
     private final BasePage self;
@@ -207,6 +211,33 @@ public class RoleElementBinder {
                 }} 
             }} } } } } 
 
+            // ---- 可观测：把「实际采用的 Playwright 定位 API」写进描述并打 info 日志 ----
+            // 此前 desc 只有语义标记（text=/role=...），使用者无法直接得知究竟走 getByRole
+            // 还是 getByText；失败诊断、verbose 日志、getSelector() 现在都能看到 [via:getByXxx]。
+            String strategy = describePlaywrightStrategy(a);
+            desc = desc + " [via:" + strategy + "]";
+            // debug 级别：默认不输出，避免每页几十个字段（PROTOTYPE 模式还会重复绑定）刷屏；
+            // 排查定位问题时开启 debug 即可看到每个字段实际走哪条 Playwright locator。
+            logger.debug("@RoleElement {}.{} -> Playwright {} | {}",
+                    fieldOwner.getClass().getSimpleName(), field.getName(), strategy, desc);
+
+            // ---- scope 父容器下钻 + visible 可见性过滤（在 frame 包裹之前构造最内层定位器）----
+            // scope：page.locator(scope).locator(child)（收敛到指定父容器，避免跨容器同名歧义）；
+            // visible：Locator.filter(visible)（浏览器层判定，识别所有祖先隐藏，与原生 :visible 同源）。
+            final String scopeSel = a.scope();
+            if (scopeSel != null && !scopeSel.isEmpty()) {
+                final Supplier<Locator> baseForScope = supplier;
+                desc = desc + " >scope(" + scopeSel + ")";
+                supplier = () -> self.getPage().locator(scopeSel).locator(baseForScope.get());
+            }
+            final RoleElement.State visibleState = a.visible();
+            if (visibleState != RoleElement.State.ANY) {
+                final Supplier<Locator> baseForVisible = supplier;
+                desc = desc + (visibleState == RoleElement.State.YES ? " :visible" : " :hidden");
+                supplier = () -> baseForVisible.get()
+                        .filter(new Locator.FilterOptions().setVisible(visibleState == RoleElement.State.YES));
+            }
+
             // 对齐 page.pause() 的 frameLocator 录制：元素位于 iframe 内时，把底层 Locator 依次用
             // page.frameLocator(seg).locator(...) 包裹（自顶向下逐层下钻），否则在主框架上执行会找不到元素。
             String[] frames = a.frame();
@@ -240,9 +271,57 @@ public class RoleElementBinder {
                 ReflectiveField.set(field, fieldOwner, new PageElement(supplier, desc, self));
             }
         } catch (Exception e) {
-            // 关键保留原始 cause 便于调试 —— ElementException 应传入原异常
-            throw new ElementException("Init RoleElement field failed: " + field.getName(), e);
+            // 保留原始 cause，且把根因消息带进 message —— 外层（PageObjectFactory/@Steps）包装时
+            // 只取 message，若这里只有字段名，"漏传 @RoleFile" 的根因就会丢失，只看到
+            // "Init RoleElement field failed: xxx" 这种泛化错误。
+            String root = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            throw new ElementException("Init RoleElement field '" + field.getName() + "' failed: " + root, e);
         }
+    }
+
+    /**
+     * 推导该 {@code @RoleElement} 实际走哪条 Playwright 定位 API，供运行期可观测（日志 + 描述串）。
+     *
+     * <p>分支顺序必须与 {@link #bind(Field, RoleElement)} 完全一致，否则日志会"说谎"。
+     * 语义属性（altText/title/placeholder/testId/label/text）优先于 role；
+     * 带 key 时值走 NLS/Pattern，但 API 类型不变（getByText(Pattern) 仍是 getByText）。
+     */
+    static String describePlaywrightStrategy(RoleElement a) {
+        if (nonEmpty(a.altText())) {
+            return "getByAltText";
+        }
+        if (nonEmpty(a.title())) {
+            return "getByTitle";
+        }
+        if (nonEmpty(a.placeholder())) {
+            return "getByPlaceholder";
+        }
+        if (nonEmpty(a.testId())) {
+            return "getByTestId(.or locator)";
+        }
+        if (nonEmpty(a.label())) {
+            return "getByLabel";
+        }
+        if (nonEmpty(a.text())) {
+            return "getByText";
+        }
+        if (a.role() != AriaRole.NONE) {
+            if (nonEmpty(a.name())) {
+                return "getByRole(name:String)";
+            }
+            if (nonEmpty(a.key())) {
+                return "getByRole(name:Pattern,nls)";
+            }
+            return "getByRole(no-name)";
+        }
+        if (nonEmpty(a.key())) {
+            return "getByText(Pattern,nls)";
+        }
+        return "NONE(invalid)";
+    }
+
+    private static boolean nonEmpty(String v) {
+        return v != null && !v.isEmpty();
     }
 
     /**
@@ -265,13 +344,17 @@ public class RoleElementBinder {
         // 非模板值若内嵌 HTML/实体（<a>/<strong>/<img>/&nbsp; 等），必须按可见文本定位，
         // 与浏览器渲染后的实际文本对齐（否则如 tab_security_device 这类值会匹配失败）。
         String visible = NLSUtils.visibleText(resolvedValue);
+        // 标点兼容：同份 NLS 值可能渲染成全角或半角标点，字面 exact 会 0 命中。
+        // 编译为同时接受全/半角的正则并按 exact 语义锚定（可见文本整串，隐藏说明可挂首/尾），
+        // 保持原有精确/模糊语义。
+        Pattern p2 = RoleLocatorFactory.resolvePattern(NLSUtils.textPattern(visible), exact);
         switch (attr) {
-            case "altText":     return LocatorFactory.byAltText(self, visible, exact);
-            case "title":       return LocatorFactory.byTitle(self, visible, exact);
-            case "placeholder": return LocatorFactory.byPlaceholder(self, visible, exact);
-            case "label":       return LocatorFactory.byLabel(self, visible, exact);
+            case "altText":     return LocatorFactory.byAltText(self, p2);
+            case "title":       return LocatorFactory.byTitle(self, p2);
+            case "placeholder": return LocatorFactory.byPlaceholder(self, p2);
+            case "label":       return LocatorFactory.byLabel(self, p2);
             case "text":
-            default:            return LocatorFactory.byText(self, visible, exact);
+            default:            return LocatorFactory.byText(self, p2);
         }
     }
 

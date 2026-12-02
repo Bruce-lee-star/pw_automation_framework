@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.api.client.rest;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.config.ConfigProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.config.ApiFrameworkConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.security.SecurityAudit;
@@ -7,6 +8,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.api.core.entity.Entity;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.domain.enums.ConfigKeys;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationKind;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ReportingBridgeRegistry;
 import com.typesafe.config.Config;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -24,6 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.locks.LockSupport;
@@ -35,6 +38,12 @@ public abstract class AbstractRestJob {
 
     /** 上报到报告的请求/响应体预览上限（字符）——防止大文件/二进制灌进 JSON 与页面。 */
     private static final int BODY_PREVIEW_MAX_CHARS = 512;
+
+    /**
+     * 预览被限长时追加的掩码（与 {@code ScrubGate} 的报告掩码一致）。
+     * pw-api-core 不依赖 pw-reports，故字面量在此单独声明；两处必须同为 {@code *****}。
+     */
+    private static final String BODY_PREVIEW_MASK = "*****";
 
     /** JSON 美化专用 mapper（只读树 → pretty string，不做类型绑定，容错最好）。 */
     private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
@@ -181,7 +190,7 @@ public abstract class AbstractRestJob {
     protected void execute(Entity entity,
                            Function<RequestSpecification, ValidatableResponse> invoker,
                            boolean idempotent) {
-        long startedAt = System.nanoTime();
+        long startedAt = FrameworkClock.nanoTime();
         ValidatableResponse response;
         try {
             response = executeWithRetry(entity, invoker, idempotent);
@@ -203,55 +212,75 @@ public abstract class AbstractRestJob {
     }
 
     private static long elapsedMillis(long startedAtNanos) {
-        return Math.max(0L, (System.nanoTime() - startedAtNanos) / 1_000_000L);
+        return Math.max(0L, (FrameworkClock.nanoTime() - startedAtNanos) / 1_000_000L);
     }
 
     /**
-     * 把一次 API 调用上报到测试报告（<b>尽力而为</b>，任何异常都不影响用例结果）。
+     * 把一次 API 调用<b>结构化</b>上报到测试报告（尽力而为，任何异常都不影响用例结果）。
      *
      * <p>动机（2026-10-20 用户反馈）：{@code getotp.htm} 这类经 RestAssured 发出的请求不在浏览器内，
-     * Playwright 的 route 抓包看不到它，报告里只出现浏览器请求、缺少 API 调用记录。这里在
-     * “所有 Rest*Job 共同的唯一出口”上报 method / url / 状态码 / 耗时，由
-     * {@code ReportingBridge} 落到 per-case 的 {@code apiOperations}（按发生步骤归位）。
+     * Playwright 的 route 抓包看不到它。这里在「所有 Rest*Job 共同的唯一出口」构造
+     * {@link ApiOperationRecord}（Entity 的全部可报告字段 + 方法 / URL / 状态 / 耗时），经
+     * {@code ReportingBridge.recordApiOperation(record)} 落到 per-case 的 {@code apiRequests}
+     * （按发生步骤归位），与历史 {@code apiOperations} 字符串链路并行保留、互不覆盖。
      *
-     * <p><b>行格式（管道分隔的多行块）</b>——报告侧按此前缀拆成结构化卡片（方法徽标 / URL /
-     * 状态 / 耗时 + Request/Response 分区），单行纯文本既不分方法也没法分区
-     * （2026-10-20 用户反馈"没有区分 request method、request headers 等信息"）：
-     * <pre>
-     * REST|GET|https://host/getotp.htm?type=1|200|5771 ms
-     * REQH|Request headers|Accept=application/json
-     * REQB|Request body|&lt;none&gt;
-     * RESH|Response headers|Content-Type=text/html
-     * RESB|Response body|{"token":"..."}
-     * </pre>
-     * 失败时状态列为 {@code FAILED}，并以 {@code ERR|Error|...} 行替代两个 Response 行。
-     *
-     * <p>脱敏由报告侧（{@code ScrubGate}）统一完成：URL query 与 header 中的
-     * token/key/password 会被替换为 {@code [SCRUBBED]}，因此这里可携带完整 URL
-     * （业务需要靠它定位环境）。响应体仍做长度截断，防止把大文件/二进制灌进报告。
+     * <p>headers 保留<b>值</b>（脱敏由报告侧 {@code ScrubGate} 统一完成：敏感头按名掩码、
+     * URL query 掩码、body/error 走文本规则），因此这里可携带完整 URL/头值供排障。
+     * body 仅保留 512 字符预览，避免大文件/二进制灌进 JSON 与页面。失败时
+     * {@code status=FAILED}、{@code error=异常类名+消息}，{@code responseCode} 保持 Entity 当前值。
      */
     private void reportApiOperation(Entity entity, long elapsedMs, Integer status, Throwable failure) {
         try {
-            StringBuilder block = new StringBuilder(256);
-            block.append(ApiOperationKind.REST).append('|')
-                    .append(httpMethod()).append('|')
-                    .append(cell(resolveRequestUrl(entity))).append('|')
-                    .append(failure != null ? "FAILED" : String.valueOf(status == null ? "-" : status))
-                    .append('|').append(elapsedMs).append(" ms");
-            block.append("\nREQH|Request headers|").append(cell(describeKeys(entity.getRequestHeaders())));
-            block.append("\nREQB|Request body|").append(cell(describeBody(entity.getRequestPayload())));
-            if (failure != null) {
-                block.append("\nERR|Error|").append(cell(failure.getClass().getSimpleName()
-                        + (StringUtils.isNotBlank(failure.getMessage()) ? ": " + failure.getMessage() : "")));
-            } else {
-                block.append("\nRESH|Response headers|")
-                        .append(cell(describeEntries(entity.getResponseHeaders())));
-                block.append("\nRESB|Response body|").append(cell(describeBody(entity.getResponsePayload())));
-            }
-            ReportingBridgeRegistry.get().recordApiOperation(block.toString());
+            String error = failure == null ? null : failure.getClass().getSimpleName()
+                    + (StringUtils.isNotBlank(failure.getMessage()) ? ": " + failure.getMessage() : "");
+            ApiOperationRecord record = ApiOperationRecord.builder()
+                    .kind(ApiOperationKind.REST)
+                    .entityName(entity.getEntityName())
+                    .method(httpMethod())
+                    .baseUri(entity.getBaseUri())
+                    .basePath(entity.getBasePath())
+                    .endpoint(entity.getEndpoint())
+                    .url(resolveRequestUrl(entity))
+                    .status(failure != null
+                            ? "FAILED" : String.valueOf(status == null ? entity.getResponseCode() : status))
+                    .error(error)
+                    .proxyHost(entity.getProxyHost())
+                    .proxySchema(entity.getProxySchema())
+                    .proxyPort(Integer.valueOf(entity.getProxyPort()))
+                    .responseCode(entity.getResponseCode())
+                    .elapsedMs(elapsedMs)
+                    .requestBody(previewBody(entity.getRequestPayload()))
+                    .responseBody(failure == null ? previewBody(entity.getResponsePayload()) : null)
+                    .pathParams(toDtoStringMap(entity.getPathParams()))
+                    .queryParams(toDtoStringMap(entity.getQueryParams()))
+                    .formParams(toDtoStringMap(entity.getFormParams()))
+                    .cookies(toDtoStringMap(entity.getCookies()))
+                    .requestHeaders(toDtoStringMap(entity.getRequestHeaders()))
+                    .responseHeaders(toDtoStringMap(entity.getResponseHeaders()))
+                    .responseCookies(toDtoStringMap(entity.getResponseCookies()))
+                    .build();
+            ReportingBridgeRegistry.get().recordApiOperation(record);
         } catch (Throwable t) {
-            logger.debug("API 调用上报失败（忽略，不影响用例）: {}", t.toString());
+            logger.debug("Failed to report API invocation (ignored, no impact on test): {}", t.toString());
         }
+    }
+
+    /** Entity 的通用 Map → DTO 字符串 Map；所有值经 {@code String.valueOf}，null map 安全。 */
+    private static Map<String, String> toDtoStringMap(Map<String, ?> source) {
+        if (source == null || source.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map.Entry<String, ?> entry : source.entrySet()) {
+            out.put(String.valueOf(entry.getKey()), String.valueOf(entry.getValue()));
+        }
+        return out;
+    }
+
+    /** 复用 {@link #describeBody(String)} 的预览口径，但空体返回 {@code null}（DTO 卡片不生成空行）。 */
+    private static String previewBody(String body) {
+        String described = describeBody(body);
+        return "<none>".equals(described) ? null : described;
     }
 
     /**
@@ -307,7 +336,7 @@ public abstract class AbstractRestJob {
         return sb.toString();
     }
 
-    /** 请求/响应体：空白 → {@code <none>}；JSON 则 pretty-print；否则截断到上限并标注原始长度。 */
+    /** 请求/响应体：空白 → {@code <none>}；JSON 则 pretty-print；否则截断到上限，尾部统一显示掩码。 */
     private static String describeBody(String body) {
         if (StringUtils.isBlank(body)) {
             return "<none>";
@@ -317,8 +346,7 @@ public abstract class AbstractRestJob {
         if (shown.length() <= BODY_PREVIEW_MAX_CHARS) {
             return shown;
         }
-        return shown.substring(0, BODY_PREVIEW_MAX_CHARS)
-                + "… [truncated, total " + body.length() + " chars]";
+        return shown.substring(0, BODY_PREVIEW_MAX_CHARS) + BODY_PREVIEW_MASK;
     }
 
     /**
@@ -388,7 +416,7 @@ public abstract class AbstractRestJob {
                 ValidatableResponse response = invoker.apply(requestSpecification);
                 int status = response.extract().statusCode();
                 if (shouldRetry(status, idempotent, attempt, maxAttempts)) {
-                    logger.warn("API 请求返回 5xx（{}），幂等方法第 {}/{} 次将重试（退避 {}ms）: {}",
+                    logger.warn("API request returned 5xx ({}); idempotent method retry {}/{} (backoff {}ms): {}",
                             status, attempt, maxAttempts, delayMs, entity.getBaseUri());
                     sleepQuietly(delayMs);
                     last = response;
@@ -397,7 +425,7 @@ public abstract class AbstractRestJob {
                 return response;
             } catch (Exception e) {
                 if (idempotent && attempt < maxAttempts) {
-                    logger.warn("API 请求失败（{}），幂等方法第 {}/{} 次将重试（退避 {}ms）: {}",
+                    logger.warn("API request failed ({}); idempotent method retry {}/{} (backoff {}ms): {}",
                             e.getMessage(), attempt, maxAttempts, delayMs, entity.getBaseUri());
                     sleepQuietly(delayMs);
                     last = null;
@@ -420,7 +448,7 @@ public abstract class AbstractRestJob {
         }
         LockSupport.parkNanos(millis * 1_000_000L);
         if (Thread.currentThread().isInterrupted()) {
-            logger.debug("API 重试退避被中断（parkNanos 提前返回，中断标志保留）");
+            logger.debug("API retry backoff interrupted (parkNanos returned early, interrupt flag preserved)");
         }
     }
 

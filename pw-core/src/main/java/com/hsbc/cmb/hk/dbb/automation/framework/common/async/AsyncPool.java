@@ -1,10 +1,12 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.common.async;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.assertion.SoftAssertions;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.FrameworkFlags;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.LazyInit;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.CapturedContext;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.TestContextHolder;
 import org.slf4j.Logger;
@@ -151,12 +153,8 @@ public final class AsyncPool {
         ThreadPoolExecutor executor = new ThreadPoolExecutor(
                 coreThreads, maxThreads, KEEP_ALIVE_SECONDS, TimeUnit.SECONDS,
                 new LinkedBlockingQueue<>(queueCapacity),
-                r -> {
-                    Thread t = new Thread(r, "async-pool");
-                    t.setDaemon(true);
-                    t.setPriority(Thread.NORM_PRIORITY - 1);
-                    return t;
-                },
+                //  角色 = 通用后台池：无截止时间契约，按设计可被让路（唯一允许降级的角色）。
+                FrameworkThreads.factory("async-pool", FrameworkThreads.Role.BEST_EFFORT),
                 (r, threadPoolExecutor) -> {
                     long count = rejectedCount.incrementAndGet();
                     LOGGER.error("[AsyncPool] TASK REJECTED - discarding oldest. Rejected: {}, Active: {}, "
@@ -168,11 +166,9 @@ public final class AsyncPool {
                 });
         executor.allowCoreThreadTimeOut(true);
 
-        ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(2, r -> {
-            Thread t = new Thread(r, "async-sched");
-            t.setDaemon(true);
-            return t;
-        });
+        //  角色 = 承载截止时间：超时裁决器（TimeoutReaper）等定时任务跑在这里，降级会让"到期"变成"空闲才到期"。
+        ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(
+                2, FrameworkThreads.factory("async-sched", FrameworkThreads.Role.LATENCY_CRITICAL));
         scheduler.setRemoveOnCancelPolicy(true);
 
         //  发布（此后对其它线程可见：LazyInit 借 volatile initialized 建立 happens-before）
@@ -222,7 +218,7 @@ public final class AsyncPool {
         if (future == null) {
             return;
         }
-        PENDING_TIMEOUTS.put(future, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs));
+        PENDING_TIMEOUTS.put(future, FrameworkClock.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs));
         pendingTimeoutCount.incrementAndGet();
     }
 
@@ -235,7 +231,7 @@ public final class AsyncPool {
      */
     private static void reapExpiredTimeouts() {
         try {
-            long now = System.nanoTime();
+            long now = FrameworkClock.nanoTime();
             for (Map.Entry<Future<?>, Long> entry : PENDING_TIMEOUTS.entrySet()) {
                 Future<?> future = entry.getKey();
                 Long deadline = entry.getValue();
@@ -291,7 +287,7 @@ public final class AsyncPool {
         final ThreadPoolExecutor pool = POOL;
         if (pool == null) {
             long dropped = droppedOnRejectionCount.incrementAndGet();
-            LOGGER.error("[AsyncPool] submit skipped: executor unavailable (shutdown in progress) → task DROPPED "
+            LOGGER.error("[AsyncPool] submit skipped: executor unavailable (shutdown in progress) -> task DROPPED "
                     + "(policy: never block the submitting thread). Dropped total: {}", dropped);
             return;
         }
@@ -339,7 +335,7 @@ public final class AsyncPool {
             //  现统一为：计数 + ERROR + 丢弃（可见、不静默）。AsyncPool 承载的都是 best-effort 异步任务
             //  （监控 / 日志 / 收尾），丢弃可观测且代价远低于阻塞事件线程。
             long dropped = droppedOnRejectionCount.incrementAndGet();
-            LOGGER.error("[AsyncPool] Submit REJECTED (pool shutting down or saturated) → task DROPPED "
+            LOGGER.error("[AsyncPool] Submit REJECTED (pool shutting down or saturated) -> task DROPPED "
                     + "(policy: never block the submitting thread). Dropped total: {}", dropped, e);
         } catch (Exception e) {
             LOGGER.warn("[AsyncPool] Submit failed: {}", e.getMessage());
@@ -378,7 +374,7 @@ public final class AsyncPool {
             //  返回 null 的调用契约：调用方必须容忍 null（唯一现有调用方 RouteMonitorSession 已 null-check）。
             pendingScheduleCount.decrementAndGet();
             long dropped = droppedOnRejectionCount.incrementAndGet();
-            LOGGER.error("[AsyncPool] schedule REJECTED (pool shutting down or saturated) → task DROPPED "
+            LOGGER.error("[AsyncPool] schedule REJECTED (pool shutting down or saturated) -> task DROPPED "
                     + "(policy: never block the submitting thread). Dropped total: {}", dropped, e);
             return null;
         }
@@ -402,7 +398,7 @@ public final class AsyncPool {
         } catch (RejectedExecutionException e) {
             // CT2-17：与 schedule / run 保持同一拒绝策略（绝不阻塞提交方，丢弃可观测）。
             long dropped = droppedOnRejectionCount.incrementAndGet();
-            LOGGER.error("[AsyncPool] scheduleWithFixedDelay REJECTED (pool shutting down or saturated) → task DROPPED "
+            LOGGER.error("[AsyncPool] scheduleWithFixedDelay REJECTED (pool shutting down or saturated) -> task DROPPED "
                     + "(policy: never block the submitting thread). Dropped total: {}", dropped, e);
             return null;
         }
@@ -423,12 +419,8 @@ public final class AsyncPool {
     public static ScheduledThreadPoolExecutor newContextScheduler(String contextId, int coreThreads) {
         ScheduledThreadPoolExecutor ex = new ScheduledThreadPoolExecutor(
                 Math.max(1, coreThreads),
-                r -> {
-                    Thread t = new Thread(r, "async-ctx-" + contextId);
-                    t.setDaemon(true);
-                    t.setPriority(Thread.NORM_PRIORITY - 1);
-                    return t;
-                });
+                //  角色 = 承载截止时间：供 ContextRouteEngine 承载 per-context 延迟/轮询任务，不得降级。
+                FrameworkThreads.factory("async-ctx-" + contextId, FrameworkThreads.Role.LATENCY_CRITICAL));
         ex.setRemoveOnCancelPolicy(true);
         ScheduledThreadPoolExecutor previous = CONTEXT_SCHEDULERS.put(contextId, ex);
         if (previous != null) {
@@ -436,7 +428,7 @@ public final class AsyncPool {
             //  getActiveContextSchedulerCount() 这一泄漏判据失真。PerContextEngine 已改为
             //  「自增序号 + identityHashCode」保证唯一；此处保留检测，任何未来回归都会显式告警，
             //  而不是静默计数失真。
-            LOGGER.warn("[AsyncPool] context scheduler id collision on '{}' — previous pool lost tracking; "
+            LOGGER.warn("[AsyncPool] context scheduler id collision on '{}' - previous pool lost tracking; "
                     + "context ids must be unique", contextId);
         }
         LOGGER.debug("[AsyncPool] Created context scheduler '{}' (active ctx schedulers: {})",
@@ -648,8 +640,8 @@ public final class AsyncPool {
     // ─── 内部工具 ──────────────────────────────────────────────
 
     // 修复 CORE-P1-N7：配置改走统一配置门面 ConfigReader（合并 -D 系统属性 / 环境变量 /
-    // serenity.properties 并透明解密），消除"直读 ASYNC_* 环境变量"这第三套割裂的配置体系，
-    // 使 ASYNC_* 可被 serenity.properties 与 -D 覆盖、并支持 ENC() 加密。env 名映射与历史一致
+    // pw.properties 并透明解密），消除"直读 ASYNC_* 环境变量"这第三套割裂的配置体系，
+    // 使 ASYNC_* 可被 pw.properties / pw.conf 与 -D 覆盖、并支持 ENC() 加密。env 名映射与历史一致
     // （toEnvKey("ASYNC_CORE_THREADS") == "ASYNC_CORE_THREADS"），对现网零变更。
     /** P2-1：按注册表条目解析 int（键名 + 默认值均来自 SSoT）。 */
     private static int cfgInt(ConfigRegistry key) {
@@ -681,7 +673,7 @@ public final class AsyncPool {
         String legacyKey = FrameworkFlags.toEnvKey(key);
         String legacy = ConfigReader.resolve(legacyKey, null);
         if (legacy != null && !legacy.trim().isEmpty()) {
-            LOGGER.warn("[AsyncPool] 配置键 '{}' 为历史（未规范化）形式，仍生效：{}；请改用 '{}'",
+            LOGGER.warn("[AsyncPool] config key '{}' is a legacy (non-normalized) form, still effective: {}; use '{}' instead",
                     legacyKey, legacy, key);
         }
         return legacy;

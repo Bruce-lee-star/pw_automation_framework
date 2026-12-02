@@ -1,4 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.ContextOutcomeBinding;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.CloseGuard;
@@ -159,6 +160,7 @@ public class PlaywrightContextManager {
                 }
             } catch (RuntimeException ignore) {
                 //  报告未装配 / 桥缺失 → 不绑定，回落既有最佳努力逻辑
+                logger.debug("ContextOutcomeBinding skipped; reporting bridge unavailable", ignore);
             }
             logger.debug("BrowserContext created successfully");
             return context;
@@ -246,7 +248,7 @@ public class PlaywrightContextManager {
             //  开了录屏却连句柄都没有 = 录制根本没配置上（context 创建时 recordVideoDir 未生效）。
             //  这条必须可定位：否则报告只会静默显示"该用例没有录像"（2026-10-22 用户仍在踩）。
             if (enabled) {
-                warnVideoOnce("[video] recordVideo is enabled but no Video handle was found on any page — "
+                warnVideoOnce("[video] recordVideo is enabled but no Video handle was found on any page - "
                         + "context was likely created without setRecordVideoDir (check "
                         + "playwright.context.recordVideo.enabled / dir)");
             }
@@ -354,7 +356,7 @@ public class PlaywrightContextManager {
             //    logger=com.hsbc...bootstrap.PlaywrightContextManager level=TRACE 观察
             //    SIT 真实收尾分布，为 CloseGuard.CONTEXT_CLOSE_LIMIT_MS 定标提供数据（正常毫秒级，
             //    挂死时此处不返回、由 CloseGuard 超时放弃 + dirty 隔离兜底，与阈值大小无关）。
-            long t0 = System.nanoTime();
+            long t0 = FrameworkClock.nanoTime();
             //  录屏句柄：主来源是建页时登记的 CONTEXT_VIDEOS（close 阶段 context.pages() 常常已不可用），
             //   再把 close 前能枚举到的补上（去重），最后在收尾处摘除登记。
             List<com.microsoft.playwright.Video> recordedVideos = new java.util.ArrayList<>();
@@ -394,7 +396,7 @@ public class PlaywrightContextManager {
                 //  收尾期不挂 onDialog 守卫：context.close() 默认不跑 beforeunload（强制关闭），且 Playwright
                 //    未注册 handler 时对所有对话框 auto-dismiss，close 不会因此挂死；改挂 accept 反而会覆盖
                 //    框架默认语义。真正的"无限挂死"兜底由 CloseGuard 有界关闭 + 超时强收本线程 Playwright 提供。
-                long tClose = System.nanoTime();
+                long tClose = FrameworkClock.nanoTime();
                 try {
                     context.close(new BrowserContext.CloseOptions().setReason("teardown"));
                     logger.debug("BrowserContext closed");
@@ -403,7 +405,7 @@ public class PlaywrightContextManager {
                 }
                 if (logger.isTraceEnabled()) {
                     logger.trace("[CT] context.close() segment took {} ms (reason=teardown)",
-                            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - tClose));
+                            TimeUnit.NANOSECONDS.toMillis(FrameworkClock.nanoTime() - tClose));
                 }
                 //  录屏收尾：Video.path() 只在 context 关闭后才可用且文件才完整，
                 //   故解析路径放在 close() 之后；句柄则来自 close 之前采集的快照。
@@ -419,7 +421,7 @@ public class PlaywrightContextManager {
             }
             if (logger.isTraceEnabled()) {
                 logger.trace("[CT] closeContext total took {} ms (routeClear+downloadClear+trace+close)",
-                        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0));
+                        TimeUnit.NANOSECONDS.toMillis(FrameworkClock.nanoTime() - t0));
             }
         }
     }
@@ -683,8 +685,8 @@ public class PlaywrightContextManager {
         if (configured > 0) {
             return configured;
         }
-        logger.warn("[Playwright] {}={} 非法（Playwright 语义中 0/负数 = 无限等待 → 操作会永久挂起且无信号）；"
-                        + "已回落到默认 {}ms，请修正该配置。",
+        logger.warn("[Playwright] {}={} is invalid (in Playwright, 0/negative means infinite wait - the operation would hang forever without a signal); "
+                        + "falling back to default {}ms; please fix the config.",
                 configKey, configured, DEFAULT_PAGE_TIMEOUT_MS);
         return DEFAULT_PAGE_TIMEOUT_MS;
     }
@@ -838,7 +840,7 @@ public class PlaywrightContextManager {
         if (event.frameworkManaged) {
             logger.debug("New page created by framework (managed): ctx=#{} pages={} url={}{}",
                     System.identityHashCode(context), event.pageCount, event.url,
-                    event.aboutBlank ? " [about:blank until first navigate — expected]" : "");
+                    event.aboutBlank ? " [about:blank until first navigate - expected]" : "");
             return;
         }
         //  非框架创建 ⇒ 业务 window.open / target=_blank 弹窗，或某路径泄漏出的额外页。
@@ -846,7 +848,7 @@ public class PlaywrightContextManager {
                 System.identityHashCode(context), event.pageCount, event.url, event.aboutBlank);
         if (event.pageCount > 1) {
             logger.warn("[multi-page] Context=#{} now holds {} pages (expected 1 managed): {}"
-                            + " ([managed]=框架登记的当前受管页；[extra]=非登记页：业务 window.open 弹窗 / 测试直接 newPage / 泄漏)",
+                            + " ([managed]=current page registered by the framework; [extra]=unregistered page: business window.open popup / direct newPage / leak)",
                     System.identityHashCode(context), event.pageCount,
                     describeContextPages(context, newPage));
         }

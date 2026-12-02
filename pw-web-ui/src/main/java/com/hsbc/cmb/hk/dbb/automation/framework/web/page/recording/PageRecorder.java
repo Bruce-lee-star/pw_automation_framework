@@ -145,7 +145,8 @@ public final class PageRecorder {
 
     /**
      * 角色 + 正则可访问名 + 匹配方式 + 标题层级。
-     * {@code exact=true} 时由框架把正则锚定为整串匹配（Playwright 原生对正则忽略 exact，
+     * {@code exact=true} 时由框架把正则锚定为「可见文本整串匹配」——命中可访问名首部或尾部即可
+     * （容忍读屏器补在可见文本前后的隐藏说明；Playwright 原生对正则忽略 exact，
      * 详见 {@link RoleLocatorFactory#resolvePattern}）。
      */
     public PageElement elementByRole(BasePage bp, AriaRole role, Pattern namePattern, boolean exact, int level) {
@@ -453,6 +454,26 @@ public final class PageRecorder {
     public void waitForDOMContentLoaded(BasePage bp, int to) {
         PageWaits.waitForDOMContentLoaded(bp, to);
         recorder.recordVerification("domContentLoaded", true);
+    }
+
+    public void waitForTextVisible(BasePage bp, String text) {
+        PageWaits.waitForTextVisible(bp, text);
+        recorder.recordVerification("textVisible", true);
+    }
+
+    public void waitForTextVisible(BasePage bp, String text, int timeoutSec) {
+        PageWaits.waitForTextVisible(bp, text, timeoutSec);
+        recorder.recordVerification("textVisible", true);
+    }
+
+    public void waitForTextExists(BasePage bp, String text) {
+        PageWaits.waitForTextExists(bp, text);
+        recorder.recordVerification("textExists", true);
+    }
+
+    public void waitForTextExists(BasePage bp, String text, int timeoutSec) {
+        PageWaits.waitForTextExists(bp, text, timeoutSec);
+        recorder.recordVerification("textExists", true);
     }
 
     // ==================== Cookie ====================

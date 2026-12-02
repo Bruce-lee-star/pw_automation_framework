@@ -7,8 +7,10 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.LocatorHealthVi
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseFinishedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.RunFinishedEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestStep;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -71,49 +73,42 @@ class LocalReportSinkRenderTest {
     }
 
     @Test
-    void writesLocatorHealthPageWithoutTouchingIndex() throws Exception {
-        LocatorHealthReportRegistry.install(() -> new LocatorHealthReportData(
-                List.of(new LocatorHealthEntry("#row", "css", 3L, 1L, 2)),
-                List.of(new LocatorHealthViolation("case-a", "#row", "css", "click", 2,
-                        "main", "2026-11-06T10:00:00Z")),
-                false));
-        try {
-            PwReportsConfig config = PwReportsConfig.builder().outputDir(dir).build();
-            LocalReportSink sink = new LocalReportSink(config);
-            sink.onRunStarted();
-            TestOutcome a = outcome("case-a", TestResult.SUCCESS);
-            sink.accept(new CaseFinishedEvent(a));
-            sink.accept(new RunFinishedEvent(List.of(a)));
+    void finishAllArchivesLatestAttemptArtifactsBeforeRenderingRoundPages() throws Exception {
+        PwReportsConfig config = PwReportsConfig.builder().outputDir(dir).build();
+        LocalReportSink sink = new LocalReportSink(config);
+        sink.onRunStarted();
 
-            // 独立页确实被收尾链路注册并落盘（防"忘记接任务"）
-            assertThat(dir.resolve("locator-health.html")).exists();
-            // index 不引入：既无内容也无入口链接
-            String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
-            assertThat(index)
-                    .doesNotContain("locator-health.html")
-                    .doesNotContain("Strict violations");
-        } finally {
-            LocatorHealthReportRegistry.install(null);
-        }
-    }
+        TestOutcome a = outcome("case-rerun", TestResult.FAILURE);
+        a.setAttempt(2);
+        TestStep step = new TestStep();
+        step.setStepId("s-1");
+        step.setDescription("login step");
+        step.setResult(TestResult.FAILURE);
+        step.setScreenshot("step-001.png");
 
-    @Test
-    void omitsLocatorHealthPageWhenNoData() throws Exception {
-        LocatorHealthReportRegistry.install(LocatorHealthReportData::empty);
-        try {
-            PwReportsConfig config = PwReportsConfig.builder().outputDir(dir).build();
-            LocalReportSink sink = new LocalReportSink(config);
-            sink.onRunStarted();
-            TestOutcome a = outcome("case-a", TestResult.SUCCESS);
-            sink.accept(new CaseFinishedEvent(a));
-            sink.accept(new RunFinishedEvent(List.of(a)));
+        TestOutcome snapshot = outcome("case-rerun", TestResult.FAILURE);
+        snapshot.setAttempt(2);
+        snapshot.setTestSteps(List.of(step));
+        AttemptRecord rec = new AttemptRecord();
+        rec.setAttempt(2);
+        rec.setResult(TestResult.FAILURE.name());
+        rec.setStartTime("2026-01-01T00:00:00Z");
+        rec.setEndTime("2026-01-01T00:00:01Z");
+        rec.setDuration(1000L);
+        rec.setOutcome(snapshot);
+        a.setAttemptHistory(List.of(rec));
 
-            assertThat(dir.resolve("locator-health.html")).doesNotExist();
-            assertThat(Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8))
-                    .doesNotContain("locator-health.html");
-        } finally {
-            LocatorHealthReportRegistry.install(null);
-        }
+        //  最后一轮的截图仍落在共用 screenshots/（没有 R3 来触发归档）
+        Path sharedShot = dir.resolve("case-rerun/screenshots/step-001.png");
+        Files.createDirectories(sharedShot.getParent());
+        Files.writeString(sharedShot, "png-bytes", StandardCharsets.UTF_8);
+
+        sink.accept(new CaseFinishedEvent(a));
+        sink.accept(new RunFinishedEvent(List.of(a)));
+
+        assertThat(dir.resolve("case-rerun/attempt-2/screenshots/step-001.png")).exists();
+        String html = Files.readString(dir.resolve("case-rerun/case-rerun-r2.html"), StandardCharsets.UTF_8);
+        assertThat(html).contains("attempt-2/screenshots/step-001.png");
     }
 
     private static TestOutcome outcome(String id, TestResult result) {

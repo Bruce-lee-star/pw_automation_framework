@@ -1,14 +1,15 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.exec;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
-import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -73,9 +74,11 @@ public final class RouteDelayScheduler {
                 return value;
             }
         } catch (NumberFormatException ignored) {
-            // Report malformed values below, then use the registered safe default.
+            LOGGER.warn("[Route] invalid {} value '{}'; using registered default {}",
+                    ConfigRegistry.ROUTE_DELAY_MAX_PENDING.key(), raw, DEFAULT_MAX_PENDING);
+            return DEFAULT_MAX_PENDING;
         }
-        LOGGER.warn("[Route] invalid {} value '{}'; using registered default {}",
+        LOGGER.warn("[Route] invalid {} value '{}' (must be > 0); using registered default {}",
                 ConfigRegistry.ROUTE_DELAY_MAX_PENDING.key(), raw, DEFAULT_MAX_PENDING);
         return DEFAULT_MAX_PENDING;
     }
@@ -91,17 +94,10 @@ public final class RouteDelayScheduler {
     /** 有界线程数的 daemon 调度池（见类注释：任务极小，2 线程足够；绝不用 commonPool）。 */
     private static final ScheduledThreadPoolExecutor SCHED =
             (ScheduledThreadPoolExecutor) Executors.newScheduledThreadPool(
-            2, new ThreadFactory() {
-                private final AtomicInteger seq = new AtomicInteger(0);
-
-                @Override
-                public Thread newThread(Runnable r) {
-                    Thread t = new Thread(r, THREAD_NAME_PREFIX + "-" + seq.incrementAndGet());
-                    t.setDaemon(true);
-                    t.setPriority(Thread.NORM_PRIORITY - 1);
-                    return t;
-                }
-            });
+            2,
+            //  角色 = 承载截止时间：本池是 DELAY/randomDelay 的<b>唯一</b>执行者，唤醒延迟即"到点未执行"。
+            //  曾按 NORM_PRIORITY-1 降级（无设计记录），会在 CPU 争用时把到期任务排到队尾。
+            FrameworkThreads.sequenced(THREAD_NAME_PREFIX, FrameworkThreads.Role.LATENCY_CRITICAL));
 
     private RouteDelayScheduler() {
     }
@@ -130,9 +126,9 @@ public final class RouteDelayScheduler {
         }
         try {
             long delayNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(0L, millis));
-            long deadlineNanos = System.nanoTime() + delayNanos;
+            long deadlineNanos = FrameworkClock.nanoTime() + delayNanos;
             SCHED.schedule(() -> {
-                long latenessNanos = Math.max(0L, System.nanoTime() - deadlineNanos);
+                long latenessNanos = Math.max(0L, FrameworkClock.nanoTime() - deadlineNanos);
                 TOTAL_START_LATENESS_NANOS.addAndGet(latenessNanos);
                 MAX_START_LATENESS_NANOS.accumulateAndGet(latenessNanos, Math::max);
                 STARTED.incrementAndGet();

@@ -14,7 +14,8 @@ import java.util.regex.Pattern;
  *   <li><b>异常类名</b>——最可靠信号（Playwright 结构化子类如 {@code TimeoutError}、
  *       JUnit {@code AssertionError}、{@code NoSuchElementException}），任何消息措辞都不得覆盖；</li>
  *   <li><b>消息精确短语</b>——预编译 Pattern、大小写不敏感；只匹配有把握的完整语义短语
- *       （如 {@code execution context ... destroyed}），不再用裸子串（裸 {@code "navigation"}
+ *       （如 {@code execution context ... destroyed}、框架元素状态 token
+ *       {@code [NOT_FOUND_IN_DOM]}），不再用裸子串（裸 {@code "navigation"}
  *       会误伤 {@code class='navigatetab'} 这类报文，见 {@code ElementOperationSupportTest}
  *       收窄先例）；</li>
  *   <li><b>语义类别兜底</b>——{@code testFailureCause.errorType}（FAILURE / ERROR / COMPROMISED），
@@ -57,6 +58,8 @@ public final class ErrorClassifier {
     private static final Pattern CLASS_ASSERTION = Pattern.compile("assertionerror|assertionfailederror");
     private static final Pattern CLASS_ELEMENT_NOT_FOUND =
             Pattern.compile("nosuchelement|notfoundexception|elementnotfound");
+    private static final Pattern CLASS_ELEMENT_OPERATION =
+            Pattern.compile("elementoperationexception|elementexception");
 
     //  消息精确短语（大小写不敏感；按判定顺序逐个尝试）
     private static final Pattern MSG_TIMEOUT =
@@ -69,7 +72,18 @@ public final class ErrorClassifier {
             "has been closed|target page.{0,40}closed|context is closed|browser has closed");
     private static final Pattern MSG_FRAME_DETACHED = Pattern.compile("frame (was )?detached");
     private static final Pattern MSG_ELEMENT_NOT_FOUND = Pattern.compile(
-            "element.{0,40}not found|no such element|locator.{0,40}not found");
+            "element.{0,40}not found|no such element|locator.{0,40}not found"
+                    + "|\\[not_found_in_dom\\]"
+                    + "|element (is )?not (visible|enabled|editable|interactable|attached)"
+                    + "|element still (visible|exists in dom)"
+                    + "|failed to (wait for|check) element"
+                    + "|frame not found|upload file not found");
+    /** 元素操作异常中的动作失败形态（如 {@code Operation [click] failed} / {@code Failed: click}）。 */
+    private static final Pattern MSG_ELEMENT_ACTION_FAILURE = Pattern.compile(
+            "\\b(?:click|dblclick|doubleclick|fill|type|press|check|uncheck|select|hover|tap|drag|scroll|upload)\\b"
+                    + ".{0,60}(?:failed|error)"
+                    + "|(?:failed|error)(?:\\s+to)?\\s*:?\\s*"
+                    + "\\b(?:click|dblclick|doubleclick|fill|type|press|check|uncheck|select|hover|tap|drag|scroll|upload)\\b");
     private static final Pattern MSG_DRIVER_INFRA = Pattern.compile(
             "connection refused|websocket.{0,40}(error|closed|failed)|internal server error");
 
@@ -103,6 +117,7 @@ public final class ErrorClassifier {
     public static Category classify(String message, String classname, String errorType) {
         // 1) 异常类名（结构化信号，最高优先级）
         String cls = classname == null ? "" : classname.toLowerCase(Locale.ROOT);
+        String msg = message == null ? "" : message.toLowerCase(Locale.ROOT);
         if (CLASS_TIMEOUT.matcher(cls).find()) {
             return Category.TIMEOUT;
         }
@@ -113,7 +128,6 @@ public final class ErrorClassifier {
             return Category.ELEMENT_NOT_FOUND;
         }
         // 2) 消息精确短语（按判定顺序：先超时，再导航/上下文，再元素）
-        String msg = message == null ? "" : message.toLowerCase(Locale.ROOT);
         if (MSG_TIMEOUT.matcher(msg).find()) {
             return Category.TIMEOUT;
         }
@@ -126,7 +140,9 @@ public final class ErrorClassifier {
         if (MSG_FRAME_DETACHED.matcher(msg).find()) {
             return Category.FRAME_DETACHED;
         }
-        if (MSG_ELEMENT_NOT_FOUND.matcher(msg).find()) {
+        if (MSG_ELEMENT_NOT_FOUND.matcher(msg).find()
+                || (CLASS_ELEMENT_OPERATION.matcher(cls).find()
+                        && MSG_ELEMENT_ACTION_FAILURE.matcher(msg).find())) {
             return Category.ELEMENT_NOT_FOUND;
         }
         if (MSG_DRIVER_INFRA.matcher(msg).find()) {

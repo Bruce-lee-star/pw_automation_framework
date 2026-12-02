@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.concurrent;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bridge.LifecycleBusBridge;
 import org.slf4j.Logger;
@@ -10,12 +11,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.browser.BrowserCrashGuard;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bridge.TestContextBridge;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.ScenarioContext;
 
 import org.slf4j.MDC;
@@ -26,7 +27,6 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -95,7 +95,10 @@ public final class ConcurrentContextExecutor {
             pool = virtual
                     ? Executors.newVirtualThreadPerTaskExecutor()
                     : new ThreadPoolExecutor(parallelism, parallelism, 0L, TimeUnit.MILLISECONDS,
-                            new LinkedBlockingQueue<>(), new ContextThreadFactory());
+                            new LinkedBlockingQueue<>(),
+                            //  每次建池一个新工厂：命名序号按池从 1 起（与历史行为一致）。
+                            //  角色 = 承载截止时间：并行 context 任务承载 UI/驱动调用，被饿死即超时。
+                            FrameworkThreads.sequenced("ctx", FrameworkThreads.Role.LATENCY_CRITICAL));
             for (int i = 0; i < n; i++) {
                 final ContextTask<T> task = tasks.get(i);
                 futures.add(pool.submit(() -> executeOne(task)));
@@ -209,7 +212,7 @@ public final class ConcurrentContextExecutor {
     }
 
     private static <T> ContextTaskResult<T> runOnce(ContextTask<T> task) {
-        long start = System.nanoTime();
+        long start = FrameworkClock.nanoTime();
         String threadName = Thread.currentThread().getName();
         // C-1 用例级隔离：每个子用例经全局唯一 ctx:<seq> 绑定用例级上下文（与 Cucumber 场景共用同一主键模型）。
         String scenarioId = "ctx:" + TASK_SEQ.incrementAndGet();
@@ -238,18 +241,7 @@ public final class ConcurrentContextExecutor {
     }
 
     private static long elapsed(long startNanos) {
-        return (System.nanoTime() - startNanos) / 1_000_000L;
-    }
-
-    private static final class ContextThreadFactory implements ThreadFactory {
-        private final AtomicInteger seq = new AtomicInteger(1);
-
-        @Override
-        public Thread newThread(Runnable r) {
-            Thread t = new Thread(r, "ctx-" + seq.getAndIncrement());
-            t.setDaemon(true);
-            return t;
-        }
+        return (FrameworkClock.nanoTime() - startNanos) / 1_000_000L;
     }
 
     /**

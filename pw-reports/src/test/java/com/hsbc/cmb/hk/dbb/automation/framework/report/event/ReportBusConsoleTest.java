@@ -54,6 +54,38 @@ class ReportBusConsoleTest {
     }
 
     @Test
+    @DisplayName("console 不设行数上限：1200 行输出全部保留（用例级 / 步骤级 / 浏览器日志同理）")
+    void consoleHasNoLineLimit() throws Exception {
+        Path dir = Files.createTempDirectory("pw-report-console-limit");
+        ReportBus bus = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
+
+        StepHandle c = bus.startCase("c3", "feature", "scenario", List.of("t"), "feature.feature");
+        // 用例级 stdout：步骤外输出，1200 行全保留
+        for (int i = 0; i < 1200; i++) {
+            System.out.println("CASE_LINE_" + i);
+        }
+        StepHandle s = bus.stepStarted("a step");
+        // 步骤级 stdout：步骤内输出，1200 行全保留
+        for (int i = 0; i < 1200; i++) {
+            System.out.println("STEP_LINE_" + i);
+        }
+        // 浏览器 console：case 级，1200 行全保留
+        for (int i = 0; i < 1200; i++) {
+            bus.appendBrowserConsole(s, false, "BROWSER_LINE_" + i);
+        }
+        bus.stepFinished(s, TestResult.SUCCESS, null);
+        bus.finishCase(c, TestResult.SUCCESS, null, -1);
+
+        TestOutcome o = bus.outcomeSnapshots().get(0);
+        assertThat(o.getConsoleOutput()).hasSize(1200);
+        assertThat(o.getConsoleOutput()).contains("CASE_LINE_0", "CASE_LINE_1199");
+        assertThat(o.getTestSteps().get(0).getConsoleOutput()).hasSize(1200);
+        assertThat(o.getTestSteps().get(0).getConsoleOutput()).contains("STEP_LINE_0", "STEP_LINE_1199");
+        assertThat(o.getBrowserConsole()).hasSize(1200);
+        assertThat(o.getBrowserConsole()).contains("BROWSER_LINE_0", "BROWSER_LINE_1199");
+    }
+
+    @Test
     @DisplayName("脚本中写敏感串经 ScrubGate 脱敏后入报告")
     void sensitiveConsoleIsScrubbed() throws Exception {
         Path dir = Files.createTempDirectory("pw-report-console-scrub");
@@ -65,6 +97,6 @@ class ReportBusConsoleTest {
 
         TestOutcome o = bus.outcomeSnapshots().get(0);
         assertThat(o.getConsoleOutput()).noneMatch(line -> line.contains("secret-value"));
-        assertThat(o.getConsoleOutput()).anyMatch(line -> line.contains("token=***"));
+        assertThat(o.getConsoleOutput()).anyMatch(line -> line.contains("token=*****"));
     }
 }

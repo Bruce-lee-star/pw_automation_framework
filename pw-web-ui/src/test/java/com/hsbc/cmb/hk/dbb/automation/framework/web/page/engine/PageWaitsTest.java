@@ -40,6 +40,30 @@ public class PageWaitsTest {
     }
 
     @Test
+    public void waitForTextVisible_delegatesToBodyElement_defaultAndExplicitTimeout() {
+        BasePage bp = mock(BasePage.class);
+        PageElement body = mock(PageElement.class);
+        when(bp.element("body")).thenReturn(body);
+
+        PageWaits.waitForTextVisible(bp, "Saved");
+        PageWaits.waitForTextVisible(bp, "Saved", 3);
+
+        verify(body).waitForTextVisible("Saved");
+        verify(body).waitForTextVisible("Saved", 3);
+    }
+
+    @Test
+    public void waitForTextExists_delegatesToBodyElement() {
+        BasePage bp = mock(BasePage.class);
+        PageElement body = mock(PageElement.class);
+        when(bp.element("body")).thenReturn(body);
+
+        PageWaits.waitForTextExists(bp, "12 items", 2);
+
+        verify(body).waitForTextExists("12 items", 2);
+    }
+
+    @Test
     public void shouldBeVisible_passesWhenVisible() {
         BasePage bp = mock(BasePage.class);
         PageElement el = mock(PageElement.class);

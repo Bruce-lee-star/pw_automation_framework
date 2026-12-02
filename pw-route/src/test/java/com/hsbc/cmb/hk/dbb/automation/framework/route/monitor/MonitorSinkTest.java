@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.route.monitor;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.ApiSpec;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.RouteCapability;
+import com.hsbc.cmb.hk.dbb.automation.framework.testsupport.ManualClock;
 import com.microsoft.playwright.PlaywrightException;
 import com.microsoft.playwright.Request;
 import com.microsoft.playwright.Response;
@@ -215,13 +216,16 @@ public class MonitorSinkTest {
                 .build();
         MonitorSink sink = newSink();
 
-        sink.recordRequest(mockRequest("https://host/api/slow"), spec);
-        Thread.sleep(120); // 超过 monitorTimeoutMs
+        ManualClock clock = new ManualClock(1_000L);
+        try (AutoCloseable ignored = clock.install()) {
+            sink.recordRequest(mockRequest("https://host/api/slow"), spec);
+            clock.advanceMillis(120); // 越过 monitorTimeoutMs：到期是确定事件，不等线程唤醒
 
-        CapturedExchange exchange = sink.drain().get(0);
-        assertTrue( "超时未响应必须标记", exchange.responseTimedOut());
-        assertFalse(exchange.assertionPassed());
-        assertEquals((long) -1, (long) exchange.durationMs());
+            CapturedExchange exchange = sink.drain().get(0);
+            assertTrue( "超时未响应必须标记", exchange.responseTimedOut());
+            assertFalse(exchange.assertionPassed());
+            assertEquals((long) -1, (long) exchange.durationMs());
+        }
     }
 
     @Test
@@ -249,12 +253,15 @@ public class MonitorSinkTest {
                 .build();
         MonitorSink sink = newSink();
 
-        assertFalse( "非 MONITOR 能力不得进入观测队列",
-                sink.recordRequest(mockRequest("https://host/api/profile/list"), mock));
-        Thread.sleep(80); // 早已越过 monitorTimeoutMs
+        ManualClock clock = new ManualClock(1_000L);
+        try (AutoCloseable ignored = clock.install()) {
+            assertFalse( "非 MONITOR 能力不得进入观测队列",
+                    sink.recordRequest(mockRequest("https://host/api/profile/list"), mock));
+            clock.advanceMillis(80); // 早已越过 monitorTimeoutMs
 
-        assertTrue( "MOCK 请求不得出现在观测快照中", sink.drain().isEmpty());
-        assertTrue( "MOCK 请求不得产出 [timeout] 误报失败", sink.drainSettledFailures().isEmpty());
+            assertTrue( "MOCK 请求不得出现在观测快照中", sink.drain().isEmpty());
+            assertTrue( "MOCK 请求不得产出 [timeout] 误报失败", sink.drainSettledFailures().isEmpty());
+        }
     }
 
     /** 需求（2026-10-26）：monitor 在配置时间内没监控到 API ⇒ 停止监控、不报错。
@@ -268,18 +275,21 @@ public class MonitorSinkTest {
                 .build();
         MonitorSink sink = newSink();
 
-        assertTrue( "有期望的 MONITOR 规则必须进入等待响应索引",
-                sink.recordRequest(mockRequest("https://host/api/slow"), spec));
-        Thread.sleep(80);
+        ManualClock clock = new ManualClock(1_000L);
+        try (AutoCloseable ignored = clock.install()) {
+            assertTrue( "有期望的 MONITOR 规则必须进入等待响应索引",
+                    sink.recordRequest(mockRequest("https://host/api/slow"), spec));
+            clock.advanceMillis(80); // 越过 monitorTimeoutMs
 
-        // 超时未响应 ⇒ 不进失败队列（不报错）
-        assertTrue("监控超时不得产出失败", sink.drainSettledFailures().isEmpty());
-        assertEquals((long) 0, (long) sink.settledFailureCount());
-        // 观测仍被标记 timedOut（便于排查），并从 pending 移除（停止监控）
-        CapturedExchange exchange = sink.drain().get(0);
-        assertTrue("超时未响应必须标记", exchange.responseTimedOut());
-        assertFalse(exchange.assertionPassed());
-        assertEquals((Object) "/api/slow", (Object) exchange.pattern());
+            // 超时未响应 ⇒ 不进失败队列（不报错）
+            assertTrue("监控超时不得产出失败", sink.drainSettledFailures().isEmpty());
+            assertEquals((long) 0, (long) sink.settledFailureCount());
+            // 观测仍被标记 timedOut（便于排查），并从 pending 移除（停止监控）
+            CapturedExchange exchange = sink.drain().get(0);
+            assertTrue("超时未响应必须标记", exchange.responseTimedOut());
+            assertFalse(exchange.assertionPassed());
+            assertEquals((Object) "/api/slow", (Object) exchange.pattern());
+        }
     }
 
     /**

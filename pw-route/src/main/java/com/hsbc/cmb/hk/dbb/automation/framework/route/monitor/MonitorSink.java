@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.monitor;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteEvidenceRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.ApiSpec;
@@ -14,10 +15,7 @@ import org.slf4j.LoggerFactory;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
@@ -215,7 +213,7 @@ public final class MonitorSink {
         }
         try {
             onPurposeMet.accept(spec);
-            LOGGER.debug("[Route] purpose met for '{}' → retire submitted", spec.pattern());
+            LOGGER.debug("[Route] purpose met for '{}' -> retire submitted", spec.pattern());
         } catch (Throwable t) {
             LOGGER.warn("[Route] purpose-met callback failed for '{}': {}", spec.pattern(), DriverErrors.shortMessage(t));
         }
@@ -312,6 +310,15 @@ public final class MonitorSink {
      * @param response 已到达的真实响应（本地持有）；null 安全（忽略）
      */
     public void onResponseForSpec(ApiSpec spec, Request request, Response response) {
+        onResponseForSpec(spec, request, response, null);
+    }
+
+    /**
+     * 响应侧投递（双 sink 共享响应体路径）：{@code sharedBody} 非空时不再持有活句柄，
+     * 也不再调用 {@code Response.body()}——同一次读取结果已由 runtime 生成并同时交给 Capture。
+     */
+    public void onResponseForSpec(ApiSpec spec, Request request, Response response,
+                                  ResponseBodySnapshot sharedBody) {
         if (spec == null || response == null) {
             return;
         }
@@ -343,13 +350,19 @@ public final class MonitorSink {
         //  ⇒ HashMap 竞态 ⇒ Object doesn't exist ⇒ 级联污染后续场景；run5 实证）。
         //  status/headers 是事件 payload 本地字段（零协议往返），照常在本线程快照；
         //  body 由业务线程（main，串行安全）在 drain/结算时延迟读取（见 settlePendingBodyAssertions）。
-        String deferredContentType = null;
-        try {
-            deferredContentType = response.headers().get("content-type");
-        } catch (Throwable ignored) {
-            LOGGER.trace("[Route] monitor response.headers() defensive fallback: {}", DriverErrors.shortMessage(ignored));
+        boolean streaming;
+        if (sharedBody != null) {
+            streaming = sharedBody.outcome() == ResponseBodySnapshot.Outcome.STREAMING;
+        } else {
+            String contentType = null;
+            try {
+                contentType = response.headers().get("content-type");
+            } catch (Throwable ignored) {
+                LOGGER.trace("[Route] monitor response.headers() defensive fallback: {}", DriverErrors.shortMessage(ignored));
+            }
+            streaming = isStreamingContentType(contentType);
         }
-        if (isStreamingContentType(deferredContentType) && spec.hasBodyAssertions()) {
+        if (streaming && spec.hasBodyAssertions()) {
             // 流式端点：体不读 ⇒ body 断言无法判定（inconclusive，绝不判失败），status 断言照常结算
             exchange.markBodyAssertionInconclusive("streaming response body not read (text/event-stream)");
             inconclusiveBodyReads.incrementAndGet();
@@ -361,16 +374,24 @@ public final class MonitorSink {
         if (!spec.hasBodyAssertions()) {
             // 无 body 断言：响应到达即定案。失败走 settleFailure（失败队列 + 结果上报）；
             // 成功也上报结果 —— 报告要能回答"成功没"，只在失败时可见是答不出来的。
-            // 非流式：持有句柄，main 线程在失败结算时补读 body 供报告展示（流式不持有，避免阻塞）。
-            if (!isStreamingContentType(deferredContentType)) {
-                exchange.holdResponse(response);
+            // 非流式：保留证据来源（共享快照或活句柄），main 线程失败结算时补读 body 预览。
+            if (!streaming) {
+                if (sharedBody != null) {
+                    exchange.holdSharedBody(sharedBody);
+                } else {
+                    exchange.holdResponse(response);
+                }
             }
             finishWithoutBodyAssertion(exchange);
             return;
         }
-        // 有 body 断言：轮询线程【不读 body、不断言】——持有句柄，延迟到业务线程结算
-        // （读 body 的协议调用落在 main 线程，与 UI/断言串行，无并发泵 ⇒ 无竞态）。
-        exchange.holdResponse(response);
+        // 有 body 断言：body 已在共享快照中（双 sink）或延迟到业务线程读取（单 sink）；
+        // 结算只消费快照，不再触碰活句柄，避免"持有句柄->延迟读取"的驱逐窗口。
+        if (sharedBody != null) {
+            exchange.prefetchBody(toBodySnapshot(sharedBody));
+        } else {
+            exchange.holdResponse(response);
+        }
         exchange.markBodyAssertionPending();
     }
 
@@ -410,8 +431,7 @@ public final class MonitorSink {
      * 等于把观测线程钉死，故<b>刻意不读体</b>（只按 status 定案，并在证据里注明原因）。
      */
     private static boolean isStreamingContentType(String contentType) {
-        return contentType != null
-                && contentType.toLowerCase(Locale.ROOT).contains("text/event-stream");
+        return ResponseBodySnapshot.isStreamingContentType(contentType);
     }
 
     /**
@@ -426,42 +446,34 @@ public final class MonitorSink {
 
     /** 即时快照响应体与头；任何读取失败都归入 inconclusive（绝不向上抛）。 */
     private static BodySnapshot takeBodySnapshot(Response response) {
-        List<String> names;
-        String contentType = null;
-        try {
-            names = headerNames(response.headers());
-            contentType = response.headers().get("content-type");
-        } catch (Throwable t) {
-            names = List.of("<header-read-failed>");
-        }
-        // P0-2：3xx 重定向响应体不可用（官方语义），显式短路、不发 body() 协议调用
-        // —— 避免无谓驱动往返 + 把"正常 3xx"误计为 inconclusive；location 等头已由 markResponse 保留。
-        int status = -1;
-        try {
-            status = response.status();
-        } catch (Throwable ignored) {
-            LOGGER.trace("[Route] monitor response.status() defensive fallback: {}",
-                    DriverErrors.shortMessage(ignored));
-        }
-        if (status >= 300 && status < 400) {
-            return new BodySnapshot(null, names, contentType,
-                    "redirect response (status=" + status + "): body not available", null, false);
-        }
-        if (isStreamingContentType(contentType)) {
-            return new BodySnapshot(null, names, contentType, null, null, true);
+        return toBodySnapshot(ResponseBodySnapshot.read(response));
+    }
+
+    /** 把共享响应体快照转成 Monitor 自己的 BodySnapshot（断言/预览只消费快照，不碰活句柄）。 */
+    private static BodySnapshot toBodySnapshot(ResponseBodySnapshot shared) {
+        List<String> names = shared.headerNames();
+        String contentType = shared.contentType();
+        switch (shared.outcome()) {
+            case REDIRECT -> {
+                // P0-2：3xx 重定向响应体不可用（官方语义）；location 等头已由 markResponse 保留。
+                return new BodySnapshot(null, names, contentType, shared.redirectReason(), null, false);
+            }
+            case STREAMING -> {
+                return new BodySnapshot(null, names, contentType, null, null, true);
+            }
+            default -> {
+                // 继续按证据开关与读取结果处理
+            }
         }
         if (!READ_BODY_FOR_EVIDENCE) {
             return new BodySnapshot(null, names, contentType, null, null, false);
         }
-        try {
-            byte[] bytes = response.body();
-            return new BodySnapshot(bytes, names, contentType, null, preview(bytes, contentType), false);
-        } catch (Throwable t) {
+        if (shared.outcome() == ResponseBodySnapshot.Outcome.FAILED) {
             // P0-3：区分"句柄已被回收（框架/驱动竞态）"与"真协议错误"，供子计数分类
-            String reason = (DriverErrors.isHandleReclaimed(t) ? "handle-reclaimed: " : "body-read-protocol-error: ")
-                    + DriverErrors.shortMessage(t);
-            return new BodySnapshot(null, names, contentType, reason, null, false);
+            return new BodySnapshot(null, names, contentType, shared.failureReason(), null, false);
         }
+        byte[] bytes = shared.bytes();
+        return new BodySnapshot(bytes, names, contentType, null, preview(bytes, contentType), false);
     }
 
     /** 体前缀（按字节多读一点再按字符截断，避免多字节字符被切在半路后长度失真）。 */
@@ -479,6 +491,8 @@ public final class MonitorSink {
         if (Boolean.FALSE.equals(exchange.assertionPassed())) {
             settleFailure(exchange);
         } else {
+            // 成功路径不展示响应体：及时丢弃共享快照，避免大响应体被 exchange 长期持有。
+            exchange.takeSharedBody();
             reportOutcome(exchange);
         }
     }
@@ -507,7 +521,7 @@ public final class MonitorSink {
                     + snapshot.bytes().length + " bytes) > max " + assertBodyMaxBytes);
             skippedBodyAssertions.incrementAndGet();
             LOGGER.warn("[Route] monitor body assertion SKIPPED (over body assert limit) "
-                            + "pattern='{}' url='{}' bytes={} max={} — degraded to status/headers only",
+                            + "pattern='{}' url='{}' bytes={} max={} - degraded to status/headers only",
                     spec.pattern(), exchange.url(), snapshot.bytes().length, assertBodyMaxBytes);
             finishWithoutBodyAssertion(exchange);
             return;
@@ -539,22 +553,6 @@ public final class MonitorSink {
     }
 
     /**
-     * 响应 header <b>名</b>清单（小写、去重、字典序）；<b>只暴露名字，不暴露值</b>——
-     * 用于 content-type 缺失时的形态诊断（如仅含 date/content-length 说明服务端确实没发该头）。
-     */
-    private static List<String> headerNames(Map<String, String> headers) {
-        try {
-            Set<String> names = new TreeSet<>();
-            for (String name : headers.keySet()) {
-                names.add(name.toLowerCase(Locale.ROOT));
-            }
-            return new ArrayList<>(names);
-        } catch (Exception e) {
-            return List.of("<header-read-failed>");
-        }
-    }
-
-    /**
      * <b>业务线程延迟结算 body 断言</b>（2026-10-11 定稿：轮询线程零协议调用）。
      *
      * <p>响应到达时（轮询线程）只快照 status/headers（本地字段）并<b>持有句柄</b>；
@@ -578,7 +576,7 @@ public final class MonitorSink {
     /**
      * <b>到达即读</b>（业务线程 main drain 收尾调用）：对"有 body 断言、响应已到达、未结算"的 exchange，
      * 就地读 body 成快照存入 exchange 并释放句柄——body 断言随后在 {@link #settleBodyAssertionNow}
-     * 消费快照而非活句柄，消除"持有句柄→延迟读取"的驱逐窗口（对齐《网络API分层指南》"立即读、自己存"）。
+     * 消费快照而非活句柄，消除"持有句柄->延迟读取"的驱逐窗口（对齐《网络API分层指南》"立即读、自己存"）。
      *
      * <p>与本类既有约定一致：<b>只读 body（{@link #takeBodySnapshot}），不在本方法跑断言</b>；
      * body() 是协议调用，故必须由业务线程调用（{@code RouteRuntimeImpl.drainMainThreadActions} 收尾）。
@@ -666,16 +664,18 @@ public final class MonitorSink {
     /**
      * 消费全部观测记录（含未收到响应的超时标记）。
      *
-     * <p>超时定案与 {@link #drainSettledFailures()} 走同一结算路径
-     * （{@code settleFailure} + CAS 去重）：先 drain() 再 drainSettledFailures() 也不会
-     * 漏掉超时失败（drain 内 markTimedOut 后即结算入队）。
+     * <p><b>timeout 是持续监控的最长时间，不是断言期限</b>：监控窗口到期仍未捕获到响应时，
+     * 只做 {@code markTimedOut()} + DEBUG 留痕 + 移出 pending 索引，<b>不调用
+     * {@code settleFailure()}</b>，因此不进失败队列、不生成 {@code RouteAssertionFailure}、
+     * 不投影为场景失败（即「超过时间就不监控了，且不会报错」）。规则的生命终点由
+     * {@code RouteRuntimeImpl.schedulePurposeDeadline} 到点退役负责。</p>
      *
-     * @return 从最早到最新的全部快照
+     * @return 从最早到最新的全部快照（供测试 / 采集侧诊断；生产路径不依赖本方法）
      */
     public List<CapturedExchange> drain() {
         settlePendingBodyAssertions(); // 业务线程：延迟结算 body 断言（读 body 在 main，串行安全）
         List<CapturedExchange> result = new ArrayList<>();
-        long now = System.nanoTime();
+        long now = FrameworkClock.nanoTime();
         CapturedExchange exchange;
         while ((exchange = exchanges.poll()) != null) {
             if (exchange.responseStatus() == null && !exchange.responseTimedOut()) {
@@ -686,7 +686,7 @@ public final class MonitorSink {
                     // 需求为「monitor 在配置时间内没监控到 API 即停止监控、不报错」。规则生命周期上限
                     // 由 RouteRuntimeImpl.schedulePurposeDeadline 到点退役（retireByPurpose），此处只清观测。
                     if (LOGGER.isDebugEnabled()) {
-                        LOGGER.debug("[Route] monitor timed out (no response captured within {}ms) — "
+                        LOGGER.debug("[Route] monitor timed out (no response captured within {}ms) - "
                                 + "stopping observation, not reported as failure: pattern='{}' url='{}'",
                                 timeoutMs, exchange.pattern(), exchange.url());
                     }
@@ -742,37 +742,54 @@ public final class MonitorSink {
     /**
      * 结算一条断言失败的交换（幂等：每条失败只入队一次）。
      *
-     * <p>调用方：响应轮询线程（status / body 断言定案）、{@link #drainSettledFailures()}（超时定案）。
+     * <p>调用方<b>仅</b>为响应侧断言定案路径：status 不符、body 断言失败 / 断言执行异常
+     * （响应轮询线程或业务线程 {@code settlePendingBodyAssertions()}）。
+     * <b>监控窗口超时不调用本方法</b>——超时不是断言失败，绝不进 {@code settledFailures}。
      * CAS 保证多路径并发下不重复上报。
      */
     private void settleFailure(CapturedExchange exchange) {
         if (exchange.tryMarkSettled()) {
-            // 失败结算时补读响应体供报告展示（status-only 规则无 body 断言路径，
-            // 轮询线程已 holdResponse 但未读 body；此时在 main 线程串行安全读取）。
-            if (exchange.responseBodyPreview() == null) {
-                try {
-                    Response held = exchange.takeHeldResponse();
-                    if (held != null && !isStreamingContentType(held.headers().get("content-type"))) {
-                        BodySnapshot snap = takeBodySnapshot(held);
-                        if (snap.preview() != null) {
-                            exchange.markResponseBody(snap.preview());
-                        }
-                    }
-                } catch (Throwable t) {
-                    LOGGER.debug("[Route] failed to read body for failure evidence: {}", DriverErrors.shortMessage(t));
-                }
-            }
+            fillFailureEvidence(exchange);
             settledFailures.add(exchange);
             reportOutcome(exchange); // 失败结果进报告（CAS 保证只上报一次）
         }
     }
 
+    /** 失败证据补读：优先消费共享快照，单 sink 路径才从活句柄现读；绝不重复读同一响应体。 */
+    private void fillFailureEvidence(CapturedExchange exchange) {
+        if (exchange.responseBodyPreview() != null) {
+            return;
+        }
+        try {
+            ResponseBodySnapshot shared = exchange.takeSharedBody();
+            if (shared != null) {
+                BodySnapshot snap = toBodySnapshot(shared);
+                if (snap.preview() != null) {
+                    exchange.markResponseBody(snap.preview());
+                }
+                return;
+            }
+            Response held = exchange.takeHeldResponse();
+            if (held != null && !isStreamingContentType(held.headers().get("content-type"))) {
+                BodySnapshot snap = takeBodySnapshot(held);
+                if (snap.preview() != null) {
+                    exchange.markResponseBody(snap.preview());
+                }
+            }
+        } catch (Throwable t) {
+            LOGGER.debug("[Route] failed to read body for failure evidence: {}", DriverErrors.shortMessage(t));
+        }
+    }
+
     /**
-     * 上报一次观测<b>结果</b>（成功 / 失败 / 超时 / 未判定都上报）。
+     * 上报一次观测<b>结果</b>（断言成功 / 失败）。
+     *
+     * <p>监控窗口超时与未判定<b>不产生结果证据</b>（只有 DEBUG 留痕），与「超时不报错」一致；
+     * {@code resultDetail()} 中的 {@code TIMEOUT} 标签仅供快照诊断，不是失败上报。</p>
      *
      * <p><b>为什么成功也要上报</b>：报告里原先只有命中时刻写下的"规则声明 + 请求"
      * （expectStatus=200 timeout=60s…），读者无法回答"到底成功没、实际拿到什么"。
-     * 定案时刻补一条结果证据（实际 status / 期望 status / PASS-FAIL-TIMEOUT / 耗时 / 失败明细），
+     * 定案时刻补一条结果证据（实际 status / 期望 status / PASS-FAIL / 耗时 / 失败明细），
      * 与 CAPTURE 的 {@code CapturedApiCall.detail()} 同款三段式。</p>
      *
      * <p>旁路语义：上报异常绝不影响断言链路（只 DEBUG）；URL/明细在 {@code resultDetail()} 内已脱敏。</p>
@@ -790,20 +807,21 @@ public final class MonitorSink {
      *
      * <p>执行两件事：
      * <ol>
-     *   <li><b>超时扫描</b>：对仍在等待响应、且超过 monitor 超时窗口的请求做超时定案
-     *       （{@code markTimedOut} + 结算），保证"请求发出但迟迟无响应"也会被上报；</li>
-     *   <li><b>消费失败队列</b>：把已结算的失败交换一次性返回并清空。</li>
+     *   <li><b>超时扫描</b>：对仍在等待响应、且超过监控窗口的请求标记
+     *       {@code markTimedOut} 并移出 pending 索引 —— <b>仅停止观测，不判失败、不报错</b>；</li>
+     *   <li><b>消费失败队列</b>：把已由响应侧断言定案的失败一次性返回并清空。</li>
      * </ol>
      *
      * <p>线程安全：遍历 {@link ConcurrentLinkedQueue} 弱一致（超时定案可能滞后一拍，可接受）；
      * 消费队列无锁。未定案的请求（有期望但响应未到、未超时）保留在观测队列继续等待，
      * 不会被本方法误取，符合 timeout 窗口语义。
      *
-     * @return 已定案失败交换快照（按结算顺序）；无失败时为空列表（永不返回 null）
+     * @return 已定案失败交换快照（按结算顺序）；<b>超时条目永不入队</b>，
+     *         无失败时为空列表（永不返回 null）
      */
     public List<CapturedExchange> drainSettledFailures() {
         settlePendingBodyAssertions(); // 业务线程：延迟结算 body 断言（读 body 在 main，串行安全）
-        long now = System.nanoTime();
+        long now = FrameworkClock.nanoTime();
         for (CapturedExchange exchange : exchanges) {
             if (exchange.responseStatus() == null && !exchange.responseTimedOut()) {
                 long timeoutMs = exchange.monitorTimeoutMs();
@@ -811,7 +829,7 @@ public final class MonitorSink {
                     exchange.markTimedOut();
                     // 同 drain()：监控超时仅停止观测，不进失败队列、不报错（规则退役由调度器负责）。
                     if (LOGGER.isDebugEnabled()) {
-                        LOGGER.debug("[Route] monitor timed out (no response captured within {}ms) — "
+                        LOGGER.debug("[Route] monitor timed out (no response captured within {}ms) - "
                                 + "stopping observation, not reported as failure: pattern='{}' url='{}'",
                                 timeoutMs, exchange.pattern(), exchange.url());
                     }
@@ -822,21 +840,8 @@ public final class MonitorSink {
         List<CapturedExchange> result = new ArrayList<>();
         CapturedExchange exchange;
         while ((exchange = settledFailures.poll()) != null) {
-            // 失败补读 body（main 线程协议调用，安全）：无 body 断言的规则也持有句柄，
-            // 失败时读一份预览供报告展示；成功路径不取句柄（不读、不阻塞）。
-            if (exchange.responseBodyPreview() == null) {
-                Response held = exchange.takeHeldResponse();
-                if (held != null) {
-                    try {
-                        BodySnapshot snap = takeBodySnapshot(held);
-                        if (snap.preview() != null) {
-                            exchange.markResponseBody(snap.preview());
-                        }
-                    } catch (Throwable t) {
-                        LOGGER.debug("[Route] monitor failure body read failed (non-fatal): {}", DriverErrors.shortMessage(t));
-                    }
-                }
-            }
+            // 失败补读 body（main 线程）：优先消费共享快照，单 sink 路径才从活句柄现读；成功路径不读。
+            fillFailureEvidence(exchange);
             result.add(exchange);
         }
         return result;

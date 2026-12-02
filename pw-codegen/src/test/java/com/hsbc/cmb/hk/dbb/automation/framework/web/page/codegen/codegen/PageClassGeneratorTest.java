@@ -14,6 +14,32 @@ public class PageClassGeneratorTest {
     private static final CodegenTarget TARGET =
             CodegenTarget.of("com.example.pages", "https://host/portalserver/login");
 
+    /** Java 字面量不得产生非法 \Z；CSS 值含单引号时也必须保持合法且可转义。 */
+    @Test
+    public void stringLiteralEscapingIsValidJava() {
+        Assert.assertEquals("\\u001a", CodegenFieldPlanner.escapeJava("\u001A"));
+        Assert.assertEquals("\"[name='inner']\"",
+                CodegenFieldPlanner.toJavaStringLiteral("[name=\"inner\"]"));
+        Assert.assertEquals("\"[title=\\\"it's\\\"]\"",
+                CodegenFieldPlanner.toJavaStringLiteral("[title=\"it's\"]"));
+    }
+
+    /**
+     * 属性值<b>内含</b>双引号时必须保留双引号定界，不能换单引号。
+     *
+     * <p>{@code [data-x="a\"b"]} 表示值 {@code a"b}；换定界符会写出 {@code [data-x='a\'b']}，
+     * 而 CSS 里 {@code \'} 解码为 {@code '} ⇒ 运行时值变成 {@code a'b}，定位器 0 命中。
+     * 这类选择器只影响可读性（多几个反斜杠），语义必须逐字不变。
+     */
+    @Test
+    public void stringLiteralKeepsQuoteDelimitersWhenValueContainsQuote() {
+        Assert.assertEquals("\"[data-x=\\\"a\\\\\\\"b\\\"]\"",
+                CodegenFieldPlanner.toJavaStringLiteral("[data-x=\"a\\\"b\"]"));
+        // 引号成对且无转义 ⇒ 仍是纯定界，照旧换成单引号（保持既有可读性）。
+        Assert.assertEquals("\"[data-x='a']\"",
+                CodegenFieldPlanner.toJavaStringLiteral("[data-x=\"a\"]"));
+    }
+
     private static CodegenEntry role(String role, String name, String css, String nlsKey, int index) {
         String sig = role + "|" + (name == null ? "" : name) + "#" + index;
         return new CodegenEntry(sig, role, name, "ROLE", 100, "role=" + role, css, nlsKey, index);
@@ -35,7 +61,8 @@ public class PageClassGeneratorTest {
         String out = PageClassGenerator.generate(TARGET, es, new String[]{});
         Assert.assertTrue(out.contains("public class LoginPage extends AbstractManagedPage"));
         Assert.assertTrue(out.contains("@RoleElement(role = AriaRole.BUTTON, name = \"Sign in\")"));
-        Assert.assertTrue(out.contains("public PageElement signIn;"));
+        // 命名规范（2026-11-15）：按钮字段带 Btn 后缀
+        Assert.assertTrue(out.contains("public PageElement signInBtn;"));
         Assert.assertFalse("无 NLS 不应有 @RoleFile", out.contains("@RoleFile"));
         Assert.assertFalse("无 NLS 不应有 key=", out.contains("key = "));
     }
@@ -48,6 +75,20 @@ public class PageClassGeneratorTest {
         Assert.assertTrue(out.contains("@RoleFile(\"nls/login.json\")"));
         Assert.assertTrue(out.contains("import com.hsbc.cmb.hk.dbb.automation.framework.web.page.element.RoleFile;"));
         Assert.assertFalse(out.contains("name = "));
+    }
+
+    /** R5-07：传入的装配层 plan 必须原样复用，不得按另一批 entries / NLS 重新规划。 */
+    @Test
+    public void suppliedPlanIsReusedInsteadOfReplanned() {
+        CodegenEntry planned = role("textbox", "username", "#u", "login.username", 0);
+        CodegenFieldPlanner.Plan plan = CodegenFieldPlanner.plan(
+                List.of(planned), new String[]{"nls/login.json"});
+        CodegenEntry other = role("button", "Sign in", "#btn", null, 0);
+
+        String out = PageClassGenerator.generate(TARGET, List.of(other), new String[]{}, plan);
+
+        Assert.assertTrue("必须使用传入 plan 的字段: " + out, out.contains("key = \"login.username\""));
+        Assert.assertFalse("不得用 entries 重新规划: " + out, out.contains("signInBtn"));
     }
 
     @Test
@@ -153,7 +194,7 @@ public class PageClassGeneratorTest {
         List<CodegenEntry> es = List.of(role("button", "提交", "#submit", null, 0));
         String out = PageClassGenerator.generate(TARGET, es, new String[]{});
         Assert.assertTrue(out.contains("name = \"提交\""));
-        Assert.assertTrue(out.contains("TODO(review): CJK element name has no English source"));
+        Assert.assertTrue(out.contains("[REVIEW]: CJK element name has no English source"));
     }
 
     // ------------------------------------------------------------------
@@ -168,7 +209,7 @@ public class PageClassGeneratorTest {
      */
     @Test
     public void cjkNameWithoutAsciiSource_fallsBackToRoleName() {
-        List<CodegenEntry> es = List.of(role("button", "保存", "#save", null, 0));
+        List<CodegenEntry> es = List.of(role("button", "保存", "#el0", null, 0));
         String out = PageClassGenerator.generate(TARGET, es, new String[]{});
 
         Assert.assertTrue("中文名转不出 ASCII ⇒ 用角色名", out.contains("public PageElement button;"));
@@ -177,13 +218,25 @@ public class PageClassGeneratorTest {
         Assert.assertTrue(out.contains("name = \"保存\""));
     }
 
-    /** 中文名 + 有 NLS key ⇒ 字段名取自 key（{@code login.username → loginUsername}）。 */
+    /** 中文名且没有邻近英文文本时，有语义的 NLS key 作为 ASCII 兜底。 */
     @Test
-    public void cjkNameWithNlsKey_usesKeyForFieldName() {
+    public void cjkNameWithoutNearbyText_usesSemanticNlsKey() {
         List<CodegenEntry> es = List.of(role("textbox", "用户名", "#u", "login.username", 0));
         String out = PageClassGenerator.generate(TARGET, es, new String[]{"nls/login.json"});
 
-        Assert.assertTrue(out.contains("public PageElement loginUsername;"));
+        Assert.assertTrue(out.contains("public PageElement loginUsernameInput;"));
+        Assert.assertTrue(out.contains("key = \"login.username\""));
+        Assert.assertFalse(hasCjkDeclaration(out));
+    }
+
+    /** 有邻近英文提示时，提示优先于 NLS key 和 #u 这种弱 id。 */
+    @Test
+    public void cjkNameWithNlsKey_usesNearbyTextForFieldName() {
+        CodegenEntry e = role("textbox", "用户名", "#u", "login.username", 0)
+                .withNameHint("User name");
+        String out = PageClassGenerator.generate(TARGET, List.of(e), new String[]{"nls/login.json"});
+
+        Assert.assertTrue(out.contains("public PageElement userNameInput;"));
         Assert.assertTrue(out.contains("key = \"login.username\""));
         Assert.assertFalse(hasCjkDeclaration(out));
     }
@@ -198,13 +251,13 @@ public class PageClassGeneratorTest {
         Assert.assertFalse(hasCjkDeclaration(out));
     }
 
-    /** 中英混合名保留英文片段（{@code "Login 登录 → login"}），不整段丢弃。 */
+    /** 中英混合名保留英文片段（{@code "Login 登录 -> loginBtn"}），不整段丢弃。 */
     @Test
     public void mixedCjkAndAscii_keepsAsciiPart() {
         List<CodegenEntry> es = List.of(role("button", "Login 登录", "#login", null, 0));
         String out = PageClassGenerator.generate(TARGET, es, new String[]{});
 
-        Assert.assertTrue(out.contains("public PageElement login;"));
+        Assert.assertTrue(out.contains("public PageElement loginBtn;"));
         Assert.assertFalse(hasCjkDeclaration(out));
     }
 
@@ -221,7 +274,7 @@ public class PageClassGeneratorTest {
         List<CodegenEntry> es = List.of(
                 frameCss("#submit", 0, List.of("iframe#outer", "iframe[name=\"inner\"]")));
         String out = PageClassGenerator.generate(TARGET, es, new String[]{});
-        // 选择器内的双引号被 toJavaStringLiteral 转为单引号，保证 Java 字面量合法
+        // 选择器内的双引号被 toJavaStringLiteral 转为单引号，保证 Java 字面量合法。
         Assert.assertTrue(out.contains(
                 "@Element(\"frame=iframe#outer :: iframe[name='inner'] :: #submit\")"));
     }
@@ -239,6 +292,25 @@ public class PageClassGeneratorTest {
                 out.contains("@RoleElement"));
     }
 
+    /**
+     * 跨 frame 条目的命中数必须与产物同源：产物是 {@code frame=… :: 内层 CSS}，而 roleHits/matchCount
+     * 都是在主文档上得到的（iframe 内元素在主文档里恒为 0 命中，role 也查不进去）。
+     *
+     * <p>历史实现只看 role 策略就让 {@code finalCount=roleHits=1} 通过，既不提示内层选择器未校验，
+     * 又用 role 语义去判单元素/一组 —— 与产物实际定位的 CSS 完全两张皮。现在一律按「不可判定」处理。
+     */
+    @Test
+    public void framePiercing_roleHitsDoNotMasqueradeAsVerifiedInnerCount() {
+        CodegenEntry e = new CodegenEntry("button|Continue#0", "button", "Continue", "ROLE", 100,
+                "role=button", "#inner .continue", null, 0, List.of("iframe#f")).withRoleHits(1);
+        String out = PageClassGenerator.generate(TARGET, List.of(e), new String[]{});
+
+        Assert.assertTrue(out.contains("@Element(\"frame=iframe#f :: #inner .continue\")"));
+        Assert.assertTrue("内层选择器未在校验范围，必须显式标注:\n" + out,
+                out.contains("counted on the main document, not inside the iframe"));
+        Assert.assertFalse("不得把主文档上的 role 命中数当成已校验", out.contains("matched 0 element(s)"));
+    }
+
     /** 跨 frame 穿透：frame 选择器需保持可读顺序（外层 → 内层）。 */
     @Test
     public void framePiercing_preservesOuterToInnerOrder() {
@@ -247,6 +319,37 @@ public class PageClassGeneratorTest {
         String out = PageClassGenerator.generate(TARGET, es, new String[]{});
         Assert.assertTrue(out.contains(
                 "@Element(\"frame=iframe#a :: iframe#b :: iframe#c :: .deep\")"));
+    }
+
+    /**
+     * 跨 frame 的 {@code body} 占位同样不是「真实定位器」，不能当作合并键。
+     *
+     * <p>两个同帧内、当时都没采到内层 CSS 的<b>不同</b>元素，注解都是
+     * {@code @Element("frame=… :: body")}。旧判据只认裸 {@code @Element("body")}，
+     * 于是第二条被当成「同一元素的重复拾取」并掉——用户点了两个元素，产物只有一个字段。
+     */
+    @Test
+    public void framePiercing_bodyPlaceholdersAreNeverMerged() {
+        // sigKey 基本名不同 ⇒ 走「同定位器合并」路径，而不是「同 base-sig 成组」路径。
+        CodegenEntry first = new CodegenEntry("generic|first#0", "generic", "", "CSS", 510,
+                "", null, null, 0, List.of("iframe#main"));
+        CodegenEntry second = new CodegenEntry("generic|second#1", "generic", "", "CSS", 510,
+                "", null, null, 1, List.of("iframe#main"));
+
+        String out = PageClassGenerator.generate(TARGET, List.of(first, second), new String[]{});
+
+        Assert.assertEquals("两个占位条目必须各自成字段:\n" + out,
+                2, countOf(out, "@Element(\"frame=iframe#main :: body\")"));
+        Assert.assertFalse("占位条目不该出现「合并成一个字段」的说明",
+                out.contains("resolved to the same locator"));
+    }
+
+    private static int countOf(String haystack, String needle) {
+        int n = 0;
+        for (int i = haystack.indexOf(needle); i >= 0; i = haystack.indexOf(needle, i + needle.length())) {
+            n++;
+        }
+        return n;
     }
 
     /** 结构断言：缩进、标记块顺序、基类继承必须稳定（<generated:fields> 供后续增量合并定位边界）。 */
@@ -275,6 +378,26 @@ public class PageClassGeneratorTest {
         Assert.assertTrue(out.contains("public class LoginPage extends AbstractManagedPage {"));
         Assert.assertTrue(out.trim().endsWith("}"));
         Assert.assertFalse(out.contains("PageElement "));
+    }
+
+    /** P1-05：跨 frame 且内层无 CSS 时，产出带 TODO 的占位字段，而不是整条静默丢弃。 */
+    @Test
+    public void crossFrameWithoutInnerCss_emitsPlaceholderWithTodo() {
+        CodegenEntry e = frameCss("", 0, List.of("iframe#outer"));
+        String out = PageClassGenerator.generate(TARGET, List.of(e), new String[]{});
+        Assert.assertTrue("仍应产出字段声明:\n" + out, out.contains("public PageElement"));
+        Assert.assertTrue("必须显式标注内层 CSS 缺失:\n" + out, out.contains("no inner CSS at pick time"));
+        Assert.assertTrue("占位用 frame 穿透到 body:\n" + out, out.contains("frame=iframe#outer :: body"));
+    }
+
+    /** P1-06：shadow DOM 内的元素必须显式标注 shadow 链未进入产物，避免静默生成脆弱定位器。 */
+    @Test
+    public void shadowDomElement_emitsTodoWithShadowChain() {
+        CodegenEntry e = new CodegenEntry("button|OK#0", "button", "OK", "ROLE", 100,
+                "role=button", "#ok", null, 0, List.of(), List.of("my-widget", "#inner"), 1);
+        String out = PageClassGenerator.generate(TARGET, List.of(e), new String[]{});
+        Assert.assertTrue("必须标注 shadow DOM 及链:\n" + out,
+                out.contains("inside shadow DOM (my-widget :: #inner)"));
     }
 
     private static int countOccurrences(String s, String sub) {

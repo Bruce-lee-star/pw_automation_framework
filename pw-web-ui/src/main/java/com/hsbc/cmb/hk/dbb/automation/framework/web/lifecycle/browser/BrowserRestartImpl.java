@@ -1,4 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.browser;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.lock.LifecycleLockMediator;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightRuntime;
@@ -15,8 +16,10 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.TestContextHolder;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.ShutdownCoordinator;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.BrowserException;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteLifecycleRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.CloseGuard;
 
 /** 
 Browser restart and crash rebuild (WEB-P1-1 Step 5).
@@ -53,7 +56,7 @@ public final class BrowserRestartImpl implements BrowserRestart {
             return;
         }
 
-        logger.debug("🔄 Restarting browser for config: {}", oldConfigId);
+        logger.debug("Restarting browser for config: {}", oldConfigId);
 
         try {
             // 锁外关闭本线程的 Page/Context（避免持有 BROWSER_LOCK 时再进入细粒度锁导致顺序反转）
@@ -101,8 +104,17 @@ public final class BrowserRestartImpl implements BrowserRestart {
                     Browser browser = entry.getValue();
                     if (browser != null && browser.isConnected()) {
                         try {
-                            browser.close();
-                            logger.debug("Browser closed for config: {}", entry.getKey());
+                            //  BrowserImpl.close() 无 timeout 选项；cleanupAll 已用看门狗设限，
+                            //  重启路径此前是裸调，浏览器进程卡住时场景线程会一直挂在这里。
+                            CloseGuard.Result closed = CloseGuard.runBoundedCapture(
+                                    "browser-close:restart:" + entry.getKey(), () -> browser.close(),
+                                    CloseGuard.BROWSER_CLOSE_LIMIT_MS, false);
+                            if (closed.completed()) {
+                                logger.debug("Browser closed for config: {}", entry.getKey());
+                            } else {
+                                //  与 cleanupAll 同语义：driver 强收成功只 WARN，失败才记一次 ERROR。
+                                compensateRestartDriver(entry.getKey());
+                            }
                         } catch (Exception e) {
                             logger.warn("Error closing browser instance for config {}: {}", entry.getKey(), e.getMessage());
                         }
@@ -118,7 +130,10 @@ public final class BrowserRestartImpl implements BrowserRestart {
                     Playwright playwright = entry.getValue();
                     if (playwright != null) {
                         try {
-                            playwright.close();
+                            //  PlaywrightImpl.close() 内部 waitFor(driver, 30s) 正好撞上 Surefire 宽限，
+                            //  且重启必须完成后面的 route 清理与新实例初始化，不能把预算耗在旧 driver 上。
+                            CloseGuard.runBounded("playwright-close:restart:" + entry.getKey(),
+                                    () -> playwright.close(), CloseGuard.FORCE_REAP_LIMIT_MS);
                             logger.debug("Playwright instance closed for config: {}", entry.getKey());
                         } catch (Exception e) {
                             logger.warn("Error closing Playwright instance for config {}: {}", entry.getKey(), e.getMessage());
@@ -135,7 +150,7 @@ public final class BrowserRestartImpl implements BrowserRestart {
 
                 //  修复 L1/H9：newConfigId 生成 + 初始化必须在 BROWSER_LOCK 内原子完成；
                 // 附加 nanoTime 后缀确保与旧 key 不碰撞（配置未变时 generateConfigId 可能复用旧值）。
-                String newConfigId = PlaywrightRuntime.instance().browserStartup.generateConfigId() + "_r" + System.nanoTime();
+                String newConfigId = PlaywrightRuntime.instance().browserStartup.generateConfigId() + "_r" + FrameworkClock.nanoTime();
                 logger.debug("Generating new configId: {} (old was: {})", newConfigId, oldConfigId);
 
                 PlaywrightRuntime.instance().browserStartup.initializePlaywright(newConfigId);
@@ -150,7 +165,35 @@ public final class BrowserRestartImpl implements BrowserRestart {
         }
     }
 
-
+    /**
+     * 重启时 {@code browser.close()} 超看门狗上限的补偿：强收该 browser 所属的 Playwright driver。
+     *
+     * <p>{@code PlaywrightImpl.close()} 内部最多等 driver 进程 30s（与 {@code Browser.close()} 的
+     * NO_TIMEOUT 不同），超时不补偿会让新旧 driver 并存、浏览器进程残留。先摘除实例，后面的
+     * playwright 关闭循环便不会重复关闭；看门狗调用已关掉自动记账，失败/成功由本方法只记一次。</p>
+     */
+    private static void compensateRestartDriver(String key) {
+        Playwright playwright = PlaywrightRuntime.instance().state.getPlaywright(key);
+        if (playwright == null) {
+            ShutdownCoordinator.recordFailure("browser-close:restart " + key
+                    + " exceeded bound; no driver mapping found to force-reap", null);
+            return;
+        }
+        PlaywrightRuntime.instance().state.removePlaywright(key);
+        CloseGuard.Result reap = CloseGuard.runBoundedCapture("force-reap-playwright:restart", () -> {
+            try {
+                playwright.close();
+            } catch (Exception e) {
+                logger.debug("[force-reap] playwright close failed (ignored): {}", e.getMessage());
+            }
+        }, CloseGuard.FORCE_REAP_LIMIT_MS, false);
+        if (reap.completed()) {
+            logger.warn("[restartBrowser] browser-close exceeded bound for {}; driver force-reaped (compensated)", key);
+        } else {
+            ShutdownCoordinator.recordFailure("browser-close:restart " + key
+                    + " exceeded bound and driver force-reap also timed out", null);
+        }
+    }
 
     /**
      * 断开的 Browser 重建（由 {@code BrowserCrashGuard} 调用）。

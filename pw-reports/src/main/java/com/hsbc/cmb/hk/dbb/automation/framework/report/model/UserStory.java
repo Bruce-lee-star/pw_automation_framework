@@ -12,7 +12,7 @@ public final class UserStory {
     /** feature 名（场景大纲同名时的区分维度）。 */
     private String storyName;
 
-    /** 展示名（feature 文件名去扩展名）。 */
+    /** 展示名（feature 文件名，含 .feature 后缀）。 */
     private String displayName;
 
     /** feature 文件 URI（相对路径）。 */

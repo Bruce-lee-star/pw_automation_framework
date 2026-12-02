@@ -1,5 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.FailureCause;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.UserStory;
@@ -10,6 +12,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.OffsetDateTime;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -63,7 +66,7 @@ class EmailReportRendererTest {
                 .contains("Test Failure Overview")
                 .contains("User logs in with valid credentials")
                 .contains("expected status 200 but was 401")
-                .contains("Authentication");
+                .contains("Authentication.feature");
         //  2026-10-22 用户决定：feature 统计并入顶部 KPI 卡后删除 Functional Coverage；
         //  并"email report 去除环境信息这一块"
         assertThat(html)
@@ -72,12 +75,57 @@ class EmailReportRendererTest {
     }
 
     @Test
+    @DisplayName("Test Failure Overview：元素操作失败归 Element not found，不再显示 UNKNOWN")
+    void elementFailureIsNotUnknownInOverview() throws Exception {
+        TestOutcome o = new TestOutcome();
+        o.setOutcomeId("element-not-found-overview");
+        o.setName("click login button");
+        o.setUserStory(new UserStory("Login", "Login.feature", "features/login.feature"));
+        o.setResult(TestResult.FAILURE);
+        o.setDuration(120);
+        o.setTestFailureCause(new FailureCause(
+                "[NOT_FOUND_IN_DOM] click failed after 2 attempts on '#login' | page=unknown title=unknown | cause=TimeoutError",
+                "ERROR"));
+        o.setTestFailureMessage(o.getTestFailureCause().getMessage());
+        o.setTestFailureClassname(
+                "com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.ElementOperationException");
+
+        String html = EmailReportRenderer.renderToString(List.of(o));
+
+        assertThat(html)
+                .contains("Test Failure Overview")
+                .contains("Element not found")
+                .doesNotContain(">UNKNOWN<");
+    }
+
+    @Test
+    @DisplayName("Test Failure Overview：click 元素操作无结构 token 也归 Element not found")
+    void clickElementFailureIsNotUnknownInOverview() throws Exception {
+        TestOutcome o = new TestOutcome();
+        o.setOutcomeId("click-element-not-found-overview");
+        o.setName("click login button");
+        o.setUserStory(new UserStory("Login", "Login.feature", "features/login.feature"));
+        o.setResult(TestResult.FAILURE);
+        o.setTestFailureCause(new FailureCause(
+                "Operation [click] failed on element [#login]", "ERROR"));
+        o.setTestFailureClassname(
+                "com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.ElementOperationException");
+
+        String html = EmailReportRenderer.renderToString(List.of(o));
+
+        assertThat(html)
+                .contains("Test Failure Overview")
+                .contains("Element not found")
+                .doesNotContain(">UNKNOWN<");
+    }
+
+    @Test
     @DisplayName("无失败时展示全绿横幅，而非空的失败表")
     void showsAllPassedBannerWhenNoFailures() throws Exception {
         TestOutcome ok = new TestOutcome();
         ok.setOutcomeId("demo-1-passes-cleanly");
         ok.setName("Passes cleanly");
-        ok.setUserStory(new UserStory("Demo", "Demo", "features/demo.feature"));
+        ok.setUserStory(new UserStory("Demo", "Demo.feature", "features/demo.feature"));
         ok.setResult(TestResult.SUCCESS);
         ok.setDuration(500);
 
@@ -145,6 +193,19 @@ class EmailReportRendererTest {
     }
 
     @Test
+    @DisplayName("KPI：通过率/失败率是主数字大字（对齐 index.ftl），不再是小字百分比")
+    void kpiPassFailRateUseLargeFont() throws Exception {
+        String html = EmailReportRenderer.renderToString(List.of(OutcomeFixtures.full()));
+        assertThat(html)
+                .contains(">Pass rate</div>")
+                .contains(">Fail rate</div>")
+                // KPI 数字 30px（index.ftl 的 .num 同款），百分比作为主数字呈现
+                .contains("font-size:30px;font-weight:700")
+                // pct 小字由 11px 提到 13px，避免通过率/失败率辅助信息过小
+                .contains("font-size:13px;color:#6b7a90");
+    }
+
+    @Test
     @DisplayName("版式：960 宽正文 + 耗时指标条 + 运行时间行（2026-10-22 用户反馈页面太窄、时间区不好看、缺时间信息）")
     void layoutUsesWideContainerAndTimingStrip() throws Exception {
         String html = EmailReportRenderer.renderToString(List.of(OutcomeFixtures.full()));
@@ -161,11 +222,13 @@ class EmailReportRendererTest {
                 .contains(">Min</div>");
         //  指标条标签加粗提色（用户反馈"Total/Clock 这些字体不显眼"）
         assertThat(html).contains("font-size:11px;font-weight:700;color:#475569;text-transform:uppercase");
-        //  运行时间行：生成 / 开始 / 结束（与三份站点报告同源的 run 窗口）
+        //  运行时间行：生成 / 开始 / 结束（与三份站点报告同源的 run 窗口，带时区后缀）
+        String started = SummaryHtmlRenderer.humanTs(
+                OffsetDateTime.parse("2026-10-15T10:15:30.123+08:00"), PwReportsConfig.reportZone());
         assertThat(html)
                 .contains("tests executed")
                 .contains("Generated at <b>")
-                .contains("Started <b>2026-10-15 10:15:30</b>");
+                .contains("Started <b>" + started + "</b>");
     }
 
     @Test
@@ -195,6 +258,36 @@ class EmailReportRendererTest {
             assertThat(html)
                     .contains("Most Frequent Failure Types")
                     .contains("AuthFailure");
+        } finally {
+            if (saved == null) {
+                System.clearProperty("report.error.types");
+            } else {
+                System.setProperty("report.error.types", saved);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("自定义规则按完整 token 匹配：cause=TimeoutError 不抢走元素失败分类")
+    void customRuleDoesNotMatchInsideTimeoutErrorToken() throws Exception {
+        String saved = System.getProperty("report.error.types");
+        System.setProperty("report.error.types", "ConfiguredTimeout=timeout");
+        try {
+            TestOutcome o = new TestOutcome();
+            o.setOutcomeId("element-with-cause-timeout");
+            o.setName("click login button");
+            o.setUserStory(new UserStory("Login", "Login.feature", "features/login.feature"));
+            o.setResult(TestResult.FAILURE);
+            o.setTestFailureCause(new FailureCause(
+                    "[NOT_FOUND_IN_DOM] click failed on '#login' | cause=TimeoutError", "ERROR"));
+            o.setTestFailureClassname(
+                    "com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.ElementOperationException");
+
+            String html = EmailReportRenderer.renderToString(List.of(o));
+
+            assertThat(html)
+                    .contains("Element not found")
+                    .doesNotContain("ConfiguredTimeout");
         } finally {
             if (saved == null) {
                 System.clearProperty("report.error.types");

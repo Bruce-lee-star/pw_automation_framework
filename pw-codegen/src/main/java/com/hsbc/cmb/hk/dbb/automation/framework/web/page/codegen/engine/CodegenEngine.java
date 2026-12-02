@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.engine;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.context.LanguageState;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import com.microsoft.playwright.Page;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -10,6 +11,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * 全局单线程串行事件循环（对齐 Playwright server 设计：顺序 = 提交顺序）。
@@ -32,12 +35,11 @@ public final class CodegenEngine {
 
     private static final Logger log = LoggerFactory.getLogger(CodegenEngine.class);
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "codegen-engine");   // 统一命名，固定 1 线程
-        t.setDaemon(true);
-        return t;
-    });
+    private final ExecutorService executor = Executors.newSingleThreadExecutor(
+            //  角色 = 承载截止时间：拾取/生成/注入串行于此，唤醒延迟直接外溢为交互卡顿。
+            FrameworkThreads.factory("codegen-engine", FrameworkThreads.Role.LATENCY_CRITICAL));
     private final AtomicLong seq = new AtomicLong();   // 引擎内单调序号 = 全局事件顺序
+    private final AtomicReference<String> lastError = new AtomicReference<>();
     private final String nlsLang;
     private volatile boolean stopped = false;
 
@@ -54,7 +56,15 @@ public final class CodegenEngine {
      * @return true 表示已入队；false 表示被拒绝（调用方应释放在途占位，如拾取 guard）。
      */
     public boolean submit(Kind kind, Page page, Runnable task) {
+        return submit(kind, page, task, null);
+    }
+
+    /**
+     * 入队并登记失败回传：任务体抛出时调用 {@code onFailure}（如释放拾取 guard），同时写入 {@link #lastError()}。
+     */
+    public boolean submit(Kind kind, Page page, Runnable task, Consumer<Throwable> onFailure) {
         if (stopped || executor.isShutdown()) {
+            lastError.compareAndSet(null, "[engine] submit rejected: engine stopped");
             return false;
         }
         long n = seq.incrementAndGet();
@@ -62,6 +72,7 @@ public final class CodegenEngine {
         try {
             executor.execute(() -> {
                 try {
+                    lastError.set(null);   // 新任务开始视为当前错误已消化；失败会在 catch 中重新写入
                     if (nlsLang != null) {
                         LanguageState.setLanguage(nlsLang);
                     }
@@ -70,24 +81,45 @@ public final class CodegenEngine {
                     MDC.put("codegen.page", url);
                     task.run();
                 } catch (Throwable t) {
-                    log.warn("[engine#{}] {} on {} failed: {}", n, kind, url, t.toString());
+                    String error = String.format("[engine#%d] %s on %s failed: %s", n, kind, url, t);
+                    lastError.set(error);
+                    log.warn("[engine#{}] {} on {} failed: {}", n, kind, url, t.toString(), t);
+                    if (onFailure != null) {
+                        try {
+                            onFailure.accept(t);
+                        } catch (Throwable callbackError) {
+                            log.warn("[engine#{}] failure callback errored: {}", n, callbackError.toString(), callbackError);
+                        }
+                    }
                 } finally {
                     MDC.clear();
                 }
             });
             return true;
         } catch (RuntimeException re) {   // 极少数 shutdown 竞态下的 RejectedExecutionException
+            String error = "[engine] submit rejected: " + re;
+            lastError.set(error);
             log.debug("[engine] submit rejected after shutdown: {}", re.toString());
             return false;
         }
     }
 
-    /** 优雅停：先置 stopped（拒绝新任务），再 drain 在途任务，超时强杀。 */
+    /** 最近一次入队拒绝或任务失败；UI/导出可在「点了没反应」时取回原因。 */
+    public String lastError() {
+        return lastError.get();
+    }
+
+    /**
+     * 优雅停：先置 stopped（拒绝新任务），再 drain 在途任务，超时强杀。
+     *
+     * <p>N-19：原 500ms 会在复杂页面 regen 中段把任务掐断，产物可能停在半装配状态。
+     * 恢复 2s 预算：Stop / 关窗时先 drain 当前 REGEN，再关队列；新任务仍由 stopped 立即拒绝。</p>
+     */
     public void shutdownGracefully() {
         stopped = true;
         executor.shutdown();
         try {
-            if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+            if (!executor.awaitTermination(2, TimeUnit.SECONDS)) {
                 executor.shutdownNow();
             }
         } catch (InterruptedException ie) {

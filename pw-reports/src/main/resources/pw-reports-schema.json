@@ -22,7 +22,7 @@
       "type": ["object", "null"],
       "properties": {
         "storyName": { "type": "string" },
-        "displayName": { "type": "string" },
+        "displayName": { "type": "string", "description": "feature file name including .feature extension" },
         "path": { "type": ["string", "null"] },
         "type": { "type": "string" }
       }
@@ -35,8 +35,35 @@
       "type": "string",
       "enum": ["SUCCESS", "FAILURE", "ERROR", "SKIPPED", "PENDING", "UNDEFINED", "IGNORED", "UNKNOWN"]
     },
-    "startTime": { "type": ["string", "null"], "description": "ISO-8601 offset date-time" },
+    "startTime": { "type": ["string", "null"], "description": "ISO-8601 offset date-time (last execution: overwritten by rerun rounds)" },
     "endTime": { "type": ["string", "null"], "description": "ISO-8601 offset date-time" },
+    "firstStartTime": {
+      "type": ["string", "null"],
+      "description": "additive: ISO-8601 offset date-time of the FIRST execution; preserved across Surefire rerunFailingTestsCount rounds so the run window Started does not degrade to the last round. Falls back to startTime when absent (old JSON)."
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "additive: execution count for this case (1 = never rerun). Absent/old JSON means 1."
+    },
+    "attemptHistory": {
+      "type": "array",
+      "description": "additive: per-round result history (1..attempt); last entry is the current result. Powers the index rerun chart and per-round feature/case pages. Old JSON may omit it.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "attempt": { "type": "integer", "minimum": 1 },
+          "result": { "type": ["string", "null"], "enum": ["SUCCESS", "FAILURE", "ERROR", "SKIPPED", "PENDING", "UNDEFINED", "IGNORED", "UNKNOWN", null] },
+          "startTime": { "type": ["string", "null"] },
+          "endTime": { "type": ["string", "null"] },
+          "duration": { "type": "integer", "minimum": 0 },
+          "outcome": {
+            "$ref": "#",
+            "description": "additive: full evidence snapshot for this attempt. Its own attemptHistory is intentionally empty to avoid recursion."
+          }
+        }
+      }
+    },
     "duration": { "type": "integer", "minimum": 0, "description": "Milliseconds (Serenity 4.3.4 unit)" },
     "testSteps": {
       "type": "array",
@@ -61,6 +88,11 @@
       "type": "array",
       "items": { "type": "string" },
       "description": "API operation records, scrubbed, max 500 entries"
+    },
+    "apiRequests": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/apiOperationRecord" },
+      "description": "additive: structured REST request records, scrubbed; parallel to apiOperations"
     },
     "apiMonitorFailures": {
       "type": "array",
@@ -105,6 +137,10 @@
     "tracePath": {
       "type": ["string", "null"],
       "description": "Relative path to Playwright trace.zip (<outcomeId>/trace.zip); enables Open Trace Viewer button"
+    },
+    "pageSourcePath": {
+      "type": ["string", "null"],
+      "description": "additive: relative path to the failure-time page HTML snapshot (<outcomeId>/page-source.html); rendered in the Page source tab iframe"
     },
     "traceStartTime": {
       "type": ["string", "null"],
@@ -174,6 +210,35 @@
         "timestamp": { "type": "string", "description": "ISO-8601 attach timestamp" }
       }
     },
+    "apiOperationRecord": {
+      "type": "object",
+      "description": "Structured REST request/response record (additive-only; scrubbed before persistence)",
+      "properties": {
+        "kind": { "type": "string" },
+        "entityName": { "type": "string" },
+        "method": { "type": "string" },
+        "baseUri": { "type": "string" },
+        "basePath": { "type": "string" },
+        "endpoint": { "type": "string" },
+        "url": { "type": "string" },
+        "status": { "type": "string" },
+        "error": { "type": "string" },
+        "proxyHost": { "type": "string" },
+        "proxySchema": { "type": "string" },
+        "proxyPort": { "type": "integer" },
+        "responseCode": { "type": "integer" },
+        "elapsedMs": { "type": "integer", "minimum": 0 },
+        "requestBody": { "type": "string" },
+        "responseBody": { "type": "string" },
+        "pathParams": { "type": "object", "additionalProperties": { "type": "string" } },
+        "queryParams": { "type": "object", "additionalProperties": { "type": "string" } },
+        "formParams": { "type": "object", "additionalProperties": { "type": "string" } },
+        "cookies": { "type": "object", "additionalProperties": { "type": "string" } },
+        "requestHeaders": { "type": "object", "additionalProperties": { "type": "string" } },
+        "responseHeaders": { "type": "object", "additionalProperties": { "type": "string" } },
+        "responseCookies": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    },
     "testStep": {
       "type": "object",
       "required": ["stepId", "description"],
@@ -217,6 +282,11 @@
           "type": "array",
           "items": { "type": "string" },
           "description": "Step-level API operation records (REST Assured / route capture attributed to this step), scrubbed, line-capped"
+        },
+        "apiRequests": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/apiOperationRecord" },
+          "description": "additive: step-level structured REST request records, scrubbed"
         },
         "routeRegistrations": {
           "type": "array",

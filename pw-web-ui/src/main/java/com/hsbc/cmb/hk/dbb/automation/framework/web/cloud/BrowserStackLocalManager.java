@@ -1,5 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.cloud;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.FrameworkConfigManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.config.ProxyConfigResolver;
@@ -29,7 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <h3>使用方式</h3>
  * <pre>
  * // 1. 下载 BrowserStackLocal 二进制 → 放到指定路径
- * // 2. 配置 serenity.properties:
+ * // 2. 配置 pw.properties:
  * //    browserstack.local=true
  * //    browserstack.local.path=D:/tools/BrowserStackLocal.exe
  *
@@ -79,7 +81,7 @@ public class BrowserStackLocalManager {
 
         currentIdentifier = FrameworkConfigManager.getString(WebFrameworkConfig.BROWSERSTACK_LOCAL_IDENTIFIER);
         if (currentIdentifier == null || currentIdentifier.trim().isEmpty()) {
-            currentIdentifier = "automation_" + System.currentTimeMillis();
+            currentIdentifier = "automation_" + FrameworkClock.currentTimeMillis();
         }
 
         try {
@@ -244,7 +246,7 @@ public class BrowserStackLocalManager {
      * <p>兼容 BrowserStackLocal 纯文本和 JSON 格式输出。
      */
     private static boolean waitForReady(Process process, int timeoutSeconds) {
-        long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(timeoutSeconds);
+        long deadline = FrameworkClock.currentTimeMillis() + TimeUnit.SECONDS.toMillis(timeoutSeconds);
         StringBuilder startupLog = new StringBuilder();
 
         // 成功标志：纯文本或 JSON 状态
@@ -261,7 +263,8 @@ public class BrowserStackLocalManager {
         final boolean[] error = {false};
         final String[] errorMsg = {null};
 
-        Thread readerThread = new Thread(() -> {
+        //  角色 = 诊断：只读子进程输出并置标志，不承载截止时间。
+        Thread readerThread = FrameworkThreads.newThread("bs-local-reader", () -> {
             try (BufferedReader reader = new BufferedReader(
                     new InputStreamReader(process.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
                 String line;
@@ -286,12 +289,11 @@ public class BrowserStackLocalManager {
             } catch (IOException e) {
                 logger.debug("[BS Local] Reader thread ended: {}", e.getMessage());
             }
-        }, "bs-local-reader");
-        readerThread.setDaemon(true);
+        }, FrameworkThreads.Role.DIAGNOSTIC);
         readerThread.start();
 
         try {
-            while (System.currentTimeMillis() < deadline) {
+            while (FrameworkClock.currentTimeMillis() < deadline) {
                 if (ready[0]) {
                     logger.debug("[BS Local] Startup output:\n{}",
                             BrowserStackManager.sanitizeMessage(startupLog.toString()));

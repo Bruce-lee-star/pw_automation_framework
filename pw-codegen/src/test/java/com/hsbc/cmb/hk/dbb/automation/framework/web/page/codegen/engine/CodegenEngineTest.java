@@ -60,6 +60,21 @@ public class CodegenEngineTest {
         assertTrue("引擎线程名应为 codegen-engine", threads.iterator().next().contains("codegen-engine"));
     }
 
+    /** 任务体抛错必须写入 lastError 并回传失败回调，不能只在日志里留痕。 */
+    @Test
+    public void taskFailureIsReported() throws InterruptedException {
+        engine = new CodegenEngine(null);
+        CountDownLatch failed = new CountDownLatch(1);
+
+        assertTrue(engine.submit(CodegenEngine.Kind.PICK, page(), () -> {
+            throw new IllegalStateException("boom");
+        }, t -> failed.countDown()));
+
+        assertTrue("失败回调必须触发", failed.await(2, TimeUnit.SECONDS));
+        assertTrue("lastError 必须包含失败原因",
+                engine.lastError() != null && engine.lastError().contains("boom"));
+    }
+
     @Test
     public void rejectsSubmissionAfterShutdown() {
         engine = new CodegenEngine(null);

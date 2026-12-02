@@ -35,7 +35,7 @@ public final class AggregateBuilder {
         FREEMARKER.setDefaultEncoding(StandardCharsets.UTF_8.name());
         FREEMARKER.setLogTemplateExceptions(false);
         FREEMARKER.setLocale(Locale.ROOT);
-    }
+   }
 
     private AggregateBuilder() {
     }
@@ -87,6 +87,29 @@ public final class AggregateBuilder {
 
     /** index 模型：totals + feature 分组（含内联步骤）+ 标签云 + 成功率 + 项目名。 */
     static Map<String, Object> indexModel(List<TestOutcome> outcomes) {
+        return summaryModel(outcomes, true);
+    }
+
+    /**
+     * 单个 rerun 轮次的 mini index 模型。
+     *
+     * <p>输入是「该轮 attempt 的快照用例」（每条只有本轮 result/duration/window），
+     * 因此 KPI、统计与 Feature overview 全部按该轮口径计算；不再嵌 Rerun tab，
+     * 避免轮内二次递归。</p>
+     */
+    static Map<String, Object> rerunRoundModel(List<TestOutcome> outcomes) {
+        return rerunRoundModel(outcomes, 0);
+    }
+
+    /** @param round 轮次号（&gt;1 时把 feature / scenario 链接改写到该轮独立页面）。 */
+    static Map<String, Object> rerunRoundModel(List<TestOutcome> outcomes, int round) {
+        Map<String, Object> model = summaryModel(outcomes, false);
+        ReportView.applyRoundLinks(model, round);
+        return model;
+    }
+
+    /** index / rerun 共用汇总模型；includeRerunRounds=false 时不递归构造 rerunRounds。 */
+    private static Map<String, Object> summaryModel(List<TestOutcome> outcomes, boolean includeRerunRounds) {
         Map<String, Object> totals = JsonWriter.totals(outcomes);
         List<Map<String, Object>> groups = SummaryHtmlRenderer.featureGroups(outcomes);
         Map<String, TestOutcome> byId = new LinkedHashMap<>();
@@ -139,6 +162,26 @@ public final class AggregateBuilder {
                 "PENDING", "#d97706", pendingCount,
                 "SKIPPED", "#94a3b8", skippedCount));
         model.put("durationBuckets", ReportView.durationBuckets(outcomes));
+        //  Rerun 明细（2026-11-28 用户要求）：只含 attempt>=2 的轮次，按「轮次 → feature → case」
+        //  聚合，供页面级 Rerun tab（rerun.ftl）逐轮展示；无重跑时为空列表，模板据此不渲染 tab。
+        List<Map<String, Object>> rerunRounds =
+                includeRerunRounds ? ReportView.rerunRounds(outcomes) : List.of();
+        model.put("rerunRounds", rerunRounds);
+        //  2026-12-01：R1 首跑只作 baseline，不计入 rerun 数量，但要能看该轮 case 成败。
+        //  attemptRounds = R1 + 所有 rerun，专供 Rerun 面板内的「执行轮次」Tab；
+        //  rerunCount 始终按 R2+ 算，页面级 Rerun 徽标与卡片副标题都用它。
+        model.put("attemptRounds", includeRerunRounds
+                ? ReportView.rerunRounds(outcomes, true) : List.of());
+        //  rerunCount = 真实 R2+ 轮数，页面徽标与副标题一律按实际显示，不封顶。
+        model.put("rerunCount", rerunRounds.size());
+        //  跨轮总览（2026-11-29 用户要求"增加总览每轮柱状图"）：含首跑 R1，用于堆叠柱状图与
+        //  「每轮开始/结束/通过数/失败数/成功率/失败率」汇总表；与 rerunRounds 同源同口径。
+        List<Map<String, Object>> rerunOverview =
+                includeRerunRounds ? ReportView.attemptBuckets(outcomes) : List.of();
+        model.put("rerunOverview", rerunOverview);
+        //  横轴刻度随数据动态变化（用户 2026-11-29 要求）：取自 overview 桶里的 axisMax，
+        //  与条宽同一个数，模板只负责摆位置。
+        model.put("rerunAxisTicks", ReportView.rerunAxisTicks(rerunOverview));
         model.put("env", ReportView.environment());
         model.put("browsers", ReportView.browsers());
         //  CI / 构建信息（顶栏构建链接）；本地运行无 Jenkins/GitLab 变量时 present=false，不渲染
@@ -167,7 +210,8 @@ public final class AggregateBuilder {
 
     /** Feature 行统计（新设计：总览表需自动/手工、通过/失败/出错/待定、通过率与详情页链接）。 */
     private static void featureStats(Map<String, Object> g, List<TestOutcome> outcomes) {
-        String feature = String.valueOf(g.get("feature"));
+        //  分组/链接只认稳定键 storyName；g.feature 是展示名，参与统计会漂移。
+        String featureKey = String.valueOf(g.get("featureKey"));
         int total = ((List<?>) g.get("scenarios")).size();
         int auto = 0;
         int manual = 0;
@@ -176,9 +220,8 @@ public final class AggregateBuilder {
         int err = 0;
         int pend = 0;
         for (TestOutcome o : outcomes) {
-            String f = o.getUserStory() == null || o.getUserStory().getStoryName() == null
-                    ? "(unknown feature)" : o.getUserStory().getStoryName();
-            if (!feature.equals(f)) {
+            String f = SummaryHtmlRenderer.featureKey(o);
+            if (!featureKey.equals(f)) {
                 continue;
             }
             if (o.isManual()) {
@@ -204,7 +247,7 @@ public final class AggregateBuilder {
         g.put("pendingCount", pend);
         g.put("issueCount", fail + err + pend);
         g.put("passRate", ReportView.pct(pass, total));
-        g.put("link", ReportView.featureSlug(feature) + ".html");
+        g.put("link", ReportView.featureSlug(featureKey) + ".html");
     }
 
     /** 把用例的步骤树拍平为带层级深度的列表（仅取渲染所需字段）。 */
@@ -235,8 +278,7 @@ public final class AggregateBuilder {
 
 
     /**
-     * 报告标题：读框架配置 {@code project.report.name}（历史键 {@code framework.project.name} 仍作兜底），
-     * 缺省回退 {@code Test Report}。index / 邮件报告共用。
+     * 报告标题：读框架配置 {@code project.report.name}，缺省回退 {@code Test Report}。index / 邮件报告共用。
      *
      * <p>统一走 {@link ConfigReader#resolve}：系统属性 → 环境变量 → SPI 配置源 → 默认值，
      * 与框架其它配置读取链路一致，保证「所有报告使用同一个 name」。</p>
@@ -244,10 +286,6 @@ public final class AggregateBuilder {
     static String projectName() {
         String name = ConfigReader.resolve(ConfigRegistry.WEB_FRAMEWORK_PROJECT_NAME.key(),
                 ConfigRegistry.WEB_FRAMEWORK_PROJECT_NAME.defaultValue());
-        if (name == null || name.isBlank()) {
-            // 兼容旧桥接：早期实现直接把项目名塞进该系统属性
-            name = ConfigReader.getProperty(ConfigRegistry.LEGACY_FRAMEWORK_PROJECT_NAME.key());
-        }
         //  <b>未配置 → Test Report</b>：不再拿框架自带的默认值冒充"用户配的名字"
         //  （2026-10-22 用户要求：只显示配置的，没配置就显示 Test Report）。
         return name == null || name.isBlank() ? "Test Report" : name;

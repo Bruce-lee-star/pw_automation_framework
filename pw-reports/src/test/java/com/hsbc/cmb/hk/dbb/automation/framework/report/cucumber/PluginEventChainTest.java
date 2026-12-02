@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.cucumber;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteAssertionVerdict;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
@@ -76,6 +77,7 @@ class PluginEventChainTest {
     @AfterEach
     void tearDown() {
         ReportBus.installDefault(previousBus);
+        RouteAssertionVerdict.clear();
     }
 
     // ------------------------------------------------------------ event plumbing
@@ -305,7 +307,39 @@ class PluginEventChainTest {
     // --------------------------------------------------------------------- tests
 
     @Test
-    @DisplayName("完整 run → 场景 → 步骤：产物形状正确（步骤树、keyword 前缀、行号、tag、duration）")
+    @DisplayName("晚到 MONITOR 断言失败：Runner 在 JUnit 层判红，报告必须同步标 FAILURE")
+    void lateMonitorFailureIsReflectedInReport() throws Exception {
+        RouteAssertionVerdict.clear();
+        startRun();
+        startCase("file:features/api.feature", 31, "late monitor failure", List.of());
+        startStep("When ", "last step has no framework operation", 32);
+        finishStep("When ", "last step has no framework operation", 32, Status.PASSED, null);
+
+        // Cucumber 已按 PASSED 构造 Result（不可变），框架在场景收尾才 drain 到失败并登记判决。
+        RouteAssertionVerdict.record("[status=500, expect=200] POST /api/x (pattern=api/x)");
+        finishCase(Status.PASSED, null, 3);
+        finishRun();
+
+        TestOutcome o = read("late monitor failure");
+        assertThat(o.getResult()).as("case 判红后报告不得仍显示 SUCCESS").isEqualTo(TestResult.FAILURE);
+        assertThat(o.getTestFailureCause()).as("必须留下 MONITOR 断言失败根因").isNotNull();
+        assertThat(o.getTestFailureCause().getMessage()).contains("api/x");
+    }
+
+    @Test
+    @DisplayName("无晚到判决时 PASSED 仍为 SUCCESS（不误判、不跨用例串味）")
+    void passedCaseStaysSuccessWithoutVerdict() throws Exception {
+        RouteAssertionVerdict.clear();
+        startRun();
+        startCase("file:features/api.feature", 41, "clean case", List.of());
+        finishCase(Status.PASSED, null, 2);
+        finishRun();
+
+        assertThat(read("clean case").getResult()).isEqualTo(TestResult.SUCCESS);
+    }
+
+    @Test
+    @DisplayName("完整 run -> 场景 -> 步骤：产物形状正确（步骤树、keyword 前缀、行号、tag、duration）")
     void fullRunProducesOutcome() throws Exception {
         startRun();
         startCase("file:features/login.feature", 12, "user logs in", List.of("@smoke", "@auth"));
@@ -322,7 +356,8 @@ class PluginEventChainTest {
         assertThat(o.getResult()).isEqualTo(TestResult.SUCCESS);
         assertThat(o.getDuration()).isEqualTo(130);
         assertThat(o.getTags()).containsExactly("@smoke", "@auth");
-        assertThat(o.getUserStory().getDisplayName()).as("feature 基名去扩展名").isEqualTo("login");
+        assertThat(o.getUserStory().getStoryName()).as("稳定分组键仍是不带后缀的 basename").isEqualTo("login");
+        assertThat(o.getUserStory().getDisplayName()).as("展示名是含 .feature 的文件名").isEqualTo("login.feature");
         assertThat(o.getUserStory().getPath()).isEqualTo("file:features/login.feature");
 
         List<TestStep> steps = o.getTestSteps();
@@ -357,7 +392,7 @@ class PluginEventChainTest {
     }
 
     @Test
-    @DisplayName("@Before 失败 → 用例级根因（result=FAILURE + cause），不进步骤树")
+    @DisplayName("@Before 失败 -> 用例级根因（result=FAILURE + cause），不进步骤树")
     void beforeHookFailureBecomesCaseRootCause() throws Exception {
         startRun();
         startCase("file:features/login.feature", 7, "before fails", List.of());
@@ -372,7 +407,7 @@ class PluginEventChainTest {
     }
 
     @Test
-    @DisplayName("@After 失败 → 用例级 warning 证据，但不覆盖用例结论")
+    @DisplayName("@After 失败 -> 用例级 warning 证据，但不覆盖用例结论")
     void afterHookFailureBecomesWarningNotFailure() throws Exception {
         startRun();
         startCase("file:features/login.feature", 9, "after fails", List.of());
@@ -389,7 +424,7 @@ class PluginEventChainTest {
     }
 
     @Test
-    @DisplayName("AMBIGUOUS 步骤 → FAILURE + 步骤附注（不静默当 PASSED）")
+    @DisplayName("AMBIGUOUS 步骤 -> FAILURE + 步骤附注（不静默当 PASSED）")
     void ambiguousStepBecomesFailureWithNote() throws Exception {
         startRun();
         startCase("file:features/login.feature", 15, "ambiguous step", List.of());
@@ -443,7 +478,7 @@ class PluginEventChainTest {
     }
 
     @Test
-    @DisplayName("步骤失败 → 步骤 FAILURE + 用例 FAILURE + 根因消息")
+    @DisplayName("步骤失败 -> 步骤 FAILURE + 用例 FAILURE + 根因消息")
     void failedStepPropagatesFailure() throws Exception {
         startRun();
         startCase("file:features/login.feature", 30, "bad step", List.of());
@@ -478,12 +513,12 @@ class PluginEventChainTest {
 
         assertThat(read("first case").getTestSteps()).hasSize(1);
         assertThat(read("second case").getTestSteps()).hasSize(1);
-        assertThat(read("first case").getUserStory().getDisplayName()).isEqualTo("a");
-        assertThat(read("second case").getUserStory().getDisplayName()).isEqualTo("b");
+        assertThat(read("first case").getUserStory().getDisplayName()).isEqualTo("a.feature");
+        assertThat(read("second case").getUserStory().getDisplayName()).isEqualTo("b.feature");
     }
 
     @Test
-    @DisplayName("同名同 line 场景 → outcomeId 冲突后缀，产物不互相覆盖")
+    @DisplayName("同名同 line 场景 -> outcomeId 冲突后缀，产物不互相覆盖")
     void duplicateScenarioGetsSuffix() throws Exception {
         startRun();
         startCase("file:features/a.feature", 5, "same name", List.of());

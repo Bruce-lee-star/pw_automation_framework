@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -44,6 +45,29 @@ public final class TestOutcome {
     /** ISO-8601。 */
     private String endTime;
 
+    /**
+     * 该用例<b>首次</b>执行的开始时间（ISO-8601）。
+     *
+     * <p>Surefire {@code rerunFailingTestsCount} 重跑时，{@link #startTime} 会被覆盖成重跑时刻；
+     * 若报告运行窗口继续用 {@code startTime}，整个运行的 Started 会退化成最后一轮
+     * （2026-11-11 用户反馈"rerun 之后 index 中 start 时间是 rerun 的时间"）。
+     * 故单独保留首轮开始时间，供 index / feature / per-case 的窗口计算使用。
+     * 未经历重跑时等于 {@link #startTime}。additive-only。</p>
+     */
+    private String firstStartTime;
+
+    /**
+     * 该用例被执行过的次数（1 = 未重跑；每次 rerun 覆盖 +1）。additive-only（默认 1，
+     * 旧 JSON 无此字段时保持 1）。
+     */
+    private int attempt = 1;
+
+    /**
+     * 每轮执行结果历史（1..attempt 各一条，最后一条即当前 result）。additive-only：
+     * 旧 JSON 无此字段时为空，渲染层回退为按 attempt + 当前 result 推算。
+     */
+    private List<AttemptRecord> attemptHistory = new CopyOnWriteArrayList<>();
+
     /** 毫秒。 */
     private long duration;
 
@@ -60,13 +84,16 @@ public final class TestOutcome {
     /** 脱敏后的完整堆栈（镜像 Serenity testFailureSummary 语义）。 */
     private String testFailureSummary;
 
-    /** 用例级证据（脱敏后，≤50 行）：hook 失败告警、@After 失败 warning 等。 */
+    /** 用例级证据（脱敏后，完整保留不设上限）：hook 失败告警、@After 失败 warning 等。 */
     private List<String> evidence = new CopyOnWriteArrayList<>();
 
-    /** API 操作记录（脱敏后，≤500 条）——承接 SerenityReporter.recordApiOperation。 */
+    /** API 操作记录（脱敏后，完整保留不设上限）——承接 SerenityReporter.recordApiOperation。 */
     private List<String> apiOperations = new CopyOnWriteArrayList<>();
 
-    /** API 监控失败条目（脱敏后，≤200 条）。additive-only。 */
+    /** 用例级结构化 REST 请求（脱敏后，与 apiOperations 并行保留）。additive-only。 */
+    private List<ApiOperationRecord> apiRequests = new CopyOnWriteArrayList<>();
+
+    /** API 监控失败条目（脱敏后，完整保留不设上限）。additive-only。 */
     private List<String> apiMonitorFailures = new CopyOnWriteArrayList<>();
 
     /** RouteDsl 路由注册（API 注册）描述行（脱敏后）。additive-only。 */
@@ -81,7 +108,7 @@ public final class TestOutcome {
     /** 用例级捕获的 stdout（hook 输出等，脱敏，限行）。additive-only。 */
     private List<String> consoleOutput = new CopyOnWriteArrayList<>();
 
-    /** 用例级捕获的 stderr（脱敏，限行）。additive-only。 */
+    /** 用例级捕获的 stderr（脱敏，完整保留不设上限）。additive-only。 */
     private List<String> consoleError = new CopyOnWriteArrayList<>();
 
     /** Playwright trace.zip 相对路径（&lt;outcomeId&gt;/trace.zip），有值则渲染 Trace Viewer 按钮。 */
@@ -94,6 +121,15 @@ public final class TestOutcome {
      * 时为 null，报告 Tab 显示空态提示。additive-only。
      */
     private String videoPath;
+
+    /**
+     * 失败时当前页面的源码快照相对路径（{@code <outcomeId>/page-source.html}）。
+     *
+     * <p>采集方在失败回调处用 {@code page.content()} 抓全量 HTML、注入 {@code <base href>} 保留
+     * 外链样式后写入该路径，报告页「Page source」Tab 用 iframe 渲染，既能看源码也能看带样式的整页。
+     * 非失败 / 未采集到时为 null，Tab 显示空态提示。additive-only。</p>
+     */
+    private String pageSourcePath;
 
     /** trace 录制起始时刻（{@code HH:mm:ss.SSS}）；采集方未提供窗口时为 null。additive-only。 */
     private String traceStartTime;
@@ -242,6 +278,30 @@ public final class TestOutcome {
         this.endTime = endTime;
     }
 
+    public String getFirstStartTime() {
+        return firstStartTime;
+    }
+
+    public void setFirstStartTime(String firstStartTime) {
+        this.firstStartTime = firstStartTime;
+    }
+
+    public int getAttempt() {
+        return attempt;
+    }
+
+    public void setAttempt(int attempt) {
+        this.attempt = attempt;
+    }
+
+    public List<AttemptRecord> getAttemptHistory() {
+        return attemptHistory;
+    }
+
+    public void setAttemptHistory(List<AttemptRecord> attemptHistory) {
+        this.attemptHistory = attemptHistory;
+    }
+
     public long getDuration() {
         return duration;
     }
@@ -306,6 +366,14 @@ public final class TestOutcome {
         this.apiOperations = apiOperations;
     }
 
+    public List<ApiOperationRecord> getApiRequests() {
+        return apiRequests;
+    }
+
+    public void setApiRequests(List<ApiOperationRecord> apiRequests) {
+        this.apiRequests = apiRequests;
+    }
+
     public List<String> getApiMonitorFailures() {
         return apiMonitorFailures;
     }
@@ -368,6 +436,14 @@ public final class TestOutcome {
 
     public void setVideoPath(String videoPath) {
         this.videoPath = videoPath;
+    }
+
+    public String getPageSourcePath() {
+        return pageSourcePath;
+    }
+
+    public void setPageSourcePath(String pageSourcePath) {
+        this.pageSourcePath = pageSourcePath;
     }
 
     public String getTraceStartTime() {

@@ -1,4 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.browser;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightRuntime;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bridge.PlaywrightLifecycleBridge;
@@ -65,7 +66,7 @@ public final class BrowserCleanupImpl implements BrowserCleanup {
 
     /** N-23：{@code cleanupAll} 内部预算是否仍有剩余（包级可见以便单测直接断言）。 */
     static boolean hasBudgetLeft(long startNanos, long budgetMs) {
-        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos) < budgetMs;
+        return TimeUnit.NANOSECONDS.toMillis(FrameworkClock.nanoTime() - startNanos) < budgetMs;
     }
 
     private BrowserCleanupImpl() {
@@ -75,14 +76,14 @@ public final class BrowserCleanupImpl implements BrowserCleanup {
      * 清理所有资源
      */
     public void cleanupAll() {
-        long cleanupStartNanos = System.nanoTime();
+        long cleanupStartNanos = FrameworkClock.nanoTime();
         //  N-23：内部预算耗尽只记一次账（避免每个 context/browser 都记一条）
         java.util.concurrent.atomic.AtomicBoolean budgetExhaustedReported =
                 new java.util.concurrent.atomic.AtomicBoolean(false);
         Runnable reportBudgetExhausted = () -> {
             if (budgetExhaustedReported.compareAndSet(false, true)) {
                 ShutdownCoordinator.recordFailure("cleanupAll internal budget " + CLEANUP_INTERNAL_BUDGET_MS
-                        + "ms exhausted — skipping the remaining context/browser closes so the remaining "
+                        + "ms exhausted - skipping the remaining context/browser closes so the remaining "
                         + "teardown steps (route drain / AsyncPool / ThreadLocal) still run", null);
             }
         };
@@ -123,7 +124,7 @@ public final class BrowserCleanupImpl implements BrowserCleanup {
                             //    （BrowserContext.CloseOptions 只有 setReason）。超限即放弃等待 + 记账。
                             long contextLimitMs = Math.max(1, Math.min(CONTEXT_CLOSE_LIMIT_MS,
                                     CLEANUP_INTERNAL_BUDGET_MS - TimeUnit.NANOSECONDS.toMillis(
-                                            System.nanoTime() - cleanupStartNanos)));
+                                            FrameworkClock.nanoTime() - cleanupStartNanos)));
                             runBounded("context-close", () -> PlaywrightContextManager.closeContext(bc), contextLimitMs);
                         } catch (Exception ex) {
                             logger.warn("Error closing browser context: {}", ex.getMessage());
@@ -144,7 +145,7 @@ public final class BrowserCleanupImpl implements BrowserCleanup {
             }
             if (browser != null && browser.isConnected()) {
                 try {
-                    long closeStartNanos = System.nanoTime();
+                    long closeStartNanos = FrameworkClock.nanoTime();
                     //  N-22：改走既有收口 closeBrowserInstance（先 markClosing 再 close）。
                     //    原先直接 browser.close() 时：该 Browser 仍在实例表中且【未】标记 closing →
                     //    onDisconnected 判定为「非预期」→ 关机日志出现
@@ -157,13 +158,13 @@ public final class BrowserCleanupImpl implements BrowserCleanup {
                     String browserLabel = "browser-close:" + browserTypeName(browser);
                     long browserLimitMs = Math.max(1, Math.min(BROWSER_CLOSE_LIMIT_MS,
                             CLEANUP_INTERNAL_BUDGET_MS - TimeUnit.NANOSECONDS.toMillis(
-                                    System.nanoTime() - cleanupStartNanos)));
+                                    FrameworkClock.nanoTime() - cleanupStartNanos)));
                     //  根治（2026-10-11）：超时不再自动记 ERROR —— 先尝试强收所属 driver 补偿；
                     //  补偿成功 → WARN（资源已确定性回收，不判定失败）；补偿失败 → ERROR（真失败保留可观测）。
                     CloseGuard.Result closeResult = CloseGuard.runBoundedCapture(browserLabel,
                             () -> PlaywrightRuntime.instance().browserCleanup.closeBrowserInstance(browser),
                             browserLimitMs, false);
-                    long closeMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - closeStartNanos);
+                    long closeMs = TimeUnit.NANOSECONDS.toMillis(FrameworkClock.nanoTime() - closeStartNanos);
                     if (!closeResult.completed()) {
                         //  放弃等待后【绝不】再触发第二次 close（会叠加一次同样的长阻塞）；
                         //  强收补偿与记账语义见 forceReapPlaywrightForBrowser；
@@ -173,7 +174,7 @@ public final class BrowserCleanupImpl implements BrowserCleanup {
                     }
                     //  N-22 可观测性：慢关闭是「JVM 退出越过 surefire 30s 宽限 → fork 被硬杀」的唯一事后归因手段。
                     if (closeMs >= SLOW_CLOSE_WARN_MS) {
-                        logger.warn("[cleanupAll] Browser.close() took {}ms (slow close — this is what can push JVM exit past "
+                        logger.warn("[cleanupAll] Browser.close() took {}ms (slow close - this is what can push JVM exit past "
                                 + "surefire's 30s grace and get the fork hard-killed)", closeMs);
                     }
                     logger.debug("Browser instance closed in {}ms", closeMs);
@@ -184,15 +185,24 @@ public final class BrowserCleanupImpl implements BrowserCleanup {
         }
         PlaywrightRuntime.instance().state.clearBrowsers();
 
-        // 关闭所有 Playwright 实例
-        PlaywrightRuntime.instance().state.allPlaywrights().forEach(playwright -> {
+        // 关闭所有 Playwright 实例。PlaywrightImpl.close() 内部 waitFor(driver, 30s)
+        // （1.62.0 源码），逐个裸调会串行吃掉 N×30s 并撞上 Surefire 宽限；与 browser/context
+        // 同口径由看门狗设限，且受同一份内部预算约束，超时记账后继续下一个。
+        for (Playwright playwright : new ArrayList<>(PlaywrightRuntime.instance().state.allPlaywrights())) {
+            if (!hasBudgetLeft(cleanupStartNanos, CLEANUP_INTERNAL_BUDGET_MS)) {
+                reportBudgetExhausted.run();
+                break;
+            }
             try {
-                playwright.close();
+                long playwrightLimitMs = Math.max(1, Math.min(CloseGuard.FORCE_REAP_LIMIT_MS,
+                        CLEANUP_INTERNAL_BUDGET_MS - TimeUnit.NANOSECONDS.toMillis(
+                                FrameworkClock.nanoTime() - cleanupStartNanos)));
+                CloseGuard.runBounded("playwright-close", () -> playwright.close(), playwrightLimitMs);
                 logger.debug("Playwright instance closed");
             } catch (Exception e) {
                 logger.warn("Error closing Playwright instance", e);
             }
-        });
+        }
         PlaywrightRuntime.instance().state.clearPlaywrights();
 
         // 统一清理所有 ThreadLocal（防止线程复用/线程池场景下的内存泄漏）
@@ -214,9 +224,9 @@ public final class BrowserCleanupImpl implements BrowserCleanup {
 
         //  N-22：整体耗时（含上面各步与 BrowserStack 隧道清理）。关机路径上"慢"必须可见 ——
         //    否则只会以 surefire 的 "[ERROR] ... kill self fork JVM" 形式间接暴露，无从归因。
-        long totalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cleanupStartNanos);
+        long totalMs = TimeUnit.NANOSECONDS.toMillis(FrameworkClock.nanoTime() - cleanupStartNanos);
         if (totalMs >= SLOW_CLOSE_WARN_MS) {
-            logger.warn("[cleanupAll] cleanupAll took {}ms — JVM exit may exceed surefire's 30s grace "
+            logger.warn("[cleanupAll] cleanupAll took {}ms - JVM exit may exceed surefire's 30s grace "
                     + "(hard kill truncates the remaining shutdown tasks and can orphan browsers)", totalMs);
         }
         logger.debug("All Playwright resources cleaned up ({}ms)", totalMs);
@@ -270,13 +280,13 @@ public final class BrowserCleanupImpl implements BrowserCleanup {
         }
         if (key == null) {
             logger.warn("[cleanupAll] browser-close exceeded {}ms; no driver mapping found for this browser "
-                    + "— left to JVM-exit driver process-tree reaping", closeLimitMs);
+                    + "- left to JVM-exit driver process-tree reaping", closeLimitMs);
             return false;
         }
         Playwright playwright = PlaywrightRuntime.instance().state.getPlaywright(key);
         if (playwright == null) {
             logger.warn("[cleanupAll] browser-close exceeded {}ms; no Playwright driver for key={} "
-                    + "— left to JVM-exit driver process-tree reaping", closeLimitMs, key);
+                    + "- left to JVM-exit driver process-tree reaping", closeLimitMs, key);
             return false;
         }
         //  先摘除再强收：cleanupAll 末尾的 playwright.close() 循环（allPlaywrights()）不会再重复关闭它。
@@ -291,13 +301,13 @@ public final class BrowserCleanupImpl implements BrowserCleanup {
             }
         }, CloseGuard.FORCE_REAP_LIMIT_MS, false).completed();
         if (reaped) {
-            logger.warn("[cleanupAll] browser-close:{} exceeded {}ms; driver force-reaped (compensated) — "
+            logger.warn("[cleanupAll] browser-close:{} exceeded {}ms; driver force-reaped (compensated) - "
                     + "browser process reclaimed deterministically", browserTypeName(browser), closeLimitMs);
             return true;
         }
         ShutdownCoordinator.recordFailure(
                 "browser-close exceeded " + closeLimitMs + "ms and driver force-reap also exceeded "
-                        + CloseGuard.FORCE_REAP_LIMIT_MS + "ms — browser process left to JVM-exit "
+                        + CloseGuard.FORCE_REAP_LIMIT_MS + "ms - browser process left to JVM-exit "
                         + "driver process-tree reaping", null);
         return false;
     }

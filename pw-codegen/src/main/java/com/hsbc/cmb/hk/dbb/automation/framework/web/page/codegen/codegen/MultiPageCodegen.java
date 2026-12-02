@@ -4,6 +4,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.model.CodegenEn
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 装配层：把「按会话拾取到的元素」翻译成三份产物（Page / Step / Assert）。
@@ -55,11 +56,22 @@ public final class MultiPageCodegen {
         public final List<CodegenEntry> entries;
         /** 该页的全局字段规划（保证断言里的字段名与 Page 类一致）。 */
         public final CodegenFieldPlanner.Plan plan;
+        /**
+         * 本会话内按 sigKey 的末次输入值（P0-2）：取值型元素的断言期望值必须取本会话录到的值，
+         * 而非 plan 里被全局末值覆盖的 {@code spec.recordedValue}。空 map 表示无会话维度信息（兼容旧调用）。
+         */
+        public final Map<String, String> sessionFillValues;
 
         public PageEntries(CodegenTarget target, List<CodegenEntry> entries, CodegenFieldPlanner.Plan plan) {
+            this(target, entries, plan, Map.of());
+        }
+
+        public PageEntries(CodegenTarget target, List<CodegenEntry> entries, CodegenFieldPlanner.Plan plan,
+                           Map<String, String> sessionFillValues) {
             this.target = target;
             this.entries = entries == null ? List.of() : new ArrayList<>(entries);
             this.plan = plan;
+            this.sessionFillValues = sessionFillValues == null ? Map.of() : sessionFillValues;
         }
     }
 
@@ -71,9 +83,17 @@ public final class MultiPageCodegen {
         FRAME_SWITCH,
         /** 处理浏览器 dialog（{@code page.acceptAlert()/dismissAlert()}）。 */
         DIALOG,
+        /** 文件下载（C02）：{@code page.waitForDownload(() -> page.field.action())}。 */
+        DOWNLOAD,
+        /** 页面刷新（C05）：{@code page.refresh()}。 */
+        RELOAD,
+        /** 拖拽（C03）：{@code source.dragTo(target)}。 */
+        DRAG,
         /** 跨页切换：{@code from.waitForNewPage(() -> from.trigger.action)}。 */
         PAGE_SWITCH,
-        /** 同标签页导航提示：不切页、不等待，仅注释「已导航到 X 页」（如需要可加 waitForLoadState）。 */
+        /** 手动关闭新标签页：生成 {@code newPageN.close()}，用 waitForNewPage 返回的 raw Page，无全局状态竞态。 */
+        PAGE_CLOSE,
+        /** 同标签页导航：不切页，但等待目标页 load 完成后再执行下一步（避免新页未就绪就操作）。 */
         NAVIGATION
     }
 
@@ -82,9 +102,9 @@ public final class MultiPageCodegen {
         public final ActionKind kind;
         /** 动作所属页面（PAGE_SWITCH 时为<b>来源页</b>）。 */
         public final CodegenTarget target;
-        /** ELEMENT / PAGE_SWITCH 的元素字段名（与 Page 类同源）。 */
+        /** ELEMENT / PAGE_SWITCH 的元素字段名；DIALOG 包裹触发时为他触发元素字段名。 */
         public final String fieldName;
-        /** ELEMENT / PAGE_SWITCH 的动作表达式（{@code click()} / {@code fill("…")} …）。 */
+        /** ELEMENT / PAGE_SWITCH 的动作表达式；DIALOG 包裹触发时为他触发动作（{@code click()} …）。 */
         public final String action;
         /** 非空时在动作上方生成 {@code // TODO(review): …}。 */
         public final String todo;
@@ -98,10 +118,45 @@ public final class MultiPageCodegen {
         public final CodegenTarget toTarget;
         /** NAVIGATION：提示注释（同标签页 URL 跳转说明）。 */
         public final String note;
+        /** NAVIGATION：目标页（生成 waitForPageFullyLoaded 的调用对象；{@link #review} 时为 null）。 */
+        public final CodegenTarget navigationTarget;
+        /**
+         * 标签页身份（Playwright {@code Page} 对象）。同 URL 多标签共用同一 {@link CodegenTarget}，
+         * 用此字段把 PAGE_CLOSE 精确匹配到打开它的 PAGE_SWITCH，避免关错页。
+         */
+        public final com.microsoft.playwright.Page pageIdentity;
+        /**
+         * 同一触发动作上捆绑的额外监听（DIALOG / DOWNLOAD），仅 ELEMENT 使用。
+         *
+         * <p>R5-03/R5-04：一个点击可能先触发 dialog、又伴随 download；链式 confirm→alert 也会
+         * 产生多个 dialog。旧实现把触发动作就地替换成其中一种，后到的事件只能再追加一条带同一
+         * 触发的独立动作，回放时触发被执行多次。现在把监听挂在原 ELEMENT 上，渲染时只保留一份
+         * 触发调用，外层按需嵌套多个 once 监听。
+         */
+        public final List<SessionAction> wrappers = new ArrayList<>();
+
+        /** 给该元素动作追加一个监听包装（不会重复执行触发动作）。 */
+        public void addWrapper(SessionAction wrapper) {
+            if (wrapper != null) wrappers.add(wrapper);
+        }
 
         private SessionAction(ActionKind kind, CodegenTarget target, String fieldName, String action,
                               String todo, String frameSelector, String framePath, boolean accept,
                               CodegenTarget toTarget, String note) {
+            this(kind, target, fieldName, action, todo, frameSelector, framePath, accept, toTarget, note, null);
+        }
+
+        private SessionAction(ActionKind kind, CodegenTarget target, String fieldName, String action,
+                              String todo, String frameSelector, String framePath, boolean accept,
+                              CodegenTarget toTarget, String note, CodegenTarget navigationTarget) {
+            this(kind, target, fieldName, action, todo, frameSelector, framePath, accept, toTarget,
+                    note, navigationTarget, null);
+        }
+
+        private SessionAction(ActionKind kind, CodegenTarget target, String fieldName, String action,
+                              String todo, String frameSelector, String framePath, boolean accept,
+                              CodegenTarget toTarget, String note, CodegenTarget navigationTarget,
+                              com.microsoft.playwright.Page pageIdentity) {
             this.kind = kind;
             this.target = target;
             this.fieldName = fieldName;
@@ -112,6 +167,8 @@ public final class MultiPageCodegen {
             this.accept = accept;
             this.toTarget = toTarget;
             this.note = note;
+            this.navigationTarget = navigationTarget;
+            this.pageIdentity = pageIdentity;
         }
 
         public static SessionAction element(CodegenTarget target, String fieldName, String action, String todo) {
@@ -126,18 +183,90 @@ public final class MultiPageCodegen {
             return new SessionAction(ActionKind.DIALOG, target, null, null, null, null, null, accept, null, null);
         }
 
-        public static SessionAction pageSwitch(CodegenTarget from, String triggerField, String triggerAction,
-                                               CodegenTarget toTarget) {
-            return new SessionAction(ActionKind.PAGE_SWITCH, from, triggerField, triggerAction, null, null, null,
-                    false, toTarget, null);
+        /**
+         * dialog 包裹其触发动作：{@code page.acceptAlert(() -> page.field.action())}。
+         *
+         * <p>必须先武装 onceDialog 监听再执行点击，否则弹窗在 handler 挂上前就被 Playwright 默认 dismiss，
+         * 「确定」分支被跑成「取消」。找不到触发动作时才退化为独立 {@link #dialog} 并打 TODO。
+         */
+        public static SessionAction dialogWithTrigger(CodegenTarget target, boolean accept,
+                                                      String triggerField, String triggerAction) {
+            return new SessionAction(ActionKind.DIALOG, target, triggerField, triggerAction,
+                    null, null, null, accept, null, null);
         }
 
-        /** 同标签页导航提示：在步骤体插入「已导航」注释，不生成任何等待 / 切页代码。 */
+        /**
+         * 文件下载包裹其触发动作（C02）：{@code page.waitForDownload(() -> page.field.action())}。
+         * 与 dialog 同理——监听必须先武装再触发，否则下载事件在 handler 挂上前就溜走。
+         */
+        public static SessionAction downloadWithTrigger(CodegenTarget target,
+                                                        String triggerField, String triggerAction,
+                                                        String suggestedFilename) {
+            return new SessionAction(ActionKind.DOWNLOAD, target, triggerField, triggerAction,
+                    null, null, null, false, null, suggestedFilename);
+        }
+
+        /** 找不到触发动作的下载（定时器 / 异步）：Step 侧生成可编译的 BLOCKER，不产出无参 waitForDownload()。 */
+        public static SessionAction download(CodegenTarget target, String suggestedFilename) {
+            return new SessionAction(ActionKind.DOWNLOAD, target, null, null,
+                    null, null, null, false, null, suggestedFilename);
+        }
+
+        /** 页面刷新（C05）。 */
+        public static SessionAction reload(CodegenTarget target) {
+            return new SessionAction(ActionKind.RELOAD, target, null, null,
+                    null, null, null, false, null, null);
+        }
+
+        /** 拖拽（C03）：sourceField→targetField（可跨页：sourceTarget/targetTarget）。 */
+        public static SessionAction drag(CodegenTarget sourceTarget, String sourceField,
+                                         CodegenTarget targetTarget, String targetField) {
+            return new SessionAction(ActionKind.DRAG, sourceTarget, sourceField, targetField,
+                    null, null, null, false, targetTarget, null);
+        }
+
+        /** 拖拽降级（C03）：端点未进入字段表，note 带选择器摘要，产物只输出 TODO 注释。 */
+        public static SessionAction dragUnresolved(CodegenTarget target, String note) {
+            return new SessionAction(ActionKind.DRAG, target, null, null,
+                    null, null, null, false, null, note);
+        }
+
+        public static SessionAction pageSwitch(CodegenTarget from, String triggerField, String triggerAction,
+                                               CodegenTarget toTarget) {
+            return pageSwitch(from, triggerField, triggerAction, toTarget, null);
+        }
+
+        /** 携带新标签页身份的切页：pageIdentity 用于同 URL 多标签时精确匹配后续关页。 */
+        public static SessionAction pageSwitch(CodegenTarget from, String triggerField, String triggerAction,
+                                               CodegenTarget toTarget,
+                                               com.microsoft.playwright.Page newPageIdentity) {
+            return new SessionAction(ActionKind.PAGE_SWITCH, from, triggerField, triggerAction, null, null, null,
+                    false, toTarget, null, null, newPageIdentity);
+        }
+
+        /** 手动关闭新标签页：target = 被关闭页；pageIdentity 精确指向该标签（同 URL 多标签不混淆）。 */
+        public static SessionAction pageClose(CodegenTarget closed) {
+            return pageClose(closed, null);
+        }
+
+        public static SessionAction pageClose(CodegenTarget closed,
+                                              com.microsoft.playwright.Page closedPageIdentity) {
+            return new SessionAction(ActionKind.PAGE_CLOSE, closed, null, "close", null,
+                    null, null, false, null, null, null, closedPageIdentity);
+        }
+
+        /** 同标签页导航：插入「已导航」注释，并等待目标页 load 完成，避免下一步在新页就绪前执行。 */
         public static SessionAction navigation(CodegenTarget from, CodegenTarget to) {
-            String note = "same-tab navigation: now on " + to.pageClassName
-                    + " (was " + from.pageClassName + " on the same tab); the page object is re-fetched below — "
-                    + "add waitForLoadState(...) here if the new page needs to settle before the next action";
-            return new SessionAction(ActionKind.NAVIGATION, null, null, null, null, null, null, false, null, note);
+            String note = "[INFO] same-tab navigation: now on " + to.pageClassName
+                    + " (was " + from.pageClassName + " on the same tab) - waited for the new page to load";
+            return new SessionAction(ActionKind.NAVIGATION, null, null, null, null, null, null,
+                    false, null, note, to);
+        }
+
+        /** 无归属的页面级事件：留一条 REVIEW 注释，绝不回退到任意 target（P1-05）。 */
+        public static SessionAction review(String message) {
+            return new SessionAction(ActionKind.NAVIGATION, null, null, null, null, null, null,
+                    false, null, "[REVIEW] " + message);
         }
     }
 
@@ -217,7 +346,7 @@ public final class MultiPageCodegen {
         List<CodeBlock> pageBlocks = new ArrayList<>(pageList.size());
         StringBuilder pageCode = new StringBuilder();
         for (PageUnit u : pageList) {
-            String code = PageClassGenerator.generate(u.target, u.entries, nlsFiles);
+            String code = PageClassGenerator.generate(u.target, u.entries, nlsFiles, u.plan);
             pageBlocks.add(new CodeBlock(u.target.pageClassName, code));
             if (pageCode.length() > 0) pageCode.append("\n\n");
             pageCode.append(code);
