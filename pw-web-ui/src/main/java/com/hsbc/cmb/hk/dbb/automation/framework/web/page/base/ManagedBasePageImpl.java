@@ -12,6 +12,7 @@ import com.microsoft.playwright.options.BoundingBox;
 import com.microsoft.playwright.Frame;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.Cookie;
+import com.microsoft.playwright.options.WebMCPTool;
 
 import java.util.List;
 import java.util.function.BooleanSupplier;
@@ -485,6 +486,33 @@ public class ManagedBasePageImpl implements ManagedBasePage {
     @Override
     public int getPageSize() {
         return bp.getPageSize();
+    }
+
+    // ===================== 浏览器 WebMCP（Playwright 1.64+，实验特性） =====================
+
+    @Override
+    public List<WebMCPTool> webMcpTools() {
+        return bp.webMcpTools();
+    }
+
+    @Override
+    public List<WebMCPTool> webMcpTools(double timeoutMs) {
+        return bp.webMcpTools(timeoutMs);
+    }
+
+    @Override
+    public Object callWebMcpTool(String name) {
+        return bp.callWebMcpTool(name);
+    }
+
+    @Override
+    public Object callWebMcpTool(String name, Object input) {
+        return bp.callWebMcpTool(name, input);
+    }
+
+    @Override
+    public Object callWebMcpTool(String name, Object input, double timeoutMs) {
+        return bp.callWebMcpTool(name, input, timeoutMs);
     }
 
     // ===================== Cookie =====================

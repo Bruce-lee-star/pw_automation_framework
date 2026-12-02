@@ -7,6 +7,7 @@ import com.microsoft.playwright.Frame;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.AriaRole;
 import com.microsoft.playwright.options.Cookie;
+import com.microsoft.playwright.options.WebMCPTool;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.config.PlaywrightConfigManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.element.PageElement;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.element.PageElementList;
@@ -321,6 +322,19 @@ public interface ManagedBasePage {
     String getPageSource();
 
     int getPageSize();
+
+    // ===================== 浏览器 WebMCP（Playwright 1.64+，实验特性） =====================
+    // 调用页面 navigator.modelContext 注册的工具；与 pw-agent-analysis 的 MCP stdio bridge 无关。
+
+    List<WebMCPTool> webMcpTools();
+
+    List<WebMCPTool> webMcpTools(double timeoutMs);
+
+    Object callWebMcpTool(String name);
+
+    Object callWebMcpTool(String name, Object input);
+
+    Object callWebMcpTool(String name, Object input, double timeoutMs);
 
     // ===================== Cookie =====================
 

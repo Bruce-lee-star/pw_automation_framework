@@ -915,6 +915,28 @@ public abstract class BasePage {
         return recorder.getPageSize(this);
     }
 
+    // ==================== 浏览器 WebMCP（Playwright 1.64+，实验特性） ====================
+
+    public List<WebMCPTool> webMcpTools() {
+        return recorder.webMcpTools(this);
+    }
+
+    public List<WebMCPTool> webMcpTools(double timeoutMs) {
+        return recorder.webMcpTools(this, timeoutMs);
+    }
+
+    public Object callWebMcpTool(String name) {
+        return recorder.callWebMcpTool(this, name);
+    }
+
+    public Object callWebMcpTool(String name, Object input) {
+        return recorder.callWebMcpTool(this, name, input);
+    }
+
+    public Object callWebMcpTool(String name, Object input, double timeoutMs) {
+        return recorder.callWebMcpTool(this, name, input, timeoutMs);
+    }
+
     public void waitForTimeout(int milliseconds) {
         recorder.waitForTimeout(this, milliseconds);
     }
