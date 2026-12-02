@@ -6,6 +6,7 @@ import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.TimeoutError;
 import com.microsoft.playwright.options.AriaRole;
+import com.microsoft.playwright.options.WaitForSelectorState;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -24,10 +25,12 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -404,6 +407,53 @@ public class PageElementTest {
 
         assertTrue("等待后可用应判可点击", el.isClickable());
         verify(loc).waitFor(any(Locator.WaitForOptions.class));
+    }
+
+    // ---------- 等待文本：Playwright getByText().waitFor(VISIBLE/ATTACHED) ----------
+
+    @Test
+    public void waitForTextVisible_waitsOnGetByTextWithVisibleState() {
+        BasePage bp = bpWith(mock(Page.class));
+        Locator loc = mock(Locator.class);
+        Locator textLoc = mock(Locator.class);
+        when(loc.getByText(anyString())).thenReturn(textLoc);
+        PageElement el = new PageElement(() -> loc, "#status", bp);
+
+        assertSame(el, el.waitForTextVisible("Saved", 2));
+
+        ArgumentCaptor<Locator.WaitForOptions> opts = ArgumentCaptor.forClass(Locator.WaitForOptions.class);
+        verify(textLoc).waitFor(opts.capture());
+        assertEquals(WaitForSelectorState.VISIBLE, opts.getValue().state);
+    }
+
+    @Test
+    public void waitForTextExists_waitsOnExactGetByTextWithAttachedState() {
+        BasePage bp = bpWith(mock(Page.class));
+        Locator loc = mock(Locator.class);
+        Locator textLoc = mock(Locator.class);
+        when(loc.getByText(eq("Saved"), any(Locator.GetByTextOptions.class))).thenReturn(textLoc);
+        PageElement el = new PageElement(() -> loc, "#status", bp);
+
+        assertSame(el, el.waitForTextExists("Saved", true, 2));
+
+        ArgumentCaptor<Locator.WaitForOptions> opts = ArgumentCaptor.forClass(Locator.WaitForOptions.class);
+        verify(textLoc).waitFor(opts.capture());
+        assertEquals(WaitForSelectorState.ATTACHED, opts.getValue().state);
+    }
+
+    @Test
+    public void waitForTextVisible_throwsElementOperationException_onTimeout() {
+        BasePage bp = bpWith(mock(Page.class));
+        Locator loc = mock(Locator.class);
+        Locator textLoc = mock(Locator.class);
+        when(loc.getByText(anyString())).thenReturn(textLoc);
+        doThrow(new TimeoutError("timeout")).when(textLoc).waitFor(any(Locator.WaitForOptions.class));
+        PageElement el = new PageElement(() -> loc, "#status", bp);
+
+        ElementOperationException ex = assertThrows(ElementOperationException.class,
+                () -> el.waitForTextVisible("Saved", 2));
+        assertTrue(ex.getMessage().contains("Saved"));
+        assertTrue(ex.getMessage().contains("visible"));
     }
 
     // ---------- 上传文件解析：resources 首选 / 用户路径兜底 / 多文件 ----------

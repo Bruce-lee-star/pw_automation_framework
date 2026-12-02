@@ -190,6 +190,16 @@ public interface ManagedBasePage {
 
     void waitForDOMContentLoaded(int timeout);
 
+    /** 等待页面出现可见文本；默认超时沿用元素等待配置，显式重载单位为秒。 */
+    void waitForTextVisible(String text);
+
+    void waitForTextVisible(String text, int timeoutSec);
+
+    /** 等待页面存在文本（含不可见节点）。 */
+    void waitForTextExists(String text);
+
+    void waitForTextExists(String text, int timeoutSec);
+
     void waitForTimeout(int milliseconds);
 
     // ===================== 可见性 / 验证 =====================

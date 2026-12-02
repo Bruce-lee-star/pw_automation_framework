@@ -78,6 +78,30 @@ public final class PageWaits {
         MonitorAssertionCheckpoint.checkNow();
     }
 
+    /**
+     * 等待页面上出现<b>可见</b>的指定文本。
+     * 页面级不另写一套判据：下沉到 {@code body} 元素的 {@code getByText().waitFor(VISIBLE)}，
+     * 超时与异常诊断都与元素级同源。
+     */
+    public static void waitForTextVisible(BasePage bp, String text) {
+        bp.element("body").waitForTextVisible(text);
+    }
+
+    /** @param timeoutSec 总超时秒数（与元素级 waitForTextVisible 同单位） */
+    public static void waitForTextVisible(BasePage bp, String text, int timeoutSec) {
+        bp.element("body").waitForTextVisible(text, timeoutSec);
+    }
+
+    /** 等待页面上存在指定文本（含不可见节点，对齐 Playwright {@code ATTACHED}）。 */
+    public static void waitForTextExists(BasePage bp, String text) {
+        bp.element("body").waitForTextExists(text);
+    }
+
+    /** @param timeoutSec 总超时秒数（与元素级 waitForTextExists 同单位） */
+    public static void waitForTextExists(BasePage bp, String text, int timeoutSec) {
+        bp.element("body").waitForTextExists(text, timeoutSec);
+    }
+
     public static void shouldBeVisible(BasePage bp, String selector) {
         if (!bp.locator(selector).isVisible()) {
             throw new ElementException("Element should be visible: " + selector);

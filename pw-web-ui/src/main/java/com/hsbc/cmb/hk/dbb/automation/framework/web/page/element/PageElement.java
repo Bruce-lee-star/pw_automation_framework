@@ -1099,10 +1099,21 @@ public class PageElement {
     private PageElement waitForState(WaitForSelectorState expect, int timeoutSec, boolean negate,
             BiFunction<TimeoutError, Integer, RuntimeException> onTimeout,
             BiFunction<PlaywrightException, Integer, RuntimeException> onOther) {
+        // 元素自身的等待：沿用原 selector 作为诊断标识。
+        return waitForStateOn(locatorInternal(), selector, expect, timeoutSec, onTimeout, onOther);
+    }
+
+    /**
+     * 在指定 Locator 上等待状态。元素自身与 {@code getByText} 文本定位共用这一份模板：
+     * 总预算、导航韧性重试、MONITOR 结算都只有一处实现，不会因新增文本等待而分叉。
+     */
+    private PageElement waitForStateOn(Locator target, String targetDesc, WaitForSelectorState expect,
+            int timeoutSec, BiFunction<TimeoutError, Integer, RuntimeException> onTimeout,
+            BiFunction<PlaywrightException, Integer, RuntimeException> onOther) {
         // 全部 waitFor* 的公共入口：等待前先结算本 case 的 MONITOR 断言，避免被长等待拖住。
         MonitorAssertionCheckpoint.checkNow();
         if (!NAV_RETRY_ENABLED) {
-            return waitForStateOnce(expect, timeoutSec, onTimeout, onOther);
+            return waitForStateOnceOn(target, expect, timeoutSec, onTimeout, onOther);
         }
         long deadlineNanos = FrameworkClock.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSec);
         int attempts = 0;
@@ -1113,7 +1124,7 @@ public class PageElement {
             }
             try {
                 attempts++;
-                locatorInternal().waitFor(new Locator.WaitForOptions()
+                target.waitFor(new Locator.WaitForOptions()
                         .setState(expect).setTimeout(remainingMs));
                 return this;
             } catch (TimeoutError e) {
@@ -1127,7 +1138,7 @@ public class PageElement {
                         page.waitForTimeout((int) backoff);
                     }
                     logger.debug("[waitForState] nav/context loss on '{}', retry {} (remaining~={}ms): {}",
-                            selector, attempts, remainingMs, firstLine(e.getMessage()));
+                            targetDesc, attempts, remainingMs, firstLine(e.getMessage()));
                     continue;
                 }
                 throw onOther.apply(e, timeoutSec);
@@ -1139,9 +1150,15 @@ public class PageElement {
     private PageElement waitForStateOnce(WaitForSelectorState expect, int timeoutSec,
             BiFunction<TimeoutError, Integer, RuntimeException> onTimeout,
             BiFunction<PlaywrightException, Integer, RuntimeException> onOther) {
+        return waitForStateOnceOn(locatorInternal(), expect, timeoutSec, onTimeout, onOther);
+    }
+
+    private PageElement waitForStateOnceOn(Locator target, WaitForSelectorState expect, int timeoutSec,
+            BiFunction<TimeoutError, Integer, RuntimeException> onTimeout,
+            BiFunction<PlaywrightException, Integer, RuntimeException> onOther) {
         MonitorAssertionCheckpoint.checkNow();
         try {
-            locatorInternal().waitFor(new Locator.WaitForOptions()
+            target.waitFor(new Locator.WaitForOptions()
                     .setState(expect).setTimeout((long) timeoutSec * 1000));
             return this;
         } catch (TimeoutError e) {
@@ -1174,6 +1191,66 @@ public class PageElement {
             throw new ElementOperationException(op, selector,
                     "Failed to check element state: " + selector, e);
         }
+    }
+
+    /**
+     * 等待本元素子树内出现<b>可见</b>的指定文本。
+     *
+     * <p>直接用 Playwright 原生的 {@code getByText().waitFor(VISIBLE)}：auto-wait 由浏览器侧完成，
+     * 框架不再自己轮询 {@code innerText}。文本匹配沿用 Playwright 语义（默认大小写不敏感子串，
+     * 空白自动归一）；exact 用 {@link #waitForTextVisible(String, boolean, int)}。</p>
+     *
+     * <p>注意：{@code getByText} 在本元素子树内定位文本节点所属元素；若要等本元素自身
+     * {@code innerText} 的精确变化，用 {@link #getText()} 配合 Step 层断言。</p>
+     */
+    public PageElement waitForTextVisible(String text) {
+        return waitForTextVisible(text, false, defaultTimeoutSec());
+    }
+
+    public PageElement waitForTextVisible(String text, int timeoutSec) {
+        return waitForTextVisible(text, false, timeoutSec);
+    }
+
+    public PageElement waitForTextVisible(String text, boolean exact) {
+        return waitForTextVisible(text, exact, defaultTimeoutSec());
+    }
+
+    public PageElement waitForTextVisible(String text, boolean exact, int timeoutSec) {
+        return waitForTextState(text, exact, timeoutSec, WaitForSelectorState.VISIBLE, "waitForTextVisible");
+    }
+
+    /** 等待本元素子树内存在指定文本（含不可见节点，对齐 Playwright {@code ATTACHED}）。 */
+    public PageElement waitForTextExists(String text) {
+        return waitForTextExists(text, false, defaultTimeoutSec());
+    }
+
+    public PageElement waitForTextExists(String text, int timeoutSec) {
+        return waitForTextExists(text, false, timeoutSec);
+    }
+
+    public PageElement waitForTextExists(String text, boolean exact) {
+        return waitForTextExists(text, exact, defaultTimeoutSec());
+    }
+
+    public PageElement waitForTextExists(String text, boolean exact, int timeoutSec) {
+        return waitForTextState(text, exact, timeoutSec, WaitForSelectorState.ATTACHED, "waitForTextExists");
+    }
+
+    /** 文本等待 = 文本定位 + 复用元素状态的 waitFor 模板（含总预算与导航韧性）。 */
+    private PageElement waitForTextState(String text, boolean exact, int timeoutSec,
+            WaitForSelectorState state, String op) {
+        Objects.requireNonNull(text, "text cannot be null");
+        Locator target = exact
+                ? locatorInternal().getByText(text, new Locator.GetByTextOptions().setExact(true))
+                : locatorInternal().getByText(text);
+        String targetDesc = selector + " >> text=" + text + (exact ? " exact" : "");
+        String stateName = state == WaitForSelectorState.VISIBLE ? "visible" : "attached";
+        return waitForStateOn(target, targetDesc, state, timeoutSec,
+                (e, t) -> new ElementOperationException(op, targetDesc,
+                        "Text '" + text + "' is not " + stateName + " within " + t
+                                + " seconds: " + targetDesc, e),
+                (e, t) -> new ElementOperationException(op, targetDesc,
+                        "Failed to wait for text '" + text + "': " + targetDesc, e));
     }
 
     // ==================== Event & JS ====================

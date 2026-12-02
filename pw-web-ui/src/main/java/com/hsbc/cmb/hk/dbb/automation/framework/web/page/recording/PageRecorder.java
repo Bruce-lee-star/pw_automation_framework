@@ -456,6 +456,26 @@ public final class PageRecorder {
         recorder.recordVerification("domContentLoaded", true);
     }
 
+    public void waitForTextVisible(BasePage bp, String text) {
+        PageWaits.waitForTextVisible(bp, text);
+        recorder.recordVerification("textVisible", true);
+    }
+
+    public void waitForTextVisible(BasePage bp, String text, int timeoutSec) {
+        PageWaits.waitForTextVisible(bp, text, timeoutSec);
+        recorder.recordVerification("textVisible", true);
+    }
+
+    public void waitForTextExists(BasePage bp, String text) {
+        PageWaits.waitForTextExists(bp, text);
+        recorder.recordVerification("textExists", true);
+    }
+
+    public void waitForTextExists(BasePage bp, String text, int timeoutSec) {
+        PageWaits.waitForTextExists(bp, text, timeoutSec);
+        recorder.recordVerification("textExists", true);
+    }
+
     // ==================== Cookie ====================
 
     public List<Cookie> getCookies(BasePage bp) {

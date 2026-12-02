@@ -217,6 +217,26 @@ public class ManagedBasePageImpl implements ManagedBasePage {
     }
 
     @Override
+    public void waitForTextVisible(String text) {
+        bp.waitForTextVisible(text);
+    }
+
+    @Override
+    public void waitForTextVisible(String text, int timeoutSec) {
+        bp.waitForTextVisible(text, timeoutSec);
+    }
+
+    @Override
+    public void waitForTextExists(String text) {
+        bp.waitForTextExists(text);
+    }
+
+    @Override
+    public void waitForTextExists(String text, int timeoutSec) {
+        bp.waitForTextExists(text, timeoutSec);
+    }
+
+    @Override
     public void waitForTimeout(int milliseconds) {
         bp.waitForTimeout(milliseconds);
     }

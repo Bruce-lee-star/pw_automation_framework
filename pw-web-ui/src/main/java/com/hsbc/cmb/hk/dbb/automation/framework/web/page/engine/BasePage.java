@@ -238,6 +238,26 @@ public abstract class BasePage {
         recorder.waitForDOMContentLoaded(this, timeout);
     }
 
+    /** 等待页面出现可见文本（Playwright getByText + VISIBLE，默认超时沿用元素等待配置）。 */
+    public void waitForTextVisible(String text) {
+        recorder.waitForTextVisible(this, text);
+    }
+
+    /** @param timeoutSec 总超时秒数 */
+    public void waitForTextVisible(String text, int timeoutSec) {
+        recorder.waitForTextVisible(this, text, timeoutSec);
+    }
+
+    /** 等待页面存在文本（含不可见节点，Playwright ATTACHED）。 */
+    public void waitForTextExists(String text) {
+        recorder.waitForTextExists(this, text);
+    }
+
+    /** @param timeoutSec 总超时秒数 */
+    public void waitForTextExists(String text, int timeoutSec) {
+        recorder.waitForTextExists(this, text, timeoutSec);
+    }
+
     public void shouldBeVisible(String selector) {
         recorder.shouldBeVisible(this, selector);
     }
