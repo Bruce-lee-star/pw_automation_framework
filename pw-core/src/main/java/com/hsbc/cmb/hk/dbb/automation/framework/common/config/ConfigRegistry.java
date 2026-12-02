@@ -523,6 +523,16 @@ public enum ConfigRegistry {
         "true",
         "Trace 时源码"
     ),
+    WEB_PLAYWRIGHT_CONTEXT_TRACE_ARIA_SNAPSHOTS(
+        "playwright.context.trace.aria.snapshots",
+        "false",
+        "Trace 时记录每次操作的 ARIA 快照（Playwright 1.63+）"
+    ),
+    WEB_PLAYWRIGHT_CONTEXT_TRACE_SCREEN_SNAPSHOTS(
+        "playwright.context.trace.screen.snapshots",
+        "false",
+        "Trace 时记录每次操作的整页截图（Playwright 1.63+，区别于时间线 screenshots）"
+    ),
     WEB_PLAYWRIGHT_CONTEXT_LOCALE(
         "playwright.context.locale",
         "en-US",

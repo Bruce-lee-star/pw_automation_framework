@@ -514,6 +514,12 @@ public enum WebFrameworkConfig {
      */
     PLAYWRIGHT_CONTEXT_TRACE_SOURCES(ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_TRACE_SOURCES),
 
+    /** Trace 时记录每次操作的 ARIA 快照（Playwright 1.63+）。 */
+    PLAYWRIGHT_CONTEXT_TRACE_ARIA_SNAPSHOTS(ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_TRACE_ARIA_SNAPSHOTS),
+
+    /** Trace 时记录每次操作的整页截图（Playwright 1.63+）。 */
+    PLAYWRIGHT_CONTEXT_TRACE_SCREEN_SNAPSHOTS(ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_TRACE_SCREEN_SNAPSHOTS),
+
     /**
      * Context locale 设置
      */

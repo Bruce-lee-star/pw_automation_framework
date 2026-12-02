@@ -306,6 +306,16 @@ public class PlaywrightConfigManager {
         return FrameworkConfigManager.getBoolean(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_TRACE_SOURCES);
     }
 
+    /** Trace 时是否记录每次操作的 ARIA 快照（Playwright 1.63+）。 */
+    public boolean isTraceAriaSnapshots() {
+        return FrameworkConfigManager.getBoolean(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_TRACE_ARIA_SNAPSHOTS);
+    }
+
+    /** Trace 时是否记录每次操作的整页截图（Playwright 1.63+）。 */
+    public boolean isTraceScreenSnapshots() {
+        return FrameworkConfigManager.getBoolean(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_TRACE_SCREEN_SNAPSHOTS);
+    }
+
     /**
      * 获取页面超时（毫秒）
      */

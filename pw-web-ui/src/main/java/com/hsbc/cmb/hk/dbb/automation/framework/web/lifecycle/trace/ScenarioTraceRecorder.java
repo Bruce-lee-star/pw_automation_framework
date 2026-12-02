@@ -150,9 +150,14 @@ public final class ScenarioTraceRecorder {
             context.tracing().start(new Tracing.StartOptions()
                     .setScreenshots(PlaywrightManager.config().isTraceScreenshots())
                     .setSnapshots(PlaywrightManager.config().isTraceSnapshots())
-                    .setSources(PlaywrightManager.config().isTraceSources()));
+                    .setSources(PlaywrightManager.config().isTraceSources())
+                    .setAriaSnapshots(PlaywrightManager.config().isTraceAriaSnapshots())
+                    .setScreenSnapshots(PlaywrightManager.config().isTraceScreenSnapshots()));
             setChunkActive(true);
-            logger.debug("[trace] chunk #0 started with context (chunkPerScenario={})", chunkPerScenario());
+            logger.debug("[trace] chunk #0 started with context (chunkPerScenario={}, ariaSnapshots={}, screenSnapshots={})",
+                    chunkPerScenario(),
+                    PlaywrightManager.config().isTraceAriaSnapshots(),
+                    PlaywrightManager.config().isTraceScreenSnapshots());
         } catch (Exception e) {
             // tracing 未启用/已停止时 start 可能抛异常：降级，绝不影响 context 创建
             logger.debug("[trace] start skipped: {}", e.getMessage());
