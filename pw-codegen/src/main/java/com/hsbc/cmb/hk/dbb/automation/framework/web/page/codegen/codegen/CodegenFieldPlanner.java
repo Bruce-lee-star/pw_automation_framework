@@ -658,7 +658,7 @@ public final class CodegenFieldPlanner {
      * 「生成代码的动词」与「骨架动作原语」时必须同一口径，否则 checkbox 会被代码侧生成
      * {@code check()}、却在骨架侧被记成 {@code CLICK}，两条消费链语义漂移。</p>
      */
-    static String verbFor(CodegenEntry e) {
+    public static String verbFor(CodegenEntry e) {
         // 入参校验前置：过去方法尾部还留着一处 `e != null` 冗余判空（SpotBugs
         // RCN_REDUNDANT_NULLCHECK_WOULD_HAVE_BEEN_A_NPE），说明入口契约从未明确。
         // 统一为语义化失败，避免后续分支里出现"半路才判空"的错觉。

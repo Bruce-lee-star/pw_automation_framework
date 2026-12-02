@@ -341,6 +341,11 @@ public final class NLSUtils {
         return Pattern.compile(sb.toString());
     }
 
+    /** 把任意字面量安全嵌入正则；用于 {@link #textPattern(String)} 的逐字符展开。 */
+    private static String escapeRegexLiteral(String value) {
+        return Pattern.quote(value);
+    }
+
     /**
      * 归一后的半角符号 → 等价的全部书写形态（含自身），供 {@link #textPattern(String)} 展开。
      * 覆盖标点全/半角、引号与括号风格（{@code 「」『』} ↔ {@code ""}、{@code 《》«»} ↔ {@code <>}、
