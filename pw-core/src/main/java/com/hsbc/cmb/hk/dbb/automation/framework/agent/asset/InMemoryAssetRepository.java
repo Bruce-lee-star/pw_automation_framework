@@ -1,4 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.agent.asset;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,7 +28,7 @@ public final class InMemoryAssetRepository implements AssetRepository {
     public synchronized AssetId save(AssetDraft draft) {
         long n = seq.getAndIncrement();
         AssetId id = new AssetId("asset:" + draft.type().name().toLowerCase() + ":" + n, 1);
-        long now = System.currentTimeMillis();
+        long now = FrameworkClock.currentTimeMillis();
         StoredAsset asset = new StoredAsset(id, draft.type(), draft.requirementId(), AssetState.DRAFT,
                 draft.provenance(), draft.contentJson(), null, now, now, null);
         store.put(id, asset);
@@ -68,7 +69,7 @@ public final class InMemoryAssetRepository implements AssetRepository {
                 : current.approvedDigest();
         StoredAsset updated = new StoredAsset(id, current.type(), current.requirementId(), next,
                 current.provenance(), current.contentJson(), current.report(), current.createdAt(),
-                System.currentTimeMillis(), approvedDigest);
+                FrameworkClock.currentTimeMillis(), approvedDigest);
         store.put(id, updated);
         LOG.info("Asset {} transition {} -> {} by {}", id, current.state(), next, actor);
         return updated;
@@ -93,7 +94,7 @@ public final class InMemoryAssetRepository implements AssetRepository {
         }
         StoredAsset updated = new StoredAsset(id, current.type(), current.requirementId(), current.state(),
                 current.provenance(), current.contentJson(), report, current.createdAt(),
-                System.currentTimeMillis(), current.approvedDigest());
+                FrameworkClock.currentTimeMillis(), current.approvedDigest());
         store.put(id, updated);
         LOG.info("Asset {} verification recorded (status={}, stability={})", id, report.status(), report.stability());
         return updated;

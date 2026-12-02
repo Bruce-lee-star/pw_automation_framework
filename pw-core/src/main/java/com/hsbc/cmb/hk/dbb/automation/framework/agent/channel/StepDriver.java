@@ -1,4 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.agent.channel;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.scope.ParamScope;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.scope.ParamScopePolicy;
@@ -107,7 +108,7 @@ public final class StepDriver {
         if (cached != null) {
             return cached;
         }
-        long startedAt = System.nanoTime();
+        long startedAt = FrameworkClock.nanoTime();
         CommandResult result = channel.execute(step, resolvedScope);
         // 重试策略（P0 第 3 项）：仅幂等动作允许有限重试；写操作一次失败即停，避免 trace 重放二次提交
         ActionTypePolicy.ActionPolicy policy = ActionTypePolicy.of(step.action());
@@ -132,7 +133,7 @@ public final class StepDriver {
      */
     private static void recordTrace(StepPlan plan, Command step, int index, long startedAt, CommandResult result) {
         try {
-            long durationMs = (System.nanoTime() - startedAt) / 1_000_000L;
+            long durationMs = (FrameworkClock.nanoTime() - startedAt) / 1_000_000L;
             AgentTraceRegistry.get().record(new AgentTraceEvent(
                     plan.planId() + "#" + index,
                     String.valueOf(plan.schemaVersion()),

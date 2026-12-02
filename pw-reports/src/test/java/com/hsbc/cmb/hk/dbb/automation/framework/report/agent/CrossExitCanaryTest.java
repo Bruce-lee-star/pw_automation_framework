@@ -57,7 +57,7 @@ class CrossExitCanaryTest {
         void assertionMessageWithSecretIsScrubbed() {
             String stack = "AssertionError: expected visible but session=Bearer eyJ.secret.jwt at https://x.com?pwd=hunter2";
             String out = gate.scrubStackTrace(stack);
-            assertThat(out).contains("[SCRUBBED]");
+            assertThat(out).contains(ScrubGate.MASK);
             assertThat(out).doesNotContain("eyJ.secret.jwt");
             // 相对/绝对 URL 中的 pwd 同样被打码
             assertThat(out).contains("pwd=***");

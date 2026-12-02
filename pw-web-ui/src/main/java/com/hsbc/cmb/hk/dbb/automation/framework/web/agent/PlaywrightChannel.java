@@ -1,4 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.agent;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChannel;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command;
@@ -151,9 +152,9 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
         if (budget <= 0L) {
             return; // 关闭：no-op，与现状一致
         }
-        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budget);
+        long deadlineNanos = FrameworkClock.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budget);
         try {
-            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - FrameworkClock.nanoTime());
             if (remainingMs > 0L) {
                 // 导航感知 + 网络稳定：等待 load state 收敛，超时受剩余预算约束（总时长有上限，不无限等待）
                 page.waitForLoadState(LoadState.LOAD,
@@ -163,7 +164,7 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
             LOGGER.debug("[settle] waitForLoadState interrupted (navigation in progress / network active / timeout), ignored: {}", t.toString());
         }
         // 静默窗口下限：补足到 budget（覆盖纯 JS 延迟渲染等无网络活动的稳定期）
-        long stillNanos = deadlineNanos - System.nanoTime();
+        long stillNanos = deadlineNanos - FrameworkClock.nanoTime();
         if (stillNanos > 0L) {
             LockSupport.parkNanos(stillNanos);
         }
@@ -271,9 +272,9 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
      */
     private Page awaitPopup() {
         long timeoutMs = timeoutFor(WAIT);
-        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        long deadlineNanos = FrameworkClock.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
         while (receivedPopups.isEmpty()) {
-            if (System.nanoTime() >= deadlineNanos) {
+            if (FrameworkClock.nanoTime() >= deadlineNanos) {
                 throw new IllegalStateException("No popup captured within " + timeoutMs + "ms");
             }
             LockSupport.parkNanos(20_000_000L);

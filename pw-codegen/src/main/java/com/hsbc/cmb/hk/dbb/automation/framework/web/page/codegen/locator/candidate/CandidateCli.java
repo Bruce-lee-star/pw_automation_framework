@@ -1,4 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.locator.candidate;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -313,7 +314,7 @@ public final class CandidateCli {
             out.println("（没有符合条件的候选）");
             return EXIT_OK;
         }
-        Instant now = Instant.now(Clock.systemUTC());
+        Instant now = FrameworkClock.instant();
         out.printf("%-9s %-10s %-9s %-20s %-34s %-14s %-10s %-12s %s%n",
                 "ID", "STATE", "RISK", "TARGET", "LOCATOR", "APPROVER", "APP-VER", "EXPIRES", "V");
         for (CandidateRecord r : rows) {
@@ -373,7 +374,7 @@ public final class CandidateCli {
         }
         if (r.grant() != null) {
             ApprovalGrant g = r.grant();
-            Instant now = Instant.now(Clock.systemUTC());
+            Instant now = FrameworkClock.instant();
             out.println("  审批      : " + String.join(", ", g.approvers()) + "（" + g.riskTier() + "）");
             out.println("  绑定      : origin=" + g.origin() + "  appVersion=" + g.appVersion()
                     + "  digest=" + g.planDigest());
@@ -437,7 +438,7 @@ public final class CandidateCli {
         }
         AuditExposure exposure = decision.exposure();
         CandidateLibrary library = CandidateLibrary.load(lib);
-        String md = CandidateAuditReport.toMarkdown(library, lib, Instant.now(Clock.systemUTC()), exposure);
+        String md = CandidateAuditReport.toMarkdown(library, lib, FrameworkClock.instant(), exposure);
 
         String outFile = o.get("out");
         if (outFile == null) {
@@ -462,7 +463,7 @@ public final class CandidateCli {
         Path lib = o.library();
         boolean apply = o.flag("apply");
         RetentionPolicy policy = RetentionPolicy.defaults();
-        Instant now = Instant.now(Clock.systemUTC());
+        Instant now = FrameworkClock.instant();
 
         if (!apply) {
             CandidateLibrary library = CandidateLibrary.load(lib);
@@ -515,7 +516,7 @@ public final class CandidateCli {
             }
             return;
         }
-        Instant now = Instant.now(Clock.systemUTC());
+        Instant now = FrameworkClock.instant();
         List<CandidateRecord> usable = approved.stream()
                 .filter(r -> r.grant() != null && r.grant().covers(origin, appVersion,
                         ApprovalGrant.planDigestOf(r.candidate()), now))

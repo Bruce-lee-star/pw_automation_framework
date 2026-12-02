@@ -72,7 +72,7 @@ public final class CandidateLibrary {
     public CandidateRecord propose(LocatorCandidate candidate) {
         Objects.requireNonNull(candidate, "candidate");
         String id = String.format("cand-%04d", ++seq);
-        CandidateRecord record = new CandidateRecord(id, candidate, Instant.now(clock));
+        CandidateRecord record = new CandidateRecord(id, candidate, clock.instant());
         records.put(id, record);
         return record;
     }
@@ -90,7 +90,7 @@ public final class CandidateLibrary {
                     + "（已审批候选须先失效再重新验证）");
         }
         CandidateValidator.Validation validation = validator.validate(record.candidate(), evidence);
-        Instant now = Instant.now(clock);
+        Instant now = clock.instant();
         if (validation.passed()) {
             record.markValidated(validation, evidence, now);
         } else {
@@ -118,7 +118,7 @@ public final class CandidateLibrary {
         if (request == null) {
             throw new IllegalArgumentException("request 不可为空：审批必须显式声明后果等级、origin 与有效期");
         }
-        Instant now = Instant.now(clock);
+        Instant now = clock.instant();
         ApprovalPolicy.Verdict verdict = approvalPolicy.evaluate(record, request, now);
         if (!verdict.approved()) {
             throw new IllegalStateException("审批被拒绝：" + verdict.summary());
@@ -145,7 +145,7 @@ public final class CandidateLibrary {
         }
         requireText(reason, "reason 不可为空：驳回必须留下原因");
         record.markRejected(record.validation(), record.evidence(), "人工驳回：" + reason.trim(),
-                actor == null || actor.isBlank() ? null : actor.trim(), Instant.now(clock));
+                actor == null || actor.isBlank() ? null : actor.trim(), clock.instant());
         return record;
     }
 
@@ -162,7 +162,7 @@ public final class CandidateLibrary {
         }
         requireText(reason, "reason 不可为空：失效必须说明原因");
         record.markRetired(reason.trim(), actor == null || actor.isBlank() ? "manual" : actor.trim(),
-                Instant.now(clock));
+                clock.instant());
         return record;
     }
 
@@ -181,7 +181,7 @@ public final class CandidateLibrary {
         requireText(targetRef, "targetRef 不可为空");
         requireText(appVersion, "appVersion 不可为空");
         requireText(origin, "origin 不可为空：回注必须指明环境/来源，否则无法核对审批绑定");
-        Instant now = Instant.now(clock);
+        Instant now = clock.instant();
         List<CandidateRecord> hits = records.values().stream()
                 .filter(CandidateRecord::approved)
                 .filter(r -> r.candidate().targetRef().equals(targetRef.trim()))

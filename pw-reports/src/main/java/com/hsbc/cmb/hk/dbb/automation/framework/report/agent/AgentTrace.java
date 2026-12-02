@@ -1,4 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.agent;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -49,7 +50,7 @@ public final class AgentTrace {
         this.outcome = b.outcome == null ? Outcome.SUCCESS : b.outcome;
         this.approvalRef = b.approvalRef;
         this.errorClass = b.errorClass;
-        this.recordedAt = b.recordedAt == null ? Instant.now() : b.recordedAt;
+        this.recordedAt = b.recordedAt == null ? FrameworkClock.instant() : b.recordedAt;
     }
 
     // ---- 工厂 ----
@@ -68,7 +69,7 @@ public final class AgentTrace {
                 .outcome(success ? Outcome.SUCCESS : Outcome.FAILURE)
                 .approvalRef(approvalRef)
                 .errorClass(error == null ? null : error.getClass().getSimpleName())
-                .recordedAt(Instant.now())
+                .recordedAt(FrameworkClock.instant())
                 .build();
     }
 

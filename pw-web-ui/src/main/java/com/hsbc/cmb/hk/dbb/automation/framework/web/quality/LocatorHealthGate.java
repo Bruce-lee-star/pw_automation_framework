@@ -1,4 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.quality;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
@@ -227,7 +228,7 @@ public final class LocatorHealthGate {
         }
         JsonObject root = new JsonObject();
         root.addProperty("version", BASELINE_VERSION);
-        root.addProperty("generatedAt", Instant.now().toString());
+        root.addProperty("generatedAt", FrameworkClock.instant().toString());
         root.addProperty("selectorsTotal", entries.size());
         root.add("selectors", selectors);
 

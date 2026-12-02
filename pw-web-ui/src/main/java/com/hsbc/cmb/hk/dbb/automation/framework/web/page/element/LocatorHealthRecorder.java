@@ -1,4 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.element;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.ShutdownCoordinator;
 import org.slf4j.Logger;
@@ -121,7 +122,7 @@ public final class LocatorHealthRecorder {
             return;
         }
         VIOLATIONS.addLast(new Violation(scenario, key, kindOf(key), operation, matchCount,
-                Thread.currentThread().getName(), Instant.now()));
+                Thread.currentThread().getName(), FrameworkClock.instant()));
         LOGGER.debug("[locator-health] strict violation: '{}' resolved to {} elements ({})",
                 key, matchCount, operation);
     }

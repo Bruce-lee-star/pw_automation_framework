@@ -1,4 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.agent.perf;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -9,7 +10,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * 非功能采集的<b>唯一埋点门面</b>（T9 / I-08）：单步延迟 + 整计划端到端延迟 + 并发观测。
  *
- * <p><b>默认关闭时零开销</b>：{@link #start()} 不取 {@code System.nanoTime()}，
+ * <p><b>默认关闭时零开销</b>：{@link #start()} 不取 {@code FrameworkClock.nanoTime()}，
  * {@link #recordStep} / {@link #recordPlan} 在读到 {@code enabled == false} 后立即返回，
  * 既不解析 SPI 也不构造样本。配置只在<b>每个执行计划开始时</b>由 {@link #refresh()}
  * 解析一次并缓存到 volatile 字段，步骤级不再触碰配置层。</p>
@@ -63,7 +64,7 @@ public final class AgentPerfProbe {
 
     /** 开始一次计时；关闭时返回 {@link #DISABLED} 且<b>不取</b>高精度时间。 */
     public static long start() {
-        return enabled ? System.nanoTime() : DISABLED;
+        return enabled ? FrameworkClock.nanoTime() : DISABLED;
     }
 
     /**
@@ -108,7 +109,7 @@ public final class AgentPerfProbe {
                 success,
                 success ? null : AgentPerfSample.FailureKind.of(failure),
                 Math.max(1, IN_FLIGHT.get()),
-                System.currentTimeMillis()));
+                FrameworkClock.currentTimeMillis()));
     }
 
     /** 上报整计划端到端样本（1 / 10 / 100 步按步数自动分桶）。 */
@@ -124,7 +125,7 @@ public final class AgentPerfProbe {
                 success,
                 success ? null : AgentPerfSample.FailureKind.of(failure),
                 Math.max(1, inFlight),
-                System.currentTimeMillis()));
+                FrameworkClock.currentTimeMillis()));
     }
 
     private static void record(AgentPerfSample sample) {
@@ -136,7 +137,7 @@ public final class AgentPerfProbe {
     }
 
     private static long elapsedMs(long startedAt) {
-        return Math.max(0L, (System.nanoTime() - startedAt) / 1_000_000L);
+        return Math.max(0L, (FrameworkClock.nanoTime() - startedAt) / 1_000_000L);
     }
 
     private static boolean shouldSample() {

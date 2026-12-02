@@ -1,4 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.agent.channel;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 
 /**
  * 快照协议信封（设计 §4.2 SnapshotEnvelope / P0 第 2 项）。
@@ -36,19 +37,19 @@ public record SnapshotEnvelope(int schemaVersion, String contextId, String pageI
     public static SnapshotEnvelope complete(String contextId, String pageId, String frameId,
                                             long version, int nodeCount, int byteCount) {
         return new SnapshotEnvelope(CURRENT_SCHEMA, contextId, pageId, frameId, version,
-                System.currentTimeMillis(), Status.COMPLETE, null, nodeCount, byteCount);
+                FrameworkClock.currentTimeMillis(), Status.COMPLETE, null, nodeCount, byteCount);
     }
 
     public static SnapshotEnvelope truncated(String contextId, String pageId, String frameId,
                                              long version, String reason, int nodeCount, int byteCount) {
         return new SnapshotEnvelope(CURRENT_SCHEMA, contextId, pageId, frameId, version,
-                System.currentTimeMillis(), Status.TRUNCATED, reason, nodeCount, byteCount);
+                FrameworkClock.currentTimeMillis(), Status.TRUNCATED, reason, nodeCount, byteCount);
     }
 
     public static SnapshotEnvelope unsupported(String contextId, String pageId, String frameId,
                                                long version, String reason) {
         return new SnapshotEnvelope(CURRENT_SCHEMA, contextId, pageId, frameId, version,
-                System.currentTimeMillis(), Status.UNSUPPORTED, reason, 0, 0);
+                FrameworkClock.currentTimeMillis(), Status.UNSUPPORTED, reason, 0, 0);
     }
 
     /** 只有 COMPLETE 快照可用于「元素不存在」这类绝对态结论。 */

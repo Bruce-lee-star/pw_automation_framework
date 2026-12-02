@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -34,10 +35,12 @@ public final class FrameworkSourceScan {
 
     private static final String SOURCE_ROOT = "src/main/java";
 
-    private static final String[] PRIORITY_FORBIDDEN = {"setPriority("};
+    private static final String[] PRIORITY_FORBIDDEN = {"setPriority\\("};
 
+    /** 只匹配真正的无参系统时钟读取；注入的 {@code Clock} 实例不算旁路。 */
     private static final String[] TIME_FORBIDDEN = {
-            "System.nanoTime(", "System.currentTimeMillis(", "Instant.now(", "LocalDateTime.now("
+            "System\\.nanoTime\\(\\s*\\)", "System\\.currentTimeMillis\\(\\s*\\)",
+            "Instant\\.now\\(\\s*\\)", "LocalDateTime\\.now\\(\\s*\\)"
     };
 
     private FrameworkSourceScan() {
@@ -108,14 +111,72 @@ public final class FrameworkSourceScan {
         } catch (IOException e) {
             throw new UncheckedIOException("cannot read " + file.toAbsolutePath(), e);
         }
-        for (int i = 0; i < lines.size(); i++) {
-            String line = lines.get(i);
-            for (String pattern : forbidden) {
-                if (line.contains(pattern)) {
+        List<Pattern> rules = new ArrayList<>();
+        for (String pattern : forbidden) {
+            rules.add(Pattern.compile(pattern));
+        }
+        // 注释只是说明政策，不是绕过政策；字符串字面量也要保留在代码视图内，避免误报 URL 中的 //。
+        List<String> codeLines = stripComments(lines);
+        for (int i = 0; i < codeLines.size(); i++) {
+            String line = codeLines.get(i);
+            for (Pattern rule : rules) {
+                if (rule.matcher(line).find()) {
                     violations.add(file + ":" + (i + 1) + "  " + line.trim());
                     break;
                 }
             }
         }
+    }
+
+    /** 把行注释与块注释替换成空白，保留字符串 / 字符字面量与行号。 */
+    private static List<String> stripComments(List<String> lines) {
+        List<String> result = new ArrayList<>(lines.size());
+        boolean inBlock = false;
+        for (String line : lines) {
+            StringBuilder code = new StringBuilder(line.length());
+            boolean inString = false;
+            boolean inChar = false;
+            for (int i = 0; i < line.length(); i++) {
+                char c = line.charAt(i);
+                char next = i + 1 < line.length() ? line.charAt(i + 1) : '\0';
+                if (inBlock) {
+                    code.append(' ');
+                    if (c == '*' && next == '/') {
+                        inBlock = false;
+                        i++;
+                        code.append(' ');
+                    }
+                    continue;
+                }
+                if (inString || inChar) {
+                    code.append(c);
+                    if (c == '\\' && next != '\0') {
+                        code.append(next);
+                        i++;
+                    } else if ((inString && c == '"') || (inChar && c == '\'')) {
+                        inString = false;
+                        inChar = false;
+                    }
+                    continue;
+                }
+                if (c == '/' && next == '/') {
+                    break;
+                }
+                if (c == '/' && next == '*') {
+                    inBlock = true;
+                    code.append("  ");
+                    i++;
+                    continue;
+                }
+                code.append(c);
+                if (c == '"') {
+                    inString = true;
+                } else if (c == '\'') {
+                    inChar = true;
+                }
+            }
+            result.add(code.toString());
+        }
+        return result;
     }
 }

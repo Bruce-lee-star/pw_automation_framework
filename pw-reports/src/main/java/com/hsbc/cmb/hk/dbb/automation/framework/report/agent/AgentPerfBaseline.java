@@ -1,4 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.agent;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -59,7 +60,7 @@ public final class AgentPerfBaseline {
     /** 由本次运行的样本快照构造；{@code concurrencyCap} 为配置上限的展示值。 */
     public static AgentPerfBaseline from(List<AgentPerfSample> samples, String concurrencyCap) {
         return new AgentPerfBaseline(samples == null ? List.of() : samples,
-                Instant.now().toString(),
+                FrameworkClock.instant().toString(),
                 concurrencyCap == null || concurrencyCap.isBlank() ? "n/a" : concurrencyCap);
     }
 

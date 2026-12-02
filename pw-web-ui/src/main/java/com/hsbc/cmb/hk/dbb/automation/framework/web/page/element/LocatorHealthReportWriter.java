@@ -1,4 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.element;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
@@ -82,7 +83,7 @@ public final class LocatorHealthReportWriter {
         List<LocatorHealthRecorder.Violation> violations = LocatorHealthRecorder.violations();
 
         JsonObject root = new JsonObject();
-        root.addProperty("generatedAt", Instant.now().toString());
+        root.addProperty("generatedAt", FrameworkClock.instant().toString());
         root.addProperty("selectorsTotal", selectors.size());
         root.addProperty("violationsTotal", violations.size());
         root.addProperty("truncated", LocatorHealthRecorder.truncated());
