@@ -202,15 +202,13 @@ public final class PageElementList extends AbstractList<PageElement> {
     /**
      * 返回当前【真正可见】元素数量（排除 display:none / visibility:hidden / 零尺寸祖先隐藏）。
      * <p>与 {@link #size()} 的区别：{@code size()} 返回 DOM 匹配总数（含隐藏），本方法只计可见项。</p>
-     * <p>实现：Playwright 原生可见性过滤 {@code locator.filter(setVisible(true))} 后 {@code count()}，
+     * <p>实现：Playwright 1.63 原生 {@code Locator.visible()} 快捷方式后 {@code count()}，
      * 单次往返、零 JS 注入，判定口径与原生 {@code :visible} 完全同源（浏览器层执行，识别全部祖先隐藏）。
      * 查询失败（页面已关闭 / 元素 detached）降级为 {@code 0}，不抛异常。</p>
      */
     public int visibleSize() {
         try {
-            return locatorInternal()
-                    .filter(new Locator.FilterOptions().setVisible(true))
-                    .count();
+            return locatorInternal().visible().count();
         } catch (PlaywrightException e) {
             logger.debug("visibleSize probe failed; treating as zero: {}", selector, e);
             return 0;

@@ -136,6 +136,57 @@ public class PageElementTest {
         assertTrue("新元素选择器须带索引便于诊断：" + second.getSelector(), second.getSelector().contains("nth=2"));
     }
 
+    @Test
+    public void visible_returnsNewElement_andResolvesViaNativeVisible() {
+        BasePage bp = bpWith(mock(Page.class));
+        Locator base = mock(Locator.class);
+        Locator visible = mock(Locator.class);
+        when(base.visible()).thenReturn(visible);
+        PageElement el = new PageElement(() -> base, "#link", bp);
+
+        PageElement onlyVisible = el.visible();
+
+        assertNotSame("visible 应返回新元素，不原地修改", el, onlyVisible);
+        assertTrue("描述串须标记 visible()：" + onlyVisible.getSelector(),
+                onlyVisible.getSelector().contains("visible()"));
+        assertSame("底层应走 Playwright Locator.visible()", visible, onlyVisible.locatorInternal());
+        verify(base).visible();
+    }
+
+    @Test
+    public void within_returnsNewElement_andResolvesViaLocatorWithin() {
+        BasePage bp = bpWith(mock(Page.class));
+        Locator base = mock(Locator.class);
+        Locator parent = mock(Locator.class);
+        Locator scoped = mock(Locator.class);
+        when(base.within(parent)).thenReturn(scoped);
+        PageElement el = new PageElement(() -> base, "button", bp);
+
+        PageElement inParent = el.within(parent);
+
+        assertNotSame("within 应返回新元素，不原地修改", el, inParent);
+        assertTrue("描述串须标记 within：" + inParent.getSelector(),
+                inParent.getSelector().contains("within(locator)"));
+        assertSame("底层应走 Playwright Locator.within(parent)", scoped, inParent.locatorInternal());
+        verify(base).within(parent);
+    }
+
+    @Test
+    public void normalize_exposesCode_andResolvesViaLocatorNormalize() {
+        BasePage bp = bpWith(mock(Page.class));
+        Locator base = mock(Locator.class);
+        Locator normalized = mock(Locator.class);
+        when(base.normalize()).thenReturn(normalized);
+        when(normalized.toString()).thenReturn("getByRole(AriaRole.BUTTON)");
+        PageElement el = new PageElement(() -> base, "button", bp);
+
+        assertEquals("归一化代码须可直接复制", "getByRole(AriaRole.BUTTON)", el.normalizedLocatorCode());
+        PageElement normalizedElement = el.normalize();
+        assertNotSame("normalize 应返回新元素，不原地修改", el, normalizedElement);
+        assertSame("底层应走 Playwright Locator.normalize()", normalized, normalizedElement.locatorInternal());
+        verify(base, times(2)).normalize();
+    }
+
     // ---------- Role 定位（2026-10-31 新增：元素级向下按 ARIA role 定位） ----------
 
     @Test

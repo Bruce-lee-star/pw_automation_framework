@@ -223,7 +223,7 @@ public class RoleElementBinder {
 
             // ---- scope 父容器下钻 + visible 可见性过滤（在 frame 包裹之前构造最内层定位器）----
             // scope：page.locator(scope).locator(child)（收敛到指定父容器，避免跨容器同名歧义）；
-            // visible：Locator.filter(visible)（浏览器层判定，识别所有祖先隐藏，与原生 :visible 同源）。
+            // visible=YES：Locator.visible() 快捷方式；visible=NO 仍用 filter(setVisible(false))。
             final String scopeSel = a.scope();
             if (scopeSel != null && !scopeSel.isEmpty()) {
                 final Supplier<Locator> baseForScope = supplier;
@@ -234,8 +234,10 @@ public class RoleElementBinder {
             if (visibleState != RoleElement.State.ANY) {
                 final Supplier<Locator> baseForVisible = supplier;
                 desc = desc + (visibleState == RoleElement.State.YES ? " :visible" : " :hidden");
-                supplier = () -> baseForVisible.get()
-                        .filter(new Locator.FilterOptions().setVisible(visibleState == RoleElement.State.YES));
+                supplier = visibleState == RoleElement.State.YES
+                        ? () -> baseForVisible.get().visible()
+                        : () -> baseForVisible.get()
+                                .filter(new Locator.FilterOptions().setVisible(false));
             }
 
             // 对齐 page.pause() 的 frameLocator 录制：元素位于 iframe 内时，把底层 Locator 依次用

@@ -197,6 +197,69 @@ public class PageElement {
                 selector + " | " + other.getSelector(), page);
     }
 
+    /**
+     * 只保留当前定位器匹配的可见元素（对齐 Playwright 1.63 {@code Locator.visible()}）。
+     *
+     * <p>可见性在每次使用定位器时重新判定，而不是在本方法调用时快照；需要匹配隐藏元素时仍走
+     * {@link #filter()} 的 {@code setVisible(false)} 语义。返回的新 {@link PageElement} 复用本类
+     * 全套重试 / 诊断 / 截图能力。</p>
+     *
+     * @return 只匹配可见元素的 PageElement
+     */
+    public PageElement visible() {
+        return new PageElement(() -> locatorInternal().visible(),
+                selector + " >> visible()", page);
+    }
+
+    /**
+     * 把当前定位器限制在给定父元素范围内（对齐 Playwright 1.64 {@code Locator.within(Locator)}）。
+     *
+     * <p>与 {@link #child(String)} 的后代下钻不同，{@code within} 是「本定位器」与「父定位器内部」的交集；
+     * 相对定位（如 {@link #nth(int)}）会在每个父元素内分别解析。</p>
+     *
+     * @param parent 父元素定位器
+     * @return 限定在 parent 范围内的 PageElement
+     */
+    public PageElement within(PageElement parent) {
+        Objects.requireNonNull(parent, "parent locator cannot be null");
+        return new PageElement(() -> locatorInternal().within(parent.locatorInternal()),
+                selector + " >> within(" + parent.getSelector() + ")", page);
+    }
+
+    /**
+     * {@link #within(PageElement)} 的 framework-internal 重载，供已有裸 Locator 的绑定层使用。
+     *
+     * @param parent 父 Locator
+     * @return 限定在 parent 范围内的 PageElement
+     */
+    public PageElement within(Locator parent) {
+        Objects.requireNonNull(parent, "parent locator cannot be null");
+        return new PageElement(() -> locatorInternal().within(parent),
+                selector + " >> within(locator)", page);
+    }
+
+    /**
+     * 归一化定位器（对齐 Playwright {@code Locator.normalize()}），返回的新元素在诊断时更稳定。
+     *
+     * @return 归一化后的 PageElement
+     */
+    public PageElement normalize() {
+        return new PageElement(() -> locatorInternal().normalize(),
+                selector + " >> normalize()", page);
+    }
+
+    /**
+     * 将定位器归一化为可复制的 Playwright Java 代码（如 {@code getByRole(...)}）。
+     *
+     * <p>这是 Playwright codegen 从 AI 模式 aria ref 生成稳定定位器代码的同一条路径，供 codegen /
+     * 诊断侧复用；业务断言仍应通过 {@link PageElement} 完成。</p>
+     *
+     * @return 归一化后的 Locator 代码字符串
+     */
+    public String normalizedLocatorCode() {
+        return locatorInternal().normalize().toString();
+    }
+
     // ==================== Role 定位：在已定位元素上下文内按 ARIA role 向下定位（对齐 Playwright Locator.getByRole） ====================
     /**
      * 按 ARIA role 定位本元素上下文内的子元素（对齐 Playwright {@code locator.getByRole(role)}）。

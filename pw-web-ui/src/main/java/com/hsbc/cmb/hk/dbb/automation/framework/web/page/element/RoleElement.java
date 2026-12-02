@@ -190,7 +190,8 @@ public @interface RoleElement {
     State expanded() default State.ANY;
 
     /**
-     * 可见性过滤，对齐 Playwright {@code Locator.filter(visible)}（浏览器层判定，识别所有祖先
+     * 可见性过滤：{@link #YES} 走 Playwright 1.63 {@code Locator.visible()} 快捷方式，
+     * {@link #NO} 走 {@code Locator.filter(setVisible(false))}（浏览器层判定，识别所有祖先
      * display:none / visibility:hidden / 零尺寸，与原生 {@code :visible} 同源）。
      * <ul>
      *   <li>{@link #ANY}：不限定（默认，匹配可见与隐藏元素，零回归）；</li>

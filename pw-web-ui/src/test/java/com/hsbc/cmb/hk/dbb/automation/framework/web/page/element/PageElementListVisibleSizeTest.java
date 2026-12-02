@@ -4,7 +4,6 @@ import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.PlaywrightException;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.engine.BasePage;
 import org.junit.Test;
-import org.mockito.ArgumentCaptor;
 
 import java.util.function.Supplier;
 
@@ -19,8 +18,8 @@ import static org.mockito.Mockito.when;
 /**
  * {@link PageElementList#visibleSize()} 接线测试（mock，无浏览器）。
  *
- * <p>钉住契约：可见数量走 <b>Playwright 原生</b>可见性过滤
- * {@code locator.filter(setVisible(true)).count()}（单次往返、浏览器层判定、零 JS 注入），
+ * <p>钉住契约：可见数量走 <b>Playwright 1.63 原生快捷方式</b>
+ * {@code locator.visible().count()}（单次往返、浏览器层判定、零 JS 注入），
  * 不再使用任何 JS 探针（原 {@code ElementVisibility} 已下线）。</p>
  */
 public class PageElementListVisibleSizeTest {
@@ -30,19 +29,19 @@ public class PageElementListVisibleSizeTest {
     }
 
     @Test
-    public void visibleSize_usesNativeVisibleFilter_thenCounts() {
+    public void visibleSize_usesNativeVisibleShortcut_thenCounts() {
         Locator base = mock(Locator.class);
-        Locator filtered = mock(Locator.class);
-        when(base.filter(any(Locator.FilterOptions.class))).thenReturn(filtered);
-        when(filtered.count()).thenReturn(2);
+        Locator visible = mock(Locator.class);
+        when(base.visible()).thenReturn(visible);
+        when(visible.count()).thenReturn(2);
 
         assertEquals(2, listOver(base).visibleSize());
 
-        ArgumentCaptor<Locator.FilterOptions> captor = ArgumentCaptor.forClass(Locator.FilterOptions.class);
-        verify(base).filter(captor.capture());
-        assertEquals("必须开启原生 visible 过滤", Boolean.TRUE, captor.getValue().visible);
+        verify(base).visible();
+        verify(visible).count();
 
-        // 不得回退到 JS 探针 / 逐元素遍历
+        // 不得回退到 JS 探针 / filter(setVisible(true)) / 逐元素遍历
+        verify(base, never()).filter(any(Locator.FilterOptions.class));
         verify(base, never()).evaluate(anyString(), any());
         verify(base, never()).evaluateAll(anyString(), any());
         verify(base, never()).count();
@@ -51,7 +50,7 @@ public class PageElementListVisibleSizeTest {
     @Test
     public void visibleSize_probeFailure_degradesToZero_withoutThrowing() {
         Locator base = mock(Locator.class);
-        when(base.filter(any(Locator.FilterOptions.class)))
+        when(base.visible())
                 .thenThrow(new PlaywrightException("Target page, context or browser has been closed"));
 
         assertEquals("查询失败降级为 0，不向调用方抛异常", 0, listOver(base).visibleSize());
@@ -67,6 +66,7 @@ public class PageElementListVisibleSizeTest {
         PageElementList list = listOver(base);
 
         assertEquals("size() 仍是 DOM 匹配总数，不受可见性影响", 5, list.size());
+        verify(base, never()).visible();
         verify(base, never()).filter(any(Locator.FilterOptions.class));
     }
 }
