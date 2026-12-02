@@ -1,5 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.browser;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.BrowserMcpAttachLifecycle;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.BrowserMcpAttachLifecycleImpl;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.lock.LifecycleLockMediator;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightRuntime;
@@ -31,7 +33,15 @@ public final class BrowserRestartImpl implements BrowserRestart {
 
     private static final Logger logger = LoggerFactory.getLogger(PlaywrightManager.class);
 
+    /** Browser MCP attach 生命周期协作者（可测 seam，生产为无状态单例）。 */
+    private final BrowserMcpAttachLifecycle mcpAttachLifecycle;
+
     private BrowserRestartImpl() {
+        this(BrowserMcpAttachLifecycleImpl.INSTANCE);
+    }
+
+    BrowserRestartImpl(BrowserMcpAttachLifecycle mcpAttachLifecycle) {
+        this.mcpAttachLifecycle = Objects.requireNonNull(mcpAttachLifecycle, "mcpAttachLifecycle");
     }
 
     /**
@@ -104,6 +114,7 @@ public final class BrowserRestartImpl implements BrowserRestart {
                     Browser browser = entry.getValue();
                     if (browser != null && browser.isConnected()) {
                         try {
+                            mcpAttachLifecycle.detach(browser);
                             //  BrowserImpl.close() 无 timeout 选项；cleanupAll 已用看门狗设限，
                             //  重启路径此前是裸调，浏览器进程卡住时场景线程会一直挂在这里。
                             CloseGuard.Result closed = CloseGuard.runBoundedCapture(
@@ -219,6 +230,7 @@ public final class BrowserRestartImpl implements BrowserRestart {
             if (current != null) {
                 PlaywrightRuntime.instance().state.clearDisconnected(current);
                 PlaywrightRuntime.instance().state.removeBrowser(PlaywrightRuntime.instance().browserRegistry.keyFor(configId));
+                mcpAttachLifecycle.detach(current);
                 try {
                     current.close();
                 } catch (Exception e) {
@@ -259,6 +271,7 @@ public final class BrowserRestartImpl implements BrowserRestart {
             if (current != null) {
                 PlaywrightRuntime.instance().state.clearDisconnected(current);
                 PlaywrightRuntime.instance().state.removeBrowser(PlaywrightRuntime.instance().browserRegistry.keyFor(configId));
+                mcpAttachLifecycle.detach(current);
                 try {
                     current.close();
                 } catch (Exception e) {

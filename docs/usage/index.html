@@ -994,6 +994,11 @@ framework.screenshot.strategy = AFTER_EACH_STEP</code></pre>
       <tr><td><code>playwright.driver.path</code></td><td>.playwright/driver</td><td>Playwright Driver 路径</td></tr>
       <tr><td><code>playwright.browser.downloadsPath</code></td><td>target/downloads</td><td>浏览器内下载文件落盘目录</td></tr>
       <tr><td><code>playwright.browser.download.timeout.minutes</code></td><td>5</td><td>浏览器下载超时(分钟)</td></tr>
+      <tr><td><code>playwright.browser.mcp.attach.enabled</code></td><td>false</td><td>Browser 创建后是否暴露 MCP 端点；失败自动降级</td></tr>
+      <tr><td><code>playwright.browser.mcp.attach.title</code></td><td>(空)</td><td>MCP 显示名；留空按线程与浏览器配置自动生成唯一名称</td></tr>
+      <tr><td><code>playwright.browser.mcp.attach.host</code></td><td>(空)</td><td>监听 host；留空使用本机命名管道(推荐)</td></tr>
+      <tr><td><code>playwright.browser.mcp.attach.port</code></td><td>(空)</td><td>监听端口；留空使用本机命名管道，并行时不建议固定端口</td></tr>
+      <tr><td><code>playwright.browser.mcp.attach.workspaceDir</code></td><td>(空)</td><td>MCP 工作目录；留空使用 Playwright 默认</td></tr>
       <tr><td><code>framework.playwright.window.maximize</code></td><td>true</td><td>窗口最大化</td></tr>
     </tbody>
   </table>

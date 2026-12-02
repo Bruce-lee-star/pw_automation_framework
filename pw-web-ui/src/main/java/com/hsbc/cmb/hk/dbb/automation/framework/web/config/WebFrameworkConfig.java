@@ -792,6 +792,24 @@ public enum WebFrameworkConfig {
      * 这些方法会重试检查，直到超时，提高测试稳定性
      */
     PLAYWRIGHT_BROWSER_CLOSE_AFTER_CONCURRENT_TASK(ConfigRegistry.WEB_PLAYWRIGHT_BROWSER_CLOSE_AFTER_CONCURRENT_TASK),
+
+    /**
+     * Browser MCP attach：默认关闭，失败降级；详见 {@link ConfigRegistry#WEB_PLAYWRIGHT_BROWSER_MCP_ATTACH_ENABLED}。
+     */
+    PLAYWRIGHT_BROWSER_MCP_ATTACH_ENABLED(ConfigRegistry.WEB_PLAYWRIGHT_BROWSER_MCP_ATTACH_ENABLED),
+
+    /** Browser MCP attach 显示名；留空自动生成线程唯一名称。 */
+    PLAYWRIGHT_BROWSER_MCP_ATTACH_TITLE(ConfigRegistry.WEB_PLAYWRIGHT_BROWSER_MCP_ATTACH_TITLE),
+
+    /** Browser MCP attach 监听 host；留空使用本机命名管道。 */
+    PLAYWRIGHT_BROWSER_MCP_ATTACH_HOST(ConfigRegistry.WEB_PLAYWRIGHT_BROWSER_MCP_ATTACH_HOST),
+
+    /** Browser MCP attach 监听端口；留空使用本机命名管道。 */
+    PLAYWRIGHT_BROWSER_MCP_ATTACH_PORT(ConfigRegistry.WEB_PLAYWRIGHT_BROWSER_MCP_ATTACH_PORT),
+
+    /** Browser MCP attach 工作目录；留空使用 Playwright 默认。 */
+    PLAYWRIGHT_BROWSER_MCP_ATTACH_WORKSPACE_DIR(ConfigRegistry.WEB_PLAYWRIGHT_BROWSER_MCP_ATTACH_WORKSPACE_DIR),
+
     PLAYWRIGHT_ELEMENT_WAIT_TIMEOUT(ConfigRegistry.WEB_PLAYWRIGHT_ELEMENT_WAIT_TIMEOUT),
 
     /**

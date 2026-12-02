@@ -1,5 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.browser;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.BrowserMcpAttachLifecycle;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.BrowserMcpAttachLifecycleImpl;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightRuntime;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bridge.PlaywrightLifecycleBridge;
@@ -26,6 +28,9 @@ public final class BrowserCleanupImpl implements BrowserCleanup {
     public static final BrowserCleanupImpl INSTANCE = new BrowserCleanupImpl();
 
     private static final Logger logger = LoggerFactory.getLogger(PlaywrightManager.class);
+
+    /** Browser MCP attach 生命周期协作者（可测 seam，生产为无状态单例）。 */
+    private final BrowserMcpAttachLifecycle mcpAttachLifecycle;
 
     /** N-22：单步 / 整体清理耗时达到该值即在默认级别告警（毫秒）。正常为毫秒级，故不制造噪音。 */
     private static final long SLOW_CLOSE_WARN_MS = 3_000L;
@@ -70,6 +75,11 @@ public final class BrowserCleanupImpl implements BrowserCleanup {
     }
 
     private BrowserCleanupImpl() {
+        this(BrowserMcpAttachLifecycleImpl.INSTANCE);
+    }
+
+    BrowserCleanupImpl(BrowserMcpAttachLifecycle mcpAttachLifecycle) {
+        this.mcpAttachLifecycle = Objects.requireNonNull(mcpAttachLifecycle, "mcpAttachLifecycle");
     }
 
     /**
@@ -363,6 +373,7 @@ public final class BrowserCleanupImpl implements BrowserCleanup {
             return;
         }
         PlaywrightRuntime.instance().state.markClosing(browser);
+        mcpAttachLifecycle.detach(browser);
         browser.close(new Browser.CloseOptions().setReason("teardown"));
     }
 
@@ -394,6 +405,7 @@ public final class BrowserCleanupImpl implements BrowserCleanup {
         Browser browser = PlaywrightRuntime.instance().state.getBrowser(key);
         if (browser != null && browser.isConnected()) {
             PlaywrightRuntime.instance().state.markClosing(browser);
+            mcpAttachLifecycle.detach(browser);
             //  有界关闭本线程 Browser（方案 A 下仅并发执行器/显式路径调用）：
             //  确保调用线程绝不被 close() 阻塞（Playwright close() 无 timeout，IDE 直跑无 fork 超时兜底）。
             boolean closed = CloseGuard.runBounded("browser-close",

@@ -15,9 +15,10 @@ import java.util.WeakHashMap;
  * {@code page.webmcp()} 工具（见 {@code ManagedBasePage.webMcpTools}），也<b>不是</b>
  * {@code pw-agent-analysis} 的 stdio MCP 桥。三条链路各自独立，不得互相替代。</p>
  *
- * <p><b>策略</b>：默认不自动绑定；调用方显式 attach。每个 Browser 只允许一个活动绑定，
- * 重复绑定直接失败而不是静默覆盖；{@link #unbind()} 幂等，解绑后清除状态。绑定状态以
- * {@link WeakHashMap} 按键，不阻止 Browser 回收，也不跨线程共享可变实例。</p>
+ * <p><b>策略</b>：配置开关默认关闭；开启后由 {@link BrowserMcpAttachLifecycle} 在 Browser 创建/关闭时
+ * 自动 attach/detach，也可由调用方显式 attach。每个 Browser 只允许一个活动绑定，重复绑定直接失败
+ * 而不是静默覆盖；{@link #unbind()} 幂等，解绑后清除状态。绑定状态以 {@link WeakHashMap} 按键，
+ * 不阻止 Browser 回收，也不跨线程共享可变实例。</p>
  */
 public final class BrowserMcpAttach {
 
@@ -27,6 +28,19 @@ public final class BrowserMcpAttach {
 
     private static final Map<Browser, BrowserMcpBinding> BINDINGS =
             Collections.synchronizedMap(new WeakHashMap<>());
+
+    /** 生命周期协作者使用的绑定通道；把静态门面转换为可注入依赖。 */
+    static final BrowserMcpBinder BINDER = new BrowserMcpBinder() {
+        @Override
+        public BrowserMcpBinding bind(Browser browser, String title, Browser.BindOptions options) {
+            return BrowserMcpAttach.bind(browser, title, options);
+        }
+
+        @Override
+        public void unbind(Browser browser) {
+            BrowserMcpAttach.unbind(browser);
+        }
+    };
 
     private BrowserMcpAttach() {
     }

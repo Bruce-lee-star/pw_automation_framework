@@ -125,6 +125,31 @@ public class PlaywrightConfigManager {
         return FrameworkConfigManager.getInt(WebFrameworkConfig.PLAYWRIGHT_BROWSER_TIMEOUT);
     }
 
+    /** 是否在 Browser 创建后自动暴露 MCP 端点（默认 false）。 */
+    public boolean isBrowserMcpAttachEnabled() {
+        return FrameworkConfigManager.getBoolean(WebFrameworkConfig.PLAYWRIGHT_BROWSER_MCP_ATTACH_ENABLED);
+    }
+
+    /** Browser MCP attach 显示名；空串表示由生命周期层生成线程唯一名称。 */
+    public String getBrowserMcpAttachTitle() {
+        return FrameworkConfigManager.getString(WebFrameworkConfig.PLAYWRIGHT_BROWSER_MCP_ATTACH_TITLE);
+    }
+
+    /** Browser MCP attach 监听 host；空串表示命名管道。 */
+    public String getBrowserMcpAttachHost() {
+        return FrameworkConfigManager.getString(WebFrameworkConfig.PLAYWRIGHT_BROWSER_MCP_ATTACH_HOST);
+    }
+
+    /** Browser MCP attach 监听端口配置文本；空串表示命名管道。 */
+    public String getBrowserMcpAttachPort() {
+        return FrameworkConfigManager.getString(WebFrameworkConfig.PLAYWRIGHT_BROWSER_MCP_ATTACH_PORT);
+    }
+
+    /** Browser MCP attach 工作目录；空串表示 Playwright 默认。 */
+    public String getBrowserMcpAttachWorkspaceDir() {
+        return FrameworkConfigManager.getString(WebFrameworkConfig.PLAYWRIGHT_BROWSER_MCP_ATTACH_WORKSPACE_DIR);
+    }
+
     /**
      * 获取下载保存超时（分钟）—— 复用既有键 {@code playwright.browser.download.timeout.minutes}（无新增配置键）。
      *

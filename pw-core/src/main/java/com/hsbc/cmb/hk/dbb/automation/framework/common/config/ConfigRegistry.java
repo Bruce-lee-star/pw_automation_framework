@@ -742,6 +742,31 @@ public enum ConfigRegistry {
         "false",
         "方案 A（2026-10-10）：Browser 为 worker 级重对象默认跨任务复用（对齐 Playwright 官方模型），浏览器进程挂到套件收尾统一回收；true 时并发执行器（ConcurrentContextExecutor）模式下每个并发任务收口后立即关闭本线程浏览器（headed 多线程及时回收窗口，牺牲启动成本）"
     ),
+    WEB_PLAYWRIGHT_BROWSER_MCP_ATTACH_ENABLED(
+        "playwright.browser.mcp.attach.enabled",
+        "false",
+        "是否在 Browser 创建成功后通过 Browser.bind() 暴露 MCP 端点；默认关闭以保持零额外控制面。失败只告警降级，不影响测试主流程"
+    ),
+    WEB_PLAYWRIGHT_BROWSER_MCP_ATTACH_TITLE(
+        "playwright.browser.mcp.attach.title",
+        "",
+        "Browser MCP attach 的显示名；留空时按线程与浏览器配置自动生成唯一名称，避免并行 worker 冲突"
+    ),
+    WEB_PLAYWRIGHT_BROWSER_MCP_ATTACH_HOST(
+        "playwright.browser.mcp.attach.host",
+        "",
+        "Browser MCP attach 的监听 host；留空表示使用本机命名管道（推荐），仅在确需远程访问时设置"
+    ),
+    WEB_PLAYWRIGHT_BROWSER_MCP_ATTACH_PORT(
+        "playwright.browser.mcp.attach.port",
+        "",
+        "Browser MCP attach 的监听端口；留空表示使用本机命名管道。并行执行时不建议固定端口，避免冲突"
+    ),
+    WEB_PLAYWRIGHT_BROWSER_MCP_ATTACH_WORKSPACE_DIR(
+        "playwright.browser.mcp.attach.workspaceDir",
+        "",
+        "Browser MCP attach 的工作目录；留空表示由 Playwright 使用默认工作目录"
+    ),
     WEB_PLAYWRIGHT_ELEMENT_WAIT_TIMEOUT(
         "playwright.element.wait.timeout",
         "15000",

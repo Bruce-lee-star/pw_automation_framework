@@ -1,5 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.browser;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.BrowserMcpAttachLifecycle;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.BrowserMcpAttachLifecycleImpl;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightRuntime;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.browser.BrowserStartup;
@@ -40,7 +42,15 @@ public final class BrowserStartupImpl implements BrowserStartup {
 
     private static final Logger logger = LoggerFactory.getLogger(PlaywrightManager.class);
 
+    /** Browser MCP attach 生命周期协作者（可测 seam，生产为无状态单例）。 */
+    private final BrowserMcpAttachLifecycle mcpAttachLifecycle;
+
     private BrowserStartupImpl() {
+        this(BrowserMcpAttachLifecycleImpl.INSTANCE);
+    }
+
+    BrowserStartupImpl(BrowserMcpAttachLifecycle mcpAttachLifecycle) {
+        this.mcpAttachLifecycle = Objects.requireNonNull(mcpAttachLifecycle, "mcpAttachLifecycle");
     }
 
     /**
@@ -225,6 +235,11 @@ public final class BrowserStartupImpl implements BrowserStartup {
                 Browser browser = setupBrowser(playwright, browserType, launchOptions);
                 PlaywrightRuntime.instance().browserCleanup.registerBrowserDisconnectGuard(browser);
                 PlaywrightRuntime.instance().state.putBrowser(PlaywrightRuntime.instance().browserRegistry.keyFor(configId), browser);
+                try {
+                    mcpAttachLifecycle.attachIfEnabled(browser, configId);
+                } catch (RuntimeException e) {
+                    logger.warn("[Browser MCP] attach lifecycle failed; browser continues: {}", e.getMessage());
+                }
                 recordBrowserForReport(browser, browserType);
 
                 long elapsed = FrameworkClock.currentTimeMillis() - initStart;
