@@ -2,13 +2,12 @@ package com.hsbc.cmb.hk.dbb.automation.framework.web.junit;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
+
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteAssertionVerdict;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.cucumber.PwReportPlugin;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.step.PwReportObjectFactory;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.event.FrameworkCucumberEventListener;
 import io.cucumber.junit.Cucumber;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.junit.runner.Description;
 import org.junit.runner.Result;
 import org.junit.runner.Runner;
@@ -19,6 +18,8 @@ import org.junit.runner.notification.Failure;
 import org.junit.runner.notification.RunListener;
 import org.junit.runner.notification.RunNotifier;
 import org.junit.runners.model.InitializationError;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Arrays;

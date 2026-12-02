@@ -1,5 +1,9 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.sink;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.LocatorHealthEntry;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.LocatorHealthReportData;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.LocatorHealthReportRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.LocatorHealthViolation;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseFinishedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.RunFinishedEvent;

@@ -12,6 +12,9 @@ import java.util.ServiceLoader;
  * 默认 no-op 桥（接口默认方法已全为 no-op），调用方无需判空、无需感知"是否装配了报告模块"。
  *
  * <p>解析结果惰性缓存（首个 {@link #get()} 调用时定格），避免每次调用都走 ServiceLoader 扫描。
+ * {@code resolve()} 的 {@code catch (Throwable)} 必须覆盖 {@link java.util.ServiceConfigurationError}：
+ * 它是 {@link Error} 子类而非 {@link LinkageError}，普通 {@code catch (Exception)} 抓不住，
+ * 会让本类 {@code <clinit>} 永久失败、真实原因被后续 {@link NoClassDefFoundError} 掩盖。
  */
 public final class ReportingBridgeRegistry {
 

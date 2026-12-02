@@ -96,12 +96,12 @@
 
 <!-- ===================== hero ===================== -->
 <header class="hero">
-  <p class="kicker">PW_Automation_Framework · DEV-V5 · 架构设计文档</p>
+  <p class="kicker">PW_Automation_Framework · DEV-V6 · 架构设计文档</p>
   <h1>pw Agent Driver —— 浏览器指挥与 Step 代码生成</h1>
   <p>把「业务流意图 → 浏览器执行 → 元素定位 → Step 业务代码」串成一条可治理的流水线。参照 Microsoft Playwright MCP 的快照/ref 驱动机制，但不将其当作安全边界。本稿当前为<b>方向有条件通过、实现方案待细化</b>：先交付受限 DSL 的确定性垂直切片，再评审并引入 AI 能力。</p>
   <div class="meta">
-    <span>版本：<b>v1.7（新增 §3.1 全系统技术架构；v1.5–v1.6 覆盖 LLM 资产生产流程与治理）</b></span>
-    <span>日期：<b>2026-11-02</b></span>
+    <span>版本：<b>v3.21（2026-11-05 P1 · IDE 助手形态补命令行入口：新增 <code>SkeletonCli</code>（<code>agent.intent.cli</code>）—— <code>prompt &lt;骨架.json&gt; [--out &lt;提示词.md&gt;] [--keep-values]</code> 生成可粘贴提示词（默认值占位化）；<code>check &lt;骨架.json&gt; &lt;建议文件|-&gt; --origin &lt;已批准来源[,更多]&gt;</code> 校验助手回文（可含围栏/说明文字，<code>-</code> 读标准输入）并输出门禁+等价结论；<b>退出码语义化</b> <code>0=可采信 / 1=被拒或不等价 / 2=用法·IO·解析失败</code>，便于 CI 与脚本串联；<b>只做参数解析与 IO，策略零重复</b>（提示词组装/解析/门禁/对账全部复用 <code>SkeletonPromptBundle</code>、<code>RecordedSkeleton.parse</code>、<code>SuggestionIntake</code>，避免 CLI 与库两条路径漂移）；<code>run(args,in,out,err)</code> 可测入口 + <code>main</code> 薄壳，文件读写统一 UTF-8、控制台沿用调用方 <code>PrintStream</code> 以适配 Windows 控制台编码。测试 <code>SkeletonCliTest</code> 10 例（脱敏写入 / stdout 输出 / --keep-values / 等价 0 / 不一致 1 / stdin / 缺 --origin 2 / 未知子命令 2 / 文件缺失 2 / --help 0），并已用真实 <code>java -cp</code> 跑通「prompt 落盘 → check 等价 exit=0 → 未批准来源 exit=2」；全量跨模块回归 1959 例 0 失败 0 错误（4 例环境跳过））；v3.20（2026-11-05 P1 · 按「IDE 助手（Copilot）当翻译器」的真实使用形态收口：框架<b>不调用 LLM</b>、不持有凭据、无供应商配置，职责拆成「交出去」与「收回来」两半 —— ① <code>SkeletonPromptBundle</code>：把骨架 + 允许动作表（由 <code>IntentActionSchema</code> 授权集合与 <code>ActionParamSchema</code> 生成）+ 硬约束 + 输出契约组装成可直接粘贴的提示词，<b>默认值占位化</b>（<code>FILL.value</code>/<code>SELECT.option</code> → <code>${value}</code>/<code>${option}</code>，R1/R7：模型只需知道"这里有个值"）且确定性可 diff；② <code>SuggestionIntake</code>：把模型回文当不可信输入——容忍代码围栏/前后说明文字（截取首个 <code>{</code> 到最后一个 <code>}</code>），交 <code>StepPlan.parse</code> fail-closed → <code>IntentPlanValidator</code> 三合一门禁 → <code>PlanEquivalence</code> 结构化对账，给出 <code>accepted/equivalent/ok</code> 与不含参数值的诊断；③ <b>补上 §4.3 最后一处缺口</b>：<code>StepPlan.parse</code> 现按 <code>ActionType</code> 校验参数键（未知键拒绝、必填键缺失/空白拒绝、可选键可省），schema 由新抽出的通道侧 <code>ActionParamSchema</code> 承载，<code>IntentActionSchema</code> 改为委托（授权白名单仍在意图层），彻底消除「参数 schema 两份维护」；④ <b>判定 N/A</b>：LLM 网络适配层与自然语言意图源在 IDE 助手场景下不再需要（框架侧零 LLM 调用即已满足治理门槛），P1 在该形态下收口。测试：<code>StepPlanTest</code> 14→18、<code>SkeletonPromptBundleTest</code> 4、<code>SuggestionIntakeTest</code> 6；全量跨模块回归 1949 例 0 失败 0 错误（4 例环境跳过））；v3.19（2026-11-05 P1 · 录制骨架 JSON 落盘落地：<code>RecordedSkeleton.toJson()</code> —— 与 <code>parse</code> 严格对称的序列化出口，只输出根白名单 <code>schemaVersion</code>/<code>origin</code>/<code>pageRef</code>/<code>steps</code> 与 step 白名单 <code>action</code>/<code>target</code>/<code>params</code>（不泄漏任何内部注解/诊断字段）；<b>确定性</b>：字段顺序固定 + <code>params</code> 按键排序 + <code>target=null</code> 时不输出该字段，同一骨架恒产出逐字节一致的字符串（可入 git、可 diff）；<b>fail-closed</b>：空白 action、超 <code>MAX_FIELD_LENGTH</code> 的 target/参数键值一律拒绝（<code>INVALID_INPUT</code>），杜绝「产出自己都读不回来的 JSON」；打通「录制 → 骨架 → 落盘 → 重读」最小闭环。<code>RecordedSkeletonTest</code> 新增 6 例（round-trip / 确定性与参数排序 / 省略 null target / 拒绝空白 action / 拒绝超长参数 / 字段白名单），<code>RecordedSkeletonConverterTest</code> 新增 1 例跨模块 round-trip（15 → 16）；全量跨模块回归 1935 例 0 失败 0 错误（4 例环境跳过））；v3.18（2026-11-05 P1 · pw-codegen 录制产物 → 结构化骨架转换器落地：新增 <code>RecordedSkeletonConverter</code>（pw-codegen <code>web.page.codegen.recorder</code>）—— 把 <code>CodegenRecorder.Action</code>（click/fill/check + 输入值 + 全局序号）与 <code>CodegenEntry</code>（元素事实：role/name/nlsKey/css）合成为 pw-core 的 <code>RecordedSkeleton</code>；动作原语取 <code>Command.ActionType</code> 枚举名、click 落在 checkbox/radio 上沿用 <code>CodegenFieldPlanner.verbFor</code> 记为 CHECK（与生成代码同口径）、参数/授权统一过 <code>IntentActionSchema</code>；定位符固定梯队 ROLE+nameKey → ROLE+name → CSS（不把 codegen 的 List 分组 index 当 nth）；输入值先过 <code>SensitiveDataSanitizer.sanitizeFreeText</code>（R1/R7）；未拾取元素/未知动作类型/fill 空值/超上界一律 fail-closed 抛 <code>IntentTranslationException</code> 不静默丢步；<code>originFromUrl</code> 归一化复用 pw-core 新增的 <code>RecordedSkeleton.normalizeOrigin</code>（origin 合法性单一事实来源，避免跨模块复制正则漂移）；<code>RecordedSkeletonConverterTest</code> 15 例（含 1 例跨模块闭环：转换产物直接经 <code>RuleBasedIntentTranslator</code> 产出计划并过 <code>IntentPlanValidator</code>）；全量跨模块回归 1928 例 0 失败 0 错误（4 例环境跳过））；v3.17（2026-11-05 P1 · 意图翻译 SPI + 确定性规则引擎落地：pw-core 新增 <code>framework.agent.intent</code> —— <code>IntentTranslator</code> SPI（入参/出参均为纯数据，零浏览器句柄，刻意不做 ServiceLoader 自动发现，防未审查实现静默启用）+ <code>RecordedSkeleton</code>/<code>RecordedStep</code>（录制骨架结构化最小化上下文：schemaVersion 校验、步数/字段上界、规范化）+ <code>RuleBasedIntentTranslator</code>（零 LLM/零网络/零凭据，八道 fail-closed 门禁 → StepPlan，含 NAVIGATE 目标必须等于 pageRef 的逃逸防御）+ <code>IntentActionSchema</code>（按 ActionType 参数 schema + 动作授权白名单，禁外部输入凭空注入 <code>SWITCH_TO_POPUP</code>）+ <code>IntentPlanValidator</code>（schema / ParamScope 策略 / 可执行性三合一统一门禁，独立于任何 translator 使 R6「AI 只产不可信建议」成立）+ <code>PlanEquivalence</code>（结构化等价性对账：以 <code>planDigest</code> 为主判据 + 逐分量差异，不以自然语言输出为真值）；pw-core 新增 6 个测试类共 55 例（<code>RecordedSkeletonTest</code> 13 / <code>RuleBasedIntentTranslatorTest</code> 14 / <code>IntentActionSchemaTest</code> 9 / <code>IntentPlanValidatorTest</code> 8 / <code>PlanEquivalenceTest</code> 6 / <code>IntentTranslatorContractTest</code> 5，后者用反射锁定「SPI 与默认实现签名无浏览器/通道/Playwright 类型」）；全量跨模块回归 1913 例 0 失败 0 错误（4 例环境跳过））；v3.16（2026-11-05 P1.5 · LLM 网关协议层落地：pw-core 新增 <code>framework.agent.llm</code>（LlmRequest/LlmResponse 稳定请求响应协议 + LlmGateway SPI + LlmGatewayException/LlmUnavailableException 降级信号 + LlmGateways 经 ServiceLoader 可选发现、无实现 fail-open 返回 null）；pw-agent-analysis 新增 StubLlmGateway + LlmGatewayContractTest 锁定「发现 / 可用性降级 / 供应商异常 fail-open」；pw-core LlmProtocolTest 9 例（参数校验 + 异常层级 + 无实现时降级）。全量 pw-core 191 例 + pw-agent-analysis 28 例 0 失败。刻意不实现网络客户端/供应商配置/secret 注入——按 §10.4 属可选适配层、且 §4.6/§9 要求供应商、数据驻留、留存条款与凭据管理审查通过后再启用；协议层零 LLM 依赖、零网络、零凭据，回归期不受影响）；v3.15（2026-11-05 R3 修订 + R9 AgentTrace + R1/R7 canary：R3 改为默认 WARN（不硬阻断，企业出站由网络层兜底），仅 strict 模式才 abort 非沙箱主机，避免误伤登录 SSO/IdP 跨主机跳转（新增 RedirectValidationPolicy.RedirectGuardMode）；pw-reports 落地 R9 AgentTrace（AgentTrace/AgentTraceStore/AgentTraceWriter：最小元数据、不保存原始 secret、不可重执行，8+5+4 例 + 跨出口 canary（8 例）全绿）；R1/R7 新增 CrossExitCanaryTest 逐通道验证 ScrubGate 脱敏（页面/URL/异常/网络 header/网络 body/AgentTrace 链路））；v3.14（2026-11-05 R3 每跳重定向策略落地：新增 RedirectValidationPolicy 纯策略 isSandboxUrl + firstEscapeHop，fail-closed 与靶场 allow-list 同源；RouteTestBedHarness.acquire 注册 page.route("**") 拦截上下文每个请求 —— 覆盖服务端重定向目标、子资源、iframe、弹窗、下载，命中非沙箱主机一律 abort；RedirectValidationPolicyTest 11 例 + 靶场护栏 6 例全绿；v3.15 修订为默认 WARN（不硬阻断），仅 strict 模式 abort，避免误伤登录 SSO/IdP 跨主机跳转）；v3.13（2026-11-05 P0 第 4 项 Frame 生命周期 · popup 捕获与切换：Command 新增 SWITCH_TO_POPUP 原语 + PlaywrightChannel 注册 onPopup 捕获 window.open 新页面并切换驱动目标，真实浏览器 PlaywrightChannelPopupTest 端到端验证；iframe 句柄失效由 Locator 惰性解析天然耐住、iframe 穿透由 CSS &gt;&gt; 已支持；全量回归 508 例 0 失败）；v3.12（2026-11-05 P0 第 4 项并发所有权地基：PlaywrightChannel.execute 经新增 SessionOwnership 契约独占串行执行同一 page 会话，防止多 StepDriver/多线程交错驱动导致 Playwright 并发异常；ReentrantLock 默认实现可重入、可注入、可测；SessionOwnershipTest 2 例确定性验证串行化与可重入性；全量回归 507 例 0 失败）；v3.11（2026-11-05 P0 第 3 项剩余 · defaultTimeout 运行期施加：PlaywrightChannel 把 ActionTypePolicy.defaultTimeout 注入每个 Playwright 调用（Navigate/Click/Fill/Select/Check/Uncheck/Wait/AssertVisible 带策略超时；ASSERT_TEXT 无异步等待），注入式 TimeoutResolver 支持测试；PlaywrightChannelTimeoutTest 2 例真实浏览器验证 300ms 生效而非默认 30s）；v3.10（2026-11-04 P0 第 3 刀 · 逐动作策略元数据与幂等重试：ActionTypePolicy 单一事实来源固化 9 动作的 sideEffecting/idempotent/defaultTimeout/maxRetries，ParamScopePolicy 去硬编码委托；StepDriver 对幂等动作应用 maxRetries 有限重试（写操作不重试，防 trace 重放二次提交），18 例策略测试 + 全量回归 505 例 0 失败）；v3.9（2026-11-04 P0 第 7 刀 · 隔离靶场 DSL 验收闭环：AgentDriverDslAcceptanceTest 8 例 + DslAcceptanceRunner（失败即停止 / 非幂等不重试 / 诊断脱敏 / 部分观测中止），§10.3 验收命令由悬空模板转为真实可执行，与 v3.8 有界协议联动；全量跨模块回归 503 例 0 失败）；v3.8（2026-11-04 P0 第 2 刀 · SnapshotTree 有界协议落地：SnapshotBounds 四道上界 + SnapshotEnvelope 协议头/版本绑定/三态 + AriaSnapshotParser 有界解析 + PlaywrightChannel UNSUPPORTED 收口 + SnapshotVerifier fail-closed，18 例测试全量回归 495 例 0 失败）；v3.7（2026-11-04 全篇完成度清点：以代码为准逐节核实 §1–§10，新增 §11 基线表；修正 §9 清单滞后/自相矛盾、§10.3 悬空验收命令、页眉页脚与 build.yml 元数据不一致）；v3.6（运行期治理 · RouteTestBed 隔离收口：靶场目标主机 fail-closed 沙箱护栏——file:// 与 loopback 隐式允许、pw.agent.testbed.allowedHosts 显式 allow-list（默认拒绝）；PlaywrightChannel 构造器收窄为包内 + pw-web-ui ArchUnit 结构护栏，把"分析/重放只在靶场"从约定升级为结构保证（R4/R8 运行期落点）；v3.5（P4 第五刀 · R9 审计不可重执行：在审计报告边界追加「只读投影、不可作为可重执行回放脚本」声明 + 可证伪契约测试，闭环 R9 门禁矩阵「审计记录≠可重执行脚本」在候选库侧的落点；v3.4（P4 第四刀 · 审计读取侧鉴权：读取者角色→最高可导出级别 fail-closed 授权，落在候选库审计导出边界——新增 AuditReaderRole / AuditAccessDecision / AuditAccessPolicy；CLI audit 默认按角色上限导出、越权含匿名请求 FULL 以 EXIT_FORBIDDEN 拒绝；v3.3（P4 第三刀 · R1-R9 分层测试 + 结构护栏：locator.candidate 治理闭包新增 ArchUnit 结构护栏——① R4/R6 隔离：候选闭包零直接依赖 web.ui/playwright/agent.analysis/agent.llm（依赖倒置，取证仅收 EvidenceProbe 接口）；② R7 数据最小化：除显式 IO 边界类（CandidateCli/CandidateLibrary/LibraryLock/CandidateEvidenceJson/CandidateIntake/CandidateAuditReport 及其嵌套类）外，纯治理逻辑禁止直接依赖 java.io/java.nio.file/java.nio.channels；③ 审批入口无旁路：CandidateLibrary 不暴露 force*/bypass*/setState/direct* 公共方法；ArchUnit 仅查结构约束，行为正确性由既有单元/集成/安全测试覆盖）；v3.2（P4 第二刀 · 审计导出脱敏 + 保留/删除策略：审计报告按 FULL/INTERNAL/SANITIZED 三级脱敏投影——审批人 SHA-256 前 8 位确定性假名、origin 仅留 host、证据路径收敛为文件名、note/引用隐去、事件链自由文本丢弃（SANITIZED 可对外共享）；保留/删除策略 fail-closed——按状态设窗口（PROPOSED≤30d / VALIDATED≤180d / REJECTED≤90d / RETIRED≤180d，APPROVED=授权过期后再宽限 365d），CLI <code>retention</code> 默认干跑、<code>--apply</code> 才原子落盘，id 不回退）；v3.1（P4 首刀 · 按业务后果授权：审批从"记一个名字"升级为可核对的授权凭据——<code>RiskTier</code> 四级（LOW 可自审 ≤180 天 / MEDIUM·HIGH 须职责分离 ≤90·≤30 天 / CRITICAL 两人且职责分离 ≤7 天，<b>不提供默认档</b>）、<code>ApprovalPolicy</code> 八条规则全跑不短路（含占位身份识别、同一人写两遍不算两人、提出者未登记即拒绝职责分离）、<code>ApprovalGrant</code> 绑定计划摘要（SHA-256 前 16 位，不含证据）+ origin + 应用版本 + 到期时间；<code>approve(id, approver, appVersion)</code> 旧签名<b>直接删除</b>（保留即旁路），CLI 的 <code>--risk</code>/<code>--origin</code> 改为必填，<code>locator</code> 回注改三参并校验未过期/环境/版本/摘要一致，过期不自动续期、旧库无凭据记录一律不可回注；审计报告增「授权绑定与到期」节与临期提示）；v3.0（P3 取证自动化：证据由探针在真实页面产生，不再手工填 <code>--matches/--visible</code>——<code>LocatorResolver</code> 收口唯一翻译（命令通道与探针共用）、<code>EvidenceProbe</code>/<code>PlaywrightEvidenceProbe</code> 只观测不判断（多元素不 first() 凑结果）、<code>CandidateEvidenceCollector</code> 真比可访问名（模板走正则、实体与空白归一化）、<code>CandidateIntake</code> 一把跑完"提出→取证→验证→落盘"且观测失败不消耗候选（保持 PROPOSED 可重跑）；顺带修字面名含 <code>{{var}}</code> 时的匹配漏洞；v2.9（P3 补成可操作闭环：<code>CandidateCli</code> 成为唯一写入口——propose / validate / approve / reject / retire / locator / list / show / audit 九条命令，提出→验证→审批→回注可用独立进程跑通；退出码 0/1/2/3/4/5 即 CI 契约，<code>locator</code> 的 stdout 仅一行 canonical、诊断走 stderr；写操作持文件锁，拿不到锁直接失败而不排队强写（避免静默覆盖别人的审批）；<code>validate</code> 无证据判用法错误且不落盘，避免手误把候选打成 REJECTED 终态；<code>CandidateEvidenceJson</code> 用包装类型承载缺省值（缺字段=未观测，而非命中 0）；<code>CandidateAuditReport</code> 导出 Markdown 审计链；reject/retire 记录真实操作者，事件链不再出现 manual）；v2.8（P3 定位器治理首刀：CandidateValidator 五条确定性规则（目标语义/唯一性/可见/可操作/业务断言）+ 证据 fail-closed；CandidateLibrary 版本化候选库（PROPOSED→VALIDATED→APPROVED→RETIRED，审批者+应用版本+事件链，JSON 原子落盘）；productionLocator/approvedLocator 只认 APPROVED 且版本一致，0 条或多条一律返回空、无次优回退——"验证通过 ≠ 生产可用"由代码强制而非文档口号）；v2.7（P2 需求→代码绑定补齐流水线入口：BindingCodegenPipeline + BindingPlanJson（计划以 JSON 提交进仓、可往返序列化、评审 diff），落盘统一走 CodegenFileWriter 生成标记守卫——目标首行无 GENERATED 标记即视为手写、拒绝覆盖且两份产物一个都不写（先全查后全写）；编译/冒烟明确交由目标仓 CI，不在 pw-codegen 内伪造结论）；v2.6（§4.5 厘清"录制产出"与"需求驱动产出"边界：录制（pw-codegen 手动录取）只产 Page Object + Steps(@Step) + Assert，Feature 由业务需求生成、Glue 由需求→代码绑定生成；并落地 P2 绑定生成器 FeatureGlueGenerator（pw-codegen codegen.binding）：FeatureGluePlan → .feature + 极薄 Cucumber Glue（注解保留 {string}/{int} 表达式、方法体仅 steps.xxx(...)，占位符/类型/字面值三重校验 + import 最小化），16 个契约测试覆盖）；v2.5（§4.5 稳定代码生成由"三层产物（Feature/Glue/PO）"升级为"四层产物（Feature/Glue/Steps/PO）"：新增 Steps 业务流层，与 test-automation 现有 tests/glue · tests/steps · tests/pages 分层一致——Glue 极薄仅委托 Steps，Steps 承载可复用业务流且无定位器，Page Object 仅定位器+原子交互；data-i18n 优先采集 + observation 契约迁 pw-core：PlaywrightPageObservationProvider 基于 DOM 遍历优先读取元素 data-i18n 作为跨语言稳定 NLS key（比可访问名反查更精确，消除同文案多 key 歧义），回退文案反查保持兼容；observation SPI 包由 pw-agent-analysis 迁至 pw-core（与 channel/nls/asset 同级，零浏览器零 LLM）；v2.3 剩余项落地：新增 JsonFileAssetRepository（资产本体 JSON + _index.json 元数据索引，原子写+重启重建），分析流水线经 AssetRepository 接口无缝接入；v2.2 新增 §4.7 多语言（NLS）与跨语言资产稳定性：nls json 与 codegen 同一约定，资产只存 key、运行期按当前语言解析；落地 pw-core agent/nls（NlsText / NlsCatalog / JsonNlsCatalog）+ LocatorSpec.nameKey + 验证器/通道本地化，同一份资产 en/zh 均 PASS；v2.1 落地可选分析模块 pw-agent-analysis 与 pw-core 资产层状态机；v2.0 定位策略重构为 Role-First；v1.9 落地 pw-web-ui 浏览器绑定；v1.5–v1.8 覆盖技术架构、Agent 包骨架与 LLM 资产生产流程）</b></span>
+    <span>日期：<b>2026-11-04</b></span>
     <span>基线：<b>v2.23.5 (f9c8df90)</b></span>
     <span>参照源码：<b>D:\IdeaProject\playwright-mcp-0.0.83（@playwright/mcp 0.0.83）</b></span>
   </div>
@@ -118,6 +118,7 @@
   <a href="#s8">8 风险</a>
   <a href="#s9">9 任务清单</a>
   <a href="#s10">10 项目适配</a>
+  <a href="#s11">11 完成度基线</a>
 </nav>
 
 <!-- ===================== 1 原则 ===================== -->
@@ -184,7 +185,7 @@
       <div class="arrow">→</div>
       <div class="box" style="background:var(--accent-soft);border:1px solid #b9dedc;">
         <span class="tag new">新增</span><h4>④ 生成层 CodeGen</h4>
-        <p>StepPlan + 已验证定位器 → 三层产物：Feature / Glue step / Page Object+方法</p>
+        <p>StepPlan + 已验证定位器 → 四层产物：Feature / Glue / Steps / Page Object+方法</p>
         <p>模板化生成 + 编译 + 冒烟执行双验证；产物内嵌 trace 注释</p>
       </div>
       <div class="arrow">→</div>
@@ -218,7 +219,7 @@
     <div class="flow-note">复用面说明：优先评估现有导航、会话、拦截和监控能力；完成 API、生命周期与隔离核验后再复用。预计新增原语通道、快照协议、意图翻译、候选验证和代码生成层。</div>
   </div>
 
-  <div class="note ok"><b>运行时分离（P3 目标形态）：</b>设计期（可选 LLM：意图翻译 + 候选提出）与回归期（<b>纯 JVM 运行</b>：已评审的 StepPlan 固化为 Feature/Glue/PO 代码，直接跑 <code>mvn test</code>）分离。若引入 LLM，供应商、数据驻留、留存条款和凭据管理须经审查；仅将非敏感配置接入 ConfigReader，模型不可用不得影响既有回归链路。</div>
+  <div class="note ok"><b>运行时分离（P3 目标形态）：</b>设计期（可选 LLM：意图翻译 + 候选提出）与回归期（<b>纯 JVM 运行</b>：已评审的 StepPlan 固化为 Feature/Glue/Steps/PO 代码，直接跑 <code>mvn test</code>）分离。若引入 LLM，供应商、数据驻留、留存条款和凭据管理须经审查；仅将非敏感配置接入 ConfigReader，模型不可用不得影响既有回归链路。</div>
 
   <h3 id="s31">3.1 技术架构分解（可落地蓝图）</h3>
   <p>§3 给出五层流水线的高层视图；本节落到<b>模块边界、组件职责、SPI 契约、数据流、存储与集成</b>，作为实现的直接依据。设计原则：新增逻辑集中在 <code>pw-core</code>（协议 / 领域 / 资产 / 编排）与 <code>pw-web-ui</code>（浏览器协议 / 观测）；LLM 与需求源通过 SPI 可选接入，<b>不污染核心与运行时</b>（R6）。</p>
@@ -231,7 +232,8 @@
     <tr><td><b>协议/领域层</b></td><td>契约与 schema：原语集、StepPlan、SnapshotTree、资产 schema、需求上下文</td><td>pw-core</td><td>新增 BrowserCommandChannel 契约、Asset schema、RequirementContext；复用现有 StepPlan / 配置层序</td></tr>
     <tr><td><b>执行/引擎层</b></td><td>浏览器驱动与基础设施：原语实现、拦截、会话、并发闸门、监控</td><td>pw-web-ui</td><td>新增原语实现；复用 Route（拦截/收敛）、SessionStore、ConcurrencyGate、MonitorSink、BrowserStartupImpl</td></tr>
     <tr><td><b>资产层</b></td><td>测试资产存储、状态机、版本化、需求映射索引、度量</td><td>pw-core</td><td>新增 AssetRepository、AssetStateMachine、AssetIndex；复用 Report trace 落点</td></tr>
-    <tr><td><b>分析/智能层（可选）</b></td><td>LLM 页面理解、需求解析、候选验证；SPI 接入，不进运行时</td><td>pw-core（契约）/ 可选适配包</td><td>SPI：RequirementSource、PageUnderstandingEngine、AssetValidator；实现独立打包、依赖可排除</td></tr>
+    <tr><td><b>多语言（NLS）</b></td><td>文案与资产解耦：可见文本→key 反查（分析期）、key→当轮语言文案（执行期），与 codegen 共用同一份 nls json</td><td>pw-core（<code>agent/nls</code>）</td><td>已落地 NlsText / NlsCatalog / JsonNlsCatalog；LocatorSpec.nameKey、PlaywrightChannel、LinkageGraphVerifier、RuleBasedUnderstandingEngine 均可注入（§4.7）</td></tr>
+    <tr><td><b>分析/智能层（可选）</b></td><td>LLM 页面理解、需求解析、候选验证；SPI 接入，不进运行时</td><td><b>pw-agent-analysis（契约+确定性参考实现）</b> / 可选 LLM 适配包</td><td>SPI：RequirementSource、PageObservationProvider、PageUnderstandingEngine、AssetValidator；无 LLM 的 RuleBasedUnderstandingEngine / DeterministicAssetValidator / AssetPipelineOrchestrator 已落地；LLM/Playwright 适配器独立打包、依赖可排除</td></tr>
     <tr><td><b>横切·安全合规</b></td><td>策略网关（R1–R9）、脱敏、执行权约束、审计</td><td>pw-core + pw-web-ui</td><td>复用 ConfigReader、Report 审计；新增策略网关与脱敏过滤器</td></tr>
     <tr><td><b>横切·可观测配置</b></td><td>trace/metrics、配置层序、日志（UTF-8）</td><td>pw-core</td><td>复用 ErrorClassifier、Report、ConfigReader/ConfigRegistry；日志统一 UTF-8（见框架评审）</td></tr>
   </table>
@@ -243,7 +245,7 @@
       <div class="arrow">→</div>
       <div class="box" style="background:var(--accent-soft);border:1px solid #b9dedc;"><span class="tag new">路径 B 资产生产（分析期）</span><h4>需求 + 脱敏观测</h4><p>→ RequirementSource + PageObservationProvider → PageUnderstandingEngine（SPI, LLM）→ AssetDraft → AssetValidator → 人工审批 → AssetRepository(active)</p><p>不进运行时</p></div>
       <div class="arrow">→</div>
-      <div class="box" style="background:#eef5fc;border:1px solid #c8dcf2;"><span class="tag asset">路径 C 资产消费</span><h4>active 资产</h4><p>→ CodeGen 三层产物（Feature/Glue/PO）→ mvn test 回归</p><p>与手写代码同管线</p></div>
+      <div class="box" style="background:#eef5fc;border:1px solid #c8dcf2;"><span class="tag asset">路径 C 资产消费</span><h4>active 资产</h4><p>→ CodeGen 四层产物（Feature/Glue/Steps/PO）→ mvn test 回归</p><p>与手写代码同管线</p></div>
     </div>
   </div>
   <p>三条路径解耦：A 与 C 是回归期纯 JVM 主链路（稳定、可度量）；B 是分析期可选链路（产资产、不直接执行）。B 的产物仅在经审批落库（<code>active</code>）后才被 C 消费，<b>AI 永不进入 A/C 的运行时</b>（R6）。</p>
@@ -259,7 +261,35 @@
       <div class="box" style="background:#eef5fc;border:1px solid #c8dcf2;"><span class="tag asset">VerificationReport</span><h4>pass / fail / flaky</h4><p>回写 AssetRepository：置信度 / 稳定性（N 次命中率）→ 驱动 §4.6 量化度量</p></div>
     </div>
   </div>
-  <p>验证失败 → 资产回 <code>pending_review</code> 或标 <code>incomplete</code>，转人工；验证 flaky（跨多次不稳定）→ 自动降为需重验。验证复用 RouteTestBed 隔离靶场（R4/R8）、BrowserCommandChannel 执行底座、SnapshotTree 感知，<b>不产生 LLM 调用</b>。</p>
+  <p>验证失败 → 资产回 <code>pending_review</code> 或标 <code>incomplete</code>，转人工；验证 flaky（跨多次不稳定）→ 自动降为需重验。验证复用 RouteTestBed 隔离靶场（R4/R8）、BrowserCommandChannel 执行底座、SnapshotTree 感知，<b>不产生 LLM 调用</b>。<b>AssetVerifier 的最小可用实现 <code>LinkageGraphVerifier</code> 已落地于 pw-core（见 §3.1.3.1）</b>，其编排即本节描述的"采集→执行→断言→稳定性统计"闭环。</p>
+
+  <div class="note info"><b>统一执行入口（T10 / I-10 落地，v3.23 增量）</b>：此前 <code>StepPlanRunner.run</code> 与 <code>execute</code> 各写一份「acquire → 引擎 → release」编排，<code>AssetStepPlanExecutor</code> 又自行 <code>new StepPlanRunner(...)</code>，形成可漂移的多条执行路径。现新增 <code>framework.web.agent.AgentDriver</code>（pw-web-ui）作为<b>唯一生产门面</b>：<code>StepPlan</code> / <code>VerifiableStepPlan</code> / <code>STEP_PLAN</code> 资产三类入口只做参数归一化，全部落到唯一 <code>withChannel</code> 模板（T5 运行时作用域 + T9 计时/并发观测 + acquire/引擎/release）。<code>StepPlanRunner</code> 的 3 构造器与 7 个公开方法保留为兼容薄委托（API 零回归）；<code>AssetStepPlanExecutor</code> 改为注入 <code>AgentDriver.PlanExecution</code> 函数接口、不再自建执行器，但 T8 审批前置、<code>pageRef</code> 优先、<code>repeat</code> 每轮一作用域与报告回写逐字保真；<code>AssetVerificationWiring.verify()</code> 与 <code>executor()</code> 共用同一门面，<code>fromConfig()</code> 收敛为单一组合根。<code>AgentDriverFacadeArchTest</code> 以 4 条 ArchUnit 固化「仅门面可驱动 <code>StepDriver</code>/<code>StepVerifier</code>」。<b>边界</b>：pw-core <code>LinkageGraphVerifier</code> 与 web 侧资产执行器在 repeat/报告组装上仍有跨域相似逻辑，但前者无审批、无回写、一次 acquire 全程复用通道，且 core 不得反向依赖 web，本轮不强行收敛；<code>AgentDriverDslAcceptanceTest</code> 是 §10.3 的 DSL 红线验收测试，与门面无关，勿因命名混淆。</div>
+
+  <div class="note info"><b>联动断言最小构成块（2026-11-03 落地，pw-core <code>agent.channel</code>）</b>：在 <code>LinkageGraphVerifier</code> 的「状态变化（APPEAR/DISAPPEAR/ENABLE/…）」语义之外，新增<b>绝对态字段级</b>断言块 <code>SnapshotVerifier</code> + <code>SnapshotExpectation</code> + <code>SnapshotVerificationResult</code>——纯确定性、浏览器无关、无需 IsolationHarness，给定执行后 <code>Snapshot</code> 与一组期望（ref 定位 + 可选 role/name/visible/enabled/text 精确相等 / text 正则），产出结构化校验结果（逐条 <code>AssertionFailure</code>）。二者互补：前者验「变化」、本块验「此刻绝对态」。本块是验证驱动的构成块，未来可由 <code>LinkageGraphVerifier</code> 复用做字段级断言，<b>不展开完整引擎</b>。9 例单测全绿（<code>SnapshotVerifierTest</code>）。</div>
+
+  <div class="note info"><b>授权执行 + 联动断言最小闭环（2026-11-03 落地，pw-core <code>agent.channel</code>）</b>：在 <code>StepDriver</code>（参数范围门禁闭环）与 <code>SnapshotVerifier</code>（绝对态字段断言）之上新增组合器 <code>StepVerifier.verify(plan, channel, expectationsPerStep)</code>——先经 <code>StepDriver</code> 拿到每步 <code>CommandResult</code>（门禁越界 fail-fast 直接传播、不进入断言），再对每步结果快照跑 <code>SnapshotVerifier</code>；无快照结果（命令失败）视为该步验证失败。验证期望以<b>伴随列表</b>传入，与执行规格 <code>StepPlan</code> 分离，<b>零契约 / schema 改动</b>。聚合结果 <code>StepVerificationResult</code>（整体 pass + 逐步 + 跨步计数 + 失败明细）。集成测试 <code>StepVerifierTest</code>(6) 用内存 fake 通道端到端跑通。</div>
+
+  <div class="note info"><b>变化态驱动复用绝对态断言（2026-11-03 落地）</b>：<code>LinkageGraphVerifier</code> 原内部的 <code>assertChange</code>/<code>textMatches</code> 精确比较分支已去除，改为把每条 <code>ExpectedChange</code>（变化语义：APPEAR/DISAPPEAR/ENABLE/DISABLE/REQUIRED/TEXT_CHANGED）翻译成 <code>SnapshotExpectation</code>（绝对态语义），定位到元素后交由 <code>SnapshotVerifier</code> 统一做字段级断言——单一事实来源，不再两处维护字段比较逻辑。元素三级回退定位（含 NLS 模板正则扫描）仍保留（<code>SnapshotVerifier</code> 只做按 ref 的精确字段断言、不感知 NLS 模板）。行为语义等价，新增 <code>LinkageGraphVerifierChangeKindsTest</code>(9) 覆盖各变化态分支。</div>
+
+  <div class="note info"><b>闭环接入真实 PlaywrightChannel（2026-11-03 落地，pw-web-ui <code>web.agent</code>）</b>：新增编排门面 <code>StepPlanRunner</code>，把 pw-core 的「授权执行 + 执行后联动断言」闭环经 <code>RouteTestBedHarness</code> 接到真实 <code>PlaywrightChannel</code>——参数范围门禁在通道边界默认方法（<code>BrowserCommandChannel.execute(Command, ParamScope)</code>）内自动生效（fail-closed，零改动 <code>PlaywrightChannel</code>）。端到端集成测试 <code>StepPlanRunnerIntegrationTest</code>(2) 在本环境真实浏览器跑通：NAVIGATE→FILL(经门禁授权)→两帧 ARIA 快照断言按钮由禁用变启用；且越界值被真实通道门禁拦截（fail-fast）。沿用 <code>assumeNoException</code> 兜底，浏览器不可用时自动跳过。</div>
+
+  <div class="note info"><b>闭环引擎接入资产生产流水线（2026-11-03 落地，pw-agent-analysis + pw-core 载体）</b>：分析层 <code>StepPlanProducer</code> 把 <code>AssetDraftBundle</code> 的<b>联动图谱</b>（本就是「触发操作 + 期望后态」验证规格）派生为 <code>VerifiableStepPlan</code>（执行计划 + 逐步期望 + 页面引用），其 FILL/SELECT 写入参数进入 <code>ParamScope</code> 治理域；编排器 <code>AssetPipelineOrchestrator</code> 在落库前用 <code>ParamScopePolicy.validatePlan</code> 做<b>浏览器无关的治理预检</b>（fail-closed），并把计划以 <code>AssetType.STEP_PLAN</code> 落为 DRAFT 资产。<b>架构守约</b>：分析层零浏览器、不依赖 web-ui；验证期望由新增的 <code>ExpectedChangeMapper</code>（core）生成，与 <code>LinkageGraphVerifier</code> 共用同一语义来源（去重）。执行层 pw-web-ui 的 <code>StepPlanRunner.run(VerifiableStepPlan)</code> 重载直接消费该载体做真实浏览器验证——数据经 pw-core 流动，分析层与执行层解耦。测试：<code>StepPlanProducerTest</code>(2) 覆盖生成/治理域/期望映射/跳过/预检；<code>StepPlanRunnerIntegrationTest</code> 新增载体消费端真实浏览器用例。</div>
+
+  <div class="note info"><b>测试数据抽取接入（2026-11-03 落地，pw-agent-analysis）</b>：<code>StepPlanProducer</code> 的 FILL/SELECT 值原先取自联动图谱内嵌的 <code>triggerValue()</code>；现优先采用<b>需求源声明的权威测试数据</b>——<code>RequirementContext</code> 增加按元素 refId 索引的 <code>testData</code> 映射（设计 §4.6 ① 需求接入的延伸），编排器把已解析的 <code>req</code> 传入 <code>produce(bundle, req)</code>，producer 对写入型触发优先用 <code>req.testValue(refId)</code>、缺失时回退 <code>triggerValue()</code>。治理域随实际取值同步收敛（value/option 仅声明真值）。验证：<code>StepPlanProducerTest</code> 新增「需求源测试数据优先于 triggerValue + 治理域只放真值」用例，analysis 全量 17 例 0 失败。</div>
+
+  <div class="note info"><b>统一执行入口（2026-11-03 落地，pw-core）</b>：资产验证与资产生产流水线现收敛到<b>同一个闭环</b>——新增 core 构建器 <code>LinkageGraphStepPlans.toVerifiableStepPlan(graph, url, nls)</code>（与 analysis 的 <code>StepPlanProducer</code> 对称：导航 + 每条联动规则触发步骤 + 逐步期望 + 资产自身取值的 ParamScope 治理域），<code>LinkageGraphVerifier</code> 不再自建 Command / 内联快照比对，而是经该构建器产出 <code>VerifiableStepPlan</code>、在 repeat 循环里统一走 <code>StepVerifier.verify(vsp, channel)</code>（= <code>StepDriver</code> 门禁执行 + <code>SnapshotVerifier</code> 断言）。即"靶场验证"与"资产生产流水线"两种来源产出的 <code>VerifiableStepPlan</code> 都经同一执行入口验证；三级回退定位（stateOf）因静态本地化 ref 已覆盖全部既有测试而移除，期望经 <code>ExpectedChangeMapper</code> 单一来源生成。验证：core 21 例（变化态 + NLS + 快照）零回归，web-ui 真实浏览器样例 + 闭环集成 5 例全绿。</div>
+
+  <div class="note info"><b>期望内联进 StepPlan schema（2026-11-03 落地，pw-core）</b>：原先 <code>VerifiableStepPlan</code> 用「计划 + 独立期望列表按索引对齐」双轨，脆弱且序列化需单独处理期望。现把每个命令的执行后绝对态期望<b>内联进 <code>Command</code></b>（<code>Command.expectations</code>，一步 = 动作 + 其期望后态），<code>VerifiableStepPlan</code> 退化为 <code>(StepPlan, pageRef)</code>，<code>expectationsPerStep()</code> 从计划命令派生。<code>Command</code> 保留 3 参构造与工厂（默认空期望）+ <code>withExpectations</code> 便捷装配，完全向后兼容；<code>StepPlanProducer</code>/<code>LinkageGraphStepPlans</code> 改为把期望内联进命令。验证：core 160 / analysis 17 / web-ui 473 例全绿（含真实浏览器集成），无连带回归。</div>
+
+  <div class="note info"><b>闭环双路径同构对账（2026-11-04 落地，pw-core + pw-agent-analysis）</b>：路径 A（靶场验证，<code>LinkageGraphStepPlans</code>）与路径 B（资产生产流水线，<code>StepPlanProducer</code>）现产出治理内容<b>完全同构</b>——同一份联动图谱经两路派生出的 <code>VerifiableStepPlan</code> 在步骤顺序 / 每步 action / 本地化后 targetRef / 排序后 params / 逐步 step 级 ParamScope / plan 级 scope / 内联期望 ref 上逐分量一致；<code>planDigest()</code> 已<b>排除</b>运行时标识 <code>planId</code>（两路径刻意以 <code>plan-</code> / <code>linkage-</code> 前缀区分做可观测性，非被批准内容），使两路同构计划的指纹<b>逐字节相等</b>、可直接比对对账。三处历史双轨已收敛：① <b>scope 取值策略</b>——两路统一经 <code>ParamScope.forAssetWriteValue(action, value)</code> 推导写入参数的允许域（不再各自内联子集）；② <b>定位符 NLS 解析</b>——<code>LinkageGraphStepPlans.localize</code> 提升为 <b>public static 唯一来源</b>（附 <code>@apiNote</code> 显式契约：禁止任一侧另起 localizer），<code>StepPlanProducer</code> 的触发与期望目标定位符均改经其推导（此前漏 localization，NLS 下定位符与指纹不一致）；③ <b>空触发定位符规则</b>——两路一致跳过 <code>primaryLocator==null</code> 的规则（与确定性预检 ERROR 一致），修正验证路径曾生成 null-target 命令的隐患，并使代码与既有 Javadoc 自洽。<b>唯一有意差异</b>：写入值来源——产线路径优先采用需求源测试数据覆盖（<code>RequirementContext.testValue(refId)</code>），验证路径采用资产内嵌 <code>triggerValue()</code>；无覆盖时两路值源一致、内容同构。<b>对账护栏</b>：新增 <code>ClosedLoopPlanIsomorphismTest</code>（无需求覆盖下逐分量断言同构 + 空定位符规则两边一致跳过 + 有覆盖时证明「值覆盖是两路唯一差异」），固化双轨收敛成果、防未来漂移。注：名义 <code>planId</code> 前缀（<code>plan-</code> / <code>linkage-</code>）刻意不同用于可观测性区分两路径，不属于治理内容，排除在对账之外（两者均嵌入同一 requirementId）。<b>行为层对账（2026-11-04 追加）</b>：新增 <code>ClosedLoopExecutionReconciliationTest</code>——用浏览器无关的 <code>RecordingChannel</code> 假通道（记录每步「命令 + 已解析 scope」并返回固定执行后快照），把两路同构的 <code>VerifiableStepPlan</code> 分别喂给真实 <code>StepDriver</code>（参数范围门禁执行）+ <code>StepVerifier</code>（绝对态字段断言），断言<b>执行轨迹逐字节一致</b>（action|targetRef|排序 params|已解析 scope）且<b>验证结论一致并均通过</b>。该测试把双轨收敛从「计划结构同构」坐实为「执行 + 验证行为同构」，证明执行层对 <code>planId</code> 前缀无任何隐藏分支、闭环真正闭合（浏览器无关，纯单测）。<b>持久化边界对账（2026-11-04 追加）</b>：同测试类新增 <code>persistedProductionPlanBehavesIdenticallyToVerificationPath</code>——把产线 <code>StepPlanProducer</code> 产出的 <code>VerifiableStepPlan</code> 按生产流水线<b>同一 Jackson 配置</b>落库为 <code>STEP_PLAN</code> 资产 JSON、再经新增的 <code>VerifiableStepPlan.fromJson()</code> 读回，喂给真实 <code>StepVerifier</code> 跑出的执行轨迹与验证侧逐字节一致。该测试暴露并倒逼修复了一个潜伏 bug：落库资产原本<b>只写读不回</b>——链上类型缺 Jackson Creator、且 <code>isRegex()</code>/<code>isRange()</code>/<code>isEmpty()</code> 等 boolean is-getter 被默认序列化出 <code>regex</code>/<code>range</code>/<code>empty</code> 伪字段。修复：整条链（<code>StepPlan</code>/<code>Command</code>/<code>LocatorSpec</code>/<code>ParamScope</code>/<code>SnapshotExpectation</code>）补 <code>@JsonCreator</code> + 给上述 is-getter 加 <code>@JsonIgnore</code>；并将 <code>ParamConstraint</code> 的 <code>Pattern</code> 改为存 <code>regex</code> 源串（懒编译），使其字段天然可序列化。此后 <code>STEP_PLAN</code> 资产可无损往返，是生产侧真正读回并执行该资产（闭环在生产侧闭合）的前提。<b>生产消费端锁（2026-11-04 追加）</b>：pw-web-ui 的 <code>StepPlanRunner</code> 即生产态执行服务——它经真实 <code>IsolationHarness</code> 取通道、消费 <code>VerifiableStepPlan</code> 载体、跑统一入口 <code>StepVerifier.verify</code> 并释放通道（与 <code>LinkageGraphVerifier</code> 验证侧收敛到同一闭环入口）。新增浏览器无关的 <code>StepPlanRunnerClosedLoopTest</code>（假 harness + 假通道，不接真实 Playwright）：① 证明 <code>run(VerifiableStepPlan)</code> 正确 acquire 通道 → 喂 <code>StepVerifier.verify</code>（用载体自带 plan / 逐步期望 / pageRef）→ release 通道，且参数范围门禁（fail-closed）在生产消费端生效；② 证明产线载体经落库 JSON 往返（<code>VerifiableStepPlan.fromJson</code>，与生产流水线同一 Jackson 配置）读回后，经同一生产消费端执行，与内存中载体执行<b>逐字节一致</b>——闭环在生产侧真正闭合，且持久化边界被硬锁。</div>
+
+  <div class="note info"><b>生产执行组件落地（2026-11-04 追加，闭合「加载落库资产 + 真实 harness + StepPlanRunner + 回写 VerificationReport」缺口）</b>：此前该链路只在测试里隐式存在——<code>LinkageGraphVerifier</code> 对 <code>LINKAGE_GRAPH</code> 做了「加载→取 harness→跑→产出报告」，而 <code>STEP_PLAN</code> 这条缺一个把报告<b>回写资产库</b>的独立生产组件。本次补两件事：① 资产层新增回写能力——<code>StoredAsset</code> 增 <code>VerificationReport report</code> 字段（可空），<code>AssetRepository</code> 增 <code>recordVerification(AssetId, VerificationReport)</code> 接口方法（观察性动作，不改可信度状态机），<code>InMemoryAssetRepository</code> / <code>JsonFileAssetRepository</code> 两实现同步扩展；文件型仓库对报告<b>手动序列化</b>（status / stability / items / evidence 为嵌套 <code>verification</code> 节点），避免对 <code>VerificationReport</code> 施加 Jackson 绑定契约；② 新建浏览器无关的 <code>AssetStepPlanExecutor</code>（pw-web-ui）：注入 <code>AssetRepository</code> + <code>IsolationHarness</code>，<code>run(AssetId, VerificationScope)</code> 取出 <code>STEP_PLAN</code> 落库资产 → <code>VerifiableStepPlan.fromJson</code>（生产流水线同一 Jackson 配置）读回载体 → 注入的真实 harness 经 <code>StepPlanRunner</code> 跑统一入口 <code>StepVerifier.verify</code>（与 <code>LinkageGraphVerifier</code> 同一闭环）→ 跨 repeat 次统计稳定性（PASS / FLAKY / FAIL 阈值同验证侧）→ 产出 <code>VerificationReport</code> → <code>recordVerification</code> 回写资产本体。真实 harness / 资产库实现由 pw-web-ui 生产装配注入，本组件不驱动浏览器、零 LLM。测试：<code>AssetStepPlanExecutorTest</code>（5 例，假 harness + 假通道）覆盖加载→执行→回写全链路、PASS / FAIL / FLAKY 稳定性、类型与未知资产校验；<code>JsonFileAssetRepositoryTest</code> 新增回写报告后从磁盘重载无损还原。</div>
+
+  <div class="note info"><b>需求覆盖度聚合（2026-11-04 追加，§4.6 量化验收落地）</b>：把上一节刚落地的 <code>recordVerification</code> 回写能力转化为可用产品能力——新增浏览器无关的 <code>RequirementCoverage</code>（记录类型：需求 id / 资产总数 / 已验证数 / PASS·FLAKY·FAIL 计数 / 平均稳定性）与 <code>VerificationCoverageService</code>（pw-core 资产包，仅依赖 <code>AssetRepository</code> 契约）。其 <code>forRequirement(id)</code> 遍历 <code>queryByRequirement</code> 返回的该需求下全部资产，消费各自回写的 <code>VerificationReport</code> 做聚合；未验证（<code>report == null</code>）资产计入总数但不计入稳定性统计。至此「资产回写报告 → 需求级覆盖度统计」闭合成可用链路。测试：<code>VerificationCoverageServiceTest</code>（2 例）覆盖多资产多状态聚合、平均稳定性与空需求。</div>
+
+  <div class="note info"><b>闭环端到端资产流锁（2026-11-04 追加，pw-web-ui test）</b>：把历次独立落地的护栏串成一条真实链路并一次性锁死——<code>AssetPipelineOrchestrator</code> 真实产出四类 DRAFT 资产（其中 <code>STEP_PLAN</code> 由 <code>StepPlanProducer</code> 从联动图谱派生）→ <code>JsonFileAssetRepository</code> 落盘 → <b>进程重启</b>后新仓库实例读回资产 → <code>VerifiableStepPlan.fromJson</code> 生产配置还原载体 → <code>AssetStepPlanExecutor</code> 经假 <code>IsolationHarness</code>/<code>StepPlanRunner</code>/<code>StepVerifier.verify</code> 执行 → 产出 <code>VerificationReport</code> 并 <code>recordVerification</code> 回写 → 报告再次落盘/重启无损重建 → <code>VerificationCoverageService</code> 聚合为 <code>RequirementCoverage</code>。唯一受控点是注入带单条 ENABLE 联动规则的 <code>PageUnderstandingEngine</code> 桩（规则引擎因单帧观测只能产空图谱），使产线计划带<b>真实动作 + 执行后断言</b>；其余全走生产代码。新增 <code>ClosedLoopAssetFlowTest</code>（2 例，浏览器无关）：① 全链路 PASS，断言产线 3 步计划、两次 acquire/release 平衡、<b>执行目标恒取资产自带 pageRef 而非外部 scope.targetUrl</b>、回写报告磁盘重建无损、覆盖度聚合 4 资产/1 验证/1 PASS；② FLAKY 传导——脚本化 harness 隔次回放不满足快照，稳定性 0.5 → 报告 FLAKY → 回写 → 覆盖度 flakyCount=1。全量跨模块回归 484 例 0 失败。</div>
+
+  <div class="note info"><b>真实生产接线落地（2026-11-04 追加，pw-web-ui <code>web.agent</code>）</b>：新增组合根 <code>AssetVerificationWiring</code>（<code>AutoCloseable</code>），把此前散落的真实实现装配到一处——<code>fromConfig()</code> 读配置键 <code>pw.agent.asset.root</code>（默认 <code>target/pw-assets</code>）构造真实 <code>JsonFileAssetRepository</code>，构造真实 <code>RouteTestBedHarness</code>（可注入 NLS），注入 <code>AssetStepPlanExecutor</code> + <code>VerificationCoverageService</code>；便捷入口 <code>stepPlanAssetsFor</code> / <code>verify</code> / <code>coverage</code>，<code>close()</code> 委托 <code>harness.closeAll()</code> 兜底防 Node 子进程泄漏。<b>架构守约</b>：执行目标恒取落库 <code>STEP_PLAN</code> 资产自带 <code>pageRef</code>，<code>VerificationScope.targetUrl()</code> 不覆盖；故产线落库时 <code>pageRef</code> 必须是靶场可达目标（<code>file://</code> fixture / loopback / <code>pw.agent.testbed.allowedHosts</code> 显式主机）。接线层<b>不绕过、不重复实现</b>该 fail-closed 护栏——<code>RouteTestBedHarness.acquire</code> 在 <code>Playwright.create()</code> 之前即校验，非靶场目标抛 <code>TestBedTargetRejectedException</code> 且不会启动浏览器。测试：<code>AssetVerificationWiringTest</code>（3 例，浏览器无关）锁死真实装配、显式装配全链路、以及非靶场 <code>pageRef</code> 被拒且报告不回写；<code>AssetVerificationWiringRealBrowserTest</code>（1 例，<b>真实浏览器真跑通</b>，非跳过）用 <code>fromConfig()</code> 装配真实仓库 + 真实靶场，落库资产后经 <code>file://</code> fixture 真实执行 → 产出并回写报告 → 磁盘重建无损 → 覆盖度聚合，浏览器不可用时才按 <code>assumeNoException</code> 跳过。全量跨模块回归 488 例 0 失败。</div>
 
   <h4>3.1.3 核心 SPI 契约（骨架，Java 风格）</h4>
   <pre><code>// pw-core：协议与领域契约（不依赖浏览器实现）
@@ -288,11 +318,140 @@ interface PageUnderstandingEngine {
 }
 interface AssetValidator { ValidationReport validate(AssetDraftBundle b); } // 确定性校验（§4.4 梯队）
 interface AssetVerifier {                                              // 资产→真实浏览器驱动验证（非 LLM）
-    VerificationReport verify(AssetBundle assets, VerificationScope scope); // 经 BrowserCommandChannel 执行资产操作/联动序列
+    VerificationReport verify(LinkageGraph graph, VerificationScope scope); // 先落地联动图谱验证（最小可用）；AssetBundle 泛化为后续扩展
 }
 // VerificationReport: { status: PASS|FAIL|FLAKY, evidence(trace), stability(N次命中率) }
 //   → 回写 AssetRepository 置信度/稳定性；FAIL→pending_review，FLAKY→需重验</code></pre>
   <p>约定：pw-core 定义全部契约与默认实现骨架；pw-web-ui 提供浏览器侧实现（原语、快照、观测）；LLM/需求源实现以<b>可选适配包</b>独立打包、依赖可排除，确保核心与回归链路<b>零 LLM 依赖</b>（R6）。</p>
+
+  <h4 id="s3131">3.1.3.1 已落地骨架 · pw-core 契约与值类型</h4>
+  <p>本节 §3.1.3 的契约已落地为可编译骨架，位于 <code>pw-core</code> 包 <code>com.hsbc.cmb.hk.dbb.automation.framework.agent</code>（下分 <code>channel/</code>、<code>asset/</code>、<code>harness/</code>），<b>不含任何浏览器依赖、零 LLM 调用</b>（R6）。已通过 <code>mvn -pl pw-core compile</code>（exit 0）。本包只定义契约与编排实现；<code>BrowserCommandChannel</code> 与 <code>IsolationHarness</code> 的 Playwright 真实现已落在 <code>pw-web-ui</code>（见 §3.1.3.2），验证驱动由此可在不触浏览器的前提下先行编译与单测。</p>
+  <table class="map-table">
+    <tr><th style="width:46%">文件</th><th>角色（对应设计）</th></tr>
+    <tr><td><code>agent/channel/BrowserCommandChannel.java</code></td><td>受限原语执行契约（§4.1；R2 无 evaluate）</td></tr>
+    <tr><td><code>agent/channel/Command.java</code></td><td>类型化命令 + ActionType 原语集（NAVIGATE/CLICK/FILL/SELECT/CHECK/UNCHECK/WAIT/ASSERT_VISIBLE/ASSERT_TEXT）+ 便捷工厂</td></tr>
+    <tr><td><code>agent/channel/CommandResult.java</code></td><td>执行结果（success / snapshot / message）</td></tr>
+    <tr><td><code>agent/channel/Snapshot.java</code></td><td>有界 a11y 快照值类型（白名单字段，R1/R7）</td></tr>
+    <tr><td><code>agent/asset/ElementRef.java</code></td><td>元素引用（定位器候选梯队②/③ + 语义角色，§4.6①）</td></tr>
+    <tr><td><code>agent/asset/LinkageGraph.java</code></td><td>联动图谱 schema（LinkageRule / ExpectedChange / ChangeKind）+ 回链 requirementId（§4.6③）</td></tr>
+    <tr><td><code>agent/asset/VerificationScope.java</code></td><td>验证范围（targetUrl + repeat，repeat 用于稳定性统计）</td></tr>
+    <tr><td><code>agent/asset/VerificationReport.java</code></td><td>报告（Status PASS/FAIL/FLAKY + stability + items + evidence(R9)）</td></tr>
+    <tr><td><code>agent/asset/AssetVerifier.java</code></td><td>验证驱动契约（消费 LinkageGraph → 真实浏览器验证，非 LLM）</td></tr>
+    <tr><td><code>agent/asset/LinkageGraphVerifier.java</code></td><td><b>最小可用实现</b>：acquire 靶场通道 → 执行触发 → 按快照断言 ExpectedChange → 跨 repeat 统计稳定性</td></tr>
+    <tr><td><code>agent/harness/IsolationHarness.java</code></td><td>隔离靶场 SPI（acquire/release，R4/R8；真正实现由 pw-web-ui 基于 RouteTestBed 提供）</td></tr>
+  </table>
+  <p>关键骨架（与 §3.1.3 契约一致，已落地）：</p>
+  <pre><code>// 执行底座（channel，契约 + 值类型，不依赖浏览器）
+public interface BrowserCommandChannel {           // §4.1 受限原语契约（R2：无 evaluate）
+    Snapshot snapshot();
+    CommandResult execute(Command command);
+    default List&lt;CommandResult&gt; executeAll(List&lt;Command&gt; cs) { ... }   // 批量（联动序列）
+}
+public final class Command {                        // 类型化命令 + 原语集
+    public enum ActionType { NAVIGATE, CLICK, FILL, SELECT, CHECK,
+                             UNCHECK, WAIT, ASSERT_VISIBLE, ASSERT_TEXT }  // 收敛为企业级契约
+    private final ActionType action; private final String targetRef;
+    private final Map&lt;String,String&gt; params;
+    public static Command navigate(String url), click(ref), fill(ref,v),
+                              select(ref,opt), assertVisible(ref);
+}
+public final class CommandResult { boolean success(); Snapshot snapshot(); String message(); }
+public final class Snapshot {                        // 有界 a11y 快照（R1/R7 白名单字段）
+    ElementState byRef(String ref);                  // 联动断言主入口
+    static final class ElementState { ref, role, name, visible, enabled, text(脱敏); }
+}
+
+// 资产层（asset）
+public final class ElementRef { String refId; List&lt;String&gt; locatorCandidates; String semanticRole; } // §4.6①
+public final class LinkageGraph {                    // §4.6③ 联动图谱（回链需求）
+    String requirementId();
+    List&lt;LinkageRule&gt; rules();                        // trigger + triggerAction + triggerValue + expectations
+    static final class LinkageRule {
+        ElementRef trigger; ActionType triggerAction;
+        String triggerValue;                          // FILL 的值 / SELECT 的选项（CLICK 等留空）
+        List&lt;ExpectedChange&gt; expectations;
+    }
+    static final class ExpectedChange { ElementRef target; ChangeKind kind;
+        enum ChangeKind { APPEAR, DISAPPEAR, ENABLE, DISABLE, TEXT_CHANGED, REQUIRED } }
+}
+public final class VerificationScope { String targetUrl; int repeat; }     // 重复=稳定性统计
+public final class VerificationReport {               // 回写置信度/稳定性（§4.6 量化）
+    enum Status { PASS, FAIL, FLAKY }
+    double stability(); List&lt;VerificationItem&gt; items(); String evidence(); // trace(R9)
+}
+public interface AssetVerifier {                     // 验证驱动契约（非 LLM）
+    VerificationReport verify(LinkageGraph graph, VerificationScope scope);
+}
+public final class LinkageGraphVerifier implements AssetVerifier {  // 最小可用实现
+    public LinkageGraphVerifier(IsolationHarness harness) { ... }
+    // verify(): acquire → 对每条规则 execute(trigger) → 按快照断言 ExpectedChange
+    //          → 跨 repeat 次统计 stability → 产出 PASS/FAIL/FLAKY + 证据
+}
+
+// 隔离靶场（harness，SPI）
+public interface IsolationHarness {                  // §3.1.2.1 / R4 / R8
+    BrowserCommandChannel acquire(String targetUrl);
+    void release(BrowserCommandChannel channel);
+}</code></pre>
+  <div class="note info"><b>设计契约与代码的一致性：</b>文档 §3.1.3 的 <code>AssetVerifier.verify(AssetBundle, VerificationScope)</code> 已收敛为最小可用形态 <code>verify(LinkageGraph, VerificationScope)</code>——当前优先打通"联动图谱→靶场执行并断言"这一最关键路径；<code>AssetBundle</code> 泛化（同时验证元素清单/行为模型）作为后续扩展，不阻塞本阶段。其余契约（BrowserCommandChannel / Snapshot / IsolationHarness / AssetRepository 状态机）与代码一致。</div>
+  <div class="note warn"><b>最小实现的约定（与生产的差异，避免误读）：</b>① <b><code>ElementRef.refId</code> 是业务/需求语义稳定 id（资产级主键），与运行期定位解耦</b>；运行期定位由 <code>locatorCandidates</code>（<code>LocatorSpec</code>）按 <b>Role-First 梯队</b>承载，<b>第一梯队即 role（<code>getByRole(role,{name})</code>）</b>——这正是 Playwright 最稳健、官方首推的定位方式，也是 Playwright MCP 的无障碍树驱动思路。快照索引键与命令目标统一采用该 role 定位符的 canonical 串，天然与 CSS 解耦、抗 DOM 重构。生产系统沿用同一模型，仅增加 testid/id/text/css 回退与"候选逐级校验唯一性"。② <code>LinkageGraphVerifier</code> 在<b>每轮重复前重新导航到目标页</b>，确保各轮独立可重复（避免上一轮触发造成的状态残留），这是"稳定性统计"正确性的前提。③ <code>REQUIRED</code> 在断言里暂以 <code>enabled</code> 近似，真实实现须校验必填属性。</div>
+
+  <h4 id="s3132">3.1.3.2 已落地实现 · pw-web-ui 浏览器绑定与端到端示例</h4>
+  <p>§3.1.3.1 的契约已由 <code>pw-web-ui</code> 提供 Playwright 真实现，位于包 <code>com.hsbc.cmb.hk.dbb.automation.framework.web.agent</code>。该实现<b>不复用</b>生产浏览器管理（<code>BrowserStartupImpl</code> / <code>PlaywrightRuntime</code>），而是在独立 Playwright 实例中按需启动 chromium，从而与回归环境逻辑隔离（R4/R8 "分析/重放仅在靶场"）。已通过 <code>mvn -pl pw-web-ui -am test -Dtest='LinkageGraphVerifier*'</code>（4/4 通过，含 1 个真实浏览器端到端示例）。</p>
+  <table class="map-table">
+    <tr><th style="width:46%">文件</th><th>角色</th></tr>
+    <tr><td><code>web/agent/PlaywrightChannel.java</code></td><td><code>BrowserCommandChannel</code> 的 Playwright 实现：把类型化命令翻译为 Playwright 原语（CLICK/FILL/SELECT/CHECK/…）；<b>定位翻译遵循 Role-First 梯队</b>（ROLE→<code>getByRole(role,{name})</code>、TEST_ID→<code>getByTestId</code>、ID→<code>#id</code>…）；快照来自 <b>ARIA 快照</b>（<code>page.ariaSnapshot()</code>，与 Playwright MCP 同源），解析出 <code>role+name</code> 生成 <code>LocatorSpec</code> 索引键，禁用态以 <code>[disabled]</code> 标注，<b>不暴露 evaluate/run_code_unsafe 入口</b>（R2）</td></tr>
+    <tr><td><code>web/agent/RouteTestBedHarness.java</code></td><td><code>IsolationHarness</code> 的 Playwright 实现（设计中的 RouteTestBed 隔离靶场）：惰性创建 Playwright、每 <code>acquire</code> 新建独立 BrowserContext+Page 并导航到 targetUrl、<code>release</code> 关闭通道、全部释放后关闭 Playwright（防 Node 子进程泄漏）</td></tr>
+  </table>
+  <p>端到端示例（验证驱动闭环的最小可运行证明）：</p>
+  <pre><code>// 测试素材（fixture，Role-First）：勾选 checkbox[name="I agree to the terms"] → textbox[name="Reason"] 启用(ENABLE)
+//                              accountType(combobox,"Account type") 选 corporate → purpose(textbox,"Purpose") 出现(APPEAR)
+LocatorSpec agree   = LocatorSpec.role("checkbox", "I agree to the terms");
+LocatorSpec reason  = LocatorSpec.role("textbox",  "Reason");
+LocatorSpec account = LocatorSpec.role("combobox", "Account type");
+LocatorSpec purpose = LocatorSpec.role("textbox",  "Purpose");
+LinkageGraph graph = new LinkageGraph("REQ-SAMPLE-1", List.of(
+    new LinkageRule(new ElementRef("agree",  List.of(agree),  "agree checkbox"), CLICK,
+                    List.of(new ExpectedChange(new ElementRef("reason", List.of(reason), "reason input"), ENABLE, null))),
+    new LinkageRule(new ElementRef("accountType", List.of(account), "account type select"), SELECT, "corporate",
+                    List.of(new ExpectedChange(new ElementRef("purpose", List.of(purpose), "purpose input"), APPEAR, null)))));
+
+RouteTestBedHarness harness = new RouteTestBedHarness();
+VerificationReport report = new LinkageGraphVerifier(harness)
+        .verify(graph, new VerificationScope(fixtureUrl, 2));   // 重复 2 次 → 稳定性 1.0 → PASS
+
+// 全部零 LLM 调用（R6）：分析期产资产，验证/执行期只跑确定性原语。</code></pre>
+  <div class="note ok"><b>验证价值：</b>该闭环证明"LLM 产出的联动图谱"可被直接驱动浏览器执行并断言——联动是否成立、在重复运行中是否稳定，皆由确定性执行给出量化结论（status + stability），并回写资产置信度（§4.6 量化验收）。这把"能驱动代码验证"从概念落成了可运行、可度量、可跳过的工程实践。</div>
+
+  <h4 id="s3133">3.1.3.3 已落地 · pw-agent-analysis 可选分析适配模块（§4.6 路径 B）</h4>
+  <p>新增 Maven 模块 <code>pw-agent-analysis</code>（groupId 与根一致），<b>依赖 pw-core，零浏览器依赖、零强制 LLM 依赖</b>：仅定义分析期 SPI 契约 + 提供<b>无 LLM 的确定性参考实现</b>（作为韧性降级路径），LLM/浏览器客户端不进本模块与核心运行时（R6）。路径 B（资产生产）的完整流水线由此可在不触浏览器、不调模型的前提下先行编译、单测、跑通。</p>
+  <table class="map-table">
+    <tr><th style="width:46%">文件（pw-agent-analysis）</th><th>角色（对应设计）</th></tr>
+    <tr><td><code>analysis/requirement/RequirementSource.java</code></td><td>SPI：需求解析（Cucumber Feature / 文档 → RequirementContext）；契约</td></tr>
+    <tr><td><code>analysis/requirement/RequirementContext.java</code> · <code>RequirementEntry.java</code> · <code>RequirementId.java</code></td><td>结构化需求模型 + 关键词映射（元素→需求溯源）</td></tr>
+    <tr><td><code>analysis/requirement/StaticRequirementSource.java</code></td><td>静态/人工需求源（确定性，降级路径）</td></tr>
+    <tr><td><code>agent/observation/PageObservationProvider.java</code></td><td>SPI：脱敏观测采集（真实现在 pw-web-ui：PlaywrightPageObservationProvider 基于 DOM 遍历优先读 data-i18n）</td></tr>
+    <tr><td><code>agent/observation/PageObservation.java</code> · <code>ObservedElement.java</code></td><td>只读、白名单字段观测包（R1/R7）</td></tr>
+    <tr><td><code>agent/observation/ManualPageObservationProvider.java</code></td><td>人工/录制观测（确定性，降级路径）</td></tr>
+    <tr><td><code>analysis/engine/PageUnderstandingEngine.java</code></td><td>SPI：需求+观测 → 三类资产草稿（§4.6 ①/②/③）</td></tr>
+    <tr><td><code>analysis/engine/ElementInventory.java</code> · <code>BehaviorModel.java</code> · <code>AssetDraftBundle.java</code></td><td>三类资产模型 + 聚合草稿包（含 Provenance 溯源）</td></tr>
+    <tr><td><code>analysis/engine/RuleBasedUnderstandingEngine.java</code></td><td><b>无 LLM</b>参考实现：按角色/关键词推断元素清单与行为模型；联动图谱留空（需 LLM 前后差分或靶场验证）；可注入 <code>NlsCatalog</code>，把观测文案反查为 key 作为资产主键与首选定位符（§4.7）</td></tr>
+    <tr><td><code>analysis/validation/AssetValidator.java</code> · <code>ValidationReport.java</code></td><td>SPI + 报告：确定性校验（§4.6 ④）</td></tr>
+    <tr><td><code>analysis/validation/DeterministicAssetValidator.java</code></td><td>定位候选完整性/唯一性 + 联动目标存在性；ERROR→失败关闭，WARNING（缺需求映射 / 多语言下用字面文案定位）不阻断</td></tr>
+    <tr><td><code>analysis/pipeline/AssetPipelineOrchestrator.java</code></td><td>流水线编排：需求→观测→理解→校验→落库；<b>仅产 DRAFT</b>，校验失败抛 PipelineValidationException（失败关闭，R6/§4.4 铁律）</td></tr>
+  </table>
+  <p>资产层（§3.1.1 设计归属 pw-core，纯领域、零浏览器/零 LLM）随本次一并落地于 <code>pw-core/agent/asset/</code>：<code>AssetId</code> · <code>AssetState</code>（DRAFT→PENDING_REVIEW→APPROVED→ACTIVE→DEPRECATED）· <code>AssetType</code> · <code>Provenance</code> · <code>AssetDraft</code> · <code>StoredAsset</code> · <code>AssetStateMachine</code>（合法迁移表）· <code>AssetRepository</code>（接口）· <code>InMemoryAssetRepository</code>（实现）。资产以 JSON 序列化存储，使 pw-core 资产层与分析域模型解耦。</p>
+  <p><b>多语言（NLS）随本次落地</b>：<code>pw-core/agent/nls/</code> — <code>NlsText</code>（可见文本归一化 / 模板正则）· <code>NlsCatalog</code>（契约）· <code>JsonNlsCatalog</code>（两级 nls json、多文件按序合并、正/反索引缓存）。分析期把可访问名反查为 key 作为资产主键，执行期把 key 解析为当轮语言文案，使<b>同一份资产跨语言复用</b>（§4.7）。</p>
+  <p>流水线最小可运行证明（端到端单测，零浏览器零 LLM）：</p>
+  <pre><code>// 注入确定性 SPI（韧性降级路径），亦可替换为 LLM 引擎 / Playwright 观测
+AssetPipelineOrchestrator o = new AssetPipelineOrchestrator(
+        new StaticRequirementSource(ctx), new ManualPageObservationProvider(obs),
+        new RuleBasedUnderstandingEngine(), new DeterministicAssetValidator(),
+        new InMemoryAssetRepository());
+PipelineResult r = o.run("transfer.feature", "p-transfer");  // 产出 3 个 DRAFT 资产（ELEMENT_INVENTORY/BEHAVIOR_MODEL/LINKAGE_GRAPH）
+assert r.savedIds().size() == 3;                            // 全部 state=DRAFT（AI 永不自动可信，R6）
+// 校验失败（如重复定位符）→ PipelineValidationException → 失败关闭，不落库可信资产</code></pre>
+  <div class="note warn"><b>模块边界与未来扩展：</b>LLM 实现（<code>PageUnderstandingEngine</code> 的 LLM 适配器）与 Playwright 观测实现（<code>PageObservationProvider</code> 的 Playwright 适配器，基于 §3.1.3.2 的 ARIA 快照）均为<b>可选适配包</b>，独立打包、依赖可排除，绝不进入 pw-core/pw-web-ui 运行时（R6）。本模块当前以确定性实现打通全链路，LLM 仅作为可插拔生产者，其客户端与凭据不污染核心。</div>
 
   <h4>3.1.4 资产仓库与存储设计</h4>
   <ul>
@@ -392,6 +551,11 @@ Node ::= {
     <tr><td><b>脱敏</b></td><td>默认不向 LLM 发送任意页面内容。快照生成、模型请求、异常、URL、网络摘要和 trace 共用集中脱敏/字段白名单；未知敏感级别按敏感处理。凭据由独立 secret provider 按引用注入执行器，原文不进入 StepPlan。</td></tr>
     <tr><td><b>快照指纹</b></td><td>语义摘要仅用于比较诊断，不作幂等证明、身份认证或跳过动作的依据；指纹应按数据分类避免包含敏感内容，并记录算法版本。</td></tr>
   </table>
+  <div class="note info"><b>实现映射（v2.0）：</b>落地代码中的 <code>Snapshot</code> 由 <code>page.ariaSnapshot()</code> 解析生成，节点 <code>ref</code> 即 <code>LocatorSpec</code> 的 canonical 串（role 优先，如 <code>role=checkbox;name=I agree to the terms</code>）。这与 MCP 的"ref 仅本次快照有效、禁止用于代码生成"不同：本框架把<b>稳定、语义化的 role 定位符</b>作为资产级索引键，使业务资产与易变 CSS 解耦，同时保持只读、数据最小化（R1/R7）。隐藏元素（如 <code>display:none</code>）不进入 ARIA 树，天然支撑 APPEAR/DISAPPEAR 断言；禁用态以 <code>[disabled]</code> 标注驱动 ENABLE/DISABLE 断言。</div>
+  <div class="note warn"><b>多语言注意：</b>快照里的 <code>accessibleName</code> 是<b>当轮语言</b>的渲染结果，因此快照 canonical 只能是字面文案（如 <code>role=checkbox;name=我同意条款</code>）。资产要跨语言复用，索引键不能直接用这个 canonical，而应先用 NLS key 解析成当轮文案再查（见 §4.7）——否则"某语言下全部查不到"，且报错完全指不到语言问题。</div>
+  <div class="note info"><b>有界协议已落地（v3.8，2026-11-04，P0 第 2 项）</b>：<code>SnapshotEnvelope</code> 实现本节 <code>SnapshotEnvelope ::= {schemaVersion, contextId, pageId, frameId, snapshotVersion, capturedAt, truncated, nodeCount, byteCount, nodes}</code> 的<b>协议头与状态位</b>（节点仍是平铺 <code>ElementState</code>，非嵌套 <code>children</code> 树——见下方边界说明）；<code>SnapshotBounds</code> 落实「默认限制深度、节点数、字节数和生成时限」四道上界，触顶返回 <code>TRUNCATED</code> + 原因，采集异常/能力不支持返回 <code>UNSUPPORTED</code>，<b>不再静默返回空快照</b>；ref 绑定到 context/page/frame/version，<code>PlaywrightChannel</code> 每通道单调递增 <code>snapshotVersion</code>。
+  <br/><b>验证侧 fail-closed（关键）</b>：<code>SnapshotVerifier</code> 对非 COMPLETE 快照拒绝「元素不存在」类结论——部分观测下「没看到」不等于「不存在」，<code>exists=false</code> 期望同样判失败，避免把截断快照误当完整快照而伪造通过。旧式无信封快照（<code>envelope == null</code>，测试假通道）保持原语义，故 488 例既有测试零回归。
+  <br/><b>仍未覆盖</b>：跨域 Frame / Shadow DOM / 虚拟列表的<b>自动识别与逐节点</b>「部分观测」标记（当前由主帧 <code>frameId="main"</code> + 采集异常 UNSUPPORTED 覆盖）；视口/全页子树显式请求；节点 <code>sensitivity</code> 分级与定位器候选数组；快照指纹。这些属 <code>SnapshotTree</code> 完整树协议，不阻塞 P0 的资源边界与状态位验收。</div>
 
   <h3 id="s43">4.3 意图翻译与 StepPlan</h3>
   <p>三源归一为版本化、受 schema 约束的 <b>StepPlan</b>；schema 是输入验证的一层，不是完整的安全边界。每种 ActionType 使用独立参数结构和约束：例如 <code>navigate</code> 不要求 locator，<code>snapshot</code> 不要求 expect；有副作用动作须声明执行策略、超时和允许的业务后果。未知字段默认拒绝，未知 ActionType、非法参数和越权 origin 均拒绝。</p>
@@ -421,7 +585,50 @@ steps:
 # 执行身份、来源、批准人、时间戳、traceId 等由可信执行器注入，
 # 不接受 LLM/DSL 提供者自行声明；secret 仅以 secretRef 表达。</code></pre></div>
 
-  <h3 id="s44">4.4 定位器四梯队与生命周期</h3>
+<h4 id="s431">4.3.1 参数范围授权设计专项（v3.7 草案）</h4>
+<div class="note info">
+  <b>定位：</b>参数范围授权是<b>运行期门禁</b>，约束「StepPlan 某步参数在运行时的取值域」，与定位器审批（<code>ApprovalGrant</code> 绑定 locator 候选的 <code>planDigest</code>）是<b>两套独立 fail-closed 门禁</b>。本专项为<b>设计草案</b>；其前置 <b>StepPlan 最小契约 v1 已落地</b>（pw-core <code>StepPlan.parse</code> + <code>planDigest</code>），参数范围门禁 v1（<b>解耦形态</b>，独立 <code>ParamScopeGate</code> + <code>ParamScope</code>）已落地，并已接到 <code>BrowserCommandChannel.execute(Command)</code> 边界（向后兼容默认方法）；scope 支持 <b>plan/step 双层</b>内联声明 + <b>allow/regex/range</b> 三种约束，并配套治理策略 <code>ParamScopePolicy</code>（副作用动作必须声明 scope）；并入 <code>ApprovalGrant</code> 维度经评审<b>未采纳</b>（避免定位器审批与 StepPlan 两套审批客体揉合=做重）。
+</div>
+<p><b>缺口（已收敛）：</b><code>ApprovalGrant</code> 当前维度为 <code>candidateId / riskTier / planDigest / origin / appVersion / approvers / expiresAt</code>，<b>无「参数取值域」维度</b>——且评审决定<b>不并入</b>（其语义是定位器候选审批，与 StepPlan 参数门禁是两客体，硬塞=做重）。运行期执行点<b>已存在</b>——<code>BrowserCommandChannel.execute(Command)</code>（pw-core 契约，pw-web-ui <code>PlaywrightChannel</code> 真实现）——<b>门禁 v1 已落地并已接线</b>（pw-core <code>ParamScopeGate</code> + <code>ParamScope</code> + <code>ParamScopeViolationException</code>，纯逻辑、可单测；<code>BrowserCommandChannel</code> 新增向后兼容默认方法 <code>execute(Command,ParamScope)</code> / <code>executeAll(List,ParamScope)</code> 把门禁挂到执行边界）；StepPlan 已支持 <b>plan/step 双层</b>内联 <code>scope</code> 并经 <code>planDigest</code> 绑定。</p>
+<p><b>前置（StepPlan 最小契约，pw-core，v1 已落地）：</b></p>
+<ul>
+  <li><code>StepPlan</code>（pw-core 已落地 v1）：<code>planId + schemaVersion + List&lt;Command&gt; steps</code>，<b>直接复用既有 <code>Command</code></b>（<code>ActionType</code> 枚举 + <code>LocatorSpec</code> target + <code>Map&lt;String,String&gt; params</code>）；<code>parse(json)</code> 以 Jackson 手动遍历解析（Command/LocatorSpec 保持纯领域类型、零 Jackson 注解），target 以 <code>LocatorSpec.canonical()</code> 串互换；无需另建 Step/Target/Params 类型。</li>
+  <li>按 <code>ActionType</code> 区分 param 结构（<code>NAVIGATE</code> 无 target、<code>ASSERT_*</code> 无写入型参数）；未知 ActionType 拒绝；secret 仅 <code>secretRef</code>；执行身份由执行器注入，不在 Step 自声明（R6）。</li>
+  <li>每步 <code>expect/retryPolicy/approvalRef</code> 不纳入 v1（属执行/审批层）；v1 只取「受控命令有序集合 + 内容指纹」作为参数门禁载体，待 StepDriver/executeAll 与参数范围授权落地时再挂。</li>
+  <li>落点：pw-core 纯模型（无副作用、无 LLM 客户端、无 secret provider）。</li>
+</ul>
+<p><b>参数范围门禁落地形态（解耦，非并入 ApprovalGrant）：</b></p>
+<ul>
+  <li><b>经评审不并入 <code>ApprovalGrant</code></b>：其语义是<b>定位器候选</b>审批（维度绑定 locator 候选的 <code>planDigest</code>），与 StepPlan 参数门禁是<b>两套审批客体</b>；硬塞一个 StepPlan 参数取值域维度等于把两套语义揉进一张凭据表=<b>做重且错配</b>。故参数门禁独立成轻量机制。</li>
+  <li><code>ParamScope</code>（pw-core）：参数名 → <code>ParamConstraint</code>（<code>allow</code> 白名单 / <code>regex</code> 正则 / <code>range</code> 数值闭区间，三者互斥、fail-closed；<code>Enum</code> 语义由 <code>allow</code> 闭集覆盖，不单列类型）。<b>双层声明在 StepPlan JSON</b>：plan 级根 <code>scope</code> 与每步可选 <code>scope</code>，后者按参数名覆盖前者（<code>resolvedScope(stepIndex)</code> 产出最终 scope）；<code>StepPlan.planDigest()</code> 在 scope 非空（含 per-step）时将其纳入指纹——scope 一变指纹即变，天然与「被批准的内容」对齐。</li>
+  <li><code>ParamScopeGate.check(scope, command)</code>：在 execute 边界校验每步命令参数；未声明参数（<code>secretRef</code> 豁免）或取值越界 → 抛 <code>ParamScopeViolationException</code>，<b>不执行该步</b>。</li>
+  <li><code>ParamScopePolicy.validatePlan(StepPlan)</code>（pw-core，治理层，独立于 fail-closed 门禁）：执行前合规校验——任一带写入型参数的副作用动作（<code>NAVIGATE/FILL/SELECT/CHECK/UNCHECK</code>），其每个非 <code>secretRef</code> 参数必须在对应 step 的取值域中声明，否则抛 <code>ParamScopeViolationException</code>（即「副作用动作必须声明取值域」，空 scope 计划中的副作用参数一律视为未声明）。由治理层按需调用，不每次 execute 强制。</li>
+</ul>
+<p><b>运行期门禁落点（已存在执行原语，缺门禁）：</b></p>
+<ul>
+  <li>执行原语即 <code>BrowserCommandChannel.execute(Command)</code>（pw-core 契约定义、<code>PlaywrightChannel</code> 真实现，直接驱动浏览器）；StepPlan 经 <code>executeAll</code> 顺序执行。门禁已挂在<b>该边界</b>：<code>BrowserCommandChannel</code> 新增<b>向后兼容</b>默认方法 <code>execute(Command, ParamScope)</code> / <code>executeAll(List, ParamScope)</code>，执行每步前先 <code>ParamScopeGate.check(resolvedScope(stepIndex), command)</code>；既有 <code>execute(Command)</code> / <code>executeAll(List)</code> 调用方不受影响。</li>
+  <li><b>闭环编排</b>：最小编排器 <code>StepDriver.execute(StepPlan, BrowserCommandChannel)</code>（pw-core）已落地——先 <code>ParamScopePolicy.validatePlan</code> 治理预检（副作用动作须声明 scope），再逐步以 <code>resolvedScope(stepIndex)</code> 经 2-arg 边界执行，使门禁接线真正闭合；门禁失败 fail-fast。本类只做<b>编排 + 门禁接线</b>，<b>不含</b>联动断言 / 快照比对（属更大专项）。</li>
+  <li>对每个 param value 校验是否在 <code>allow</code> 闭集 / 匹配 <code>regex</code> / 落在 <code>range</code> 数值闭区间；<code>Enum</code> 由 <code>allow</code> 闭集覆盖；<code>secretRef</code> 仅解析为引用，原文不进 Command（R1）。</li>
+  <li>任一参数越界 → 抛 <code>ParamScopeViolationException</code>，<b>不执行该步</b>（fail-closed，无次优回退）。</li>
+  <li>与定位器审批、靶场隔离（v3.6）构成纵深：前者管「用哪个 locator/origin/version」，本门禁管「参数值合不合法」，隔离管「打哪台机器」；三者都只在隔离靶场生效（R4/R8）。</li>
+</ul>
+<p><b>构建顺序（依赖链）：</b></p>
+<ol>
+  <li>StepPlan 最小契约（pw-core，v1 已落地）——前置已满足；</li>
+  <li><code>ParamScope</code> + <code>ParamScopeGate</code>（pw-core，v1 已落地，<b>解耦</b> ApprovalGrant；不并入定位器审批）；</li>
+  <li><code>BrowserCommandChannel.execute(Command)</code> 边界接线（pw-core，<b>已落地</b>：默认方法 <code>execute(Command,ParamScope)</code>/<code>executeAll(List,ParamScope)</code>，向后兼容）；</li>
+  <li><code>ParamScopeGate</code> + <code>ParamScopePolicy</code> + 测试（<b>已落地</b>）；</li>
+  <li><code>StepDriver.execute(StepPlan, BrowserCommandChannel)</code> 闭环编排（pw-core，<b>已落地</b>：治理预检 + 逐步过门禁边界；不含联动断言）。</li>
+</ol>
+<p><b>可证伪测试（分层）：</b></p>
+<ul>
+  <li>单测（已落地）：<code>ParamScope</code> 解析 / 约束校验（allow / regex / range 三形态互斥、结构非法即拒、range 缺 bound 或 min&gt;max 即拒）；<code>composeWith</code> step 覆盖 plan；<code>ParamScopeGate</code> 在「未声明参数 / 取值越界（含 range）/ secretRef 豁免 / 无 scope 放行」各分支的 fail-closed 行为；<code>StepPlan.scope()</code> / <code>resolvedScope()</code> 解析 + <code>planDigest</code> 对 plan/step scope 的双重敏感性；<code>ParamScopePolicy.validatePlan</code> 对「副作用参数未声明 / 空 scope 计划 / step 覆盖 plan 后合规」的判定；<code>BrowserCommandChannel</code> 默认方法接线（越界即拒且不实际执行、合规则委托、空 scope 放行）；<code>StepDriver.execute</code> 编排（全步执行 + per-step 覆盖生效 + 门禁 fail-fast 不误执行 + 治理预检先于执行 + null 守卫）。</li>
+  <li>运行期：经 <code>BrowserCommandChannel.execute(Command, scope)</code> 执行参数越界 Command → 抛异常且不实际触发；参数在域内 → 放行；</li>
+  <li>安全：<code>secretRef</code> 原文不入 StepPlan；越权 origin 仍被既有 origin 绑定拒绝。</li>
+</ul>
+<div class="note warn"><b>不凭空设计的边界：</b>本专项只设计「参数范围授权一层 + StepPlan 最小契约作为载体 + 最小闭环编排」。完整 <code>IntentEngine</code>/<b>带联动断言的</b><code>StepDriver</code>/资产落库是更大的 P0/P1（文档 L886/896/899/909），须作独立设计专项；本专项不擅自展开。最小 <code>StepDriver</code>（仅编排 + 门禁接线，不含联动断言/快照比对）已落地，使参数范围授权<b>独立于完整驱动引擎即可闭合</b>；带联动断言的确定性执行仍待独立专项。</div>
+
+<h3 id="s44">4.4 定位器四梯队与生命周期</h3>
   <table>
     <tr><th style="width:16%">梯队</th><th style="width:30%">来源</th><th style="width:26%">验证方式</th><th>产出</th></tr>
     <tr><td>① 录制</td><td>现有 Codegen 录制产生的 locator/RoleElement 信息</td><td>仍需运行时检查唯一性、可见性、可操作性及业务期望</td><td>经过验证的候选，不自动视为永久稳定</td></tr>
@@ -431,15 +638,156 @@ steps:
   </table>
   <div class="note warn"><b>AI 候选铁律：</b>AI 产出的一律视为「未验证建议」。入库前需验证命中数、目标语义、可见/可操作状态、业务前置/后置断言和受控审批；重复冒烟次数仅作辅助证据，不构成正确性证明。无法确认目标时必须停止并交由人工处理，不得自动回退到可能命中其他元素的定位器。</div>
 
-  <h3 id="s45">4.5 稳定代码生成（三层产物）</h3>
-  <p>生成物与代码仓同构，生成后立即进入与手写代码相同的评审/编译/运行管线：</p>
+  <h4>4.4.1 已落地实现 · 候选验证与版本化候选库（P3 首刀）</h4>
   <table>
-    <tr><th style="width:22%">产物</th><th>内容</th><th>稳定性保障</th></tr>
-    <tr><td><b>Feature</b></td><td>业务语言场景（Given/When/Then），来源于 StepPlan 的业务化改写</td><td>人工可读、可评审</td></tr>
-    <tr><td><b>Glue step</b></td><td>@Given/@When/@Then 方法，仅做参数解包 + 调 Page Object</td><td>无定位器逻辑（单一职责）</td></tr>
-    <tr><td><b>Page Object + 业务方法</b></td><td>定位器常量（已验证回注）+ 业务方法（登录/新建订单…）</td><td>定位器全部来自回注库；方法带 trace javadoc（来源/指纹/验证时间）</td></tr>
+    <tr><th style="width:27%">组件</th><th>职责 / 铁律</th></tr>
+    <tr><td><code>CandidateEvidence</code><br><span style="color:#666">codegen.locator.candidate</span></td><td>一次观测的证据：命中数、可见、可操作、文案匹配、业务断言及其结果、trace 引用。<b>缺证据默认不通过</b>（<code>matches=-1</code> / <code>assertionPassed=null</code>）。</td></tr>
+    <tr><td><code>CandidateValidator</code></td><td>五条确定性规则<b>全跑不短路</b>：TARGET_SEMANTICS（期望 role 与候选策略/role 一致 + 文案匹配）、UNIQUENESS（恰好 1）、VISIBILITY、ACTIONABILITY、BUSINESS_ASSERTION。结论只有「可提交审批 / 不可」，<b>不产出生产定位器</b>。</td></tr>
+    <tr><td><code>CandidateLibrary</code></td><td>状态机 <code>PROPOSED → VALIDATED → APPROVED → RETIRED</code>（<code>REJECTED</code> 旁路）。只有 <code>approve(id, ApprovalRequest)</code> 能升级（v3.1 起必须声明业务后果等级、origin、版本与审批人，见下节「审批授权」）；每次变更 <code>version+1</code> 并追加事件（人/因/时）。JSON 原子落盘，重启可恢复。</td></tr>
+    <tr><td><code>productionLocator</code> / <code>approvedLocator</code></td><td>唯一回注出口：只认 APPROVED + 凭据未过期 + 目标语义 + 应用版本 + origin + 计划摘要一致 + <b>唯一命中</b>；0 条或多条一律返回空（歧义即失败），<b>没有次优回退</b>。</td></tr>
   </table>
-  <p>验证管线：<b>模板生成 → 编译（checkstyle 同规）→ 冒烟执行（生成场景跑 1 遍）→ 落库</b>。落库后即普通代码，回归运行时零 LLM（P3）。</p>
+  <div class="note ok"><b>「验证通过 ≠ 生产可用」是代码级强制，不是文档口号：</b><code>submitForValidation</code> 通过只到 <code>VALIDATED</code>，<code>productionLocator</code> 只认 <code>APPROVED</code>；测试用「验证通过后回注出口必须为空」直接钉住这条语义。审批记录（v3.1 起为授权凭据）含审批者、业务后果等级、origin、计划摘要、应用版本、有效期、证据与完整事件链，可回答"这条定位器凭什么可信、还能用多久"。</div>
+
+  <h4 id="s442">4.4.2 定位表示映射契约（T11，v3.24 增量）</h4>
+  <p><b>缺口</b>：<code>LocatorSpec.canonical()</code> 的 <code>role=button;name=…</code> 与 codegen 生成的
+  <code>@RoleElement(role = AriaRole.BUTTON, …)</code> 长期只靠注释口头约定「同义」，三处实现各持一套口径：
+  codegen <code>AriaRoles</code> 反射 <code>AriaRole.values()</code> 维护白名单与别名（<code>image → IMG</code>、
+  去连字符），codegen <code>RecordedSkeletonConverter</code> 把 CDP AX 原始词原样写进 canonical，
+  而 pw-web-ui <code>LocatorResolver</code> 用裸 <code>AriaRole.valueOf(role.toUpperCase())</code>。
+  结果是 <code>image</code> / <code>menuitem-checkbox</code> 在生成侧成功、执行侧直接抛异常——
+  「同一元素」在两侧不可判定。T11 把口径收敛为 <b>pw-core 的纯字符串规范</b>
+  <code>LocatorRoleVocabulary</code>（零 Playwright 依赖，遵守 R6 依赖方向），所有生产路径必须经它：</p>
+  <table>
+    <tr><th style="width:20%">层</th><th style="width:36%">唯一实现</th><th>契约</th></tr>
+    <tr><td>写入侧</td><td><code>RecordedSkeletonConverter.canonicalTargetOf</code> → <code>LocatorRoleVocabulary.canonicalRole</code></td><td>canonical 的 <code>role=</code> 段只写规范常量名的小写（<code>img</code> / <code>menuitemcheckbox</code>），不可定位角色回退 <code>css=</code>；不写 AX 原始词。</td></tr>
+    <tr><td>生成侧</td><td><code>AriaRoles</code>（core 规范的薄适配）→ <code>CodegenFieldPlanner</code> → <code>@RoleElement</code>；<code>CdpLocatorCounter</code> 复核</td><td><code>ariaConstant</code> 为 <code>null</code> 或 <code>isLocatable</code> 为假时回退 <code>@Element(css)</code>，绝不降级成 <code>AriaRole.GENERIC</code>（能编译但恒不命中）。</td></tr>
+    <tr><td>执行侧</td><td><code>LocatorResolver.resolve</code> → <code>requireAriaConstant</code> → <code>page.getByRole</code></td><td>历史资产里的别名/连字符按同一规范归一（幂等）；未知角色显式拒绝，不静默猜角色。</td></tr>
+  </table>
+  <div class="note warn"><b>映射范围不得越界</b>：本契约只覆盖 <code>role</code>、<code>name</code>/<code>nameKey</code>、
+  <code>nth</code> 三个维度（即 <code>LocatorSpec</code> 能无损承载的全部信息）。<code>@RoleElement</code> 另有
+  <code>exact/level/disabled/pressed/expanded/checked/selected</code> 等语义属性，<b>不在</b> core 表示内：
+  需要时必须走注解产物路径，禁止塞进 canonical 后静默丢弃。另外工程里还存在另两种 <code>role=</code> 串——
+  <code>RoleLocatorFactory.describe()</code> 的 <code>role=BUTTON[name:X,level:2]</code> 与
+  <code>PageElement</code> 的选择器描述串——它们是日志/诊断文本，本契约<b>只锁 canonical 一种</b>，
+  误纳入会把大量既有测试打成假红。</div>
+  <div class="note info"><b>冻结与可证伪验收</b>：core 冻结 82 个常量名（Playwright Java 客户端 1.62.0）+
+  <code>pw-codegen/src/test/resources/aria-role-constants-playwright-1.62.0.txt</code> 基线文件 +
+  反射 <code>AriaRole.values()</code>，三方严格相等；<code>LocatorSpecGetByRoleContractTest</code> 逐项验证
+  全量枚举的 canonical 无损往返、生成侧注解文本与执行侧 <code>getByRole</code> 实参（JDK 动态代理捕获）
+  对同一别名得到同一常量、录制写入侧与路径 C BDD 资产承载的 canonical 可回读执行；
+  <code>LocatorRoleMappingArchTest</code> 以 ArchUnit 锁 core 零 Playwright、两侧共用同一规范、web-ui 不反向依赖 codegen。
+  <b>Playwright 升级增删枚举常量会直接构建红</b>：必须同步更新 core 词表与基线文件并复核别名表，不得放宽断言。</div>
+
+  <h4>操作面 · 候选库 CLI（P3 闭环）</h4>
+  <p>状态机内核之外必须有可执行入口，否则「审批」只能靠手改 JSON——把 <code>state</code> 手工改成 <code>APPROVED</code> 就绕过了审批人、应用版本与事件链，治理立刻退化成一句口号。<code>CandidateCli</code> 是<b>唯一</b>写入口，所有变更都走库的状态机：</p>
+  <table>
+    <tr><th style="width:24%">命令</th><th>作用</th><th style="width:34%">关键约束</th></tr>
+    <tr><td><code>propose</code></td><td>提出候选（<code>--target</code> 目标语义 + <code>--locator</code> canonical 串 + <code>--expected-role</code>）</td><td>只到 PROPOSED，不做任何可信度判断</td></tr>
+    <tr><td><code>validate</code></td><td>用证据跑五条规则（<code>--evidence</code> JSON 文件，或逐项 <code>--matches/--visible/--enabled/--text-matched/--assertion/--assertion-passed</code>）</td><td>无证据 = 用法错误且<b>不写盘</b>：避免手误把候选打成 REJECTED 终态</td></tr>
+    <tr><td><code>approve</code></td><td>人工审批 → APPROVED，签发授权凭据</td><td>必须 <code>--approver</code> + <code>--risk</code> + <code>--origin</code> + <code>--app-version</code>（v3.1 起）；未验证候选一律拒绝，规则不满足退出码 2</td></tr>
+    <tr><td><code>reject</code> / <code>retire</code></td><td>驳回 / 失效（终态）</td><td>必须写原因；操作者（<code>--by</code>，默认系统用户）进事件链</td></tr>
+    <tr><td><code>locator</code></td><td>回注：取出已审批定位符</td><td>必须给 <code>--origin</code>；stdout <b>仅一行 canonical</b>，诊断走 stderr；过期/换环境/版本不符/摘要已变/歧义 → 退出码 3</td></tr>
+    <tr><td><code>list</code> / <code>show</code> / <code>audit</code></td><td>只读视图：清单 / 单条含事件链 / Markdown 审计报告</td><td><code>--json</code> 供脚本消费；报告是只读投影，可随时重跑</td></tr>
+  </table>
+  <p><b>退出码即 CI 契约：</b><code>0</code> 成功 · <code>1</code> 用法/输入错误 · <code>2</code> 被治理规则拒绝 · <code>3</code> 未解析到生产定位器（调用方必须停下转人工）· <code>4</code> 并发冲突 · <code>5</code> I/O 错误。写操作全程持文件锁（<code>&lt;库文件&gt;.lock</code>），拿不到锁<b>直接失败而不是排队或强写</b>——两人同时审批时静默覆盖会丢掉一条审批记录，这比报错严重得多。</p>
+  <pre><code># 提出 → 验证 → 审批 → 回注：每一步是独立进程，状态从 JSON 恢复
+candidate propose  --target login.submit --locator "role=button;name=Log on" --expected-role button --by alice
+candidate validate --id cand-0001 --evidence evidence.json
+candidate approve  --id cand-0001 --approver "carol" --risk MEDIUM \
+                   --origin https://dbb-uat.example.com --app-version 2026.11.3
+candidate locator  --target login.submit --app-version 2026.11.3 --origin https://dbb-uat.example.com
+# → role=button;name=Log on</code></pre>
+  <div class="note warn"><b>回注失败不是"查不到"，而是"必须停"：</b><code>locator</code> 命中 0 条时不会退而求其次，只把原因打进 stderr（无候选 / 无一条 APPROVED / 版本不符 / 多条审批歧义），进程以 <code>3</code> 退出。调用方把它当"空结果继续跑"，就等于绕过了整套治理。</div>
+
+  <h4>取证自动化 · 证据必须来自页面，而不是填表</h4>
+  <p><code>validate --matches 1 --visible true</code> 里的数字不是证据，是<b>填表人的假设</b>；而定位器失效恰恰是自动化维护里最高频的故障。P3 的闭环因此补上「取证」这一环：探针在真实页面上观测，人只负责给业务断言（"点完应该看到什么"）——那是唯一机器无法替你判断的部分。</p>
+  <table>
+    <tr><th style="width:26%">组件</th><th>职责</th><th style="width:32%">关键约束</th></tr>
+    <tr><td><code>LocatorResolver</code>（pw-web-ui）</td><td>Role-First 定位符 → Playwright Locator 的<b>唯一</b>翻译实现</td><td>命令通道与取证探针共用同一条翻译：否则"探测时命中、上线后命中别的元素"无从对账</td></tr>
+    <tr><td><code>EvidenceProbe</code> / <code>PlaywrightEvidenceProbe</code></td><td>只观测：命中数、可见、可操作、实际可访问名、tag 与 <code>data-i18n</code></td><td>不做判断（判断在 <code>CandidateValidator</code>）；命中数 ≠ 1 时<b>不</b>用 <code>first()</code> 凑一个结果</td></tr>
+    <tr><td><code>CandidateEvidenceCollector</code></td><td>观测事实 + 业务断言 → <code>CandidateEvidence</code>；文案比对与归一化</td><td>文案必须<b>真的比一遍</b>：唯一命中 ≠ 文案一致（testid 复用会让 1 个命中指到别的业务元素）</td></tr>
+    <tr><td><code>CandidateIntake</code></td><td>提出 → 取证 → 验证 → 落盘，一把跑完</td><td>全程持写锁、最后一次落盘；<b>观测失败不消耗候选</b></td></tr>
+  </table>
+  <pre><code>// 录制会话 / 用例里：一条候选，自动取证入库
+CandidateIntake.IntakeResult r = CandidateIntake.run(
+        Path.of("locators/candidates.json"),
+        LocatorCandidate.of("login.submit", LocatorSpec.roleOfKey("button", "login.submit"))
+                       .withExpectedRole("button"),
+        new PlaywrightEvidenceProbe(page, nlsCatalog),
+        "点击 Log on 后出现欢迎页标题", true, "trace-2026-11-03-01");</code></pre>
+  <div class="note warn"><b>「没看清」不能判成「看错了」：</b>探针炸了（页面没加载、浏览器崩了）时，候选停在 <code>PROPOSED</code> 可重跑；若直接判 <code>REJECTED</code>，而 <code>REJECTED</code> 又是不可再验证的终态，一次网络抖动就会永久废掉一条本来正确的候选。</div>
+  <div class="note ok"><b>实测补的两个洞：</b>① 字面可访问名里带 <code>{{var}}</code> 模板时曾被当普通字符串比较，必然 0 命中且不报错（只表现为"突然找不到元素"）——现在字面模板与 NLS 模板走同一条正则匹配；② 证据落盘用 <code>CandidateEvidenceJson.write</code>，"未观测"写 <code>-1</code>、"未执行"写 <code>null</code>，审批人重读看到的就是当时的事实。</div>
+
+  <h4>审批授权 · 按业务后果分级（P4 首刀）</h4>
+  <p>只有状态机还不够：旧 <code>approve(id, approver, appVersion)</code> <b>只校验两个字符串非空</b>，任何人可以批任何定位器。这留下四个真实缺口——<b>批的不是眼前这份内容</b>（定位符被改过，凭据上看不出来）、<b>在测试环境批的拿去生产用</b>（不绑定 origin）、<b>一次审批永久有效</b>（页面早改版，凭据还"活着"）、<b>谁批的都算</b>（没有业务后果分级，也没有职责分离）。因此审批结果改为一份可核对的<b>授权凭据</b> <code>ApprovalGrant</code>，而不是一个名字。</p>
+  <table>
+    <tr><th style="width:22%">组件</th><th>职责 / 铁律</th></tr>
+    <tr><td><code>RiskTier</code></td><td><code>LOW</code>（可读性，1 人可自审 ≤180 天）· <code>MEDIUM</code>（流程走向，1 人须职责分离 ≤90 天）· <code>HIGH</code>（数据写入，≤30 天）· <code>CRITICAL</code>（资金/不可逆，2 人须职责分离 ≤7 天）。<b>不提供默认档</b>：若允许缺省，凡是"忘了标"的候选都会落进最松的档，分级退化成"谁漏填谁受益"。</td></tr>
+    <tr><td><code>ApprovalRequest</code></td><td>审批人显式声明等级、origin、应用版本、审批人（可逗号分隔多人）、可选有效期与摘要。<b>不接受"只给一个名字"的简写</b>。</td></tr>
+    <tr><td><code>ApprovalPolicy</code></td><td>八条规则<b>全跑不短路</b>：<code>RISK_TIER_DECLARED</code> / <code>APPROVER_IDENTITY</code>（占位符 <code>manual/cli/system/true</code> 不算人）/ <code>APPROVAL_COUNT</code>（同一人写两遍不算两人）/ <code>SEPARATION_OF_DUTIES</code>（审批人 ≠ 提出者；<b>提出者未登记时拒绝</b>，否则"不署名"就成了稳定的自批通道）/ <code>PLAN_DIGEST</code> / <code>ORIGIN_BOUND</code>（禁止 <code>*</code> 通配）/ <code>APP_VERSION_BOUND</code> / <code>VALIDITY_WINDOW</code>（超过等级上限即拒绝，不给关键定位器批一年）。</td></tr>
+    <tr><td><code>ApprovalGrant</code></td><td>不可变凭据：<code>candidateId · riskTier · planDigest · origin · appVersion · approvers · issuedAt · expiresAt</code>。计划摘要 = SHA-256(<code>targetRef + canonical + expectedRole</code>) 前 16 位——<b>不含证据</b>：重新取证不该触发重新审批，否则人会开始嫌麻烦而绕过流程。</td></tr>
+    <tr><td><code>productionLocator</code> / <code>approvedLocator</code></td><td>改为三参（<code>targetRef, appVersion, origin</code>），校验<b>未过期 + origin 一致 + 版本一致 + 摘要一致 + 唯一命中</b>。任一项不满足即返回空，<b>过期不自动续期</b>；无凭据的历史 <code>APPROVED</code> 记录一律不可回注。</td></tr>
+  </table>
+  <pre><code># 资金类操作：两名审批人，职责分离，有效期 7 天
+candidate approve --id cand-0001 --risk CRITICAL --approver "bob,carol" \\
+                  --origin https://dbb-uat.example.com --app-version 2026.11.3 --note "工单 CHG-1024"
+#   → 业务后果  : CRITICAL —— 影响资金/不可逆操作：2 人审批，须职责分离，≤7 天
+#   → 计划摘要  : f73e34aa56aa2487        有效期至 : 2026-11-10 07:20:13Z
+
+candidate locator --target transfer.confirm --app-version 2026.11.3 --origin https://dbb-uat.example.com
+# 换环境 → 退出码 3：origin 不匹配（审批绑定 uat，请求 prod）</code></pre>
+  <div class="note warn"><b>为什么不留"简写重载"：</b>一旦存在 <code>approve(id, approver, appVersion)</code> 这种只给名字就能过的入口，上面的分级、职责分离、origin 与有效期绑定可以被一行调用全部绕过。API 层面直接删掉旧签名，CLI 层面把 <code>--risk</code>/<code>--origin</code> 设为必填——<b>治理规则只有"没有旁路"才算生效</b>。</div>
+  <div class="note info"><b>旧库迁移语义：</b>历史记录只有 <code>approvedBy + approvalAppVersion</code>、没有 <code>approval</code> 块，加载后 <code>hasGrant()=false</code>：审批人仍可展示（审计不断档），但回注一律为空，须重新审批。凭据字段损坏则整库读取失败——<b>宁可读不出来，也不要悄悄当成"无审批"继续跑</b>。</div>
+  <div class="note ok"><b>由测试钉住的语义（<code>ApprovalPolicyTest</code> 11 项 + <code>CandidateLibraryTest</code>/<code>CandidateCliTest</code> 扩展）：</b>缺等级/缺 origin/缺版本各自命中对应规则；<code>bob,bob</code> 不算两人；MEDIUM 自审被拒而 LOW 自审放行并告警；未登记提出者的候选不得进入 MEDIUM 及以上；摘要不符即拒；<code>*</code> 通配不接受；有效期超上限即拒；过期后回注为空但状态仍为 APPROVED；换 origin 取不到；旧库无凭据不可回注。</div>
+
+  <h4>审计导出脱敏 + 保留/删除策略（P4 第二刀）</h4>
+  <p>审计要能对外共享、又不能吃掉敏感信息——这是一对矛盾，解法不是"导一份再手动打码"，而是把脱敏做成<b>可重算的投影</b>：同一份候选库，按请求级别现算，不改写库本身。保留/删除则走 fail-closed：宁可多留，绝不误删一条仍可用的定位器。</p>
+  <table>
+    <tr><th style="width:24%">组件</th><th>职责 / 铁律</th></tr>
+    <tr><td><code>AuditExposure</code></td><td>三级导出：<code>FULL</code>（完整，实名 + origin 全文）· <code>INTERNAL</code>（保留实名，但证据里的绝对路径收敛为文件名）· <code>SANITIZED</code>（对外共享级）。</td></tr>
+    <tr><td><code>AuditRedactor</code></td><td>无状态投影：审批人/操作者 SHA-256 前 8 位<b>确定性假名</b>（同一人在同份报告内始终是同一个 <code>APPROVER-xxxx</code>，仍能看出"谁批的、是不是自审"）；<code>origin</code> 仅留 <code>scheme://host</code>（剥掉可能带 token 的路径/查询）；证据细节剥离绝对路径；<code>note</code>/证据引用在 SANITIZED 下隐去为 <code>(redacted)</code>；事件链自由文本丢弃，只留状态名（事件 detail 常嵌 origin/审批人，留着就破功）。</td></tr>
+    <tr><td><code>CandidateAuditReport</code></td><td><code>toMarkdown(library, file, now, exposure)</code> 全程走 <code>AuditRedactor</code>；「授权绑定与到期」表新增「备注」列（SANITIZED 下 <code>(redacted)</code>），SANITIZED 报告尾附脱敏说明段。报告是只读投影，可随时重跑。</td></tr>
+    <tr><td><code>RetentionPolicy</code> / <code>PurgeReport</code></td><td>按状态设窗口：PROPOSED≤30d / VALIDATED≤180d / REJECTED≤90d / RETIRED≤180d；APPROVED = 授权过期后再宽限 365d（过期定位器仍有审计/取证价值，不立即删除）。<code>deadline / isExpired / describe</code> 可注入更短窗口供测试。</td></tr>
+    <tr><td><code>CandidateLibrary.purgeExpired</code></td><td><b>fail-closed</b>：只删"已过期且宽限已过"的记录；任何仍可用（授权未过期）的 APPROVED 其清除时点永远在未来，不会被误删。<b>id 计数器不回退</b>，被清除的 id 永不复用，避免新记录撞上"已删除记录的历史引用"。</td></tr>
+  </table>
+  <pre><code># 三级脱敏导出（SANITIZED 可贴进对外评审文档）
+candidate audit --lib locators/candidates.json --exposure sanitized --out audit-sanitized.md
+
+# 保留/删除策略：默认干跑，只列出将清除项，不写盘
+candidate retention --lib locators/candidates.json
+#   → 当前 3 条；将达到清除条件的 1 条：cand-0001 PROPOSED … 清除时点 …
+# 确认清除才持锁原子落盘（删除不可逆；仍可用的 APPROVED 不会被清）
+candidate retention --lib locators/candidates.json --apply</code></pre>
+  <div class="note ok"><b>由测试钉住的语义（<code>AuditRedactorTest</code> 6 项 + <code>CandidateAuditReportTest</code> 3 项 + <code>RetentionPolicyTest</code> 7 项 + <code>CandidateCliTest</code> 扩展）：</b>FULL 原样、INTERNAL 保留实名但剥离证据路径、SANITIZED 假名化且 origin 仅 host 且 note 隐去且事件链自由文本丢弃；SANITIZED 报告不含真实审批人/token/自由文本；保留策略只清过期且在宽限之外者，仍可用的 APPROVED 一律保留，且 id 不回退。</div>
+
+  <h3 id="s45">4.5 稳定代码生成（四层产物 + 断言）</h3>
+  <p>生成物与代码仓同构，生成后立即进入与手写代码相同的评审/编译/运行管线。借鉴 <code>test-automation</code> 既有分层（<code>tests/glue</code> · <code>tests/steps</code> · <code>tests/pages</code>），最终回归资产为 <b>Feature / Glue / Steps / Page Object（＋ Assert）</b>。<b>关键澄清：录制工具（pw-codegen）在手动录取过程中只产出 Page Object + Steps（<code>@Step</code> 业务流）+ Assert 三类，并不生成 Feature 与 Glue</b>；Feature 由业务需求驱动生成，Glue 由需求→代码绑定（P2）生成，二者与录制解耦。</p>
+  <table>
+    <tr><th style="width:16%">产物</th><th style="width:16%">来源</th><th>内容</th><th>落点 / 稳定性保障</th></tr>
+    <tr><td><b>Page Object</b></td><td>录制（Tab1）</td><td>定位器常量（已验证回注）+ 原子交互（type/click/readText/waitForVisible…）</td><td><code>tests/pages</code>；无业务流；方法带 trace javadoc（来源/指纹/验证时间）</td></tr>
+    <tr><td><b>Steps（业务流层）</b></td><td>录制（Tab2）</td><td>可复用业务方法（<code>@Step</code> 标注，如 登录 / 新建订单 / 切换 Profile）：由 Page Object 原子交互组合，承载跨页流转、session 管理、API mock 编排</td><td><code>tests/steps</code>；无定位器（只在 PO）；一个 Steps 方法被多个 Glue/场景复用</td></tr>
+    <tr><td><b>Assert（断言）</b></td><td>录制（Tab3）</td><td>与 Steps 会话一一对应的断言方法（<code>assertN</code>），读取页面状态做业务校验（与 <code>test-automation</code> 的 <code>tests/verify/*</code> 同性质）</td><td><code>tests/steps</code> 或独立 verify 包；纯读、无副作用</td></tr>
+    <tr><td><b>Feature</b></td><td><b>业务需求驱动</b>（非录制）</td><td>业务语言场景（Given/When/Then），由 StepPlan 业务化改写而来</td><td><code>resources/features</code>；人工可读、可评审</td></tr>
+    <tr><td><b>Glue</b></td><td><b>需求→代码绑定</b>（P2，非录制）</td><td>Cucumber <code>@Given/@When/@Then</code> 方法，<b>仅做参数解包 + 委托 Steps</b>（如 <code>new LoginSteps().logon(env, user)</code>）</td><td><code>tests/glue</code>；无定位器、无业务流（极薄，单一职责）</td></tr>
+  </table>
+  <div class="note info"><b>为何需要 Steps 层（区别于原“三层 Feature/Glue/PO”）：</b>原设计把业务方法（登录、下单、跨页）塞进 Page Object，是“胖 PO”反模式。独立 Steps 层后：① Page Object 回归“只管元素”的单一职责；② 业务流在 Steps 内可复用、可单测、可跨场景共享；③ Glue 保持极薄、只做短语→方法映射。该 Steps 即录制工具 Tab2 产出的 <code>@Step</code> 类，与 <code>test-automation</code> 的 <code>tests/steps/*Steps.java</code>（如 <code>LoginSteps</code>/<code>HomeSteps</code>）同构。</div>
+  <div class="note warn"><b>录制 ≠ 四层一步到位：</b>手动录取（pw-codegen）只落地 <b>Page Object + Steps + Assert</b> 三类脚本化产物；<b>Feature 由业务需求生成</b>、<b>Glue 由需求→代码绑定生成</b>（把 Feature 短语委托给录制得到的 Steps）。不要把 Feature / Glue 算作录制工具的输出，也不要在录制期强求 BDD 结构——录制产物经需求→代码绑定后，才组装成可跑 <code>mvn test</code> 的四层回归资产。</div>
+  <div class="note ok"><b>P2 绑定生成器已落地：<code>FeatureGlueGenerator</code>（pw-codegen · <code>codegen.binding</code>）</b>——录制与需求两条产线在此汇合：录制的 Steps 类作委托目标，需求侧只描述场景。输入 <code>FeatureGluePlan</code>（feature 名 / 标签 / 场景 / 步骤关键字 / 短语（Cucumber 表达式）/ 参数声明 / feature 字面值 / 委托目标），经 FreeMarker 模板 <code>feature.ftl</code> + <code>glue.ftl</code> 输出两份文本，<code>writeTo(featureDir, glueDir)</code> 落盘。它<b>不接入</b> <code>MultiPageCodegen.build()</code>，与录制互不污染。</div>
+  <table>
+    <tr><th style="width:20%">生成期校验（不留到编译期）</th><th>规则</th></tr>
+    <tr><td>占位符 ↔ 字面值</td><td>数量必须相等，多一个或少一个直接抛 <code>IllegalArgumentException</code></td></tr>
+    <tr><td>占位符 ↔ 参数类型</td><td><code>{string}/{word}</code> → <code>String</code>（feature 内加引号）；<code>{int}/{long}/{double}/{float}/{bigdecimal}/{byte}/{short}/{boolean}</code> → 对应 Java 类型（feature 内裸写并校验格式与取值范围）</td></tr>
+    <tr><td>注解表达式</td><td>Glue 注解<b>原样保留</b> <code>{string}</code> 占位符，绝不替换成字面值——否则 Cucumber 匹配不到 feature 行</td></tr>
+    <tr><td>命名派生</td><td>文件名/类名由 feature 名派生（<code>Role element login → role_element_login.feature / RoleElementLoginGlue</code>）；方法名由短语派生，同场景重名自动加 <code>_2</code> 序号；import 只引实际用到的注解与 Steps 类</td></tr>
+  </table>
+  <pre>@When("I log on as {string} with role {string}")          // 注解 = Cucumber 表达式（占位符不动）
+public void i_log_on_as_with_role(String username, String role) {
+    steps.logon(username, role);                          // delegateForwarding(...)
+    // 录制步骤无参时：steps.step1();（delegate("step1")，短语参数由 Steps 内部消化并生成注释）
+}</pre>
+  <div class="note info"><b>P2 流水线入口：<code>BindingCodegenPipeline</code> + 计划 JSON</b>——需求评审通过后，绑定关系以 JSON 提交进仓（<code>BindingPlanJson</code>：<code>featureName</code> / <code>gluePackage</code> / <code>stepsClass</code> / <code>tags</code> / <code>scenarios</code>；每个步骤含 <code>keyword</code>、<code>phrase</code>、<code>params</code>、<code>args</code>、<code>delegate</code>、<code>forward</code>），流水线 <code>run(planFile, featureDir, glueDir)</code> 依次完成「解析 → 生成 → 冲突守卫 → 落盘」，也可直接 <code>run(plan, ...)</code> / <code>runJson(json, ...)</code>。计划可 <code>toJson</code> 回写，便于评审 diff 与版本化。</div>
+  <div class="note warn"><b>落盘守卫（<code>CodegenFileWriter</code>）：只覆盖自己生成的产物。</b>目标文件首行不含 <code>GENERATED BY CodegenInspector V3</code> 即视为手写代码，抛 <code>CodegenConflictException</code>；且<b>先全查、后全写</b>——Feature 可覆盖而 Glue 是手写时，两份产物一个都不写，不留下"Feature 已被冲掉、Glue 报错退出"的半截状态。<br><b>验证边界：</b>本模块只保证「计划合法 + 安全落盘」，<b>编译与冒烟由目标仓 <code>mvn test</code> / CI 执行</b>，不在 pw-codegen 内伪造编译通过结论。</div>
+  <p>验证管线：<b>模板生成 → 编译（checkstyle 同规）→ 冒烟执行（生成场景跑 1 遍）→ 落库</b>。落库后即普通代码，回归运行时零 LLM（P3）。绑定产物与录制产物走同一条验证管线：Glue 编译不过或 feature 匹配不到步骤，都在冒烟阶段暴露。</p>
 
   <h3 id="s46">4.6 LLM 页面理解与测试资产生成（分析期，非运行时）</h3>
   <p>除「自然语言→StepPlan」外，另一个明确依赖 LLM 的环节是<b>页面理解</b>。与单纯"看页面"不同，本环节必须<b>结合需求上下文</b>才能产出有用的测试资产：脱离需求的元素清单只是一堆 DOM 节点，只有把页面元素 / 操作 / 联动<b>映射到需求条目与业务规则</b>，资产才可被评审、可追溯、可度量覆盖度。它只发生在<b>分析期 / 资产生成期</b>，<b>不进入运行时与回归期</b>——回归仍零 LLM（§7 P4）。此环节与 R6「AI 无执行权」不冲突：LLM 消费的是<b>只读、脱敏后的观测</b>（需求上下文 + a11y 快照 + 网络摘要 + 受限诊断），全程不持有浏览器原语调用能力。</p>
@@ -490,6 +838,71 @@ steps:
     <li><b>供应商治理（R9/§8.1）</b>：模型供应商须满足数据驻留、训练/留存条款、成本配额；模型不可用时不得影响既有回归链路。</li>
   </ul>
   <div class="note warn"><b>分析期约束：</b>① 输入须最小化并脱敏（R1/R7）——页面与需求文本默认不发送正文/原始快照全文，仅发送白名单字段（角色、可访问名、结构属性、脱敏后的文本），需求样例中的真实账号/金额/PII 须遮蔽；② LLM 不持有浏览器执行权（R6），禁止用 evaluate/run_code_unsafe 辅助分析；③ 敏感字段（凭据、个人数据、token）按未知即敏感处理，不得进入模型上下文；④ 分析在隔离靶场执行（R4/R8）。</div>
+
+  <h3 id="s47">4.7 多语言（NLS）与跨语言资产稳定性</h3>
+
+  <p><b>问题本质：</b>被测页面是多语言的，同一元素在 en / zh / … 下<b>可访问名不同</b>。若把文案写进资产
+  （{@code role=checkbox;name=I agree to the terms}），切语言即全部定位失败——这不是"偶发不稳定"，而是
+  <b>资产在设计上绑死了一种语言</b>。codegen 早已规避此问题（生成 {@code role=checkbox[name=Nls.t("link.agree")]}
+  而不是文案），Agent 资产必须沿用<b>同一约定</b>，否则两套资产无法共享同一份 nls 资源。</p>
+
+  <div class="note ok"><b>约定（与 codegen 完全一致，不新增第二套规范）：</b>① nls 文件是
+  <b>两级结构</b> {@code { "en": { "key": "value" }, "zh": { … } }}，语言 Key 取自第一层；
+  ② <b>资产只存 key</b>，运行期按当前语言解析成文案；③ 匹配前把 nls 值<b>归一化为可见文本</b>
+  （剥 {@code &lt;b&gt;/&lt;img&gt;}、解码 {@code &nbsp;}、折叠空白），因为页面上只有渲染后的文本；
+  ④ 含模板变量（{@code {{user}}}）的值<b>不能</b>按相等匹配，只能编译成正则。以上四条在
+  {@code pw-core agent.nls} 中一次性收口，codegen 与 Agent 共用同一实现（{@code NLSUtils.visibleText} 已委托）。</div>
+
+  <p><b>双向流转（分析期 name→key，执行期 key→name）：</b></p>
+  <table>
+    <tr><th style="width:16%">阶段</th><th style="width:34%">输入 → 输出</th><th>实现</th></tr>
+    <tr><td>分析期（B）</td><td>当前语言的可访问名 {@code "我同意条款"} → key {@code link.agree}</td>
+        <td>{@code NlsCatalog.keyOf(...)} 反查：精确 → 归一化 → 模板正则 → 子串兜底（带长度护栏，避免容器聚合文案误命中）</td></tr>
+    <tr><td>资产落库</td><td>key → 资产主键 + 首选定位符</td>
+        <td>{@code ElementRef.refId = "checkbox:link.agree"}；候选 0 = {@code LocatorSpec.roleOfKey(role, key)}；字面文案候选降为回退</td></tr>
+    <tr><td>执行期（A/C）</td><td>key → 当前语言文案 → {@code getByRole(role,{name})}</td>
+        <td>{@code PlaywrightChannel} 解析 key；模板值改用 {@code setName(Pattern)}</td></tr>
+    <tr><td>验证期</td><td>资产的 key 定位符 → 本轮快照的 canonical</td>
+        <td>{@code LinkageGraphVerifier} 先 {@code localize(catalog)} 再查快照，三级回退（本地化 → 原 canonical → role+正则）</td></tr>
+    <tr><td>断言</td><td>期望文案也用 key</td>
+        <td>{@code ExpectedChange.textChanged(target, "html.title")}：断言侧解析 key 后比较，模板值走正则</td></tr>
+  </table>
+
+  <pre><code>// ① 绑定 nls（同一份 json 也是 codegen/page object 用的那份）
+NlsCatalog nls = JsonNlsCatalog.ofLanguage("zh", "nls/login.nls.json");   // 或 of(...)：取切换语言后的当前值
+
+// ② 分析期：观测到的是"用户名"，落库的资产是 key
+new RuleBasedUnderstandingEngine(nls).analyze(requirement, observation);
+//   → ElementRef.refId = "textbox:login.username"（跨语言不变）
+//   → primaryLocator = role=textbox;nameKey=login.username
+
+// ③ 执行/验证期：同一份资产，任意语言都成立
+new LinkageGraphVerifier(new RouteTestBedHarness(nls), nls)
+        .verify(keyedGraph, new VerificationScope(url + "?lang=zh", 2));   // en 下同样 PASS</code></pre>
+
+  <table>
+    <tr><th style="width:38%">已落地文件</th><th>职责</th></tr>
+    <tr><td><code>pw-core agent/nls/NlsText.java</code></td><td>可见文本归一化（剥标签/解实体/折叠空白）+ 模板值编正则；纯函数，codegen 与 Agent 共用</td></tr>
+    <tr><td><code>pw-core agent/nls/NlsCatalog.java</code></td><td>契约：{@code language() / hasKey / value / visibleText / keyOf / keys}，零浏览器零 LLM</td></tr>
+    <tr><td><code>pw-core agent/nls/JsonNlsCatalog.java</code></td><td>两级 json 解析、多文件按序合并（先到先得）、classpath + 文件系统、按语言缓存正/反索引；<b>语言未设置即报错</b>，不静默退化为字面文案</td></tr>
+    <tr><td><code>pw-core channel/LocatorSpec.java</code></td><td>新增 {@code nameKey} 形态与 {@code roleOfKey(...)}、{@code localize(catalog)}；canonical 仍可无损往返（{@code role=checkbox;nameKey=link.agree}）</td></tr>
+    <tr><td><code>pw-core asset/LinkageGraphVerifier.java</code></td><td>验证前把 key 本地化；TEXT_CHANGED 支持 key 断言；模板值按 role+正则匹配快照</td></tr>
+    <tr><td><code>pw-web-ui web/agent/PlaywrightChannel.java</code></td><td>ROLE 定位：key → 当前语言文案 / 模板 → {@code Pattern}；{@code RouteTestBedHarness} 注入同一 catalog</td></tr>
+    <tr><td><code>pw-agent-analysis engine/RuleBasedUnderstandingEngine.java</code></td><td>元素自带 key 优先，否则反查；资产主键与首选定位符用 key</td></tr>
+    <tr><td><code>pw-agent-analysis validation/DeterministicAssetValidator.java</code></td><td>多语言下"用字面文案定位"→ WARNING（能反查到 key 却没用 key，切语言必失效）</td></tr>
+  </table>
+
+  <div class="note warn"><b>为什么"语言未设置"必须报错而不是降级：</b>静默降级会退化成"用字面文案定位"，
+  在多语言下表现为<b>只有某种语言全挂</b>，且失败信息完全指不到 NLS——这是最难定位的一类缺陷。
+  因此 {@code JsonNlsCatalog} 在语言缺失时立刻抛出可操作异常（与 {@code NLSUtils.get} 的强制约定一致）。</div>
+
+  <div class="note ok"><b>验收证据（已跑通）：</b>同一份只含 key 的联动资产，在 {@code ?lang=en} 与 {@code ?lang=zh}
+  的同一页面下经隔离靶场验证<b>均 PASS（stability=1.0）</b>；另有确定性逻辑测试证明 key 被正确本地化为
+  当轮 canonical，且 en/zh 观测到不同文案时产出<b>同一个 refId 与同一个首选定位符</b>。</div>
+
+  <div class="note warn"><b>与企业级约束的关系：</b>nls 是<b>界面文案资源</b>，不含业务数据，纳入 R1/R7 白名单无冲突；
+  但反查索引只保存"可见文案 → key"，<b>不得</b>把值里的业务字段（如带客户名的模板值）写进资产——模板值一律
+  以 key 形式表达，运行期再结合真实值做正则匹配，避免 PII 随资产扩散。</div>
 </section>
 
 <!-- ===================== 5 安全红线 ===================== -->
@@ -521,9 +934,9 @@ steps:
     <tr><td><b>BrowserCommandChannel</b>（受限原语 + 策略门禁）</td><td>pw-web-ui</td><td>现有 <code>RoleElement</code>、<code>RoleLocatorFactory</code>、<code>LocatorFactory</code> 及交互等待原语；不假设存在名为 RoleElementPicker 的 Java 类</td></tr>
     <tr><td><b>SnapshotTree</b>（快照协议 + 摘要 + 脱敏）</td><td>pw-web-ui</td><td>先评估 Playwright Java 与现有 locator/role 封装能提供的观测能力；<code>SelectorStability</code>/<code>CodegenFacts</code> 是 pw-codegen 实现，跨模块复用需通过接口而非直接依赖</td></tr>
     <tr><td><b>CandidateValidator + 候选审批/版本库</b></td><td>pw-codegen</td><td>CodegenScorer、CodegenPanelManager；候选不因打分或单次唯一命中自动批准</td></tr>
-    <tr><td><b>CodeGen 三层产物</b>（Feature/Glue/PO 模板生成）</td><td>pw-codegen</td><td>CodegenFacts、既有代码模板；适配当前 runner 后走 Checkstyle、编译、隔离测试和评审</td></tr>
+    <tr><td><b>CodeGen 四层产物</b>（Feature/Glue/Steps/PO 模板生成）</td><td>pw-codegen</td><td>CodegenFacts、既有代码模板；适配当前 runner 后走 Checkstyle、编译、隔离测试和评审</td></tr>
     <tr><td><b>AgentTrace / 审计</b></td><td>pw-reports</td><td>现有自研 Report；按数据分类新增访问、保留和导出治理</td></tr>
-    <tr><td><b>LLM 网关 SPI</b>（Ollama/云端可插拔）</td><td>可选适配模块（不放 pw-core）</td><td>pw-core 只定义稳定的请求/响应协议；网络客户端、供应商配置和 secret 注入由适配层提供，凭据不得放入普通 ConfigReader 值或日志</td></tr>
+    <tr><td><b>LLM 网关 SPI</b>（Ollama/云端可插拔）</td><td>可选适配模块（不放 pw-core）</td><td>pw-core 只定义稳定的请求/响应协议；网络客户端、供应商配置和 secret 注入由适配层提供，凭据不得放入普通 ConfigReader 值或日志。<b>v3.16 已落地 pw-core 侧协议</b>（<code>framework.agent.llm</code>：LlmRequest/LlmResponse + LlmGateway SPI + 降级异常 + LlmGateways 可选发现 fail-open，零网络/零凭据/零 LLM 依赖）；<b>适配层网络客户端仍缺</b>，须先过供应商/数据驻留/留存/凭据审查。</td></tr>
     <tr><td><b>CodeGen 语言目标 / 录制入口</b></td><td>pw-codegen</td><td>将上游 Java codegen 作为参考；先核实本项目 Cucumber/JUnit4 runner 和生成模板，再决定语言/runner 产物</td></tr>
     <tr><td><b>BrowserContext 提供者注入</b></td><td>pw-web-ui</td><td>评估 BrowserStartupImpl / SessionStore 的真实所有权、关闭和线程模型后定义注入契约，不直接复制上游 contextGetter 语义</td></tr>
     <tr><td><b>安全配置诊断</b></td><td>pw-core（如确有需求）</td><td>只暴露经白名单筛选、脱敏的非秘密配置状态；禁止实现可枚举全部配置或读取凭据的 debug 原语</td></tr>
@@ -538,7 +951,7 @@ steps:
     <li><b>P0 · 受限确定性垂直切片</b>（无 AI）—— 先实现版本化 DSL、少量白名单原语（snapshot/assert_state 及无副作用演示操作）、策略校验和最小审计；只在隔离靶场运行。确认快照能力/资源上限后，再逐步开放写操作。<br/><b>验收：</b>确定测试数据和浏览器版本下，受限流程结果可比较；失败即停止并提供脱敏诊断。Trace 只供审计，不直接重放真实写操作。</li>
     <li><b>P1 · 意图翻译</b>—— 先结构化录制骨架 → StepPlan；完成数据最小化、网络出口和模型供应商审查后，再评估自然语言 → StepPlan 与 LLM 网关适配层。<br/><b>验收：</b>相同规范化输入可比较出等价计划；非法 schema、越权 Action、未知字段和不批准 origin 均被拒绝。</li>
     <li><b>P1.5 · 页面理解与测试资产生产</b>（分析期 LLM）—— 结合需求上下文（需求条目 / 验收标准 / 业务规则），用 LLM 对脱敏快照分析，产出带需求映射的元素清单、操作行为模型与联动图谱（§4.6），落库为 Page Object/StepPlan/联动断言草案，并支持需求→资产覆盖度；属资产生成期，不进入运行时。<br/><b>验收：</b>资产含需求映射与验证证据、经人工审批落库；输入脱敏（无 secret/PII 进模型）；分析产物不自动成为可信定位器（须过 §4.4 验证）；量化指标（需求覆盖度 / 误报率 / 定位器稳定性）须在 P1.5 评审确定阈值（参考 §4.6.3 / §8.1）；回归期不依赖此 LLM 链路。</li>
-    <li><b>P2 · 稳定代码生成</b>—— 三层产物模板（Feature/Glue/PO+方法）+ 编译 + 冒烟 + 落库；产物内嵌 trace javadoc；资产来源新增 §4.6 的页面理解产物。<br/><b>验收：</b>生成的工程过 checkstyle、冒烟 1 遍绿、落库后 <code>mvn test</code> 零 LLM 运行。</li>
+    <li><b>P2 · 稳定代码生成</b>—— 四层产物模板（Feature/Glue/Steps/PO+方法）+ 编译 + 冒烟 + 落库；产物内嵌 trace javadoc；资产来源新增 §4.6 的页面理解产物。<br/><b>验收：</b>生成的工程过 checkstyle、冒烟 1 遍绿、落库后 <code>mvn test</code> 零 LLM 运行。</li>
     <li><b>P3 · 定位器治理</b>—— CandidateValidator（目标语义/唯一性/可操作性/业务断言）+ 候选审批和版本化回注。<br/><b>验收：</b>候选有来源与验证证据；无法确认时失败关闭并转人工，不自动回退到可能错误的目标。</li>
     <li><b>P4 · 治理与企业化</b>—— 策略/审批、运行时安全测试、审计保留与导出治理、CI 集成（生成期与回归期分离）及非功能指标。<br/><b>验收：</b>安全集成测试全绿；回归 CI 无 LLM；审计访问受控且可按期限删除；满足已批准的性能/并发/恢复目标。</li>
   </ul>
@@ -568,60 +981,95 @@ steps:
     <tr><td>资产质量</td><td>需求覆盖度阈值、资产误报率/审批驳回率上限、定位器稳定性（N 次回归命中率）、审批时效；低于阈值触发补充分析或废弃（参考 §4.6.3）</td></tr>
     <tr><td>模型供应商</td><td>可用性/超时/成本配额、地区与数据驻留、训练/留存条款、故障降级；模型不可用时不得阻塞既有回归链路</td></tr>
   </table>
+
+  <h4>8.1.1 基线测量、阈值与告警项（T9 落地，v3.22 增量）</h4>
+  <p><b>状态：采集能力已落地，阈值仍待项目负责人确认。</b>本节严格沿用上方铁律「未定阈值前只做基线测量，不宣称达标」：
+  T9 交付的是<b>可复现的一页基线数据</b>与待确认的告警项，<b>不是</b>达标结论，也不产生任何阻断式门禁。</p>
+  <table>
+    <tr><th>项</th><th>落地口径</th></tr>
+    <tr><td>采集开关（默认关）</td><td><code>agent.perf.enabled</code>（默认 <code>false</code>）；关闭时 <code>AgentPerfProbe</code> 不取 nanoTime、不解析 SPI、不构造样本、不生成文件，<b>既有执行链行为与开销逐字不变</b>。灰度采样率 <code>agent.perf.sample.rate</code>（默认 <code>1.0</code>，越界/非法回落默认值），按样本独立随机抽样，不做跨步骤 ThreadLocal 状态。配置只在每个执行计划开始时解析一次，步骤级只读 volatile 缓存。</td></tr>
+    <tr><td>维度与分桶</td><td><code>step</code> = 单动作墙钟耗时（含该步有限重试，<b>幂等命中路径不产生样本</b>）；<code>plan-1 / plan-10 / plan-100 / plan-N</code> = N 步计划端到端（含 harness acquire/release 与运行时组合根作用域）。分位数口径固定 <b>nearest-rank</b>（恒取真实观测值、不插值，可被人工逐一复核），自研 <code>Percentiles</code>，无第三方直方图依赖。</td></tr>
+    <tr><td>并发上限</td><td>基线页同时记录<b>观测峰值 in-flight</b>（样本字段实测）与<b>配置上限</b> <code>framework.playwright.concurrent.max</code>（未显式配置时为自适应 CPU/2、clamp [2,32]）。实际钳制由 <code>ConcurrentContextOptions.resolvedParallelism = min(taskCount, parallelism, cap)</code> 执行；本基线只观测、不改写并发策略。</td></tr>
+    <tr><td>失败恢复目标</td><td>浏览器崩溃 / 超时 / 取消 / 网络中断一律 fail-fast 上抛，<code>AgentRuntimeContext</code> 逆序退出全部角色；写操作提交态不确定时停止并人工核对；收尾收敛受 <code>ShutdownCoordinator</code> 单任务 8s / 总预算 20s 约束。样本按 <code>BROWSER_CRASH / TIMEOUT / NETWORK / CANCELLED / ASSERTION / UNKNOWN</code> 归一，<b>只按异常类型与关键词分类、不落原始 message</b>。</td></tr>
+    <tr><td>一页基线数据</td><td><code>target/agent-perf-baseline.md</code> + 同名 <code>.json</code>（CI 可用 <code>-Dpw.agent.perf.dir=&lt;绝对路径&gt;</code> 落到工程目录之外）。单页含延迟分位数、并发、失败恢复与告警项四节；<b>只代表本次运行、不含历史趋势</b>；无样本时不生成文件。格式化显式 <code>Locale.ROOT</code>，跨机器不漂移。</td></tr>
+    <tr><td>canary 生产策略</td><td>此处 canary 指<b>采集灰度</b>，与 R1/R7 的「敏感令牌泄漏 canary」是两套语义，不可混淆。三阶段：<code>off</code>（默认，零开销）→ <code>canary</code>（<code>-Dagent.perf.enabled=true -Dagent.perf.sample.rate=0.01</code>，仅预发/CI 1% 抽样，观察窗口 ≥ 一周 nightly）→ <code>on</code>（采样率提到 1.0）。任一时点设回 <code>false</code> 即完全回滚；采集自身异常一律 fail-open 降级为 debug，不拖垮执行链。</td></tr>
+  </table>
+  <p><b>阈值与告警项（待确认，当前仅观测、不阻断）</b>：下表给出需要项目负责人按靶场与 CI 资源确认的<b>监控项</b>，不预设达标线；未确认前基线页只输出实测值，不输出 PASS/FAIL。</p>
+  <table>
+    <tr><th>告警项</th><th>建议判据（待确认）</th><th>确认前动作</th></tr>
+    <tr><td>延迟漂移</td><td>p95 相对 CI 保存的基线漂移 &gt; 50%</td><td>仅记录，不失败</td></tr>
+    <tr><td>步骤失败率</td><td>采集开启时任一步失败率 &gt; 0</td><td>仅记录，不失败</td></tr>
+    <tr><td>并发越界</td><td>观测峰值 in-flight &gt; 配置上限</td><td>仅记录，不失败</td></tr>
+    <tr><td>敏感 canary 泄漏</td><td>&gt; 0（R1/R7，既有 <code>CrossExitCanaryTest</code> 守卫）</td><td>既有测试仍强制红</td></tr>
+    <tr><td>采集自身异常</td><td>&gt; 0（探针已 fail-open）</td><td>仅 debug 日志</td></tr>
+  </table>
+  <p><b>如实披露的未覆盖范围</b>：本机护盾使用无浏览器 FakeHarness，产出的是<b>框架开销基线</b>，不含浏览器冷启动与网络往返；快照采集耗时、快照最大节点数/字节数、单执行内存上限、跨任务数据隔离压力测试、模型供应商配额与资产质量阈值仍未拆分测量，须由 CI 真浏览器长跑与项目负责人确认后补齐。<b>本轮不得据此宣称 §8.1 非功能验收达标。</b></p>
 </section>
 
 <!-- ===================== 9 任务清单 ===================== -->
 <section id="s9">
   <h2>9. 任务清单（可执行 Checklist）</h2>
+  <div class="note info"><b>状态图例（v3.7 全篇清点，以代码为准）</b>：<code>[x]</code> 已完整落地且有测试；<code>[~]</code> 部分落地（见 §11 基线表逐项说明）；<code>[ ]</code> 未落地。本节清单在 v3.6 之前长期未随代码更新（P1.5 八项全 <code>[ ]</code> 但多数已落地），v3.7 按代码事实即时校准；<b>不以勾选代替验收</b>——每项的实际边界与缺口以 §11 为准。</div>
   <h3>P0 确定性执行底座</h3>
   <ul>
-    <li>[ ] pw-core：版本化 StepPlan/按 ActionType 区分的 schema；严格拒绝未知字段、越权动作和非法参数</li>
-    <li>[ ] pw-web-ui：SnapshotTree 协议（context/page/frame/version 绑定；深度/节点/字节/时限上限；明确截断和不支持状态）</li>
-    <li>[ ] pw-web-ui：只实现经威胁建模批准的最小原语；逐动作定义副作用、超时、失败和重试策略，不将所有操作视为幂等</li>
-    <li>[ ] pw-web-ui：StepDriver 执行闭环；先处理页面/Frame 生命周期与并发所有权，再接入现有失败收敛</li>
-    <li>[ ] pw-route/部署层：请求和每跳重定向策略；企业网络出口由代理/防火墙兜底</li>
-    <li>[ ] pw-reports：AgentTrace 最小审计字段、敏感字段过滤、访问控制和保留期限</li>
-    <li>[ ] 隔离靶场 DSL 测试：验证正向路径、策略拒绝、超时、非幂等操作不重试及敏感数据不泄漏</li>
+    <li>[~] pw-core：版本化 StepPlan/按 ActionType 区分的 schema；严格拒绝未知字段、越权动作和非法参数<br/><span style="color:#666">已落地：<code>StepPlan.parse</code> 手工 fail-closed（<code>schemaVersion</code>、根/步骤未知字段拒绝、未知 ActionType 拒绝、结构约束）+ <code>planDigest</code> + <code>ParamScope*</code> 参数门禁。缺口：无「按 ActionType 区分的参数键/类型 schema」（<code>params</code> 统一 <code>asText()</code>）、无动作授权白名单（<code>ApprovalGrant</code> 未接入）、<code>schemaVersion</code> 无取值/兼容校验。<b>v3.17 部分收敛</b>：外部输入侧（录制骨架 / 模型建议）的「按 ActionType 参数 schema + 动作授权白名单」已由 <code>IntentActionSchema</code> 提供并被 <code>IntentPlanValidator</code> 复用（禁 <code>SWITCH_TO_POPUP</code> 外部注入）；但 <code>StepPlan.parse</code> 自身仍未按动作校验参数键与类型，<code>ApprovalGrant</code> 亦未接入，故本项维持 <code>[~]</code>。</span></li>
+    <li>[x] pw-web-ui：SnapshotTree 协议（context/page/frame/version 绑定；深度/节点/字节/时限上限；明确截断和不支持状态）<br/><span style="color:#666"><b>已落地（2026-11-04，v3.8）</b>：新增 <code>SnapshotBounds</code>（深度/节点/字节/时限四道上界，默认 32/2000/256KiB/2s）、<code>SnapshotEnvelope</code>（schemaVersion + contextId/pageId/frameId/snapshotVersion 绑定 + COMPLETE/TRUNCATED/UNSUPPORTED 三态 + 触顶原因 + 节点/字节计数）；<code>Snapshot</code> 增可选信封并<b>保留原构造器</b>（488 例旧测试零回归）；<code>AriaSnapshotParser</code> 抽为纯逻辑有界解析（可注入纳秒时钟确定性测试时限）；<code>PlaywrightChannel.snapshot()</code> 每通道单调递增版本号、采集异常返回 <b>UNSUPPORTED 而非静默空快照</b>；<code>SnapshotVerifier</code> 加 fail-closed 门禁——截断/不支持时「未观测 ≠ 不存在」，<code>exists=false</code> 期望也不得判通过。测试 18 例（<code>SnapshotEnvelopeTest</code> 11 + <code>AriaSnapshotParserTest</code> 7），全量跨模块回归 495 例 0 失败。</span></li>
+    <li>[x] pw-web-ui：只实现经威胁建模批准的最小原语；逐动作定义副作用、超时、失败和重试策略，不将所有操作视为幂等<br/><span style="color:#666"><b>已落地（v3.10 + v3.11 + v3.12 + v3.13）</b>：10 个类型化 <code>ActionType</code>（含 SWITCH_TO_POPUP）、契约面无 <code>evaluate/run_code</code> 公共入口、<code>CommandResult.ok/fail</code> 与 Unsupported/异常失败分支；<code>ActionTypePolicy</code>（pw-core）固化<b>逐动作</b>的 sideEffecting / idempotent / defaultTimeout / maxRetries 单一事实来源（取代 <code>ParamScopePolicy</code> 硬编码 switch）；<code>StepDriver</code> 对<b>幂等</b>动作应用 maxRetries 有限重试（写操作 CLICK/FILL/SELECT idempotent=false、maxRetries=0 → 一次失败即停，防 trace 重放二次提交）；<b>v3.11 把 <code>defaultTimeout</code> 真正施加到运行期</b>——<code>PlaywrightChannel</code> 把策略超时注入每个 Playwright 调用（Navigate/Click/Fill/Select/Check/Uncheck/Wait/AssertVisible 带策略超时；ASSERT_TEXT 无异步等待）；<b>v3.12 把并发所有权地基落地</b>（<code>SessionOwnership</code>）；<b>v3.13 把 Frame 生命周期 · popup 捕获与切换落地</b>（<code>SWITCH_TO_POPUP</code> + onPopup）。测试含 <code>ActionTypePolicyTest</code>(5)/<code>StepDriverRetryTest</code>(3)/<code>PlaywrightChannelTimeoutTest</code>(2)/<code>SessionOwnershipTest</code>(2)/<code>PlaywrightChannelPopupTest</code>(1) 等。</span></li>
+    <li>[x] pw-web-ui：StepDriver 执行闭环；先处理页面/Frame 生命周期与并发所有权，再接入现有失败收敛<br/><span style="color:#666"><b>已落地</b>：<code>StepDriver.execute</code> 编排 + <code>ParamScopePolicy.validatePlan</code> 门禁接线，<code>StepVerifier</code> 逐步断言；<b>v3.12 补「并发所有权地基」</b>——<code>PlaywrightChannel.execute</code> 经新增 <code>SessionOwnership</code> 契约独占串行执行同一 page 会话（ReentrantLock 默认实现、可重入、可注入、可测）；<b>v3.13 补「Frame 生命周期 · popup 捕获与切换」</b>——<code>Command</code> 新增 <code>SWITCH_TO_POPUP</code> 原语 + <code>PlaywrightChannel</code> 注册 <code>onPopup</code> 捕获 <code>window.open</code> 新页面并切换驱动目标，真实浏览器 <code>PlaywrightChannelPopupTest</code> 端到端验证（click 触发 popup → 切页 → 在 popup 上断言）；iframe 句柄失效由 Playwright <code>Locator</code> 惰性解析天然耐住、iframe 穿透定位由 CSS <code>&gt;&gt;</code> 已支持（无需改动）。新增测试 3 例（<code>PlaywrightChannelPopupTest</code> 1 + <code>SessionOwnershipTest</code> 2）。</span></li>
+    <li>[~] pw-route/部署层：请求和每跳重定向策略；企业网络出口由代理/防火墙兜底<br/><span style="color:#666"><b>部分落地（v3.14 + v3.15，2026-11-05）</b>：<code>RedirectValidationPolicy</code>（pw-web-ui/agent）纯策略 <code>isSandboxUrl</code> + <code>firstEscapeHop</code>，fail-closed 且与靶场 allow-list 同源；<code>RouteTestBedHarness.acquire</code> 在 <code>pw.agent.testbed.redirectGuard=strict</code> 时注册 <code>page.route("**")</code> 逐请求拦截（覆盖服务端重定向目标/子资源/iframe/弹窗/下载，命中非沙箱主机 abort），默认 <code>WARN</code> 只告警不硬阻断（避免误伤登录 SSO / IdP 跨主机回调），企业出站仍由网络层兜底。<b>缺口</b>：<code>OriginResolver</code>/<code>RequestOrigin</code> 仅有 chainId/hop 诊断溯源（非拒绝策略）；生产 <code>RouteRuntimeImpl</code> 侧无重定向逻辑，<code>redirectPolicy|allowRedirect|followRedirect</code> 全模块零匹配；strict 模式靶场 e2e 阻断需浏览器环境验证。故本项维持 <code>[~]</code>。</span></li>
+    <li>[x] pw-reports：AgentTrace 最小审计字段、敏感字段过滤、访问控制和保留期限<br/><span style="color:#666"><b>已落地（v3.15，2026-11-05）</b>：新增 <code>AgentTrace</code>/<code>AgentTraceStore</code>/<code>AgentTraceWriter</code>（pw-reports），最小审计字段、不保存原始 secret、不可重执行、访问控制与保留/删除策略（容量上限环形淘汰 + 保留期限删除）；AgentTraceTest 8 例 + AgentTraceStoreTest 5 例 + AgentTraceWriterTest 4 例。敏感过滤沿用通用 <code>ScrubGate</code>。候选库侧独立审计闭环（P4）保留。</span></li>
+    <li>[x] 隔离靶场 DSL 测试：验证正向路径、策略拒绝、超时、非幂等操作不重试及敏感数据不泄漏<br/><span style="color:#666"><b>已落地（v3.9，2026-11-04）</b>：新建 §10.3 指定的 <code>AgentDriverDslAcceptanceTest</code>（8 例，浏览器无关），五类门禁全部真跑；新增 <code>DslAcceptanceRunner</code>（pw-core）补齐「失败即停止 / 非幂等不重试 / 诊断脱敏 / 部分观测中止」，并与 v3.8 的 <code>SnapshotBounds</code>/<code>SnapshotEnvelope</code> 有界协议联动。验收命令现已可执行（见 §10.3）。<b>边界</b>：canary 覆盖的是 DSL 诊断出口，R1/R7 要求的「页面/URL/异常/网络/截图跨数据出口 canary 泄漏测试」仍未整体落地；动作级超时/重试策略亦仍缺（见第 3 项）。</span></li>
   </ul>
   <h3>P1 意图翻译</h3>
   <ul>
-    <li>[ ] pw-core：IntentTranslator SPI + 规则引擎（录制骨架结构化 → StepPlan）</li>
-    <li>[ ] 在可选适配层实现 LLM 网关；模型供应商、数据处理与网络审查通过后再启用</li>
-    <li>[ ] pw-codegen：录制产物 → 结构化骨架转换器（确认跨模块 API 边界后复用 CodegenFacts）</li>
-    <li>[ ] 对最小化上下文生成 StepPlan 建议 + schema/策略/可执行性校验；AI 无直接浏览器调用能力</li>
-    <li>[ ] 等价性测试：对同一规范化输入比较录制骨架与模型建议，不以自然语言输出作为唯一验收真值</li>
+    <li>[x] pw-core：IntentTranslator SPI + 规则引擎（录制骨架结构化 → StepPlan）<br/><span style="color:#666"><b>已落地（v3.17，2026-11-05）</b>：<code>framework.agent.intent</code> —— <code>IntentTranslator</code>（SPI：<code>translate(RecordedSkeleton) -&gt; StepPlan</code> + <code>id()</code>，签名零浏览器句柄）、<code>RecordedSkeleton</code>/<code>RecordedStep</code>（录制骨架结构化最小化上下文：<code>schemaVersion</code> 校验、步数上界、<code>normalized()</code> 规范化，同一规范化输入恒等）、<code>RuleBasedIntentTranslator</code>（确定性规则引擎，零 LLM/零网络/零凭据，八道 fail-closed 门禁）、<code>IntentTranslationException</code>（<code>Reason</code> 枚举化失败原因）。测试 <code>RecordedSkeletonTest</code> 13 + <code>RuleBasedIntentTranslatorTest</code> 14，全量回归 1913 例 0 失败。<b>边界</b>：仅「结构化骨架 → StepPlan」，<b>不含</b>自然语言直接翻译（须先过 §4.6/§9 的供应商与数据驻留审查）、不含 pw-codegen 录制产物 → <code>RecordedSkeleton</code> 的转换器（见下第 3 项）。</span></li>
+    <li>[~] 在可选适配层实现 LLM 网关；模型供应商、数据处理与网络审查通过后再启用<br/><span style="color:#666"><b>部分落地（v3.16，2026-11-05）</b>：pw-core 已落地「稳定请求/响应协议」一侧 —— <code>framework.agent.llm</code>（LlmRequest/LlmResponse + LlmGateway SPI + LlmGatewayException/LlmUnavailableException + LlmGateways ServiceLoader 可选发现、无实现 fail-open），并配 pw-core LlmProtocolTest 9 例 + pw-agent-analysis LlmGatewayContractTest 3 例（发现/可用性降级/供应商异常 fail-open）。<b>缺口</b>：可选适配层的网络客户端（Ollama/云端）、供应商配置与 secret 注入<b>未实现</b>，且按 §4.6/§9 须先过供应商、数据驻留、留存条款与凭据管理审查才可启用；<code>IntentTranslator</code> SPI 与「模型建议 ↔ 录制骨架」等价性测试已于 v3.17 落地（见本清单首项与末两项）。</span></li>
+    <li>[x] pw-codegen：录制产物 → 结构化骨架转换器（确认跨模块 API 边界后复用 CodegenFacts）<br/><span style="color:#666"><b>已落地（v3.18，2026-11-05）</b>：新增 <code>RecordedSkeletonConverter</code>（<code>web.page.codegen.recorder</code>，与 <code>CodegenRecorder</code> 同包）。<b>跨模块边界已核定</b>：pw-codegen 只<b>产出</b>骨架（纯数据），翻译/校验/执行仍在各自模块，转换器不 import 任何 pw-web-ui 执行期类型、不触碰浏览器。<b>复用的既有事实源</b>：动作序列用 <code>CodegenRecorder.Action</code>（fieldKey + type + value + seq），元素事实用 <code>CodegenEntry</code>（即 <code>CodegenFacts</code> 规范化后的拾取结果，本类不重算评分/唯一性），role→动作沿 <code>CodegenFieldPlanner.verbFor</code>（checkbox/radio 的 click 记 CHECK，与生成代码 <code>check()</code> 同口径），定位符 canonical 用 <code>LocatorSpec</code>，参数/授权过 <code>IntentActionSchema</code>。<b>fail-closed</b>：未拾取元素（TARGET_VIOLATION）、未知录制类型（UNKNOWN_ACTION）、fill 空值（PARAM_SCHEMA_VIOLATION）、空录制/超 <code>MAX_STEPS</code>（BOUNDS_VIOLATION）一律拒绝，不静默丢步。<b>数据最小化</b>：录入值先过 <code>SensitiveDataSanitizer.sanitizeFreeText</code>。<code>RecordedSkeletonConverterTest</code> 15 例（含跨模块闭环 1 例）。<b>边界</b>：只接受 click/fill/check 三种录制类型（dialog / iframe 切换 / 新标签页在 pw-core 无对应原语，转换期不生成）；不提供骨架 JSON 落盘（<code>RecordedSkeleton</code> 有 <code>parse</code> 无 <code>toJson</code>，属后续管线步骤）。</span></li>
+    <li>[x] 对最小化上下文生成 StepPlan 建议 + schema/策略/可执行性校验；AI 无直接浏览器调用能力<br/><span style="color:#666"><b>已落地（v3.17）</b>：<code>IntentPlanValidator.validate/inspect</code> 三合一统一门禁 —— <b>schema</b>（schemaVersion/planId/非空步骤/步数上界/逐步 scope 可对齐）+ <b>策略</b>（<code>ParamScopePolicy.validatePlan</code>，副作用参数必须声明取值域）+ <b>可执行性</b>（动作在授权集合内、按 ActionType 参数 schema、target 规则、每个动作都有 <code>ActionTypePolicy</code>、<code>planDigest()</code> 可计算）；<code>inspect</code> 不短路、一次给出全部违规项。按 ActionType 参数 schema 与动作授权由 <code>IntentActionSchema</code> 统一承载（与规则引擎共用同一张表，杜绝「生成/校验策略漂移」）。<b>「AI 无直接浏览器调用能力」从注释升级为可证伪结构护栏</b>：<code>IntentTranslatorContractTest</code> 用反射断言 SPI 与默认实现的方法/构造参数<b>不含</b> <code>com.microsoft.playwright.*</code>、<code>framework.web.*</code>、<code>org.openqa.selenium.*</code>，且 <code>ServiceLoader.load(IntentTranslator.class)</code> 必须为空（只允许构造器手动注入）。<b>v3.20 补真实使用形态</b>：实际场景是开发者用 IDE 助手（Copilot）当翻译器，故落地为 <code>SkeletonPromptBundle</code>（把骨架 + 动作表 + 输出契约变成可粘贴提示词，值默认占位化）+ <code>SuggestionIntake</code>（围栏容错解析 → 统一门禁 → 等价对账），框架侧<b>零 LLM 调用</b>；同时 <code>StepPlan.parse</code> 补上按 <code>ActionType</code> 的参数键校验（<code>ActionParamSchema</code> 单源）。</span></li>
+    <li>[x] 等价性测试：对同一规范化输入比较录制骨架与模型建议，不以自然语言输出作为唯一验收真值<br/><span style="color:#666"><b>已落地（v3.17）</b>：等价性判定由测试私有断言提升为生产入口 <code>PlanEquivalence</code> —— <code>compare(left,right)</code> 以 <code>planDigest</code> 为主判据（<code>planDigest</code> 刻意排除 planId，故「同内容不同 planId」判等价）+ 逐分量差异明细（action/targetRef/排序参数/逐步与 plan 级 scope，只报差异不讲内容值），<code>forInput(skeleton, baseline, suggested)</code> 是「同一规范化输入两条翻译路径对账」的直接入口；<b>R6 强化</b>：双方都须过 <code>IntentPlanValidator</code>，任一方未过门禁即判不等价（模型建议不能靠内容碰巧一致绕过校验）。<code>PlanEquivalenceTest</code> 6 例覆盖等价/planId 无关/逐步参数差异/未过门禁不等价/空值防御。</span></li>
   </ul>
   <h3>P1.5 页面理解与资产生产</h3>
   <ul>
-    <li>[ ] pw-core：页面理解资产 schema（ElementInventory / BehaviorModel / LinkageGraph），含「需求映射」字段（需求 ID / 验收点 / 业务规则引用）；统一「未验证建议→可信资产」审批状态机</li>
-    <li>[ ] pw-core：需求上下文模型与溯源——需求条目 / 验收点 / 业务规则的结构化表示；落库时记录需求关联，支持需求→资产覆盖度统计</li>
-    <li>[ ] pw-web-ui：脱敏快照/网络摘要导出为 LLM 分析输入（白名单字段，R1/R7）；分析期在隔离靶场执行（R4）</li>
-    <li>[ ] 可选适配层：LLM 网关消费「需求上下文 + 只读观测」，产出带需求映射的三类资产草案；需求文本须脱敏（R1/R7），LLM 不持有浏览器执行权（R6）</li>
-    <li>[ ] 需求来源适配：复用框架已有 Cucumber Feature（Given/When/Then 即需求载体）或导入需求/验收文档作为分析上下文</li>
-    <li>[ ] pw-codegen：资产草案 → Page Object/StepPlan/联动断言草案落库管线；经候选验证器 + 人工审批</li>
-    <li>[ ] 联动图谱差分提取（操作前/后快照对比）；联动断言对应需求业务规则，可作为录制骨架补充</li>
-    <li>[ ] pw-core：技术架构落地（§3.1）——定义 BrowserCommandChannel / AssetRepository / AssetStateMachine / 分析层 SPI 契约（RequirementSource / PageObservationProvider / PageUnderstandingEngine / AssetValidator / <b>AssetVerifier 资产验证驱动</b>）；明确各组件 Maven 模块归属与可选适配包边界；资产本体 JSON + 元数据索引存储</li>
+    <li>[~] pw-core：页面理解资产 schema（ElementInventory / BehaviorModel / LinkageGraph），含「需求映射」字段（需求 ID / 验收点 / 业务规则引用）；统一「未验证建议→可信资产」审批状态机<br/><span style="color:#666">已落地：三类资产模型 + <code>requirementId</code> 回链 + <code>AssetStateMachine</code> 五事件状态机 + <code>AssetRepository</code> 的 submit/approve/activate/deprecate。缺口：<code>RequirementEntry</code> 的验收点/业务规则是<b>文本列表而非结构化引用</b>；流水线仅调 <code>save</code>（DRAFT），未接状态迁移与人工审批。</span></li>
+    <li>[x] pw-core：需求上下文模型与溯源——需求条目 / 验收点 / 业务规则的结构化表示；落库时记录需求关联，支持需求→资产覆盖度统计<br/><span style="color:#666">已落地：<code>RequirementContext</code>（entries / sourceName / testData）、<code>RequirementEntry</code>（id / title / acceptanceCriteria / businessRules / sourceRef）、<code>queryByRequirement</code>、<code>VerificationCoverageService</code> + <code>RequirementCoverage</code>（2026-11-04 追加，见 §3.1.2.1）。边界：仅聚合已回写报告，<b>不</b>计算「需求条目占比 / 联动规则断言覆盖率」。</span></li>
+    <li>[~] pw-web-ui：脱敏快照/网络摘要导出为 LLM 分析输入（白名单字段，R1/R7）；分析期在隔离靶场执行（R4）<br/><span style="color:#666">已落地：<code>PageObservation</code> 白名单模型 + <code>ObservedElement</code> 字段白名单（attributes 仅 data-i18n / data-testid）+ <code>PlaywrightPageObservationProvider</code> DOM 采集（文本截断 240 字符、不采 DOM 全文/截图/网络细节）+ 靶场隔离。缺口：<code>networkSummary</code> 恒 <code>null</code>（Manual 版为固定串 "manual"）、<b>无任何导出为 LLM 输入的组件</b>、需求文本脱敏未实际调用脱敏器（仅字段白名单 + 截断）。</span></li>
+    <li>[ ] 可选适配层：LLM 网关消费「需求上下文 + 只读观测」，产出带需求映射的三类资产草案；需求文本须脱敏（R1/R7），LLM 不持有浏览器执行权（R6）<br/><span style="color:#666">未落地：全仓无 LLM 网关/客户端/供应商适配（无依赖、无类、无 <code>agent.llm</code> 包）；<code>PageUnderstandingEngine</code> 唯一实现是 <code>RuleBasedUnderstandingEngine</code>。</span></li>
+    <li>[ ] 需求来源适配：复用框架已有 Cucumber Feature（Given/When/Then 即需求载体）或导入需求/验收文档作为分析上下文<br/><span style="color:#666">未落地：<code>RequirementSource</code> 唯一实现 <code>StaticRequirementSource</code>；全仓 <code>*.feature</code> 零个、pom 无 cucumber/gherkin 依赖；<code>FeatureGlueGenerator</code> 是<b>生成</b> .feature，不是解析需求源。</span></li>
+    <li>[~] pw-codegen：资产草案 → Page Object/StepPlan/联动断言草案落库管线；经候选验证器 + 人工审批<br/><span style="color:#666">已落地：<code>StepPlanProducer</code> 派生 <code>STEP_PLAN</code> 并经 <code>AssetPipelineOrchestrator</code> 落四类 DRAFT 资产；<code>FeatureGlueGenerator</code> / <code>BindingCodegenPipeline</code> 产出 Feature+Glue。缺口：PO / 联动断言草案无落库管线、未接 <code>CandidateValidator</code> 与人工审批、两产线互不接入。</span></li>
+    <li>[ ] 联动图谱差分提取（操作前/后快照对比）；联动断言对应需求业务规则，可作为录制骨架补充<br/><span style="color:#666">未落地：<code>PageObservationProvider</code> 仅单帧 <code>observe(pageRef)</code>，无 before/after 成对采集；<code>RuleBasedUnderstandingEngine</code> 类注释明说单帧观测无法观测状态变化，<b>固定产出空规则图谱</b>。现有 <code>SnapshotVerifier</code>/<code>ExpectedChangeMapper</code> 是「以已有图谱为输入」的验证/派生，非差分提取。</span></li>
+    <li>[x] pw-core：技术架构落地（§3.1）——<b>Agent 包契约 + pw-web-ui 浏览器绑定已落地（§3.1.3.1 / §3.1.3.2）</b>：pw-core 定义 BrowserCommandChannel / Command / Snapshot / AssetVerifier / LinkageGraphVerifier / IsolationHarness 契约与编排；pw-web-ui 实现 PlaywrightChannel + RouteTestBedHarness，并附端到端示例（LinkageGraphVerifier* 测试真实浏览器 4/4 通过）。<b>v3.7 校准（本节曾写「剩余」，实为已落地）</b>：<code>AssetRepository</code> / <code>AssetStateMachine</code> 五事件状态机、分析层四 SPI（<code>RequirementSource</code> / <code>PageObservationProvider</code> / <code>PageUnderstandingEngine</code> / <code>AssetValidator</code>）及其参考实现均已落地；模块归属已确定（pw-core 契约+资产层+JsonFileAssetRepository 文件型仓库；pw-agent-analysis 承载分析层 SPI 与无 LLM 参考实现；可选 LLM 适配包独立模块、依赖可排除——<b>该可选包尚无实现</b>）。资产本体 JSON + 元数据索引存储已于 DEV-V6 落地（JsonFileAssetRepository：每个资产存为嵌套 content 的 JSON 本体 + _index.json 元数据索引，重启可重建；分析流水线经 AssetRepository 接口无缝接入）</li>
   </ul>
   <h3>P2 稳定代码生成</h3>
   <ul>
-    <li>[ ] pw-codegen：三层产物模板（Feature / Glue / Page Object+方法），遵循当前 JUnit4/Cucumber Runner 约束，或先单独批准运行器迁移</li>
-    <li>[ ] 生成 → checkstyle → 编译 → 冒烟 1 遍 → 落库 的管线命令</li>
-    <li>[ ] 生成物 trace javadoc（来源/指纹/验证时间）</li>
-    <li>[ ] 落库后 <code>mvn test</code> 零 LLM 运行验证</li>
+    <li>[~] pw-codegen：四层产物模板（Feature / Glue / Steps / Page Object+方法），遵循当前 JUnit4/Cucumber Runner 约束，或先单独批准运行器迁移<br/><span style="color:#666">已落地：FreeMarker 5 份模板 + 器生成器（录制侧 <code>PageClassGenerator</code>/<code>StepClassGenerator</code>/<code>AssertClassGenerator</code>；P2 绑定侧 <code>FeatureGlueGenerator</code>/<code>BindingCodegenPipeline</code>），占位符/类型/字面值校验与 <code>CodegenFileWriter</code> 生成标记守卫。缺口：<b>四层分两条互不接入的产线</b>；<code>page-class.ftl</code> 只输出字段，<b>不生成 PO 自定义原子方法</b>；无单一「四层一步到位」入口。</span></li>
+    <li>[ ] 生成 → checkstyle → 编译 → 冒烟 1 遍 → 落库 的管线命令<br/><span style="color:#666">未落地：<code>BindingCodegenPipeline</code> 只做「计划 JSON → 生成 → 冲突守卫 → 落盘（文件系统，非 <code>AssetRepository</code> 落库）」；类注释明确编译/冒烟交由目标仓 CI。仓库仅有通用 <code>mvn verify -Psca</code> + Checkstyle baseline gate。</span></li>
+    <li>[ ] 生成物 trace javadoc（来源/指纹/验证时间）<br/><span style="color:#666">未落地：模板仅首行 <code>GENERATED BY CodegenInspector V3</code> 与类级「请勿手改」说明，无来源/指纹/验证时间 trace 注释。</span></li>
+    <li>[ ] 落库后 <code>mvn test</code> 零 LLM 运行验证<br/><span style="color:#666">未落地：生成物不落 <code>AssetRepository</code>，故「落库后」链路未打通。附带事实：全仓零 LLM 依赖，回归 CI 天然无 LLM（见 P4 第 4 项）。</span></li>
   </ul>
   <h3>P3 定位器回注闭环</h3>
+  <div class="note ok"><b>已落地（v2.8 / v2.9 / v3.0 / v3.1，pw-codegen <code>locator.candidate</code>）：</b><code>CandidateValidator</code>（五条规则 + fail-closed）、<code>CandidateLibrary</code>（版本化候选库：状态机 / 审批者 + 应用版本 / 事件链 / JSON 原子落盘）、<code>productionLocator</code> / <code>approvedLocator</code>（只认 APPROVED，歧义即空，无次优回退），以及<b>可操作闭环</b> <code>CandidateCli</code> + <code>CandidateEvidenceJson</code> + <code>CandidateAuditReport</code>（提出 → 验证 → 审批 → 回注全流程可执行、退出码可进 CI、写操作持文件锁），以及 <b>取证自动化</b> <code>EvidenceProbe</code> / <code>PlaywrightEvidenceProbe</code> / <code>CandidateEvidenceCollector</code> / <code>CandidateIntake</code>（证据由真实页面观测产生，不再手工填命中数），以及 <b>按业务后果授权</b>（v3.1）<code>RiskTier</code> / <code>ApprovalRequest</code> / <code>ApprovalPolicy</code> / <code>ApprovalGrant</code>（等级不设默认档、职责分离与双人审批、计划摘要 + origin + 版本 + 有效期绑定，回注逐项核对、过期即失效、旧库无凭据不可用）。<b>尚未落地：</b>候选治理 UI、审批流对接（工单/IM）、运行时复核任务调度——这些属 P4 治理范围。<b>v3.7 校准：</b>本节原把「参数范围授权」一并列入「尚未落地」，与代码不符——该门禁已由 <code>ParamScope</code> / <code>ParamConstraint</code> / <code>ParamScopePolicy</code> / <code>ParamScopeGate</code> 落地并接到 <code>BrowserCommandChannel.execute(Command,ParamScope)</code> 边界（§4.3.1，7 个测试）；评审决定的是<b>不并入 <code>ApprovalGrant</code></b>（两套审批客体，避免做重），并非未实现。</div>
   <ul>
-    <li>[ ] pw-codegen：CandidateValidator（目标语义、唯一性、可见/可操作状态、业务断言）</li>
-    <li>[ ] 版本化候选库（来源/证据/审批者/目标应用版本/失效状态）；不自动把候选升级为生产定位器</li>
-    <li>[ ] 确认失败即停止，不自动回退到可能命中其他元素的候选</li>
+    <li>[x] pw-codegen：CandidateValidator（目标语义、唯一性、可见/可操作状态、业务断言）</li>
+    <li>[x] 版本化候选库（来源/证据/审批者/目标应用版本/失效状态）；不自动把候选升级为生产定位器</li>
+    <li>[x] 确认失败即停止，不自动回退到可能命中其他元素的候选</li>
+    <li>[x] 操作闭环：CLI 唯一写入口 + 证据 JSON 契约 + 审计报告导出 + 并发写保护</li>
+    <li>[x] 取证自动化：<code>LocatorResolver</code> 单一翻译 + 真实页面探针 + 一键 intake（观测失败不消耗候选）</li>
   </ul>
   <h3>P4 治理与企业化</h3>
   <ul>
-    <li>[ ] R1-R9 分层测试（单元、集成、安全测试）；ArchUnit 仅检查结构约束</li>
-    <li>[ ] 按业务后果授权，审批与计划摘要、origin、身份、参数范围和有效期绑定</li>
-    <li>[ ] 审计报表（脱敏导出、访问审计、保留/删除策略；回放仅限隔离靶场）</li>
-    <li>[ ] CI 集成：生成期（LLM）与回归期（无 LLM）流水线分离</li>
+    <li>[x] R1-R9 分层测试（单元、集成、安全测试）；ArchUnit 仅检查结构约束<br><span style="color:#666">已落地（v3.3，pw-codegen <code>locator.candidate</code>）：治理闭包新增 <code>ArchitectureTest</code>（ArchUnit 1.3.0）三条结构护栏——① R4/R6 隔离（候选闭包零直接依赖 web.ui/playwright/agent.analysis/agent.llm）；② R7 数据最小化（纯治理逻辑类禁止直接依赖 java.io/java.nio.file/java.nio.channels，IO 边界白名单：CandidateCli/CandidateLibrary/LibraryLock/CandidateEvidenceJson/CandidateIntake/CandidateAuditReport 及其嵌套类）；③ 审批入口无旁路（CandidateLibrary 不暴露 force*/bypass*/setState/direct*）。<b>v3.7 校准（原称「R1-R9 全栈分层测试属 P0-P3 既有覆盖范围」，与代码不符）</b>：全仓库核实后，<code>*.java</code> 中 <code>canary</code> 零匹配、无 R2 API 契约门禁测试、无 R3 出站策略/门禁测试、<code>AgentTrace</code> 不存在；本刀实际交付是<b>三条 ArchUnit 结构护栏</b>（R4/R6 隔离、R7 数据最小化、审批入口无旁路），属结构约束而非 R1-R9 全栈分层测试。R1-R9 运行期真实边界见 §11 基线表与 §10.4。</span></li>
+    <li>[x] 按业务后果授权，审批与计划摘要、origin、身份、参数范围和有效期绑定<br><span style="color:#666">已落地（v3.1）：<code>RiskTier</code> + <code>ApprovalPolicy</code>（八条规则）+ <code>ApprovalGrant</code>（计划摘要 / origin / 身份 / 多人审批 / 有效期）；回注逐项核对且过期即失效。<b>v3.7 校准：</b>本节原写「未覆盖：参数范围」，易误读为未实现。事实是该门禁<b>已在运行时侧独立落地</b>（§4.3.1 <code>ParamScope*</code> + 执行边界接线 + 7 个测试）；与本节的定位器审批是<b>两套独立 fail-closed 门禁</b>，评审决定不把参数取值域并入 <code>ApprovalGrant</code>（避免两套审批客体揉合），故此处「未覆盖」应理解为「不在候选库职责内」。</span></li>
+    <li>[x] 审计报表（脱敏导出、访问审计、保留/删除策略；回放仅限隔离靶场）<br><span style="color:#666">已落地（v3.2，pw-codegen <code>locator.candidate</code>）：<code>AuditExposure</code>（FULL / INTERNAL / SANITIZED 三级）+ <code>AuditRedactor</code>（无状态脱敏投影——审批人 SHA-256 前 8 位确定性假名、origin 仅留 host、证据路径收敛为文件名、note/引用隐去、事件链自由文本丢弃；<code>CandidateAuditReport.toMarkdown</code> 新增 <code>--exposure</code> 入参，SANITIZED 报告可对外共享）；<code>RetentionPolicy</code>（按状态设窗口，APPROVED=授权过期+365d 宽限）+ <code>PurgeReport</code> + <code>CandidateLibrary.purgeExpired</code>（fail-closed，id 计数器不回退、被清除 id 永不复用）；CLI 新增 <code>retention</code> 命令（默认干跑列出将清除项，<code>--apply</code> 才持锁落盘）。<b>运行期治理（已闭环）：</b>靶场回放隔离（R4/R8 运行期落点）——分析/重放仅限 RouteTestBed 隔离靶场，已于 v3.6 在 pw-web-ui 收口：<code>RouteTestBedHarness.acquire</code> 增加 fail-closed 靶场目标主机沙箱护栏（file:// 与 loopback 隐式允许、<code>pw.agent.testbed.allowedHosts</code> 显式 allow-list 默认拒绝）+ <code>PlaywrightChannel</code> 构造器收窄为包内 + <code>RouteTestBedArchTest</code> ArchUnit 结构护栏；其 R9「审计记录≠可重执行脚本」一半已于 v3.5 在候选库审计导出边界闭环。<b>v3.7 校准（原文有硬错误，已更正）</b>：原文称「其依赖的 StepPlan 概念当前代码尚未建立」——<b>与代码不符</b>：<code>StepPlan.java</code>（<code>parse</code> / <code>planDigest</code> / <code>resolvedScope</code>）早已落地，是 <code>ApprovalGrant.planDigest</code> 与参数范围门禁的共同基础；参数范围授权亦已由 <code>ParamScope*</code> 在运行期<b>闭合</b>（§4.3.1 + 7 个测试），只是<b>不在候选库职责内</b>、且评审决定不并入 <code>ApprovalGrant</code>。§4.3.1 的「设计专项」是设计留档，非待实现承诺。</span></li>
+    <li>[~] CI 集成：生成期（LLM）与回归期（无 LLM）流水线分离<br><span style="color:#666"><b>v3.7 校准：</b>由 <code>[x]</code> 降为 <code>[~]</code>——「回归期无 LLM」属实，但「生成期（LLM）流水线」<b>并不存在</b>（全仓无 LLM 依赖/适配包），故「两条流水线分离」在代码层无法成立；三份 workflow 中无任何生成期 job。此项目前是<b>架构约束的既成事实，非已交付能力</b>，待 P1 LLM 网关落地后须重新验收。原文自述「已满足（无代码改动）：<code>.github/workflows/build.yml</code> 主门禁 <code>mvn -B verify -Psca -DskipITs -Dcve.gate.skip=true</code> 仅含 compile + Checkstyle + SpotBugs + 单元测试 + CVE，天然不含 LLM（LLM 在可选适配层、依赖可排除）；e2e job 两段式跑真实浏览器集成测试。生成期（LLM）与回归期（无 LLM）在架构与 CI 层面已分离，无需新增流水线。</span></li>
   </ul>
+  <h4>P4 第三刀 · 结构护栏实现说明（v3.3）</h4>
+  <p><code>pw-codegen/src/test/.../locator/candidate/ArchitectureTest.java</code> 用 ArchUnit 1.3.0 将"治理规则无旁路"固化为架构级断言（行为正确性仍由单元/集成/安全测试保证，ArchUnit 不替代它们）：</p>
+  <ul>
+    <li><b>R4/R6 隔离</b>：<code>noClasses().should().dependOnClassesThat(resideInAnyPackage("..web.ui..","..playwright..","..agent.analysis..","..agent.llm.."))</code> —— 候选闭包零直接依赖运行时浏览器与 LLM 层；取证通过 <code>EvidenceProbe</code> 接口依赖倒置，真实探针由 pw-web-ui 注入。</li>
+    <li><b>R7 数据最小化</b>：除显式 IO 边界白名单（CandidateCli / CandidateLibrary / LibraryLock / CandidateEvidenceJson / CandidateIntake / CandidateAuditReport 及其 <code>$</code> 嵌套类）外，纯治理逻辑类禁止直接依赖 <code>java.io</code> / <code>java.nio.file</code> / <code>java.nio.channels</code>。白名单以完全限定名前缀（含 <code>$</code>）精确排除，避免漏掉内部类（如 <code>CandidateCli$Options</code>）。</li>
+    <li><b>审批入口无旁路</b>：反射扫描 <code>CandidateLibrary</code> 公共方法名，禁止出现 <code>force*</code> / <code>bypass*</code> / <code>setState</code> / <code>direct*</code>，确保 APPROVED 只能经 <code>ApprovalPolicy</code> 产生。</li>
+  </ul>
+  <p>运行：<code>mvn -o -pl pw-codegen test -Dtest=ArchitectureTest</code>，随 <code>pw-codegen</code> 全量测试（316 例，0 失败）在 CI 主门禁一并执行。</p>
 </section>
 
 <!-- ===================== 10 项目适配 ===================== -->
@@ -644,7 +1092,7 @@ steps:
     <tr><th style="width:16%">模块</th><th style="width:34%">本轮要新增/改造</th><th>对接现有资产与首版范围</th></tr>
     <tr><td><b>pw-core</b>（协议层）</td><td>StepPlan/按 ActionType 区分的 schema 与策略契约；IntentTranslator SPI；不承载 LLM 网络客户端或 secret provider</td><td>核验 ConfigReader/ErrorClassifier API 后再复用；仅放跨模块稳定协议，不暴露秘密或任意配置值的 debug 查询</td></tr>
     <tr><td><b>pw-web-ui</b>（执行层）</td><td>有界 SnapshotTree 协议；受限 BrowserCommandChannel；StepDriver 执行闭环与策略校验</td><td>核实 RoleElement/RoleLocatorFactory、Route、SessionStore、BrowserStartupImpl 和 ConcurrencyGate 的实际契约；首版只在隔离靶场开放批准原语</td></tr>
-    <tr><td><b>pw-codegen</b>（生成层）</td><td>录制骨架 → StepPlan 转换器；三层产物模板；CandidateValidator + 候选审批/版本化</td><td>CodegenPanelManager、CodegenFacts、CodegenScorer；确认 API 和模块边界后复用，并适配当前 JUnit4/Cucumber Runner</td></tr>
+    <tr><td><b>pw-codegen</b>（生成层）</td><td>录制骨架 → StepPlan 转换器；四层产物模板；CandidateValidator + 候选审批/版本化</td><td>CodegenPanelManager、CodegenFacts、CodegenScorer；确认 API 和模块边界后复用，并适配当前 JUnit4/Cucumber Runner</td></tr>
     <tr><td><b>pw-route / 部署网络层</b></td><td>mock 生命周期与逐请求/逐跳重定向策略；企业出站控制由代理/防火墙保障</td><td>评估现有 Route 对子资源/导航的覆盖能力；不能将应用层路由视作网络出口安全边界</td></tr>
     <tr><td><b>pw-api-core</b>（API 层）</td><td>仅在需求明确时复用 API 断言；storage_state 不进入 AI 上下文</td><td>核验 ApiCapture/BodyStore 的权限、生命周期和敏感数据处理后决定是否复用</td></tr>
     <tr><td><b>pw-reports</b>（观测层）</td><td>AgentTrace 最小审计字段（策略版本/动作类别/耗时/结果/审批引用；不保留原始敏感值）</td><td>评估现有 Report 与 MonitorFailureReportSink；另定义访问控制、保留期限、导出审计和删除流程</td></tr>
@@ -654,10 +1102,14 @@ steps:
   <ul class="road">
     <li><b>范围门槛</b>：先完成威胁建模和协议评审。P0 只在隔离靶场测试快照、有限 DSL 与失败策略；首版不连接生产身份、不发送页面内容给 LLM、不实现通用代码执行或真实业务提交。</li>
     <li><b>闭环目标</b>：结构化 DSL 在固定靶场数据上执行批准的低风险流程；记录可审计、敏感 canary 不泄漏、失败停止。真实写操作不得因 trace 重放而二次提交。</li>
-    <li><b>验收命令模板</b>（新增专用 JUnit4 acceptance test 后执行；不得跳过 Checkstyle）：</li>
+    <li><b>验收命令</b>（专用 JUnit4 acceptance test；不得跳过 Checkstyle）：</li>
   </ul>
-  <pre><code>mvn -pl pw-web-ui -am -Dtest=AgentDriverDslAcceptanceTest -Dsurefire.failIfNoSpecifiedTests=true test</code></pre>
+  <pre><code>mvn -o -pl pw-web-ui -am "-Dtest=AgentDriverDslAcceptanceTest" "-Dsurefire.failIfNoSpecifiedTests=false" test</code></pre>
   <p>验收报告必须证明目标 acceptance test 实际执行且通过（非零测试数），并覆盖拒绝路径；将命令适配当前 Maven reactor/Surefire 配置后接入 CI 必需检查。</p>
+  <div class="note info"><b>已落地（v3.9，2026-11-04）</b>：v3.7 曾注明该命令是<b>悬空模板</b>（测试类不存在）；现已新建 <code>AgentDriverDslAcceptanceTest</code>（pw-web-ui test，8 例，浏览器无关假通道 + 假 harness），命令<b>真实可执行且已跑通</b>。
+  <br/><b>命令修正两处</b>：① <code>-Dsurefire.failIfNoSpecifiedTests=true</code> 与 <code>-am</code> 冲突——reactor 会先在 pw-core 因无匹配测试而失败，故改为 <code>false</code>（仍由测试类自身保证非零测试数）；② PowerShell 下含点号的 <code>-D</code> 参数须加引号，否则被拆成 lifecycle phase。
+  <br/><b>五类门禁全部真跑</b>：① 正向路径（合法 DSL 全步执行 + 断言通过）；② 策略拒绝（未知字段 / 未知动作 / 越界值逐步门禁 / 非靶场目标 / UNSUPPORTED 快照 fail-closed）；③ 超时（<code>SnapshotBounds</code> TIMEOUT 上界 → TRUNCATED → 断言不得伪造通过）；④ 非幂等操作不重试且失败即停止（FILL 失败后该步只执行 1 次、后续 CLICK 零执行）；⑤ 敏感 canary 不泄漏（<code>SensitiveDataSanitizer.sanitizeLogMessage</code> 收口，canary 不进入诊断 / <code>CommandResult.message</code>，且保留可审计的非敏感上下文）。
+  <br/><b>支撑能力</b>：新增 <code>DslAcceptanceRunner</code>（pw-core）——复用既有门禁边界，只补「失败即停止 / 非幂等不重试 / 诊断脱敏 / 部分观测中止」；不替代 <code>StepDriver.execute</code> 的「收集全部结果」语义。全量跨模块回归 503 例 0 失败。</div>
   <div class="note warn"><b>回退路径</b>：任何一期不过验收即关闭新执行入口并保留现有框架行为；DSL 仅在隔离环境作为受限工具运行。LLM/候选建议经独立审批启用，不作为故障时自动回退路径。</div>
 
   <h3>10.4 红线落地守门矩阵（§5 R1–R9 → 模块/环节/门禁测试）</h3>
@@ -672,12 +1124,113 @@ steps:
     <tr><td><b>R6</b></td><td>pw-core schema/策略校验；pw-codegen 候选验证与审批流程</td><td>AI 只产不可信建议；执行器独立校验权限与动作，AI 无浏览器工具调用能力</td><td>未知字段/越权动作/未审批候选全部拒绝；运行时集成测试验证，而非仅依赖 ArchUnit</td></tr>
     <tr><td><b>R7</b></td><td>快照、模型请求、错误、网络、日志和报告的共享数据策略</td><td>默认最小化字段白名单；敏感级别未知时拒绝发送或按敏感处理；不可按步骤关闭安全默认值</td><td>跨数据出口的 canary 泄漏测试通过</td></tr>
     <tr><td><b>R8</b></td><td>pw-route route_mock 生命周期绑定与收尾撤销钩子</td><td>mock 与会话同生命周期；沿用 Route 收敛语义（F1 失败即收敛）</td><td>会话收尾后 mock 未撤销即泄漏 → 测试失败</td></tr>
-    <tr><td><b>R9</b></td><td>pw-reports AgentTrace 写入、导出与存储</td><td>最小必要元数据；访问控制、保留/删除策略；审计日志不是可重执行脚本</td><td>越权访问/过期数据/未审计导出测试失败；禁止保存原始 secret</td></tr>
+    <tr><td><b>R9</b></td><td>pw-reports AgentTrace 写入、导出与存储</td><td>最小必要元数据；访问控制、保留/删除策略；审计日志不是可重执行脚本</td><td>✅ v3.15 已落地（AgentTrace/AgentTraceStore/AgentTraceWriter，8+5+4 例）；越权访问/过期数据/未审计导出测试失败；禁止保存原始 secret</td></tr>
   </table>
 </section>
 
+<!-- ===================== 11 完成度基线 ===================== -->
+<section id="s11">
+  <h2>11. 实现完成度基线（2026-11-05 全篇清点，以代码为准；v3.16 增量同步）</h2>
+  <div class="note info"><b>口径</b>：本节由「全仓 Java 源码 + 测试 + 配置」逐节核实得出，<b>不采信文档自身的 <code>[x]</code> 自述</b>；设计原则/参照基线类章节标「规范」(无代码交付物)。「有单元测试」不等于「有运行期策略实现」。v3.7 同时修正了 §9 清单滞后、§9/P4 三处自相矛盾、§10.3 悬空验收命令及页眉页脚/build.yml 元数据不一致；<b>v3.8 上调 P0 第 2 项（SnapshotTree 有界协议），v3.9 上调 P0 第 7 项（隔离靶场 DSL 验收）并把 §10.3「悬空命令」与 §11.1「测试类不存在」同步为已落地，v3.10 上调 P0 第 3 项的「逐动作策略元数据 + 幂等重试」（<code>ActionTypePolicy</code> + <code>StepDriver</code> 重试接线，但运行期超时未真正施加）</b>；v3.11 上调 P0 第 3 项剩余的「defaultTimeout 运行期施加」（<code>PlaywrightChannel</code> 把策略超时注入每个 Playwright 调用，真实浏览器测试锁定）；<b>v3.12 上调 P0 第 4 项的「并发所有权地基」（<code>SessionOwnership</code> 契约使通道独占 page 会话串行执行，确定性测试锁定）</b>；<b>v3.13 上调 P0 第 4 项的「Frame 生命周期 · popup 捕获与切换」（<code>Command</code> 新增 <code>SWITCH_TO_POPUP</code> + <code>PlaywrightChannel</code> 注册 onPopup，真实浏览器测试锁定）</b>；<b>v3.14 上调 R3 的「每跳重定向策略」（<code>RedirectValidationPolicy</code> 纯策略 isSandboxUrl + firstEscapeHop，fail-closed 与靶场 allow-list 同源；<code>RouteTestBedHarness</code> 注册 page.route("**") 拦截上下文每个请求，覆盖服务端重定向目标/子资源/iframe/弹窗/下载，命中非沙箱主机一律 abort；RedirectValidationPolicyTest 11 例 + 靶场护栏 6 例全绿；v3.15 修订为默认 WARN（不硬阻断），仅 strict 模式 abort，避免误伤登录 SSO/IdP 跨主机跳转）</b>；<b>v3.15 上调 R3 修订 + R9 AgentTrace + R1/R7 canary（R3 默认 WARN、仅 strict 模式才 abort 非沙箱主机；pw-reports 新增 AgentTrace/AgentTraceStore/AgentTraceWriter：最小元数据、不保存原始 secret、不可重执行，8+5+4 例；CrossExitCanaryTest 逐通道验证 ScrubGate 脱敏：页面/URL/异常/网络 header/网络 body/AgentTrace 链路，8 例）</b>；<b>v3.16 上调 P1.5 的「LLM 网关协议层」（pw-core 新增 <code>framework.agent.llm</code>：LlmRequest/LlmResponse 协议 + LlmGateway SPI + LlmUnavailableException 降级信号 + LlmGateways 经 ServiceLoader 可选发现且无实现 fail-open 返回 null；pw-core LlmProtocolTest 9 例 + pw-agent-analysis LlmGatewayContractTest 3 例锁定参数校验/发现/降级/供应商异常 fail-open；pw-core 191 例 + pw-agent-analysis 28 例 0 失败）。边界：仅落地「稳定的请求/响应协议」这一 pw-core 侧职责；网络客户端、供应商配置与 secret 注入属可选适配层，按 §4.6/§9 须经供应商、数据驻留、留存条款与凭据管理审查后再启用，故刻意未实现，仍属 P1.5 核心未闭合项</b>；<b>v3.17 上调 P1 的三项（<code>IntentTranslator</code> SPI + 规则引擎 / 最小化上下文 → StepPlan 建议 + schema·策略·可执行性三合一校验 / 等价性测试）：pw-core 新增 <code>framework.agent.intent</code>（8 类 + 6 个测试类共 55 例，含反射级「SPI 无浏览器类型且无 ServiceLoader 发现」护栏），并把 P0「pw-route/部署层每跳重定向策略」由 [ ] 校正为 [~]（v3.14 起已在 pw-web-ui 靶场侧落地，pw-route 生产侧仍无拒绝逻辑）</b>；<b>v3.18 上调 P1 的「pw-codegen 录制产物 → 结构化骨架转换器」：新增 <code>RecordedSkeletonConverter</code>（<code>CodegenRecorder.Action</code> + <code>CodegenEntry</code> → <code>RecordedSkeleton</code>，动作/参数/授权复用 <code>Command.ActionType</code>·<code>CodegenFieldPlanner.verbFor</code>·<code>IntentActionSchema</code> 单一事实来源，15 例含跨模块闭环；pw-core 同步抽出 <code>RecordedSkeleton.normalizeOrigin</code> 作为 origin 合法性唯一来源）</b>；<b>v3.19 补 P1 序列化出口：<code>RecordedSkeleton.toJson()</code>（与 <code>parse</code> 对称的字段白名单 + params 排序确定性 + 越界 fail-closed，6 例；pw-codegen 侧补 1 例跨模块 round-trip）</b>；<b>v3.20 按「IDE 助手当翻译器」的真实形态收口 P1：<code>SkeletonPromptBundle</code>（提示词包，值默认占位化）+ <code>SuggestionIntake</code>（围栏容错 → 统一门禁 → 等价对账）+ <code>StepPlan.parse</code> 按 <code>ActionType</code> 参数键校验（新抽 <code>ActionParamSchema</code> 为单源、<code>IntentActionSchema</code> 委托），并把 LLM 适配层/自然语言源判定 N/A（框架零 LLM 调用即满足治理门槛），14 例</b>；<b>v3.21 补命令行入口 <code>SkeletonCli</code>（<code>prompt</code>/<code>check</code> 两条子命令、退出码 0=可采信/1=被拒或不等价/2=输入问题、支持 stdin 与 UTF-8 文件，10 例，并以真实 <code>java -cp</code> 跑通）</b>，各轮均保留未覆盖范围，不以勾选掩盖缺口。</div>
+
+  <h3>11.1 逐节完成度</h3>
+  <table class="map-table">
+    <tr><th style="width:22%">章节</th><th style="width:11%">状态</th><th>依据 / 主要缺口</th></tr>
+    <tr><td>§1 设计目标与五条原则 / §2 MCP 0.0.83 参照解剖</td><td>规范</td><td>约束性与外部基线研究，无代码交付物；基线 coreBundle 已锁定。</td></tr>
+    <tr><td>§3.1.1 分层与模块归属 / §3.1.3 核心 SPI 契约 + 3.1.3.1/2/3</td><td>✅ 完成</td><td>7 个真实 artifact（根 pom 为准）；pw-core 契约/值类型、pw-web-ui 绑定、pw-agent-analysis 分析模块全部存在。</td></tr>
+    <tr><td>§3.1.2 端到端三条路径</td><td>⚠️ 2/3</td><td>路径 A（执行）、B（资产生成）通；<b>路径 C（active 资产 → CodeGen → mvn test）未贯通</b>：生成物落文件系统而非 AssetRepository，两产线互不接入。</td></tr>
+    <tr><td>§3.1.2.1 资产驱动验证闭环</td><td>✅ 完成（v3.23 ↑）</td><td>双路径同构 → 指纹一致 → 落库往返 → 生产消费端 → 执行组件 + 报告回写 → 需求覆盖度聚合 → 端到端流锁 → 真实生产接线（含真浏览器冒烟），均有测试锁定。<b>v3.23 / T10</b>：三类执行入口收敛到唯一 <code>AgentDriver</code> 门面与单一 <code>withChannel</code> 模板，兼容入口退化为薄委托，4 条 ArchUnit 固化依赖方向（详见 §3.1.2.1 注）。</td></tr>
+    <tr><td>§3.1.4 资产仓库与存储</td><td>✅ 基本完成</td><td>JsonFileAssetRepository：资产 JSON 本体 + _index.json、原子写、重启重建、状态机、recordVerification 回写；流水线仅调 save，未接状态迁移/审批。</td></tr>
+    <tr><td>§3.1.5 与现有资产集成映射 / §3.1.6 安全红线贯穿</td><td>⚠️ 部分</td><td>映射表多为「核验后复用」；<b>v3.23 校正过期表述</b>：执行链已由 T5 的 <code>AgentRuntimeContext</code>（Route / Session / Concurrency / Monitor 四角色组合根）与 T10 的 <code>AgentDriver</code> 统一门面接线，<code>StepDriver</code> 不再「未接」——集成形态是<b>经组合根/门面的实例接线</b>，而非在 <code>StepDriver</code> 内部直接 import 业务链静态门面（后者正是 R6 / ArchUnit 禁止的）。R4/R5/R8 有落点，R1/R3/R9 的剩余缺口见 §10.4 红线矩阵。</td></tr>
+    <tr><td>§3.1.7 非功能设计 / §8.1 非功能验收</td><td>⚠️ 基线可测（T9，v3.22）</td><td>采集能力已落地且<b>默认关</b>：p50/p95（nearest-rank）、1/10/100 步分桶、并发峰值、失败分类与一页基线产物（<code>agent-perf-baseline.md/.json</code>），阈值与告警项已写入 §8.1.1。<b>阈值仍待项目负责人确认，故仍不宣称达标</b>；快照/内存上限、浏览器冷启动与真浏览器长跑未覆盖。</td></tr>
+    <tr><td>§4.1 BrowserCommandChannel 原语集</td><td>✅ ~98%（v3.13）</td><td>10 个类型化 ActionType（含 SWITCH_TO_POPUP）+ 契约面无 evaluate/run_code；v3.10 新增 <code>ActionTypePolicy</code> 固化<b>逐动作</b> sideEffecting/idempotent/defaultTimeout/maxRetries（取代 <code>ParamScopePolicy</code> 硬编码 switch），<code>StepDriver</code> 对幂等动作应用 maxRetries 有限重试（写操作不重试）；<b>v3.11 把 defaultTimeout 真正施加到运行期</b>；<b>v3.12 把并发所有权地基落地</b>——<code>PlaywrightChannel.execute</code> 经 <code>SessionOwnership</code> 独占串行执行同一 page 会话；<b>v3.13 把 Frame 生命周期 · popup 捕获与切换落地</b>——<code>Command</code> 新增 <code>SWITCH_TO_POPUP</code> 原语 + <code>PlaywrightChannel</code> 注册 <code>onPopup</code> 捕获并切换驱动目标（真实浏览器验证）。<b>缺口</b>：iframe 句柄失效由 Locator 惰性解析天然耐住、iframe 穿透由 CSS &gt;&gt; 已支持（非阻塞）；Role-First 穿透 iframe 为可选增强。</td></tr>
+    <tr><td>§4.2 SnapshotTree 快照协议</td><td>✅ ~75%（v3.8）</td><td><b>已落地</b>：SnapshotBounds 四道上界 + SnapshotEnvelope 协议头/版本绑定/三态 + AriaSnapshotParser 有界解析 + PlaywrightChannel UNSUPPORTED + SnapshotVerifier fail-closed，18 例测试。<b>缺口</b>：嵌套 children 树、跨域 Frame/Shadow DOM 自动标记、sensitivity 分级、快照指纹（详见 §4.2 note）。</td></tr>
+    <tr><td>§4.3 意图翻译与 StepPlan / §4.3.1 参数范围授权</td><td>✅ / ⚠️（v3.20 ↑）</td><td>StepPlan.parse fail-closed、未知字段/动作拒绝、planDigest 已落地；<b>ParamScope* 门禁完整并接线</b>（7 测试）。<b>v3.17 补齐</b>：<code>IntentTranslator</code> SPI + <code>RuleBasedIntentTranslator</code> 规则引擎（结构化骨架 → StepPlan）、<code>IntentActionSchema</code> 按 ActionType 参数 schema + 动作授权白名单、<code>IntentPlanValidator</code> schema/策略/可执行性三合一门禁（独立于 translator，R6）、<code>PlanEquivalence</code> 结构化等价性对账（55 例测试）。<b>v3.18 补齐录制入口</b>：pw-codegen <code>RecordedSkeletonConverter</code> 把 <code>CodegenRecorder.Action</code> + <code>CodegenEntry</code> 转成 <code>RecordedSkeleton</code>（16 例，含转换→翻译→门禁的跨模块闭环），使「录制一侧」首次接通。<b>v3.19 补齐序列化出口</b>：<code>RecordedSkeleton.toJson()</code> 与 <code>parse</code> 严格对称、字段白名单、params 排序确定性、越界 fail-closed（6 例），打通「录制 → 骨架 → 落盘 → 重读」。<b>v3.20 补齐最后两处</b>：① <code>StepPlan.parse</code> 按 <code>ActionType</code> 校验参数键（未知键/必填缺失或空白拒绝、可选键可省），schema 单源下沉到通道侧 <code>ActionParamSchema</code>、<code>IntentActionSchema</code> 委托；② 「IDE 助手闭环」——<code>SkeletonPromptBundle</code>（提示词包，值默认占位化）+ <code>SuggestionIntake</code>（围栏容错解析 → 统一门禁 → 等价对账，10 例）。<b>仍缺</b>：<code>ApprovalGrant</code> 未接入；自然语言意图源与 LLM 网络适配层在「框架不调 LLM」形态下判定 <b>N/A</b>。</td></tr>
+    <tr><td>§4.4 定位器四梯队 + 4.4.1 / 4.4.2 / CLI / 取证 / 审批 / 审计</td><td>✅ ~95%（v3.24 ↑）</td><td>locator.candidate 26 类 + 13 测试全闭环：fail-closed 验证、版本化状态机、按业务后果授权、审计三级脱敏/角色鉴权/保留清除/不可重执行。<b>v3.24 / T11</b> 补 §4.4.2 定位表示映射契约：<code>LocatorRoleVocabulary</code> 收敛生成侧/执行侧/写入侧三套口径，冻结枚举基线 + 跨模块契约测试 + ArchUnit 使任一侧漂移构建红（<code>image</code> / <code>menuitem-checkbox</code> 历史漂移已修）。缺治理 UI、工单/IM 对接、运行时复核调度。</td></tr>
+    <tr><td>§4.5 稳定代码生成</td><td>⚠️ ~55%</td><td>四层模板分两产线齐；缺生成→checkstyle→编译→冒烟→落库管线命令、生成物 trace javadoc、PO 自定义原子方法、两产线接线。</td></tr>
+    <tr><td>§4.6 LLM 页面理解与资产生产</td><td>⚠️ ~50%</td><td>五段 SPI + 确定性流水线 + 四类资产落库 + 需求回链 + 覆盖度齐；<b>v3.16 新增 LLM 网关协议层</b>（pw-core <code>framework.agent.llm</code>：请求/响应协议 + SPI + 可用性降级 + ServiceLoader 可选发现，12 例测试）；但<b>仍零 LLM 网络实现</b>（无供应商客户端/凭据注入，需治理审查后启用）、networkSummary 恒 null、联动图谱差分提取与 Feature 需求源解析缺、RuleBasedUnderstandingEngine 固定产空图谱。</td></tr>
+    <tr><td>§4.7 多语言 NLS</td><td>✅ 完成</td><td>NlsText / NlsCatalog / JsonNlsCatalog + LocatorSpec.nameKey + 全链路可注入 + 跨语言资产测试。</td></tr>
+    <tr><td>§5 安全目标与控制 R1–R9</td><td>⚠️ ~70%</td><td>R4（独立 context + 靶场 fail-closed）、R5（Approval* 与 ParamScope* 两套门禁）、R8（Route 生命周期绑定）有运行期实现+测试；<b>v3.14 补齐 R3 每跳重定向策略</b>（RedirectValidationPolicy + 靶场 page.route 拦截，v3.15 修订为默认 WARN、仅 strict 模式 abort 以避免误伤登录 SSO/IdP 跨主机跳转）；<b>v3.15 补齐 R9 AgentTrace</b>（pw-reports 最小审计字段、不存原始 secret、不可重执行）与 <b>R1/R7 跨数据出口 canary</b>（CrossExitCanaryTest 逐通道验证 ScrubGate：页面/URL/异常/网络 header/网络 body/AgentTrace 链路）；<b>v3.16 LLM 网关协议层</b>守住「网络客户端/凭据不进 pw-core」（R6 依赖方向）。<b>剩余</b>：R2/R6/R7 部分，生产 <code>RouteRuntimeImpl</code> 侧无重定向拒绝逻辑（企业出站依赖网络层兜底），截图通道为二进制不 OCR。详见 11.3。</td></tr>
+    <tr><td>§6 落地映射 / §7 路线图 / §8 风险</td><td>规范 / 见 11.2</td><td>模块依赖方向已核对；路线图完成度见下表；风险表为设计缓解，非交付物。</td></tr>
+    <tr><td>§9 任务清单</td><td>✅ v3.19 已校准</td><td>按代码事实逐项改为 [x]/[~]/[ ] 并写明边界；[~] 表示部分落地，不以勾选代替验收。v3.8 将 P0 第 2 项、v3.9 将 P0 第 7 项、v3.11 将 P0 第 3 项、v3.12 将 P0 第 4 项的「并发所有权地基」转落地、v3.13 将 P0 第 4 项「Frame 生命周期 · popup 捕获与切换」转落地（iframe 句柄失效由 Locator 惰性耐住、iframe 穿透 CSS &gt;&gt; 已达）、v3.14 将 R3「每跳重定向策略」转落地、v3.15 将 R3 修订为默认 WARN（strict 模式才拦截）+ R9「AgentTrace」与 R1/R7「跨数据出口 canary」转落地（pw-reports AgentTrace + CrossExitCanaryTest）；<b>v3.16 将 P1「LLM 网关」由 [ ] 上调为 [~]</b>（pw-core 协议层已落地，适配层网络客户端仍待治理审查）；<b>v3.17 将 P1「IntentTranslator SPI + 规则引擎」「最小化上下文 → StepPlan 建议 + schema/策略/可执行性校验」「等价性测试」三项由 [ ] 上调为 [x]</b>（<code>framework.agent.intent</code>，55 例），并把 P0「pw-route/部署层每跳重定向策略」由 [ ] 校正为 [~]（v3.14 起已在 pw-web-ui 靶场侧落地，pw-route 生产侧仍无拒绝逻辑）；<b>v3.18 将 P1「pw-codegen 录制产物 → 结构化骨架转换器」由 [ ] 上调为 [x]</b>（<code>RecordedSkeletonConverter</code>，15 例，含跨模块闭环）；<b>v3.19 补 P1 序列化出口</b>（<code>RecordedSkeleton.toJson()</code>，6 例，与 <code>parse</code> 严格对称）；<b>v3.20 按「IDE 助手」形态收口 P1</b>（<code>SkeletonPromptBundle</code> / <code>SuggestionIntake</code> / <code>StepPlan.parse</code> 参数键校验，LLM 适配层与自然语言源判 N/A）；其余 P0 项状态不变。</td></tr>
+    <tr><td>§10 项目适配 / 10.4 红线守门矩阵</td><td>⚠️ 部分</td><td>D1–D5 部分验证；<b>v3.9 已补齐 10.3 点名的 <code>AgentDriverDslAcceptanceTest</code></b>（8 例，验收命令真实可执行，见 §10.3）；<b>v3.14 已补齐 R3 每跳重定向策略</b>（RedirectValidationPolicy + RouteTestBedHarness 拦截，v3.15 修订为默认 WARN + strict 可选）；<b>v3.15 已补齐 R1/R7 跨数据出口 canary</b>（CrossExitCanaryTest 8 例，逐通道验证 ScrubGate 脱敏）；<b>v3.16 已补齐 §10.4「LLM 网关 SPI · pw-core 只定义稳定请求/响应协议」一侧</b>（framework.agent.llm + 12 例契约测试）。<b>仍缺</b>：生产 RouteRuntimeImpl 出站拒绝门禁、可选 LLM 适配层（治理审查后启用）、靶场 strict 模式 e2e 浏览器验证。</td></tr>
+    <tr><td>§11.4 入口协议桥 MCP（T13，v3.25）</td><td>✅ 完成</td><td>pw-agent-analysis <code>framework.bridge.mcp</code>：手写 stdio JSON-RPC（零 MCP SDK）、<code>prompt</code>/<code>check</code> 两 tool 复用 CLI 统一门禁、<code>check</code> 回传可采信 StepPlan；<code>impact</code> 按安全决策不暴露；白名单服务端注入、stdout 协议独占、生产装配面零 LlmGateway（详见 §11.4）。</td></tr>
+  </table>
+
+  <h3>11.2 分阶段量化（§7 验收口径，等权估算 ≈ 79%，v3.21 补 CLI 入口）</h3>
+  <table class="map-table">
+    <tr><th style="width:16%">阶段</th><th style="width:12%">完成度</th><th>主要缺口</th></tr>
+    <tr><td>P0 确定性垂直切片</td><td>~95%（v3.17 ↑）</td><td>SnapshotTree 有界协议（§4.2 / P0 第 2 项）、隔离靶场 DSL 验收（§10.3 / P0 第 7 项）、逐动作策略元数据 + 幂等重试 + defaultTimeout 运行期施加（§4.1 / P0 第 3 项）、并发所有权地基 + Frame 生命周期 popup 捕获切换（§4.1 / P0 第 4 项）、每跳重定向策略（§10.4 / R3，v3.15 修订为默认 WARN）均已落地：7 项中 5 项 [x]、2 项 [~]（pw-core「按 ActionType 区的参数 schema」仅外部输入侧收敛、<code>StepPlan.parse</code> 自身仍缺；pw-route 生产侧仍无重定向拒绝逻辑）。<b>剩余</b>：P0 第 4 项的 Role-First 穿透 iframe 可选增强（非阻塞）；R9 AgentTrace 与 R1/R7 跨出口 canary 已在 v3.15 于红线维度落地（见 §10.4）。</td></tr>
+    <tr><td>P1 意图翻译</td><td>~98%（v3.21 ↑）</td><td><b>v3.17 落地核心三件</b>：<code>IntentTranslator</code> SPI + <code>RuleBasedIntentTranslator</code> 规则引擎（录制骨架结构化 → StepPlan）、<code>IntentPlanValidator</code> 三合一门禁（schema/策略/可执行性）、<code>PlanEquivalence</code> 等价性对账（55 例测试，含反射级「SPI 无浏览器类型 + 无 ServiceLoader 发现」护栏）；<b>v3.18 打通录制入口</b>：pw-codegen <code>RecordedSkeletonConverter</code>（<code>CodegenRecorder.Action</code> + <code>CodegenEntry</code> → <code>RecordedSkeleton</code>，16 例含跨模块闭环）；<b>v3.19 补齐序列化出口</b>：<code>RecordedSkeleton.toJson()</code>（与 <code>parse</code> 严格对称、字段白名单、params 排序确定性、越界 fail-closed，6 例）；<b>v3.20 按真实形态收口</b>：<code>SkeletonPromptBundle</code>（提示词包，值默认占位化）+ <code>SuggestionIntake</code>（围栏容错 → 门禁 → 等价对账）+ <code>StepPlan.parse</code> 按动作参数键校验（<code>ActionParamSchema</code> 单源，<code>IntentActionSchema</code> 委托），10 例 + <code>StepPlanTest</code> +4；v3.16 落地 <b>LLM 网关协议层</b>（pw-core framework.agent.llm：请求/响应协议 + SPI + 可用性降级 + ServiceLoader 可选发现，12 例测试）。<b>v3.21 补命令行入口</b>：<code>SkeletonCli</code>（<code>prompt</code> / <code>check</code> / <code>impact</code> 三条子命令、语义化退出码 0/1/2、stdin 支持、文件 UTF-8；其中 <code>impact</code> 仅本地 CLI 使用，T13 协议桥按安全决策不暴露），使「录制骨架 → 贴 Copilot → 贴回校验」全程可在终端/IDEA Run Configuration 内完成（10 例，含真实 <code>java -cp</code> 跑通）。<b>判定 N/A</b>：LLM 网络适配层与自然语言意图源——使用形态是开发者用 IDE 助手（Copilot）翻译，框架侧不发起 LLM 调用即满足治理门槛，无适配层需求。</td></tr>
+    <tr><td>P1.5 页面理解与资产生产</td><td>~60%</td><td>整块 LLM 链路、图谱差分提取、Feature 需求源解析、需求文本实际脱敏。</td></tr>
+    <tr><td>P2 稳定代码生成</td><td>~55%</td><td>管线命令、trace javadoc、PO 原子方法、资产落库接线。</td></tr>
+    <tr><td>P3 定位器治理</td><td>~95%</td><td>治理 UI / 工单 IM 对接 / 运行时复核调度。</td></tr>
+    <tr><td>P4 治理与企业化</td><td>~60%</td><td>「R1-R9 全栈分层测试」不成立（见 11.3）、非功能阈值未定、CI 生成期流水线无代码落地。</td></tr>
+  </table>
+  <p><b>但近期主攻的「执行/验证闭环主轴」≈ 100%</b>：结构同构 → 行为同构 → 指纹相等 → 持久化边界一致 → 生产侧加载落库资产经真实 harness 执行并回写报告 → 真实生产接线（含真浏览器冒烟），五道护栏全锁死。全量跨模块回归 <b>1959 例 0 失败 0 错误</b>（4 例环境跳过；模块分布 core 276 / agent-analysis 28 / reports 316 / api-core 113 / web-ui 521 / codegen 347 / route 358；v3.8 新增 18 例有界协议测试，v3.9 新增 8 例 DSL 验收测试，v3.11 新增 2 例 defaultTimeout 真实浏览器测试，v3.12 新增 2 例并发所有权确定性测试，v3.13 新增 1 例 popup 真实浏览器测试，v3.17 新增 55 例意图翻译测试，v3.18 新增 15 例录制骨架转换测试，v3.19 新增 7 例骨架序列化/回读测试，v3.20 新增 14 例（提示词包 4 / 建议回读 6 / parse 参数键 4），v3.21 新增 10 例 CLI 契约测试）。</p>
+
+  <h3>11.3 R1–R9 运行期真实边界</h3>
+  <table class="map-table">
+    <tr><th style="width:10%">红线</th><th style="width:16%">状态</th><th>代码事实</th></tr>
+    <tr><td>R1</td><td>基础设施</td><td>SecretValue 配置解密、SensitiveDataSanitizer/FreeTextScanner/ScrubGate；<b>无 secret provider、StepPlan 无「禁止凭据原文」校验</b>；v3.9 起 canary 仅在 DSL 诊断出口有断言（<code>AgentDriverDslAcceptanceTest</code>），<b>跨页面/URL/异常/网络/截图出口仍零匹配</b>。</td></tr>
+    <tr><td>R2</td><td>契约面成立</td><td>BrowserCommandChannel 无 evaluate/run_code 入口、10 个类型化动作（含 SWITCH_TO_POPUP）；但框架内部 21 个 Java 文件用 Playwright evaluate，且<b>无 R2 API 契约门禁测试</b>。</td></tr>
+    <tr><td>R3</td><td>✅ 运行期 + 测试</td><td><code>RedirectValidationPolicy</code>（pw-web-ui/agent）纯策略 isSandboxUrl + firstEscapeHop，fail-closed 与靶场 allow-list 同源；<code>RouteTestBedHarness.acquire</code> 仅当 strict 模式（pw.agent.testbed.redirectGuard=strict）才注册 page.route("**") 拦截上下文每个请求（覆盖服务端重定向目标/子资源/iframe/弹窗/下载，命中非沙箱主机 abort）。<b>v3.15 修订</b>：默认 WARN 不硬阻断 —— 登录 SSO / IdP 回调等合法流程本就跨主机跳转，硬阻断会误伤；企业出站由网络层兜底，框架仅做入口校验 + 策略/诊断 + 可选 strict 硬阻断（新增 RedirectValidationPolicy.RedirectGuardMode）；OriginResolver 的 redirectChainId/redirectHop 仍保留为溯源断言；RedirectValidationPolicyTest 13 例（含逐跳逃逸检测 + 守卫模式）+ 靶场护栏 6 例全绿。<b>缺口</b>：生产 RouteRuntimeImpl 侧无重定向拒绝逻辑（R3 企业出站兜底仍依赖网络层）；strict 模式靶场 e2e 重定向阻断需浏览器环境验证。</td></tr>
+    <tr><td>R4</td><td>✅ 运行期 + 测试</td><td>每次 acquire 新建独立 BrowserContext/Page、allowedHosts fail-closed（在 Playwright.create() 之前）、release/closeAll 强制清理、RouteTestBedArchTest。</td></tr>
+    <tr><td>R5</td><td>✅ 两套门禁</td><td>Approval*（风险分级/职责分离/摘要绑定）与 ParamScope*（运行期参数取值域）均落地并接线。</td></tr>
+    <tr><td>R6</td><td>依赖方向</td><td>pw-agent-analysis/pom.xml 无 playwright、零强制 LLM 依赖；<b>无专门 ArchUnit 断言分析层零浏览器依赖</b>，无运行时集成测试验证 AI 执行权。</td></tr>
+    <tr><td>R7</td><td>白名单 + 脱敏器 + canary</td><td>Snapshot/ObservedElement 白名单字段、ScrubGate、AuditRedactor；v3.9 新增 <code>DslAcceptanceRunner</code> 的 <code>SensitiveDataSanitizer.sanitizeLogMessage</code> 收口 + DSL 诊断出口 canary 断言；<b>v3.15 落地 R1/R7 跨出口 canary</b>：CrossExitCanaryTest 逐通道验证 ScrubGate 脱敏（页面/URL/异常/网络 header/网络 body/AgentTrace 链路），11 例全绿；截图通道为二进制、不 OCR，其文本面已由 ScrubGate 覆盖。</td></tr>
+    <tr><td>R8</td><td>✅ 生命周期绑定</td><td>RouteLifecycleImpl 会话收尾、规则内存退役、随 context.close() 原生释放（语义是「跳过 unroute」而非字面「逐条强制撤销」）+ 靶场数据隔离。</td></tr>
+    <tr><td>R9</td><td>✅ 运行期 + 测试</td><td>CandidateAuditReport（候选库侧）三级脱敏/角色鉴权/保留清除/不可重执行 + 6 测试；<b>v3.15 落地 pw-reports AgentTrace</b>（新增 AgentTrace/AgentTraceStore/AgentTraceWriter：最小审计字段——策略版本/动作类别/目标 host（仅 host）/耗时/结果/审批引用/异常类名（仅 simpleName）/时间戳/step 引用；绝不保存原始敏感值；导出物不可重执行；线程安全收集 + 容量上限环形淘汰 + 保留期限删除）；AgentTraceTest 8 例 + AgentTraceStoreTest 5 例 + AgentTraceWriterTest 4 例 + 跨出口 canary 8 例（含 AgentTrace 无泄漏）全绿。</td></tr>
+  </table>
+  <div class="note warn"><b>下一步技术优先级（§10.4 硬约束门禁）</b>：<s>① SnapshotTree 有界协议（§4.2 / P0 第 2 项）</s> —— <b>v3.8 已落地</b>；<s>② <code>AgentDriverDslAcceptanceTest</code>（§10.3 / P0 第 7 项）</s> —— <b>v3.9 已落地</b>；<s>③ 逐动作副作用/超时/失败/重试策略与幂等（P0 第 3 项：sideEffecting/idempotent/defaultTimeout/maxRetries 元数据 + StepDriver 幂等重试接线 + v3.11 defaultTimeout 运行期施加）</s> —— <b>v3.11 已落地</b>；<s>① P0 第 4 项并发所有权地基（通道级并发串行化）</s> —— <b>v3.12 已落地</b>；<s>② P0 第 4 项 Frame 生命周期（popup 捕获切换 + iframe 句柄失效由 Locator 惰性耐住 + iframe 穿透由 CSS &gt;&gt; 已达）</s> —— <b>v3.13 已落地</b>；<s>③ 每跳重定向策略（R3）：RedirectValidationPolicy + RouteTestBedHarness 拦截（v3.15 修订为默认 WARN）</s> —— <b>v3.14 已落地</b>；<s><code>AgentTrace</code>（R9）与跨数据出口 canary 泄漏测试（R1/R7）：pw-reports AgentTrace + CrossExitCanaryTest</s> —— <b>v3.15 已落地</b>；<s>④ P1.5 LLM 网关 · pw-core 侧稳定请求/响应协议 + SPI + 可用性降级（framework.agent.llm，12 例契约测试）</s> —— <b>v3.16 已落地</b>；<s>⑤ P1 意图翻译 · <code>IntentTranslator</code> SPI + 规则引擎 + schema/策略/可执行性三合一门禁 + 等价性对账（<code>framework.agent.intent</code>，55 例）</s> —— <b>v3.17 已落地</b>；<s>⑥ P1 录制入口 · pw-codegen <code>RecordedSkeletonConverter</code>（<code>CodegenRecorder.Action</code> + <code>CodegenEntry</code> → <code>RecordedSkeleton</code>，15 例含跨模块闭环）</s> —— <b>v3.18 已落地</b>；<s>⑦ P1 序列化出口 · <code>RecordedSkeleton.toJson()</code>（字段白名单 + params 排序确定性 + 越界 fail-closed，6 例）</s> —— <b>v3.19 已落地</b>。现优先级：<s>① 可选适配层 LLM 网络客户端（Ollama/云端）、供应商配置与 secret 注入</s> / <s>② 自然语言意图源</s> —— <b>v3.20 判定 N/A</b>：真实使用形态是开发者用 IDE 助手（Copilot）翻译，框架侧零 LLM 调用、零凭据即已满足治理门槛，故不做适配层；改由 <code>SkeletonPromptBundle</code> + <code>SuggestionIntake</code> 承担「交出去 / 收回来」。P1 在该形态下已收口，剩余仅 <b><code>ApprovalGrant</code> 未接入</b>（审批闭环，属 P1 之外）；IDE 助手形态的命令行入口已于 <b>v3.21</b> 落地（<code>SkeletonCli</code>：<code>prompt</code> 生成提示词、<code>check</code> 校验回文，退出码 0/1/2）。以上均属资产生成期，不进入回归运行路径。</div>
+  <h3 id="s114">11.4 入口协议桥 MCP（T13，v3.25 增量）</h3>
+  <p>把 <code>SkeletonCli</code> 的「录制骨架 → 提示词 → 助手建议 → 门禁校验 → StepPlan」闭环从
+  手工复制升级为 IDE 内一次会话：<code>pw-agent-analysis</code> 新增
+  <code>framework.bridge.mcp</code> 包，手写 <b>stdio JSON-RPC（newline-delimited JSON）</b>，
+  <b>零 MCP SDK</b>（官方 SDK 通常带 HTTP/SSE transport 与网络客户端，与零出网铁律冲突）。
+  协议层只实现 <code>initialize</code> / <code>tools/list</code> / <code>tools/call</code> /
+  <code>ping</code>，并对 <code>resources/list</code> / <code>prompts/list</code> 回空列表以兼容会探测
+  全部能力的 client。stdout 被协议独占（显式 UTF-8 绑定 <code>FileDescriptor.out</code>，main 构造后
+  把全局 <code>System.out</code> 指向 stderr），诊断一律走 stderr，CLI 输出被内存流截获。</p>
+  <table class="map-table">
+    <tr><th style="width:16%">Tool</th><th style="width:30%">入参（服务端二次校验）</th><th>行为与结论</th></tr>
+    <tr><td><code>prompt</code></td><td><code>skeletonJson</code></td><td>复用 CLI 生成提示词，值默认占位化；不暴露 <code>--keep-values / --out</code>。</td></tr>
+    <tr><td><code>check</code></td><td><code>skeletonJson</code>、<code>suggestionText</code></td><td>走 CLI 的统一门禁（<code>IntentPlanValidator</code>）+ 等价对账（<code>PlanEquivalence</code>）；<b>通过时把建议中的 StepPlan JSON 作为 <code>plan</code> 对象原样回传</b>，补齐 CLI「只回 accepted/equivalent、不回计划本体」的缺口，实现手工复制 0 次、且可直接喂给路径 C 的 <code>StepPlanCodegenCli --plan</code>。</td></tr>
+    <tr><td><code>impact</code></td><td colspan="2"><b>不注册为 tool，调用返回 <code>-32601</code></b>（见下方决策）。</td></tr>
+  </table>
+  <div class="note warn"><b>前置决策：<code>impact</code> 不对外暴露，且不提供开关。</b>
+  该子命令的 <code>--sources</code> 只校验目录存在、可用 <code>Files.walk</code> 读任意绝对路径下的
+  <code>*.java/json/properties</code>，<code>ImpactReport</code> 会把 feature 路径/行号、业务场景名、
+  定位符原文及源码命中行（<code>CodeTarget.snippet</code>，160 字符、无脱敏）写进 Markdown，
+  <code>--out</code> 还可写任意路径。IDE 的 MCP client 通常由第三方模型驱动，tool result 会进入远端
+  上下文——暴露即开出「任意文件读 + 内容出域」通道；且它与 T13 验收（一次会话拿到可采信 StepPlan）
+  无关。保留在<b>本地 CLI</b> 由人显式执行即可满足原用途；若将来必须暴露，须另立专项：
+  路径白名单、禁 <code>--sources/--out</code>、snippet 脱敏、只回计数。</div>
+  <div class="note warn"><b>客户端不可自定校验基准</b>：<code>--origin</code>（已批准来源白名单）只从启动进程的
+  <code>-Dpw.mcp.approved.origins</code> 或 <code>PW_MCP_APPROVED_ORIGINS</code> 读取，未配置时
+  <code>check</code> fail-closed 拒绝；inputSchema 不含 <code>origins</code> 及任何路径类参数，
+  <code>additionalProperties=false</code> 由服务端二次强制。字符串参数有 1M 字符上限。退出码语义：
+  <code>0</code>=可采信、<code>1</code>=被拒/不等价（正常 tool result，<code>isError=true</code>，模型可读诊断重试）、
+  <code>2</code>=输入错误（JSON-RPC <code>-32602</code>）；桥只调 <code>SkeletonCli.run</code>，
+  绝不调含 <code>System.exit</code> 的 <code>main</code>，临时骨架文件即用即删。</div>
+  <div class="note info"><b>框架仍零 LLM / 零凭据 / 零出网</b>：服务端不发起补全、不读凭据、不创建网络连接，
+  main 产物不注册 <code>LlmGateway</code>（生产 <code>LlmGateways.resolveOrNull()</code> 仍为 null；
+  <code>LlmProtocolTest</code> 9 例绿）。IDE 侧助手只负责补全文本，判定权始终在框架门禁。
+  注意 <code>pw-agent-analysis</code> 的 <b>test-classes</b> 里有 <code>StubLlmGateway</code>
+  （<code>LlmGatewayContractTest</code> 用），故契约测试按 SPI 资源 URL 区分 main/test 装配面来验证，
+  不能在本模块测试 JVM 里直接断言 <code>resolveOrNull()==null</code>。
+  <b>启动示例</b>（IDE MCP client 的 command/args）：
+  <code>java -cp "&lt;本模块 jar&gt;:&lt;pw-core jar&gt;:&lt;jackson jars&gt;:&lt;slf4j jars&gt;"
+  -Dpw.mcp.approved.origins=codegen
+  com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer</code>。
+  验收由 <code>McpStdioServerTest</code>(6) + <code>McpToolContractTest</code>(9) 锁定：帧纯净、
+  notification 静默、工具目录边界、plan 回传可被 <code>StepPlan.parse</code> 消费、白名单注入、
+  <code>impact</code> 拒绝、临时文件清理与零 LLM 装配。</div>
+
+</section>
+
 <footer>
-  本文档为 pw_automation_framework（DEV-V5）Agent Driver 架构设计稿 v1.7（2026-11-02）：方向有条件通过，P0 实现前须完成威胁建模、项目 API/生命周期核验和验收设计。MCP 基线仅作为参考实现，核验对象为 @playwright/mcp 0.0.83 及其对应发布目录中的 coreBundle；具体实现细节须在采用前按锁定的制品版本/校验值复核，不视为本项目规范或安全证明。当前项目适配以仓库实际 Maven artifactId 和 JUnit4/Cucumber Runner 为准。v1.7 新增 §3.1「全系统技术架构分解」，覆盖技术分层与模块归属、端到端三条路径、核心 SPI 契约、资产仓库存储、现有资产集成映射、红线贯穿与非功能设计；v1.6 新增 §4.6「LLM 页面理解与测试资产生成」及 P1.5 阶段。
+  本文档为 pw_automation_framework（DEV-V6）Agent Driver 架构设计稿 v3.21（2026-11-05，与页眉一致；v3.8 补 §4.2 SnapshotTree 有界协议，v3.9 补 §10.3 DSL 验收闭环，v3.10 补 §4.1 逐动作策略元数据与幂等重试，v3.11 补 §4.1 defaultTimeout 运行期施加，v3.12 补 §4.1 并发所有权地基，v3.13 补 §4.1 Frame 生命周期 popup 捕获与切换，v3.14 补 R3 每跳重定向策略（RedirectValidationPolicy + RouteTestBedHarness 拦截），v3.15 补 R3 修订（默认 WARN、strict 模式才 abort）+ R9 pw-reports AgentTrace（AgentTrace/AgentTraceStore/AgentTraceWriter）+ R1/R7 跨数据出口 canary（CrossExitCanaryTest），v3.16 补 P1.5 LLM 网关协议层（pw-core framework.agent.llm：LlmRequest/LlmResponse + LlmGateway SPI + 降级异常 + LlmGateways ServiceLoader 可选发现 fail-open；pw-core LlmProtocolTest 9 例 + pw-agent-analysis LlmGatewayContractTest 3 例），v3.17 补 P1 意图翻译（pw-core framework.agent.intent：IntentTranslator SPI + RecordedSkeleton/RecordedStep 录制骨架 + RuleBasedIntentTranslator 八道 fail-closed 门禁 + IntentActionSchema 动作授权与按 ActionType 参数 schema + IntentPlanValidator schema/策略/可执行性三合一门禁 + PlanEquivalence 结构化等价性对账；6 个测试类 55 例，含反射级「SPI 无浏览器类型且无 ServiceLoader 发现」护栏），v3.18 补 P1 录制入口（pw-codegen <code>RecordedSkeletonConverter</code>：<code>CodegenRecorder.Action</code> + <code>CodegenEntry</code> → <code>RecordedSkeleton</code>，复用 <code>CodegenFieldPlanner.verbFor</code> / <code>IntentActionSchema</code> / <code>LocatorSpec</code> 单一事实来源，fail-closed + 脱敏 + seq 确定性，15 例含转换→翻译→门禁跨模块闭环；pw-core 抽出 <code>RecordedSkeleton.normalizeOrigin</code>），v3.19 补录制骨架序列化出口（<code>RecordedSkeleton.toJson()</code>：与 <code>parse</code> 严格对称的根/step 字段白名单、<code>params</code> 按键排序的逐字节确定性、<code>target=null</code> 省略、越界 fail-closed；6 例 + pw-codegen 1 例跨模块 round-trip，打通「录制 → 骨架 → 落盘 → 重读」），v3.20 按「IDE 助手（Copilot）当翻译器」的真实形态收口 P1（<code>SkeletonPromptBundle</code>：骨架 + 授权动作表 + 输出契约 → 可粘贴提示词、值默认占位化、确定性可 diff；<code>SuggestionIntake</code>：围栏/说明文字容错截取 → <code>StepPlan.parse</code> fail-closed → <code>IntentPlanValidator</code> 三合一 → <code>PlanEquivalence</code> 对账，输出 <code>accepted/equivalent/ok</code> 与不含参数值的诊断；<code>StepPlan.parse</code> 补按 <code>ActionType</code> 的参数键校验，schema 单源下沉 <code>ActionParamSchema</code>；LLM 适配层与自然语言源判 N/A，14 例），v3.21 补命令行入口（<code>SkeletonCli</code>：<code>prompt</code> 生成提示词（默认值占位化，可 --keep-values）/ <code>check</code> 校验助手回文（支持文件与 stdin、输出门禁+等价结论），退出码 0=可采信 / 1=被拒或不等价 / 2=用法·IO·解析失败；策略零重复，全部复用 <code>SkeletonPromptBundle</code>、<code>RecordedSkeleton.parse</code>、<code>SuggestionIntake</code>；10 例测试并以真实 <code>java -cp</code> 跑通），并校正 §11.1 §5/§10 的 v3.14 陈旧陈述与 §9 P0 第 5 项、§11.2 项数统计的陈旧陈述）：方向有条件通过，P0 实现前须完成威胁建模、项目 API/生命周期核验和验收设计；<b>§11 为以代码为准的全篇完成度基线</b>，页眉版本链记录各版落地范围。以下为历史沿革（v1.5–v2.0）：MCP 基线仅作为参考实现，核验对象为 @playwright/mcp 0.0.83 及其对应发布目录中的 coreBundle；具体实现细节须在采用前按锁定的制品版本/校验值复核，不视为本项目规范或安全证明。当前项目适配以仓库实际 Maven artifactId 和 JUnit4/Cucumber Runner 为准。v1.9 在 v1.8（pw-core Agent 包骨架）基础上，新增 §3.1.3.2「pw-web-ui 浏览器绑定与端到端示例」：PlaywrightChannel（BrowserCommandChannel 的 Playwright 实现）+ RouteTestBedHarness（IsolationHarness 的隔离靶场实现），并附 LinkageGraphVerifier* 端到端测试（真实浏览器 4/4 通过）；v1.8 落地 §3.1.3.1 契约骨架；v1.7 新增 §3.1 全系统技术架构分解；v1.6 新增 §4.6「LLM 页面理解与测试资产生成」及 P1.5 阶段。v2.0（2026-11-02 续）将定位策略重构为 Role-First：新增浏览器无关的 LocatorSpec（梯队 ROLE/TEST_ID/ID/TEXT/CSS），快照改为 Playwright ARIA 快照（ariaSnapshot()）驱动并以 role+name 生成定位符索引键，Command 与 ElementRef 改为携带定位符（不再以 CSS 选择器作 ref），端到端测试 4/4 仍通过。
 </footer>
 
 </div>
