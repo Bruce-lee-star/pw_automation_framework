@@ -26,6 +26,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.panel.CodegenPa
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.panel.PanelResource;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.quiet.CodegenQuiet;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.recorder.CodegenRecorder;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.CodegenAiRefNormalizer;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.element.PressKey;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.utils.NLSUtils;
 import com.microsoft.playwright.BrowserContext;
@@ -35,6 +36,7 @@ import com.microsoft.playwright.FrameLocator;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.PlaywrightException;
+import com.microsoft.playwright.options.AriaSnapshotMode;
 import com.microsoft.playwright.options.LoadState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -3129,6 +3131,7 @@ public final class CodegenLauncher {
             // 生成前必须把未复核的 role 条目复核掉，产物才能与"拾取时同步复核"逐字一致。
             long tv = FrameworkClock.nanoTime();
             verifyPendingRoles(panel, picks);
+            attachAiRefNormalizedLocators(picks);
             tVerify = (FrameworkClock.nanoTime() - tv) / 1_000_000;
         }
         MultiPageCodegen.MultiPageResult result;
@@ -4151,6 +4154,56 @@ public final class CodegenLauncher {
      * 复核不可判定（{@code -1}，CDP/页面异常）按"放行"处理，只告警不阻断——环境抖动不该把可靠产物
      * 退化成结构 CSS。
      */
+    /**
+     * Playwright 1.65 codegen 新路径：用 AI 模式 aria snapshot 的原生 ref 生成稳定 locator 代码。
+     *
+     * <p>只补诊断元数据，不改写 {@link CodegenEntry#strategy} / annotation：ref 只对最近一次快照有效，
+     * 产物必须继续用现有 role / CSS 契约。快照或 normalize 失败时 best-effort 跳过，不阻断生成。
+     */
+    private static void attachAiRefNormalizedLocators(List<Pick> picks) {
+        if (picks == null || picks.isEmpty()) {
+            return;
+        }
+        Page snapshotPage = null;
+        for (Pick pk : picks) {
+            if (pk.page != null && !pk.actionOnly) {
+                snapshotPage = pk.page;
+                break;
+            }
+        }
+        if (snapshotPage == null) {
+            return;
+        }
+        Map<String, String> refs;
+        try {
+            String snapshot = snapshotPage.ariaSnapshot(
+                    new Page.AriaSnapshotOptions().setMode(AriaSnapshotMode.AI));
+            refs = CodegenAiRefNormalizer.refsByRoleAndName(snapshot);
+        } catch (RuntimeException e) {
+            log.debug("[codegen][ai-ref] aria snapshot unavailable: {}", e.toString());
+            return;
+        }
+        if (refs.isEmpty()) {
+            return;
+        }
+        for (Pick pk : picks) {
+            CodegenEntry entry = pk.entry;
+            if (entry == null || pk.actionOnly) {
+                continue;
+            }
+            String ref = CodegenAiRefNormalizer.matchRef(refs, entry.role, entry.name);
+            if (ref == null) {
+                continue;
+            }
+            Page page = pk.page == null ? snapshotPage : pk.page;
+            String code = CodegenAiRefNormalizer.normalizedLocatorCode(page, ref);
+            // codegen 契约：产物不得引入 Playwright 专有 :visible（生成的注释同样遵守）。
+            if (code != null && !code.contains(":visible")) {
+                entry.withNormalizedLocator(code);
+            }
+        }
+    }
+
     private static void verifyPendingRoles(CodegenPanelHandle panel, List<Pick> picks) {
         if (picks == null || picks.isEmpty()) return;
 

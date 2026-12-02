@@ -125,6 +125,12 @@ public final class CodegenEntry {
      * 已经由 scorer 以 count==1 验证过的关系作用域 CSS；供字段规划合并"同语义、互斥显示"的元素。
      */
     private volatile String dynamicScopeCss;
+    /**
+     * 由 Playwright AI aria ref 经 {@code getByRef(...).normalize().toString()} 归一化得到的 locator 代码。
+     *
+     * <p>仅作为 codegen 产物里的 REVIEW 诊断元数据：ref 只对最近一次快照有效，不能作为稳定定位器写回注解。
+     */
+    private volatile String normalizedLocator;
 
     public CodegenEntry(String sigKey, String role, String name, String strategy,
                         int score, String selector, String cssSelector, String nlsKey, int index) {
@@ -289,13 +295,13 @@ public final class CodegenEntry {
     /** 复制并替换 CSS 命中数（其余字段含 {@code roleHits} / {@code autoList} 不变）。 */
     public CodegenEntry withMatchCount(int count) {
         return new CodegenEntry(sigKey, role, name, strategy, score, selector, cssSelector, nlsKey,
-                index, framePath, shadowHosts, count, tag, checked, roleHits, autoList, manualList, scopedCssSelector).withNameHint(nameHint, nameHintSource, nameHintRole).withDynamicScopeCss(dynamicScopeCss);
+                index, framePath, shadowHosts, count, tag, checked, roleHits, autoList, manualList, scopedCssSelector).withNameHint(nameHint, nameHintSource, nameHintRole).withDynamicScopeCss(dynamicScopeCss).withNormalizedLocator(normalizedLocator);
     }
 
     /** 复制并替换 role 复核命中数（其余字段逐字保留）。 */
     public CodegenEntry withRoleHits(int hits) {
         return new CodegenEntry(sigKey, role, name, strategy, score, selector, cssSelector, nlsKey,
-                index, framePath, shadowHosts, matchCount, tag, checked, hits, autoList, manualList, scopedCssSelector).withNameHint(nameHint, nameHintSource, nameHintRole).withDynamicScopeCss(dynamicScopeCss);
+                index, framePath, shadowHosts, matchCount, tag, checked, hits, autoList, manualList, scopedCssSelector).withNameHint(nameHint, nameHintSource, nameHintRole).withDynamicScopeCss(dynamicScopeCss).withNormalizedLocator(normalizedLocator);
     }
 
     /**
@@ -309,13 +315,13 @@ public final class CodegenEntry {
      */
     public CodegenEntry withLocator(String strategy, String selector, String cssSelector) {
         return new CodegenEntry(sigKey, role, name, strategy, score, selector, cssSelector, nlsKey,
-                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, manualList, scopedCssSelector).withNameHint(nameHint, nameHintSource, nameHintRole).withDynamicScopeCss(dynamicScopeCss);
+                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, manualList, scopedCssSelector).withNameHint(nameHint, nameHintSource, nameHintRole).withDynamicScopeCss(dynamicScopeCss).withNormalizedLocator(normalizedLocator);
     }
 
     /** 复制并只替换勾选态，供「同元素多次操作」按末次状态生成断言。 */
     public CodegenEntry withChecked(boolean checked) {
         return new CodegenEntry(sigKey, role, name, strategy, score, selector, cssSelector, nlsKey,
-                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, manualList, scopedCssSelector).withNameHint(nameHint, nameHintSource, nameHintRole).withDynamicScopeCss(dynamicScopeCss);
+                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, manualList, scopedCssSelector).withNameHint(nameHint, nameHintSource, nameHintRole).withDynamicScopeCss(dynamicScopeCss).withNormalizedLocator(normalizedLocator);
     }
 
     /**
@@ -330,7 +336,7 @@ public final class CodegenEntry {
     public CodegenEntry withSigKey(String sigKey) {
         String next = (sigKey == null || sigKey.isEmpty()) ? this.sigKey : sigKey;
         return new CodegenEntry(next, role, name, strategy, score, selector, cssSelector, nlsKey,
-                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, manualList, scopedCssSelector).withNameHint(nameHint, nameHintSource, nameHintRole).withDynamicScopeCss(dynamicScopeCss);
+                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, manualList, scopedCssSelector).withNameHint(nameHint, nameHintSource, nameHintRole).withDynamicScopeCss(dynamicScopeCss).withNormalizedLocator(normalizedLocator);
     }
 
     /**
@@ -346,7 +352,7 @@ public final class CodegenEntry {
     public CodegenEntry withGroupIdentity(String sigKey, int index) {
         String next = (sigKey == null || sigKey.isEmpty()) ? this.sigKey : sigKey;
         return new CodegenEntry(next, role, name, strategy, score, selector, cssSelector, nlsKey,
-                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, true, scopedCssSelector).withNameHint(nameHint, nameHintSource, nameHintRole).withDynamicScopeCss(dynamicScopeCss);
+                index, framePath, shadowHosts, matchCount, tag, checked, roleHits, autoList, true, scopedCssSelector).withNameHint(nameHint, nameHintSource, nameHintRole).withDynamicScopeCss(dynamicScopeCss).withNormalizedLocator(normalizedLocator);
     }
 
     /**
@@ -378,6 +384,12 @@ public final class CodegenEntry {
         return this;
     }
 
+    /** 原地写入归一化 locator 代码；不改变定位注解，仅供生成侧 REVIEW 注释与面板展示。 */
+    public CodegenEntry withNormalizedLocator(String code) {
+        this.normalizedLocator = code == null || code.isBlank() ? null : code;
+        return this;
+    }
+
     /** 字段命名提示；null 表示无提示。 */
     public String getNameHint() {
         return nameHint;
@@ -398,6 +410,11 @@ public final class CodegenEntry {
         return dynamicScopeCss;
     }
 
+    /** 归一化 locator 代码；null 表示本条目没有可用的 AI ref。 */
+    public String getNormalizedLocator() {
+        return normalizedLocator;
+    }
+
     /** 转为面板 evaluate 可直接序列化的 Map（字段名即面板 JS 读取的键）。 */
     public Map<String, Object> toMap() {
         Map<String, Object> m = new LinkedHashMap<>();
@@ -408,6 +425,7 @@ public final class CodegenEntry {
         m.put("nameHintSource", nameHintSource == null ? "" : nameHintSource);
         m.put("nameHintRole", nameHintRole == null ? "" : nameHintRole);
         m.put("dynamicScopeCss", dynamicScopeCss == null ? "" : dynamicScopeCss);
+        m.put("normalizedLocator", normalizedLocator == null ? "" : normalizedLocator);
         m.put("strategy", strategy);
         m.put("score", score);
         m.put("selector", selector);

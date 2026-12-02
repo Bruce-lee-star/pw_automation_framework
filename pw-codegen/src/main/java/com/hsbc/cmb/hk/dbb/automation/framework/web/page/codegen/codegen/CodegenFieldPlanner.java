@@ -428,6 +428,14 @@ public final class CodegenFieldPlanner {
                 comment = "    // PageElementList: the recorded action targets get(" + listIndex
                         + ") - the item picked during recording";
             }
+            // Playwright 1.65 codegen 路径：AI aria ref 经 normalize() 得到稳定 locator 代码，只作为
+            // REVIEW 诊断输出；裸 ref 只对最近一次快照有效，绝不写进字段注解。
+            String normalizedLocator = e.getNormalizedLocator();
+            if (normalizedLocator != null && !normalizedLocator.isBlank()) {
+                String normalizedComment = "    // [AI-REF][REVIEW] normalized Playwright locator: "
+                        + normalizedLocator;
+                comment = normalizedComment + (comment == null ? "" : "\n" + comment);
+            }
             // P1-06：shadow DOM 内的元素，产物注解不带 shadow 链、框架侧 LocatorFactory 也不解析 shadow。
             // 无论落到 role / 文本语义 / CSS 哪种定位，都必须在字段上显式标注，避免静默生成脆弱定位器。
             // 用前置而非覆盖：保留上面更具体的 TODO（如跨 frame 无内层 CSS）。
