@@ -67,12 +67,21 @@ public class RecordedSkeletonConverterTest {
 
     @Test
     public void clickOnCheckboxBecomesCheckByRole() {
-        CodegenEntry checkbox = entry("role=checkbox;name=I agree", "checkbox", "I agree", null, "#agree");
+        CodegenEntry checkbox = checkboxEntry("role=checkbox;name=I agree", "I agree", true);
 
         RecordedSkeleton skeleton = convert(actions(click("role=checkbox;name=I agree")), entries(checkbox));
 
-        // 与 CodegenFieldPlanner.verbFor 同口径：checkbox 上的一次 click 语义是 check
+        // checked 表示录制后的最终态；与 CodegenFieldPlanner.verbFor 的 check 同口径
         assertEquals("CHECK", skeleton.steps().get(0).action());
+    }
+
+    @Test
+    public void clickOnCheckboxBecomesUncheckByRole() {
+        CodegenEntry checkbox = checkboxEntry("role=checkbox;name=I agree", "I agree", false);
+
+        RecordedSkeleton skeleton = convert(actions(click("role=checkbox;name=I agree")), entries(checkbox));
+
+        assertEquals("UNCHECK", skeleton.steps().get(0).action());
     }
 
     @Test
@@ -258,6 +267,11 @@ public class RecordedSkeletonConverterTest {
 
     private static CodegenEntry entry(String sigKey, String role, String name, String nlsKey, String css) {
         return new CodegenEntry(sigKey, role, name, "role", 90, css, css, nlsKey, -1);
+    }
+
+    private static CodegenEntry checkboxEntry(String sigKey, String name, boolean checked) {
+        return new CodegenEntry(sigKey, "checkbox", name, "role", 90, "#agree", "#agree", null, -1,
+                List.of(), List.of(), 0, "input", checked);
     }
 
     private static IntentTranslationException expectReject(Runnable action) {

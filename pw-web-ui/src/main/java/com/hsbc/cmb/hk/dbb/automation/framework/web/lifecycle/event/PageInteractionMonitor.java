@@ -16,10 +16,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongConsumer;
 
 /**
  * 页面交互事件可观测性监控（与 {@link PageEventMonitor} 同族，单一职责）。
@@ -221,13 +223,20 @@ public final class PageInteractionMonitor {
         return stamp == null ? Long.MAX_VALUE : (FrameworkClock.nanoTime() - stamp.get()) / 1_000_000L;
     }
 
+    /** 生产入口：轮询步长取配置值，真实等待绑定 {@link PlaywrightManager#parkMillis(long)}。 */
+    static long awaitQuietSince(long lastChurnNanos, long quietMs, long maxWaitMs) {
+        return awaitQuietSince(lastChurnNanos, quietMs, maxWaitMs, PlaywrightManager::parkMillis);
+    }
+
     /**
      * 可测接缝：给定"最近一次抖动"的 nanoTime，等到静默窗口过去或到达上界。
      *
-     * <p>轮询步长取 {@code playwright.polling.interval}（用户的"轮询检查间隔"语义），
-     * 静默等待用 {@link PlaywrightManager#parkMillis(long)}（LockSupport，不占调度线程、不调 Thread.sleep）。</p>
+     * <p>{@code parkStep} 只负责"让出一个轮询步长"，生产绑定 {@link PlaywrightManager#parkMillis(long)}
+     * （LockSupport，不占调度线程、不调 Thread.sleep），测试可注入虚拟时间的推进动作，
+     * 使上界/步长语义不依赖宿主机调度延迟。</p>
      */
-    static long awaitQuietSince(long lastChurnNanos, long quietMs, long maxWaitMs) {
+    static long awaitQuietSince(long lastChurnNanos, long quietMs, long maxWaitMs, LongConsumer parkStep) {
+        Objects.requireNonNull(parkStep, "parkStep");
         if (lastChurnNanos <= 0L) {
             return 0L;
         }
@@ -243,7 +252,7 @@ public final class PageInteractionMonitor {
                 logger.debug("[churn] gate hit its ceiling ({}ms) while navigations keep coming; proceeding", maxWaitMs);
                 return (FrameworkClock.nanoTime() - start) / 1_000_000L;
             }
-            PlaywrightManager.parkMillis(stepMs);
+            parkStep.accept(stepMs);
         }
     }
 

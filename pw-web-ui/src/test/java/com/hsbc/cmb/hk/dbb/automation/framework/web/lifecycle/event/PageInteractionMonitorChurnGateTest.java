@@ -1,9 +1,11 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.event;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
+import com.hsbc.cmb.hk.dbb.automation.framework.testsupport.ManualClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
-import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
-import org.junit.BeforeClass;
 import org.junit.Test;
+
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -19,10 +21,8 @@ import static org.junit.Assert.assertTrue;
  *       actionability 等待 + 导航丢失重试兜底）。</li>
  * </ol>
  *
- * <p><b>2026-11-29 口径修正</b>：上界只在轮询步长边界上检查，故实际返回时刻是
- * {@code 上界 + 一个步长}。原用例却用真实墙钟去卡 {@code 上界 + 500ms}，把
- * "首次类初始化 / 调度延迟"也算成被测语义（隔离运行必现失败：实测 2199ms &gt; 2000ms）。
- * 现改为断言<b>方法自己返回的等待时长</b>（按步长粒度），墙钟只保留一个宽松的悬挂探测。</p>
+ * <p>等待语义由 {@link FrameworkClock} 的虚拟时间和注入的 park 步骤驱动：用例不睡真实墙钟，
+ * 宿主机调度延迟因此不再进入断言；生产路径仍绑定 {@code PlaywrightManager.parkMillis}。</p>
  */
 public class PageInteractionMonitorChurnGateTest {
 
@@ -33,19 +33,6 @@ public class PageInteractionMonitorChurnGateTest {
     private static final long POLL_STEP_MS =
             Math.max(1L, WebFrameworkConfig.PLAYWRIGHT_POLLING_INTERVAL.getLongValue());
 
-    /** 悬挂探测：只用于判定"绝不无限等"，不承担时延精确性（墙钟受宿主机影响）。 */
-    private static final long HANG_DETECTOR_MS = 30_000L;
-
-    /**
-     * 预热：首次进入闸门会触发 {@link PlaywrightManager} 的静态初始化（实测秒级）。
-     * 不预热的话，第一个用例测到的是类加载而不是闸门语义。
-     */
-    @BeforeClass
-    public static void warmUpStaticInit() {
-        PageInteractionMonitor.awaitQuietSince(1L, QUIET_MS, MAX_WAIT_MS);
-        PlaywrightManager.parkMillis(1L);
-    }
-
     @Test
     public void noRecordedChurn_returnsImmediately() {
         long waited = PageInteractionMonitor.awaitQuietSince(0L, QUIET_MS, MAX_WAIT_MS);
@@ -54,28 +41,46 @@ public class PageInteractionMonitorChurnGateTest {
     }
 
     @Test
-    public void recentChurn_waitsForTheQuietWindow() {
-        long started = System.nanoTime();
-        long waited = PageInteractionMonitor.awaitQuietSince(System.nanoTime(), QUIET_MS, MAX_WAIT_MS);
-        long elapsedMs = (System.nanoTime() - started) / 1_000_000L;
+    public void recentChurn_waitsForTheQuietWindow() throws Exception {
+        ManualClock clock = new ManualClock(1_000L);
+        try (AutoCloseable ignored = clock.install()) {
+            clock.advanceMillis(1L);
+            AtomicInteger parks = new AtomicInteger();
+            long waited = PageInteractionMonitor.awaitQuietSince(
+                    FrameworkClock.nanoTime(), QUIET_MS, MAX_WAIT_MS,
+                    stepMs -> {
+                        parks.incrementAndGet();
+                        clock.advanceMillis(stepMs);
+                    });
 
-        assertTrue("刚抖动过时必须至少等到静默窗口（实测 waited=" + waited + "ms）",
-                waited >= QUIET_MS - 50);
-        assertTrue("等待不得超过 静默窗口 + 一个轮询步长（实测 waited=" + waited
-                        + "ms, step=" + POLL_STEP_MS + "ms）",
-                waited <= QUIET_MS + POLL_STEP_MS);
-        assertTrue("闸门不得悬挂（实测 elapsed=" + elapsedMs + "ms）", elapsedMs < HANG_DETECTOR_MS);
+            assertTrue("刚抖动过时必须至少等到静默窗口（实测 waited=" + waited + "ms）",
+                    waited >= QUIET_MS);
+            assertTrue("等待不得超过 静默窗口 + 一个轮询步长（实测 waited=" + waited
+                            + "ms, step=" + POLL_STEP_MS + "ms）",
+                    waited <= QUIET_MS + POLL_STEP_MS);
+            assertEquals("应按步长推进到静默窗口",
+                    (QUIET_MS + POLL_STEP_MS - 1L) / POLL_STEP_MS, (long) parks.get());
+        }
     }
 
     @Test
-    public void ceilingIsRespected_whenChurnNeverStops() {
-        long started = System.nanoTime();
-        long waited = PageInteractionMonitor.awaitQuietSince(System.nanoTime(), 10_000L, 300L);
-        long elapsedMs = (System.nanoTime() - started) / 1_000_000L;
+    public void ceilingIsRespected_whenChurnNeverStops() throws Exception {
+        ManualClock clock = new ManualClock(1_000L);
+        try (AutoCloseable ignored = clock.install()) {
+            clock.advanceMillis(1L);
+            AtomicInteger parks = new AtomicInteger();
+            long waited = PageInteractionMonitor.awaitQuietSince(
+                    FrameworkClock.nanoTime(), 10_000L, 300L,
+                    stepMs -> {
+                        parks.incrementAndGet();
+                        clock.advanceMillis(stepMs);
+                    });
 
-        assertTrue("抖动不停时必须在 ~300ms 上界返回（实测 waited=" + waited
-                        + "ms, step=" + POLL_STEP_MS + "ms）",
-                waited <= 300L + POLL_STEP_MS);
-        assertTrue("闸门不得悬挂（实测 elapsed=" + elapsedMs + "ms）", elapsedMs < HANG_DETECTOR_MS);
+            assertTrue("抖动不停时必须在 ~300ms 上界返回（实测 waited=" + waited
+                            + "ms, step=" + POLL_STEP_MS + "ms）",
+                    waited >= 300L && waited <= 300L + POLL_STEP_MS);
+            assertEquals("上界必须在一个步长内命中，不得继续 park",
+                    (300L + POLL_STEP_MS - 1L) / POLL_STEP_MS, (long) parks.get());
+        }
     }
 }

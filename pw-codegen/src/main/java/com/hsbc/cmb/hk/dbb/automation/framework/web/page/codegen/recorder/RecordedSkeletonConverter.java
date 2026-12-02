@@ -37,8 +37,8 @@ import java.util.Objects;
  * <ol>
  *   <li><b>动作词表不另起一张表</b>：动作原语取 {@link Command.ActionType} 枚举名，参数/授权
  *       统一过 {@link IntentActionSchema#validate}（与翻译侧同一张 schema，生成/校验不漂移）；
- *       click 落在 checkbox/radio 上时沿用 {@link CodegenFieldPlanner#verbFor} 的口径记为
- *       {@code CHECK}，与生成代码里的 {@code check()} 一致。</li>
+ *       click 落在 checkbox/radio 上时沿用 {@link CodegenFieldPlanner#verbFor} 的最终语义记为
+ *       {@code CHECK}/{@code UNCHECK}，与生成代码里的 {@code check()}/{@code uncheck()} 一致。</li>
  *   <li><b>fail-closed，不静默丢步</b>：录到未拾取的元素、未知动作类型、fill 空值、超上界，
  *       一律抛 {@link IntentTranslationException} 并带精确 {@code Reason}——静默丢弃会让
  *       「骨架看起来完整、实际少了关键步骤」，比直接失败更危险。</li>
@@ -164,20 +164,33 @@ public final class RecordedSkeletonConverter {
     /**
      * 录制类型 → 动作原语。
      *
-     * <p>{@code click} 落在 checkbox/radio 上按 {@link CodegenFieldPlanner#verbFor} 记为
-     * {@code CHECK}（与生成代码 {@code check()} 同口径）；{@code fill} 恒为 {@code FILL}
-     * （值必填，校验交给 schema）；其余录制类型一律拒绝，不猜测。</p>
+     * <p>checkbox/radio 的 click（以及录制侧 check）不直接照抄录制动词，而是经
+     * {@link CodegenFieldPlanner#verbFor} 取最终语义：{@code check}/{@code uncheck}/{@code select}
+     * 分别落到同名原语，其余才按录制类型取 {@code CLICK}/{@code FILL}。这样生成代码的动词与骨架
+     * 动作共用同一口径，不再出现「生成 uncheck、骨架记 CLICK」的漂移。</p>
      */
     private static Command.ActionType actionTypeOf(CodegenRecorder.Action action, CodegenEntry entry) {
         String recorded = action.type == null ? "" : action.type.trim().toLowerCase(Locale.ROOT);
+        String verb = CodegenFieldPlanner.verbFor(entry);
         switch (recorded) {
             case "fill":
                 return Command.ActionType.FILL;
             case "check":
-                return Command.ActionType.CHECK;
+                return "uncheck".equals(verb)
+                        ? Command.ActionType.UNCHECK : Command.ActionType.CHECK;
             case "click":
-                return "check".equals(CodegenFieldPlanner.verbFor(entry))
-                        ? Command.ActionType.CHECK : Command.ActionType.CLICK;
+                switch (verb) {
+                    case "check":
+                        return Command.ActionType.CHECK;
+                    case "uncheck":
+                        return Command.ActionType.UNCHECK;
+                    case "select":
+                        return Command.ActionType.SELECT;
+                    case "fill":
+                        return Command.ActionType.FILL;
+                    default:
+                        return Command.ActionType.CLICK;
+                }
             default:
                 throw new IntentTranslationException(IntentTranslationException.Reason.UNKNOWN_ACTION,
                         "unsupported recorded action type: " + action.type);
