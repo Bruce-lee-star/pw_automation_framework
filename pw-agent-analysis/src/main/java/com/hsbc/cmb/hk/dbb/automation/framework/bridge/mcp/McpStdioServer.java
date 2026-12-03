@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost;
 
 import java.io.BufferedReader;
 import java.io.FileDescriptor;
@@ -37,6 +38,8 @@ import java.nio.charset.StandardCharsets;
 public final class McpStdioServer {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    /** 浏览器工具宿主实现类名；未配置时浏览器工具整体不可用。 */
+    private static final String BROWSER_HOST_PROPERTY = "pw.mcp.browser";
 
     private McpStdioServer() {
     }
@@ -49,17 +52,53 @@ public final class McpStdioServer {
                 new FileOutputStream(FileDescriptor.err), true, StandardCharsets.UTF_8);
         System.setOut(diagnostics);
         System.setErr(diagnostics);
-        run(System.in, protocolOut, diagnostics);
+        BrowserToolAdapter browser = loadBrowserTools(diagnostics);
+        try {
+            run(System.in, protocolOut, diagnostics, new SkeletonToolAdapter(), browser);
+        } finally {
+            browser.closeAll();
+        }
     }
 
-    /** 可测入口：内存流对跑，不触碰全局 System.out / System.in。 */
+    /**
+     * 按系统属性 {@code pw.mcp.browser} 加载浏览器工具宿主；未配置时浏览器工具整体不可用。
+     * 配置了但加载失败则 fail-fast（启动即失败），避免静默降级成"工具存在但永远报错"。
+     */
+    private static BrowserToolAdapter loadBrowserTools(PrintStream err) {
+        String className = System.getProperty(BROWSER_HOST_PROPERTY);
+        if (className == null || className.isBlank()) {
+            return BrowserToolAdapter.unavailable();
+        }
+        try {
+            Class<?> type = Class.forName(className);
+            Object instance = type.getDeclaredConstructor().newInstance();
+            if (!(instance instanceof BrowserToolHost host)) {
+                throw new IllegalStateException(className + " does not implement "
+                        + BrowserToolHost.class.getName());
+            }
+            err.println("[mcp] browser tools enabled: " + className);
+            return new BrowserToolAdapter(host);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            throw new IllegalStateException("failed to load browser tool host " + className
+                    + "; check -D" + BROWSER_HOST_PROPERTY + " and the classpath", e);
+        }
+    }
+
+    /** 可测入口：内存流对跑，不触碰全局 System.out / System.in（浏览器工具不可用）。 */
     public static int run(InputStream in, PrintStream out, PrintStream err) throws IOException {
-        return run(in, out, err, new SkeletonToolAdapter());
+        return run(in, out, err, new SkeletonToolAdapter(), BrowserToolAdapter.unavailable());
     }
 
-    /** 可注入适配层（测试用）。返回已处理帧数，便于断言「notification 不回帧」。 */
+    /** 可注入文本适配层（测试用，浏览器工具不可用）。返回已处理帧数，便于断言「notification 不回帧」。 */
     public static int run(InputStream in, PrintStream out, PrintStream err,
                           SkeletonToolAdapter adapter) throws IOException {
+        return run(in, out, err, adapter, BrowserToolAdapter.unavailable());
+    }
+
+    /** 可注入文本适配层与浏览器工具适配层（集成测试 / 生产装配）。 */
+    public static int run(InputStream in, PrintStream out, PrintStream err,
+                          SkeletonToolAdapter adapter, BrowserToolAdapter browserAdapter)
+            throws IOException {
         BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
         int handled = 0;
         String line;
@@ -74,7 +113,7 @@ public final class McpStdioServer {
                 if (request == null || !request.isObject()) {
                     frame = McpProtocol.parseError("request must be a JSON object");
                 } else {
-                    frame = McpProtocol.handle(request, adapter);
+                    frame = McpProtocol.handle(request, adapter, browserAdapter);
                 }
             } catch (JsonProcessingException e) {
                 frame = McpProtocol.parseError("invalid JSON request");

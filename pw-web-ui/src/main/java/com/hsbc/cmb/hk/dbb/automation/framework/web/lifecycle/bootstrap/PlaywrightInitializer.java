@@ -5,6 +5,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.config.ProxyConfig
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.FrameworkConfigManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.InitializationException;
+import com.microsoft.playwright.Playwright;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -15,11 +16,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.attribute.PosixFilePermission;
-import java.util.EnumSet;
-import java.util.Set;
 import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 import java.util.concurrent.TimeUnit;
 
@@ -40,6 +42,9 @@ public class PlaywrightInitializer {
     private static final String DEFAULT_PLAYWRIGHT_BROWSER_PATH = ".playwright/browsers";
     private static final String DEFAULT_PLAYWRIGHT_DRIVER_PATH = ".playwright/driver";
     static final String DEFAULT_PLAYWRIGHT_TEMP_PATH = ".playwright/temp";
+
+    /** 驱动隐式安装开关：置 1 后 {@code Playwright.create()} 不再同步执行 {@code cli.js install}。 */
+    private static final String SKIP_BROWSER_DOWNLOAD_ENV = "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD";
     
     // 下载进程列表
     private static final List<Process> downloadProcesses = new ArrayList<>();
@@ -106,6 +111,39 @@ public class PlaywrightInitializer {
         } catch (Exception e) {
             throw new InitializationException("init playwright cache directory failed! cachePath is : " + cachePath, e);
         }
+    }
+
+    /**
+     * 构造「不触发浏览器隐式安装」的 Playwright 创建选项。
+     *
+     * <p>Java 侧 {@code PlaywrightImpl.createImpl} 固定以 {@code installBrowsers=true} 初始化驱动，
+     * 因此每个 JVM 首次创建实例都会同步跑一次 {@code cli.js install}：校验本地浏览器、缺失则从
+     * {@code cdn.playwright.dev} 下载、并清理版本不匹配的缓存。这与框架口径冲突 —— 浏览器安装归
+     * {@link #ensureBrowsersInstalled()} 统一管理，channel 场景直接用本机 Chrome/Edge，本不需要联网；
+     * 无外网环境下该步骤会卡满 10 分钟才判定失败，最终 {@code Playwright.create()} 抛
+     * {@code Failed to create driver}。</p>
+     *
+     * <p>故所有创建 {@link Playwright} 的入口都应经由此方法，而不是裸调 {@code Playwright.create()}。</p>
+     *
+     * @param env 调用方已有的驱动环境变量；{@code null} 表示无额外变量
+     * @return 带 {@code PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1} 的创建选项
+     */
+    public static Playwright.CreateOptions createOptionsWithoutBrowserInstall(Map<String, String> env) {
+        Map<String, String> merged = new HashMap<>();
+        if (env != null) {
+            merged.putAll(env);
+        }
+        merged.put(SKIP_BROWSER_DOWNLOAD_ENV, "1");
+        Playwright.CreateOptions options = new Playwright.CreateOptions();
+        options.setEnv(merged);
+        return options;
+    }
+
+    /**
+     * 创建不触发隐式浏览器安装的 {@link Playwright} 实例（驱动仍从 jar 内解压，只是不联网装浏览器）。
+     */
+    public static Playwright createPlaywrightWithoutBrowserInstall() {
+        return Playwright.create(createOptionsWithoutBrowserInstall(null));
     }
 
     /**

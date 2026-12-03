@@ -1,0 +1,375 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChannel;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.CommandResult;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.LocatorSpec;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Snapshot;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepVerificationResult;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.scope.ParamScopePolicy;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.navigation.SemanticElementException;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.navigation.SemanticElementResolver;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.navigation.SemanticMatch;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.ObservedElement;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 浏览器类 MCP 工具的业务适配器：把交互式会话、语义定位与受控动作拼成工具语义。
+ *
+ * <p><b>分层</b>：本类只依赖 pw-core 的 {@link BrowserToolHost} / {@link BrowserCommandChannel} /
+ * {@link SemanticElementResolver} 契约，真实浏览器由注入的宿主提供；未注入宿主时所有浏览器工具
+ * 明确不可用（协议层不列出），绝不静默降级成"假成功"。</p>
+ *
+ * <p><b>动作白名单</b>：仅 CLICK / FILL / SELECT / CHECK / UNCHECK / ASSERT_VISIBLE，
+ * 不提供 eval、run-code、任意 JS 或网络改包能力。{@code target} 既接受 canonical 定位符
+ * （如 {@code role=button;name=Submit}），也接受业务文案（先经语义解析再执行）。</p>
+ */
+public final class BrowserToolAdapter {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final int MAX_URL_CHARS = 8192;
+    private static final int MAX_TARGET_CHARS = 2000;
+    private static final int MAX_INPUT_CHARS = 1_000_000;
+    private static final int MAX_TEXT_CHARS = 200;
+    private static final int MAX_SNAPSHOT_ELEMENTS = 200;
+
+    private final BrowserToolHost host;
+    private BrowserCommandChannel channel;
+    private PageObservationProvider observation;
+    private String currentUrl;
+
+    public BrowserToolAdapter(BrowserToolHost host) {
+        this.host = host;
+    }
+
+    /** 未装配浏览器宿主：浏览器工具不可用（协议层不列出，调用返回 -32601）。 */
+    public static BrowserToolAdapter unavailable() {
+        return new BrowserToolAdapter(null);
+    }
+
+    public boolean isAvailable() {
+        return host != null;
+    }
+
+    /** 进程收尾：关闭当前会话并释放宿主资源（幂等）。 */
+    public void closeAll() {
+        if (channel != null) {
+            closePage();
+        }
+        if (host != null) {
+            host.closeAll();
+        }
+    }
+
+    /** 工具调用结果；{@code argumentError} 非空表示参数/用法错误（映射 JSON-RPC -32602）。 */
+    public record Result(String text, boolean isError, String argumentError) {
+        static Result ok(String text) {
+            return new Result(text, false, null);
+        }
+
+        static Result failed(String text) {
+            return new Result(text, true, null);
+        }
+
+        static Result argument(String message) {
+            return new Result(message, true, message);
+        }
+    }
+
+    /**
+     * 执行一个浏览器工具。
+     *
+     * @param name 已通过白名单校验的工具名
+     * @param args 已通过额外字段校验的参数对象
+     */
+    public Result call(String name, JsonNode args) {
+        if (host == null) {
+            return Result.failed("browser tools are not enabled on this server");
+        }
+        try {
+            return switch (name) {
+                case McpToolCatalog.OPEN_PAGE -> openPage(args);
+                case McpToolCatalog.SNAPSHOT -> snapshot();
+                case McpToolCatalog.LOCATE_ELEMENT -> locateElement(args);
+                case McpToolCatalog.PERFORM_ACTION -> performAction(args);
+                case McpToolCatalog.CLOSE_PAGE -> closePage();
+                case McpToolCatalog.RUN_PLAN -> runPlan(args);
+                default -> Result.argument("unknown browser tool: " + name);
+            };
+        } catch (IllegalArgumentException e) {
+            return Result.argument(e.getMessage());
+        } catch (RuntimeException e) {
+            return Result.failed(describe(e));
+        }
+    }
+
+    private Result openPage(JsonNode args) {
+        String url = required(args, "url", MAX_URL_CHARS);
+        if (channel != null) {
+            return Result.failed("a page is already open; call close_page first");
+        }
+        channel = host.open(url);
+        observation = host.observationProvider();
+        currentUrl = url;
+        Snapshot snapshot = channel.snapshot();
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("opened", true);
+        payload.put("url", url);
+        payload.put("pageRef", snapshot.pageRef());
+        payload.put("digest", snapshot.snapshotDigest());
+        payload.put("elements", snapshot.elements().size());
+        return Result.ok(payload.toString());
+    }
+
+    private Result snapshot() {
+        Snapshot snapshot = requireChannel().snapshot();
+        List<Snapshot.ElementState> all = snapshot.elements();
+        int limit = Math.min(all.size(), MAX_SNAPSHOT_ELEMENTS);
+        ArrayNode elements = MAPPER.createArrayNode();
+        for (int i = 0; i < limit; i++) {
+            elements.add(elementNode(all.get(i)));
+        }
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("url", snapshot.pageRef());
+        payload.put("digest", snapshot.snapshotDigest());
+        payload.put("complete", snapshot.isComplete());
+        payload.put("total", all.size());
+        payload.put("truncatedForMcp", all.size() > limit);
+        payload.set("elements", elements);
+        return Result.ok(payload.toString());
+    }
+
+    private Result locateElement(JsonNode args) {
+        String text = required(args, "text", MAX_TARGET_CHARS);
+        Set<String> roles = parseRoles(optional(args, "roles"));
+        PageObservation page = currentObservation();
+        try {
+            SemanticMatch match = new SemanticElementResolver().resolve(page, text, roles);
+            ObjectNode payload = MAPPER.createObjectNode();
+            payload.put("found", true);
+            payload.put("role", match.element().role());
+            payload.put("name", match.element().name());
+            payload.put("text", truncate(match.element().text(), MAX_TEXT_CHARS));
+            payload.put("score", match.score());
+            payload.put("locator", match.locator().canonical());
+            payload.set("candidates", candidateNodes(match.candidates()));
+            return Result.ok(payload.toString());
+        } catch (SemanticElementException e) {
+            ObjectNode payload = MAPPER.createObjectNode();
+            payload.put("found", false);
+            payload.put("reason", truncate(e.getMessage(), MAX_TEXT_CHARS));
+            payload.set("candidates", candidateNodes(e.candidates()));
+            return Result.ok(payload.toString());
+        }
+    }
+
+    private Result performAction(JsonNode args) {
+        String action = required(args, "action", 64).toUpperCase(Locale.ROOT);
+        String target = required(args, "target", MAX_TARGET_CHARS);
+        String value = optional(args, "value");
+        LocatorSpec locator = resolveTarget(target);
+        Command command = switch (action) {
+            case "CLICK" -> Command.click(locator);
+            case "FILL" -> Command.fill(locator, requireValue(action, value));
+            case "SELECT" -> Command.select(locator, requireValue(action, value));
+            case "CHECK" -> new Command(Command.ActionType.CHECK, locator, Map.of());
+            case "UNCHECK" -> new Command(Command.ActionType.UNCHECK, locator, Map.of());
+            case "ASSERT_VISIBLE" -> Command.assertVisible(locator);
+            default -> throw new IllegalArgumentException("unsupported action: " + action
+                    + " (allowed: CLICK, FILL, SELECT, CHECK, UNCHECK, ASSERT_VISIBLE)");
+        };
+        CommandResult result = requireChannel().execute(command);
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("success", result.success());
+        payload.put("action", action);
+        payload.put("locator", locator.canonical());
+        payload.put("message", truncate(result.message(), MAX_TEXT_CHARS));
+        if (result.snapshotDigest() != null) {
+            payload.put("snapshotDigest", result.snapshotDigest());
+        }
+        return new Result(payload.toString(), !result.success(), null);
+    }
+
+    private Result closePage() {
+        if (channel == null) {
+            return Result.ok("{\"closed\":false,\"reason\":\"no page open\"}");
+        }
+        try {
+            host.close(channel);
+        } finally {
+            channel = null;
+            observation = null;
+            currentUrl = null;
+        }
+        return Result.ok("{\"closed\":true}");
+    }
+
+    private Result runPlan(JsonNode args) {
+        String planJson = required(args, "planJson", MAX_INPUT_CHARS);
+        String targetUrl = optional(args, "targetUrl");
+        StepPlan plan = StepPlan.parse(planJson);
+        ParamScopePolicy.validatePlan(plan);
+        String url = targetUrl == null || targetUrl.isBlank() ? navigateUrl(plan) : targetUrl;
+        if (url == null || url.isBlank()) {
+            throw new IllegalArgumentException(
+                    "targetUrl is required when the plan has no NAVIGATE step");
+        }
+        StepVerificationResult result = host.runPlan(plan, url);
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("allPassed", result.allPassed());
+        payload.put("steps", result.steps());
+        payload.put("passedSteps", result.passedSteps());
+        payload.put("checkedExpectations", result.checkedExpectations());
+        payload.put("passedExpectations", result.passedExpectations());
+        ArrayNode failures = MAPPER.createArrayNode();
+        result.allFailures().forEach(failure -> failures.add(String.valueOf(failure)));
+        payload.set("failures", failures);
+        return new Result(payload.toString(), !result.allPassed(), null);
+    }
+
+    /**
+     * canonical 定位符直接解析；其余视为业务文案，先做语义定位并取首选定位符。
+     * 这样助手既可以用 {@code locate_element} 的返回值，也可以直接描述"点登录"。
+     */
+    private LocatorSpec resolveTarget(String target) {
+        if (target.startsWith("role=") || target.startsWith("name=") || target.startsWith("text=")
+                || target.startsWith("id=") || target.startsWith("testid=") || target.startsWith("css=")) {
+            return LocatorSpec.parse(target);
+        }
+        return new SemanticElementResolver().resolve(currentObservation(), target, Set.of()).locator();
+    }
+
+    private PageObservation currentObservation() {
+        if (observation != null) {
+            return observation.observe(currentUrl);
+        }
+        return toObservation(requireChannel().snapshot());
+    }
+
+    /** 快照 → 观测的回退路径：宿主不提供观测 SPI 时仍可用 role/name 做语义定位。 */
+    private static PageObservation toObservation(Snapshot snapshot) {
+        List<ObservedElement> elements = new ArrayList<>();
+        for (Snapshot.ElementState state : snapshot.elements()) {
+            LocatorSpec locator;
+            try {
+                locator = state.locator();
+            } catch (RuntimeException e) {
+                continue;
+            }
+            elements.add(new ObservedElement(state.role(), state.name(), state.text(),
+                    state.enabled(), state.visible(), List.of(locator), Map.of()));
+        }
+        return new PageObservation(snapshot.pageRef(), snapshot.pageRef(), elements, "snapshot");
+    }
+
+    private static ObjectNode elementNode(Snapshot.ElementState state) {
+        ObjectNode node = MAPPER.createObjectNode();
+        node.put("ref", state.ref());
+        node.put("role", state.role());
+        node.put("name", state.name());
+        node.put("text", truncate(state.text(), MAX_TEXT_CHARS));
+        node.put("visible", state.visible());
+        node.put("enabled", state.enabled());
+        node.put("depth", state.depth());
+        node.put("frame", state.frameId());
+        return node;
+    }
+
+    private static ArrayNode candidateNodes(List<SemanticMatch.Candidate> candidates) {
+        ArrayNode nodes = MAPPER.createArrayNode();
+        if (candidates == null) {
+            return nodes;
+        }
+        for (SemanticMatch.Candidate candidate : candidates) {
+            ObjectNode node = MAPPER.createObjectNode();
+            node.put("label", candidate.label());
+            node.put("role", candidate.role());
+            node.put("score", candidate.score());
+            node.put("locator", candidate.locator());
+            nodes.add(node);
+        }
+        return nodes;
+    }
+
+    private static String navigateUrl(StepPlan plan) {
+        return plan.steps().stream()
+                .filter(command -> command.action() == Command.ActionType.NAVIGATE)
+                .map(command -> command.params().get("url"))
+                .filter(url -> url != null && !url.isBlank())
+                .findFirst()
+                .orElse(null);
+    }
+
+    private BrowserCommandChannel requireChannel() {
+        if (channel == null) {
+            throw new IllegalStateException("no page is open; call open_page first");
+        }
+        return channel;
+    }
+
+    private static Set<String> parseRoles(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return Set.of();
+        }
+        Set<String> roles = new LinkedHashSet<>();
+        for (String part : raw.split("[,;\\s]+")) {
+            if (!part.isBlank()) {
+                roles.add(part.trim().toLowerCase(Locale.ROOT));
+            }
+        }
+        return roles;
+    }
+
+    private static String required(JsonNode args, String name, int maxChars) {
+        String value = optional(args, name);
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException(name + " is required and must not be blank");
+        }
+        if (value.length() > maxChars) {
+            throw new IllegalArgumentException(name + " exceeds " + maxChars + " characters");
+        }
+        return value;
+    }
+
+    private static String requireValue(String action, String value) {
+        if (value == null || value.isEmpty()) {
+            throw new IllegalArgumentException(action + " requires a non-empty value");
+        }
+        if (value.length() > MAX_TARGET_CHARS) {
+            throw new IllegalArgumentException("value exceeds " + MAX_TARGET_CHARS + " characters");
+        }
+        return value;
+    }
+
+    private static String optional(JsonNode args, String name) {
+        JsonNode node = args == null ? null : args.get(name);
+        return node != null && node.isTextual() ? node.textValue() : null;
+    }
+
+    private static String truncate(String value, int max) {
+        if (value == null) {
+            return "";
+        }
+        return value.length() <= max ? value : value.substring(0, max) + "…";
+    }
+
+    private static String describe(RuntimeException e) {
+        String message = e.getMessage();
+        String text = e.getClass().getSimpleName() + (message == null ? "" : ": " + message);
+        return truncate(text, MAX_TEXT_CHARS);
+    }
+}

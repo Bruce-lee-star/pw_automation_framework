@@ -4,6 +4,8 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChan
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.harness.IsolationHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.nls.NlsCatalog;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap.PlaywrightInitializer;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.config.PlaywrightConfigManager;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.BrowserType;
@@ -13,6 +15,7 @@ import com.microsoft.playwright.Route;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -33,15 +36,26 @@ public final class RouteTestBedHarness implements IsolationHarness {
     private final List<PlaywrightChannel> open = new ArrayList<>();
     /** 多语言目录（可选）：注入后靶场通道即可直接执行带 NLS key 的定位符（设计 §4.7）。 */
     private final NlsCatalog nls;
+    /** 显式启动参数；null 表示按框架配置解析（支持本地 Chrome / Edge）。 */
+    private final BrowserType.LaunchOptions launchOptions;
     /** 最近一次 acquire 创建的页面（供观察提供方复用，保证「执行」与「观察」同源同页面）。 */
     private Page lastPage;
 
     public RouteTestBedHarness() {
-        this(null);
+        this(null, null);
     }
 
     public RouteTestBedHarness(NlsCatalog nls) {
+        this(nls, null);
+    }
+
+    /**
+     * @param launchOptions 浏览器启动参数；{@code null} 表示复用框架配置（channel / executablePath），
+     *                      未配置时回退到 Playwright 自带 chromium
+     */
+    public RouteTestBedHarness(NlsCatalog nls, BrowserType.LaunchOptions launchOptions) {
         this.nls = nls;
+        this.launchOptions = launchOptions;
     }
 
     /** 靶场允许目标主机配置键：逗号分隔 host[:port]，默认空 = 全拒（fail-closed）。 */
@@ -51,10 +65,10 @@ public final class RouteTestBedHarness implements IsolationHarness {
     public BrowserCommandChannel acquire(String targetUrl) {
         rejectNonSandboxTarget(targetUrl);
         if (playwright == null) {
-            playwright = Playwright.create();
+            // 走统一入口：裸 Playwright.create() 会同步跑 cli.js install（无外网时卡到超时）
+            playwright = PlaywrightInitializer.createPlaywrightWithoutBrowserInstall();
         }
-        Browser browser = playwright.chromium()
-                .launch(new BrowserType.LaunchOptions().setHeadless(true));
+        Browser browser = playwright.chromium().launch(resolveLaunchOptions());
         BrowserContext context = browser.newContext();
         Page page = context.newPage();
         // R3 每跳重定向校验（设计 §10.4 / 企业出站由网络层兜底）：
@@ -111,6 +125,30 @@ public final class RouteTestBedHarness implements IsolationHarness {
         }
         open.clear();
         quietlyClosePlaywright();
+    }
+
+    /**
+     * 启动参数解析：显式注入优先；否则复用生产启动配置，使 MCP 工具与真实回归使用同一浏览器。
+     * 只读配置，不触碰生产浏览器生命周期；未配置 channel/executablePath 时回退到自带 chromium。
+     */
+    private BrowserType.LaunchOptions resolveLaunchOptions() {
+        if (launchOptions != null) {
+            return launchOptions;
+        }
+        BrowserType.LaunchOptions options = new BrowserType.LaunchOptions().setHeadless(true);
+        PlaywrightConfigManager config = PlaywrightConfigManager.config();
+        if (config == null) {
+            return options;
+        }
+        String channel = config.getBrowserChannel();
+        if (channel != null && !channel.isBlank()) {
+            options.setChannel(channel);
+        }
+        String executablePath = config.getBrowserExecutablePath();
+        if (executablePath != null && !executablePath.isBlank()) {
+            options.setExecutablePath(Paths.get(executablePath.trim()));
+        }
+        return options;
     }
 
     /**

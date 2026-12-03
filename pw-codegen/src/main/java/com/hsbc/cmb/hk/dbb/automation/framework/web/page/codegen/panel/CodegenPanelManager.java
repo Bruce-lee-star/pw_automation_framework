@@ -4,6 +4,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.context.LanguageState;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.ShutdownCoordinator;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap.PlaywrightInitializer;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.quiet.CodegenQuiet;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.BrowserType;
@@ -21,7 +22,6 @@ import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -744,15 +744,11 @@ public final class CodegenPanelManager {
      * <p><b>必须显式关掉 driver 的浏览器安装/校验步骤</b>（{@code PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1}）：
      * 该步骤在每次 {@code Playwright.create()} 时都会校验本地浏览器版本，公司网下会走网络。本机实测
      * {@code create()} 由 <b>7730ms</b> 降到 <b>881ms</b>（网络更差时是数十秒）。面板只用本机已装好的
-     * Chromium，无需这一步；浏览器目录沿用进程环境变量 {@code PLAYWRIGHT_BROWSERS_PATH}，与框架主浏览器
-     * 共享同一份缓存，避免重复下载 —— 浏览器二进制下载/校验归框架（终态 B 约束，codegen 零下载逻辑）。
+     * Chromium，无需这一步；浏览器二进制下载/校验归框架（终态 B 约束，codegen 零下载逻辑）。
+     * 统一入口见 {@link PlaywrightInitializer#createPlaywrightWithoutBrowserInstall()}。
      */
     private static Playwright createPanelPlaywright(CodegenPanelConfig cfg) {
-        Map<String, String> env = new HashMap<>();
-        env.put("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1");
-        Playwright.CreateOptions options = new Playwright.CreateOptions();
-        options.setEnv(env);
-        return Playwright.create(options);
+        return PlaywrightInitializer.createPlaywrightWithoutBrowserInstall();
     }
 
     /**

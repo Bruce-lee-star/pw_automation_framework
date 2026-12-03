@@ -45,8 +45,14 @@ public final class McpProtocol {
     private McpProtocol() {
     }
 
-    /** 处理一条请求；返回 {@code null} 表示 notification，不应回帧。 */
+    /** 处理一条请求（浏览器工具不可用）；返回 {@code null} 表示 notification，不应回帧。 */
     public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter) {
+        return handle(request, adapter, BrowserToolAdapter.unavailable());
+    }
+
+    /** 处理一条请求（可注入浏览器工具适配器）；返回 {@code null} 表示 notification，不应回帧。 */
+    public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter,
+                                  BrowserToolAdapter browserAdapter) {
         if (request == null || !request.isObject()) {
             return parseError("request must be a JSON object");
         }
@@ -58,14 +64,17 @@ public final class McpProtocol {
         if (method == null || method.isEmpty()) {
             return error(id, INVALID_REQUEST, "method is required");
         }
+        BrowserToolAdapter browser = browserAdapter == null
+                ? BrowserToolAdapter.unavailable() : browserAdapter;
+        boolean browserAvailable = browser.isAvailable();
         try {
             return switch (method) {
-                case "initialize" -> response(id, initializeResult());
+                case "initialize" -> response(id, initializeResult(browserAvailable));
                 case "ping" -> response(id, MAPPER.createObjectNode());
-                case "tools/list" -> response(id, toolsListResult());
+                case "tools/list" -> response(id, toolsListResult(browserAvailable));
                 case "resources/list" -> response(id, emptyListResult("resources"));
                 case "prompts/list" -> response(id, emptyListResult("prompts"));
-                case "tools/call" -> callTool(request.get("params"), id, adapter);
+                case "tools/call" -> callTool(request.get("params"), id, adapter, browser);
                 default -> error(id, METHOD_NOT_FOUND, "unknown method: " + method);
             };
         } catch (IllegalArgumentException e) {
@@ -101,7 +110,7 @@ public final class McpProtocol {
         return frame;
     }
 
-    private static ObjectNode initializeResult() {
+    private static ObjectNode initializeResult(boolean browserAvailable) {
         ObjectNode result = MAPPER.createObjectNode();
         result.put("protocolVersion", PROTOCOL_VERSION);
         ObjectNode capabilities = MAPPER.createObjectNode();
@@ -111,14 +120,18 @@ public final class McpProtocol {
         serverInfo.put("name", SERVER_NAME);
         serverInfo.put("version", SERVER_VERSION);
         result.set("serverInfo", serverInfo);
-        result.put("instructions", "Bridge only: prompt + check. "
-                + "This server never calls an LLM, opens a network connection or reads credentials.");
+        String browserTools = browserAvailable
+                ? " plus browser tools (open_page/snapshot/locate_element/perform_action/close_page/run_plan)"
+                : "";
+        result.put("instructions", "Tools: prompt/check/analyze_requirement/plan_requirement/verify_plan"
+                + browserTools + ". This server never calls an LLM, opens a network connection or reads "
+                + "credentials; browser targets are sandboxed by the host.");
         return result;
     }
 
-    private static ObjectNode toolsListResult() {
+    private static ObjectNode toolsListResult(boolean includeBrowserTools) {
         ObjectNode result = MAPPER.createObjectNode();
-        result.set("tools", McpToolCatalog.tools());
+        result.set("tools", McpToolCatalog.tools(includeBrowserTools));
         return result;
     }
 
@@ -128,8 +141,8 @@ public final class McpProtocol {
         return result;
     }
 
-    private static JsonNode callTool(JsonNode params, JsonNode id, SkeletonToolAdapter adapter)
-            throws IOException {
+    private static JsonNode callTool(JsonNode params, JsonNode id, SkeletonToolAdapter adapter,
+                                     BrowserToolAdapter browser) throws IOException {
         if (params == null || !params.isObject()) {
             return error(id, INVALID_PARAMS, "params must be an object");
         }
@@ -158,6 +171,14 @@ public final class McpProtocol {
             if (!allowed.contains(field)) {
                 return error(id, INVALID_PARAMS, "unsupported argument: " + field);
             }
+        }
+        if (McpToolCatalog.isBrowserTool(name) && !browser.isAvailable()) {
+            return error(id, METHOD_NOT_FOUND,
+                    "browser tool is not enabled: start the server with "
+                            + "-Dpw.mcp.browser=<BrowserToolHost implementation class>");
+        }
+        if (McpToolCatalog.isBrowserTool(name)) {
+            return browserResult(id, browser.call(name, arguments));
         }
         SkeletonToolAdapter.Outcome outcome;
         switch (name) {
@@ -189,6 +210,21 @@ public final class McpProtocol {
         content.add(textBlock);
         result.set("content", content);
         result.put("isError", outcome.cliExit() != SkeletonCli.EXIT_OK);
+        return response(id, result);
+    }
+
+    private static JsonNode browserResult(JsonNode id, BrowserToolAdapter.Result outcome) {
+        if (outcome.argumentError() != null) {
+            return error(id, INVALID_PARAMS, outcome.argumentError());
+        }
+        ObjectNode result = MAPPER.createObjectNode();
+        ArrayNode content = MAPPER.createArrayNode();
+        ObjectNode textBlock = MAPPER.createObjectNode();
+        textBlock.put("type", "text");
+        textBlock.put("text", outcome.text());
+        content.add(textBlock);
+        result.set("content", content);
+        result.put("isError", outcome.isError());
         return response(id, result);
     }
 

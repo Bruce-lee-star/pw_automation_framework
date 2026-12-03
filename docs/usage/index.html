@@ -1319,6 +1319,12 @@ sensitive.data.extra.query.keys   = sign, ts</code></pre>
       <tr><td><code>analyze_requirement</code></td><td><code>requirementText</code>（自然语言 / Markdown / Cucumber 风格需求文本）</td><td>结构化需求上下文、菜单路径、页面 URL 与测试数据；零 LLM、零网络、零文件访问。</td></tr>
       <tr><td><code>plan_requirement</code></td><td><code>requirementText</code></td><td>草稿 StepPlan JSON（NAVIGATE / CLICK / FILL / ASSERT_VISIBLE，自带参数治理域），可被 <code>StepPlan.parse</code> 与 codegen 直接消费。</td></tr>
       <tr><td><code>verify_plan</code></td><td><code>planJson</code>（StepPlan DSL JSON）</td><td><code>ok</code> / <code>planId</code> / <code>steps</code> / <code>digest</code>；字段、动作或参数治理域非法时 fail-closed 拒绝。</td></tr>
+      <tr><td><code>open_page</code></td><td><code>url</code>（仅 file:// / loopback / allow-list）</td><td>建立隔离会话并返回页面指纹；需服务端装配 <code>BrowserToolHost</code>，否则不出现在 tools/list。</td></tr>
+      <tr><td><code>snapshot</code></td><td>无</td><td>有界 ARIA 快照（最多 200 节点）与稳定定位符 <code>ref</code>。</td></tr>
+      <tr><td><code>locate_element</code></td><td><code>text</code>，可选 <code>roles</code></td><td>语义定位结果：role / name / score / locator / 候选清单；无命中或歧义返回 <code>found=false</code> 与候选。</td></tr>
+      <tr><td><code>perform_action</code></td><td><code>action</code>、<code>target</code>，可选 <code>value</code></td><td>受控动作：CLICK / FILL / SELECT / CHECK / UNCHECK / ASSERT_VISIBLE；target 可为定位符或业务文案。</td></tr>
+      <tr><td><code>close_page</code></td><td>无</td><td>释放会话与浏览器资源。</td></tr>
+      <tr><td><code>run_plan</code></td><td><code>planJson</code>，可选 <code>targetUrl</code></td><td>用 <code>AgentDriver</code> 执行 StepPlan（授权执行 + 联动断言），返回逐步结果摘要。</td></tr>
       <tr><td><code>impact</code></td><td colspan="2"><b>不注册为 tool</b>，调用返回 <code>-32601</code>。该子命令可读任意绝对路径并把源码命中行原文写进报告，IDE client 通常由第三方模型驱动，暴露即「任意文件读 + 内容出域」；保留在<b>本地 CLI</b> 由人显式执行。</td></tr>
     </tbody>
   </table>
@@ -1426,6 +1432,17 @@ java -cp "$(($CLASSES -join ';'));$CP" `
   <p><code>requirement.txt</code> 即 15.5 的多行需求文本。stdout 只有一行结构化 JSON：<code>exitCode</code>、<code>planJson</code>、<code>files</code> 与 <code>verification</code>（<code>status</code> 为 <code>PASS</code> / <code>FAIL</code> / <code>COMPILE_SKIPPED</code>，另有 <code>issues</code> 与 <code>compilerOutput</code>）。退出码 <code>0</code> 成功、<code>1</code> 参数错误、<code>2</code> 文件冲突或验证失败。</p>
   <p>验证包含 Plan 回读指纹、Glue / Steps 方法一致性、文件名与 public class 对齐，以及 JDK 可用时的 <code>javac</code> 编译；<b>不执行业务逻辑、不接真实浏览器</b>。</p>
   <div class="warn"><b>边界</b>：元素角色按保守假设生成（菜单=<code>menuitem</code>、字段=<code>textbox</code>）；同名元素、iframe、shadow DOM、模态框、登录态仍需人工评审或在真实浏览器中修正，Runner、业务 Steps 与断言由目标工程补齐。产物是待评审草稿，不是可直接上线的回归用例。</div>
+
+  <h3>15.10 浏览器工具（需装配宿主）</h3>
+  <p>浏览器类工具默认不加载。要让助手真正打开页面、拿 ARIA 快照、语义定位并执行受控动作，启动时显式指定实现类，并把 <code>pw-web-ui</code> 放进 classpath：</p>
+  <pre><code>java "-Dpw.mcp.approved.origins=codegen" ^
+  "-Dpw.mcp.browser=com.hsbc.cmb.hk.dbb.automation.framework.web.agent.PlaywrightBrowserToolHost" ^
+  -cp "%ROOT%\pw-agent-analysis\target\classes;%ROOT%\pw-web-ui\target\classes;%CP%" ^
+  com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer</code></pre>
+  <p>推荐流程：<code>open_page</code> → <code>snapshot</code>（拿稳定 <code>ref</code>）→ <code>locate_element</code>（确认 role/name 与歧义）→ <code>perform_action</code> → 再次 <code>snapshot</code> 验证 → <code>close_page</code>。需要一次性执行整份计划时用 <code>run_plan</code>。</p>
+  <p><code>snapshot</code> 只收录无障碍树元素（<code>role</code>、可访问名、可见/启用态），纯文本节点不进快照；要验证「提交成功」这类提示，页面需用 <code>role="status"</code> / <code>aria-label</code> 等等价语义暴露状态，否则助手看不到该变化。</p>
+  <div class="warn"><b>安全边界</b>：目标只允许 <code>file://</code>、loopback 或 <code>pw.agent.testbed.allowedHosts</code> 显式列出的主机；动作白名单不含 eval / run-code / 任意 JS；重定向守卫默认 WARN，strict 模式可拦截逃逸。浏览器不可用时工具调用返回明确错误，不会静默成功。</div>
+  <div class="tip"><b>用本机浏览器</b>：靶场复用框架启动配置——设置 <code>playwright.browser.channel=chrome</code>（或 <code>msedge</code>）即可使用本地安装的浏览器，无需下载 Playwright Chromium；也可用 <code>playwright.browser.chrome.executablePath</code> 指定路径。创建 <code>Playwright</code> 实例时已关闭驱动的隐式浏览器安装（<code>PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1</code>），离线环境不会联网卡住；浏览器安装统一由框架在启动阶段按需处理。</div>
 </section>
 
 <footer>

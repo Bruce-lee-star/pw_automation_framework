@@ -1,0 +1,261 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.BrowserToolAdapter;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.SkeletonToolAdapter;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.agent.PlaywrightBrowserToolHost;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap.PlaywrightInitializer;
+import com.microsoft.playwright.Browser;
+import com.microsoft.playwright.BrowserType;
+import com.microsoft.playwright.Playwright;
+import org.junit.After;
+import org.junit.Assume;
+import org.junit.Before;
+import org.junit.Test;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * 真实浏览器 E2E：通过 stdio MCP 帧跑通
+ * 「打开页面 → 快照 → 语义定位 → 受控点击 → 再快照 → AgentDriver 批量执行 → 关闭」。
+ *
+ * <p>浏览器不可用时显式 skip（不静默通过）；fixture 走 {@code file://}，不依赖任何网络。</p>
+ */
+public class BrowserMcpE2ETest {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private PlaywrightBrowserToolHost host;
+    private Path fixture;
+
+    @Before
+    public void setUp() throws Exception {
+        PlaywrightInitializer.initializePlaywrightPaths();
+        BrowserType.LaunchOptions options = localLaunchOptions();
+        assumeBrowserAvailable(options);
+        fixture = Files.createTempFile("pw-mcp-e2e-", ".html");
+        Files.writeString(fixture, """
+                <!doctype html>
+                <html lang="en"><body>
+                <h1>Transfer</h1>
+                <label>Principal Account Number
+                  <input aria-label="Principal Account Number">
+                </label>
+                <button onclick="markSubmitted()">Submit</button>
+                <div id="status" role="status" aria-label="Pending">Pending</div>
+                <script>
+                  function markSubmitted() {
+                    const status = document.getElementById('status');
+                    status.textContent = 'Submitted';
+                    // 快照只收录无障碍树元素（role/可访问名），纯文本节点不进快照，故同时更新 aria-label
+                    status.setAttribute('aria-label', 'Submitted');
+                  }
+                </script>
+                </body></html>
+                """, StandardCharsets.UTF_8);
+        host = new PlaywrightBrowserToolHost(null, options);
+    }
+
+    @After
+    public void tearDown() throws Exception {
+        if (host != null) {
+            host.closeAll();
+        }
+        if (fixture != null) {
+            Files.deleteIfExists(fixture);
+        }
+    }
+
+    @Test
+    public void browserToolsRunFullFlowOverStdio() throws Exception {
+        String fileUrl = fixture.toUri().toString();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        try (PrintStream protocol = new PrintStream(out, true, StandardCharsets.UTF_8);
+             PrintStream diagnostics = new PrintStream(err, true, StandardCharsets.UTF_8)) {
+            McpStdioServer.run(
+                    new ByteArrayInputStream(frames(fileUrl).getBytes(StandardCharsets.UTF_8)),
+                    protocol, diagnostics, new SkeletonToolAdapter(), new BrowserToolAdapter(host));
+        }
+
+        List<JsonNode> responses = framesOf(out.toString(StandardCharsets.UTF_8));
+        assertEquals(err.toString(StandardCharsets.UTF_8), 9, responses.size());
+
+        List<String> toolNames = new ArrayList<>();
+        responses.get(1).at("/result/tools").forEach(tool -> toolNames.add(tool.path("name").asText()));
+        assertTrue(toolNames.contains("open_page"));
+        assertTrue(toolNames.contains("snapshot"));
+        assertTrue(toolNames.contains("locate_element"));
+        assertTrue(toolNames.contains("perform_action"));
+        assertTrue(toolNames.contains("run_plan"));
+
+        JsonNode opened = payload(responses.get(2));
+        assertTrue(opened.path("opened").asBoolean());
+        assertEquals(fileUrl, opened.path("pageRef").asText());
+
+        JsonNode snapshot = payload(responses.get(3));
+        assertNotNull("快照必须包含 Submit 按钮", element(snapshot, "button", "Submit"));
+
+        JsonNode located = payload(responses.get(4));
+        assertTrue("语义定位必须命中 Submit: " + located, located.path("found").asBoolean());
+        assertEquals("role=button;name=Submit", located.path("locator").asText());
+
+        JsonNode clicked = payload(responses.get(5));
+        assertTrue("点击必须成功: " + clicked, clicked.path("success").asBoolean());
+
+        JsonNode after = payload(responses.get(6));
+        assertTrue("点击后必须看到 Submitted", containsText(after, "Submitted"));
+
+        JsonNode planResult = payload(responses.get(7));
+        assertTrue("AgentDriver 批量执行必须通过: " + planResult,
+                planResult.path("allPassed").asBoolean());
+
+        JsonNode closed = payload(responses.get(8));
+        assertTrue(closed.path("closed").asBoolean());
+    }
+
+    private String frames(String fileUrl) throws Exception {
+        ObjectNode plan = MAPPER.createObjectNode();
+        plan.put("schemaVersion", 1);
+        plan.put("planId", "e2e-plan");
+        plan.putObject("scope").putObject("url").putArray("allow").add(fileUrl);
+        ArrayNode steps = plan.putArray("steps");
+        ObjectNode navigate = steps.addObject();
+        navigate.put("action", "NAVIGATE");
+        navigate.putObject("params").put("url", fileUrl);
+        navigate.putObject("scope");
+        ObjectNode click = steps.addObject();
+        click.put("action", "CLICK");
+        click.put("target", "role=button;name=Submit");
+        click.putObject("params");
+        click.putObject("scope");
+
+        List<String> frames = new ArrayList<>();
+        frames.add(request(1, "initialize", null));
+        frames.add(request(2, "tools/list", null));
+        frames.add(call(3, "open_page", MAPPER.createObjectNode().put("url", fileUrl)));
+        frames.add(call(4, "snapshot", MAPPER.createObjectNode()));
+        frames.add(call(5, "locate_element", MAPPER.createObjectNode().put("text", "Submit")));
+        frames.add(call(6, "perform_action", MAPPER.createObjectNode()
+                .put("action", "CLICK").put("target", "role=button;name=Submit")));
+        frames.add(call(7, "snapshot", MAPPER.createObjectNode()));
+        frames.add(call(8, "run_plan", MAPPER.createObjectNode()
+                .put("planJson", MAPPER.writeValueAsString(plan)).put("targetUrl", fileUrl)));
+        frames.add(call(9, "close_page", MAPPER.createObjectNode()));
+        return String.join("\n", frames) + "\n";
+    }
+
+    private static String request(int id, String method, JsonNode params) throws Exception {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("jsonrpc", "2.0");
+        request.put("id", id);
+        request.put("method", method);
+        if (params != null) {
+            request.set("params", params);
+        }
+        return MAPPER.writeValueAsString(request);
+    }
+
+    private static String call(int id, String name, ObjectNode args) throws Exception {
+        ObjectNode params = MAPPER.createObjectNode();
+        params.put("name", name);
+        params.set("arguments", args);
+        return request(id, "tools/call", params);
+    }
+
+    private static List<JsonNode> framesOf(String output) throws Exception {
+        List<JsonNode> frames = new ArrayList<>();
+        for (String line : output.split("\n")) {
+            if (!line.isBlank()) {
+                frames.add(MAPPER.readTree(line));
+            }
+        }
+        return frames;
+    }
+
+    private static JsonNode payload(JsonNode frame) throws Exception {
+        assertFalse("JSON-RPC 不得返回 error: " + frame, frame.has("error"));
+        JsonNode result = frame.path("result");
+        assertFalse("tool result 不得 isError: " + frame, result.path("isError").asBoolean());
+        return MAPPER.readTree(result.at("/content/0/text").asText());
+    }
+
+    private static JsonNode element(JsonNode snapshot, String role, String name) {
+        for (JsonNode element : snapshot.path("elements")) {
+            if (role.equals(element.path("role").asText())
+                    && name.equals(element.path("name").asText())) {
+                return element;
+            }
+        }
+        return null;
+    }
+
+    private static boolean containsText(JsonNode snapshot, String text) {
+        for (JsonNode element : snapshot.path("elements")) {
+            if (element.path("text").asText().contains(text)
+                    || element.path("name").asText().contains(text)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 优先使用本地 Chrome / Edge；都没有时回退到 Playwright 自带 chromium。 */
+    private static BrowserType.LaunchOptions localLaunchOptions() {
+        BrowserType.LaunchOptions options = new BrowserType.LaunchOptions().setHeadless(true);
+        String chrome = firstExisting(
+                "C:/Program Files/Google/Chrome/Application/chrome.exe",
+                "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe");
+        if (chrome != null) {
+            return options.setChannel("chrome").setExecutablePath(Path.of(chrome));
+        }
+        String edge = firstExisting(
+                "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+                "C:/Program Files/Microsoft/Edge/Application/msedge.exe");
+        if (edge != null) {
+            return options.setChannel("msedge").setExecutablePath(Path.of(edge));
+        }
+        return options;
+    }
+
+    private static String firstExisting(String... paths) {
+        for (String path : paths) {
+            if (Files.isRegularFile(Path.of(path))) {
+                return path;
+            }
+        }
+        return null;
+    }
+
+    private static void assumeBrowserAvailable(BrowserType.LaunchOptions options) {
+        Playwright playwright = null;
+        try {
+            // 统一入口：裸 Playwright.create() 会同步跑 cli.js install，无外网时卡满 10 分钟才失败
+            playwright = PlaywrightInitializer.createPlaywrightWithoutBrowserInstall();
+            Browser browser = playwright.chromium().launch(options);
+            browser.close();
+        } catch (RuntimeException e) {
+            Assume.assumeNoException("本地 Chrome/Edge 不可用，跳过真实浏览器 E2E", e);
+        } finally {
+            if (playwright != null) {
+                playwright.close();
+            }
+        }
+    }
+}

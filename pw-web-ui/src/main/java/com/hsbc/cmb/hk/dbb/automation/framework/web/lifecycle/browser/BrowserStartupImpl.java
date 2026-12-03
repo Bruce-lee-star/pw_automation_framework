@@ -108,7 +108,6 @@ public final class BrowserStartupImpl implements BrowserStartup {
     }
 
     public Playwright.CreateOptions getCreateOptions() {
-        Playwright.CreateOptions options = new Playwright.CreateOptions();
         Map<String, String> env = new HashMap<>();
 
         // 设置浏览器缓存路径（转为绝对路径，确保 Node.js 子进程能找到）
@@ -119,11 +118,6 @@ public final class BrowserStartupImpl implements BrowserStartup {
         String absoluteBrowsersPath = Paths.get(browserPath).toAbsolutePath().toString();
         env.put("PLAYWRIGHT_BROWSERS_PATH", absoluteBrowsersPath);
         logger.debug("Playwright browsers path: {}", absoluteBrowsersPath);
-
-        // 跳过 Playwright.create() 内部的自动下载，因为我们已经通过 ensureBrowserInstalledForType() 管理下载
-        // 如果不禁用，Node.js 进程启动时会尝试连接 cdn.playwright.dev 下载所有浏览器
-        env.put("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1");
-        logger.debug("Playwright instance created with browser download disabled (managed separately)");
 
         // ── 将 Node.js 子进程的临时目录重定向到 .playwright/temp ──
         // Playwright 使用 os.tmpdir() 决定 Firefox profile、WebKit 运行时等临时文件位置
@@ -148,9 +142,8 @@ public final class BrowserStartupImpl implements BrowserStartup {
         // 本地策略无注入；云端 Local 模式由 CloudBrowserStrategy 经 BrowserStackManager 注入隧道代理。
         resolveStrategy().injectEnvironment(env);
 
-        options.setEnv(env);
-
-        return options;
+        // 浏览器安装由 ensureBrowserInstalledForType() 统一负责，创建实例时不触发驱动的隐式安装
+        return PlaywrightInitializer.createOptionsWithoutBrowserInstall(env);
     }
 
     /**
