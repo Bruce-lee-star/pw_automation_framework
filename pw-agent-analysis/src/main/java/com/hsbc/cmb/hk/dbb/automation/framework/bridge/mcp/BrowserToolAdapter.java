@@ -10,6 +10,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.CommandResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.LocatorSpec;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Snapshot;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.SnapshotVerificationResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepVerificationResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.scope.ParamScopePolicy;
@@ -19,6 +20,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.navigation.SemanticMatch;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.ObservedElement;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.assertion.AssertionFailure;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -46,6 +48,8 @@ public final class BrowserToolAdapter {
     private static final int MAX_INPUT_CHARS = 1_000_000;
     private static final int MAX_TEXT_CHARS = 200;
     private static final int MAX_SNAPSHOT_ELEMENTS = 200;
+    /** run_plan 明细上限：失败步与断言失败各自最多输出这么多条，计数仍按全量。 */
+    private static final int MAX_PLAN_DETAILS = 50;
 
     private final BrowserToolHost host;
     private BrowserCommandChannel channel;
@@ -218,6 +222,21 @@ public final class BrowserToolAdapter {
         return Result.ok("{\"closed\":true}");
     }
 
+    /**
+     * 执行整份计划并透出失败明细。
+     *
+     * <p>{@code StepVerifier} 的逐步结果与 {@code plan.steps()} <b>按索引一一对应</b>，因此失败详情
+     * 可以带上「第几步 / 动作 / 目标定位符」，而不是只给一句 {@code allPassed=false}：
+     * <ul>
+     *   <li>{@code failedSteps}：失败步摘要（索引、动作、目标、断言计数、后态指纹）；</li>
+     *   <li>{@code failures}：断言级明细（所属步索引 + message / expected / actual）。</li>
+     * </ul>
+     * 明细条数有上限（{@code MAX_PLAN_DETAILS}），但 {@code failureCount} / {@code failedStepCount}
+     * 始终是按全量统计的真实值，{@code detailsTruncated} 明确指出是否被裁剪 —— 不静默丢信息。</p>
+     *
+     * <p>刻意<b>不回显</b>命令参数（{@code params}）：FILL 的输入值可能含口令 / 账号，只暴露
+     * 动作类型与目标定位符。</p>
+     */
     private Result runPlan(JsonNode args) {
         String planJson = required(args, "planJson", MAX_INPUT_CHARS);
         String targetUrl = optional(args, "targetUrl");
@@ -229,16 +248,87 @@ public final class BrowserToolAdapter {
                     "targetUrl is required when the plan has no NAVIGATE step");
         }
         StepVerificationResult result = host.runPlan(plan, url);
+
+        ArrayNode failedSteps = MAPPER.createArrayNode();
+        ArrayNode failures = MAPPER.createArrayNode();
+        int failedStepCount = 0;
+        int failureCount = 0;
+        boolean truncated = false;
+        List<SnapshotVerificationResult> perStep = result.perStep();
+        for (int i = 0; i < perStep.size(); i++) {
+            SnapshotVerificationResult step = perStep.get(i);
+            if (step.allPassed()) {
+                continue;
+            }
+            Command command = i < plan.steps().size() ? plan.steps().get(i) : null;
+            failedStepCount++;
+            if (failedSteps.size() < MAX_PLAN_DETAILS) {
+                failedSteps.add(failedStepNode(i, command, step));
+            } else {
+                truncated = true;
+            }
+            for (AssertionFailure failure : step.failures()) {
+                failureCount++;
+                if (failures.size() < MAX_PLAN_DETAILS) {
+                    failures.add(failureNode(i, command, failure));
+                } else {
+                    truncated = true;
+                }
+            }
+        }
+
         ObjectNode payload = MAPPER.createObjectNode();
         payload.put("allPassed", result.allPassed());
         payload.put("steps", result.steps());
         payload.put("passedSteps", result.passedSteps());
         payload.put("checkedExpectations", result.checkedExpectations());
         payload.put("passedExpectations", result.passedExpectations());
-        ArrayNode failures = MAPPER.createArrayNode();
-        result.allFailures().forEach(failure -> failures.add(String.valueOf(failure)));
+        payload.put("failedStepCount", failedStepCount);
+        payload.put("failureCount", failureCount);
+        payload.put("detailsTruncated", truncated);
+        payload.set("failedSteps", failedSteps);
         payload.set("failures", failures);
         return new Result(payload.toString(), !result.allPassed(), null);
+    }
+
+    /** 失败步摘要：按计划索引关联动作与目标，附断言计数与后态指纹，便于直接定位到计划行。 */
+    private static ObjectNode failedStepNode(int index, Command command, SnapshotVerificationResult step) {
+        ObjectNode node = MAPPER.createObjectNode();
+        node.put("index", index);
+        node.put("action", actionName(command));
+        node.put("target", targetRef(command));
+        node.put("checkedExpectations", step.checked());
+        node.put("passedExpectations", step.passed());
+        node.put("failureCount", step.failures().size());
+        if (step.actualDigest() != null) {
+            node.put("digest", step.actualDigest());
+        }
+        return node;
+    }
+
+    /** 断言级明细：期望 vs 实际 + 所属步，message 保持原样（含框架给出的期望/实际摘要）。 */
+    private static ObjectNode failureNode(int index, Command command, AssertionFailure failure) {
+        ObjectNode node = MAPPER.createObjectNode();
+        node.put("step", index);
+        node.put("action", actionName(command));
+        node.put("target", targetRef(command));
+        node.put("message", truncate(failure.getMessage(), MAX_TEXT_CHARS));
+        node.put("expected", describeValue(failure.getExpected()));
+        node.put("actual", describeValue(failure.getActual()));
+        return node;
+    }
+
+    private static String actionName(Command command) {
+        return command == null ? "" : command.action().name();
+    }
+
+    private static String targetRef(Command command) {
+        return command == null ? "" : command.targetRef();
+    }
+
+    /** 值统一转字符串后截断：避免 Jackson 序列化任意对象图（可能是页面对象 / 大数组）。 */
+    private static String describeValue(Object value) {
+        return value == null ? "" : truncate(String.valueOf(value), MAX_TEXT_CHARS);
     }
 
     /**

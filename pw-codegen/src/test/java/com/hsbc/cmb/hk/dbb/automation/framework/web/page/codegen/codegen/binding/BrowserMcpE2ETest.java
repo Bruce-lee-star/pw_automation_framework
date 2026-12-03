@@ -125,6 +125,8 @@ public class BrowserMcpE2ETest {
         JsonNode planResult = payload(responses.get(7));
         assertTrue("AgentDriver 批量执行必须通过: " + planResult,
                 planResult.path("allPassed").asBoolean());
+        assertEquals("通过的计划不得有失败步", 0, planResult.path("failedSteps").size());
+        assertEquals(0, planResult.path("failureCount").asInt());
 
         JsonNode closed = payload(responses.get(8));
         assertTrue(closed.path("closed").asBoolean());

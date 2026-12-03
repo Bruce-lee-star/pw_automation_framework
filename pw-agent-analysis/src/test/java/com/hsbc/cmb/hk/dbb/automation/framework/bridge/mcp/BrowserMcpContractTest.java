@@ -4,9 +4,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChannel;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.SnapshotVerificationResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepVerificationResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.assertion.AssertionFailure;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -86,6 +88,91 @@ public class BrowserMcpContractTest {
         assertEquals(McpProtocol.INVALID_PARAMS, frame.at("/error/code").asInt());
     }
 
+    @Test
+    public void runPlanExposesPerStepFailureDetails() throws Exception {
+        String planJson = """
+                {"schemaVersion":1,"planId":"detail-plan",
+                 "scope":{"url":{"allow":["file:///fixture.html"]}},
+                 "steps":[
+                  {"action":"NAVIGATE","params":{"url":"file:///fixture.html"},"scope":{}},
+                  {"action":"FILL","target":"role=textbox;name=Account","params":{"value":"top-secret-value"},
+                   "scope":{"value":{"allow":["top-secret-value"]}}},
+                  {"action":"CLICK","target":"role=button;name=Submit","params":{},"scope":{}}
+                ]}
+                """;
+        StepVerificationResult result = new StepVerificationResult(List.of(
+                SnapshotVerificationResult.pass(1),
+                new SnapshotVerificationResult(false, List.of(
+                        new AssertionFailure("value mismatch", "masked-expected", "***"),
+                        new AssertionFailure("element not visible", "visible", "hidden")),
+                        2, 0, "digest-step-1"),
+                SnapshotVerificationResult.pass(0)));
+
+        JsonNode frame = call(1, "tools/call", arguments("run_plan", MAPPER.createObjectNode()
+                .put("planJson", planJson).put("targetUrl", "file:///fixture.html")),
+                new BrowserToolAdapter(new FixedHost(result)));
+        assertTrue(frame.at("/result/isError").asBoolean());
+        JsonNode payload = payload(frame);
+
+        assertFalse(payload.path("allPassed").asBoolean());
+        assertEquals(1, payload.path("failedStepCount").asInt());
+        assertEquals(2, payload.path("failureCount").asInt());
+        assertFalse(payload.path("detailsTruncated").asBoolean());
+
+        JsonNode step = payload.at("/failedSteps/0");
+        assertEquals(1, step.path("index").asInt());
+        assertEquals("FILL", step.path("action").asText());
+        assertEquals("role=textbox;name=Account", step.path("target").asText());
+        assertEquals(2, step.path("checkedExpectations").asInt());
+        assertEquals(0, step.path("passedExpectations").asInt());
+        assertEquals(2, step.path("failureCount").asInt());
+        assertEquals("digest-step-1", step.path("digest").asText());
+
+        JsonNode firstFailure = payload.at("/failures/0");
+        assertEquals(1, firstFailure.path("step").asInt());
+        assertEquals("FILL", firstFailure.path("action").asText());
+        assertEquals("role=textbox;name=Account", firstFailure.path("target").asText());
+        assertEquals("value mismatch", firstFailure.path("message").asText());
+        assertEquals("masked-expected", firstFailure.path("expected").asText());
+        assertEquals("***", firstFailure.path("actual").asText());
+
+        assertFalse("run_plan 不得回显 FILL 的输入值（可能含口令/账号）",
+                payload.toString().contains("top-secret-value"));
+    }
+
+    @Test
+    public void runPlanDetailListsAreBoundedWhileCountsStayExact() throws Exception {
+        List<AssertionFailure> many = new ArrayList<>();
+        for (int i = 0; i < 60; i++) {
+            many.add(new AssertionFailure("fail-" + i, "expected-" + i, "actual-" + i));
+        }
+        StepVerificationResult result = new StepVerificationResult(List.of(
+                new SnapshotVerificationResult(false, many, 60, 0)));
+        String planJson = """
+                {"schemaVersion":1,"planId":"bounded-plan","steps":[
+                  {"action":"CLICK","target":"role=button;name=Submit","params":{},"scope":{}}
+                ]}
+                """;
+
+        JsonNode frame = call(1, "tools/call", arguments("run_plan", MAPPER.createObjectNode()
+                .put("planJson", planJson).put("targetUrl", "file:///fixture.html")),
+                new BrowserToolAdapter(new FixedHost(result)));
+        JsonNode payload = payload(frame);
+
+        assertEquals(60, payload.path("failureCount").asInt());
+        assertEquals(1, payload.path("failedStepCount").asInt());
+        assertTrue("被裁剪时必须显式标记", payload.path("detailsTruncated").asBoolean());
+        assertEquals(50, payload.path("failures").size());
+        assertEquals(1, payload.path("failedSteps").size());
+        assertEquals("fail-0", payload.at("/failures/0/message").asText());
+    }
+
+    private static JsonNode payload(JsonNode frame) throws Exception {
+        JsonNode text = frame.at("/result/content/0/text");
+        assertTrue("工具结果必须是单帧 JSON 文本", text.isTextual());
+        return MAPPER.readTree(text.asText());
+    }
+
     private static JsonNode call(int id, String method, JsonNode params,
                                  BrowserToolAdapter browser) throws Exception {
         var request = MAPPER.createObjectNode();
@@ -141,6 +228,38 @@ public class BrowserMcpContractTest {
         @Override
         public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
             throw new UnsupportedOperationException("no browser in contract test");
+        }
+
+        @Override
+        public void closeAll() {
+        }
+    }
+
+    /** 返回固定验证结果，用于确定性校验 run_plan 响应构造（不触达浏览器）。 */
+    private static final class FixedHost implements BrowserToolHost {
+        private final StepVerificationResult result;
+
+        FixedHost(StepVerificationResult result) {
+            this.result = result;
+        }
+
+        @Override
+        public BrowserCommandChannel open(String url) {
+            throw new UnsupportedOperationException("no browser in contract test");
+        }
+
+        @Override
+        public void close(BrowserCommandChannel channel) {
+        }
+
+        @Override
+        public PageObservationProvider observationProvider() {
+            throw new UnsupportedOperationException("no browser in contract test");
+        }
+
+        @Override
+        public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
+            return result;
         }
 
         @Override
