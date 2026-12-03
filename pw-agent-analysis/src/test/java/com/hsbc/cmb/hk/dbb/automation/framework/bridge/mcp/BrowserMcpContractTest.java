@@ -6,10 +6,12 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChannel;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.CommandResult;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.LocatorSpec;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Snapshot;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.SnapshotVerificationResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepVerificationResult;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.ObservedElement;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.assertion.AssertionFailure;
@@ -17,6 +19,7 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -184,13 +187,22 @@ public class BrowserMcpContractTest {
                 // 无名称元素不参与重复统计，仍按 role + nth 列出
                 new Snapshot.ElementState("role=generic", "generic", "", true, true, ""),
                 new Snapshot.ElementState("role=generic;nth=1", "generic", "", true, true, "")));
-        BrowserToolAdapter adapter = new BrowserToolAdapter(new SnapshotHost(snapshot));
+        List<ObservedElement> observed = List.of(
+                new ObservedElement("button", "Continue", "Continue", true, true,
+                        List.of(LocatorSpec.role("button", "Continue", 0)), Map.of(), null, true),
+                new ObservedElement("button", "Continue", "Continue", true, true,
+                        List.of(LocatorSpec.role("button", "Continue", 1)), Map.of(), null, false));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(
+                new SnapshotHost(snapshot, observed, List.of("Pending", "Reference: REF-42")));
 
         payload(call(1, "tools/call", arguments("open_page",
                 MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
         JsonNode payload = payload(call(2, "tools/call", arguments("snapshot",
                 MAPPER.createObjectNode()), adapter));
 
+        assertEquals("Pending\nReference: REF-42", payload.path("textSummary").asText());
+        assertFalse(payload.path("textSummaryTruncated").asBoolean());
+        assertTrue(payload.path("textSummaryBytes").asInt() > 0);
         assertEquals(5, payload.path("total").asInt());
         assertEquals(5, payload.path("returned").asInt());
         assertEquals(5, payload.path("elements").size());
@@ -205,9 +217,30 @@ public class BrowserMcpContractTest {
         JsonNode pageButton = payload.at("/elements/0");
         assertEquals("role=button;name=Continue;nth=0", pageButton.path("ref").asText());
         assertEquals("", pageButton.path("context").asText());
+        assertTrue("被遮罩拦住的按钮必须标记 occluded", pageButton.path("occluded").asBoolean());
         JsonNode overlayButton = payload.at("/elements/2");
         assertEquals("role=button;name=Continue;nth=1", overlayButton.path("ref").asText());
         assertEquals("dialog \"Confirm\"", overlayButton.path("context").asText());
+        assertFalse("遮罩上的按钮不应标记为被遮挡", overlayButton.path("occluded").asBoolean());
+        assertFalse("未提供遮挡判定的元素不得伪造 occluded 字段",
+                payload.at("/elements/1").has("occluded"));
+    }
+
+    @Test
+    public void snapshotTextSummaryIsByteBoundedAndNeverSplitsCharacter() throws Exception {
+        String chinese = "账".repeat(400); // 400 字符 × 3 字节 = 1200 字节
+        List<String> lines = List.of(chinese, "下".repeat(400)); // 累计 2400 > 2048
+        Snapshot snapshot = new Snapshot("file:///fixture.html", List.of());
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new SnapshotHost(snapshot, List.of(), lines));
+
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+        JsonNode payload = payload(call(2, "tools/call", arguments("snapshot",
+                MAPPER.createObjectNode()), adapter));
+
+        assertEquals(chinese, payload.path("textSummary").asText());
+        assertEquals(1200, payload.path("textSummaryBytes").asInt());
+        assertTrue(payload.path("textSummaryTruncated").asBoolean());
     }
 
     private static JsonNode payload(JsonNode frame) throws Exception {
@@ -310,17 +343,25 @@ public class BrowserMcpContractTest {
         }
     }
 
-    /** 返回固定快照，用于确定性校验 snapshot 的歧义丢弃规则（不触达浏览器）。 */
+    /** 返回固定快照 / 观测 / 文本行，确定性校验 snapshot 展示规则（不触达浏览器）。 */
     private static final class SnapshotHost implements BrowserToolHost {
         private final Snapshot snapshot;
+        private final List<ObservedElement> observed;
+        private final List<String> textLines;
 
         SnapshotHost(Snapshot snapshot) {
+            this(snapshot, List.of(), List.of());
+        }
+
+        SnapshotHost(Snapshot snapshot, List<ObservedElement> observed, List<String> textLines) {
             this.snapshot = snapshot;
+            this.observed = observed;
+            this.textLines = textLines;
         }
 
         @Override
         public BrowserCommandChannel open(String url) {
-            return new SnapshotChannel(snapshot);
+            return new SnapshotChannel(snapshot, textLines);
         }
 
         @Override
@@ -329,7 +370,7 @@ public class BrowserMcpContractTest {
 
         @Override
         public PageObservationProvider observationProvider() {
-            return url -> new PageObservation(url, url, List.of(), "stub");
+            return url -> new PageObservation(url, url, observed, "stub");
         }
 
         @Override
@@ -344,14 +385,21 @@ public class BrowserMcpContractTest {
 
     private static final class SnapshotChannel implements BrowserCommandChannel {
         private final Snapshot snapshot;
+        private final List<String> textLines;
 
-        SnapshotChannel(Snapshot snapshot) {
+        SnapshotChannel(Snapshot snapshot, List<String> textLines) {
             this.snapshot = snapshot;
+            this.textLines = textLines;
         }
 
         @Override
         public Snapshot snapshot() {
             return snapshot;
+        }
+
+        @Override
+        public List<String> ariaTextLines() {
+            return textLines;
         }
 
         @Override

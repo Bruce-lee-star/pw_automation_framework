@@ -66,6 +66,8 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
     private final List<Page> receivedPopups = new CopyOnWriteArrayList<>();
     /** 本通道内的快照序号，动作后每次重新快照单调递增。 */
     private long snapshotVersion;
+    /** 最近一次 aria snapshot 的纯文本节点；仅展示层使用，不进 Snapshot 树 / 指纹。 */
+    private volatile List<String> ariaTextLines = List.of();
     private final String contextId = "ctx-" + Integer.toHexString(System.identityHashCode(this));
     private String pageId = "page-" + Integer.toHexString(System.identityHashCode(this));
 
@@ -133,12 +135,38 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
         try {
             raw = page.ariaSnapshot();
         } catch (RuntimeException e) {
+            ariaTextLines = List.of();
             SnapshotEnvelope envelope = SnapshotEnvelope.unsupported(
                     contextId, pageId, "main", version,
                     "ARIA_COLLECTION_FAILED: " + e.getClass().getSimpleName());
             return new Snapshot(url, List.of(), envelope);
         }
+        ariaTextLines = extractTextLines(raw);
         return AriaSnapshotParser.parse(raw, url, contextId, pageId, "main", version, bounds).snapshot();
+    }
+
+    @Override
+    public List<String> ariaTextLines() {
+        return List.copyOf(ariaTextLines);
+    }
+
+    /** 提取 aria snapshot 的纯文本行；保持顺序去重，最多 100 行（摘要交给 MCP 层按字节限流）。 */
+    private static List<String> extractTextLines(String raw) {
+        java.util.LinkedHashSet<String> lines = new java.util.LinkedHashSet<>();
+        for (String line : raw.split("\\r?\\n")) {
+            String trimmed = line.trim();
+            if (!trimmed.startsWith("- text:")) {
+                continue;
+            }
+            String text = trimmed.substring("- text:".length()).trim();
+            if (!text.isEmpty()) {
+                lines.add(text);
+            }
+            if (lines.size() >= 100) {
+                break;
+            }
+        }
+        return List.copyOf(lines);
     }
 
     /**

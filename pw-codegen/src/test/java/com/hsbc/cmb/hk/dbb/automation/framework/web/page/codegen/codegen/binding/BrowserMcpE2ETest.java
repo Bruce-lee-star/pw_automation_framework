@@ -143,11 +143,13 @@ public class BrowserMcpE2ETest {
         Files.writeString(fixture, """
                 <!doctype html>
                 <html lang="en"><body>
+                <style>#overlay{position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:10}</style>
                 <button id="page-continue" onclick="showOverlay()">Continue</button>
                 <div id="overlay" role="dialog" aria-label="Confirm" hidden>
                   <button id="overlay-continue" onclick="confirmIt()">Continue</button>
                 </div>
                 <div id="status" role="status" aria-label="Pending">Pending</div>
+                <div>Reference: REF-42</div>
                 <script>
                   function showOverlay() { document.getElementById('overlay').hidden = false; }
                   function confirmIt() {
@@ -192,17 +194,28 @@ public class BrowserMcpE2ETest {
         assertEquals("截断只指条数上限，不能因同名而丢元素", afterOverlay.path("total").asInt(),
                 afterOverlay.path("returned").asInt());
         assertEquals(2, afterOverlay.path("duplicated").asInt());
+        assertTrue("纯文本摘要必须包含 aria 文本节点: " + afterOverlay.path("textSummary"),
+                afterOverlay.path("textSummary").asText().contains("REF-42"));
+        assertFalse(afterOverlay.path("textSummaryTruncated").asBoolean());
 
         JsonNode overlayRef = null;
+        JsonNode pageButton = null;
         for (JsonNode element : afterOverlay.path("elements")) {
             if ("button".equals(element.path("role").asText())
-                    && "Continue".equals(element.path("name").asText())
-                    && element.path("context").asText().contains("dialog")) {
-                overlayRef = element.path("ref");
+                    && "Continue".equals(element.path("name").asText())) {
+                if (element.path("context").asText().contains("dialog")) {
+                    overlayRef = element.path("ref");
+                    assertFalse("遮罩上的按钮不应标记 occluded", element.path("occluded").asBoolean());
+                } else {
+                    pageButton = element;
+                }
             }
         }
         assertNotNull("遮罩里的 Continue 必须带 dialog 上下文", overlayRef);
         assertEquals("role=button;name=Continue;nth=1", overlayRef.asText());
+        assertNotNull("页面上的 Continue 仍须可见", pageButton);
+        assertTrue("被遮罩拦住的按钮必须标记 occluded: " + pageButton,
+                pageButton.path("occluded").asBoolean());
 
         assertTrue("点遮罩里的 Continue 必须成功: " + responses.get(5),
                 payload(responses.get(5)).path("success").asBoolean());

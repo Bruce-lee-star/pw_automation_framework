@@ -79,6 +79,17 @@ public final class PlaywrightPageObservationProvider implements PageObservationP
                 // 但 position:fixed 元素 offsetParent 也为 null 却可见，需放行
                 return el.offsetParent !== null || cs.position === 'fixed';
               };
+              // 遮挡判定：CSS 可见不代表能接收点击。取元素中心点的命中元素，
+              // 若既不是自身、也不在自身子树 / 祖先链上，说明被遮罩 / overlay 拦住了指针事件。
+              const occluded = (el) => {
+                try {
+                  const r = el.getBoundingClientRect();
+                  if (r.width <= 0 || r.height <= 0) return false;
+                  const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                  if (!top) return false;
+                  return top !== el && !el.contains(top) && !top.contains(el);
+                } catch (e) { return null; }
+              };
               const nameOf = (el) => {
                 const al = el.getAttribute('aria-label');
                 if (al && al.trim()) return norm(al);
@@ -117,7 +128,8 @@ public final class PlaywrightPageObservationProvider implements PageObservationP
                       text: norm(el.textContent).slice(0, 240),
                       dataI18n: el.getAttribute('data-i18n') || null,
                       testId: el.getAttribute('data-testid') || null,
-                      disabled: !!disabled
+                      disabled: !!disabled,
+                      occluded: occluded(el)
                     });
                   }
                   walk(el);
@@ -173,8 +185,9 @@ public final class PlaywrightPageObservationProvider implements PageObservationP
                 attributes.put("data-testid", testId);
             }
 
+            Boolean occluded = r.get("occluded") instanceof Boolean value ? value : null;
             elements.add(new ObservedElement(role, name, text, !disabled, true,
-                    candidates, attributes, dataI18n));
+                    candidates, attributes, dataI18n, occluded));
         }
         return new PageObservation(page.url(), pageRef, elements, null);
     }

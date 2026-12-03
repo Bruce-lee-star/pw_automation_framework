@@ -22,6 +22,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservatio
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.assertion.AssertionFailure;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -55,6 +56,8 @@ public final class BrowserToolAdapter {
     /** 每个元素的祖先上下文上限（层数 / 字符数），避免快照响应膨胀。 */
     private static final int MAX_CONTEXT_DEPTH = 4;
     private static final int MAX_CONTEXT_CHARS = 200;
+    /** 纯文本摘要的 UTF-8 字节上限（不进 Snapshot 树、不改结构指纹）。 */
+    private static final int MAX_SNAPSHOT_TEXT_BYTES = 2048;
     /** run_plan 明细上限：失败步与断言失败各自最多输出这么多条，计数仍按全量。 */
     private static final int MAX_PLAN_DETAILS = 50;
 
@@ -155,7 +158,8 @@ public final class BrowserToolAdapter {
      * <p>重复只作为提示（{@code duplicated} / {@code duplicateGroups}），不裁掉任何元素。</p>
      */
     private Result snapshot() {
-        Snapshot snapshot = requireChannel().snapshot();
+        BrowserCommandChannel channel = requireChannel();
+        Snapshot snapshot = channel.snapshot();
         List<Snapshot.ElementState> all = snapshot.elements();
         Map<String, Integer> tally = new HashMap<>();
         for (Snapshot.ElementState state : all) {
@@ -167,6 +171,7 @@ public final class BrowserToolAdapter {
         Map<Snapshot.ElementState, String> contexts = new IdentityHashMap<>();
         collectContexts(snapshot.roots(), List.of(), contexts);
 
+        Map<String, Boolean> occlusion = occlusionByRef(host.observationProvider(), snapshot.pageRef());
         ArrayNode elements = MAPPER.createArrayNode();
         ArrayNode duplicateGroups = MAPPER.createArrayNode();
         Set<String> reported = new LinkedHashSet<>();
@@ -185,7 +190,12 @@ public final class BrowserToolAdapter {
                 }
             }
             if (elements.size() < MAX_SNAPSHOT_ELEMENTS) {
-                elements.add(elementNode(state, repeatedRef(state, sameNameCount), contexts.get(state)));
+                String ref = repeatedRef(state, sameNameCount);
+                Boolean occluded = occlusion.get(ref);
+                if (occluded == null) {
+                    occluded = occlusion.get(roleNameKey(state.role(), state.name(), nthOf(ref)));
+                }
+                elements.add(elementNode(state, ref, contexts.get(state), occluded));
             }
         }
 
@@ -199,7 +209,77 @@ public final class BrowserToolAdapter {
         payload.put("duplicated", duplicated);
         payload.set("duplicateGroups", duplicateGroups);
         payload.set("elements", elements);
+        appendTextSummary(payload, channel.ariaTextLines());
         return Result.ok(payload.toString());
+    }
+
+    /**
+     * 追加 aria 纯文本摘要：按 UTF-8 字节上限累加，超限即停并显式标记，绝不切出半个 UTF-8 字符。
+     * 摘要来自通道的 aria 原文，不进 Snapshot 树，因此不影响 digest / 结构指纹与元素截断边界。
+     */
+    private static void appendTextSummary(ObjectNode payload, List<String> lines) {
+        StringBuilder summary = new StringBuilder();
+        int bytes = 0;
+        boolean truncated = false;
+        for (String line : lines == null ? List.<String>of() : lines) {
+            int lineBytes = line.getBytes(StandardCharsets.UTF_8).length;
+            int separator = summary.length() == 0 ? 0 : 1;
+            if (bytes + separator + lineBytes > MAX_SNAPSHOT_TEXT_BYTES) {
+                truncated = true;
+                break;
+            }
+            if (summary.length() > 0) {
+                summary.append('\n');
+            }
+            summary.append(line);
+            bytes += separator + lineBytes;
+        }
+        payload.put("textSummary", summary.toString());
+        payload.put("textSummaryBytes", bytes);
+        payload.put("textSummaryTruncated", truncated);
+    }
+
+    /**
+     * 观测层遮挡判定 → 元素索引。按「定位符 canonical」与「role + name + nth」双重键索引：
+     * 后者兼容快照 nth=0 不带后缀、观测用 NLS key 生成 canonical 的情况。
+     * 观测失败时返回空表 —— occluded 是附加提示，不拖垮快照本身。
+     */
+    private static Map<String, Boolean> occlusionByRef(PageObservationProvider provider, String pageRef) {
+        if (provider == null) {
+            return Map.of();
+        }
+        try {
+            Map<String, Boolean> result = new HashMap<>();
+            for (ObservedElement element : provider.observe(pageRef).elements()) {
+                LocatorSpec locator = element.primaryLocator();
+                if (locator == null || element.occluded() == null) {
+                    continue;
+                }
+                result.put(locator.canonical(), element.occluded());
+                result.put(roleNameKey(locator.role(), locator.name(), locator.nth()), element.occluded());
+            }
+            return result;
+        } catch (RuntimeException e) {
+            return Map.of();
+        }
+    }
+
+    private static String roleNameKey(String role, String name, int nth) {
+        String r = role == null ? "" : role.trim().toLowerCase(Locale.ROOT);
+        String n = name == null ? "" : name.trim().toLowerCase(Locale.ROOT);
+        return r + '\u0000' + n + '\u0000' + nth;
+    }
+
+    private static int nthOf(String ref) {
+        int i = ref.lastIndexOf(";nth=");
+        if (i < 0) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(ref.substring(i + ";nth=".length()));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     /** 重复组统一给 ref 补显式 nth（含 nth=0），保证每个 ref 单独命中一个节点。 */
@@ -447,11 +527,16 @@ public final class BrowserToolAdapter {
         return new PageObservation(snapshot.pageRef(), snapshot.pageRef(), elements, "snapshot");
     }
 
-    private static ObjectNode elementNode(Snapshot.ElementState state, String ref, String context) {
+    private static ObjectNode elementNode(Snapshot.ElementState state, String ref, String context,
+                                          Boolean occluded) {
         ObjectNode node = MAPPER.createObjectNode();
         node.put("ref", ref);
         node.put("role", state.role());
         node.put("name", state.name());
+        // 未知就不输出字段：不能把「未提供判定」误报成「未遮挡」
+        if (occluded != null) {
+            node.put("occluded", occluded);
+        }
         node.put("text", truncate(state.text(), MAX_TEXT_CHARS));
         node.put("visible", state.visible());
         node.put("enabled", state.enabled());

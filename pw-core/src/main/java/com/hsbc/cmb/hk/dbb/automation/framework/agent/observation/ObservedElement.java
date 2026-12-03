@@ -24,12 +24,15 @@ import java.util.Map;
  * @param locatorCandidates  角色优先定位候选梯队（Role-First）
  * @param attributes         受限属性白名单（如 {@code data-testid}），不得含敏感值
  * @param nameKey            可访问名对应的 NLS key（多语言环境；可为 null）
+ * @param occluded           元素中心点是否被别的元素拦截指针事件（{@code null} = 提供方未判定；
+ *                           不得当作「未遮挡」）；与 {@code visible} 不同，CSS 可见元素仍可能被遮罩盖住
  */
 public record ObservedElement(String role, String name, String text,
                               boolean enabled, boolean visible,
                               List<LocatorSpec> locatorCandidates,
                               Map<String, String> attributes,
-                              String nameKey) {
+                              String nameKey,
+                              Boolean occluded) {
 
     public ObservedElement {
         locatorCandidates = locatorCandidates == null ? Collections.emptyList() : List.copyOf(locatorCandidates);
@@ -47,10 +50,17 @@ public record ObservedElement(String role, String name, String text,
         return Collections.unmodifiableMap(attributes);
     }
 
+    /** 兼容构造：不带 NLS key / 遮挡判定（{@code occluded=null} 表示未知）。 */
+    public ObservedElement(String role, String name, String text, boolean enabled, boolean visible,
+                          List<LocatorSpec> locatorCandidates, Map<String, String> attributes,
+                          String nameKey) {
+        this(role, name, text, enabled, visible, locatorCandidates, attributes, nameKey, null);
+    }
+
     /** 单语言环境（无 NLS）便捷构造：不带 key。 */
     public ObservedElement(String role, String name, String text, boolean enabled, boolean visible,
                           List<LocatorSpec> locatorCandidates, Map<String, String> attributes) {
-        this(role, name, text, enabled, visible, locatorCandidates, attributes, null);
+        this(role, name, text, enabled, visible, locatorCandidates, attributes, null, null);
     }
 
     /** 主定位符（role-first 梯队 0）。 */

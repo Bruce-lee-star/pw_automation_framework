@@ -24,6 +24,16 @@ public interface BrowserCommandChannel {
     Snapshot snapshot();
 
     /**
+     * 最近一次快照中的纯文本节点（aria snapshot 的 {@code - text: ...} 行），保持顺序并去重。
+     *
+     * <p>这些文本节点按设计不进 {@link Snapshot} 元素树（无 role / 无可定位 ref），
+     * 故不影响结构指纹与元素边界；仅供 MCP 等展示层做有界摘要。不支持的通道返回空列表即可。</p>
+     */
+    default List<String> ariaTextLines() {
+        return List.of();
+    }
+
+    /**
      * 验证前静默窗口（D3 稳定语义，I-03）：等待当前页面稳定（网络/导航收敛），供 Verify 阶段断言前调用。
      *
      * <p>默认 no-op（无浏览器能力或无需 settle 的通道，行为与现状一致）；Playwright 实现覆写为
