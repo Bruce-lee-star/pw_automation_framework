@@ -258,7 +258,9 @@ public class BrowserMcpContractTest {
         if (params != null) {
             request.set("params", params);
         }
-        JsonNode frame = McpProtocol.handle(request, new SkeletonToolAdapter(), browser);
+        JsonNode frame = McpProtocol.handle(request, new SkeletonToolAdapter(), browser,
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
+                GovernanceTestSupport.context());
         assertNotNull(frame);
         return frame;
     }

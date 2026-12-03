@@ -1444,6 +1444,31 @@ java -cp "$(($CLASSES -join ';'));$CP" `
   <p><code>run_plan</code> 的响应在 <code>allPassed</code> 之外给出失败明细：<code>failedSteps</code>（失败步的索引 / 动作 / 目标定位符 / 断言计数 / 后态指纹）与 <code>failures</code>（断言级 <code>message</code> / <code>expected</code> / <code>actual</code>，带所属步索引）。<code>failureCount</code> / <code>failedStepCount</code> 始终是全量精确计数；两个明细列表各最多 50 条，超出时 <code>detailsTruncated=true</code>。写入型参数（如 FILL 的 <code>value</code>）不回显，避免口令 / 账号进入响应。</p>
   <div class="warn"><b>安全边界</b>：目标只允许 <code>file://</code>、loopback 或 <code>pw.agent.testbed.allowedHosts</code> 显式列出的主机；动作白名单不含 eval / run-code / 任意 JS；重定向守卫默认 WARN，strict 模式可拦截逃逸。浏览器不可用时工具调用返回明确错误，不会静默成功。</div>
   <div class="tip"><b>用本机浏览器</b>：靶场复用框架启动配置——设置 <code>playwright.browser.channel=chrome</code>（或 <code>msedge</code>）即可使用本地安装的浏览器，无需下载 Playwright Chromium；也可用 <code>playwright.browser.chrome.executablePath</code> 指定路径。创建 <code>Playwright</code> 实例时已关闭驱动的隐式浏览器安装（<code>PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1</code>），离线环境不会联网卡住；浏览器安装统一由框架在启动阶段按需处理。</div>
+
+  <h3>15.11 Agent 治理 Harness（默认开启）</h3>
+  <p>所有 <code>tools/call</code> 在进入文本或浏览器适配器之前，都会先经过 <code>AgentGovernanceHarness</code>。治理是框架内的策略执行点，不引入 LLM、网络客户端、AgentScope 或其它运行时依赖；stdout 仍只有一个 JSON-RPC 帧，审计只写 stderr 或服务端配置的本地文件。</p>
+  <table>
+    <thead><tr><th style="width:34%">服务端配置</th><th style="width:18%">默认值</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>-Dpw.mcp.governance.principal</code> / <code>PW_MCP_GOVERNANCE_PRINCIPAL</code></td><td><code>unknown</code></td><td>调用主体；高风险动作在 <code>unknown</code> 下直接拒绝。</td></tr>
+      <tr><td><code>-Dpw.mcp.governance.browserWrite</code></td><td><code>ASK</code></td><td>浏览器写动作策略：<code>DENY</code> / <code>ASK</code> / <code>ALLOW</code>；仅 <code>ALLOW</code> 会跳过审批。</td></tr>
+      <tr><td><code>-Dpw.mcp.governance.session</code></td><td>自动生成</td><td>会话 ID，用于预算与审计关联。</td></tr>
+      <tr><td><code>-Dpw.mcp.governance.maxCalls</code></td><td><code>200</code></td><td>单会话工具调用次数上限。</td></tr>
+      <tr><td><code>-Dpw.mcp.governance.maxInputChars</code></td><td><code>1000000</code></td><td>单次调用输入字符预算，与 MCP 边界常量同源。</td></tr>
+      <tr><td><code>-Dpw.mcp.governance.maxExecutionMillis</code></td><td><code>120000</code></td><td>单次执行时长预算；超限写入审计。</td></tr>
+      <tr><td><code>-Dpw.mcp.governance.approvalTtlMillis</code></td><td><code>120000</code></td><td>一次性审批有效期。</td></tr>
+      <tr><td><code>-Dpw.mcp.governance.auditFile</code></td><td>(空)</td><td>JSONL 审计文件路径；未配置时审计写 stderr。</td></tr>
+    </tbody>
+  </table>
+  <p>决策语义：<code>ALLOW</code> 才执行；<code>DENY</code> / <code>ASK</code> 都返回 <code>isError=true</code> 的结构化结果且不执行。<code>ASK</code> 结果含 <code>approvalRequired=true</code>、<code>approvalId</code> 与 <code>expiresAtMillis</code>。批准必须由 IDE 安全确认或运维在桥外完成，不能由同一助手自行放行；随后用同一工具、同一业务参数重发，并在 JSON-RPC <code>params.approval.id</code> 带上审批 ID：</p>
+  <pre><code>{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{
+  "name":"perform_action",
+  "arguments":{"action":"CLICK","target":"role=button;name=Submit"},
+  "approval":{"id":"e6a2..."}
+}}</code></pre>
+  <p>审批授权按工具名与请求指纹绑定、一次性、短时有效；<code>params.approval</code> 属于传输层字段，不进入业务 <code>arguments</code>，也不参与请求指纹。审计记录 session、principal、工具、风险、决策、脱敏后的失败原因、请求/结果摘要与耗时；敏感键整值替换为 <code>&lt;redacted&gt;</code>。审计写入失败时治理 fail-closed，不会伪装成功。</p>
+  <div class="warn"><b>未注入治理器时全部拒绝</b>：<code>McpProtocol.handle(...)</code> / <code>McpStdioServer.run(...)</code> 的旧重载保留兼容，但默认使用 deny-all。生产入口 <code>main</code> 显式装配策略、审批存储与审计 sink；测试必须显式注入允许的治理器，避免「测试通过、生产静默放行」。</div>
+  <div class="note"><b>与 Browser.bind / 页面 WebMCP 的边界</b>：治理 Harness 管的是本桥暴露的 MCP 工具；Playwright <code>Browser.bind()</code> 是外部 attach 端点，页面 <code>navigator.modelContext</code> 是页面注册工具，二者都不在本 Harness 的授权范围内。页面 WebMCP 若要接入，必须以固定工具包装并复用同一治理边界，不能自动注册进 <code>tools/list</code>。</div>
 </section>
 
 <footer>

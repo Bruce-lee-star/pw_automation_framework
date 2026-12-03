@@ -46,20 +46,20 @@ import java.util.Set;
 public final class BrowserToolAdapter {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final int MAX_URL_CHARS = 8192;
-    private static final int MAX_TARGET_CHARS = 2000;
-    private static final int MAX_INPUT_CHARS = 1_000_000;
-    private static final int MAX_TEXT_CHARS = 200;
-    private static final int MAX_SNAPSHOT_ELEMENTS = 200;
+    private static final int MAX_URL_CHARS = McpBoundaries.MAX_URL_CHARS;
+    private static final int MAX_TARGET_CHARS = McpBoundaries.MAX_TARGET_CHARS;
+    private static final int MAX_INPUT_CHARS = McpBoundaries.MAX_INPUT_CHARS;
+    private static final int MAX_TEXT_CHARS = McpBoundaries.MAX_TEXT_CHARS;
+    private static final int MAX_SNAPSHOT_ELEMENTS = McpBoundaries.MAX_SNAPSHOT_ELEMENTS;
     /** snapshot 里最多报告多少组重复 role+name（{@code duplicated} 计数仍是全量）。 */
-    private static final int MAX_DUPLICATE_GROUPS = 20;
+    private static final int MAX_DUPLICATE_GROUPS = McpBoundaries.MAX_DUPLICATE_GROUPS;
     /** 每个元素的祖先上下文上限（层数 / 字符数），避免快照响应膨胀。 */
-    private static final int MAX_CONTEXT_DEPTH = 4;
-    private static final int MAX_CONTEXT_CHARS = 200;
+    private static final int MAX_CONTEXT_DEPTH = McpBoundaries.MAX_CONTEXT_DEPTH;
+    private static final int MAX_CONTEXT_CHARS = McpBoundaries.MAX_CONTEXT_CHARS;
     /** 纯文本摘要的 UTF-8 字节上限（不进 Snapshot 树、不改结构指纹）。 */
-    private static final int MAX_SNAPSHOT_TEXT_BYTES = 2048;
+    private static final int MAX_SNAPSHOT_TEXT_BYTES = McpBoundaries.MAX_SNAPSHOT_TEXT_BYTES;
     /** run_plan 明细上限：失败步与断言失败各自最多输出这么多条，计数仍按全量。 */
-    private static final int MAX_PLAN_DETAILS = 50;
+    private static final int MAX_PLAN_DETAILS = McpBoundaries.MAX_PLAN_DETAILS;
 
     private final BrowserToolHost host;
     private BrowserCommandChannel channel;

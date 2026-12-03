@@ -40,7 +40,7 @@ import java.nio.file.Path;
 public final class SkeletonToolAdapter {
 
     /** 单个字符串参数上限，防 IDE client 用超大文本拖垮进程。 */
-    public static final int MAX_INPUT_CHARS = 1_000_000;
+    public static final int MAX_INPUT_CHARS = McpBoundaries.MAX_INPUT_CHARS;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 

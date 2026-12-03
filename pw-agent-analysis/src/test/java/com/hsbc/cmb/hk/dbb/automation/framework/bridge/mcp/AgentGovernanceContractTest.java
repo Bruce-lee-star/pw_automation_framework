@@ -1,0 +1,232 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChannel;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepVerificationResult;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalGrant;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceBudget;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceDecision;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSink;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultAgentGovernanceHarness;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultGovernancePolicy;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceContext;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.InMemoryApprovalStore;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.JsonlAuditSink;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
+import org.junit.Test;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+/** 企业级治理边界契约测试：决策、审批、预算、审计均不依赖真实浏览器。 */
+public class AgentGovernanceContractTest {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @Test
+    public void unconfiguredGovernanceDeniesToolCall() throws Exception {
+        JsonNode frame = call(analyzeRequest(), new SkeletonToolAdapter(),
+                AgentGovernanceHarness.denyAll(), GovernanceContext.unknown());
+
+        assertTrue(frame.at("/result/isError").asBoolean());
+        JsonNode payload = payload(frame);
+        assertEquals("DENY", payload.path("decision").asText());
+        assertTrue(payload.path("reason").asText().contains("fail-closed"));
+    }
+
+    @Test
+    public void allowAllPolicyExecutesTextTool() throws Exception {
+        JsonNode frame = call(analyzeRequest(), new SkeletonToolAdapter(),
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
+                GovernanceTestSupport.context());
+
+        assertFalse(frame.at("/result/isError").asBoolean());
+    }
+
+    @Test
+    public void askDecisionDoesNotExecuteBrowserWrite() throws Exception {
+        BrowserToolAdapter browser = new BrowserToolAdapter(new NoopHost());
+        JsonNode frame = call(browserCall("perform_action", MAPPER.createObjectNode()
+                        .put("action", "CLICK").put("target", "role=button;name=Submit")),
+                new SkeletonToolAdapter(), browser,
+                GovernanceTestSupport.ask(GovernanceTestSupport.auditSink()),
+                GovernanceTestSupport.context());
+
+        assertTrue(frame.at("/result/isError").asBoolean());
+        JsonNode payload = payload(frame);
+        assertEquals("ASK", payload.path("decision").asText());
+        assertTrue(payload.path("approvalRequired").asBoolean());
+        assertTrue(payload.path("approvalId").asText().length() > 0);
+    }
+
+    @Test
+    public void approvalGrantIsBoundToRequestAndConsumedOnce() {
+        McpGovernanceConfig config = config(McpGovernanceConfig.BrowserWritePolicy.ASK);
+        InMemoryApprovalStore store = new InMemoryApprovalStore();
+        DefaultGovernancePolicy policy = new DefaultGovernancePolicy(config, store);
+        ToolCallRequest first = writeRequest("first");
+        ToolCallRequest second = writeRequest("second");
+
+        GovernanceDecision asked = policy.decide(first, System.currentTimeMillis());
+        assertTrue(asked.requiresApproval());
+        long now = System.currentTimeMillis() + 1L;
+        assertFalse("授权不得用于不同请求", store.consume(asked.approvalId(), second, now));
+        assertTrue(store.consume(asked.approvalId(), first, now));
+        assertFalse("一次性授权不得重放", store.consume(asked.approvalId(), first, now + 1L));
+    }
+
+    @Test
+    public void expiredApprovalGrantIsRejected() {
+        InMemoryApprovalStore store = new InMemoryApprovalStore();
+        ToolCallRequest request = writeRequest("expired");
+        long now = System.currentTimeMillis();
+        store.put(new ApprovalGrant("expired-id", request.tool(), request.fingerprint(), now - 1L, 1));
+
+        assertFalse(store.consume("expired-id", request, now));
+    }
+
+    @Test
+    public void callBudgetExhaustionDenies() {
+        AgentGovernanceHarness harness = GovernanceTestSupport.withBudget(
+                GovernanceTestSupport.auditSink(), new GovernanceBudget(1, 1_000_000, 60_000L));
+        ToolCallRequest request = new ToolCallRequest("verify_plan", "local-cli", ToolRisk.LOW,
+                "test-session", "test-user", Map.of(), Map.of());
+
+        assertTrue(harness.decide(request).permitsExecution());
+        assertFalse(harness.decide(request).permitsExecution());
+    }
+
+    @Test
+    public void auditRedactsSecrets() throws Exception {
+        Path file = Files.createTempFile("pw-governance-audit-", ".jsonl");
+        try {
+            JsonlAuditSink sink = new JsonlAuditSink(file);
+            sink.write(new ToolCallAuditEvent("evt", System.currentTimeMillis(),
+                    "test-session", "test-user", "check", "local-cli", ToolRisk.MEDIUM,
+                    com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction.DENY,
+                    "denied", null, false, "api_key=abc123", 0, 0, 0L, "fp", "rf",
+                    Map.of("token", "secret-value")));
+
+            String content = Files.readString(file);
+            assertFalse(content.contains("abc123"));
+            assertFalse(content.contains("secret-value"));
+            assertTrue(content.contains("<redacted>"));
+        } finally {
+            Files.deleteIfExists(file);
+        }
+    }
+
+    @Test
+    public void auditWriteFailureFailsClosed() {
+        McpGovernanceConfig config = config(McpGovernanceConfig.BrowserWritePolicy.ALLOW);
+        InMemoryApprovalStore approvals = new InMemoryApprovalStore();
+        AgentGovernanceHarness harness = new DefaultAgentGovernanceHarness(config,
+                new DefaultGovernancePolicy(config, approvals), approvals, new AuditSink() {
+                    @Override
+                    public void write(ToolCallAuditEvent event) throws IOException {
+                        throw new IOException("disk full");
+                    }
+                });
+        ToolCallAuditEvent event = new ToolCallAuditEvent("evt", System.currentTimeMillis(),
+                "test-session", "test-user", "verify_plan", "local-cli", ToolRisk.LOW,
+                com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction.ALLOW,
+                "allowed", null, true, "", 0, 0, 0L, "fp", "rf", Map.of());
+
+        try {
+            harness.audit(event);
+            fail("audit failure must fail closed");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains("fail-closed"));
+        }
+    }
+
+    private static McpGovernanceConfig config(McpGovernanceConfig.BrowserWritePolicy policy) {
+        return new McpGovernanceConfig("test-session", "test-user",
+                GovernanceBudget.unlimited(), policy, 120_000, null);
+    }
+
+    private static ToolCallRequest writeRequest(String suffix) {
+        return new ToolCallRequest("perform_action", "browser-host", ToolRisk.HIGH,
+                "test-session", "test-user", Map.of("suffix", suffix),
+                Map.of("target", "digest-" + suffix));
+    }
+
+    private static JsonNode analyzeRequest() {
+        return browserCall("analyze_requirement", MAPPER.createObjectNode()
+                .put("requirementText", "登录成功后展示欢迎文案"));
+    }
+
+    private static JsonNode browserCall(String name, JsonNode arguments) {
+        ObjectNode params = MAPPER.createObjectNode();
+        params.put("name", name);
+        params.set("arguments", arguments);
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("jsonrpc", "2.0");
+        request.put("id", 1);
+        request.put("method", "tools/call");
+        request.set("params", params);
+        return request;
+    }
+
+    private static JsonNode call(JsonNode request, SkeletonToolAdapter adapter,
+                                 AgentGovernanceHarness governance, GovernanceContext context) {
+        return call(request, adapter, BrowserToolAdapter.unavailable(), governance, context);
+    }
+
+    private static JsonNode call(JsonNode request, SkeletonToolAdapter adapter,
+                                 BrowserToolAdapter browser,
+                                 AgentGovernanceHarness governance, GovernanceContext context) {
+        JsonNode frame = McpProtocol.handle(request, adapter, browser, governance, context);
+        assertNotNull(frame);
+        return frame;
+    }
+
+    private static JsonNode payload(JsonNode frame) throws Exception {
+        JsonNode text = frame.at("/result/content/0/text");
+        assertTrue(text.isTextual());
+        return MAPPER.readTree(text.asText());
+    }
+
+    /** 不实现任何执行能力；若治理层漏拦截，测试会立即失败。 */
+    private static final class NoopHost implements BrowserToolHost {
+        @Override
+        public BrowserCommandChannel open(String url) {
+            throw new AssertionError("governance must reject before browser open");
+        }
+
+        @Override
+        public void close(BrowserCommandChannel channel) {
+        }
+
+        @Override
+        public PageObservationProvider observationProvider() {
+            throw new AssertionError("governance must reject before observation");
+        }
+
+        @Override
+        public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
+            throw new AssertionError("governance must reject before runPlan");
+        }
+
+        @Override
+        public void closeAll() {
+        }
+    }
+}

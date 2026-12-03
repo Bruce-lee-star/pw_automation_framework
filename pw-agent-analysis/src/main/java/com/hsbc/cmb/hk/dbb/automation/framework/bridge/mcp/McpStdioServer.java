@@ -4,6 +4,16 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalStore;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSink;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultAgentGovernanceHarness;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultGovernancePolicy;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceContext;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.InMemoryApprovalStore;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.JsonlAuditSink;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.StderrAuditSink;
 
 import java.io.BufferedReader;
 import java.io.FileDescriptor;
@@ -53,10 +63,24 @@ public final class McpStdioServer {
         System.setOut(diagnostics);
         System.setErr(diagnostics);
         BrowserToolAdapter browser = loadBrowserTools(diagnostics);
+        McpGovernanceConfig governanceConfig = McpGovernanceConfig.fromEnvironment();
+        ApprovalStore approvals = new InMemoryApprovalStore();
+        AuditSink auditSink = governanceConfig.auditFile() == null
+                ? new StderrAuditSink(diagnostics)
+                : new JsonlAuditSink(governanceConfig.auditFile());
+        DefaultAgentGovernanceHarness governance = new DefaultAgentGovernanceHarness(
+                governanceConfig, new DefaultGovernancePolicy(governanceConfig, approvals),
+                approvals, auditSink);
+        GovernanceContext context = new GovernanceContext(
+                governanceConfig.sessionId(), governanceConfig.principal());
+        diagnostics.println("[mcp] governance enabled: principal=" + governanceConfig.principal()
+                + ", browserWrite=" + governanceConfig.browserWritePolicy());
         try {
-            run(System.in, protocolOut, diagnostics, new SkeletonToolAdapter(), browser);
+            run(System.in, protocolOut, diagnostics, new SkeletonToolAdapter(), browser,
+                    governance, context);
         } finally {
             browser.closeAll();
+            governance.close();
         }
     }
 
@@ -84,20 +108,29 @@ public final class McpStdioServer {
         }
     }
 
-    /** 可测入口：内存流对跑，不触碰全局 System.out / System.in（浏览器工具不可用）。 */
+    /** 可测入口：未注入治理器时 fail-closed；返回已处理帧数。 */
     public static int run(InputStream in, PrintStream out, PrintStream err) throws IOException {
         return run(in, out, err, new SkeletonToolAdapter(), BrowserToolAdapter.unavailable());
     }
 
-    /** 可注入文本适配层（测试用，浏览器工具不可用）。返回已处理帧数，便于断言「notification 不回帧」。 */
+    /** 可注入文本适配层（测试用，治理 fail-closed）。返回已处理帧数。 */
     public static int run(InputStream in, PrintStream out, PrintStream err,
                           SkeletonToolAdapter adapter) throws IOException {
         return run(in, out, err, adapter, BrowserToolAdapter.unavailable());
     }
 
-    /** 可注入文本适配层与浏览器工具适配层（集成测试 / 生产装配）。 */
+    /** 可注入文本 / 浏览器适配层（治理 fail-closed）。 */
     public static int run(InputStream in, PrintStream out, PrintStream err,
                           SkeletonToolAdapter adapter, BrowserToolAdapter browserAdapter)
+            throws IOException {
+        return run(in, out, err, adapter, browserAdapter,
+                AgentGovernanceHarness.denyAll(), GovernanceContext.unknown());
+    }
+
+    /** 完整装配：可注入治理器与服务端上下文（生产入口 / 集成测试）。 */
+    public static int run(InputStream in, PrintStream out, PrintStream err,
+                          SkeletonToolAdapter adapter, BrowserToolAdapter browserAdapter,
+                          AgentGovernanceHarness governance, GovernanceContext context)
             throws IOException {
         BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
         int handled = 0;
@@ -113,7 +146,7 @@ public final class McpStdioServer {
                 if (request == null || !request.isObject()) {
                     frame = McpProtocol.parseError("request must be a JSON object");
                 } else {
-                    frame = McpProtocol.handle(request, adapter, browserAdapter);
+                    frame = McpProtocol.handle(request, adapter, browserAdapter, governance, context);
                 }
             } catch (JsonProcessingException e) {
                 frame = McpProtocol.parseError("invalid JSON request");

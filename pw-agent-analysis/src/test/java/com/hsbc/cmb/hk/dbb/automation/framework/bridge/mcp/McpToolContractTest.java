@@ -259,10 +259,15 @@ public class McpToolContractTest {
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         ByteArrayOutputStream err = new ByteArrayOutputStream();
+        PrintStream diagnostics = new PrintStream(err, true, StandardCharsets.UTF_8);
         McpStdioServer.run(
                 new ByteArrayInputStream((request + "\n").getBytes(StandardCharsets.UTF_8)),
                 new PrintStream(out, true, StandardCharsets.UTF_8),
-                new PrintStream(err, true, StandardCharsets.UTF_8));
+                diagnostics,
+                new SkeletonToolAdapter(),
+                BrowserToolAdapter.unavailable(),
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
+                GovernanceTestSupport.context());
         List<JsonNode> frames = new ArrayList<>();
         for (String line : out.toString(StandardCharsets.UTF_8).split("\n")) {
             if (!line.isBlank()) {

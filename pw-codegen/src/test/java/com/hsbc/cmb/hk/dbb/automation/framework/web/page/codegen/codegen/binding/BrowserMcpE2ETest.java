@@ -4,9 +4,17 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceBudget;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.BrowserToolAdapter;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.SkeletonToolAdapter;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultAgentGovernanceHarness;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultGovernancePolicy;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceContext;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.InMemoryApprovalStore;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.StderrAuditSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.agent.PlaywrightBrowserToolHost;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap.PlaywrightInitializer;
 import com.microsoft.playwright.Browser;
@@ -91,7 +99,8 @@ public class BrowserMcpE2ETest {
              PrintStream diagnostics = new PrintStream(err, true, StandardCharsets.UTF_8)) {
             McpStdioServer.run(
                     new ByteArrayInputStream(frames(fileUrl).getBytes(StandardCharsets.UTF_8)),
-                    protocol, diagnostics, new SkeletonToolAdapter(), new BrowserToolAdapter(host));
+                    protocol, diagnostics, new SkeletonToolAdapter(), new BrowserToolAdapter(host),
+                    allowAllGovernance(diagnostics), e2eContext());
         }
 
         List<JsonNode> responses = framesOf(out.toString(StandardCharsets.UTF_8));
@@ -180,7 +189,8 @@ public class BrowserMcpE2ETest {
              PrintStream diagnostics = new PrintStream(err, true, StandardCharsets.UTF_8)) {
             McpStdioServer.run(
                     new ByteArrayInputStream((String.join("\n", frames) + "\n").getBytes(StandardCharsets.UTF_8)),
-                    protocol, diagnostics, new SkeletonToolAdapter(), new BrowserToolAdapter(host));
+                    protocol, diagnostics, new SkeletonToolAdapter(), new BrowserToolAdapter(host),
+                    allowAllGovernance(diagnostics), e2eContext());
         }
         List<JsonNode> responses = framesOf(out.toString(StandardCharsets.UTF_8));
         assertEquals(err.toString(StandardCharsets.UTF_8), 8, responses.size());
@@ -232,6 +242,66 @@ public class BrowserMcpE2ETest {
             }
         }
         return count;
+    }
+
+    /** 高风险动作默认必须审批；未批准不执行，携带一次性审批 ID 后才允许执行。 */
+    @Test
+    public void highRiskActionRequiresOneTimeApproval() throws Exception {
+        Files.writeString(fixture, """
+                <!doctype html>
+                <html lang="en"><body>
+                <button onclick="submit()">Submit</button>
+                <div id="status" role="status" aria-label="Pending">Pending</div>
+                <script>
+                  function submit() {
+                    const status = document.getElementById('status');
+                    status.textContent = 'Submitted';
+                    status.setAttribute('aria-label', 'Submitted');
+                  }
+                </script>
+                </body></html>
+                """, StandardCharsets.UTF_8);
+        String fileUrl = fixture.toUri().toString();
+        BrowserToolAdapter browser = new BrowserToolAdapter(host);
+        ByteArrayOutputStream diagnosticsBuffer = new ByteArrayOutputStream();
+        PrintStream diagnostics = new PrintStream(diagnosticsBuffer, true, StandardCharsets.UTF_8);
+        AgentGovernanceHarness governance = askGovernance(diagnostics);
+        GovernanceContext context = e2eContext();
+
+        ByteArrayOutputStream firstOut = new ByteArrayOutputStream();
+        try (PrintStream protocol = new PrintStream(firstOut, true, StandardCharsets.UTF_8)) {
+            McpStdioServer.run(
+                    new ByteArrayInputStream(String.join("\n", List.of(
+                            request(1, "initialize", null),
+                            call(2, "open_page", MAPPER.createObjectNode().put("url", fileUrl)),
+                            call(3, "perform_action", MAPPER.createObjectNode()
+                                    .put("action", "CLICK").put("target", "role=button;name=Submit")),
+                            call(4, "snapshot", MAPPER.createObjectNode()))).getBytes(StandardCharsets.UTF_8)),
+                            protocol, diagnostics, new SkeletonToolAdapter(), browser,
+                            governance, context);
+        }
+        List<JsonNode> first = framesOf(firstOut.toString(StandardCharsets.UTF_8));
+        assertTrue("未批准必须返回 isError", first.get(2).path("result").path("isError").asBoolean());
+        JsonNode denied = rawPayload(first.get(2));
+        assertEquals("ASK", denied.path("decision").asText());
+        assertTrue(denied.path("approvalRequired").asBoolean());
+        String approvalId = denied.path("approvalId").asText();
+        assertFalse("未批准不得改变页面状态", containsText(payload(first.get(3)), "Submitted"));
+
+        ByteArrayOutputStream secondOut = new ByteArrayOutputStream();
+        try (PrintStream protocol = new PrintStream(secondOut, true, StandardCharsets.UTF_8)) {
+            McpStdioServer.run(
+                    new ByteArrayInputStream(String.join("\n", List.of(
+                            callWithApproval(5, "perform_action", MAPPER.createObjectNode()
+                                    .put("action", "CLICK").put("target", "role=button;name=Submit"), approvalId),
+                            call(6, "snapshot", MAPPER.createObjectNode()),
+                            call(7, "close_page", MAPPER.createObjectNode()))).getBytes(StandardCharsets.UTF_8)),
+                            protocol, diagnostics, new SkeletonToolAdapter(), browser,
+                            governance, context);
+        }
+        List<JsonNode> second = framesOf(secondOut.toString(StandardCharsets.UTF_8));
+        assertTrue("携带一次性审批 ID 后必须执行成功", payload(second.get(0)).path("success").asBoolean());
+        assertTrue("审批后页面状态必须改变", containsText(payload(second.get(1)), "Submitted"));
     }
 
     private String frames(String fileUrl) throws Exception {
@@ -297,7 +367,20 @@ public class BrowserMcpE2ETest {
         assertFalse("JSON-RPC 不得返回 error: " + frame, frame.has("error"));
         JsonNode result = frame.path("result");
         assertFalse("tool result 不得 isError: " + frame, result.path("isError").asBoolean());
-        return MAPPER.readTree(result.at("/content/0/text").asText());
+        return rawPayload(frame);
+    }
+
+    private static JsonNode rawPayload(JsonNode frame) throws Exception {
+        return MAPPER.readTree(frame.at("/result/content/0/text").asText());
+    }
+
+    private static String callWithApproval(int id, String name, ObjectNode args,
+                                           String approvalId) throws Exception {
+        ObjectNode params = MAPPER.createObjectNode();
+        params.put("name", name);
+        params.set("arguments", args);
+        params.putObject("approval").put("id", approvalId);
+        return request(id, "tools/call", params);
     }
 
     private static JsonNode element(JsonNode snapshot, String role, String name) {
@@ -361,5 +444,30 @@ public class BrowserMcpE2ETest {
                 playwright.close();
             }
         }
+    }
+
+    /** E2E 显式注入允许写动作的治理器；生产默认仍为 ASK。 */
+    private static AgentGovernanceHarness allowAllGovernance(PrintStream diagnostics) {
+        McpGovernanceConfig config = new McpGovernanceConfig(
+                "e2e-session", "e2e-user", GovernanceBudget.unlimited(),
+                McpGovernanceConfig.BrowserWritePolicy.ALLOW, 120_000, null);
+        InMemoryApprovalStore approvals = new InMemoryApprovalStore();
+        return new DefaultAgentGovernanceHarness(config,
+                new DefaultGovernancePolicy(config, approvals), approvals,
+                new StderrAuditSink(diagnostics));
+    }
+
+    private static AgentGovernanceHarness askGovernance(PrintStream diagnostics) {
+        McpGovernanceConfig config = new McpGovernanceConfig(
+                "e2e-session", "e2e-user", GovernanceBudget.unlimited(),
+                McpGovernanceConfig.BrowserWritePolicy.ASK, 120_000, null);
+        InMemoryApprovalStore approvals = new InMemoryApprovalStore();
+        return new DefaultAgentGovernanceHarness(config,
+                new DefaultGovernancePolicy(config, approvals), approvals,
+                new StderrAuditSink(diagnostics));
+    }
+
+    private static GovernanceContext e2eContext() {
+        return new GovernanceContext("e2e-session", "e2e-user");
     }
 }

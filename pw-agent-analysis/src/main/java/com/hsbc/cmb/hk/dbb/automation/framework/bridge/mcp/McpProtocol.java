@@ -5,11 +5,25 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceDecision;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.intent.cli.SkeletonCli;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditRedactor;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceContext;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.ToolRiskCatalog;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * 最小 MCP / JSON-RPC 2.0 编解码（<b>手写、零 MCP SDK</b>）。
@@ -45,14 +59,23 @@ public final class McpProtocol {
     private McpProtocol() {
     }
 
-    /** 处理一条请求（浏览器工具不可用）；返回 {@code null} 表示 notification，不应回帧。 */
+    /** 处理一条请求（浏览器工具不可用、治理 fail-closed）；返回 {@code null} 表示 notification。 */
     public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter) {
         return handle(request, adapter, BrowserToolAdapter.unavailable());
     }
 
-    /** 处理一条请求（可注入浏览器工具适配器）；返回 {@code null} 表示 notification，不应回帧。 */
+    /** 处理一条请求（未注入治理器时 fail-closed）；返回 {@code null} 表示 notification。 */
     public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter,
                                   BrowserToolAdapter browserAdapter) {
+        return handle(request, adapter, browserAdapter,
+                AgentGovernanceHarness.denyAll(), GovernanceContext.unknown());
+    }
+
+    /** 处理一条请求（可注入治理器与服务端上下文）；返回 {@code null} 表示 notification。 */
+    public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter,
+                                  BrowserToolAdapter browserAdapter,
+                                  AgentGovernanceHarness governance,
+                                  GovernanceContext context) {
         if (request == null || !request.isObject()) {
             return parseError("request must be a JSON object");
         }
@@ -66,6 +89,10 @@ public final class McpProtocol {
         }
         BrowserToolAdapter browser = browserAdapter == null
                 ? BrowserToolAdapter.unavailable() : browserAdapter;
+        AgentGovernanceHarness effectiveGovernance = governance == null
+                ? AgentGovernanceHarness.denyAll() : governance;
+        GovernanceContext effectiveContext = context == null
+                ? GovernanceContext.unknown() : context;
         boolean browserAvailable = browser.isAvailable();
         try {
             return switch (method) {
@@ -74,7 +101,8 @@ public final class McpProtocol {
                 case "tools/list" -> response(id, toolsListResult(browserAvailable));
                 case "resources/list" -> response(id, emptyListResult("resources"));
                 case "prompts/list" -> response(id, emptyListResult("prompts"));
-                case "tools/call" -> callTool(request.get("params"), id, adapter, browser);
+                case "tools/call" -> callTool(request.get("params"), id, adapter, browser,
+                        effectiveGovernance, effectiveContext);
                 default -> error(id, METHOD_NOT_FOUND, "unknown method: " + method);
             };
         } catch (IllegalArgumentException e) {
@@ -142,7 +170,8 @@ public final class McpProtocol {
     }
 
     private static JsonNode callTool(JsonNode params, JsonNode id, SkeletonToolAdapter adapter,
-                                     BrowserToolAdapter browser) throws IOException {
+                                     BrowserToolAdapter browser, AgentGovernanceHarness governance,
+                                     GovernanceContext context) throws IOException {
         if (params == null || !params.isObject()) {
             return error(id, INVALID_PARAMS, "params must be an object");
         }
@@ -177,55 +206,149 @@ public final class McpProtocol {
                     "browser tool is not enabled: start the server with "
                             + "-Dpw.mcp.browser=<BrowserToolHost implementation class>");
         }
-        if (McpToolCatalog.isBrowserTool(name)) {
-            return browserResult(id, browser.call(name, arguments));
+
+        ToolCallRequest request = governanceRequest(name, arguments, params, context);
+        long started = System.nanoTime();
+        GovernanceDecision decision = governance.decide(request);
+        if (!decision.permitsExecution()) {
+            String denied = governanceResult(name, decision);
+            audit(governance, request, decision, denied, false, decision.reason(), started);
+            return simpleToolResult(id, denied);
         }
-        SkeletonToolAdapter.Outcome outcome;
-        switch (name) {
-            case McpToolCatalog.PROMPT -> outcome = adapter.prompt(text(arguments.get("skeletonJson")));
-            case McpToolCatalog.CHECK -> outcome = adapter.check(
-                    text(arguments.get("skeletonJson")), text(arguments.get("suggestionText")));
-            case McpToolCatalog.ANALYZE_REQUIREMENT -> outcome = adapter.analyzeRequirement(
-                    text(arguments.get("requirementText")));
-            case McpToolCatalog.PLAN_REQUIREMENT -> outcome = adapter.planRequirement(
-                    text(arguments.get("requirementText")));
-            case McpToolCatalog.VERIFY_PLAN -> outcome = adapter.verifyPlan(text(arguments.get("planJson")));
-            default -> {
-                return error(id, METHOD_NOT_FOUND, "tool is exposed but not wired: " + name);
+
+        String resultText;
+        boolean isError;
+        String failureReason;
+        if (McpToolCatalog.isBrowserTool(name)) {
+            BrowserToolAdapter.Result outcome = browser.call(name, arguments);
+            if (outcome.argumentError() != null) {
+                audit(governance, request, decision, outcome.argumentError(), false,
+                        outcome.argumentError(), started);
+                return error(id, INVALID_PARAMS, outcome.argumentError());
+            }
+            resultText = outcome.text();
+            isError = outcome.isError();
+            failureReason = isError ? firstLine(resultText) : "";
+        } else {
+            SkeletonToolAdapter.Outcome outcome;
+            switch (name) {
+                case McpToolCatalog.PROMPT -> outcome = adapter.prompt(text(arguments.get("skeletonJson")));
+                case McpToolCatalog.CHECK -> outcome = adapter.check(
+                        text(arguments.get("skeletonJson")), text(arguments.get("suggestionText")));
+                case McpToolCatalog.ANALYZE_REQUIREMENT -> outcome = adapter.analyzeRequirement(
+                        text(arguments.get("requirementText")));
+                case McpToolCatalog.PLAN_REQUIREMENT -> outcome = adapter.planRequirement(
+                        text(arguments.get("requirementText")));
+                case McpToolCatalog.VERIFY_PLAN -> outcome = adapter.verifyPlan(text(arguments.get("planJson")));
+                default -> {
+                    String message = "tool is exposed but not wired: " + name;
+                    audit(governance, request, decision, message, false, message, started);
+                    return error(id, METHOD_NOT_FOUND, message);
+                }
+            }
+            if (outcome.cliExit() == SkeletonCli.EXIT_INPUT_ERROR) {
+                String message = "CLI rejected input: " + firstLine(outcome.diagnostics());
+                audit(governance, request, decision, message, false, message, started);
+                return error(id, INVALID_PARAMS, message);
+            }
+            resultText = outcome.text();
+            isError = outcome.cliExit() != SkeletonCli.EXIT_OK;
+            failureReason = isError ? firstLine(outcome.diagnostics()) : "";
+        }
+        audit(governance, request, decision, resultText, !isError, failureReason, started);
+        return simpleToolResult(id, resultText, isError);
+    }
+
+    private static ToolCallRequest governanceRequest(String tool, JsonNode arguments,
+                                                      JsonNode params, GovernanceContext context) {
+        Map<String, String> attributes = new LinkedHashMap<>();
+        attributes.put("argumentBytes", Integer.toString(arguments.toString().getBytes(StandardCharsets.UTF_8).length));
+        attributes.put("toolSource", ToolRiskCatalog.sourceOf(tool));
+        JsonNode approval = params == null ? null : params.get("approval");
+        if (approval != null && approval.isObject()) {
+            String approvalId = text(approval.get("id"));
+            if (approvalId != null && !approvalId.isBlank()) {
+                attributes.put("_approvalId", approvalId.trim());
             }
         }
-        return toolResult(id, outcome);
+        Map<String, String> digests = new LinkedHashMap<>();
+        arguments.fieldNames().forEachRemaining(field ->
+                digests.put(field, sha256(AuditRedactor.text(nodeText(arguments.get(field))))));
+        return new ToolCallRequest(tool, ToolRiskCatalog.sourceOf(tool), ToolRiskCatalog.riskOf(tool),
+                context.sessionId(), context.principal(), attributes, digests);
     }
 
-    private static JsonNode toolResult(JsonNode id, SkeletonToolAdapter.Outcome outcome) {
-        if (outcome.cliExit() == SkeletonCli.EXIT_INPUT_ERROR) {
-            return error(id, INVALID_PARAMS,
-                    "CLI rejected input: " + firstLine(outcome.diagnostics()));
+    private static String governanceResult(String tool, GovernanceDecision decision) {
+        ObjectNode node = MAPPER.createObjectNode();
+        node.put("tool", tool);
+        node.put("decision", decision.action().name());
+        node.put("reason", decision.reason());
+        node.put("approved", false);
+        if (decision.requiresApproval()) {
+            node.put("approvalRequired", true);
+            node.put("approvalId", decision.approvalId());
+            node.put("expiresAtMillis", decision.expiresAtMillis());
+            node.put("approvalTransport", "tools/call.params.approval.id");
         }
+        return node.toString();
+    }
+
+    private static void audit(AgentGovernanceHarness governance, ToolCallRequest request,
+                              GovernanceDecision decision, String resultText, boolean succeeded,
+                              String failureReason, long started) {
+        String text = resultText == null ? "" : resultText;
+        int argumentBytes = Integer.parseInt(request.attribute("argumentBytes"));
+        governance.audit(new ToolCallAuditEvent(
+                UUID.randomUUID().toString(),
+                System.currentTimeMillis(),
+                request.sessionId(),
+                request.principal(),
+                request.tool(),
+                request.source(),
+                request.risk(),
+                decision.action(),
+                decision.reason(),
+                decision.approvalId(),
+                succeeded,
+                failureReason,
+                argumentBytes,
+                text.getBytes(StandardCharsets.UTF_8).length,
+                (System.nanoTime() - started) / 1_000_000L,
+                request.fingerprint(),
+                sha256(text),
+                Map.of("approvalId", decision.approvalId() == null ? "" : decision.approvalId())));
+    }
+
+    private static String nodeText(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return "";
+        }
+        return node.isTextual() ? node.asText() : node.toString();
+    }
+
+    private static String sha256(String value) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is required by the governance boundary", e);
+        }
+    }
+
+    private static JsonNode simpleToolResult(JsonNode id, String text, boolean isError) {
         ObjectNode result = MAPPER.createObjectNode();
         ArrayNode content = MAPPER.createArrayNode();
         ObjectNode textBlock = MAPPER.createObjectNode();
         textBlock.put("type", "text");
-        textBlock.put("text", outcome.text());
+        textBlock.put("text", text);
         content.add(textBlock);
         result.set("content", content);
-        result.put("isError", outcome.cliExit() != SkeletonCli.EXIT_OK);
+        result.put("isError", isError);
         return response(id, result);
     }
 
-    private static JsonNode browserResult(JsonNode id, BrowserToolAdapter.Result outcome) {
-        if (outcome.argumentError() != null) {
-            return error(id, INVALID_PARAMS, outcome.argumentError());
-        }
-        ObjectNode result = MAPPER.createObjectNode();
-        ArrayNode content = MAPPER.createArrayNode();
-        ObjectNode textBlock = MAPPER.createObjectNode();
-        textBlock.put("type", "text");
-        textBlock.put("text", outcome.text());
-        content.add(textBlock);
-        result.set("content", content);
-        result.put("isError", outcome.isError());
-        return response(id, result);
+    private static JsonNode simpleToolResult(JsonNode id, String text) {
+        return simpleToolResult(id, text, true);
     }
 
     private static String firstLine(String diagnostics) {
