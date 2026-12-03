@@ -66,6 +66,16 @@ public final class LocatorSpec {
         return n == null ? 0 : Integer.parseInt(n);
     }
 
+    /**
+     * 是否<b>显式</b>声明了 nth（含 0）。
+     *
+     * <p>快照里同名同 role 会有多个元素，第 0 个也必须带 {@code nth=0}：否则 {@code getByRole}
+     * 会命中多个节点而触发 strict violation。未声明 nth 的定位符保持原来的「靠唯一命中」语义。</p>
+     */
+    public boolean hasNth() {
+        return attrs.containsKey("nth");
+    }
+
     /** 规范化字符串，例如 {@code role=checkbox;name=I agree to the terms} 或 {@code testid=purpose}。 */
     public String canonical() {
         StringBuilder sb = new StringBuilder();
@@ -83,7 +93,7 @@ public final class LocatorSpec {
         if (nameKey() != null) {
             sb.append(";nameKey=").append(nameKey());
         }
-        if (nth() != 0) {
+        if (hasNth()) {
             sb.append(";nth=").append(nth());
         }
         return sb.toString();
@@ -188,6 +198,10 @@ public final class LocatorSpec {
         if (NlsText.isTemplate(raw)) {
             return this;
         }
-        return role(role(), catalog.visibleText(nameKey()), nth());
+        // 复制属性而非重建：显式 nth=0 必须原样保留（见 hasNth）
+        Map<String, String> localized = new LinkedHashMap<>(attrs);
+        localized.remove("nameKey");
+        localized.put("name", catalog.visibleText(nameKey()));
+        return new LocatorSpec(Strategy.ROLE, localized);
     }
 }

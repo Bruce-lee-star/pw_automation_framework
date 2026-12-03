@@ -134,6 +134,93 @@ public class BrowserMcpE2ETest {
         assertTrue(closed.path("closed").asBoolean());
     }
 
+    /**
+     * 遮罩场景：弹出 overlay 后页面上出现两个同名同 role 的 Continue 按钮，
+     * 两个都必须可定位——助手要能点遮罩里的那个，不能因为"同名"被丢弃。
+     */
+    @Test
+    public void duplicateContinueButtonsRemainAddressableAfterOverlay() throws Exception {
+        Files.writeString(fixture, """
+                <!doctype html>
+                <html lang="en"><body>
+                <button id="page-continue" onclick="showOverlay()">Continue</button>
+                <div id="overlay" role="dialog" aria-label="Confirm" hidden>
+                  <button id="overlay-continue" onclick="confirmIt()">Continue</button>
+                </div>
+                <div id="status" role="status" aria-label="Pending">Pending</div>
+                <script>
+                  function showOverlay() { document.getElementById('overlay').hidden = false; }
+                  function confirmIt() {
+                    const status = document.getElementById('status');
+                    status.textContent = 'Confirmed';
+                    status.setAttribute('aria-label', 'Confirmed');
+                  }
+                </script>
+                </body></html>
+                """, StandardCharsets.UTF_8);
+        String fileUrl = fixture.toUri().toString();
+
+        List<String> frames = new ArrayList<>();
+        frames.add(request(1, "initialize", null));
+        frames.add(call(2, "open_page", MAPPER.createObjectNode().put("url", fileUrl)));
+        frames.add(call(3, "snapshot", MAPPER.createObjectNode()));
+        frames.add(call(4, "perform_action", MAPPER.createObjectNode()
+                .put("action", "CLICK").put("target", "role=button;name=Continue")));
+        frames.add(call(5, "snapshot", MAPPER.createObjectNode()));
+        frames.add(call(6, "perform_action", MAPPER.createObjectNode()
+                .put("action", "CLICK").put("target", "role=button;name=Continue;nth=1")));
+        frames.add(call(7, "snapshot", MAPPER.createObjectNode()));
+        frames.add(call(8, "close_page", MAPPER.createObjectNode()));
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        try (PrintStream protocol = new PrintStream(out, true, StandardCharsets.UTF_8);
+             PrintStream diagnostics = new PrintStream(err, true, StandardCharsets.UTF_8)) {
+            McpStdioServer.run(
+                    new ByteArrayInputStream((String.join("\n", frames) + "\n").getBytes(StandardCharsets.UTF_8)),
+                    protocol, diagnostics, new SkeletonToolAdapter(), new BrowserToolAdapter(host));
+        }
+        List<JsonNode> responses = framesOf(out.toString(StandardCharsets.UTF_8));
+        assertEquals(err.toString(StandardCharsets.UTF_8), 8, responses.size());
+
+        JsonNode before = payload(responses.get(2));
+        assertEquals("弹层前只有一个 Continue: " + before, 1, countContinues(before));
+
+        assertTrue("点击页面按钮必须成功", payload(responses.get(3)).path("success").asBoolean());
+        JsonNode afterOverlay = payload(responses.get(4));
+        assertEquals("弹层后两个 Continue 都必须下发，不能丢弃", 2, countContinues(afterOverlay));
+        assertEquals("截断只指条数上限，不能因同名而丢元素", afterOverlay.path("total").asInt(),
+                afterOverlay.path("returned").asInt());
+        assertEquals(2, afterOverlay.path("duplicated").asInt());
+
+        JsonNode overlayRef = null;
+        for (JsonNode element : afterOverlay.path("elements")) {
+            if ("button".equals(element.path("role").asText())
+                    && "Continue".equals(element.path("name").asText())
+                    && element.path("context").asText().contains("dialog")) {
+                overlayRef = element.path("ref");
+            }
+        }
+        assertNotNull("遮罩里的 Continue 必须带 dialog 上下文", overlayRef);
+        assertEquals("role=button;name=Continue;nth=1", overlayRef.asText());
+
+        assertTrue("点遮罩里的 Continue 必须成功: " + responses.get(5),
+                payload(responses.get(5)).path("success").asBoolean());
+        assertTrue("遮罩按钮点击后状态必须变为 Confirmed",
+                containsText(payload(responses.get(6)), "Confirmed"));
+    }
+
+    private static int countContinues(JsonNode snapshot) {
+        int count = 0;
+        for (JsonNode element : snapshot.path("elements")) {
+            if ("button".equals(element.path("role").asText())
+                    && "Continue".equals(element.path("name").asText())) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     private String frames(String fileUrl) throws Exception {
         ObjectNode plan = MAPPER.createObjectNode();
         plan.put("schemaVersion", 1);

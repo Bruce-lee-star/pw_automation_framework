@@ -172,16 +172,16 @@ public class BrowserMcpContractTest {
     }
 
     @Test
-    public void snapshotDropsElementsWithSameRoleAndName() throws Exception {
+    public void snapshotKeepsDuplicateRoleNameWithIndexedRefsAndContext() throws Exception {
+        Snapshot.ElementState overlayContinue = new Snapshot.ElementState(
+                "role=button;name=Continue;nth=1", "button", "Continue",
+                true, true, "Continue", 2, "main", List.of(), false, null);
         Snapshot snapshot = new Snapshot("file:///fixture.html", List.of(
-                new Snapshot.ElementState("role=heading;name=Transfer", "heading", "Transfer",
-                        true, true, "Transfer"),
-                new Snapshot.ElementState("role=button;name=Submit", "button", "Submit",
-                        true, true, "Submit"),
-                // 大小写不同但可访问名匹配忽略大小写，仍属同名同 role
-                new Snapshot.ElementState("role=button;name=submit;nth=1", "button", "submit",
-                        true, true, "submit"),
-                // 无名称元素不参与歧义判定，仍按 role + nth 列出
+                new Snapshot.ElementState("role=button;name=Continue", "button", "Continue",
+                        true, true, "Continue"),
+                new Snapshot.ElementState("role=dialog;name=Confirm", "dialog", "Confirm",
+                        true, true, "", 1, "main", List.of(overlayContinue), false, null),
+                // 无名称元素不参与重复统计，仍按 role + nth 列出
                 new Snapshot.ElementState("role=generic", "generic", "", true, true, ""),
                 new Snapshot.ElementState("role=generic;nth=1", "generic", "", true, true, "")));
         BrowserToolAdapter adapter = new BrowserToolAdapter(new SnapshotHost(snapshot));
@@ -192,19 +192,22 @@ public class BrowserMcpContractTest {
                 MAPPER.createObjectNode()), adapter));
 
         assertEquals(5, payload.path("total").asInt());
-        assertEquals(2, payload.path("ambiguous").asInt());
-        assertEquals(3, payload.path("returned").asInt());
-        assertEquals(3, payload.path("elements").size());
+        assertEquals(5, payload.path("returned").asInt());
+        assertEquals(5, payload.path("elements").size());
         assertFalse(payload.path("truncatedForMcp").asBoolean());
 
-        JsonNode ambiguousRef = payload.at("/ambiguousRefs/0");
-        assertEquals("button", ambiguousRef.path("role").asText());
-        assertEquals("Submit", ambiguousRef.path("name").asText());
-        assertEquals(2, ambiguousRef.path("count").asInt());
-        for (JsonNode element : payload.path("elements")) {
-            assertFalse("同名同 role 的元素不得下发: " + element,
-                    "button".equals(element.path("role").asText()));
-        }
+        JsonNode group = payload.at("/duplicateGroups/0");
+        assertEquals("button", group.path("role").asText());
+        assertEquals("Continue", group.path("name").asText());
+        assertEquals(2, group.path("count").asInt());
+        assertEquals(2, payload.path("duplicated").asInt());
+
+        JsonNode pageButton = payload.at("/elements/0");
+        assertEquals("role=button;name=Continue;nth=0", pageButton.path("ref").asText());
+        assertEquals("", pageButton.path("context").asText());
+        JsonNode overlayButton = payload.at("/elements/2");
+        assertEquals("role=button;name=Continue;nth=1", overlayButton.path("ref").asText());
+        assertEquals("dialog \"Confirm\"", overlayButton.path("context").asText());
     }
 
     private static JsonNode payload(JsonNode frame) throws Exception {

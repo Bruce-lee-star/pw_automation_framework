@@ -90,6 +90,19 @@ public class LocatorRoleVocabularyTest {
     }
 
     @Test
+    public void explicitNthZeroSurvivesCanonicalRoundTrip() {
+        LocatorSpec parsed = LocatorSpec.parse("role=button;name=Continue;nth=0");
+        assertTrue("显式 nth=0 必须保留，执行端才会调用 .nth(0)", parsed.hasNth());
+        assertEquals(0, parsed.nth());
+        assertEquals("role=button;name=Continue;nth=0", parsed.canonical());
+        assertEquals(parsed.canonical(), LocatorSpec.parse(parsed.canonical()).canonical());
+
+        LocatorSpec implied = LocatorSpec.role("button", "Continue");
+        assertFalse("未声明 nth 的定位符不得凭空加上 nth=0", implied.hasNth());
+        assertEquals("role=button;name=Continue", implied.canonical());
+    }
+
+    @Test
     public void canonicalRoleNormalizesLegacyAxWords() {
         assertEquals("img", LocatorRoleVocabulary.canonicalRole("image"));
         assertEquals("menuitemcheckbox", LocatorRoleVocabulary.canonicalRole("menuitem-checkbox"));

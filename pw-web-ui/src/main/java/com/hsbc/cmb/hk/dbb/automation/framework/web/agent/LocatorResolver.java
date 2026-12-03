@@ -74,8 +74,9 @@ public final class LocatorResolver {
                     opts = opts.setName(name);
                 }
                 Locator l = page.getByRole(role, opts);
-                int nth = spec.nth();
-                return nth == 0 ? l : l.nth(nth);
+                // 显式 nth（含 0）必须落到 .nth()：同名同 role 的第 0 个按钮也会命中多个节点，
+                // 不显式取第 0 个就会触发 strict violation（overlay/遮罩场景）。
+                return spec.hasNth() ? l.nth(spec.nth()) : l;
             }
             case TEST_ID:
                 return page.getByTestId(spec.testId());

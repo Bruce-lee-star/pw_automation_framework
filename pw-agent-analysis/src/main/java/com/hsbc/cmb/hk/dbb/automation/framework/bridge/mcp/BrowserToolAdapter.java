@@ -24,6 +24,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.assertion.AssertionFailur
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -49,8 +50,11 @@ public final class BrowserToolAdapter {
     private static final int MAX_INPUT_CHARS = 1_000_000;
     private static final int MAX_TEXT_CHARS = 200;
     private static final int MAX_SNAPSHOT_ELEMENTS = 200;
-    /** snapshot 里最多报告多少组歧义 role+name（{@code ambiguous} 计数仍是全量）。 */
-    private static final int MAX_AMBIGUOUS_REFS = 20;
+    /** snapshot 里最多报告多少组重复 role+name（{@code duplicated} 计数仍是全量）。 */
+    private static final int MAX_DUPLICATE_GROUPS = 20;
+    /** 每个元素的祖先上下文上限（层数 / 字符数），避免快照响应膨胀。 */
+    private static final int MAX_CONTEXT_DEPTH = 4;
+    private static final int MAX_CONTEXT_CHARS = 200;
     /** run_plan 明细上限：失败步与断言失败各自最多输出这么多条，计数仍按全量。 */
     private static final int MAX_PLAN_DETAILS = 50;
 
@@ -143,50 +147,45 @@ public final class BrowserToolAdapter {
     }
 
     /**
-     * 有界快照，并<b>丢弃同名同 role 的歧义元素</b>。
+     * 有界快照。同名同 role 的元素<b>全部保留</b>——遮罩 / 对话框里常有一个与底层页面同名的按钮，
+     * 丢掉它们会让助手无法完成「点遮罩里的 Continue」。重复组里每个元素都带可执行 ref：
+     * 第 0 个补上显式 {@code nth=0}（否则 {@code getByRole} 命中多个节点触发 strict violation），
+     * 其余沿用快照采集时分配的 nth；同时给出祖先 {@code context}，便于按所属容器选择。
      *
-     * <p>{@code ref} 由 role + 可访问名派生，因此同名同 role 的多个元素无法用该 ref 唯一定位
-     * （执行时必然命中多个节点）。这类元素一律不下发，改由 {@code ambiguous} /
-     * {@code ambiguousRefs} 显式报告——沿用 {@code CodegenAiRefNormalizer} 的既有口径
-     * 「同名同 role 视为歧义并丢弃」，避免助手拿到一个看似可用、实则必然命多元素的 ref。
-     * 名称归一化与 Playwright 一致：去首尾空白 + 小写（可访问名匹配本身忽略大小写）。</p>
-     *
-     * <p>无名称（name 为空）的元素不参与该判定：它们本就没有「同名」语义，仍按 role + nth 列出。
-     * {@code total} 仍是观测总数（歧义 + 下发），{@code truncatedForMcp} 只表示被条数上限截断。</p>
+     * <p>重复只作为提示（{@code duplicated} / {@code duplicateGroups}），不裁掉任何元素。</p>
      */
     private Result snapshot() {
         Snapshot snapshot = requireChannel().snapshot();
         List<Snapshot.ElementState> all = snapshot.elements();
         Map<String, Integer> tally = new HashMap<>();
         for (Snapshot.ElementState state : all) {
-            String key = ambiguityKey(state);
+            String key = identityKey(state);
             if (key != null) {
                 tally.merge(key, 1, Integer::sum);
             }
         }
+        Map<Snapshot.ElementState, String> contexts = new IdentityHashMap<>();
+        collectContexts(snapshot.roots(), List.of(), contexts);
 
         ArrayNode elements = MAPPER.createArrayNode();
-        ArrayNode ambiguousRefs = MAPPER.createArrayNode();
+        ArrayNode duplicateGroups = MAPPER.createArrayNode();
         Set<String> reported = new LinkedHashSet<>();
-        int ambiguous = 0;
-        int eligible = 0;
+        int duplicated = 0;
         for (Snapshot.ElementState state : all) {
-            String key = ambiguityKey(state);
+            String key = identityKey(state);
             Integer sameNameCount = key == null ? null : tally.get(key);
             if (sameNameCount != null && sameNameCount > 1) {
-                ambiguous++;
-                if (reported.add(key) && ambiguousRefs.size() < MAX_AMBIGUOUS_REFS) {
+                duplicated++;
+                if (reported.add(key) && duplicateGroups.size() < MAX_DUPLICATE_GROUPS) {
                     ObjectNode node = MAPPER.createObjectNode();
                     node.put("role", state.role());
                     node.put("name", truncate(state.name(), MAX_TEXT_CHARS));
                     node.put("count", sameNameCount);
-                    ambiguousRefs.add(node);
+                    duplicateGroups.add(node);
                 }
-                continue;
             }
-            eligible++;
             if (elements.size() < MAX_SNAPSHOT_ELEMENTS) {
-                elements.add(elementNode(state));
+                elements.add(elementNode(state, repeatedRef(state, sameNameCount), contexts.get(state)));
             }
         }
 
@@ -196,21 +195,47 @@ public final class BrowserToolAdapter {
         payload.put("complete", snapshot.isComplete());
         payload.put("total", all.size());
         payload.put("returned", elements.size());
-        payload.put("truncatedForMcp", eligible > elements.size());
-        payload.put("ambiguous", ambiguous);
-        payload.set("ambiguousRefs", ambiguousRefs);
+        payload.put("truncatedForMcp", all.size() > elements.size());
+        payload.put("duplicated", duplicated);
+        payload.set("duplicateGroups", duplicateGroups);
         payload.set("elements", elements);
         return Result.ok(payload.toString());
     }
 
-    /** 歧义判定键（role + 可访问名，两者都归一化）；名称为空返回 null —— 不参与判定。 */
-    private static String ambiguityKey(Snapshot.ElementState state) {
+    /** 重复组统一给 ref 补显式 nth（含 nth=0），保证每个 ref 单独命中一个节点。 */
+    private static String repeatedRef(Snapshot.ElementState state, Integer sameNameCount) {
+        String ref = state.ref();
+        if (sameNameCount == null || sameNameCount <= 1 || ref.contains(";nth=")) {
+            return ref;
+        }
+        // 快照采集只在 nth>0 时写入 ;nth=N，缺这一段即第 0 个；不解析 ref 也能确定索引。
+        return ref + ";nth=0";
+    }
+
+    /** 分组键（role + 可访问名，去首尾空白 + 小写）；无名称元素不参与重复统计。 */
+    private static String identityKey(Snapshot.ElementState state) {
         String name = state.name();
         if (name == null || name.isBlank()) {
             return null;
         }
         String role = state.role() == null ? "" : state.role().trim().toLowerCase(Locale.ROOT);
         return role + '\u0000' + name.trim().toLowerCase(Locale.ROOT);
+    }
+
+    /** 从快照树还原祖先链，供助手区分页面按钮与遮罩/对话框里的同名按钮。 */
+    private static void collectContexts(List<Snapshot.ElementState> nodes, List<String> ancestors,
+                                        Map<Snapshot.ElementState, String> contexts) {
+        for (Snapshot.ElementState node : nodes) {
+            contexts.put(node, truncate(String.join(" > ", ancestors), MAX_CONTEXT_CHARS));
+            List<String> chain = new ArrayList<>(ancestors);
+            String role = node.role() == null ? "" : node.role();
+            String name = node.name() == null ? "" : node.name().trim();
+            chain.add(name.isEmpty() ? role : role + " \"" + truncate(name, 40) + "\"");
+            if (chain.size() > MAX_CONTEXT_DEPTH) {
+                chain = chain.subList(chain.size() - MAX_CONTEXT_DEPTH, chain.size());
+            }
+            collectContexts(node.children(), chain, contexts);
+        }
     }
 
     private Result locateElement(JsonNode args) {
@@ -422,9 +447,9 @@ public final class BrowserToolAdapter {
         return new PageObservation(snapshot.pageRef(), snapshot.pageRef(), elements, "snapshot");
     }
 
-    private static ObjectNode elementNode(Snapshot.ElementState state) {
+    private static ObjectNode elementNode(Snapshot.ElementState state, String ref, String context) {
         ObjectNode node = MAPPER.createObjectNode();
-        node.put("ref", state.ref());
+        node.put("ref", ref);
         node.put("role", state.role());
         node.put("name", state.name());
         node.put("text", truncate(state.text(), MAX_TEXT_CHARS));
@@ -432,6 +457,7 @@ public final class BrowserToolAdapter {
         node.put("enabled", state.enabled());
         node.put("depth", state.depth());
         node.put("frame", state.frameId());
+        node.put("context", context == null ? "" : context);
         return node;
     }
 
