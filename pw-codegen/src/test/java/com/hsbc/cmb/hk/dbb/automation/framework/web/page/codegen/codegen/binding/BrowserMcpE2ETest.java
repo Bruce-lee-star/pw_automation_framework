@@ -111,6 +111,8 @@ public class BrowserMcpE2ETest {
 
         JsonNode snapshot = payload(responses.get(3));
         assertNotNull("快照必须包含 Submit 按钮", element(snapshot, "button", "Submit"));
+        assertEquals("fixture 的 role+name 均唯一，不应有歧义元素", 0, snapshot.path("ambiguous").asInt());
+        assertEquals(snapshot.path("total").asInt(), snapshot.path("returned").asInt());
 
         JsonNode located = payload(responses.get(4));
         assertTrue("语义定位必须命中 Submit: " + located, located.path("found").asBoolean());

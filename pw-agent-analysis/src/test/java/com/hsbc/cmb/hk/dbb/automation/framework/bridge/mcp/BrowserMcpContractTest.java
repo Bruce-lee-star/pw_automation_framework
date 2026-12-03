@@ -4,9 +4,13 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChannel;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.CommandResult;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Snapshot;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.SnapshotVerificationResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepVerificationResult;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.assertion.AssertionFailure;
 import org.junit.Test;
@@ -167,6 +171,42 @@ public class BrowserMcpContractTest {
         assertEquals("fail-0", payload.at("/failures/0/message").asText());
     }
 
+    @Test
+    public void snapshotDropsElementsWithSameRoleAndName() throws Exception {
+        Snapshot snapshot = new Snapshot("file:///fixture.html", List.of(
+                new Snapshot.ElementState("role=heading;name=Transfer", "heading", "Transfer",
+                        true, true, "Transfer"),
+                new Snapshot.ElementState("role=button;name=Submit", "button", "Submit",
+                        true, true, "Submit"),
+                // 大小写不同但可访问名匹配忽略大小写，仍属同名同 role
+                new Snapshot.ElementState("role=button;name=submit;nth=1", "button", "submit",
+                        true, true, "submit"),
+                // 无名称元素不参与歧义判定，仍按 role + nth 列出
+                new Snapshot.ElementState("role=generic", "generic", "", true, true, ""),
+                new Snapshot.ElementState("role=generic;nth=1", "generic", "", true, true, "")));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new SnapshotHost(snapshot));
+
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+        JsonNode payload = payload(call(2, "tools/call", arguments("snapshot",
+                MAPPER.createObjectNode()), adapter));
+
+        assertEquals(5, payload.path("total").asInt());
+        assertEquals(2, payload.path("ambiguous").asInt());
+        assertEquals(3, payload.path("returned").asInt());
+        assertEquals(3, payload.path("elements").size());
+        assertFalse(payload.path("truncatedForMcp").asBoolean());
+
+        JsonNode ambiguousRef = payload.at("/ambiguousRefs/0");
+        assertEquals("button", ambiguousRef.path("role").asText());
+        assertEquals("Submit", ambiguousRef.path("name").asText());
+        assertEquals(2, ambiguousRef.path("count").asInt());
+        for (JsonNode element : payload.path("elements")) {
+            assertFalse("同名同 role 的元素不得下发: " + element,
+                    "button".equals(element.path("role").asText()));
+        }
+    }
+
     private static JsonNode payload(JsonNode frame) throws Exception {
         JsonNode text = frame.at("/result/content/0/text");
         assertTrue("工具结果必须是单帧 JSON 文本", text.isTextual());
@@ -264,6 +304,56 @@ public class BrowserMcpContractTest {
 
         @Override
         public void closeAll() {
+        }
+    }
+
+    /** 返回固定快照，用于确定性校验 snapshot 的歧义丢弃规则（不触达浏览器）。 */
+    private static final class SnapshotHost implements BrowserToolHost {
+        private final Snapshot snapshot;
+
+        SnapshotHost(Snapshot snapshot) {
+            this.snapshot = snapshot;
+        }
+
+        @Override
+        public BrowserCommandChannel open(String url) {
+            return new SnapshotChannel(snapshot);
+        }
+
+        @Override
+        public void close(BrowserCommandChannel channel) {
+        }
+
+        @Override
+        public PageObservationProvider observationProvider() {
+            return url -> new PageObservation(url, url, List.of(), "stub");
+        }
+
+        @Override
+        public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
+            throw new UnsupportedOperationException("no browser in contract test");
+        }
+
+        @Override
+        public void closeAll() {
+        }
+    }
+
+    private static final class SnapshotChannel implements BrowserCommandChannel {
+        private final Snapshot snapshot;
+
+        SnapshotChannel(Snapshot snapshot) {
+            this.snapshot = snapshot;
+        }
+
+        @Override
+        public Snapshot snapshot() {
+            return snapshot;
+        }
+
+        @Override
+        public CommandResult execute(Command command) {
+            throw new UnsupportedOperationException("no browser in contract test");
         }
     }
 }

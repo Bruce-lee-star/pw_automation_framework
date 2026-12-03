@@ -23,6 +23,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservatio
 import com.hsbc.cmb.hk.dbb.automation.framework.common.assertion.AssertionFailure;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -48,6 +49,8 @@ public final class BrowserToolAdapter {
     private static final int MAX_INPUT_CHARS = 1_000_000;
     private static final int MAX_TEXT_CHARS = 200;
     private static final int MAX_SNAPSHOT_ELEMENTS = 200;
+    /** snapshot 里最多报告多少组歧义 role+name（{@code ambiguous} 计数仍是全量）。 */
+    private static final int MAX_AMBIGUOUS_REFS = 20;
     /** run_plan 明细上限：失败步与断言失败各自最多输出这么多条，计数仍按全量。 */
     private static final int MAX_PLAN_DETAILS = 50;
 
@@ -139,22 +142,75 @@ public final class BrowserToolAdapter {
         return Result.ok(payload.toString());
     }
 
+    /**
+     * 有界快照，并<b>丢弃同名同 role 的歧义元素</b>。
+     *
+     * <p>{@code ref} 由 role + 可访问名派生，因此同名同 role 的多个元素无法用该 ref 唯一定位
+     * （执行时必然命中多个节点）。这类元素一律不下发，改由 {@code ambiguous} /
+     * {@code ambiguousRefs} 显式报告——沿用 {@code CodegenAiRefNormalizer} 的既有口径
+     * 「同名同 role 视为歧义并丢弃」，避免助手拿到一个看似可用、实则必然命多元素的 ref。
+     * 名称归一化与 Playwright 一致：去首尾空白 + 小写（可访问名匹配本身忽略大小写）。</p>
+     *
+     * <p>无名称（name 为空）的元素不参与该判定：它们本就没有「同名」语义，仍按 role + nth 列出。
+     * {@code total} 仍是观测总数（歧义 + 下发），{@code truncatedForMcp} 只表示被条数上限截断。</p>
+     */
     private Result snapshot() {
         Snapshot snapshot = requireChannel().snapshot();
         List<Snapshot.ElementState> all = snapshot.elements();
-        int limit = Math.min(all.size(), MAX_SNAPSHOT_ELEMENTS);
-        ArrayNode elements = MAPPER.createArrayNode();
-        for (int i = 0; i < limit; i++) {
-            elements.add(elementNode(all.get(i)));
+        Map<String, Integer> tally = new HashMap<>();
+        for (Snapshot.ElementState state : all) {
+            String key = ambiguityKey(state);
+            if (key != null) {
+                tally.merge(key, 1, Integer::sum);
+            }
         }
+
+        ArrayNode elements = MAPPER.createArrayNode();
+        ArrayNode ambiguousRefs = MAPPER.createArrayNode();
+        Set<String> reported = new LinkedHashSet<>();
+        int ambiguous = 0;
+        int eligible = 0;
+        for (Snapshot.ElementState state : all) {
+            String key = ambiguityKey(state);
+            Integer sameNameCount = key == null ? null : tally.get(key);
+            if (sameNameCount != null && sameNameCount > 1) {
+                ambiguous++;
+                if (reported.add(key) && ambiguousRefs.size() < MAX_AMBIGUOUS_REFS) {
+                    ObjectNode node = MAPPER.createObjectNode();
+                    node.put("role", state.role());
+                    node.put("name", truncate(state.name(), MAX_TEXT_CHARS));
+                    node.put("count", sameNameCount);
+                    ambiguousRefs.add(node);
+                }
+                continue;
+            }
+            eligible++;
+            if (elements.size() < MAX_SNAPSHOT_ELEMENTS) {
+                elements.add(elementNode(state));
+            }
+        }
+
         ObjectNode payload = MAPPER.createObjectNode();
         payload.put("url", snapshot.pageRef());
         payload.put("digest", snapshot.snapshotDigest());
         payload.put("complete", snapshot.isComplete());
         payload.put("total", all.size());
-        payload.put("truncatedForMcp", all.size() > limit);
+        payload.put("returned", elements.size());
+        payload.put("truncatedForMcp", eligible > elements.size());
+        payload.put("ambiguous", ambiguous);
+        payload.set("ambiguousRefs", ambiguousRefs);
         payload.set("elements", elements);
         return Result.ok(payload.toString());
+    }
+
+    /** 歧义判定键（role + 可访问名，两者都归一化）；名称为空返回 null —— 不参与判定。 */
+    private static String ambiguityKey(Snapshot.ElementState state) {
+        String name = state.name();
+        if (name == null || name.isBlank()) {
+            return null;
+        }
+        String role = state.role() == null ? "" : state.role().trim().toLowerCase(Locale.ROOT);
+        return role + '\u0000' + name.trim().toLowerCase(Locale.ROOT);
     }
 
     private Result locateElement(JsonNode args) {
