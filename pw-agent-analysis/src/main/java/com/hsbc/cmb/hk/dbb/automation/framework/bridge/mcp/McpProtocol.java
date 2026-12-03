@@ -159,10 +159,20 @@ public final class McpProtocol {
                 return error(id, INVALID_PARAMS, "unsupported argument: " + field);
             }
         }
-        String skeletonJson = text(arguments.get("skeletonJson"));
-        SkeletonToolAdapter.Outcome outcome = McpToolCatalog.CHECK.equals(name)
-                ? adapter.check(skeletonJson, text(arguments.get("suggestionText")))
-                : adapter.prompt(skeletonJson);
+        SkeletonToolAdapter.Outcome outcome;
+        switch (name) {
+            case McpToolCatalog.PROMPT -> outcome = adapter.prompt(text(arguments.get("skeletonJson")));
+            case McpToolCatalog.CHECK -> outcome = adapter.check(
+                    text(arguments.get("skeletonJson")), text(arguments.get("suggestionText")));
+            case McpToolCatalog.ANALYZE_REQUIREMENT -> outcome = adapter.analyzeRequirement(
+                    text(arguments.get("requirementText")));
+            case McpToolCatalog.PLAN_REQUIREMENT -> outcome = adapter.planRequirement(
+                    text(arguments.get("requirementText")));
+            case McpToolCatalog.VERIFY_PLAN -> outcome = adapter.verifyPlan(text(arguments.get("planJson")));
+            default -> {
+                return error(id, METHOD_NOT_FOUND, "tool is exposed but not wired: " + name);
+            }
+        }
         return toolResult(id, outcome);
     }
 

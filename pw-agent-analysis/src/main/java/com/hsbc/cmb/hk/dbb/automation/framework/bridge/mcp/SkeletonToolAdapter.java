@@ -3,6 +3,11 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.analysis.requirement.RequirementPlanService;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.analysis.requirement.RequirementTextAnalysis;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.analysis.requirement.RequirementTextSource;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.scope.ParamScopePolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.intent.cli.SkeletonCli;
 
 import java.io.ByteArrayInputStream;
@@ -100,6 +105,52 @@ public final class SkeletonToolAdapter {
             }
             return new Outcome(result.exit(), MAPPER.writeValueAsString(payload), result.stderr());
         });
+    }
+
+    /** 需求文本解析工具：返回结构化需求、菜单路径、页面引用与测试数据。 */
+    public Outcome analyzeRequirement(String requirementText) {
+        try {
+            requireInput("requirementText", requirementText);
+            RequirementTextAnalysis analysis = new RequirementTextSource().parseAnalysis(requirementText);
+            return new Outcome(SkeletonCli.EXIT_OK, MAPPER.writeValueAsString(analysis), "");
+        } catch (IllegalArgumentException e) {
+            return new Outcome(SkeletonCli.EXIT_REJECTED, "", e.getMessage());
+        } catch (Exception e) {
+            return new Outcome(SkeletonCli.EXIT_REJECTED, "", "requirement analysis failed: " + e.getMessage());
+        }
+    }
+
+    /** 需求文本 → 草稿 StepPlan JSON（确定性、零 LLM）。 */
+    public Outcome planRequirement(String requirementText) {
+        try {
+            requireInput("requirementText", requirementText);
+            RequirementTextAnalysis analysis = new RequirementTextSource().parseAnalysis(requirementText);
+            StepPlan plan = RequirementPlanService.toStepPlan(analysis);
+            return new Outcome(SkeletonCli.EXIT_OK, RequirementPlanService.toJson(plan, analysis), "");
+        } catch (IllegalArgumentException e) {
+            return new Outcome(SkeletonCli.EXIT_REJECTED, "", e.getMessage());
+        } catch (Exception e) {
+            return new Outcome(SkeletonCli.EXIT_REJECTED, "", "requirement planning failed: " + e.getMessage());
+        }
+    }
+
+    /** StepPlan 校验工具：复用 parse + 参数治理域门禁，返回计划指纹。 */
+    public Outcome verifyPlan(String planJson) {
+        try {
+            requireInput("planJson", planJson);
+            StepPlan plan = StepPlan.parse(planJson);
+            ParamScopePolicy.validatePlan(plan);
+            ObjectNode payload = MAPPER.createObjectNode();
+            payload.put("ok", true);
+            payload.put("planId", plan.planId());
+            payload.put("steps", plan.steps().size());
+            payload.put("digest", plan.planDigest());
+            return new Outcome(SkeletonCli.EXIT_OK, MAPPER.writeValueAsString(payload), "");
+        } catch (IllegalArgumentException e) {
+            return new Outcome(SkeletonCli.EXIT_REJECTED, "", e.getMessage());
+        } catch (Exception e) {
+            return new Outcome(SkeletonCli.EXIT_REJECTED, "", "plan verification failed: " + e.getMessage());
+        }
     }
 
     private static void requireInput(String name, String value) {

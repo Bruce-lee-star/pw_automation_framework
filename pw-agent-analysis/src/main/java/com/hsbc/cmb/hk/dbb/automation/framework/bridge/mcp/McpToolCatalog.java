@@ -8,7 +8,11 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * MCP 工具目录：<b>只暴露 {@code prompt} 与 {@code check}</b> 两个工具。
+ * MCP 工具目录：暴露提示词 / 校验 / 需求规划这一组受控工具。
+ *
+ * <p>除 {@code prompt}、{@code check} 外，另有 {@code analyze_requirement}、
+ * {@code plan_requirement}、{@code verify_plan} 三个纯文本工具：入参只有需求文本或
+ * StepPlan JSON，不访问文件系统、不启动浏览器、不调用 LLM；脚本落盘由本地 CLI 显式执行。
  *
  * <p><b>T13 的前置决策（impact 是否对外暴露）：不暴露，且不提供开关。</b>依据是本仓现有
  * {@code SkeletonCli impact} 的能力面：{@code --sources} 只校验目录存在、可用
@@ -29,6 +33,9 @@ public final class McpToolCatalog {
 
     public static final String PROMPT = "prompt";
     public static final String CHECK = "check";
+    public static final String ANALYZE_REQUIREMENT = "analyze_requirement";
+    public static final String PLAN_REQUIREMENT = "plan_requirement";
+    public static final String VERIFY_PLAN = "verify_plan";
     /** 仅用于识别并明确拒绝，绝不注册进 tools/list。 */
     public static final String IMPACT = "impact";
 
@@ -36,10 +43,14 @@ public final class McpToolCatalog {
 
     private static final Map<String, String> PROPERTY_DESCRIPTIONS = Map.of(
             "skeletonJson", "RecordedSkeleton JSON（录制骨架本体，UTF-8 文本）",
-            "suggestionText", "IDE 助手返回的原文，可含 Markdown 代码围栏与说明文字");
+            "suggestionText", "IDE 助手返回的原文，可含 Markdown 代码围栏与说明文字",
+            "requirementText", "测试需求文本（自然语言 / Markdown / Cucumber 风格）",
+            "planJson", "StepPlan DSL JSON（可由 plan_requirement 或 check 产出）");
 
     private static final Set<String> PROMPT_ARGUMENTS = Set.of("skeletonJson");
     private static final Set<String> CHECK_ARGUMENTS = Set.of("skeletonJson", "suggestionText");
+    private static final Set<String> REQUIREMENT_ARGUMENTS = Set.of("requirementText");
+    private static final Set<String> VERIFY_PLAN_ARGUMENTS = Set.of("planJson");
 
     private McpToolCatalog() {
     }
@@ -53,12 +64,23 @@ public final class McpToolCatalog {
         tools.add(tool(CHECK,
                 "校验助手回文：统一门禁 + 与确定性基线的结构化等价对账；通过时直接返回可采信的 StepPlan JSON。",
                 CHECK_ARGUMENTS));
+        tools.add(tool(ANALYZE_REQUIREMENT,
+                "把需求文本解析为结构化需求、菜单路径、页面引用与测试数据（零 LLM、零网络）。",
+                REQUIREMENT_ARGUMENTS));
+        tools.add(tool(PLAN_REQUIREMENT,
+                "把需求文本确定性转换为草稿 StepPlan JSON，可直接交给 codegen 生成脚本。",
+                REQUIREMENT_ARGUMENTS));
+        tools.add(tool(VERIFY_PLAN,
+                "校验 StepPlan DSL 的字段、动作、参数治理域并返回计划指纹。",
+                VERIFY_PLAN_ARGUMENTS));
         return tools;
     }
 
     /** 是否对外暴露该工具。 */
     public static boolean isExposed(String name) {
-        return PROMPT.equals(name) || CHECK.equals(name);
+        return PROMPT.equals(name) || CHECK.equals(name)
+                || ANALYZE_REQUIREMENT.equals(name) || PLAN_REQUIREMENT.equals(name)
+                || VERIFY_PLAN.equals(name);
     }
 
     /** 该工具允许的参数名（用于服务端 fail-closed 拒绝额外字段）。 */
@@ -66,6 +88,8 @@ public final class McpToolCatalog {
         return switch (name) {
             case PROMPT -> PROMPT_ARGUMENTS;
             case CHECK -> CHECK_ARGUMENTS;
+            case ANALYZE_REQUIREMENT, PLAN_REQUIREMENT -> REQUIREMENT_ARGUMENTS;
+            case VERIFY_PLAN -> VERIFY_PLAN_ARGUMENTS;
             default -> Set.of();
         };
     }

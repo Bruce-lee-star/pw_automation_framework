@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.intent.RecordedSkeleton;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.intent.RecordedStep;
@@ -191,6 +192,55 @@ public class McpToolContractTest {
             assertFalse("临时骨架文件必须即用即删",
                     tmp.anyMatch(p -> p.getFileName().toString().startsWith("pw-mcp-skeleton-")));
         }
+    }
+
+    @Test
+    public void analyzeRequirementReturnsMenuPathAndTestData() throws Exception {
+        String requirement = "Feature: 跨行转账\n"
+                + "URL: https://example.test/app\n"
+                + "菜单: Payments > Transfers\n"
+                + "数据: username=alice, amount=100\n"
+                + "Scenario: 提交转账\nWhen 填写表单\nThen 显示成功";
+        JsonNode frame = call("analyze_requirement",
+                MAPPER.createObjectNode().put("requirementText", requirement).toString());
+
+        assertFalse(frame.at("/result/isError").asBoolean());
+        JsonNode payload = MAPPER.readTree(contentText(frame));
+        assertEquals("https://example.test/app", payload.at("/pageRef").asText());
+        assertEquals(2, payload.at("/menuLabels").size());
+        assertEquals("Transfers", payload.at("/menuLabels/1").asText());
+        assertEquals("alice", payload.at("/testData/username").asText());
+    }
+
+    @Test
+    public void planRequirementReturnsPlanConsumableByVerify() throws Exception {
+        String requirement = "URL: https://example.test/app\n菜单: Payments > Transfers\n数据: username=alice";
+        JsonNode planFrame = call("plan_requirement",
+                MAPPER.createObjectNode().put("requirementText", requirement).toString());
+        assertFalse(planFrame.at("/result/isError").asBoolean());
+        String planJson = contentText(planFrame);
+        StepPlan plan = StepPlan.parse(planJson);
+        assertEquals(List.of(Command.ActionType.NAVIGATE, Command.ActionType.CLICK,
+                        Command.ActionType.CLICK, Command.ActionType.FILL,
+                        Command.ActionType.ASSERT_VISIBLE),
+                plan.steps().stream().map(Command::action).toList());
+
+        JsonNode verifyFrame = call("verify_plan",
+                MAPPER.createObjectNode().put("planJson", planJson).toString());
+        assertFalse(verifyFrame.at("/result/isError").asBoolean());
+        JsonNode verification = MAPPER.readTree(contentText(verifyFrame));
+        assertTrue(verification.at("/ok").asBoolean());
+        assertEquals(plan.steps().size(), verification.at("/steps").asInt());
+    }
+
+    @Test
+    public void verifyPlanRejectsUnknownAction() throws Exception {
+        String badPlan = "{\"schemaVersion\":1,\"planId\":\"bad\","
+                + "\"steps\":[{\"action\":\"RUN_CODE\",\"params\":{}}]}";
+        JsonNode frame = call("verify_plan",
+                MAPPER.createObjectNode().put("planJson", badPlan).toString());
+
+        assertTrue(frame.at("/result/isError").asBoolean());
     }
 
     // ------------------------------------------------------------------

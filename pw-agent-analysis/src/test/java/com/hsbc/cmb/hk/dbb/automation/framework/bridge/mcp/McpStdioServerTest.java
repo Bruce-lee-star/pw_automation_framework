@@ -37,7 +37,7 @@ public class McpStdioServerTest {
     }
 
     @Test
-    public void toolsListExposesOnlyPromptAndCheck() throws Exception {
+    public void toolsListExposesApprovedToolsOnly() throws Exception {
         JsonNode frame = one("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
         JsonNode tools = frame.at("/result/tools");
         assertTrue(tools.isArray());
@@ -51,7 +51,7 @@ public class McpStdioServerTest {
                 assertFalse("不得暴露参数: " + forbidden, properties.has(forbidden));
             }
         }
-        assertEquals(Set.of("prompt", "check"), names);
+        assertEquals(Set.of("prompt", "check", "analyze_requirement", "plan_requirement", "verify_plan"), names);
         assertFalse("impact 不得出现在 tools/list", names.contains("impact"));
     }
 
