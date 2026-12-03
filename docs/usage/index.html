@@ -1412,9 +1412,12 @@ $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
   <div class="note"><b>想在 Java 里内嵌？</b>可测入口是 <code>McpStdioServer.run(InputStream, PrintStream, PrintStream)</code>（不触碰全局 <code>System.out</code>），协议编解码在 <code>McpProtocol.handle(...)</code>；正常路径仍建议由 IDE MCP client 启动独立进程。</div>
 
   <h3>15.9 需求文本 → 草稿脚本（本地 CLI）</h3>
-  <p>MCP 桥只做纯文本分析，<b>不写文件、不启动浏览器</b>。要落盘 Feature / Glue / Steps 时，由人或编排层显式执行 <code>pw-codegen</code> 的 CLI（classpath 生成方式同 15.2，模块换成 <code>pw-codegen</code>，并先执行 <code>mvn -o -pl pw-codegen -am compile</code>）：</p>
+  <p>MCP 桥只做纯文本分析，<b>不写文件、不启动浏览器</b>。要落盘 Feature / Glue / Steps 时，由人或编排层显式执行 <code>pw-codegen</code> 的 CLI（classpath 生成方式同 15.2，模块换成 <code>pw-codegen</code>，并先执行 <code>mvn -o -pl pw-codegen -am compile</code>）。<b>务必把各模块 <code>target\classes</code> 放在 <code>$CP</code> 之前</b>：<code>cp.txt</code> 指向本地仓库 jar，若未重新 <code>install</code>，旧 jar 会覆盖刚编译的需求解析类并报 <code>NoClassDefFoundError</code>。</p>
   <pre><code>$CP = Get-Content -Raw .\pw-codegen\target\cp.txt
-java -cp "pw-codegen\target\classes;$CP" `
+$ROOT = (Get-Location).Path
+$CLASSES = @("pw-codegen", "pw-agent-analysis", "pw-core", "pw-web-ui") |
+  ForEach-Object { Join-Path $ROOT "$_\target\classes" }
+java -cp "$(($CLASSES -join ';'));$CP" `
   com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.RequirementToScriptCli `
   --text (Get-Content -Raw .\requirement.txt) `
   --feature-dir "target\generated\features" `
