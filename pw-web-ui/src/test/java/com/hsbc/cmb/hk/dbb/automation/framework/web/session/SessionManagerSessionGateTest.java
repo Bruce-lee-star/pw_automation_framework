@@ -24,10 +24,23 @@ import static org.junit.Assert.assertTrue;
  */
 public class SessionManagerSessionGateTest {
 
-    /** 显式开启闸门（等价于并行为真时的 auto 行为），避免依赖引擎并行开关。 */
+    /**
+     * 防挂死上界（<b>不参与判据</b>）：线程启动 / 闩锁等待只用「不挂死、不泄漏线程」这一个用途。
+     *
+     * <p>原先各处写死 2~3 秒，把 JVM <b>首次</b>触碰配置体系的冷启动成本算进了「闸门是否放行」的判定
+     * （实测首次 {@code ConfigReader} / SPI 配置源初始化 0.77~1.9 秒，随机器负载漂移），
+     * 表现为随机的 {@code firstIn.await(2s)} 超时假红 —— 与串行化语义无关。</p>
+     */
+    private static final long SAFETY_CAP_MS = 30_000L;
+
+    /**
+     * 显式开启闸门（等价于并行为真时的 auto 行为），避免依赖引擎并行开关；
+     * 随后在<b>本线程</b>预热（见 {@link #warmUp()}）。
+     */
     @Before
     public void enableGate() {
         System.setProperty("framework.playwright.concurrent.partition.enabled", "true");
+        warmUp();
     }
 
     @After
@@ -55,7 +68,7 @@ public class SessionManagerSessionGateTest {
             }
         }, "gate-holder");
         holder.start();
-        assertTrue("持有者应能进入闸门", holderIn.await(2, TimeUnit.SECONDS));
+        assertTrue("持有者应能进入闸门", holderIn.await(SAFETY_CAP_MS, TimeUnit.MILLISECONDS));
 
         Thread waiter = new Thread(() -> {
             waiterReady.countDown();               // 即将尝试进入临界区（使观测窗口有意义）
@@ -64,13 +77,13 @@ public class SessionManagerSessionGateTest {
             SessionManager.releaseSessionGate();
         }, "gate-waiter");
         waiter.start();
-        assertTrue("等待者应在超时前就绪", waiterReady.await(2, TimeUnit.SECONDS));
+        assertTrue("等待者应在超时前就绪", waiterReady.await(SAFETY_CAP_MS, TimeUnit.MILLISECONDS));
 
         // 等待方已就绪后观测其是否违规进入：不再用 sleep 猜调度（原 sleep(200) 会在等待方未调度时假通过）
         assertFalse("同一 sessionKey 必须串行：持有者未释放前，等待者不得进入", awaitTrue(secondEntered, NON_ENTRY_OBSERVE_MS));
 
         holderRelease.countDown();                 // 释放持有者
-        waiter.join(3000);
+        waiter.join(SAFETY_CAP_MS);
         assertTrue("持有者释放后，等待者应立即进入", secondEntered.get());
         assertFalse("等待者应在持有者释放后结束", waiter.isAlive());
     }
@@ -93,7 +106,7 @@ public class SessionManagerSessionGateTest {
             }
         }, "gate-a");
         a.start();
-        assertTrue(firstIn.await(2, TimeUnit.SECONDS));
+        assertTrue(firstIn.await(SAFETY_CAP_MS, TimeUnit.MILLISECONDS));
 
         CountDownLatch bEntered = new CountDownLatch(1);
         Thread b = new Thread(() -> {
@@ -103,8 +116,8 @@ public class SessionManagerSessionGateTest {
             SessionManager.releaseSessionGate();
         }, "gate-b");
         b.start();
-        assertTrue("不同 sessionKey 不应互相阻塞（应可并行进入）", bEntered.await(2, TimeUnit.SECONDS));
-        a.join(3000);
+        assertTrue("不同 sessionKey 不应互相阻塞（应可并行进入）", bEntered.await(SAFETY_CAP_MS, TimeUnit.MILLISECONDS));
+        a.join(SAFETY_CAP_MS);
     }
 
     /** 未持有即释放：必须为 no-op（不得虚增许可、不得抛异常）。 */
@@ -133,7 +146,7 @@ public class SessionManagerSessionGateTest {
             }
         }, "reentrant-holder");
         holder.start();
-        holder.join(3000);
+        holder.join(SAFETY_CAP_MS);
         assertFalse("同线程重入必须立即返回，不得自锁（err=" + holderError.get() + "）", holder.isAlive());
         assertNull("同线程重入不得抛异常", holderError.get());
 
@@ -144,8 +157,22 @@ public class SessionManagerSessionGateTest {
             SessionManager.releaseSessionGate();
         }, "reentrant-checker");
         other.start();
-        assertTrue("重入不得泄漏许可：其它线程应可立即进入", entered.await(3, TimeUnit.SECONDS));
-        other.join(3000);
+        assertTrue("重入不得泄漏许可：其它线程应可立即进入", entered.await(SAFETY_CAP_MS, TimeUnit.MILLISECONDS));
+        other.join(SAFETY_CAP_MS);
+    }
+
+    /**
+     * 预热：在测试线程上先走一遍「开启判定 → 真实取闸 → 释放」，把配置体系
+     * （{@code WebFrameworkConfig} / {@code ConfigReader} / SPI 配置源）与闸门静态表的
+     * <b>首次</b>初始化开销移出计时窗口。
+     *
+     * <p>为什么必须预热：这笔开销是一次性的类初始化，落在哪个线程就由哪个线程承担。若留给被观测的
+     * 工作线程，它会在 {@code countDown()} <b>之前</b>先付掉冷启动成本，使「闸门是否放行」的判定
+     * 依赖机器负载 —— 这正是本类此前偶发假红的原因。预热只消除冷启动，不改变任何语义断言。</p>
+     */
+    private static void warmUp() {
+        SessionManager.acquireSessionGate("O63_SIT1_WARMUP");
+        SessionManager.releaseSessionGate();
     }
 
     /** 「不可进入」的观测窗口：在等待方已就绪后，持续观察其是否违规进入临界区。 */

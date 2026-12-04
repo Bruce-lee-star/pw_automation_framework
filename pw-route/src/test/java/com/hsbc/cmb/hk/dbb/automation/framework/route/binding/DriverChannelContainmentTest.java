@@ -28,6 +28,12 @@ import static org.junit.Assert.assertTrue;
  * <p><b>时序前提（2026-11-29 墙钟抖动治理）</b>：两条判据都建立在"界内无回包时动作<b>确实还在途</b>"之上。
  * 若 {@code route-driver} 线程尚未把任务跑到任务体就被取消，终态会变成"干净换线程"，那是场景没成立。
  * 故统一预热驱动线程，并用 {@link TestAwaits#retryScenario} 声明"动作未进入任务体 ⇒ 限度内重试"。</p>
+ *
+ * <p><b>判据不得建立在墙钟上限上（2026-12-04 同一类抖动再治理）</b>：模拟"收不掉的在途调用"时，
+ * 任务体<b>不能自带期限</b>（原先为 2s）。一旦期限成为场景前提，主机被抢占、观察点被推迟到期限之后时，
+ * 动作已自然结束，被测实现合法地走"已确认收尾 ⇒ 自愈复位"，断言就把"机器慢"报成语义错。
+ * 现行做法：任务体只由用例的 {@code stop} 决定何时结束（另留 {@link #SAFETY_CAP_MS} 仅用于不泄漏线程），
+ * 并以"任务体是否仍在执行"而非"过了多少毫秒"作判据。</p>
  */
 public class DriverChannelContainmentTest {
 
@@ -36,6 +42,9 @@ public class DriverChannelContainmentTest {
 
     /** 场景未覆盖（动作未在超时前进入任务体）时的最大尝试次数。 */
     private static final int MAX_ATTEMPTS = 3;
+
+    /** 模拟"收不掉的在途调用"时的兜底上限（毫秒）：只为不泄漏线程，<b>不是</b>场景前提。 */
+    private static final long SAFETY_CAP_MS = 30_000L;
 
     @After
     public void cleanup() {
@@ -116,8 +125,11 @@ public class DriverChannelContainmentTest {
                     GuardedDriverCall.OnTimeout.WARN_AND_ABANDON, () -> {
                         entered.set(true);
                         try {
-                            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-                            while (!stop.get() && System.nanoTime() < deadline) {
+                            // 真实"收不掉"：只由用例的 stop 决定何时结束。这里若自带期限（原为 2s），
+                            // 该期限就成了场景前提 —— 观察点被推迟到期限之后时动作已自然结束，
+                            // 处置合法地走自愈分支，断言会把"主机慢"报成语义错（全量运行已实测到）。
+                            long safetyDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SAFETY_CAP_MS);
+                            while (!stop.get() && System.nanoTime() < safetyDeadline) {
                                 try {
                                     Thread.sleep(20L);
                                 } catch (InterruptedException ignored) {
@@ -134,6 +146,11 @@ public class DriverChannelContainmentTest {
             }
 
             assertNull("界内无回包 ⇒ 降级返回 null", first);
+            if (finished.getCount() == 0L) {
+                // 动作已结束 ⇒ 本次确实没有"在途调用"，场景未成立（只可能发生在观察点被推迟到兜底上限之后）。
+                // 声明未覆盖并重试，而不是断言"信道必须不可用"：后者的前提此刻并不存在。
+                return Coverage.NOT_COVERED;
+            }
             assertFalse("在途调用未收尾 ⇒ 信道必须标记不可用", call.isChannelUsable());
             assertEquals("未确认收尾时绝不新建驱动线程（否则同一连接出现第二个消息泵）",
                     epochBefore, GuardedDriverCallImpl.driverEpochForTest());
