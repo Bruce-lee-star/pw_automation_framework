@@ -11,7 +11,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * {@code pw run}：在指定用例工程上执行 Maven 测试，并把原始日志与汇总留在 run 目录。
@@ -50,7 +49,8 @@ final class RunCommand implements PwCommand {
                 在用例工程上执行 `mvn test`，日志写入 target/pw-run/<runId>/run/mvn.log，
                 surefire 汇总写入 run/summary.json。
 
-                  --module <dir>   用例工程目录（含 pom.xml）；缺省 test-automation/，否则仓库根
+                  --module <dir>   用例工程目录（含 pom.xml）；缺省只认 test-automation/，
+                                   不存在即退出 2（显式 --module . 才是跑本仓库自检）
                   --tags <expr>    标签过滤，等价于 -Dtags=<expr>（如 @smoke）
                   --offline        追加 -o（离线构建，仓库已预热时更快、更可复现）
                   --mvn <path>     mvn 可执行文件；缺省 Windows 用 mvn.cmd，其它用 mvn
@@ -69,7 +69,20 @@ final class RunCommand implements PwCommand {
         Path root = ProjectRoot.locate();
         String tags = options.has("tags") ? options.require("tags", "标签表达式，例如 @smoke") : null;
 
-        Path moduleDir = moduleDir(root, options);
+        Path moduleDir;
+        if (options.has("module")) {
+            moduleDir = ProjectRoot.resolve(root, options.require("module", "用例工程目录"));
+        } else {
+            Path consumingProject = root.resolve("test-automation");
+            if (!Files.isRegularFile(consumingProject.resolve("pom.xml"))) {
+                // 不静默回退到仓库根：那会把"框架自测全绿"当成"业务用例全绿"报给使用者。
+                err.println("找不到用例工程：" + consumingProject.resolve("pom.xml"));
+                err.println("提示：用 --module <dir> 指定用例工程目录；");
+                err.println("      要显式跑本仓库自身的测试（框架自检，不是业务用例）用 --module .");
+                return PwCli.EXIT_INPUT;
+            }
+            moduleDir = consumingProject;
+        }
         Path pom = moduleDir.resolve("pom.xml");
         if (!Files.isRegularFile(pom)) {
             err.println("找不到 Maven 工程：" + pom);
@@ -97,27 +110,11 @@ final class RunCommand implements PwCommand {
         }
 
         Path log = context.runDir().resolve("mvn.log");
-        Process process;
-        try {
-            process = new ProcessBuilder(command)
-                    .directory(moduleDir.toFile())
-                    .redirectErrorStream(true)
-                    .redirectOutput(log.toFile())
-                    .start();
-        } catch (IOException e) {
-            err.println("无法启动 Maven：" + e.getMessage());
-            err.println("提示：用 --mvn <全路径> 指定（Windows 通常是 mvn.cmd）。");
+        MavenInvoker.Outcome outcome = MavenInvoker.invoke(moduleDir, command, log, err);
+        if (!outcome.started()) {
             return PwCli.EXIT_ENVIRONMENT;
         }
-
-        int mvnExit;
-        try {
-            mvnExit = process.waitFor();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            err.println("执行被中断，Maven 子进程的退出码未知。");
-            return PwCli.EXIT_FAILED;
-        }
+        int mvnExit = outcome.exitCode();
 
         Path reports = moduleDir.resolve("target").resolve("surefire-reports");
         SurefireSummary summary = null;
@@ -195,18 +192,9 @@ final class RunCommand implements PwCommand {
         return root;
     }
 
-    /** 用例工程：显式 {@code --module} 优先；否则 {@code test-automation/}，再否则仓库自身。 */
-    private static Path moduleDir(Path root, CliOptions options) {
-        if (options.has("module")) {
-            return ProjectRoot.resolve(root, options.require("module", "用例工程目录"));
-        }
-        Path consumingProject = root.resolve("test-automation");
-        return Files.isRegularFile(consumingProject.resolve("pom.xml")) ? consumingProject : root;
-    }
-
     private static List<String> command(Path pom, String tags, CliOptions options) {
         List<String> command = new ArrayList<>();
-        command.add(options.getOr("mvn", defaultMaven()));
+        command.add(options.getOr("mvn", MavenInvoker.defaultExecutable()));
         command.add("-B");
         if (options.flag("offline")) {
             command.add("-o");
@@ -218,10 +206,6 @@ final class RunCommand implements PwCommand {
             command.add("-Dtags=" + tags);
         }
         return List.copyOf(command);
-    }
-
-    private static String defaultMaven() {
-        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win") ? "mvn.cmd" : "mvn";
     }
 
     private static List<String> tail(Path log, int lines) {

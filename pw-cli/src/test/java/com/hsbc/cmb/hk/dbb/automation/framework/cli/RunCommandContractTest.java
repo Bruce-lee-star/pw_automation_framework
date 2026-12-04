@@ -63,6 +63,26 @@ public class RunCommandContractTest {
     }
 
     @Test
+    public void missingDefaultProjectFailsClosedInsteadOfRunningSelfTests() throws Exception {
+        Path root = folder.newFolder("no-cases").toPath();
+        String previous = System.getProperty("pw.root");
+        System.setProperty("pw.root", root.toString());
+        try {
+            Result result = run("run", "--dry-run");
+
+            assertEquals("没有用例工程就不能假装跑过了", PwCli.EXIT_INPUT, result.exit);
+            assertTrue(result.err.contains("test-automation"));
+            assertTrue(result.err.contains("--module ."));
+        } finally {
+            if (previous == null) {
+                System.clearProperty("pw.root");
+            } else {
+                System.setProperty("pw.root", previous);
+            }
+        }
+    }
+
+    @Test
     public void surefireSummaryAggregatesAcrossReportFiles() throws Exception {
         Path reports = folder.newFolder("surefire-reports").toPath();
         writeReport(reports, "TEST-a.FirstTest.xml", 4, 0, 0, 1);
@@ -92,14 +112,25 @@ public class RunCommandContractTest {
         assertThrows("读不懂的报告不能当成 0 失败", IOException.class, () -> SurefireSummary.read(reports));
     }
 
+    /**
+     * 报告里引用外部实体：必须<b>失败即关闭</b>，绝不读回被引用的文件。
+     *
+     * <p>契约不是"拒绝一切 DOCTYPE"——XML 声明 DOCTYPE 本身合法（jacoco 报告就自带），
+     * 该拒的是「解析器跑去取外部实体」。真这么做了，一份报告文件就成了任意文件读取通道。</p>
+     */
     @Test
-    public void doctypeInReportIsRejected() throws Exception {
+    public void externalEntityInReportFailsClosed() throws Exception {
         Path reports = folder.newFolder("xxe").toPath();
+        Path secret = folder.newFile("secret-surefire.txt").toPath();
+        Files.writeString(secret, "777", StandardCharsets.UTF_8);
         Files.writeString(reports.resolve("TEST-xxe.xml"),
-                "<!DOCTYPE testsuite [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]>"
-                        + "<testsuite tests=\"1\"/>", StandardCharsets.UTF_8);
+                "<!DOCTYPE testsuite [<!ENTITY xxe SYSTEM \"" + secret.toUri() + "\">]>"
+                        + "<testsuite tests=\"&xxe;\"/>", StandardCharsets.UTF_8);
 
-        assertThrows(IOException.class, () -> SurefireSummary.read(reports));
+        IOException error = assertThrows(IOException.class, () -> SurefireSummary.read(reports));
+
+        assertFalse("错误信息不得带出被引用文件的内容（说明实体被取回了）",
+                error.getMessage() != null && error.getMessage().contains("777"));
     }
 
     private static void writeReport(Path dir, String name, int tests, int failures, int errors, int skipped)

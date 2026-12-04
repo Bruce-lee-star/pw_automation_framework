@@ -3,13 +3,9 @@ package com.hsbc.cmb.hk.dbb.automation.framework.cli;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
-import org.xml.sax.ErrorHandler;
 import org.xml.sax.SAXException;
-import org.xml.sax.SAXParseException;
 
 import javax.xml.parsers.DocumentBuilder;
-import javax.xml.parsers.DocumentBuilderFactory;
-import javax.xml.parsers.ParserConfigurationException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,7 +40,7 @@ record SurefireSummary(int suites, int tests, int failures, int errors, int skip
             return null;
         }
 
-        DocumentBuilder builder = builder();
+        DocumentBuilder builder = SafeXml.newBuilder();
         int suites = 0;
         int tests = 0;
         int failures = 0;
@@ -73,39 +69,6 @@ record SurefireSummary(int suites, int tests, int failures, int errors, int skip
     /** 失败用例数（{@code failures + errors}）：errors 同样是"没通过"，分开统计只会让人漏看。 */
     int failed() {
         return failures + errors;
-    }
-
-    private static DocumentBuilder builder() throws IOException {
-        try {
-            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-            // 报告来自构建产物，不解析 DTD / 外部实体：不让"读报告"变成新的攻击面。
-            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-            factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
-            factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
-            factory.setXIncludeAware(false);
-            factory.setExpandEntityReferences(false);
-            DocumentBuilder builder = factory.newDocumentBuilder();
-            // 默认处理器会把解析错误直接打到 stderr，看起来像本命令崩了；统一改成抛异常。
-            builder.setErrorHandler(new ErrorHandler() {
-                @Override
-                public void warning(SAXParseException exception) {
-                    // 警告不改变结论：surefire 报告没有"可继续"的告警语义。
-                }
-
-                @Override
-                public void error(SAXParseException exception) throws SAXException {
-                    throw exception;
-                }
-
-                @Override
-                public void fatalError(SAXParseException exception) throws SAXException {
-                    throw exception;
-                }
-            });
-            return builder;
-        } catch (ParserConfigurationException e) {
-            throw new IOException("无法初始化 XML 解析器", e);
-        }
     }
 
     private static int intAttribute(Element element, String name) {
