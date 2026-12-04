@@ -94,6 +94,10 @@ src/test/java/<pkg>/function/login/{glue,steps,page}/…
 包名由目录推导，保证「目录与包名同构」，否则拒绝生成。版本既进文件名也进标签，
 `pw run --tags "@login and @v1"` 只跑那一版。详见 [使用指南 §15.9](docs/usage/index.html#gen-by-function)。
 
+接口案例表的**一行 = 一条独立 Scenario**（不合成 Scenario Outline）：生成的 feature **只有 UI 行为**
+（正文动作 + 该行字段取值），**没有 api 校验步骤**——接口的 monitor / 断言 / mock / modify / delay
+由使用者在运行时动态编排；表格里的期望（status / code）落在生成的 Steps 类 `API_EXPECTATIONS` 清单里。
+
 ### 常用开关
 
 | 场景 | 用法 |

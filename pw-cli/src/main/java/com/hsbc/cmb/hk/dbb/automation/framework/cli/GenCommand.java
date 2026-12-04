@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.analysis.apicase.ApiCaseTable;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.analysis.apicase.ApiCaseTableParser;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.RequirementScriptService;
 
 import java.io.IOException;
@@ -13,9 +15,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * {@code pw gen}：需求文本 → 用例脚本。
@@ -165,6 +169,20 @@ final class GenCommand implements PwCommand {
             return PwCli.EXIT_INPUT;
         }
 
+        //  接口案例表：与版本目录平级，一行一个案例 → 一条独立 Scenario
+        List<ApiCaseTable> apiTables = List.of();
+        List<Path> apiCaseFiles = List.of();
+        if (fromTree) {
+            try {
+                ApiCases cases = readApiCaseTables(layout, function);
+                apiTables = cases.tables();
+                apiCaseFiles = cases.files();
+            } catch (IOException | IllegalArgumentException e) {
+                err.println("接口案例表不可读：" + e.getMessage());
+                return PwCli.EXIT_INPUT;
+            }
+        }
+
         RunContext context;
         RequirementScriptService.Result result;
         try {
@@ -175,12 +193,13 @@ final class GenCommand implements PwCommand {
             if (draft) {
                 Files.createDirectories(context.featuresDir());
                 Files.createDirectories(context.glueDir());
-                result = RequirementScriptService.generate(text, context.featuresDir(), context.glueDir(), packageName);
+                result = RequirementScriptService.generate(text, context.featuresDir(), context.glueDir(),
+                        packageName, apiTables);
             } else {
                 Files.createDirectories(parentDir(targets.featureFile()));
                 Files.createDirectories(parentDir(targets.glueFile()));
                 Files.createDirectories(parentDir(targets.stepsFile()));
-                result = RequirementScriptService.generate(text, targetOf(targets));
+                result = RequirementScriptService.generate(text, targetOf(targets), apiTables);
             }
         } catch (IOException e) {
             err.println("无法创建产物目录：" + e.getMessage());
@@ -195,7 +214,7 @@ final class GenCommand implements PwCommand {
 
         String digest = sha256(text);
         String report = pretty(toJson(layout, context, draft, function, version, packageName,
-                digest, text.length(), textFile, result, exit));
+                digest, text.length(), textFile, apiTables, apiCaseFiles, result, exit));
         try {
             Files.writeString(context.genReport(), report, StandardCharsets.UTF_8);
         } catch (IOException e) {
@@ -206,19 +225,60 @@ final class GenCommand implements PwCommand {
         if (json) {
             out.println(report);
         } else {
-            printText(layout, context, draft, function, version, digest, result, exit, err, out);
+            printText(layout, context, draft, function, version, digest, apiTables, result, exit, err, out);
         }
         return exit;
     }
 
     /**
-     * 命令行里的相对路径按<b>当前工作目录</b>展开：{@code --module ../biz} 是"我脚下往上找"的意思，
+     * 需求树里的命令行相对路径按<b>当前工作目录</b>展开：{@code --module ../biz} 是"我脚下往上找"的意思，
      * 不是"相对框架根"。调用者的手比工具的心智模型更可靠。
      */
     private static Path resolveAgainstCwd(String raw) {
         Path path = Path.of(raw.trim());
         Path cwd = Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
         return (path.isAbsolute() ? path : cwd.resolve(path)).normalize().toAbsolutePath();
+    }
+
+    /** 读到的接口案例表 + 来源文件（台账要记来源，才能回溯"这条用例来自哪张表"）。 */
+    private record ApiCases(List<ApiCaseTable> tables, List<Path> files) {
+        ApiCases {
+            tables = List.copyOf(tables);
+            files = List.copyOf(files);
+        }
+    }
+
+    /**
+     * 读该功能的接口案例表：{@code requirements/<function>/api/*.md}。
+     *
+     * <p>目录不存在 = 这个功能没有接口案例表（不是错误）；目录存在但表格不合法 = 输入错误，
+     * 必须让人看见原因（哪一行、哪一列不对），否则"生成出来的用例少了一条"极难排查。</p>
+     *
+     * <p>文件按<b>文件名排序</b>读取：同一批案例表的场景顺序因此可复现（否则不同机器上顺序不同，
+     * 生成的 feature 会有无谓的 diff）。</p>
+     */
+    private static ApiCases readApiCaseTables(ArtifactLayout layout, String function) throws IOException {
+        Path dir = layout.apiCaseDir(function);
+        if (!Files.isDirectory(dir)) {
+            return new ApiCases(List.of(), List.of());
+        }
+        List<Path> files = new ArrayList<>();
+        try (Stream<Path> stream = Files.list(dir)) {
+            stream.filter(p -> p.getFileName().toString().endsWith(".md"))
+                    .sorted()
+                    .forEach(files::add);
+        }
+        List<ApiCaseTable> tables = new ArrayList<>();
+        for (Path file : files) {
+            String markdown = Files.readString(file, StandardCharsets.UTF_8);
+            try {
+                tables.add(ApiCaseTableParser.parse(markdown, layout.display(file)));
+            } catch (IllegalArgumentException e) {
+                //  把文件路径补进原因：解析器的信息里只有文件名，调用者看到的是相对工程根的路径
+                throw new IllegalArgumentException(e.getMessage(), e);
+            }
+        }
+        return new ApiCases(tables, files);
     }
 
     /** 产物所在目录；没有父目录说明路径本身就不完整，直接报错而不是建出一个文件当目录。 */
@@ -248,6 +308,7 @@ final class GenCommand implements PwCommand {
 
     private static void printText(ArtifactLayout layout, RunContext context, boolean draft,
                                   String function, String version, String digest,
+                                  List<ApiCaseTable> apiTables,
                                   RequirementScriptService.Result result, int exit,
                                   PrintStream err, PrintStream out) {
         out.println("pw gen —— 需求 → 用例脚本");
@@ -261,7 +322,16 @@ final class GenCommand implements PwCommand {
         for (Path file : result.writtenFiles()) {
             out.println("    - " + (layout != null ? layout.display(file) : file.toString()));
         }
+        int cases = apiTables.stream().mapToInt(ApiCaseTable::caseCount).sum();
+        if (cases > 0) {
+            out.println("  接口案例：" + cases + " 个（一行一个案例 → 一条独立 Scenario）");
+        }
         out.println("  校验    ：" + result.verification().status());
+        //  提醒不阻断生成：字段对不上只说明"这行取值没写进 UI"，用例本身仍然成立。
+        //  但必须让人看见——否则会以为案例的输入已经进了页面。
+        for (String warning : result.warnings()) {
+            err.println("提醒：" + warning);
+        }
         if (exit == PwCli.EXIT_OK) {
             out.println("  台账    ：" + context.genReport());
             if (draft) {
@@ -284,6 +354,7 @@ final class GenCommand implements PwCommand {
     private static ObjectNode toJson(ArtifactLayout layout, RunContext context, boolean draft,
                                      String function, String version, String packageName,
                                      String digest, int chars, Path textFile,
+                                     List<ApiCaseTable> apiTables, List<Path> apiCaseFiles,
                                      RequirementScriptService.Result result, int exit) {
         ObjectNode root = MAPPER.createObjectNode();
         root.put("exitCode", exit);
@@ -304,6 +375,12 @@ final class GenCommand implements PwCommand {
         ArrayNode files = root.putArray("files");
         result.writtenFiles().forEach(file ->
                 files.add(layout != null ? layout.display(file) : file.toString()));
+        //  接口案例表：来源文件与案例数都进台账，"这条用例来自哪张表"要能查
+        ArrayNode apiFiles = root.putArray("apiCaseFiles");
+        apiCaseFiles.forEach(file -> apiFiles.add(layout != null ? layout.display(file) : file.toString()));
+        root.put("apiCases", apiTables.stream().mapToInt(ApiCaseTable::caseCount).sum());
+        ArrayNode warnings = root.putArray("warnings");
+        result.warnings().forEach(warnings::add);
         ObjectNode verification = root.putObject("verification");
         verification.put("status", result.verification().status());
         ArrayNode issues = verification.putArray("issues");

@@ -118,12 +118,38 @@ final class InitCommand implements PwCommand {
             断言列（status / code）必须在表里 —— 否则"不同字段值有不同结果"就退回成代码里的
             if/else，也无法从需求文本确定性生成。
 
+            表格必须**紧跟在 `## METHOD /path` 标题下面**。文档标题（`# 登录的接口案例`）、
+            章节标题（`## 正常流程`）都会被跳过；章节标题下的表格没有接口归属，
+            生成时会报错（不会静默算到上一个接口头上）。
+
             为什么不合成 Scenario Outline：实测过 `rerunFailingTestsCount` 两种运行器
             （Cucumber JUnit4 与 JUnit Platform）—— Outline 与独立 Scenario 的重跑粒度
             **相同**：都只重跑失败的那一行/那条，已成功的从不重跑。但报告口径不同：
             Outline 的多行会被折叠成**一个**父 outcome（"一个数据驱动场景"），
             独立 Scenario 则是各算各的 outcome。哪个案例失败、哪个通过了，
             在折叠视图里要下钻才看得到，独立 Scenario 一眼可见 —— 排查时这个差别更值钱。
+
+            ## 生成的 feature 里有什么
+
+            **只有 UI 行为**：需求正文的页面动作，加上案例表那一行的字段取值
+            （表格列名与需求正文的输入字段同名时，这一行的取值顶替正文的取值）。
+
+            **没有 api 校验步骤**。接口的 monitor / 断言 / mock / modify / delay
+            取决于每条用例当下的业务诉求，由使用者在**运行时动态编排**
+            （用 route DSL 监听接口拿响应，需要时再 mock / modify / delay）。
+
+            表格里的期望（status / code）不会丢：它们落在生成的 Steps 类的
+            `API_EXPECTATIONS` 清单里（场景名 → 期望规格），运行时要做断言或造夹具
+            时从这张表取即可。
+
+            ## 断言列的写法
+
+            `status` 必须是整数（HTTP 状态码）。
+
+            `code` 的类型由写法决定：**裸数字按 JSON 数字断言，带引号按 JSON 字符串断言**
+            （框架比较 `$.code` 的口径是"两边都是 Number 才按数值比，否则按 equals"，
+            类型猜错就是一次必然的假红）。例如业务码是 `0` 就写 `0`，
+            是字符串 `"0"` 就写 `"0"`。
             """;
 
     @Override

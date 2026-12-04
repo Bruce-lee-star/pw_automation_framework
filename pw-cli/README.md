@@ -60,6 +60,11 @@ superseded_by: null
 **对应一条独立 Scenario，不合成 Scenario Outline**——Outline 的多行在报告里会折叠成一个父 outcome，
 排查时哪个案例失败要下钻才看得到）。
 
+生成的 feature **只有 UI 行为**（正文动作 + 案例表那一行的字段取值），**没有 api 校验步骤**：
+接口的 monitor / 断言 / mock / modify / delay 由使用者在运行时动态编排。
+表格里的期望（status / code）落在生成的 Steps 类 `API_EXPECTATIONS` 清单里（场景名 → 期望规格），
+生成物不引入路由 DSL 依赖。
+
 **证据类产物**留在构建产物目录（不污染仓库 diff）：
 
 ```

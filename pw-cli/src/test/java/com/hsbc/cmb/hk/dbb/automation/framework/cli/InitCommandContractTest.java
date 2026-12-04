@@ -94,6 +94,34 @@ public class InitCommandContractTest {
                 requirements.contains("对应一条 `Scenario Outline` 的 Examples"));
     }
 
+    /**
+     * 生成物的口径必须写进需求 README：feature 只描述 UI 行为，期望落在清单，
+     * 路由能力（monitor / 断言 / mock / modify / delay）由业务在运行时动态编排。
+     *
+     * <p>这条约定决定的是"生成器替谁做决定"：把 api 校验写进 feature 就等于替业务
+     * 决定了监控口径，而业务仓的既有做法是按 case 名在 Java 里 switch 出规则。</p>
+     */
+    @Test
+    public void requirementTreeSaysApiRulesStayAtRuntime() throws Exception {
+        Path root = frameworkRoot();
+
+        Result result = withRoot(root, "init", "--dir", "cases");
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exit);
+        String requirements = Files.readString(root.resolve("cases/requirements/README.md"),
+                StandardCharsets.UTF_8);
+        assertTrue("feature 只描述 UI 行为，必须写清",
+                requirements.contains("只有 UI 行为"));
+        assertTrue("feature 里没有 api 校验步骤，必须写清",
+                requirements.contains("没有 api 校验步骤"));
+        assertTrue("路由能力由使用者在运行时动态编排，必须写清",
+                requirements.contains("运行时动态编排"));
+        assertTrue("期望落在 Steps 类的清单里，必须写清",
+                requirements.contains("API_EXPECTATIONS"));
+        assertTrue("业务码的数字/字符串之分必须写清（类型猜错就是必然的假红）",
+                requirements.contains("裸数字按 JSON 数字断言"));
+    }
+
     @Test
     public void customDirectoryAndPackageLandWhereAsked() throws Exception {
         Path root = frameworkRoot();

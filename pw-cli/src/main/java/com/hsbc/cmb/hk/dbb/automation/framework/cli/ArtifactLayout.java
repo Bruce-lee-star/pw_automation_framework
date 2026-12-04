@@ -44,6 +44,9 @@ record ArtifactLayout(Path root, String requirementsRoot, Path featureBase, Path
     static final String STEPS_DIR = "steps";
     static final String PAGE_DIR = "page";
 
+    /** 接口案例表目录（功能目录下，与版本目录平级）：{@code requirements/<function>/api}。 */
+    static final String API_DIR = "api";
+
     /** 默认版本：需求树里没有指定 {@code --version} 时取它，与 {@code requirements/<function>/v1} 对应。 */
     static final String DEFAULT_VERSION = "v1";
 
@@ -120,6 +123,17 @@ record ArtifactLayout(Path root, String requirementsRoot, Path featureBase, Path
         String name = validateFunction(function);
         String ver = validateVersion(version == null || version.isBlank() ? DEFAULT_VERSION : version);
         return root.resolve(requirementsRoot()).resolve(name).resolve(ver).resolve("requirement.md");
+    }
+
+    /**
+     * {@code requirements/<function>/api}：该功能的接口案例表目录（一接口一份 md）。
+     *
+     * <p>与版本目录平级：接口案例表描述的是"这个功能牵扯哪些接口、各有哪些输入组合"，
+     * 不随需求版本变化——版本变的是需求正文。</p>
+     */
+    Path apiCaseDir(String function) {
+        String name = validateFunction(function);
+        return root.resolve(requirementsRoot()).resolve(name).resolve(API_DIR);
     }
 
     /** 相对工程根的展示路径（台账里写相对路径：换机器后仍然可读）。 */

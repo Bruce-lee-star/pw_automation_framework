@@ -36,6 +36,17 @@ public class GenCommandContractTest {
             + "数据: username=alice, amount=100\n"
             + "Scenario: 提交转账\nWhen 填写表单\nThen 显示成功";
 
+    /** 接口案例表：两列入参 + 两列期望，三行 = 三个案例。 */
+    private static final String API_TABLE = """
+            ## POST /api/login
+
+            | username | password | status | code              |
+            |----------|----------|--------|-------------------|
+            | ""       | Secret#1 | 400    | USERNAME_REQUIRED  |
+            | alice    | 123456   | 400    | PASSWORD_TOO_SHORT |
+            | alice    | Secret#1 | 200    | OK                 |
+            """;
+
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
 
@@ -158,11 +169,116 @@ public class GenCommandContractTest {
         assertTrue(result.err.contains("--function"));
     }
 
+    /**
+     * 接口案例表 → 用例：表格的一行必须变成<b>一条独立 Scenario</b>，
+     * feature 里只有 UI 行为（没有 api 校验步骤），期望落在 Steps 类的清单里。
+     */
+    @Test
+    public void apiCaseTableBecomesOneScenarioPerRow() throws Exception {
+        Path project = folder.newFolder("biz-api").toPath();
+        writeRequirement(project, "login", "v1", REQUIREMENT);
+        writeApiCaseTable(project, "login", "login-submit.md", API_TABLE);
+
+        Result result = run("gen", "--function", "login", "--module", project.toString());
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exit);
+        String feature = Files.readString(
+                project.resolve("src/test/resources/features/function/login.v1.feature"), StandardCharsets.UTF_8);
+        assertEquals("需求正文一条 + 案例表三行 = 四条 Scenario",
+                4, count(feature, "  Scenario: "));
+        assertFalse("案例表不合成 Scenario Outline",
+                feature.contains("Scenario Outline") || feature.contains("Examples"));
+        assertTrue("场景名要带接口与期望，便于 review：" + feature,
+                feature.contains("expect 400/USERNAME_REQUIRED"));
+        assertFalse("feature 只描述 UI 行为，不放 api 校验步骤", feature.contains("the api"));
+    }
+
+    /** 期望不丢：落在生成的 Steps 类的清单里，运行时动态编排路由能力时取用。 */
+    @Test
+    public void apiExpectationsLandInTheGeneratedStepsClass() throws Exception {
+        Path project = folder.newFolder("biz-api-expect").toPath();
+        writeRequirement(project, "login", "v1", REQUIREMENT);
+        writeApiCaseTable(project, "login", "login-submit.md", API_TABLE);
+
+        Result result = run("gen", "--function", "login", "--module", project.toString());
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exit);
+        String steps = Files.readString(
+                project.resolve("src/test/java/com/hsbc/cmb/hk/dbb/automation/tests/function/login/steps/LoginSteps.java"),
+                StandardCharsets.UTF_8);
+        assertTrue("期望清单要落在生成的 Steps 类里", steps.contains("API_EXPECTATIONS"));
+        assertTrue(steps.contains("\"endpoint\", \"POST /api/login\""));
+        assertTrue(steps.contains("\"expectStatus\", 400"));
+        assertFalse("生成物不引入路由 DSL 依赖（路由能力由业务在运行时动态编排）",
+                steps.contains("import com.hsbc.cmb.hk.dbb.automation.framework.route"));
+    }
+
+    /** 台账要能回答"这条用例来自哪张表"，还要带上生成期提醒。 */
+    @Test
+    public void ledgerRecordsApiCaseSourceAndWarnings() throws Exception {
+        Path project = folder.newFolder("biz-api-ledger").toPath();
+        writeRequirement(project, "login", "v1", REQUIREMENT);
+        writeApiCaseTable(project, "login", "login-submit.md", """
+                ## POST /api/login
+
+                | username | clientType | status | code |
+                |----------|------------|--------|------|
+                | alice    | WEB        | 200    | OK   |
+                """);
+
+        Result result = run("gen", "--function", "login", "--module", project.toString(), "--json");
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exit);
+        JsonNode ledger = MAPPER.readTree(result.out);
+        assertEquals("案例数进台账", 1, ledger.get("apiCases").asInt());
+        assertEquals("案例表来源进台账", 1, ledger.get("apiCaseFiles").size());
+        assertTrue(ledger.get("apiCaseFiles").get(0).asText()
+                .endsWith("requirements/login/api/login-submit.md"));
+        assertTrue("需求正文里没有的字段要提醒", ledger.get("warnings").size() >= 1);
+        assertTrue(ledger.get("warnings").get(0).asText().contains("clientType"));
+    }
+
+    /** 案例表结构不合法必须报错并说清原因：静默少生成一条用例极难排查。 */
+    @Test
+    public void malformedApiCaseTableIsInputError() throws Exception {
+        Path project = folder.newFolder("biz-api-bad").toPath();
+        writeRequirement(project, "login", "v1", REQUIREMENT);
+        writeApiCaseTable(project, "login", "login-submit.md", """
+                ## POST /api/login
+
+                | username | status | code |
+                |----------|--------|------|
+                | alice    | oops   | OK   |
+                """);
+
+        Result result = run("gen", "--function", "login", "--module", project.toString());
+
+        assertEquals(PwCli.EXIT_INPUT, result.exit);
+        assertTrue(result.err.contains("接口案例表"));
+        assertTrue(result.err.contains("status"));
+    }
+
     private static void writeRequirement(Path project, String function, String version, String text)
             throws IOException {
         Path file = project.resolve("requirements").resolve(function).resolve(version).resolve("requirement.md");
         Files.createDirectories(Objects.requireNonNull(file.getParent()));
         Files.writeString(file, text, StandardCharsets.UTF_8);
+    }
+
+    /** 接口案例表：{@code requirements/<function>/api/<name>.md}。 */
+    private static void writeApiCaseTable(Path project, String function, String name, String text)
+            throws IOException {
+        Path file = project.resolve("requirements").resolve(function).resolve("api").resolve(name);
+        Files.createDirectories(Objects.requireNonNull(file.getParent()));
+        Files.writeString(file, text, StandardCharsets.UTF_8);
+    }
+
+    private static int count(String text, String needle) {
+        int total = 0;
+        for (int i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + needle.length())) {
+            total++;
+        }
+        return total;
     }
 
     private static boolean hasFiles(Path dir) throws IOException {

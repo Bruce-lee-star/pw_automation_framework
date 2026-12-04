@@ -25,6 +25,7 @@ superseded_by: null
 
 ### 新增
 
+- `pw gen` 支持接口案例表 → 用例：`requirements/<功能>/api/*.md` 里的**一行 = 一条独立 Scenario**（不合成 Scenario Outline），生成的 feature **只有 UI 行为**（正文动作 + 该行字段取值）、**没有 api 校验步骤**——接口的 monitor / 断言 / mock / modify / delay 仍在运行时动态编排；表格里的期望（status / code）落在生成的 Steps 类 `API_EXPECTATIONS` 清单里，生成物不引入路由 DSL 依赖。生成台账新增 `apiCaseFiles` / `apiCases` / `warnings`（提醒不阻断生成）。
 - `docs/README.md` 文档总索引：按「意图 / 模块 / 架构 / 设计 / 历史评审」分区登记，**只登记已存在且链接可达的文件**。
 - 6 个框架模块补齐 README：`pw-core`、`pw-web-ui`、`pw-api-core`、`pw-route`、`pw-codegen`、`pw-reports`；`pw-cli` 随新模块提供 README。
 - MCP 桥新增页面 WebMCP 接入：固定工具 `list_webmcp_tools` / `call_webmcp_tool`（页面工具不注册进 `tools/list`，调用只认最近一次列举结果，走同一治理边界）；默认关闭，需显式 `-Dpw.agent.webmcp.enabled=true` 才给浏览器追加 `--enable-features=WebMCP`。
@@ -43,6 +44,8 @@ superseded_by: null
 
 ### 变更
 
+- 修正：`pw gen --function` 生成的 Steps 类首行标记与覆盖守卫认的规范标记不一致，导致**同一功能第二次生成必然被拒**（报"拒绝覆盖非生成产物"）——「生成 → 改需求/案例表 → 再生成」这条主流程此前是断的。现按生成标记统一。
+- 修正：接口案例表解析把文件里的**文档标题 / 章节标题**当成接口标题（第一行就报"标题必须写成 METHOD /path"，报错指向的是使用者写对了的东西）。现按标题**形状**判定接口段；章节标题下的表格没有接口归属时明确报错，不再静默算到上一个接口头上（期望值张冠李戴比直接报错更难发现）。
 - `pw run` 的缺省用例工程改为 **fail-closed**：不带 `--module` 时只认 `test-automation/`，不存在即退出 2 并提示用 `--module <dir>`。此前会静默回退到仓库根——那会把「框架自测全绿」当成「业务用例全绿」报给使用者。要跑框架自检须显式 `--module .`。
 - `docs/usage` 快速开始新增 `pw init` 一步（§2 目录约定、§3 分步表、§16.3 子命令表、§16.5 典型用法同步）；§16.3 中 `pw run`「缺省没有则用仓库根」的旧说法已改正。
 - 根 `README.md` 的文档段改为指向 `docs/README.md` 总索引。
