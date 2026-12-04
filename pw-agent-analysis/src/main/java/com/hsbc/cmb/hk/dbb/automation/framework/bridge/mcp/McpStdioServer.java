@@ -48,8 +48,13 @@ import java.nio.charset.StandardCharsets;
 public final class McpStdioServer {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    /** 浏览器工具宿主实现类名；未配置时浏览器工具整体不可用。 */
-    private static final String BROWSER_HOST_PROPERTY = "pw.mcp.browser";
+    /**
+     * 浏览器工具宿主实现类名；未配置时浏览器工具整体不可用。
+     *
+     * <p>公开是为了让维护侧工具（{@code pw doctor} / {@code pw setup}）引用同一个键名，
+     * 不在别处再抄一份字面量——键名分叉会让"预检说没问题、桥启动却找不到宿主"。</p>
+     */
+    public static final String BROWSER_HOST_PROPERTY = "pw.mcp.browser";
 
     private McpStdioServer() {
     }

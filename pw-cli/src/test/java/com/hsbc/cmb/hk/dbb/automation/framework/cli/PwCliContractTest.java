@@ -1,0 +1,102 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.cli;
+
+import org.junit.Test;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.util.regex.Pattern;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * 单入口的对外契约：退出码、帮助、版本、未知命令。
+ *
+ * <p>退出码是 CI 唯一能看到的信号，改动它等于破坏使用方脚本，因此逐条钉死。</p>
+ */
+public class PwCliContractTest {
+
+    private static final Pattern VERSION_LINE = Pattern.compile("pw \\d+\\.\\d+\\.\\d+");
+
+    @Test
+    public void exitCodesAreDistinctAndStable() {
+        assertEquals(0, PwCli.EXIT_OK);
+        assertEquals(1, PwCli.EXIT_USAGE);
+        assertEquals(2, PwCli.EXIT_INPUT);
+        assertEquals(3, PwCli.EXIT_FAILED);
+        assertEquals(4, PwCli.EXIT_ENVIRONMENT);
+        assertEquals("退出码不得重合：CI 靠它区分失败类型", 5,
+                java.util.Set.of(PwCli.EXIT_OK, PwCli.EXIT_USAGE, PwCli.EXIT_INPUT,
+                        PwCli.EXIT_FAILED, PwCli.EXIT_ENVIRONMENT).size());
+    }
+
+    @Test
+    public void noArgumentsPrintsUsageToStderr() throws Exception {
+        Capture capture = run();
+
+        assertEquals(PwCli.EXIT_USAGE, capture.exit);
+        assertTrue("用法必须打到 stderr，不能污染机器可读输出", capture.err.contains("用法：pw <command>"));
+        assertTrue(capture.out.isEmpty());
+    }
+
+    @Test
+    public void helpPrintsUsageAndExitCodes() throws Exception {
+        Capture capture = run("help");
+
+        assertEquals(PwCli.EXIT_OK, capture.exit);
+        assertTrue(capture.out.contains("退出码"));
+        assertTrue(capture.out.contains("非目标"));
+        assertTrue("帮助里必须写清不做隐式重试", capture.out.contains("不做隐式重试"));
+    }
+
+    @Test
+    public void versionComesFromBuildProperties() throws Exception {
+        Capture capture = run("version");
+
+        assertEquals(PwCli.EXIT_OK, capture.exit);
+        assertTrue("版本应来自 pom 过滤，实际输出：" + capture.out,
+                VERSION_LINE.matcher(capture.out.trim()).find());
+    }
+
+    @Test
+    public void unknownCommandFailsWithUsage() throws Exception {
+        Capture capture = run("nope");
+
+        assertEquals(PwCli.EXIT_USAGE, capture.exit);
+        assertTrue(capture.err.contains("未知命令：nope"));
+        assertTrue(capture.err.contains("用法：pw <command>"));
+    }
+
+    @Test
+    public void helpForUnknownCommandFails() throws Exception {
+        Capture capture = run("help", "nope");
+
+        assertEquals(PwCli.EXIT_USAGE, capture.exit);
+        assertTrue(capture.err.contains("未知命令：nope"));
+    }
+
+    private static Capture run(String... args) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        int exit;
+        try (PrintStream outStream = new PrintStream(out, true, StandardCharsets.UTF_8);
+             PrintStream errStream = new PrintStream(err, true, StandardCharsets.UTF_8)) {
+            exit = PwCli.run(args, outStream, errStream);
+        }
+        return new Capture(exit, out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8));
+    }
+
+    private static final class Capture {
+        private final int exit;
+        private final String out;
+        private final String err;
+
+        Capture(int exit, String out, String err) {
+            this.exit = exit;
+            this.out = out;
+            this.err = err;
+        }
+    }
+}

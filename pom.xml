@@ -19,6 +19,8 @@
         <module>pw-web-ui</module>
         <module>pw-codegen</module>
         <module>pw-route</module>
+        <!-- 编排层：reactor 末端，只依赖各能力模块；任何能力模块都不得反向依赖它。 -->
+        <module>pw-cli</module>
     </modules>
 
     <properties>

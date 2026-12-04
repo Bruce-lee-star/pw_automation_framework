@@ -1,0 +1,245 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.cli;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.Test;
+
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.List;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * {@code pw doctor} 的判定契约：什么算阻塞、什么只提醒、退出码怎么给。
+ *
+ * <p>判定层只读 {@link DoctorFacts}，所以这里用构造数据覆盖每种缺陷，不依赖真实环境：
+ * 若某个分支只能在"刚好缺依赖的机器"上验证，它实际上永远不会被验证。</p>
+ *
+ * <p>两级语义是本命令唯一的对外承诺：<b>阻塞</b>→退出码 4，<b>提醒</b>→退出码 0。
+ * 把提醒也算失败会让只想 {@code pw run} 的人天天面对红灯，把阻塞降级成提醒则会让 CI 假绿。</p>
+ */
+public class DoctorContractTest {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @Test
+    public void healthyEnvironmentExitsZero() {
+        Result result = report(readyFacts().build(), false);
+
+        assertEquals(0, result.exit);
+        assertTrue(result.out.contains("0 项阻塞，0 项提醒"));
+        assertFalse("健康环境不应出现阻塞文案", result.out.contains("[BLOCKER]"));
+    }
+
+    @Test
+    public void jsonExposesReadyFlagAndPerCheckLevels() throws Exception {
+        Result result = report(readyFacts().build(), true);
+
+        assertEquals(0, result.exit);
+        JsonNode json = MAPPER.readTree(result.out);
+        assertTrue(json.get("ready").asBoolean());
+        assertEquals(0, json.get("blockers").asInt());
+        assertEquals(0, json.get("warnings").asInt());
+        assertEquals(9, json.get("checks").size());
+        for (JsonNode check : json.get("checks")) {
+            assertTrue("每项检查都必须带 name", check.hasNonNull("name"));
+            assertTrue("每项检查都必须带 detail", check.hasNonNull("detail"));
+            assertEquals("OK", check.get("level").asText());
+        }
+    }
+
+    @Test
+    public void missingLibraryBlocksWithEnvironmentExit() throws Exception {
+        Result result = report(readyFacts().lib(false, 0, List.of()).build(), true);
+
+        assertEquals(PwCli.EXIT_ENVIRONMENT, result.exit);
+        JsonNode json = MAPPER.readTree(result.out);
+        assertFalse(json.get("ready").asBoolean());
+        assertEquals(1, json.get("blockers").asInt());
+        assertTrue("阻塞项必须指出缺什么",
+                firstBlocker(json).contains("pw-cli"));
+    }
+
+    @Test
+    public void missingModuleJarBlocks() {
+        Result result = report(readyFacts().lib(true, 47, List.of("pw-codegen")).build(), false);
+
+        assertEquals(PwCli.EXIT_ENVIRONMENT, result.exit);
+        assertTrue(result.out.contains("pw-codegen"));
+        assertTrue(result.out.contains("install.cmd"));
+    }
+
+    @Test
+    public void jdkBelow21Blocks() {
+        Result result = report(readyFacts().jdk(17, "17.0.9").build(), false);
+
+        assertEquals(PwCli.EXIT_ENVIRONMENT, result.exit);
+        assertTrue(result.out.contains("JDK 21+"));
+    }
+
+    @Test
+    public void unconfiguredOriginsIsWarningOnly() {
+        DoctorFacts facts = readyFacts().origins(List.of()).build();
+
+        assertEquals(PwCli.EXIT_OK, report(facts, false).exit);
+        assertEquals(DoctorCommand.Level.WARN, levelOf(facts, "MCP 来源白名单"));
+        assertTrue("提醒要说明影响范围，否则用户会当成噪音",
+                detailOf(facts, "MCP 来源白名单").contains("pw run"));
+    }
+
+    @Test
+    public void unconfiguredChannelIsWarningOnly() {
+        DoctorFacts facts = readyFacts()
+                .channel("", null, "将使用 Playwright 自带 Chromium", null)
+                .build();
+
+        assertEquals(PwCli.EXIT_OK, report(facts, false).exit);
+        assertEquals(DoctorCommand.Level.WARN, levelOf(facts, "浏览器渠道"));
+        assertTrue(detailOf(facts, "浏览器渠道").startsWith("未指定"));
+    }
+
+    @Test
+    public void missingConfiguredExecutableBlocks() {
+        DoctorFacts facts = readyFacts()
+                .channel("chrome", "配置文件", null, "可执行文件不存在：C:\\nope\\chrome.exe")
+                .build();
+
+        assertEquals(PwCli.EXIT_ENVIRONMENT, report(facts, false).exit);
+        assertEquals(DoctorCommand.Level.BLOCKER, levelOf(facts, "浏览器渠道"));
+    }
+
+    @Test
+    public void unconfiguredBrowserHostIsWarningOnly() {
+        DoctorFacts facts = readyFacts().browserHost(false, "", null).build();
+
+        assertEquals(PwCli.EXIT_OK, report(facts, false).exit);
+        assertEquals(DoctorCommand.Level.WARN, levelOf(facts, "浏览器宿主"));
+    }
+
+    @Test
+    public void unresolvableBrowserHostBlocks() {
+        DoctorFacts facts = readyFacts()
+                .browserHost(true, "com.example.Missing", "类无法加载：com.example.Missing")
+                .build();
+
+        assertEquals(PwCli.EXIT_ENVIRONMENT, report(facts, false).exit);
+        assertEquals(DoctorCommand.Level.BLOCKER, levelOf(facts, "浏览器宿主"));
+    }
+
+    @Test
+    public void unparsableGovernanceBlocks() {
+        DoctorFacts facts = readyFacts()
+                .governance("治理配置无法解析：IllegalArgumentException", "ASK", null, null, null)
+                .build();
+
+        assertEquals(PwCli.EXIT_ENVIRONMENT, report(facts, false).exit);
+        assertEquals(DoctorCommand.Level.BLOCKER, levelOf(facts, "治理配置"));
+    }
+
+    @Test
+    public void unwritableAuditDirectoryBlocks() {
+        DoctorFacts facts = readyFacts()
+                .governance(null, "ASK", Path.of("unwritable", "audit.jsonl").toAbsolutePath(),
+                        "审计目录不可写：Z:\\", null)
+                .build();
+
+        assertEquals(PwCli.EXIT_ENVIRONMENT, report(facts, false).exit);
+        assertEquals(DoctorCommand.Level.BLOCKER, levelOf(facts, "审计文件"));
+    }
+
+    @Test
+    public void pendingAuditDirectoryIsWarningOnly() {
+        DoctorFacts facts = readyFacts()
+                .governance(null, "ASK", Path.of("target", "audit.jsonl").toAbsolutePath(),
+                        null, "审计目录尚不存在，首次运行桥时创建")
+                .build();
+
+        assertEquals(PwCli.EXIT_OK, report(facts, false).exit);
+        assertEquals(DoctorCommand.Level.WARN, levelOf(facts, "审计文件"));
+        assertTrue(detailOf(facts, "审计文件").contains("首次运行"));
+    }
+
+    @Test
+    public void absentAuditFileIsWarningOnly() {
+        DoctorFacts facts = readyFacts().governance(null, "ASK", null, null, null).build();
+
+        assertEquals(PwCli.EXIT_OK, report(facts, false).exit);
+        assertEquals(DoctorCommand.Level.WARN, levelOf(facts, "审计文件"));
+        assertTrue(detailOf(facts, "审计文件").contains("pw audit"));
+    }
+
+    @Test
+    public void absentBridgeScriptIsWarningOnlyAndPointsToSetup() {
+        DoctorFacts facts = readyFacts()
+                .mcpScript(Path.of("mcp-server.cmd").toAbsolutePath(), false)
+                .build();
+
+        assertEquals(PwCli.EXIT_OK, report(facts, false).exit);
+        assertEquals(DoctorCommand.Level.WARN, levelOf(facts, "IDE 桥脚本"));
+        assertTrue(detailOf(facts, "IDE 桥脚本").contains("pw setup"));
+    }
+
+    @Test
+    public void anyBlockerWinsOverWarnings() {
+        Result result = report(readyFacts()
+                .lib(false, 0, List.of())
+                .origins(List.of())
+                .mcpScript(Path.of("mcp-server.cmd"), false)
+                .build(), true);
+
+        assertEquals(PwCli.EXIT_ENVIRONMENT, result.exit);
+    }
+
+    private static DoctorFacts.Builder readyFacts() {
+        return DoctorFacts.builder();
+    }
+
+    private static DoctorCommand.Level levelOf(DoctorFacts facts, String name) {
+        return DoctorCommand.evaluate(facts).stream()
+                .filter(check -> check.name().equals(name))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("没有名为 " + name + " 的检查项"))
+                .level();
+    }
+
+    private static String detailOf(DoctorFacts facts, String name) {
+        return DoctorCommand.evaluate(facts).stream()
+                .filter(check -> check.name().equals(name))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("没有名为 " + name + " 的检查项"))
+                .detail();
+    }
+
+    private static String firstBlocker(JsonNode json) {
+        for (JsonNode check : json.get("checks")) {
+            if ("BLOCKER".equals(check.get("level").asText())) {
+                return check.get("detail").asText();
+            }
+        }
+        throw new AssertionError("JSON 里没有 BLOCKER 项");
+    }
+
+    private static Result report(DoctorFacts facts, boolean json) {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        int exit;
+        try (PrintStream out = new PrintStream(buffer, true, StandardCharsets.UTF_8)) {
+            exit = DoctorCommand.report(facts, json, out);
+        }
+        return new Result(exit, buffer.toString(StandardCharsets.UTF_8));
+    }
+
+    private static final class Result {
+        private final int exit;
+        private final String out;
+
+        Result(int exit, String out) {
+            this.exit = exit;
+            this.out = out;
+        }
+    }
+}
