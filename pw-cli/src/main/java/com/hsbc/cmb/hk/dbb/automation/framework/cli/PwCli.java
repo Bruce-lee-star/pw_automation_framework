@@ -55,10 +55,12 @@ public final class PwCli {
     private static final List<PwCommand> COMMANDS = List.of(
             new DoctorCommand(),
             new SetupCommand(),
+            new InitCommand(),
             new GenCommand(),
             new RunCommand(),
             new AuditCommand(),
-            new FlowCommand());
+            new FlowCommand(),
+            new CheckCommand());
 
     private PwCli() {
     }
