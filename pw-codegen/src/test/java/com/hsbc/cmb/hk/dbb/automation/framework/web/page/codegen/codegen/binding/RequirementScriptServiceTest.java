@@ -47,6 +47,48 @@ public class RequirementScriptServiceTest {
         }
     }
 
+    /**
+     * 同一个步骤模式只能注册一次。
+     *
+     * <p>需求里有两个字段（username / amount）就会产生两次 fill，它们的模式完全相同
+     * （{@code I fill {string} with {string}}）。若按出现次数各注册一个方法，Cucumber 会在注册阶段抛
+     * {@code DuplicateStepDefinition}，<b>整个套件起不来</b> —— 一个功能的用例能拖垮其它功能，
+     * 而且报错离病因很远。正确做法是：模式只注册一次，两行 feature 各自把实参带进来。</p>
+     */
+    @Test
+    public void sameStepPatternIsRegisteredOnce() throws Exception {
+        Path root = Files.createTempDirectory("pw-req-dup-");
+        try {
+            RequirementScriptService.Result result = RequirementScriptService.generate(
+                    REQUIREMENT, root.resolve("features"), root.resolve("glue"));
+
+            String feature = null;
+            String glue = null;
+            for (Path file : result.writtenFiles()) {
+                String content = Files.readString(file, StandardCharsets.UTF_8);
+                if (file.toString().endsWith(".feature")) {
+                    feature = content;
+                } else if (content.contains("@When")) {
+                    glue = content;
+                }
+            }
+            assertTrue("feature 应包含两行 fill（两个字段）",
+                    count(feature, "I fill ") == 2);
+            assertTrue("同一模式只能注册一次，否则 Cucumber 拒绝注册整个套件",
+                    count(glue, "@When(\"I fill {string} with {string}\")") == 1);
+        } finally {
+            deleteRecursively(root);
+        }
+    }
+
+    private static int count(String text, String needle) {
+        int total = 0;
+        for (int i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + needle.length())) {
+            total++;
+        }
+        return total;
+    }
+
     @Test
     public void cliReturnsStructuredJsonWithoutCallingSystemExit() throws Exception {
         Path root = Files.createTempDirectory("pw-req-cli-");

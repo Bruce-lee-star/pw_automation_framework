@@ -183,7 +183,7 @@ public final class StepPlanCodegenAdapter {
             }
             String params = joinTyped(m.paramNames);
             methods.append("    public void ").append(m.delegate).append("(").append(params).append(") {\n");
-            methods.append("        sink.").append(m.delegate)
+            methods.append("        sink().").append(m.delegate)
                     .append("(").append(String.join(", ", m.paramNames)).append(");\n");
             methods.append("    }\n\n");
         }
@@ -195,9 +195,16 @@ public final class StepPlanCodegenAdapter {
                 .append("/**\n")
                 .append(" * 路径 C 生成的 Steps 类：由 agent StepPlan 转换，委托 StepPlanActionSink 执行。\n")
                 .append(" * 不含定位器与业务分支；执行由测试运行时经 StepPlanActionSinks 注入的 sink 提供（CI/agent 装配）。\n")
+                .append(" *\n")
+                .append(" * <p><b>sink 是按需取的，不在构造期取</b>：sink 只在语义 Agent 启用时才有\n")
+                .append(" * （{@code -Dpw.agent.semantic.enabled=true}）。若在字段初始化里取，一个还没到执行阶段的\n")
+                .append(" * 草稿 feature 就会在 Glue 构造时抛异常 —— Cucumber 的 ObjectFactory 随之失败，\n")
+                .append(" * 结果是<b>整个套件起不来</b>（连与它无关的用例也一起报错），而不是那一条用例失败。</p>\n")
                 .append(" */\n")
                 .append("public class ").append(className).append(" {\n\n")
-                .append("    private final StepPlanActionSink sink = StepPlanActionSinks.requireCurrent();\n\n")
+                .append("    private StepPlanActionSink sink() {\n")
+                .append("        return StepPlanActionSinks.requireCurrent();\n")
+                .append("    }\n\n")
                 .append(methods)
                 .append("}\n")
                 .toString();

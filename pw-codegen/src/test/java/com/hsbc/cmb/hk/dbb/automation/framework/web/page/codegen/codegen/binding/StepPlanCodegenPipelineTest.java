@@ -64,8 +64,9 @@ public class StepPlanCodegenPipelineTest {
         String glue = r.artifacts.glueContent;
         String steps = r.artifacts.stepsContent;
         assertTrue("Glue 委托 navigateTo", glue.contains("steps.navigateTo(url)"));
-        assertTrue("Steps 委托 sink.navigateTo", steps.contains("sink.navigateTo(url)"));
-        assertTrue("Steps 委托 sink.fillWith", steps.contains("sink.fillWith(target, value)"));
+        assertTrue("Steps 按需取 sink 再委托（构造期不取，避免草稿 feature 拖垮整个套件）",
+                steps.contains("sink().navigateTo(url)"));
+        assertTrue("Steps 委托 sink.fillWith", steps.contains("sink().fillWith(target, value)"));
         assertTrue("资产内容标记编译委托 CI", asset.contentJson().contains("PENDING_CI"));
     }
 

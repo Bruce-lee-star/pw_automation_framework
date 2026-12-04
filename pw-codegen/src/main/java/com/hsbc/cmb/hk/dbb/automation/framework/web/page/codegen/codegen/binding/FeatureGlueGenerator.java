@@ -106,6 +106,8 @@ public final class FeatureGlueGenerator {
         Set<String> usedMethodNames = new HashSet<>();
         Set<String> usedKeywords = new LinkedHashSet<>();
         Set<String> extraImports = new LinkedHashSet<>();
+        //  已注册的步骤模式：同一模式只注册一次（见下方去重说明）
+        Set<String> registeredPatterns = new HashSet<>();
         int seq = 0;
 
         for (Scenario scenario : plan.scenarios) {
@@ -123,6 +125,15 @@ public final class FeatureGlueGenerator {
 
                 String featureText = buildFeatureText(step);
                 stepModels.add(model("keyword", keyword, "text", featureText));
+
+                //  同一模式只注册一个步骤方法（**不是**给每个出现次数都生成一个）：
+                //  模式相同的两次出现（例如填两个字段：username / password）在 feature 里是两行，
+                //  但它们匹配的是<b>同一个</b>模式 —— 实参在运行时由各自那一行给出。
+                //  若按出现次数各注册一个，Cucumber 会在注册阶段抛 DuplicateStepDefinition，
+                //  整个套件起不来（不只这一个功能），而且错误信息与真正的病因（重复模式）相距甚远。
+                if (!registeredPatterns.add(keyword + "|" + step.phrase)) {
+                    continue;
+                }
 
                 String delegateMethod = isBlank(step.delegateMethod) ? "step" + seq : step.delegateMethod;
                 List<String> paramNames = step.params.stream().map(p -> p.name).toList();

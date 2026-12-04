@@ -210,8 +210,16 @@ public class FeatureGlueGeneratorTest {
         assertRejected(plan, "stepsClassName");
     }
 
+    /**
+     * 同一模式只注册一次。
+     *
+     * <p>旧契约是"重名方法加序号"（{@code i_open_the_login_page_2}），那会让 Cucumber 在注册阶段抛
+     * {@code DuplicateStepDefinition}：两个方法的模式一模一样，而 Cucumber 拒绝歧义匹配。
+     * 后果是<b>整个套件起不来</b>，而不是那一条用例失败。
+     * 正确做法：模式只注册一次，feature 里两行各自把实参带进来。</p>
+     */
     @Test
-    public void duplicate_phrases_get_unique_method_names() {
+    public void duplicate_phrases_are_registered_once() {
         FeatureGluePlan plan = FeatureGluePlan.named("Repeated")
                 .steps("com.example.steps", "LoginSteps")
                 .scenario(Scenario.named("Twice")
@@ -220,7 +228,18 @@ public class FeatureGlueGeneratorTest {
 
         FeatureGlueResult r = FeatureGlueGenerator.generate(plan);
         assertTrue(r.glueContent.contains("public void i_open_the_login_page() {"));
-        assertTrue("重名方法加序号", r.glueContent.contains("public void i_open_the_login_page_2() {"));
+        assertFalse("同一模式注册两次会让 Cucumber 拒绝整个套件",
+                r.glueContent.contains("i_open_the_login_page_2"));
+        assertEquals("feature 里两行都要在（各自带实参）",
+                2, countOccurrences(r.featureContent, "I open the login page"));
+    }
+
+    private static int countOccurrences(String text, String needle) {
+        int total = 0;
+        for (int i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + needle.length())) {
+            total++;
+        }
+        return total;
     }
 
     @Test

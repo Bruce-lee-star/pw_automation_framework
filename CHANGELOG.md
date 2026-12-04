@@ -49,6 +49,8 @@ superseded_by: null
 - 修正：`DriverChannelContainmentTest` 用「任务体 2 秒后自然结束」来模拟「收不掉的在途调用」，该期限一旦成为场景前提，主机被抢占、观察点被推迟到期限之后时动作已结束，被测实现会合法地走自愈分支，断言就把「机器慢」报成语义错（全量 `mvn verify` 已实测到一次）。改为任务体只由用例的 `stop` 决定何时结束，并以「任务体是否仍在执行」作判据，场景不成立时按既有约定重试而不是断言失败。
 - 修正：`pw-cli` 新增代码的 SpotBugs `NP_NULL_ON_SOME_PATH_FROM_RETURN_VALUE`（`Path.getParent()` / `getFileName()` 的可空返回值被直接解引用）：覆盖率模块改取「相对根目录的路径」，文档检查把父目录写成显式前提，测试里改为直接建目标目录。
 - 修复 `CucumberWithPw` 的 features 根目录注入从未生效：① 它注入的 `cucumber.options` 在 Cucumber 7 已被移除；② 默认值取的是 `resolve(key, null)`，注册表里的 `src/test/resources/features` 根本没被读到。两者叠加的表现是「0 个用例 + 构建成功」——最难察觉的假绿（在 `pw init` 生成的工程上实测到）。现改为注入 `cucumber.features`，并让位于三类显式配置：命令行/系统属性已给 `cucumber.features`、Runner 的 `@CucumberOptions` 已声明 `features`、配置指向的目录不存在（此时注入会让 Runner 初始化直接失败）。
+- 修正：生成的 Glue 为同一模式注册了**多个**步骤方法（需求里有两个字段就有两条 fill，方法名靠加序号区分）。Cucumber 拒绝歧义模式，会在注册阶段抛 `DuplicateStepDefinition`——后果是**整个套件起不来**（连与它无关的用例也一起报错），而不是那一条用例失败。现改为同一模式只注册一次，feature 里两行各自把实参带进来。
+- 修正：生成的 Steps 在**构造期**就取 `StepPlanActionSink`（`requireCurrent()`），而 sink 只在语义 Agent 启用时才有。于是还没轮到执行的一个草稿 feature 会在 Glue 构造时抛异常，Cucumber 的 ObjectFactory 随之失败——**整个套件起不来**。现改为按需取 sink：失败推迟到真正执行那一步，且错误信息直接说明怎么开启。
 - 修正：`docs/README.md` 此前登记的 `standards/`、`templates/`、`report-alignment/`、`pw-codegen-v3/` 与 `tools/check_doc_standard.py` 从未入库（10 条死链、一个不存在的门禁）；索引改为只登记真实文件，死链检查并入 `pw check`。
 - 修正：README 声称的 `-Pparallel -Dparallelism=4 -DmaxPoolSize=8` 不存在——仓库没有该 profile，配置键实际是 `framework.playwright.concurrent.parallelism` 与 `framework.playwright.concurrent.max`。
 - 修复 README 技术栈表中 Cucumber 版本与根 `pom.xml` 不一致的问题（7.31.0 → 7.34.9）。
