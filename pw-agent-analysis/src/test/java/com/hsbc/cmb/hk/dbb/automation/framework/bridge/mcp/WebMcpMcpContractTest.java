@@ -39,6 +39,7 @@ public class WebMcpMcpContractTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String PAGE_TOOL = "page_transfer_status";
+    private static final String FRAME_TOOL = "embedded_status";
     private static final String FILE_URL = "file:///fixture.html";
 
     @Test
@@ -268,6 +269,137 @@ public class WebMcpMcpContractTest {
         assertNotNull(call.requestFingerprint());
     }
 
+    @Test
+    public void subFrameToolsAreListedWithFrameIdentity() throws Exception {
+        StubChannel channel = subFrameChannel();
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new WebMcpHost(channel));
+        openPage(adapter);
+
+        JsonNode listing = payload(call(2, "tools/call",
+                arguments(McpToolCatalog.LIST_WEBMCP_TOOLS, MAPPER.createObjectNode()), adapter,
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink())));
+
+        assertEquals(2, listing.path("frames").asInt());
+        assertEquals(1, listing.path("framesScanned").asInt());
+        assertEquals("子 frame 读取失败必须如实计数，不能当成没有工具", 1,
+                listing.path("framesFailed").asInt());
+        JsonNode child = null;
+        for (JsonNode tool : listing.path("tools")) {
+            if ("frame-1".equals(tool.path("frame").asText())) {
+                child = tool;
+            }
+        }
+        assertNotNull("子 frame 的工具必须列出并带 frame 归属: " + listing, child);
+        assertEquals(FRAME_TOOL, child.path("name").asText());
+        assertEquals("https://example.test/embedded", child.path("frameUrl").asText());
+
+        JsonNode called = payload(call(3, "tools/call", arguments(McpToolCatalog.CALL_WEBMCP_TOOL,
+                MAPPER.createObjectNode().put("tool", FRAME_TOOL)), adapter,
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink())));
+        assertEquals("frame-1", called.path("frame").asText());
+        assertEquals("frame-1", channel.lastFrame);
+    }
+
+    @Test
+    public void ambiguousToolNameAcrossFramesRequiresExplicitFrame() throws Exception {
+        StubChannel channel = new StubChannel(WebMcpListing.of(List.of(
+                mainTool(), WebMcpTool.of(PAGE_TOOL, "frame copy", "", WebMcpToolHints.unknown(),
+                        "frame-1", "https://example.test/embedded")), false, 2, 0));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new WebMcpHost(channel));
+        openPage(adapter);
+        allowAllList(adapter, 2);
+
+        JsonNode ambiguous = call(3, "tools/call", arguments(McpToolCatalog.CALL_WEBMCP_TOOL,
+                MAPPER.createObjectNode().put("tool", PAGE_TOOL)), adapter,
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()));
+        assertTrue(ambiguous.at("/result/isError").asBoolean());
+        JsonNode payload = payload(ambiguous);
+        assertTrue("同名跨 frame 必须标记歧义", payload.path("ambiguous").asBoolean());
+        assertEquals(2, payload.path("frames").size());
+        assertEquals("歧义时不得触达任何 frame", 0, channel.toolCalls);
+
+        JsonNode resolved = payload(call(4, "tools/call", arguments(McpToolCatalog.CALL_WEBMCP_TOOL,
+                MAPPER.createObjectNode().put("tool", PAGE_TOOL).put("frame", "frame-1")), adapter,
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink())));
+        assertEquals("frame-1", resolved.path("frame").asText());
+        assertEquals("frame-1", channel.lastFrame);
+    }
+
+    @Test
+    public void unknownFrameIsRejectedWithoutTouchingBrowser() throws Exception {
+        StubChannel channel = subFrameChannel();
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new WebMcpHost(channel));
+        openPage(adapter);
+        allowAllList(adapter, 2);
+
+        JsonNode frame = call(3, "tools/call", arguments(McpToolCatalog.CALL_WEBMCP_TOOL,
+                MAPPER.createObjectNode().put("tool", FRAME_TOOL).put("frame", "frame-9")), adapter,
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()));
+
+        assertTrue(frame.at("/result/isError").asBoolean());
+        assertTrue(payload(frame).path("reason").asText().contains("frame-9"));
+        assertEquals(0, channel.toolCalls);
+    }
+
+    @Test
+    public void deregisteredToolIsRejectedBeforeExecution() throws Exception {
+        StubChannel channel = StubChannel.supported();
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new WebMcpHost(channel));
+        openPage(adapter);
+        allowAllList(adapter, 2);
+
+        // 页面在列举之后注销了工具：调用前的重新校验必须发现并驱逐
+        channel.listing = WebMcpListing.of(List.of(), false);
+
+        JsonNode frame = call(3, "tools/call", arguments(McpToolCatalog.CALL_WEBMCP_TOOL,
+                MAPPER.createObjectNode().put("tool", PAGE_TOOL)), adapter,
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()));
+
+        assertTrue(frame.at("/result/isError").asBoolean());
+        assertTrue("必须明确要求重新列举: " + frame,
+                payload(frame).path("reason").asText().contains("no longer registered"));
+        assertEquals("注销后不得触达页面工具", 0, channel.toolCalls);
+
+        JsonNode again = call(4, "tools/call", arguments(McpToolCatalog.CALL_WEBMCP_TOOL,
+                MAPPER.createObjectNode().put("tool", PAGE_TOOL)), adapter,
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()));
+        assertTrue("驱逐后必须回到名单门禁: " + again,
+                payload(again).path("reason").asText().contains("not in the latest"));
+    }
+
+    @Test
+    public void frameIdentityChangeAfterListingIsRejected() throws Exception {
+        StubChannel channel = StubChannel.supported();
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new WebMcpHost(channel));
+        openPage(adapter);
+        allowAllList(adapter, 2);
+
+        // 同索引 frame 被换成另一个地址：不能把调用打到新页面上下文里
+        channel.listing = WebMcpListing.of(List.of(WebMcpTool.of(PAGE_TOOL,
+                "Return the page status", "{\"type\":\"object\"}",
+                WebMcpToolHints.unknown(), WebMcpTool.MAIN_FRAME, "https://example.test/other")), false);
+
+        JsonNode frame = call(3, "tools/call", arguments(McpToolCatalog.CALL_WEBMCP_TOOL,
+                MAPPER.createObjectNode().put("tool", PAGE_TOOL)), adapter,
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()));
+
+        assertTrue(frame.at("/result/isError").asBoolean());
+        assertTrue(payload(frame).path("reason").asText().contains("identity changed"));
+        assertEquals(0, channel.toolCalls);
+    }
+
+    private static WebMcpTool mainTool() {
+        return WebMcpTool.of(PAGE_TOOL, "Return the page status", "{\"type\":\"object\"}",
+                new WebMcpToolHints(true, null, null));
+    }
+
+    private static StubChannel subFrameChannel() {
+        return new StubChannel(WebMcpListing.of(List.of(
+                mainTool(),
+                WebMcpTool.of(FRAME_TOOL, "Embedded frame status", "", WebMcpToolHints.unknown(),
+                        "frame-1", "https://example.test/embedded")), false, 2, 1));
+    }
+
     private static void allowAllList(BrowserToolAdapter adapter, int id) throws Exception {
         JsonNode frame = call(id, "tools/call",
                 arguments(McpToolCatalog.LIST_WEBMCP_TOOLS, MAPPER.createObjectNode()), adapter,
@@ -353,11 +485,13 @@ public class WebMcpMcpContractTest {
 
     /** 可注入列举/调用结果的通道桩：记录调用次数与入参，验证"拒绝发生在触达浏览器之前"。 */
     private static final class StubChannel implements BrowserCommandChannel {
-        private final WebMcpListing listing;
+        /** 列举结果可替换：用于模拟"页面注销工具 / frame 重建"后名单过期。 */
+        private WebMcpListing listing;
         /** 固定返回；{@code null} 表示回显入参 suffix（验证调用确实带上了页面入参）。 */
         private WebMcpCallResult callResult;
         private int toolCalls;
         private String lastName;
+        private String lastFrame;
         private Map<String, Object> lastInput = Map.of();
 
         private StubChannel(WebMcpListing listing) {
@@ -391,8 +525,15 @@ public class WebMcpMcpContractTest {
 
         @Override
         public WebMcpCallResult callWebMcpTool(String name, Map<String, Object> input, long timeoutMillis) {
+            return callWebMcpTool(WebMcpTool.MAIN_FRAME, name, input, timeoutMillis);
+        }
+
+        @Override
+        public WebMcpCallResult callWebMcpTool(String frame, String name, Map<String, Object> input,
+                                               long timeoutMillis) {
             toolCalls++;
             lastName = name;
+            lastFrame = frame;
             lastInput = input == null ? Map.of() : Map.copyOf(input);
             if (callResult != null) {
                 return callResult;

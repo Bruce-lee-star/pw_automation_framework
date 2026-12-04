@@ -5,7 +5,6 @@ import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Frame;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
-import com.microsoft.playwright.WebMCP;
 import com.microsoft.playwright.options.AriaRole;
 import com.microsoft.playwright.options.BoundingBox;
 import com.microsoft.playwright.options.Cookie;
@@ -28,6 +27,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.page.engine.PageInteractions
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.engine.PageNavigation;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.engine.PageViewport;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.engine.PageWaits;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.page.webmcp.WebMcpAccess;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -244,19 +244,19 @@ public final class PageRecorder {
     }
 
     // ==================== 浏览器 WebMCP（Playwright 1.64+，实验特性） ====================
-    // 与 pw-agent-analysis 的 MCP stdio bridge 不同：这里调用页面通过 navigator.modelContext 注册的工具。
+    // 唯一实现在 web.page.webmcp.WebMcpAccess，与 MCP 通道共用同一套超时归一与形状处理；
+    // 这里只保留页面对象契约（Playwright 原生类型）与录制钩子。
+    // 与 pw-agent-analysis 的 MCP stdio bridge 不同：页面对象 API 直接返回原始对象，调用方自行消费。
 
-    /** 列出主 frame 注册的 WebMCP 工具；timeoutMs 为 null 时使用 Playwright 默认值。 */
+    /** 列出主 frame 注册的 WebMCP 工具；timeoutMs 为 null 时使用 Playwright 默认值（30s，仍有上限）。 */
     public List<WebMCPTool> webMcpTools(BasePage bp) {
         return webMcpTools(bp, null);
     }
 
-    /** 列出主 frame 注册的 WebMCP 工具，并指定超时（毫秒）。 */
+    /** 列出主 frame 注册的 WebMCP 工具，并指定超时（毫秒；0/负数收敛到默认上限，不等于「无超时」）。 */
     public List<WebMCPTool> webMcpTools(BasePage bp, Double timeoutMs) {
-        return recorder.recordAndReturn("webMcpTools", timeoutMs, () -> {
-            WebMCP.ToolsOptions options = timeoutMs == null ? null : new WebMCP.ToolsOptions().setTimeout(timeoutMs);
-            return webMcpOf(bp).tools(options);
-        });
+        return recorder.recordAndReturn("webMcpTools", timeoutMs,
+                () -> WebMcpAccess.rawTools(webMcpPage(bp), timeoutMs));
     }
 
     /** 调用主 frame 注册的 WebMCP 工具（无输入）。 */
@@ -269,21 +269,18 @@ public final class PageRecorder {
         return callWebMcpTool(bp, name, input, null);
     }
 
-    /** 调用主 frame 注册的 WebMCP 工具，并指定超时（毫秒）。 */
+    /** 调用主 frame 注册的 WebMCP 工具，并指定超时（毫秒；0/负数收敛到默认上限，不等于「无超时」）。 */
     public Object callWebMcpTool(BasePage bp, String name, Object input, Double timeoutMs) {
-        return recorder.recordAndReturn("callWebMcpTool", name, () -> {
-            WebMCP.CallToolOptions options = timeoutMs == null
-                    ? null : new WebMCP.CallToolOptions().setTimeout(timeoutMs);
-            return webMcpOf(bp).callTool(name, input, options);
-        });
+        return recorder.recordAndReturn("callWebMcpTool", name,
+                () -> WebMcpAccess.rawCall(webMcpPage(bp), name, input, timeoutMs));
     }
 
-    private static WebMCP webMcpOf(BasePage bp) {
+    private static Page webMcpPage(BasePage bp) {
         Page page = bp.getPageRaw();
         if (page == null) {
             throw new ConfigurationException("Cannot access WebMCP without a live page");
         }
-        return page.webmcp();
+        return page;
     }
 
     // ==================== 导航 / 生命周期 ====================

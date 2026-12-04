@@ -50,9 +50,11 @@ public class WebMcpE2ETest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String PAGE_TOOL = "page_status";
+    private static final String FRAME_TOOL = "embedded_status";
 
     private PlaywrightBrowserToolHost host;
     private Path fixture;
+    private Path frameFixture;
     private String previousEnabledProperty;
 
     @Before
@@ -62,8 +64,11 @@ public class WebMcpE2ETest {
         PlaywrightInitializer.initializePlaywrightPaths();
         BrowserType.LaunchOptions options = WebMcpLaunchOptions.apply(localLaunchOptions());
         assumeBrowserAvailable(options);
-        fixture = Files.createTempFile("pw-webmcp-e2e-", ".html");
+        Path dir = Files.createTempDirectory("pw-webmcp-e2e-");
+        fixture = dir.resolve("index.html");
+        frameFixture = dir.resolve("child.html");
         Files.writeString(fixture, pageFixture(), StandardCharsets.UTF_8);
+        Files.writeString(frameFixture, frameFixture(), StandardCharsets.UTF_8);
         host = new PlaywrightBrowserToolHost(null, options);
     }
 
@@ -74,6 +79,9 @@ public class WebMcpE2ETest {
         }
         if (fixture != null) {
             Files.deleteIfExists(fixture);
+        }
+        if (frameFixture != null) {
+            Files.deleteIfExists(frameFixture);
         }
         if (previousEnabledProperty == null) {
             System.clearProperty(WebMcpLaunchOptions.ENABLED_PROPERTY);
@@ -164,12 +172,87 @@ public class WebMcpE2ETest {
         assertTrue(approved.path("result").asText().contains("Pending"));
     }
 
-    /** fixture：用 {@code document.modelContext}（新）/ {@code navigator.modelContext}（旧）注册一个只读工具。 */
+    /**
+     * 子 frame 工具：列举必须带 frame 归属，调用必须点到子 frame；浏览器不支持子 frame 时显式 skip。
+     */
+    @Test
+    public void childFrameToolIsListedWithFrameAndCallable() throws Exception {
+        String fileUrl = fixture.toUri().toString();
+        BrowserToolAdapter browser = new BrowserToolAdapter(host);
+        AgentGovernanceHarness governance = allowAllGovernance();
+        GovernanceContext context = e2eContext();
+
+        List<JsonNode> first = runFrames(List.of(
+                request(1, "initialize", null),
+                call(2, "open_page", MAPPER.createObjectNode().put("url", fileUrl)),
+                call(3, "list_webmcp_tools", MAPPER.createObjectNode())),
+                browser, governance, context, 3);
+
+        JsonNode listing = payload(first.get(2));
+        Assume.assumeTrue("当前浏览器未启用 WebMCP，跳过子 frame E2E: "
+                + listing.path("reason").asText(), listing.path("supported").asBoolean());
+        JsonNode childTool = findTool(listing, FRAME_TOOL);
+        if (childTool == null) {
+            Assume.assumeTrue("当前浏览器未在子 frame 暴露 WebMCP（framesFailed="
+                    + listing.path("framesFailed").asInt() + "），跳过子 frame E2E: " + listing, false);
+            return;
+        }
+        String frame = childTool.path("frame").asText();
+        assertFalse("子 frame 工具不得被当作主 frame 工具: " + childTool, "main".equals(frame));
+        assertFalse("子 frame 元数据同样不可信", childTool.path("trusted").asBoolean());
+
+        List<JsonNode> second = runFrames(List.of(
+                call(4, "call_webmcp_tool", MAPPER.createObjectNode()
+                        .put("tool", FRAME_TOOL).put("frame", frame)),
+                call(5, "close_page", MAPPER.createObjectNode())),
+                browser, governance, context, 2);
+
+        JsonNode called = payload(second.get(0));
+        assertEquals(frame, called.path("frame").asText());
+        assertTrue("调用必须落到子 frame（而不是主 frame 的同名兜底）: " + called,
+                called.path("result").asText().contains("Child"));
+    }
+
+    /**
+     * 主页面 fixture：主 frame 注册 {@code page_status}，并用同源 iframe 引入子 frame fixture。
+     *
+     * <p>子 frame 是否真的暴露 WebMCP 取决于浏览器实现，因此子 frame 断言单独成测试并显式 skip。</p>
+     */
     private static String pageFixture() {
         return """
                 <!doctype html>
                 <html lang="en"><body>
                 <div id="status" role="status" aria-label="Pending">Pending</div>
+                <iframe title="child" src="child.html"></iframe>
+                """
+                + registrationScript(PAGE_TOOL,
+                        "Return the current page status text; optionally append a suffix.", "Pending")
+                + """
+                </body></html>
+                """;
+    }
+
+    /** 子 frame fixture：注册同名 schema 的另一个工具，文本以 Child 开头便于区分调用落点。 */
+    private static String frameFixture() {
+        return """
+                <!doctype html>
+                <html lang="en"><body>
+                <div id="child-status" role="status" aria-label="Child">Child</div>
+                """
+                + registrationScript(FRAME_TOOL, "Return the child frame status text.", "Child")
+                + """
+                </body></html>
+                """;
+    }
+
+    /**
+     * 用 {@code document.modelContext}（新）/ {@code navigator.modelContext}（旧）注册一个只读工具。
+     *
+     * <p>用占位符替换而不是 {@code String.format} / {@code formatted}：脚本是多行文本，
+     * 格式化语义会把 {@code %} 当成指令，也触发「格式串含换行」的静态告警。</p>
+     */
+    private static String registrationScript(String toolName, String description, String textPrefix) {
+        return """
                 <script>
                   (function registerWebMcpTool() {
                     var ctx = (document.modelContext || navigator.modelContext);
@@ -177,17 +260,16 @@ public class WebMcpE2ETest {
                       return;
                     }
                     var tool = {
-                      name: 'page_status',
-                      description: 'Return the current page status text; optionally append a suffix.',
+                      name: '{{toolName}}',
+                      description: '{{description}}',
                       inputSchema: {
                         type: 'object',
                         properties: { suffix: { type: 'string' } },
                         additionalProperties: false
                       },
-                      annotations: { readOnly: true },
                       execute: function (input) {
                         var suffix = input && typeof input.suffix === 'string' ? input.suffix : '';
-                        return { content: [{ type: 'text', text: 'Pending' + suffix }] };
+                        return { content: [{ type: 'text', text: '{{textPrefix}}' + suffix }] };
                       }
                     };
                     try {
@@ -197,8 +279,10 @@ public class WebMcpE2ETest {
                     }
                   })();
                 </script>
-                </body></html>
-                """;
+                """
+                .replace("{{toolName}}", toolName)
+                .replace("{{description}}", description)
+                .replace("{{textPrefix}}", textPrefix);
     }
 
     private static List<JsonNode> runFrames(List<String> frames, BrowserToolAdapter browser,

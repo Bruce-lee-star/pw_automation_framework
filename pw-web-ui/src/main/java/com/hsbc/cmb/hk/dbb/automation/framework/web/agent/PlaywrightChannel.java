@@ -10,14 +10,14 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.SnapshotBounds;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.ActionTypePolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.SnapshotEnvelope;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpCallResult;
-import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpLimits;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpListing;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpTool;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.nls.NlsCatalog;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.page.webmcp.WebMcpAccess;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
-import com.microsoft.playwright.WebMCP;
 import com.microsoft.playwright.options.LoadState;
 
 import org.slf4j.Logger;
@@ -158,47 +158,43 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
         return List.copyOf(ariaTextLines);
     }
 
-    // ==================== WebMCP（页面自述工具，仅主 frame） ====================
+    // ==================== WebMCP（页面自述工具，主 frame + 可读子 frame） ====================
 
     /**
-     * 列出当前页（主 frame）注册的 WebMCP 工具。
+     * 列出当前页注册的 WebMCP 工具（主 frame + 子 frame）。
      *
-     * <p>浏览器未开启 {@code --enable-features=WebMCP}（见 {@link WebMcpLaunchOptions}）或该页面
-     * 不允许访问时，Playwright 会抛错——这里显式转成 {@code supported=false}，避免上层把
-     * "能力缺失"误读成"页面没有工具"。超时恒为正值，不允许无上限等待。</p>
+     * <p>浏览器未开启 {@code --enable-features=WebMCP}（见 {@link WebMcpLaunchOptions}）或主 frame
+     * 不允许访问时，显式转成 {@code supported=false}，避免上层把"能力缺失"误读成"页面没有工具"。
+     * 子 frame 读取失败只计入 {@code framesFailed}。列举是总预算，所有 frame 共享同一截止时间。</p>
      */
     @Override
     public WebMcpListing webMcpTools(long timeoutMillis) {
-        Page current = currentPage();
-        long timeout = WebMcpLimits.positiveTimeout(timeoutMillis, WebMcpLimits.DEFAULT_LIST_TIMEOUT_MS);
         try {
-            return WebMcpMapper.toListing(current.webmcp()
-                    .tools(new WebMCP.ToolsOptions().setTimeout((double) timeout)));
+            return WebMcpAccess.listing(currentPage(), timeoutMillis);
         } catch (RuntimeException e) {
-            return WebMcpListing.unsupported(WebMcpMapper.describe(e));
+            return WebMcpListing.unsupported(WebMcpAccess.describe(e));
         }
     }
 
-    /**
-     * 调用页面注册的 WebMCP 工具。
-     *
-     * <p>页面工具可能死循环或抛出任意异常，因此调用恒带超时；异常归一为
-     * {@code isError=true} 的结构化失败，既有页面返回的 {@code isError:true} 也在
-     * {@link WebMcpMapper#toCallResult(Object)} 中保持失败语义。</p>
-     */
+    /** 调用主 frame 的 WebMCP 工具（便捷入口）。 */
     @Override
     public WebMcpCallResult callWebMcpTool(String name, Map<String, Object> input, long timeoutMillis) {
-        if (name == null || name.isBlank()) {
-            return WebMcpCallResult.failed("webmcp tool name is required");
-        }
-        Page current = currentPage();
-        long timeout = WebMcpLimits.positiveTimeout(timeoutMillis, WebMcpLimits.DEFAULT_CALL_TIMEOUT_MS);
+        return callWebMcpTool(WebMcpTool.MAIN_FRAME, name, input, timeoutMillis);
+    }
+
+    /**
+     * 调用指定 frame 的 WebMCP 工具。
+     *
+     * <p>页面工具可能死循环或抛出任意异常，因此调用恒带超时；异常归一为
+     * {@code isError=true} 的结构化失败，页面返回的 {@code isError:true} 也保持失败语义。</p>
+     */
+    @Override
+    public WebMcpCallResult callWebMcpTool(String frame, String name, Map<String, Object> input,
+                                           long timeoutMillis) {
         try {
-            Object result = current.webmcp().callTool(name, input == null ? Map.of() : input,
-                    new WebMCP.CallToolOptions().setTimeout((double) timeout));
-            return WebMcpMapper.toCallResult(result);
+            return WebMcpAccess.call(currentPage(), frame, name, input, timeoutMillis);
         } catch (RuntimeException e) {
-            return WebMcpCallResult.failed(WebMcpMapper.describe(e));
+            return WebMcpCallResult.failed(WebMcpAccess.describe(e));
         }
     }
 

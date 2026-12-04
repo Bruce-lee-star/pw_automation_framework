@@ -16,6 +16,10 @@ public final class WebMcpLimits {
     public static final int MAX_DESCRIPTION_CHARS = 240;
     /** inputSchema 文本长度上限（只作字符串透出，不解析页面 JSON）。 */
     public static final int MAX_SCHEMA_CHARS = 4096;
+    /** frame 引用长度上限（实现层生成的 {@code main} / {@code frame-N} 远小于此值）。 */
+    public static final int MAX_FRAME_REF_CHARS = 64;
+    /** frame URL 长度上限（仅作上下文展示，不参与调用解析）。 */
+    public static final int MAX_FRAME_URL_CHARS = 200;
     /** 调用输入的 JSON 文本长度上限。 */
     public static final int MAX_INPUT_CHARS = 20_000;
     /** 单次调用结果文本长度上限。 */

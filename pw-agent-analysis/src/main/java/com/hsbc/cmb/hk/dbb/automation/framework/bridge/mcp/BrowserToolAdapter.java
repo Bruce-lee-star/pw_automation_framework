@@ -31,6 +31,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.assertion.AssertionFailur
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -74,10 +75,12 @@ public final class BrowserToolAdapter {
     private PageObservationProvider observation;
     private String currentUrl;
     /**
-     * 最近一次 {@code list_webmcp_tools} 的结果（工具名 → 页面自述元数据）。
-     * 调用只认这份名单：换页 / 关闭页面即清空，杜绝"列一次、此后随便调"。
+     * 最近一次 {@code list_webmcp_tools} 的结果（{@code frame + 名称} → 页面自述元数据）。
+     * 调用只认这份名单：换页 / 关闭页面 / 工具注销即失效，杜绝"列一次、此后随便调"。
      */
     private Map<String, WebMcpTool> webMcpListing = Map.of();
+    /** 工具名 → 注册它的 frame 列表；用于同名跨 frame 的歧义判定与提示。 */
+    private Map<String, List<String>> webMcpFramesByName = Map.of();
     /** 是否已在当前页面列举过 WebMCP 工具（区分"没列过"与"列了但列表为空"）。 */
     private boolean webMcpListed;
     /** 通道报告 WebMCP 不可用时的原因；用于把"不支持"和"名字不在名单"区分开。 */
@@ -409,7 +412,8 @@ public final class BrowserToolAdapter {
      * 列出页面注册的 WebMCP 工具，并把结果固定为下一步调用的白名单。
      *
      * <p>通道报告不支持时返回 {@code isError=true} 的结构化失败（{@code supported=false} + 原因）：
-     * "浏览器没开 WebMCP"与"页面没有注册工具"必须能被区分，不能被压成同一个空列表。</p>
+     * "浏览器没开 WebMCP"与"页面没有注册工具"必须能被区分，不能被压成同一个空列表。
+     * 名单以 {@code frame + 名称} 为键：同名工具分布在多个 frame 时仍可区分。</p>
      */
     private Result listWebMcpTools() {
         BrowserCommandChannel channel = requireChannel();
@@ -417,6 +421,7 @@ public final class BrowserToolAdapter {
         webMcpListed = true;
         if (!listing.supported()) {
             webMcpListing = Map.of();
+            webMcpFramesByName = Map.of();
             webMcpUnavailableReason = listing.reason();
             ObjectNode payload = MAPPER.createObjectNode();
             payload.put("supported", false);
@@ -428,15 +433,19 @@ public final class BrowserToolAdapter {
         Map<String, WebMcpTool> index = new LinkedHashMap<>();
         ArrayNode tools = MAPPER.createArrayNode();
         for (WebMcpTool tool : listing.tools()) {
-            index.putIfAbsent(tool.name(), tool);
+            index.putIfAbsent(tool.callKey(), tool);
             tools.add(webMcpToolNode(tool));
         }
         webMcpListing = Map.copyOf(index);
+        webMcpFramesByName = framesByName(index.values());
         webMcpUnavailableReason = null;
         ObjectNode payload = MAPPER.createObjectNode();
         payload.put("supported", true);
         payload.put("count", index.size());
         payload.put("truncated", listing.truncated());
+        payload.put("frames", listing.frames());
+        payload.put("framesScanned", listing.framesScanned());
+        payload.put("framesFailed", listing.framesFailed());
         payload.put("trusted", false);
         payload.put("source", "page");
         payload.set("tools", tools);
@@ -446,11 +455,16 @@ public final class BrowserToolAdapter {
     /**
      * 调用最近一次列出过的 WebMCP 工具。
      *
-     * <p>三道 fail-closed 门禁：未列举过 → 拒绝；名字不在名单 → 拒绝；输入不是 JSON 对象 → 参数错误。
-     * 结果统一标记 {@code trusted=false, source=page}，页面返回的 {@code isError:true} 原样作为失败透传。</p>
+     * <p>fail-closed 门禁：未列举过 → 拒绝；{@code frame + 名称} 不在名单 → 拒绝；同名跨 frame
+     * 未点名 frame → 歧义拒绝（给出候选 frame）；输入不是 JSON 对象 → 参数错误 <b>且不触达浏览器</b>。</p>
+     *
+     * <p><b>调用前重新校验注册态</b>：名单是列举那一刻的快照，页面可能已注销工具或 frame 已重建。
+     * 因此执行前重新列举一次，目标必须仍在同一 frame 且 frame URL 未变；否则驱逐该条并拒绝，
+     * 要求重新列举——不靠匹配 Playwright 的错误文案猜"是不是注销了"。</p>
      */
     private Result callWebMcpTool(JsonNode args) {
         String tool = required(args, "tool", WebMcpLimits.MAX_NAME_CHARS);
+        String requestedFrame = requestedFrame(args);
         if (webMcpUnavailableReason != null) {
             return Result.failed(webMcpRefusal(
                     "WebMCP is unavailable on this page: " + webMcpUnavailableReason));
@@ -459,15 +473,55 @@ public final class BrowserToolAdapter {
             return Result.failed(webMcpRefusal(
                     "call list_webmcp_tools first: WebMCP calls are restricted to the latest listing"));
         }
-        if (!webMcpListing.containsKey(tool)) {
-            return Result.failed(webMcpRefusal(
-                    "tool '" + tool + "' is not in the latest list_webmcp_tools result"));
+
+        String frame;
+        if (requestedFrame != null) {
+            if (!webMcpListing.containsKey(WebMcpTool.callKey(requestedFrame, tool))) {
+                return Result.failed(webMcpRefusal("tool '" + tool
+                        + "' is not in the latest list_webmcp_tools result for frame '"
+                        + requestedFrame + "'"));
+            }
+            frame = requestedFrame;
+        } else {
+            List<String> frames = webMcpFramesByName.getOrDefault(tool, List.of());
+            if (frames.isEmpty()) {
+                return Result.failed(webMcpRefusal(
+                        "tool '" + tool + "' is not in the latest list_webmcp_tools result"));
+            }
+            if (frames.size() > 1) {
+                ObjectNode payload = webMcpRefusalNode("tool '" + tool + "' is registered in multiple frames "
+                        + frames + "; call it again with frame set to one of them");
+                payload.put("ambiguous", true);
+                ArrayNode framesNode = payload.putArray("frames");
+                frames.forEach(framesNode::add);
+                return Result.failed(payload.toString());
+            }
+            frame = frames.get(0);
         }
+
+        WebMcpTool listed = webMcpListing.get(WebMcpTool.callKey(frame, tool));
+        WebMcpListing fresh = requireChannel().webMcpTools(WebMcpLimits.DEFAULT_LIST_TIMEOUT_MS);
+        if (!fresh.supported()) {
+            return Result.failed(webMcpRefusal("WebMCP became unavailable: " + fresh.reason()));
+        }
+        WebMcpTool current = findByCallKey(fresh.tools(), frame, tool);
+        if (current == null) {
+            evictWebMcpTool(frame, tool);
+            return Result.failed(webMcpRefusal("tool '" + tool + "' is no longer registered in frame '"
+                    + frame + "'; call list_webmcp_tools again"));
+        }
+        if (listed != null && !current.frameUrl().isEmpty() && !listed.frameUrl().equals(current.frameUrl())) {
+            evictWebMcpTool(frame, tool);
+            return Result.failed(webMcpRefusal("frame '" + frame
+                    + "' identity changed; call list_webmcp_tools again"));
+        }
+
         Map<String, Object> input = parseWebMcpInput(optional(args, "inputJson"));
-        WebMcpCallResult outcome = requireChannel()
-                .callWebMcpTool(tool, input, WebMcpLimits.DEFAULT_CALL_TIMEOUT_MS);
+        WebMcpCallResult outcome = requireChannel().callWebMcpTool(
+                frame, tool, input, WebMcpLimits.DEFAULT_CALL_TIMEOUT_MS);
         ObjectNode payload = MAPPER.createObjectNode();
         payload.put("tool", tool);
+        payload.put("frame", frame);
         payload.put("listed", true);
         payload.put("isError", outcome.isError());
         payload.put("result", outcome.text());
@@ -477,10 +531,56 @@ public final class BrowserToolAdapter {
         return new Result(payload.toString(), outcome.isError(), null);
     }
 
+    /** 可选 frame 参数：空白视作未指定；超长属于参数错误。 */
+    private static String requestedFrame(JsonNode args) {
+        String frame = optional(args, "frame");
+        if (frame == null || frame.isBlank()) {
+            return null;
+        }
+        String trimmed = frame.trim();
+        if (trimmed.length() > WebMcpLimits.MAX_FRAME_REF_CHARS) {
+            throw new IllegalArgumentException(
+                    "frame exceeds " + WebMcpLimits.MAX_FRAME_REF_CHARS + " characters");
+        }
+        return trimmed;
+    }
+
+    /** 在给定列表里按 {@code frame + 名称} 精确匹配。 */
+    private static WebMcpTool findByCallKey(List<WebMcpTool> tools, String frame, String name) {
+        String key = WebMcpTool.callKey(frame, name);
+        for (WebMcpTool tool : tools) {
+            if (tool.callKey().equals(key)) {
+                return tool;
+            }
+        }
+        return null;
+    }
+
+    /** 工具名 → 注册它的 frame 列表（顺序稳定，便于歧义提示）。 */
+    private static Map<String, List<String>> framesByName(Collection<WebMcpTool> tools) {
+        Map<String, LinkedHashSet<String>> byName = new LinkedHashMap<>();
+        for (WebMcpTool tool : tools) {
+            byName.computeIfAbsent(tool.name(), key -> new LinkedHashSet<>()).add(tool.frame());
+        }
+        Map<String, List<String>> result = new LinkedHashMap<>();
+        byName.forEach((name, frames) -> result.put(name, List.copyOf(frames)));
+        return Map.copyOf(result);
+    }
+
+    /** 注销/身份变化后把该条从名单里驱逐：后续调用必须重新列举，不能继续用陈旧快照。 */
+    private void evictWebMcpTool(String frame, String tool) {
+        Map<String, WebMcpTool> next = new LinkedHashMap<>(webMcpListing);
+        next.remove(WebMcpTool.callKey(frame, tool));
+        webMcpListing = Map.copyOf(next);
+        webMcpFramesByName = framesByName(next.values());
+    }
+
     /** 页面工具元数据节点：页面自述字段一律带 {@code page*Hint} 前缀并标注不可信。 */
     private static ObjectNode webMcpToolNode(WebMcpTool tool) {
         ObjectNode node = MAPPER.createObjectNode();
         node.put("name", tool.name());
+        node.put("frame", tool.frame());
+        node.put("frameUrl", tool.frameUrl());
         node.put("description", tool.description());
         node.put("inputSchema", tool.inputSchemaJson());
         if (tool.inputSchemaTruncated()) {
@@ -502,12 +602,16 @@ public final class BrowserToolAdapter {
     }
 
     private static String webMcpRefusal(String reason) {
+        return webMcpRefusalNode(reason).toString();
+    }
+
+    private static ObjectNode webMcpRefusalNode(String reason) {
         ObjectNode payload = MAPPER.createObjectNode();
         payload.put("listed", false);
         payload.put("reason", reason);
         payload.put("trusted", false);
         payload.put("source", "page");
-        return payload.toString();
+        return payload;
     }
 
     /** inputJson → 有界 Map；非法 JSON / 非对象 / 超长一律参数错误（不进入浏览器）。 */
@@ -533,6 +637,7 @@ public final class BrowserToolAdapter {
 
     private void resetWebMcpListing() {
         webMcpListing = Map.of();
+        webMcpFramesByName = Map.of();
         webMcpListed = false;
         webMcpUnavailableReason = null;
     }

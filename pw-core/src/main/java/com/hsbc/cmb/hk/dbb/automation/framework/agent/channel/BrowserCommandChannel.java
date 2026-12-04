@@ -48,20 +48,20 @@ public interface BrowserCommandChannel {
     }
 
     /**
-     * 列出当前页面通过 WebMCP 注册的工具（浏览器实验特性，仅主 frame）。
+     * 列出当前页面通过 WebMCP 注册的工具（浏览器实验特性，含主 frame 与可读子 frame）。
      *
      * <p>默认实现明确报告<b>不可用</b>（{@code supported=false} + 原因），而不是抛异常或返回空列表：
      * 调用方必须能区分"通道不支持"与"页面没有注册工具"。实现必须带超时上限
      * （{@code timeoutMillis <= 0} 一律不得被解释为"无超时"），并返回有界、不可变的列表。</p>
      *
-     * @param timeoutMillis 列举超时（毫秒）；非正值由实现收敛到 {@link WebMcpLimits} 的固定上限
+     * @param timeoutMillis 列举总超时（毫秒）；非正值由实现收敛到 {@link WebMcpLimits} 的固定上限
      */
     default WebMcpListing webMcpTools(long timeoutMillis) {
         return WebMcpListing.unsupported("WebMCP is not supported by this browser channel");
     }
 
     /**
-     * 调用当前页面注册的 WebMCP 工具。
+     * 调用当前页面注册的 WebMCP 工具（主 frame）。
      *
      * <p>默认实现返回 {@code isError=true} 的结构化失败，绝不伪装成功。实现须把页面返回的
      * {@code isError: true} 与自身异常（工具未注册 / 脚本抛错 / 超时）归一为同一形状。</p>
@@ -72,6 +72,26 @@ public interface BrowserCommandChannel {
      */
     default WebMcpCallResult callWebMcpTool(String name, Map<String, Object> input, long timeoutMillis) {
         return WebMcpCallResult.failed("WebMCP is not supported by this browser channel");
+    }
+
+    /**
+     * 调用指定 frame 注册的 WebMCP 工具。
+     *
+     * <p>默认实现只认主 frame（{@code main} / 空白），其它 frame 一律结构化失败：不感知 frame 的
+     * 通道若被要求调用子 frame 工具，绝不能退化成"到主 frame 碰运气"。</p>
+     *
+     * @param frame         frame 引用（{@link WebMcpTool#MAIN_FRAME} 或实现层列举时给出的 {@code frame-N}）
+     * @param name          工具名
+     * @param input         工具输入；{@code null} 视作空对象
+     * @param timeoutMillis 调用超时（毫秒）
+     */
+    default WebMcpCallResult callWebMcpTool(String frame, String name, Map<String, Object> input,
+                                            long timeoutMillis) {
+        if (frame == null || frame.isBlank() || WebMcpTool.MAIN_FRAME.equals(frame)) {
+            return callWebMcpTool(name, input, timeoutMillis);
+        }
+        return WebMcpCallResult.failed(
+                "this channel cannot call WebMCP tools from frame '" + frame + "'");
     }
 
     /** 执行一个类型化命令，返回结果（含执行后快照，供联动断言）。 */

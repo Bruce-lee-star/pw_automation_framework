@@ -89,6 +89,40 @@ public class WebMcpContractTest {
     }
 
     @Test
+    public void mainFrameIsTheDefaultFrameIdentity() {
+        WebMcpTool tool = WebMcpTool.of("page_tool", "", "", WebMcpToolHints.unknown());
+
+        assertEquals(WebMcpTool.MAIN_FRAME, tool.frame());
+        assertTrue(tool.mainFrame());
+        assertEquals(WebMcpTool.callKey(WebMcpTool.MAIN_FRAME, "page_tool"), tool.callKey());
+
+        WebMcpTool child = WebMcpTool.of("page_tool", "", "", WebMcpToolHints.unknown(),
+                "frame-2", "https://example.test/embedded");
+        assertFalse("跨 frame 同名工具必须有不同的调用身份", tool.callKey().equals(child.callKey()));
+        assertEquals("frame-2", child.frame());
+    }
+
+    @Test
+    public void listingReportsFrameCoverageHonestly() {
+        WebMcpListing listing = WebMcpListing.of(List.of(), false, 3, 1);
+
+        assertEquals(3, listing.frames());
+        assertEquals(1, listing.framesFailed());
+        assertEquals(2, listing.framesScanned());
+        assertEquals("失败数不得超过尝试数", 2, WebMcpListing.of(List.of(), false, 2, 9).framesFailed());
+    }
+
+    @Test
+    public void channelRefusesNonMainFrameWhenItOnlyKnowsMainFrame() {
+        BrowserCommandChannel channel = new SnapshotOnlyChannel();
+
+        assertTrue(channel.callWebMcpTool("x", Map.of(), 1000L).isError());
+        WebMcpCallResult child = channel.callWebMcpTool("frame-1", "x", Map.of(), 1000L);
+        assertTrue("不感知 frame 的通道不得把子 frame 调用打到主 frame", child.isError());
+        assertTrue(child.text().contains("frame-1"));
+    }
+
+    @Test
     public void listingIsImmutable() {
         WebMcpListing listing = WebMcpListing.of(List.of(
                 WebMcpTool.of("a", "", "", WebMcpToolHints.unknown())), false);
