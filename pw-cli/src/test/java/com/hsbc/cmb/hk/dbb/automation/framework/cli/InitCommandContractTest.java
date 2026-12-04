@@ -40,12 +40,29 @@ public class InitCommandContractTest {
         Path project = root.resolve(InitCommand.DEFAULT_DIR);
         assertTrue(Files.isRegularFile(project.resolve("pom.xml")));
         assertTrue(Files.isRegularFile(project.resolve("README.md")));
-        assertTrue(Files.isRegularFile(project.resolve("src/test/resources/features/smoke.feature")));
+        assertTrue("产物落点必须写在配置里，否则每个读代码的人都要去猜默认路径",
+                Files.isRegularFile(project.resolve("pw.conf")));
+        assertTrue("需求树约定要随骨架一起给，否则「需求放哪」只能靠问人",
+                Files.isRegularFile(project.resolve("requirements/README.md")));
+        assertTrue(Files.isRegularFile(project.resolve("src/test/resources/features/function/smoke.v1.feature")));
         String pkgPath = InitCommand.DEFAULT_PACKAGE.replace('.', '/');
         assertTrue(Files.isRegularFile(project.resolve("src/test/java/" + pkgPath + "/CucumberTestRunnerTest.java")));
-        assertTrue(Files.isRegularFile(project.resolve("src/test/java/" + pkgPath + "/glue/SmokeGlue.java")));
-        assertTrue(Files.isRegularFile(project.resolve("src/test/java/" + pkgPath + "/steps/SmokeSteps.java")));
-        assertTrue(Files.isRegularFile(project.resolve("src/test/java/" + pkgPath + "/pages/SmokePage.java")));
+        assertTrue(Files.isRegularFile(
+                project.resolve("src/test/java/" + pkgPath + "/function/smoke/glue/SmokeGlue.java")));
+        assertTrue(Files.isRegularFile(
+                project.resolve("src/test/java/" + pkgPath + "/function/smoke/steps/SmokeSteps.java")));
+        assertTrue(Files.isRegularFile(
+                project.resolve("src/test/java/" + pkgPath + "/function/smoke/page/SmokePage.java")));
+
+        String glue = Files.readString(
+                project.resolve("src/test/java/" + pkgPath + "/function/smoke/glue/SmokeGlue.java"),
+                StandardCharsets.UTF_8);
+        assertTrue("包名必须与目录同构，否则编译不过",
+                glue.contains("package " + InitCommand.DEFAULT_PACKAGE + ".function.smoke.glue;"));
+        String runner = Files.readString(
+                project.resolve("src/test/java/" + pkgPath + "/CucumberTestRunnerTest.java"), StandardCharsets.UTF_8);
+        assertTrue("glue 指到包根：按功能分子包后指窄了会漏掉其它功能的 Glue",
+                runner.contains("glue = \"" + InitCommand.DEFAULT_PACKAGE + "\""));
 
         String pom = Files.readString(project.resolve("pom.xml"), StandardCharsets.UTF_8);
         assertTrue("骨架必须依赖框架入口模块", pom.contains("<artifactId>pw-web-ui</artifactId>"));

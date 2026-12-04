@@ -37,31 +37,76 @@ public final class StepPlanCodegenAdapter {
     public static StepPlanCodegenResult toArtifacts(StepPlan plan, String packageName) {
         Objects.requireNonNull(plan, "plan");
         Objects.requireNonNull(packageName, "packageName");
+        String featureName = plan.planId();
+        return toArtifacts(plan, Naming.of(featureName, packageName));
+    }
+
+    /**
+     * 产物命名（功能维度的编排入口）。
+     *
+     * <p>默认命名由 {@code planId} 推导（{@code req-<hash>}），适合一次性草稿；但业务工程里产物要按功能
+     * 组织（{@code login.v2.feature} / {@code LoginGlue.java}），因此调用方可以显式给出文件名、类名与包名。
+     * 生成逻辑本身不变——变的只是"叫什么、在哪个包"。</p>
+     *
+     * @param featureName     Gherkin 里的 Feature 标题（人类可读，通常就是功能名）
+     * @param featureFileName 显式文件名（{@code null} 时按 featureName 推导）
+     * @param gluePackage     Glue 包名
+     * @param glueClassName   Glue 类名（也是文件名，{@code <Class>.java}）
+     * @param stepsPackage    Steps 包名（可与 Glue 不同：按角色分目录时必然不同）
+     * @param stepsClassName  Steps 类名
+     * @param tags            写在 Feature 上的标签（如 {@code @login @v2}），用于按功能/版本筛选执行
+     */
+    public record Naming(String featureName, String featureFileName,
+                         String gluePackage, String glueClassName,
+                         String stepsPackage, String stepsClassName,
+                         java.util.List<String> tags) {
+
+        public Naming {
+            Objects.requireNonNull(featureName, "featureName");
+            Objects.requireNonNull(gluePackage, "gluePackage");
+            Objects.requireNonNull(glueClassName, "glueClassName");
+            Objects.requireNonNull(stepsPackage, "stepsPackage");
+            Objects.requireNonNull(stepsClassName, "stepsClassName");
+            tags = tags == null ? java.util.List.of() : java.util.List.copyOf(tags);
+        }
+
+        /** 默认命名：Feature 名 = planId，Glue/Steps 同包。 */
+        static Naming of(String featureName, String packageName) {
+            String cls = pascal(featureName);
+            return new Naming(featureName, null, packageName, cls + "Glue",
+                    packageName, cls + "Steps", java.util.List.of());
+        }
+    }
+
+    public static StepPlanCodegenResult toArtifacts(StepPlan plan, Naming naming) {
+        Objects.requireNonNull(naming, "naming");
         List<Command> cmds = plan.steps();
         if (cmds.isEmpty()) {
             throw new IllegalArgumentException("StepPlan 不含任何步骤，无法生成 BDD 资产");
         }
-        String featureName = plan.planId();
-        String glueClassName = pascal(featureName) + "Glue";
-        String stepsClassName = pascal(featureName) + "Steps";
-
-        FeatureGluePlan fplan = FeatureGluePlan.named(featureName)
-                .gluePackage(packageName)
-                .glueClass(glueClassName)
-                .steps(packageName, stepsClassName);
-        Scenario scenario = Scenario.named(featureName + " scenario");
+        FeatureGluePlan fplan = FeatureGluePlan.named(naming.featureName())
+                .gluePackage(naming.gluePackage())
+                .glueClass(naming.glueClassName())
+                .steps(naming.stepsPackage(), naming.stepsClassName());
+        if (naming.featureFileName() != null && !naming.featureFileName().isBlank()) {
+            fplan.featureFileName(naming.featureFileName());
+        }
+        if (!naming.tags().isEmpty()) {
+            fplan.tags(naming.tags().toArray(new String[0]));
+        }
+        Scenario scenario = Scenario.named(naming.featureName() + " scenario");
         for (Command cmd : cmds) {
             scenario.step(toBindingStep(cmd));
         }
         fplan.scenario(scenario);
 
         FeatureGlueResult gen = FeatureGlueGenerator.generate(fplan);
-        String stepsSource = generateStepsClass(packageName, stepsClassName, cmds);
+        String stepsSource = generateStepsClass(naming.stepsPackage(), naming.stepsClassName(), cmds);
         return new StepPlanCodegenResult(
-                featureName,
+                naming.featureName(),
                 gen.featureFileName, gen.featureContent,
                 gen.glueFileName, gen.glueContent,
-                stepsClassName + ".java", stepsSource,
+                naming.stepsClassName() + ".java", stepsSource,
                 plan.planDigest());
     }
 

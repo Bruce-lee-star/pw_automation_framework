@@ -77,6 +77,23 @@ pw.cmd flow --text-file requirement.txt --module test-automation
 
 `pw flow` 依次执行 `gen → run → audit`，产物与台账在 `target/pw-run/<runId>/`（`run.json` 区分 `ok` / `failed` / `skipped`）。完整说明见 [使用指南 §16](docs/usage/index.html#pw-cli)。
 
+### 需求 → 用例：按功能与版本编排
+
+`pw gen --function <功能>` 的产物落**用例工程源码树**（不是 `target/`——那里的脚本不在任何编译路径上），
+需求按功能与版本组织，接口需求是该功能的一部分：
+
+```
+requirements/login/v1/requirement.md     该版本的需求正文（完整、自包含）
+requirements/login/api/login-submit.md   该功能的接口需求：字段值 → 期望结果用表格，一行一个案例
+
+src/test/resources/features/function/login.v1.feature
+src/test/java/<pkg>/function/login/{glue,steps,page}/…
+```
+
+落点由用例工程内的 `pw.conf` 决定（`pw init` 生成的骨架里已带一份），具体路径 = base + 功能 + 角色；
+包名由目录推导，保证「目录与包名同构」，否则拒绝生成。版本既进文件名也进标签，
+`pw run --tags "@login and @v1"` 只跑那一版。详见 [使用指南 §15.9](docs/usage/index.html#pw-cli)。
+
 ### 常用开关
 
 | 场景 | 用法 |

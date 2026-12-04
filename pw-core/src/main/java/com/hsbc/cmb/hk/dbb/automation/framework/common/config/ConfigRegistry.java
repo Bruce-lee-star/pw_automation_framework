@@ -634,6 +634,41 @@ public enum ConfigRegistry {
         "特性文件根目录"
     ),
 
+    // ============ 生成产物布局（pw gen / pw init）============
+    //  生成物是业务工程里的源码与用例，不是构建产物：落点必须由用例工程配置，不能固定写 target/。
+    //  约定：<base>/<function>/<role>/<Function><Role>.java，feature 为 <feature.base>/<function>.<version>.feature。
+
+    PW_REQUIREMENTS_ROOT(
+        "pw.requirements.root",
+        "requirements",
+        "需求树根目录（相对用例工程根）：<root>/<function>/<version>/requirement.md；v1/v2 是同一功能的版本，不是副本"
+    ),
+    PW_ARTIFACTS_JAVA_ROOT(
+        "pw.artifacts.java.root",
+        "src/test/java",
+        "Java 源码根：包名由此推导，确保「目录与包名同构」，配错会直接拒绝生成而不是产出一个编译不过的文件"
+    ),
+    PW_ARTIFACTS_FEATURE_BASE(
+        "pw.artifacts.feature.base",
+        "src/test/resources/features/function",
+        "feature 落点基础目录：<base>/<function>.<version>.feature"
+    ),
+    PW_ARTIFACTS_GLUE_BASE(
+        "pw.artifacts.glue.base",
+        "src/test/java/com/hsbc/cmb/hk/dbb/automation/tests/function",
+        "Glue 落点基础目录：<base>/<function>/glue/<Function>Glue.java"
+    ),
+    PW_ARTIFACTS_STEPS_BASE(
+        "pw.artifacts.steps.base",
+        "src/test/java/com/hsbc/cmb/hk/dbb/automation/tests/function",
+        "Steps 落点基础目录：<base>/<function>/steps/<Function>Steps.java"
+    ),
+    PW_ARTIFACTS_PAGES_BASE(
+        "pw.artifacts.pages.base",
+        "src/test/java/com/hsbc/cmb/hk/dbb/automation/tests/function",
+        "Page 落点基础目录：<base>/<function>/page/<Function>Page.java"
+    ),
+
     WEB_FRAMEWORK_BROWSER(
         "framework.browser",
         "playwright",

@@ -37,14 +37,28 @@ superseded_by: null
 |---|---|---|
 | `doctor` | 预检 JDK、依赖、浏览器渠道、MCP 白名单、宿主类、治理/审计、WebMCP、桥脚本 | 有阻塞项 → 4；提醒项不阻塞 |
 | `setup` | 生成 `mcp-server.cmd` 并打印 `mcpServers` 片段 | 目标已存在且内容不同 → 2（需 `--force`） |
-| `init` | 生成最小用例工程骨架（`pom.xml` + feature + Runner/Glue/Steps/Page 四层各一个文件） | 目标文件已存在且内容不同 → 2（需 `--force`）；根 pom 读不到版本 → 2 |
-| `gen` | 需求 → Feature / Glue / Steps，落 `gen/` 并写 `gen.json` | 需求不可读 → 2；校验失败 → 3 |
+| `init` | 生成最小用例工程骨架（`pom.xml` + feature + Runner/Glue/Steps/Page 四层各一个文件 + `pw.conf` + 需求树说明） | 目标文件已存在且内容不同 → 2（需 `--force`）；根 pom 读不到版本 → 2 |
+| `gen` | 需求 → Feature / Glue / Steps。给了 `--function` 就落**用例工程源码树**（目录由 `pw.artifacts.*` 决定）；不给就是草稿落 `gen/` | 需求不可读 → 2；落点不可用（包名推不出）→ 2；校验失败 → 3 |
 | `run` | 在用例工程上执行 `mvn test`，日志与 surefire 汇总落 `run/` | 缺省只认 `test-automation/`，显式 `--module` 才跑其它目录 |
 | `audit` | 审计 JSONL 汇总（只读） | 文件不可读 → 2；含畸形行 → 3 |
 | `flow` | `gen → run → audit`，失败即停，写 `run.json` | 继承失败那一步的退出码 |
 | `check` | 本地门禁聚合：`mvn verify`、各模块 jacoco 覆盖率、文档相对链接 | 任一项失败 → 3；构建失败时覆盖率记 `skipped` 而不是 0% |
 
 ## 3. 产物布局
+
+**源码类产物**（用例与 Glue/Steps/Page）落**用例工程源码树**，路径由工程内 `pw.conf` 决定：
+
+```
+<feature.base>/<function>.<version>.feature
+<glue.base>/<function>/glue/<Function>Glue.java      包名由目录推导（与目录同构）
+<steps.base>/<function>/steps/<Function>Steps.java
+<pages.base>/<function>/page/<Function>Page.java
+```
+
+需求按功能与版本组织：`<requirements.root>/<function>/<version>/requirement.md`，
+接口需求放在同一功能下的 `api/`（字段值 → 期望结果用表格写，一行一个案例）。
+
+**证据类产物**留在构建产物目录（不污染仓库 diff）：
 
 ```
 target/pw-run/<runId>/

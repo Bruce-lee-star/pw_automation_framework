@@ -1454,11 +1454,40 @@ $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
   <div class="tip"><b>排查顺序</b>：先确认 stdout 没有被 Maven/脚本日志污染 → 再确认 <code>-Dpw.mcp.approved.origins</code> 与骨架 <code>origin</code> 一致 → 再确认 <code>pw-cli\target\lib</code> 存在且是最新构建（<code>pw.cmd doctor</code> 会直接报这一项）→ 最后看 <code>-32602</code> 的诊断。</div>
   <div class="note"><b>想在 Java 里内嵌？</b>可测入口是 <code>McpStdioServer.run(InputStream, PrintStream, PrintStream)</code>（不触碰全局 <code>System.out</code>），协议编解码在 <code>McpProtocol.handle(...)</code>；正常路径仍建议由 IDE MCP client 启动独立进程。</div>
 
-  <h3>15.9 需求文本 → 草稿脚本（本地 CLI）</h3>
+  <h3 id="gen-by-function">15.9 需求文本 → 草稿脚本（本地 CLI）</h3>
   <p>MCP 桥只做纯文本分析，<b>不写文件、不启动浏览器</b>。要落盘 Feature / Glue / Steps，用 <code>pw gen</code>（中文需求请用 <code>--text-file</code>，避免控制台代码页破坏文本）：</p>
+
+  <h4>15.9.1 两种落点：按功能落源码树 / 草稿落 target</h4>
+  <p>生成物是<b>业务工程里的用例与源码</b>，要能编译、能 review、能提交，因此默认落<b>用例工程源码树</b>；<code>target/pw-run/&lt;runId&gt;/gen</code> 只是预览草稿（不在任何编译路径上，<code>pw run</code> 看不到它）。</p>
+  <pre><code># 按功能生成（推荐）：需求取自需求树，产物落源码树
+pw.cmd gen --function login --version v2 --module D:\biz
+
+# 只预览：同样按功能取需求，但产物落 target/pw-run/&lt;runId&gt;/gen
+pw.cmd gen --function login --draft</code></pre>
+  <p>需求按<b>功能</b>组织，同一功能的需求变化用<b>版本目录</b>表达；接口需求是该功能的一部分，用「字段值 → 期望结果」的表格写，一行一个案例：</p>
+  <pre><code>requirements/
+  login/
+    v1/requirement.md          该版本的需求正文（完整、自包含）
+    v2/requirement.md
+    api/login-submit.md        该功能的接口需求（表格：字段 / 取值 / 期望）</code></pre>
+  <p>产物落点由工程内的 <code>pw.conf</code> 决定（<code>pw init</code> 生成的骨架里已带一份），具体路径 = <b>base + function + 角色</b>：</p>
+  <pre><code>pw.requirements.root      = requirements
+pw.artifacts.java.root    = src/test/java          # 包名由此推导，保证「目录与包名同构」
+pw.artifacts.feature.base = src/test/resources/features/function
+pw.artifacts.glue.base    = src/test/java/com/acme/tests/function
+pw.artifacts.steps.base   = src/test/java/com/acme/tests/function
+pw.artifacts.pages.base   = src/test/java/com/acme/tests/function</code></pre>
+  <pre><code>src/test/resources/features/function/login.v2.feature
+src/test/java/com/acme/tests/function/login/glue/LoginGlue.java     包 com.acme.tests.function.login.glue
+src/test/java/com/acme/tests/function/login/steps/LoginSteps.java   包 …login.steps
+src/test/java/com/acme/tests/function/login/page/LoginPage.java     包 …login.page</code></pre>
+  <div class="note"><b>两条硬约束</b>：① 目录必须与 Java 包名同构，否则 javac 直接报错——包名是从目标目录相对 <code>pw.artifacts.java.root</code> 推导的，推导失败（base 不在源码根下）就<b>拒绝生成</b>；② 功能名必须是合法包段（小写字母 / 数字 / 下划线），因为它同时是目录名、文件名与包名的一部分。</div>
+  <p>版本进文件名，也进标签：feature 带 <code>@login @v2</code>，执行 <code>pw run --tags "@login and @v2"</code> 只跑这一版。</p>
+
+  <h4>15.9.2 草稿模式与台账</h4>
   <pre><code>pw.cmd gen --text-file requirement.txt --package com.example.generated.agent
 # 产物：target/pw-run/&lt;runId&gt;/gen/features/*.feature、gen/glue/*.java、gen/gen.json</code></pre>
-  <p><code>gen.json</code> 记录需求摘要（<code>requirementSha256</code>）、写入的文件与校验结论，回答「这份脚本是从哪段需求生成的」；<code>--json</code> 时同一份内容打到 stdout。</p>
+  <p><code>gen.json</code> 记录需求摘要（<code>requirementSha256</code>）、写入的文件与校验结论，回答「这份脚本是从哪段需求、哪个功能、哪一版生成的」；<code>--json</code> 时同一份内容打到 stdout。</p>
   <details><summary>直接调用 pw-codegen 的 CLI（脚本 / 排障）</summary>
     <div class="body">
       <p>编排层只是装配，底层入口仍然可用；classpath 用 <code>pw-cli\target\lib</code> 即可，不必再手拼各模块 <code>target\classes</code>。</p>
@@ -1472,7 +1501,8 @@ $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
   </details>
   <p><code>requirement.txt</code> 即 15.5 的多行需求文本。底层 CLI 的 stdout 只有一行结构化 JSON：<code>exitCode</code>、<code>planJson</code>、<code>files</code> 与 <code>verification</code>（<code>status</code> 为 <code>PASS</code> / <code>FAIL</code> / <code>COMPILE_SKIPPED</code>，另有 <code>issues</code> 与 <code>compilerOutput</code>）。它自己的退出码是 <code>0</code> 成功、<code>1</code> 参数错误、<code>2</code> 文件冲突或验证失败；<code>pw gen</code> 会把这些映射成统一的 <code>0/2/3</code>（见第 16 节）。</p>
   <p>验证包含 Plan 回读指纹、Glue / Steps 方法一致性、文件名与 public class 对齐，以及 JDK 可用时的 <code>javac</code> 编译；<b>不执行业务逻辑、不接真实浏览器</b>。</p>
-  <div class="warn"><b>边界</b>：元素角色按保守假设生成（菜单=<code>menuitem</code>、字段=<code>textbox</code>）；同名元素、iframe、shadow DOM、模态框、登录态仍需人工评审或在真实浏览器中修正，Runner、业务 Steps 与断言由目标工程补齐。产物是待评审草稿，不是可直接上线的回归用例。</div>
+  <div class="warn"><b>边界</b>：元素角色按保守假设生成（菜单=<code>menuitem</code>、字段=<code>textbox</code>）；同名元素、iframe、shadow DOM、模态框、登录态仍需人工评审或在真实浏览器中修正，Runner、业务 Steps 与断言由目标工程补齐。产物是待评审草稿，不是可直接上线的回归用例。<br>
+  另外，生成的 Steps 委托 <code>StepPlanActionSink</code> 执行，<b>sink 按需取</b>：语义 Agent 未启用（默认关闭）时，只在真正执行到那一步才报错并给出开启方式，不会让整个套件起不来。</div>
 
   <h3>15.10 浏览器工具（需装配宿主）</h3>
   <p>浏览器类工具默认不加载。要让助手真正打开页面、拿 ARIA 快照、语义定位并执行受控动作，生成脚本时显式指定实现类（<code>pw-web-ui</code> 已包含在 <code>pw-cli\target\lib</code> 里，不必再手拼 classpath）：</p>
@@ -1586,7 +1616,8 @@ pw.cmd version       # 版本（来自 pom，构建期过滤进 pw-cli.propertie
       <tr><td><code>pw doctor [--json]</code></td><td>预检 JDK、<code>pw-cli/target/lib</code>、浏览器渠道、MCP 白名单、宿主类、治理与审计路径、WebMCP、IDE 桥脚本。<b>阻塞</b>（缺依赖 / JDK&lt;21 / 显式配置不可用）→ 4；<b>提醒</b>（未配白名单、未配审计、无桥脚本）→ 不阻塞。不建目录、不启动浏览器、不实例化宿主类。</td></tr>
       <tr><td><code>pw setup [--origin a,b] [--audit-file p] [--browser-host cls] [--shell cmd|sh] [--webmcp] [--force] [--json]</code></td><td>生成根目录 <code>mcp-server.cmd</code>（或 <code>--shell sh</code> 时的 <code>mcp-server.sh</code>）并打印 IDE <code>mcpServers</code> 片段。<b>不改写任何 IDE 配置文件</b>（路径不在本仓库可控范围）。<code>.cmd</code> 钉 CRLF、<code>.sh</code> 钉 LF 且需 <code>chmod +x</code>。</td></tr>
       <tr><td><code>pw init [--dir d] [--package pkg] [--force] [--json]</code></td><td>生成最小用例工程骨架：<code>pom.xml</code>（依赖交给根 pom 的版本属性）+ 一个不访问外部站点的 feature + Runner/Glue/Steps/Page 四层各一个文件。目标文件已存在且内容不同 → 2（需 <code>--force</code>）；拒绝在框架根目录生成。</td></tr>
-      <tr><td><code>pw gen (--text T | --text-file p) [--package pkg] [--run-dir d] [--json]</code></td><td>需求 → Feature / Glue / Steps，产物落 <code>target/pw-run/&lt;runId&gt;/gen</code>，写 <code>gen.json</code>（含需求 <code>sha256</code>）。</td></tr>
+      <tr><td><code>pw gen --function f [--version vN] [--module d] [--draft]</code></td><td>按功能生成：需求取自 <code>requirements/&lt;f&gt;/&lt;vN&gt;/requirement.md</code>，产物落用例工程源码树（目录由 <code>pw.artifacts.*</code> 决定，见 15.9.1）。</td></tr>
+      <tr><td><code>pw gen (--text T | --text-file p) [--package pkg] [--run-dir d] [--json]</code></td><td>草稿模式：需求 → Feature / Glue / Steps，产物落 <code>target/pw-run/&lt;runId&gt;/gen</code>，写 <code>gen.json</code>（含需求 <code>sha256</code>）。</td></tr>
       <tr><td><code>pw run [--module d] [--tags expr] [--offline] [--mvn p] [--dry-run] [--run-dir d] [--json]</code></td><td>在用例工程上执行 <code>mvn test</code>；日志写 <code>run/mvn.log</code>，surefire 汇总写 <code>run/summary.json</code>。缺省只认 <code>test-automation/</code>，不存在即退出 2——<b>不静默回退到仓库根</b>，否则"框架自测全绿"会被当成"业务用例全绿"。</td></tr>
       <tr><td><code>pw audit [--file p] [--top n] [--json] [--run-dir d]</code></td><td>审计 JSONL 汇总；缺省文件取治理配置，再缺省 <code>logs/mcp-audit.jsonl</code>。</td></tr>
       <tr><td><code>pw flow (--text T | --text-file p) [--package] [--module] [--tags] [--offline] [--mvn] [--audit-file] [--skip-run] [--skip-audit] [--run-dir] [--json]</code></td><td>串联 <code>gen → run → audit</code>，任一步失败即停，写 <code>run.json</code> 台账。</td></tr>

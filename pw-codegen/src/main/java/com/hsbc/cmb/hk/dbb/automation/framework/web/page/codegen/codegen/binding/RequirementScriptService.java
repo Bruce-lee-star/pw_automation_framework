@@ -41,6 +41,72 @@ public final class RequirementScriptService {
         return generate(requirementText, featureDir, glueDir, DEFAULT_PACKAGE);
     }
 
+    /**
+     * 生成目标的显式描述（按功能维度编排时使用）。
+     *
+     * <p>与 {@code (featureDir, glueDir, packageName)} 的区别：这里由调用方决定<b>每一份产物叫什么、
+     * 落在哪、属于哪个包</b>。Glue 与 Steps 因此可以分属不同包（{@code .glue} / {@code .steps}），
+     * Feature 也可以带上版本文件名（{@code login.v2.feature}）——草稿路径下这三者被强制同包同目录，
+     * 那是"临时预览"的取舍，不该成为业务工程的长期布局。</p>
+     */
+    public record Target(Path featureFile, Path glueFile, Path stepsFile,
+                         String featureName, String gluePackage, String glueClassName,
+                         String stepsPackage, String stepsClassName, List<String> tags) {
+
+        public Target {
+            Objects.requireNonNull(featureFile, "featureFile");
+            Objects.requireNonNull(glueFile, "glueFile");
+            Objects.requireNonNull(stepsFile, "stepsFile");
+            Objects.requireNonNull(featureName, "featureName");
+            Objects.requireNonNull(gluePackage, "gluePackage");
+            Objects.requireNonNull(glueClassName, "glueClassName");
+            Objects.requireNonNull(stepsPackage, "stepsPackage");
+            Objects.requireNonNull(stepsClassName, "stepsClassName");
+            tags = tags == null ? List.of() : List.copyOf(tags);
+        }
+    }
+
+    /** 按显式目标生成：内容仍由 StepPlan 决定，路径与命名由调用方决定。 */
+    public static Result generate(String requirementText, Target target) {
+        try {
+            Objects.requireNonNull(requirementText, "requirementText");
+            Objects.requireNonNull(target, "target");
+            RequirementTextAnalysis analysis = new RequirementTextSource().parseAnalysis(requirementText);
+            StepPlan plan = RequirementPlanService.toStepPlan(analysis, target.featureName());
+            String planJson = RequirementPlanService.toJson(plan, analysis);
+            Path featureName = target.featureFile().getFileName();
+            if (featureName == null) {
+                //  根路径没有文件名：这不是"能生成"的目标，报错比生成一个无名文件诚实
+                throw new IllegalArgumentException("feature 文件路径没有文件名：" + target.featureFile());
+            }
+            StepPlanCodegenAdapter.StepPlanCodegenResult artifacts = StepPlanCodegenAdapter.toArtifacts(
+                    plan, new StepPlanCodegenAdapter.Naming(
+                            target.featureName(), featureName.toString(),
+                            target.gluePackage(), target.glueClassName(),
+                            target.stepsPackage(), target.stepsClassName(), target.tags()));
+
+            Map<Path, String> outputs = new LinkedHashMap<>();
+            outputs.put(target.featureFile(), artifacts.featureContent);
+            outputs.put(target.glueFile(), artifacts.glueContent);
+            outputs.put(target.stepsFile(), artifacts.stepsContent);
+            CodegenFileWriter.writeAllGenerated(outputs);
+
+            List<Path> written = List.of(target.featureFile(), target.glueFile(), target.stepsFile());
+            ScriptVerifier.Verification verification = ScriptVerifier.verify(planJson, artifacts, written);
+            int exitCode = "FAIL".equals(verification.status()) ? EXIT_CONFLICT : EXIT_OK;
+            String message = exitCode == EXIT_OK
+                    ? "generated " + written.size() + " files; verification=" + verification.status()
+                    : "verification failed: " + String.join("; ", verification.issues());
+            return new Result(exitCode, message, planJson, written, verification);
+        } catch (IllegalArgumentException e) {
+            return new Result(EXIT_INPUT_ERROR, e.getMessage(), "", List.of(),
+                    new ScriptVerifier.Verification("NOT_RUN", List.of(e.getMessage()), ""));
+        } catch (IOException | RuntimeException e) {
+            return new Result(EXIT_CONFLICT, "script generation failed: " + e.getMessage(), "", List.of(),
+                    new ScriptVerifier.Verification("NOT_RUN", List.of(e.getMessage()), ""));
+        }
+    }
+
     public static Result generate(String requirementText, Path featureDir, Path glueDir, String packageName) {
         try {
             Objects.requireNonNull(featureDir, "featureDir");

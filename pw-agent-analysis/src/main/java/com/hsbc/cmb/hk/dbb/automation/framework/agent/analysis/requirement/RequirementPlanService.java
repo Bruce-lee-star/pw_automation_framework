@@ -33,6 +33,19 @@ public final class RequirementPlanService {
 
     /** 从需求解析结果生成草稿 StepPlan。 */
     public static StepPlan toStepPlan(RequirementTextAnalysis analysis) {
+        return toStepPlan(analysis, null);
+    }
+
+    /**
+     * 生成草稿 StepPlan，并允许覆盖计划 id。
+     *
+     * <p>id 会变成产物的 Feature 标题与类名基（{@code <id>Glue} / {@code <id>Steps}）。默认值是内容摘要
+     * （{@code req-<hash>}），适合一次性草稿；业务工程里产物按功能组织，必须由调用方给出稳定 id，
+     * 否则同一功能每改一个字就换一套类名。</p>
+     *
+     * @param planIdOverride 非空时作为计划 id；为 {@code null} 时沿用内容摘要
+     */
+    public static StepPlan toStepPlan(RequirementTextAnalysis analysis, String planIdOverride) {
         if (analysis == null) {
             throw new IllegalArgumentException("analysis must not be null");
         }
@@ -62,7 +75,10 @@ public final class RequirementPlanService {
         ParamScope planScope = analysis.pageRef().isBlank()
                 ? ParamScope.EMPTY
                 : new ParamScope(Map.of("url", ParamConstraint.allowedValues(analysis.pageRef())));
-        return new StepPlan(1, planId(analysis), steps, planScope, stepScopes);
+        String id = (planIdOverride == null || planIdOverride.isBlank())
+                ? planId(analysis)
+                : planIdOverride.trim();
+        return new StepPlan(1, id, steps, planScope, stepScopes);
     }
 
     /**

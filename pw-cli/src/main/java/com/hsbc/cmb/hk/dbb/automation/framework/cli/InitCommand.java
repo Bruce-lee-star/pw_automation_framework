@@ -58,7 +58,7 @@ final class InitCommand implements PwCommand {
 
     /** 骨架用例：不访问任何外部站点，因此离线可跑。 */
     private static final String FEATURE = """
-            @smoke
+            @smoke @v1
             Feature: 骨架自检
 
               这条用例验证「Runner -> Glue -> Steps -> Page -> 报告」这条链路是通的。
@@ -68,6 +68,54 @@ final class InitCommand implements PwCommand {
                 Given 打开一个空白页面
                 When 把标题写成 "pw smoke"
                 Then 页面标题应该是 "pw smoke"
+            """;
+
+    /** 骨架自检用的功能名（同时是目录名、包段与标签）。 */
+    private static final String SMOKE_FUNCTION = "smoke";
+
+    /** 需求树说明：随骨架一起生成，省得"需求该放哪"只能靠问人。 */
+    private static final String REQUIREMENTS_README = """
+            # 需求
+
+            按**功能**组织，同一功能的需求变化用**版本目录**表达：
+
+            ```
+            requirements/
+              login/
+                v1/requirement.md      该版本的需求正文（完整、自包含）
+                v2/requirement.md
+                api/
+                  login-submit.md      该功能牵扯的接口需求（一接口一份）
+            ```
+
+            `pw gen --function login --version v2` 读的就是
+            `requirements/login/v2/requirement.md`。
+
+            ## 版本为什么要用目录
+
+            每次生成都要能回答"这份脚本是从哪一版需求生成的"。目录天然能回答；
+            靠 git 历史回答，则在"改了哪一版"上要靠人记。
+
+            每版写**完整**需求（不是增量）：生成器只读一个文件，结果与读取顺序无关；
+            版本之间的差异交给 `git diff` 看。
+
+            ## 接口需求怎么写
+
+            一个接口一份文件，字段值 → 期望结果用表格表达，一行一个案例：
+
+            ```
+            ## POST /api/login
+
+            | username | password | status | code               |
+            |----------|----------|--------|---------------------|
+            | ""       | Secret#1 | 400    | USERNAME_REQUIRED   |
+            | alice    | 123456   | 400    | PASSWORD_TOO_SHORT  |
+            | alice    | Secret#1 | 200    | OK                  |
+            ```
+
+            表格的一行对应一条 `Scenario Outline` 的 Examples，断言列（status / code）
+            必须在表里 —— 否则"不同字段值有不同结果"就退回成代码里的 if/else，
+            也无法从需求文本确定性生成。
             """;
 
     @Override
@@ -86,9 +134,11 @@ final class InitCommand implements PwCommand {
                 用法：pw init [options]
 
                 生成一个最小用例工程（缺省 test-automation/）：
-                  pom.xml                          依赖框架产物，自带 junit / cucumber-junit
-                  src/test/resources/features/      Gherkin 用例（含一个不访问外部站点的骨架用例）
-                  src/test/java/<pkg>/              Runner / Glue / Steps / Page 四层各一个文件
+                  pom.xml                                   依赖框架产物，自带 junit / cucumber-junit
+                  src/test/resources/features/function/      Gherkin 用例（含一个不访问外部站点的骨架用例）
+                  src/test/java/<pkg>/<function>/{glue,steps,page}/   Glue / Steps / Page 四层
+                  requirements/README.md                    需求树约定（功能 / 版本 / 接口案例表）
+                  pw.conf                                   产物落点配置（pw gen 与 pw init 共用）
                   README.md、.gitignore
 
                   --dir <path>      目标目录，缺省 test-automation（相对框架根）
@@ -271,17 +321,29 @@ final class InitCommand implements PwCommand {
     /** 相对路径 → 文件内容（顺序即写入顺序，也决定输出里的文件清单顺序）。 */
     static Map<String, String> render(Path dir, String packageName, FrameworkInfo framework) {
         String artifactId = artifactId(dir);
+        ArtifactLayout layout = ArtifactLayout.forPackage(dir, packageName);
+        ArtifactLayout.Targets targets = layout.targets(SMOKE_FUNCTION, ArtifactLayout.DEFAULT_VERSION);
         String packagePath = "src/test/java/" + packageName.replace('.', '/');
         Map<String, String> files = new LinkedHashMap<>();
         files.put("pom.xml", renderPom(artifactId, framework));
-        files.put("src/test/resources/features/smoke.feature", FEATURE);
+        files.put(rel(dir, targets.featureFile()), FEATURE);
         files.put(packagePath + "/CucumberTestRunnerTest.java", renderRunner(packageName));
-        files.put(packagePath + "/glue/SmokeGlue.java", renderGlue(packageName));
-        files.put(packagePath + "/steps/SmokeSteps.java", renderSteps(packageName));
-        files.put(packagePath + "/pages/SmokePage.java", renderPage(packageName));
+        files.put(rel(dir, targets.glueFile()), renderGlue(targets.gluePackage(), targets.stepsPackage()));
+        files.put(rel(dir, targets.stepsFile()), renderSteps(targets.stepsPackage(), targets.pagePackage()));
+        files.put(rel(dir, targets.pageFile()), renderPage(targets.pagePackage()));
+        files.put("pw.conf", renderPwConf(packageName));
+        files.put("requirements/README.md", REQUIREMENTS_README);
         files.put(".gitignore", "/target/\n");
         files.put("README.md", renderReadme(artifactId, packageName));
         return files;
+    }
+
+    /** 目标文件相对工程根的路径（统一用 {@code /}，Windows 下也能直接写进文档）。 */
+    private static String rel(Path dir, Path file) {
+        Path base = dir.toAbsolutePath().normalize();
+        Path target = file.toAbsolutePath().normalize();
+        Path relative = base.relativize(target);
+        return relative.toString().replace('\\', '/');
     }
 
     /** 目录名转 Maven {@code artifactId}：只保留字母数字与 {@code . _ -}，小写。 */
@@ -411,23 +473,27 @@ final class InitCommand implements PwCommand {
                  * <p>{@code features} / {@code glue} 要写在这里：注解是本工程自己的事实来源，
                  * 换工作目录、从 IDE 单跑都不会漂。框架的 {@code framework.features.root}
                  * 只在注解没声明 {@code features} 时才补位。</p>
+                 *
+                 * <p>{@code glue} 指到<b>包根</b>而不是某个子包：功能按
+                 * {@code <pkg>/<function>/glue} 组织，指窄了会漏掉其它功能的 Glue，
+                 * 表现为"用例跑了但步骤全未定义"。</p>
                  */
                 @RunWith(CucumberWithPw.class)
                 @CucumberOptions(
                         features = "classpath:features",
-                        glue = "${package}.glue")
+                        glue = "${package}")
                 public class CucumberTestRunnerTest {
                 }
                 """, "package", packageName);
     }
 
-    private static String renderGlue(String packageName) {
+    private static String renderGlue(String gluePackage, String stepsPackage) {
         return fill("""
-                package ${package}.glue;
+                package ${gluePackage};
 
                 import com.hsbc.cmb.hk.dbb.automation.framework.report.annotation.Steps;
                 import com.hsbc.cmb.hk.dbb.automation.framework.web.annotations.AutoBrowser;
-                import ${package}.steps.SmokeSteps;
+                import ${stepsPackage}.SmokeSteps;
                 import io.cucumber.java.en.Given;
                 import io.cucumber.java.en.Then;
                 import io.cucumber.java.en.When;
@@ -458,16 +524,16 @@ final class InitCommand implements PwCommand {
                         smokeSteps.titleShouldBe(expected);
                     }
                 }
-                """, "package", packageName);
+                """, "gluePackage", gluePackage, "stepsPackage", stepsPackage);
     }
 
-    private static String renderSteps(String packageName) {
+    private static String renderSteps(String stepsPackage, String pagePackage) {
         return fill("""
-                package ${package}.steps;
+                package ${stepsPackage};
 
                 import com.hsbc.cmb.hk.dbb.automation.framework.report.annotation.Step;
                 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.factory.PageObjectFactory;
-                import ${package}.pages.SmokePage;
+                import ${pagePackage}.SmokePage;
 
                 import static org.junit.Assert.assertEquals;
 
@@ -496,12 +562,12 @@ final class InitCommand implements PwCommand {
                         assertEquals("页面标题与期望不一致", expected, smokePage.title());
                     }
                 }
-                """, "package", packageName);
+                """, "stepsPackage", stepsPackage, "pagePackage", pagePackage);
     }
 
-    private static String renderPage(String packageName) {
+    private static String renderPage(String pagePackage) {
         return fill("""
-                package ${package}.pages;
+                package ${pagePackage};
 
                 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.base.AbstractManagedPage;
 
@@ -525,7 +591,33 @@ final class InitCommand implements PwCommand {
                         return getTitle();
                     }
                 }
-                """, "package", packageName);
+                """, "pagePackage", pagePackage);
+    }
+
+    /**
+     * 工程内的配置：把「产物落在哪」显式写下来，而不是让每个读代码的人去猜默认值。
+     * 覆盖顺序：{@code -D} 系统属性 &gt; 本文件 &gt; 环境变量 &gt; 默认值。
+     */
+    private static String renderPwConf(String packageName) {
+        String packagePath = packageName.replace('.', '/');
+        return fill("""
+                # 生成产物的落点：pw gen 与 pw init 共用这一套规则。
+                # 覆盖顺序：-D 系统属性 > 本文件 > 环境变量 > 框架默认值。
+
+                # 需求树：<root>/<function>/<version>/requirement.md
+                pw.requirements.root = requirements
+
+                # Java 源码根：包名由此推导（目录与包名必须同构）
+                pw.artifacts.java.root = src/test/java
+
+                # feature：<base>/<function>.<version>.feature
+                pw.artifacts.feature.base = src/test/resources/features/function
+
+                # Glue / Steps / Page：<base>/<function>/<role>/<Function><Role>.java
+                pw.artifacts.glue.base = src/test/java/${packagePath}/function
+                pw.artifacts.steps.base = src/test/java/${packagePath}/function
+                pw.artifacts.pages.base = src/test/java/${packagePath}/function
+                """, "packagePath", packagePath);
     }
 
     private static String renderReadme(String artifactId, String packageName) {
@@ -538,13 +630,33 @@ final class InitCommand implements PwCommand {
 
                 ```
                 pom.xml
-                src/test/resources/features/smoke.feature    Gherkin 用例（离线可跑）
+                pw.conf                                     产物落点配置（pw gen 与 pw init 共用）
+                requirements/README.md                      需求树约定（功能 / 版本 / 接口案例表）
+                src/test/resources/features/function/
+                  smoke.v1.feature                           Gherkin 用例（离线可跑）
                 src/test/java/${package}/
                   CucumberTestRunnerTest.java                运行入口（@RunWith(CucumberWithPw)）
-                  glue/                                     步骤绑定（@Given/@When/@Then）
-                  steps/                                    业务编排（@Step）
-                  pages/                                    页面对象（extends AbstractManagedPage）
+                  smoke/
+                    glue/                                   步骤绑定（@Given/@When/@Then）
+                    steps/                                  业务编排（@Step）
+                    page/                                   页面对象（extends AbstractManagedPage）
                 ```
+
+                ## 功能怎么组织
+
+                一个功能一个目录，需求按版本分目录，产物按角色分目录：
+
+                ```
+                requirements/login/v1/requirement.md        需求正文（一版一份，完整自包含）
+                requirements/login/api/login-submit.md      该功能的接口需求（字段值 → 结果用表格）
+                src/test/resources/features/function/login.v1.feature
+                src/test/java/<pkg>/login/glue/LoginGlue.java
+                src/test/java/<pkg>/login/steps/LoginSteps.java
+                src/test/java/<pkg>/login/page/LoginPage.java
+                ```
+
+                生成：把需求写好后 `pw gen --function login --version v1`；
+                执行：`pw run --tags "@login and @v1"`。
 
                 ## 跑起来
 
@@ -588,7 +700,8 @@ final class InitCommand implements PwCommand {
         out.println("  下一步：");
         out.println("    1) pw doctor");
         out.println("    2) pw run" + moduleArg(root, dir));
-        out.println("    3) 把 src/test/resources/features/smoke.feature 换成业务用例");
+        out.println("    3) 把 src/test/resources/features/function/smoke.v1.feature 换成业务用例");
+        out.println("       （需求写进 requirements/<功能>/<版本>/requirement.md，再 pw gen --function <功能>）");
     }
 
     /**

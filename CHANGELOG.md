@@ -38,6 +38,8 @@ superseded_by: null
 - 根 `pom.xml` 的 jacoco 增加 `report` 执行（`verify` 阶段）：此前只采 `jacoco.exec` 却从不汇总，覆盖率数字等于不存在。**只报不拦**——没有合入环节时，阈值设了也守不住。
 - 新增 POSIX 启动器 `./pw`：与 `pw.cmd` 同一套子命令与退出码（`:` 分隔 classpath、`exec` 让信号直达 java、未构建时退出 4）。`.gitattributes` 钉 `pw` 与 `*.sh` 为 LF，`*.cmd` / `*.bat` 为 CRLF。
 - `pw setup` 新增 `--shell <cmd|sh>`：缺省跟随当前操作系统；`.sh` 用 LF、POSIX classpath 分隔符与 `exec java`，`.cmd` 仍用 CRLF。`pw doctor` 改为读取本平台的桥脚本（`.cmd` / `.sh` 各自优先），不再只看 `mcp-server.cmd`。
+- `pw gen` 新增**按功能生成**（`--function <功能> [--version vN] [--module <用例工程>]`）：产物落**用例工程源码树**而不是 `target/pw-run/<runId>/gen`——落在 target 的脚本不在任何编译路径上，`pw run` 看不到它，"生成完就能跑"这条闭环此前是断的。落点由工程内 `pw.conf` 决定（`pw.requirements.root` / `pw.artifacts.java.root` / `pw.artifacts.{feature,glue,steps,pages}.base`），具体路径 = base + 功能 + 角色；**包名由目录推导**，保证「目录与包名同构」，推不出就拒绝生成而不是产出编译不过的文件。不给 `--function` 时行为不变（草稿落 target）。`pw init` 生成的骨架同步改成同一套布局，并附带 `pw.conf` 与需求树说明。
+- 需求按**功能 + 版本**组织：`<requirements.root>/<功能>/<版本>/requirement.md`（每版完整自包含，生成结果与读取顺序无关），接口需求放在同一功能下的 `api/`（字段值 → 期望结果用表格写，一行一个案例，对应 `Scenario Outline` 的 Examples）。版本既进 feature 文件名（`login.v2.feature`）也进标签（`@login @v2`），`pw run --tags "@login and @v2"` 可只跑那一版。
 
 ### 变更
 
@@ -56,7 +58,7 @@ superseded_by: null
 
 ### 破坏性变更
 
-- 无。
+- `pw init` 生成的骨架目录改为按功能组织：`src/test/resources/features/function/smoke.v1.feature` 与 `src/test/java/<pkg>/function/smoke/{glue,steps,page}/`（此前是 `features/smoke.feature` 与 `<pkg>/{glue,steps,pages}/`）。Runner 的 `glue` 相应指到**包根**而非 `package.glue`——按功能分子包后指窄了会漏掉其它功能的 Glue，表现为「用例跑了但步骤全未定义」。`pw gen` 的草稿模式产物位置不变。
 
 ## 迁移说明
 
