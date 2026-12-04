@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.analysis.apicase.ApiCaseTable;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.analysis.requirement.RequirementPlanService;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.analysis.requirement.RequirementTextAnalysis;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.analysis.requirement.RequirementTextSource;
@@ -31,9 +32,11 @@ public final class RequirementScriptService {
     }
 
     public record Result(int exitCode, String message, String planJson,
-                         List<Path> writtenFiles, ScriptVerifier.Verification verification) {
+                         List<Path> writtenFiles, ScriptVerifier.Verification verification,
+                         List<String> warnings) {
         public Result {
             writtenFiles = List.copyOf(writtenFiles);
+            warnings = warnings == null ? List.of() : List.copyOf(warnings);
         }
     }
 
@@ -68,6 +71,20 @@ public final class RequirementScriptService {
 
     /** 按显式目标生成：内容仍由 StepPlan 决定，路径与命名由调用方决定。 */
     public static Result generate(String requirementText, Target target) {
+        return generate(requirementText, target, List.of());
+    }
+
+    /**
+     * 按显式目标生成，<b>并把接口案例表追加成独立 Scenario</b>。
+     *
+     * <p>接口案例表里<b>一行 = 一条独立 Scenario</b>（不合成 Scenario Outline 的 Examples）：
+     * 需求正文的 UI 步骤 + 这一行的字段取值。feature 里<b>没有 api 校验步骤</b>——
+     * 路由能力（monitor / 断言 / mock / modify / delay）按业务需求在运行时动态编排；
+     * 表格里的期望（status / code）落在生成的 Steps 类的 {@code API_EXPECTATIONS} 清单里。</p>
+     *
+     * @param apiTables 接口案例表；为空时只生成需求正文那一条 Scenario
+     */
+    public static Result generate(String requirementText, Target target, List<ApiCaseTable> apiTables) {
         try {
             Objects.requireNonNull(requirementText, "requirementText");
             Objects.requireNonNull(target, "target");
@@ -83,7 +100,8 @@ public final class RequirementScriptService {
                     plan, new StepPlanCodegenAdapter.Naming(
                             target.featureName(), featureName.toString(),
                             target.gluePackage(), target.glueClassName(),
-                            target.stepsPackage(), target.stepsClassName(), target.tags()));
+                            target.stepsPackage(), target.stepsClassName(), target.tags()),
+                    apiTables);
 
             Map<Path, String> outputs = new LinkedHashMap<>();
             outputs.put(target.featureFile(), artifacts.featureContent);
@@ -97,17 +115,29 @@ public final class RequirementScriptService {
             String message = exitCode == EXIT_OK
                     ? "generated " + written.size() + " files; verification=" + verification.status()
                     : "verification failed: " + String.join("; ", verification.issues());
-            return new Result(exitCode, message, planJson, written, verification);
+            return new Result(exitCode, message, planJson, written, verification, artifacts.warnings);
         } catch (IllegalArgumentException e) {
             return new Result(EXIT_INPUT_ERROR, e.getMessage(), "", List.of(),
-                    new ScriptVerifier.Verification("NOT_RUN", List.of(e.getMessage()), ""));
+                    new ScriptVerifier.Verification("NOT_RUN", List.of(e.getMessage()), ""), List.of());
         } catch (IOException | RuntimeException e) {
             return new Result(EXIT_CONFLICT, "script generation failed: " + e.getMessage(), "", List.of(),
-                    new ScriptVerifier.Verification("NOT_RUN", List.of(e.getMessage()), ""));
+                    new ScriptVerifier.Verification("NOT_RUN", List.of(e.getMessage()), ""), List.of());
         }
     }
 
     public static Result generate(String requirementText, Path featureDir, Path glueDir, String packageName) {
+        return generate(requirementText, featureDir, glueDir, packageName, List.of());
+    }
+
+    /**
+     * 草稿路径生成（同一包同目录），<b>并把接口案例表追加成独立 Scenario</b>。
+     *
+     * <p>与 {@link #generate(String, Target, List)} 的差别只是落点：这里 feature/glue/steps 同包同目录，
+     * 文件名由 planId 推导；案例表的口径（独立 Scenario、期望落在清单）两者完全一致，
+     * 否则"先草稿看一眼再落源码树"会看到两套不同的用例。</p>
+     */
+    public static Result generate(String requirementText, Path featureDir, Path glueDir, String packageName,
+                                  List<ApiCaseTable> apiTables) {
         try {
             Objects.requireNonNull(featureDir, "featureDir");
             Objects.requireNonNull(glueDir, "glueDir");
@@ -115,7 +145,8 @@ public final class RequirementScriptService {
             StepPlan plan = RequirementPlanService.toStepPlan(analysis);
             String planJson = RequirementPlanService.toJson(plan, analysis);
             StepPlanCodegenAdapter.StepPlanCodegenResult artifacts =
-                    StepPlanCodegenAdapter.toArtifacts(plan, packageName == null ? DEFAULT_PACKAGE : packageName);
+                    StepPlanCodegenAdapter.toArtifacts(plan, packageName == null ? DEFAULT_PACKAGE : packageName,
+                            apiTables);
 
             Path featureFile = featureDir.resolve(artifacts.featureFileName);
             Path glueFile = glueDir.resolve(artifacts.glueFileName);
@@ -132,13 +163,13 @@ public final class RequirementScriptService {
             String message = exitCode == EXIT_OK
                     ? "generated " + written.size() + " files; verification=" + verification.status()
                     : "verification failed: " + String.join("; ", verification.issues());
-            return new Result(exitCode, message, planJson, written, verification);
+            return new Result(exitCode, message, planJson, written, verification, artifacts.warnings);
         } catch (IllegalArgumentException e) {
             return new Result(EXIT_INPUT_ERROR, e.getMessage(), "", List.of(),
-                    new ScriptVerifier.Verification("NOT_RUN", List.of(e.getMessage()), ""));
+                    new ScriptVerifier.Verification("NOT_RUN", List.of(e.getMessage()), ""), List.of());
         } catch (IOException | RuntimeException e) {
             return new Result(EXIT_CONFLICT, "script generation failed: " + e.getMessage(), "", List.of(),
-                    new ScriptVerifier.Verification("NOT_RUN", List.of(e.getMessage()), ""));
+                    new ScriptVerifier.Verification("NOT_RUN", List.of(e.getMessage()), ""), List.of());
         }
     }
 }
