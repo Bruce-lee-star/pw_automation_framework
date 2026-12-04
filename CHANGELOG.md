@@ -25,19 +25,30 @@ superseded_by: null
 
 ### 新增
 
-- 文档规范与模板库：新增 `docs/standards/`（S1–S5 五篇规范）、`docs/templates/`（8 份可直接复制的模板）、`docs/README.md` 文档总索引。
-- 新增文档规范门禁 `tools/check_doc_standard.py`，覆盖元数据完整性、`type` 与目录匹配、文档内链可达性、模板占位符残留、模块 README 存在性。
-- 5 个框架模块补齐 README：`pw-core`、`pw-web-ui`、`pw-api-core`、`pw-route`、`pw-codegen-v3`；`pw-reports` README 补齐元数据头与「边界与非目标」章节。
+- `docs/README.md` 文档总索引：按「意图 / 模块 / 架构 / 设计 / 历史评审」分区登记，**只登记已存在且链接可达的文件**。
+- 6 个框架模块补齐 README：`pw-core`、`pw-web-ui`、`pw-api-core`、`pw-route`、`pw-codegen`、`pw-reports`；`pw-cli` 随新模块提供 README。
 - MCP 桥新增页面 WebMCP 接入：固定工具 `list_webmcp_tools` / `call_webmcp_tool`（页面工具不注册进 `tools/list`，调用只认最近一次列举结果，走同一治理边界）；默认关闭，需显式 `-Dpw.agent.webmcp.enabled=true` 才给浏览器追加 `--enable-features=WebMCP`。
 - 新增审计汇总离线 CLI `AuditReportCli`（`--file` / `--json` / `--top`）：读取治理 JSONL，汇总决策、风险、来源、工具计数与失败原因 TOP N、审批签发与消费数；退出码 `0` 正常 / `1` 用法错误 / `2` 输入不可读 / `3` 存在畸形行。
 - 新增编排层模块 `pw-cli` 与单入口 `pw.cmd`（`pw <command>`）：统一退出码 `0` 通过 / `1` 用法 / `2` 输入不可读或目标冲突 / `3` 校验或执行失败 / `4` 环境不就绪；只做装配，不重写既有能力，零新增第三方运行时依赖。
 - 新增 `pw doctor`：预检 JDK、`pw-cli/target/lib`、浏览器渠道、MCP 白名单、宿主类、治理与审计路径、WebMCP、IDE 桥脚本；阻塞项（缺依赖 / 显式配置不可用）退出 4，提醒项不阻塞；不建目录、不启动浏览器。
 - 新增 `pw setup`：生成根目录 `mcp-server.cmd` 并打印 IDE `mcpServers` 片段（不改写任何 IDE 配置）；写入脚本的值走白名单校验而非转义，目标已存在且内容不同需 `--force`。
 - 新增 `pw gen` / `pw run` / `pw audit` / `pw flow`：需求生成、Maven 执行、审计汇总与三段串联；产物按 `target/pw-run/<runId>/` 分目录留存，`run.json` 台账区分 `ok` / `failed` / `skipped` 并写明原因。
+- 新增 `pw init`：生成最小可跑用例工程骨架（缺省 `test-automation/`）——`pom.xml`、一个不访问外部站点的 feature，以及 Runner / Glue / Steps / Page 四层各一个文件。依赖<b>坐标与版本</b>都从框架根 `pom.xml` 读（Maven 坐标是 `com.hsbc.cmb.dbb.hk.automation`，与 Java 包名的 `…hk.dbb…` 段序不同，写反的后果是依赖解析去远端找一个不存在的坐标）；目标文件已存在且内容不同需 `--force`；拒绝在框架根目录生成。
+- 新增 `pw check`：把「本该 CI 帮你看」的三件事收成一条本地命令——`mvn -B verify`、各模块 jacoco 覆盖率汇总、`docs` 与根 README 的相对链接；结果写 `target/pw-check/<runId>/check.json`，任一失败退出 3。构建失败时覆盖率记 `skipped` 并写明「读到的是上一轮报告」，不报 0% 通过；没有报告时覆盖率显示 `-` 而不是 0%。
+- 根 `pom.xml` 的 jacoco 增加 `report` 执行（`verify` 阶段）：此前只采 `jacoco.exec` 却从不汇总，覆盖率数字等于不存在。**只报不拦**——没有合入环节时，阈值设了也守不住。
+- 新增 POSIX 启动器 `./pw`：与 `pw.cmd` 同一套子命令与退出码（`:` 分隔 classpath、`exec` 让信号直达 java、未构建时退出 4）。`.gitattributes` 钉 `pw` 与 `*.sh` 为 LF，`*.cmd` / `*.bat` 为 CRLF。
+- `pw setup` 新增 `--shell <cmd|sh>`：缺省跟随当前操作系统；`.sh` 用 LF、POSIX classpath 分隔符与 `exec java`，`.cmd` 仍用 CRLF。`pw doctor` 改为读取本平台的桥脚本（`.cmd` / `.sh` 各自优先），不再只看 `mcp-server.cmd`。
 
 ### 变更
 
-- 根 `README.md` 的文档段改为指向 `docs/README.md` 总索引，并说明两个文档门禁的分工。
+- `pw run` 的缺省用例工程改为 **fail-closed**：不带 `--module` 时只认 `test-automation/`，不存在即退出 2 并提示用 `--module <dir>`。此前会静默回退到仓库根——那会把「框架自测全绿」当成「业务用例全绿」报给使用者。要跑框架自检须显式 `--module .`。
+- `docs/usage` 快速开始新增 `pw init` 一步（§2 目录约定、§3 分步表、§16.3 子命令表、§16.5 典型用法同步）；§16.3 中 `pw run`「缺省没有则用仓库根」的旧说法已改正。
+- 根 `README.md` 的文档段改为指向 `docs/README.md` 总索引。
+- 修正：`DriverChannelContainmentTest` 用「任务体 2 秒后自然结束」来模拟「收不掉的在途调用」，该期限一旦成为场景前提，主机被抢占、观察点被推迟到期限之后时动作已结束，被测实现会合法地走自愈分支，断言就把「机器慢」报成语义错（全量 `mvn verify` 已实测到一次）。改为任务体只由用例的 `stop` 决定何时结束，并以「任务体是否仍在执行」作判据，场景不成立时按既有约定重试而不是断言失败。
+- 修正：`pw-cli` 新增代码的 SpotBugs `NP_NULL_ON_SOME_PATH_FROM_RETURN_VALUE`（`Path.getParent()` / `getFileName()` 的可空返回值被直接解引用）：覆盖率模块改取「相对根目录的路径」，文档检查把父目录写成显式前提，测试里改为直接建目标目录。
+- 修复 `CucumberWithPw` 的 features 根目录注入从未生效：① 它注入的 `cucumber.options` 在 Cucumber 7 已被移除；② 默认值取的是 `resolve(key, null)`，注册表里的 `src/test/resources/features` 根本没被读到。两者叠加的表现是「0 个用例 + 构建成功」——最难察觉的假绿（在 `pw init` 生成的工程上实测到）。现改为注入 `cucumber.features`，并让位于三类显式配置：命令行/系统属性已给 `cucumber.features`、Runner 的 `@CucumberOptions` 已声明 `features`、配置指向的目录不存在（此时注入会让 Runner 初始化直接失败）。
+- 修正：`docs/README.md` 此前登记的 `standards/`、`templates/`、`report-alignment/`、`pw-codegen-v3/` 与 `tools/check_doc_standard.py` 从未入库（10 条死链、一个不存在的门禁）；索引改为只登记真实文件，死链检查并入 `pw check`。
+- 修正：README 声称的 `-Pparallel -Dparallelism=4 -DmaxPoolSize=8` 不存在——仓库没有该 profile，配置键实际是 `framework.playwright.concurrent.parallelism` 与 `framework.playwright.concurrent.max`。
 - 修复 README 技术栈表中 Cucumber 版本与根 `pom.xml` 不一致的问题（7.31.0 → 7.34.9）。
 - 架构图资源归位到 `docs/architecture/assets/`，与文档中的 `assets/` 引用路径对齐（此前存在真实断链）。
 - WebMCP 列举与调用支持子 frame：工具带 `frame`（`main` / `frame-N`）与 `frameUrl`，结果给出 `frames` / `framesScanned` / `framesFailed`；`call_webmcp_tool` 新增可选参数 `frame`，同名跨 frame 未点名时返回 `ambiguous=true` 与候选 `frames` 而非猜测；调用前重新列举校验注册态与 frame 身份，注销或身份变化即驱逐该条并要求重新列举；不支持非主 frame 调用的通道返回结构化失败，不退化成主 frame 执行。
@@ -49,8 +60,8 @@ superseded_by: null
 
 ## 迁移说明
 
-- **无强制迁移**。新增的文档门禁对存量文档采取「只减不增」祖父化策略：存量文档的元数据缺失降级为告警，豁免清单见 `docs/standards/legacy-baseline.txt`。
-- 存量文档在**下次被修改时**需补齐元数据头，规则见 [S3 §4](docs/standards/03-metadata-and-lifecycle.md)。
+- **无强制迁移**。
+- 本地门禁用 `pw check`（Windows：`pw.cmd check`）：构建 + 覆盖率 + 文档相对链接，退出码即结论。文档只校验「相对链接可达」，不校验元数据格式——本仓库没有文档规范门禁，也没有豁免清单。
 - 存量文档中引用了不存在的 `docs/architecture/assets/*.svg` 路径已修正为真实位置。
 
 ## 版本历史

@@ -1,0 +1,32 @@
+# 编辑器基线（不替代格式化工具，只钉住最容易漂的几项）
+root = true
+
+[*]
+charset = utf-8
+insert_final_newline = true
+trim_trailing_whitespace = true
+end_of_line = lf
+
+[*.{java,xml}]
+indent_style = space
+indent_size = 4
+
+[*.{json,yml,yaml}]
+indent_style = space
+indent_size = 2
+
+[*.md]
+# Markdown 行尾两个空格是有意义的换行
+trim_trailing_whitespace = false
+
+# PowerPoint 式的行尾强制：cmd 用 CRLF（cmd.exe 对标签/续行敏感），sh 用 LF（#! 行不能带 CR）
+[*.{cmd,bat}]
+end_of_line = crlf
+
+[{pw,*.sh}]
+end_of_line = lf
+
+# 报告模板与 golden 要求逐字节一致，禁止编辑器改写行尾/尾随空白
+[*.{ftl,ftlh}]
+end_of_line = lf
+trim_trailing_whitespace = false

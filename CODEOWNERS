@@ -1,0 +1,25 @@
+# 代码归属（CODEOWNERS）
+#
+# 没有 CI，本文件不是合并门禁的一部分：它只用来回答「这块该找谁评审」。
+# 平台若不支持根目录下的 CODEOWNERS，可按需移动到 .github/ 或 docs/。
+
+*                       @team-automation
+
+# 编排层：入口、退出码契约、脚本生成
+/pw-cli/                @team-automation
+/pw.cmd                 @team-automation
+/pw                     @team-automation
+/install.cmd            @team-automation
+
+# 治理与安全边界：改动需安全评审（见 SECURITY.md §3）
+/pw-agent-analysis/     @team-automation
+/pw-core/               @team-automation
+
+# 报告与模板：golden 逐字节比对，改动需同步基线
+/pw-reports/            @team-automation
+
+# 文档与协作基线
+/docs/                  @team-automation
+/CONTRIBUTING.md        @team-automation
+/SECURITY.md            @team-automation
+/CHANGELOG.md           @team-automation

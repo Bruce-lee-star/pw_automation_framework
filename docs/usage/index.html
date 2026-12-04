@@ -155,7 +155,7 @@
 <!-- ============ 2 结构 ============ -->
 <section id="structure">
   <h2><span class="n">2</span>工程结构（用例工程约定的目录）</h2>
-  <p class="lead">框架仓库只放「能力模块」；你的业务用例放在测试工程里。约定目录如下：</p>
+  <p class="lead">框架仓库只放「能力模块」；你的业务用例放在测试工程里。这棵树可以用 <code>pw.cmd init</code> 直接生成（版本号与框架对齐），也可以照着手建：</p>
 <pre><code>test-automation/
 ├─ pom.xml                          # 依赖框架各模块
 └─ src/test/
@@ -188,7 +188,10 @@ pw.cmd doctor
 # 2) 生成 IDE 桥启动脚本，并打印可直接粘贴的 mcpServers 片段
 pw.cmd setup --origin codegen
 
-# 3) 需求 → 草稿脚本 → 跑用例 → 审计，一条命令串完
+# 3) 生成最小用例工程骨架（已有用例工程可跳过；目录就是下面的 --module）
+pw.cmd init
+
+# 4) 需求 → 草稿脚本 → 跑用例 → 审计，一条命令串完
 pw.cmd flow --text-file requirement.txt --module test-automation</code></pre>
 
   <p><code>requirement.txt</code> 就是第 4 节那种 Gherkin 风格需求文本。<code>pw flow</code> 的输出目录是 <code>target/pw-run/&lt;runId&gt;/</code>，里面按阶段分开：<code>gen/</code>（脚本与生成台账）、<code>run/</code>（Maven 日志与 surefire 汇总）、<code>audit/</code>（审计汇总），顶层 <code>run.json</code> 记录每一步是 <code>ok</code> / <code>failed</code> / <code>skipped</code> 及其原因。</p>
@@ -198,8 +201,10 @@ pw.cmd flow --text-file requirement.txt --module test-automation</code></pre>
     <thead><tr><th style="width:26%">命令</th><th>作用</th></tr></thead>
     <tbody>
       <tr><td><code>pw.cmd doctor</code></td><td>预检；<b>阻塞项</b>（缺依赖 / 显式配置不可用）退出码 4，提醒项不影响 <code>run</code>。</td></tr>
+      <tr><td><code>pw.cmd init [--dir d] [--package pkg]</code></td><td>生成最小用例工程骨架（<code>pom.xml</code> + 一个离线可跑的 feature + Runner/Glue/Steps/Page）。目标文件已存在且内容不同 → 2（需 <code>--force</code>）。</td></tr>
       <tr><td><code>pw.cmd gen --text-file requirement.txt</code></td><td>生成 Feature / Glue / Steps 三个文件并做确定性校验，产物落 <code>target/pw-run/&lt;runId&gt;/gen</code>。</td></tr>
       <tr><td><code>pw.cmd run --module test-automation --tags @smoke</code></td><td>执行 Maven 用例；日志与 surefire 汇总落 run 目录，失败时回显日志末尾 30 行。</td></tr>
+      <tr><td><code>pw.cmd check</code></td><td>本地门禁：<code>mvn verify</code> + 覆盖率汇总 + 文档死链，任一项失败退出 3。</td></tr>
       <tr><td><code>pw.cmd audit</code></td><td>审计 JSONL 汇总；文件不可读退出 2，含畸形行退出 3。</td></tr>
       <tr><td><code>pw.cmd flow ... --skip-run</code></td><td>只做生成（<code>run.json</code> 里记为 <code>skipped</code>，不伪装成通过）。</td></tr>
     </tbody>
@@ -1554,10 +1559,11 @@ pw.cmd audit --run-dir target\pw-run\&lt;runId&gt;   # 另存 &lt;runId&gt;/audi
   <p class="lead">能力早就有，但散在多个 <code>main</code>、多个模块、四套退出码里：用之前得先知道「这件事属于哪个模块」，再手拼 classpath，最后自己判断「这次到底算不算过」。<code>pw</code> 只做三件事——<b>统一入口与退出码</b>、<b>预检与产物台账</b>、<b>装配既有能力</b>。它不重写任何能力：<code>gen</code> 下面是 pw-codegen，<code>audit</code> 下面是 <code>AuditReportCli</code>。</p>
 
   <h3>16.1 入口与前置</h3>
-  <pre><code>install.cmd          # 构建全部模块并生成 pw-cli/target/lib
-pw.cmd help          # 命令总览
+  <pre><code>install.cmd          # 构建全部模块并生成 pw-cli/target/lib（Windows）
+pw.cmd help          # 命令总览（Windows）
+./pw help            # 命令总览（POSIX，同一套退出码与输出）
 pw.cmd version       # 版本（来自 pom，构建期过滤进 pw-cli.properties）</code></pre>
-  <p><code>pw.cmd</code> 用 <code>pw-cli\target\classes;pw-cli\target\lib\*</code> 启动，因此<b>不需要</b> <code>dependency:build-classpath</code>，也不会踩「<code>target/classes</code> 必须排在 <code>cp.txt</code> 之前，否则旧 jar 覆盖新代码」这个坑。非 Windows 环境等价于：</p>
+  <p><code>pw.cmd</code> 用 <code>pw-cli\target\classes;pw-cli\target\lib\*</code> 启动，因此<b>不需要</b> <code>dependency:build-classpath</code>，也不会踩「<code>target/classes</code> 必须排在 <code>cp.txt</code> 之前，否则旧 jar 覆盖新代码」这个坑。<code>pw</code> 是同一件事的 POSIX 版本（<code>:</code> 分隔、<code>exec</code> 让信号直达 java）；Windows 上用 <code>pw.cmd</code>，否则等价于：</p>
   <pre><code>java -cp "pw-cli/target/classes:pw-cli/target/lib/*" com.hsbc.cmb.hk.dbb.automation.framework.cli.PwCli &lt;command&gt;</code></pre>
 
   <h3>16.2 退出码（对外契约，改它就是破坏性变更）</h3>
@@ -1578,11 +1584,13 @@ pw.cmd version       # 版本（来自 pom，构建期过滤进 pw-cli.propertie
     <thead><tr><th style="width:22%">命令</th><th>做什么</th></tr></thead>
     <tbody>
       <tr><td><code>pw doctor [--json]</code></td><td>预检 JDK、<code>pw-cli/target/lib</code>、浏览器渠道、MCP 白名单、宿主类、治理与审计路径、WebMCP、IDE 桥脚本。<b>阻塞</b>（缺依赖 / JDK&lt;21 / 显式配置不可用）→ 4；<b>提醒</b>（未配白名单、未配审计、无桥脚本）→ 不阻塞。不建目录、不启动浏览器、不实例化宿主类。</td></tr>
-      <tr><td><code>pw setup [--origin a,b] [--audit-file p] [--browser-host cls] [--webmcp] [--force] [--json]</code></td><td>生成根目录 <code>mcp-server.cmd</code> 并打印 IDE <code>mcpServers</code> 片段。<b>不改写任何 IDE 配置文件</b>（路径不在本仓库可控范围）。</td></tr>
+      <tr><td><code>pw setup [--origin a,b] [--audit-file p] [--browser-host cls] [--shell cmd|sh] [--webmcp] [--force] [--json]</code></td><td>生成根目录 <code>mcp-server.cmd</code>（或 <code>--shell sh</code> 时的 <code>mcp-server.sh</code>）并打印 IDE <code>mcpServers</code> 片段。<b>不改写任何 IDE 配置文件</b>（路径不在本仓库可控范围）。<code>.cmd</code> 钉 CRLF、<code>.sh</code> 钉 LF 且需 <code>chmod +x</code>。</td></tr>
+      <tr><td><code>pw init [--dir d] [--package pkg] [--force] [--json]</code></td><td>生成最小用例工程骨架：<code>pom.xml</code>（依赖交给根 pom 的版本属性）+ 一个不访问外部站点的 feature + Runner/Glue/Steps/Page 四层各一个文件。目标文件已存在且内容不同 → 2（需 <code>--force</code>）；拒绝在框架根目录生成。</td></tr>
       <tr><td><code>pw gen (--text T | --text-file p) [--package pkg] [--run-dir d] [--json]</code></td><td>需求 → Feature / Glue / Steps，产物落 <code>target/pw-run/&lt;runId&gt;/gen</code>，写 <code>gen.json</code>（含需求 <code>sha256</code>）。</td></tr>
-      <tr><td><code>pw run [--module d] [--tags expr] [--offline] [--mvn p] [--dry-run] [--run-dir d] [--json]</code></td><td>在用例工程上执行 <code>mvn test</code>；日志写 <code>run/mvn.log</code>，surefire 汇总写 <code>run/summary.json</code>。缺省工程是 <code>test-automation/</code>，没有则用仓库根。</td></tr>
+      <tr><td><code>pw run [--module d] [--tags expr] [--offline] [--mvn p] [--dry-run] [--run-dir d] [--json]</code></td><td>在用例工程上执行 <code>mvn test</code>；日志写 <code>run/mvn.log</code>，surefire 汇总写 <code>run/summary.json</code>。缺省只认 <code>test-automation/</code>，不存在即退出 2——<b>不静默回退到仓库根</b>，否则"框架自测全绿"会被当成"业务用例全绿"。</td></tr>
       <tr><td><code>pw audit [--file p] [--top n] [--json] [--run-dir d]</code></td><td>审计 JSONL 汇总；缺省文件取治理配置，再缺省 <code>logs/mcp-audit.jsonl</code>。</td></tr>
       <tr><td><code>pw flow (--text T | --text-file p) [--package] [--module] [--tags] [--offline] [--mvn] [--audit-file] [--skip-run] [--skip-audit] [--run-dir] [--json]</code></td><td>串联 <code>gen → run → audit</code>，任一步失败即停，写 <code>run.json</code> 台账。</td></tr>
+      <tr><td><code>pw check [--skip-build] [--skip-coverage] [--skip-docs] [--offline] [--mvn] [--json]</code></td><td>本地门禁：<code>mvn -B verify</code> → 各模块 <code>target/site/jacoco/jacoco.xml</code> 覆盖率 → <code>docs</code> 与根 README 的相对链接。结果写 <code>target/pw-check/&lt;runId&gt;/check.json</code>；<b>构建失败时覆盖率记 <code>skipped</code> 并写明"读到的是上一轮报告"</b>，不报 0% 通过。</td></tr>
     </tbody>
   </table>
 
@@ -1618,13 +1626,21 @@ pw.cmd version       # 版本（来自 pom，构建期过滤进 pw-cli.propertie
   </table>
 
   <h3>16.5 典型用法</h3>
-  <pre><code># CI：一次跑完，只看退出码
+  <pre><code># 新工程：先立骨架，确认链路通，再写业务
+pw.cmd init                       # 生成 test-automation/（已存在且改过 → 需 --force）
+pw.cmd run --dry-run              # 只打印将执行的 mvn 命令
+pw.cmd run
+
+# CI：一次跑完，只看退出码
 pw.cmd flow --text-file ci\requirements\user-list.txt --module test-automation --tags @smoke --json
 
 # 排查：先只生成看产物，再单独跑用例
 pw.cmd gen --text-file requirement.txt
 pw.cmd run --dry-run --module test-automation            # 只打印将执行的 mvn 命令
 pw.cmd run --module test-automation --tags @smoke
+
+# 本地门禁：提交前跑一次，退出码即结论
+pw.cmd check
 
 # 桥相关：预检 → 生成脚本 → 确认不再提醒
 pw.cmd doctor

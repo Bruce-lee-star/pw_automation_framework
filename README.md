@@ -1,11 +1,11 @@
 # Automation WebUI Framework for DBB
 
-企业级 Web UI / API 自动化测试框架：**Playwright** 驱动浏览器、**Serenity BDD + Cucumber** 组织用例与报告，
-多模块 Maven 工程，内置声明式网络拦截（monitor / mock / modify）、日志脱敏、并发执行与分层架构守卫。
+企业级 Web UI / API 自动化测试框架：**Playwright** 驱动浏览器、**Cucumber** 组织用例，报告为自建的
+Serenity 兼容渲染（**无** `serenity-*` 依赖）。多模块 Maven 工程，内置声明式网络拦截
+（monitor / mock / modify）、日志脱敏、并发执行与分层架构守卫。
 
-> 本文件中的**技术栈版本**由 `tools/check-doc-drift.ps1`（CI：`.github/workflows/doc-drift-check.yml`）
-> 与根 `pom.xml` 的 `<properties>` 逐项比对，**漂移即失败**。升级依赖后请同步本表，或执行
-> `pwsh tools/check-doc-drift.ps1 --fix` 自动对齐。
+> 技术栈版本以根 `pom.xml` 的 `<properties>` 为准，本表跟随其更新。仓库**没有** CI，也没有文档漂移检查脚本；
+> 两者不一致时以 pom 为准。本地门禁是 `pw.cmd check`（构建 + 覆盖率 + 文档相对链接）。
 
 ## 技术栈
 
@@ -13,35 +13,36 @@
 |---|---|
 | JDK | 21 |
 | 构建 | Maven（多模块） |
-| Playwright for Java | 1.62.0 |
-| Serenity BDD | 4.3.4 |
+| Playwright for Java | 1.65.1 |
 | Cucumber | 7.34.9 |
 | JUnit | 4.13.2 |
 | Logback | 1.5.34 |
 | Typesafe Config | 1.4.5 |
-| Gson | 2.14.0 |
+| Gson | 2.15.0 |
 | JsonPath（Jayway） | 2.9.0 |
 | Jackson | 2.22.1 |
 | json-smart | 2.5.2 |
 | FreeMarker | 2.3.34 |
 | JaCoCo | 0.8.12 |
 | Checkstyle（plugin） | 3.6.0 |
-| SpotBugs | 4.9.8.5 |
+| SpotBugs（plugin / 引擎） | 4.9.8.5 / 4.9.8 |
 
 ## 模块
 
 | 模块 | 说明 |
 |---|---|
-| `core` | 基础层：`framework.common`（配置 / 安全脱敏 / 异步池 / 关闭协调 / route SPI）+ 顶层工具与重试；**被所有模块依赖** |
-| `reporting` | 报告层：`framework.common.reporting`（`SerenityReporter`）+ 顶层 `report`（汇总报告 `SummaryReportGenerator`、趋势、trace 索引、ZIP 打包） |
-| `api` | API / HTTP 测试层：`framework.api`（连接池、幂等重试、JSONPath / JSON Schema 校验、出口脱敏） |
-| `web` | Web / UI 层：`framework.web`（PageObject / RoleElement、并发 Context 执行器、浏览器生命周期、截图 / trace）；**不含 `route`** |
-| `pw-codegen-v3` | 元素拾取与代码生成（唯一受支持版本）：RolePicker、NLS 名称翻译、`RoleElementPageGenerator` |
-| `route` | 网络拦截层：`RouteDsl` 声明式 **monitor / mock / modify / delay**，并发安全分发、按目的撤销与响应采集 |
-| `test-automation` | 测试工程：features、step definitions、`CucumberTestRunnerIT`；聚合全部框架模块 |
+| `pw-core` | 基础层：`framework.common`（配置 / 安全脱敏 / 异步池 / 关闭协调 / route SPI）+ 顶层工具与重试；**被所有模块依赖** |
+| `pw-reports` | 报告层：自建 Serenity 兼容渲染（Cucumber 事件 → 线程安全 ReportBus → JSON / HTML），含汇总报告、趋势、trace 索引、ZIP 打包 |
+| `pw-api-core` | API / HTTP 测试层：`framework.api`（连接池、幂等重试、JSONPath / JSON Schema 校验、出口脱敏） |
+| `pw-web-ui` | Web / UI 层：`framework.web`（PageObject / RoleElement、并发 Context 执行器、浏览器生命周期、截图 / trace）；**不含 `route`** |
+| `pw-codegen` | 元素拾取与代码生成：RolePicker、NLS 名称翻译、`RoleElementPageGenerator` |
+| `pw-route` | 网络拦截层：`RouteDsl` 声明式 **monitor / mock / modify / delay**，并发安全分发、按目的撤销与响应采集 |
+| `pw-agent-analysis` | 需求 → 脚本的分析与 MCP 桥（`bridge.mcp`、治理与审计） |
+| `pw-cli` | 编排层：单入口 `pw`（`doctor` / `setup` / `init` / `gen` / `run` / `audit` / `flow` / `check`） |
+| `test-automation`（**不在本仓库**） | 业务用例工程：由 `pw init` 生成到仓库根，含 features、step definitions 与 Runner |
 
-依赖方向：`pw-reports` / `pw-api-core` / `pw-route` → `pw-core`；`pw-web-ui` → `pw-core` + `pw-reports`；`pw-codegen-v3` → `pw-web-ui`；`test-automation` 聚合。
-分层与依赖规则由 ArchUnit 守卫（`test-automation` 的 `ArchitectureTest` / `LayeringArchTest`）。
+依赖方向：`pw-reports` / `pw-api-core` / `pw-route` → `pw-core`；`pw-web-ui` → `pw-core` + `pw-reports`；`pw-codegen` → `pw-web-ui`；`pw-cli` 装配全部。
+分层与依赖规则由 ArchUnit 守卫（如 `pw-codegen` 的 `ArchitectureTest` / `LocatorRoleMappingArchTest`）。
 
 ## 快速开始
 
@@ -51,11 +52,12 @@
 # 1) 安装 Playwright 浏览器（首次；Playwright Java CLI，识别 PLAYWRIGHT_BROWSERS_PATH）
 mvn exec:java -Dexec.mainClass=com.microsoft.playwright.CLI -Dexec.args="install chromium"
 
-# 2) 构建 + 全量校验（CI 形状：含 SpotBugs / Checkstyle / 汇总报告）
-mvn -B verify -DskipITs
+# 2) 构建 + 全量校验（含 Checkstyle / SpotBugs / 全部测试 / 覆盖率汇总）
+mvn -B verify
 
-# 3) 仅跑测试工程（自动带上各框架模块）
-mvn -pl test-automation -am test
+# 3) 生成业务用例工程骨架，然后跑它
+pw.cmd init                  # test-automation/：pom + feature + Runner/Glue/Steps/Page
+pw.cmd run
 ```
 
 ### 单入口 `pw`（推荐）
@@ -63,11 +65,15 @@ mvn -pl test-automation -am test
 上面的第 2、3 步可以交给编排层，退出码统一为 `0` 通过 / `1` 用法 / `2` 输入 / `3` 失败 / `4` 环境不就绪：
 
 ```bash
-install.cmd                  # 构建并生成 pw-cli/target/lib
-pw.cmd doctor                # 预检：JDK / 依赖 / 浏览器渠道 / 审计 / IDE 桥脚本
+install.cmd                   # 构建并生成 pw-cli/target/lib
+pw.cmd doctor                 # 预检：JDK / 依赖 / 浏览器渠道 / 审计 / IDE 桥脚本
 pw.cmd setup --origin codegen # 生成 mcp-server.cmd + 打印 mcpServers 片段
+pw.cmd init                   # 生成最小用例工程（已有用例工程则跳过）
 pw.cmd flow --text-file requirement.txt --module test-automation
 ```
+
+非 Windows 用仓库根的 `./pw`（同一套子命令与退出码，`install.cmd` 换成 `mvn -o -am clean install -DskipTests`；
+桥脚本用 `pw setup --shell sh` 生成 `mcp-server.sh`）。
 
 `pw flow` 依次执行 `gen → run → audit`，产物与台账在 `target/pw-run/<runId>/`（`run.json` 区分 `ok` / `failed` / `skipped`）。完整说明见 [使用指南 §16](docs/usage/index.html#pw-cli)。
 
@@ -75,7 +81,7 @@ pw.cmd flow --text-file requirement.txt --module test-automation
 
 | 场景 | 用法 |
 |---|---|
-| 引擎级并行（默认串行） | `-Pparallel -Dparallelism=4 -DmaxPoolSize=8` |
+| 引擎级并行（默认串行） | `-Dframework.playwright.concurrent.parallelism=4 -Dframework.playwright.concurrent.max=8`（**没有** Maven profile；并发度由这两个配置键驱动，实际并发取 `min(任务数, parallelism, max)`） |
 | 环境选择 | 由 Gherkin 步骤 `logon DBB "<env>"` 经 `resolveEnv` 运行时解析（旧 `-Psit1/2/3` Maven profile 已移除） |
 | 标签过滤 | `-Dtags="not @skip"`（默认即 `not @skip`，按需收窄为 `@smoke` / `@regression` 等） |
 | 依赖漏洞门禁 | `-Psca`（OSV CVE 门禁所需） |
@@ -118,10 +124,9 @@ DEBUG 启动时会打印注册表中的框架配置生效值及其来源；密�
 | 位置 | 内容 |
 |---|---|
 | [文档总索引](docs/README.md) | **文档总索引** —— 全仓库文档的唯一入口 |
-| [文档规范与模板库](docs/standards/README.md) | **文档规范与模板库** —— 目录约定、写作风格、元数据、门禁规则、评审清单 |
-| [文档模板](docs/templates/README.md) | **文档模板** —— ADR、技术方案、模块 README、教程、操作指南、参考手册、Runbook、对齐规范 |
-| [架构评审文档集](docs/architecture/Java-Playwright-1.62-网络API分层指南.md) | 总体分层与依赖治理、各模块评审、CI / 工程可维护性、问题修复任务清单。**注**：编号 01~13 的完整评审集不在本仓库（自 CT2-22 起未随代码落盘），如需追溯请查 git 历史 |
+| [使用指南](docs/usage/index.html) | 目录约定、写用例、页面对象、Route 配方、配置、报告、安全基线、MCP 桥与 `pw` 子命令 |
+| [架构与设计](docs/architecture/Java-Playwright-1.62-网络API分层指南.md) | 总体分层与依赖治理、各模块评审、并发与会话隔离、报告方案。**注**：编号 01~13 的完整评审集不在本仓库（自 CT2-22 起未随代码落盘），如需追溯请查 git 历史 |
 
-> **文档门禁**：`tools/check-doc-drift.ps1`（版本漂移、引用完整性、模块拓扑）与
-> `tools/check_doc_standard.py`（元数据、目录类型、内链、占位符残留）均由 CI
-> `.github/workflows/doc-drift-check.yml` 执行。文档改动与实现改动须在**同一个 PR** 内提交。
+> **文档门禁**：`pw check` 的文档阶段只做一件事——`docs` 与根 README 里的相对链接是否可达。
+> 仓库**没有** CI，也没有版本漂移 / 元数据规范检查脚本；版本以根 `pom.xml` 为准。
+> 文档改动与实现改动请在**同一次提交**里完成。
