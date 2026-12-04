@@ -29,12 +29,15 @@ superseded_by: null
 - 新增文档规范门禁 `tools/check_doc_standard.py`，覆盖元数据完整性、`type` 与目录匹配、文档内链可达性、模板占位符残留、模块 README 存在性。
 - 5 个框架模块补齐 README：`pw-core`、`pw-web-ui`、`pw-api-core`、`pw-route`、`pw-codegen-v3`；`pw-reports` README 补齐元数据头与「边界与非目标」章节。
 - MCP 桥新增页面 WebMCP 接入：固定工具 `list_webmcp_tools` / `call_webmcp_tool`（页面工具不注册进 `tools/list`，调用只认最近一次列举结果，走同一治理边界）；默认关闭，需显式 `-Dpw.agent.webmcp.enabled=true` 才给浏览器追加 `--enable-features=WebMCP`。
+- 新增审计汇总离线 CLI `AuditReportCli`（`--file` / `--json` / `--top`）：读取治理 JSONL，汇总决策、风险、来源、工具计数与失败原因 TOP N、审批签发与消费数；退出码 `0` 正常 / `1` 用法错误 / `2` 输入不可读 / `3` 存在畸形行。
 
 ### 变更
 
 - 根 `README.md` 的文档段改为指向 `docs/README.md` 总索引，并说明两个文档门禁的分工。
 - 修复 README 技术栈表中 Cucumber 版本与根 `pom.xml` 不一致的问题（7.31.0 → 7.34.9）。
 - 架构图资源归位到 `docs/architecture/assets/`，与文档中的 `assets/` 引用路径对齐（此前存在真实断链）。
+- WebMCP 列举与调用支持子 frame：工具带 `frame`（`main` / `frame-N`）与 `frameUrl`，结果给出 `frames` / `framesScanned` / `framesFailed`；`call_webmcp_tool` 新增可选参数 `frame`，同名跨 frame 未点名时返回 `ambiguous=true` 与候选 `frames` 而非猜测；调用前重新列举校验注册态与 frame 身份，注销或身份变化即驱逐该条并要求重新列举；不支持非主 frame 调用的通道返回结构化失败，不退化成主 frame 执行。
+- 审计事件在「审批后放行」时记录被消费的 `approvalId`（此前只有签发时才有），使「签发了多少 / 真正用了多少」可由审计直接统计。
 
 ### 破坏性变更
 
