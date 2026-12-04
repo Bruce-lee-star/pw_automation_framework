@@ -37,6 +37,7 @@ superseded_by: null
 |---|---|---|
 | `doctor` | 预检 JDK、依赖、浏览器渠道、MCP 白名单、宿主类、治理/审计、WebMCP、桥脚本 | 有阻塞项 → 4；提醒项不阻塞 |
 | `setup` | 生成 `mcp-server.cmd` 并打印 `mcpServers` 片段 | 目标已存在且内容不同 → 2（需 `--force`） |
+| `approve` | 签核 MCP 写动作的审批授权：写入桥读取的审批文件，必须绑定工具名与请求指纹 | 未指定审批文件 → 2；授权已存在 → 3 |
 | `init` | 生成最小用例工程骨架（`pom.xml` + feature + Runner/Glue/Steps/Page 四层各一个文件 + `pw.conf` + 需求树说明） | 目标文件已存在且内容不同 → 2（需 `--force`）；根 pom 读不到版本 → 2 |
 | `gen` | 需求 → Feature / Glue / Steps。给了 `--function` 就落**用例工程源码树**（目录由 `pw.artifacts.*` 决定）；不给就是草稿落 `gen/` | 需求不可读 → 2；落点不可用（包名推不出）→ 2；校验失败 → 3 |
 | `run` | 在用例工程上执行 `mvn test`，日志与 surefire 汇总落 `run/` | 缺省只认 `test-automation/`，显式 `--module` 才跑其它目录 |

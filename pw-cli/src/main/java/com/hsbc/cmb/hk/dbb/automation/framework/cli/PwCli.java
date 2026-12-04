@@ -55,6 +55,7 @@ public final class PwCli {
     private static final List<PwCommand> COMMANDS = List.of(
             new DoctorCommand(),
             new SetupCommand(),
+            new ApproveCommand(),
             new InitCommand(),
             new GenCommand(),
             new RunCommand(),
