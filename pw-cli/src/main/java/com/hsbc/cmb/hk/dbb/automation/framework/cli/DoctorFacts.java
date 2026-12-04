@@ -99,10 +99,10 @@ record DoctorFacts(
             channelWarning = "未识别的 channel：" + channel + "（预期 chrome / msedge；留空则用自带 Chromium）";
         }
 
-        // IDE 桥的配置以 mcp-server.cmd 为准（那是 IDE 真正启动的进程）；没有脚本才看当前进程。
-        Path mcpScript = root.resolve("mcp-server.cmd");
+        // IDE 桥的配置以本平台的 mcp-server（.cmd / .sh）为准（那是 IDE 真正启动的进程）；没有脚本才看当前进程。
+        Path mcpScript = SetupCommand.scriptPath(root);
         Map<String, String> bridge = BridgeScript.read(mcpScript);
-        String bridgeSource = bridge == null ? "当前进程" : "mcp-server.cmd";
+        String bridgeSource = bridge == null ? "当前进程" : String.valueOf(mcpScript.getFileName());
 
         String policy = "ASK";
         Path processAuditFile = null;

@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -39,6 +40,17 @@ final class SetupCommand implements PwCommand {
 
     /** 生成的启动脚本名（与文档 §15.3 约定一致）。 */
     static final String SCRIPT_NAME = "mcp-server.cmd";
+
+    /** POSIX 启动脚本名：与 {@link #SCRIPT_NAME} 同语义，只是不能再叫 {@code .cmd}。 */
+    static final String POSIX_SCRIPT_NAME = "mcp-server.sh";
+
+    /** 启动脚本形态：批处理与 POSIX sh 的 classpath 分隔符、引号规则都不同。 */
+    enum Shell {
+        /** Windows {@code .cmd}（CRLF）。 */
+        CMD,
+        /** POSIX {@code .sh}（LF）。 */
+        SH
+    }
 
     /** 默认浏览器宿主：与文档 §15.10 一致。 */
     static final String DEFAULT_BROWSER_HOST =
@@ -73,6 +85,7 @@ final class SetupCommand implements PwCommand {
                   --origin <a,b>        已批准来源白名单，默认 codegen（逗号分隔）
                   --audit-file <path>   审计 JSONL 路径，默认 logs\\mcp-audit.jsonl（相对根目录）
                   --browser-host <cls>  浏览器工具宿主实现类，默认 PlaywrightBrowserToolHost
+                  --shell <cmd|sh>      启动脚本形态，缺省跟随当前操作系统（Windows 用 cmd）
                   --webmcp              追加 -Dpw.agent.webmcp.enabled=true
                   --force               目标脚本已存在且内容不同时允许覆盖
                   --json                输出机器可读结果
@@ -83,12 +96,13 @@ final class SetupCommand implements PwCommand {
 
     @Override
     public int run(CliOptions options, PrintStream out, PrintStream err) {
-        options.requireOnly("origin", "audit-file", "browser-host", "webmcp", "force", "json");
+        options.requireOnly("origin", "audit-file", "browser-host", "shell", "webmcp", "force", "json");
 
         Path root = ProjectRoot.locate();
         List<String> origins = parseOrigins(options.getOr("origin", "codegen"));
         String browserHost = parseClassName(options.getOr("browser-host", DEFAULT_BROWSER_HOST));
         Path auditFile = resolveAuditFile(root, options.getOr("audit-file", "logs/mcp-audit.jsonl"));
+        Shell shell = parseShell(options.get("shell"));
         boolean webMcp = options.flag("webmcp");
         boolean force = options.flag("force");
 
@@ -98,8 +112,8 @@ final class SetupCommand implements PwCommand {
             return PwCli.EXIT_INPUT;
         }
 
-        Path script = root.resolve(SCRIPT_NAME);
-        String content = renderScript(browserHost, origins, auditFile, webMcp);
+        Path script = root.resolve(scriptName(shell));
+        String content = renderScript(shell, browserHost, origins, auditFile, webMcp);
         boolean existed = Files.isRegularFile(script);
         boolean updates = !existed || !content.equals(readSilently(script));
         if (existed && updates && !force) {
@@ -121,8 +135,51 @@ final class SetupCommand implements PwCommand {
     }
 
     // ------------------------------------------------------------------
-    // 参数校验（写进 .cmd 的值必须过白名单）
+    // 参数校验（写进脚本的值必须过白名单）
     // ------------------------------------------------------------------
+
+    /** {@code --shell}：缺省跟随操作系统，显式给了就按给的来（便于在 Windows 上产出给 CI 用的 .sh）。 */
+    static Shell parseShell(String raw) {
+        String value = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
+        switch (value) {
+            case "":
+                return defaultShell();
+            case "cmd":
+            case "bat":
+                return Shell.CMD;
+            case "sh":
+            case "posix":
+            case "bash":
+                return Shell.SH;
+            default:
+                throw new IllegalArgumentException("--shell 只支持 cmd 或 sh，实际：" + raw);
+        }
+    }
+
+    static Shell defaultShell() {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        return os.contains("win") ? Shell.CMD : Shell.SH;
+    }
+
+    static String scriptName(Shell shell) {
+        return shell == Shell.CMD ? SCRIPT_NAME : POSIX_SCRIPT_NAME;
+    }
+
+    /**
+     * 当前平台优先的桥脚本路径：本平台那份不存在时退回另一份。
+     *
+     * <p>同一台机器上可能同时存在两份（例如在 Windows 上给 CI 产出了 {@code .sh}），
+     * 但 IDE 实际启动的是本平台那份，因此判断顺序不能反过来。</p>
+     */
+    static Path scriptPath(Path root) {
+        Shell here = defaultShell();
+        Path preferred = root.resolve(scriptName(here));
+        if (Files.isRegularFile(preferred)) {
+            return preferred;
+        }
+        Path other = root.resolve(scriptName(here == Shell.CMD ? Shell.SH : Shell.CMD));
+        return Files.isRegularFile(other) ? other : preferred;
+    }
 
     static List<String> parseOrigins(String raw) {
         String[] parts = raw.split(",");
@@ -164,8 +221,20 @@ final class SetupCommand implements PwCommand {
     // 渲染
     // ------------------------------------------------------------------
 
-    /** 生成 .cmd 内容；使用 CRLF——批处理对行尾敏感，且不要指望 git 的 eol 设置。 */
-    static String renderScript(String browserHost, List<String> origins, Path auditFile, boolean webMcp) {
+    /**
+     * 生成启动脚本内容。
+     *
+     * <p>两种形态的行尾都是<b>钉死</b>的：{@code .cmd} 用 CRLF（cmd.exe 解析标签与续行时对行尾敏感），
+     * {@code .sh} 用 LF（多一个 {@code \r} 会让 {@code #!/usr/bin/env sh} 找不到解释器）。</p>
+     */
+    static String renderScript(Shell shell, String browserHost, List<String> origins, Path auditFile,
+                               boolean webMcp) {
+        return shell == Shell.CMD
+                ? renderCmdScript(browserHost, origins, auditFile, webMcp)
+                : renderPosixScript(browserHost, origins, auditFile, webMcp);
+    }
+
+    private static String renderCmdScript(String browserHost, List<String> origins, Path auditFile, boolean webMcp) {
         StringBuilder sb = new StringBuilder();
         sb.append("@echo off\r\n")
                 .append("rem generated by pw setup - edit the framework, not this file\r\n")
@@ -181,6 +250,32 @@ final class SetupCommand implements PwCommand {
         sb.append(' ').append(MCP_MAIN_CLASS).append("\r\n");
         sb.append("exit /b %ERRORLEVEL%\r\n");
         return sb.toString();
+    }
+
+    /**
+     * POSIX 版本：{@code exec} 让 IDE 拿到的就是 java 进程本身（信号能直达，不会多一层 shell），
+     * {@code "$@"} 保证参数原样透传。classpath 分隔符是 {@code :}，通配符交给 JVM 自己展开。
+     */
+    private static String renderPosixScript(String browserHost, List<String> origins, Path auditFile,
+                                            boolean webMcp) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("#!/usr/bin/env sh\n")
+                .append("# generated by pw setup - edit the framework, not this file\n")
+                .append("set -u\n")
+                .append("ROOT=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\n")
+                .append("exec java -cp \"$ROOT/pw-cli/target/classes:$ROOT/pw-cli/target/lib/*\"");
+        appendPosixProperty(sb, "pw.mcp.approved.origins", String.join(",", origins));
+        appendPosixProperty(sb, "pw.mcp.browser", browserHost);
+        appendPosixProperty(sb, "pw.mcp.governance.auditFile", auditFile.toString());
+        if (webMcp) {
+            appendPosixProperty(sb, "pw.agent.webmcp.enabled", "true");
+        }
+        sb.append(' ').append(MCP_MAIN_CLASS).append(" \"$@\"\n");
+        return sb.toString();
+    }
+
+    private static void appendPosixProperty(StringBuilder sb, String key, String value) {
+        sb.append(" \"-D").append(key).append('=').append(value).append('"');
     }
 
     private static void appendProperty(StringBuilder sb, String key, String value) {
@@ -211,6 +306,11 @@ final class SetupCommand implements PwCommand {
         out.println("  IDE 配置（Cursor / Claude Desktop 用 mcpServers，VS Code 用 mcp.servers）：");
         out.println(prettyJson(ideConfig));
         out.println();
+        Path fileName = script.getFileName();
+        if (fileName != null && POSIX_SCRIPT_NAME.equals(fileName.toString())) {
+            out.println("  注意：POSIX 脚本需要执行位 —— chmod +x " + script);
+            out.println();
+        }
         out.println("  下一步：重启 IDE 的 MCP 服务，然后运行 pw doctor 确认「IDE 桥脚本」不再提示。");
     }
 

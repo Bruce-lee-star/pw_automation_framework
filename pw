@@ -1,0 +1,13 @@
+#!/usr/bin/env sh
+# pw - single entry point for the framework (orchestration facade).
+# Classpath comes from pw-cli/target/lib, so nothing has to be assembled by hand.
+# Keep this file ASCII-only and LF-only: a CR would break the shebang line.
+set -u
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+LIB="$ROOT/pw-cli/target/lib"
+if [ ! -d "$LIB" ]; then
+    echo "[pw] pw-cli is not built yet: $LIB is missing." 1>&2
+    echo "     Run install.cmd, or: mvn -o -B -pl pw-cli -am -DskipTests package" 1>&2
+    exit 4
+fi
+exec java -cp "$ROOT/pw-cli/target/classes:$LIB/*" com.hsbc.cmb.hk.dbb.automation.framework.cli.PwCli "$@"

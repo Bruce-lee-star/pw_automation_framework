@@ -6,6 +6,9 @@
 # 不能依赖每个开发者本机的 core.autocrlf 设置（pw.cmd 用 goto 分支）。
 *.cmd text eol=crlf
 *.bat text eol=crlf
+# POSIX 启动器必须 LF：`#!` 行尾部多一个 CR，解释器路径就会带上 \r 而找不到 sh。
+pw text eol=lf
+*.sh text eol=lf
 # 报表内联样式：作为静态资源原样注入 ${css}，同样参与 golden 逐字节比对
 pw-reports/src/main/resources/templates/summary/*.css text eol=lf
 pw-reports/src/test/resources/golden/*.html text eol=lf
