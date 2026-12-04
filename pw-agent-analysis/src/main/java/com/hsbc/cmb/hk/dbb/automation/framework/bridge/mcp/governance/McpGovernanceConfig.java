@@ -16,7 +16,15 @@ public record McpGovernanceConfig(
         GovernanceBudget budget,
         BrowserWritePolicy browserWritePolicy,
         int approvalTtlMillis,
-        Path auditFile) {
+        Path auditFile,
+        Path approvalFile) {
+
+    /** 旧签名兼容：未配置审批文件时退回进程内存储（仅测试/老调用方使用）。 */
+    public McpGovernanceConfig(String sessionId, String principal, GovernanceBudget budget,
+                               BrowserWritePolicy browserWritePolicy, int approvalTtlMillis,
+                               Path auditFile) {
+        this(sessionId, principal, budget, browserWritePolicy, approvalTtlMillis, auditFile, null);
+    }
 
     public enum BrowserWritePolicy {
         DENY, ASK, ALLOW
@@ -63,14 +71,16 @@ public record McpGovernanceConfig(
         int ttl = positiveInt("pw.mcp.governance.approvalTtlMillis",
                 "PW_MCP_GOVERNANCE_APPROVAL_TTL_MILLIS", 120_000);
         String auditPath = value("pw.mcp.governance.auditFile", "PW_MCP_GOVERNANCE_AUDIT_FILE");
+        String approvalPath = value("pw.mcp.governance.approvalFile", "PW_MCP_GOVERNANCE_APPROVAL_FILE");
         return new McpGovernanceConfig(sessionId, principal, budget, writePolicy, ttl,
-                auditPath == null ? null : Path.of(auditPath));
+                auditPath == null ? null : Path.of(auditPath),
+                approvalPath == null ? null : Path.of(approvalPath));
     }
 
     /** 测试装配：显式 principal，写动作默认 ASK，审计到内存。 */
     public static McpGovernanceConfig testDefaults() {
         return new McpGovernanceConfig("test-session", "test-user",
-                GovernanceBudget.unlimited(), BrowserWritePolicy.ASK, 120_000, null);
+                GovernanceBudget.unlimited(), BrowserWritePolicy.ASK, 120_000, null, null);
     }
 
     private static String value(String property, String env) {

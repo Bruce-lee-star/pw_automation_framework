@@ -2,6 +2,10 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceDecision;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest;
 import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
@@ -12,6 +16,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -28,12 +34,29 @@ public class McpStdioServerTest {
         JsonNode frame = one("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
                 + "\"params\":{\"protocolVersion\":\"2024-11-05\"}}");
 
-        assertEquals(McpProtocol.PROTOCOL_VERSION, frame.at("/result/protocolVersion").asText());
+        assertEquals("老客户端请求的版本必须被回显（不必为新服务端改配置）",
+                "2024-11-05", frame.at("/result/protocolVersion").asText());
         assertTrue(frame.at("/result/capabilities/tools").isObject());
         assertEquals("pw-agent-driver-mcp", frame.at("/result/serverInfo/name").asText());
         assertEquals("1", frame.at("/id").asText());
         assertTrue("桥只做协议与门禁，必须明示零 LLM 调用",
                 frame.at("/result/instructions").asText().toLowerCase().contains("never calls an llm"));
+    }
+
+    @Test
+    public void initializeNegotiatesProtocolVersion() throws Exception {
+        JsonNode latest = one("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
+                + "\"params\":{\"protocolVersion\":\"2025-11-25\"}}");
+        JsonNode unsupported = one("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\","
+                + "\"params\":{\"protocolVersion\":\"2099-01-01\"}}");
+        JsonNode missing = one("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"initialize\"}");
+
+        assertEquals("2025-11-25", latest.at("/result/protocolVersion").asText());
+        assertEquals("不兼容时回退到服务端自己的版本（不静默降级到旧版）",
+                McpProtocol.PROTOCOL_VERSION, unsupported.at("/result/protocolVersion").asText());
+        assertEquals("未声明时回退到服务端自己的版本",
+                McpProtocol.PROTOCOL_VERSION, missing.at("/result/protocolVersion").asText());
+        assertEquals(McpProtocol.SUPPORTED_PROTOCOL_VERSIONS.get(0), McpProtocol.PROTOCOL_VERSION);
     }
 
     @Test
@@ -56,6 +79,34 @@ public class McpStdioServerTest {
     }
 
     @Test
+    public void toolsCarryAnnotationsAndActionEnum() throws Exception {
+        JsonNode tools = MAPPER.valueToTree(McpToolCatalog.tools(true));
+        JsonNode prompt = null;
+        JsonNode perform = null;
+        for (JsonNode tool : tools) {
+            switch (tool.at("/name").asText()) {
+                case "analyze_requirement" -> prompt = tool;
+                case "perform_action" -> perform = tool;
+                default -> { }
+            }
+        }
+        assertNotNull(prompt);
+        assertNotNull(perform);
+        assertTrue("只读工具必须标 readOnlyHint，客户端才能自动放行",
+                prompt.at("/annotations/readOnlyHint").asBoolean(false));
+        assertFalse("analyze_requirement 不写任何文件，不得标 destructiveHint",
+                prompt.at("/annotations/destructiveHint").asBoolean(true));
+        assertFalse("写工具不得谎报 readOnlyHint",
+                perform.at("/annotations/readOnlyHint").asBoolean(true));
+        JsonNode actionEnum = perform.at("/inputSchema/properties/action/enum");
+        assertTrue("action 必须给枚举，模型拼错可在 schema 层拒掉", actionEnum.isArray());
+        assertEquals(6, actionEnum.size());
+        assertTrue("枚举必须与浏览器白名单一致",
+                MAPPER.writeValueAsString(actionEnum).contains("ASSERT_VISIBLE")
+                        && MAPPER.writeValueAsString(actionEnum).contains("CLICK"));
+    }
+
+    @Test
     public void utf8BomOnFirstFrameDoesNotBreakHandshake() throws Exception {
         List<JsonNode> frames = exchange(
                 "\uFEFF{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}",
@@ -63,7 +114,8 @@ public class McpStdioServerTest {
 
         assertEquals(2, frames.size());
         assertFalse("带 BOM 的 initialize 首帧不得回 parse error", frames.get(0).has("error"));
-        assertEquals(McpProtocol.PROTOCOL_VERSION,
+        assertEquals("无 params 的 initialize 也回服务端版本",
+                McpProtocol.PROTOCOL_VERSION,
                 frames.get(0).at("/result/protocolVersion").asText());
     }
 
@@ -98,6 +150,76 @@ public class McpStdioServerTest {
         assertTrue(frames.get(0).at("/result").isObject());
         assertTrue(frames.get(1).at("/result/resources").isArray());
         assertTrue(frames.get(2).at("/result/prompts").isArray());
+    }
+
+    @Test
+    public void oversizedFrameIsRejectedBeforeJsonParsing() throws Exception {
+        String huge = "x".repeat(McpBoundaries.MAX_FRAME_CHARS + 1);
+        List<JsonNode> frames = exchange(
+                huge,
+                "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}");
+
+        assertEquals("超长帧不读进 JSON 解析器，但仍要回一帧错误", 2, frames.size());
+        assertEquals(McpProtocol.INVALID_REQUEST, frames.get(0).at("/error/code").asInt());
+        assertTrue(frames.get(0).at("/error/message").asText().contains("frame exceeds"));
+        assertTrue("超限行之后的正常帧不能被吞掉", frames.get(1).at("/result").isObject());
+    }
+
+    /**
+     * 工具调用卡住时读循环不能被拖死：ping 仍要回帧，卡住的那次调用回超时错误并写审计。
+     *
+     * <p>用阻塞的治理器模拟"工具执行很慢"（真实浏览器不可在单测里可靠地卡住），
+     * 并把 deadline 设到 300ms 让测试快速返回。</p>
+     */
+    @Test
+    public void slowToolCallDoesNotBlockPingAndWritesTimeoutAudit() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        List<ToolCallAuditEvent> audits = new ArrayList<>();
+        AgentGovernanceHarness slow = new AgentGovernanceHarness() {
+            @Override
+            public GovernanceDecision decide(ToolCallRequest request) {
+                entered.countDown();
+                try {
+                    TimeUnit.SECONDS.sleep(30);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return GovernanceDecision.deny("unreachable");
+            }
+
+            @Override
+            public void audit(ToolCallAuditEvent event) {
+                audits.add(event);
+            }
+        };
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        String input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"check\",\"arguments\":{}}}\n"
+                + "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n";
+        int handled = McpStdioServer.run(
+                new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)),
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new SkeletonToolAdapter(), BrowserToolAdapter.unavailable(), slow,
+                GovernanceTestSupport.context(), 300L);
+
+        List<JsonNode> frames = new ArrayList<>();
+        for (String line : out.toString(StandardCharsets.UTF_8).split("\n")) {
+            if (!line.isBlank()) {
+                frames.add(MAPPER.readTree(line));
+            }
+        }
+        assertTrue("治理器必须真的进入阻塞", entered.await(2, TimeUnit.SECONDS));
+        assertEquals("卡住的工具 + ping 都要回帧", 2, handled);
+        assertEquals(2, frames.size());
+        assertEquals("卡住的那次调用回内部错误", McpProtocol.INTERNAL_ERROR,
+                frames.get(0).at("/error/code").asInt());
+        assertTrue("超时原因要能看出来",
+                frames.get(0).at("/error/message").asText().contains("deadline"));
+        assertTrue("ping 不能被卡住的工具拖死", frames.get(1).at("/result").isObject());
+        assertEquals("超时必须写审计", 1, audits.size());
+        assertTrue("审计失败原因可检索",
+                audits.get(0).failureReason().contains("deadline exceeded"));
     }
 
     @Test

@@ -41,8 +41,18 @@ import java.util.UUID;
  */
 public final class McpProtocol {
 
-    /** 本桥实现的 MCP 协议版本。 */
-    public static final String PROTOCOL_VERSION = "2024-11-05";
+    /**
+     * 本桥首选的 MCP 协议版本（客户端未声明或声明的版本不支持时回退到它）。
+     *
+     * <p>服务端只声明<b>自己实现</b>的版本，不假装支持整条协议链。当前实现只覆盖 tools 能力，
+     * 与 2024-11-05 / 2025-06-18 / 2025-11-25 的 tools 子集一致；声明新版本不等于实现新能力
+     * （annotations / structuredContent / elicitation 尚未实现，见 T03）。</p>
+     */
+    public static final String PROTOCOL_VERSION = "2025-11-25";
+
+    /** 可协商的协议版本（新 → 旧）。握手时回显客户端请求的受支持版本。 */
+    public static final java.util.List<String> SUPPORTED_PROTOCOL_VERSIONS =
+            java.util.List.of(PROTOCOL_VERSION, "2025-06-18", "2024-11-05");
 
     public static final int PARSE_ERROR = -32700;
     public static final int INVALID_REQUEST = -32600;
@@ -51,7 +61,27 @@ public final class McpProtocol {
     public static final int INTERNAL_ERROR = -32603;
 
     private static final String SERVER_NAME = "pw-agent-driver-mcp";
-    private static final String SERVER_VERSION = "1.0.0";
+
+    /** 兜底版本：只在构建资源缺失（例如直接从 target/classes 跑、没走 Maven）时使用。 */
+    private static final String FALLBACK_SERVER_VERSION = "1.0.0";
+
+    /** 构建版本：与 {@code pw version} 同一来源（pom）。 */
+    static String serverVersion() {
+        try (java.io.InputStream in = McpProtocol.class.getResourceAsStream("/mcp-bridge.properties")) {
+            if (in != null) {
+                java.util.Properties props = new java.util.Properties();
+                props.load(in);
+                String version = props.getProperty("version");
+                if (version != null && !version.isBlank() && !version.startsWith("${")) {
+                    return version.trim();
+                }
+            }
+        } catch (java.io.IOException e) {
+            //  读不到构建资源时退回兜底值，握手不因此失败；记录到 stderr 供排障
+            System.err.println("[mcp] mcp-bridge.properties unreadable: " + e.getMessage());
+        }
+        return FALLBACK_SERVER_VERSION;
+    }
     private static final int MAX_DIAGNOSTIC_CHARS = 200;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -96,7 +126,8 @@ public final class McpProtocol {
         boolean browserAvailable = browser.isAvailable();
         try {
             return switch (method) {
-                case "initialize" -> response(id, initializeResult(browserAvailable));
+                case "initialize" -> response(id, initializeResult(browserAvailable,
+                    text(request.path("params").get("protocolVersion"))));
                 case "ping" -> response(id, MAPPER.createObjectNode());
                 case "tools/list" -> response(id, toolsListResult(browserAvailable));
                 case "resources/list" -> response(id, emptyListResult("resources"));
@@ -138,15 +169,28 @@ public final class McpProtocol {
         return frame;
     }
 
-    private static ObjectNode initializeResult(boolean browserAvailable) {
+    /**
+     * 握手结果：回显客户端请求且本桥支持的版本；未声明或不兼容时回退到 {@link #PROTOCOL_VERSION}。
+     *
+     * <p>不兼容时回退（而不是报错）是 MCP 的约定：服务端报出自己唯一的版本，客户端据此判断
+     * 能否继续。回显受支持版本则让老客户端不必为了新服务端改配置。</p>
+     */
+    static String negotiateProtocolVersion(String requested) {
+        //  List.of(...).contains(null) 会抛 NPE（不可变集合元素禁止 null）：
+        //  无 params 的 initialize 因此会变成 internal error。先判空再查表。
+        return requested != null && SUPPORTED_PROTOCOL_VERSIONS.contains(requested)
+                ? requested : PROTOCOL_VERSION;
+    }
+
+    private static ObjectNode initializeResult(boolean browserAvailable, String requestedVersion) {
         ObjectNode result = MAPPER.createObjectNode();
-        result.put("protocolVersion", PROTOCOL_VERSION);
+        result.put("protocolVersion", negotiateProtocolVersion(requestedVersion));
         ObjectNode capabilities = MAPPER.createObjectNode();
         capabilities.set("tools", MAPPER.createObjectNode());
         result.set("capabilities", capabilities);
         ObjectNode serverInfo = MAPPER.createObjectNode();
         serverInfo.put("name", SERVER_NAME);
-        serverInfo.put("version", SERVER_VERSION);
+        serverInfo.put("version", serverVersion());
         result.set("serverInfo", serverInfo);
         String browserTools = browserAvailable
                 ? " plus browser tools (open_page/snapshot/locate_element/perform_action/close_page/run_plan)"

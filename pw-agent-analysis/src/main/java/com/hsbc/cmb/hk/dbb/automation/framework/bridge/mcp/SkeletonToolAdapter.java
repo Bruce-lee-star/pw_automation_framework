@@ -164,6 +164,15 @@ public final class SkeletonToolAdapter {
 
     private static Outcome withSkeleton(String json, SkeletonTask task) throws IOException {
         Path file = Files.createTempFile("pw-mcp-skeleton-", ".json");
+        //  默认 umask 下临时文件常是 644，共享机上其他用户能读到提示词正文（含业务数据）。
+        //  尽力收紧到仅属主可读写；Windows 不支持 POSIX 时忽略（其 ACL 由系统默认策略控制）。
+        try {
+            Files.setPosixFilePermissions(file,
+                    java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+        } catch (UnsupportedOperationException e) {
+            // Windows / 非 POSIX 文件系统：无对应语义，不算失败；把原因记进诊断流便于排障
+            System.err.println("[mcp] cannot tighten temp file permissions: " + e.getMessage());
+        }
         file.toFile().deleteOnExit();
         try {
             Files.writeString(file, json, StandardCharsets.UTF_8);

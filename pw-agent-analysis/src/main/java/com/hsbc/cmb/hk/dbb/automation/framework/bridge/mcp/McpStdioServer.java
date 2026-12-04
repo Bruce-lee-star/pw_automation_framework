@@ -6,9 +6,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalStore;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultAgentGovernanceHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultGovernancePolicy;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.FileApprovalStore;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceContext;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.InMemoryApprovalStore;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.JsonlAuditSink;
@@ -23,6 +26,14 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * IDE 入口协议桥（T13）：MCP over <b>stdio</b>，newline-delimited JSON 帧。
@@ -69,7 +80,10 @@ public final class McpStdioServer {
         System.setErr(diagnostics);
         BrowserToolAdapter browser = loadBrowserTools(diagnostics);
         McpGovernanceConfig governanceConfig = McpGovernanceConfig.fromEnvironment();
-        ApprovalStore approvals = new InMemoryApprovalStore();
+        //  审批文件由服务端配置指定；未配置时退回进程内存储（老行为，ASK 档不可用）。
+        ApprovalStore approvals = governanceConfig.approvalFile() == null
+                ? new InMemoryApprovalStore()
+                : new FileApprovalStore(governanceConfig.approvalFile());
         AuditSink auditSink = governanceConfig.auditFile() == null
                 ? new StderrAuditSink(diagnostics)
                 : new JsonlAuditSink(governanceConfig.auditFile());
@@ -82,7 +96,7 @@ public final class McpStdioServer {
                 + ", browserWrite=" + governanceConfig.browserWritePolicy());
         try {
             run(System.in, protocolOut, diagnostics, new SkeletonToolAdapter(), browser,
-                    governance, context);
+                    governance, context, governanceConfig.budget().maxExecutionMillis());
         } finally {
             browser.closeAll();
             governance.close();
@@ -137,36 +151,192 @@ public final class McpStdioServer {
                           SkeletonToolAdapter adapter, BrowserToolAdapter browserAdapter,
                           AgentGovernanceHarness governance, GovernanceContext context)
             throws IOException {
+        return run(in, out, err, adapter, browserAdapter, governance, context,
+                DEFAULT_TOOL_TIMEOUT_MILLIS);
+    }
+
+    /** 默认工具 deadline：仅在调用方没显式给预算时用（生产入口传治理配置的值）。 */
+    static final long DEFAULT_TOOL_TIMEOUT_MILLIS = 120_000L;
+
+    /**
+     * 完整装配 + 显式工具 deadline。
+     *
+     * @param timeoutMillis 单次工具调用的最长等待时间；≤0 表示不限时
+     */
+    public static int run(InputStream in, PrintStream out, PrintStream err,
+                          SkeletonToolAdapter adapter, BrowserToolAdapter browserAdapter,
+                          AgentGovernanceHarness governance, GovernanceContext context,
+                          long timeoutMillis) throws IOException {
         BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+        //  工具调用放到独立 worker：浏览器调用卡住时读循环仍能处理 ping / 下一条帧。
+        //  单线程 executor 保证同一时刻只有一个工具在跑（浏览器 page 不是线程安全的）。
+        ExecutorService workers = Executors.newSingleThreadExecutor(runnable -> {
+            Thread t = new Thread(runnable, "pw-mcp-tool-worker");
+            t.setDaemon(true);
+            return t;
+        });
         int handled = 0;
         String line;
-        while ((line = reader.readLine()) != null) {
-            String frameLine = stripBom(line);
-            if (frameLine.isBlank()) {
-                continue;
-            }
-            JsonNode frame;
-            try {
-                JsonNode request = MAPPER.readTree(frameLine);
-                if (request == null || !request.isObject()) {
-                    frame = McpProtocol.parseError("request must be a JSON object");
-                } else {
-                    frame = McpProtocol.handle(request, adapter, browserAdapter, governance, context);
+        try {
+            while ((line = readBoundedLine(reader)) != null) {
+                String frameLine = stripBom(line);
+                if (frameLine.isBlank()) {
+                    continue;
                 }
-            } catch (JsonProcessingException e) {
-                frame = McpProtocol.parseError("invalid JSON request");
-            } catch (RuntimeException e) {
-                err.println("[mcp] internal error: " + e);
-                frame = McpProtocol.error(null, McpProtocol.INTERNAL_ERROR,
-                        "internal error (see server stderr)");
+                if (OVERSIZED_FRAME.equals(frameLine)) {
+                    emit(out, McpProtocol.error(null, McpProtocol.INVALID_REQUEST,
+                            "frame exceeds " + McpBoundaries.MAX_FRAME_CHARS + " chars"));
+                    handled++;
+                    continue;
+                }
+                JsonNode request;
+                try {
+                    request = MAPPER.readTree(frameLine);
+                } catch (JsonProcessingException e) {
+                    emit(out, McpProtocol.parseError("invalid JSON request"));
+                    handled++;
+                    continue;
+                }
+                if (request == null || !request.isObject()) {
+                    emit(out, McpProtocol.parseError("request must be a JSON object"));
+                    handled++;
+                    continue;
+                }
+                JsonNode frame;
+                if ("tools/call".equals(request.path("method").asText())) {
+                    //  工具调用带 deadline：超时回错误帧并写审计；worker 上的实际调用
+                    //  无法可靠中断（Playwright 不响应 interrupt），但读循环不再被它拖死。
+                    frame = callWithDeadline(request, adapter, browserAdapter, governance, context,
+                            workers, timeoutMillis, err);
+                } else {
+                    frame = handleSafely(request, adapter, browserAdapter, governance, context, err);
+                }
+                if (frame != null) {
+                    emit(out, frame);
+                    handled++;
+                }
             }
-            if (frame != null) {
-                out.println(MAPPER.writeValueAsString(frame));
-                out.flush();
-                handled++;
-            }
+        } finally {
+            workers.shutdownNow();
         }
         return handled;
+    }
+
+    /** 有界读取的超限哨兵（不会与合法 JSON 帧混淆）。 */
+    private static final String OVERSIZED_FRAME = "\u0000OVERSIZED_FRAME";
+
+    /**
+     * 有界逐行读取：超过 {@link McpBoundaries#MAX_FRAME_CHARS} 后继续读到行尾再返回，
+     * 避免把超限行的剩余部分误当成下一帧。
+     */
+    private static String readBoundedLine(BufferedReader reader) throws IOException {
+        StringBuilder sb = new StringBuilder(256);
+        int ch;
+        boolean overflow = false;
+        while ((ch = reader.read()) != -1) {
+            if (ch == '\n') {
+                break;
+            }
+            if (!overflow) {
+                if (sb.length() >= McpBoundaries.MAX_FRAME_CHARS) {
+                    overflow = true;
+                    sb.setLength(0);
+                } else {
+                    sb.append((char) ch);
+                }
+            }
+        }
+        if (ch == -1 && sb.isEmpty() && !overflow) {
+            return null;
+        }
+        return overflow ? OVERSIZED_FRAME : sb.toString();
+    }
+
+    /** 单帧输出：stdout 只在这里写，保证一帧一行且及时 flush。 */
+    private static void emit(PrintStream out, JsonNode frame) throws IOException {
+        out.println(MAPPER.writeValueAsString(frame));
+        out.flush();
+    }
+
+    /** 非工具调用：同步处理，不走 worker（轻量、不碰浏览器）。 */
+    private static JsonNode handleSafely(JsonNode request, SkeletonToolAdapter adapter,
+                                         BrowserToolAdapter browserAdapter,
+                                         AgentGovernanceHarness governance, GovernanceContext context,
+                                         PrintStream err) {
+        try {
+            return McpProtocol.handle(request, adapter, browserAdapter, governance, context);
+        } catch (RuntimeException e) {
+            err.println("[mcp] internal error: " + e);
+            return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
+                    "internal error (see server stderr)");
+        }
+    }
+
+    /**
+     * 工具调用：在 worker 上执行并限时等待。
+     *
+     * <p>超时后回错误帧并写一条失败审计（{@code failureReason=execution deadline exceeded}），
+     * 但不打断 worker 上的实际调用——强行 Thread.interrupt 对阻塞的 Playwright 调用无效，
+     * 且可能把客户端连接留在半开状态。worker 是 daemon 且单线程，进程退出时随之结束。</p>
+     */
+    private static JsonNode callWithDeadline(JsonNode request, SkeletonToolAdapter adapter,
+                                             BrowserToolAdapter browserAdapter,
+                                             AgentGovernanceHarness governance, GovernanceContext context,
+                                             ExecutorService workers, long timeoutMillis,
+                                             PrintStream err) {
+        AtomicBoolean timedOut = new AtomicBoolean(false);
+        //  超时后 worker 可能还在跑（Playwright 不响应 interrupt）。它若继续走到
+        //  McpProtocol 的审计点，会写出第二条"成功/失败"事件——与超时事件矛盾。
+        //  包装治理器在超时后吞掉 worker 的审计，只保留一条明确的超时审计。
+        AgentGovernanceHarness guarded = new AgentGovernanceHarness() {
+            @Override
+            public com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceDecision decide(
+                    com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest request) {
+                return governance.decide(request);
+            }
+
+            @Override
+            public void audit(ToolCallAuditEvent event) {
+                if (!timedOut.get()) {
+                    governance.audit(event);
+                }
+            }
+        };
+        Future<JsonNode> future = workers.submit(() ->
+                McpProtocol.handle(request, adapter, browserAdapter, guarded, context));
+        try {
+            return timeoutMillis > 0
+                    ? future.get(timeoutMillis, TimeUnit.MILLISECONDS)
+                    : future.get();
+        } catch (TimeoutException e) {
+            timedOut.set(true);
+            future.cancel(true);
+            auditTimeout(governance, context, request, timeoutMillis);
+            return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
+                    "tool execution exceeded " + timeoutMillis + " ms deadline");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
+                    "mcp read loop interrupted");
+        } catch (Exception e) {
+            err.println("[mcp] tool execution error: " + e);
+            return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
+                    "tool execution failed (see server stderr)");
+        }
+    }
+
+    /** 超时审计：与正常工具调用同一条事件结构，失败原因可检索。 */
+    private static void auditTimeout(AgentGovernanceHarness governance, GovernanceContext context,
+                                     JsonNode request, long timeoutMillis) {
+        String tool = request.path("params").path("name").asText("");
+        governance.audit(new ToolCallAuditEvent(
+                UUID.randomUUID().toString(), System.currentTimeMillis(),
+                context.sessionId(), context.principal(), tool,
+                "mcp", com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk.CRITICAL,
+                GovernanceAction.DENY, "execution deadline exceeded", "",
+                false, timeoutMillis + " ms deadline exceeded",
+                0, 0, timeoutMillis, "", "",
+                Map.of("timeoutMillis", Long.toString(timeoutMillis))));
     }
 
     /**

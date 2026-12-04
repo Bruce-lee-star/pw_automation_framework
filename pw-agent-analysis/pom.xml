@@ -44,4 +44,15 @@
             <scope>test</scope>
         </dependency>
     </dependencies>
+
+    <build>
+        <resources>
+            <!-- 版本号只有一份：构建期从 pom 过滤进 mcp-bridge.properties，
+                 MCP 握手的 serverInfo.version 不再硬编码（与 pw-cli.properties 同一口径）。 -->
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>true</filtering>
+            </resource>
+        </resources>
+    </build>
 </project>

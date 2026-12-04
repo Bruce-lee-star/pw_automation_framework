@@ -6,6 +6,8 @@ public final class McpBoundaries {
     public static final int MAX_URL_CHARS = 8192;
     public static final int MAX_TARGET_CHARS = 2000;
     public static final int MAX_INPUT_CHARS = 1_000_000;
+    /** 单帧硬上限（字符）：先于 JSON 解析生效，避免超长行先吃掉内存再谈预算校验。 */
+    public static final int MAX_FRAME_CHARS = 2_000_000;
     public static final int MAX_TEXT_CHARS = 200;
     public static final int MAX_SNAPSHOT_ELEMENTS = 200;
     public static final int MAX_DUPLICATE_GROUPS = 20;
