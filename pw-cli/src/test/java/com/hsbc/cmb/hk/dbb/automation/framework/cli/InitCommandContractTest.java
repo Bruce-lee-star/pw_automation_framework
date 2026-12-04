@@ -70,6 +70,30 @@ public class InitCommandContractTest {
         assertTrue("版本要来自框架根 pom，而不是另一套写死的数字", pom.contains("<cucumber.version>7.34.9</cucumber.version>"));
     }
 
+    /**
+     * 接口案例表的映射约定：一行一个案例 → <b>一条独立 Scenario</b>，不合成 Scenario Outline。
+     *
+     * <p>这条约定是需求树与产物之间的接口：写错它，用例的粒度就与需求对不上
+     * （Outline 的多行在报告里折叠成一个父 outcome，哪个案例失败要下钻才看得到）。
+     * 它写在生成的 {@code requirements/README.md} 里，因此随骨架一起被断言。</p>
+     */
+    @Test
+    public void requirementTreeSaysApiCasesBecomeIndependentScenarios() throws Exception {
+        Path root = frameworkRoot();
+
+        Result result = withRoot(root, "init", "--dir", "cases");
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exit);
+        String requirements = Files.readString(root.resolve("cases/requirements/README.md"),
+                StandardCharsets.UTF_8);
+        assertTrue("api 案例表的映射约定必须写清：一行一个案例",
+                requirements.contains("一行一个案例"));
+        assertTrue("api 案例表的一行对应一条独立 Scenario，不合成 Scenario Outline",
+                requirements.contains("一条独立 Scenario"));
+        assertFalse("不得再把 api 案例表映射成 Scenario Outline 的 Examples",
+                requirements.contains("对应一条 `Scenario Outline` 的 Examples"));
+    }
+
     @Test
     public void customDirectoryAndPackageLandWhereAsked() throws Exception {
         Path root = frameworkRoot();

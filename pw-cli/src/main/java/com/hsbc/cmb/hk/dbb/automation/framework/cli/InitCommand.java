@@ -113,9 +113,17 @@ final class InitCommand implements PwCommand {
             | alice    | Secret#1 | 200    | OK                  |
             ```
 
-            表格的一行对应一条 `Scenario Outline` 的 Examples，断言列（status / code）
-            必须在表里 —— 否则"不同字段值有不同结果"就退回成代码里的 if/else，
-            也无法从需求文本确定性生成。
+            表格的一行对应**一条独立 Scenario**（不合并成 Scenario Outline 的 Examples）。
+
+            断言列（status / code）必须在表里 —— 否则"不同字段值有不同结果"就退回成代码里的
+            if/else，也无法从需求文本确定性生成。
+
+            为什么不合成 Scenario Outline：实测过 `rerunFailingTestsCount` 两种运行器
+            （Cucumber JUnit4 与 JUnit Platform）—— Outline 与独立 Scenario 的重跑粒度
+            **相同**：都只重跑失败的那一行/那条，已成功的从不重跑。但报告口径不同：
+            Outline 的多行会被折叠成**一个**父 outcome（"一个数据驱动场景"），
+            独立 Scenario 则是各算各的 outcome。哪个案例失败、哪个通过了，
+            在折叠视图里要下钻才看得到，独立 Scenario 一眼可见 —— 排查时这个差别更值钱。
             """;
 
     @Override

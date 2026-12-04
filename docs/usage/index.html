@@ -1470,6 +1470,7 @@ pw.cmd gen --function login --draft</code></pre>
     v1/requirement.md          该版本的需求正文（完整、自包含）
     v2/requirement.md
     api/login-submit.md        该功能的接口需求（表格：字段 / 取值 / 期望）</code></pre>
+  <div class="note"><b>表格的一行对应一条独立 Scenario，不合成 Scenario Outline</b>。理由不是重跑粒度——实测 <code>rerunFailingTestsCount</code> 在两种运行器（Cucumber JUnit4 / JUnit Platform）下，Outline 与独立 Scenario <b>都只重跑失败的那一行</b>，已成功的从不重跑。真正的差别在<b>报告口径</b>：Outline 的多行会被折叠成<b>一个</b>父 outcome（见 <code>OutlineAggregator</code>），独立 Scenario 则各算各的 outcome——哪个案例失败、哪个通过了，独立视图一眼可见，折叠视图要下钻才看得到。</div>
   <p>产物落点由工程内的 <code>pw.conf</code> 决定（<code>pw init</code> 生成的骨架里已带一份），具体路径 = <b>base + function + 角色</b>：</p>
   <pre><code>pw.requirements.root      = requirements
 pw.artifacts.java.root    = src/test/java          # 包名由此推导，保证「目录与包名同构」

@@ -56,7 +56,9 @@ superseded_by: null
 ```
 
 需求按功能与版本组织：`<requirements.root>/<function>/<version>/requirement.md`，
-接口需求放在同一功能下的 `api/`（字段值 → 期望结果用表格写，一行一个案例）。
+接口需求放在同一功能下的 `api/`（字段值 → 期望结果用表格写，一行一个案例，
+**对应一条独立 Scenario，不合成 Scenario Outline**——Outline 的多行在报告里会折叠成一个父 outcome，
+排查时哪个案例失败要下钻才看得到）。
 
 **证据类产物**留在构建产物目录（不污染仓库 diff）：
 

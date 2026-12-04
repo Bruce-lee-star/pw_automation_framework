@@ -84,7 +84,7 @@ pw.cmd flow --text-file requirement.txt --module test-automation
 
 ```
 requirements/login/v1/requirement.md     该版本的需求正文（完整、自包含）
-requirements/login/api/login-submit.md   该功能的接口需求：字段值 → 期望结果用表格，一行一个案例
+requirements/login/api/login-submit.md   该功能的接口需求：字段值 → 期望结果用表格，一行一个案例（一条独立 Scenario）
 
 src/test/resources/features/function/login.v1.feature
 src/test/java/<pkg>/function/login/{glue,steps,page}/…
