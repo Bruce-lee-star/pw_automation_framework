@@ -92,7 +92,7 @@ src/test/java/<pkg>/function/login/{glue,steps,page}/…
 
 落点由用例工程内的 `pw.conf` 决定（`pw init` 生成的骨架里已带一份），具体路径 = base + 功能 + 角色；
 包名由目录推导，保证「目录与包名同构」，否则拒绝生成。版本既进文件名也进标签，
-`pw run --tags "@login and @v1"` 只跑那一版。详见 [使用指南 §15.9](docs/usage/index.html#pw-cli)。
+`pw run --tags "@login and @v1"` 只跑那一版。详见 [使用指南 §15.9](docs/usage/index.html#gen-by-function)。
 
 ### 常用开关
 

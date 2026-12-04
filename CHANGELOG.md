@@ -51,6 +51,7 @@ superseded_by: null
 - 修复 `CucumberWithPw` 的 features 根目录注入从未生效：① 它注入的 `cucumber.options` 在 Cucumber 7 已被移除；② 默认值取的是 `resolve(key, null)`，注册表里的 `src/test/resources/features` 根本没被读到。两者叠加的表现是「0 个用例 + 构建成功」——最难察觉的假绿（在 `pw init` 生成的工程上实测到）。现改为注入 `cucumber.features`，并让位于三类显式配置：命令行/系统属性已给 `cucumber.features`、Runner 的 `@CucumberOptions` 已声明 `features`、配置指向的目录不存在（此时注入会让 Runner 初始化直接失败）。
 - 修正：生成的 Glue 为同一模式注册了**多个**步骤方法（需求里有两个字段就有两条 fill，方法名靠加序号区分）。Cucumber 拒绝歧义模式，会在注册阶段抛 `DuplicateStepDefinition`——后果是**整个套件起不来**（连与它无关的用例也一起报错），而不是那一条用例失败。现改为同一模式只注册一次，feature 里两行各自把实参带进来。
 - 修正：生成的 Steps 在**构造期**就取 `StepPlanActionSink`（`requireCurrent()`），而 sink 只在语义 Agent 启用时才有。于是还没轮到执行的一个草稿 feature 会在 Glue 构造时抛异常，Cucumber 的 ObjectFactory 随之失败——**整个套件起不来**。现改为按需取 sink：失败推迟到真正执行那一步，且错误信息直接说明怎么开启。
+- 修正：XXE 加固的用例用纯数字 `777` 作「外部文件内容」的哨兵，而失败消息里带着报告文件的路径，路径里含 JUnit 随机临时目录名（`junit<随机数字>`）——随机数偶然出现同样的数字时（约 1/60）就误判成「实体被取回」，表现为与被测行为无关的偶发红灯。哨兵改为含字母的串（不与随机数字碰撞），判定改为遍历整条异常链（泄漏更可能发生在被包装的那一层），并新增 `SafeXmlTest`：把实体放在**元素内容**里——原先放在属性值里会被 XML 规范直接拒绝，那样的断言即使删掉全部加固也照样通过，是恒真的安慰。
 - 修正：`docs/README.md` 此前登记的 `standards/`、`templates/`、`report-alignment/`、`pw-codegen-v3/` 与 `tools/check_doc_standard.py` 从未入库（10 条死链、一个不存在的门禁）；索引改为只登记真实文件，死链检查并入 `pw check`。
 - 修正：README 声称的 `-Pparallel -Dparallelism=4 -DmaxPoolSize=8` 不存在——仓库没有该 profile，配置键实际是 `framework.playwright.concurrent.parallelism` 与 `framework.playwright.concurrent.max`。
 - 修复 README 技术栈表中 Cucumber 版本与根 `pom.xml` 不一致的问题（7.31.0 → 7.34.9）。

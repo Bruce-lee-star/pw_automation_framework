@@ -120,13 +120,16 @@ public class CoverageReportTest {
      * <p>契约是「失败即关闭」：引用外部实体的报告直接判非法输入（XML 规范本就不允许在属性值中引用
      * 外部实体，加固后解析器拒绝加载 → 抛错），而不是"忽略实体、继续用剩下的数字"——
      * 后者会让人看不出输入已被篡改。</p>
+     *
+     * <p>哨兵取<b>含字母</b>的串而非纯数字：错误消息里带着报告文件的路径，路径里有 JUnit 随机生成的
+     * 临时目录名（{@code junit<随机数字>}）。纯数字哨兵会与随机数字碰撞，把"没取回"误判成"取回了"
+     * ——实测约 1/60 概率假红，且与被测行为无关。</p>
      */
     @Test
     public void externalEntityReferenceFailsClosed() throws Exception {
         Path root = folder.newFolder("root").toPath();
         Path xml = jacocoXml(root.resolve("pw-core"));
-        Path secret = folder.newFile("secret.txt").toPath();
-        Files.writeString(secret, "777", StandardCharsets.UTF_8);
+        Path secret = ExternalContentGuard.writeSecret(folder.getRoot().toPath(), "secret.txt");
         Files.writeString(xml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                 + "<!DOCTYPE report [<!ENTITY xxe SYSTEM \"" + secret.toUri() + "\">]>\n"
                 + "<report name=\"pw-core\">\n"
@@ -136,7 +139,7 @@ public class CoverageReportTest {
         IOException error = assertThrows(IOException.class, () -> CoverageReport.read(root));
 
         assertFalse("错误信息不得带出被引用文件的内容（说明实体被取回了）",
-                error.getMessage() != null && error.getMessage().contains("777"));
+                ExternalContentGuard.mentions(error, ExternalContentGuard.canary()));
     }
 
     @Test

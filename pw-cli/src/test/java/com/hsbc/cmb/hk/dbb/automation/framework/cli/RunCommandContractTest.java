@@ -117,12 +117,15 @@ public class RunCommandContractTest {
      *
      * <p>契约不是"拒绝一切 DOCTYPE"——XML 声明 DOCTYPE 本身合法（jacoco 报告就自带），
      * 该拒的是「解析器跑去取外部实体」。真这么做了，一份报告文件就成了任意文件读取通道。</p>
+     *
+     * <p>哨兵取<b>含字母</b>的串而非纯数字：错误消息里带着报告文件的路径，路径里有 JUnit 随机生成的
+     * 临时目录名（{@code junit<随机数字>}）。纯数字哨兵会与随机数字碰撞，把"没取回"误判成"取回了"
+     * ——实测约 1/60 概率假红，且与被测行为无关。</p>
      */
     @Test
     public void externalEntityInReportFailsClosed() throws Exception {
         Path reports = folder.newFolder("xxe").toPath();
-        Path secret = folder.newFile("secret-surefire.txt").toPath();
-        Files.writeString(secret, "777", StandardCharsets.UTF_8);
+        Path secret = ExternalContentGuard.writeSecret(folder.getRoot().toPath(), "secret-surefire.txt");
         Files.writeString(reports.resolve("TEST-xxe.xml"),
                 "<!DOCTYPE testsuite [<!ENTITY xxe SYSTEM \"" + secret.toUri() + "\">]>"
                         + "<testsuite tests=\"&xxe;\"/>", StandardCharsets.UTF_8);
@@ -130,7 +133,7 @@ public class RunCommandContractTest {
         IOException error = assertThrows(IOException.class, () -> SurefireSummary.read(reports));
 
         assertFalse("错误信息不得带出被引用文件的内容（说明实体被取回了）",
-                error.getMessage() != null && error.getMessage().contains("777"));
+                ExternalContentGuard.mentions(error, ExternalContentGuard.canary()));
     }
 
     private static void writeReport(Path dir, String name, int tests, int failures, int errors, int skipped)
