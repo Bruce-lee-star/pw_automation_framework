@@ -170,6 +170,31 @@ public final class CloseGuard {
         return runBoundedCapture(step, action, limitMs).completed();
     }
 
+    /**
+     * 尽力关闭一个资源：<b>不让收尾失败升级为用例失败，但也不静默吞掉</b>。
+     *
+     * <p>用于「收尾失败不应改变结论」的通道（靶场通道、IDE 桥接通道）：那里的
+     * {@code close()} 常因对端已失效而抛异常，把它变成用例失败会污染结论；但完全不记又会
+     * 让「资源没关掉」彻底不可见——这正是 D7-3 禁止空 catch 的原因。因此这里记 WARN，
+     * 与 {@link #runBoundedCapture} 的「失败可见、调用方不被拖住」保持同一取向。</p>
+     *
+     * <p><b>Error 不吞</b>：{@code Error} 是 JVM 级故障（OOM / LinkageError），收尾路径没有能力
+     * 把它变成一条 WARN 后继续跑——那只会让真正的故障更晚才暴露。</p>
+     *
+     * @param step     可定位的资源名（进入日志，便于区分是哪一次收尾）
+     * @param resource 待关闭资源；{@code null} 直接返回（收尾路径常见）
+     */
+    public static void closeQuietly(String step, AutoCloseable resource) {
+        if (resource == null) {
+            return;
+        }
+        try {
+            resource.close();
+        } catch (Exception e) {
+            logger.warn("[close] Best-effort close of '{}' failed (ignored): {}", step, e.toString());
+        }
+    }
+
     /** 当前仍在后台执行的 worker 线程数（可观测性 + 单测断言"无线程泄漏"）。 */
     public static int inFlightCount() {
         return IN_FLIGHT.size();

@@ -4,6 +4,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChan
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.harness.IsolationHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.nls.NlsCatalog;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.CloseGuard;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap.PlaywrightInitializer;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.config.PlaywrightConfigManager;
 import com.microsoft.playwright.Browser;
@@ -185,14 +186,7 @@ public final class RouteTestBedHarness implements IsolationHarness {
     }
 
     private void quietlyClosePlaywright() {
-        if (playwright == null) {
-            return;
-        }
-        try {
-            playwright.close();
-        } catch (RuntimeException | Error ignored) {
-            // 关闭期异常忽略
-        }
+        CloseGuard.closeQuietly("route-testbed-playwright", playwright);
         playwright = null;
     }
 }

@@ -13,6 +13,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpCallResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpListing;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpTool;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.nls.NlsCatalog;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.CloseGuard;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.webmcp.WebMcpAccess;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
@@ -338,11 +339,14 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
             this.pageId = "page-" + Integer.toHexString(System.identityHashCode(popup));
         }
         // popup 由 window.open 异步加载，给一点 load 等待（失败不阻断切页）
+        long loadTimeoutMs = timeoutFor(WAIT);
         try {
             popup.waitForLoadState(LoadState.LOAD,
-                    new Page.WaitForLoadStateOptions().setTimeout(timeoutFor(WAIT)));
-        } catch (RuntimeException ignored) {
-            // 导航进行中或已就绪：切页已生效，后续命令会重新解析
+                    new Page.WaitForLoadStateOptions().setTimeout(loadTimeoutMs));
+        } catch (RuntimeException e) {
+            // 切页已生效，后续命令会重新解析目标：不失败，但必须留下痕迹。
+            LOGGER.warn("[channel] popup did not reach LOAD within {}ms; continuing with the new page: {}",
+                    loadTimeoutMs, e.getMessage());
         }
         return popup;
     }
@@ -375,8 +379,8 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
 
     /** 关闭底层页面/上下文/浏览器（幂等）。 */
     public void close() {
-        quietlyClose(context);
-        quietlyClose(browser);
+        CloseGuard.closeQuietly("broker-context", context);
+        CloseGuard.closeQuietly("broker-browser", browser);
     }
 
     private static Locator require(Locator locator, Command.ActionType action) {
@@ -384,18 +388,5 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
             throw new IllegalArgumentException("Action " + action + " requires a target");
         }
         return locator;
-    }
-
-    private static void quietlyClose(AutoCloseable c) {
-        if (c == null) {
-            return;
-        }
-        try {
-            c.close();
-        } catch (RuntimeException | Error e) {
-            // 关闭期异常忽略（资源已释放或已失效）
-        } catch (Exception e) {
-            // 同上
-        }
     }
 }
