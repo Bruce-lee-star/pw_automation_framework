@@ -54,7 +54,11 @@ public final class PwCli {
     /** 已注册子命令；顺序即 {@code pw help} 的展示顺序。 */
     private static final List<PwCommand> COMMANDS = List.of(
             new DoctorCommand(),
-            new SetupCommand());
+            new SetupCommand(),
+            new GenCommand(),
+            new RunCommand(),
+            new AuditCommand(),
+            new FlowCommand());
 
     private PwCli() {
     }
