@@ -284,6 +284,19 @@
                             </excludes>
                         </configuration>
                     </execution>
+                    <!--
+                      覆盖率报告（只报不拦）：verify 后产出 target/site/jacoco/{index.html,jacoco.xml}。
+                      没有 check 目标——阈值在无 CI 的前提下只能靠人看，设了也守不住；
+                      而"没有数字"比"数字不好看"更糟：连趋势都无从判断。
+                      pw check 的覆盖率阶段直接解析 jacoco.xml。
+                    -->
+                    <execution>
+                        <id>report</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>report</goal>
+                        </goals>
+                    </execution>
                 </executions>
             </plugin>
 
