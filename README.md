@@ -58,6 +58,19 @@ mvn -B verify -DskipITs
 mvn -pl test-automation -am test
 ```
 
+### 单入口 `pw`（推荐）
+
+上面的第 2、3 步可以交给编排层，退出码统一为 `0` 通过 / `1` 用法 / `2` 输入 / `3` 失败 / `4` 环境不就绪：
+
+```bash
+install.cmd                  # 构建并生成 pw-cli/target/lib
+pw.cmd doctor                # 预检：JDK / 依赖 / 浏览器渠道 / 审计 / IDE 桥脚本
+pw.cmd setup --origin codegen # 生成 mcp-server.cmd + 打印 mcpServers 片段
+pw.cmd flow --text-file requirement.txt --module test-automation
+```
+
+`pw flow` 依次执行 `gen → run → audit`，产物与台账在 `target/pw-run/<runId>/`（`run.json` 区分 `ok` / `failed` / `skipped`）。完整说明见 [使用指南 §16](docs/usage/index.html#pw-cli)。
+
 ### 常用开关
 
 | 场景 | 用法 |

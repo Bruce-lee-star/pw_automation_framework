@@ -112,6 +112,8 @@
   <a href="#faq">14 · FAQ</a>
   <div class="grp">IDE 助手</div>
   <a href="#mcp-bridge">15 · MCP 协议桥（IDE 助手）</a>
+  <div class="grp">编排</div>
+  <a href="#pw-cli">16 · pw 单入口命令</a>
 </nav>
 <main>
 
@@ -175,23 +177,46 @@
 
 <!-- ============ 3 快速开始 ============ -->
 <section id="quickstart">
-  <h2><span class="n">3</span>快速开始</h2>
-  <p class="lead">前置：JDK 21、Maven 3.9+、浏览器已就绪（首次需联网拉取一次，见 FAQ）。</p>
-<pre><code># 1) 构建 + 全量校验（含 SpotBugs / Checkstyle / 汇总报告）
-mvn -B verify -DskipITs
+  <h2><span class="n">3</span>快速开始（30 分钟跑通）</h2>
+  <p class="lead">前置：JDK 21、Maven 3.9+、浏览器已就绪（首次需联网拉取一次，见 FAQ）。以下命令都在<b>仓库根目录</b>执行；Windows 用 <code>pw.cmd</code>。</p>
+<pre><code># 0) 构建框架产物（pw 的 classpath 指向 pw-cli/target/lib）
+install.cmd
 
-# 2) 只跑测试工程（自动带上各框架模块）
-mvn -pl test-automation -am test</code></pre>
+# 1) 预检：JDK / 依赖 jar / 浏览器渠道 / 审计路径 / IDE 桥脚本
+pw.cmd doctor
+
+# 2) 生成 IDE 桥启动脚本，并打印可直接粘贴的 mcpServers 片段
+pw.cmd setup --origin codegen
+
+# 3) 需求 → 草稿脚本 → 跑用例 → 审计，一条命令串完
+pw.cmd flow --text-file requirement.txt --module test-automation</code></pre>
+
+  <p><code>requirement.txt</code> 就是第 4 节那种 Gherkin 风格需求文本。<code>pw flow</code> 的输出目录是 <code>target/pw-run/&lt;runId&gt;/</code>，里面按阶段分开：<code>gen/</code>（脚本与生成台账）、<code>run/</code>（Maven 日志与 surefire 汇总）、<code>audit/</code>（审计汇总），顶层 <code>run.json</code> 记录每一步是 <code>ok</code> / <code>failed</code> / <code>skipped</code> 及其原因。</p>
+
+  <h3>分步执行（排查时更常用）</h3>
+  <table>
+    <thead><tr><th style="width:26%">命令</th><th>作用</th></tr></thead>
+    <tbody>
+      <tr><td><code>pw.cmd doctor</code></td><td>预检；<b>阻塞项</b>（缺依赖 / 显式配置不可用）退出码 4，提醒项不影响 <code>run</code>。</td></tr>
+      <tr><td><code>pw.cmd gen --text-file requirement.txt</code></td><td>生成 Feature / Glue / Steps 三个文件并做确定性校验，产物落 <code>target/pw-run/&lt;runId&gt;/gen</code>。</td></tr>
+      <tr><td><code>pw.cmd run --module test-automation --tags @smoke</code></td><td>执行 Maven 用例；日志与 surefire 汇总落 run 目录，失败时回显日志末尾 30 行。</td></tr>
+      <tr><td><code>pw.cmd audit</code></td><td>审计 JSONL 汇总；文件不可读退出 2，含畸形行退出 3。</td></tr>
+      <tr><td><code>pw.cmd flow ... --skip-run</code></td><td>只做生成（<code>run.json</code> 里记为 <code>skipped</code>，不伪装成通过）。</td></tr>
+    </tbody>
+  </table>
+  <div class="note"><b>退出码只有五个</b>：<code>0</code> 通过、<code>1</code> 用法错误、<code>2</code> 输入不可读 / 目标冲突、<code>3</code> 校验或执行失败、<code>4</code> 环境不就绪。CI 只看一个数即可分流；完整说明见 <a href="#pw-cli">第 16 节</a>。</div>
 
   <h3>常用开关</h3>
   <table>
     <thead><tr><th>场景</th><th>用法</th></tr></thead>
     <tbody>
-      <tr><td>标签过滤</td><td><code>-Dtags="@smoke"</code>（默认 <code>not @skip</code>）</td></tr>
+      <tr><td>标签过滤</td><td><code>pw.cmd run --tags @smoke</code>（等价 <code>-Dtags="@smoke"</code>，默认 <code>not @skip</code>）</td></tr>
       <tr><td>跳过单测</td><td><code>-DskipTests=true</code></td></tr>
       <tr><td>快速覆盖某配置</td><td><code>-Dplaywright.browser.headless=true</code></td></tr>
+      <tr><td>框架自检（改框架时）</td><td><code>mvn -o -B verify</code>（含 SpotBugs / Checkstyle / 汇总报告）</td></tr>
     </tbody>
   </table>
+  <div class="tip"><b>直接跑 Maven 也可以</b>：<code>mvn -pl test-automation -am test</code> 仍然有效。<code>pw run</code> 只是替你固定了日志位置、汇总口径与退出码，不做任何额外的执行语义（不隐式重试、不改用例顺序）。</div>
 </section>
 
 <!-- ============ 4 写用例 ============ -->
@@ -1332,17 +1357,22 @@ sensitive.data.extra.query.keys   = sign, ts</code></pre>
   </table>
   <div class="note">协议版本 <code>2024-11-05</code>；实现 <code>initialize</code> / <code>tools/list</code> / <code>tools/call</code> / <code>ping</code>，并对 <code>resources/list</code> / <code>prompts/list</code> 回空列表。stdin 一行一帧、stdout 一行一帧，notification（无 <code>id</code>）不回帧。设计依据见 <a href="../pw-agent-driver-design/pw-agent-driver-design.html#s114">设计稿 §11.4</a>。</div>
 
-  <h3>15.2 一次性准备：生成 classpath</h3>
+  <h3>15.2 一次性准备：<code>pw setup</code> 生成启动脚本</h3>
+  <p>桥由 IDE 以<b>独立进程</b>启动，它的 classpath 与配置都在启动脚本里。<code>pw setup</code> 负责生成这份脚本并打印 IDE 注册片段，不再需要手工 <code>dependency:build-classpath</code>。</p>
   <pre><code>cd D:\IdeaProject\pw_automation_framework
-mvn -o -q -pl pw-agent-analysis dependency:build-classpath "-Dmdep.outputFile=D:\IdeaProject\pw_automation_framework\pw-agent-analysis\target\cp.txt"</code></pre>
-  <p>生成的是单行 classpath（pw-core、Jackson、slf4j、logback 等）。<code>target/</code> 会被 <code>mvn clean</code> 清掉，清理后重跑本步；改过框架源码后先 <code>mvn -o -pl pw-agent-analysis -am compile</code>。</p>
+pw.cmd setup --origin codegen
+pw.cmd doctor</code></pre>
+  <p>前提是 <code>pw-cli/target/lib</code> 已存在（<code>install.cmd</code> 或 <code>mvn -o -pl pw-cli -am -DskipTests package</code> 会生成）；<code>mvn clean</code> 之后要重跑。<code>pw doctor</code> 的「构建产物」「IDE 桥脚本」两项会直接告诉你缺没缺。</p>
 
   <h3>15.3 启动方式 A：IDE MCP 配置（推荐）</h3>
-  <p>先在仓库根放一个启动脚本 <code>mcp-server.cmd</code>（<code>@echo off</code> 保证不往 stdout 打额外内容）：</p>
+  <p><code>pw setup</code> 在仓库根生成的 <code>mcp-server.cmd</code> 就是这里的启动脚本（<code>@echo off</code> 保证不往 stdout 打额外内容；stdout 被协议独占）。脚本内容形如：</p>
   <pre><code>@echo off
-set "ROOT=D:\IdeaProject\pw_automation_framework"
-set /p CP=&lt;"%ROOT%\pw-agent-analysis\target\cp.txt"
-java "-Dpw.mcp.approved.origins=codegen" -cp "%ROOT%\pw-agent-analysis\target\classes;%CP%" com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer</code></pre>
+rem generated by pw setup - edit the framework, not this file
+setlocal
+set "ROOT=%~dp0"
+java -cp "%ROOT%pw-cli\target\classes;%ROOT%pw-cli\target\lib\*" "-Dpw.mcp.approved.origins=codegen" "-Dpw.mcp.browser=com.hsbc.cmb.hk.dbb.automation.framework.web.agent.PlaywrightBrowserToolHost" "-Dpw.mcp.governance.auditFile=...\logs\mcp-audit.jsonl" com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer
+exit /b %ERRORLEVEL%</code></pre>
+  <p>脚本带的开关就是 <code>pw setup</code> 的选项：<code>--origin a,b</code>（白名单）、<code>--audit-file</code>、<code>--browser-host</code>、<code>--webmcp</code>。写进 <code>.cmd</code> 的值走<b>白名单校验而不是转义</b>：来源只允许字母数字与 <code>. _ -</code>，宿主必须是合法 Java 类全名，路径不允许 <code>" % &amp; | &lt; &gt; ^</code> 与换行——不合规直接拒绝（退出码 1），因为批处理的转义规则会随 cmd.exe 的解析细节变化。目标脚本已存在且内容不同时默认拒绝覆盖（退出码 2），确认要覆盖再加 <code>--force</code>。</p>
   <p>再在 IDE 的 MCP 配置里注册（Cursor / Claude Desktop 等用 <code>mcpServers</code>，VS Code 用 <code>mcp.servers</code>，字段大同小异）：</p>
   <pre><code>{
   "mcpServers": {
@@ -1352,12 +1382,12 @@ java "-Dpw.mcp.approved.origins=codegen" -cp "%ROOT%\pw-agent-analysis\target\cl
     }
   }
 }</code></pre>
-  <p>也可以直接把 <code>java</code> 作为 <code>command</code>：<code>args</code> 依次填 <code>-Dpw.mcp.approved.origins=codegen</code>、<code>-cp</code>、<code>本模块 target\classes;cp.txt 的内容</code>、主类全名 <code>com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer</code>。Windows 的 classpath 分隔符是分号 <code>;</code>。</p>
+  <p>这段 JSON 由 <code>pw setup</code> 直接打印（<code>--json</code> 时在 <code>ideConfig</code> 字段里），不需要手抄路径。</p>
   <div class="warn"><b><code>-Dpw.mcp.approved.origins</code> 或环境变量 <code>PW_MCP_APPROVED_ORIGINS</code> 必填</b>，取值要覆盖骨架里的 <code>origin</code>（示例为 <code>codegen</code>）；未配置时 <code>check</code> 直接 fail-closed 返回 <code>-32602</code>。白名单是校验基准，<b>只能由服务端注入</b>，client 传 <code>origins</code> 会被拒绝。</div>
 
   <h3>15.4 启动方式 B：手工 smoke（不装 IDE 也能验）</h3>
   <pre><code>cd D:\IdeaProject\pw_automation_framework
-$cp = "D:\IdeaProject\pw_automation_framework\pw-agent-analysis\target\classes;" + (Get-Content ".\pw-agent-analysis\target\cp.txt" -Raw -Encoding UTF8).Trim()
+$cp = "pw-cli\target\classes;pw-cli\target\lib\*"
 $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | java -cp $cp "-Dpw.mcp.approved.origins=codegen" com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer</code></pre>
   <p>应回一帧含 <code>protocolVersion</code> / <code>capabilities.tools</code> / <code>serverInfo</code> 的 JSON。把最后一行换成 <code>tools/list</code> 请求即可看到两个 tool 的 schema。</p>
@@ -1416,31 +1446,32 @@ $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 
   <h3>15.8 安全边界与常见坑</h3>
   <div class="warn"><b>安全边界</b>：① 框架仍零 LLM / 零凭据 / 零出网，生产装配面不注册 <code>LlmGateway</code>（<code>LlmGateways.resolveOrNull()</code> 为 null）；② <code>impact</code> 不进协议面；③ <code>inputSchema</code> 不接受 <code>origins</code> / <code>sources</code> / <code>out</code> / <code>features</code> / <code>keepValues</code>，额外字段服务端二次拒绝；④ 提示词里的值默认占位化；⑤ 桥只调 <code>SkeletonCli.run</code>，不调含 <code>System.exit</code> 的 <code>main</code>，临时骨架文件即用即删。</div>
-  <div class="tip"><b>排查顺序</b>：先确认 stdout 没有被 Maven/脚本日志污染 → 再确认 <code>-Dpw.mcp.approved.origins</code> 与骨架 <code>origin</code> 一致 → 再确认 <code>target/classes</code> 与 <code>cp.txt</code> 存在且是最新构建 → 最后看 <code>-32602</code> 的诊断。若本地仓库的 <code>pw-core-1.0.1.jar</code> 陈旧，可把 <code>pw-core\target\classes</code> 放在 <code>-cp</code> 最前面。</div>
+  <div class="tip"><b>排查顺序</b>：先确认 stdout 没有被 Maven/脚本日志污染 → 再确认 <code>-Dpw.mcp.approved.origins</code> 与骨架 <code>origin</code> 一致 → 再确认 <code>pw-cli\target\lib</code> 存在且是最新构建（<code>pw.cmd doctor</code> 会直接报这一项）→ 最后看 <code>-32602</code> 的诊断。</div>
   <div class="note"><b>想在 Java 里内嵌？</b>可测入口是 <code>McpStdioServer.run(InputStream, PrintStream, PrintStream)</code>（不触碰全局 <code>System.out</code>），协议编解码在 <code>McpProtocol.handle(...)</code>；正常路径仍建议由 IDE MCP client 启动独立进程。</div>
 
   <h3>15.9 需求文本 → 草稿脚本（本地 CLI）</h3>
-  <p>MCP 桥只做纯文本分析，<b>不写文件、不启动浏览器</b>。要落盘 Feature / Glue / Steps 时，由人或编排层显式执行 <code>pw-codegen</code> 的 CLI（classpath 生成方式同 15.2，模块换成 <code>pw-codegen</code>，并先执行 <code>mvn -o -pl pw-codegen -am compile</code>）。<b>务必把各模块 <code>target\classes</code> 放在 <code>$CP</code> 之前</b>：<code>cp.txt</code> 指向本地仓库 jar，若未重新 <code>install</code>，旧 jar 会覆盖刚编译的需求解析类并报 <code>NoClassDefFoundError</code>。</p>
-  <pre><code>$CP = Get-Content -Raw .\pw-codegen\target\cp.txt
-$ROOT = (Get-Location).Path
-$CLASSES = @("pw-codegen", "pw-agent-analysis", "pw-core", "pw-web-ui") |
-  ForEach-Object { Join-Path $ROOT "$_\target\classes" }
-java -cp "$(($CLASSES -join ';'));$CP" `
+  <p>MCP 桥只做纯文本分析，<b>不写文件、不启动浏览器</b>。要落盘 Feature / Glue / Steps，用 <code>pw gen</code>（中文需求请用 <code>--text-file</code>，避免控制台代码页破坏文本）：</p>
+  <pre><code>pw.cmd gen --text-file requirement.txt --package com.example.generated.agent
+# 产物：target/pw-run/&lt;runId&gt;/gen/features/*.feature、gen/glue/*.java、gen/gen.json</code></pre>
+  <p><code>gen.json</code> 记录需求摘要（<code>requirementSha256</code>）、写入的文件与校验结论，回答「这份脚本是从哪段需求生成的」；<code>--json</code> 时同一份内容打到 stdout。</p>
+  <details><summary>直接调用 pw-codegen 的 CLI（脚本 / 排障）</summary>
+    <div class="body">
+      <p>编排层只是装配，底层入口仍然可用；classpath 用 <code>pw-cli\target\lib</code> 即可，不必再手拼各模块 <code>target\classes</code>。</p>
+      <pre><code>java -cp "pw-cli\target\classes;pw-cli\target\lib\*" `
   com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.RequirementToScriptCli `
   --text (Get-Content -Raw .\requirement.txt) `
   --feature-dir "target\generated\features" `
   --glue-dir "target\generated\glue" `
   --package "com.example.generated.agent"</code></pre>
-  <p><code>requirement.txt</code> 即 15.5 的多行需求文本。stdout 只有一行结构化 JSON：<code>exitCode</code>、<code>planJson</code>、<code>files</code> 与 <code>verification</code>（<code>status</code> 为 <code>PASS</code> / <code>FAIL</code> / <code>COMPILE_SKIPPED</code>，另有 <code>issues</code> 与 <code>compilerOutput</code>）。退出码 <code>0</code> 成功、<code>1</code> 参数错误、<code>2</code> 文件冲突或验证失败。</p>
+    </div>
+  </details>
+  <p><code>requirement.txt</code> 即 15.5 的多行需求文本。底层 CLI 的 stdout 只有一行结构化 JSON：<code>exitCode</code>、<code>planJson</code>、<code>files</code> 与 <code>verification</code>（<code>status</code> 为 <code>PASS</code> / <code>FAIL</code> / <code>COMPILE_SKIPPED</code>，另有 <code>issues</code> 与 <code>compilerOutput</code>）。它自己的退出码是 <code>0</code> 成功、<code>1</code> 参数错误、<code>2</code> 文件冲突或验证失败；<code>pw gen</code> 会把这些映射成统一的 <code>0/2/3</code>（见第 16 节）。</p>
   <p>验证包含 Plan 回读指纹、Glue / Steps 方法一致性、文件名与 public class 对齐，以及 JDK 可用时的 <code>javac</code> 编译；<b>不执行业务逻辑、不接真实浏览器</b>。</p>
   <div class="warn"><b>边界</b>：元素角色按保守假设生成（菜单=<code>menuitem</code>、字段=<code>textbox</code>）；同名元素、iframe、shadow DOM、模态框、登录态仍需人工评审或在真实浏览器中修正，Runner、业务 Steps 与断言由目标工程补齐。产物是待评审草稿，不是可直接上线的回归用例。</div>
 
   <h3>15.10 浏览器工具（需装配宿主）</h3>
-  <p>浏览器类工具默认不加载。要让助手真正打开页面、拿 ARIA 快照、语义定位并执行受控动作，启动时显式指定实现类，并把 <code>pw-web-ui</code> 放进 classpath：</p>
-  <pre><code>java "-Dpw.mcp.approved.origins=codegen" ^
-  "-Dpw.mcp.browser=com.hsbc.cmb.hk.dbb.automation.framework.web.agent.PlaywrightBrowserToolHost" ^
-  -cp "%ROOT%\pw-agent-analysis\target\classes;%ROOT%\pw-web-ui\target\classes;%CP%" ^
-  com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer</code></pre>
+  <p>浏览器类工具默认不加载。要让助手真正打开页面、拿 ARIA 快照、语义定位并执行受控动作，生成脚本时显式指定实现类（<code>pw-web-ui</code> 已包含在 <code>pw-cli\target\lib</code> 里，不必再手拼 classpath）：</p>
+  <pre><code>pw.cmd setup --origin codegen --browser-host com.hsbc.cmb.hk.dbb.automation.framework.web.agent.PlaywrightBrowserToolHost</code></pre>
   <p>推荐流程：<code>open_page</code> → <code>snapshot</code>（拿稳定 <code>ref</code>）→ <code>locate_element</code>（确认 role/name 与歧义）→ <code>perform_action</code> → 再次 <code>snapshot</code> 验证 → <code>close_page</code>。需要一次性执行整份计划时用 <code>run_plan</code>。</p>
   <p><code>snapshot</code> 只收录无障碍树元素（<code>role</code>、可访问名、可见/启用态），纯文本节点不进快照；要验证「提交成功」这类提示，页面需用 <code>role="status"</code> / <code>aria-label</code> 等等价语义暴露状态，否则助手看不到该变化。同名同 role 的元素（如页面与 overlay 上各有一个 <code>Continue</code> 按钮）<b>全部保留</b>：重复组每个元素都带显式 <code>nth</code>（含 <code>nth=0</code>）以便单独命中，并用 <code>context</code> 给出祖先链（如 <code>dialog "Confirm"</code>）区分所属容器；<code>duplicated</code> / <code>duplicateGroups</code> 只作提示，不裁元素。无名称元素按 role + nth 列出。纯文本节点（aria 的 <code>- text:</code> 行）不进元素树，但通过 <code>textSummary</code> 单独下发：按 UTF-8 字节累加、上限 2048 字节，超限置 <code>textSummaryTruncated=true</code> 并给出 <code>textSummaryBytes</code>；摘要不参与快照结构指纹。元素是 CSS 可见但被遮罩 / overlay 拦住指针事件时带 <code>occluded=true</code>（观测层以 <code>elementFromPoint</code> 判定）；无法判定时不输出该字段，绝不把「未知」误报为「未遮挡」。<b>occluded 元素仍可被定位，但不能被点击</b>：所有动作都走 Playwright 可操作性校验，没有 force / dispatch 旁路，应选带 <code>dialog</code> 上下文的那个元素操作。</p>
   <p><code>run_plan</code> 的响应在 <code>allPassed</code> 之外给出失败明细：<code>failedSteps</code>（失败步的索引 / 动作 / 目标定位符 / 断言计数 / 后态指纹）与 <code>failures</code>（断言级 <code>message</code> / <code>expected</code> / <code>actual</code>，带所属步索引）。<code>failureCount</code> / <code>failedStepCount</code> 始终是全量精确计数；两个明细列表各最多 50 条，超出时 <code>detailsTruncated=true</code>。写入型参数（如 FILL 的 <code>value</code>）不回显，避免口令 / 账号进入响应。</p>
@@ -1474,12 +1505,8 @@ java -cp "$(($CLASSES -join ';'));$CP" `
 
   <h3>15.12 页面 WebMCP 工具（默认关闭，固定两个工具）</h3>
   <p>WebMCP 是浏览器实验特性：页面脚本通过 <code>document.modelContext</code>（旧版 <code>navigator.modelContext</code>）注册工具，驱动可列举并调用。它的名称、描述、<code>inputSchema</code> 与执行结果<b>全部由页面控制</b>，属于不可信输入，因此本桥默认关闭，且<b>不会</b>把页面工具注册进 <code>tools/list</code>——只暴露两个固定身份 <code>list_webmcp_tools</code> / <code>call_webmcp_tool</code>。</p>
-  <pre><code>java "-Dpw.mcp.approved.origins=codegen" ^
-  "-Dpw.mcp.browser=com.hsbc.cmb.hk.dbb.automation.framework.web.agent.PlaywrightBrowserToolHost" ^
-  "-Dpw.agent.webmcp.enabled=true" ^
-  -cp "%ROOT%\pw-agent-analysis\target\classes;%ROOT%\pw-web-ui\target\classes;%CP%" ^
-  com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer</code></pre>
-  <p>开启开关只认 <code>-Dpw.agent.webmcp.enabled=true</code> 或环境变量 <code>PW_AGENT_WEBMCP_ENABLED=true</code>（其它取值一律视为关闭），由服务端启动时决定，MCP client 无法自行开启。开启后靶场会在 Chromium 启动参数上追加 <code>--enable-features=WebMCP</code>（已存在 <code>--enable-features</code> 时合并进同一 flag）；未开启时不会给浏览器增加任何能力面。</p>
+  <pre><code>pw.cmd setup --origin codegen --webmcp --browser-host com.hsbc.cmb.hk.dbb.automation.framework.web.agent.PlaywrightBrowserToolHost</code></pre>
+  <p>开启开关只认 <code>-Dpw.agent.webmcp.enabled=true</code> 或环境变量 <code>PW_AGENT_WEBMCP_ENABLED=true</code>（其它取值一律视为关闭），由服务端启动时决定，MCP client 无法自行开启；<code>pw setup --webmcp</code> 写进 <code>mcp-server.cmd</code> 的就是这个 <code>-D</code>。开启后靶场会在 Chromium 启动参数上追加 <code>--enable-features=WebMCP</code>（已存在 <code>--enable-features</code> 时合并进同一 flag）；未开启时不会给浏览器增加任何能力面。</p>
   <p>列举遍历主 frame 与全部子 frame：主 frame 记为 <code>main</code>，子 frame 记为 <code>frame-0</code> / <code>frame-1</code>…（序号取自 <code>page.frames()</code> 的位置，页面重载或 frame 增删后会变，<b>不是稳定 ID</b>）。每个工具带 <code>frame</code> 与 <code>frameUrl</code>，结果顶层给出 <code>frames</code>（本次扫描到的 frame）、<code>framesScanned</code> / <code>framesFailed</code>：某个子 frame 读失败只计入 <code>framesFailed</code>，不影响主 frame 的结果；只有主 frame 不可读才把整体判为 <code>supported=false</code>。</p>
   <p>推荐流程：<code>open_page</code> → <code>list_webmcp_tools</code> → <code>call_webmcp_tool</code>。列举结果形如：</p>
   <pre><code>{"supported":true,"count":1,"truncated":false,"trusted":false,"source":"page",
@@ -1494,13 +1521,19 @@ java -cp "$(($CLASSES -join ';'));$CP" `
   <div class="tip"><b>已知边界</b>：WebMCP 是实验特性，各浏览器版本 API 有漂移（Chrome 150 起推荐 <code>document.modelContext</code>，<code>unregisterTool</code> 已移除）。子 frame 是否透出 <code>document.modelContext</code> 取决于浏览器实现：读不到的子 frame 只计入 <code>framesFailed</code>，不会被当成「该 frame 没有工具」。真实浏览器 E2E 在浏览器不支持时显式 skip 并输出原因，不会静默通过；页面自述的 <code>annotations</code> 是否透出同样取决于浏览器实现。</div>
 
   <h3>15.13 审计汇总（离线只读 CLI，§15.11 的消费侧）</h3>
-  <p>桥写出的审计是<b>追加式 JSONL</b>（<code>-Dpw.mcp.governance.auditFile</code>）；本 CLI 把它压成一份可评审的结论：本次会话放行了多少次、拒绝了什么、签发的审批有几个真正用上、哪几类失败反复出现。<b>只读文件</b>，不打开浏览器、不联网、不进 <code>tools/list</code>——把审计汇总做成 MCP 工具等于让模型读并据此改写自己的审计面。</p>
-  <pre><code>cd D:\IdeaProject\pw_automation_framework
-set /p CP=&lt;"pw-agent-analysis\target\cp.txt"
-java -cp "pw-agent-analysis\target\classes;pw-core\target\classes;%CP%" ^
+  <p>桥写出的审计是<b>追加式 JSONL</b>（<code>-Dpw.mcp.governance.auditFile</code>）；汇总把流水压成一份可评审的结论：本次会话放行了多少次、拒绝了什么、签发的审批有几个真正用上、哪几类失败反复出现。<b>只读文件</b>，不打开浏览器、不联网、不进 <code>tools/list</code>——把审计汇总做成 MCP 工具等于让模型读并据此改写自己的审计面。</p>
+  <pre><code>pw.cmd audit                                 # 缺省取治理配置里的审计文件，否则 logs/mcp-audit.jsonl
+pw.cmd audit --file logs\mcp-audit.jsonl --json --top 20
+pw.cmd audit --run-dir target\pw-run\&lt;runId&gt;   # 另存 &lt;runId&gt;/audit/summary.json</code></pre>
+  <p><code>--json</code> 输出机器可读契约（供 CI / 报表），<code>--top N</code> 控制失败原因保留条数（默认 10，上限 100）。底层入口仍可直接调用：</p>
+  <details><summary>直接调用 AuditReportCli</summary>
+    <div class="body">
+      <pre><code>java -cp "pw-cli\target\classes;pw-cli\target\lib\*" ^
   com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditReportCli ^
   --file logs\mcp-audit.jsonl</code></pre>
-  <p>classpath 的生成方式与 §15.2 一致（<code>dependency:build-classpath</code>）；改过源码先 <code>mvn -o -q -pl pw-agent-analysis -am compile</code>。<code>--json</code> 输出机器可读契约（供 CI / 报表），<code>--top N</code> 控制失败原因保留条数（默认 10，上限 100）。</p>
+      <p>退出码与 <code>pw audit</code> 相同（见下表），编排层不做重映射。</p>
+    </div>
+  </details>
   <table>
     <thead><tr><th style="width:14%">退出码</th><th>含义</th></tr></thead>
     <tbody>
@@ -1513,6 +1546,99 @@ java -cp "pw-agent-analysis\target\classes;pw-core\target\classes;%CP%" ^
   <p><b>口径（读侧唯一解释）</b>：只有 <code>decision=ALLOW</code> 才算「执行」，<code>ASK</code> / <code>DENY</code> 从未进入工具执行，它们的 <code>succeeded=false</code> <b>不是</b>执行失败；因此 <code>succeeded + failed = executed</code>，而 <code>notExecuted</code> 单独统计。审批看两个数：<code>approvalRequested</code>（签发的审批数）与 <code>approvalUsed</code>（放行事件里带 <code>approvalId</code> 的条数，即真正被消费的审批）；两者之差就是「签了没用」。失败/拒绝原因<b>不含</b> <code>ASK</code> 的固定提示语——待审批不是失败，混进来会把真正的失败挤出 TOP N。畸形行不猜归类（未知 <code>decision</code> 取值既不算 ALLOW 也不算 DENY），只计数。</p>
   <div class="warn"><b>读不出 ≠ 没有风险</b>：审计文件为空、被截断、被拼接都会让计数偏低。CLI 对「空文件」在 stderr 明确提示，对「畸形行」以退出码 3 让 CI 停下来；<b>不要</b>把退出码 0 之外的结果当成「没有问题」。</div>
   <div class="note"><b>与 §15.11 的对应</b>：审计只在 <code>tools/call</code> 经过治理后写入，一次调用一条事件；<code>ASK</code> 与随后带审批 ID 的重发是两条独立事件（前者签发、后者消费），这正是 <code>approvalRequested</code> 与 <code>approvalUsed</code> 能分别统计的原因。</div>
+</section>
+
+<!-- ============ 16 pw 单入口 ============ -->
+<section id="pw-cli">
+  <h2><span class="n">16</span>pw 单入口命令（编排层）</h2>
+  <p class="lead">能力早就有，但散在多个 <code>main</code>、多个模块、四套退出码里：用之前得先知道「这件事属于哪个模块」，再手拼 classpath，最后自己判断「这次到底算不算过」。<code>pw</code> 只做三件事——<b>统一入口与退出码</b>、<b>预检与产物台账</b>、<b>装配既有能力</b>。它不重写任何能力：<code>gen</code> 下面是 pw-codegen，<code>audit</code> 下面是 <code>AuditReportCli</code>。</p>
+
+  <h3>16.1 入口与前置</h3>
+  <pre><code>install.cmd          # 构建全部模块并生成 pw-cli/target/lib
+pw.cmd help          # 命令总览
+pw.cmd version       # 版本（来自 pom，构建期过滤进 pw-cli.properties）</code></pre>
+  <p><code>pw.cmd</code> 用 <code>pw-cli\target\classes;pw-cli\target\lib\*</code> 启动，因此<b>不需要</b> <code>dependency:build-classpath</code>，也不会踩「<code>target/classes</code> 必须排在 <code>cp.txt</code> 之前，否则旧 jar 覆盖新代码」这个坑。非 Windows 环境等价于：</p>
+  <pre><code>java -cp "pw-cli/target/classes:pw-cli/target/lib/*" com.hsbc.cmb.hk.dbb.automation.framework.cli.PwCli &lt;command&gt;</code></pre>
+
+  <h3>16.2 退出码（对外契约，改它就是破坏性变更）</h3>
+  <table>
+    <thead><tr><th style="width:12%">码</th><th style="width:34%">含义</th><th>典型来源</th></tr></thead>
+    <tbody>
+      <tr><td><code>0</code></td><td>通过</td><td>预检无阻塞项；脚本生成且校验通过；用例全绿；审计无畸形行</td></tr>
+      <tr><td><code>1</code></td><td>用法错误</td><td>未知命令 / 未知选项 / 必填取值缺失 / 参数形态非法（如 <code>--origin "a&amp;b"</code>）</td></tr>
+      <tr><td><code>2</code></td><td>输入不可读或目标冲突</td><td>需求文件读不到；产物目录建不了；<code>mcp-server.cmd</code> 已存在且内容不同（需 <code>--force</code>）</td></tr>
+      <tr><td><code>3</code></td><td>校验或执行失败</td><td>生成脚本校验失败；<code>mvn test</code> 非 0；审计含畸形行；审计目录不可写</td></tr>
+      <tr><td><code>4</code></td><td>环境不就绪</td><td><code>doctor</code> 有阻塞项；找不到 <code>mvn</code>（可用 <code>--mvn</code> 指定）</td></tr>
+    </tbody>
+  </table>
+  <div class="note"><b>参数严格</b>：每个子命令都声明自己认识的选项，拼错即报错（退出码 1）。把 <code>--tags</code> 写成 <code>--tag</code> 却静默按「全量」跑完，比直接报错危险得多。</div>
+
+  <h3>16.3 子命令</h3>
+  <table>
+    <thead><tr><th style="width:22%">命令</th><th>做什么</th></tr></thead>
+    <tbody>
+      <tr><td><code>pw doctor [--json]</code></td><td>预检 JDK、<code>pw-cli/target/lib</code>、浏览器渠道、MCP 白名单、宿主类、治理与审计路径、WebMCP、IDE 桥脚本。<b>阻塞</b>（缺依赖 / JDK&lt;21 / 显式配置不可用）→ 4；<b>提醒</b>（未配白名单、未配审计、无桥脚本）→ 不阻塞。不建目录、不启动浏览器、不实例化宿主类。</td></tr>
+      <tr><td><code>pw setup [--origin a,b] [--audit-file p] [--browser-host cls] [--webmcp] [--force] [--json]</code></td><td>生成根目录 <code>mcp-server.cmd</code> 并打印 IDE <code>mcpServers</code> 片段。<b>不改写任何 IDE 配置文件</b>（路径不在本仓库可控范围）。</td></tr>
+      <tr><td><code>pw gen (--text T | --text-file p) [--package pkg] [--run-dir d] [--json]</code></td><td>需求 → Feature / Glue / Steps，产物落 <code>target/pw-run/&lt;runId&gt;/gen</code>，写 <code>gen.json</code>（含需求 <code>sha256</code>）。</td></tr>
+      <tr><td><code>pw run [--module d] [--tags expr] [--offline] [--mvn p] [--dry-run] [--run-dir d] [--json]</code></td><td>在用例工程上执行 <code>mvn test</code>；日志写 <code>run/mvn.log</code>，surefire 汇总写 <code>run/summary.json</code>。缺省工程是 <code>test-automation/</code>，没有则用仓库根。</td></tr>
+      <tr><td><code>pw audit [--file p] [--top n] [--json] [--run-dir d]</code></td><td>审计 JSONL 汇总；缺省文件取治理配置，再缺省 <code>logs/mcp-audit.jsonl</code>。</td></tr>
+      <tr><td><code>pw flow (--text T | --text-file p) [--package] [--module] [--tags] [--offline] [--mvn] [--audit-file] [--skip-run] [--skip-audit] [--run-dir] [--json]</code></td><td>串联 <code>gen → run → audit</code>，任一步失败即停，写 <code>run.json</code> 台账。</td></tr>
+    </tbody>
+  </table>
+
+  <h3>16.4 产物台账：<code>target/pw-run/&lt;runId&gt;/</code></h3>
+  <p>同一个需求会跑很多次，<b>每次一套目录</b>才能回答「这次失败用的是哪份脚本、哪份日志、哪份审计」。<code>runId</code> 是「时间 + 4 位随机后缀」（可排序、并发不撞）；<code>--run-dir</code> 可复用同一轮目录。</p>
+  <pre><code>target/pw-run/20261204-101500-a1b2/
+├─ gen/features/*.feature    生成的用例
+├─ gen/glue/*.java           生成的 Glue / Steps
+├─ gen/gen.json              生成台账（需求摘要、文件、校验结论）
+├─ run/mvn.log               Maven 原始输出
+├─ run/summary.json          surefire 汇总（tests / failures / errors / skipped）
+├─ audit/summary.json        审计汇总（仅 --run-dir 或 flow 时写）
+└─ run.json                  整轮编排台账（pw flow 写）</code></pre>
+  <p><code>run.json</code> 里每一步只有三种状态，<b>不允许含糊</b>：</p>
+  <pre><code>{
+  "runId" : "20261204-101500-a1b2",
+  "complete" : true,
+  "exitCode" : 0,
+  "steps" : [
+    { "name" : "gen",   "status" : "ok",      "exitCode" : 0, "detail" : "见 .../gen/gen.json" },
+    { "name" : "run",   "status" : "skipped", "exitCode" : 0, "detail" : "显式 --skip-run" },
+    { "name" : "audit", "status" : "skipped", "exitCode" : 0, "detail" : "审计文件不存在：...logs/mcp-audit.jsonl" }
+  ],
+  "artifacts" : { "gen" : "...", "run" : "...", "audit" : "..." }
+}</code></pre>
+  <table>
+    <thead><tr><th style="width:14%">状态</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>ok</code></td><td>跑了且通过（退出码 0）。</td></tr>
+      <tr><td><code>failed</code></td><td>跑了但失败，<code>exitCode</code> 即失败原因（3 / 4 …）。</td></tr>
+      <tr><td><code>skipped</code></td><td>没跑，<code>detail</code> 写明原因。<b>不写成 ok</b>：跳过伪装成通过是编排层最容易制造的假绿。</td></tr>
+    </tbody>
+  </table>
+
+  <h3>16.5 典型用法</h3>
+  <pre><code># CI：一次跑完，只看退出码
+pw.cmd flow --text-file ci\requirements\user-list.txt --module test-automation --tags @smoke --json
+
+# 排查：先只生成看产物，再单独跑用例
+pw.cmd gen --text-file requirement.txt
+pw.cmd run --dry-run --module test-automation            # 只打印将执行的 mvn 命令
+pw.cmd run --module test-automation --tags @smoke
+
+# 桥相关：预检 → 生成脚本 → 确认不再提醒
+pw.cmd doctor
+pw.cmd setup --origin codegen --audit-file logs\mcp-audit.jsonl
+pw.cmd doctor --json</code></pre>
+  <div class="warn"><b><code>--json</code> 与编码</b>：<code>pw.cmd</code> 保持 ASCII-only 以避免批处理代码页问题，但中文输出仍受控制台代码页影响（实测 Windows 下为 GBK）。<b>CI / IDE 读取请用 <code>--json</code></b>，或把输出重定向到文件后按 UTF-8 读取。</div>
+
+  <h3>16.6 非目标（刻意不做）</h3>
+  <ul>
+    <li><b>不做隐式重试</b>：失败的用例自动再跑一遍会让治理审计里的 <code>succeeded/failed</code> 失真，也让「偶发」被掩盖。要重试请在 CI 里显式配置。</li>
+    <li><b>不做用例间依赖编排</b>：用例之间互相依赖时，失败定位成本远高于省下的几秒；需要就写进同一个 Scenario。</li>
+    <li><b>不做并行分片</b>：并行交给 CI 的矩阵 / 分片能力，编排层只负责「一次运行一次台账」。</li>
+    <li><b>不改写第三方配置</b>：<code>pw setup</code> 只产出脚本与片段，IDE 的 MCP 配置路径不在本仓库可控范围。</li>
+  </ul>
 </section>
 
 <footer>

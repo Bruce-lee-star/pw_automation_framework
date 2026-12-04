@@ -5,7 +5,7 @@ type: standard
 status: active
 owner: team-automation
 created: 2026-10-22
-updated: 2026-10-22
+updated: 2026-12-04
 applies_to: repo
 tags: [changelog]
 supersedes: []
@@ -30,6 +30,10 @@ superseded_by: null
 - 5 个框架模块补齐 README：`pw-core`、`pw-web-ui`、`pw-api-core`、`pw-route`、`pw-codegen-v3`；`pw-reports` README 补齐元数据头与「边界与非目标」章节。
 - MCP 桥新增页面 WebMCP 接入：固定工具 `list_webmcp_tools` / `call_webmcp_tool`（页面工具不注册进 `tools/list`，调用只认最近一次列举结果，走同一治理边界）；默认关闭，需显式 `-Dpw.agent.webmcp.enabled=true` 才给浏览器追加 `--enable-features=WebMCP`。
 - 新增审计汇总离线 CLI `AuditReportCli`（`--file` / `--json` / `--top`）：读取治理 JSONL，汇总决策、风险、来源、工具计数与失败原因 TOP N、审批签发与消费数；退出码 `0` 正常 / `1` 用法错误 / `2` 输入不可读 / `3` 存在畸形行。
+- 新增编排层模块 `pw-cli` 与单入口 `pw.cmd`（`pw <command>`）：统一退出码 `0` 通过 / `1` 用法 / `2` 输入不可读或目标冲突 / `3` 校验或执行失败 / `4` 环境不就绪；只做装配，不重写既有能力，零新增第三方运行时依赖。
+- 新增 `pw doctor`：预检 JDK、`pw-cli/target/lib`、浏览器渠道、MCP 白名单、宿主类、治理与审计路径、WebMCP、IDE 桥脚本；阻塞项（缺依赖 / 显式配置不可用）退出 4，提醒项不阻塞；不建目录、不启动浏览器。
+- 新增 `pw setup`：生成根目录 `mcp-server.cmd` 并打印 IDE `mcpServers` 片段（不改写任何 IDE 配置）；写入脚本的值走白名单校验而非转义，目标已存在且内容不同需 `--force`。
+- 新增 `pw gen` / `pw run` / `pw audit` / `pw flow`：需求生成、Maven 执行、审计汇总与三段串联；产物按 `target/pw-run/<runId>/` 分目录留存，`run.json` 台账区分 `ok` / `failed` / `skipped` 并写明原因。
 
 ### 变更
 
