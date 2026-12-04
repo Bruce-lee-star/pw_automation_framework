@@ -431,19 +431,7 @@ public class BrowserMcpE2ETest {
     }
 
     private static void assumeBrowserAvailable(BrowserType.LaunchOptions options) {
-        Playwright playwright = null;
-        try {
-            // 统一入口：裸 Playwright.create() 会同步跑 cli.js install，无外网时卡满 10 分钟才失败
-            playwright = PlaywrightInitializer.createPlaywrightWithoutBrowserInstall();
-            Browser browser = playwright.chromium().launch(options);
-            browser.close();
-        } catch (RuntimeException e) {
-            Assume.assumeNoException("本地 Chrome/Edge 不可用，跳过真实浏览器 E2E", e);
-        } finally {
-            if (playwright != null) {
-                playwright.close();
-            }
-        }
+        E2EBrowserRequirement.requireOrSkip(options);
     }
 
     /** E2E 显式注入允许写动作的治理器；生产默认仍为 ASK。 */

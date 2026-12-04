@@ -108,7 +108,10 @@ public class ShutdownCoordinatorTimeoutTest {
 
     private static void awaitQuietly(CountDownLatch latch) {
         try {
-            latch.await(30, TimeUnit.SECONDS);
+            //  必须响应中断：被测实现用 Thread.interrupt 放弃超时任务。
+            //  此前 latch.await(30, SECONDS) 吞掉中断，任务线程继续睡满 30s——
+            //  机器慢时 runAll 的等待被拖过 3s 上限，把「机器慢」报成语义错（实测两次门禁）。
+            latch.await();
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
         }
