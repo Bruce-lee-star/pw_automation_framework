@@ -4,10 +4,20 @@
 # Keep this file ASCII-only and LF-only: a CR would break the shebang line.
 set -u
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# Git Bash / Cygwin report POSIX paths (/d/repo) that a Windows JVM cannot open,
+# so the classpath is translated for the JVM only. The caller's working directory
+# is deliberately left alone: subcommands resolve their target from it.
+# A Windows JVM also splits the classpath on ';' only, never on ':'.
+CP_ROOT=$ROOT
+CP_SEP=:
+if command -v cygpath >/dev/null 2>&1; then
+    CP_ROOT=$(cygpath -m "$ROOT")
+    CP_SEP=';'
+fi
 LIB="$ROOT/pw-cli/target/lib"
 if [ ! -d "$LIB" ]; then
     echo "[pw] pw-cli is not built yet: $LIB is missing." 1>&2
     echo "     Run install.cmd, or: mvn -o -B -pl pw-cli -am -DskipTests package" 1>&2
     exit 4
 fi
-exec java -cp "$ROOT/pw-cli/target/classes:$LIB/*" com.hsbc.cmb.hk.dbb.automation.framework.cli.PwCli "$@"
+exec java -cp "$CP_ROOT/pw-cli/target/classes${CP_SEP}$CP_ROOT/pw-cli/target/lib/*" com.hsbc.cmb.hk.dbb.automation.framework.cli.PwCli "$@"
