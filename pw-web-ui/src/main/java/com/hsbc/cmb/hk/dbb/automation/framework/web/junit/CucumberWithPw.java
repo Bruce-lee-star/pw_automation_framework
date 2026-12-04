@@ -8,6 +8,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.report.cucumber.PwReportPlugin;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.step.PwReportObjectFactory;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.event.FrameworkCucumberEventListener;
 import io.cucumber.junit.Cucumber;
+import io.cucumber.junit.CucumberOptions;
 import org.junit.runner.Description;
 import org.junit.runner.Result;
 import org.junit.runner.Runner;
@@ -28,6 +29,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 /**
  * 框架自带的 Cucumber JUnit4 Runner——业务把 {@code @RunWith(Cucumber.class)} 换成
@@ -85,10 +88,13 @@ public final class CucumberWithPw extends Runner implements Filterable {
     /** 框架默认 ObjectFactory（{@code @Step} 拦截 / 步骤树采集）。 */
     public static final String FRAMEWORK_OBJECT_FACTORY = PwReportObjectFactory.class.getName();
 
+    /** Cucumber 7 的 features 系统属性；{@code cucumber.options} 在 7.x 已被移除，写它不会生效。 */
+    public static final String FEATURES_PROPERTY = "cucumber.features";
+
     private final Cucumber delegate;
 
     public CucumberWithPw(Class<?> testClass) throws InitializationError {
-        ensureFrameworkDefaults();
+        ensureFrameworkDefaults(testClass);
         this.delegate = new Cucumber(testClass);
     }
 
@@ -98,8 +104,16 @@ public final class CucumberWithPw extends Runner implements Filterable {
      * <p>必须在委托 runner 构造<b>之前</b>调用：{@code io.cucumber.junit.Cucumber} 在构造函数里
      * 就完成 RuntimeOptions 装配，之后再补就晚了。synchronized 是必要的——并行执行下多个
      * runner 类可能被同时实例化，而 System 属性是 JVM 全局共享状态。</p>
+     *
+     * <p><b>@apiNote</b> 不知道 Runner 类时用这个入口（只补插件与 ObjectFactory，不碰 features）。
+     * 真实 Runner 请走 {@link #ensureFrameworkDefaults(Class)}：features 的注入要尊重
+     * {@code @CucumberOptions(features = …)}。</p>
      */
     public static synchronized void ensureFrameworkDefaults() {
+        ensureFrameworkDefaults(null);
+    }
+
+    static synchronized void ensureFrameworkDefaults(Class<?> testClass) {
         Set<String> plugins = new LinkedHashSet<>(split(ConfigReader.getProperty(PLUGIN_PROPERTY)));
         if (plugins.addAll(FRAMEWORK_PLUGINS)) {
             System.setProperty(PLUGIN_PROPERTY, String.join(",", plugins));
@@ -108,19 +122,44 @@ public final class CucumberWithPw extends Runner implements Filterable {
         if (factory == null || factory.isBlank()) {
             System.setProperty(OBJECT_FACTORY_PROPERTY, FRAMEWORK_OBJECT_FACTORY);
         }
-        //  features 根目录：framework.features.root 决定 Cucumber 去哪里找 .feature 文件。
-        //  通过 cucumber.options 注入 --features，业务无需在 @CucumberOptions 里硬编码路径；
-        //  仅当业务未显式用 cucumber.options 指定 --features 时才注入，尊重其显式配置。
-        String featuresRoot = ConfigReader.resolve(ConfigRegistry.WEB_FRAMEWORK_FEATURES_ROOT.key(), null);
-        if (featuresRoot != null && !featuresRoot.isBlank()) {
-            String cucumberOpts = ConfigReader.getProperty("cucumber.options");
-            if (cucumberOpts == null || !cucumberOpts.contains("--features")) {
-                String injected = ((cucumberOpts == null || cucumberOpts.isBlank()) ? "" : cucumberOpts + " ")
-                        + "--features " + featuresRoot.trim();
-                System.setProperty("cucumber.options", injected);
-                LOGGER.debug("framework.features.root -> cucumber.options --features {}", featuresRoot.trim());
+        injectFeaturesRoot(testClass);
+    }
+
+    /**
+     * features 根目录：{@code framework.features.root} 决定 Cucumber 去哪里找 {@code .feature} 文件。
+     *
+     * <p><b>为什么是 {@code cucumber.features} 而不是 {@code cucumber.options}</b>：后者在 Cucumber 7
+     * 已被移除，写进去是彻底静默的——Runner 照常返回，只报「0 个用例」，构建还是绿的
+     * （2026-12-04 在生成的用例工程上实测到）。</p>
+     *
+     * <p><b>三处让位</b>：① 命令行/系统属性已显式给过 {@code cucumber.features}；
+     * ② Runner 的 {@code @CucumberOptions} 已声明 {@code features}；③ 配置指向的目录不存在 ——
+     * 此时注入会让 Runner 初始化直接失败，而"路径没对上"应该由使用者自己看见。</p>
+     */
+    private static void injectFeaturesRoot(Class<?> testClass) {
+        //  默认值必须显式传：resolve(key, null) 只返回"配置层命中的值"，注册表里的默认值不会生效。
+        String featuresRoot = ConfigReader.resolve(ConfigRegistry.WEB_FRAMEWORK_FEATURES_ROOT.key(),
+                ConfigRegistry.WEB_FRAMEWORK_FEATURES_ROOT.defaultValue());
+        if (featuresRoot == null || featuresRoot.isBlank()) {
+            return;
+        }
+        String declared = System.getProperty(FEATURES_PROPERTY);
+        if (declared != null && !declared.isBlank()) {
+            return;
+        }
+        if (testClass != null) {
+            CucumberOptions options = testClass.getAnnotation(CucumberOptions.class);
+            if (options != null && options.features().length > 0) {
+                return;
             }
         }
+        Path root = Path.of(featuresRoot.trim());
+        if (!Files.isDirectory(root)) {
+            LOGGER.debug("framework.features.root 目录不存在，不注入 {}：{}", FEATURES_PROPERTY, root);
+            return;
+        }
+        System.setProperty(FEATURES_PROPERTY, featuresRoot.trim());
+        LOGGER.debug("framework.features.root -> {} {}", FEATURES_PROPERTY, featuresRoot.trim());
     }
 
     @Override
