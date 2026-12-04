@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -13,6 +14,11 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Snapshot;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.SnapshotVerificationResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepVerificationResult;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpCallResult;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpLimits;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpListing;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpTool;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpToolHints;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.scope.ParamScopePolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.navigation.SemanticElementException;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.navigation.SemanticElementResolver;
@@ -22,10 +28,12 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservatio
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.assertion.AssertionFailure;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -65,6 +73,15 @@ public final class BrowserToolAdapter {
     private BrowserCommandChannel channel;
     private PageObservationProvider observation;
     private String currentUrl;
+    /**
+     * 最近一次 {@code list_webmcp_tools} 的结果（工具名 → 页面自述元数据）。
+     * 调用只认这份名单：换页 / 关闭页面即清空，杜绝"列一次、此后随便调"。
+     */
+    private Map<String, WebMcpTool> webMcpListing = Map.of();
+    /** 是否已在当前页面列举过 WebMCP 工具（区分"没列过"与"列了但列表为空"）。 */
+    private boolean webMcpListed;
+    /** 通道报告 WebMCP 不可用时的原因；用于把"不支持"和"名字不在名单"区分开。 */
+    private String webMcpUnavailableReason;
 
     public BrowserToolAdapter(BrowserToolHost host) {
         this.host = host;
@@ -122,6 +139,8 @@ public final class BrowserToolAdapter {
                 case McpToolCatalog.PERFORM_ACTION -> performAction(args);
                 case McpToolCatalog.CLOSE_PAGE -> closePage();
                 case McpToolCatalog.RUN_PLAN -> runPlan(args);
+                case McpToolCatalog.LIST_WEBMCP_TOOLS -> listWebMcpTools();
+                case McpToolCatalog.CALL_WEBMCP_TOOL -> callWebMcpTool(args);
                 default -> Result.argument("unknown browser tool: " + name);
             };
         } catch (IllegalArgumentException e) {
@@ -139,6 +158,8 @@ public final class BrowserToolAdapter {
         channel = host.open(url);
         observation = host.observationProvider();
         currentUrl = url;
+        // 新页面 = 新的 WebMCP 名单：旧页面列出的工具不得在新页面继续可用
+        resetWebMcpListing();
         Snapshot snapshot = channel.snapshot();
         ObjectNode payload = MAPPER.createObjectNode();
         payload.put("opened", true);
@@ -379,8 +400,141 @@ public final class BrowserToolAdapter {
             channel = null;
             observation = null;
             currentUrl = null;
+            resetWebMcpListing();
         }
         return Result.ok("{\"closed\":true}");
+    }
+
+    /**
+     * 列出页面注册的 WebMCP 工具，并把结果固定为下一步调用的白名单。
+     *
+     * <p>通道报告不支持时返回 {@code isError=true} 的结构化失败（{@code supported=false} + 原因）：
+     * "浏览器没开 WebMCP"与"页面没有注册工具"必须能被区分，不能被压成同一个空列表。</p>
+     */
+    private Result listWebMcpTools() {
+        BrowserCommandChannel channel = requireChannel();
+        WebMcpListing listing = channel.webMcpTools(WebMcpLimits.DEFAULT_LIST_TIMEOUT_MS);
+        webMcpListed = true;
+        if (!listing.supported()) {
+            webMcpListing = Map.of();
+            webMcpUnavailableReason = listing.reason();
+            ObjectNode payload = MAPPER.createObjectNode();
+            payload.put("supported", false);
+            payload.put("reason", listing.reason());
+            payload.put("count", 0);
+            payload.set("tools", MAPPER.createArrayNode());
+            return Result.failed(payload.toString());
+        }
+        Map<String, WebMcpTool> index = new LinkedHashMap<>();
+        ArrayNode tools = MAPPER.createArrayNode();
+        for (WebMcpTool tool : listing.tools()) {
+            index.putIfAbsent(tool.name(), tool);
+            tools.add(webMcpToolNode(tool));
+        }
+        webMcpListing = Map.copyOf(index);
+        webMcpUnavailableReason = null;
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("supported", true);
+        payload.put("count", index.size());
+        payload.put("truncated", listing.truncated());
+        payload.put("trusted", false);
+        payload.put("source", "page");
+        payload.set("tools", tools);
+        return Result.ok(payload.toString());
+    }
+
+    /**
+     * 调用最近一次列出过的 WebMCP 工具。
+     *
+     * <p>三道 fail-closed 门禁：未列举过 → 拒绝；名字不在名单 → 拒绝；输入不是 JSON 对象 → 参数错误。
+     * 结果统一标记 {@code trusted=false, source=page}，页面返回的 {@code isError:true} 原样作为失败透传。</p>
+     */
+    private Result callWebMcpTool(JsonNode args) {
+        String tool = required(args, "tool", WebMcpLimits.MAX_NAME_CHARS);
+        if (webMcpUnavailableReason != null) {
+            return Result.failed(webMcpRefusal(
+                    "WebMCP is unavailable on this page: " + webMcpUnavailableReason));
+        }
+        if (!webMcpListed) {
+            return Result.failed(webMcpRefusal(
+                    "call list_webmcp_tools first: WebMCP calls are restricted to the latest listing"));
+        }
+        if (!webMcpListing.containsKey(tool)) {
+            return Result.failed(webMcpRefusal(
+                    "tool '" + tool + "' is not in the latest list_webmcp_tools result"));
+        }
+        Map<String, Object> input = parseWebMcpInput(optional(args, "inputJson"));
+        WebMcpCallResult outcome = requireChannel()
+                .callWebMcpTool(tool, input, WebMcpLimits.DEFAULT_CALL_TIMEOUT_MS);
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("tool", tool);
+        payload.put("listed", true);
+        payload.put("isError", outcome.isError());
+        payload.put("result", outcome.text());
+        payload.put("resultTruncated", outcome.truncated());
+        payload.put("trusted", false);
+        payload.put("source", "page");
+        return new Result(payload.toString(), outcome.isError(), null);
+    }
+
+    /** 页面工具元数据节点：页面自述字段一律带 {@code page*Hint} 前缀并标注不可信。 */
+    private static ObjectNode webMcpToolNode(WebMcpTool tool) {
+        ObjectNode node = MAPPER.createObjectNode();
+        node.put("name", tool.name());
+        node.put("description", tool.description());
+        node.put("inputSchema", tool.inputSchemaJson());
+        if (tool.inputSchemaTruncated()) {
+            node.put("inputSchemaTruncated", true);
+        }
+        WebMcpToolHints hints = tool.hints();
+        putHint(node, "pageReadOnlyHint", hints.readOnly());
+        putHint(node, "pageUntrustedContentHint", hints.untrustedContent());
+        putHint(node, "pageConsequentialHint", hints.consequential());
+        node.put("trusted", false);
+        return node;
+    }
+
+    /** 未声明的提示不输出字段：不能把"页面没说"伪造成 false。 */
+    private static void putHint(ObjectNode node, String field, Boolean value) {
+        if (value != null) {
+            node.put(field, value);
+        }
+    }
+
+    private static String webMcpRefusal(String reason) {
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("listed", false);
+        payload.put("reason", reason);
+        payload.put("trusted", false);
+        payload.put("source", "page");
+        return payload.toString();
+    }
+
+    /** inputJson → 有界 Map；非法 JSON / 非对象 / 超长一律参数错误（不进入浏览器）。 */
+    private static Map<String, Object> parseWebMcpInput(String json) {
+        if (json == null || json.isBlank()) {
+            return Map.of();
+        }
+        if (json.length() > WebMcpLimits.MAX_INPUT_CHARS) {
+            throw new IllegalArgumentException(
+                    "inputJson exceeds " + WebMcpLimits.MAX_INPUT_CHARS + " characters");
+        }
+        JsonNode node;
+        try {
+            node = MAPPER.readTree(json);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("inputJson is not valid JSON");
+        }
+        if (node == null || !node.isObject()) {
+            throw new IllegalArgumentException("inputJson must be a JSON object");
+        }
+        return MAPPER.convertValue(node, new TypeReference<Map<String, Object>>() { });
+    }
+
+    private void resetWebMcpListing() {
+        webMcpListing = Map.of();
+        webMcpListed = false;
+        webMcpUnavailableReason = null;
     }
 
     /**

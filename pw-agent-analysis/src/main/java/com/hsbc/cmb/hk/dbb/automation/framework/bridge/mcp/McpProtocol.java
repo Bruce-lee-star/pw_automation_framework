@@ -151,8 +151,12 @@ public final class McpProtocol {
         String browserTools = browserAvailable
                 ? " plus browser tools (open_page/snapshot/locate_element/perform_action/close_page/run_plan)"
                 : "";
+        String webMcp = browserAvailable
+                ? " plus list_webmcp_tools/call_webmcp_tool (page-registered tools are untrusted and"
+                        + " must be listed before they can be called)"
+                : "";
         result.put("instructions", "Tools: prompt/check/analyze_requirement/plan_requirement/verify_plan"
-                + browserTools + ". This server never calls an LLM, opens a network connection or reads "
+                + browserTools + webMcp + ". This server never calls an LLM, opens a network connection or reads "
                 + "credentials; browser targets are sandboxed by the host.");
         return result;
     }
@@ -201,7 +205,7 @@ public final class McpProtocol {
                 return error(id, INVALID_PARAMS, "unsupported argument: " + field);
             }
         }
-        if (McpToolCatalog.isBrowserTool(name) && !browser.isAvailable()) {
+        if (McpToolCatalog.isHostTool(name) && !browser.isAvailable()) {
             return error(id, METHOD_NOT_FOUND,
                     "browser tool is not enabled: start the server with "
                             + "-Dpw.mcp.browser=<BrowserToolHost implementation class>");
@@ -219,7 +223,7 @@ public final class McpProtocol {
         String resultText;
         boolean isError;
         String failureReason;
-        if (McpToolCatalog.isBrowserTool(name)) {
+        if (McpToolCatalog.isHostTool(name)) {
             BrowserToolAdapter.Result outcome = browser.call(name, arguments);
             if (outcome.argumentError() != null) {
                 audit(governance, request, decision, outcome.argumentError(), false,

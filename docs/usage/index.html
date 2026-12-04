@@ -1325,6 +1325,8 @@ sensitive.data.extra.query.keys   = sign, ts</code></pre>
       <tr><td><code>perform_action</code></td><td><code>action</code>、<code>target</code>，可选 <code>value</code></td><td>受控动作：CLICK / FILL / SELECT / CHECK / UNCHECK / ASSERT_VISIBLE；target 可为定位符或业务文案。</td></tr>
       <tr><td><code>close_page</code></td><td>无</td><td>释放会话与浏览器资源。</td></tr>
       <tr><td><code>run_plan</code></td><td><code>planJson</code>，可选 <code>targetUrl</code></td><td>用 <code>AgentDriver</code> 执行 StepPlan（授权执行 + 联动断言），返回整体结论与失败步明细（索引 / 动作 / 目标 / expected vs actual）。</td></tr>
+      <tr><td><code>list_webmcp_tools</code></td><td>无</td><td>列出当前页面通过 WebMCP 注册的工具（名称 / 描述 / inputSchema 均为页面自述）；需服务端显式开启页面 WebMCP，见 §15.12。</td></tr>
+      <tr><td><code>call_webmcp_tool</code></td><td><code>tool</code>（<b>必须是</b> <code>list_webmcp_tools</code> 最近一次返回的名字），可选 <code>inputJson</code>（JSON 对象文本）</td><td>调用页面注册的工具；结果标记 <code>trusted=false</code> / <code>source=page</code>，页面 <code>isError:true</code> 原样作为失败透传。</td></tr>
       <tr><td><code>impact</code></td><td colspan="2"><b>不注册为 tool</b>，调用返回 <code>-32601</code>。该子命令可读任意绝对路径并把源码命中行原文写进报告，IDE client 通常由第三方模型驱动，暴露即「任意文件读 + 内容出域」；保留在<b>本地 CLI</b> 由人显式执行。</td></tr>
     </tbody>
   </table>
@@ -1468,7 +1470,24 @@ java -cp "$(($CLASSES -join ';'));$CP" `
 }}</code></pre>
   <p>审批授权按工具名与请求指纹绑定、一次性、短时有效；<code>params.approval</code> 属于传输层字段，不进入业务 <code>arguments</code>，也不参与请求指纹。审计记录 session、principal、工具、风险、决策、脱敏后的失败原因、请求/结果摘要与耗时；敏感键整值替换为 <code>&lt;redacted&gt;</code>。审计写入失败时治理 fail-closed，不会伪装成功。</p>
   <div class="warn"><b>未注入治理器时全部拒绝</b>：<code>McpProtocol.handle(...)</code> / <code>McpStdioServer.run(...)</code> 的旧重载保留兼容，但默认使用 deny-all。生产入口 <code>main</code> 显式装配策略、审批存储与审计 sink；测试必须显式注入允许的治理器，避免「测试通过、生产静默放行」。</div>
-  <div class="note"><b>与 Browser.bind / 页面 WebMCP 的边界</b>：治理 Harness 管的是本桥暴露的 MCP 工具；Playwright <code>Browser.bind()</code> 是外部 attach 端点，页面 <code>navigator.modelContext</code> 是页面注册工具，二者都不在本 Harness 的授权范围内。页面 WebMCP 若要接入，必须以固定工具包装并复用同一治理边界，不能自动注册进 <code>tools/list</code>。</div>
+  <div class="note"><b>与 Browser.bind / 页面 WebMCP 的边界</b>：治理 Harness 管的是本桥暴露的 MCP 工具；Playwright <code>Browser.bind()</code> 是外部 attach 端点，页面 <code>navigator.modelContext</code> 是页面注册工具，二者都不在本 Harness 的授权范围内。页面 WebMCP 的接入方式见 §15.12：以固定工具包装并复用同一治理边界，绝不自动注册进 <code>tools/list</code>。</div>
+
+  <h3>15.12 页面 WebMCP 工具（默认关闭，固定两个工具）</h3>
+  <p>WebMCP 是浏览器实验特性：页面脚本通过 <code>document.modelContext</code>（旧版 <code>navigator.modelContext</code>）注册工具，驱动可列举并调用。它的名称、描述、<code>inputSchema</code> 与执行结果<b>全部由页面控制</b>，属于不可信输入，因此本桥默认关闭，且<b>不会</b>把页面工具注册进 <code>tools/list</code>——只暴露两个固定身份 <code>list_webmcp_tools</code> / <code>call_webmcp_tool</code>。</p>
+  <pre><code>java "-Dpw.mcp.approved.origins=codegen" ^
+  "-Dpw.mcp.browser=com.hsbc.cmb.hk.dbb.automation.framework.web.agent.PlaywrightBrowserToolHost" ^
+  "-Dpw.agent.webmcp.enabled=true" ^
+  -cp "%ROOT%\pw-agent-analysis\target\classes;%ROOT%\pw-web-ui\target\classes;%CP%" ^
+  com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer</code></pre>
+  <p>开启开关只认 <code>-Dpw.agent.webmcp.enabled=true</code> 或环境变量 <code>PW_AGENT_WEBMCP_ENABLED=true</code>（其它取值一律视为关闭），由服务端启动时决定，MCP client 无法自行开启。开启后靶场会在 Chromium 启动参数上追加 <code>--enable-features=WebMCP</code>（已存在 <code>--enable-features</code> 时合并进同一 flag）；未开启时不会给浏览器增加任何能力面。仅主 frame 的工具可见，子 frame 需各自列举。</p>
+  <p>推荐流程：<code>open_page</code> → <code>list_webmcp_tools</code> → <code>call_webmcp_tool</code>。列举结果形如：</p>
+  <pre><code>{"supported":true,"count":1,"truncated":false,"trusted":false,"source":"page",
+ "tools":[{"name":"page_status","description":"...","inputSchema":"{\"type\":\"object\"}",
+           "pageReadOnlyHint":true,"trusted":false}]}</code></pre>
+  <p><code>supported=false</code> 表示浏览器/通道不具备 WebMCP（未开启 feature、非 Chromium 系等），<code>reason</code> 给出原因；这与「支持但页面没有注册工具」（<code>supported=true</code>、<code>count=0</code>）是<b>两种不同状态</b>，不会被压成同一个空列表。条数上限 50、工具名上限 64 字符：超出条数或名称超长的工具<b>不展示</b>并置 <code>truncated=true</code>（名称是调用身份，绝不截断成「列得出、调不到」的假名字）；描述 240 字符、<code>inputSchema</code> 4096 字符、调用结果 20000 字符的截断由 <code>inputSchemaTruncated</code> / <code>resultTruncated</code> 显式标记。</p>
+  <p>调用门禁（全部 fail-closed）：未列举过 → 拒绝并提示先 <code>list_webmcp_tools</code>；名字不在最近一次列举结果中 → 拒绝且不触达浏览器；<code>inputJson</code> 不是 JSON 对象 → 参数错误 <code>-32602</code>；换页 / <code>close_page</code> 后名单清空，必须重新列举。列举与调用都带固定超时（5s / 30s），不允许「无超时」。</p>
+  <div class="warn"><b>风险与审批</b>：<code>list_webmcp_tools</code> 为 MEDIUM（只读，但会把页面自述内容带进模型上下文）；<code>call_webmcp_tool</code> 为 <b>HIGH</b>，与 <code>perform_action</code> / <code>run_plan</code> 同等对待——在默认 <code>ASK</code> 策略下必须带一次性审批 ID 才能执行，<code>DENY</code> 策略下直接拒绝。审计事件记录 <code>source=page</code> 与真实风险等级，页面声明的 <code>readOnly</code> / <code>consequential</code> 只作为 <code>page*Hint</code> 展示，<b>不参与任何放行决策</b>。若页面工具返回 <code>{isError:true}</code>，工具结果同样标记 <code>isError=true</code>，不会伪装成功。</div>
+  <div class="tip"><b>已知边界</b>：WebMCP 是实验特性，各浏览器版本 API 有漂移（Chrome 150 起推荐 <code>document.modelContext</code>，<code>unregisterTool</code> 已移除）。真实浏览器 E2E 在浏览器不支持时显式 skip 并输出原因，不会静默通过；页面自述的 <code>annotations</code> 是否透出取决于浏览器实现。</div>
 </section>
 
 <footer>

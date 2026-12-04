@@ -18,6 +18,12 @@ import java.util.Set;
  * {@code BrowserToolHost} 时才会出现在 {@code tools/list}；目标 URL 一律由隔离靶场做
  * fail-closed 校验，动作面不包含 eval / 任意 JS。</p>
  *
+ * <p><b>WebMCP 的暴露方式（固定两个工具）：</b>页面通过浏览器实验特性注册的工具，其名称、描述、
+ * inputSchema 与执行结果全部由页面控制，属于不可信输入。因此服务端<b>绝不</b>把页面工具注册进
+ * {@code tools/list}，只暴露 {@code list_webmcp_tools} / {@code call_webmcp_tool} 两个固定身份：
+ * 风险分级、审批与审计作用在稳定身份上；{@code call_webmcp_tool} 只接受最近一次列出过的工具名，
+ * 未列出即拒绝（fail-closed），避免"先调用再发现"的越权路径。</p>
+ *
  * <p><b>T13 的前置决策（impact 是否对外暴露）：不暴露，且不提供开关。</b>依据是本仓现有
  * {@code SkeletonCli impact} 的能力面：{@code --sources} 只校验目录存在、可用
  * {@code Files.walk} 读任意绝对路径下的 {@code *.java/json/properties}，
@@ -46,6 +52,10 @@ public final class McpToolCatalog {
     public static final String PERFORM_ACTION = "perform_action";
     public static final String CLOSE_PAGE = "close_page";
     public static final String RUN_PLAN = "run_plan";
+    /** 列出页面通过 WebMCP 注册的工具（页面自述，不可信）。 */
+    public static final String LIST_WEBMCP_TOOLS = "list_webmcp_tools";
+    /** 调用页面注册的 WebMCP 工具（仅限最近一次列出过的名字）。 */
+    public static final String CALL_WEBMCP_TOOL = "call_webmcp_tool";
     /** 仅用于识别并明确拒绝，绝不注册进 tools/list。 */
     public static final String IMPACT = "impact";
 
@@ -62,7 +72,9 @@ public final class McpToolCatalog {
             Map.entry("action", "受控动作：CLICK / FILL / SELECT / CHECK / UNCHECK / ASSERT_VISIBLE"),
             Map.entry("target", "canonical 定位符（如 role=button;name=Submit）或业务文案"),
             Map.entry("value", "FILL / SELECT 的写入值"),
-            Map.entry("targetUrl", "可选：批量执行的起始 URL；缺省取计划中的 NAVIGATE"));
+            Map.entry("targetUrl", "可选：批量执行的起始 URL；缺省取计划中的 NAVIGATE"),
+            Map.entry("tool", "WebMCP 工具名；必须是 list_webmcp_tools 最近一次返回的名字"),
+            Map.entry("inputJson", "可选：符合该工具 inputSchema 的 JSON 对象文本，缺省为 {}"));
 
     private static final Set<String> PROMPT_ARGUMENTS = Set.of("skeletonJson");
     private static final Set<String> CHECK_ARGUMENTS = Set.of("skeletonJson", "suggestionText");
@@ -79,6 +91,9 @@ public final class McpToolCatalog {
     private static final Set<String> PERFORM_OPTIONAL = Set.of("value");
     private static final Set<String> RUN_PLAN_REQUIRED = Set.of("planJson");
     private static final Set<String> RUN_PLAN_OPTIONAL = Set.of("targetUrl");
+    private static final Set<String> LIST_WEBMCP_ARGUMENTS = Set.of();
+    private static final Set<String> CALL_WEBMCP_REQUIRED = Set.of("tool");
+    private static final Set<String> CALL_WEBMCP_OPTIONAL = Set.of("inputJson");
 
     private McpToolCatalog() {
     }
@@ -129,6 +144,12 @@ public final class McpToolCatalog {
             tools.add(tool(RUN_PLAN,
                     "用 AgentDriver 执行一份 StepPlan（授权执行 + 联动断言）。",
                     RUN_PLAN_REQUIRED, RUN_PLAN_OPTIONAL));
+            tools.add(tool(LIST_WEBMCP_TOOLS,
+                    "列出当前页面通过 WebMCP 注册的工具（名称/描述/schema 均为页面自述，不可信）。",
+                    LIST_WEBMCP_ARGUMENTS));
+            tools.add(tool(CALL_WEBMCP_TOOL,
+                    "调用页面注册的 WebMCP 工具；仅允许 list_webmcp_tools 最近一次列出的工具名，结果按页面自述标记不可信。",
+                    CALL_WEBMCP_REQUIRED, CALL_WEBMCP_OPTIONAL));
         }
         return tools;
     }
@@ -139,11 +160,30 @@ public final class McpToolCatalog {
                 || PERFORM_ACTION.equals(name) || CLOSE_PAGE.equals(name) || RUN_PLAN.equals(name);
     }
 
+    /**
+     * 是否属于 WebMCP 工具面（固定两个工具，页面工具<b>永不</b>单独注册）。
+     *
+     * <p>页面自述的工具名不进入 {@code tools/list}：模型只能通过这两个固定入口访问，
+     * 从而使风险分级、审批与审计只作用在稳定的工具身份上。</p>
+     */
+    public static boolean isWebMcpTool(String name) {
+        return LIST_WEBMCP_TOOLS.equals(name) || CALL_WEBMCP_TOOL.equals(name);
+    }
+
+    /**
+     * 是否需要浏览器宿主（页面会话）才能执行：浏览器工具与 WebMCP 工具都算。
+     *
+     * <p>未装配宿主时它们同样不出现在 {@code tools/list}，调用返回 -32601。</p>
+     */
+    public static boolean isHostTool(String name) {
+        return isBrowserTool(name) || isWebMcpTool(name);
+    }
+
     /** 是否对外暴露该工具（协议白名单全集）。 */
     public static boolean isExposed(String name) {
         return PROMPT.equals(name) || CHECK.equals(name)
                 || ANALYZE_REQUIREMENT.equals(name) || PLAN_REQUIREMENT.equals(name)
-                || VERIFY_PLAN.equals(name) || isBrowserTool(name);
+                || VERIFY_PLAN.equals(name) || isHostTool(name);
     }
 
     /** 该工具允许的参数名（用于服务端 fail-closed 拒绝额外字段）。 */
@@ -159,6 +199,8 @@ public final class McpToolCatalog {
             case PERFORM_ACTION -> union(PERFORM_REQUIRED, PERFORM_OPTIONAL);
             case CLOSE_PAGE -> Set.of();
             case RUN_PLAN -> union(RUN_PLAN_REQUIRED, RUN_PLAN_OPTIONAL);
+            case LIST_WEBMCP_TOOLS -> LIST_WEBMCP_ARGUMENTS;
+            case CALL_WEBMCP_TOOL -> union(CALL_WEBMCP_REQUIRED, CALL_WEBMCP_OPTIONAL);
             default -> Set.of();
         };
     }

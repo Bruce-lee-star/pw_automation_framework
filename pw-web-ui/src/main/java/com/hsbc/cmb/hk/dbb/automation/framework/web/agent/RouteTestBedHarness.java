@@ -68,7 +68,7 @@ public final class RouteTestBedHarness implements IsolationHarness {
             // 走统一入口：裸 Playwright.create() 会同步跑 cli.js install（无外网时卡到超时）
             playwright = PlaywrightInitializer.createPlaywrightWithoutBrowserInstall();
         }
-        Browser browser = playwright.chromium().launch(resolveLaunchOptions());
+        Browser browser = playwright.chromium().launch(WebMcpLaunchOptions.apply(resolveLaunchOptions()));
         BrowserContext context = browser.newContext();
         Page page = context.newPage();
         // R3 每跳重定向校验（设计 §10.4 / 企业出站由网络层兜底）：

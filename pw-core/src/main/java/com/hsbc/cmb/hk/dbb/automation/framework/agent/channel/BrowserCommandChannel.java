@@ -4,6 +4,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.scope.ParamScope;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.scope.ParamScopeGate;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 受限浏览器命令通道契约（设计 §4.1 / §3.1.3）。
@@ -44,6 +45,33 @@ public interface BrowserCommandChannel {
      */
     default void settle(long windowMs) {
         // no-op by default
+    }
+
+    /**
+     * 列出当前页面通过 WebMCP 注册的工具（浏览器实验特性，仅主 frame）。
+     *
+     * <p>默认实现明确报告<b>不可用</b>（{@code supported=false} + 原因），而不是抛异常或返回空列表：
+     * 调用方必须能区分"通道不支持"与"页面没有注册工具"。实现必须带超时上限
+     * （{@code timeoutMillis <= 0} 一律不得被解释为"无超时"），并返回有界、不可变的列表。</p>
+     *
+     * @param timeoutMillis 列举超时（毫秒）；非正值由实现收敛到 {@link WebMcpLimits} 的固定上限
+     */
+    default WebMcpListing webMcpTools(long timeoutMillis) {
+        return WebMcpListing.unsupported("WebMCP is not supported by this browser channel");
+    }
+
+    /**
+     * 调用当前页面注册的 WebMCP 工具。
+     *
+     * <p>默认实现返回 {@code isError=true} 的结构化失败，绝不伪装成功。实现须把页面返回的
+     * {@code isError: true} 与自身异常（工具未注册 / 脚本抛错 / 超时）归一为同一形状。</p>
+     *
+     * @param name          工具名（来自最近一次 {@link #webMcpTools(long)} 的结果）
+     * @param input         工具输入（已按 inputSchema 组装；{@code null} 视作空对象）
+     * @param timeoutMillis 调用超时（毫秒）；非正值由实现收敛到固定上限
+     */
+    default WebMcpCallResult callWebMcpTool(String name, Map<String, Object> input, long timeoutMillis) {
+        return WebMcpCallResult.failed("WebMCP is not supported by this browser channel");
     }
 
     /** 执行一个类型化命令，返回结果（含执行后快照，供联动断言）。 */

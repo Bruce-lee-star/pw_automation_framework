@@ -19,12 +19,23 @@ public final class ToolRiskCatalog {
                  McpToolCatalog.CLOSE_PAGE -> ToolRisk.LOW;
             case McpToolCatalog.CHECK, McpToolCatalog.OPEN_PAGE, McpToolCatalog.SNAPSHOT,
                  McpToolCatalog.LOCATE_ELEMENT -> ToolRisk.MEDIUM;
-            case McpToolCatalog.PERFORM_ACTION, McpToolCatalog.RUN_PLAN -> ToolRisk.HIGH;
+            // 列举本身只读，但会把页面自述的不可信元数据带进模型上下文
+            case McpToolCatalog.LIST_WEBMCP_TOOLS -> ToolRisk.MEDIUM;
+            // 页面脚本可执行任意页面侧动作，风险按浏览器写动作同等对待（默认 ASK）
+            case McpToolCatalog.PERFORM_ACTION, McpToolCatalog.RUN_PLAN,
+                 McpToolCatalog.CALL_WEBMCP_TOOL -> ToolRisk.HIGH;
             default -> ToolRisk.CRITICAL;
         };
     }
 
+    /**
+     * 工具来源：{@code page} = 页面通过 WebMCP 自述的能力，{@code browser-host} = 宿主提供的浏览器原语，
+     * {@code local-cli} = 纯本地文本工具。审计按来源区分"谁提供的能力面"。
+     */
     public static String sourceOf(String tool) {
+        if (McpToolCatalog.isWebMcpTool(tool)) {
+            return "page";
+        }
         return McpToolCatalog.isBrowserTool(tool) ? "browser-host" : "local-cli";
     }
 }

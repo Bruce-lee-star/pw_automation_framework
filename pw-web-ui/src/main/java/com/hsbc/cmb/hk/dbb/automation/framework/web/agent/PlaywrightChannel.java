@@ -9,11 +9,15 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Snapshot;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.SnapshotBounds;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.ActionTypePolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.SnapshotEnvelope;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpCallResult;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpLimits;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpListing;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.nls.NlsCatalog;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
+import com.microsoft.playwright.WebMCP;
 import com.microsoft.playwright.options.LoadState;
 
 import org.slf4j.Logger;
@@ -47,7 +51,11 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(PlaywrightChannel.class);
 
-    private Page page;
+    /**
+     * 当前驱动页面。popup 切页会重写本字段，故声明 volatile：读侧（快照 / WebMCP）与写侧
+     * 不共享同一把锁时也能立即看到切换结果，且不引入"部分同步"的静态检查告警。
+     */
+    private volatile Page page;
     private final Browser browser;
     private final BrowserContext context;
     /** 多语言目录（可选）：把 role 定位里的 NLS key 解析为当前语言文案（设计 §4.7）。 */
@@ -148,6 +156,55 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
     @Override
     public List<String> ariaTextLines() {
         return List.copyOf(ariaTextLines);
+    }
+
+    // ==================== WebMCP（页面自述工具，仅主 frame） ====================
+
+    /**
+     * 列出当前页（主 frame）注册的 WebMCP 工具。
+     *
+     * <p>浏览器未开启 {@code --enable-features=WebMCP}（见 {@link WebMcpLaunchOptions}）或该页面
+     * 不允许访问时，Playwright 会抛错——这里显式转成 {@code supported=false}，避免上层把
+     * "能力缺失"误读成"页面没有工具"。超时恒为正值，不允许无上限等待。</p>
+     */
+    @Override
+    public WebMcpListing webMcpTools(long timeoutMillis) {
+        Page current = currentPage();
+        long timeout = WebMcpLimits.positiveTimeout(timeoutMillis, WebMcpLimits.DEFAULT_LIST_TIMEOUT_MS);
+        try {
+            return WebMcpMapper.toListing(current.webmcp()
+                    .tools(new WebMCP.ToolsOptions().setTimeout((double) timeout)));
+        } catch (RuntimeException e) {
+            return WebMcpListing.unsupported(WebMcpMapper.describe(e));
+        }
+    }
+
+    /**
+     * 调用页面注册的 WebMCP 工具。
+     *
+     * <p>页面工具可能死循环或抛出任意异常，因此调用恒带超时；异常归一为
+     * {@code isError=true} 的结构化失败，既有页面返回的 {@code isError:true} 也在
+     * {@link WebMcpMapper#toCallResult(Object)} 中保持失败语义。</p>
+     */
+    @Override
+    public WebMcpCallResult callWebMcpTool(String name, Map<String, Object> input, long timeoutMillis) {
+        if (name == null || name.isBlank()) {
+            return WebMcpCallResult.failed("webmcp tool name is required");
+        }
+        Page current = currentPage();
+        long timeout = WebMcpLimits.positiveTimeout(timeoutMillis, WebMcpLimits.DEFAULT_CALL_TIMEOUT_MS);
+        try {
+            Object result = current.webmcp().callTool(name, input == null ? Map.of() : input,
+                    new WebMCP.CallToolOptions().setTimeout((double) timeout));
+            return WebMcpMapper.toCallResult(result);
+        } catch (RuntimeException e) {
+            return WebMcpCallResult.failed(WebMcpMapper.describe(e));
+        }
+    }
+
+    /** 读取当前页（{@code page} 为 volatile，popup 切页后立即可见）。 */
+    private Page currentPage() {
+        return page;
     }
 
     /** 提取 aria snapshot 的纯文本行；保持顺序去重，最多 100 行（摘要交给 MCP 层按字节限流）。 */
