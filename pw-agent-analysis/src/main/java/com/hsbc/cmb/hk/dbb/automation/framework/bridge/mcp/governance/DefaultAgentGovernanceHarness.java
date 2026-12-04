@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalStore;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceDecision;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest;
@@ -48,7 +49,10 @@ public final class DefaultAgentGovernanceHarness implements AgentGovernanceHarne
         }
         String approvalId = request.attribute("_approvalId");
         if (approvalId != null && approvals.consume(approvalId, request, now)) {
-            return GovernanceDecision.allow("approved by one-time grant " + approvalId);
+            // 把被消费的审批 ID 留在决策上：审计据此区分"策略直接放行"与"审批后放行"，
+            // 否则只能靠匹配 reason 文本推断，改名即失准。
+            return new GovernanceDecision(GovernanceAction.ALLOW,
+                    "approved by one-time grant " + approvalId, approvalId, 0L);
         }
         return decision;
     }

@@ -93,6 +93,30 @@ public class AgentGovernanceContractTest {
     }
 
     @Test
+    public void approvedRetryCarriesConsumedApprovalIdOnDecision() {
+        McpGovernanceConfig config = config(McpGovernanceConfig.BrowserWritePolicy.ASK);
+        InMemoryApprovalStore store = new InMemoryApprovalStore();
+        AgentGovernanceHarness harness = new DefaultAgentGovernanceHarness(
+                config, new DefaultGovernancePolicy(config, store), store,
+                GovernanceTestSupport.auditSink());
+        ToolCallRequest first = writeRequest("approval-audit");
+
+        GovernanceDecision asked = harness.decide(first);
+        assertEquals("ASK", asked.action().name());
+
+        // 重发时必须保持业务参数不变（指纹绑定），只追加传输层审批字段。
+        Map<String, String> retryAttributes = new java.util.LinkedHashMap<>(first.attributes());
+        retryAttributes.put("_approvalId", asked.approvalId());
+        ToolCallRequest retry = new ToolCallRequest(first.tool(), first.source(), first.risk(),
+                first.sessionId(), first.principal(), retryAttributes, first.argumentDigests());
+        GovernanceDecision approved = harness.decide(retry);
+
+        assertTrue(approved.permitsExecution());
+        assertEquals("审计靠 decision.approvalId 统计“审批使用”，审批后放行必须带上被消费的 ID",
+                asked.approvalId(), approved.approvalId());
+    }
+
+    @Test
     public void expiredApprovalGrantIsRejected() {
         InMemoryApprovalStore store = new InMemoryApprovalStore();
         ToolCallRequest request = writeRequest("expired");

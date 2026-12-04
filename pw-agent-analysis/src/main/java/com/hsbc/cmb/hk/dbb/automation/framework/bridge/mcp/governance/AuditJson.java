@@ -7,34 +7,59 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEv
 
 import java.util.Map;
 
-/** 审计事件的唯一 JSON 序列化口径，文件与 stderr sink 共用。 */
+/**
+ * 审计事件的唯一 JSON 序列化口径，文件与 stderr sink 共用。
+ *
+ * <p>字段名常量同时供写入方（{@link #toLine}）与读取方（{@link AuditSummary}）使用：
+ * 汇总器按名字读 JSONL，若两边各写一份字面量，任何一侧改名都会让汇总<b>静默变成 0</b>
+ * ——看起来"没有高危调用"，实际是读错了键。因此这里只保留一份。
+ */
 final class AuditJson {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    static final String EVENT_ID = "eventId";
+    static final String TIMESTAMP_MILLIS = "timestampMillis";
+    static final String SESSION_ID = "sessionId";
+    static final String PRINCIPAL = "principal";
+    static final String TOOL = "tool";
+    static final String SOURCE = "source";
+    static final String RISK = "risk";
+    static final String DECISION = "decision";
+    static final String DECISION_REASON = "decisionReason";
+    static final String APPROVAL_ID = "approvalId";
+    static final String SUCCEEDED = "succeeded";
+    static final String FAILURE_REASON = "failureReason";
+    static final String ARGUMENT_BYTES = "argumentBytes";
+    static final String RESULT_BYTES = "resultBytes";
+    static final String DURATION_MILLIS = "durationMillis";
+    static final String REQUEST_FINGERPRINT = "requestFingerprint";
+    static final String RESULT_FINGERPRINT = "resultFingerprint";
+    static final String METADATA = "metadata";
 
     private AuditJson() {
     }
 
     static String toLine(ToolCallAuditEvent event) {
         ObjectNode node = MAPPER.createObjectNode();
-        node.put("eventId", event.eventId() == null ? "" : event.eventId());
-        node.put("timestampMillis", event.timestampMillis());
-        node.put("sessionId", event.sessionId() == null ? "" : event.sessionId());
-        node.put("principal", event.principal() == null ? "" : event.principal());
-        node.put("tool", event.tool() == null ? "" : event.tool());
-        node.put("source", event.source() == null ? "" : event.source());
-        node.put("risk", event.risk().name());
-        node.put("decision", event.decision().name());
-        node.put("decisionReason", AuditRedactor.text(event.decisionReason()));
-        node.put("approvalId", event.approvalId() == null ? "" : event.approvalId());
-        node.put("succeeded", event.succeeded());
-        node.put("failureReason", AuditRedactor.text(event.failureReason()));
-        node.put("argumentBytes", event.argumentBytes());
-        node.put("resultBytes", event.resultBytes());
-        node.put("durationMillis", event.durationMillis());
-        node.put("requestFingerprint", event.requestFingerprint() == null ? "" : event.requestFingerprint());
-        node.put("resultFingerprint", event.resultFingerprint() == null ? "" : event.resultFingerprint());
-        ObjectNode metadata = node.putObject("metadata");
+        node.put(EVENT_ID, event.eventId() == null ? "" : event.eventId());
+        node.put(TIMESTAMP_MILLIS, event.timestampMillis());
+        node.put(SESSION_ID, event.sessionId() == null ? "" : event.sessionId());
+        node.put(PRINCIPAL, event.principal() == null ? "" : event.principal());
+        node.put(TOOL, event.tool() == null ? "" : event.tool());
+        node.put(SOURCE, event.source() == null ? "" : event.source());
+        node.put(RISK, event.risk().name());
+        node.put(DECISION, event.decision().name());
+        node.put(DECISION_REASON, AuditRedactor.text(event.decisionReason()));
+        node.put(APPROVAL_ID, event.approvalId() == null ? "" : event.approvalId());
+        node.put(SUCCEEDED, event.succeeded());
+        node.put(FAILURE_REASON, AuditRedactor.text(event.failureReason()));
+        node.put(ARGUMENT_BYTES, event.argumentBytes());
+        node.put(RESULT_BYTES, event.resultBytes());
+        node.put(DURATION_MILLIS, event.durationMillis());
+        node.put(REQUEST_FINGERPRINT, event.requestFingerprint() == null ? "" : event.requestFingerprint());
+        node.put(RESULT_FINGERPRINT, event.resultFingerprint() == null ? "" : event.resultFingerprint());
+        ObjectNode metadata = node.putObject(METADATA);
         for (Map.Entry<String, String> entry : event.metadata().entrySet()) {
             metadata.put(AuditRedactor.key(entry.getKey()), AuditRedactor.value(entry.getKey(), entry.getValue()));
         }
