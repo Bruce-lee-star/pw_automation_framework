@@ -48,11 +48,18 @@ public final class DefaultAgentGovernanceHarness implements AgentGovernanceHarne
             return decision;
         }
         String approvalId = request.attribute("_approvalId");
-        if (approvalId != null && approvals.consume(approvalId, request, now)) {
-            // 把被消费的审批 ID 留在决策上：审计据此区分"策略直接放行"与"审批后放行"，
-            // 否则只能靠匹配 reason 文本推断，改名即失准。
-            return new GovernanceDecision(GovernanceAction.ALLOW,
-                    "approved by one-time grant " + approvalId, approvalId, 0L);
+        if (approvalId != null) {
+            //  先读 grant 拿到签核人，再消费；消费失败（已被别的进程用掉/不匹配）就保持原决策。
+            java.util.Optional<com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalGrant>
+                    grant = approvals.find(approvalId, now);
+            if (grant.isPresent() && approvals.consume(approvalId, request, now)) {
+                String signer = grant.get().signer();
+                // 把被消费的审批 ID 与签核人留在决策上：审计据此区分"策略直接放行"与"谁批的"。
+                return new GovernanceDecision(GovernanceAction.ALLOW,
+                        "approved by one-time grant " + approvalId
+                                + (signer.isEmpty() ? "" : " (signer=" + signer + ")"),
+                        approvalId, 0L, signer);
+            }
         }
         return decision;
     }

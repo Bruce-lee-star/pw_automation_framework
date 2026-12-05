@@ -16,8 +16,14 @@ public final class InMemoryApprovalStore implements ApprovalStore {
     private final Map<String, ApprovalGrant> grants = new ConcurrentHashMap<>();
     private final Map<String, ApprovalPending> pendings = new ConcurrentHashMap<>();
 
+    /** 桥侧禁止登记可消费授权；人类签核只走具体类的 {@link #grant}（不在 {@link ApprovalStore} 契约里）。 */
     @Override
     public void put(ApprovalGrant grant) {
+        throw new UnsupportedOperationException("bridge must not issue consumable grants; use putPending");
+    }
+
+    /** 人侧签发入口：与 {@link FileApprovalStore#grant} 同口径，仅用于测试装配/无文件场景。 */
+    public void grant(ApprovalGrant grant) {
         Objects.requireNonNull(grant, "grant");
         if (grants.putIfAbsent(grant.approvalId(), grant) != null) {
             throw new IllegalStateException("approval id already exists: " + grant.approvalId());

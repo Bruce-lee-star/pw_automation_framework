@@ -81,7 +81,8 @@ public final class McpToolCatalog {
             Map.entry("inputJson", "可选：符合该工具 inputSchema 的 JSON 对象文本，缺省为 {}"),
             Map.entry("maxElements", "可选：本次最多返回的元素数（1-" + McpBoundaries.MAX_SNAPSHOT_ELEMENTS
                     + "，默认 " + McpBoundaries.MAX_SNAPSHOT_ELEMENTS + "）"),
-            Map.entry("offset", "可选：从第几个元素开始返回（默认 0），与 total/returned 配合翻页"));
+            Map.entry("offset", "可选：从第几个元素开始返回（默认 0），与 total/returned 配合翻页"),
+            Map.entry("snapshotId", "可选：首页返回的版本令牌；offset > 0 时必须原样回传，版本不符会返回 -32602 要求从 offset=0 重翻"));
 
     private static final Set<String> PROMPT_ARGUMENTS = Set.of("skeletonJson");
     private static final Set<String> CHECK_ARGUMENTS = Set.of("skeletonJson", "suggestionText");
@@ -91,8 +92,8 @@ public final class McpToolCatalog {
     private static final Set<String> OPEN_PAGE_REQUIRED = Set.of("url");
     private static final Set<String> OPEN_PAGE_OPTIONAL = Set.of();
     private static final Set<String> SNAPSHOT_REQUIRED = Set.of();
-    /** 快照分页：大页面一次拿不完时按 offset/maxElements 翻页，而不是永远只看到前 200 个。 */
-    private static final Set<String> SNAPSHOT_OPTIONAL = Set.of("maxElements", "offset");
+    /** 快照分页：大页面一次拿不完时按 offset/maxElements 翻页；offset>0 必须回传 snapshotId。 */
+    private static final Set<String> SNAPSHOT_OPTIONAL = Set.of("maxElements", "offset", "snapshotId");
     private static final Set<String> LOCATE_REQUIRED = Set.of("text");
     private static final Set<String> LOCATE_OPTIONAL = Set.of("roles");
     private static final Set<String> PERFORM_REQUIRED = Set.of("action", "target");
@@ -154,7 +155,8 @@ public final class McpToolCatalog {
                     "打开隔离页面并建立会话；目标必须通过沙箱校验。",
                     OPEN_PAGE_REQUIRED, OPEN_PAGE_OPTIONAL));
             tools.add(tool(SNAPSHOT,
-                    "返回当前页面的有界 ARIA 快照与稳定定位符（最多 200 个节点）。",
+                    "返回当前页面的有界 ARIA 快照与稳定定位符；单页最多 200 个节点，"
+                            + "大页面用 offset/maxElements 翻页，offset > 0 时必须回传首页的 snapshotId。",
                     SNAPSHOT_REQUIRED, SNAPSHOT_OPTIONAL));
             tools.add(tool(LOCATE_ELEMENT,
                     "按业务文案在真实页面做语义定位，返回 role/name/score/定位符与候选。",

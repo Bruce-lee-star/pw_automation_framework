@@ -111,7 +111,7 @@ public final class AuditReportCli {
                 + " / 空行 " + summary.blankLines() + " / 会话 " + summary.sessionCount() + "）");
         out.println("  决策    : " + flat(summary.decisionsInOrder()));
         out.println("  执行    : " + summary.executed() + "（成功 " + summary.succeeded()
-                + " / 失败 " + summary.failed() + "）");
+                + " / 失败 " + summary.failed() + " / 超时结果未知 " + summary.timedOut() + "）");
         out.println("  审批    : 签发 " + summary.approvalRequested() + " / 使用 " + summary.approvalUsed()
                 + approvalGapNote(summary));
         out.println("  风险    : " + flat(summary.risksInOrder()));
@@ -124,8 +124,9 @@ public final class AuditReportCli {
         }
         for (Map.Entry<String, AuditSummary.ToolCounts> entry : summary.toolsByCalls()) {
             AuditSummary.ToolCounts counts = entry.getValue();
-            out.printf("    %-26s 调用 %-5d 成功 %-5d 失败 %-5d 未执行 %-5d%n",
-                    entry.getKey(), counts.calls(), counts.succeeded(), counts.failed(), counts.notExecuted());
+            out.printf("    %-26s 调用 %-5d 成功 %-5d 失败 %-5d 未执行 %-5d 超时 %-5d%n",
+                    entry.getKey(), counts.calls(), counts.succeeded(), counts.failed(),
+                    counts.notExecuted(), counts.timedOut());
         }
 
         List<Map.Entry<String, Long>> reasons = summary.failureReasonsByCount().stream()
@@ -145,6 +146,7 @@ public final class AuditReportCli {
                 + " / 执行 " + humanDuration(summary.totalDurationMillis())
                 + "（单次最长 " + humanDuration(summary.maxDurationMillis()) + "）");
         out.println("  判读    : ALLOW 才算执行；ASK/DENY 的 succeeded=false 不是执行失败；"
+                + "TIMEOUT 是结果未知（可能已生效），不能读成“已拦住”；"
                 + "「签发-使用」差值 = 审批签发后未消费。");
     }
 

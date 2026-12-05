@@ -3,8 +3,11 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceBudget;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpBoundaries;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -101,19 +104,115 @@ public record McpGovernanceConfig(
                 "PW_MCP_GOVERNANCE_APPROVAL_TTL_MILLIS", 120_000);
         String auditPath = value("pw.mcp.governance.auditFile", "PW_MCP_GOVERNANCE_AUDIT_FILE");
         String approvalPath = value("pw.mcp.governance.approvalFile", "PW_MCP_GOVERNANCE_APPROVAL_FILE");
+        if (writePolicy == BrowserWritePolicy.ASK && approvalPath == null) {
+            //  ASK 却没有审批文件：桥只能退回进程内存储，待签事项永远走不出这个进程，
+            //  写动作等于永久卡死。这里直接失败，让 pw setup / 运维配置补齐。
+            throw new IllegalArgumentException("browserWrite=ASK requires -D"
+                    + "pw.mcp.governance.approvalFile / PW_MCP_GOVERNANCE_APPROVAL_FILE；"
+                    + "运行 pw setup 生成桥脚本（会一并写入审批文件与签名密钥），或显式设为 DENY");
+        }
         String signingKey = null;
         if (approvalPath != null && writePolicy == BrowserWritePolicy.ASK) {
             signingKey = FileApprovalStore.configuredSigningSecret();
         }
         return new McpGovernanceConfig(sessionId, principal, budget, writePolicy, ttl,
-                auditPath == null ? null : Path.of(auditPath),
-                approvalPath == null ? null : Path.of(approvalPath), signingKey);
+                auditPath == null ? null : resolveGovernancePath(auditPath),
+                approvalPath == null ? null : resolveGovernancePath(approvalPath), signingKey);
+    }
+
+    /**
+     * 治理文件路径的唯一解析规则：绝对路径归一化；相对路径以 {@code -Dpw.root}（未设置时取进程工作目录）为基准。
+     *
+     * <p>桥与 {@code pw approve} 必须共用这一条——两边各自解析（一边按 CWD、一边按工程根）时，
+     * 人会"签核成功"但写进桥不读的文件，而命令仍返回 0。</p>
+     */
+    public static Path resolveGovernancePath(String raw) {
+        Path path = Path.of(raw.trim());
+        if (path.isAbsolute()) {
+            return path.normalize();
+        }
+        String root = System.getProperty("pw.root");
+        Path base = root == null || root.isBlank()
+                ? Path.of(System.getProperty("user.dir", "."))
+                : Path.of(root.trim());
+        return base.toAbsolutePath().normalize().resolve(path).normalize();
+    }
+
+    /** 用户级运行时目录：默认 {@code ~/.pw}，可用 {@code PW_HOME} / {@code -Dpw.home} 覆盖。 */
+    public static Path runtimeHome() {
+        String property = System.getProperty("pw.home");
+        String configured = property == null || property.isBlank() ? System.getenv("PW_HOME") : property;
+        Path home = configured == null || configured.isBlank()
+                ? Path.of(System.getProperty("user.home"), ".pw")
+                : Path.of(configured.trim());
+        return home.toAbsolutePath().normalize();
+    }
+
+    /** 本机审批签名密钥文件：{@code <runtimeHome>/approval.key}，桥与 CLI 共读，不进命令行与仓库。 */
+    public static Path defaultSigningKeyFile() {
+        return runtimeHome().resolve("approval.key");
+    }
+
+    /**
+     * 掩码 {@code toString()}：record 默认实现会把每个组件拼进输出，签名密钥因此进入日志、
+     * 异常上下文与 debug dump。诊断只需要知道"配了没有"。
+     */
+    @Override
+    public String toString() {
+        return "McpGovernanceConfig[sessionId=" + sessionId
+                + ", principal=" + principal
+                + ", budget=" + budget
+                + ", browserWritePolicy=" + browserWritePolicy
+                + ", approvalTtlMillis=" + approvalTtlMillis
+                + ", auditFile=" + auditFile
+                + ", approvalFile=" + approvalFile
+                + ", approvalSigningKey=" + (approvalSigningKey == null || approvalSigningKey.isBlank()
+                        ? "<unset>" : "***") + ']';
     }
 
     /** 测试装配：显式 principal，写动作默认 ASK，审计到内存。 */
     public static McpGovernanceConfig testDefaults() {
         return new McpGovernanceConfig("test-session", "test-user",
                 GovernanceBudget.unlimited(), BrowserWritePolicy.ASK, 120_000, null, null);
+    }
+
+    /**
+     * 预检一份桥脚本里的治理值（{@code pw doctor} 用）：只看这份配置，不读当前进程环境。
+     *
+     * <p>IDE 启动的是脚本里那条命令，不是 doctor 自己的 shell。用进程环境判脚本会出现
+     * "doctor 全绿、桥起不来"：脚本缺审批文件时进程里配了也没用，反之亦然。</p>
+     */
+    public static void validateBridgeScript(Map<String, String> properties) {
+        Objects.requireNonNull(properties, "properties");
+        String principal = properties.get("pw.mcp.governance.principal");
+        if (principal == null || principal.isBlank()) {
+            throw new IllegalArgumentException("bridge script is missing -Dpw.mcp.governance.principal;"
+                    + " re-run pw setup（或加 --principal）");
+        }
+        String rawPolicy = properties.get("pw.mcp.governance.browserWrite");
+        BrowserWritePolicy policy = rawPolicy == null || rawPolicy.isBlank()
+                ? BrowserWritePolicy.ASK
+                : BrowserWritePolicy.valueOf(rawPolicy.trim().toUpperCase(Locale.ROOT));
+        if (policy != BrowserWritePolicy.ASK) {
+            return;
+        }
+        String approval = properties.get("pw.mcp.governance.approvalFile");
+        if (approval == null || approval.isBlank()) {
+            throw new IllegalArgumentException("browserWrite=ASK but the bridge script has no"
+                    + " -Dpw.mcp.governance.approvalFile; re-run pw setup");
+        }
+        String inline = properties.get(FileApprovalStore.SIGNING_SECRET_PROPERTY);
+        if (inline != null && !inline.isBlank()) {
+            return;
+        }
+        String keyFile = properties.get(FileApprovalStore.SIGNING_KEY_FILE_PROPERTY);
+        Path path = keyFile == null || keyFile.isBlank()
+                ? defaultSigningKeyFile()
+                : resolveGovernancePath(keyFile);
+        if (!Files.isRegularFile(path)) {
+            throw new IllegalArgumentException("approval signing key is missing: " + path
+                    + "（re-run pw setup，或设置 -D" + FileApprovalStore.SIGNING_SECRET_PROPERTY + "）");
+        }
     }
 
     private static String value(String property, String env) {

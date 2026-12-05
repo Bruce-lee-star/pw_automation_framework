@@ -110,11 +110,19 @@ record DoctorFacts(
         //  主体优先取桥脚本里的值：那才是 IDE 真正启动的进程拿到的配置。
         String bridgePrincipal = bridge == null ? null : bridge.get(SetupCommand.PRINCIPAL_PROPERTY);
         try {
-            McpGovernanceConfig governance = McpGovernanceConfig.fromEnvironment(bridgePrincipal);
-            policy = governance.browserWritePolicy().name();
-            processAuditFile = governance.auditFile();
+            if (bridge == null) {
+                McpGovernanceConfig governance = McpGovernanceConfig.fromEnvironment(bridgePrincipal);
+                policy = governance.browserWritePolicy().name();
+                processAuditFile = governance.auditFile();
+            } else {
+                //  只校验脚本里这份配置：拿 doctor 自己的进程环境去判脚本，会得出"绿但起不来"。
+                McpGovernanceConfig.validateBridgeScript(bridge);
+                String scripted = bridge.get("pw.mcp.governance.browserWrite");
+                policy = scripted == null || scripted.isBlank()
+                        ? "ASK" : scripted.trim().toUpperCase(java.util.Locale.ROOT);
+            }
         } catch (RuntimeException e) {
-            governanceProblem = "治理配置无法解析：" + firstLine(e);
+            governanceProblem = "治理配置不可用：" + firstLine(e);
         }
 
         List<String> approvedOrigins = origins(bridge);

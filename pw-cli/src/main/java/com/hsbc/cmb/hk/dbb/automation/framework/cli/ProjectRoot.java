@@ -1,5 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.cli;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -14,10 +16,6 @@ import java.nio.file.Path;
 final class ProjectRoot {
 
     private static final String OVERRIDE_PROPERTY = "pw.root";
-    /** 用户级目录：默认 {@code ~/.pw}，可用 {@code PW_HOME} 或 {@code -Dpw.home} 覆盖。 */
-    private static final String HOME_PROPERTY = "pw.home";
-    private static final String HOME_ENV = "PW_HOME";
-    private static final String DEFAULT_HOME = ".pw";
 
     private ProjectRoot() {
     }
@@ -42,12 +40,8 @@ final class ProjectRoot {
 
     /** 用户级目录（默认 {@code ~/.pw}）：运行时依赖装在这里，不属于任何工程，也不在 {@code target/} 下。 */
     static Path homeDir() {
-        String property = System.getProperty(HOME_PROPERTY);
-        String configured = property == null || property.isBlank() ? System.getenv(HOME_ENV) : property;
-        Path home = configured == null || configured.isBlank()
-                ? Path.of(System.getProperty("user.home"), DEFAULT_HOME)
-                : Path.of(configured.trim());
-        return home.toAbsolutePath().normalize();
+        //  解析规则只有一份：桥读签名密钥也要用它，两处各写一套会分叉。
+        return McpGovernanceConfig.runtimeHome();
     }
 
     /** {@code ~/.pw/lib}：启动器、IDE 桥脚本与 doctor 共同认可的运行时 classpath（install 负责安装）。 */

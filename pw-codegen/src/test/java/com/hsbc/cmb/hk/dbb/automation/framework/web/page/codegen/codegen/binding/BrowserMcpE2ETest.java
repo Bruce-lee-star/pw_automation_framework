@@ -290,7 +290,7 @@ public class BrowserMcpE2ETest {
         assertTrue(denied.path("approvalRequired").asBoolean());
         String approvalId = denied.path("approvalId").asText();
         // 模拟人类 CLI：用 ASK 返回的指纹登记一次性 grant；桥不会自签。
-        approvals.put(new ApprovalGrant(approvalId, "perform_action",
+        approvals.grant(new ApprovalGrant(approvalId, "perform_action",
                 denied.path("requestFingerprint").asText(),
                 denied.path("expiresAtMillis").asLong(), 1));
         assertFalse("未批准不得改变页面状态", containsText(payload(first.get(3)), "Submitted"));

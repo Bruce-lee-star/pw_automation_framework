@@ -13,7 +13,17 @@ public record ApprovalGrant(
         String tool,
         String requestFingerprint,
         long expiresAtMillis,
-        int remainingUses) {
+        int remainingUses,
+        String signer) {
+
+    /** 签核人标识上限（与 principal 同一档：写进审计与命令行输出，不接收任意长文本）。 */
+    public static final int MAX_SIGNER_CHARS = 64;
+
+    /** 兼容旧调用：未声明签核人时留空（消费方据 approvalId 归因）。 */
+    public ApprovalGrant(String approvalId, String tool, String requestFingerprint,
+                         long expiresAtMillis, int remainingUses) {
+        this(approvalId, tool, requestFingerprint, expiresAtMillis, remainingUses, "");
+    }
 
     public ApprovalGrant {
         if (approvalId == null || approvalId.isBlank()) {
@@ -34,6 +44,10 @@ public record ApprovalGrant(
         approvalId = approvalId.trim();
         tool = tool.trim();
         requestFingerprint = requestFingerprint.trim();
+        signer = signer == null ? "" : signer.trim();
+        if (signer.length() > MAX_SIGNER_CHARS) {
+            throw new IllegalArgumentException("signer exceeds " + MAX_SIGNER_CHARS + " characters");
+        }
     }
 
     /** 当前时间是否已经过期。 */
@@ -52,6 +66,7 @@ public record ApprovalGrant(
         if (remainingUses <= 1) {
             throw new IllegalStateException("approval grant is already exhausted");
         }
-        return new ApprovalGrant(approvalId, tool, requestFingerprint, expiresAtMillis, remainingUses - 1);
+        return new ApprovalGrant(approvalId, tool, requestFingerprint, expiresAtMillis,
+                remainingUses - 1, signer);
     }
 }

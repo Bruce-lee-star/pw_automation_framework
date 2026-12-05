@@ -23,8 +23,11 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 跨进程审批存储：桥写 pending，人类签核写 grant，桥只验签并消费 grant。
@@ -42,11 +45,16 @@ public final class FileApprovalStore implements ApprovalStore {
 
     public static final String SIGNING_SECRET_PROPERTY = "pw.mcp.governance.approvalSigningKey";
     public static final String SIGNING_SECRET_ENV = "PW_MCP_GOVERNANCE_APPROVAL_SIGNING_KEY";
+    /** 密钥文件：{@code pw setup} 生成、桥与 CLI 共读；比把密钥写进命令行更不容易外泄。 */
+    public static final String SIGNING_KEY_FILE_PROPERTY = "pw.mcp.governance.approvalSigningKeyFile";
+    public static final String SIGNING_KEY_FILE_ENV = "PW_MCP_GOVERNANCE_APPROVAL_SIGNING_KEY_FILE";
 
     private static final String PENDING_KEY = "pending";
     private static final String GRANTS_KEY = "grants";
     private static final String SIGNATURE_KEY = "signature";
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    /** JVM 内按审批文件串行：FileLock 是进程级的，同 JVM 双实例再取锁会抛 OverlappingFileLockException。 */
+    private static final Map<Path, ReentrantLock> JVM_LOCKS = new ConcurrentHashMap<>();
 
     private final Path file;
     private final String signingSecret;
@@ -56,13 +64,36 @@ public final class FileApprovalStore implements ApprovalStore {
         this.signingSecret = requireSecret(signingSecret);
     }
 
-    /** 服务端配置读取签名密钥；缺失即 fail-closed，不允许无签名 grant。 */
+    /**
+     * 服务端配置读取签名密钥：直配密钥 &gt; 密钥文件 &gt; 本机默认密钥文件（{@code ~/.pw/approval.key}）。
+     * 都没有即 fail-closed——绝不允许无签名 grant。
+     */
     public static String configuredSigningSecret() {
         String raw = System.getProperty(SIGNING_SECRET_PROPERTY);
         if (raw == null || raw.isBlank()) {
             raw = System.getenv(SIGNING_SECRET_ENV);
         }
-        return requireSecret(raw);
+        if (raw != null && !raw.isBlank()) {
+            return requireSecret(raw);
+        }
+        String keyFile = System.getProperty(SIGNING_KEY_FILE_PROPERTY);
+        if (keyFile == null || keyFile.isBlank()) {
+            keyFile = System.getenv(SIGNING_KEY_FILE_ENV);
+        }
+        Path path = keyFile == null || keyFile.isBlank()
+                ? McpGovernanceConfig.defaultSigningKeyFile()
+                : McpGovernanceConfig.resolveGovernancePath(keyFile);
+        if (!Files.isRegularFile(path)) {
+            throw new IllegalArgumentException("approval signing key is required: -D"
+                    + SIGNING_SECRET_PROPERTY + " / " + SIGNING_SECRET_ENV + ", or -D"
+                    + SIGNING_KEY_FILE_PROPERTY + " / " + SIGNING_KEY_FILE_ENV
+                    + " pointing at a key file (pw setup creates " + path + ")");
+        }
+        try {
+            return requireSecret(Files.readString(path, StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            throw new IllegalArgumentException("approval signing key file is unreadable: " + path, e);
+        }
     }
 
     public static String requireSecret(String secret) {
@@ -83,12 +114,23 @@ public final class FileApprovalStore implements ApprovalStore {
     public void putPending(ApprovalPending pending) {
         Objects.requireNonNull(pending, "pending");
         try {
-            compact(System.currentTimeMillis());
+            //  压实与写入合并到同一次加锁：分两次会让"过期条目清理"与"新增"之间插入别的进程写入，
+            //  也让每次 ASK 多付一遍全量读改写。
             mutate(document -> {
-                for (JsonNode node : document.pending()) {
-                    if (pending.approvalId().equals(node.path("approvalId").asText())) {
-                        throw new IllegalStateException("pending id already exists: " + pending.approvalId());
+                pruneExpired(document, System.currentTimeMillis());
+                for (int i = 0; i < document.pending().size(); i++) {
+                    ApprovalPending existing = fromPending(document.pending().get(i));
+                    if (existing == null || !pending.approvalId().equals(existing.approvalId())) {
+                        continue;
                     }
+                    if (!existing.tool().equals(pending.tool())
+                            || !existing.requestFingerprint().equals(pending.requestFingerprint())) {
+                        throw new IllegalStateException("pending id bound to a different request: "
+                                + pending.approvalId());
+                    }
+                    //  同一请求重试：只刷新到期时间，不新增一条待签项（否则模型重试 N 次就堆 N 条）。
+                    document.pending().set(i, toJson(pending));
+                    return null;
                 }
                 document.pending().add(toJson(pending));
                 return null;
@@ -148,6 +190,16 @@ public final class FileApprovalStore implements ApprovalStore {
 
     /** CLI 从 pending 读取绑定信息并签发一次性 grant；pending 随即失效，不能重复签核。 */
     public ApprovalGrant approvePending(String approvalId, int ttlMillis, long nowMillis) throws IOException {
+        return approvePending(approvalId, ttlMillis, nowMillis, "");
+    }
+
+    /**
+     * 人类签核：从 pending 读取工具名、指纹与参数摘要，写入带签名的 grant。
+     *
+     * @param signer 签核人标识（会进 HMAC 口径与审计，改名即验签失败）
+     */
+    public ApprovalGrant approvePending(String approvalId, int ttlMillis, long nowMillis,
+                                        String signer) throws IOException {
         if (approvalId == null || approvalId.isBlank()) {
             throw new IllegalStateException("pending approval id is required");
         }
@@ -169,7 +221,7 @@ public final class FileApprovalStore implements ApprovalStore {
                 }
                 long expiry = Math.min(pending.expiresAtMillis(), nowMillis + ttlMillis);
                 ApprovalGrant grant = new ApprovalGrant(pending.approvalId(), pending.tool(),
-                        pending.requestFingerprint(), expiry, 1);
+                        pending.requestFingerprint(), expiry, 1, signer);
                 document.grants().add(toJson(grant, sign(grant)));
                 document.pending().remove(i);
                 return grant;
@@ -186,6 +238,20 @@ public final class FileApprovalStore implements ApprovalStore {
                 ApprovalGrant grant = verifiedGrant(node);
                 if (grant != null && !grant.isExpired(nowMillis) && grant.remainingUses() > 0) {
                     result.add(grant);
+                }
+            }
+            return List.copyOf(result);
+        });
+    }
+
+    /** 供 CLI 列出待签核事项（展示用；不消费）。人据摘要判断"要不要批"，不必依赖模型转述 ID。 */
+    public List<ApprovalPending> listPending(long nowMillis) throws IOException {
+        return read(document -> {
+            List<ApprovalPending> result = new ArrayList<>();
+            for (JsonNode node : document.pending()) {
+                ApprovalPending pending = fromPending(node);
+                if (pending != null && !pending.isExpired(nowMillis)) {
+                    result.add(pending);
                 }
             }
             return List.copyOf(result);
@@ -247,20 +313,24 @@ public final class FileApprovalStore implements ApprovalStore {
     /** 清理过期或签名无效的 pending/grant，避免文件随 ASK 次数无限增长。 */
     public void compact(long nowMillis) throws IOException {
         mutate(document -> {
-            for (int i = document.pending().size() - 1; i >= 0; i--) {
-                ApprovalPending pending = fromPending(document.pending().get(i));
-                if (pending == null || pending.isExpired(nowMillis)) {
-                    document.pending().remove(i);
-                }
-            }
-            for (int i = document.grants().size() - 1; i >= 0; i--) {
-                ApprovalGrant grant = verifiedGrant(document.grants().get(i));
-                if (grant == null || grant.isExpired(nowMillis) || grant.remainingUses() <= 0) {
-                    document.grants().remove(i);
-                }
-            }
+            pruneExpired(document, nowMillis);
             return null;
         });
+    }
+
+    private void pruneExpired(Document document, long nowMillis) {
+        for (int i = document.pending().size() - 1; i >= 0; i--) {
+            ApprovalPending pending = fromPending(document.pending().get(i));
+            if (pending == null || pending.isExpired(nowMillis)) {
+                document.pending().remove(i);
+            }
+        }
+        for (int i = document.grants().size() - 1; i >= 0; i--) {
+            ApprovalGrant grant = verifiedGrant(document.grants().get(i));
+            if (grant == null || grant.isExpired(nowMillis) || grant.remainingUses() <= 0) {
+                document.grants().remove(i);
+            }
+        }
     }
 
     private ApprovalGrant verifiedGrant(JsonNode node) {
@@ -310,6 +380,7 @@ public final class FileApprovalStore implements ApprovalStore {
         append(value, "requestFingerprint", grant.requestFingerprint());
         append(value, "expiresAtMillis", Long.toString(grant.expiresAtMillis()));
         append(value, "remainingUses", Integer.toString(grant.remainingUses()));
+        append(value, "signer", grant.signer());
         return value.toString();
     }
 
@@ -372,23 +443,38 @@ public final class FileApprovalStore implements ApprovalStore {
         }
     }
 
-    private synchronized <T> T read(DocumentReader<T> reader) throws IOException {
-        Path lockFile = lockFile();
-        try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE,
-                StandardOpenOption.WRITE); FileLock ignored = channel.lock()) {
-            return reader.apply(readDocument());
+    /**
+     * 进程内 + 跨进程双重串行。
+     *
+     * <p>{@link FileLock} 是<b>进程级</b>的：同一 JVM 里两个实例（例如两个测试、或 IDE 里两个
+     * 同名存储对象）对同一文件再取锁会抛 {@code OverlappingFileLockException}（RuntimeException，
+     * 不会被 IOException 兜住）。因此先按文件路径取 JVM 内锁，再取文件锁。</p>
+     */
+    private <T> T withExclusiveAccess(LockedAction<T> action) throws IOException {
+        ReentrantLock jvmLock = JVM_LOCKS.computeIfAbsent(file, key -> new ReentrantLock());
+        jvmLock.lock();
+        try {
+            Path lockFile = lockFile();
+            try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE,
+                    StandardOpenOption.WRITE); FileLock ignored = channel.lock()) {
+                return action.run();
+            }
+        } finally {
+            jvmLock.unlock();
         }
     }
 
-    private synchronized <T> T mutate(Mutation<T> mutation) throws IOException {
-        Path lockFile = lockFile();
-        try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE,
-                StandardOpenOption.WRITE); FileLock ignored = channel.lock()) {
+    private <T> T read(DocumentReader<T> reader) throws IOException {
+        return withExclusiveAccess(() -> reader.apply(readDocument()));
+    }
+
+    private <T> T mutate(Mutation<T> mutation) throws IOException {
+        return withExclusiveAccess(() -> {
             Document document = readDocument();
             T result = mutation.apply(document);
             writeDocument(document);
             return result;
-        }
+        });
     }
 
     private Path lockFile() {
@@ -410,6 +496,7 @@ public final class FileApprovalStore implements ApprovalStore {
         node.put("tool", pending.tool());
         node.put("requestFingerprint", pending.requestFingerprint());
         node.put("expiresAtMillis", pending.expiresAtMillis());
+        node.put("summary", pending.summary());
         return node;
     }
 
@@ -420,6 +507,7 @@ public final class FileApprovalStore implements ApprovalStore {
         node.put("requestFingerprint", grant.requestFingerprint());
         node.put("expiresAtMillis", grant.expiresAtMillis());
         node.put("remainingUses", grant.remainingUses());
+        node.put("signer", grant.signer());
         node.put(SIGNATURE_KEY, signature);
         return node;
     }
@@ -430,7 +518,8 @@ public final class FileApprovalStore implements ApprovalStore {
                     node.path("approvalId").asText(),
                     node.path("tool").asText(),
                     node.path("requestFingerprint").asText(),
-                    node.path("expiresAtMillis").asLong());
+                    node.path("expiresAtMillis").asLong(),
+                    node.path("summary").asText(""));
         } catch (IllegalArgumentException e) {
             return null;
         }
@@ -443,7 +532,8 @@ public final class FileApprovalStore implements ApprovalStore {
                     node.path("tool").asText(),
                     node.path("requestFingerprint").asText(),
                     node.path("expiresAtMillis").asLong(),
-                    node.path("remainingUses").asInt());
+                    node.path("remainingUses").asInt(),
+                    node.path("signer").asText(""));
         } catch (IllegalArgumentException e) {
             return null;
         }
@@ -460,5 +550,11 @@ public final class FileApprovalStore implements ApprovalStore {
     @FunctionalInterface
     private interface Mutation<T> {
         T apply(Document document) throws IOException;
+    }
+
+    /** 持锁期间执行的动作（可能读改写文件）。 */
+    @FunctionalInterface
+    private interface LockedAction<T> {
+        T run() throws IOException;
     }
 }

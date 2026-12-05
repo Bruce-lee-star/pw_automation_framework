@@ -7,7 +7,14 @@ public record GovernanceDecision(
         GovernanceAction action,
         String reason,
         String approvalId,
-        long expiresAtMillis) {
+        long expiresAtMillis,
+        String approver) {
+
+    /** 兼容旧调用：没有签核人时留空。 */
+    public GovernanceDecision(GovernanceAction action, String reason, String approvalId,
+                              long expiresAtMillis) {
+        this(action, reason, approvalId, expiresAtMillis, "");
+    }
 
     public GovernanceDecision {
         if (action == null) {
@@ -18,6 +25,7 @@ public record GovernanceDecision(
         }
         reason = reason.trim();
         approvalId = approvalId == null || approvalId.isBlank() ? null : approvalId.trim();
+        approver = approver == null ? "" : approver.trim();
         if (action == GovernanceAction.ASK
                 && (approvalId == null || expiresAtMillis <= 0L)) {
             throw new IllegalArgumentException("ASK decision requires approvalId and future expiry");

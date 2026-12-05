@@ -36,7 +36,8 @@ import java.util.Set;
  * <ul>
  *   <li>{@code decision} 为 {@code ALLOW} 才视为"已执行"；{@code ASK} 与 {@code DENY} 从未进入工具执行，
  *       它们的 {@code succeeded=false} 不代表"执行失败"。</li>
- *   <li>因此 {@code succeeded + failed == executed}，{@code failed} 仅统计"放行了但执行报错"。</li>
+ *   <li>因此 {@code succeeded + failed == executed}，{@code failed} 仅统计"放行了但执行报错"；
+ *       {@code TIMEOUT}（结果未知）既不计入 {@code failed}，也不计入"未执行"，单列 {@code timedOut}。</li>
  *   <li>{@code approvalRequested} 统计需要审批（{@code ASK}）的事件；{@code approvalUsed} 统计
  *       <b>携带 approvalId 的 ALLOW 事件</b>，即一次性授权真正被消费的次数。两者之差 = 签发了但没用上的审批。</li>
  *   <li>畸形行（JSON 解析失败 / 非对象 / 缺 tool / decision 取值未知）不猜、不归入任何桶，只计数：
@@ -57,7 +58,8 @@ public final class AuditSummary {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private static final List<String> DECISION_ORDER = List.of(
-            GovernanceAction.ALLOW.name(), GovernanceAction.ASK.name(), GovernanceAction.DENY.name());
+            GovernanceAction.ALLOW.name(), GovernanceAction.ASK.name(), GovernanceAction.DENY.name(),
+            GovernanceAction.TIMEOUT.name());
     private static final List<String> RISK_ORDER = List.of(
             ToolRisk.LOW.name(), ToolRisk.MEDIUM.name(), ToolRisk.HIGH.name(), ToolRisk.CRITICAL.name());
     private static final List<String> SOURCE_ORDER = List.of("local-cli", "browser-host", "page");
@@ -77,6 +79,7 @@ public final class AuditSummary {
     private final long executed;
     private final long succeeded;
     private final long failed;
+    private final long timedOut;
     private final long approvalRequested;
     private final long approvalUsed;
     private final long totalArgumentBytes;
@@ -104,6 +107,7 @@ public final class AuditSummary {
         this.executed = acc.executed;
         this.succeeded = acc.succeeded;
         this.failed = acc.failed;
+        this.timedOut = acc.timedOut;
         this.approvalRequested = acc.approvalRequested;
         this.approvalUsed = acc.approvalUsed;
         this.totalArgumentBytes = acc.totalArgumentBytes;
@@ -169,7 +173,7 @@ public final class AuditSummary {
         return sessionCount;
     }
 
-    /** 决策分布，按 ALLOW / ASK / DENY 顺序，未出现的取值为 0。返回只读副本。 */
+    /** 决策分布，按 ALLOW / ASK / DENY / TIMEOUT 顺序，未出现的取值为 0。返回只读副本。 */
     public Map<String, Long> decisions() {
         return copy(decisions);
     }
@@ -238,6 +242,11 @@ public final class AuditSummary {
         return failed;
     }
 
+    /** 执行超过 deadline、结果未知的次数（既不算成功，也不算“没执行”）。 */
+    public long timedOut() {
+        return timedOut;
+    }
+
     /** 需要审批（ASK）的次数，即签发的审批数。 */
     public long approvalRequested() {
         return approvalRequested;
@@ -290,6 +299,7 @@ public final class AuditSummary {
         outcomes.put("executed", executed);
         outcomes.put("succeeded", succeeded);
         outcomes.put("failed", failed);
+        outcomes.put("timedOut", timedOut);
         outcomes.put("approvalRequested", approvalRequested);
         outcomes.put("approvalUsed", approvalUsed);
 
@@ -306,6 +316,7 @@ public final class AuditSummary {
             row.put("succeeded", entry.getValue().succeeded());
             row.put("failed", entry.getValue().failed());
             row.put("notExecuted", entry.getValue().notExecuted());
+            row.put("timedOut", entry.getValue().timedOut());
         }
 
         List<Map.Entry<String, Long>> reasons = failureReasonsByCount();
@@ -332,10 +343,11 @@ public final class AuditSummary {
     }
 
     /**
-     * 工具计数（不可变）。{@code notExecuted} 含 DENY 与 ASK：两者都<b>没有</b>进入工具执行，
-     * 把它们并进 {@code failed} 会把"被治理拦住"误读成"工具出错"。
+     * 工具计数（不可变）。{@code notExecuted} 只含 DENY 与 ASK：两者都<b>没有</b>进入工具执行，
+     * 把它们并进 {@code failed} 会把"被治理拦住"误读成"工具出错"。{@code timedOut} 单独一列：
+     * 超时既不能断言动作已生效，也不能断言没生效。
      */
-    public record ToolCounts(long calls, long succeeded, long failed, long notExecuted) {
+    public record ToolCounts(long calls, long succeeded, long failed, long notExecuted, long timedOut) {
     }
 
     // ------------------------------------------------------------------
@@ -425,6 +437,7 @@ public final class AuditSummary {
         private long executed;
         private long succeeded;
         private long failed;
+        private long timedOut;
         private long approvalRequested;
         private long approvalUsed;
         private long totalArgumentBytes;
@@ -490,6 +503,9 @@ public final class AuditSummary {
                     failed++;
                     toolAcc.failed++;
                 }
+            } else if (action == GovernanceAction.TIMEOUT) {
+                timedOut++;
+                toolAcc.timedOut++;
             } else {
                 toolAcc.notExecuted++;
             }
@@ -544,9 +560,10 @@ public final class AuditSummary {
         private long succeeded;
         private long failed;
         private long notExecuted;
+        private long timedOut;
 
         ToolCounts freeze() {
-            return new ToolCounts(calls, succeeded, failed, notExecuted);
+            return new ToolCounts(calls, succeeded, failed, notExecuted, timedOut);
         }
     }
 }

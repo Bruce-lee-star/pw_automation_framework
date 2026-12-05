@@ -69,11 +69,20 @@ public final class BrowserToolAdapter {
     private static final int MAX_SNAPSHOT_TEXT_BYTES = McpBoundaries.MAX_SNAPSHOT_TEXT_BYTES;
     /** run_plan 明细上限：失败步与断言失败各自最多输出这么多条，计数仍按全量。 */
     private static final int MAX_PLAN_DETAILS = McpBoundaries.MAX_PLAN_DETAILS;
+    /** snapshotId 取 digest 前缀：够区分版本，又不必让模型回传 64 位。 */
+    private static final int SNAPSHOT_ID_CHARS = 16;
+    /** 分页缓存有效期：超过后重采一次，用 digest 判断页面是否已变。 */
+    private static final long SNAPSHOT_CACHE_TTL_MILLIS = 30_000L;
 
     private final BrowserToolHost host;
     private BrowserCommandChannel channel;
     private PageObservationProvider observation;
     private String currentUrl;
+    /**
+     * 当前分页版本的完整元素表：第 2 页起直接切窗口，既不重采也不重算重复组/摘要。
+     * 页面导航、关闭或任何动作后失效——宁可让客户端从头翻，也不给上一版本的旧元素。
+     */
+    private SnapshotPage snapshotPage;
     /**
      * 最近一次 {@code list_webmcp_tools} 的结果（{@code frame + 名称} → 页面自述元数据）。
      * 调用只认这份名单：换页 / 关闭页面 / 工具注销即失效，杜绝"列一次、此后随便调"。
@@ -161,6 +170,8 @@ public final class BrowserToolAdapter {
         channel = host.open(url);
         observation = host.observationProvider();
         currentUrl = url;
+        // 新页面 = 新版本：旧 snapshotId 对应的元素表不得再用于翻页
+        snapshotPage = null;
         // 新页面 = 新的 WebMCP 名单：旧页面列出的工具不得在新页面继续可用
         resetWebMcpListing();
         Snapshot snapshot = channel.snapshot();
@@ -184,10 +195,16 @@ public final class BrowserToolAdapter {
      * <p><b>分页</b>：{@code offset} / {@code maxElements} 只影响返回窗口，不影响 {@code digest}
      * 与重复统计——{@code total} 始终是全量，{@code truncatedForMcp} 表示窗口之后还有元素，
      * 客户端用 {@code offset + returned} 继续翻页。默认窗口与旧行为一致（0 / 200）。</p>
+     *
+     * <p><b>版本令牌</b>：首页返回 {@code snapshotId}（digest 前 16 位）；{@code offset > 0}
+     * 必须回传，服务端比对不符即 {@code -32602 "snapshot changed; restart paging"}。
+     * 同一版本的后续页命中缓存（TTL 30 秒），不再重采页面，也不再重发
+     * {@code textSummary} / {@code duplicateGroups}（{@code omitted} 声明省略了哪些字段）。</p>
      */
     private Result snapshot(JsonNode args) {
         int offset = optionalInt(args, "offset", 0);
         int maxElements = optionalInt(args, "maxElements", MAX_SNAPSHOT_ELEMENTS);
+        String requestedId = optional(args, "snapshotId");
         if (offset < 0) {
             throw new IllegalArgumentException("offset must be >= 0");
         }
@@ -195,8 +212,40 @@ public final class BrowserToolAdapter {
             throw new IllegalArgumentException(
                     "maxElements must be between 1 and " + MAX_SNAPSHOT_ELEMENTS);
         }
+        if (offset > 0 && (requestedId == null || requestedId.isBlank())) {
+            throw new IllegalArgumentException(
+                    "snapshotId from the first page is required when offset > 0; "
+                            + "restart paging at offset=0");
+        }
         BrowserCommandChannel channel = requireChannel();
-        Snapshot snapshot = channel.snapshot();
+        SnapshotPage page;
+        if (offset == 0) {
+            page = capture(channel, channel.snapshot());
+            snapshotPage = page;
+        } else {
+            page = pageFor(channel, requestedId.trim());
+        }
+        return page(page, offset, maxElements);
+    }
+
+    /** 命中缓存直接切窗口；缓存缺失/过期/令牌不符时重采一次，用 digest 判断是否同一版本。 */
+    private SnapshotPage pageFor(BrowserCommandChannel channel, String requestedId) {
+        SnapshotPage cached = snapshotPage;
+        if (cached != null && cached.snapshotId().equals(requestedId)
+                && System.currentTimeMillis() - cached.capturedAtMillis() <= SNAPSHOT_CACHE_TTL_MILLIS) {
+            return cached;
+        }
+        SnapshotPage fresh = capture(channel, channel.snapshot());
+        if (!fresh.snapshotId().equals(requestedId)) {
+            throw new IllegalArgumentException(
+                    "snapshot changed; restart paging at offset=0");
+        }
+        snapshotPage = fresh;
+        return fresh;
+    }
+
+    /** 一次性构建整份元素表（含重复组与文本摘要）；后续页只做数组切片。 */
+    private SnapshotPage capture(BrowserCommandChannel channel, Snapshot snapshot) {
         List<Snapshot.ElementState> all = snapshot.elements();
         Map<String, Integer> tally = new HashMap<>();
         for (Snapshot.ElementState state : all) {
@@ -207,13 +256,12 @@ public final class BrowserToolAdapter {
         }
         Map<Snapshot.ElementState, String> contexts = new IdentityHashMap<>();
         collectContexts(snapshot.roots(), List.of(), contexts);
-
         Map<String, Boolean> occlusion = occlusionByRef(host.observationProvider(), snapshot.pageRef());
+
         ArrayNode elements = MAPPER.createArrayNode();
         ArrayNode duplicateGroups = MAPPER.createArrayNode();
         Set<String> reported = new LinkedHashSet<>();
         int duplicated = 0;
-        int index = 0;
         for (Snapshot.ElementState state : all) {
             String key = identityKey(state);
             Integer sameNameCount = key == null ? null : tally.get(key);
@@ -227,37 +275,70 @@ public final class BrowserToolAdapter {
                     duplicateGroups.add(node);
                 }
             }
-            if (index >= offset && elements.size() < maxElements) {
-                String ref = repeatedRef(state, sameNameCount);
-                Boolean occluded = occlusion.get(ref);
-                if (occluded == null) {
-                    occluded = occlusion.get(roleNameKey(state.role(), state.name(), nthOf(ref)));
-                }
-                elements.add(elementNode(state, ref, contexts.get(state), occluded));
+            String ref = repeatedRef(state, sameNameCount);
+            Boolean occluded = occlusion.get(ref);
+            if (occluded == null) {
+                occluded = occlusion.get(roleNameKey(state.role(), state.name(), nthOf(ref)));
             }
-            index++;
+            elements.add(elementNode(state, ref, contexts.get(state), occluded));
         }
+        TextSummary summary = textSummary(channel.ariaTextLines());
+        String digest = snapshot.snapshotDigest();
+        String snapshotId = digest.length() <= SNAPSHOT_ID_CHARS
+                ? digest : digest.substring(0, SNAPSHOT_ID_CHARS);
+        return new SnapshotPage(snapshotId, snapshot.pageRef(), digest, snapshot.isComplete(),
+                all.size(), duplicated, duplicateGroups, elements,
+                summary.text(), summary.bytes(), summary.truncated(), System.currentTimeMillis());
+    }
 
+    private Result page(SnapshotPage page, int offset, int maxElements) {
+        ArrayNode window = MAPPER.createArrayNode();
+        for (int i = offset; i < page.total() && window.size() < maxElements; i++) {
+            window.add(page.elements().get(i));
+        }
         ObjectNode payload = MAPPER.createObjectNode();
-        payload.put("url", snapshot.pageRef());
-        payload.put("digest", snapshot.snapshotDigest());
-        payload.put("complete", snapshot.isComplete());
-        payload.put("total", all.size());
+        payload.put("snapshotId", page.snapshotId());
+        payload.put("url", page.pageRef());
+        payload.put("digest", page.digest());
+        payload.put("complete", page.complete());
+        payload.put("total", page.total());
         payload.put("offset", offset);
-        payload.put("returned", elements.size());
-        payload.put("truncatedForMcp", offset + elements.size() < all.size());
-        payload.put("duplicated", duplicated);
-        payload.set("duplicateGroups", duplicateGroups);
-        payload.set("elements", elements);
-        appendTextSummary(payload, channel.ariaTextLines());
+        payload.put("returned", window.size());
+        payload.put("truncatedForMcp", offset + window.size() < page.total());
+        payload.put("duplicated", page.duplicated());
+        if (offset == 0) {
+            payload.set("duplicateGroups", page.duplicateGroups());
+            payload.put("textSummary", page.textSummary());
+            payload.put("textSummaryBytes", page.textSummaryBytes());
+            payload.put("textSummaryTruncated", page.textSummaryTruncated());
+        } else {
+            ArrayNode omitted = MAPPER.createArrayNode();
+            omitted.add("textSummary");
+            omitted.add("textSummaryBytes");
+            omitted.add("textSummaryTruncated");
+            omitted.add("duplicateGroups");
+            payload.set("omitted", omitted);
+        }
+        payload.set("elements", window);
         return Result.ok(payload.toString());
     }
 
+    /** 一次分页版本的只读快照；字段都在首次采集时算好，后续页不再重采/重算。 */
+    private record SnapshotPage(String snapshotId, String pageRef, String digest, boolean complete,
+                                int total, int duplicated, ArrayNode duplicateGroups,
+                                ArrayNode elements, String textSummary, int textSummaryBytes,
+                                boolean textSummaryTruncated, long capturedAtMillis) {
+    }
+
+    private record TextSummary(String text, int bytes, boolean truncated) {
+    }
+
+
     /**
-     * 追加 aria 纯文本摘要：按 UTF-8 字节上限累加，超限即停并显式标记，绝不切出半个 UTF-8 字符。
+     * aria 纯文本摘要：按 UTF-8 字节上限累加，超限即停并显式标记，绝不切出半个 UTF-8 字符。
      * 摘要来自通道的 aria 原文，不进 Snapshot 树，因此不影响 digest / 结构指纹与元素截断边界。
      */
-    private static void appendTextSummary(ObjectNode payload, List<String> lines) {
+    private static TextSummary textSummary(List<String> lines) {
         StringBuilder summary = new StringBuilder();
         int bytes = 0;
         boolean truncated = false;
@@ -274,9 +355,7 @@ public final class BrowserToolAdapter {
             summary.append(line);
             bytes += separator + lineBytes;
         }
-        payload.put("textSummary", summary.toString());
-        payload.put("textSummaryBytes", bytes);
-        payload.put("textSummaryTruncated", truncated);
+        return new TextSummary(summary.toString(), bytes, truncated);
     }
 
     /**
@@ -398,6 +477,8 @@ public final class BrowserToolAdapter {
                     + " (allowed: CLICK, FILL, SELECT, CHECK, UNCHECK, ASSERT_VISIBLE)");
         };
         CommandResult result = requireChannel().execute(command);
+        // 动作可能改了 DOM：旧分页版本立即失效，避免后续页返回上一版的元素
+        snapshotPage = null;
         ObjectNode payload = MAPPER.createObjectNode();
         payload.put("success", result.success());
         payload.put("action", action);
@@ -419,6 +500,7 @@ public final class BrowserToolAdapter {
             channel = null;
             observation = null;
             currentUrl = null;
+            snapshotPage = null;
             resetWebMcpListing();
         }
         return Result.ok("{\"closed\":true}");
@@ -535,6 +617,7 @@ public final class BrowserToolAdapter {
         Map<String, Object> input = parseWebMcpInput(optional(args, "inputJson"));
         WebMcpCallResult outcome = requireChannel().callWebMcpTool(
                 frame, tool, input, WebMcpLimits.DEFAULT_CALL_TIMEOUT_MS);
+        snapshotPage = null;
         ObjectNode payload = MAPPER.createObjectNode();
         payload.put("tool", tool);
         payload.put("frame", frame);
@@ -684,6 +767,7 @@ public final class BrowserToolAdapter {
                     "targetUrl is required when the plan has no NAVIGATE step");
         }
         StepVerificationResult result = host.runPlan(plan, url);
+        snapshotPage = null;
 
         ArrayNode failedSteps = MAPPER.createArrayNode();
         ArrayNode failures = MAPPER.createArrayNode();

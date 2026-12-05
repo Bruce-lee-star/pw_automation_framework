@@ -7,8 +7,11 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpToolCatalog;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.Objects;
-import java.util.UUID;
 
 /**
  * 默认治理策略：文本工具按风险放行；浏览器写动作按配置 DENY / ASK / ALLOW；未知能力一律 DENY。
@@ -55,13 +58,31 @@ public final class DefaultGovernancePolicy implements GovernancePolicy {
     }
 
     private GovernanceDecision ask(ToolCallRequest request, long nowMillis) {
-        String approvalId = UUID.randomUUID().toString();
+        String approvalId = pendingId(request);
         long expiresAt = nowMillis + config.approvalTtlMillis();
         //  桥只登记待签核事项；可消费授权必须由桥外的人类流程签发。
         approvals.putPending(new ApprovalPending(
-                approvalId, request.tool(), request.fingerprint(), expiresAt));
+                approvalId, request.tool(), request.fingerprint(), expiresAt,
+                request.attribute("_argumentSummary")));
         return GovernanceDecision.ask(
                 "high-risk tool requires out-of-band approval", approvalId, expiresAt);
+    }
+
+    /**
+     * pending 与请求一一对应：{@code tool + 指纹} 相同即同一个 ID。
+     *
+     * <p>用随机 UUID 时，模型每重试一次就多一条待签项、多一次全量重写，人还要在一堆近似
+     * 条目里挑一条签；确定性 ID 让重试变成"刷新同一条"。指纹包含会话与参数，不同的调用不会撞。</p>
+     */
+    static String pendingId(ToolCallRequest request) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest((request.tool() + "|" + request.fingerprint())
+                    .getBytes(StandardCharsets.UTF_8));
+            return "ap-" + HexFormat.of().formatHex(hash, 0, 8);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is required by the approval boundary", e);
+        }
     }
 
     private static int argumentBytes(ToolCallRequest request) {

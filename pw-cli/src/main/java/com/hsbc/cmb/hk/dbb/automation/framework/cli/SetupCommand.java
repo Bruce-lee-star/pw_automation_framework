@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.FileApprovalStore;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
 
 import java.io.File;
 import java.io.IOException;
@@ -11,6 +13,9 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.security.SecureRandom;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -67,6 +72,8 @@ final class SetupCommand implements PwCommand {
     /** 治理主体：桥启动时必填，写进脚本后由服务端读取；取值按 origin 同一档白名单。 */
     static final String PRINCIPAL_PROPERTY = "pw.mcp.governance.principal";
     static final String PRINCIPAL_ENV = "PW_MCP_GOVERNANCE_PRINCIPAL";
+    /** 密钥生成用共享实例：每次新建 SecureRandom 会被 SpotBugs 判成 one-shot RNG。 */
+    private static final SecureRandom RANDOM = new SecureRandom();
     private static final Pattern PRINCIPAL = Pattern.compile("[A-Za-z0-9._-]{1,64}");
 
     @Override
@@ -92,26 +99,39 @@ final class SetupCommand implements PwCommand {
                                         缺省取 PW_MCP_GOVERNANCE_PRINCIPAL / -Dpw.mcp.governance.principal，
                                         最后回退到当前系统用户名
                   --audit-file <path>   审计 JSONL 路径，默认 logs\\mcp-audit.jsonl（相对根目录）
+                  --approval-file <path>
+                                        审批文件路径，默认 logs\\mcp-approvals.json（相对根目录）；
+                                        写进脚本后桥的 ASK 档才有可签核的持久化目的地
                   --browser-host <cls>  浏览器工具宿主实现类，默认 PlaywrightBrowserToolHost
                   --shell <cmd|sh>      启动脚本形态，缺省跟随当前操作系统（Windows 用 cmd）
                   --webmcp              追加 -Dpw.agent.webmcp.enabled=true
                   --force               目标脚本已存在且内容不同时允许覆盖
                   --json                输出机器可读结果
 
-                退出码：0 生成或已是最新；1 参数非法；2 目标冲突（需 --force）
+                 退出码：0 生成或已是最新；1 参数非法；2 目标冲突（需 --force）
+
+                签名密钥：复用或生成 ~/.pw/approval.key（PW_HOME 可覆盖），只把路径写进脚本，
+                桥与 pw approve 共读同一份；密钥本身不进命令行、不进仓库。
                 """;
     }
 
     @Override
     public int run(CliOptions options, PrintStream out, PrintStream err) {
-        options.requireOnly("origin", "principal", "audit-file", "browser-host", "shell", "webmcp",
-                "force", "json");
+        options.requireOnly("origin", "principal", "audit-file", "approval-file", "browser-host",
+                "shell", "webmcp", "force", "json");
 
         Path root = ProjectRoot.locate();
         List<String> origins = parseOrigins(options.getOr("origin", "codegen"));
         String principal = resolvePrincipal(options.get("principal"));
+        if (principalFromAccount(options)) {
+            err.println("[warn] 未显式指定 --principal，使用本机账户名：" + principal
+                    + "（审计里它是“本机账户”标注，不是身份认证；企业场景请显式传 --principal）");
+        }
         String browserHost = parseClassName(options.getOr("browser-host", DEFAULT_BROWSER_HOST));
-        Path auditFile = resolveAuditFile(root, options.getOr("audit-file", "logs/mcp-audit.jsonl"));
+        Path auditFile = resolveSafePath(root, "--audit-file",
+                options.getOr("audit-file", "logs/mcp-audit.jsonl"));
+        Path approvalFile = resolveSafePath(root, "--approval-file",
+                options.getOr("approval-file", "logs/mcp-approvals.json"));
         Shell shell = parseShell(options.get("shell"));
         boolean webMcp = options.flag("webmcp");
         boolean force = options.flag("force");
@@ -121,10 +141,23 @@ final class SetupCommand implements PwCommand {
             err.println("审计路径不可用：" + auditVerdict[0]);
             return PwCli.EXIT_INPUT;
         }
+        String[] approvalVerdict = PathProbe.auditWritability(approvalFile);
+        if (approvalVerdict[0] != null) {
+            err.println("审批路径不可用：" + approvalVerdict[0]);
+            return PwCli.EXIT_INPUT;
+        }
+        Path signingKeyFile = McpGovernanceConfig.defaultSigningKeyFile();
+        String keyState;
+        try {
+            keyState = ensureSigningKey(signingKeyFile);
+        } catch (IOException e) {
+            err.println("签名密钥不可用：" + signingKeyFile + "（" + e.getMessage() + "）");
+            return PwCli.EXIT_INPUT;
+        }
 
         Path script = root.resolve(scriptName(shell));
         String content = renderScript(shell, ProjectRoot.libDir(), principal, browserHost, origins,
-                auditFile, webMcp);
+                auditFile, approvalFile, signingKeyFile, webMcp);
         boolean existed = Files.isRegularFile(script);
         boolean updates = !existed || !content.equals(readSilently(script));
         if (existed && updates && !force) {
@@ -138,11 +171,26 @@ final class SetupCommand implements PwCommand {
 
         Map<String, Object> ideConfig = ideConfig(script);
         if (options.flag("json")) {
-            out.println(toJson(script, updates, origins, principal, browserHost, auditFile, webMcp, ideConfig));
+            out.println(toJson(script, updates, origins, principal, browserHost, auditFile, approvalFile,
+                    signingKeyFile, keyState, webMcp, ideConfig));
         } else {
-            printText(script, !updates, origins, principal, browserHost, auditFile, webMcp, ideConfig, out);
+            printText(script, !updates, origins, principal, browserHost, auditFile, approvalFile,
+                    signingKeyFile, keyState, webMcp, ideConfig, out);
         }
         return PwCli.EXIT_OK;
+    }
+
+    /** 主体是否来自"本机账户名"回退（用于打 WARN；显式配置不打扰）。 */
+    private static boolean principalFromAccount(CliOptions options) {
+        if (options.has("principal")) {
+            return false;
+        }
+        String property = System.getProperty(PRINCIPAL_PROPERTY);
+        if (property != null && !property.isBlank()) {
+            return false;
+        }
+        String environment = System.getenv(PRINCIPAL_ENV);
+        return environment == null || environment.isBlank();
     }
 
     // ------------------------------------------------------------------
@@ -257,12 +305,52 @@ final class SetupCommand implements PwCommand {
     }
 
     static Path resolveAuditFile(Path root, String raw) {
+        return resolveSafePath(root, "--audit-file", raw);
+    }
+
+    /** 写进启动脚本的路径：先拒绝批处理元字符，再按工程根展开（脚本与产物同根，与从哪一层启动无关）。 */
+    static Path resolveSafePath(Path root, String flag, String raw) {
         String value = raw == null ? "" : raw.trim();
         if (value.isEmpty() || !SAFE_PATH.matcher(value).matches()) {
-            throw new IllegalArgumentException("--audit-file 含批处理不安全字符（\" % & | < > ^ 或换行）：" + raw);
+            throw new IllegalArgumentException(flag + " 含批处理不安全字符（\" % & | < > ^ 或换行）：" + raw);
         }
         Path path = Path.of(value);
         return (path.isAbsolute() ? path : root.resolve(path)).normalize().toAbsolutePath();
+    }
+
+    /**
+     * 确保本机审批签名密钥存在：存在且长度足够就复用，缺失才生成 32 字节随机十六进制。
+     *
+     * <p><b>不轮换已有密钥</b>：换密钥会让已签发的 grant 全部验签失败，表现为"人明明批了却被拒"。
+     * 需要轮换时应显式删文件再执行（脚本里只写路径，不写内容）。
+     *
+     * @return {@code created} / {@code reused}，用于输出说明
+     */
+    static String ensureSigningKey(Path keyFile) throws IOException {
+        if (Files.isRegularFile(keyFile)) {
+            String existing = readSilently(keyFile).trim();
+            if (existing.length() >= 32) {
+                return "reused";
+            }
+        }
+        Path parent = keyFile.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        byte[] raw = new byte[32];
+        RANDOM.nextBytes(raw);
+        Files.writeString(keyFile, HexFormat.of().formatHex(raw) + System.lineSeparator(),
+                StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+        try {
+            Files.setPosixFilePermissions(keyFile,
+                    java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+        } catch (UnsupportedOperationException e) {
+            // Windows / 非 POSIX：没有对应语义，ACL 由系统默认策略控制；不算失败，也不打扰用户
+        } catch (IOException e) {
+            System.err.println("[pw] cannot tighten key file permissions: " + e.getMessage());
+        }
+        return "created";
     }
 
     // ------------------------------------------------------------------
@@ -276,14 +364,18 @@ final class SetupCommand implements PwCommand {
      * {@code .sh} 用 LF（多一个 {@code \r} 会让 {@code #!/usr/bin/env sh} 找不到解释器）。</p>
      */
     static String renderScript(Shell shell, Path libDir, String principal, String browserHost,
-                               List<String> origins, Path auditFile, boolean webMcp) {
+                               List<String> origins, Path auditFile, Path approvalFile,
+                               Path signingKeyFile, boolean webMcp) {
         return shell == Shell.CMD
-                ? renderCmdScript(libDir, principal, browserHost, origins, auditFile, webMcp)
-                : renderPosixScript(libDir, principal, browserHost, origins, auditFile, webMcp);
+                ? renderCmdScript(libDir, principal, browserHost, origins, auditFile, approvalFile,
+                        signingKeyFile, webMcp)
+                : renderPosixScript(libDir, principal, browserHost, origins, auditFile, approvalFile,
+                        signingKeyFile, webMcp);
     }
 
     private static String renderCmdScript(Path libDir, String principal, String browserHost,
-                                          List<String> origins, Path auditFile, boolean webMcp) {
+                                          List<String> origins, Path auditFile, Path approvalFile,
+                                          Path signingKeyFile, boolean webMcp) {
         StringBuilder sb = new StringBuilder();
         sb.append("@echo off\r\n")
                 .append("rem generated by pw setup - edit the framework, not this file\r\n")
@@ -293,6 +385,8 @@ final class SetupCommand implements PwCommand {
         appendProperty(sb, "pw.mcp.approved.origins", String.join(",", origins));
         appendProperty(sb, "pw.mcp.browser", browserHost);
         appendProperty(sb, "pw.mcp.governance.auditFile", auditFile.toString());
+        appendProperty(sb, "pw.mcp.governance.approvalFile", approvalFile.toString());
+        appendProperty(sb, FileApprovalStore.SIGNING_KEY_FILE_PROPERTY, signingKeyFile.toString());
         if (webMcp) {
             appendProperty(sb, "pw.agent.webmcp.enabled", "true");
         }
@@ -306,7 +400,8 @@ final class SetupCommand implements PwCommand {
      * {@code "$@"} 保证参数原样透传。classpath 分隔符是 {@code :}，通配符交给 JVM 自己展开。
      */
     private static String renderPosixScript(Path libDir, String principal, String browserHost,
-                                            List<String> origins, Path auditFile, boolean webMcp) {
+                                            List<String> origins, Path auditFile, Path approvalFile,
+                                            Path signingKeyFile, boolean webMcp) {
         StringBuilder sb = new StringBuilder();
         sb.append("#!/usr/bin/env sh\n")
                 .append("# generated by pw setup - edit the framework, not this file\n")
@@ -321,6 +416,8 @@ final class SetupCommand implements PwCommand {
         appendPosixProperty(sb, "pw.mcp.approved.origins", String.join(",", origins));
         appendPosixProperty(sb, "pw.mcp.browser", browserHost);
         appendPosixProperty(sb, "pw.mcp.governance.auditFile", auditFile.toString());
+        appendPosixProperty(sb, "pw.mcp.governance.approvalFile", approvalFile.toString());
+        appendPosixProperty(sb, FileApprovalStore.SIGNING_KEY_FILE_PROPERTY, signingKeyFile.toString());
         if (webMcp) {
             appendPosixProperty(sb, "pw.agent.webmcp.enabled", "true");
         }
@@ -364,7 +461,8 @@ final class SetupCommand implements PwCommand {
     }
 
     private static void printText(Path script, boolean unchanged, List<String> origins, String principal,
-                                  String browserHost, Path auditFile, boolean webMcp,
+                                  String browserHost, Path auditFile, Path approvalFile,
+                                  Path signingKeyFile, String keyState, boolean webMcp,
                                   Map<String, Object> ideConfig, PrintStream out) {
         out.println("pw setup —— 生成 IDE 桥启动脚本");
         out.println("  脚本   ：" + script + (unchanged ? "（内容未变，无需重写）" : "（已写入）"));
@@ -372,6 +470,9 @@ final class SetupCommand implements PwCommand {
         out.println("  主体   ：" + principal);
         out.println("  宿主   ：" + browserHost);
         out.println("  审计   ：" + auditFile);
+        out.println("  审批   ：" + approvalFile);
+        out.println("  密钥   ：" + signingKeyFile + "（"
+                + ("created".equals(keyState) ? "已生成" : "已存在，复用") + "，内容不打印）");
         out.println("  WebMCP ：" + (webMcp ? "开启" : "关闭（默认）"));
         out.println();
         out.println("  IDE 配置（Cursor / Claude Desktop 用 mcpServers，VS Code 用 mcp.servers）：");
@@ -386,7 +487,8 @@ final class SetupCommand implements PwCommand {
     }
 
     private static String toJson(Path script, boolean written, List<String> origins, String principal,
-                                 String browserHost, Path auditFile, boolean webMcp,
+                                 String browserHost, Path auditFile, Path approvalFile,
+                                 Path signingKeyFile, String keyState, boolean webMcp,
                                  Map<String, Object> ideConfig) {
         ObjectNode root = MAPPER.createObjectNode();
         root.put("written", written);
@@ -396,6 +498,9 @@ final class SetupCommand implements PwCommand {
         root.put("principal", principal);
         root.put("browserHost", browserHost);
         root.put("auditFile", auditFile.toString());
+        root.put("approvalFile", approvalFile.toString());
+        root.put("signingKeyFile", signingKeyFile.toString());
+        root.put("signingKey", keyState);
         root.put("webMcp", webMcp);
         try {
             root.set("ideConfig", MAPPER.valueToTree(ideConfig));

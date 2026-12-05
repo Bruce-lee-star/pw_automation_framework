@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -64,6 +65,75 @@ public class FileApprovalStoreTest {
         assertEquals("pending-1", grant.approvalId());
         assertTrue("人类签核后一次性授权可消费", bridge.consume("pending-1", request, NOW));
         assertTrue("签核后 pending 必须移除", bridge.findPending("pending-1", NOW).isEmpty());
+    }
+
+    @Test
+    public void signerIsPersistedAndCoveredByTheSignature() throws Exception {
+        Path file = file();
+        ToolCallRequest request = request("perform_action", "signer-bound");
+        store(file).grant(new ApprovalGrant("approval-1", request.tool(), request.fingerprint(),
+                NOW + 10_000L, 1, "alice"));
+
+        assertEquals("签核人要随 grant 落盘，审计才能回答“谁批的”", "alice",
+                store(file).find("approval-1", NOW).orElseThrow().signer());
+
+        JsonNode root = MAPPER.readTree(Files.readString(file, StandardCharsets.UTF_8));
+        ((ObjectNode) root.path("grants").get(0)).put("signer", "mallory");
+        Files.writeString(file, MAPPER.writeValueAsString(root), StandardCharsets.UTF_8);
+
+        assertFalse("改签核人等于改授权内容，验签必须失败",
+                store(file).consume("approval-1", request, NOW));
+    }
+
+    @Test
+    public void repeatedPendingForSameRequestRefreshesInsteadOfDuplicating() throws Exception {
+        long base = System.currentTimeMillis();
+        Path file = file();
+        ToolCallRequest request = request("perform_action", "retry");
+        FileApprovalStore store = store(file);
+        store.putPending(new ApprovalPending("pending-1", request.tool(),
+                request.fingerprint(), base + 1_000L));
+        store.putPending(new ApprovalPending("pending-1", request.tool(),
+                request.fingerprint(), base + 9_000L));
+
+        List<ApprovalPending> pendings = store.listPending(base);
+        assertEquals("模型重试只刷新同一条，不堆待签项", 1, pendings.size());
+        assertEquals(base + 9_000L, pendings.get(0).expiresAtMillis());
+    }
+
+    @Test
+    public void pendingIdCannotBeReusedForADifferentRequest() throws Exception {
+        long base = System.currentTimeMillis();
+        Path file = file();
+        FileApprovalStore store = store(file);
+        ToolCallRequest first = request("perform_action", "one");
+        ToolCallRequest second = request("perform_action", "two");
+        store.putPending(new ApprovalPending("pending-1", first.tool(),
+                first.fingerprint(), base + 10_000L));
+
+        try {
+            store.putPending(new ApprovalPending("pending-1", second.tool(),
+                    second.fingerprint(), base + 10_000L));
+            fail("同一 ID 绑定不同请求必须拒绝，否则签核会批到另一件事");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains("pending-1"));
+        }
+        assertEquals(1, store.listPending(base).size());
+    }
+
+    @Test
+    public void pendingSummaryIsPersistedAndTruncated() throws Exception {
+        long base = System.currentTimeMillis();
+        Path file = file();
+        ToolCallRequest request = request("perform_action", "summary");
+        String longSummary = "a".repeat(ApprovalPending.MAX_SUMMARY_CHARS + 50);
+        store(file).putPending(new ApprovalPending("pending-1", request.tool(),
+                request.fingerprint(), base + 10_000L, longSummary));
+
+        String stored = store(file).findPending("pending-1", base).orElseThrow().summary();
+        assertEquals("摘要超长要截断，终端要一眼看完", ApprovalPending.MAX_SUMMARY_CHARS,
+                stored.length());
+        assertTrue(longSummary.startsWith(stored));
     }
 
     @Test

@@ -78,8 +78,12 @@ public class AgentGovernanceContractTest {
     public void principalOverrideWinsOverProcessConfiguration() {
         String property = "pw.mcp.governance.principal";
         String original = System.getProperty(property);
+        String policy = "pw.mcp.governance.browserWrite";
+        String originalPolicy = System.getProperty(policy);
         try {
             System.setProperty(property, "process-user");
+            //  ASK 档现在要求审批文件与签名密钥齐全，这个用例只验证 principal 取值，走 ALLOW 更直接。
+            System.setProperty(policy, "ALLOW");
             McpGovernanceConfig config = McpGovernanceConfig.fromEnvironment("bridge-user");
             assertEquals("bridge-user", config.principal());
         } finally {
@@ -88,7 +92,71 @@ public class AgentGovernanceContractTest {
             } else {
                 System.setProperty(property, original);
             }
+            if (originalPolicy == null) {
+                System.clearProperty(policy);
+            } else {
+                System.setProperty(policy, originalPolicy);
+            }
         }
+    }
+
+    @Test
+    public void askWithoutApprovalFileFailsFastInsteadOfFallingBackToMemory() {
+        String principal = "pw.mcp.governance.principal";
+        String originalPrincipal = System.getProperty(principal);
+        String approval = "pw.mcp.governance.approvalFile";
+        String originalApproval = System.getProperty(approval);
+        try {
+            System.setProperty(principal, "alice");
+            System.clearProperty(approval);
+            try {
+                McpGovernanceConfig.fromEnvironment();
+                fail("ASK 档没有审批文件时桥不得静默退回进程内存储");
+            } catch (IllegalArgumentException expected) {
+                assertTrue("错误信息必须指出要配哪个键：" + expected.getMessage(),
+                        expected.getMessage().contains("approvalFile"));
+            }
+        } finally {
+            if (originalPrincipal == null) {
+                System.clearProperty(principal);
+            } else {
+                System.setProperty(principal, originalPrincipal);
+            }
+            if (originalApproval == null) {
+                System.clearProperty(approval);
+            } else {
+                System.setProperty(approval, originalApproval);
+            }
+        }
+    }
+
+    @Test
+    public void relativeGovernancePathsResolveAgainstPwRoot() {
+        String original = System.getProperty("pw.root");
+        Path base = Path.of("build", "pw-root").toAbsolutePath().normalize();
+        try {
+            System.setProperty("pw.root", base.toString());
+            assertEquals(base.resolve("logs").resolve("approvals.json"),
+                    McpGovernanceConfig.resolveGovernancePath("logs/approvals.json"));
+        } finally {
+            if (original == null) {
+                System.clearProperty("pw.root");
+            } else {
+                System.setProperty("pw.root", original);
+            }
+        }
+    }
+
+    @Test
+    public void configToStringNeverLeaksTheSigningKey() {
+        McpGovernanceConfig config = new McpGovernanceConfig("s", "alice",
+                GovernanceBudget.unlimited(), McpGovernanceConfig.BrowserWritePolicy.ASK, 120_000,
+                Path.of("logs/audit.jsonl"), Path.of("logs/approvals.json"), "super-secret-key-value");
+
+        String rendered = config.toString();
+
+        assertFalse("record 默认 toString 会把密钥带进日志与异常上下文", rendered.contains("super-secret"));
+        assertTrue(rendered.contains("***"));
     }
 
     @Test
@@ -148,7 +216,7 @@ public class AgentGovernanceContractTest {
                 store.consume(asked.approvalId(), first, now));
 
         // 人类签核后才有可消费 grant。
-        store.put(new ApprovalGrant(asked.approvalId(), first.tool(), first.fingerprint(),
+        store.grant(new ApprovalGrant(asked.approvalId(), first.tool(), first.fingerprint(),
                 asked.expiresAtMillis(), 1));
         assertFalse("授权不得用于不同请求", store.consume(asked.approvalId(), second, now));
         assertTrue(store.consume(asked.approvalId(), first, now));
@@ -167,8 +235,8 @@ public class AgentGovernanceContractTest {
         GovernanceDecision asked = harness.decide(first);
         assertEquals("ASK", asked.action().name());
         assertFalse("没有人类签核时重发仍应被拒", harness.decide(first).permitsExecution());
-        store.put(new ApprovalGrant(asked.approvalId(), first.tool(), first.fingerprint(),
-                asked.expiresAtMillis(), 1));
+        store.grant(new ApprovalGrant(asked.approvalId(), first.tool(), first.fingerprint(),
+                asked.expiresAtMillis(), 1, "alice"));
 
         // 重发时必须保持业务参数不变（指纹绑定），只追加传输层审批字段。
         Map<String, String> retryAttributes = new java.util.LinkedHashMap<>(first.attributes());
@@ -180,6 +248,9 @@ public class AgentGovernanceContractTest {
         assertTrue(approved.permitsExecution());
         assertEquals("审计靠 decision.approvalId 统计“审批使用”，审批后放行必须带上被消费的 ID",
                 asked.approvalId(), approved.approvalId());
+        assertEquals("签核人要随放行决策带出，审计才能记录谁批的",
+                "alice", approved.approver());
+        assertTrue(approved.reason().contains("signer=alice"));
     }
 
     @Test
@@ -187,9 +258,17 @@ public class AgentGovernanceContractTest {
         InMemoryApprovalStore store = new InMemoryApprovalStore();
         ToolCallRequest request = writeRequest("expired");
         long now = System.currentTimeMillis();
-        store.put(new ApprovalGrant("expired-id", request.tool(), request.fingerprint(), now - 1L, 1));
+        store.grant(new ApprovalGrant("expired-id", request.tool(), request.fingerprint(), now - 1L, 1));
 
         assertFalse(store.consume("expired-id", request, now));
+    }
+
+    @Test(expected = UnsupportedOperationException.class)
+    public void bridgeCannotIssueConsumableGrantThroughInMemoryPut() {
+        InMemoryApprovalStore store = new InMemoryApprovalStore();
+        ToolCallRequest request = writeRequest("self-signed");
+        store.put(new ApprovalGrant("self-signed", request.tool(), request.fingerprint(),
+                System.currentTimeMillis() + 60_000L, 1));
     }
 
     @Test

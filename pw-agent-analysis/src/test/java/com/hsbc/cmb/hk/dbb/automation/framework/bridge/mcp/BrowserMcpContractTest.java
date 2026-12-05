@@ -23,6 +23,7 @@ import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -265,19 +266,155 @@ public class BrowserMcpContractTest {
         assertEquals(1, first.path("returned").asInt());
         assertEquals("A", first.at("/elements/0/name").asText());
         assertTrue("窗口之后仍有元素时必须标记截断", first.path("truncatedForMcp").asBoolean());
+        String snapshotId = first.path("snapshotId").asText();
+        assertEquals("首页必须给出可回传的分页版本令牌", 16, snapshotId.length());
+        assertTrue("首页仍带文本摘要", first.has("textSummary"));
 
         JsonNode second = snapshotPayload(adapter, MAPPER.createObjectNode()
-                .put("offset", 1).put("maxElements", 1));
+                .put("offset", 1).put("maxElements", 1).put("snapshotId", snapshotId));
         assertEquals("B", second.at("/elements/0/name").asText());
         assertTrue(second.path("truncatedForMcp").asBoolean());
+        assertEquals("翻页必须还是同一份页面", snapshotId, second.path("snapshotId").asText());
+        assertFalse("后续页不再重发文本摘要", second.has("textSummary"));
+        assertFalse("后续页不再重发重复组", second.has("duplicateGroups"));
+        List<String> omitted = new ArrayList<>();
+        second.path("omitted").forEach(node -> omitted.add(node.asText()));
+        assertTrue("省略了哪些固定字段必须显式声明",
+                omitted.containsAll(List.of("textSummary", "duplicateGroups")));
 
-        // 客户端把数字写成字符串也接受（schema 声明 integer，但 JSON 里常见 "2"）
         JsonNode last = snapshotPayload(adapter, MAPPER.createObjectNode()
-                .put("offset", "2").put("maxElements", "5"));
+                .put("offset", "2").put("maxElements", "5").put("snapshotId", snapshotId));
         assertEquals(2, last.path("offset").asInt());
         assertEquals(1, last.path("returned").asInt());
         assertEquals("C", last.at("/elements/0/name").asText());
         assertFalse("窗口已到末尾不得再报截断", last.path("truncatedForMcp").asBoolean());
+
+        // offset > total：不是错误，就是空窗口，客户端据此停止翻页
+        JsonNode beyond = snapshotPayload(adapter, MAPPER.createObjectNode()
+                .put("offset", 10).put("maxElements", 5).put("snapshotId", snapshotId));
+        assertEquals(3, beyond.path("total").asInt());
+        assertEquals(0, beyond.path("returned").asInt());
+        assertEquals(0, beyond.path("elements").size());
+        assertFalse(beyond.path("truncatedForMcp").asBoolean());
+    }
+
+    @Test
+    public void laterPagesDropTheFixedSummaryFields() throws Exception {
+        List<String> lines = new ArrayList<>();
+        for (int i = 0; i < 60; i++) {
+            lines.add("line-" + i + "-" + "x".repeat(40));
+        }
+        Snapshot snapshot = snapshotOf("A", "B", "C", "D", "E");
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new SnapshotHost(snapshot, List.of(), lines));
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode first = snapshotPayload(adapter, MAPPER.createObjectNode().put("maxElements", 1));
+        String snapshotId = first.path("snapshotId").asText();
+        JsonNode second = snapshotPayload(adapter, MAPPER.createObjectNode()
+                .put("offset", 1).put("maxElements", 1).put("snapshotId", snapshotId));
+
+        int firstBytes = first.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+        int laterBytes = second.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+        assertTrue("后续页省掉固定摘要，单页字节应至少降 40%（首页 " + firstBytes
+                + "，后续页 " + laterBytes + "）", laterBytes * 10 <= firstBytes * 6);
+    }
+
+    @Test
+    public void largeSnapshotPagesAcrossTheDefaultWindow() throws Exception {
+        String[] names = new String[250];
+        for (int i = 0; i < names.length; i++) {
+            names[i] = "E" + i;
+        }
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new SnapshotHost(snapshotOf(names)));
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode first = snapshotPayload(adapter, MAPPER.createObjectNode());
+        assertEquals(250, first.path("total").asInt());
+        assertEquals(200, first.path("returned").asInt());
+        assertTrue(first.path("truncatedForMcp").asBoolean());
+
+        JsonNode second = snapshotPayload(adapter, MAPPER.createObjectNode()
+                .put("offset", 200).put("snapshotId", first.path("snapshotId").asText()));
+        assertEquals(50, second.path("returned").asInt());
+        assertEquals("E249", second.at("/elements/49/name").asText());
+        assertFalse("最后一页不得再报截断", second.path("truncatedForMcp").asBoolean());
+    }
+
+    @Test
+    public void offsetWithoutSnapshotIdIsRejected() throws Exception {
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new SnapshotHost(snapshotOf("A", "B")));
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode frame = call(2, "tools/call", arguments("snapshot",
+                MAPPER.createObjectNode().put("offset", 1)), adapter);
+        assertEquals(McpProtocol.INVALID_PARAMS, frame.at("/error/code").asInt());
+        assertTrue("必须告诉客户端回首页拿令牌",
+                frame.at("/error/message").asText().contains("snapshotId"));
+    }
+
+    @Test
+    public void staleSnapshotIdIsRejectedAfterElementsAreDeleted() throws Exception {
+        MutableSnapshotHost host = new MutableSnapshotHost(snapshotOf("A", "B", "C", "D"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+        String staleId = snapshotPayload(adapter,
+                MAPPER.createObjectNode().put("maxElements", 2)).path("snapshotId").asText();
+
+        // 列表头部少了一行：后续页若仍按旧 offset 取，会静默漏掉一个元素
+        host.replace(snapshotOf("B", "C", "D"));
+        String freshId = snapshotPayload(adapter,
+                MAPPER.createObjectNode().put("maxElements", 2)).path("snapshotId").asText();
+        assertNotEquals("元素删除必须改变版本", staleId, freshId);
+
+        JsonNode frame = call(2, "tools/call", arguments("snapshot", MAPPER.createObjectNode()
+                .put("offset", 2).put("maxElements", 2).put("snapshotId", staleId)), adapter);
+        assertEquals(McpProtocol.INVALID_PARAMS, frame.at("/error/code").asInt());
+        assertTrue("版本不符要明确要求重翻",
+                frame.at("/error/message").asText().contains("snapshot changed; restart paging"));
+    }
+
+    @Test
+    public void staleSnapshotIdIsRejectedAfterElementsAreInserted() throws Exception {
+        MutableSnapshotHost host = new MutableSnapshotHost(snapshotOf("B", "C", "D"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+        String staleId = snapshotPayload(adapter,
+                MAPPER.createObjectNode().put("maxElements", 2)).path("snapshotId").asText();
+
+        // 头部插入一行：原来第 1 页末尾的元素会前移，旧 offset 会重复取到它
+        host.replace(snapshotOf("A", "B", "C", "D"));
+        String freshId = snapshotPayload(adapter,
+                MAPPER.createObjectNode().put("maxElements", 2)).path("snapshotId").asText();
+        assertNotEquals("元素插入必须改变版本", staleId, freshId);
+
+        JsonNode frame = call(2, "tools/call", arguments("snapshot", MAPPER.createObjectNode()
+                .put("offset", 2).put("maxElements", 2).put("snapshotId", staleId)), adapter);
+        assertEquals(McpProtocol.INVALID_PARAMS, frame.at("/error/code").asInt());
+        assertTrue(frame.at("/error/message").asText().contains("snapshot changed; restart paging"));
+    }
+
+    @Test
+    public void pagingKeepsServingTheCapturedVersionWhenThePageChangesUnderneath() throws Exception {
+        MutableSnapshotHost host = new MutableSnapshotHost(snapshotOf("A", "B", "C"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+        JsonNode first = snapshotPayload(adapter, MAPPER.createObjectNode().put("maxElements", 1));
+
+        host.replace(snapshotOf("X", "A", "B", "C"));
+        JsonNode second = snapshotPayload(adapter, MAPPER.createObjectNode()
+                .put("offset", 1).put("maxElements", 2)
+                .put("snapshotId", first.path("snapshotId").asText()));
+
+        // 同一版本内翻页：仍是首页看到的那份元素表，不会把新插入的 X 混进来
+        assertEquals("B", second.at("/elements/0/name").asText());
+        assertEquals("C", second.at("/elements/1/name").asText());
+        assertEquals(3, second.path("total").asInt());
     }
 
     @Test
@@ -300,6 +437,15 @@ public class BrowserMcpContractTest {
         JsonNode notNumber = call(4, "tools/call", arguments("snapshot",
                 MAPPER.createObjectNode().put("offset", "first")), adapter);
         assertEquals(McpProtocol.INVALID_PARAMS, notNumber.at("/error/code").asInt());
+    }
+
+    private static Snapshot snapshotOf(String... names) {
+        List<Snapshot.ElementState> elements = new ArrayList<>();
+        for (String name : names) {
+            elements.add(new Snapshot.ElementState("role=button;name=" + name, "button", name,
+                    true, true, name));
+        }
+        return new Snapshot("file:///fixture.html", elements);
     }
 
     private static JsonNode payload(JsonNode frame) throws Exception {
@@ -348,6 +494,73 @@ public class BrowserMcpContractTest {
             }
         }
         throw new AssertionError("tool not found: " + name);
+    }
+
+    /** 快照可在测试中途替换，模拟列表插入/删除导致的 DOM 漂移。 */
+    private static final class MutableSnapshotHost implements BrowserToolHost {
+        private volatile Snapshot snapshot;
+        private final List<String> textLines;
+
+        MutableSnapshotHost(Snapshot snapshot) {
+            this(snapshot, List.of());
+        }
+
+        MutableSnapshotHost(Snapshot snapshot, List<String> textLines) {
+            this.snapshot = snapshot;
+            this.textLines = textLines;
+        }
+
+        void replace(Snapshot next) {
+            this.snapshot = next;
+        }
+
+        @Override
+        public BrowserCommandChannel open(String url) {
+            return new MutableChannel(this, textLines);
+        }
+
+        @Override
+        public void close(BrowserCommandChannel channel) {
+        }
+
+        @Override
+        public PageObservationProvider observationProvider() {
+            return url -> new PageObservation(url, url, List.of(), "stub");
+        }
+
+        @Override
+        public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
+            throw new UnsupportedOperationException("no browser in contract test");
+        }
+
+        @Override
+        public void closeAll() {
+        }
+    }
+
+    private static final class MutableChannel implements BrowserCommandChannel {
+        private final MutableSnapshotHost host;
+        private final List<String> textLines;
+
+        MutableChannel(MutableSnapshotHost host, List<String> textLines) {
+            this.host = host;
+            this.textLines = textLines;
+        }
+
+        @Override
+        public Snapshot snapshot() {
+            return host.snapshot;
+        }
+
+        @Override
+        public List<String> ariaTextLines() {
+            return textLines;
+        }
+
+        @Override
+        public CommandResult execute(Command command) {
+            throw new UnsupportedOperationException("no browser in contract test");
+        }
     }
 
     /** 只验证装配与参数门禁：任何浏览器调用都会显式失败，防止测试误触真实浏览器。 */

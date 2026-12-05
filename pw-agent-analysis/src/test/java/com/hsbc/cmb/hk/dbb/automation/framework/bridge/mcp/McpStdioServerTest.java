@@ -3,9 +3,11 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceDecision;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
 import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
@@ -242,6 +244,10 @@ public class McpStdioServerTest {
                 frames.get(2).at("/error/message").asText().contains("still running"));
         assertEquals("超时事件先写入", 1, audits.size());
         assertEquals("true", audits.get(0).metadata().get("resultUnknown"));
+        assertEquals("超时不得写成 DENY（DENY 断言动作没发生）",
+                GovernanceAction.TIMEOUT, audits.get(0).decision());
+        assertEquals("风险等级取工具实际等级，不写死 CRITICAL",
+                ToolRisk.MEDIUM, audits.get(0).risk());
 
         release.countDown();
         assertTrue("worker 迟到完成仍要写真实审计", lateAudited.await(2, TimeUnit.SECONDS));

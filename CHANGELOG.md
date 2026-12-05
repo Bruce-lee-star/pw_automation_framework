@@ -44,6 +44,12 @@ superseded_by: null
 
 ### 变更
 
+- 修正（MCP 第三轮复审）：`snapshot` 分页补**版本令牌**——首页返回 `snapshotId`（`digest` 前 16 位），`offset > 0` 必须回传，版本不符返回 `-32602`（`snapshot changed; restart paging`），元素插入/删除导致的跨页静默漏项从此可检测；同一版本 30 秒内命中缓存，后续页不再重采页面、不再重发 `textSummary` / `duplicateGroups`（`omitted` 声明省略项）。`tools/list` 的 snapshot 描述同步说明分页与令牌，不再让模型以为「最多只有 200 个节点」。
+- 修正（MCP 第三轮复审）：审计与治理的四个缺陷——① 超时写入独立的 `TIMEOUT` 决策与汇总桶，不再冒充 `DENY`/未执行；② 审计写失败只向 stderr 告警，**不把已完成的动作翻转成 `-32603`**；③ 审计每个事件立即 `force`，轮转保留 5 代（`.1` 最新）而不是反复覆盖同一份 `.1`；④ `McpGovernanceConfig.toString()` 掩码签名密钥，异常上下文与 debug dump 不再带走密钥。
+- 修正（MCP 第三轮复审）：审批链路的身份门与并发缺陷——`browserWrite=ASK` 且未配置审批文件时**启动即失败**（不再静默退回进程内存储）；`pw setup` 新增 `--approval-file` 并生成/复用 `~/.pw/approval.key`（`rw-------`）；审批文件读改写改走「JVM 内按路径加锁 + 文件锁」，同 JVM 多实例不再抛 `OverlappingFileLockException`；pending ID 由工具 + 请求指纹派生，模型重试只刷新同一条；`InMemoryApprovalStore.put` 与文件存储同口径，拒绝桥侧自签 grant。
+- 修正（MCP 第三轮复审）：审批留痕与可读性——grant 增加 `signer`（参与 HMAC，改名字即验签失败），`pw approve --signer` 缺省取本机账户名；审批后放行的审计事件带 `approver`，能回答「谁批的」；pending 增加脱敏后的参数摘要（≤200 字），`pw approve --list` 同时列出待签核事项与签核命令，人不必盲签或依赖模型转述 ID。
+- 修正（MCP 第三轮复审）：`check` 回传计划不再 best-effort 回退——只有真正通过 `StepPlan.parse` 的 JSON 才算计划，避免把「长得像计划」的对象交给下游或独立调用方。
+
 - 修正（MCP 复核）：`snapshot` 支持 `maxElements`（1–200）与 `offset` 分页——此前一个参数都不收，大页面第 201 个元素永远拿不到；`total` / `returned` / `truncatedForMcp` 据 `offset + returned` 续页。`tools/list` 的 schema 属性改为按名称排序（`Set.of` 的迭代顺序每次启动都不同，同一份代码两次输出不再可比）。助手回文里有多段 JSON 时，`check` 与 `SuggestionIntake.parseSuggestion` 改为按花括号平衡切出候选、取首个通过 `StepPlan.parse` 的片段，不再把两段拼成非法文本；回传的 `plan` 与门禁认的是同一段。
 - `pw setup` 新增 `--principal <name>`：把治理主体写进桥脚本的 `-Dpw.mcp.governance.principal`（缺省依次取同名系统属性、`PW_MCP_GOVERNANCE_PRINCIPAL`，最后回退当前系统用户名并归一字符集）。此前生成的脚本必然在启动时被「principal 缺失」挡住，`pw setup` 却没有任何入口能补上；`pw doctor` 同步改为优先读桥脚本里的主体，不再要求当前进程另外配置。
 - `pw` 的产物与运行时**全部移出 `target/`**：`pw gen` 草稿、`pw run` 日志、`pw audit` 汇总、`pw check` 报告统一落工程根 `tmp/`（`tmp/pw-run/<runId>/`、`tmp/pw-check/<runId>/`，已 gitignore），`mvn clean` 不再连带清掉这些证据；运行时 classpath 从 `pw-cli/target/lib` 迁到用户目录 `~/.pw/lib`（`PW_HOME` / `-Dpw.home` 可覆盖），多个工程共用一份，`mvn clean` 不会把它删掉。`install.cmd` 负责构建并安装，新增等价的 `install.sh`；`pw setup` 生成的 `mcp-server.cmd` / `.sh` 与 `pw doctor` 同步指向该目录，缺失时仍是阻塞项。

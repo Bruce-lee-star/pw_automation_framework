@@ -232,6 +232,29 @@ public class AuditSummaryContractTest {
         assertTrue(capture.err.isEmpty());
     }
 
+    @Test
+    public void timeoutIsItsOwnBucketAndNotCountedAsNotExecuted() throws Exception {
+        Path file = folder.newFile("timeout.jsonl").toPath();
+        new JsonlAuditSink(file).write(event("snapshot", "browser-host", ToolRisk.MEDIUM,
+                GovernanceAction.TIMEOUT, null, false, "120000 ms deadline exceeded; result unknown",
+                1_000L, "execution deadline exceeded; result unknown"));
+
+        AuditSummary summary = AuditSummary.read(file);
+
+        assertEquals(1L, summary.timedOut());
+        assertEquals("超时不算执行", 0L, summary.executed());
+        assertEquals("超时不是已知失败", 0L, summary.failed());
+        AuditSummary.ToolCounts snapshot = summary.tools().get("snapshot");
+        assertEquals(1L, snapshot.calls());
+        assertEquals(1L, snapshot.timedOut());
+        assertEquals("超时不能读成“没执行”（DENY/ASK 才是）", 0L, snapshot.notExecuted());
+
+        JsonNode json = MAPPER.readTree(summary.toJson(5));
+        assertEquals(1, json.at("/outcomes/timedOut").asInt());
+        assertEquals(1, json.at("/decisions/TIMEOUT").asInt());
+        assertEquals(1, json.at("/tools/0/timedOut").asInt());
+    }
+
     // ------------------------------------------------------------------
     // 装配
     // ------------------------------------------------------------------

@@ -17,6 +17,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.InMemoryAp
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.JsonlAuditSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.StderrAuditSink;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.ToolRiskCatalog;
 
 import java.io.BufferedReader;
 import java.io.FileDescriptor;
@@ -82,7 +83,7 @@ public final class McpStdioServer {
         System.setErr(diagnostics);
         BrowserToolAdapter browser = loadBrowserTools(diagnostics);
         McpGovernanceConfig governanceConfig = McpGovernanceConfig.fromEnvironment();
-        //  审批文件由服务端配置指定；未配置时退回进程内存储（老行为，ASK 档不可用）。
+        //  审批文件由服务端配置指定；ASK 档缺文件在配置解析阶段就失败，这里只服务 DENY/ALLOW。
         ApprovalStore approvals = governanceConfig.approvalFile() == null
                 ? new InMemoryApprovalStore()
                 : new FileApprovalStore(governanceConfig.approvalFile(),
@@ -340,18 +341,23 @@ public final class McpStdioServer {
         }
     }
 
-    /** 超时审计：明确“结果未知”，不冒充 DENY 已阻止副作用。 */
+    /** 超时审计：明确“结果未知”，不冒充 DENY 已阻止副作用；风险等级取该工具的实际等级。 */
     private static void auditTimeout(AgentGovernanceHarness governance, GovernanceContext context,
                                      JsonNode request, long timeoutMillis) {
         String tool = request.path("params").path("name").asText("");
-        governance.audit(new ToolCallAuditEvent(
-                UUID.randomUUID().toString(), System.currentTimeMillis(),
-                context.sessionId(), context.principal(), tool,
-                "mcp", com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk.CRITICAL,
-                GovernanceAction.DENY, "execution deadline exceeded; result unknown", "",
-                false, timeoutMillis + " ms deadline exceeded; result unknown",
-                0, 0, timeoutMillis, "", "",
-                Map.of("resultUnknown", "true", "timeoutMillis", Long.toString(timeoutMillis))));
+        try {
+            governance.audit(new ToolCallAuditEvent(
+                    UUID.randomUUID().toString(), System.currentTimeMillis(),
+                    context.sessionId(), context.principal(), tool,
+                    ToolRiskCatalog.sourceOf(tool), ToolRiskCatalog.riskOf(tool),
+                    GovernanceAction.TIMEOUT, "execution deadline exceeded; result unknown", "",
+                    false, timeoutMillis + " ms deadline exceeded; result unknown",
+                    0, 0, timeoutMillis, "", "",
+                    Map.of("resultUnknown", "true", "timeoutMillis", Long.toString(timeoutMillis))));
+        } catch (RuntimeException e) {
+            //  审计写失败不能把超时结果变成读循环异常：客户端需要收到“结果未知”这一帧。
+            System.err.println("[mcp] audit write failed for timeout event: " + e);
+        }
     }
 
     /** worker 在超时后才完成时，保留其真实审计并追加标记，使两事件可被对账。 */

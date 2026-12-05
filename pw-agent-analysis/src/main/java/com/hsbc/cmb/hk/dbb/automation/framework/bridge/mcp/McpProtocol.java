@@ -83,6 +83,11 @@ public final class McpProtocol {
         return FALLBACK_SERVER_VERSION;
     }
     private static final int MAX_DIAGNOSTIC_CHARS = 200;
+    /** 人读摘要里只写长度、不展开的正文参数（骨架/需求/计划/页面输入）。 */
+    private static final Set<String> SUMMARY_OMITTED_FIELDS = Set.of(
+            "skeletonJson", "suggestionText", "requirementText", "planJson", "inputJson");
+    /** 参数摘要长度：与 {@code ApprovalPending.MAX_SUMMARY_CHARS} 对齐，人要在终端一眼看完。 */
+    private static final int MAX_SUMMARY_CHARS = 200;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -260,7 +265,7 @@ public final class McpProtocol {
         GovernanceDecision decision = governance.decide(request);
         if (!decision.permitsExecution()) {
             ObjectNode denied = governanceResult(request, decision);
-            audit(governance, request, decision, MAPPER.writeValueAsString(denied),
+            auditQuietly(governance, request, decision, MAPPER.writeValueAsString(denied),
                     false, decision.reason(), started);
             return simpleToolResult(id, denied.toString(), false, denied);
         }
@@ -272,7 +277,7 @@ public final class McpProtocol {
             if (McpToolCatalog.isHostTool(name)) {
                 BrowserToolAdapter.Result outcome = browser.call(name, arguments);
                 if (outcome.argumentError() != null) {
-                    audit(governance, request, decision, outcome.argumentError(), false,
+                    auditQuietly(governance, request, decision, outcome.argumentError(), false,
                             outcome.argumentError(), started);
                     return error(id, INVALID_PARAMS, outcome.argumentError());
                 }
@@ -294,13 +299,13 @@ public final class McpProtocol {
                             adapter.verifyPlan(text(arguments.get("planJson")));
                     default -> {
                         String message = "tool is exposed but not wired: " + name;
-                        audit(governance, request, decision, message, false, message, started);
+                        auditQuietly(governance, request, decision, message, false, message, started);
                         return error(id, METHOD_NOT_FOUND, message);
                     }
                 }
                 if (outcome.cliExit() == SkeletonCli.EXIT_INPUT_ERROR) {
                     String message = "CLI rejected input: " + firstLine(outcome.diagnostics());
-                    audit(governance, request, decision, message, false, message, started);
+                    auditQuietly(governance, request, decision, message, false, message, started);
                     return error(id, INVALID_PARAMS, message);
                 }
                 resultText = outcome.text();
@@ -312,11 +317,11 @@ public final class McpProtocol {
             throw e;
         } catch (Exception e) {
             String message = "tool execution threw " + e.getClass().getSimpleName();
-            audit(governance, request, decision, message, false,
+            auditQuietly(governance, request, decision, message, false,
                     "exception: " + e.getClass().getSimpleName(), started);
             return error(id, INTERNAL_ERROR, message);
         }
-        audit(governance, request, decision, resultText, !isError, failureReason, started);
+        auditQuietly(governance, request, decision, resultText, !isError, failureReason, started);
         return simpleToolResult(id, resultText, isError);
     }
 
@@ -325,6 +330,8 @@ public final class McpProtocol {
         Map<String, String> attributes = new LinkedHashMap<>();
         attributes.put("argumentBytes", Integer.toString(arguments.toString().getBytes(StandardCharsets.UTF_8).length));
         attributes.put("toolSource", ToolRiskCatalog.sourceOf(tool));
+        //  "_" 前缀不进指纹：人读摘要只用于 pending 展示，不改变审批与请求的绑定关系。
+        attributes.put("_argumentSummary", summarizeArguments(arguments));
         JsonNode approval = params == null ? null : params.get("approval");
         if (approval != null && approval.isObject()) {
             String approvalId = text(approval.get("id"));
@@ -356,11 +363,34 @@ public final class McpProtocol {
         return node;
     }
 
+    /**
+     * 记录审计事件；写失败只降级成 stderr 告警，<b>不翻转调用结论</b>。
+     *
+     * <p>动作可能已经发生：把"审计写不进去"变成 -32603，客户端会以为工具失败（甚至重试一次
+     * 副作用），而审计本身并没有补回来。拒绝/待审批的事件同样走这里——那两种情况下动作没执行，
+     * 结果照原样返回即可。</p>
+     */
+    private static void auditQuietly(AgentGovernanceHarness governance, ToolCallRequest request,
+                                     GovernanceDecision decision, String resultText, boolean succeeded,
+                                     String failureReason, long started) {
+        try {
+            audit(governance, request, decision, resultText, succeeded, failureReason, started);
+        } catch (RuntimeException e) {
+            System.err.println("[mcp] audit write failed (result returned unchanged): " + e);
+        }
+    }
+
     private static void audit(AgentGovernanceHarness governance, ToolCallRequest request,
                               GovernanceDecision decision, String resultText, boolean succeeded,
                               String failureReason, long started) {
         String text = resultText == null ? "" : resultText;
         int argumentBytes = Integer.parseInt(request.attribute("argumentBytes"));
+        //  签核人写进 metadata：授权文件里已签名绑定，这里让审计也能直接回答"谁批的"。
+        Map<String, String> metadata = new LinkedHashMap<>();
+        metadata.put("approvalId", decision.approvalId() == null ? "" : decision.approvalId());
+        if (!decision.approver().isEmpty()) {
+            metadata.put("approver", decision.approver());
+        }
         governance.audit(new ToolCallAuditEvent(
                 UUID.randomUUID().toString(),
                 System.currentTimeMillis(),
@@ -379,7 +409,36 @@ public final class McpProtocol {
                 (System.nanoTime() - started) / 1_000_000L,
                 request.fingerprint(),
                 sha256(text),
-                Map.of("approvalId", decision.approvalId() == null ? "" : decision.approvalId())));
+                metadata));
+    }
+
+    /**
+     * 人读参数摘要（写进 pending，供 {@code pw approve} 显示）：键名 + 脱敏后的标量值，
+     * 正文类参数只给长度。排序后拼接，同一次调用每次得到同一串。
+     */
+    private static String summarizeArguments(JsonNode arguments) {
+        java.util.TreeMap<String, String> parts = new java.util.TreeMap<>();
+        arguments.fields().forEachRemaining(entry -> {
+            String field = entry.getKey();
+            JsonNode value = entry.getValue();
+            if (SUMMARY_OMITTED_FIELDS.contains(field)) {
+                parts.put(field, "<" + nodeText(value).length() + " chars>");
+            } else if (value != null && value.isValueNode()) {
+                parts.put(field, AuditRedactor.text(nodeText(value)));
+            } else {
+                parts.put(field, "<json>");
+            }
+        });
+        StringBuilder summary = new StringBuilder();
+        for (Map.Entry<String, String> part : parts.entrySet()) {
+            if (summary.length() > 0) {
+                summary.append("; ");
+            }
+            summary.append(part.getKey()).append('=').append(part.getValue());
+        }
+        return summary.length() <= MAX_SUMMARY_CHARS
+                ? summary.toString()
+                : summary.substring(0, MAX_SUMMARY_CHARS) + "…";
     }
 
     private static String nodeText(JsonNode node) {

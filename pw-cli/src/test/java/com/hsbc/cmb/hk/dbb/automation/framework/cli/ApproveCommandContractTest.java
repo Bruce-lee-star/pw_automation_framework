@@ -11,12 +11,15 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Snapshot;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepVerificationResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalGrant;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceBudget;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.BrowserToolAdapter;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpProtocol;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.SkeletonToolAdapter;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultAgentGovernanceHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultGovernancePolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.FileApprovalStore;
@@ -32,6 +35,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -113,6 +117,25 @@ public class ApproveCommandContractTest {
     }
 
     @Test
+    public void listShowsPendingWithSummaryAndSignoffHint() throws Exception {
+        Path file = file();
+        long expiresAt = System.currentTimeMillis() + 60_000L;
+        store(file).putPending(new com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalPending(
+                "pending-1", "perform_action", FINGERPRINT, expiresAt,
+                "action=CLICK; target=role=button;name=Submit"));
+
+        Result result = run("approve", "--file", file.toString(), "--list");
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exit);
+        assertTrue("待签核项必须能被列出，人才不必盲签", result.out.contains("pending-1"));
+        assertTrue("参数摘要要展示出来", result.out.contains("action=CLICK"));
+        assertTrue("要直接给出签核命令",
+                result.out.contains("pw approve --pending pending-1"));
+        assertTrue("列示不得消费 pending",
+                store(file).findPending("pending-1", System.currentTimeMillis()).isPresent());
+    }
+
+    @Test
     public void invalidFingerprintIsRejected() {
         Result result = run("approve", "--file", file().toString(), "--id", "approval-1",
                 "--tool", "perform_action", "--fingerprint", "abc123");
@@ -144,10 +167,10 @@ public class ApproveCommandContractTest {
                 120_000, null, file, SECRET);
         FileApprovalStore approvals = store(file);
         AtomicInteger executions = new AtomicInteger();
+        RecordingAuditSink audit = new RecordingAuditSink();
         BrowserToolAdapter browser = new BrowserToolAdapter(new CountingHost(executions));
         DefaultAgentGovernanceHarness harness = new DefaultAgentGovernanceHarness(config,
-                new DefaultGovernancePolicy(config, approvals), approvals,
-                GovernanceTestAuditSink.INSTANCE);
+                new DefaultGovernancePolicy(config, approvals), approvals, audit);
 
         JsonNode opened = protocolCall("open_page", MAPPER.createObjectNode().put("url", "http://localhost/"),
                 null, browser, harness, session, principal);
@@ -166,14 +189,25 @@ public class ApproveCommandContractTest {
         assertTrue(askPayload.path("approvalCli").asText().contains(approvalId));
         assertEquals("没有人类签核不得执行动作", 0, executions.get());
 
-        Result signed = run("approve", "--file", file.toString(), "--pending", approvalId);
+        Result signed = run("approve", "--file", file.toString(), "--pending", approvalId,
+                "--signer", "alice");
         assertEquals(signed.err, PwCli.EXIT_OK, signed.exit);
         assertTrue(signed.out.contains(fingerprint));
+        assertTrue("签核人要展示出来", signed.out.contains("alice"));
+        assertEquals("签核人必须落进 grant", "alice",
+                store(file).find(approvalId, System.currentTimeMillis()).orElseThrow().signer());
 
         JsonNode approved = protocolCall("perform_action", action, approvalId,
                 browser, harness, session, principal);
         assertFalse("人类签核后应放行", approved.at("/result/isError").asBoolean());
         assertEquals("动作只执行一次", 1, executions.get());
+
+        ToolCallAuditEvent approvedEvent = audit.events().stream()
+                .filter(event -> approvalId.equals(event.metadata().get("approvalId")))
+                .filter(event -> event.decision() == GovernanceAction.ALLOW)
+                .findFirst().orElseThrow();
+        assertEquals("审计要能回答“谁批的”，而不是只有一句 approved",
+                "alice", approvedEvent.metadata().get("approver"));
 
         JsonNode replay = protocolCall("perform_action", action, approvalId,
                 browser, harness, session, principal);
@@ -230,16 +264,21 @@ public class ApproveCommandContractTest {
     private record Result(int exit, String out, String err) {
     }
 
-    /** 测试专用审计 sink：不写磁盘，但保留 fail-closed 语义。 */
-    private enum GovernanceTestAuditSink implements com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSink {
-        INSTANCE;
+    /** 测试专用审计 sink：不写磁盘，但保留事件以便断言签核人。 */
+    private static final class RecordingAuditSink implements AuditSink {
+        private final List<ToolCallAuditEvent> events = new ArrayList<>();
 
         @Override
-        public void write(com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent event) {
+        public void write(ToolCallAuditEvent event) {
+            events.add(event);
         }
 
         @Override
         public void close() {
+        }
+
+        List<ToolCallAuditEvent> events() {
+            return List.copyOf(events);
         }
     }
 

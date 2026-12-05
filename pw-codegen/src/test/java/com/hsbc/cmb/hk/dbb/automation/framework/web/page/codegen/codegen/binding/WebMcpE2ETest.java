@@ -162,7 +162,7 @@ public class WebMcpE2ETest {
         assertTrue(denied.path("approvalRequired").asBoolean());
         String approvalId = denied.path("approvalId").asText();
         // 模拟人类 CLI：用 ASK 返回的指纹登记一次性 grant；桥不会自签。
-        approvals.put(new ApprovalGrant(approvalId, "call_webmcp_tool",
+        approvals.grant(new ApprovalGrant(approvalId, "call_webmcp_tool",
                 denied.path("requestFingerprint").asText(),
                 denied.path("expiresAtMillis").asLong(), 1));
 

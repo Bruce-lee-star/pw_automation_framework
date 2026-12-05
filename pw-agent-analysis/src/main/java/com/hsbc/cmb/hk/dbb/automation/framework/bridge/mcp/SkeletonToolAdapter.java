@@ -198,11 +198,10 @@ public final class SkeletonToolAdapter {
      * {@link com.hsbc.cmb.hk.dbb.automation.framework.agent.intent.SuggestionIntake#parseSuggestion}
      * 同口径，保证"check 认的计划"与"回传的计划"是同一段。
      *
-     * <p>兜底：若没有任何片段通过 StepPlan 校验但存在可解析对象，仍返回该对象——此路径在
-     * {@code check} 已通过时不可达（那时必有一个合法计划），只为独立调用时不抛意外异常。</p>
+     * <p><b>不做 best-effort 回退</b>：只有真正通过 {@link StepPlan#parse} 的对象才算计划。
+     * 否则独立调用方拿到的是"长得像计划"的 JSON，会把 fail-closed 悄悄降成放行。</p>
      */
-    private static JsonNode extractPlan(String suggestionText) {
-        JsonNode fallback = null;
+    static JsonNode extractPlan(String suggestionText) {
         String firstFailure = null;
         for (String candidate : SuggestionIntake.jsonObjectCandidates(suggestionText)) {
             JsonNode node;
@@ -218,16 +217,10 @@ public final class SkeletonToolAdapter {
                 StepPlan.parse(candidate);
                 return node;
             } catch (RuntimeException e) {
-                if (fallback == null) {
-                    fallback = node;
-                }
                 if (firstFailure == null) {
                     firstFailure = e.getMessage();
                 }
             }
-        }
-        if (fallback != null) {
-            return fallback;
         }
         throw new IllegalArgumentException(firstFailure == null
                 ? "suggestion contains no JSON object"

@@ -33,6 +33,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * T13 端到端契约：prompt / check 共用 CLI 的确定性门禁，check 直接回传可采信 StepPlan，
@@ -248,6 +249,18 @@ public class McpToolContractTest {
         JsonNode verification = MAPPER.readTree(contentText(verifyFrame));
         assertTrue(verification.at("/ok").asBoolean());
         assertEquals(plan.steps().size(), verification.at("/steps").asInt());
+    }
+
+    @Test
+    public void planExtractionRejectsJsonThatFailsStepPlanValidation() {
+        String suggestion = "```json\n{\"steps\":\"not-a-plan\"}\n```";
+
+        try {
+            SkeletonToolAdapter.extractPlan(suggestion);
+            fail("不能把“长得像计划”的 JSON 当成合法计划交给调用方");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("no valid StepPlan"));
+        }
     }
 
     @Test
