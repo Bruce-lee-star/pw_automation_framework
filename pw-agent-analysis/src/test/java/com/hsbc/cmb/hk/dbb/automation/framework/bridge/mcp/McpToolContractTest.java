@@ -94,6 +94,23 @@ public class McpToolContractTest {
     }
 
     @Test
+    public void checkIgnoresDecoyJsonBeforeThePlan() throws Exception {
+        // 助手先给一个"反面示例"再给正确计划：回传的 plan 必须是被 check 接受的那一段
+        String decoy = "{\"schemaVersion\":1,\"planId\":\"plan-decoy\","
+                + "\"steps\":[{\"action\":\"EVAL\",\"target\":\"role=button;name=Submit\"}]}";
+        String suggestion = "先看这个错误示例（不要照抄）：\n```json\n" + decoy
+                + "\n```\n正确结果：\n```json\n" + clickPlan() + "\n```";
+
+        JsonNode frame = call("check", args(singleClickSkeleton(), suggestion));
+
+        assertFalse("门禁通过时 isError 必须为 false: " + frame,
+                frame.at("/result/isError").asBoolean(true));
+        JsonNode plan = MAPPER.readTree(contentText(frame)).get("plan");
+        assertNotNull("必须回传计划", plan);
+        assertEquals("plan-from-copilot", plan.get("planId").asText());
+    }
+
+    @Test
     public void divergentSuggestionIsAToolErrorWithoutPlan() throws Exception {
         String bad = clickPlan().replace("name=Submit", "name=Go");
 

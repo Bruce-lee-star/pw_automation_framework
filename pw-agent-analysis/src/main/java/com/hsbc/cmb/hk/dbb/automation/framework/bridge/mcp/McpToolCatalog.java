@@ -4,7 +4,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -75,7 +78,10 @@ public final class McpToolCatalog {
             Map.entry("targetUrl", "可选：批量执行的起始 URL；缺省取计划中的 NAVIGATE"),
             Map.entry("tool", "WebMCP 工具名；必须是 list_webmcp_tools 最近一次返回的名字"),
             Map.entry("frame", "可选：目标 frame（list_webmcp_tools 返回的 frame 字段）；同名工具分布在多个 frame 时必须指定"),
-            Map.entry("inputJson", "可选：符合该工具 inputSchema 的 JSON 对象文本，缺省为 {}"));
+            Map.entry("inputJson", "可选：符合该工具 inputSchema 的 JSON 对象文本，缺省为 {}"),
+            Map.entry("maxElements", "可选：本次最多返回的元素数（1-" + McpBoundaries.MAX_SNAPSHOT_ELEMENTS
+                    + "，默认 " + McpBoundaries.MAX_SNAPSHOT_ELEMENTS + "）"),
+            Map.entry("offset", "可选：从第几个元素开始返回（默认 0），与 total/returned 配合翻页"));
 
     private static final Set<String> PROMPT_ARGUMENTS = Set.of("skeletonJson");
     private static final Set<String> CHECK_ARGUMENTS = Set.of("skeletonJson", "suggestionText");
@@ -85,7 +91,8 @@ public final class McpToolCatalog {
     private static final Set<String> OPEN_PAGE_REQUIRED = Set.of("url");
     private static final Set<String> OPEN_PAGE_OPTIONAL = Set.of();
     private static final Set<String> SNAPSHOT_REQUIRED = Set.of();
-    private static final Set<String> SNAPSHOT_OPTIONAL = Set.of();
+    /** 快照分页：大页面一次拿不完时按 offset/maxElements 翻页，而不是永远只看到前 200 个。 */
+    private static final Set<String> SNAPSHOT_OPTIONAL = Set.of("maxElements", "offset");
     private static final Set<String> LOCATE_REQUIRED = Set.of("text");
     private static final Set<String> LOCATE_OPTIONAL = Set.of("roles");
     private static final Set<String> PERFORM_REQUIRED = Set.of("action", "target");
@@ -241,14 +248,18 @@ public final class McpToolCatalog {
         ObjectNode schema = MAPPER.createObjectNode();
         schema.put("type", "object");
         ObjectNode properties = MAPPER.createObjectNode();
-        for (String argument : required) {
+        //  Set.of 的迭代顺序随 JVM 每次启动变化（ImmutableCollections 的 SALT）：排序后再写入，
+        //  否则同一份代码两次 tools/list 的 properties 顺序不同，客户端快照对比会误报变更。
+        for (String argument : sorted(required)) {
             properties.set(argument, property(argument));
         }
-        for (String argument : optional) {
-            properties.set(argument, property(argument));
+        for (String argument : sorted(optional)) {
+            if (!required.contains(argument)) {
+                properties.set(argument, property(argument));
+            }
         }
         ArrayNode requiredNode = MAPPER.createArrayNode();
-        for (String argument : required) {
+        for (String argument : sorted(required)) {
             requiredNode.add(argument);
         }
         schema.set("properties", properties);
@@ -268,9 +279,26 @@ public final class McpToolCatalog {
         return tool;
     }
 
+    private static List<String> sorted(Set<String> arguments) {
+        List<String> ordered = new ArrayList<>(arguments);
+        ordered.sort(Comparator.naturalOrder());
+        return ordered;
+    }
+
     private static ObjectNode property(String argument) {
         ObjectNode property = MAPPER.createObjectNode();
-        property.put("type", "string");
+        switch (argument) {
+            case "maxElements" -> {
+                property.put("type", "integer");
+                property.put("minimum", 1);
+                property.put("maximum", McpBoundaries.MAX_SNAPSHOT_ELEMENTS);
+            }
+            case "offset" -> {
+                property.put("type", "integer");
+                property.put("minimum", 0);
+            }
+            default -> property.put("type", "string");
+        }
         property.put("description", PROPERTY_DESCRIPTIONS.get(argument));
         if ("action".equals(argument)) {
             ArrayNode values = MAPPER.createArrayNode();

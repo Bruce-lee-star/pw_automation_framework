@@ -2,6 +2,8 @@ package com.hsbc.cmb.hk.dbb.automation.framework.agent.intent;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -12,9 +14,11 @@ import java.util.Objects;
  * 但实际输出常被 Markdown 代码围栏、前后说明文字包裹，并可能臆造动作/参数键/定位符。
  * 本类负责三步收口，任何一步失败都<b>不静默容忍</b>：</p>
  * <ol>
- *   <li><b>提取并解析</b>：{@link #parseSuggestion} 从混杂文本中截取第一个 {@code {} 到最后一个
- *       {@code }}，交 {@link StepPlan#parse} 做结构 fail-closed（未知字段/动作、
- *       按动作的参数键 schema、NAVIGATE 无 target 等）；</li>
+ *   <li><b>提取并解析</b>：{@link #parseSuggestion} 按花括号平衡从混杂文本中切出<b>候选 JSON 对象</b>
+ *       （跳过字符串与转义内的花括号），按出现顺序逐个交 {@link StepPlan#parse}，取首个通过者；
+ *       不是"首尾花括号一锅端"——助手回两段 JSON 时不会把两段拼成非法文本；解析本身仍由
+ *       {@link StepPlan#parse} 做结构 fail-closed（未知字段/动作、按动作的参数键 schema、
+ *       NAVIGATE 无 target 等）；</li>
  *   <li><b>统一门禁</b>：{@link IntentPlanValidator#inspect} schema/策略/可执行性；</li>
  *   <li><b>结构化对账</b>：{@link PlanEquivalence#compare} 与基线计划比对，
  *       不以自然语言描述或输出文本顺序为真值。</li>
@@ -74,7 +78,8 @@ public final class SuggestionIntake {
     /**
      * 从模型输出文本中提取 StepPlan。
      *
-     * <p>容忍代码围栏与前后说明文字（截取首个 {@code {} 至最后一个 {@code }}），
+     * <p>容忍代码围栏与前后说明文字：按花括号平衡切出候选对象，<b>按出现顺序</b>逐个尝试，
+     * 取首个通过 {@link StepPlan#parse} 的片段（例如助手先给一段错误示例、再给正确计划）。
      * 但<b>不容忍</b>内容本身不合规。</p>
      *
      * @throws IntentTranslationException {@link IntentTranslationException.Reason#INVALID_INPUT}
@@ -84,17 +89,68 @@ public final class SuggestionIntake {
         if (modelOutput == null || modelOutput.isBlank()) {
             throw reject("suggestion text is blank");
         }
-        int start = modelOutput.indexOf('{');
-        int end = modelOutput.lastIndexOf('}');
-        if (start < 0 || end <= start) {
+        List<String> candidates = jsonObjectCandidates(modelOutput);
+        if (candidates.isEmpty()) {
             throw reject("suggestion contains no JSON object");
         }
-        try {
-            return StepPlan.parse(modelOutput.substring(start, end + 1));
-        } catch (RuntimeException e) {
-            // 不回显原文（可能含业务数据），只带解析器的结构诊断
-            throw reject("suggestion is not a valid StepPlan: " + e.getMessage());
+        String firstFailure = null;
+        for (String candidate : candidates) {
+            try {
+                return StepPlan.parse(candidate);
+            } catch (RuntimeException e) {
+                // 不回显原文（可能含业务数据），只带解析器的结构诊断
+                if (firstFailure == null) {
+                    firstFailure = e.getMessage();
+                }
+            }
         }
+        throw reject("suggestion is not a valid StepPlan: " + firstFailure);
+    }
+
+    /**
+     * 按花括号平衡切出文本里的候选 JSON 对象，顺序即出现顺序，候选之间不重叠。
+     *
+     * <p>与"首个 {@code {} 到末个 {@code }}"的区别：多段 JSON 时不会把两段之间的说明文字
+     * 一起塞进解析器。字符串内的花括号与转义不计入层级，因此 {@code {"a":"}"}} 也能正确闭合。
+     * 未闭合的尾部片段不返回（宁可少给一个候选，也不拼接半截对象）。</p>
+     */
+    public static List<String> jsonObjectCandidates(String text) {
+        if (text == null || text.isBlank()) {
+            return List.of();
+        }
+        List<String> candidates = new ArrayList<>();
+        int depth = 0;
+        int start = -1;
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (c == '"' && depth > 0) {
+                inString = true;
+            } else if (c == '{') {
+                if (depth == 0) {
+                    start = i;
+                }
+                depth++;
+            } else if (c == '}' && depth > 0) {
+                depth--;
+                if (depth == 0 && start >= 0) {
+                    candidates.add(text.substring(start, i + 1));
+                    start = -1;
+                }
+            }
+        }
+        return candidates;
     }
 
     /** 以给定基线计划对账一条建议（两者都不会被执行，仅校验与比较）。 */

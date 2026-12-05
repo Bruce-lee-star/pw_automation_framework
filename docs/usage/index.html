@@ -1350,7 +1350,7 @@ sensitive.data.extra.query.keys   = sign, ts</code></pre>
       <tr><td><code>plan_requirement</code></td><td><code>requirementText</code></td><td>草稿 StepPlan JSON（NAVIGATE / CLICK / FILL / ASSERT_VISIBLE，自带参数治理域），可被 <code>StepPlan.parse</code> 与 codegen 直接消费。</td></tr>
       <tr><td><code>verify_plan</code></td><td><code>planJson</code>（StepPlan DSL JSON）</td><td><code>ok</code> / <code>planId</code> / <code>steps</code> / <code>digest</code>；字段、动作或参数治理域非法时 fail-closed 拒绝。</td></tr>
       <tr><td><code>open_page</code></td><td><code>url</code>（仅 file:// / loopback / allow-list）</td><td>建立隔离会话并返回页面指纹；需服务端装配 <code>BrowserToolHost</code>，否则不出现在 tools/list。</td></tr>
-      <tr><td><code>snapshot</code></td><td>无</td><td>有界 ARIA 快照（最多 200 节点）与稳定定位符 <code>ref</code>。</td></tr>
+      <tr><td><code>snapshot</code></td><td>可选 <code>maxElements</code>（1–200，默认 200）、<code>offset</code>（起始下标，默认 0）</td><td>有界 ARIA 快照与稳定定位符 <code>ref</code>；<code>total</code> / <code>returned</code> / <code>truncatedForMcp</code> 配合分页，下一页从 <code>offset + returned</code> 继续；分页不改变 <code>digest</code> 与重复统计。</td></tr>
       <tr><td><code>locate_element</code></td><td><code>text</code>，可选 <code>roles</code></td><td>语义定位结果：role / name / score / locator / 候选清单；无命中或歧义返回 <code>found=false</code> 与候选。</td></tr>
       <tr><td><code>perform_action</code></td><td><code>action</code>、<code>target</code>，可选 <code>value</code></td><td>受控动作：CLICK / FILL / SELECT / CHECK / UNCHECK / ASSERT_VISIBLE；target 可为定位符或业务文案。</td></tr>
       <tr><td><code>close_page</code></td><td>无</td><td>释放会话与浏览器资源。</td></tr>
@@ -1360,7 +1360,7 @@ sensitive.data.extra.query.keys   = sign, ts</code></pre>
       <tr><td><code>impact</code></td><td colspan="2"><b>不注册为 tool</b>，调用返回 <code>-32601</code>。该子命令可读任意绝对路径并把源码命中行原文写进报告，IDE client 通常由第三方模型驱动，暴露即「任意文件读 + 内容出域」；保留在<b>本地 CLI</b> 由人显式执行。</td></tr>
     </tbody>
   </table>
-  <div class="note">协议版本 <code>2024-11-05</code>；实现 <code>initialize</code> / <code>tools/list</code> / <code>tools/call</code> / <code>ping</code>，并对 <code>resources/list</code> / <code>prompts/list</code> 回空列表。stdin 一行一帧、stdout 一行一帧，notification（无 <code>id</code>）不回帧。设计依据见 <a href="../pw-agent-driver-design/pw-agent-driver-design.html#s114">设计稿 §11.4</a>。</div>
+  <div class="note">协议版本 <code>2025-11-25</code>（握手回显客户端请求的受支持版本，否则回退到它）；实现 <code>initialize</code> / <code>tools/list</code> / <code>tools/call</code> / <code>ping</code>，并对 <code>resources/list</code> / <code>prompts/list</code> 回空列表。stdin 一行一帧、stdout 一行一帧，notification（无 <code>id</code>）不回帧。设计依据见 <a href="../pw-agent-driver-design/pw-agent-driver-design.html#s114">设计稿 §11.4</a>。</div>
 
   <h3>15.2 一次性准备：<code>pw setup</code> 生成启动脚本</h3>
   <p>桥由 IDE 以<b>独立进程</b>启动，它的 classpath 与配置都在启动脚本里。<code>pw setup</code> 负责生成这份脚本并打印 IDE 注册片段，不再需要手工 <code>dependency:build-classpath</code>。</p>

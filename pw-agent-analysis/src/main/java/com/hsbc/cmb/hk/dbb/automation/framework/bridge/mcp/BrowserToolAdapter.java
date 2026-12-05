@@ -137,7 +137,7 @@ public final class BrowserToolAdapter {
         try {
             return switch (name) {
                 case McpToolCatalog.OPEN_PAGE -> openPage(args);
-                case McpToolCatalog.SNAPSHOT -> snapshot();
+                case McpToolCatalog.SNAPSHOT -> snapshot(args);
                 case McpToolCatalog.LOCATE_ELEMENT -> locateElement(args);
                 case McpToolCatalog.PERFORM_ACTION -> performAction(args);
                 case McpToolCatalog.CLOSE_PAGE -> closePage();
@@ -180,8 +180,21 @@ public final class BrowserToolAdapter {
      * 其余沿用快照采集时分配的 nth；同时给出祖先 {@code context}，便于按所属容器选择。
      *
      * <p>重复只作为提示（{@code duplicated} / {@code duplicateGroups}），不裁掉任何元素。</p>
+     *
+     * <p><b>分页</b>：{@code offset} / {@code maxElements} 只影响返回窗口，不影响 {@code digest}
+     * 与重复统计——{@code total} 始终是全量，{@code truncatedForMcp} 表示窗口之后还有元素，
+     * 客户端用 {@code offset + returned} 继续翻页。默认窗口与旧行为一致（0 / 200）。</p>
      */
-    private Result snapshot() {
+    private Result snapshot(JsonNode args) {
+        int offset = optionalInt(args, "offset", 0);
+        int maxElements = optionalInt(args, "maxElements", MAX_SNAPSHOT_ELEMENTS);
+        if (offset < 0) {
+            throw new IllegalArgumentException("offset must be >= 0");
+        }
+        if (maxElements < 1 || maxElements > MAX_SNAPSHOT_ELEMENTS) {
+            throw new IllegalArgumentException(
+                    "maxElements must be between 1 and " + MAX_SNAPSHOT_ELEMENTS);
+        }
         BrowserCommandChannel channel = requireChannel();
         Snapshot snapshot = channel.snapshot();
         List<Snapshot.ElementState> all = snapshot.elements();
@@ -200,6 +213,7 @@ public final class BrowserToolAdapter {
         ArrayNode duplicateGroups = MAPPER.createArrayNode();
         Set<String> reported = new LinkedHashSet<>();
         int duplicated = 0;
+        int index = 0;
         for (Snapshot.ElementState state : all) {
             String key = identityKey(state);
             Integer sameNameCount = key == null ? null : tally.get(key);
@@ -213,7 +227,7 @@ public final class BrowserToolAdapter {
                     duplicateGroups.add(node);
                 }
             }
-            if (elements.size() < MAX_SNAPSHOT_ELEMENTS) {
+            if (index >= offset && elements.size() < maxElements) {
                 String ref = repeatedRef(state, sameNameCount);
                 Boolean occluded = occlusion.get(ref);
                 if (occluded == null) {
@@ -221,6 +235,7 @@ public final class BrowserToolAdapter {
                 }
                 elements.add(elementNode(state, ref, contexts.get(state), occluded));
             }
+            index++;
         }
 
         ObjectNode payload = MAPPER.createObjectNode();
@@ -228,8 +243,9 @@ public final class BrowserToolAdapter {
         payload.put("digest", snapshot.snapshotDigest());
         payload.put("complete", snapshot.isComplete());
         payload.put("total", all.size());
+        payload.put("offset", offset);
         payload.put("returned", elements.size());
-        payload.put("truncatedForMcp", all.size() > elements.size());
+        payload.put("truncatedForMcp", offset + elements.size() < all.size());
         payload.put("duplicated", duplicated);
         payload.set("duplicateGroups", duplicateGroups);
         payload.set("elements", elements);
@@ -874,6 +890,24 @@ public final class BrowserToolAdapter {
     private static String optional(JsonNode args, String name) {
         JsonNode node = args == null ? null : args.get(name);
         return node != null && node.isTextual() ? node.textValue() : null;
+    }
+
+    /**
+     * 可选整数参数：schema 声明为 integer，但客户端常把数字写成字符串，两种都接受；
+     * 非整数一律拒绝，不做静默回退（静默回退会让 {@code maxElements=0} 变成"默认 200"）。
+     */
+    private static int optionalInt(JsonNode args, String name, int fallback) {
+        JsonNode node = args == null ? null : args.get(name);
+        if (node == null || node.isNull()) {
+            return fallback;
+        }
+        if (node.isIntegralNumber()) {
+            return node.asInt();
+        }
+        if (node.isTextual() && node.asText().trim().matches("-?\\d{1,9}")) {
+            return Integer.parseInt(node.asText().trim());
+        }
+        throw new IllegalArgumentException(name + " must be an integer");
     }
 
     private static String truncate(String value, int max) {

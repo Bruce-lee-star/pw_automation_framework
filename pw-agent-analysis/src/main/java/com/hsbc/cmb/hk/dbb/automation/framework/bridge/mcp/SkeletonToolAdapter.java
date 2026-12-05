@@ -8,6 +8,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.analysis.requirement.Requi
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.analysis.requirement.RequirementTextSource;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.scope.ParamScopePolicy;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.intent.SuggestionIntake;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.intent.cli.SkeletonCli;
 
 import java.io.ByteArrayInputStream;
@@ -72,9 +73,9 @@ public final class SkeletonToolAdapter {
     /**
      * check 工具：门禁 + 对账，成功时把 StepPlan JSON 一并返回。
      *
-     * <p>{@code plan} 直接取自助手原文中首个 {@code {} 至末个 {@code }} 的子串，与
-     * {@code SuggestionIntake.parseSuggestion} 同口径；不重新序列化（避免与
-     * {@code StepPlan.parse} 的白名单字段产生第二套格式），可被路径 C 的
+     * <p>{@code plan} 直接取自助手原文中<b>首个能被 {@link StepPlan#parse} 接受的 JSON 对象</b>，
+     * 与 {@code SuggestionIntake.parseSuggestion} 同口径（花括号平衡切片，不是首尾一锅端）；
+     * 不重新序列化（避免与 {@code StepPlan.parse} 的白名单字段产生第二套格式），可被路径 C 的
      * {@code StepPlanCodegenCli --plan} 直接消费。</p>
      */
     public Outcome check(String skeletonJson, String suggestionText) throws IOException {
@@ -192,16 +193,44 @@ public final class SkeletonToolAdapter {
                 stdout.toString(StandardCharsets.UTF_8), stderr.toString(StandardCharsets.UTF_8));
     }
 
+    /**
+     * 取助手原文里首个能通过 {@link StepPlan#parse} 的 JSON 对象；与
+     * {@link com.hsbc.cmb.hk.dbb.automation.framework.agent.intent.SuggestionIntake#parseSuggestion}
+     * 同口径，保证"check 认的计划"与"回传的计划"是同一段。
+     *
+     * <p>兜底：若没有任何片段通过 StepPlan 校验但存在可解析对象，仍返回该对象——此路径在
+     * {@code check} 已通过时不可达（那时必有一个合法计划），只为独立调用时不抛意外异常。</p>
+     */
     private static JsonNode extractPlan(String suggestionText) {
-        int start = suggestionText.indexOf('{');
-        int end = suggestionText.lastIndexOf('}');
-        if (start < 0 || end <= start) {
-            throw new IllegalArgumentException("suggestion contains no JSON object");
+        JsonNode fallback = null;
+        String firstFailure = null;
+        for (String candidate : SuggestionIntake.jsonObjectCandidates(suggestionText)) {
+            JsonNode node;
+            try {
+                node = MAPPER.readTree(candidate);
+            } catch (IOException e) {
+                continue;
+            }
+            if (node == null || !node.isObject()) {
+                continue;
+            }
+            try {
+                StepPlan.parse(candidate);
+                return node;
+            } catch (RuntimeException e) {
+                if (fallback == null) {
+                    fallback = node;
+                }
+                if (firstFailure == null) {
+                    firstFailure = e.getMessage();
+                }
+            }
         }
-        try {
-            return MAPPER.readTree(suggestionText.substring(start, end + 1));
-        } catch (IOException e) {
-            throw new IllegalArgumentException("suggestion is not valid JSON", e);
+        if (fallback != null) {
+            return fallback;
         }
+        throw new IllegalArgumentException(firstFailure == null
+                ? "suggestion contains no JSON object"
+                : "suggestion contains no valid StepPlan: " + firstFailure);
     }
 }

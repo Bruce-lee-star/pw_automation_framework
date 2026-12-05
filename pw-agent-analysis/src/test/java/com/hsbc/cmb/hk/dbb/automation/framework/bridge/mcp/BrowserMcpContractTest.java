@@ -60,6 +60,12 @@ public class BrowserMcpContractTest {
         JsonNode perform = tool(frame, "perform_action");
         assertEquals(2, perform.at("/inputSchema/required").size());
         assertTrue(perform.at("/inputSchema/properties/value").isObject());
+
+        JsonNode snapshot = tool(frame, "snapshot");
+        assertEquals("integer", snapshot.at("/inputSchema/properties/maxElements/type").asText());
+        assertEquals(McpBoundaries.MAX_SNAPSHOT_ELEMENTS,
+                snapshot.at("/inputSchema/properties/maxElements/maximum").asInt());
+        assertEquals(0, snapshot.at("/inputSchema/properties/offset/minimum").asInt());
     }
 
     @Test
@@ -243,10 +249,67 @@ public class BrowserMcpContractTest {
         assertTrue(payload.path("textSummaryTruncated").asBoolean());
     }
 
+    @Test
+    public void snapshotPagesWithOffsetAndMaxElements() throws Exception {
+        Snapshot snapshot = new Snapshot("file:///fixture.html", List.of(
+                new Snapshot.ElementState("role=button;name=A", "button", "A", true, true, "A"),
+                new Snapshot.ElementState("role=button;name=B", "button", "B", true, true, "B"),
+                new Snapshot.ElementState("role=button;name=C", "button", "C", true, true, "C")));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new SnapshotHost(snapshot));
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode first = snapshotPayload(adapter, MAPPER.createObjectNode().put("maxElements", 1));
+        assertEquals(3, first.path("total").asInt());
+        assertEquals(0, first.path("offset").asInt());
+        assertEquals(1, first.path("returned").asInt());
+        assertEquals("A", first.at("/elements/0/name").asText());
+        assertTrue("窗口之后仍有元素时必须标记截断", first.path("truncatedForMcp").asBoolean());
+
+        JsonNode second = snapshotPayload(adapter, MAPPER.createObjectNode()
+                .put("offset", 1).put("maxElements", 1));
+        assertEquals("B", second.at("/elements/0/name").asText());
+        assertTrue(second.path("truncatedForMcp").asBoolean());
+
+        // 客户端把数字写成字符串也接受（schema 声明 integer，但 JSON 里常见 "2"）
+        JsonNode last = snapshotPayload(adapter, MAPPER.createObjectNode()
+                .put("offset", "2").put("maxElements", "5"));
+        assertEquals(2, last.path("offset").asInt());
+        assertEquals(1, last.path("returned").asInt());
+        assertEquals("C", last.at("/elements/0/name").asText());
+        assertFalse("窗口已到末尾不得再报截断", last.path("truncatedForMcp").asBoolean());
+    }
+
+    @Test
+    public void snapshotRejectsOutOfRangeWindow() throws Exception {
+        Snapshot snapshot = new Snapshot("file:///fixture.html", List.of(
+                new Snapshot.ElementState("role=button;name=A", "button", "A", true, true, "A")));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new SnapshotHost(snapshot));
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode tooSmall = call(2, "tools/call", arguments("snapshot",
+                MAPPER.createObjectNode().put("maxElements", 0)), adapter);
+        assertEquals(McpProtocol.INVALID_PARAMS, tooSmall.at("/error/code").asInt());
+        assertTrue(tooSmall.at("/error/message").asText().contains("maxElements"));
+
+        JsonNode negative = call(3, "tools/call", arguments("snapshot",
+                MAPPER.createObjectNode().put("offset", -1)), adapter);
+        assertEquals(McpProtocol.INVALID_PARAMS, negative.at("/error/code").asInt());
+
+        JsonNode notNumber = call(4, "tools/call", arguments("snapshot",
+                MAPPER.createObjectNode().put("offset", "first")), adapter);
+        assertEquals(McpProtocol.INVALID_PARAMS, notNumber.at("/error/code").asInt());
+    }
+
     private static JsonNode payload(JsonNode frame) throws Exception {
         JsonNode text = frame.at("/result/content/0/text");
         assertTrue("工具结果必须是单帧 JSON 文本", text.isTextual());
         return MAPPER.readTree(text.asText());
+    }
+
+    private static JsonNode snapshotPayload(BrowserToolAdapter adapter, JsonNode args) throws Exception {
+        return payload(call(2, "tools/call", arguments("snapshot", args), adapter));
     }
 
     private static JsonNode call(int id, String method, JsonNode params,

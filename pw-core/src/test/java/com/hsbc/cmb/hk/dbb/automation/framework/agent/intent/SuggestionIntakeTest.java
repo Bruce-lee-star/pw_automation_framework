@@ -92,6 +92,42 @@ public class SuggestionIntakeTest {
     }
 
     @Test
+    public void decoyJsonBeforeThePlanDoesNotPoisonTheSuggestion() {
+        // 助手先给"反面示例"再给正确计划：首尾花括号一锅端会把两段拼成非法文本
+        String decoy = "{\"schemaVersion\":1,\"planId\":\"plan-decoy\","
+                + "\"steps\":[{\"action\":\"EVAL\",\"target\":\"role=button;name=Submit\"}]}";
+        String output = "先看这个错误示例（不要照抄）：\n```json\n" + decoy + "\n```\n正确结果：\n"
+                + "```json\n" + BASELINE + "\n```";
+
+        StepPlan plan = SuggestionIntake.parseSuggestion(output);
+
+        assertEquals("plan-baseline", plan.planId());
+        assertEquals(2, plan.steps().size());
+    }
+
+    @Test
+    public void bracesInsideStringsDoNotBreakSlicing() {
+        String plan = "{\"schemaVersion\":1,\"planId\":\"plan-brace\","
+                + "\"scope\":{\"value\":{\"allow\":[\"a}b\"]}},"
+                + "\"steps\":[{\"action\":\"FILL\",\"target\":\"role=textbox;name=User\","
+                + "\"params\":{\"value\":\"a}b\"}}]}";
+
+        List<String> candidates = SuggestionIntake.jsonObjectCandidates("```json\n" + plan + "\n```");
+
+        assertEquals(1, candidates.size());
+        assertEquals(plan, candidates.get(0));
+        assertEquals(1, SuggestionIntake.parseSuggestion(plan).steps().size());
+    }
+
+    @Test
+    public void unclosedTrailingObjectIsNotOfferedAsCandidate() {
+        List<String> candidates = SuggestionIntake.jsonObjectCandidates("说明 {\"a\":1} 然后 {broken");
+
+        assertEquals("未闭合的尾部片段不得成为候选", 1, candidates.size());
+        assertEquals("{\"a\":1}", candidates.get(0));
+    }
+
+    @Test
     public void suggestionMissingPlanScopeIsNotEquivalent() {
         // 基线翻译器会为 pageRef 声明 plan 级 url 取值域；建议若漏掉 scope，
         // 即使步骤内容一致也判不等价（fail-closed：模型不能靠「看起来一样」绕过治理声明）。
