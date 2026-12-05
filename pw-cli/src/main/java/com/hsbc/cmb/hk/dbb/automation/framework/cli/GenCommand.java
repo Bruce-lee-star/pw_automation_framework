@@ -29,7 +29,7 @@ import java.util.stream.Stream;
  *   <li>给了 {@code --function}：产物落<b>用例工程的源码树</b>（路径由 {@code pw.artifacts.*} 配置，
  *       见 {@link ArtifactLayout}），需求文本默认取 {@code requirements/<function>/<version>/requirement.md}。
  *       这是正常路径——生成物要能编译、能 review、能提交，才谈得上"生成完就能跑"。</li>
- *   <li>没给 {@code --function}：产物落 {@code target/pw-run/<runId>/gen}，只作<b>预览草稿</b>。
+ *   <li>没给 {@code --function}：产物落 {@code tmp/pw-run/<runId>/gen}，只作<b>预览草稿</b>。
  *       该目录不在任何编译路径上，{@code pw run} 看不到它。</li>
  * </ul>
  *
@@ -69,9 +69,9 @@ final class GenCommand implements PwCommand {
                   --function <name>    功能名（小写包段，如 login）；同时决定目录、类名与标签
                   --version <vN>       需求版本，缺省 v1（需求树里的目录名）
                   --module <dir>       用例工程根（需求树与产物都相对它）；缺省是当前工作目录
-                  --draft              只预览：仍按功能取需求，但产物落 target/pw-run/<runId>/gen
+                  --draft              只预览：仍按功能取需求，但产物落 tmp/pw-run/<runId>/gen
 
-                草稿模式（不给 --function）：产物落 target/pw-run/<runId>/gen，不在编译路径上。
+                草稿模式（不给 --function）：产物落 tmp/pw-run/<runId>/gen，不在编译路径上。
 
                   --text <text>        内联需求文本（中文建议改用 --text-file，避免控制台编码问题）
                   --text-file <path>   从 UTF-8 文件读取需求文本（相对路径按仓库根目录展开）

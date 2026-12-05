@@ -47,7 +47,7 @@ public class CheckCommandContractTest {
         assertEquals(result.err, PwCli.EXIT_OK, result.exit);
         assertTrue(result.out.contains("[OK] 覆盖率"));
         assertTrue(result.out.contains("[OK] 文档"));
-        try (Stream<Path> stream = Files.list(root.resolve("target").resolve("pw-check"))) {
+        try (Stream<Path> stream = Files.list(root.resolve("tmp").resolve("pw-check"))) {
             Path dir = stream.findFirst().orElseThrow(() -> new AssertionError("未创建 pw-check 目录"));
             assertTrue("每次检查都要留一份可复核的报告",
                     Files.isRegularFile(dir.resolve("check.json")));

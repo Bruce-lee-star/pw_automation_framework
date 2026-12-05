@@ -47,7 +47,7 @@ final class DoctorCommand implements PwCommand {
         return """
                 用法：pw doctor [--json]
 
-                检查 JDK、pw-cli/target/lib、浏览器渠道、MCP 来源白名单、浏览器宿主类、
+                检查 JDK、~/.pw/lib、浏览器渠道、MCP 来源白名单、浏览器宿主类、
                 治理配置与审计目录、WebMCP 开关、mcp-server.cmd。
                 阻塞项（缺依赖 / 显式配置不可用）→ 退出码 4；提醒项不阻塞。
                 预检不启动浏览器、不创建目录。
@@ -87,8 +87,8 @@ final class DoctorCommand implements PwCommand {
 
         if (!facts.libPresent()) {
             checks.add(new Check(Level.BLOCKER, "构建产物",
-                    "缺少 " + ProjectRoot.libDir(facts.root()) + "（先执行 install.cmd，"
-                            + "或 mvn -o -B -pl pw-cli -am -DskipTests package）"));
+                    "缺少 " + ProjectRoot.libDir() + "（先执行 install.cmd，"
+                            + "或 mvn -o -B -pl pw-cli -am -DskipTests package 后再手工安装）"));
         } else {
             checks.add(new Check(Level.OK, "构建产物",
                     facts.dependencyCount() + " 个依赖，构建于 " + facts.libBuiltAt()));

@@ -65,21 +65,22 @@ pw.cmd run
 上面的第 2、3 步可以交给编排层，退出码统一为 `0` 通过 / `1` 用法 / `2` 输入 / `3` 失败 / `4` 环境不就绪：
 
 ```bash
-install.cmd                   # 构建并生成 pw-cli/target/lib
+install.cmd                   # 构建并把运行时安装到 ~/.pw/lib（不在 target 下）
 pw.cmd doctor                 # 预检：JDK / 依赖 / 浏览器渠道 / 审计 / IDE 桥脚本
 pw.cmd setup --origin codegen # 生成 mcp-server.cmd + 打印 mcpServers 片段
 pw.cmd init                   # 生成最小用例工程（已有用例工程则跳过）
 pw.cmd flow --text-file requirement.txt --module test-automation
 ```
 
-非 Windows 用仓库根的 `./pw`（同一套子命令与退出码，`install.cmd` 换成 `mvn -o -am clean install -DskipTests`；
+非 Windows 用仓库根的 `./pw`（同一套子命令与退出码，`install.cmd` 换成 `install.sh`；
 桥脚本用 `pw setup --shell sh` 生成 `mcp-server.sh`）。
 
-`pw flow` 依次执行 `gen → run → audit`，产物与台账在 `target/pw-run/<runId>/`（`run.json` 区分 `ok` / `failed` / `skipped`）。完整说明见 [使用指南 §16](docs/usage/index.html#pw-cli)。
+`pw flow` 依次执行 `gen → run → audit`，产物与台账在 `tmp/pw-run/<runId>/`（`run.json` 区分 `ok` / `failed` / `skipped`）。完整说明见 [使用指南 §16](docs/usage/index.html#pw-cli)。
 
 ### 需求 → 用例：按功能与版本编排
 
-`pw gen --function <功能>` 的产物落**用例工程源码树**（不是 `target/`——那里的脚本不在任何编译路径上），
+`pw gen --function <功能>` 的产物落**用例工程源码树**（不是草稿目录 `tmp/pw-run/<runId>/gen`——
+那里的脚本不在任何编译路径上），
 需求按功能与版本组织，接口需求是该功能的一部分：
 
 ```

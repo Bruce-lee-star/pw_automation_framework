@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
  * <p>生成物是业务工程里的<b>用例与源码</b>：要能编译、能 review、能提交。{@code target/} 是 Maven 的构建
  * 产物目录，而 {@code pw run} 只在用例工程里跑 {@code mvn test} —— 落在 target 的脚本根本不在编译路径上，
  * 只能靠人手拷，"生成完就能跑"这条闭环其实是断的。证据类产物（mvn.log / summary.json / run.json / 截图）
- * 仍留 {@code target/pw-run/<runId>/}：那是运行痕迹，本来就不该进仓库。</p>
+ * 仍留 {@code tmp/pw-run/<runId>/}：那是运行痕迹，本来就不该进仓库（{@code tmp/} 已 gitignore）。</p>
  *
  * <h2>布局</h2>
  * <pre>

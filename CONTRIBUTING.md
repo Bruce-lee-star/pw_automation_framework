@@ -29,7 +29,8 @@ install.cmd
 ```
 
 它等价于 `mvn -o -am clean install -DskipTests -Dcve.gate.skip=true -Dcheckstyle.skip=true -Dspotbugs.skip=true`，
-会同时生成 `pw-cli/target/lib`（`pw` / `pw.cmd` 的 classpath）并把构件装进本地仓库
+随后把运行时复制到 `~/.pw/lib`（`pw` / `pw.cmd` 与 IDE 桥脚本的 classpath，**不在 `target/` 下**，
+`mvn clean` 不会删掉它），构件同时装进本地仓库
 （`pw init` 生成的用例工程要靠它解析 `pw-web-ui`）。
 
 POSIX 用 `./pw` 代替 `pw.cmd`，命令与退出码完全一致。

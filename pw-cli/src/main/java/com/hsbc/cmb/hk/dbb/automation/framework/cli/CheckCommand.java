@@ -82,7 +82,7 @@ final class CheckCommand implements PwCommand {
         Path root = ProjectRoot.locate();
         RunContext context;
         try {
-            context = RunContext.create(root.resolve("target").resolve("pw-check"));
+            context = RunContext.create(root.resolve("tmp").resolve("pw-check"));
         } catch (IOException e) {
             err.println("无法创建检查报告目录：" + e.getMessage());
             return PwCli.EXIT_INPUT;

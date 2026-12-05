@@ -56,9 +56,9 @@
         </resources>
         <plugins>
             <!--
-              把运行时依赖复制到 target/lib：pw.cmd 用 target\classes + target\lib\* 启动，
-              使用者不再需要 dependency:build-classpath 手拼 classpath（也避开
-              「target/classes 必须排在 cp.txt 之前，否则旧 jar 覆盖」这个坑）。
+              把运行时依赖复制到 target/lib（构建中间产物）：install.cmd / install.sh 再把它们
+              连同 pw-cli 自己的 jar 一起装到 ~/.pw/lib，那才是 pw.cmd / pw / IDE 桥脚本读取的
+              classpath。使用者不再需要 dependency:build-classpath 手拼 classpath。
             -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -86,7 +86,7 @@
     <profiles>
         <!--
           单文件分发（可选）：mvn -Pdist package 生成 target/pw-cli-<version>-dist.jar。
-          默认构建不启用——pw.cmd 用的 target/classes + target/lib 在开发时更快；
+          默认构建不启用——日常用 install.cmd 安装到 ~/.pw/lib 即可；
           这个 profile 只在"要把桥拷到另一台机器"时用，一条 java -jar 即可启动。
         -->
         <profile>

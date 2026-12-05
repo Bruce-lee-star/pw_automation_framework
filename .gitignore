@@ -2,6 +2,9 @@
 *.class
 target/
 
+# pw 的运行痕迹（gen 草稿 / run 日志 / audit 汇总 / check 报告），不进仓库
+tmp/
+
 # Log files
 *.log
 logs/

@@ -19,7 +19,7 @@ superseded_by: null
 
 - 坐标：`com.hsbc.cmb.dbb.hk.automation:pw-cli:1.0.1`
 - 入口：`com.hsbc.cmb.hk.dbb.automation.framework.cli.PwCli`
-- 启动：仓库根 `pw.cmd`（Windows）/ `pw`（POSIX），classpath = `pw-cli/target/classes;pw-cli/target/lib/*`
+- 启动：仓库根 `pw.cmd`（Windows）/ `pw`（POSIX），classpath = `~/.pw/lib/*`（`install.cmd` / `install.sh` 安装；`PW_HOME` 可覆盖）
 - 运行时依赖：`pw-core`、`pw-agent-analysis`、`pw-codegen`、`jackson-databind`（版本由根 pom 统一）
 
 ## 1. 职责边界
@@ -28,7 +28,7 @@ superseded_by: null
 |---|---|
 | 统一入口与退出码（0/1/2/3/4） | 不重写任何能力：`gen` → `RequirementScriptService`，`run` → `mvn`，`audit` → `AuditReportCli` |
 | 预检（`doctor`）与脚本生成（`setup`） | 不改写 IDE 配置文件（路径不在本仓库可控范围） |
-| 产物台账（`target/pw-run/<runId>/`） | 不做隐式重试、不做用例间依赖编排、不做并行分片 |
+| 产物台账（`tmp/pw-run/<runId>/`） | 不做隐式重试、不做用例间依赖编排、不做并行分片 |
 | 参数校验（未知选项即报错） | 不提供"宽容解析"：拼错的选项被静默忽略比直接报错危险得多 |
 
 ## 2. 子命令
@@ -66,10 +66,10 @@ superseded_by: null
 表格里的期望（status / code）落在生成的 Steps 类 `API_EXPECTATIONS` 清单里（场景名 → 期望规格），
 生成物不引入路由 DSL 依赖。
 
-**证据类产物**留在构建产物目录（不污染仓库 diff）：
+**证据类产物**留在工程根的 `tmp/` 下（已 gitignore，不污染仓库 diff）：
 
 ```
-target/pw-run/<runId>/
+tmp/pw-run/<runId>/
 ├─ gen/features/*.feature   gen/glue/*.java   gen/gen.json
 ├─ run/mvn.log              run/summary.json
 ├─ audit/summary.json
@@ -90,7 +90,7 @@ target/pw-run/<runId>/
 
 ```bash
 mvn -o -B -pl pw-cli -am test          # 契约测试（doctor/setup/init/gen/run/audit/flow/check）
-mvn -o -B -pl pw-cli -am -DskipTests package   # 生成 target/lib 供 pw.cmd 启动
+mvn -o -B -pl pw-cli -am -DskipTests package   # 构建产物；install.cmd / install.sh 会把它装到 ~/.pw/lib
 ```
 
 `mvn verify` 额外跑 Checkstyle（含 D7-3 禁止空 catch 与仅注释 catch）与 SpotBugs（Max/Medium，含测试代码）。

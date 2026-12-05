@@ -45,7 +45,7 @@ final class FlowCommand implements PwCommand {
         return """
                 用法：pw flow (--text <需求文本> | --text-file <path>) [options]
 
-                依次执行：pw gen → pw run → pw audit，产物与台账集中在 target/pw-run/<runId>/。
+                依次执行：pw gen → pw run → pw audit，产物与台账集中在 tmp/pw-run/<runId>/。
                 任一步失败即停止，剩余步骤在 run.json 里记为 skipped 并写明原因。
 
                   --package <pkg>     生成代码包名

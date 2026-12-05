@@ -8,7 +8,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * 一次编排的产物目录：{@code target/pw-run/<runId>/}。
+ * 一次编排的产物目录：{@code tmp/pw-run/<runId>/}。
  *
  * <h2>为什么要有 runId</h2>
  * <p>同一个需求会跑很多次。<b>每次一套目录</b>，才能回答"这次失败用的是哪份脚本、哪份日志、哪份审计"；
@@ -17,7 +17,7 @@ import java.util.concurrent.ThreadLocalRandom;
  *
  * <h2>布局</h2>
  * <pre>
- *   target/pw-run/20261204-101500-a1b2/
+ *   tmp/pw-run/20261204-101500-a1b2/
  *     gen/features/*.feature      生成的用例
  *     gen/glue/*.java             生成的 Glue / Steps
  *     gen/gen.json                生成台账（需求摘要、写入文件、校验结论）

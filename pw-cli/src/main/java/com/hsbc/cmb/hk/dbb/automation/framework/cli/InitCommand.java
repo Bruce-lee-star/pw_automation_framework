@@ -244,7 +244,7 @@ final class InitCommand implements PwCommand {
             return PwCli.EXIT_INPUT;
         }
 
-        boolean installed = Files.isDirectory(ProjectRoot.libDir(root));
+        boolean installed = Files.isDirectory(ProjectRoot.libDir());
         if (options.flag("json")) {
             out.println(toJson(root, dir, packageName, framework, written, unchanged, installed));
         } else {
@@ -698,7 +698,7 @@ final class InitCommand implements PwCommand {
                 之后运行 `pw.cmd run`（缺省就跑 `test-automation/`；本工程不在缺省目录时加 `--module <本目录>`），
                 先 `pw.cmd doctor` 确认 JDK 与浏览器就绪。
 
-                日志与 surefire 汇总写在框架根目录的 `target/pw-run/&lt;runId&gt;/run/`。
+                日志与 surefire 汇总写在当前工程目录的 `tmp/pw-run/&lt;runId&gt;/run/`。
 
                 ## 三条约定
 
@@ -727,7 +727,7 @@ final class InitCommand implements PwCommand {
         }
         if (!installed) {
             out.println();
-            out.println("  注意    ：没有 " + ProjectRoot.libDir(root) + " —— 先执行 install.cmd，");
+            out.println("  注意    ：没有 " + ProjectRoot.libDir() + " —— 先执行 install.cmd，");
             out.println("            否则骨架解析不到 com.hsbc.cmb.hk.dbb.automation:pw-web-ui。");
         }
         out.println();
@@ -765,7 +765,7 @@ final class InitCommand implements PwCommand {
         unchanged.forEach(unchangedNode::add);
         ObjectNode prerequisites = rootNode.putObject("prerequisites");
         prerequisites.put("frameworkInstalled", installed);
-        prerequisites.put("libDir", ProjectRoot.libDir(root).toString());
+        prerequisites.put("libDir", ProjectRoot.libDir().toString());
         return GenCommand.pretty(rootNode);
     }
 

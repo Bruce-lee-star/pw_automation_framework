@@ -46,7 +46,7 @@ final class RunCommand implements PwCommand {
         return """
                 用法：pw run [options]
 
-                在用例工程上执行 `mvn test`，日志写入 target/pw-run/<runId>/run/mvn.log，
+                在用例工程上执行 `mvn test`，日志写入 tmp/pw-run/<runId>/run/mvn.log，
                 surefire 汇总写入 run/summary.json。
 
                   --module <dir>   用例工程目录（含 pom.xml）；缺省只认 test-automation/，

@@ -69,7 +69,7 @@ record DoctorFacts(
         int jdkFeature = Runtime.version().feature();
         String jdkVersion = Runtime.version().toString();
 
-        Path lib = ProjectRoot.libDir(root);
+        Path lib = ProjectRoot.libDir();
         List<Path> jars = listJars(lib);
         boolean libPresent = Files.isDirectory(lib) && !jars.isEmpty();
         List<String> missingModules = missingModuleJars(jars);
@@ -237,7 +237,7 @@ record DoctorFacts(
                     : className + " 未实现 " + BrowserToolHost.class.getName();
         } catch (ClassNotFoundException | LinkageError e) {
             return "无法加载 " + className + "（检查 -D" + McpStdioServer.BROWSER_HOST_PROPERTY
-                    + " 与 pw-cli/target/lib）";
+                    + " 与 " + ProjectRoot.libDir() + "）";
         }
     }
 
