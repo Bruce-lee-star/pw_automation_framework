@@ -107,8 +107,10 @@ record DoctorFacts(
         String policy = "ASK";
         Path processAuditFile = null;
         String governanceProblem = null;
+        //  主体优先取桥脚本里的值：那才是 IDE 真正启动的进程拿到的配置。
+        String bridgePrincipal = bridge == null ? null : bridge.get(SetupCommand.PRINCIPAL_PROPERTY);
         try {
-            McpGovernanceConfig governance = McpGovernanceConfig.fromEnvironment();
+            McpGovernanceConfig governance = McpGovernanceConfig.fromEnvironment(bridgePrincipal);
             policy = governance.browserWritePolicy().name();
             processAuditFile = governance.auditFile();
         } catch (RuntimeException e) {

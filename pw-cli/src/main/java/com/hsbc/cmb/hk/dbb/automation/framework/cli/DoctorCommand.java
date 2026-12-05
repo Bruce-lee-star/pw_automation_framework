@@ -124,7 +124,10 @@ final class DoctorCommand implements PwCommand {
         }
 
         if (facts.governanceProblem() != null) {
-            checks.add(new Check(Level.BLOCKER, "治理配置", facts.governanceProblem()));
+            String hint = facts.governanceProblem().contains("principal")
+                    ? "（用 pw setup --principal <name> 写入桥脚本，或设置 PW_MCP_GOVERNANCE_PRINCIPAL）"
+                    : "";
+            checks.add(new Check(Level.BLOCKER, "治理配置", facts.governanceProblem() + hint));
         } else {
             checks.add(new Check(Level.OK, "治理配置", "browserWrite=" + facts.browserWritePolicy()));
         }

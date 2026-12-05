@@ -64,6 +64,10 @@ final class SetupCommand implements PwCommand {
     private static final Pattern ORIGIN_ITEM = Pattern.compile("[A-Za-z0-9._-]{1,64}");
     private static final Pattern CLASS_NAME = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$.]*");
     private static final Pattern SAFE_PATH = Pattern.compile("[^\"%&|<>^\\r\\n]+");
+    /** 治理主体：桥启动时必填，写进脚本后由服务端读取；取值按 origin 同一档白名单。 */
+    static final String PRINCIPAL_PROPERTY = "pw.mcp.governance.principal";
+    static final String PRINCIPAL_ENV = "PW_MCP_GOVERNANCE_PRINCIPAL";
+    private static final Pattern PRINCIPAL = Pattern.compile("[A-Za-z0-9._-]{1,64}");
 
     @Override
     public String name() {
@@ -84,6 +88,9 @@ final class SetupCommand implements PwCommand {
                 并打印可直接粘贴的 IDE mcpServers 片段。不改写任何 IDE 配置文件。
 
                   --origin <a,b>        已批准来源白名单，默认 codegen（逗号分隔）
+                  --principal <name>    治理主体（谁批准这次会话）：写入 -Dpw.mcp.governance.principal；
+                                        缺省取 PW_MCP_GOVERNANCE_PRINCIPAL / -Dpw.mcp.governance.principal，
+                                        最后回退到当前系统用户名
                   --audit-file <path>   审计 JSONL 路径，默认 logs\\mcp-audit.jsonl（相对根目录）
                   --browser-host <cls>  浏览器工具宿主实现类，默认 PlaywrightBrowserToolHost
                   --shell <cmd|sh>      启动脚本形态，缺省跟随当前操作系统（Windows 用 cmd）
@@ -97,10 +104,12 @@ final class SetupCommand implements PwCommand {
 
     @Override
     public int run(CliOptions options, PrintStream out, PrintStream err) {
-        options.requireOnly("origin", "audit-file", "browser-host", "shell", "webmcp", "force", "json");
+        options.requireOnly("origin", "principal", "audit-file", "browser-host", "shell", "webmcp",
+                "force", "json");
 
         Path root = ProjectRoot.locate();
         List<String> origins = parseOrigins(options.getOr("origin", "codegen"));
+        String principal = resolvePrincipal(options.get("principal"));
         String browserHost = parseClassName(options.getOr("browser-host", DEFAULT_BROWSER_HOST));
         Path auditFile = resolveAuditFile(root, options.getOr("audit-file", "logs/mcp-audit.jsonl"));
         Shell shell = parseShell(options.get("shell"));
@@ -114,7 +123,8 @@ final class SetupCommand implements PwCommand {
         }
 
         Path script = root.resolve(scriptName(shell));
-        String content = renderScript(shell, ProjectRoot.libDir(), browserHost, origins, auditFile, webMcp);
+        String content = renderScript(shell, ProjectRoot.libDir(), principal, browserHost, origins,
+                auditFile, webMcp);
         boolean existed = Files.isRegularFile(script);
         boolean updates = !existed || !content.equals(readSilently(script));
         if (existed && updates && !force) {
@@ -128,9 +138,9 @@ final class SetupCommand implements PwCommand {
 
         Map<String, Object> ideConfig = ideConfig(script);
         if (options.flag("json")) {
-            out.println(toJson(script, updates, origins, browserHost, auditFile, webMcp, ideConfig));
+            out.println(toJson(script, updates, origins, principal, browserHost, auditFile, webMcp, ideConfig));
         } else {
-            printText(script, !updates, origins, browserHost, auditFile, webMcp, ideConfig, out);
+            printText(script, !updates, origins, principal, browserHost, auditFile, webMcp, ideConfig, out);
         }
         return PwCli.EXIT_OK;
     }
@@ -209,6 +219,43 @@ final class SetupCommand implements PwCommand {
         return value;
     }
 
+    /**
+     * 解析治理主体：{@code --principal} &gt; 系统属性 &gt; 环境变量 &gt; 当前系统用户。
+     *
+     * <p>桥在 principal 缺失时<b>拒绝启动</b>（高风险动作无法归因，等于写动作全废），
+     * 所以 {@code pw setup} 必须产出一份能启动的脚本：前三处是显式配置，最后回退到系统用户，
+     * 保证“生成即能起”。系统用户名可能带域、空格或反斜杠，回退时归一成白名单字符而不是拒绝。
+     * 显式给的值不做归一——配错了要当场报错，而不是被悄悄改成另一个主体。</p>
+     */
+    static String resolvePrincipal(String raw) {
+        String explicit = raw == null ? "" : raw.trim();
+        if (!explicit.isEmpty()) {
+            return requireValidPrincipal(explicit, "--principal");
+        }
+        String property = System.getProperty(PRINCIPAL_PROPERTY);
+        if (property != null && !property.isBlank()) {
+            return requireValidPrincipal(property.trim(), "-D" + PRINCIPAL_PROPERTY);
+        }
+        String environment = System.getenv(PRINCIPAL_ENV);
+        if (environment != null && !environment.isBlank()) {
+            return requireValidPrincipal(environment.trim(), PRINCIPAL_ENV);
+        }
+        String user = System.getProperty("user.name", "");
+        String normalized = user.trim().replaceAll("[^A-Za-z0-9._-]", "-");
+        if (normalized.isEmpty() || normalized.chars().allMatch(ch -> ch == '-')) {
+            normalized = "pw-user";
+        }
+        return normalized.length() <= 64 ? normalized : normalized.substring(0, 64);
+    }
+
+    private static String requireValidPrincipal(String value, String source) {
+        if (!PRINCIPAL.matcher(value).matches()) {
+            throw new IllegalArgumentException(source + " 只允许字母数字与 . _ -（1–64 字符），实际：" + value
+                    + "。它会写进 .cmd 命令行并进入审计，含空格/引号/中文都不安全");
+        }
+        return value;
+    }
+
     static Path resolveAuditFile(Path root, String raw) {
         String value = raw == null ? "" : raw.trim();
         if (value.isEmpty() || !SAFE_PATH.matcher(value).matches()) {
@@ -228,20 +275,21 @@ final class SetupCommand implements PwCommand {
      * <p>两种形态的行尾都是<b>钉死</b>的：{@code .cmd} 用 CRLF（cmd.exe 解析标签与续行时对行尾敏感），
      * {@code .sh} 用 LF（多一个 {@code \r} 会让 {@code #!/usr/bin/env sh} 找不到解释器）。</p>
      */
-    static String renderScript(Shell shell, Path libDir, String browserHost, List<String> origins,
-                               Path auditFile, boolean webMcp) {
+    static String renderScript(Shell shell, Path libDir, String principal, String browserHost,
+                               List<String> origins, Path auditFile, boolean webMcp) {
         return shell == Shell.CMD
-                ? renderCmdScript(libDir, browserHost, origins, auditFile, webMcp)
-                : renderPosixScript(libDir, browserHost, origins, auditFile, webMcp);
+                ? renderCmdScript(libDir, principal, browserHost, origins, auditFile, webMcp)
+                : renderPosixScript(libDir, principal, browserHost, origins, auditFile, webMcp);
     }
 
-    private static String renderCmdScript(Path libDir, String browserHost, List<String> origins,
-                                          Path auditFile, boolean webMcp) {
+    private static String renderCmdScript(Path libDir, String principal, String browserHost,
+                                          List<String> origins, Path auditFile, boolean webMcp) {
         StringBuilder sb = new StringBuilder();
         sb.append("@echo off\r\n")
                 .append("rem generated by pw setup - edit the framework, not this file\r\n")
                 .append("setlocal\r\n")
                 .append("java -cp \"").append(classpathOf(libDir)).append('"');
+        appendProperty(sb, PRINCIPAL_PROPERTY, principal);
         appendProperty(sb, "pw.mcp.approved.origins", String.join(",", origins));
         appendProperty(sb, "pw.mcp.browser", browserHost);
         appendProperty(sb, "pw.mcp.governance.auditFile", auditFile.toString());
@@ -257,8 +305,8 @@ final class SetupCommand implements PwCommand {
      * POSIX 版本：{@code exec} 让 IDE 拿到的就是 java 进程本身（信号能直达，不会多一层 shell），
      * {@code "$@"} 保证参数原样透传。classpath 分隔符是 {@code :}，通配符交给 JVM 自己展开。
      */
-    private static String renderPosixScript(Path libDir, String browserHost, List<String> origins,
-                                            Path auditFile, boolean webMcp) {
+    private static String renderPosixScript(Path libDir, String principal, String browserHost,
+                                            List<String> origins, Path auditFile, boolean webMcp) {
         StringBuilder sb = new StringBuilder();
         sb.append("#!/usr/bin/env sh\n")
                 .append("# generated by pw setup - edit the framework, not this file\n")
@@ -269,6 +317,7 @@ final class SetupCommand implements PwCommand {
                 .append("    exit 4\n")
                 .append("fi\n")
                 .append("exec java -cp \"$LIB/*\"");
+        appendPosixProperty(sb, PRINCIPAL_PROPERTY, principal);
         appendPosixProperty(sb, "pw.mcp.approved.origins", String.join(",", origins));
         appendPosixProperty(sb, "pw.mcp.browser", browserHost);
         appendPosixProperty(sb, "pw.mcp.governance.auditFile", auditFile.toString());
@@ -314,12 +363,13 @@ final class SetupCommand implements PwCommand {
         return root;
     }
 
-    private static void printText(Path script, boolean unchanged, List<String> origins, String browserHost,
-                                  Path auditFile, boolean webMcp, Map<String, Object> ideConfig,
-                                  PrintStream out) {
+    private static void printText(Path script, boolean unchanged, List<String> origins, String principal,
+                                  String browserHost, Path auditFile, boolean webMcp,
+                                  Map<String, Object> ideConfig, PrintStream out) {
         out.println("pw setup —— 生成 IDE 桥启动脚本");
         out.println("  脚本   ：" + script + (unchanged ? "（内容未变，无需重写）" : "（已写入）"));
         out.println("  origin ：" + String.join(",", origins));
+        out.println("  主体   ：" + principal);
         out.println("  宿主   ：" + browserHost);
         out.println("  审计   ：" + auditFile);
         out.println("  WebMCP ：" + (webMcp ? "开启" : "关闭（默认）"));
@@ -335,13 +385,15 @@ final class SetupCommand implements PwCommand {
         out.println("  下一步：重启 IDE 的 MCP 服务，然后运行 pw doctor 确认「IDE 桥脚本」不再提示。");
     }
 
-    private static String toJson(Path script, boolean written, List<String> origins, String browserHost,
-                                 Path auditFile, boolean webMcp, Map<String, Object> ideConfig) {
+    private static String toJson(Path script, boolean written, List<String> origins, String principal,
+                                 String browserHost, Path auditFile, boolean webMcp,
+                                 Map<String, Object> ideConfig) {
         ObjectNode root = MAPPER.createObjectNode();
         root.put("written", written);
         root.put("script", script.toString());
         ArrayNode originArray = root.putArray("origins");
         origins.forEach(originArray::add);
+        root.put("principal", principal);
         root.put("browserHost", browserHost);
         root.put("auditFile", auditFile.toString());
         root.put("webMcp", webMcp);

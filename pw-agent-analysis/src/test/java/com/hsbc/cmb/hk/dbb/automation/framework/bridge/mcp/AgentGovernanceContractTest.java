@@ -75,6 +75,23 @@ public class AgentGovernanceContractTest {
     }
 
     @Test
+    public void principalOverrideWinsOverProcessConfiguration() {
+        String property = "pw.mcp.governance.principal";
+        String original = System.getProperty(property);
+        try {
+            System.setProperty(property, "process-user");
+            McpGovernanceConfig config = McpGovernanceConfig.fromEnvironment("bridge-user");
+            assertEquals("bridge-user", config.principal());
+        } finally {
+            if (original == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, original);
+            }
+        }
+    }
+
+    @Test
     public void allowAllPolicyExecutesTextTool() throws Exception {
         JsonNode frame = call(analyzeRequest(), new SkeletonToolAdapter(),
                 GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),

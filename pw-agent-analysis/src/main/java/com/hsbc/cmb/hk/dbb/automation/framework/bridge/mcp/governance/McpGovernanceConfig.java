@@ -65,11 +65,24 @@ public record McpGovernanceConfig(
      * 生产装配：从受信任的服务端环境读取；principal 和 ASK 档的签名密钥缺失时启动即失败。
      */
     public static McpGovernanceConfig fromEnvironment() {
+        return fromEnvironment(null);
+    }
+
+    /**
+     * 生产装配（principal 可由调用方覆盖）。
+     *
+     * <p>覆盖值是 {@code pw setup --principal} 写进 IDE 桥脚本的那一份：桥由 IDE 启动，
+     * shell 里的环境变量不一定传得到，预检/诊断读脚本时才需要把该值显式带进来。
+     * 覆盖值为空时行为与 {@link #fromEnvironment()} 完全一致。</p>
+     */
+    public static McpGovernanceConfig fromEnvironment(String principalOverride) {
         String sessionId = value("pw.mcp.governance.session", "PW_MCP_GOVERNANCE_SESSION");
         if (sessionId == null) {
             sessionId = UUID.randomUUID().toString();
         }
-        String principal = value("pw.mcp.governance.principal", "PW_MCP_GOVERNANCE_PRINCIPAL");
+        String principal = principalOverride == null || principalOverride.isBlank()
+                ? value("pw.mcp.governance.principal", "PW_MCP_GOVERNANCE_PRINCIPAL")
+                : principalOverride.trim();
         if (principal == null) {
             throw new IllegalArgumentException("governance principal is required: -Dpw.mcp.governance.principal"
                     + " / PW_MCP_GOVERNANCE_PRINCIPAL");

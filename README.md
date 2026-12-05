@@ -67,7 +67,7 @@ pw.cmd run
 ```bash
 install.cmd                   # 构建并把运行时安装到 ~/.pw/lib（不在 target 下）
 pw.cmd doctor                 # 预检：JDK / 依赖 / 浏览器渠道 / 审计 / IDE 桥脚本
-pw.cmd setup --origin codegen # 生成 mcp-server.cmd + 打印 mcpServers 片段
+pw.cmd setup --origin codegen --principal alice  # 生成 mcp-server.cmd + 打印 mcpServers 片段
 pw.cmd init                   # 生成最小用例工程（已有用例工程则跳过）
 pw.cmd flow --text-file requirement.txt --module test-automation
 ```
