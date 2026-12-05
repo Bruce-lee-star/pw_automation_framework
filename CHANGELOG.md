@@ -44,7 +44,17 @@ superseded_by: null
 
 ### 变更
 
-- 修正（MCP 第三轮复审）：`snapshot` 分页补**版本令牌**——首页返回 `snapshotId`（`digest` 前 16 位），`offset > 0` 必须回传，版本不符返回 `-32602`（`snapshot changed; restart paging`），元素插入/删除导致的跨页静默漏项从此可检测；同一版本 30 秒内命中缓存，后续页不再重采页面、不再重发 `textSummary` / `duplicateGroups`（`omitted` 声明省略项）。`tools/list` 的 snapshot 描述同步说明分页与令牌，不再让模型以为「最多只有 200 个节点」。
+- 修正（MCP 第四轮复审 P0）：**「把写动作关掉」不再让桥起不来**。`browserWrite=DENY` / `ALLOW` 且配置了 `approvalFile` 时，此前构造器要求必须有签名密钥、而 `fromEnvironment` 在这两种策略下又不去读密钥——「关掉写动作」这个合规评审最常要求的一步等于让桥拒绝启动，报错还指向「签名密钥」，运维补完密钥仍报同样的错。现改为「只有 `ASK` 且真的要签核时才要求密钥」，`DENY` / `ALLOW` 下审批文件只作留档、不参与判定；`pw doctor` 对每种策略 × 文件组合都给出正确判定。
+- 修正（MCP 第四轮复审 P0）：**复位不再悄悄打破「单线程串行」前提**。`pw/inflight/reset` 放弃卡死的 worker 时，新 worker 拿到的仍是同一个适配器与同一个页面——两个线程同时驱动一个页面会让快照缓存与 `ref` 索引失效。现复位后**浏览器侧置毒**（浏览器类工具一律拒绝并提示重启服务，文本类工具不受影响），复位次数有上限（每进程 3 次），被遗弃的 worker 单独记一条审计。
+- 修正（MCP 第四轮复审 P1）：**审批指纹改按参数原始字节的 SHA-256 计算**，脱敏只用于审计与 pending 展示。此前指纹算在脱敏后的文本上，URL 里只有 token 不同的两次请求会得到同一指纹（一次批准覆盖任意 token），超长参数第 1001 字符之后的差异也被截断——绑定被削弱了。
+- 修正（MCP 第四轮复审 P1）：**待签核窗口与授权有效期解耦**。待签核窗口（`-Dpw.mcp.governance.approvalTtlMillis`）默认由 2 分钟改为 **30 分钟**（人读完参数摘要再签核，往往已经离开工位），签核后授权能活多久由 `pw approve --ttl` 决定（默认 5 分钟）。`--ttl` 超过待签核事项的剩余有效期时**报错而不是静默截断**——此前会签出「以为批了 5 分钟、实际只活 3 秒」的授权。
+- 修正（MCP 第四轮复审 P2）：**快照载荷瘦身**。元素里与页级 `defaults` 相同的字段（`visible` / `enabled` / `depth` / `frame` / `context`）一律省略，`text` 与 `name` 相同时也不重复传输（页级 `textFallback="name"` 声明该约定），`defaults` 与 `textFallback` 每页都带，翻到第几页都能独立解读。实测 5000 元素整份快照的出站总字节从约 800 KB 降到约 485 KB（约 −39%）。
+- 修正（MCP 第四轮复审 P2）：**快照总元素数加硬上限**（20000）。超限时 `complete=false` 并给出 `totalElements` / `elementLimit` / `cappedByLimit` 与「按区域或滚动分次抓」的建议——超大页面不再把桥撑到 OOM，也不让模型收到一份读不完的清单。
+- 修正（MCP 第四轮复审 P2）：**快照缓存 TTL 由 30 秒改为 5 分钟**，与模型翻页的往返时间对齐（间隔常常超过 30 秒，缓存过期就等于整份快照被重新观测一次，缓存形同虚设）；响应新增 `recaptured` 标记这一页是否重新采集，缓存过期重采时为 `true`。
+- 修正（MCP 第四轮复审 P3）：**超时改回 tool result 而不是 JSON-RPC 错误**。超时不是协议错误——请求合法，只是没在 deadline 内回来。现返回 `isError=true` 的工具结果，`content` 与 `structuredContent` 都带 `timedOut` / `resultUnknown` / `timeoutMillis` / 工具名，模型能区分「工具坏了」与「可能已生效、结果未知」并据此先核对页面状态，而不是盲目重试。
+- 修正（MCP 第四轮复审 P3）：**启动失败时 stderr 首行给可执行提示**（`[mcp] startup failed: <该做什么>`，第二行才是原始异常），覆盖浏览器宿主缺失、治理配置不一致、principal 缺失、审计目录不可写等情形；`pw` 的 stdout / stderr 改为**固定按 UTF-8 字节写出**，重定向到文件或接管道时中文不再乱码。
+
+- 修正（MCP 第三轮复审）：`snapshot` 分页补**版本令牌**——首页返回 `snapshotId`（`digest` 前 16 位），`offset > 0` 必须回传，版本不符返回 `-32602`（`snapshot changed; restart paging`），元素插入/删除导致的跨页静默漏项从此可检测；同一版本命中缓存（TTL 见下方第四轮复审条目），后续页不再重采页面、不再重发 `textSummary` / `duplicateGroups`（`omitted` 声明省略项）。`tools/list` 的 snapshot 描述同步说明分页与令牌，不再让模型以为「最多只有 200 个节点」。
 - 修正（MCP 第三轮复审）：审计与治理的四个缺陷——① 超时写入独立的 `TIMEOUT` 决策与汇总桶，不再冒充 `DENY`/未执行；② 审计写失败只向 stderr 告警，**不把已完成的动作翻转成 `-32603`**；③ 审计每个事件立即 `force`，轮转保留 5 代（`.1` 最新）而不是反复覆盖同一份 `.1`；④ `McpGovernanceConfig.toString()` 掩码签名密钥，异常上下文与 debug dump 不再带走密钥。
 - 修正（MCP 第三轮复审）：审批链路的身份门与并发缺陷——`browserWrite=ASK` 且未配置审批文件时**启动即失败**（不再静默退回进程内存储）；`pw setup` 新增 `--approval-file` 并生成/复用 `~/.pw/approval.key`（`rw-------`）；审批文件读改写改走「JVM 内按路径加锁 + 文件锁」，同 JVM 多实例不再抛 `OverlappingFileLockException`；pending ID 由工具 + 请求指纹派生，模型重试只刷新同一条；`InMemoryApprovalStore.put` 与文件存储同口径，拒绝桥侧自签 grant。
 - 修正（MCP 第三轮复审）：审批留痕与可读性——grant 增加 `signer`（参与 HMAC，改名字即验签失败），`pw approve --signer` 缺省取本机账户名；审批后放行的审计事件带 `approver`，能回答「谁批的」；pending 增加脱敏后的参数摘要（≤200 字），`pw approve --list` 同时列出待签核事项与签核命令，人不必盲签或依赖模型转述 ID。
@@ -76,6 +86,9 @@ superseded_by: null
 
 ### 破坏性变更
 
+- MCP `snapshot` 的**元素结构改为「缺省即默认」**：元素里与页级 `defaults` 相同的字段不再逐个出现（`visible` / `enabled` / `depth` / `frame` / `context`），`text` 与 `name` 相同时也不再重复传输。客户端必须按「读到缺省就取同页 `defaults` 里的值」解读；每页都带 `defaults` 与 `textFallback="name"`，翻到第几页都能独立解读。响应新增 `recaptured`（这一页是否重新采集）与超限时的 `totalElements` / `elementLimit` / `cappedByLimit` / `suggestion`。
+- MCP **工具调用超时不再回 JSON-RPC 错误帧**，改回 `isError=true` 的 tool result（`content` 与 `structuredContent` 带 `timedOut` / `resultUnknown`）。按 JSON-RPC `error` 字段判失败的客户端需改为读工具结果。
+- `pw/inflight/reset` **复位后浏览器类工具一律拒绝**（提示重启服务），文本类工具不受影响。此前复位后浏览器工具仍可用，但会有两个 worker 同时驱动同一个页面的风险。
 - `pw init` 生成的骨架目录改为按功能组织：`src/test/resources/features/function/smoke.v1.feature` 与 `src/test/java/<pkg>/function/smoke/{glue,steps,page}/`（此前是 `features/smoke.feature` 与 `<pkg>/{glue,steps,pages}/`）。Runner 的 `glue` 相应指到**包根**而非 `package.glue`——按功能分子包后指窄了会漏掉其它功能的 Glue，表现为「用例跑了但步骤全未定义」。`pw gen` 的草稿模式产物位置不变。
 
 ## 迁移说明
