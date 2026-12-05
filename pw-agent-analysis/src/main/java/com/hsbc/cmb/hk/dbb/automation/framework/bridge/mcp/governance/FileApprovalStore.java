@@ -5,80 +5,191 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalGrant;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalPending;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalStore;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
 /**
- * 跨进程审批授权存储：桥进程与 {@code pw approve} 通过同一个 JSON 文件交接授权。
- *
- * <h2>为什么必须有文件存储</h2>
- * <p>{@link InMemoryApprovalStore} 只活在 MCP 桥进程里，而人类签核发生在另一个进程
- * （CLI / IDE 按钮）。若审批只写内存，签核结果永远到不了桥——ASK 档实际不可用，
- * 只剩 ALLOW / DENY 两档。这里把授权落成受控文件：CLI 写入，桥读取并原子消费。</p>
+ * 跨进程审批存储：桥写 pending，人类签核写 grant，桥只验签并消费 grant。
  *
  * <h2>安全边界</h2>
  * <ul>
- *   <li>文件由服务端配置指定（{@code -Dpw.mcp.governance.approvalFile}），不接受 MCP client 自声明路径；</li>
- *   <li>每条授权绑定<b>工具名 + 请求指纹 + 到期时刻 + 剩余次数</b>，任一不符即拒绝；</li>
- *   <li>消费采用「读 → 改 → 原子替换」并加文件锁，避免两个进程同时消费同一条授权；</li>
- *   <li>文件不存在 = 没有任何授权（fail-closed），不创建空文件假装"已配置"。</li>
+ *   <li>pending 与 grant 分节保存；{@link #put} 不接受可消费授权，桥不能自签 grant；</li>
+ *   <li>grant 必须带 HMAC-SHA256 签名，签名密钥只来自服务端配置；桥进程只验签；</li>
+ *   <li>每条 grant 绑定工具名、请求指纹、到期时刻，且只能消费一次；</li>
+ *   <li>读改写由独立锁文件加 {@link FileLock}，跨进程消费同一 ID 只有一个成功；</li>
+ *   <li>文件不存在 = 没有任何授权（fail-closed），不创建空文件假装已配置。</li>
  * </ul>
  */
 public final class FileApprovalStore implements ApprovalStore {
 
+    public static final String SIGNING_SECRET_PROPERTY = "pw.mcp.governance.approvalSigningKey";
+    public static final String SIGNING_SECRET_ENV = "PW_MCP_GOVERNANCE_APPROVAL_SIGNING_KEY";
+
+    private static final String PENDING_KEY = "pending";
+    private static final String GRANTS_KEY = "grants";
+    private static final String SIGNATURE_KEY = "signature";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final Path file;
+    private final String signingSecret;
 
-    public FileApprovalStore(Path file) {
+    public FileApprovalStore(Path file, String signingSecret) {
         this.file = Objects.requireNonNull(file, "approvalFile").toAbsolutePath().normalize();
+        this.signingSecret = requireSecret(signingSecret);
     }
 
-    /** ApprovalStore 端口：签核入口统一走 grant，IOException 在这里转成 unchecked（桥侧 fail-closed）。 */
+    /** 服务端配置读取签名密钥；缺失即 fail-closed，不允许无签名 grant。 */
+    public static String configuredSigningSecret() {
+        String raw = System.getProperty(SIGNING_SECRET_PROPERTY);
+        if (raw == null || raw.isBlank()) {
+            raw = System.getenv(SIGNING_SECRET_ENV);
+        }
+        return requireSecret(raw);
+    }
+
+    public static String requireSecret(String secret) {
+        if (secret == null || secret.isBlank()) {
+            throw new IllegalArgumentException("approval signing key is required: -D"
+                    + SIGNING_SECRET_PROPERTY + " / " + SIGNING_SECRET_ENV);
+        }
+        return secret.trim();
+    }
+
+    /** 桥侧禁止登记可消费授权；ASK 只能写 pending。 */
     @Override
     public void put(ApprovalGrant grant) {
+        throw new UnsupportedOperationException("bridge must not issue consumable grants; use putPending");
+    }
+
+    @Override
+    public void putPending(ApprovalPending pending) {
+        Objects.requireNonNull(pending, "pending");
         try {
-            grant(grant);
+            compact(System.currentTimeMillis());
+            mutate(document -> {
+                for (JsonNode node : document.pending()) {
+                    if (pending.approvalId().equals(node.path("approvalId").asText())) {
+                        throw new IllegalStateException("pending id already exists: " + pending.approvalId());
+                    }
+                }
+                document.pending().add(toJson(pending));
+                return null;
+            });
         } catch (IOException e) {
-            throw new IllegalStateException("failed to persist approval grant", e);
+            throw new IllegalStateException("failed to persist approval pending", e);
         }
     }
 
-    /** 供 CLI 写入一条授权（人类签核后调用）。 */
-    public synchronized void grant(ApprovalGrant grant) throws IOException {
-        Objects.requireNonNull(grant, "grant");
-        Path parent = file.getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
+    @Override
+    public Optional<ApprovalPending> findPending(String approvalId, long nowMillis) {
+        if (approvalId == null || approvalId.isBlank()) {
+            return Optional.empty();
         }
-        ArrayNode grants = readAll();
-        for (JsonNode existing : grants) {
-            if (grant.approvalId().equals(existing.path("approvalId").asText())) {
+        try {
+            return read(document -> {
+                for (JsonNode node : document.pending()) {
+                    ApprovalPending pending = fromPending(node);
+                    if (pending != null && pending.approvalId().equals(approvalId.trim())
+                            && !pending.isExpired(nowMillis)) {
+                        return Optional.of(pending);
+                    }
+                }
+                return Optional.empty();
+            });
+        } catch (IOException e) {
+            return Optional.empty();
+        }
+    }
+
+    @Override
+    public void removePending(String approvalId) {
+        if (approvalId == null || approvalId.isBlank()) {
+            return;
+        }
+        try {
+            mutate(document -> {
+                removePending(document, approvalId.trim());
+                return null;
+            });
+        } catch (IOException e) {
+            throw new IllegalStateException("failed to remove approval pending", e);
+        }
+    }
+
+    /** CLI 在人类确认后签发一条带签名的 grant；重复 ID 必须拒绝。 */
+    public void grant(ApprovalGrant grant) throws IOException {
+        Objects.requireNonNull(grant, "grant");
+        mutate(document -> {
+            if (hasGrant(document, grant.approvalId())) {
                 throw new IllegalStateException("approval id already exists: " + grant.approvalId());
             }
-        }
-        grants.add(toJson(grant));
-        writeAll(grants);
+            document.grants().add(toJson(grant, sign(grant)));
+            return null;
+        });
     }
 
-    /** 供 CLI 列出未过期授权（展示用；不消费）。 */
-    public synchronized java.util.List<ApprovalGrant> list(long nowMillis) throws IOException {
-        java.util.List<ApprovalGrant> result = new java.util.ArrayList<>();
-        for (JsonNode node : readAll()) {
-            ApprovalGrant grant = fromJson(node);
-            if (grant != null && !grant.isExpired(nowMillis) && grant.remainingUses() > 0) {
-                result.add(grant);
-            }
+    /** CLI 从 pending 读取绑定信息并签发一次性 grant；pending 随即失效，不能重复签核。 */
+    public ApprovalGrant approvePending(String approvalId, int ttlMillis, long nowMillis) throws IOException {
+        if (approvalId == null || approvalId.isBlank()) {
+            throw new IllegalStateException("pending approval id is required");
         }
-        return java.util.List.copyOf(result);
+        if (ttlMillis <= 0) {
+            throw new IllegalArgumentException("ttl must be positive");
+        }
+        return mutate(document -> {
+            for (int i = 0; i < document.pending().size(); i++) {
+                ApprovalPending pending = fromPending(document.pending().get(i));
+                if (pending == null || !pending.approvalId().equals(approvalId.trim())) {
+                    continue;
+                }
+                if (pending.isExpired(nowMillis)) {
+                    document.pending().remove(i);
+                    throw new IllegalStateException("approval pending has expired: " + approvalId);
+                }
+                if (hasGrant(document, pending.approvalId())) {
+                    throw new IllegalStateException("approval id already exists: " + pending.approvalId());
+                }
+                long expiry = Math.min(pending.expiresAtMillis(), nowMillis + ttlMillis);
+                ApprovalGrant grant = new ApprovalGrant(pending.approvalId(), pending.tool(),
+                        pending.requestFingerprint(), expiry, 1);
+                document.grants().add(toJson(grant, sign(grant)));
+                document.pending().remove(i);
+                return grant;
+            }
+            throw new IllegalStateException("approval pending not found: " + approvalId);
+        });
+    }
+
+    /** 供 CLI 列出未过期且签名有效的授权（展示用；不消费）。 */
+    public List<ApprovalGrant> list(long nowMillis) throws IOException {
+        return read(document -> {
+            List<ApprovalGrant> result = new ArrayList<>();
+            for (JsonNode node : document.grants()) {
+                ApprovalGrant grant = verifiedGrant(node);
+                if (grant != null && !grant.isExpired(nowMillis) && grant.remainingUses() > 0) {
+                    result.add(grant);
+                }
+            }
+            return List.copyOf(result);
+        });
     }
 
     @Override
@@ -87,72 +198,173 @@ public final class FileApprovalStore implements ApprovalStore {
             return Optional.empty();
         }
         try {
-            for (JsonNode node : readAll()) {
-                ApprovalGrant grant = fromJson(node);
-                if (grant != null && grant.approvalId().equals(approvalId.trim())
-                        && !grant.isExpired(nowMillis) && grant.remainingUses() > 0) {
-                    return Optional.of(grant);
+            return read(document -> {
+                for (JsonNode node : document.grants()) {
+                    ApprovalGrant grant = verifiedGrant(node);
+                    if (grant != null && grant.approvalId().equals(approvalId.trim())
+                            && !grant.isExpired(nowMillis) && grant.remainingUses() > 0) {
+                        return Optional.of(grant);
+                    }
                 }
-            }
+                return Optional.empty();
+            });
         } catch (IOException e) {
             return Optional.empty();
         }
-        return Optional.empty();
     }
 
     @Override
-    public synchronized boolean consume(String approvalId, ToolCallRequest request, long nowMillis) {
+    public boolean consume(String approvalId, ToolCallRequest request, long nowMillis) {
         if (approvalId == null || approvalId.isBlank() || request == null) {
             return false;
         }
+        boolean[] consumed = new boolean[1];
         try {
-            ArrayNode grants = readAll();
-            boolean consumed = false;
-            for (int i = 0; i < grants.size(); i++) {
-                ApprovalGrant grant = fromJson(grants.get(i));
-                if (grant == null || !grant.approvalId().equals(approvalId.trim())) {
-                    continue;
+            mutate(document -> {
+                for (int i = 0; i < document.grants().size(); i++) {
+                    JsonNode node = document.grants().get(i);
+                    ApprovalGrant grant = verifiedGrant(node);
+                    if (grant == null || !grant.approvalId().equals(approvalId.trim())) {
+                        continue;
+                    }
+                    if (grant.isExpired(nowMillis) || grant.remainingUses() <= 0
+                            || !grant.matches(request)) {
+                        return null;
+                    }
+                    document.grants().remove(i);
+                    removePending(document, approvalId.trim());
+                    consumed[0] = true;
+                    break;
                 }
-                if (grant.isExpired(nowMillis) || !grant.matches(request) || grant.remainingUses() <= 0) {
-                    return false;
-                }
-                if (grant.remainingUses() <= 1) {
-                    //  用尽即从活跃授权文件移除；签发动作已写审计，不靠这个文件留痕。
-                    grants.remove(i);
-                } else {
-                    grants.set(i, toJson(grant.consumeOnce()));
-                }
-                consumed = true;
-                break;
-            }
-            if (consumed) {
-                writeAll(grants);
-            }
-            return consumed;
+                return null;
+            });
+            return consumed[0];
         } catch (IOException e) {
             return false;
         }
     }
 
-    /** 已用尽/过期的授权不删除（审计要对账"签发过几次、消费了几次"），只让它们不再命中。
-     *  消费用尽时从文件移除，是因为 ApprovalGrant 不允许 remainingUses=0 的实体存在。 */
-    private ArrayNode readAll() throws IOException {
-        if (!Files.isRegularFile(file)) {
-            return MAPPER.createArrayNode();
-        }
-        JsonNode root = MAPPER.readTree(Files.readString(file, StandardCharsets.UTF_8));
-        return root != null && root.isArray() ? (ArrayNode) root : MAPPER.createArrayNode();
+    /** 清理过期或签名无效的 pending/grant，避免文件随 ASK 次数无限增长。 */
+    public void compact(long nowMillis) throws IOException {
+        mutate(document -> {
+            for (int i = document.pending().size() - 1; i >= 0; i--) {
+                ApprovalPending pending = fromPending(document.pending().get(i));
+                if (pending == null || pending.isExpired(nowMillis)) {
+                    document.pending().remove(i);
+                }
+            }
+            for (int i = document.grants().size() - 1; i >= 0; i--) {
+                ApprovalGrant grant = verifiedGrant(document.grants().get(i));
+                if (grant == null || grant.isExpired(nowMillis) || grant.remainingUses() <= 0) {
+                    document.grants().remove(i);
+                }
+            }
+            return null;
+        });
     }
 
-    private void writeAll(ArrayNode grants) throws IOException {
+    private ApprovalGrant verifiedGrant(JsonNode node) {
+        ApprovalGrant grant = fromGrant(node);
+        if (grant == null) {
+            return null;
+        }
+        String signature = node.path(SIGNATURE_KEY).asText(null);
+        return verify(grant, signature) ? grant : null;
+    }
+
+    private String sign(ApprovalGrant grant) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(signingSecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            return HexFormat.of().formatHex(mac.doFinal(canonical(grant).getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            throw new IllegalStateException("HMAC-SHA256 is required by the approval boundary", e);
+        }
+    }
+
+    private boolean verify(ApprovalGrant grant, String signature) {
+        if (signature == null || signature.isBlank()) {
+            return false;
+        }
+        byte[] expected;
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(signingSecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            expected = mac.doFinal(canonical(grant).getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw new IllegalStateException("HMAC-SHA256 is required by the approval boundary", e);
+        }
+        byte[] actual;
+        try {
+            actual = HexFormat.of().parseHex(signature);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        return MessageDigest.isEqual(expected, actual);
+    }
+
+    private static String canonical(ApprovalGrant grant) {
+        StringBuilder value = new StringBuilder();
+        append(value, "approvalId", grant.approvalId());
+        append(value, "tool", grant.tool());
+        append(value, "requestFingerprint", grant.requestFingerprint());
+        append(value, "expiresAtMillis", Long.toString(grant.expiresAtMillis()));
+        append(value, "remainingUses", Integer.toString(grant.remainingUses()));
+        return value.toString();
+    }
+
+    private static void append(StringBuilder target, String key, String value) {
+        target.append(key).append('=').append(value.length()).append(':').append(value).append('|');
+    }
+
+    private static boolean hasGrant(Document document, String approvalId) {
+        for (JsonNode node : document.grants()) {
+            if (approvalId.equals(node.path("approvalId").asText())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void removePending(Document document, String approvalId) {
+        for (int i = document.pending().size() - 1; i >= 0; i--) {
+            if (approvalId.equals(document.pending().get(i).path("approvalId").asText())) {
+                document.pending().remove(i);
+            }
+        }
+    }
+
+    private Document readDocument() throws IOException {
+        if (!Files.isRegularFile(file)) {
+            return new Document(MAPPER.createArrayNode(), MAPPER.createArrayNode());
+        }
+        JsonNode root = MAPPER.readTree(Files.readString(file, StandardCharsets.UTF_8));
+        if (root == null || root.isNull()) {
+            return new Document(MAPPER.createArrayNode(), MAPPER.createArrayNode());
+        }
+        if (root.isArray()) {
+            // 旧格式只有 grant 数组；没有签名的条目一律不可消费。
+            return new Document(MAPPER.createArrayNode(), (ArrayNode) root);
+        }
+        ArrayNode pending = root.path(PENDING_KEY).isArray()
+                ? (ArrayNode) root.path(PENDING_KEY) : MAPPER.createArrayNode();
+        ArrayNode grants = root.path(GRANTS_KEY).isArray()
+                ? (ArrayNode) root.path(GRANTS_KEY) : MAPPER.createArrayNode();
+        return new Document(pending, grants);
+    }
+
+    private void writeDocument(Document document) throws IOException {
         Path parent = file.getParent();
         if (parent != null) {
             Files.createDirectories(parent);
         }
+        ObjectNode root = MAPPER.createObjectNode();
+        root.set(PENDING_KEY, document.pending());
+        root.set(GRANTS_KEY, document.grants());
         Path tmp = Files.createTempFile(parent == null ? Path.of(".") : parent,
                 "pw-approvals-", ".json.tmp");
         try {
-            Files.writeString(tmp, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(grants),
+            Files.writeString(tmp, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root),
                     StandardCharsets.UTF_8);
             Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } finally {
@@ -160,17 +372,71 @@ public final class FileApprovalStore implements ApprovalStore {
         }
     }
 
-    private static ObjectNode toJson(ApprovalGrant grant) {
+    private synchronized <T> T read(DocumentReader<T> reader) throws IOException {
+        Path lockFile = lockFile();
+        try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE); FileLock ignored = channel.lock()) {
+            return reader.apply(readDocument());
+        }
+    }
+
+    private synchronized <T> T mutate(Mutation<T> mutation) throws IOException {
+        Path lockFile = lockFile();
+        try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE); FileLock ignored = channel.lock()) {
+            Document document = readDocument();
+            T result = mutation.apply(document);
+            writeDocument(document);
+            return result;
+        }
+    }
+
+    private Path lockFile() {
+        Path parent = file.getParent();
+        if (parent != null) {
+            try {
+                Files.createDirectories(parent);
+            } catch (IOException e) {
+                throw new IllegalStateException("failed to create approval file directory", e);
+            }
+        }
+        String fileName = Objects.requireNonNull(file.getFileName(), "approval file name").toString();
+        return file.resolveSibling(fileName + ".lock");
+    }
+
+    private static ObjectNode toJson(ApprovalPending pending) {
+        ObjectNode node = MAPPER.createObjectNode();
+        node.put("approvalId", pending.approvalId());
+        node.put("tool", pending.tool());
+        node.put("requestFingerprint", pending.requestFingerprint());
+        node.put("expiresAtMillis", pending.expiresAtMillis());
+        return node;
+    }
+
+    private static ObjectNode toJson(ApprovalGrant grant, String signature) {
         ObjectNode node = MAPPER.createObjectNode();
         node.put("approvalId", grant.approvalId());
         node.put("tool", grant.tool());
         node.put("requestFingerprint", grant.requestFingerprint());
         node.put("expiresAtMillis", grant.expiresAtMillis());
         node.put("remainingUses", grant.remainingUses());
+        node.put(SIGNATURE_KEY, signature);
         return node;
     }
 
-    private static ApprovalGrant fromJson(JsonNode node) {
+    private static ApprovalPending fromPending(JsonNode node) {
+        try {
+            return new ApprovalPending(
+                    node.path("approvalId").asText(),
+                    node.path("tool").asText(),
+                    node.path("requestFingerprint").asText(),
+                    node.path("expiresAtMillis").asLong());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static ApprovalGrant fromGrant(JsonNode node) {
         try {
             return new ApprovalGrant(
                     node.path("approvalId").asText(),
@@ -179,8 +445,20 @@ public final class FileApprovalStore implements ApprovalStore {
                     node.path("expiresAtMillis").asLong(),
                     node.path("remainingUses").asInt());
         } catch (IllegalArgumentException e) {
-            //  单条畸形授权不影响其它条目；绝不因为一条坏数据就 fail-open
             return null;
         }
+    }
+
+    private record Document(ArrayNode pending, ArrayNode grants) {
+    }
+
+    @FunctionalInterface
+    private interface DocumentReader<T> {
+        T apply(Document document) throws IOException;
+    }
+
+    @FunctionalInterface
+    private interface Mutation<T> {
+        T apply(Document document) throws IOException;
     }
 }

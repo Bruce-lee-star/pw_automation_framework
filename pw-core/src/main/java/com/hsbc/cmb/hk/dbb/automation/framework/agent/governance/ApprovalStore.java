@@ -3,12 +3,22 @@ package com.hsbc.cmb.hk.dbb.automation.framework.agent.governance;
 import java.util.Optional;
 
 /**
- * 一次性审批授权存储端口。实现必须保证并发消费的原子性：同一授权不得被两个调用同时使用。
+ * 审批存储端口：pending 由桥登记、不可消费；grant 由桥外的人类流程签发、一次性消费。
+ * 实现必须保证并发消费的原子性：同一授权不得被两个调用同时使用。
  */
 public interface ApprovalStore {
 
-    /** 登记一条服务端生成的授权；重复 ID 必须拒绝而不是覆盖。 */
+    /** 登记一条服务端生成的授权（测试/进程内装配使用）；重复 ID 必须拒绝而不是覆盖。 */
     void put(ApprovalGrant grant);
+
+    /** 登记一条待签核请求；pending 绝不能被 {@link #consume} 命中。 */
+    void putPending(ApprovalPending pending);
+
+    /** 按 ID 查询未过期 pending；过期 pending 应视为不存在。 */
+    Optional<ApprovalPending> findPending(String approvalId, long nowMillis);
+
+    /** 移除指定 pending；签核或过期清理时调用。 */
+    void removePending(String approvalId);
 
     /** 按 ID 查询未过期授权；过期授权应视为不存在。 */
     Optional<ApprovalGrant> find(String approvalId, long nowMillis);

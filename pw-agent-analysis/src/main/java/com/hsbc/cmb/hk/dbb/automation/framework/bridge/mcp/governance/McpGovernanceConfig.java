@@ -17,13 +17,23 @@ public record McpGovernanceConfig(
         BrowserWritePolicy browserWritePolicy,
         int approvalTtlMillis,
         Path auditFile,
-        Path approvalFile) {
+        Path approvalFile,
+        String approvalSigningKey) {
 
     /** 旧签名兼容：未配置审批文件时退回进程内存储（仅测试/老调用方使用）。 */
     public McpGovernanceConfig(String sessionId, String principal, GovernanceBudget budget,
                                BrowserWritePolicy browserWritePolicy, int approvalTtlMillis,
                                Path auditFile) {
-        this(sessionId, principal, budget, browserWritePolicy, approvalTtlMillis, auditFile, null);
+        this(sessionId, principal, budget, browserWritePolicy, approvalTtlMillis, auditFile,
+                null, null);
+    }
+
+    /** 旧签名兼容：审批文件有值但未显式传签名密钥（仅测试装配）。 */
+    public McpGovernanceConfig(String sessionId, String principal, GovernanceBudget budget,
+                               BrowserWritePolicy browserWritePolicy, int approvalTtlMillis,
+                               Path auditFile, Path approvalFile) {
+        this(sessionId, principal, budget, browserWritePolicy, approvalTtlMillis, auditFile,
+                approvalFile, null);
     }
 
     public enum BrowserWritePolicy {
@@ -46,9 +56,14 @@ public record McpGovernanceConfig(
         if (approvalTtlMillis <= 0) {
             throw new IllegalArgumentException("approvalTtlMillis must be positive");
         }
+        if (approvalFile != null && (approvalSigningKey == null || approvalSigningKey.isBlank())) {
+            throw new IllegalArgumentException("approvalSigningKey is required when approvalFile is configured");
+        }
     }
 
-    /** 生产装配：从受信任的服务端环境读取；未配置时会话 ID 自动生成、principal 为 unknown。 */
+    /**
+     * 生产装配：从受信任的服务端环境读取；principal 和 ASK 档的签名密钥缺失时启动即失败。
+     */
     public static McpGovernanceConfig fromEnvironment() {
         String sessionId = value("pw.mcp.governance.session", "PW_MCP_GOVERNANCE_SESSION");
         if (sessionId == null) {
@@ -56,7 +71,8 @@ public record McpGovernanceConfig(
         }
         String principal = value("pw.mcp.governance.principal", "PW_MCP_GOVERNANCE_PRINCIPAL");
         if (principal == null) {
-            principal = "unknown";
+            throw new IllegalArgumentException("governance principal is required: -Dpw.mcp.governance.principal"
+                    + " / PW_MCP_GOVERNANCE_PRINCIPAL");
         }
         GovernanceBudget budget = new GovernanceBudget(
                 positiveInt("pw.mcp.governance.maxCalls", "PW_MCP_GOVERNANCE_MAX_CALLS", 200),
@@ -72,9 +88,13 @@ public record McpGovernanceConfig(
                 "PW_MCP_GOVERNANCE_APPROVAL_TTL_MILLIS", 120_000);
         String auditPath = value("pw.mcp.governance.auditFile", "PW_MCP_GOVERNANCE_AUDIT_FILE");
         String approvalPath = value("pw.mcp.governance.approvalFile", "PW_MCP_GOVERNANCE_APPROVAL_FILE");
+        String signingKey = null;
+        if (approvalPath != null && writePolicy == BrowserWritePolicy.ASK) {
+            signingKey = FileApprovalStore.configuredSigningSecret();
+        }
         return new McpGovernanceConfig(sessionId, principal, budget, writePolicy, ttl,
                 auditPath == null ? null : Path.of(auditPath),
-                approvalPath == null ? null : Path.of(approvalPath));
+                approvalPath == null ? null : Path.of(approvalPath), signingKey);
     }
 
     /** 测试装配：显式 principal，写动作默认 ASK，审计到内存。 */

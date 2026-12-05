@@ -252,7 +252,7 @@ public class WebMcpMcpContractTest {
                 MAPPER.createObjectNode().put("tool", PAGE_TOOL)), adapter,
                 GovernanceTestSupport.ask(sink));
 
-        assertTrue(frame.at("/result/isError").asBoolean());
+        assertFalse("等待签核不是工具故障", frame.at("/result/isError").asBoolean());
         JsonNode payload = payload(frame);
         assertEquals("ASK", payload.path("decision").asText());
         assertTrue(payload.path("approvalRequired").asBoolean());

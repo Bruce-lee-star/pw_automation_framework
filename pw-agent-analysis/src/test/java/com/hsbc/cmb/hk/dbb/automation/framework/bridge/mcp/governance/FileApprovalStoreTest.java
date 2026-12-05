@@ -1,11 +1,18 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalGrant;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalPending;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -13,24 +20,27 @@ import java.util.Map;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
-/** 跨进程审批存储：签核写入后桥能读到、原子消费、过期/指纹不符一律拒绝。 */
+/** 跨进程审批存储：pending 不可消费，grant 必须签名且只能消费一次。 */
 public class FileApprovalStoreTest {
+
+    private static final String SECRET = "test-signing-key";
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final long NOW = 1_700_000_000_000L;
 
     @Rule
     public TemporaryFolder tmp = new TemporaryFolder();
 
-    private static final long NOW = 1_700_000_000_000L;
-
     @Test
     public void signedGrantCanBeFoundAndConsumedExactlyOnce() throws Exception {
-        Path file = tmp.getRoot().toPath().resolve("approvals.json");
-        FileApprovalStore cli = new FileApprovalStore(file);
+        Path file = file();
+        FileApprovalStore cli = store(file);
         ToolCallRequest request = request("perform_action", "marker-a");
-        String fp = request.fingerprint();
-        cli.grant(new ApprovalGrant("approval-1", "perform_action", fp, NOW + 10_000L, 1));
+        cli.grant(new ApprovalGrant("approval-1", "perform_action", request.fingerprint(),
+                NOW + 10_000L, 1));
 
-        FileApprovalStore bridge = new FileApprovalStore(file);
+        FileApprovalStore bridge = store(file);
         assertTrue("桥进程必须能读到另一个进程签发的授权",
                 bridge.find("approval-1", NOW).isPresent());
         assertTrue(bridge.consume("approval-1", request, NOW));
@@ -39,9 +49,47 @@ public class FileApprovalStoreTest {
     }
 
     @Test
+    public void pendingCannotBeConsumedUntilHumanSigns() throws Exception {
+        Path file = file();
+        FileApprovalStore bridge = store(file);
+        ToolCallRequest request = request("perform_action", "pending-only");
+        bridge.putPending(new ApprovalPending("pending-1", request.tool(),
+                request.fingerprint(), NOW + 10_000L));
+
+        assertFalse("桥自己写的 pending 不得被模型直接兑换",
+                bridge.consume("pending-1", request, NOW));
+        assertTrue("签核前应能查到 pending", bridge.findPending("pending-1", NOW).isPresent());
+
+        ApprovalGrant grant = store(file).approvePending("pending-1", 10_000, NOW);
+        assertEquals("pending-1", grant.approvalId());
+        assertTrue("人类签核后一次性授权可消费", bridge.consume("pending-1", request, NOW));
+        assertTrue("签核后 pending 必须移除", bridge.findPending("pending-1", NOW).isEmpty());
+    }
+
+    @Test
+    public void forgedGrantWithoutSignatureIsRejected() throws Exception {
+        Path file = file();
+        writeGrants(file, grantNode("forged", "perform_action",
+                request("perform_action", "marker-a").fingerprint(), NOW + 10_000L, null));
+
+        assertFalse("没有 HMAC 签名的 grant 不得消费",
+                store(file).consume("forged", request("perform_action", "marker-a"), NOW));
+    }
+
+    @Test
+    public void forgedGrantWithWrongSignatureIsRejected() throws Exception {
+        Path file = file();
+        writeGrants(file, grantNode("forged", "perform_action",
+                request("perform_action", "marker-a").fingerprint(), NOW + 10_000L, "deadbeef"));
+
+        assertFalse("签名不匹配的 grant 不得消费",
+                store(file).consume("forged", request("perform_action", "marker-a"), NOW));
+    }
+
+    @Test
     public void expiredOrMismatchedGrantIsRejected() throws Exception {
-        Path file = tmp.getRoot().toPath().resolve("approvals.json");
-        FileApprovalStore store = new FileApprovalStore(file);
+        Path file = file();
+        FileApprovalStore store = store(file);
         ToolCallRequest matched = request("perform_action", "marker-a");
         ToolCallRequest other = request("perform_action", "marker-b");
         String fp = matched.fingerprint();
@@ -50,15 +98,13 @@ public class FileApprovalStoreTest {
         store.grant(new ApprovalGrant("wrong-tool", "snapshot", fp, NOW + 10_000L, 1));
 
         assertFalse("过期授权不可消费", store.consume("expired", matched, NOW));
-        assertFalse("指纹不符不可消费",
-                store.consume("mismatch", other, NOW));
+        assertFalse("指纹不符不可消费", store.consume("mismatch", other, NOW));
         assertFalse("工具不符不可消费", store.consume("wrong-tool", matched, NOW));
     }
 
     @Test
     public void missingFileMeansNoApprovals() {
-        Path file = tmp.getRoot().toPath().resolve("does-not-exist.json");
-        FileApprovalStore store = new FileApprovalStore(file);
+        FileApprovalStore store = store(file());
 
         assertTrue(store.find("anything", NOW).isEmpty());
         assertFalse(store.consume("anything", request("perform_action", "fp"), NOW));
@@ -66,14 +112,14 @@ public class FileApprovalStoreTest {
 
     @Test
     public void duplicateApprovalIdIsRejected() throws Exception {
-        Path file = tmp.getRoot().toPath().resolve("approvals.json");
-        FileApprovalStore store = new FileApprovalStore(file);
+        Path file = file();
+        FileApprovalStore store = store(file);
         String fp = request("perform_action", "marker-a").fingerprint();
         store.grant(new ApprovalGrant("dup", "perform_action", fp, NOW + 10_000L, 1));
 
         try {
             store.grant(new ApprovalGrant("dup", "snapshot", fp, NOW + 10_000L, 1));
-            org.junit.Assert.fail("重复 approvalId 必须拒绝，不能覆盖已有授权");
+            fail("重复 approvalId 必须拒绝，不能覆盖已有授权");
         } catch (IllegalStateException expected) {
             assertTrue(expected.getMessage().contains("dup"));
         }
@@ -81,8 +127,58 @@ public class FileApprovalStoreTest {
                 store.list(NOW).stream().map(ApprovalGrant::approvalId).toList());
     }
 
+    @Test
+    public void compactRemovesExpiredPendingAndGrant() throws Exception {
+        Path file = file();
+        FileApprovalStore store = store(file);
+        ToolCallRequest request = request("perform_action", "compact");
+        store.putPending(new ApprovalPending("expired-pending", request.tool(),
+                request.fingerprint(), NOW - 1L));
+        store.grant(new ApprovalGrant("expired-grant", request.tool(), request.fingerprint(),
+                NOW - 1L, 1));
+
+        store.compact(NOW);
+
+        assertTrue(store.findPending("expired-pending", NOW).isEmpty());
+        assertTrue(store.find("expired-grant", NOW).isEmpty());
+    }
+
+    @Test(expected = UnsupportedOperationException.class)
+    public void bridgeCannotIssueConsumableGrantThroughApprovalStorePut() {
+        store(file()).put(new ApprovalGrant("self-signed", "perform_action",
+                request("perform_action", "self").fingerprint(), NOW + 10_000L, 1));
+    }
+
+    private Path file() {
+        return tmp.getRoot().toPath().resolve("approvals.json");
+    }
+
+    private static FileApprovalStore store(Path file) {
+        return new FileApprovalStore(file, SECRET);
+    }
+
+    private static void writeGrants(Path file, ObjectNode grant) throws Exception {
+        ArrayNode grants = MAPPER.createArrayNode();
+        grants.add(grant);
+        Files.writeString(file, MAPPER.writeValueAsString(grants), StandardCharsets.UTF_8);
+    }
+
+    private static ObjectNode grantNode(String id, String tool, String fingerprint,
+                                        long expiry, String signature) {
+        ObjectNode node = MAPPER.createObjectNode();
+        node.put("approvalId", id);
+        node.put("tool", tool);
+        node.put("requestFingerprint", fingerprint);
+        node.put("expiresAtMillis", expiry);
+        node.put("remainingUses", 1);
+        if (signature != null) {
+            node.put("signature", signature);
+        }
+        return node;
+    }
+
     private static ToolCallRequest request(String tool, String marker) {
-        return new ToolCallRequest(tool, "mcp", com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk.CRITICAL,
+        return new ToolCallRequest(tool, "mcp", ToolRisk.CRITICAL,
                 "session", "user", Map.of("marker", marker), Map.of());
     }
 }

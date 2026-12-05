@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalGrant;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceBudget;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.BrowserToolAdapter;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer;
@@ -51,6 +52,7 @@ public class BrowserMcpE2ETest {
 
     private PlaywrightBrowserToolHost host;
     private Path fixture;
+    private InMemoryApprovalStore approvals;
 
     @Before
     public void setUp() throws Exception {
@@ -281,11 +283,16 @@ public class BrowserMcpE2ETest {
                             governance, context);
         }
         List<JsonNode> first = framesOf(firstOut.toString(StandardCharsets.UTF_8));
-        assertTrue("未批准必须返回 isError", first.get(2).path("result").path("isError").asBoolean());
+        assertFalse("等待签核不是工具故障",
+                first.get(2).path("result").path("isError").asBoolean());
         JsonNode denied = rawPayload(first.get(2));
         assertEquals("ASK", denied.path("decision").asText());
         assertTrue(denied.path("approvalRequired").asBoolean());
         String approvalId = denied.path("approvalId").asText();
+        // 模拟人类 CLI：用 ASK 返回的指纹登记一次性 grant；桥不会自签。
+        approvals.put(new ApprovalGrant(approvalId, "perform_action",
+                denied.path("requestFingerprint").asText(),
+                denied.path("expiresAtMillis").asLong(), 1));
         assertFalse("未批准不得改变页面状态", containsText(payload(first.get(3)), "Submitted"));
 
         ByteArrayOutputStream secondOut = new ByteArrayOutputStream();
@@ -445,11 +452,11 @@ public class BrowserMcpE2ETest {
                 new StderrAuditSink(diagnostics));
     }
 
-    private static AgentGovernanceHarness askGovernance(PrintStream diagnostics) {
+    private AgentGovernanceHarness askGovernance(PrintStream diagnostics) {
         McpGovernanceConfig config = new McpGovernanceConfig(
                 "e2e-session", "e2e-user", GovernanceBudget.unlimited(),
                 McpGovernanceConfig.BrowserWritePolicy.ASK, 120_000, null);
-        InMemoryApprovalStore approvals = new InMemoryApprovalStore();
+        approvals = new InMemoryApprovalStore();
         return new DefaultAgentGovernanceHarness(config,
                 new DefaultGovernancePolicy(config, approvals), approvals,
                 new StderrAuditSink(diagnostics));

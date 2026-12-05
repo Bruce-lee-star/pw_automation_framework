@@ -25,7 +25,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
+import java.io.Reader;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -83,7 +85,8 @@ public final class McpStdioServer {
         //  审批文件由服务端配置指定；未配置时退回进程内存储（老行为，ASK 档不可用）。
         ApprovalStore approvals = governanceConfig.approvalFile() == null
                 ? new InMemoryApprovalStore()
-                : new FileApprovalStore(governanceConfig.approvalFile());
+                : new FileApprovalStore(governanceConfig.approvalFile(),
+                        governanceConfig.approvalSigningKey());
         AuditSink auditSink = governanceConfig.auditFile() == null
                 ? new StderrAuditSink(diagnostics)
                 : new JsonlAuditSink(governanceConfig.auditFile());
@@ -167,7 +170,8 @@ public final class McpStdioServer {
                           SkeletonToolAdapter adapter, BrowserToolAdapter browserAdapter,
                           AgentGovernanceHarness governance, GovernanceContext context,
                           long timeoutMillis) throws IOException {
-        BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+        BlockReader reader = new BlockReader(
+                new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8)));
         //  工具调用放到独立 worker：浏览器调用卡住时读循环仍能处理 ping / 下一条帧。
         //  单线程 executor 保证同一时刻只有一个工具在跑（浏览器 page 不是线程安全的）。
         ExecutorService workers = Executors.newSingleThreadExecutor(runnable -> {
@@ -177,6 +181,7 @@ public final class McpStdioServer {
         });
         int handled = 0;
         String line;
+        AtomicBoolean inFlight = new AtomicBoolean(false);
         try {
             while ((line = readBoundedLine(reader)) != null) {
                 String frameLine = stripBom(line);
@@ -207,7 +212,7 @@ public final class McpStdioServer {
                     //  工具调用带 deadline：超时回错误帧并写审计；worker 上的实际调用
                     //  无法可靠中断（Playwright 不响应 interrupt），但读循环不再被它拖死。
                     frame = callWithDeadline(request, adapter, browserAdapter, governance, context,
-                            workers, timeoutMillis, err);
+                            workers, timeoutMillis, inFlight, err);
                 } else {
                     frame = handleSafely(request, adapter, browserAdapter, governance, context, err);
                 }
@@ -217,7 +222,9 @@ public final class McpStdioServer {
                 }
             }
         } finally {
-            workers.shutdownNow();
+            //  不能用 shutdownNow()：超时后 worker 可能仍在跑，interrupt 会把半开连接和迟到审计
+            //  一起打断。线程是 daemon，shutdown() 让它在进程退出前自然完成即可。
+            workers.shutdown();
         }
         return handled;
     }
@@ -229,7 +236,7 @@ public final class McpStdioServer {
      * 有界逐行读取：超过 {@link McpBoundaries#MAX_FRAME_CHARS} 后继续读到行尾再返回，
      * 避免把超限行的剩余部分误当成下一帧。
      */
-    private static String readBoundedLine(BufferedReader reader) throws IOException {
+    private static String readBoundedLine(BlockReader reader) throws IOException {
         StringBuilder sb = new StringBuilder(256);
         int ch;
         boolean overflow = false;
@@ -275,20 +282,23 @@ public final class McpStdioServer {
     /**
      * 工具调用：在 worker 上执行并限时等待。
      *
-     * <p>超时后回错误帧并写一条失败审计（{@code failureReason=execution deadline exceeded}），
-     * 但不打断 worker 上的实际调用——强行 Thread.interrupt 对阻塞的 Playwright 调用无效，
-     * 且可能把客户端连接留在半开状态。worker 是 daemon 且单线程，进程退出时随之结束。</p>
+     * <p>超时后回错误帧并写一条「结果未知」审计，但不打断 worker——强行 Thread.interrupt
+     * 对阻塞的 Playwright 调用无效，且可能把客户端连接留在半开状态。worker 最终完成时
+     * 仍写它的真实结果，并标记 {@code lateCompletion=true}，避免审计与副作用互相矛盾。
+     * 超时期间用 {@code inFlight} 立即拒绝后续工具调用，不让它们排队等满额超时。</p>
      */
     private static JsonNode callWithDeadline(JsonNode request, SkeletonToolAdapter adapter,
                                              BrowserToolAdapter browserAdapter,
                                              AgentGovernanceHarness governance, GovernanceContext context,
                                              ExecutorService workers, long timeoutMillis,
-                                             PrintStream err) {
+                                             AtomicBoolean inFlight, PrintStream err) {
+        if (!inFlight.compareAndSet(false, true)) {
+            return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
+                    "previous tool call still running; wait for it to finish or restart the bridge");
+        }
         AtomicBoolean timedOut = new AtomicBoolean(false);
-        //  超时后 worker 可能还在跑（Playwright 不响应 interrupt）。它若继续走到
-        //  McpProtocol 的审计点，会写出第二条"成功/失败"事件——与超时事件矛盾。
-        //  包装治理器在超时后吞掉 worker 的审计，只保留一条明确的超时审计。
-        AgentGovernanceHarness guarded = new AgentGovernanceHarness() {
+        //  不吞掉 worker 的审计：超时后完成的调用仍写真实结果，只追加 lateCompletion 标记。
+        AgentGovernanceHarness lateAware = new AgentGovernanceHarness() {
             @Override
             public com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceDecision decide(
                     com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest request) {
@@ -297,23 +307,28 @@ public final class McpStdioServer {
 
             @Override
             public void audit(ToolCallAuditEvent event) {
-                if (!timedOut.get()) {
-                    governance.audit(event);
-                }
+                governance.audit(timedOut.get() ? markLateCompletion(event) : event);
             }
         };
-        Future<JsonNode> future = workers.submit(() ->
-                McpProtocol.handle(request, adapter, browserAdapter, guarded, context));
+        Future<JsonNode> future = workers.submit(() -> {
+            try {
+                return McpProtocol.handle(request, adapter, browserAdapter, lateAware, context);
+            } finally {
+                inFlight.set(false);
+            }
+        });
         try {
             return timeoutMillis > 0
                     ? future.get(timeoutMillis, TimeUnit.MILLISECONDS)
                     : future.get();
         } catch (TimeoutException e) {
             timedOut.set(true);
-            future.cancel(true);
+            //  cancel(false) 在 FutureTask 上即使任务已启动也会返回 true；不能在此时清 inFlight，
+            //  否则仍在跑的 worker 会让后续调用排队。inFlight 只由 worker 的 finally 释放。
+            future.cancel(false);
             auditTimeout(governance, context, request, timeoutMillis);
             return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
-                    "tool execution exceeded " + timeoutMillis + " ms deadline");
+                    "tool execution exceeded " + timeoutMillis + " ms deadline; result unknown");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
@@ -325,7 +340,7 @@ public final class McpStdioServer {
         }
     }
 
-    /** 超时审计：与正常工具调用同一条事件结构，失败原因可检索。 */
+    /** 超时审计：明确“结果未知”，不冒充 DENY 已阻止副作用。 */
     private static void auditTimeout(AgentGovernanceHarness governance, GovernanceContext context,
                                      JsonNode request, long timeoutMillis) {
         String tool = request.path("params").path("name").asText("");
@@ -333,10 +348,22 @@ public final class McpStdioServer {
                 UUID.randomUUID().toString(), System.currentTimeMillis(),
                 context.sessionId(), context.principal(), tool,
                 "mcp", com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk.CRITICAL,
-                GovernanceAction.DENY, "execution deadline exceeded", "",
-                false, timeoutMillis + " ms deadline exceeded",
+                GovernanceAction.DENY, "execution deadline exceeded; result unknown", "",
+                false, timeoutMillis + " ms deadline exceeded; result unknown",
                 0, 0, timeoutMillis, "", "",
-                Map.of("timeoutMillis", Long.toString(timeoutMillis))));
+                Map.of("resultUnknown", "true", "timeoutMillis", Long.toString(timeoutMillis))));
+    }
+
+    /** worker 在超时后才完成时，保留其真实审计并追加标记，使两事件可被对账。 */
+    private static ToolCallAuditEvent markLateCompletion(ToolCallAuditEvent event) {
+        Map<String, String> metadata = new HashMap<>(event.metadata());
+        metadata.put("lateCompletion", "true");
+        return new ToolCallAuditEvent(
+                event.eventId(), event.timestampMillis(), event.sessionId(), event.principal(),
+                event.tool(), event.source(), event.risk(), event.decision(), event.decisionReason(),
+                event.approvalId(), event.succeeded(), event.failureReason(), event.argumentBytes(),
+                event.resultBytes(), event.durationMillis(), event.requestFingerprint(),
+                event.resultFingerprint(), metadata);
     }
 
     /**
@@ -346,5 +373,33 @@ public final class McpStdioServer {
      */
     private static String stripBom(String line) {
         return !line.isEmpty() && line.charAt(0) == '\uFEFF' ? line.substring(1) : line;
+    }
+
+    /**
+     * 块读适配：{@link #readBoundedLine} 保持逐字符语义，但底层每 8192 字符才做一次 Reader 调用，
+     * 避免 2M 字符帧触发 200 万次同步读取。
+     */
+    private static final class BlockReader {
+        private static final int BUFFER_SIZE = 8192;
+
+        private final Reader delegate;
+        private final char[] buffer = new char[BUFFER_SIZE];
+        private int position;
+        private int length;
+
+        private BlockReader(Reader delegate) {
+            this.delegate = delegate;
+        }
+
+        private int read() throws IOException {
+            if (position >= length) {
+                length = delegate.read(buffer, 0, buffer.length);
+                position = 0;
+                if (length <= 0) {
+                    return -1;
+                }
+            }
+            return buffer[position++];
+        }
     }
 }

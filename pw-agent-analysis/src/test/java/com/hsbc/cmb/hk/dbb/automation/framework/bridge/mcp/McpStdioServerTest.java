@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -83,21 +84,35 @@ public class McpStdioServerTest {
         JsonNode tools = MAPPER.valueToTree(McpToolCatalog.tools(true));
         JsonNode prompt = null;
         JsonNode perform = null;
+        JsonNode openPage = null;
+        JsonNode webCall = null;
         for (JsonNode tool : tools) {
             switch (tool.at("/name").asText()) {
                 case "analyze_requirement" -> prompt = tool;
                 case "perform_action" -> perform = tool;
+                case "open_page" -> openPage = tool;
+                case "call_webmcp_tool" -> webCall = tool;
                 default -> { }
             }
         }
         assertNotNull(prompt);
         assertNotNull(perform);
+        assertNotNull(openPage);
+        assertNotNull(webCall);
         assertTrue("只读工具必须标 readOnlyHint，客户端才能自动放行",
                 prompt.at("/annotations/readOnlyHint").asBoolean(false));
         assertFalse("analyze_requirement 不写任何文件，不得标 destructiveHint",
                 prompt.at("/annotations/destructiveHint").asBoolean(true));
         assertFalse("写工具不得谎报 readOnlyHint",
                 perform.at("/annotations/readOnlyHint").asBoolean(true));
+        assertTrue("写工具必须声明破坏性",
+                perform.at("/annotations/destructiveHint").asBoolean(false));
+        assertFalse("open_page 会改变会话并访问网络，不得标只读",
+                openPage.at("/annotations/readOnlyHint").asBoolean(true));
+        assertTrue("页面工具可能有副作用，不得标幂等",
+                webCall.at("/annotations/destructiveHint").asBoolean(false));
+        assertFalse("页面工具可能有副作用，不得标幂等",
+                webCall.at("/annotations/idempotentHint").asBoolean(true));
         JsonNode actionEnum = perform.at("/inputSchema/properties/action/enum");
         assertTrue("action 必须给枚举，模型拼错可在 schema 层拒掉", actionEnum.isArray());
         assertEquals(6, actionEnum.size());
@@ -172,36 +187,43 @@ public class McpStdioServerTest {
      * 并把 deadline 设到 300ms 让测试快速返回。</p>
      */
     @Test
-    public void slowToolCallDoesNotBlockPingAndWritesTimeoutAudit() throws Exception {
+    public void slowToolCallIsCancelledWithoutInterruptAndBlockedByCircuitBreaker() throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
-        List<ToolCallAuditEvent> audits = new ArrayList<>();
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch lateAudited = new CountDownLatch(1);
+        List<ToolCallAuditEvent> audits = new CopyOnWriteArrayList<>();
         AgentGovernanceHarness slow = new AgentGovernanceHarness() {
             @Override
             public GovernanceDecision decide(ToolCallRequest request) {
                 entered.countDown();
                 try {
-                    TimeUnit.SECONDS.sleep(30);
+                    release.await(5, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("worker must not be interrupted on timeout", e);
                 }
-                return GovernanceDecision.deny("unreachable");
+                return GovernanceDecision.deny("late result");
             }
 
             @Override
             public void audit(ToolCallAuditEvent event) {
                 audits.add(event);
+                if ("true".equals(event.metadata().get("lateCompletion"))) {
+                    lateAudited.countDown();
+                }
             }
         };
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         String input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
                 + "\"params\":{\"name\":\"check\",\"arguments\":{}}}\n"
-                + "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n";
+                + "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n"
+                + "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"check\",\"arguments\":{}}}\n";
         int handled = McpStdioServer.run(
                 new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)),
                 new PrintStream(out, true, StandardCharsets.UTF_8),
                 new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
                 new SkeletonToolAdapter(), BrowserToolAdapter.unavailable(), slow,
-                GovernanceTestSupport.context(), 300L);
+                GovernanceTestSupport.context(), 200L);
 
         List<JsonNode> frames = new ArrayList<>();
         for (String line : out.toString(StandardCharsets.UTF_8).split("\n")) {
@@ -210,16 +232,21 @@ public class McpStdioServerTest {
             }
         }
         assertTrue("治理器必须真的进入阻塞", entered.await(2, TimeUnit.SECONDS));
-        assertEquals("卡住的工具 + ping 都要回帧", 2, handled);
-        assertEquals(2, frames.size());
-        assertEquals("卡住的那次调用回内部错误", McpProtocol.INTERNAL_ERROR,
-                frames.get(0).at("/error/code").asInt());
-        assertTrue("超时原因要能看出来",
-                frames.get(0).at("/error/message").asText().contains("deadline"));
+        assertEquals("卡住的工具 + ping + 熔断回帧", 3, handled);
+        assertEquals(3, frames.size());
+        assertEquals(McpProtocol.INTERNAL_ERROR, frames.get(0).at("/error/code").asInt());
+        assertTrue("超时审计必须声明结果未知",
+                frames.get(0).at("/error/message").asText().contains("result unknown"));
         assertTrue("ping 不能被卡住的工具拖死", frames.get(1).at("/result").isObject());
-        assertEquals("超时必须写审计", 1, audits.size());
-        assertTrue("审计失败原因可检索",
-                audits.get(0).failureReason().contains("deadline exceeded"));
+        assertTrue("在途调用未结束时第二次调用必须立即失败",
+                frames.get(2).at("/error/message").asText().contains("still running"));
+        assertEquals("超时事件先写入", 1, audits.size());
+        assertEquals("true", audits.get(0).metadata().get("resultUnknown"));
+
+        release.countDown();
+        assertTrue("worker 迟到完成仍要写真实审计", lateAudited.await(2, TimeUnit.SECONDS));
+        assertEquals(2, audits.size());
+        assertEquals("true", audits.get(1).metadata().get("lateCompletion"));
     }
 
     @Test

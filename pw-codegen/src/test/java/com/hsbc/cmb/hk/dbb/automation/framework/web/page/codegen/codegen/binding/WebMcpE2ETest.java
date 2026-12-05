@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalGrant;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceBudget;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.BrowserToolAdapter;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer;
@@ -56,6 +57,7 @@ public class WebMcpE2ETest {
     private Path fixture;
     private Path frameFixture;
     private String previousEnabledProperty;
+    private InMemoryApprovalStore approvals;
 
     @Before
     public void setUp() throws Exception {
@@ -153,11 +155,16 @@ public class WebMcpE2ETest {
                 + listing.path("reason").asText(), listing.path("supported").asBoolean());
         Assume.assumeTrue("页面没有注册任何 WebMCP 工具，跳过: " + listing, listing.path("count").asInt() > 0);
 
-        assertTrue("未批准必须返回 isError", first.get(3).path("result").path("isError").asBoolean());
+        assertFalse("等待签核不是工具故障",
+                first.get(3).path("result").path("isError").asBoolean());
         JsonNode denied = rawPayload(first.get(3));
         assertEquals("ASK", denied.path("decision").asText());
         assertTrue(denied.path("approvalRequired").asBoolean());
         String approvalId = denied.path("approvalId").asText();
+        // 模拟人类 CLI：用 ASK 返回的指纹登记一次性 grant；桥不会自签。
+        approvals.put(new ApprovalGrant(approvalId, "call_webmcp_tool",
+                denied.path("requestFingerprint").asText(),
+                denied.path("expiresAtMillis").asLong(), 1));
 
         List<JsonNode> second = runFrames(List.of(
                 call(5, "list_webmcp_tools", MAPPER.createObjectNode()),
@@ -406,11 +413,11 @@ public class WebMcpE2ETest {
                 new DefaultGovernancePolicy(config, approvals), approvals, new StderrAuditSink(System.err));
     }
 
-    private static AgentGovernanceHarness askGovernance(PrintStream diagnostics) {
+    private AgentGovernanceHarness askGovernance(PrintStream diagnostics) {
         McpGovernanceConfig config = new McpGovernanceConfig(
                 "webmcp-e2e", "e2e-user", GovernanceBudget.unlimited(),
                 McpGovernanceConfig.BrowserWritePolicy.ASK, 120_000, null);
-        InMemoryApprovalStore approvals = new InMemoryApprovalStore();
+        approvals = new InMemoryApprovalStore();
         return new DefaultAgentGovernanceHarness(config,
                 new DefaultGovernancePolicy(config, approvals), approvals, new StderrAuditSink(diagnostics));
     }

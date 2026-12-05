@@ -96,17 +96,21 @@ public final class McpToolCatalog {
     private static final Set<String> CALL_WEBMCP_REQUIRED = Set.of("tool");
     private static final Set<String> CALL_WEBMCP_OPTIONAL = Set.of("inputJson", "frame");
 
-    /** 受控动作枚举（与 BrowserToolAdapter 白名单同源，模型拼错可在 schema 层就拒掉）。 */
-    private static final Set<String> ACTION_ENUM = Set.of(
+    /** 受控动作枚举（与 BrowserToolAdapter 白名单同源；用 List 保证 tools/list 输出稳定）。 */
+    private static final java.util.List<String> ACTION_ENUM = java.util.List.of(
             "CLICK", "FILL", "SELECT", "CHECK", "UNCHECK", "ASSERT_VISIBLE");
 
     /** 只读工具：客户端可据此自动放行，不必逐个审批。 */
     private static final Set<String> READ_ONLY_TOOLS = Set.of(
             PROMPT, ANALYZE_REQUIREMENT, PLAN_REQUIREMENT, VERIFY_PLAN,
-            OPEN_PAGE, SNAPSHOT, LOCATE_ELEMENT, LIST_WEBMCP_TOOLS);
+            SNAPSHOT, LOCATE_ELEMENT, LIST_WEBMCP_TOOLS);
 
-    /** 有副作用但无需破坏性审批的写工具（相对 destroy /资金类动作）。 */
-    private static final Set<String> IDEMPOTENT_TOOLS = Set.of(CHECK, CALL_WEBMCP_TOOL);
+    /** 可重复执行且语义稳定的工具；页面工具可能有任意副作用，不得标为幂等。 */
+    private static final Set<String> IDEMPOTENT_TOOLS = Set.of(CHECK, CLOSE_PAGE);
+
+    /** 有实际副作用的写工具：MCP 规范下 destructiveHint 默认为 true。 */
+    private static final Set<String> DESTRUCTIVE_TOOLS = Set.of(
+            PERFORM_ACTION, RUN_PLAN, CALL_WEBMCP_TOOL);
 
     private McpToolCatalog() {
     }
@@ -255,7 +259,7 @@ public final class McpToolCatalog {
         //  只声明真实成立的语义——不写 readOnlyHint=true 在写工具上（那是误导）。
         ObjectNode annotations = MAPPER.createObjectNode();
         annotations.put("readOnlyHint", READ_ONLY_TOOLS.contains(name));
-        annotations.put("destructiveHint", false);
+        annotations.put("destructiveHint", DESTRUCTIVE_TOOLS.contains(name));
         annotations.put("idempotentHint", READ_ONLY_TOOLS.contains(name) || IDEMPOTENT_TOOLS.contains(name));
         //  open_page / run_plan / WebMCP 会访问沙箱内的页面（对工具而言仍是开放世界），不谎报 false。
         annotations.put("openWorldHint", isHostTool(name)

@@ -5,7 +5,7 @@ type: standard
 status: active
 owner: team-automation
 created: 2026-10-22
-updated: 2026-12-04
+updated: 2026-12-05
 applies_to: repo
 tags: [changelog]
 supersedes: []
@@ -44,6 +44,7 @@ superseded_by: null
 
 ### 变更
 
+- MCP 审批改为**两方签核**（评审基线 490cfd72）：桥的 ASK 只登记待签核事项，不再写出可消费授权；`pw approve --pending <id>` 从 pending 读工具名与指纹，用服务端密钥（`pw.mcp.governance.approvalSigningKey` / `PW_MCP_GOVERNANCE_APPROVAL_SIGNING_KEY`）签发一次性 grant，未签名或签名不符的授权一律不可消费；审批文件读改带文件锁，过期条目在写入时压实。ASK / DENY 改为 `isError=false` + 结构化 reason（含 `requestFingerprint`、`approvalCli`）——模型看到的是「待签核 / 被拒绝」而不是「工具坏了」。同步：未配置 principal 时桥拒绝启动、工具执行异常也写审计、超时审计标记 `resultUnknown` 并保留迟到结果（`lateCompletion`）、写工具 annotations 如实标注 `destructiveHint`、`tools/list` 的 action enum 顺序固定、`-Pdist` 补 `ServicesResourceTransformer` 并过滤签名文件。
 - MCP 桥按独立评审修复（评审基线 9ced2c9c，只采纳经代码核对成立的条目）：协议版本协商（回显客户端请求版本，不兼容回退到 2025-11-25）；单帧 2MB 上限 + 工具调用 deadline（maxExecutionMillis 首次生效，超时写审计且 ping 不被拖死）；新增 pw approve 与跨进程文件审批存储（ASK 档此前无人类签核入口）；只读工具带 annotations、action 带 enum；-Dpw.e2e.required=true 时 E2E 不静默跳过；serverInfo.version 从构建资源读而非硬编码，新增可选 -Pdist fat-jar，临时骨架文件权限收紧。评审的 P0-2 经核对不成立（McpProtocol:83 已处理 id==null），未据此改动。
 - 修正：`pw gen --function` 生成的 Steps 类首行标记与覆盖守卫认的规范标记不一致，导致**同一功能第二次生成必然被拒**（报"拒绝覆盖非生成产物"）——「生成 → 改需求/案例表 → 再生成」这条主流程此前是断的。现按生成标记统一。
 - 修正：接口案例表解析把文件里的**文档标题 / 章节标题**当成接口标题（第一行就报"标题必须写成 METHOD /path"，报错指向的是使用者写对了的东西）。现按标题**形状**判定接口段；章节标题下的表格没有接口归属时明确报错，不再静默算到上一个接口头上（期望值张冠李戴比直接报错更难发现）。

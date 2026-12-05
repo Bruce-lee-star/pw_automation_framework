@@ -259,49 +259,62 @@ public final class McpProtocol {
         long started = System.nanoTime();
         GovernanceDecision decision = governance.decide(request);
         if (!decision.permitsExecution()) {
-            String denied = governanceResult(name, decision);
-            audit(governance, request, decision, denied, false, decision.reason(), started);
-            return simpleToolResult(id, denied);
+            ObjectNode denied = governanceResult(request, decision);
+            audit(governance, request, decision, MAPPER.writeValueAsString(denied),
+                    false, decision.reason(), started);
+            return simpleToolResult(id, denied.toString(), false, denied);
         }
 
         String resultText;
         boolean isError;
         String failureReason;
-        if (McpToolCatalog.isHostTool(name)) {
-            BrowserToolAdapter.Result outcome = browser.call(name, arguments);
-            if (outcome.argumentError() != null) {
-                audit(governance, request, decision, outcome.argumentError(), false,
-                        outcome.argumentError(), started);
-                return error(id, INVALID_PARAMS, outcome.argumentError());
-            }
-            resultText = outcome.text();
-            isError = outcome.isError();
-            failureReason = isError ? firstLine(resultText) : "";
-        } else {
-            SkeletonToolAdapter.Outcome outcome;
-            switch (name) {
-                case McpToolCatalog.PROMPT -> outcome = adapter.prompt(text(arguments.get("skeletonJson")));
-                case McpToolCatalog.CHECK -> outcome = adapter.check(
-                        text(arguments.get("skeletonJson")), text(arguments.get("suggestionText")));
-                case McpToolCatalog.ANALYZE_REQUIREMENT -> outcome = adapter.analyzeRequirement(
-                        text(arguments.get("requirementText")));
-                case McpToolCatalog.PLAN_REQUIREMENT -> outcome = adapter.planRequirement(
-                        text(arguments.get("requirementText")));
-                case McpToolCatalog.VERIFY_PLAN -> outcome = adapter.verifyPlan(text(arguments.get("planJson")));
-                default -> {
-                    String message = "tool is exposed but not wired: " + name;
-                    audit(governance, request, decision, message, false, message, started);
-                    return error(id, METHOD_NOT_FOUND, message);
+        try {
+            if (McpToolCatalog.isHostTool(name)) {
+                BrowserToolAdapter.Result outcome = browser.call(name, arguments);
+                if (outcome.argumentError() != null) {
+                    audit(governance, request, decision, outcome.argumentError(), false,
+                            outcome.argumentError(), started);
+                    return error(id, INVALID_PARAMS, outcome.argumentError());
                 }
+                resultText = outcome.text();
+                isError = outcome.isError();
+                failureReason = isError ? firstLine(resultText) : "";
+            } else {
+                SkeletonToolAdapter.Outcome outcome;
+                switch (name) {
+                    case McpToolCatalog.PROMPT -> outcome =
+                            adapter.prompt(text(arguments.get("skeletonJson")));
+                    case McpToolCatalog.CHECK -> outcome = adapter.check(
+                            text(arguments.get("skeletonJson")), text(arguments.get("suggestionText")));
+                    case McpToolCatalog.ANALYZE_REQUIREMENT -> outcome =
+                            adapter.analyzeRequirement(text(arguments.get("requirementText")));
+                    case McpToolCatalog.PLAN_REQUIREMENT -> outcome =
+                            adapter.planRequirement(text(arguments.get("requirementText")));
+                    case McpToolCatalog.VERIFY_PLAN -> outcome =
+                            adapter.verifyPlan(text(arguments.get("planJson")));
+                    default -> {
+                        String message = "tool is exposed but not wired: " + name;
+                        audit(governance, request, decision, message, false, message, started);
+                        return error(id, METHOD_NOT_FOUND, message);
+                    }
+                }
+                if (outcome.cliExit() == SkeletonCli.EXIT_INPUT_ERROR) {
+                    String message = "CLI rejected input: " + firstLine(outcome.diagnostics());
+                    audit(governance, request, decision, message, false, message, started);
+                    return error(id, INVALID_PARAMS, message);
+                }
+                resultText = outcome.text();
+                isError = outcome.cliExit() != SkeletonCli.EXIT_OK;
+                failureReason = isError ? firstLine(outcome.diagnostics()) : "";
             }
-            if (outcome.cliExit() == SkeletonCli.EXIT_INPUT_ERROR) {
-                String message = "CLI rejected input: " + firstLine(outcome.diagnostics());
-                audit(governance, request, decision, message, false, message, started);
-                return error(id, INVALID_PARAMS, message);
-            }
-            resultText = outcome.text();
-            isError = outcome.cliExit() != SkeletonCli.EXIT_OK;
-            failureReason = isError ? firstLine(outcome.diagnostics()) : "";
+        } catch (IllegalArgumentException e) {
+            //  参数错误由 handle 统一映射 -32602，不降级成内部错误。
+            throw e;
+        } catch (Exception e) {
+            String message = "tool execution threw " + e.getClass().getSimpleName();
+            audit(governance, request, decision, message, false,
+                    "exception: " + e.getClass().getSimpleName(), started);
+            return error(id, INTERNAL_ERROR, message);
         }
         audit(governance, request, decision, resultText, !isError, failureReason, started);
         return simpleToolResult(id, resultText, isError);
@@ -326,19 +339,21 @@ public final class McpProtocol {
                 context.sessionId(), context.principal(), attributes, digests);
     }
 
-    private static String governanceResult(String tool, GovernanceDecision decision) {
+    private static ObjectNode governanceResult(ToolCallRequest request, GovernanceDecision decision) {
         ObjectNode node = MAPPER.createObjectNode();
-        node.put("tool", tool);
+        node.put("tool", request.tool());
         node.put("decision", decision.action().name());
         node.put("reason", decision.reason());
         node.put("approved", false);
+        node.put("requestFingerprint", request.fingerprint());
         if (decision.requiresApproval()) {
             node.put("approvalRequired", true);
             node.put("approvalId", decision.approvalId());
             node.put("expiresAtMillis", decision.expiresAtMillis());
             node.put("approvalTransport", "tools/call.params.approval.id");
+            node.put("approvalCli", "pw approve --pending " + decision.approvalId());
         }
-        return node.toString();
+        return node;
     }
 
     private static void audit(AgentGovernanceHarness governance, ToolCallRequest request,
@@ -384,6 +399,11 @@ public final class McpProtocol {
     }
 
     private static JsonNode simpleToolResult(JsonNode id, String text, boolean isError) {
+        return simpleToolResult(id, text, isError, null);
+    }
+
+    private static JsonNode simpleToolResult(JsonNode id, String text, boolean isError,
+                                             JsonNode structuredContent) {
         ObjectNode result = MAPPER.createObjectNode();
         ArrayNode content = MAPPER.createArrayNode();
         ObjectNode textBlock = MAPPER.createObjectNode();
@@ -392,11 +412,10 @@ public final class McpProtocol {
         content.add(textBlock);
         result.set("content", content);
         result.put("isError", isError);
+        if (structuredContent != null) {
+            result.set("structuredContent", structuredContent);
+        }
         return response(id, result);
-    }
-
-    private static JsonNode simpleToolResult(JsonNode id, String text) {
-        return simpleToolResult(id, text, true);
     }
 
     private static String firstLine(String diagnostics) {

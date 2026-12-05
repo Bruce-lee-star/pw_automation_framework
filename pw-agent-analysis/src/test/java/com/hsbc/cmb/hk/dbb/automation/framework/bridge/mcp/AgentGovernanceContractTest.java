@@ -45,10 +45,33 @@ public class AgentGovernanceContractTest {
         JsonNode frame = call(analyzeRequest(), new SkeletonToolAdapter(),
                 AgentGovernanceHarness.denyAll(), GovernanceContext.unknown());
 
-        assertTrue(frame.at("/result/isError").asBoolean());
+        assertFalse("策略拒绝不是工具故障", frame.at("/result/isError").asBoolean());
         JsonNode payload = payload(frame);
         assertEquals("DENY", payload.path("decision").asText());
         assertTrue(payload.path("reason").asText().contains("fail-closed"));
+        assertEquals("DENY", frame.at("/result/structuredContent/decision").asText());
+    }
+
+    @Test
+    public void missingPrincipalFailsEnvironmentStartup() {
+        String property = "pw.mcp.governance.principal";
+        String original = System.getProperty(property);
+        try {
+            System.clearProperty(property);
+            try {
+                com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig
+                        .fromEnvironment();
+                fail("principal 缺失时不得静默降级为 unknown");
+            } catch (IllegalArgumentException expected) {
+                assertTrue(expected.getMessage().contains("principal"));
+            }
+        } finally {
+            if (original == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, original);
+            }
+        }
     }
 
     @Test
@@ -69,11 +92,28 @@ public class AgentGovernanceContractTest {
                 GovernanceTestSupport.ask(GovernanceTestSupport.auditSink()),
                 GovernanceTestSupport.context());
 
-        assertTrue(frame.at("/result/isError").asBoolean());
+        assertFalse("等待签核不是工具故障", frame.at("/result/isError").asBoolean());
         JsonNode payload = payload(frame);
         assertEquals("ASK", payload.path("decision").asText());
         assertTrue(payload.path("approvalRequired").asBoolean());
         assertTrue(payload.path("approvalId").asText().length() > 0);
+    }
+
+    @Test
+    public void executionExceptionIsAudited() throws Exception {
+        com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.GovernanceTestSupport.ListAuditSink sink =
+                GovernanceTestSupport.auditSink();
+        BrowserToolAdapter browser = new BrowserToolAdapter(new ThrowingHost());
+        JsonNode frame = call(browserCall("open_page", MAPPER.createObjectNode()
+                        .put("url", "http://localhost/")),
+                new SkeletonToolAdapter(), browser, GovernanceTestSupport.allowAll(sink),
+                GovernanceTestSupport.context());
+
+        assertTrue("宿主异常应作为工具失败返回，而不是静默成功",
+                frame.at("/result/isError").asBoolean());
+        assertEquals("抛异常也必须留下审计", 1, sink.events().size());
+        assertFalse(sink.events().get(0).succeeded());
+        assertTrue(sink.events().get(0).failureReason().contains("IllegalStateException"));
     }
 
     @Test
@@ -87,6 +127,12 @@ public class AgentGovernanceContractTest {
         GovernanceDecision asked = policy.decide(first, System.currentTimeMillis());
         assertTrue(asked.requiresApproval());
         long now = System.currentTimeMillis() + 1L;
+        assertFalse("ASK 只写 pending，模型回填 ID 不得自行放行",
+                store.consume(asked.approvalId(), first, now));
+
+        // 人类签核后才有可消费 grant。
+        store.put(new ApprovalGrant(asked.approvalId(), first.tool(), first.fingerprint(),
+                asked.expiresAtMillis(), 1));
         assertFalse("授权不得用于不同请求", store.consume(asked.approvalId(), second, now));
         assertTrue(store.consume(asked.approvalId(), first, now));
         assertFalse("一次性授权不得重放", store.consume(asked.approvalId(), first, now + 1L));
@@ -103,6 +149,9 @@ public class AgentGovernanceContractTest {
 
         GovernanceDecision asked = harness.decide(first);
         assertEquals("ASK", asked.action().name());
+        assertFalse("没有人类签核时重发仍应被拒", harness.decide(first).permitsExecution());
+        store.put(new ApprovalGrant(asked.approvalId(), first.tool(), first.fingerprint(),
+                asked.expiresAtMillis(), 1));
 
         // 重发时必须保持业务参数不变（指纹绑定），只追加传输层审批字段。
         Map<String, String> retryAttributes = new java.util.LinkedHashMap<>(first.attributes());
@@ -226,6 +275,32 @@ public class AgentGovernanceContractTest {
         JsonNode text = frame.at("/result/content/0/text");
         assertTrue(text.isTextual());
         return MAPPER.readTree(text.asText());
+    }
+
+    /** 在真正执行时抛异常，用于验证异常分支仍写审计。 */
+    private static final class ThrowingHost implements BrowserToolHost {
+        @Override
+        public BrowserCommandChannel open(String url) {
+            throw new IllegalStateException("boom");
+        }
+
+        @Override
+        public void close(BrowserCommandChannel channel) {
+        }
+
+        @Override
+        public PageObservationProvider observationProvider() {
+            throw new IllegalStateException("boom");
+        }
+
+        @Override
+        public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
+            throw new IllegalStateException("boom");
+        }
+
+        @Override
+        public void closeAll() {
+        }
     }
 
     /** 不实现任何执行能力；若治理层漏拦截，测试会立即失败。 */
