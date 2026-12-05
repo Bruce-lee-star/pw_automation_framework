@@ -49,6 +49,7 @@ superseded_by: null
 - 修正（MCP 第三轮复审）：审批链路的身份门与并发缺陷——`browserWrite=ASK` 且未配置审批文件时**启动即失败**（不再静默退回进程内存储）；`pw setup` 新增 `--approval-file` 并生成/复用 `~/.pw/approval.key`（`rw-------`）；审批文件读改写改走「JVM 内按路径加锁 + 文件锁」，同 JVM 多实例不再抛 `OverlappingFileLockException`；pending ID 由工具 + 请求指纹派生，模型重试只刷新同一条；`InMemoryApprovalStore.put` 与文件存储同口径，拒绝桥侧自签 grant。
 - 修正（MCP 第三轮复审）：审批留痕与可读性——grant 增加 `signer`（参与 HMAC，改名字即验签失败），`pw approve --signer` 缺省取本机账户名；审批后放行的审计事件带 `approver`，能回答「谁批的」；pending 增加脱敏后的参数摘要（≤200 字），`pw approve --list` 同时列出待签核事项与签核命令，人不必盲签或依赖模型转述 ID。
 - 修正（MCP 第三轮复审）：`check` 回传计划不再 best-effort 回退——只有真正通过 `StepPlan.parse` 的 JSON 才算计划，避免把「长得像计划」的对象交给下游或独立调用方。
+- 修正（MCP 第三轮复审）：卡死的工具调用可显式复位——发送 `pw/inflight/reset` 会放弃占着执行位的 worker、换新执行器并清在途标志（旧线程的迟到结果仍写审计并标 `lateCompletion`），不再只能重启桥。
 
 - 修正（MCP 复核）：`snapshot` 支持 `maxElements`（1–200）与 `offset` 分页——此前一个参数都不收，大页面第 201 个元素永远拿不到；`total` / `returned` / `truncatedForMcp` 据 `offset + returned` 续页。`tools/list` 的 schema 属性改为按名称排序（`Set.of` 的迭代顺序每次启动都不同，同一份代码两次输出不再可比）。助手回文里有多段 JSON 时，`check` 与 `SuggestionIntake.parseSuggestion` 改为按花括号平衡切出候选、取首个通过 `StepPlan.parse` 的片段，不再把两段拼成非法文本；回传的 `plan` 与门禁认的是同一段。
 - `pw setup` 新增 `--principal <name>`：把治理主体写进桥脚本的 `-Dpw.mcp.governance.principal`（缺省依次取同名系统属性、`PW_MCP_GOVERNANCE_PRINCIPAL`，最后回退当前系统用户名并归一字符集）。此前生成的脚本必然在启动时被「principal 缺失」挡住，`pw setup` 却没有任何入口能补上；`pw doctor` 同步改为优先读桥脚本里的主体，不再要求当前进程另外配置。

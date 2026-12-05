@@ -21,6 +21,7 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -253,6 +254,68 @@ public class McpStdioServerTest {
         assertTrue("worker 迟到完成仍要写真实审计", lateAudited.await(2, TimeUnit.SECONDS));
         assertEquals(2, audits.size());
         assertEquals("true", audits.get(1).metadata().get("lateCompletion"));
+    }
+
+    /**
+     * worker 永不返回时，{@code inFlight} 不能把桥永久卡死：显式 reset 后必须能换新 worker 继续服务。
+     */
+    @Test
+    public void wedgedCallCanBeResetAndNewCallsRunOnAFreshWorker() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        AgentGovernanceHarness harness = new AgentGovernanceHarness() {
+            @Override
+            public GovernanceDecision decide(ToolCallRequest request) {
+                if (calls.incrementAndGet() == 1) {
+                    entered.countDown();
+                    try {
+                        release.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return GovernanceDecision.deny("denied by test");
+            }
+
+            @Override
+            public void audit(ToolCallAuditEvent event) {
+            }
+        };
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        String input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"check\",\"arguments\":{}}}\n"
+                + "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"check\",\"arguments\":{}}}\n"
+                + "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"pw/inflight/reset\"}\n"
+                + "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"check\",\"arguments\":{}}}\n";
+        int handled = McpStdioServer.run(
+                new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)),
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new SkeletonToolAdapter(), BrowserToolAdapter.unavailable(), harness,
+                GovernanceTestSupport.context(), 150L);
+
+        List<JsonNode> frames = new ArrayList<>();
+        for (String line : out.toString(StandardCharsets.UTF_8).split("\n")) {
+            if (!line.isBlank()) {
+                frames.add(MAPPER.readTree(line));
+            }
+        }
+        assertTrue("治理器必须真的进入阻塞", entered.await(2, TimeUnit.SECONDS));
+        assertEquals(4, handled);
+        assertEquals(4, frames.size());
+        assertTrue("第一次调用超时", frames.get(0).at("/error/message").asText()
+                .contains("result unknown"));
+        assertTrue("未复位时后续调用立即熔断",
+                frames.get(1).at("/error/message").asText().contains("still running"));
+        assertTrue("复位要报告是否真的放弃了一个在途调用",
+                frames.get(2).at("/result/reset").asBoolean());
+        assertTrue("复位后必须能继续调用，而不是只能重启桥",
+                frames.get(3).has("result"));
+
+        release.countDown();
     }
 
     @Test

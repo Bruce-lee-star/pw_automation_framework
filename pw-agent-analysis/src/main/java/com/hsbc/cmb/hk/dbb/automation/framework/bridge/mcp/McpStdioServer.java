@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalStore;
@@ -37,6 +38,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * IDE 入口协议桥（T13）：MCP over <b>stdio</b>，newline-delimited JSON 帧。
@@ -175,14 +178,11 @@ public final class McpStdioServer {
                 new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8)));
         //  工具调用放到独立 worker：浏览器调用卡住时读循环仍能处理 ping / 下一条帧。
         //  单线程 executor 保证同一时刻只有一个工具在跑（浏览器 page 不是线程安全的）。
-        ExecutorService workers = Executors.newSingleThreadExecutor(runnable -> {
-            Thread t = new Thread(runnable, "pw-mcp-tool-worker");
-            t.setDaemon(true);
-            return t;
-        });
+        //  pw/inflight/reset 会换一个新 worker：卡死的旧线程是 daemon，不再占住后续调用。
+        AtomicReference<ExecutorService> workers = new AtomicReference<>(newToolWorker());
         int handled = 0;
         String line;
-        AtomicBoolean inFlight = new AtomicBoolean(false);
+        InFlight inFlight = new InFlight();
         try {
             while ((line = readBoundedLine(reader)) != null) {
                 String frameLine = stripBom(line);
@@ -209,11 +209,15 @@ public final class McpStdioServer {
                     continue;
                 }
                 JsonNode frame;
-                if ("tools/call".equals(request.path("method").asText())) {
+                String method = request.path("method").asText();
+                if ("pw/inflight/reset".equals(method)) {
+                    //  显式逃生舱：worker 卡死时 inFlight 永远不会自行释放，读循环必须能复位。
+                    frame = resetInFlight(request, inFlight, workers, err);
+                } else if ("tools/call".equals(method)) {
                     //  工具调用带 deadline：超时回错误帧并写审计；worker 上的实际调用
                     //  无法可靠中断（Playwright 不响应 interrupt），但读循环不再被它拖死。
                     frame = callWithDeadline(request, adapter, browserAdapter, governance, context,
-                            workers, timeoutMillis, inFlight, err);
+                            workers.get(), timeoutMillis, inFlight, err);
                 } else {
                     frame = handleSafely(request, adapter, browserAdapter, governance, context, err);
                 }
@@ -225,9 +229,49 @@ public final class McpStdioServer {
         } finally {
             //  不能用 shutdownNow()：超时后 worker 可能仍在跑，interrupt 会把半开连接和迟到审计
             //  一起打断。线程是 daemon，shutdown() 让它在进程退出前自然完成即可。
-            workers.shutdown();
+            workers.get().shutdown();
         }
         return handled;
+    }
+
+    private static ExecutorService newToolWorker() {
+        return Executors.newSingleThreadExecutor(runnable -> {
+            Thread t = new Thread(runnable, "pw-mcp-tool-worker");
+            t.setDaemon(true);
+            return t;
+        });
+    }
+
+    /**
+     * 显式复位在途状态：放弃卡死的 worker 并换一个新的单线程执行器。
+     *
+     * <p>没有这个入口时，worker 若永不返回，{@code inFlight} 会让之后每次调用都立即失败，
+     * 只能重启桥。复位后旧线程仍是 daemon，它的迟到结果照常写审计（标 {@code lateCompletion}），
+     * 但不再占用后续调用的执行位。</p>
+     */
+    private static JsonNode resetInFlight(JsonNode request, InFlight inFlight,
+                                          AtomicReference<ExecutorService> workers, PrintStream err) {
+        if (!request.hasNonNull("id")) {
+            //  notification 不回复；复位仍然生效
+            inFlight.reset();
+            workers.getAndSet(newToolWorker()).shutdown();
+            return null;
+        }
+        boolean wasBusy = inFlight.reset();
+        ExecutorService previous = workers.getAndSet(newToolWorker());
+        previous.shutdown();
+        if (wasBusy) {
+            err.println("[mcp] in-flight tool call reset on request; the previous worker was abandoned"
+                    + " (its late result will still be audited)");
+        }
+        ObjectNode frame = MAPPER.createObjectNode();
+        frame.put("jsonrpc", "2.0");
+        frame.set("id", request.get("id"));
+        ObjectNode result = frame.putObject("result");
+        result.put("reset", wasBusy);
+        result.put("inFlight", false);
+        result.put("note", "previous worker abandoned; late results are still audited");
+        return frame;
     }
 
     /** 有界读取的超限哨兵（不会与合法 JSON 帧混淆）。 */
@@ -286,16 +330,19 @@ public final class McpStdioServer {
      * <p>超时后回错误帧并写一条「结果未知」审计，但不打断 worker——强行 Thread.interrupt
      * 对阻塞的 Playwright 调用无效，且可能把客户端连接留在半开状态。worker 最终完成时
      * 仍写它的真实结果，并标记 {@code lateCompletion=true}，避免审计与副作用互相矛盾。
-     * 超时期间用 {@code inFlight} 立即拒绝后续工具调用，不让它们排队等满额超时。</p>
+     * 超时期间用 {@code inFlight} 立即拒绝后续工具调用，不让它们排队等满额超时；
+     * 卡死的 worker 可用 {@code pw/inflight/reset} 显式放弃并换新执行器。</p>
      */
     private static JsonNode callWithDeadline(JsonNode request, SkeletonToolAdapter adapter,
                                              BrowserToolAdapter browserAdapter,
                                              AgentGovernanceHarness governance, GovernanceContext context,
                                              ExecutorService workers, long timeoutMillis,
-                                             AtomicBoolean inFlight, PrintStream err) {
-        if (!inFlight.compareAndSet(false, true)) {
+                                             InFlight inFlight, PrintStream err) {
+        long generation = inFlight.enter();
+        if (generation < 0L) {
             return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
-                    "previous tool call still running; wait for it to finish or restart the bridge");
+                    "previous tool call still running; send {\"method\":\"pw/inflight/reset\"} "
+                            + "to abandon it, or wait for it to finish");
         }
         AtomicBoolean timedOut = new AtomicBoolean(false);
         //  不吞掉 worker 的审计：超时后完成的调用仍写真实结果，只追加 lateCompletion 标记。
@@ -315,7 +362,7 @@ public final class McpStdioServer {
             try {
                 return McpProtocol.handle(request, adapter, browserAdapter, lateAware, context);
             } finally {
-                inFlight.set(false);
+                inFlight.leave(generation);
             }
         });
         try {
@@ -379,6 +426,38 @@ public final class McpStdioServer {
      */
     private static String stripBom(String line) {
         return !line.isEmpty() && line.charAt(0) == '\uFEFF' ? line.substring(1) : line;
+    }
+
+    /**
+     * 在途状态 + 代际号：{@code pw/inflight/reset} 放弃旧 worker 后，它的 {@code finally}
+     * 不得把新调用的标志清掉，否则两个工具调用会同时跑在同一个 page 上。
+     */
+    private static final class InFlight {
+        private final AtomicBoolean busy = new AtomicBoolean();
+        private final AtomicLong generation = new AtomicLong();
+
+        /** 进入调用并返回本次代际；已有调用在跑时返回 -1。 */
+        long enter() {
+            if (!busy.compareAndSet(false, true)) {
+                return -1L;
+            }
+            return generation.get();
+        }
+
+        /** 仅当代际未变时释放，避免被 reset 放弃的旧 worker 误清新调用。 */
+        void leave(long enteredGeneration) {
+            if (generation.get() == enteredGeneration) {
+                busy.set(false);
+            }
+        }
+
+        /** 复位：返回复位前是否有调用在跑；递增代际使旧 worker 的 leave 失效。 */
+        boolean reset() {
+            boolean wasBusy = busy.get();
+            generation.incrementAndGet();
+            busy.set(false);
+            return wasBusy;
+        }
     }
 
     /**
