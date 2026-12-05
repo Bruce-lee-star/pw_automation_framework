@@ -156,7 +156,9 @@ public final class McpToolCatalog {
                     OPEN_PAGE_REQUIRED, OPEN_PAGE_OPTIONAL));
             tools.add(tool(SNAPSHOT,
                     "返回当前页面的有界 ARIA 快照与稳定定位符；单页最多 200 个节点，"
-                            + "大页面用 offset/maxElements 翻页，offset > 0 时必须回传首页的 snapshotId。",
+                            + "大页面用 offset/maxElements 翻页，offset > 0 时必须回传首页的 snapshotId。"
+                            + "元素里与页级 defaults 相同的字段（visible/enabled/depth/frame/context）已省略，"
+                            + "缺省即 defaults 里的值；text 缺省表示与 name 相同（textFallback=name）。",
                     SNAPSHOT_REQUIRED, SNAPSHOT_OPTIONAL));
             tools.add(tool(LOCATE_ELEMENT,
                     "按业务文案在真实页面做语义定位，返回 role/name/score/定位符与候选。",

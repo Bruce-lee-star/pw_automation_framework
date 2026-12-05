@@ -439,6 +439,299 @@ public class BrowserMcpContractTest {
         assertEquals(McpProtocol.INVALID_PARAMS, notNumber.at("/error/code").asInt());
     }
 
+    /**
+     * 载荷字节预算：5k 元素翻完的总字节 ≤ 500 KB。
+     *
+     * <p>评审基线是 799,891 B（160 B/元素）。瘦身的收益来自两处：常量默认值（visible /
+     * enabled / depth / frame / context）提到页级 {@code defaults} 声明一次、{@code text}
+     * 与 {@code name} 相同时不重复传输。</p>
+     *
+     * <p>fixture 刻意不理想化：混了嵌套容器（非空 context）、text 与 name 不同、
+     * 不可见元素——否则这条用例会因为「全是默认值」而虚假通过。</p>
+     */
+    @Test
+    public void fiveThousandElementsStayUnderThePayloadByteBudget() throws Exception {
+        int roots = 4285; // 4285 根 + 715 个嵌套子元素 = 5000 个元素
+        List<Snapshot.ElementState> tree = new ArrayList<>();
+        for (int i = 0; i < roots; i++) {
+            String name = "Element " + i;
+            boolean visible = i % 10 != 0;
+            boolean enabled = i % 20 != 0;
+            // 三分之一的元素带可见文本（与 name 不同），六分之一嵌在容器里（context 非空）
+            String text = i % 3 == 0 ? name + " label" : name;
+            int depth = i % 6 == 0 ? 2 : 1;
+            List<Snapshot.ElementState> children = List.of();
+            if (i % 6 == 0) {
+                children = List.of(new Snapshot.ElementState("role=button;name=Inner " + i,
+                        "button", "Inner " + i, true, true, "Inner " + i, 3, "main",
+                        List.of(), false, null));
+            }
+            tree.add(new Snapshot.ElementState("role=button;name=" + name, "button", name,
+                    visible, enabled, text, depth, "main", children, false, null));
+        }
+        Snapshot snapshot = new Snapshot("file:///fixture.html", tree);
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new SnapshotHost(snapshot));
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        int bytes = 0;
+        int offset = 0;
+        String snapshotId = null;
+        int pages = 0;
+        while (true) {
+            var args = MAPPER.createObjectNode().put("offset", offset);
+            if (snapshotId != null) {
+                args.put("snapshotId", snapshotId);
+            }
+            JsonNode page = snapshotPayload(adapter, args);
+            bytes += page.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            snapshotId = page.path("snapshotId").asText();
+            int returned = page.path("returned").asInt();
+            offset += returned;
+            pages++;
+            if (!page.path("truncatedForMcp").asBoolean()) {
+                break;
+            }
+        }
+
+        assertEquals(5000, offset);
+        assertEquals(25, pages);
+        assertTrue("5k 元素总字节必须 ≤ 500 KB（实测 " + bytes + " B）",
+                bytes <= 500 * 1024);
+    }
+
+    /** 页级默认值：与默认值相同的字段在元素里省略，客户端按"缺省即默认"还原。 */
+    @Test
+    public void elementFieldsEqualToThePageDefaultsAreOmitted() throws Exception {
+        Snapshot snapshot = new Snapshot("file:///fixture.html", List.of(
+                new Snapshot.ElementState("role=button;name=A", "button", "A", true, true, "A",
+                        1, "main", List.of(), false, null),
+                // 文本与名字不同：text 必须保留
+                new Snapshot.ElementState("role=button;name=B", "button", "B", true, true, "B label",
+                        1, "main", List.of(), false, null),
+                // 不可见 / 不可用 / 更深：这些字段与默认值不同，必须保留
+                new Snapshot.ElementState("role=button;name=C", "button", "C", false, false, "C",
+                        3, "frame-2", List.of(), false, null)));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new SnapshotHost(snapshot));
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+        JsonNode payload = payload(call(2, "tools/call", arguments("snapshot",
+                MAPPER.createObjectNode()), adapter));
+
+        JsonNode defaults = payload.path("defaults");
+        assertTrue("必须声明页级默认值", defaults.isObject());
+        assertTrue(defaults.path("visible").asBoolean());
+        assertTrue(defaults.path("enabled").asBoolean());
+        assertEquals(1, defaults.path("depth").asInt());
+        assertEquals("main", defaults.path("frame").asText());
+        assertEquals("", defaults.path("context").asText());
+        assertEquals("name", payload.path("textFallback").asText());
+
+        JsonNode first = payload.at("/elements/0");
+        assertFalse("与默认值相同的字段必须省略", first.has("visible"));
+        assertFalse(first.has("enabled"));
+        assertFalse(first.has("depth"));
+        assertFalse(first.has("frame"));
+        assertFalse(first.has("context"));
+        assertFalse("text 与 name 相同就不重复传输", first.has("text"));
+        assertEquals("A", first.path("name").asText());
+
+        JsonNode second = payload.at("/elements/1");
+        assertEquals("text 与 name 不同时必须保留", "B label", second.path("text").asText());
+
+        JsonNode third = payload.at("/elements/2");
+        assertFalse("不可见必须显式声明", third.path("visible").asBoolean());
+        assertTrue(third.has("visible"));
+        assertTrue(third.has("enabled"));
+        assertEquals(3, third.path("depth").asInt());
+        assertEquals("frame-2", third.path("frame").asText());
+    }
+
+    /**
+     * 容器上下文不能被默认值整段吞掉：弹层里的同名元素必须仍带 context。
+     *
+     * <p>若把 context 取众数，弹层元素多的页面上"在弹层里"这个信息会整段消失，
+     * 客户端再也分不出页面按钮与遮罩按钮——这正是快照分页要解决的问题。</p>
+     */
+    @Test
+    public void containerContextSurvivesTheDefaultOmission() throws Exception {
+        Snapshot.ElementState overlay = new Snapshot.ElementState(
+                "role=button;name=Continue;nth=1", "button", "Continue",
+                true, true, "Continue", 2, "main", List.of(), false, null);
+        Snapshot snapshot = new Snapshot("file:///fixture.html", List.of(
+                new Snapshot.ElementState("role=button;name=Continue", "button", "Continue",
+                        true, true, "Continue"),
+                new Snapshot.ElementState("role=dialog;name=Confirm", "dialog", "Confirm",
+                        true, true, "", 1, "main", List.of(overlay), false, null)));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new SnapshotHost(snapshot));
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+        JsonNode payload = payload(call(2, "tools/call", arguments("snapshot",
+                MAPPER.createObjectNode()), adapter));
+
+        JsonNode pageButton = payload.at("/elements/0");
+        JsonNode overlayButton = payload.at("/elements/2");
+        assertEquals("页面按钮的容器上下文为空", "", pageButton.path("context").asText());
+        assertTrue("页面按钮的 context 与默认值相同，可省略", !pageButton.has("context"));
+        assertEquals("弹层里的按钮必须仍带 dialog 上下文",
+                "dialog \"Confirm\"", overlayButton.path("context").asText());
+    }
+
+    /**
+ * 超大页面必须被硬上限截住，并明确声明"没给全"。
+ *
+ * <p>评审实测 100k 元素会构建 10 万个 JSON 节点。判据：不超时、不 OOM，
+ * 返回 {@code complete=false} 与可执行的分次抓取建议。</p>
+ */
+    @Test
+    public void hugeSnapshotIsCappedAndSaysHowToFetchTheRest() throws Exception {
+        int total = 100_000;
+        List<Snapshot.ElementState> elements = new ArrayList<>(total);
+        for (int i = 0; i < total; i++) {
+            String name = "Element " + i;
+            elements.add(new Snapshot.ElementState("role=button;name=" + name, "button", name,
+                    true, true, name, 1, "main", List.of(), false, null));
+        }
+        Snapshot snapshot = new Snapshot("file:///fixture.html", elements);
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new SnapshotHost(snapshot));
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        long started = System.currentTimeMillis();
+        JsonNode payload = snapshotPayload(adapter, MAPPER.createObjectNode());
+        long elapsed = System.currentTimeMillis() - started;
+
+        assertTrue("10 万元素的快照必须在 30 秒内返回（实测 " + elapsed + " ms）", elapsed < 30_000);
+        assertFalse("超限快照必须声明不完整", payload.path("complete").asBoolean());
+        assertEquals(McpBoundaries.MAX_SNAPSHOT_TOTAL_ELEMENTS, payload.path("total").asInt());
+        assertEquals(total, payload.path("totalElements").asInt());
+        assertTrue(payload.path("cappedByLimit").asBoolean());
+        assertEquals(McpBoundaries.MAX_SNAPSHOT_TOTAL_ELEMENTS,
+                payload.path("elementLimit").asInt());
+        assertTrue("必须给出可执行的下一步建议",
+                payload.path("suggestion").asText().contains("narrow the scope"));
+    }
+
+    /** 翻页命中缓存时不重采；响应必须显式说明这一点（重采 = 又跑了一次全量观测）。 */
+    @Test
+    public void pagingReportsWhetherThePageWasRecaptured() throws Exception {
+        Snapshot snapshot = snapshotOf("A", "B", "C");
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new SnapshotHost(snapshot));
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode first = snapshotPayload(adapter, MAPPER.createObjectNode().put("maxElements", 1));
+        assertFalse("首页是首次采集，不是重采", first.path("recaptured").asBoolean());
+        String snapshotId = first.path("snapshotId").asText();
+
+        JsonNode second = snapshotPayload(adapter, MAPPER.createObjectNode()
+                .put("offset", 1).put("maxElements", 1).put("snapshotId", snapshotId));
+        assertFalse("命中缓存只是切窗口，不得报告重采", second.path("recaptured").asBoolean());
+    }
+
+    /**
+ * 缓存 TTL 必须与 LLM 往返时间对齐：间隔 60 秒翻页不得触发重采。
+ *
+ * <p>这是评审点名的失败模式：过期一次不是"再读一遍内存"，而是再调一次全量 observation，
+ * 25 页就等于 25 次全量观测，缓存形同虚设。</p>
+     */
+    @Test
+    public void pagingAfterSixtySecondsStillServesTheCachedVersion() throws Exception {
+        CountingSnapshotHost host = new CountingSnapshotHost(snapshotOf("A", "B", "C"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        long[] now = {1_000_000L};
+        adapter.useClock(() -> now[0], 300_000L);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode first = snapshotPayload(adapter, MAPPER.createObjectNode().put("maxElements", 1));
+        String snapshotId = first.path("snapshotId").asText();
+        int snapshotsAfterFirst = host.snapshotCalls();
+
+        // 60 秒后翻页：仍在 5 分钟 TTL 内，必须命中缓存
+        now[0] += 60_000L;
+        JsonNode second = snapshotPayload(adapter, MAPPER.createObjectNode()
+                .put("offset", 1).put("maxElements", 1).put("snapshotId", snapshotId));
+        assertEquals("B", second.at("/elements/0/name").asText());
+        assertEquals("60 秒后翻页不得再采一次快照", snapshotsAfterFirst, host.snapshotCalls());
+        assertFalse("命中缓存不得报告重采", second.path("recaptured").asBoolean());
+    }
+
+    /** TTL 真过期后必须重采一次，并明确告诉客户端这一页来自新的全量观测。 */
+    @Test
+    public void pagingAfterTheCacheTtlExpiresRecapturesAndSaysSo() throws Exception {
+        CountingSnapshotHost host = new CountingSnapshotHost(snapshotOf("A", "B", "C"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        long[] now = {1_000_000L};
+        adapter.useClock(() -> now[0], 300_000L);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode first = snapshotPayload(adapter, MAPPER.createObjectNode().put("maxElements", 1));
+        String snapshotId = first.path("snapshotId").asText();
+        int snapshotsAfterFirst = host.snapshotCalls();
+
+        // 超过 5 分钟 TTL：必须重采一次，并明确报告重采
+        now[0] += 300_001L;
+        JsonNode second = snapshotPayload(adapter, MAPPER.createObjectNode()
+                .put("offset", 1).put("maxElements", 1).put("snapshotId", snapshotId));
+        assertEquals(snapshotsAfterFirst + 1, host.snapshotCalls());
+        assertTrue("过期重采必须显式声明", second.path("recaptured").asBoolean());
+    }
+
+    /** 统计快照采集次数的宿主：重采是"又跑了一次全量观测"，必须能被观测到。 */
+    private static final class CountingSnapshotHost implements BrowserToolHost {
+        private final Snapshot snapshot;
+        private int snapshotCalls;
+
+        CountingSnapshotHost(Snapshot snapshot) {
+            this.snapshot = snapshot;
+        }
+
+        int snapshotCalls() {
+            return snapshotCalls;
+        }
+
+        @Override
+        public BrowserCommandChannel open(String url) {
+            return new BrowserCommandChannel() {
+                @Override
+                public Snapshot snapshot() {
+                    snapshotCalls++;
+                    return snapshot;
+                }
+
+                @Override
+                public List<String> ariaTextLines() {
+                    return List.of();
+                }
+
+                @Override
+                public CommandResult execute(Command command) {
+                    throw new UnsupportedOperationException("no browser in contract test");
+                }
+            };
+        }
+
+        @Override
+        public void close(BrowserCommandChannel channel) {
+        }
+
+        @Override
+        public PageObservationProvider observationProvider() {
+            return url -> new PageObservation(url, url, List.of(), "stub");
+        }
+
+        @Override
+        public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
+            throw new UnsupportedOperationException("no browser in contract test");
+        }
+
+        @Override
+        public void closeAll() {
+        }
+    }
+
     private static Snapshot snapshotOf(String... names) {
         List<Snapshot.ElementState> elements = new ArrayList<>();
         for (String name : names) {

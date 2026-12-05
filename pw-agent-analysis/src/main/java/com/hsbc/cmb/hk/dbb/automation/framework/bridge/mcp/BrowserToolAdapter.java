@@ -39,7 +39,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * 浏览器类 MCP 工具的业务适配器：把交互式会话、语义定位与受控动作拼成工具语义。
@@ -60,6 +62,8 @@ public final class BrowserToolAdapter {
     private static final int MAX_INPUT_CHARS = McpBoundaries.MAX_INPUT_CHARS;
     private static final int MAX_TEXT_CHARS = McpBoundaries.MAX_TEXT_CHARS;
     private static final int MAX_SNAPSHOT_ELEMENTS = McpBoundaries.MAX_SNAPSHOT_ELEMENTS;
+    /** 单份快照的总元素硬上限：超过只保留前 N 个节点并声明不完整。 */
+    private static final int MAX_SNAPSHOT_TOTAL_ELEMENTS = McpBoundaries.MAX_SNAPSHOT_TOTAL_ELEMENTS;
     /** snapshot 里最多报告多少组重复 role+name（{@code duplicated} 计数仍是全量）。 */
     private static final int MAX_DUPLICATE_GROUPS = McpBoundaries.MAX_DUPLICATE_GROUPS;
     /** 每个元素的祖先上下文上限（层数 / 字符数），避免快照响应膨胀。 */
@@ -71,8 +75,23 @@ public final class BrowserToolAdapter {
     private static final int MAX_PLAN_DETAILS = McpBoundaries.MAX_PLAN_DETAILS;
     /** snapshotId 取 digest 前缀：够区分版本，又不必让模型回传 64 位。 */
     private static final int SNAPSHOT_ID_CHARS = 16;
-    /** 分页缓存有效期：超过后重采一次，用 digest 判断页面是否已变。 */
-    private static final long SNAPSHOT_CACHE_TTL_MILLIS = 30_000L;
+/**
+     * 分页缓存有效期：超过后重采一次，用 digest 判断页面是否已变。
+     *
+     * <p>取 5 分钟而不是几秒：缓存命中率取决于两次翻页之间隔多久，而这间隔就是 LLM 的往返时间，
+     * 实测常常超过 30 秒。过期一次不是"再读一遍内存"，而是再调一次全量 observation——
+     * 25 页就等于 25 次全量观测，缓存形同虚设。</p>
+     */
+    private static final long SNAPSHOT_CACHE_TTL_MILLIS = 300_000L;
+    /** 当前时间源：默认取系统时钟，测试可注入假时钟验证缓存过期行为。 */
+    private java.util.function.LongSupplier clock = System::currentTimeMillis;
+    /**
+     * 分页缓存有效期（毫秒）：默认 5 分钟；测试可缩短以验证过期后重采。
+     *
+     * <p>{@code volatile}：这是 64 位字段，跨线程可见时不能被拆成两次 32 位写
+     * （非原子的 long 写会让另一个线程读到"高 32 位是新值、低 32 位是旧值"的数）。</p>
+     */
+    private volatile long snapshotCacheTtlMillis = SNAPSHOT_CACHE_TTL_MILLIS;
 
     private final BrowserToolHost host;
     private BrowserCommandChannel channel;
@@ -90,10 +109,45 @@ public final class BrowserToolAdapter {
     private Map<String, WebMcpTool> webMcpListing = Map.of();
     /** 工具名 → 注册它的 frame 列表；用于同名跨 frame 的歧义判定与提示。 */
     private Map<String, List<String>> webMcpFramesByName = Map.of();
-    /** 是否已在当前页面列举过 WebMCP 工具（区分"没列过"与"列了但列表为空"）。 */
-    private boolean webMcpListed;
+    /**
+     * 是否已在当前页面列举过 WebMCP 工具（区分"没列过"与"列了但列表为空"）。
+     *
+     * <p>{@code volatile}：列举与调用可能落在不同线程上，读到的必须是最近一次列举的结果，
+     * 不能是上一轮的旧值。</p>
+     */
+    private volatile boolean webMcpListed;
     /** 通道报告 WebMCP 不可用时的原因；用于把"不支持"和"名字不在名单"区分开。 */
     private String webMcpUnavailableReason;
+    /** 复位后置毒原因；非空时所有浏览器工具一律拒绝（保护"单线程串行"前提）。 */
+    private volatile String poisonedReason;
+    /**
+     * 最近一次翻页是否触发了重新采集（缓存过期后重跑一次全量观测）。
+     *
+     * <p>要显式告诉客户端：重采意味着观测层又跑了一遍，页面可能已经变了，
+     * 而命中缓存只是切窗口。客户端据此判断手里的元素表有多新。</p>
+     *
+     * <p>{@code volatile}：写入方（采集线程）与读取方（组帧线程）可能不是同一个，
+     * 不加可见性保证时读到的可能是上一次翻页留下的旧值。</p>
+     */
+    private volatile boolean recaptured;
+
+    /**
+     * 置毒：复位放弃卡死的 worker 后，浏览器侧不再接受任何调用。
+     *
+     * <p>被放弃的 worker 仍可能握着同一个 Playwright page；此时让新 worker 也去驱动它，
+     * 两个线程会同时改同一个页面，快照缓存与 ref 索引随之失效。宁可要求重启服务，
+     * 也不要在"看起来能用"的状态下产生错乱的定位。</p>
+     */
+    public void poison(String reason) {
+        this.poisonedReason = reason == null || reason.isBlank()
+                ? "browser tools are disabled after an in-flight reset; restart the bridge"
+                : reason;
+    }
+
+    /** 是否已置毒（诊断用）。 */
+    public boolean isPoisoned() {
+        return poisonedReason != null;
+    }
 
     public BrowserToolAdapter(BrowserToolHost host) {
         this.host = host;
@@ -102,6 +156,17 @@ public final class BrowserToolAdapter {
     /** 未装配浏览器宿主：浏览器工具不可用（协议层不列出，调用返回 -32601）。 */
     public static BrowserToolAdapter unavailable() {
         return new BrowserToolAdapter(null);
+    }
+
+    /**
+     * 测试钩子：注入时间源与缓存有效期。
+     *
+     * <p>翻页缓存的过期行为必须能被确定性验证——"60 秒后翻页不重采"这种断言
+     * 不能靠真实等待，也不该只靠读常量。</p>
+     */
+    void useClock(java.util.function.LongSupplier newClock, long cacheTtlMillis) {
+        this.clock = newClock;
+        this.snapshotCacheTtlMillis = cacheTtlMillis;
     }
 
     public boolean isAvailable() {
@@ -142,6 +207,12 @@ public final class BrowserToolAdapter {
     public Result call(String name, JsonNode args) {
         if (host == null) {
             return Result.failed("browser tools are not enabled on this server");
+        }
+        String poison = poisonedReason;
+        if (poison != null) {
+            //  复位后旧 worker 可能还在驱动同一个 page：新调用一律拒绝，直到服务重启。
+            //  让新调用与旧调用并行会把"单线程串行"这个前提打破，ref 与元素表就地对不上了。
+            return Result.failed(poison);
         }
         try {
             return switch (name) {
@@ -198,8 +269,13 @@ public final class BrowserToolAdapter {
      *
      * <p><b>版本令牌</b>：首页返回 {@code snapshotId}（digest 前 16 位）；{@code offset > 0}
      * 必须回传，服务端比对不符即 {@code -32602 "snapshot changed; restart paging"}。
-     * 同一版本的后续页命中缓存（TTL 30 秒），不再重采页面，也不再重发
+     * 同一版本的后续页命中缓存（TTL 5 分钟），不再重采页面，也不再重发
      * {@code textSummary} / {@code duplicateGroups}（{@code omitted} 声明省略了哪些字段）。</p>
+     *
+     * <p><b>缺省即默认</b>：元素里与页级 {@code defaults} 相同的字段一律省略，
+     * {@code text} 与 {@code name} 相同时也不重复传输（页级 {@code textFallback="name"} 声明这一约定）。
+     * 客户端读到缺省字段时取 {@code defaults} 里的同名值即可还原，信息不丢。
+     * {@code defaults} 与 {@code textFallback} 每页都带，翻到第几页都能独立解读。</p>
      */
     private Result snapshot(JsonNode args) {
         int offset = optionalInt(args, "offset", 0);
@@ -222,6 +298,7 @@ public final class BrowserToolAdapter {
         if (offset == 0) {
             page = capture(channel, channel.snapshot());
             snapshotPage = page;
+            recaptured = false;
         } else {
             page = pageFor(channel, requestedId.trim());
         }
@@ -232,7 +309,8 @@ public final class BrowserToolAdapter {
     private SnapshotPage pageFor(BrowserCommandChannel channel, String requestedId) {
         SnapshotPage cached = snapshotPage;
         if (cached != null && cached.snapshotId().equals(requestedId)
-                && System.currentTimeMillis() - cached.capturedAtMillis() <= SNAPSHOT_CACHE_TTL_MILLIS) {
+                && clock.getAsLong() - cached.capturedAtMillis() <= snapshotCacheTtlMillis) {
+            recaptured = false;
             return cached;
         }
         SnapshotPage fresh = capture(channel, channel.snapshot());
@@ -241,14 +319,21 @@ public final class BrowserToolAdapter {
                     "snapshot changed; restart paging at offset=0");
         }
         snapshotPage = fresh;
+        //  过期后重采：响应里必须说明这一页来自一次新的全量观测，而不是缓存切片
+        recaptured = true;
         return fresh;
     }
 
     /** 一次性构建整份元素表（含重复组与文本摘要）；后续页只做数组切片。 */
     private SnapshotPage capture(BrowserCommandChannel channel, Snapshot snapshot) {
         List<Snapshot.ElementState> all = snapshot.elements();
+        //  总元素硬上限：超大页面只保留前 N 个节点，不为读不完的清单把内存吃光。
+        //  超限时 complete=false 并给出分次抓取的建议，而不是假装页面就这么多元素。
+        int capped = Math.min(all.size(), MAX_SNAPSHOT_TOTAL_ELEMENTS);
+        boolean cappedByLimit = capped < all.size();
+        List<Snapshot.ElementState> kept = cappedByLimit ? all.subList(0, capped) : all;
         Map<String, Integer> tally = new HashMap<>();
-        for (Snapshot.ElementState state : all) {
+        for (Snapshot.ElementState state : kept) {
             String key = identityKey(state);
             if (key != null) {
                 tally.merge(key, 1, Integer::sum);
@@ -258,11 +343,13 @@ public final class BrowserToolAdapter {
         collectContexts(snapshot.roots(), List.of(), contexts);
         Map<String, Boolean> occlusion = occlusionByRef(host.observationProvider(), snapshot.pageRef());
 
-        ArrayNode elements = MAPPER.createArrayNode();
+        //  先收集元素取值、再算页级默认值：默认值必须基于<b>整份快照</b>而不是当前页，
+        //  否则同一元素翻到不同页会得到不同的默认解释。
+        List<ElementDraft> drafts = new ArrayList<>(kept.size());
         ArrayNode duplicateGroups = MAPPER.createArrayNode();
         Set<String> reported = new LinkedHashSet<>();
         int duplicated = 0;
-        for (Snapshot.ElementState state : all) {
+        for (Snapshot.ElementState state : kept) {
             String key = identityKey(state);
             Integer sameNameCount = key == null ? null : tally.get(key);
             if (sameNameCount != null && sameNameCount > 1) {
@@ -280,15 +367,24 @@ public final class BrowserToolAdapter {
             if (occluded == null) {
                 occluded = occlusion.get(roleNameKey(state.role(), state.name(), nthOf(ref)));
             }
-            elements.add(elementNode(state, ref, contexts.get(state), occluded));
+            drafts.add(new ElementDraft(ref, state.role(), state.name(),
+                    truncate(state.text(), MAX_TEXT_CHARS), state.visible(), state.enabled(),
+                    state.depth(), state.frameId(),
+                    contexts.get(state) == null ? "" : contexts.get(state), occluded));
+        }
+        ElementDefaults defaults = ElementDefaults.of(drafts);
+        ArrayNode nodes = MAPPER.createArrayNode();
+        for (ElementDraft draft : drafts) {
+            nodes.add(elementNode(draft, defaults));
         }
         TextSummary summary = textSummary(channel.ariaTextLines());
         String digest = snapshot.snapshotDigest();
         String snapshotId = digest.length() <= SNAPSHOT_ID_CHARS
                 ? digest : digest.substring(0, SNAPSHOT_ID_CHARS);
-        return new SnapshotPage(snapshotId, snapshot.pageRef(), digest, snapshot.isComplete(),
-                all.size(), duplicated, duplicateGroups, elements,
-                summary.text(), summary.bytes(), summary.truncated(), System.currentTimeMillis());
+        return new SnapshotPage(snapshotId, snapshot.pageRef(), digest,
+                snapshot.isComplete() && !cappedByLimit,
+                kept.size(), all.size(), cappedByLimit, duplicated, duplicateGroups, nodes, defaults,
+                summary.text(), summary.bytes(), summary.truncated(), clock.getAsLong());
     }
 
     private Result page(SnapshotPage page, int offset, int maxElements) {
@@ -306,6 +402,22 @@ public final class BrowserToolAdapter {
         payload.put("returned", window.size());
         payload.put("truncatedForMcp", offset + window.size() < page.total());
         payload.put("duplicated", page.duplicated());
+        //  本次是否重采：命中缓存只是切窗口，重采意味着又跑了一次全量观测
+        payload.put("recaptured", recaptured);
+        //  页级默认值：元素里缺省的字段按这里的值还原（同一快照的所有页共用一份）
+        payload.set("defaults", page.defaults().toNode());
+        //  text 缺省即 name：声明一次，客户端不必逐元素猜
+        payload.put("textFallback", "name");
+        if (page.cappedByLimit()) {
+            //  超限必须说清楚：给了多少、真实有多少、接下来怎么办
+            payload.put("totalElements", page.totalElements());
+            payload.put("elementLimit", MAX_SNAPSHOT_TOTAL_ELEMENTS);
+            payload.put("cappedByLimit", true);
+            payload.put("suggestion", "page has " + page.totalElements()
+                    + " elements; only the first " + MAX_SNAPSHOT_TOTAL_ELEMENTS
+                    + " are included. narrow the scope (scroll to a region, focus a container, "
+                    + "or filter by role) and snapshot again");
+        }
         if (offset == 0) {
             payload.set("duplicateGroups", page.duplicateGroups());
             payload.put("textSummary", page.textSummary());
@@ -325,9 +437,96 @@ public final class BrowserToolAdapter {
 
     /** 一次分页版本的只读快照；字段都在首次采集时算好，后续页不再重采/重算。 */
     private record SnapshotPage(String snapshotId, String pageRef, String digest, boolean complete,
-                                int total, int duplicated, ArrayNode duplicateGroups,
-                                ArrayNode elements, String textSummary, int textSummaryBytes,
+                                int total, int totalElements, boolean cappedByLimit,
+                                int duplicated, ArrayNode duplicateGroups,
+                                ArrayNode elements, ElementDefaults defaults,
+                                String textSummary, int textSummaryBytes,
                                 boolean textSummaryTruncated, long capturedAtMillis) {
+    }
+
+    /**
+     * 一个元素的待序列化取值。
+     *
+     * <p>先收集取值、再按页级默认值决定哪些字段可以省略：默认值必须基于<b>整份快照</b>统计，
+     * 否则同一元素翻到不同页会得到不同解释。</p>
+     */
+    private record ElementDraft(String ref, String role, String name, String text,
+                                boolean visible, boolean enabled, int depth,
+                                String frame, String context, Boolean occluded) {
+    }
+
+/**
+ * 页级默认值：元素里与默认值相同的字段一律省略，客户端按"缺省即默认"还原。
+ *
+ * <p>取值规则分两类：</p>
+ * <ul>
+ *   <li>{@code visible} / {@code enabled} 用语义默认（{@code true}）：可见 / 可用是常态，
+ *       缺省即默认，客户端不必读 {@code defaults} 也知道缺了什么；</li>
+ *   <li>{@code depth} 取整份快照的众数（树深没有统一语义约定，按页面实际分布取值）；</li>
+ *   <li>{@code frame} / {@code context} 在<b>整份快照恒定</b>时把那个常量提到页级声明一次，
+ *       否则回落到常规值（{@code "main"} / 空串）——刻意不用众数：众数会让"在弹层里"
+ *       这种上下文信息整段消失，客户端反而看不出元素属于哪个容器。</li>
+ * </ul>
+ *
+ * <p>无论哪种情况，被省略的值都能从页级 {@code defaults} 还原——信息不丢，只是换了位置。
+ * 默认值必须基于<b>整份快照</b>而不是当前页统计，否则同一元素翻到不同页会得到不同解释。</p>
+ */
+    private record ElementDefaults(boolean visible, boolean enabled, int depth,
+                                   String frame, String context) {
+
+        static ElementDefaults of(List<ElementDraft> drafts) {
+            return new ElementDefaults(true, true,
+                    intMode(drafts, ElementDraft::depth),
+                    constantOr(drafts, ElementDraft::frame, "main"),
+                    constantOr(drafts, ElementDraft::context, ""));
+        }
+
+        /** 整数众数；打平取先出现的那个（统计顺序 = 快照顺序，结果稳定）。 */
+        private static int intMode(List<ElementDraft> drafts, Function<ElementDraft, Integer> getter) {
+            Map<Integer, Integer> counts = new LinkedHashMap<>();
+            for (ElementDraft draft : drafts) {
+                counts.merge(getter.apply(draft), 1, Integer::sum);
+            }
+            int best = 0;
+            int bestCount = 0;
+            for (Map.Entry<Integer, Integer> entry : counts.entrySet()) {
+                if (entry.getValue() > bestCount) {
+                    best = entry.getKey();
+                    bestCount = entry.getValue();
+                }
+            }
+            return best;
+        }
+
+        /**
+         * 整份快照里都相同就返回那个常量；否则返回常规默认。
+         *
+         * <p>整页恒定时省得最多（每个元素都省一个字段），不恒定时也只多留一个字段。</p>
+         */
+        private static <T> T constantOr(List<ElementDraft> drafts,
+                                        Function<ElementDraft, T> getter, T fallback) {
+            if (drafts.isEmpty()) {
+                return fallback;
+            }
+            T first = getter.apply(drafts.get(0));
+            for (ElementDraft draft : drafts) {
+                if (!Objects.equals(first, getter.apply(draft))) {
+                    return fallback;
+                }
+            }
+            return first;
+        }
+
+        /** 页级默认值节点：客户端按"缺省即默认"还原元素里被省略的字段。 */
+        ObjectNode toNode() {
+            ObjectNode node = MAPPER.createObjectNode();
+            node.put("visible", visible);
+            node.put("enabled", enabled);
+            node.put("depth", depth);
+            node.put("frame", frame);
+            node.put("context", context);
+            return node;
+        }
     }
 
     private record TextSummary(String text, int bytes, boolean truncated) {
@@ -886,22 +1085,42 @@ public final class BrowserToolAdapter {
         return new PageObservation(snapshot.pageRef(), snapshot.pageRef(), elements, "snapshot");
     }
 
-    private static ObjectNode elementNode(Snapshot.ElementState state, String ref, String context,
-                                          Boolean occluded) {
+    /**
+     * 元素序列化：与页级默认值相同的字段省略，{@code text} 与 {@code name} 相同时也省略。
+     *
+     * <p><b>缺省即默认</b>：客户端读到缺省的 {@code visible} / {@code enabled} / {@code depth} /
+     * {@code frame} / {@code context} 时，取同一页 {@code defaults} 里对应字段的值；
+     * {@code text} 缺省表示它与 {@code name} 相同（页级 {@code textDefaultsToName} 已声明这一约定）。
+     * 这不是"信息丢失"：被省略的值都能从页级声明还原。</p>
+     */
+    private static ObjectNode elementNode(ElementDraft draft, ElementDefaults defaults) {
         ObjectNode node = MAPPER.createObjectNode();
-        node.put("ref", ref);
-        node.put("role", state.role());
-        node.put("name", state.name());
+        node.put("ref", draft.ref());
+        node.put("role", draft.role());
+        node.put("name", draft.name());
         // 未知就不输出字段：不能把「未提供判定」误报成「未遮挡」
-        if (occluded != null) {
-            node.put("occluded", occluded);
+        if (draft.occluded() != null) {
+            node.put("occluded", draft.occluded());
         }
-        node.put("text", truncate(state.text(), MAX_TEXT_CHARS));
-        node.put("visible", state.visible());
-        node.put("enabled", state.enabled());
-        node.put("depth", state.depth());
-        node.put("frame", state.frameId());
-        node.put("context", context == null ? "" : context);
+        // text 与 name 相同就不重复传输：省掉的是纯冗余，name 已经带着同样的信息
+        if (!Objects.equals(draft.text(), draft.name())) {
+            node.put("text", draft.text());
+        }
+        if (draft.visible() != defaults.visible()) {
+            node.put("visible", draft.visible());
+        }
+        if (draft.enabled() != defaults.enabled()) {
+            node.put("enabled", draft.enabled());
+        }
+        if (draft.depth() != defaults.depth()) {
+            node.put("depth", draft.depth());
+        }
+        if (!Objects.equals(draft.frame(), defaults.frame())) {
+            node.put("frame", draft.frame());
+        }
+        if (!Objects.equals(draft.context(), defaults.context())) {
+            node.put("context", draft.context());
+        }
         return node;
     }
 
