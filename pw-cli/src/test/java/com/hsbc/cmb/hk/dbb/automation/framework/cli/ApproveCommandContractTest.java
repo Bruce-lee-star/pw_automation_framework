@@ -148,13 +148,56 @@ public class ApproveCommandContractTest {
     public void pendingCanBeSignedWithoutManualFingerprint() throws Exception {
         Path file = file();
         store(file).putPending(new com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalPending(
-                "pending-1", "perform_action", FINGERPRINT, System.currentTimeMillis() + 60_000L));
+                "pending-1", "perform_action", FINGERPRINT,
+                System.currentTimeMillis() + 1_800_000L));
 
         Result result = run("approve", "--file", file.toString(), "--pending", "pending-1");
 
         assertEquals(result.err, PwCli.EXIT_OK, result.exit);
         assertTrue(result.out.contains(FINGERPRINT));
         assertTrue(store(file).findPending("pending-1", System.currentTimeMillis()).isEmpty());
+    }
+
+    /**
+     * 待签核窗口快到期时，默认授权有效期装不下 → 必须报错，不得悄悄截短。
+     *
+     * <p>静默截短会让人以为"批了 5 分钟"，实际只剩几秒：模型重试必然失败，
+     * 而审批记录看不出任何异常。</p>
+     */
+    @Test
+    public void ttlBeyondRemainingPendingWindowIsRejectedWithAnActionableMessage() throws Exception {
+        Path file = file();
+        long remaining = 30_000L;
+        store(file).putPending(new com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalPending(
+                "pending-1", "perform_action", FINGERPRINT, System.currentTimeMillis() + remaining));
+
+        Result result = run("approve", "--file", file.toString(), "--pending", "pending-1");
+
+        assertEquals(result.err, PwCli.EXIT_FAILED, result.exit);
+        assertTrue("要说明超了多少", result.err.contains("300000"));
+        assertTrue("要说明还剩多少", result.err.contains("剩余"));
+        assertTrue("要给出下一步", result.err.contains("--ttl"));
+        assertTrue("不得留下可消费授权", store(file).list(System.currentTimeMillis()).isEmpty());
+        assertTrue("失败后 pending 仍在，人可以改小 --ttl 再签",
+                store(file).findPending("pending-1", System.currentTimeMillis()).isPresent());
+    }
+
+    /** 签核后授权必须活满请求的 TTL：到期时刻 = 签核时刻 + 请求 TTL。 */
+    @Test
+    public void signedGrantLivesForTheFullRequestedTtl() throws Exception {
+        Path file = file();
+        store(file).putPending(new com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalPending(
+                "pending-1", "perform_action", FINGERPRINT,
+                System.currentTimeMillis() + 1_800_000L));
+
+        Result result = run("approve", "--file", file.toString(), "--pending", "pending-1",
+                "--ttl", "600000");
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exit);
+        ApprovalGrant grant = store(file).find("pending-1", System.currentTimeMillis()).orElseThrow();
+        long life = grant.expiresAtMillis() - System.currentTimeMillis();
+        assertTrue("授权必须活满 10 分钟（600000 ms），实际只剩 " + life + " ms",
+                life > 600_000L - 5_000L && life <= 600_000L);
     }
 
     @Test
@@ -164,7 +207,7 @@ public class ApproveCommandContractTest {
         String principal = "e2e-user";
         McpGovernanceConfig config = new McpGovernanceConfig(session, principal,
                 GovernanceBudget.unlimited(), McpGovernanceConfig.BrowserWritePolicy.ASK,
-                120_000, null, file, SECRET);
+                McpGovernanceConfig.DEFAULT_PENDING_TTL_MILLIS, null, file, SECRET);
         FileApprovalStore approvals = store(file);
         AtomicInteger executions = new AtomicInteger();
         RecordingAuditSink audit = new RecordingAuditSink();

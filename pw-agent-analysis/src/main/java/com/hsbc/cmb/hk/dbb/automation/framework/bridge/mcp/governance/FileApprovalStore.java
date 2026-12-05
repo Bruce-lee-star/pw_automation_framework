@@ -176,6 +176,36 @@ public final class FileApprovalStore implements ApprovalStore {
         }
     }
 
+    /**
+     * 请求的授权有效期超过 pending 剩余窗口。
+     *
+     * <p>单独成一个类型而不是笼统的 {@link IllegalStateException}：CLI 要能据此给出
+     * 「改小 --ttl 或让模型重新发起」的下一步，而不是只说"授权冲突"。</p>
+     */
+    public static final class TtlExceedsPendingWindowException extends IllegalStateException {
+
+        private static final long serialVersionUID = 1L;
+
+        private final int requestedTtlMillis;
+        private final long remainingMillis;
+
+        TtlExceedsPendingWindowException(String message, int requestedTtlMillis, long remainingMillis) {
+            super(message);
+            this.requestedTtlMillis = requestedTtlMillis;
+            this.remainingMillis = remainingMillis;
+        }
+
+        /** 人请求的授权有效期（毫秒）。 */
+        public int requestedTtlMillis() {
+            return requestedTtlMillis;
+        }
+
+        /** pending 剩余有效期（毫秒）；授权不得活过这个时刻。 */
+        public long remainingMillis() {
+            return remainingMillis;
+        }
+    }
+
     /** CLI 在人类确认后签发一条带签名的 grant；重复 ID 必须拒绝。 */
     public void grant(ApprovalGrant grant) throws IOException {
         Objects.requireNonNull(grant, "grant");
@@ -196,6 +226,14 @@ public final class FileApprovalStore implements ApprovalStore {
     /**
      * 人类签核：从 pending 读取工具名、指纹与参数摘要，写入带签名的 grant。
      *
+     * <p><b>有效期不再静默截断</b>：请求的 TTL 超过 pending 剩余窗口时报错，并把剩余毫秒数
+     * 一并给出。截断会让审批人以为批了 5 分钟，实际可能只剩 3 秒——到期后模型重试失败，
+     * 而人已经"批过了"。</p>
+     *
+     * <p><b>grant 活满请求的 TTL</b>：签核成功时到期时刻就是 {@code now + ttl}，不被 pending
+     * 到期时刻压短（超窗直接报错，而不是给一个更短的授权）。pending 窗口管的是"人还来不来得及
+     * 签核"，grant TTL 管的是"签完之后授权能用多久"，两者由不同的一方配置。</p>
+     *
      * @param signer 签核人标识（会进 HMAC 口径与审计，改名即验签失败）
      */
     public ApprovalGrant approvePending(String approvalId, int ttlMillis, long nowMillis,
@@ -214,12 +252,22 @@ public final class FileApprovalStore implements ApprovalStore {
                 }
                 if (pending.isExpired(nowMillis)) {
                     document.pending().remove(i);
-                    throw new IllegalStateException("approval pending has expired: " + approvalId);
+                    throw new IllegalStateException("approval pending has expired: " + approvalId
+                            + "（重新发起一次调用，再签核新的 pending）");
                 }
                 if (hasGrant(document, pending.approvalId())) {
                     throw new IllegalStateException("approval id already exists: " + pending.approvalId());
                 }
-                long expiry = Math.min(pending.expiresAtMillis(), nowMillis + ttlMillis);
+                long expiry = nowMillis + ttlMillis;
+                long remaining = pending.expiresAtMillis() - nowMillis;
+                if (expiry > pending.expiresAtMillis()) {
+                    throw new TtlExceedsPendingWindowException(
+                            "requested ttl " + ttlMillis
+                            + " ms exceeds the remaining pending window (" + remaining
+                            + " ms left until " + pending.expiresAtMillis() + ");"
+                            + " sign with a smaller --ttl, or ask for a new call",
+                            ttlMillis, remaining);
+                }
                 ApprovalGrant grant = new ApprovalGrant(pending.approvalId(), pending.tool(),
                         pending.requestFingerprint(), expiry, 1, signer);
                 document.grants().add(toJson(grant, sign(grant)));

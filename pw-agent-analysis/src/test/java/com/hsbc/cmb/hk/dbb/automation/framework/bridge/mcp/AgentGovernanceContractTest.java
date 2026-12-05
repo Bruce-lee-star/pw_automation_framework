@@ -31,6 +31,7 @@ import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -324,6 +325,38 @@ public class AgentGovernanceContractTest {
         } catch (IllegalStateException expected) {
             assertTrue(expected.getMessage().contains("fail-closed"));
         }
+    }
+
+    /**
+     * 指纹必须绑定原始字节：只有 token 不同、或差异落在脱敏截断长度之后的两次请求，
+     * 不能算出同一个指纹——否则一次批准就覆盖了另一条请求。
+     */
+    @Test
+    public void fingerprintBindsRawArgumentBytesNotTheRedactedText() throws Exception {
+        McpGovernanceConfig config = config(McpGovernanceConfig.BrowserWritePolicy.ASK);
+        InMemoryApprovalStore store = new InMemoryApprovalStore();
+        AgentGovernanceHarness harness = new DefaultAgentGovernanceHarness(config,
+                new DefaultGovernancePolicy(config, store), store, GovernanceTestSupport.auditSink());
+        BrowserToolAdapter browser = new BrowserToolAdapter(new NoopHost());
+
+        String first = fingerprintOf(harness, browser, "https://h/cb?token=AAA111");
+        String second = fingerprintOf(harness, browser, "https://h/cb?token=BBB222");
+        assertNotEquals("只有 token 不同的两次请求不得共用一个指纹", first, second);
+
+        String prefix = "x".repeat(1200);
+        String third = fingerprintOf(harness, browser, prefix + "A");
+        String fourth = fingerprintOf(harness, browser, prefix + "B");
+        assertNotEquals("差异落在脱敏截断长度之后时也必须参与绑定", third, fourth);
+    }
+
+    private static String fingerprintOf(AgentGovernanceHarness harness, BrowserToolAdapter browser,
+                                        String target) throws Exception {
+        JsonNode frame = call(browserCall("perform_action", MAPPER.createObjectNode()
+                .put("action", "CLICK").put("target", target)),
+                new SkeletonToolAdapter(), browser, harness, GovernanceTestSupport.context());
+        String fingerprint = payload(frame).path("requestFingerprint").asText();
+        assertEquals(64, fingerprint.length());
+        return fingerprint;
     }
 
     private static McpGovernanceConfig config(McpGovernanceConfig.BrowserWritePolicy policy) {

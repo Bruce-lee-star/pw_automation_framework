@@ -23,6 +23,15 @@ public record McpGovernanceConfig(
         Path approvalFile,
         String approvalSigningKey) {
 
+    /**
+     * 待签核窗口（pending TTL）默认 30 分钟：人读完参数摘要再签核，往往要离开工位。
+     *
+     * <p>它与"授权（grant）有效期"是<b>两件事</b>：本值决定"人还有多久可以回来签核"，
+     * 签核之后授权能活多久由 {@code pw approve --ttl} 决定（默认 5 分钟）。
+     * 两者曾共用一个 2 分钟默认值，人在工位之外根本回不来。</p>
+     */
+    public static final int DEFAULT_PENDING_TTL_MILLIS = 1_800_000;
+
     /** 旧签名兼容：未配置审批文件时退回进程内存储（仅测试/老调用方使用）。 */
     public McpGovernanceConfig(String sessionId, String principal, GovernanceBudget budget,
                                BrowserWritePolicy browserWritePolicy, int approvalTtlMillis,
@@ -59,8 +68,13 @@ public record McpGovernanceConfig(
         if (approvalTtlMillis <= 0) {
             throw new IllegalArgumentException("approvalTtlMillis must be positive");
         }
-        if (approvalFile != null && (approvalSigningKey == null || approvalSigningKey.isBlank())) {
-            throw new IllegalArgumentException("approvalSigningKey is required when approvalFile is configured");
+        //  只有「ASK 且真的要签核」才需要签名密钥：DENY / ALLOW 下审批文件只是留档，
+        //  拿它当硬性前置会让"把写动作关掉"这个最常见的合规动作直接起不来桥。
+        if (browserWritePolicy == BrowserWritePolicy.ASK
+                && approvalFile != null
+                && (approvalSigningKey == null || approvalSigningKey.isBlank())) {
+            throw new IllegalArgumentException(
+                    "approvalSigningKey is required when browserWrite=ASK and approvalFile is configured");
         }
     }
 
@@ -101,7 +115,7 @@ public record McpGovernanceConfig(
                 ? BrowserWritePolicy.ASK
                 : BrowserWritePolicy.valueOf(policy.trim().toUpperCase(Locale.ROOT));
         int ttl = positiveInt("pw.mcp.governance.approvalTtlMillis",
-                "PW_MCP_GOVERNANCE_APPROVAL_TTL_MILLIS", 120_000);
+                "PW_MCP_GOVERNANCE_APPROVAL_TTL_MILLIS", DEFAULT_PENDING_TTL_MILLIS);
         String auditPath = value("pw.mcp.governance.auditFile", "PW_MCP_GOVERNANCE_AUDIT_FILE");
         String approvalPath = value("pw.mcp.governance.approvalFile", "PW_MCP_GOVERNANCE_APPROVAL_FILE");
         if (writePolicy == BrowserWritePolicy.ASK && approvalPath == null) {
@@ -194,6 +208,8 @@ public record McpGovernanceConfig(
                 ? BrowserWritePolicy.ASK
                 : BrowserWritePolicy.valueOf(rawPolicy.trim().toUpperCase(Locale.ROOT));
         if (policy != BrowserWritePolicy.ASK) {
+            //  DENY / ALLOW：审批文件只是留档（桥不消费授权），不需要签名密钥。
+            //  这条组合必须能起得来——"把写动作关掉"是最常见的合规动作。
             return;
         }
         String approval = properties.get("pw.mcp.governance.approvalFile");

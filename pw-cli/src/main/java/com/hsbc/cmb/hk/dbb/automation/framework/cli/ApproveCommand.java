@@ -23,7 +23,16 @@ final class ApproveCommand implements PwCommand {
 
     private static final String APPROVAL_FILE_PROPERTY = "pw.mcp.governance.approvalFile";
     private static final String APPROVAL_FILE_ENV = "PW_MCP_GOVERNANCE_APPROVAL_FILE";
-    private static final int DEFAULT_TTL_MILLIS = 120_000;
+    /**
+     * 授权（grant）默认有效期：5 分钟。
+     *
+     * <p>它与<b>待签核窗口</b>（pending TTL，桥侧 {@code pw.mcp.governance.approvalTtlMillis}，
+     * 默认 30 分钟）是两件事：前者是"签完之后授权还能用多久"，后者是"人还有多久可以回来签"。
+     * 两者曾共用同一个 2 分钟默认值，人在工位之外根本回不来。</p>
+     */
+    private static final int DEFAULT_TTL_MILLIS = 300_000;
+    /** {@code --ttl} 上限：与待签核窗口默认同档，避免授权活得比请求本身还久。 */
+    private static final int MAX_TTL_MILLIS = 1_800_000;
 
     @Override
     public String name() {
@@ -50,7 +59,8 @@ final class ApproveCommand implements PwCommand {
 
                   --file <path>        审批文件；缺省取 pw.mcp.governance.approvalFile /
                                        PW_MCP_GOVERNANCE_APPROVAL_FILE（未配置则拒绝，退出 2）
-                  --ttl <millis>       有效期毫秒（默认 120000，不得超过 pending 剩余有效期）
+                  --ttl <millis>       授权有效期毫秒（默认 300000，上限 1800000）；
+                                       不得超过待签核事项的剩余有效期，超出即报错（不静默截断）
                   --uses <n>           仅接受 1；授权始终一次性
                   --list               列出待签核事项与未过期授权后退出（不消费）
 
@@ -85,13 +95,16 @@ final class ApproveCommand implements PwCommand {
                 List<ApprovalPending> pendings = store.listPending(now);
                 out.println("pw approve —— 待签核（" + pendings.size() + "）：");
                 for (ApprovalPending pending : pendings) {
+                    long remaining = pending.expiresAtMillis() - now;
                     out.println("  " + pending.approvalId() + "  " + pending.tool()
                             + "  fp=" + shortFingerprint(pending.requestFingerprint())
-                            + "  到期=" + java.time.Instant.ofEpochMilli(pending.expiresAtMillis()));
+                            + "  到期=" + java.time.Instant.ofEpochMilli(pending.expiresAtMillis())
+                            + "  剩余=" + (remaining / 1000L) + "s");
                     if (!pending.summary().isEmpty()) {
                         out.println("      参数：" + pending.summary());
                     }
-                    out.println("      签核：pw approve --pending " + pending.approvalId());
+                    out.println("      签核：pw approve --pending " + pending.approvalId()
+                            + "（授权有效期默认 300000 ms，不得超过剩余 " + remaining + " ms）");
                 }
                 List<ApprovalGrant> grants = store.list(now);
                 out.println("pw approve —— 未过期授权（" + grants.size() + "）：");
@@ -109,7 +122,7 @@ final class ApproveCommand implements PwCommand {
             }
         }
 
-        int ttl = options.intValue("ttl", DEFAULT_TTL_MILLIS, 1, DEFAULT_TTL_MILLIS);
+        int ttl = options.intValue("ttl", DEFAULT_TTL_MILLIS, 1, MAX_TTL_MILLIS);
         options.intValue("uses", 1, 1, 1);
         String signer = resolveSigner(options);
 
@@ -117,6 +130,12 @@ final class ApproveCommand implements PwCommand {
         try {
             grant = options.has("pending") ? approvePending(options, store, ttl, now, signer)
                     : approveManual(options, store, ttl, now, signer);
+        } catch (FileApprovalStore.TtlExceedsPendingWindowException e) {
+            err.println("授权有效期超出待签核事项的剩余窗口："
+                    + e.requestedTtlMillis() + " ms > 剩余 " + e.remainingMillis() + " ms");
+            err.println("请改用更小的 --ttl（例如 " + Math.max(1L, e.remainingMillis()) + "），"
+                    + "或让模型重新发起一次调用再签核新的待签核事项。");
+            return PwCli.EXIT_FAILED;
         } catch (IllegalStateException e) {
             err.println("授权冲突：" + e.getMessage());
             return PwCli.EXIT_FAILED;
@@ -163,6 +182,8 @@ final class ApproveCommand implements PwCommand {
         if (options.has("id") || options.has("tool") || options.has("fingerprint")) {
             throw new IllegalArgumentException("--pending 不能与 --id/--tool/--fingerprint 同时使用");
         }
+        //  缺省 TTL 不在这里静默收敛到剩余窗口：那样"批了 5 分钟"实际只活几秒，
+        //  审批人无从察觉。窗口不够时由存储层报错，CLI 给出可执行的改法。
         return store.approvePending(options.require("pending", "待签核 ID"), ttl, now, signer);
     }
 

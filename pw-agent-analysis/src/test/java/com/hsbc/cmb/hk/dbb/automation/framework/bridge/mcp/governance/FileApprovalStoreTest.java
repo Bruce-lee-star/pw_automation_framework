@@ -67,6 +67,66 @@ public class FileApprovalStoreTest {
         assertTrue("签核后 pending 必须移除", bridge.findPending("pending-1", NOW).isEmpty());
     }
 
+    /**
+     * 请求的授权有效期超过 pending 剩余窗口时必须报错，而不是悄悄截短。
+     *
+     * <p>静默截短会让审批人以为"批了 5 分钟"，实际只剩几秒：到期后模型重试失败，
+     * 而人已经批过了——事后看是授权问题，实际是有效期被悄悄改过。</p>
+     */
+    @Test
+    public void requestedTtlBeyondPendingWindowIsRejectedWithTheRemainingBudget() throws Exception {
+        Path file = file();
+        FileApprovalStore store = store(file);
+        ToolCallRequest request = request("perform_action", "ttl-overflow");
+        store.putPending(new ApprovalPending("pending-1", request.tool(),
+                request.fingerprint(), NOW + 10_000L));
+
+        try {
+            store.approvePending("pending-1", 60_000, NOW);
+            fail("请求的授权有效期超过 pending 剩余窗口时必须报错，不得静默截短");
+        } catch (FileApprovalStore.TtlExceedsPendingWindowException expected) {
+            assertEquals(60_000, expected.requestedTtlMillis());
+            assertEquals(10_000L, expected.remainingMillis());
+        }
+        assertTrue("报错后 pending 必须还在，人可以改小 --ttl 再签",
+                store.findPending("pending-1", NOW).isPresent());
+        assertTrue("报错不得留下任何可消费授权", store.list(NOW).isEmpty());
+    }
+
+    /** 签核后授权必须活满请求的 TTL：到期时刻就是「签核时刻 + 请求 TTL」。 */
+    @Test
+    public void signedGrantLivesForTheFullRequestedTtl() throws Exception {
+        Path file = file();
+        FileApprovalStore store = store(file);
+        ToolCallRequest request = request("perform_action", "full-ttl");
+        store.putPending(new ApprovalPending("pending-1", request.tool(),
+                request.fingerprint(), NOW + 600_000L));
+
+        ApprovalGrant grant = store.approvePending("pending-1", 300_000, NOW);
+
+        assertEquals("授权到期时刻必须是签核时刻 + 请求 TTL，而不是被 pending 到期时刻压短",
+                NOW + 300_000L, grant.expiresAtMillis());
+    }
+
+    /** 已过期的 pending 签核时必须报错，并给出「重新发起」的指引。 */
+    @Test
+    public void expiredPendingCannotBeSignedAndSaysHowToRecover() throws Exception {
+        Path file = file();
+        FileApprovalStore store = store(file);
+        ToolCallRequest request = request("perform_action", "expired-pending");
+        store.putPending(new ApprovalPending("pending-1", request.tool(),
+                request.fingerprint(), NOW - 1L));
+
+        try {
+            store.approvePending("pending-1", 60_000, NOW);
+            fail("已过期的 pending 不得签核");
+        } catch (IllegalStateException expected) {
+            assertTrue("失败提示要告诉人下一步做什么",
+                    expected.getMessage().contains("重新发起"));
+        }
+        assertTrue("过期 pending 不得留下可消费授权", store.list(NOW).isEmpty());
+    }
+
     @Test
     public void signerIsPersistedAndCoveredByTheSignature() throws Exception {
         Path file = file();

@@ -11,7 +11,8 @@ import java.util.StringJoiner;
 /**
  * 进入治理边界的一次工具调用请求。
  *
- * <p>本对象刻意只携带已脱敏 / 已摘要的信息：{@code argumentDigests} 是逐参数的摘要或脱敏值，
+ * <p>本对象刻意只携带已脱敏 / 已摘要的信息：{@code argumentDigests} 是逐参数的<b>原始字节摘要</b>
+ * （SHA-256，不含明文，也不做脱敏截断——截断会让不同请求算出同一个指纹），
  * 不保存原始凭据、源码或页面内容。{@link #fingerprint()} 给出稳定请求指纹，用于审批绑定与审计关联。</p>
  */
 public record ToolCallRequest(
