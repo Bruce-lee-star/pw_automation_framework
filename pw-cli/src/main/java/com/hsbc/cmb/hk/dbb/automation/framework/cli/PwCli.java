@@ -1,5 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.cli;
 
+import java.io.FileDescriptor;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -66,7 +68,14 @@ public final class PwCli {
     }
 
     public static void main(String[] args) {
-        System.exit(run(args, System.out, System.err));
+        //  输出固定 UTF-8：System.out 用平台默认编码，重定向到文件或管道时
+        //  中文会按 GBK 写、读取方按 UTF-8 解，结果就是乱码。CLI 的输出要被
+        //  脚本和 IDE 解析，编码必须由程序自己定死，不能指望环境。
+        PrintStream out = new PrintStream(new FileOutputStream(FileDescriptor.out), true,
+                StandardCharsets.UTF_8);
+        PrintStream err = new PrintStream(new FileOutputStream(FileDescriptor.err), true,
+                StandardCharsets.UTF_8);
+        System.exit(run(args, out, err));
     }
 
     /** 可测试入口：返回退出码而不杀进程（只有 {@link #main} 调用 {@link System#exit}）。 */

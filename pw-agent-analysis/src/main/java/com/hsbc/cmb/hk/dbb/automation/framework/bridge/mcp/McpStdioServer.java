@@ -38,6 +38,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -84,13 +85,62 @@ public final class McpStdioServer {
                 new FileOutputStream(FileDescriptor.err), true, StandardCharsets.UTF_8);
         System.setOut(diagnostics);
         System.setErr(diagnostics);
+        try {
+            serve(protocolOut, diagnostics);
+        } catch (RuntimeException | Error e) {
+            //  启动失败时 stderr 首行必须是"做什么"，不是一坨栈：客户端只看得见这一行
+            diagnostics.println("[mcp] startup failed: " + startupHint(e));
+            diagnostics.println("[mcp] cause: " + e);
+            throw e;
+        }
+    }
+
+    /**
+     * 启动失败的行动指引（测试可见）：把"哪里错了"翻译成"该做什么"。
+     *
+     * <p>栈只能告诉运维"哪里炸了"，操作者需要的是"改哪一行配置 / 补哪个文件"。</p>
+     */
+    static String startupHint(Throwable e) {
+        String message = e.getMessage() == null ? "" : e.getMessage();
+        if (message.contains(BROWSER_HOST_PROPERTY)) {
+            return "browser tool host cannot be loaded; set -D" + BROWSER_HOST_PROPERTY
+                    + "=<host class> and put that class on the classpath, or remove the property "
+                    + "to run without browser tools";
+        }
+        if (message.contains("approvalSigningKey")
+                || message.contains("approval file is configured")) {
+            return "governance configuration is inconsistent; set "
+                    + "pw.mcp.governance.approvalSigningKey when an approval file is configured, "
+                    + "or set pw.mcp.governance.browserWrite=DENY/ALLOW to keep approvals unused";
+        }
+        if (message.contains("principal")) {
+            return "governance principal is missing; run 'pw setup' to write "
+                    + "-Dpw.mcp.governance.principal=<your id> into the MCP launch command";
+        }
+        if (message.contains("audit")) {
+            return "audit sink cannot be opened; check the audit file path and its permissions";
+        }
+        return "the MCP bridge cannot start; see the cause below and fix the reported configuration";
+    }
+
+    private static void serve(PrintStream protocolOut, PrintStream diagnostics) throws IOException {
         BrowserToolAdapter browser = loadBrowserTools(diagnostics);
         McpGovernanceConfig governanceConfig = McpGovernanceConfig.fromEnvironment();
-        //  审批文件由服务端配置指定；ASK 档缺文件在配置解析阶段就失败，这里只服务 DENY/ALLOW。
-        ApprovalStore approvals = governanceConfig.approvalFile() == null
-                ? new InMemoryApprovalStore()
-                : new FileApprovalStore(governanceConfig.approvalFile(),
-                        governanceConfig.approvalSigningKey());
+        //  审批文件只有 ASK 档真的会被消费；DENY/ALLOW 下它只是留档（不需要签名密钥）。
+        //  这里按"有没有密钥"决定存储类型：没有密钥却硬建 FileApprovalStore 会让桥起不来。
+        ApprovalStore approvals;
+        if (governanceConfig.approvalFile() == null
+                || governanceConfig.approvalSigningKey() == null) {
+            if (governanceConfig.approvalFile() != null) {
+                diagnostics.println("[mcp] approval file is configured but browserWrite="
+                        + governanceConfig.browserWritePolicy()
+                        + ": approvals are not used, keeping the in-process store");
+            }
+            approvals = new InMemoryApprovalStore();
+        } else {
+            approvals = new FileApprovalStore(governanceConfig.approvalFile(),
+                    governanceConfig.approvalSigningKey());
+        }
         AuditSink auditSink = governanceConfig.auditFile() == null
                 ? new StderrAuditSink(diagnostics)
                 : new JsonlAuditSink(governanceConfig.auditFile());
@@ -183,6 +233,7 @@ public final class McpStdioServer {
         int handled = 0;
         String line;
         InFlight inFlight = new InFlight();
+        AtomicInteger resets = new AtomicInteger();
         try {
             while ((line = readBoundedLine(reader)) != null) {
                 String frameLine = stripBom(line);
@@ -212,7 +263,8 @@ public final class McpStdioServer {
                 String method = request.path("method").asText();
                 if ("pw/inflight/reset".equals(method)) {
                     //  显式逃生舱：worker 卡死时 inFlight 永远不会自行释放，读循环必须能复位。
-                    frame = resetInFlight(request, inFlight, workers, err);
+                    frame = resetInFlight(request, inFlight, workers, browserAdapter, governance, context,
+                            resets, err);
                 } else if ("tools/call".equals(method)) {
                     //  工具调用带 deadline：超时回错误帧并写审计；worker 上的实际调用
                     //  无法可靠中断（Playwright 不响应 interrupt），但读循环不再被它拖死。
@@ -243,36 +295,84 @@ public final class McpStdioServer {
     }
 
     /**
-     * 显式复位在途状态：放弃卡死的 worker 并换一个新的单线程执行器。
+     * 显式复位在途状态：放弃卡死的 worker、换一个新的单线程执行器，并把浏览器侧置毒。
      *
      * <p>没有这个入口时，worker 若永不返回，{@code inFlight} 会让之后每次调用都立即失败，
      * 只能重启桥。复位后旧线程仍是 daemon，它的迟到结果照常写审计（标 {@code lateCompletion}），
      * 但不再占用后续调用的执行位。</p>
+     *
+     * <p><b>置毒的原因</b>：被放弃的 worker 仍可能握着同一个 Playwright page，而新 worker 拿到的是
+     * 同一个 {@link BrowserToolAdapter}。两个线程同时驱动一个页面会让快照缓存与 ref 索引失效——
+     * 这正是"单线程串行"这个前提要防的事。因此复位后浏览器工具一律拒绝，直到服务重启；
+     * 文本类工具（prompt / check / analyze / verify）不受影响，仍可继续用。</p>
+     *
+     * <p>复位次数有上限：每次复位都会遗弃一个仍握着浏览器会话的 daemon 线程，
+     * 反复复位等于一边泄漏会话一边让状态更乱。</p>
      */
     private static JsonNode resetInFlight(JsonNode request, InFlight inFlight,
-                                          AtomicReference<ExecutorService> workers, PrintStream err) {
+                                          AtomicReference<ExecutorService> workers,
+                                          BrowserToolAdapter browserAdapter,
+                                          AgentGovernanceHarness governance, GovernanceContext context,
+                                          AtomicInteger resets, PrintStream err) {
+        int count = resets.incrementAndGet();
+        boolean allowed = count <= MAX_INFLIGHT_RESETS;
+        String abandonedTool = null;
+        if (allowed) {
+            abandonedTool = inFlight.reset();
+            workers.getAndSet(newToolWorker()).shutdown();
+            browserAdapter.poison("browser tools are disabled after an in-flight reset;"
+                    + " the previous worker may still drive this page — restart the bridge");
+            if (abandonedTool != null) {
+                auditAbandoned(governance, context, abandonedTool, err);
+                err.println("[mcp] in-flight tool call (" + abandonedTool + ") reset on request;"
+                        + " the previous worker was abandoned (its late result will still be audited)");
+            }
+        } else {
+            err.println("[mcp] in-flight reset refused: the limit of " + MAX_INFLIGHT_RESETS
+                    + " resets per process is reached");
+        }
         if (!request.hasNonNull("id")) {
             //  notification 不回复；复位仍然生效
-            inFlight.reset();
-            workers.getAndSet(newToolWorker()).shutdown();
             return null;
-        }
-        boolean wasBusy = inFlight.reset();
-        ExecutorService previous = workers.getAndSet(newToolWorker());
-        previous.shutdown();
-        if (wasBusy) {
-            err.println("[mcp] in-flight tool call reset on request; the previous worker was abandoned"
-                    + " (its late result will still be audited)");
         }
         ObjectNode frame = MAPPER.createObjectNode();
         frame.put("jsonrpc", "2.0");
         frame.set("id", request.get("id"));
         ObjectNode result = frame.putObject("result");
-        result.put("reset", wasBusy);
-        result.put("inFlight", false);
-        result.put("note", "previous worker abandoned; late results are still audited");
+        result.put("reset", abandonedTool != null);
+        result.put("inFlight", inFlight.busy());
+        result.put("browserPoisoned", browserAdapter.isPoisoned());
+        result.put("resets", count);
+        result.put("resetLimit", MAX_INFLIGHT_RESETS);
+        result.put("note", allowed
+                ? "previous worker abandoned and browser tools disabled;"
+                + " reopen the page after restarting the bridge; late results are still audited"
+                : "reset limit reached; restart the bridge instead");
         return frame;
     }
+
+    /** 复位审计：被遗弃的调用必须留痕，否则审计里只剩"超时"而看不到"被放弃"。 */
+    private static void auditAbandoned(AgentGovernanceHarness governance, GovernanceContext context,
+                                        String tool, PrintStream err) {
+        try {
+            governance.audit(new ToolCallAuditEvent(
+                    UUID.randomUUID().toString(), System.currentTimeMillis(),
+                    context.sessionId(), context.principal(), tool,
+                    "mcp-server", ToolRiskCatalog.riskOf(tool),
+                    GovernanceAction.TIMEOUT,
+                    "in-flight call abandoned by pw/inflight/reset; result unknown",
+                    "", false, "abandoned by in-flight reset", 0, 0, 0L, "", "",
+                    Map.of("abandoned", "true", "resultUnknown", "true")));
+        } catch (RuntimeException e) {
+            System.err.println("[mcp] audit write failed for abandoned call: " + e);
+            if (err != null) {
+                err.println("[mcp] audit write failed for abandoned call: " + e);
+            }
+        }
+    }
+
+    /** 复位次数上限：超过就不再复位，要求重启服务。 */
+    private static final int MAX_INFLIGHT_RESETS = 3;
 
     /** 有界读取的超限哨兵（不会与合法 JSON 帧混淆）。 */
     private static final String OVERSIZED_FRAME = "\u0000OVERSIZED_FRAME";
@@ -327,18 +427,22 @@ public final class McpStdioServer {
     /**
      * 工具调用：在 worker 上执行并限时等待。
      *
-     * <p>超时后回错误帧并写一条「结果未知」审计，但不打断 worker——强行 Thread.interrupt
-     * 对阻塞的 Playwright 调用无效，且可能把客户端连接留在半开状态。worker 最终完成时
+     * <p>超时回 <b>tool result</b>（{@code timedOut} / {@code resultUnknown}）并写一条「结果未知」审计，
+     * 但不打断 worker——强行 Thread.interrupt 对阻塞的 Playwright 调用无效，
+     * 且可能把客户端连接留在半开状态。worker 最终完成时
      * 仍写它的真实结果，并标记 {@code lateCompletion=true}，避免审计与副作用互相矛盾。
      * 超时期间用 {@code inFlight} 立即拒绝后续工具调用，不让它们排队等满额超时；
      * 卡死的 worker 可用 {@code pw/inflight/reset} 显式放弃并换新执行器。</p>
+     *
+     * <p>超时不回 JSON-RPC 错误：请求本身合法，只是没在 deadline 内回来。做成 tool result，
+     * 模型才能读到"超时了、结果未知、调用可能还在跑"，进而先核对页面状态而不是盲目重试。</p>
      */
     private static JsonNode callWithDeadline(JsonNode request, SkeletonToolAdapter adapter,
                                              BrowserToolAdapter browserAdapter,
                                              AgentGovernanceHarness governance, GovernanceContext context,
                                              ExecutorService workers, long timeoutMillis,
                                              InFlight inFlight, PrintStream err) {
-        long generation = inFlight.enter();
+        long generation = inFlight.enter(request.path("params").path("name").asText(""));
         if (generation < 0L) {
             return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
                     "previous tool call still running; send {\"method\":\"pw/inflight/reset\"} "
@@ -375,8 +479,9 @@ public final class McpStdioServer {
             //  否则仍在跑的 worker 会让后续调用排队。inFlight 只由 worker 的 finally 释放。
             future.cancel(false);
             auditTimeout(governance, context, request, timeoutMillis);
-            return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
-                    "tool execution exceeded " + timeoutMillis + " ms deadline; result unknown");
+            //  超时不是协议错误：回 tool result 而不是 -32603，模型才能读到 timedOut / resultUnknown
+            return McpProtocol.timeoutToolResult(request.get("id"),
+                    request.path("params").path("name").asText(""), timeoutMillis);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
@@ -435,12 +540,14 @@ public final class McpStdioServer {
     private static final class InFlight {
         private final AtomicBoolean busy = new AtomicBoolean();
         private final AtomicLong generation = new AtomicLong();
+        private final AtomicReference<String> tool = new AtomicReference<>("");
 
         /** 进入调用并返回本次代际；已有调用在跑时返回 -1。 */
-        long enter() {
+        long enter(String toolName) {
             if (!busy.compareAndSet(false, true)) {
                 return -1L;
             }
+            tool.set(toolName == null ? "" : toolName);
             return generation.get();
         }
 
@@ -448,15 +555,21 @@ public final class McpStdioServer {
         void leave(long enteredGeneration) {
             if (generation.get() == enteredGeneration) {
                 busy.set(false);
+                tool.set("");
             }
         }
 
-        /** 复位：返回复位前是否有调用在跑；递增代际使旧 worker 的 leave 失效。 */
-        boolean reset() {
-            boolean wasBusy = busy.get();
+        /** 复位：返回被放弃的在途工具名（没有在途调用时为空），并递增代际使旧 worker 的 leave 失效。 */
+        String reset() {
+            String abandoned = tool.getAndSet("");
+            boolean wasBusy = busy.getAndSet(false);
             generation.incrementAndGet();
-            busy.set(false);
-            return wasBusy;
+            return wasBusy ? abandoned : null;
+        }
+
+        /** 当前是否仍有调用在途。 */
+        boolean busy() {
+            return busy.get();
         }
     }
 

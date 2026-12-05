@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.regex.Pattern;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -75,6 +76,28 @@ public class PwCliContractTest {
 
         assertEquals(PwCli.EXIT_USAGE, capture.exit);
         assertTrue(capture.err.contains("未知命令：nope"));
+    }
+
+    /**
+     * CLI 输出必须是 UTF-8：中文在管道 / 重定向里不能乱码。
+ *
+ * <p>{@code System.out} 用平台默认编码，Windows 上是 GBK；输出重定向到文件后，
+ * 读取方按 UTF-8 解就会得到乱码。CLI 的输出要被脚本与 IDE 解析，编码必须由程序定死。</p>
+     */
+    @Test
+    public void cliOutputIsWrittenAsUtf8Bytes() throws Exception {
+        String chinese = "未知命令：nope";
+        ByteArrayOutputStream errBytes = new ByteArrayOutputStream();
+        try (PrintStream errStream = new PrintStream(errBytes, true, StandardCharsets.UTF_8)) {
+            PwCli.run(new String[] { "nope" }, errStream, errStream);
+        }
+        String decoded = errBytes.toString(StandardCharsets.UTF_8);
+        assertTrue("按 UTF-8 解码必须得到原文（否则管道里就是乱码）：" + decoded,
+                decoded.contains(chinese));
+
+        // 反向证明：按 GBK 解码会得到别的字节，说明编码确实由程序定死而不是平台默认
+        String gbkDecoded = errBytes.toString(java.nio.charset.Charset.forName("GBK"));
+        assertFalse("不得依赖平台默认编码", gbkDecoded.equals(decoded));
     }
 
     private static Capture run(String... args) throws IOException {

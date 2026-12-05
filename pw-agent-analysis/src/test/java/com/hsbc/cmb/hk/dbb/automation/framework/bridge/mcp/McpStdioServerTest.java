@@ -2,12 +2,21 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChannel;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.CommandResult;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Snapshot;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepVerificationResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceDecision;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
 import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
@@ -237,9 +246,21 @@ public class McpStdioServerTest {
         assertTrue("治理器必须真的进入阻塞", entered.await(2, TimeUnit.SECONDS));
         assertEquals("卡住的工具 + ping + 熔断回帧", 3, handled);
         assertEquals(3, frames.size());
-        assertEquals(McpProtocol.INTERNAL_ERROR, frames.get(0).at("/error/code").asInt());
-        assertTrue("超时审计必须声明结果未知",
-                frames.get(0).at("/error/message").asText().contains("result unknown"));
+        //  超时是 tool result 而不是 JSON-RPC 错误：模型侧要能解析 timedOut / resultUnknown
+        JsonNode timedOutFrame = frames.get(0);
+        assertFalse("超时不回 JSON-RPC 错误帧", timedOutFrame.has("error"));
+        assertTrue(timedOutFrame.at("/result").isObject());
+        assertTrue("超时结果必须标记 isError", timedOutFrame.at("/result/isError").asBoolean());
+        JsonNode timedOutContent = MAPPER.readTree(
+                timedOutFrame.at("/result/content/0/text").asText());
+        assertTrue("模型侧必须能读到 timedOut", timedOutContent.path("timedOut").asBoolean());
+        assertTrue("模型侧必须能读到 resultUnknown", timedOutContent.path("resultUnknown").asBoolean());
+        assertEquals(200L, timedOutContent.path("timeoutMillis").asLong());
+        assertTrue("超时结果必须说明结果未知",
+                timedOutContent.path("message").asText().contains("result is unknown"));
+        assertTrue("结构化内容同样要带这两个标记",
+                timedOutFrame.at("/result/structuredContent/timedOut").asBoolean());
+        assertTrue(timedOutFrame.at("/result/structuredContent/resultUnknown").asBoolean());
         assertTrue("ping 不能被卡住的工具拖死", frames.get(1).at("/result").isObject());
         assertTrue("在途调用未结束时第二次调用必须立即失败",
                 frames.get(2).at("/error/message").asText().contains("still running"));
@@ -254,6 +275,128 @@ public class McpStdioServerTest {
         assertTrue("worker 迟到完成仍要写真实审计", lateAudited.await(2, TimeUnit.SECONDS));
         assertEquals(2, audits.size());
         assertEquals("true", audits.get(1).metadata().get("lateCompletion"));
+    }
+
+    /**
+     * 复位把卡死的 worker 遗弃后，浏览器侧必须置毒：旧 worker 还可能握着同一个 page，
+     * 让新 worker 也去驱动它就打破了"单线程串行"的前提。
+     */
+    @Test
+    public void resetPoisonsBrowserToolsSoTwoWorkersNeverDriveTheSamePage() throws Exception {
+        BlockingBrowserHost host = new BlockingBrowserHost();
+        BrowserToolAdapter browser = new BrowserToolAdapter(host);
+        GovernanceTestSupport.ListAuditSink audits = GovernanceTestSupport.auditSink();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        String input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"open_page\",\"arguments\":{\"url\":\"file:///fixture.html\"}}}\n"
+                + "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"pw/inflight/reset\"}\n"
+                + "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"open_page\",\"arguments\":{\"url\":\"file:///fixture.html\"}}}\n";
+        McpStdioServer.run(
+                new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)),
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new SkeletonToolAdapter(), browser,
+                GovernanceTestSupport.allowAll(audits), GovernanceTestSupport.context(), 150L);
+
+        List<JsonNode> frames = new ArrayList<>();
+        for (String line : out.toString(StandardCharsets.UTF_8).split("\n")) {
+            if (!line.isBlank()) {
+                frames.add(MAPPER.readTree(line));
+            }
+        }
+        assertEquals(3, frames.size());
+        assertTrue("卡死的浏览器调用必须超时（tool result 而非错误帧）",
+                frames.get(0).at("/result/structuredContent/timedOut").asBoolean());
+        assertTrue("超时必须声明结果未知",
+                frames.get(0).at("/result/structuredContent/resultUnknown").asBoolean());
+        assertTrue("复位要报告放弃了在途调用", frames.get(1).at("/result/reset").asBoolean());
+        assertTrue("复位后浏览器侧必须置毒", frames.get(1).at("/result/browserPoisoned").asBoolean());
+        assertTrue("置毒后浏览器工具一律拒绝",
+                frames.get(2).at("/result/content/0/text").asText().contains("in-flight reset"));
+        assertEquals("置毒后不得再驱动页面", 1, host.snapshots.get());
+        assertTrue("遗弃的在途调用必须留痕",
+                audits.events().stream().anyMatch(event -> "true".equals(event.metadata().get("abandoned"))));
+        host.release.countDown();
+    }
+
+    /** 复位次数上限：超过就不再复位，避免不断遗弃仍握有浏览器会话的 daemon 线程。 */
+    @Test
+    public void resetIsCappedPerProcess() throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        StringBuilder input = new StringBuilder();
+        for (int i = 1; i <= 5; i++) {
+            input.append("{\"jsonrpc\":\"2.0\",\"id\":").append(i)
+                    .append(",\"method\":\"pw/inflight/reset\"}\n");
+        }
+        McpStdioServer.run(
+                new ByteArrayInputStream(input.toString().getBytes(StandardCharsets.UTF_8)),
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new SkeletonToolAdapter(), BrowserToolAdapter.unavailable(),
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
+                GovernanceTestSupport.context(), 150L);
+
+        List<JsonNode> frames = new ArrayList<>();
+        for (String line : out.toString(StandardCharsets.UTF_8).split("\n")) {
+            if (!line.isBlank()) {
+                frames.add(MAPPER.readTree(line));
+            }
+        }
+        assertEquals(5, frames.size());
+        assertEquals(3, frames.get(2).at("/result/resets").asInt());
+        assertTrue("超过上限后必须明确说复位被拒",
+                frames.get(3).at("/result/note").asText().contains("reset limit reached"));
+    }
+
+    /** 快照会一直阻塞的浏览器宿主：模拟真实页面调用永不返回。 */
+    private static final class BlockingBrowserHost implements BrowserToolHost {
+        private final AtomicInteger snapshots = new AtomicInteger();
+        private final CountDownLatch release = new CountDownLatch(1);
+
+        @Override
+        public BrowserCommandChannel open(String url) {
+            return new BrowserCommandChannel() {
+                @Override
+                public Snapshot snapshot() {
+                    snapshots.incrementAndGet();
+                    try {
+                        release.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return new Snapshot("page", List.of());
+                }
+
+                @Override
+                public List<String> ariaTextLines() {
+                    return List.of();
+                }
+
+                @Override
+                public CommandResult execute(Command command) {
+                    return CommandResult.ok(new Snapshot("page", List.of()));
+                }
+            };
+        }
+
+        @Override
+        public void close(BrowserCommandChannel channel) {
+        }
+
+        @Override
+        public PageObservationProvider observationProvider() {
+            return url -> new PageObservation(url, url, List.of(), "test");
+        }
+
+        @Override
+        public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
+            throw new UnsupportedOperationException("not used by this test");
+        }
+
+        @Override
+        public void closeAll() {
+        }
     }
 
     /**
@@ -306,8 +449,10 @@ public class McpStdioServerTest {
         assertTrue("治理器必须真的进入阻塞", entered.await(2, TimeUnit.SECONDS));
         assertEquals(4, handled);
         assertEquals(4, frames.size());
-        assertTrue("第一次调用超时", frames.get(0).at("/error/message").asText()
-                .contains("result unknown"));
+        assertTrue("第一次调用超时（tool result 而非错误帧）",
+                frames.get(0).at("/result/structuredContent/timedOut").asBoolean());
+        assertTrue("超时必须声明结果未知",
+                frames.get(0).at("/result/structuredContent/resultUnknown").asBoolean());
         assertTrue("未复位时后续调用立即熔断",
                 frames.get(1).at("/error/message").asText().contains("still running"));
         assertTrue("复位要报告是否真的放弃了一个在途调用",
@@ -345,6 +490,33 @@ public class McpStdioServerTest {
             assertEquals("2.0", frame.at("/jsonrpc").asText());
         }
         assertEquals(handled, lines);
+    }
+
+    /**
+     * 启动失败的首行必须是"该做什么"，不是一坨栈。
+     *
+     * <p>IDE 只看得见 stderr 的前几行；首行如果还是异常类名和栈帧，操作者拿不到任何行动。</p>
+     */
+    @Test
+    public void startupFailureHintTellsTheOperatorWhatToDo() {
+        String hostHint = McpStdioServer.startupHint(new IllegalStateException(
+                "failed to load browser tool host com.example.Host; check -D"
+                        + McpStdioServer.BROWSER_HOST_PROPERTY + " and the classpath"));
+        assertTrue("首行必须点名要改的配置项", hostHint.contains(McpStdioServer.BROWSER_HOST_PROPERTY));
+        assertTrue("首行必须说明怎么做", hostHint.contains("set -D"));
+
+        String keyHint = McpStdioServer.startupHint(new IllegalArgumentException(
+                "approvalSigningKey is required when approvalFile is configured"));
+        assertTrue("密钥缺失必须给出替代方案", keyHint.contains("approvalSigningKey"));
+        assertTrue("密钥缺失必须给出替代方案", keyHint.contains("DENY/ALLOW"));
+
+        String principalHint = McpStdioServer.startupHint(new IllegalArgumentException(
+                "pw.mcp.governance.principal is required"));
+        assertTrue("缺 principal 必须指向 pw setup", principalHint.contains("pw setup"));
+
+        String generic = McpStdioServer.startupHint(new IllegalStateException("something else"));
+        assertFalse("兜底提示也不能是空话", generic.isBlank());
+        assertTrue(generic.contains("cannot start"));
     }
 
     // ------------------------------------------------------------------

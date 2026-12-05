@@ -340,8 +340,11 @@ public final class McpProtocol {
             }
         }
         Map<String, String> digests = new LinkedHashMap<>();
+        //  指纹必须绑定"原始字节"：脱敏会把 token=… 整段替换成 <redacted>、还会截断到 1000 字符，
+        //  于是只有 token 不同（或差异在 1000 字符之后）的两次请求会算出同一个指纹，
+        //  一次批准就覆盖了另一条请求。脱敏只用于展示（审计、pending 摘要），不参与绑定。
         arguments.fieldNames().forEachRemaining(field ->
-                digests.put(field, sha256(AuditRedactor.text(nodeText(arguments.get(field))))));
+                digests.put(field, sha256(nodeText(arguments.get(field)))));
         return new ToolCallRequest(tool, ToolRiskCatalog.sourceOf(tool), ToolRiskCatalog.riskOf(tool),
                 context.sessionId(), context.principal(), attributes, digests);
     }
@@ -455,6 +458,36 @@ public final class McpProtocol {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is required by the governance boundary", e);
         }
+    }
+
+    /**
+     * 超时结果：<b>tool result</b>而不是 JSON-RPC 错误帧。
+     *
+     * <p>超时不是协议错误：请求本身合法，只是执行没在 deadline 内回来。做成 tool result，
+     * 模型侧就能读到结构化的 {@code timedOut} / {@code resultUnknown}，据此决定
+     * "重试"还是"先查页面状态"——回 -32603 的话模型只会看到一个没有细节的通用错误。</p>
+     *
+     * <p>{@code resultUnknown=true} 表示副作用是否已经发生<b>无法确定</b>：
+     * 调用可能仍在跑，也可能已落地。模型必须先核对页面状态，不能盲目重试。</p>
+     *
+     * @param timeoutMillis 触发超时的 deadline
+     * @param tool 被调用的工具名（写进结果，便于模型定位）
+     */
+    public static JsonNode timeoutToolResult(JsonNode id, String tool, long timeoutMillis) {
+        ObjectNode structured = MAPPER.createObjectNode();
+        structured.put("timedOut", true);
+        structured.put("resultUnknown", true);
+        structured.put("timeoutMillis", timeoutMillis);
+        structured.put("tool", tool == null ? "" : tool);
+        structured.put("message", "tool execution exceeded " + timeoutMillis
+                + " ms deadline; the result is unknown and the call may still be running");
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.set("timedOut", structured.get("timedOut"));
+        payload.set("resultUnknown", structured.get("resultUnknown"));
+        payload.put("timeoutMillis", timeoutMillis);
+        payload.put("tool", tool == null ? "" : tool);
+        payload.put("message", structured.path("message").asText());
+        return simpleToolResult(id, payload.toString(), true, structured);
     }
 
     private static JsonNode simpleToolResult(JsonNode id, String text, boolean isError) {
