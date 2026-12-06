@@ -1,0 +1,211 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.intent.cli.SkeletonCli;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * {@code nls} 工具：把业务仓的页面文案表变成模型可查的映射，而不是让它去猜。
+ *
+ * <p><b>解决的问题</b>：生成脚本时要写"断言这一屏出现『下一頁』"，但模型手上只有渲染后的文本。
+ * 它需要知道这段文本对应哪个 key（断言才走 NLS、换语言不返工），以及这个 key 属于哪个文件
+ * （生成代码要 import 对的那份）。三个 op 正好覆盖这三种问法：</p>
+ * <ul>
+ *   <li>{@code lookup}——已知 key，要文案（含各语言原值，便于核对占位符与 HTML）；</li>
+ *   <li>{@code search}——已知页面上的字，要 key（精确命中排前面，模糊的在后）；</li>
+ *   <li>{@code list}——要看清这份目录由哪些文件组成、多少 key、有没有冲突与被跳过的表。</li>
+ * </ul>
+ *
+ * <p><b>为什么是只读文本工具</b>：不碰浏览器、不读写业务文件（只读已加载的表），也不改任何状态；
+ * 风险分级同 {@code prompt}/{@code check}，客户端可自动放行。返回体按 {@code limit} 截断，
+ * 避免把整张 300 键的表倒进上下文。</p>
+ */
+public final class NlsToolAdapter {
+
+    public static final String OP_LOOKUP = "lookup";
+    public static final String OP_SEARCH = "search";
+    public static final String OP_LIST = "list";
+
+    /** 单次返回条数上限：给模型的默认值。 */
+    public static final int DEFAULT_LIMIT = 20;
+    /** 单次返回条数硬上限：再大就失去"查询"的意义，直接把整表塞进上下文。 */
+    public static final int MAX_LIMIT = 100;
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /** {@code nls} 的入口；参数缺失/非法一律抛 {@link IllegalArgumentException}（映射成 -32602）。 */
+    public SkeletonToolAdapter.Outcome query(String op, String key, String text, String prefix,
+                                             Integer limit) {
+        String operation = op == null ? "" : op.trim().toLowerCase(java.util.Locale.ROOT);
+        int size = limit == null ? DEFAULT_LIMIT : Math.max(1, Math.min(MAX_LIMIT, limit));
+        PageNls.Bundle bundle = PageNls.current();
+        if (!bundle.available()) {
+            //  不是错误：桥没配业务文案而已。给模型一条能解释给用户的话，比回 -32603 有用。
+            ObjectNode payload = MAPPER.createObjectNode();
+            payload.put("available", false);
+            payload.put("op", operation.isEmpty() ? OP_LIST : operation);
+            payload.put("hint", PageNls.hint());
+            if (bundle.problem() != null) {
+                payload.put("problem", bundle.problem());
+            }
+            return new SkeletonToolAdapter.Outcome(SkeletonCli.EXIT_OK, payload.toString(), "");
+        }
+        return switch (operation) {
+            case OP_LOOKUP -> lookup(bundle, key);
+            case OP_SEARCH -> search(bundle, text, size);
+            case OP_LIST, "" -> list(bundle, prefix, size);
+            default -> throw new IllegalArgumentException("op must be one of lookup, search, list; got '"
+                    + op + "'");
+        };
+    }
+
+    private SkeletonToolAdapter.Outcome lookup(PageNls.Bundle bundle, String key) {
+        if (key == null || key.isBlank()) {
+            throw new IllegalArgumentException("key is required when op=lookup");
+        }
+        PageNls.Entry entry = bundle.byKey(key.trim());
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("available", true);
+        payload.put("op", OP_LOOKUP);
+        payload.put("language", bundle.language());
+        if (entry == null) {
+            payload.put("found", false);
+            List<String> near = new ArrayList<>();
+            String lower = key.trim().toLowerCase(java.util.Locale.ROOT);
+            for (PageNls.Entry candidate : bundle.entries()) {
+                if (candidate.key().toLowerCase(java.util.Locale.ROOT).contains(lower)) {
+                    near.add(candidate.key());
+                }
+                if (near.size() >= 10) {
+                    break;
+                }
+            }
+            ArrayNode suggestions = MAPPER.createArrayNode();
+            near.forEach(suggestions::add);
+            payload.set("similarKeys", suggestions);
+            return new SkeletonToolAdapter.Outcome(SkeletonCli.EXIT_OK, payload.toString(), "");
+        }
+        payload.put("found", true);
+        payload.put("key", entry.key());
+        payload.put("file", fileName(entry.file()));
+        payload.put("path", entry.file());
+        payload.put("text", entry.visible(bundle.language()));
+        payload.set("values", toNode(entry.visible()));
+        //  原值与可见值不同才回：{@code <strong>} / {@code &nbsp;} 只影响回显，不影响断言
+        if (!entry.raw().equals(entry.visible())) {
+            payload.set("raw", toNode(entry.raw()));
+        }
+        payload.put("assertWith", "NLSUtils.containsText / matchesText (normalizes full-width and CJK punctuation)");
+        return new SkeletonToolAdapter.Outcome(SkeletonCli.EXIT_OK, payload.toString(), "");
+    }
+
+    private SkeletonToolAdapter.Outcome search(PageNls.Bundle bundle, String text, int limit) {
+        if (text == null || text.isBlank()) {
+            throw new IllegalArgumentException("text is required when op=search");
+        }
+        List<PageNls.Entry> matches = PageNls.search(text, limit);
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("available", true);
+        payload.put("op", OP_SEARCH);
+        payload.put("language", bundle.language());
+        payload.put("query", text.trim());
+        payload.put("returned", matches.size());
+        ArrayNode nodes = MAPPER.createArrayNode();
+        for (PageNls.Entry entry : matches) {
+            ObjectNode node = MAPPER.createObjectNode();
+            node.put("key", entry.key());
+            node.put("text", entry.visible(bundle.language()));
+            node.put("file", fileName(entry.file()));
+            node.put("exact", entry.visible().containsValue(PageNls.visible(text)));
+            nodes.add(node);
+        }
+        payload.set("matches", nodes);
+        if (matches.isEmpty()) {
+            payload.put("hint", "no key matches that text; check -D" + PageNls.FILTER_PROPERTY
+                    + " or that the feature's NLS file is in requirements/nls");
+        } else if (matches.size() == 1) {
+            payload.put("uniqueKey", matches.get(0).key());
+        }
+        return new SkeletonToolAdapter.Outcome(SkeletonCli.EXIT_OK, payload.toString(), "");
+    }
+
+    private SkeletonToolAdapter.Outcome list(PageNls.Bundle bundle, String prefix, int limit) {
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("available", true);
+        payload.put("op", OP_LIST);
+        payload.put("language", bundle.language());
+        payload.put("keys", bundle.entries().size());
+        ArrayNode languages = MAPPER.createArrayNode();
+        bundle.languages().forEach(languages::add);
+        payload.set("languages", languages);
+
+        Map<String, Integer> perFile = new LinkedHashMap<>();
+        for (PageNls.Entry entry : bundle.entries()) {
+            perFile.merge(fileName(entry.file()), 1, Integer::sum);
+        }
+        ArrayNode files = MAPPER.createArrayNode();
+        perFile.forEach((file, count) -> {
+            ObjectNode node = MAPPER.createObjectNode();
+            node.put("file", file);
+            node.put("keys", count);
+            files.add(node);
+        });
+        payload.set("files", files);
+
+        String wanted = prefix == null ? "" : prefix.trim();
+        ArrayNode keys = MAPPER.createArrayNode();
+        int matched = 0;
+        for (PageNls.Entry entry : bundle.entries()) {
+            if (!wanted.isEmpty() && !entry.key().startsWith(wanted)) {
+                continue;
+            }
+            matched++;
+            if (keys.size() < limit) {
+                keys.add(entry.key());
+            }
+        }
+        payload.put("matched", matched);
+        payload.put("returned", keys.size());
+        payload.set("sample", keys);
+        if (matched > keys.size()) {
+            payload.put("truncatedForMcp", true);
+        }
+        //  加载期的诊断必须能被模型看到：跳过的表（如 NLS_idv_logon.json 的 log）
+        //  与同键不同值的冲突，都是"查不到 key"的真实原因。
+        if (!bundle.skipped().isEmpty()) {
+            ArrayNode skipped = MAPPER.createArrayNode();
+            bundle.skipped().forEach(skipped::add);
+            payload.set("skippedTables", skipped);
+        }
+        if (!bundle.conflicts().isEmpty()) {
+            ArrayNode conflicts = MAPPER.createArrayNode();
+            bundle.conflicts().forEach(conflicts::add);
+            payload.set("conflicts", conflicts);
+        }
+        if (bundle.problem() != null) {
+            payload.put("problem", bundle.problem());
+        }
+        return new SkeletonToolAdapter.Outcome(SkeletonCli.EXIT_OK, payload.toString(), "");
+    }
+
+    private static ObjectNode toNode(Map<String, String> values) {
+        ObjectNode node = MAPPER.createObjectNode();
+        values.forEach(node::put);
+        return node;
+    }
+
+    private static String fileName(String path) {
+        try {
+            return Path.of(path).getFileName().toString();
+        } catch (RuntimeException e) {
+            return path;
+        }
+    }
+}

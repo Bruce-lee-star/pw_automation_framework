@@ -56,6 +56,9 @@ public class McpGovernanceConfigMatrixTest {
         } else {
             System.setProperty("pw.home", previousHome);
         }
+        //  这两个是每个用例自己 set 的；留在进程里会影响"没配置时"的用例。
+        System.clearProperty(PRINCIPAL);
+        System.clearProperty(POLICY);
     }
 
     @Test
@@ -228,6 +231,23 @@ public class McpGovernanceConfigMatrixTest {
         } catch (IllegalArgumentException expected) {
             return false;
         }
+    }
+
+    /**
+     * 没配 principal 时落 OS 登录名：与 {@code pw setup} 写进桥脚本的默认值同源，
+     * 不让桥因为"没填这一项"就起不来；审计里的主体也因此与 IDE 桥脚本对得上。
+     */
+    @Test
+    public void principalFallsBackToTheOsUserWhenNothingIsConfigured() {
+        Assume.assumeTrue(System.getenv("PW_MCP_GOVERNANCE_PRINCIPAL") == null);
+        String user = System.getProperty("user.name");
+        Assume.assumeTrue(user != null && !user.isBlank());
+        apply("DENY", null, null);
+        System.clearProperty(PRINCIPAL);
+
+        McpGovernanceConfig config = McpGovernanceConfig.fromEnvironment();
+
+        assertEquals(user.trim(), config.principal());
     }
 
     private void apply(String policy, Path file, String signingKey) {

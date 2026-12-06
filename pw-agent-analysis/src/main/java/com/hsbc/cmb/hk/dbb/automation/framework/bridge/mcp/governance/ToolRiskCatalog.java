@@ -16,7 +16,7 @@ public final class ToolRiskCatalog {
         return switch (tool) {
             case McpToolCatalog.PROMPT, McpToolCatalog.ANALYZE_REQUIREMENT,
                  McpToolCatalog.PLAN_REQUIREMENT, McpToolCatalog.VERIFY_PLAN,
-                 McpToolCatalog.CLOSE_PAGE -> ToolRisk.LOW;
+                 McpToolCatalog.CLOSE_PAGE, McpToolCatalog.NLS -> ToolRisk.LOW;
             case McpToolCatalog.CHECK, McpToolCatalog.OPEN_PAGE, McpToolCatalog.SNAPSHOT,
                  McpToolCatalog.LOCATE_ELEMENT -> ToolRisk.MEDIUM;
             // 列举本身只读，但会把页面自述的不可信元数据带进模型上下文

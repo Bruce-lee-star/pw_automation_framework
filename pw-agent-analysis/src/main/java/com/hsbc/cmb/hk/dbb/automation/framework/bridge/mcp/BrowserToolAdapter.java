@@ -61,7 +61,15 @@ public final class BrowserToolAdapter {
     private static final int MAX_TARGET_CHARS = McpBoundaries.MAX_TARGET_CHARS;
     private static final int MAX_INPUT_CHARS = McpBoundaries.MAX_INPUT_CHARS;
     private static final int MAX_TEXT_CHARS = McpBoundaries.MAX_TEXT_CHARS;
-    private static final int MAX_SNAPSHOT_ELEMENTS = McpBoundaries.MAX_SNAPSHOT_ELEMENTS;
+    /** 不传 maxElements 时的窗口大小；与校验上限分开，改默认值不会放宽契约。 */
+    private static final int DEFAULT_SNAPSHOT_ELEMENTS = McpBoundaries.DEFAULT_SNAPSHOT_PAGE_ELEMENTS;
+    /** 客户端显式请求时允许的最大窗口；超过按非法参数拒绝，而不是静默截断。 */
+    private static final int MAX_SNAPSHOT_ELEMENTS = McpBoundaries.MAX_SNAPSHOT_PAGE_ELEMENTS;
+    /** ref 形态的版本位：默认仍是 role/name 的 canonical 串，短索引需显式 opt-in。 */
+    private static final String REF_SCHEMA_ROLE_NAME = "role-name";
+    private static final String REF_SCHEMA_INDEX = "index-v1";
+    private static final java.util.regex.Pattern INDEX_REF =
+            java.util.regex.Pattern.compile("e\\d{1,9}");
     /** 单份快照的总元素硬上限：超过只保留前 N 个节点并声明不完整。 */
     private static final int MAX_SNAPSHOT_TOTAL_ELEMENTS = McpBoundaries.MAX_SNAPSHOT_TOTAL_ELEMENTS;
     /** snapshot 里最多报告多少组重复 role+name（{@code duplicated} 计数仍是全量）。 */
@@ -147,6 +155,12 @@ public final class BrowserToolAdapter {
     /** 是否已置毒（诊断用）。 */
     public boolean isPoisoned() {
         return poisonedReason != null;
+    }
+
+    /** 置毒原因；未置毒时为空串。供协议层把“为什么不能用、怎么恢复”原样回给客户端。 */
+    public String poisonReason() {
+        String reason = poisonedReason;
+        return reason == null ? "" : reason;
     }
 
     public BrowserToolAdapter(BrowserToolHost host) {
@@ -279,15 +293,18 @@ public final class BrowserToolAdapter {
      */
     private Result snapshot(JsonNode args) {
         int offset = optionalInt(args, "offset", 0);
-        int maxElements = optionalInt(args, "maxElements", MAX_SNAPSHOT_ELEMENTS);
+        int maxElements = optionalInt(args, "maxElements", DEFAULT_SNAPSHOT_ELEMENTS);
         String requestedId = optional(args, "snapshotId");
         if (offset < 0) {
             throw new IllegalArgumentException("offset must be >= 0");
         }
         if (maxElements < 1 || maxElements > MAX_SNAPSHOT_ELEMENTS) {
             throw new IllegalArgumentException(
-                    "maxElements must be between 1 and " + MAX_SNAPSHOT_ELEMENTS);
+                    "maxElements must be between 1 and " + MAX_SNAPSHOT_ELEMENTS
+                            + " (default " + DEFAULT_SNAPSHOT_ELEMENTS + ")");
         }
+        String refFormat = refFormatOf(args);
+        boolean nlsKeys = optionalBoolean(args, "nlsKeys", false);
         if (offset > 0 && (requestedId == null || requestedId.isBlank())) {
             throw new IllegalArgumentException(
                     "snapshotId from the first page is required when offset > 0; "
@@ -296,24 +313,60 @@ public final class BrowserToolAdapter {
         BrowserCommandChannel channel = requireChannel();
         SnapshotPage page;
         if (offset == 0) {
-            page = capture(channel, channel.snapshot());
+            page = capture(channel, channel.snapshot(), refFormat, nlsKeys);
             snapshotPage = page;
             recaptured = false;
         } else {
-            page = pageFor(channel, requestedId.trim());
+            page = pageFor(channel, requestedId.trim(), refFormat, nlsKeys);
+            //  同一快照的 ref 形态在首采时就定了：翻页改形态会让两页的 ref 互不兼容
+            if (!page.refSchema().equals(refFormat)) {
+                throw new IllegalArgumentException("refFormat cannot change within one snapshot "
+                        + "(snapshot is " + page.refSchema() + ", request was " + refFormat
+                        + "); restart paging at offset=0");
+            }
+            //  nlsKeys 同理：一页标了、一页没标，客户端会以为"这段没有 key"
+            if (page.nlsKeys() != nlsKeys) {
+                throw new IllegalArgumentException("nlsKeys cannot change within one snapshot "
+                        + "(snapshot was taken with nlsKeys=" + page.nlsKeys()
+                        + "); restart paging at offset=0");
+            }
         }
         return page(page, offset, maxElements);
     }
 
+    /** 布尔参数：只认 JSON 布尔，字符串不猜（避免 "false" 被当成 true）。 */
+    private static boolean optionalBoolean(JsonNode args, String name, boolean fallback) {
+        JsonNode node = args == null ? null : args.get(name);
+        return node != null && node.isBoolean() ? node.asBoolean() : fallback;
+    }
+
+    /** refFormat 只接受两种形态；未知值必须报错，不能回落到默认值假装成功。 */
+    private static String refFormatOf(JsonNode args) {
+        String raw = optional(args, "refFormat");
+        if (raw == null || raw.isBlank()) {
+            return REF_SCHEMA_ROLE_NAME;
+        }
+        String value = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        return switch (value) {
+            //  两种写法都收：对外文档写 index，回执里的版本位叫 index-v1
+            case REF_SCHEMA_ROLE_NAME -> REF_SCHEMA_ROLE_NAME;
+            case "index", REF_SCHEMA_INDEX -> REF_SCHEMA_INDEX;
+            default -> throw new IllegalArgumentException(
+                    "refFormat must be " + REF_SCHEMA_ROLE_NAME + " or index (refs are "
+                            + REF_SCHEMA_INDEX + "), default " + REF_SCHEMA_ROLE_NAME);
+        };
+    }
+
     /** 命中缓存直接切窗口；缓存缺失/过期/令牌不符时重采一次，用 digest 判断是否同一版本。 */
-    private SnapshotPage pageFor(BrowserCommandChannel channel, String requestedId) {
+    private SnapshotPage pageFor(BrowserCommandChannel channel, String requestedId, String refFormat,
+                                 boolean nlsKeys) {
         SnapshotPage cached = snapshotPage;
         if (cached != null && cached.snapshotId().equals(requestedId)
                 && clock.getAsLong() - cached.capturedAtMillis() <= snapshotCacheTtlMillis) {
             recaptured = false;
             return cached;
         }
-        SnapshotPage fresh = capture(channel, channel.snapshot());
+        SnapshotPage fresh = capture(channel, channel.snapshot(), refFormat, nlsKeys);
         if (!fresh.snapshotId().equals(requestedId)) {
             throw new IllegalArgumentException(
                     "snapshot changed; restart paging at offset=0");
@@ -325,7 +378,8 @@ public final class BrowserToolAdapter {
     }
 
     /** 一次性构建整份元素表（含重复组与文本摘要）；后续页只做数组切片。 */
-    private SnapshotPage capture(BrowserCommandChannel channel, Snapshot snapshot) {
+    private SnapshotPage capture(BrowserCommandChannel channel, Snapshot snapshot, String refFormat,
+                                 boolean nlsKeys) {
         List<Snapshot.ElementState> all = snapshot.elements();
         //  总元素硬上限：超大页面只保留前 N 个节点，不为读不完的清单把内存吃光。
         //  超限时 complete=false 并给出分次抓取的建议，而不是假装页面就这么多元素。
@@ -349,6 +403,9 @@ public final class BrowserToolAdapter {
         ArrayNode duplicateGroups = MAPPER.createArrayNode();
         Set<String> reported = new LinkedHashSet<>();
         int duplicated = 0;
+        //  index-v1：ref 换成 eN（省 24% 载荷），但真定位符仍留在 ElementState 里供解析
+        boolean indexRefs = REF_SCHEMA_INDEX.equals(refFormat);
+        int position = 0;
         for (Snapshot.ElementState state : kept) {
             String key = identityKey(state);
             Integer sameNameCount = key == null ? null : tally.get(key);
@@ -362,15 +419,19 @@ public final class BrowserToolAdapter {
                     duplicateGroups.add(node);
                 }
             }
-            String ref = repeatedRef(state, sameNameCount);
-            Boolean occluded = occlusion.get(ref);
+            //  遮挡表按 role/name canonical 建键：与对外 ref 的形态无关
+            String canonicalRef = repeatedRef(state, sameNameCount);
+            Boolean occluded = occlusion.get(canonicalRef);
             if (occluded == null) {
-                occluded = occlusion.get(roleNameKey(state.role(), state.name(), nthOf(ref)));
+                occluded = occlusion.get(roleNameKey(state.role(), state.name(), nthOf(canonicalRef)));
             }
+            String ref = indexRefs ? "e" + position : canonicalRef;
+            position++;
             drafts.add(new ElementDraft(ref, state.role(), state.name(),
                     truncate(state.text(), MAX_TEXT_CHARS), state.visible(), state.enabled(),
                     state.depth(), state.frameId(),
-                    contexts.get(state) == null ? "" : contexts.get(state), occluded));
+                    contexts.get(state) == null ? "" : contexts.get(state), occluded,
+                    nlsKeys ? nlsKeyOf(state) : null));
         }
         ElementDefaults defaults = ElementDefaults.of(drafts);
         ArrayNode nodes = MAPPER.createArrayNode();
@@ -384,7 +445,8 @@ public final class BrowserToolAdapter {
         return new SnapshotPage(snapshotId, snapshot.pageRef(), digest,
                 snapshot.isComplete() && !cappedByLimit,
                 kept.size(), all.size(), cappedByLimit, duplicated, duplicateGroups, nodes, defaults,
-                summary.text(), summary.bytes(), summary.truncated(), clock.getAsLong());
+                summary.text(), summary.bytes(), summary.truncated(), clock.getAsLong(),
+                refFormat, nlsKeys, indexRefs ? List.copyOf(kept) : null);
     }
 
     private Result page(SnapshotPage page, int offset, int maxElements) {
@@ -398,9 +460,19 @@ public final class BrowserToolAdapter {
         payload.put("digest", page.digest());
         payload.put("complete", page.complete());
         payload.put("total", page.total());
+        //  两个分页口径恒在：客户端不该靠"字段在不在"判断页面是否被截断
+        payload.put("totalElements", page.totalElements());
+        payload.put("cappedByLimit", page.cappedByLimit());
+        payload.put("refSchema", page.refSchema());
+        if (page.nlsKeys()) {
+            //  显式声明本页带 key 标注：没标注的元素要么文本未命中、要么多个 key 争用
+            payload.put("nlsKeys", true);
+            payload.put("nlsKeysNote", "elements carry \"nls\" only when the text maps to exactly one key; "
+                    + "otherwise use the nls tool (op=search) to pick one");
+        }
         payload.put("offset", offset);
         payload.put("returned", window.size());
-        payload.put("truncatedForMcp", offset + window.size() < page.total());
+        payload.put("truncatedForMcp", page.cappedByLimit() || offset + window.size() < page.total());
         payload.put("duplicated", page.duplicated());
         //  本次是否重采：命中缓存只是切窗口，重采意味着又跑了一次全量观测
         payload.put("recaptured", recaptured);
@@ -409,10 +481,10 @@ public final class BrowserToolAdapter {
         //  text 缺省即 name：声明一次，客户端不必逐元素猜
         payload.put("textFallback", "name");
         if (page.cappedByLimit()) {
-            //  超限必须说清楚：给了多少、真实有多少、接下来怎么办
-            payload.put("totalElements", page.totalElements());
+            //  超限必须说清楚：给了多少、卡在哪个上限、接下来怎么办
             payload.put("elementLimit", MAX_SNAPSHOT_TOTAL_ELEMENTS);
-            payload.put("cappedByLimit", true);
+            //  duplicated 只统计被保留的那一段，口径必须写明，否则会被读成“全页重复度”
+            payload.put("duplicatedScope", "retained");
             payload.put("suggestion", "page has " + page.totalElements()
                     + " elements; only the first " + MAX_SNAPSHOT_TOTAL_ELEMENTS
                     + " are included. narrow the scope (scroll to a region, focus a container, "
@@ -435,13 +507,21 @@ public final class BrowserToolAdapter {
         return Result.ok(payload.toString());
     }
 
-    /** 一次分页版本的只读快照；字段都在首次采集时算好，后续页不再重采/重算。 */
+    /**
+     * 一次分页版本的只读快照；字段都在首次采集时算好，后续页不再重采/重算。
+     *
+     * <p>{@code refSchema} 是 ref 形态的版本位，客户端据此知道自己拿到的是 canonical 串还是 {@code eN}；
+     * {@code indexSource} 只在 index-v1 下保留元素状态，供 {@code eN} 反查真定位符——role-name
+     * 快照不持有它，避免为没开的功能常驻 20k 元素。</p>
+     */
     private record SnapshotPage(String snapshotId, String pageRef, String digest, boolean complete,
                                 int total, int totalElements, boolean cappedByLimit,
                                 int duplicated, ArrayNode duplicateGroups,
                                 ArrayNode elements, ElementDefaults defaults,
                                 String textSummary, int textSummaryBytes,
-                                boolean textSummaryTruncated, long capturedAtMillis) {
+                                boolean textSummaryTruncated, long capturedAtMillis,
+                                String refSchema, boolean nlsKeys,
+                                List<Snapshot.ElementState> indexSource) {
     }
 
     /**
@@ -452,7 +532,24 @@ public final class BrowserToolAdapter {
      */
     private record ElementDraft(String ref, String role, String name, String text,
                                 boolean visible, boolean enabled, int depth,
-                                String frame, String context, Boolean occluded) {
+                                String frame, String context, Boolean occluded, String nlsKey) {
+    }
+
+    /**
+     * 元素对应的业务 NLS key：先按 name（可访问名）找，找不到再按 text 全文找。
+     *
+     * <p><b>只认唯一命中</b>（{@link PageNls#uniqueKeyFor}）：{@code Cancel} / {@code Continue}
+     * 在业务表里被多个功能各自定义，猜一个等于让生成脚本断言到别的功能。宁可不标。</p>
+     *
+     * <p>没配业务表时 {@link PageNls#current()} 是空表，这里每个元素多一次空查，
+     * 成本可忽略；开启后元素多出 {@code "nls":"key"} 约 20 字节，所以是显式开关而非默认。</p>
+     */
+    private static String nlsKeyOf(Snapshot.ElementState state) {
+        if (!PageNls.current().available()) {
+            return null;
+        }
+        String byName = PageNls.uniqueKeyFor(state.name());
+        return byName != null ? byName : PageNls.uniqueKeyFor(state.text());
     }
 
 /**
@@ -1055,11 +1152,47 @@ public final class BrowserToolAdapter {
      * 这样助手既可以用 {@code locate_element} 的返回值，也可以直接描述"点登录"。
      */
     private LocatorSpec resolveTarget(String target) {
+        //  双读：ref 既可能是 canonical 串（role-name），也可能是 eN 短索引（index-v1）
+        LocatorSpec byIndex = resolveIndexRef(target);
+        if (byIndex != null) {
+            return byIndex;
+        }
         if (target.startsWith("role=") || target.startsWith("name=") || target.startsWith("text=")
                 || target.startsWith("id=") || target.startsWith("testid=") || target.startsWith("css=")) {
             return LocatorSpec.parse(target);
         }
         return new SemanticElementResolver().resolve(currentObservation(), target, Set.of()).locator();
+    }
+
+    /**
+     * {@code eN} 反查真定位符：只在 index-v1 快照下成立。
+     *
+     * <p>形态不匹配时给可执行错误（"用快照原样返回的 ref"），而不是退化成语义定位——
+     * 语义定位可能命中另一个同名元素，那是最坏的一种"看起来成功"。</p>
+     *
+     * @return 解析到的定位符；传入的不是索引形态时返回 null，交回原解析链
+     */
+    private LocatorSpec resolveIndexRef(String target) {
+        if (target == null || !INDEX_REF.matcher(target).matches()) {
+            return null;
+        }
+        SnapshotPage cached = snapshotPage;
+        if (cached == null) {
+            throw new IllegalArgumentException("target " + target + " is an index ref but no snapshot is cached; "
+                    + "call snapshot first and pass refs exactly as returned");
+        }
+        if (cached.indexSource() == null) {
+            throw new IllegalArgumentException("target " + target + " is an index ref but this snapshot uses "
+                    + cached.refSchema() + " refs; pass refs exactly as returned, or request index refs with "
+                    + "refFormat=" + REF_SCHEMA_INDEX);
+        }
+        int index = Integer.parseInt(target.substring(1));
+        if (index >= cached.indexSource().size()) {
+            throw new IllegalArgumentException("target " + target + " is out of range: the snapshot holds "
+                    + cached.indexSource().size() + " elements (e0..e" + (cached.indexSource().size() - 1)
+                    + "); take refs from a fresh snapshot");
+        }
+        return cached.indexSource().get(index).locator();
     }
 
     private PageObservation currentObservation() {
@@ -1098,6 +1231,10 @@ public final class BrowserToolAdapter {
         node.put("ref", draft.ref());
         node.put("role", draft.role());
         node.put("name", draft.name());
+        if (draft.nlsKey() != null) {
+            //  只给唯一命中的 key：多 key 争用时留空，由 nls(op=search) 让模型自己选
+            node.put("nls", draft.nlsKey());
+        }
         // 未知就不输出字段：不能把「未提供判定」误报成「未遮挡」
         if (draft.occluded() != null) {
             node.put("occluded", draft.occluded());

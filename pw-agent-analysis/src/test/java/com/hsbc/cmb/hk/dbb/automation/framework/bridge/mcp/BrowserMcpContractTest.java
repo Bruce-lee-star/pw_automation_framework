@@ -25,6 +25,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -38,9 +39,11 @@ public class BrowserMcpContractTest {
     public void browserToolsAreHiddenWhenHostIsNotConfigured() throws Exception {
         JsonNode frame = call(1, "tools/list", null, BrowserToolAdapter.unavailable());
         List<String> names = names(frame);
-        assertEquals(5, names.size());
+        assertEquals(6, names.size());
         assertFalse("未装配宿主时不得列出浏览器工具", names.contains("open_page"));
         assertFalse(names.contains("run_plan"));
+        //  文案查询不依赖浏览器：只读文本工具，缺宿主也该可用
+        assertTrue(names.contains("nls"));
     }
 
     @Test
@@ -64,9 +67,14 @@ public class BrowserMcpContractTest {
 
         JsonNode snapshot = tool(frame, "snapshot");
         assertEquals("integer", snapshot.at("/inputSchema/properties/maxElements/type").asText());
-        assertEquals(McpBoundaries.MAX_SNAPSHOT_ELEMENTS,
+        //  默认值与上限是两个数：默认 200 不放宽，显式请求可到 500
+        assertEquals(McpBoundaries.MAX_SNAPSHOT_PAGE_ELEMENTS,
                 snapshot.at("/inputSchema/properties/maxElements/maximum").asInt());
+        assertEquals(McpBoundaries.DEFAULT_SNAPSHOT_PAGE_ELEMENTS,
+                snapshot.at("/inputSchema/properties/maxElements/default").asInt());
         assertEquals(0, snapshot.at("/inputSchema/properties/offset/minimum").asInt());
+        assertEquals("role-name",
+                snapshot.at("/inputSchema/properties/refFormat/default").asText());
     }
 
     @Test
@@ -610,6 +618,18 @@ public class BrowserMcpContractTest {
                 payload.path("elementLimit").asInt());
         assertTrue("必须给出可执行的下一步建议",
                 payload.path("suggestion").asText().contains("narrow the scope"));
+        assertEquals("重复度口径必须写明只统计保留段", "retained",
+                payload.path("duplicatedScope").asText());
+
+        //  触到硬上限后，“翻到保留段的末尾”不等于“读完了”：
+        //  还有 totalElements - elementLimit 个元素从未出现，必须继续报截断。
+        JsonNode tail = snapshotPayload(adapter, MAPPER.createObjectNode()
+                .put("offset", McpBoundaries.MAX_SNAPSHOT_TOTAL_ELEMENTS - 200)
+                .put("maxElements", 200)
+                .put("snapshotId", payload.path("snapshotId").asText()));
+        assertEquals(200, tail.path("returned").asInt());
+        assertTrue("触到上限后即使翻到底也必须继续报截断",
+                tail.path("truncatedForMcp").asBoolean());
     }
 
     /** 翻页命中缓存时不重采；响应必须显式说明这一点（重采 = 又跑了一次全量观测）。 */
@@ -679,6 +699,211 @@ public class BrowserMcpContractTest {
         assertTrue("过期重采必须显式声明", second.path("recaptured").asBoolean());
     }
 
+    /** 默认 ref 形态不变，且分页口径恒在：客户端不必靠字段在不在判断是否被截断。 */
+    @Test
+    public void snapshotDefaultsToRoleNameRefsAndAlwaysReportsTotals() throws Exception {
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new SnapshotHost(snapshotOf("A", "B")));
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode page = snapshotPayload(adapter, MAPPER.createObjectNode());
+        assertEquals("role-name", page.path("refSchema").asText());
+        assertEquals("role=button;name=A", page.at("/elements/0/ref").asText());
+        //  未超限时两个口径也在，且相等；截断标志为 false 而不是缺席
+        assertTrue("cappedByLimit 必须恒在", page.has("cappedByLimit"));
+        assertFalse(page.path("cappedByLimit").asBoolean());
+        assertTrue("totalElements 必须恒在", page.has("totalElements"));
+        assertEquals(page.path("total").asInt(), page.path("totalElements").asInt());
+        assertFalse("未超限不得出现 suggestion", page.has("suggestion"));
+    }
+
+    /** 默认值与上限拆开后：显式请求可越过默认 200，但越不过 500 的契约上限。 */
+    @Test
+    public void explicitWindowMayExceedTheDefaultButNotTheCeiling() throws Exception {
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new SnapshotHost(snapshotOf("A", "B")));
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode page = snapshotPayload(adapter, MAPPER.createObjectNode()
+                .put("maxElements", McpBoundaries.MAX_SNAPSHOT_PAGE_ELEMENTS));
+        assertEquals(2, page.path("returned").asInt());
+
+        JsonNode rejected = call(2, "tools/call", arguments("snapshot", MAPPER.createObjectNode()
+                .put("maxElements", McpBoundaries.MAX_SNAPSHOT_PAGE_ELEMENTS + 1)), adapter);
+        assertEquals(McpProtocol.INVALID_PARAMS, rejected.at("/error/code").asInt());
+        assertTrue(rejected.at("/error/message").asText()
+                .contains(String.valueOf(McpBoundaries.MAX_SNAPSHOT_PAGE_ELEMENTS)));
+    }
+
+    /** index-v1：ref 变短，但 perform_action 仍要落到同一个真定位符上（双读的正面用例）。 */
+    @Test
+    public void indexRefsAreShortAndResolveToTheSameLocator() throws Exception {
+        RecordingHost host = new RecordingHost(snapshotOf("A", "B"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode page = snapshotPayload(adapter, MAPPER.createObjectNode().put("refFormat", "index"));
+        assertEquals("index-v1", page.path("refSchema").asText());
+        assertEquals("e0", page.at("/elements/0/ref").asText());
+        assertEquals("e1", page.at("/elements/1/ref").asText());
+
+        JsonNode acted = payload(call(3, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "CLICK").put("target", "e1")), adapter));
+        assertEquals("role=button;name=B", acted.path("locator").asText());
+        assertEquals("role=button;name=B", host.lastCommand().targetRef());
+    }
+
+    @Test
+    public void snapshotAnnotatesOnlyUniquelyMappedNlsKeys() throws Exception {
+        java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("page-nls-snapshot");
+        dir.toFile().deleteOnExit();
+        java.nio.file.Path bundle = dir.resolve("NLS_fixture.json");
+        java.nio.file.Files.writeString(bundle, """
+                {"en-US": {"key_a": "A", "key_b": "B", "dup_one": "C", "dup_two": "C"}}
+                """, java.nio.charset.StandardCharsets.UTF_8);
+        bundle.toFile().deleteOnExit();
+        System.setProperty(PageNls.DIR_PROPERTY, dir.toString());
+        PageNls.configure(null, "en-US");
+        try {
+            BrowserToolAdapter adapter = new BrowserToolAdapter(
+                    new MutableSnapshotHost(snapshotOf("A", "B", "C")));
+            payload(call(1, "tools/call", arguments("open_page",
+                    MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+            JsonNode page = snapshotPayload(adapter,
+                    MAPPER.createObjectNode().put("nlsKeys", true));
+            assertTrue(page.path("nlsKeys").asBoolean());
+            assertEquals("key_a", page.at("/elements/0/nls").asText());
+            assertEquals("key_b", page.at("/elements/1/nls").asText());
+            //  C 被两个 key 争用：宁可不标，也不能让生成脚本断言到另一个功能的文案
+            assertFalse(page.at("/elements/2").has("nls"));
+
+            //  未请求时一律不标，载荷与旧行为逐字节一致
+            BrowserToolAdapter plain = new BrowserToolAdapter(
+                    new MutableSnapshotHost(snapshotOf("A")));
+            payload(call(1, "tools/call", arguments("open_page",
+                    MAPPER.createObjectNode().put("url", "file:///fixture.html")), plain));
+            assertFalse(snapshotPayload(plain, MAPPER.createObjectNode())
+                    .at("/elements/0").has("nls"));
+        } finally {
+            PageNls.reset();
+            System.clearProperty(PageNls.DIR_PROPERTY);
+        }
+    }
+
+    /** 翻页改 nlsKeys 会让两页的"有没有 key"口径不一致，必须要求重翻。 */
+    @Test
+    public void nlsKeysFlagCannotChangeWithinOneSnapshot() throws Exception {
+        BrowserToolAdapter adapter = new BrowserToolAdapter(
+                new MutableSnapshotHost(snapshotOf("A", "B", "C")));
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+        String snapshotId = snapshotPayload(adapter,
+                MAPPER.createObjectNode().put("maxElements", 2)).path("snapshotId").asText();
+
+        JsonNode frame = call(2, "tools/call", arguments("snapshot", MAPPER.createObjectNode()
+                .put("offset", 2).put("maxElements", 2).put("snapshotId", snapshotId)
+                .put("nlsKeys", true)), adapter);
+        assertEquals(McpProtocol.INVALID_PARAMS, frame.at("/error/code").asInt());
+        assertTrue(frame.at("/error/message").asText().contains("nlsKeys cannot change"));
+    }
+
+    /** 双读的负面用例：role-name 快照下收到 eN 必须报错，且错误说明怎么改，而不是猜一个元素。 */
+    @Test
+    public void indexRefOnRoleNameSnapshotIsRejectedWithAnActionableError() throws Exception {
+        RecordingHost host = new RecordingHost(snapshotOf("A"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+        snapshotPayload(adapter, MAPPER.createObjectNode());
+
+        JsonNode frame = call(2, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "CLICK").put("target", "e0")), adapter);
+        assertEquals(McpProtocol.INVALID_PARAMS, frame.at("/error/code").asInt());
+        String message = frame.at("/error/message").asText();
+        assertTrue(message, message.contains("index ref"));
+        assertTrue("错误必须给出开启方式: " + message, message.contains("refFormat=index"));
+        assertNull("不得退化成猜测定位", host.lastCommand());
+    }
+
+    /** 索引越界与翻页改形态都必须失败：这两种情况继续执行都会落到错误元素上。 */
+    @Test
+    public void indexRefOutOfRangeAndFormatSwitchAreRejected() throws Exception {
+        RecordingHost host = new RecordingHost(snapshotOf("A", "B"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode page = snapshotPayload(adapter, MAPPER.createObjectNode()
+                .put("refFormat", "index").put("maxElements", 1));
+        String snapshotId = page.path("snapshotId").asText();
+
+        JsonNode outOfRange = call(2, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "CLICK").put("target", "e9")), adapter);
+        assertEquals(McpProtocol.INVALID_PARAMS, outOfRange.at("/error/code").asInt());
+        assertTrue(outOfRange.at("/error/message").asText().contains("out of range"));
+        assertNull(host.lastCommand());
+
+        JsonNode switched = call(3, "tools/call", arguments("snapshot", MAPPER.createObjectNode()
+                .put("offset", 1).put("maxElements", 1).put("snapshotId", snapshotId)), adapter);
+        assertEquals(McpProtocol.INVALID_PARAMS, switched.at("/error/code").asInt());
+        assertTrue(switched.at("/error/message").asText().contains("refFormat cannot change"));
+    }
+
+    /** 记录最后一次执行的命令：用来证明 ref 解析落到的是<b>哪个</b>元素，而不是"成功执行了"。 */
+    private static final class RecordingHost implements BrowserToolHost {
+        private final Snapshot snapshot;
+        private Command lastCommand;
+
+        RecordingHost(Snapshot snapshot) {
+            this.snapshot = snapshot;
+        }
+
+        Command lastCommand() {
+            return lastCommand;
+        }
+
+        @Override
+        public BrowserCommandChannel open(String url) {
+            return new BrowserCommandChannel() {
+                @Override
+                public Snapshot snapshot() {
+                    return snapshot;
+                }
+
+                @Override
+                public List<String> ariaTextLines() {
+                    return List.of();
+                }
+
+                @Override
+                public CommandResult execute(Command command) {
+                    lastCommand = command;
+                    return CommandResult.ok(snapshot);
+                }
+            };
+        }
+
+        @Override
+        public void close(BrowserCommandChannel channel) {
+        }
+
+        @Override
+        public PageObservationProvider observationProvider() {
+            return url -> new PageObservation(url, url, List.of(), "stub");
+        }
+
+        @Override
+        public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
+            throw new UnsupportedOperationException("no browser in contract test");
+        }
+
+        @Override
+        public void closeAll() {
+        }
+    }
+
     /** 统计快照采集次数的宿主：重采是"又跑了一次全量观测"，必须能被观测到。 */
     private static final class CountingSnapshotHost implements BrowserToolHost {
         private final Snapshot snapshot;
@@ -743,7 +968,7 @@ public class BrowserMcpContractTest {
 
     private static JsonNode payload(JsonNode frame) throws Exception {
         JsonNode text = frame.at("/result/content/0/text");
-        assertTrue("工具结果必须是单帧 JSON 文本", text.isTextual());
+        assertTrue("工具结果必须是单帧 JSON 文本: " + frame, text.isTextual());
         return MAPPER.readTree(text.asText());
     }
 

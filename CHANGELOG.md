@@ -25,6 +25,7 @@ superseded_by: null
 
 ### 新增
 
+- MCP 桥的对外文案（`tools/list` 的 13 条工具描述 + 18 条参数描述）改由 NLS 资源 `mcp/mcp.nls.json` 提供，内置 `zh-CN` / `en-US` / `zh-HK` 三语言；语言按 `-Dpw.mcp.nls.locale` → 系统 Locale（精确、再同语言）→ 文件首个语言键解析；文件按 `-Dpw.mcp.nls.file`（单文件）→ `-Dpw.mcp.nls.dir` + `-Dpw.mcp.nls.name`（目录 + 文件名，业务仓文件名不固定，故不设默认名，缺名时报错并列出该目录可选的 `*.json`）→ 只给名字时在 `<工程根>/src/test/resources/nls`、`<工程根>/requirements/nls` 下找 → classpath 默认解析。`maxElements` 上限与默认值以 `{max}` / `{default}` 占位符注入，仍只从常量来。启动即校验：缺键、残留占位符、顶层非语言键（如 `log`）、仅大小写不同的重复键都直接启动失败并在 stderr 写明"缺哪些键 / 有哪些语言 / 改哪个文件"。错误消息与 stderr 运维日志不进 NLS（它们是脚本与客户端匹配的契约）。`locate_element` 的描述写明：返回的 `name`/`text` 只用于定位与回显，写断言要 `NLSUtils.containsText/matchesText`（全角半角与中英标点由它归一），期望值取业务 NLS，不要 `assertEquals` 原始串。`zh-CN` 文案与迁移前逐字一致，默认语言下行为不变。
 - `pw gen` 支持接口案例表 → 用例：`requirements/<功能>/api/*.md` 里的**一行 = 一条独立 Scenario**（不合成 Scenario Outline），生成的 feature **只有 UI 行为**（正文动作 + 该行字段取值）、**没有 api 校验步骤**——接口的 monitor / 断言 / mock / modify / delay 仍在运行时动态编排；表格里的期望（status / code）落在生成的 Steps 类 `API_EXPECTATIONS` 清单里，生成物不引入路由 DSL 依赖。生成台账新增 `apiCaseFiles` / `apiCases` / `warnings`（提醒不阻断生成）。
 - `docs/README.md` 文档总索引：按「意图 / 模块 / 架构 / 设计 / 历史评审」分区登记，**只登记已存在且链接可达的文件**。
 - 6 个框架模块补齐 README：`pw-core`、`pw-web-ui`、`pw-api-core`、`pw-route`、`pw-codegen`、`pw-reports`；`pw-cli` 随新模块提供 README。
@@ -41,8 +42,20 @@ superseded_by: null
 - `pw setup` 新增 `--shell <cmd|sh>`：缺省跟随当前操作系统；`.sh` 用 LF、POSIX classpath 分隔符与 `exec java`，`.cmd` 仍用 CRLF。`pw doctor` 改为读取本平台的桥脚本（`.cmd` / `.sh` 各自优先），不再只看 `mcp-server.cmd`。
 - `pw gen` 新增**按功能生成**（`--function <功能> [--version vN] [--module <用例工程>]`）：产物落**用例工程源码树**而不是 `target/pw-run/<runId>/gen`——落在 target 的脚本不在任何编译路径上，`pw run` 看不到它，"生成完就能跑"这条闭环此前是断的。落点由工程内 `pw.conf` 决定（`pw.requirements.root` / `pw.artifacts.java.root` / `pw.artifacts.{feature,glue,steps,pages}.base`），具体路径 = base + 功能 + 角色；**包名由目录推导**，保证「目录与包名同构」，推不出就拒绝生成而不是产出编译不过的文件。不给 `--function` 时行为不变（草稿落 target）。`pw init` 生成的骨架同步改成同一套布局，并附带 `pw.conf` 与需求树说明。
 - 需求按**功能 + 版本**组织：`<requirements.root>/<功能>/<版本>/requirement.md`（每版完整自包含，生成结果与读取顺序无关），接口需求放在同一功能下的 `api/`（字段值 → 期望结果用表格写，一行一个案例，**对应一条独立 Scenario，不合成 Scenario Outline**）。版本既进 feature 文件名（`login.v2.feature`）也进标签（`@login @v2`），`pw run --tags "@login and @v2"` 可只跑那一版。
+- `snapshot` 新增 `refFormat`（缺省 `role-name`，可选 `index`）：`index` 下元素 `ref` 变成 `e0..eN` 短索引，`perform_action` 的 `target` 两种形态都收；任何动作之后快照失效，需重新取 `ref`。500 元素实测单页载荷 130.6 → 79.6 B/元素（约 −39%，名称越长省得越多）。
+- 新增业务页面文案目录（`PageNls`）与 `nls` 工具：把**页面元素 ↔ NLS key** 交给模型，而不是让它猜。表从业务仓读——`-Dpw.mcp.pageNls.dir=<目录;目录>`（递归 3 层）或默认 `<工程根>/requirements/nls`（存在且有 json 就用它，否则退 `src/test/resources/nls`），`-Dpw.mcp.pageNls.filter=logon,footer` 可按当前功能裁剪文件，`-Dpw.mcp.pageNls.locale` 定页面语言（缺省跟随桥文案语言）。`nls` 三个 op：`lookup` 按 key 回各语言文案与来源文件、`search` 按可见文本找候选 key（精确在前）、`list` 看文件构成/键数/被跳过的非语言表/同键冲突。**宽松加载**：`log` 这类顶层数据表跳过并记账、仅大小写不同的 key 按不同 key 保留（业务仓 `NLS_idv_logon.json`、`reset.json` 就是这种形状），只有"同 key 同语言不同值"记冲突且先到先得。取值为匹配准备**可见形态**：块级标签换空格、行内标签删除、解 `&nbsp;`/`&copy;` 等实体、去 `{{var}}`、NFKC 全角归半角、折叠空白，因此页面上渲成"保安編碼(6位)"也能对上 NLS 里的 `<strong>保安編碼</strong>（６位）`。业务表缺文件或为空**不阻塞启动**：`nls` 回 `available=false` 并说明该配哪个属性，stderr 多打一行 `[mcp] pageNls=<lang> files=N keys=N first=<file>`。实测业务仓现有三份表：355 键 / 3 语言 / `reset.json` 与 `NLS_idv_logon.json` 的 `log` 表均被正确跳过。
+- `snapshot` 新增 `nlsKeys`（缺省 `false`）：开启后每个元素多一个 `nls` 字段，**只在文本唯一命中业务表时**标注——`Cancel` / `Continue` 这类被多个功能各自定义的文案一律不标，避免生成脚本断言到别的功能文案；翻页中途改这个开关会被拒绝（要求回 `offset=0` 重采），否则同一快照两页的"有没有 key"口径不一致。
+- `pw setup` 默认把 `pageNls.dir` 写进桥脚本：`-Dpw.mcp.pageNls.dir=<工程根>/requirements/nls;<工程根>/src/test/resources/nls`（前者优先，后者兜底既有资产），`--page-nls-locale zh-HK` 可一并写死页面语言，`--no-page-nls` 回到"只认手工 `-D`"。目录**此刻不存在也照写**——脚本是给以后用的，不该为"新目录还没建"再跑一次 setup；`--page-nls-dir` 与其它写进命令行的值同档白名单校验。
+- `pw doctor` 新增「页面文案」一项：报页面语言 / 生效文件名 / 键数 / 目录 / 全部可用语言，走与运行时**同一套**解析（`PageNls.inspect`，只读不改进程状态）。指了目录但不存在、JSON 读不了、同键不同值都按 WARN 报（业务表是数据源，永不阻塞），输出形如 `zh-HK · 3 文件 · 355 键（mcp-server.cmd）`。
 
 ### 变更
+
+- 变更：业务页面文案的**配置错误不再让桥起不来**。`-Dpw.mcp.pageNls.dir` / `.file` 指向不存在的路径、或 JSON 语法坏了，此前抛 `IllegalStateException` 让 `McpStdioServer` 启动即失败；现在降级为空表并把原因带进 `Bundle.problem()`，由 stderr 横幅、`nls op=list` 的 `problem` 字段与 `pw doctor` 三处同时暴露（`hint()` 也优先复述该原因）。
+- 变更：治理主体（`principal`）**没配置时落 OS 登录名**（`System.getProperty("user.name")`），不再拒绝启动；四级顺序为 `--principal` → `-Dpw.mcp.governance.principal` → `PW_MCP_GOVERNANCE_PRINCIPAL` → `user.name`，与 `pw setup` 写进桥脚本的默认值同源，审计里的主体因此与 IDE 桥脚本对得上。只有连 `user.name` 都取不到才失败。
+- 变更（MCP 第六轮复审）：`snapshot` 的 `maxElements` **默认值与上限拆开**——默认仍是 200（不传参的客户端行为与字节完全不变），显式请求可到 500。此前一个常量身兼两职，"想一次看更多"只能靠改全局默认值，成本被摊给所有客户端；`tools/list` schema 同步给出 `default` 与 `maximum`。
+- 变更（MCP 第六轮复审）：`snapshot` 的**分页口径恒在**——`totalElements` / `cappedByLimit` 每页都带（未截断时 `cappedByLimit=false` 且 `totalElements == total`），客户端不必靠"字段在不在"推断页面是否被截断；`elementLimit` / `duplicatedScope` / `suggestion` 仍只在真超限时出现。
+- 修正（MCP 第五轮复审 P0）：**空闲复位不再置毒**。此前 `pw/inflight/reset` 在没有在途调用时也会换执行器并置毒，一次无意义的复位就让浏览器侧永久不可用；现在无在途调用直接返回 `reset:false`（不计数、不换执行器、不置毒），只有真正放弃运行中的调用才置毒。置毒后 `tools/list` **不再列出浏览器工具**，写类工具也不会再生成待签核事项（避免"白签"）。
+- 修正（MCP 第五轮复审 P1）：复位单独记 `RESET` 审计（不再与 `TIMEOUT` 混用）；`pw` 的 stdout/stderr 改按控制台编码分流（交互终端跟随控制台，重定向钉 UTF-8），cp936 窗口不再乱码；超限分页的 `truncatedForMcp` 翻到保留段末尾仍为 `true`；启动提示首选 `pw setup` 生成审批密钥，只把 `browserWrite=DENY` 留作"确实想禁用写动作"的次选。
 
 - 修正（MCP 第四轮复审 P0）：**「把写动作关掉」不再让桥起不来**。`browserWrite=DENY` / `ALLOW` 且配置了 `approvalFile` 时，此前构造器要求必须有签名密钥、而 `fromEnvironment` 在这两种策略下又不去读密钥——「关掉写动作」这个合规评审最常要求的一步等于让桥拒绝启动，报错还指向「签名密钥」，运维补完密钥仍报同样的错。现改为「只有 `ASK` 且真的要签核时才要求密钥」，`DENY` / `ALLOW` 下审批文件只作留档、不参与判定；`pw doctor` 对每种策略 × 文件组合都给出正确判定。
 - 修正（MCP 第四轮复审 P0）：**复位不再悄悄打破「单线程串行」前提**。`pw/inflight/reset` 放弃卡死的 worker 时，新 worker 拿到的仍是同一个适配器与同一个页面——两个线程同时驱动一个页面会让快照缓存与 `ref` 索引失效。现复位后**浏览器侧置毒**（浏览器类工具一律拒绝并提示重启服务，文本类工具不受影响），复位次数有上限（每进程 3 次），被遗弃的 worker 单独记一条审计。

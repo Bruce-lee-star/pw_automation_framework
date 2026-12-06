@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.cli;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.PageNls;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
@@ -55,7 +56,33 @@ record DoctorFacts(
         boolean webMcpEnabled,
         Path mcpScript,
         boolean mcpScriptPresent,
-        String bridgeSource) {
+        String bridgeSource,
+        PageNlsFacts pageNls) {
+
+    /**
+     * 业务页面文案的观测结果（{@code nls} 工具真正能查到的范围）。
+     *
+     * <p>单独成记录而不是往 {@link DoctorFacts} 里再摊七个字段：这段是"可选数据源"，
+     * 判定层要么整段报一行，要么不报，不需要与其它字段交叉。</p>
+     *
+     * @param source   这份观测来自桥脚本还是当前进程
+     * @param problem  加载期的问题（目录不存在 / JSON 损坏），{@code null} 表示没发现问题
+     */
+    record PageNlsFacts(String source, List<Path> dirs, String language, List<String> languages,
+                        List<String> files, int keys, int conflicts, String problem) {
+
+        boolean available() {
+            return keys > 0;
+        }
+
+        String summary() {
+            if (!available()) {
+                return "无数据（" + source + "）";
+            }
+            return language + " · " + files.size() + " 文件 · " + keys + " 键"
+                    + (conflicts == 0 ? "" : " · " + conflicts + " 处冲突") + "（" + source + "）";
+        }
+    }
 
     private static final List<String> MODULES =
             List.of("pw-core", "pw-web-ui", "pw-agent-analysis", "pw-codegen");
@@ -145,11 +172,54 @@ record DoctorFacts(
                 ? WebMcpLaunchOptions.enabled()
                 : "true".equalsIgnoreCase(bridge.get(WebMcpLaunchOptions.ENABLED_PROPERTY));
 
+        PageNlsFacts pageNls = inspectPageNls(root, bridge, bridgeSource);
+
         return new DoctorFacts(root, jdkFeature, jdkVersion, libPresent, jars.size(), missingModules,
                 builtAt, channel, channelSource, channelWarning, channelProblem,
                 approvedOrigins, hostConfigured, hostClass == null ? "" : hostClass.trim(),
                 hostProblem, governanceProblem, policy, auditFile, auditProblem, auditNote,
-                webMcpEnabled, mcpScript, Files.isRegularFile(mcpScript), bridgeSource);
+                webMcpEnabled, mcpScript, Files.isRegularFile(mcpScript), bridgeSource, pageNls);
+    }
+
+    /**
+     * 业务页面文案：读桥脚本实际会用的 {@code dir/file/locale}，再走一遍运行时的解析。
+     *
+     * <p>只读、不改进程属性、不抛异常——预检的本分是"看到什么报什么"。这里必须复用
+     * {@link PageNls#inspect} 而不是自己数 JSON：两份逻辑一旦分叉，doctor 说"355 键"、
+     * 桥说"查不到"，排查就变成了猜。</p>
+     */
+    private static PageNlsFacts inspectPageNls(Path root, Map<String, String> bridge, String source) {
+        String dirs = property(bridge, PageNls.DIR_PROPERTY);
+        String files = property(bridge, PageNls.FILE_PROPERTY);
+        String locale = property(bridge, PageNls.LOCALE_PROPERTY);
+        List<Path> dirsForReport = new ArrayList<>();
+        String[] parts = dirs == null ? new String[0] : dirs.split(";");
+        for (String part : parts) {
+            if (!part.isBlank()) {
+                Path path = Path.of(part.trim());
+                dirsForReport.add(path.isAbsolute() ? path.normalize()
+                        : root.resolve(path).normalize().toAbsolutePath());
+            }
+        }
+        try {
+            PageNls.Bundle bundle = PageNls.inspect(root, dirs, files, locale);
+            List<String> names = new ArrayList<>();
+            for (Path file : bundle.files()) {
+                names.add(file.getFileName().toString());
+            }
+            return new PageNlsFacts(source, dirsForReport, bundle.language(),
+                    bundle.languages(), List.copyOf(names), bundle.entries().size(),
+                    bundle.conflicts().size(), bundle.problem());
+        } catch (RuntimeException e) {
+            //  预检不能因为"文案表读不了"整条挂掉：那是可选数据源，报一行带原因的降级即可
+            return new PageNlsFacts(source, dirsForReport, "", List.of(), List.of(), 0, 0, firstLine(e));
+        }
+    }
+
+    /** 桥脚本优先，其次是当前进程的系统属性；都没有返回 {@code null}（让运行时走默认目录）。 */
+    private static String property(Map<String, String> bridge, String key) {
+        String value = bridge == null ? System.getProperty(key) : bridge.get(key);
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     private static List<String> origins(Map<String, String> bridge) {
@@ -300,6 +370,9 @@ record DoctorFacts(
         private Path mcpScript = Path.of("mcp-server.cmd").toAbsolutePath();
         private boolean mcpScriptPresent = true;
         private String bridgeSource = "当前进程";
+        private PageNlsFacts pageNls = new PageNlsFacts("当前进程",
+                List.of(Path.of("requirements/nls").toAbsolutePath()),
+                "zh-HK", List.of("en-US", "zh-CN", "zh-HK"), List.of("reset.json"), 355, 0, null);
 
         Builder root(Path value) {
             this.root = value;
@@ -364,12 +437,17 @@ record DoctorFacts(
             return this;
         }
 
+        Builder pageNls(PageNlsFacts value) {
+            this.pageNls = value;
+            return this;
+        }
+
         DoctorFacts build() {
             return new DoctorFacts(root, jdkFeature, jdkVersion, libPresent, dependencyCount,
                     missingModuleJars, libBuiltAt, channel, channelSource, channelWarning, channelProblem,
                     approvedOrigins, browserHostConfigured, browserHostClass, browserHostProblem,
                     governanceProblem, browserWritePolicy, auditFile, auditProblem, auditNote,
-                    webMcpEnabled, mcpScript, mcpScriptPresent, bridgeSource);
+                    webMcpEnabled, mcpScript, mcpScriptPresent, bridgeSource, pageNls);
         }
     }
 

@@ -9,7 +9,19 @@ public final class McpBoundaries {
     /** 单帧硬上限（字符）：先于 JSON 解析生效，避免超长行先吃掉内存再谈预算校验。 */
     public static final int MAX_FRAME_CHARS = 2_000_000;
     public static final int MAX_TEXT_CHARS = 200;
-    public static final int MAX_SNAPSHOT_ELEMENTS = 200;
+    /**
+     * 单页<b>默认</b>元素数：客户端不传 {@code maxElements} 时得到的窗口大小。
+     *
+     * <p>它决定每次快照进入上下文的默认成本，所以只作为缺省值，不再兼任校验上限。</p>
+     */
+    public static final int DEFAULT_SNAPSHOT_PAGE_ELEMENTS = 200;
+    /**
+     * 单页<b>允许请求</b>的最大元素数：只有客户端显式要更大的窗口时才生效。
+     *
+     * <p>与 {@link #DEFAULT_SNAPSHOT_PAGE_ELEMENTS} 拆开，是为了让"想一次看更多"的客户端
+     * 不必靠改默认值来实现，也不会把成本悄悄压给所有客户端。</p>
+     */
+    public static final int MAX_SNAPSHOT_PAGE_ELEMENTS = 500;
     /**
      * 单份快照的<b>总</b>元素硬上限：超过只保留前这么多节点，并在响应里声明不完整。
      *

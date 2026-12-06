@@ -86,6 +86,13 @@ public final class McpStdioServer {
         System.setOut(diagnostics);
         System.setErr(diagnostics);
         try {
+            //  文案在对外暴露任何东西之前先校验一次：缺键/占位符残留要在这里失败，
+            //  而不是让客户端拿到 "!mcp.tool.snapshot.desc!" 这种半截描述。
+            McpToolCatalog.validateNls();
+            diagnostics.println("[mcp] nls=" + McpNls.language() + " (" + McpNls.source() + ") file="
+                    + McpNls.file());
+            //  业务页面文案是数据不是契约：缺文件只降级（nls 工具回 available=false），不影响启动
+            diagnostics.println("[mcp] " + PageNls.describe());
             serve(protocolOut, diagnostics);
         } catch (RuntimeException | Error e) {
             //  启动失败时 stderr 首行必须是"做什么"，不是一坨栈：客户端只看得见这一行
@@ -109,9 +116,19 @@ public final class McpStdioServer {
         }
         if (message.contains("approvalSigningKey")
                 || message.contains("approval file is configured")) {
-            return "governance configuration is inconsistent; set "
-                    + "pw.mcp.governance.approvalSigningKey when an approval file is configured, "
-                    + "or set pw.mcp.governance.browserWrite=DENY/ALLOW to keep approvals unused";
+            //  首选是“把密钥补上”，不是“把门禁关掉”：撞上这条的人多半刚配好审批文件。
+            return "governance needs a signing key for its approval file; run 'pw setup' to create "
+                    + "~/.pw/approval.key and pass -Dpw.mcp.governance.approvalSigningKey=<key>. "
+                    + "If you did not intend to use approvals, remove the approvalFile property "
+                    + "(approvals then stay in memory); set browserWrite=DENY only when you really "
+                    + "want to disable write actions";
+        }
+        if (message.contains("[mcp][nls]") || message.contains("NLS keys missing")) {
+            return "the MCP text bundle is missing or incomplete; check -D" + McpNls.DIR_PROPERTY
+                    + " + -D" + McpNls.NAME_PROPERTY + " (or -D" + McpNls.FILE_PROPERTY
+                    + " for a single file; omit both to use the bundled mcp/mcp.nls.json) and pick a"
+                    + " declared language via -D" + McpNls.LOCALE_PROPERTY
+                    + "=<zh-CN|en-US|zh-HK>; the cause line lists the missing keys and candidate files";
         }
         if (message.contains("principal")) {
             return "governance principal is missing; run 'pw setup' to write "
@@ -314,6 +331,11 @@ public final class McpStdioServer {
                                           BrowserToolAdapter browserAdapter,
                                           AgentGovernanceHarness governance, GovernanceContext context,
                                           AtomicInteger resets, PrintStream err) {
+        //  空转复位必须是纯查询：没有在途调用就没有“被放弃的 worker”，置毒只会让浏览器侧白白报废。
+        if (!inFlight.busy()) {
+            return resetFrame(request, inFlight, browserAdapter, resets.get(), false,
+                    "nothing in flight; no state changed (reset only abandons a running call)");
+        }
         int count = resets.incrementAndGet();
         boolean allowed = count <= MAX_INFLIGHT_RESETS;
         String abandonedTool = null;
@@ -322,54 +344,75 @@ public final class McpStdioServer {
             workers.getAndSet(newToolWorker()).shutdown();
             browserAdapter.poison("browser tools are disabled after an in-flight reset;"
                     + " the previous worker may still drive this page — restart the bridge");
-            if (abandonedTool != null) {
-                auditAbandoned(governance, context, abandonedTool, err);
-                err.println("[mcp] in-flight tool call (" + abandonedTool + ") reset on request;"
-                        + " the previous worker was abandoned (its late result will still be audited)");
-            }
+            auditReset(governance, context, abandonedTool, count, err);
+            err.println("[mcp] in-flight tool call (" + abandonedTool + ") reset on request;"
+                    + " the previous worker was abandoned (its late result will still be audited);"
+                    + " browser tools are now disabled until restart");
         } else {
             err.println("[mcp] in-flight reset refused: the limit of " + MAX_INFLIGHT_RESETS
                     + " resets per process is reached");
         }
+        return resetFrame(request, inFlight, browserAdapter, count, allowed,
+                allowed ? "previous worker abandoned and browser tools disabled;"
+                + " reopen the page after restarting the bridge; late results are still audited"
+                : "reset limit reached; restart the bridge instead");
+    }
+
+    /**
+     * 复位响应帧：字段含义必须一致。
+     *
+     * <p>{@code reset} 表示“确实放弃了一个在途调用”，不是“当前没有在途调用”——两者在空闲复位时
+     * 会给出互相矛盾的结论（reset=true 但什么都没做）。</p>
+     */
+    private static JsonNode resetFrame(JsonNode request, InFlight inFlight,
+                                       BrowserToolAdapter browserAdapter, int resets,
+                                       boolean abandoned, String note) {
         if (!request.hasNonNull("id")) {
-            //  notification 不回复；复位仍然生效
             return null;
         }
         ObjectNode frame = MAPPER.createObjectNode();
         frame.put("jsonrpc", "2.0");
         frame.set("id", request.get("id"));
         ObjectNode result = frame.putObject("result");
-        result.put("reset", abandonedTool != null);
+        result.put("reset", abandoned);
         result.put("inFlight", inFlight.busy());
         result.put("browserPoisoned", browserAdapter.isPoisoned());
-        result.put("resets", count);
+        result.put("resets", resets);
         result.put("resetLimit", MAX_INFLIGHT_RESETS);
-        result.put("note", allowed
-                ? "previous worker abandoned and browser tools disabled;"
-                + " reopen the page after restarting the bridge; late results are still audited"
-                : "reset limit reached; restart the bridge instead");
+        result.put("note", note);
         return frame;
     }
 
-    /** 复位审计：被遗弃的调用必须留痕，否则审计里只剩"超时"而看不到"被放弃"。 */
-    private static void auditAbandoned(AgentGovernanceHarness governance, GovernanceContext context,
-                                        String tool, PrintStream err) {
+    /**
+     * 复位审计：一次复位改变的是“桥的能力集”（浏览器工具被永久禁用），必须留痕。
+     *
+     * <p>只记“被放弃的调用”不够：事后排查看到一堆工具失败，却找不到是哪一次复位造成的。
+     * 因此这里既记录被放弃的工具，也记录复位本身与置毒结果。</p>
+     */
+    private static void auditReset(AgentGovernanceHarness governance, GovernanceContext context,
+                                   String abandonedTool, int resets, PrintStream err) {
+        boolean abandoned = abandonedTool != null && !abandonedTool.isBlank();
+        String tool = abandoned ? abandonedTool : RESET_TOOL_NAME;
         try {
             governance.audit(new ToolCallAuditEvent(
                     UUID.randomUUID().toString(), System.currentTimeMillis(),
                     context.sessionId(), context.principal(), tool,
                     "mcp-server", ToolRiskCatalog.riskOf(tool),
-                    GovernanceAction.TIMEOUT,
-                    "in-flight call abandoned by pw/inflight/reset; result unknown",
-                    "", false, "abandoned by in-flight reset", 0, 0, 0L, "", "",
-                    Map.of("abandoned", "true", "resultUnknown", "true")));
+                    GovernanceAction.RESET,
+                    "in-flight call abandoned by pw/inflight/reset; browser tools disabled until restart",
+                    "", false, "browser tools disabled by reset", 0, 0, 0L, "", "",
+                    Map.of("reset", "true", "resets", String.valueOf(resets),
+                            "browserPoisoned", "true", "abandoned", String.valueOf(abandoned))));
         } catch (RuntimeException e) {
-            System.err.println("[mcp] audit write failed for abandoned call: " + e);
+            System.err.println("[mcp] audit write failed for reset event: " + e);
             if (err != null) {
-                err.println("[mcp] audit write failed for abandoned call: " + e);
+                err.println("[mcp] audit write failed for reset event: " + e);
             }
         }
     }
+
+    /** 复位入口自身的名字：没有可放弃的调用时，用它作为审计里的 tool 字段。 */
+    static final String RESET_TOOL_NAME = "pw/inflight/reset";
 
     /** 复位次数上限：超过就不再复位，要求重启服务。 */
     private static final int MAX_INFLIGHT_RESETS = 3;

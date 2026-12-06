@@ -48,7 +48,7 @@ final class DoctorCommand implements PwCommand {
                 用法：pw doctor [--json]
 
                 检查 JDK、~/.pw/lib、浏览器渠道、MCP 来源白名单、浏览器宿主类、
-                治理配置与审计目录、WebMCP 开关、mcp-server.cmd。
+                治理配置与审计目录、WebMCP 开关、mcp-server.cmd、业务页面文案（语言 / 文件 / 键数）。
                 阻塞项（缺依赖 / 显式配置不可用）→ 退出码 4；提醒项不阻塞。
                 预检不启动浏览器、不创建目录。
 
@@ -151,7 +151,61 @@ final class DoctorCommand implements PwCommand {
                 : new Check(Level.WARN, "IDE 桥脚本",
                         "未找到 " + facts.mcpScript() + "（运行 pw setup 生成 IDE 注册用的启动脚本）"));
 
+        checks.add(pageNlsCheck(facts.pageNls()));
+
         return List.copyOf(checks);
+    }
+
+    /**
+     * 业务页面文案：报"语言 / 文件 / 键数"，让"脚本里写了目录但查不到 key"在跑用例之前就暴露。
+     *
+     * <p>永不阻塞：这份表只是数据源，缺了它桥照样起、用例照样跑，只是 {@code nls} 工具查不到东西。
+     * 但<b>指了目录却不存在</b>要按 WARN 报出来——那是配置错，不是"暂时没数据"。</p>
+     */
+    private static Check pageNlsCheck(DoctorFacts.PageNlsFacts pageNls) {
+        if (pageNls.problem() != null) {
+            return new Check(Level.WARN, "页面文案", pageNls.problem()
+                    + "（桥会降级为 nls available:false；建目录或在 pw setup --page-nls-dir 改正）");
+        }
+        if (!pageNls.available() && pageNls.dirs().isEmpty()) {
+            //  没配过就不打扰：框架仓自身本来就没有业务文案表，这里报 WARN 只会训练人忽略红灯。
+            return new Check(Level.OK, "页面文案",
+                    "未配置（nls 工具返回 available:false；业务仓用 pw setup 生成脚本即自动带上目录）");
+        }
+        if (!pageNls.available()) {
+            return new Check(Level.WARN, "页面文案", "未加载到业务 NLS（" + pageNls.source()
+                    + "）：把当前功能的文案表放进 requirements/nls，"
+                    + "或用 pw setup --page-nls-dir 指定，页面元素就查得到 key");
+        }
+        String detail = pageNls.summary() + "\n文件：" + joinFiles(pageNls.files())
+                + "\n目录：" + joinDirs(pageNls.dirs())
+                + "\n语言：" + String.join(", ", pageNls.languages());
+        if (pageNls.conflicts() > 0) {
+            return new Check(Level.WARN, "页面文案", detail
+                    + "\n" + pageNls.conflicts() + " 处同键不同值（前一个目录胜出）；用 nls op=list 看明细");
+        }
+        return new Check(Level.OK, "页面文案", detail);
+    }
+
+    /** 生效的文件名：最多列 6 个，剩下的只报个数（业务仓按功能分文件，列表本身会很长）。 */
+    private static String joinFiles(List<String> files) {
+        if (files.isEmpty()) {
+            return "（无）";
+        }
+        int shown = Math.min(6, files.size());
+        String text = String.join(", ", files.subList(0, shown));
+        return files.size() > shown ? text + " 等 " + files.size() + " 个" : text;
+    }
+
+    private static String joinDirs(List<Path> dirs) {
+        if (dirs.isEmpty()) {
+            return "（运行时默认 requirements/nls → src/test/resources/nls）";
+        }
+        List<String> texts = new ArrayList<>(dirs.size());
+        for (Path dir : dirs) {
+            texts.add(dir.toString());
+        }
+        return String.join(" ; ", texts);
     }
 
     private static void printText(DoctorFacts facts, List<Check> checks, long blockers, long warnings,

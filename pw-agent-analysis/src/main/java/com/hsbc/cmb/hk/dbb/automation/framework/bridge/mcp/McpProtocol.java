@@ -91,6 +91,9 @@ public final class McpProtocol {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /** 业务文案查询无状态，单例即可；表由 {@link PageNls} 懒加载。 */
+    private static final NlsToolAdapter NLS_QUERY = new NlsToolAdapter();
+
     private McpProtocol() {
     }
 
@@ -129,12 +132,14 @@ public final class McpProtocol {
         GovernanceContext effectiveContext = context == null
                 ? GovernanceContext.unknown() : context;
         boolean browserAvailable = browser.isAvailable();
+        boolean browserPoisoned = browser.isPoisoned();
+        boolean browserUsable = browserAvailable && !browserPoisoned;
         try {
             return switch (method) {
                 case "initialize" -> response(id, initializeResult(browserAvailable,
-                    text(request.path("params").get("protocolVersion"))));
+                    browserPoisoned, text(request.path("params").get("protocolVersion"))));
                 case "ping" -> response(id, MAPPER.createObjectNode());
-                case "tools/list" -> response(id, toolsListResult(browserAvailable));
+                case "tools/list" -> response(id, toolsListResult(browserUsable));
                 case "resources/list" -> response(id, emptyListResult("resources"));
                 case "prompts/list" -> response(id, emptyListResult("prompts"));
                 case "tools/call" -> callTool(request.get("params"), id, adapter, browser,
@@ -187,7 +192,8 @@ public final class McpProtocol {
                 ? requested : PROTOCOL_VERSION;
     }
 
-    private static ObjectNode initializeResult(boolean browserAvailable, String requestedVersion) {
+    private static ObjectNode initializeResult(boolean browserAvailable, boolean browserPoisoned,
+                                               String requestedVersion) {
         ObjectNode result = MAPPER.createObjectNode();
         result.put("protocolVersion", negotiateProtocolVersion(requestedVersion));
         ObjectNode capabilities = MAPPER.createObjectNode();
@@ -197,16 +203,23 @@ public final class McpProtocol {
         serverInfo.put("name", SERVER_NAME);
         serverInfo.put("version", serverVersion());
         result.set("serverInfo", serverInfo);
-        String browserTools = browserAvailable
+        boolean browserUsable = browserAvailable && !browserPoisoned;
+        String browserTools = browserUsable
                 ? " plus browser tools (open_page/snapshot/locate_element/perform_action/close_page/run_plan)"
                 : "";
-        String webMcp = browserAvailable
+        String webMcp = browserUsable
                 ? " plus list_webmcp_tools/call_webmcp_tool (page-registered tools are untrusted and"
                         + " must be listed before they can be called)"
                 : "";
+        //  置毒后必须当场说清楚“浏览器侧已不可用”，否则客户端会一直对着隐藏的工具重试。
+        String poisonNote = browserPoisoned
+                ? " Browser tools are DISABLED for the rest of this process: a previous pw/inflight/reset"
+                        + " abandoned a worker that may still drive the page. Restart the bridge to re-enable"
+                        + " them; text tools keep working."
+                : "";
         result.put("instructions", "Tools: prompt/check/analyze_requirement/plan_requirement/verify_plan"
                 + browserTools + webMcp + ". This server never calls an LLM, opens a network connection or reads "
-                + "credentials; browser targets are sandboxed by the host.");
+                + "credentials; browser targets are sandboxed by the host." + poisonNote);
         return result;
     }
 
@@ -259,6 +272,17 @@ public final class McpProtocol {
                     "browser tool is not enabled: start the server with "
                             + "-Dpw.mcp.browser=<BrowserToolHost implementation class>");
         }
+        //  置毒必须在治理之前短路：审批是稀缺人力，不能花在注定执行失败的请求上。
+        if (McpToolCatalog.isHostTool(name) && browser.isPoisoned()) {
+            ObjectNode disabled = MAPPER.createObjectNode();
+            disabled.put("browserToolsDisabled", true);
+            disabled.put("tool", name);
+            disabled.put("reason", browser.poisonReason());
+            disabled.put("remediation", "restart the bridge to re-enable browser tools;"
+                    + " text tools (prompt/check/analyze_requirement/plan_requirement/verify_plan)"
+                    + " keep working");
+            return simpleToolResult(id, disabled.toString(), true, disabled);
+        }
 
         ToolCallRequest request = governanceRequest(name, arguments, params, context);
         long started = System.nanoTime();
@@ -297,6 +321,10 @@ public final class McpProtocol {
                             adapter.planRequirement(text(arguments.get("requirementText")));
                     case McpToolCatalog.VERIFY_PLAN -> outcome =
                             adapter.verifyPlan(text(arguments.get("planJson")));
+                    case McpToolCatalog.NLS -> outcome = NLS_QUERY.query(
+                            text(arguments.get("op")), text(arguments.get("key")),
+                            text(arguments.get("text")), text(arguments.get("prefix")),
+                            integer(arguments.get("limit")));
                     default -> {
                         String message = "tool is exposed but not wired: " + name;
                         auditQuietly(governance, request, decision, message, false, message, started);
@@ -521,5 +549,10 @@ public final class McpProtocol {
 
     private static String text(JsonNode node) {
         return node != null && node.isTextual() ? node.asText() : null;
+    }
+
+    /** 整数参数：非数值不猜，返回 {@code null} 让下游用默认值（schema 已声明类型，这里只防脏数据）。 */
+    private static Integer integer(JsonNode node) {
+        return node != null && node.isNumber() ? node.asInt() : null;
     }
 }

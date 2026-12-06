@@ -87,7 +87,8 @@ public class McpStdioServerTest {
                 assertFalse("不得暴露参数: " + forbidden, properties.has(forbidden));
             }
         }
-        assertEquals(Set.of("prompt", "check", "analyze_requirement", "plan_requirement", "verify_plan"), names);
+        assertEquals(Set.of("prompt", "check", "analyze_requirement", "plan_requirement", "verify_plan",
+                "nls"), names);
         assertFalse("impact 不得出现在 tools/list", names.contains("impact"));
     }
 
@@ -320,22 +321,32 @@ public class McpStdioServerTest {
         host.release.countDown();
     }
 
-    /** 复位次数上限：超过就不再复位，避免不断遗弃仍握有浏览器会话的 daemon 线程。 */
+    /**
+     * 空闲复位必须是纯查询：不置毒、不计数、不换执行器，浏览器工具照常可用。
+     *
+     * <p>复位只对“确有在途调用”有意义。此前无论有没有在途调用都置毒，导致客户端探路式发一次
+     * reset 就把整个浏览器侧报废，而且响应里 reset=false 与 browserPoisoned=true 互相矛盾。</p>
+     */
     @Test
-    public void resetIsCappedPerProcess() throws Exception {
+    public void idleResetChangesNothingAndDoesNotPoison() throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        StringBuilder input = new StringBuilder();
-        for (int i = 1; i <= 5; i++) {
+        StringBuilder input = new StringBuilder()
+                .append("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",")
+                .append("\"params\":{\"name\":\"open_page\",\"arguments\":{\"url\":\"file:///fixture.html\"}}}\n");
+        for (int i = 2; i <= 4; i++) {
             input.append("{\"jsonrpc\":\"2.0\",\"id\":").append(i)
                     .append(",\"method\":\"pw/inflight/reset\"}\n");
         }
+        input.append("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",")
+                .append("\"params\":{\"name\":\"snapshot\",\"arguments\":{\"maxElements\":5}}}\n");
+
         McpStdioServer.run(
                 new ByteArrayInputStream(input.toString().getBytes(StandardCharsets.UTF_8)),
                 new PrintStream(out, true, StandardCharsets.UTF_8),
                 new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
-                new SkeletonToolAdapter(), BrowserToolAdapter.unavailable(),
+                new SkeletonToolAdapter(), new BrowserToolAdapter(new StaticBrowserHost()),
                 GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
-                GovernanceTestSupport.context(), 150L);
+                GovernanceTestSupport.context(), 500L);
 
         List<JsonNode> frames = new ArrayList<>();
         for (String line : out.toString(StandardCharsets.UTF_8).split("\n")) {
@@ -344,9 +355,108 @@ public class McpStdioServerTest {
             }
         }
         assertEquals(5, frames.size());
-        assertEquals(3, frames.get(2).at("/result/resets").asInt());
-        assertTrue("超过上限后必须明确说复位被拒",
-                frames.get(3).at("/result/note").asText().contains("reset limit reached"));
+        for (int i = 1; i <= 3; i++) {
+            JsonNode reset = frames.get(i);
+            assertFalse("空闲复位不得报告放弃了调用: " + reset, reset.at("/result/reset").asBoolean());
+            assertFalse("空闲复位不得置毒: " + reset, reset.at("/result/browserPoisoned").asBoolean());
+            assertEquals("空闲复位不得消耗配额", 0, reset.at("/result/resets").asInt());
+            assertTrue("必须说清楚什么都没做: " + reset,
+                    reset.at("/result/note").asText().contains("nothing in flight"));
+        }
+        assertFalse("空闲复位之后浏览器工具必须照常可用: " + frames.get(4),
+                frames.get(4).at("/result/isError").asBoolean(true));
+        assertTrue(frames.get(4).at("/result/content/0/text").asText().contains("elements"));
+    }
+
+    /**
+     * 置毒之后，客户端必须当场看出来：tools/list 不再列浏览器工具，写工具也不再走审批。
+     *
+     * <p>置毒是不可恢复状态（要重启桥）。若仍把工具列出来、仍发起审批，客户端会一直重试，
+     * 人也会为注定失败的请求签一次字。</p>
+     */
+    @Test
+    public void poisonedBridgeHidesBrowserToolsAndSkipsApproval() throws Exception {
+        BrowserToolAdapter browser = new BrowserToolAdapter(new StaticBrowserHost());
+        browser.poison("reset abandoned a worker");
+        GovernanceTestSupport.ListAuditSink audits = GovernanceTestSupport.auditSink();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        String input = String.join("\n", List.of(
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
+                        + "\"params\":{\"protocolVersion\":\"2025-11-25\"}}",
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}",
+                "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{"
+                        + "\"name\":\"perform_action\",\"arguments\":{\"action\":\"CLICK\","
+                        + "\"target\":\"role=button;name=A\"}}}")) + "\n";
+        McpStdioServer.run(
+                new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)),
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new SkeletonToolAdapter(), browser,
+                GovernanceTestSupport.ask(audits), GovernanceTestSupport.context(), 500L);
+
+        List<JsonNode> frames = new ArrayList<>();
+        for (String line : out.toString(StandardCharsets.UTF_8).split("\n")) {
+            if (!line.isBlank()) {
+                frames.add(MAPPER.readTree(line));
+            }
+        }
+        assertEquals(3, frames.size());
+        assertTrue("握手必须告知浏览器工具已禁用",
+                frames.get(0).at("/result/instructions").asText().contains("DISABLED"));
+        assertEquals("置毒后只列文本类工具", 6, frames.get(1).at("/result/tools").size());
+        for (JsonNode tool : frames.get(1).at("/result/tools")) {
+            assertFalse("置毒后不得再列浏览器工具: " + tool.at("/name").asText(),
+                    tool.at("/name").asText().equals("open_page"));
+        }
+        assertTrue("写工具必须直接说明浏览器侧已禁用",
+                frames.get(2).at("/result/structuredContent/browserToolsDisabled").asBoolean());
+        assertTrue("必须给出恢复方式",
+                frames.get(2).at("/result/structuredContent/remediation").asText().contains("restart"));
+        assertTrue("置毒后不得再产生任何治理事件（尤其是待签）",
+                audits.events().isEmpty());
+    }
+
+    /** 立即返回的浏览器宿主：用于验证“正常路径不被复位/置毒逻辑误伤”。 */
+    private static final class StaticBrowserHost implements BrowserToolHost {
+
+        @Override
+        public BrowserCommandChannel open(String url) {
+            return new BrowserCommandChannel() {
+                @Override
+                public Snapshot snapshot() {
+                    return new Snapshot(url, List.of(new Snapshot.ElementState(
+                            "role=button;name=A", "button", "A", true, true, "A")));
+                }
+
+                @Override
+                public List<String> ariaTextLines() {
+                    return List.of();
+                }
+
+                @Override
+                public CommandResult execute(Command command) {
+                    return CommandResult.ok(snapshot());
+                }
+            };
+        }
+
+        @Override
+        public void close(BrowserCommandChannel channel) {
+        }
+
+        @Override
+        public PageObservationProvider observationProvider() {
+            return url -> new PageObservation(url, url, List.of(), "test");
+        }
+
+        @Override
+        public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
+            throw new UnsupportedOperationException("not used by this test");
+        }
+
+        @Override
+        public void closeAll() {
+        }
     }
 
     /** 快照会一直阻塞的浏览器宿主：模拟真实页面调用永不返回。 */
@@ -507,8 +617,9 @@ public class McpStdioServerTest {
 
         String keyHint = McpStdioServer.startupHint(new IllegalArgumentException(
                 "approvalSigningKey is required when approvalFile is configured"));
-        assertTrue("密钥缺失必须给出替代方案", keyHint.contains("approvalSigningKey"));
-        assertTrue("密钥缺失必须给出替代方案", keyHint.contains("DENY/ALLOW"));
+        assertTrue("密钥缺失首行必须点名配置项", keyHint.contains("approvalSigningKey"));
+        assertTrue("正解是指向 pw setup 生成密钥，而不是关掉门禁", keyHint.contains("pw setup"));
+        assertFalse("不得把 ALLOW（等于取消写动作审批）当作出路", keyHint.contains("ALLOW"));
 
         String principalHint = McpStdioServer.startupHint(new IllegalArgumentException(
                 "pw.mcp.governance.principal is required"));

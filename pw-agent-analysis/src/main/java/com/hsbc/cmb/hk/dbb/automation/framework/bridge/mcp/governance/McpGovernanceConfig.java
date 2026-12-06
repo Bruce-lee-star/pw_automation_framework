@@ -101,8 +101,14 @@ public record McpGovernanceConfig(
                 ? value("pw.mcp.governance.principal", "PW_MCP_GOVERNANCE_PRINCIPAL")
                 : principalOverride.trim();
         if (principal == null) {
+            //  四级回退的末级：没配置就落 OS 登录名，而不是拒绝启动。
+            //  与 pw setup 写入桥脚本的默认值同一个来源，审计里的 principal 与 IDE 桥脚本一致；
+            //  取不到（极少数无 user.name 的环境）才按缺配置失败。
+            principal = userName();
+        }
+        if (principal == null) {
             throw new IllegalArgumentException("governance principal is required: -Dpw.mcp.governance.principal"
-                    + " / PW_MCP_GOVERNANCE_PRINCIPAL");
+                    + " / PW_MCP_GOVERNANCE_PRINCIPAL / System.getProperty(\"user.name\")");
         }
         GovernanceBudget budget = new GovernanceBudget(
                 positiveInt("pw.mcp.governance.maxCalls", "PW_MCP_GOVERNANCE_MAX_CALLS", 200),
@@ -132,6 +138,12 @@ public record McpGovernanceConfig(
         return new McpGovernanceConfig(sessionId, principal, budget, writePolicy, ttl,
                 auditPath == null ? null : resolveGovernancePath(auditPath),
                 approvalPath == null ? null : resolveGovernancePath(approvalPath), signingKey);
+    }
+
+    /** 末级回退：OS 登录名；空白视为取不到。 */
+    private static String userName() {
+        String name = System.getProperty("user.name");
+        return name == null || name.isBlank() ? null : name.trim();
     }
 
     /**

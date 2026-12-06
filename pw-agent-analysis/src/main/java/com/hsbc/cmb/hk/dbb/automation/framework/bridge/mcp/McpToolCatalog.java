@@ -49,6 +49,8 @@ public final class McpToolCatalog {
     public static final String ANALYZE_REQUIREMENT = "analyze_requirement";
     public static final String PLAN_REQUIREMENT = "plan_requirement";
     public static final String VERIFY_PLAN = "verify_plan";
+    /** 业务页面文案查询：页面元素 ↔ NLS key（只读、不碰浏览器）。 */
+    public static final String NLS = "nls";
     public static final String OPEN_PAGE = "open_page";
     public static final String SNAPSHOT = "snapshot";
     public static final String LOCATE_ELEMENT = "locate_element";
@@ -64,25 +66,16 @@ public final class McpToolCatalog {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    private static final Map<String, String> PROPERTY_DESCRIPTIONS = Map.ofEntries(
-            Map.entry("skeletonJson", "RecordedSkeleton JSON（录制骨架本体，UTF-8 文本）"),
-            Map.entry("suggestionText", "IDE 助手返回的原文，可含 Markdown 代码围栏与说明文字"),
-            Map.entry("requirementText", "测试需求文本（自然语言 / Markdown / Cucumber 风格）"),
-            Map.entry("planJson", "StepPlan DSL JSON（可由 plan_requirement 或 check 产出）"),
-            Map.entry("url", "目标页面 URL；仅允许 file://、loopback 或显式允许的主机"),
-            Map.entry("text", "业务文案或可见文本，用于语义定位"),
-            Map.entry("roles", "可选：逗号分隔的偏好角色，如 button,link,textbox"),
-            Map.entry("action", "受控动作：CLICK / FILL / SELECT / CHECK / UNCHECK / ASSERT_VISIBLE"),
-            Map.entry("target", "canonical 定位符（如 role=button;name=Submit）或业务文案"),
-            Map.entry("value", "FILL / SELECT 的写入值"),
-            Map.entry("targetUrl", "可选：批量执行的起始 URL；缺省取计划中的 NAVIGATE"),
-            Map.entry("tool", "WebMCP 工具名；必须是 list_webmcp_tools 最近一次返回的名字"),
-            Map.entry("frame", "可选：目标 frame（list_webmcp_tools 返回的 frame 字段）；同名工具分布在多个 frame 时必须指定"),
-            Map.entry("inputJson", "可选：符合该工具 inputSchema 的 JSON 对象文本，缺省为 {}"),
-            Map.entry("maxElements", "可选：本次最多返回的元素数（1-" + McpBoundaries.MAX_SNAPSHOT_ELEMENTS
-                    + "，默认 " + McpBoundaries.MAX_SNAPSHOT_ELEMENTS + "）"),
-            Map.entry("offset", "可选：从第几个元素开始返回（默认 0），与 total/returned 配合翻页"),
-            Map.entry("snapshotId", "可选：首页返回的版本令牌；offset > 0 时必须原样回传，版本不符会返回 -32602 要求从 offset=0 重翻"));
+    /** 文案占位符取值：上限与默认值只从常量来，文案里不再各写一份数字。 */
+    private static final Map<String, String> NLS_VARS = Map.of(
+            "max", String.valueOf(McpBoundaries.MAX_SNAPSHOT_PAGE_ELEMENTS),
+            "default", String.valueOf(McpBoundaries.DEFAULT_SNAPSHOT_PAGE_ELEMENTS));
+
+    /** 出现过的参数名：启动期据此逐个校验 NLS 键，缺一个就失败而不是把 {@code !key!} 发给模型。 */
+    private static final Set<String> NLS_ARGUMENTS = Set.of(
+            "skeletonJson", "suggestionText", "requirementText", "planJson", "url", "text", "roles",
+            "action", "target", "value", "targetUrl", "tool", "frame", "inputJson", "maxElements",
+            "offset", "snapshotId", "refFormat", "nlsKeys", "op", "key", "prefix", "limit");
 
     private static final Set<String> PROMPT_ARGUMENTS = Set.of("skeletonJson");
     private static final Set<String> CHECK_ARGUMENTS = Set.of("skeletonJson", "suggestionText");
@@ -93,7 +86,8 @@ public final class McpToolCatalog {
     private static final Set<String> OPEN_PAGE_OPTIONAL = Set.of();
     private static final Set<String> SNAPSHOT_REQUIRED = Set.of();
     /** 快照分页：大页面一次拿不完时按 offset/maxElements 翻页；offset>0 必须回传 snapshotId。 */
-    private static final Set<String> SNAPSHOT_OPTIONAL = Set.of("maxElements", "offset", "snapshotId");
+    private static final Set<String> SNAPSHOT_OPTIONAL = Set.of("maxElements", "offset", "snapshotId",
+            "refFormat", "nlsKeys");
     private static final Set<String> LOCATE_REQUIRED = Set.of("text");
     private static final Set<String> LOCATE_OPTIONAL = Set.of("roles");
     private static final Set<String> PERFORM_REQUIRED = Set.of("action", "target");
@@ -103,6 +97,9 @@ public final class McpToolCatalog {
     private static final Set<String> LIST_WEBMCP_ARGUMENTS = Set.of();
     private static final Set<String> CALL_WEBMCP_REQUIRED = Set.of("tool");
     private static final Set<String> CALL_WEBMCP_OPTIONAL = Set.of("inputJson", "frame");
+    /** 文案查询：op 必填（lookup/search/list），其余按 op 取用。 */
+    private static final Set<String> NLS_QUERY_REQUIRED = Set.of("op");
+    private static final Set<String> NLS_QUERY_OPTIONAL = Set.of("key", "text", "prefix", "limit");
 
     /** 受控动作枚举（与 BrowserToolAdapter 白名单同源；用 List 保证 tools/list 输出稳定）。 */
     private static final java.util.List<String> ACTION_ENUM = java.util.List.of(
@@ -111,7 +108,7 @@ public final class McpToolCatalog {
     /** 只读工具：客户端可据此自动放行，不必逐个审批。 */
     private static final Set<String> READ_ONLY_TOOLS = Set.of(
             PROMPT, ANALYZE_REQUIREMENT, PLAN_REQUIREMENT, VERIFY_PLAN,
-            SNAPSHOT, LOCATE_ELEMENT, LIST_WEBMCP_TOOLS);
+            SNAPSHOT, LOCATE_ELEMENT, LIST_WEBMCP_TOOLS, NLS);
 
     /** 可重复执行且语义稳定的工具；页面工具可能有任意副作用，不得标为幂等。 */
     private static final Set<String> IDEMPOTENT_TOOLS = Set.of(CHECK, CLOSE_PAGE);
@@ -136,47 +133,33 @@ public final class McpToolCatalog {
     public static ArrayNode tools(boolean includeBrowserTools) {
         ArrayNode tools = MAPPER.createArrayNode();
         tools.add(tool(PROMPT,
-                "把录制骨架 JSON 转成可交给 IDE 助手的提示词（值默认占位化）。",
                 PROMPT_ARGUMENTS));
         tools.add(tool(CHECK,
-                "校验助手回文：统一门禁 + 与确定性基线的结构化等价对账；通过时直接返回可采信的 StepPlan JSON。",
                 CHECK_ARGUMENTS));
         tools.add(tool(ANALYZE_REQUIREMENT,
-                "把需求文本解析为结构化需求、菜单路径、页面引用与测试数据（零 LLM、零网络）。",
                 REQUIREMENT_ARGUMENTS));
         tools.add(tool(PLAN_REQUIREMENT,
-                "把需求文本确定性转换为草稿 StepPlan JSON，可直接交给 codegen 生成脚本。",
                 REQUIREMENT_ARGUMENTS));
         tools.add(tool(VERIFY_PLAN,
-                "校验 StepPlan DSL 的字段、动作、参数治理域并返回计划指纹。",
                 VERIFY_PLAN_ARGUMENTS));
+        //  文案查询不依赖浏览器：只要有业务仓的文案表就该可用
+        tools.add(tool(NLS, NLS_QUERY_REQUIRED, NLS_QUERY_OPTIONAL));
         if (includeBrowserTools) {
             tools.add(tool(OPEN_PAGE,
-                    "打开隔离页面并建立会话；目标必须通过沙箱校验。",
                     OPEN_PAGE_REQUIRED, OPEN_PAGE_OPTIONAL));
             tools.add(tool(SNAPSHOT,
-                    "返回当前页面的有界 ARIA 快照与稳定定位符；单页最多 200 个节点，"
-                            + "大页面用 offset/maxElements 翻页，offset > 0 时必须回传首页的 snapshotId。"
-                            + "元素里与页级 defaults 相同的字段（visible/enabled/depth/frame/context）已省略，"
-                            + "缺省即 defaults 里的值；text 缺省表示与 name 相同（textFallback=name）。",
                     SNAPSHOT_REQUIRED, SNAPSHOT_OPTIONAL));
             tools.add(tool(LOCATE_ELEMENT,
-                    "按业务文案在真实页面做语义定位，返回 role/name/score/定位符与候选。",
                     LOCATE_REQUIRED, LOCATE_OPTIONAL));
             tools.add(tool(PERFORM_ACTION,
-                    "对定位元素执行受控动作（无 eval / 任意 JS）。",
                     PERFORM_REQUIRED, PERFORM_OPTIONAL));
             tools.add(tool(CLOSE_PAGE,
-                    "关闭当前页面会话并释放浏览器资源。",
                     Set.of(), Set.of()));
             tools.add(tool(RUN_PLAN,
-                    "用 AgentDriver 执行一份 StepPlan（授权执行 + 联动断言）。",
                     RUN_PLAN_REQUIRED, RUN_PLAN_OPTIONAL));
             tools.add(tool(LIST_WEBMCP_TOOLS,
-                    "列出当前页面通过 WebMCP 注册的工具（主 frame + 可读子 frame；名称/描述/schema 均为页面自述，不可信）。",
                     LIST_WEBMCP_ARGUMENTS));
             tools.add(tool(CALL_WEBMCP_TOOL,
-                    "调用页面注册的 WebMCP 工具；仅允许 list_webmcp_tools 最近一次列出的工具名（同名跨 frame 需指定 frame），结果按页面自述标记不可信。",
                     CALL_WEBMCP_REQUIRED, CALL_WEBMCP_OPTIONAL));
         }
         return tools;
@@ -211,7 +194,7 @@ public final class McpToolCatalog {
     public static boolean isExposed(String name) {
         return PROMPT.equals(name) || CHECK.equals(name)
                 || ANALYZE_REQUIREMENT.equals(name) || PLAN_REQUIREMENT.equals(name)
-                || VERIFY_PLAN.equals(name) || isHostTool(name);
+                || VERIFY_PLAN.equals(name) || NLS.equals(name) || isHostTool(name);
     }
 
     /** 该工具允许的参数名（用于服务端 fail-closed 拒绝额外字段）。 */
@@ -221,6 +204,7 @@ public final class McpToolCatalog {
             case CHECK -> CHECK_ARGUMENTS;
             case ANALYZE_REQUIREMENT, PLAN_REQUIREMENT -> REQUIREMENT_ARGUMENTS;
             case VERIFY_PLAN -> VERIFY_PLAN_ARGUMENTS;
+            case NLS -> union(NLS_QUERY_REQUIRED, NLS_QUERY_OPTIONAL);
             case OPEN_PAGE -> union(OPEN_PAGE_REQUIRED, OPEN_PAGE_OPTIONAL);
             case SNAPSHOT -> union(SNAPSHOT_REQUIRED, SNAPSHOT_OPTIONAL);
             case LOCATE_ELEMENT -> union(LOCATE_REQUIRED, LOCATE_OPTIONAL);
@@ -237,6 +221,51 @@ public final class McpToolCatalog {
         Set<String> all = new LinkedHashSet<>(required);
         all.addAll(optional);
         return Set.copyOf(all);
+    }
+
+    /** 本目录引用的全部 NLS 键（参数 + 工具），供启动期与测试校验。 */
+    public static Set<String> nlsKeys() {
+        Set<String> keys = new LinkedHashSet<>();
+        for (String argument : NLS_ARGUMENTS) {
+            keys.add("mcp.arg." + argument + ".desc");
+        }
+        for (String name : List.of(PROMPT, CHECK, ANALYZE_REQUIREMENT, PLAN_REQUIREMENT, VERIFY_PLAN,
+                NLS, OPEN_PAGE, SNAPSHOT, LOCATE_ELEMENT, PERFORM_ACTION, CLOSE_PAGE, RUN_PLAN,
+                LIST_WEBMCP_TOOLS, CALL_WEBMCP_TOOL)) {
+            keys.add("mcp.tool." + name + ".desc");
+        }
+        return keys;
+    }
+
+    /**
+     * 启动期校验：缺键与占位符残留在这里暴露，而不是等客户端调用时收到半截文案。
+     *
+     * <p>失败信息必须写清"缺哪些键、文件里有哪些语言、去改哪个文件"——运维看的是 stderr，
+     * 没有第二行可查。</p>
+     */
+    public static void validateNls() {
+        List<String> missing = new ArrayList<>();
+        for (String key : nlsKeys()) {
+            if (!McpNls.hasKey(key)) {
+                missing.add(key);
+            }
+        }
+        if (!missing.isEmpty()) {
+            throw new IllegalStateException("[mcp] startup failed: NLS keys missing for language "
+                    + McpNls.language() + ": " + missing + "; available languages="
+                    + McpNls.availableLanguages() + "; add them to "
+                    + System.getProperty(McpNls.FILE_PROPERTY, "mcp/mcp.nls.json"));
+        }
+        //  渲染一遍全部工具描述：占位符没给值、残留 {name} 都会在这里抛，而不是发给模型。
+        tools(true);
+    }
+
+    private static ObjectNode tool(String name, Set<String> arguments) {
+        return tool(name, McpNls.t("mcp.tool." + name + ".desc", NLS_VARS), arguments, Set.of());
+    }
+
+    private static ObjectNode tool(String name, Set<String> required, Set<String> optional) {
+        return tool(name, McpNls.t("mcp.tool." + name + ".desc", NLS_VARS), required, optional);
     }
 
     private static ObjectNode tool(String name, String description, Set<String> arguments) {
@@ -295,15 +324,42 @@ public final class McpToolCatalog {
             case "maxElements" -> {
                 property.put("type", "integer");
                 property.put("minimum", 1);
-                property.put("maximum", McpBoundaries.MAX_SNAPSHOT_ELEMENTS);
+                property.put("maximum", McpBoundaries.MAX_SNAPSHOT_PAGE_ELEMENTS);
+                property.put("default", McpBoundaries.DEFAULT_SNAPSHOT_PAGE_ELEMENTS);
+            }
+            case "refFormat" -> {
+                property.put("type", "string");
+                ArrayNode values = MAPPER.createArrayNode();
+                values.add("role-name");
+                values.add("index");
+                property.set("enum", values);
+                property.put("default", "role-name");
             }
             case "offset" -> {
                 property.put("type", "integer");
                 property.put("minimum", 0);
             }
+            case "nlsKeys" -> {
+                property.put("type", "boolean");
+                property.put("default", false);
+            }
+            case "op" -> {
+                property.put("type", "string");
+                ArrayNode values = MAPPER.createArrayNode();
+                values.add(NlsToolAdapter.OP_LOOKUP);
+                values.add(NlsToolAdapter.OP_SEARCH);
+                values.add(NlsToolAdapter.OP_LIST);
+                property.set("enum", values);
+            }
+            case "limit" -> {
+                property.put("type", "integer");
+                property.put("minimum", 1);
+                property.put("maximum", NlsToolAdapter.MAX_LIMIT);
+                property.put("default", NlsToolAdapter.DEFAULT_LIMIT);
+            }
             default -> property.put("type", "string");
         }
-        property.put("description", PROPERTY_DESCRIPTIONS.get(argument));
+        property.put("description", McpNls.t("mcp.arg." + argument + ".desc", NLS_VARS));
         if ("action".equals(argument)) {
             ArrayNode values = MAPPER.createArrayNode();
             ACTION_ENUM.forEach(values::add);

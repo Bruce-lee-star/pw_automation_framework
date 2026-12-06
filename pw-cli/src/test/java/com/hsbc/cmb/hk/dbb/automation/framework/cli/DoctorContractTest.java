@@ -45,7 +45,7 @@ public class DoctorContractTest {
         assertTrue(json.get("ready").asBoolean());
         assertEquals(0, json.get("blockers").asInt());
         assertEquals(0, json.get("warnings").asInt());
-        assertEquals(9, json.get("checks").size());
+        assertEquals(10, json.get("checks").size());
         for (JsonNode check : json.get("checks")) {
             assertTrue("每项检查都必须带 name", check.hasNonNull("name"));
             assertTrue("每项检查都必须带 detail", check.hasNonNull("detail"));
@@ -182,6 +182,52 @@ public class DoctorContractTest {
         assertEquals(PwCli.EXIT_OK, report(facts, false).exit);
         assertEquals(DoctorCommand.Level.WARN, levelOf(facts, "IDE 桥脚本"));
         assertTrue(detailOf(facts, "IDE 桥脚本").contains("pw setup"));
+    }
+
+    @Test
+    public void pageNlsReportsLanguageFilesAndKeyCount() {
+        DoctorFacts facts = readyFacts().pageNls(new DoctorFacts.PageNlsFacts("mcp-server.cmd",
+                List.of(Path.of("D:/biz/requirements/nls")), "zh-HK",
+                List.of("en-US", "zh-CN", "zh-HK"),
+                List.of("NLS_footer.json", "NLS_idv_logon.json", "reset.json"), 355, 0, null)).build();
+
+        assertEquals(DoctorCommand.Level.OK, levelOf(facts, "页面文案"));
+        String detail = detailOf(facts, "页面文案");
+        assertTrue(detail, detail.contains("zh-HK"));
+        assertTrue("必须给出键数，否则无法判断表是不是空的", detail.contains("355 键"));
+        assertTrue(detail, detail.contains("reset.json"));
+        assertTrue(detail, detail.contains("en-US, zh-CN, zh-HK"));
+    }
+
+    @Test
+    public void pageNlsWithMissingDirectoryIsWarningNotBlocker() {
+        DoctorFacts facts = readyFacts().pageNls(new DoctorFacts.PageNlsFacts("mcp-server.cmd",
+                List.of(Path.of("D:/biz/requirements/nls")), "", List.of(), List.of(), 0, 0,
+                "directory not found: D:\\biz\\requirements\\nls")).build();
+
+        Result result = report(facts, false);
+        assertEquals("业务表缺失不影响 pw run，不能算阻塞", PwCli.EXIT_OK, result.exit);
+        assertEquals(DoctorCommand.Level.WARN, levelOf(facts, "页面文案"));
+        assertTrue(detailOf(facts, "页面文案").contains("directory not found"));
+    }
+
+    @Test
+    public void unconfiguredPageNlsStaysQuietInsteadOfWarning() {
+        DoctorFacts facts = readyFacts().pageNls(new DoctorFacts.PageNlsFacts("当前进程",
+                List.of(), "", List.of(), List.of(), 0, 0, null)).build();
+
+        assertEquals(DoctorCommand.Level.OK, levelOf(facts, "页面文案"));
+        assertTrue(detailOf(facts, "页面文案").contains("available:false"));
+    }
+
+    @Test
+    public void pageNlsConflictsAreSurfacedAsWarnings() {
+        DoctorFacts facts = readyFacts().pageNls(new DoctorFacts.PageNlsFacts("mcp-server.cmd",
+                List.of(Path.of("D:/biz/requirements/nls")), "zh-CN",
+                List.of("zh-CN"), List.of("a.json", "b.json"), 12, 2, null)).build();
+
+        assertEquals(DoctorCommand.Level.WARN, levelOf(facts, "页面文案"));
+        assertTrue(detailOf(facts, "页面文案").contains("2 处同键不同值"));
     }
 
     @Test

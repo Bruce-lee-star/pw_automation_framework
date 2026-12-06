@@ -52,6 +52,18 @@
             <resource>
                 <directory>src/main/resources</directory>
                 <filtering>true</filtering>
+                <!-- NLS 文案不走过滤：过滤按属性文件的平台编码落盘，中文会被按 cp936 重写；
+                     它也不需要 ${} 变量替换。 -->
+                <excludes>
+                    <exclude>mcp/*.json</exclude>
+                </excludes>
+            </resource>
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>false</filtering>
+                <includes>
+                    <include>mcp/*.json</include>
+                </includes>
             </resource>
         </resources>
     </build>

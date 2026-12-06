@@ -54,23 +54,33 @@ public class AgentGovernanceContractTest {
     }
 
     @Test
-    public void missingPrincipalFailsEnvironmentStartup() {
+    public void missingPrincipalFallsBackToTheOsUser() {
         String property = "pw.mcp.governance.principal";
         String original = System.getProperty(property);
+        String user = System.getProperty("user.name");
+        String policyProperty = "pw.mcp.governance.browserWrite";
+        String originalPolicy = System.getProperty(policyProperty);
+        org.junit.Assume.assumeTrue(System.getenv("PW_MCP_GOVERNANCE_PRINCIPAL") == null);
+        org.junit.Assume.assumeTrue(System.getenv("PW_MCP_GOVERNANCE_BROWSER_WRITE") == null);
+        org.junit.Assume.assumeTrue(user != null && !user.isBlank());
         try {
             System.clearProperty(property);
-            try {
-                com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig
-                        .fromEnvironment();
-                fail("principal 缺失时不得静默降级为 unknown");
-            } catch (IllegalArgumentException expected) {
-                assertTrue(expected.getMessage().contains("principal"));
-            }
+            //  ASK 还要求审批文件，与本用例无关：先钉成 DENY，只看 principal 的落点。
+            System.setProperty(policyProperty, "DENY");
+            //  四级回退的末级：落 OS 登录名，而不是拒绝启动、也不是降级成 unknown。
+            var config = com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance
+                    .McpGovernanceConfig.fromEnvironment();
+            assertEquals(user.trim(), config.principal());
         } finally {
             if (original == null) {
                 System.clearProperty(property);
             } else {
                 System.setProperty(property, original);
+            }
+            if (originalPolicy == null) {
+                System.clearProperty(policyProperty);
+            } else {
+                System.setProperty(policyProperty, originalPolicy);
             }
         }
     }

@@ -33,6 +33,30 @@ public class PwCliContractTest {
                         PwCli.EXIT_FAILED, PwCli.EXIT_ENVIRONMENT).size());
     }
 
+    /**
+     * 输出编码必须按“有没有控制台”分流：交互终端跟随控制台，重定向/管道钉 UTF-8。
+     *
+     * <p>钉死 UTF-8 会让默认 cp936 的 cmd 里所有中文变乱码；反过来跟随平台编码，
+     * 又会让 Jenkins 按 UTF-8 读到的中文错乱。两种读方都不能牺牲。</p>
+     */
+    @Test
+    public void outputCharsetFollowsConsoleOnlyWhenInteractive() {
+        String previous = System.getProperty("stdout.encoding");
+        try {
+            System.setProperty("stdout.encoding", "GBK");
+            assertEquals("交互终端必须跟随控制台编码",
+                    "GBK", PwCli.outputCharset(true).name());
+            assertEquals("重定向/管道必须钉 UTF-8",
+                    "UTF-8", PwCli.outputCharset(false).name());
+        } finally {
+            if (previous == null) {
+                System.clearProperty("stdout.encoding");
+            } else {
+                System.setProperty("stdout.encoding", previous);
+            }
+        }
+    }
+
     @Test
     public void noArgumentsPrintsUsageToStderr() throws Exception {
         Capture capture = run();

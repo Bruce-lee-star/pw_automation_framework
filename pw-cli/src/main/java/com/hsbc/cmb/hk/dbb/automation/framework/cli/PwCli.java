@@ -7,6 +7,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.io.Reader;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
@@ -68,14 +69,44 @@ public final class PwCli {
     }
 
     public static void main(String[] args) {
-        //  输出固定 UTF-8：System.out 用平台默认编码，重定向到文件或管道时
-        //  中文会按 GBK 写、读取方按 UTF-8 解，结果就是乱码。CLI 的输出要被
-        //  脚本和 IDE 解析，编码必须由程序自己定死，不能指望环境。
-        PrintStream out = new PrintStream(new FileOutputStream(FileDescriptor.out), true,
-                StandardCharsets.UTF_8);
-        PrintStream err = new PrintStream(new FileOutputStream(FileDescriptor.err), true,
-                StandardCharsets.UTF_8);
+        //  编码要分两种情况，钉死一种必然坏掉另一种：
+        //  - 交互终端：控制台按本地代码页（Windows 常见 cp936）渲染，必须跟随 stdout.encoding，
+        //    否则 pw 的用法/报错在默认 cmd 里就是乱码；
+        //  - 重定向/管道：读方（脚本、Jenkins）需要稳定编码，钉 UTF-8。
+        Charset charset = consoleCharset();
+        PrintStream out = new PrintStream(new FileOutputStream(FileDescriptor.out), true, charset);
+        PrintStream err = new PrintStream(new FileOutputStream(FileDescriptor.err), true, charset);
         System.exit(run(args, out, err));
+    }
+
+    /** 交互终端跟随控制台编码；非终端（重定向/管道）固定 UTF-8。 */
+    static Charset consoleCharset() {
+        return outputCharset(System.console() != null);
+    }
+
+    /** 可测入口：显式告知是否连着控制台，避免测试依赖真实终端。 */
+    static Charset outputCharset(boolean interactiveConsole) {
+        if (interactiveConsole) {
+            Charset console = charsetOrNull(System.getProperty("stdout.encoding"));
+            if (console == null) {
+                console = charsetOrNull(System.getProperty("native.encoding"));
+            }
+            if (console != null) {
+                return console;
+            }
+        }
+        return StandardCharsets.UTF_8;
+    }
+
+    private static Charset charsetOrNull(String name) {
+        if (name == null || name.isBlank()) {
+            return null;
+        }
+        try {
+            return Charset.isSupported(name) ? Charset.forName(name) : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     /** 可测试入口：返回退出码而不杀进程（只有 {@link #main} 调用 {@link System#exit}）。 */

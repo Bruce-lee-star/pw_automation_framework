@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.PageNls;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.FileApprovalStore;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
 
@@ -15,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -72,9 +74,23 @@ final class SetupCommand implements PwCommand {
     /** 治理主体：桥启动时必填，写进脚本后由服务端读取；取值按 origin 同一档白名单。 */
     static final String PRINCIPAL_PROPERTY = "pw.mcp.governance.principal";
     static final String PRINCIPAL_ENV = "PW_MCP_GOVERNANCE_PRINCIPAL";
+
+    /**
+     * 业务页面文案目录（{@code ;} 分隔，前者优先）。
+     *
+     * <p>默认写<b>两个</b>而不是一个：{@code requirements/nls} 是用户新约定（只放当前功能涉及的文案），
+     * {@code src/test/resources/nls} 是既有资产。只写前者会让没建新目录的机器瞬间"查不到任何 key"，
+     * 只写后者又逼人手工加参数——这正是本次要去掉的那步。两者并存时同键同语言冲突由
+     * {@code PageNls} 记进 {@code conflicts}，前一个目录胜出。</p>
+     */
+    static final String PAGE_NLS_DIR_PROPERTY = PageNls.DIR_PROPERTY;
+    static final String PAGE_NLS_LOCALE_PROPERTY = PageNls.LOCALE_PROPERTY;
+    private static final List<String> DEFAULT_PAGE_NLS_DIRS =
+            List.of("requirements/nls", "src/test/resources/nls");
     /** 密钥生成用共享实例：每次新建 SecureRandom 会被 SpotBugs 判成 one-shot RNG。 */
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Pattern PRINCIPAL = Pattern.compile("[A-Za-z0-9._-]{1,64}");
+    private static final Pattern LOCALE = Pattern.compile("[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})?");
 
     @Override
     public String name() {
@@ -103,6 +119,11 @@ final class SetupCommand implements PwCommand {
                                         审批文件路径，默认 logs\\mcp-approvals.json（相对根目录）；
                                         写进脚本后桥的 ASK 档才有可签核的持久化目的地
                   --browser-host <cls>  浏览器工具宿主实现类，默认 PlaywrightBrowserToolHost
+                  --page-nls-dir <a;b>  业务页面文案目录（分号分隔，前者优先），默认
+                                        requirements/nls;src/test/resources/nls（相对根目录）；
+                                        缺省文件名的目录不存在不影响启动，只让 nls 工具降级
+                  --page-nls-locale <l> 写死页面文案语言（如 zh-HK）；缺省跟随桥文案语言
+                  --no-page-nls         不写 pageNls.dir（回到"只认 -D 手工配置"）
                   --shell <cmd|sh>      启动脚本形态，缺省跟随当前操作系统（Windows 用 cmd）
                   --webmcp              追加 -Dpw.agent.webmcp.enabled=true
                   --force               目标脚本已存在且内容不同时允许覆盖
@@ -118,6 +139,7 @@ final class SetupCommand implements PwCommand {
     @Override
     public int run(CliOptions options, PrintStream out, PrintStream err) {
         options.requireOnly("origin", "principal", "audit-file", "approval-file", "browser-host",
+                "page-nls-dir", "page-nls-locale", "no-page-nls",
                 "shell", "webmcp", "force", "json");
 
         Path root = ProjectRoot.locate();
@@ -135,6 +157,8 @@ final class SetupCommand implements PwCommand {
         Shell shell = parseShell(options.get("shell"));
         boolean webMcp = options.flag("webmcp");
         boolean force = options.flag("force");
+        List<Path> pageNlsDirs = resolvePageNlsDirs(root, options);
+        String pageNlsLocale = parseLocale(options.get("page-nls-locale"));
 
         String[] auditVerdict = PathProbe.auditWritability(auditFile);
         if (auditVerdict[0] != null) {
@@ -157,7 +181,7 @@ final class SetupCommand implements PwCommand {
 
         Path script = root.resolve(scriptName(shell));
         String content = renderScript(shell, ProjectRoot.libDir(), principal, browserHost, origins,
-                auditFile, approvalFile, signingKeyFile, webMcp);
+                auditFile, approvalFile, signingKeyFile, pageNlsDirs, pageNlsLocale, webMcp);
         boolean existed = Files.isRegularFile(script);
         boolean updates = !existed || !content.equals(readSilently(script));
         if (existed && updates && !force) {
@@ -172,10 +196,10 @@ final class SetupCommand implements PwCommand {
         Map<String, Object> ideConfig = ideConfig(script);
         if (options.flag("json")) {
             out.println(toJson(script, updates, origins, principal, browserHost, auditFile, approvalFile,
-                    signingKeyFile, keyState, webMcp, ideConfig));
+                    signingKeyFile, keyState, pageNlsDirs, pageNlsLocale, webMcp, ideConfig));
         } else {
             printText(script, !updates, origins, principal, browserHost, auditFile, approvalFile,
-                    signingKeyFile, keyState, webMcp, ideConfig, out);
+                    signingKeyFile, keyState, pageNlsDirs, pageNlsLocale, webMcp, ideConfig, out);
         }
         return PwCli.EXIT_OK;
     }
@@ -308,6 +332,46 @@ final class SetupCommand implements PwCommand {
         return resolveSafePath(root, "--audit-file", raw);
     }
 
+    /**
+     * 解析业务页面文案目录：默认两个（新约定 → 既有资产），可用 {@code --page-nls-dir} 覆盖。
+     *
+     * <p>目录<b>现在不存在也照写</b>：脚本是给未来用的，用户今天没建 {@code requirements/nls}、
+     * 明天建了，不该再跑一次 setup。桥侧对这种"指了但没建"的处理是降级（空表 + 可见的 problem），
+     * 所以写进去不会制造一个起不来的桥。</p>
+     */
+    static List<Path> resolvePageNlsDirs(Path root, CliOptions options) {
+        if (options.flag("no-page-nls")) {
+            return List.of();
+        }
+        String raw = options.getOr("page-nls-dir", String.join(";", DEFAULT_PAGE_NLS_DIRS));
+        List<Path> dirs = new ArrayList<>();
+        for (String part : raw.split(";")) {
+            if (part.isBlank()) {
+                continue;
+            }
+            Path dir = resolveSafePath(root, "--page-nls-dir", part);
+            if (!dirs.contains(dir)) {
+                dirs.add(dir);
+            }
+        }
+        if (dirs.isEmpty()) {
+            throw new IllegalArgumentException("--page-nls-dir 至少要有一个目录（不要写文案就传 --no-page-nls）");
+        }
+        return List.copyOf(dirs);
+    }
+
+    /** {@code --page-nls-locale}：只接受语言标签，其它值会被写进命令行，必须当场拒绝。 */
+    static String parseLocale(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String value = raw.trim();
+        if (!LOCALE.matcher(value).matches()) {
+            throw new IllegalArgumentException("--page-nls-locale 只接受语言标签（如 zh-HK / en-US），实际：" + raw);
+        }
+        return value;
+    }
+
     /** 写进启动脚本的路径：先拒绝批处理元字符，再按工程根展开（脚本与产物同根，与从哪一层启动无关）。 */
     static Path resolveSafePath(Path root, String flag, String raw) {
         String value = raw == null ? "" : raw.trim();
@@ -365,17 +429,19 @@ final class SetupCommand implements PwCommand {
      */
     static String renderScript(Shell shell, Path libDir, String principal, String browserHost,
                                List<String> origins, Path auditFile, Path approvalFile,
-                               Path signingKeyFile, boolean webMcp) {
+                               Path signingKeyFile, List<Path> pageNlsDirs, String pageNlsLocale,
+                               boolean webMcp) {
         return shell == Shell.CMD
                 ? renderCmdScript(libDir, principal, browserHost, origins, auditFile, approvalFile,
-                        signingKeyFile, webMcp)
+                        signingKeyFile, pageNlsDirs, pageNlsLocale, webMcp)
                 : renderPosixScript(libDir, principal, browserHost, origins, auditFile, approvalFile,
-                        signingKeyFile, webMcp);
+                        signingKeyFile, pageNlsDirs, pageNlsLocale, webMcp);
     }
 
     private static String renderCmdScript(Path libDir, String principal, String browserHost,
                                           List<String> origins, Path auditFile, Path approvalFile,
-                                          Path signingKeyFile, boolean webMcp) {
+                                          Path signingKeyFile, List<Path> pageNlsDirs,
+                                          String pageNlsLocale, boolean webMcp) {
         StringBuilder sb = new StringBuilder();
         sb.append("@echo off\r\n")
                 .append("rem generated by pw setup - edit the framework, not this file\r\n")
@@ -387,6 +453,7 @@ final class SetupCommand implements PwCommand {
         appendProperty(sb, "pw.mcp.governance.auditFile", auditFile.toString());
         appendProperty(sb, "pw.mcp.governance.approvalFile", approvalFile.toString());
         appendProperty(sb, FileApprovalStore.SIGNING_KEY_FILE_PROPERTY, signingKeyFile.toString());
+        appendPageNls(sb, pageNlsDirs, pageNlsLocale, SetupCommand::appendProperty);
         if (webMcp) {
             appendProperty(sb, "pw.agent.webmcp.enabled", "true");
         }
@@ -396,17 +463,39 @@ final class SetupCommand implements PwCommand {
     }
 
     /**
-     * POSIX 版本：{@code exec} 让 IDE 拿到的就是 java 进程本身（信号能直达，不会多一层 shell），
-     * {@code "$@"} 保证参数原样透传。classpath 分隔符是 {@code :}，通配符交给 JVM 自己展开。
+     * 页面文案目录与语言：默认就写进脚本，不再靠人手补 {@code -D}。
+     *
+     * <p>多个目录用 {@code ;} 连接——Windows 绝对路径里分号不是合法字符，cmd 与 sh 里也都只是普通字符，
+     * 不会成为分隔符歧义。</p>
      */
+    private static void appendPageNls(StringBuilder sb, List<Path> dirs, String locale,
+                                      PropertyAppender appender) {
+        if (!dirs.isEmpty()) {
+            List<String> texts = new ArrayList<>(dirs.size());
+            for (Path dir : dirs) {
+                texts.add(dir.toString());
+            }
+            appender.append(sb, PAGE_NLS_DIR_PROPERTY, String.join(";", texts));
+        }
+        if (locale != null) {
+            appender.append(sb, PAGE_NLS_LOCALE_PROPERTY, locale);
+        }
+    }
+
+    /** 两种脚本的属性追加方式不同（引号规则），用同一个函数式口子复用上面那段。 */
+    private interface PropertyAppender {
+        void append(StringBuilder sb, String key, String value);
+    }
+
     private static String renderPosixScript(Path libDir, String principal, String browserHost,
                                             List<String> origins, Path auditFile, Path approvalFile,
-                                            Path signingKeyFile, boolean webMcp) {
+                                            Path signingKeyFile, List<Path> pageNlsDirs,
+                                            String pageNlsLocale, boolean webMcp) {
         StringBuilder sb = new StringBuilder();
         sb.append("#!/usr/bin/env sh\n")
                 .append("# generated by pw setup - edit the framework, not this file\n")
                 .append("set -u\n")
-                .append("LIB=\"").append(posixPath(libDir)).append("\"\n")
+                .append("LIB=").append(posixQuote(posixPath(libDir))).append("\n")
                 .append("if [ ! -d \"$LIB\" ]; then\n")
                 .append("    echo \"[pw] runtime is not installed: $LIB (run install.sh)\" 1>&2\n")
                 .append("    exit 4\n")
@@ -418,6 +507,7 @@ final class SetupCommand implements PwCommand {
         appendPosixProperty(sb, "pw.mcp.governance.auditFile", auditFile.toString());
         appendPosixProperty(sb, "pw.mcp.governance.approvalFile", approvalFile.toString());
         appendPosixProperty(sb, FileApprovalStore.SIGNING_KEY_FILE_PROPERTY, signingKeyFile.toString());
+        appendPageNls(sb, pageNlsDirs, pageNlsLocale, SetupCommand::appendPosixProperty);
         if (webMcp) {
             appendPosixProperty(sb, "pw.agent.webmcp.enabled", "true");
         }
@@ -426,7 +516,12 @@ final class SetupCommand implements PwCommand {
     }
 
     private static void appendPosixProperty(StringBuilder sb, String key, String value) {
-        sb.append(" \"-D").append(key).append('=').append(value).append('"');
+        sb.append(' ').append(posixQuote("-D" + key + '=' + value));
+    }
+
+    /** POSIX single-quote escaping; double quotes still expand command substitutions. */
+    static String posixQuote(String value) {
+        return "'" + value.replace("'", "'\"'\"'") + "'";
     }
 
     private static void appendProperty(StringBuilder sb, String key, String value) {
@@ -460,9 +555,22 @@ final class SetupCommand implements PwCommand {
         return root;
     }
 
+    /** 输出用的一行：写明目录（标出还不存在的）与语言，避免"以为写进去了其实没有"。 */
+    static String pageNlsSummary(List<Path> dirs, String locale) {
+        if (dirs.isEmpty()) {
+            return "未写入（--no-page-nls；桥只能靠手工 -D 配置）";
+        }
+        List<String> parts = new ArrayList<>(dirs.size());
+        for (Path dir : dirs) {
+            parts.add(Files.isDirectory(dir) ? dir.toString() : dir + "（尚未创建，桥会降级）");
+        }
+        return String.join(" ; ", parts) + "，语言：" + (locale == null ? "跟随桥文案" : locale);
+    }
+
     private static void printText(Path script, boolean unchanged, List<String> origins, String principal,
                                   String browserHost, Path auditFile, Path approvalFile,
-                                  Path signingKeyFile, String keyState, boolean webMcp,
+                                  Path signingKeyFile, String keyState, List<Path> pageNlsDirs,
+                                  String pageNlsLocale, boolean webMcp,
                                   Map<String, Object> ideConfig, PrintStream out) {
         out.println("pw setup —— 生成 IDE 桥启动脚本");
         out.println("  脚本   ：" + script + (unchanged ? "（内容未变，无需重写）" : "（已写入）"));
@@ -473,6 +581,7 @@ final class SetupCommand implements PwCommand {
         out.println("  审批   ：" + approvalFile);
         out.println("  密钥   ：" + signingKeyFile + "（"
                 + ("created".equals(keyState) ? "已生成" : "已存在，复用") + "，内容不打印）");
+        out.println("  页面文案：" + pageNlsSummary(pageNlsDirs, pageNlsLocale));
         out.println("  WebMCP ：" + (webMcp ? "开启" : "关闭（默认）"));
         out.println();
         out.println("  IDE 配置（Cursor / Claude Desktop 用 mcpServers，VS Code 用 mcp.servers）：");
@@ -488,7 +597,8 @@ final class SetupCommand implements PwCommand {
 
     private static String toJson(Path script, boolean written, List<String> origins, String principal,
                                  String browserHost, Path auditFile, Path approvalFile,
-                                 Path signingKeyFile, String keyState, boolean webMcp,
+                                 Path signingKeyFile, String keyState, List<Path> pageNlsDirs,
+                                 String pageNlsLocale, boolean webMcp,
                                  Map<String, Object> ideConfig) {
         ObjectNode root = MAPPER.createObjectNode();
         root.put("written", written);
@@ -501,6 +611,13 @@ final class SetupCommand implements PwCommand {
         root.put("approvalFile", approvalFile.toString());
         root.put("signingKeyFile", signingKeyFile.toString());
         root.put("signingKey", keyState);
+        ArrayNode pageNls = root.putArray("pageNlsDirs");
+        pageNlsDirs.forEach(dir -> pageNls.add(dir.toString()));
+        if (pageNlsLocale == null) {
+            root.putNull("pageNlsLocale");
+        } else {
+            root.put("pageNlsLocale", pageNlsLocale);
+        }
         root.put("webMcp", webMcp);
         try {
             root.set("ideConfig", MAPPER.valueToTree(ideConfig));
