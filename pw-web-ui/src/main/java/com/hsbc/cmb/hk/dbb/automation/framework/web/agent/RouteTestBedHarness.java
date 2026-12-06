@@ -13,6 +13,10 @@ import com.microsoft.playwright.BrowserType;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.Route;
+import com.microsoft.playwright.WebSocketRoute;
+import com.microsoft.playwright.options.ServiceWorkerPolicy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -32,6 +36,8 @@ import java.util.List;
  * 关闭该通道的页面/上下文/浏览器；当所有通道释放完毕后关闭 Playwright 实例，避免 Node 子进程泄漏。</p>
  */
 public final class RouteTestBedHarness implements IsolationHarness {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(RouteTestBedHarness.class);
 
     private Playwright playwright;
     private final List<PlaywrightChannel> open = new ArrayList<>();
@@ -59,8 +65,8 @@ public final class RouteTestBedHarness implements IsolationHarness {
         this.launchOptions = launchOptions;
     }
 
-    /** 靶场允许目标主机配置键：逗号分隔 host[:port]，默认空 = 全拒（fail-closed）。 */
-    static final String ALLOWED_HOSTS_KEY = "pw.agent.testbed.allowedHosts";
+    /** 靶场允许目标 origin 配置键；必须包含 scheme 和 host，可选端口。 */
+    static final String ALLOWED_ORIGINS_KEY = RedirectValidationPolicy.ALLOWED_ORIGINS_KEY;
 
     @Override
     public BrowserCommandChannel acquire(String targetUrl) {
@@ -70,21 +76,30 @@ public final class RouteTestBedHarness implements IsolationHarness {
             playwright = PlaywrightInitializer.createPlaywrightWithoutBrowserInstall();
         }
         Browser browser = playwright.chromium().launch(WebMcpLaunchOptions.apply(resolveLaunchOptions()));
-        BrowserContext context = browser.newContext();
-        Page page = context.newPage();
-        // R3 每跳重定向校验（设计 §10.4 / 企业出站由网络层兜底）：
-        // 默认 WARN 模式<b>不</b>拦截任何请求 —— 登录 SSO、IdP 回调等合法流程本就会跨主机跳转，
-        // 硬阻断会误伤。仅当显式开启 strict 模式（且已把 auth/IdP 主机列入 allow-list）时，
-        // 才对命中非沙箱主机的请求 abort，用于在 CI 捕获"首跳沙箱、重定向逃逸生产"的绕过。
+        BrowserContext context = browser.newContext(
+                new Browser.NewContextOptions().setServiceWorkers(ServiceWorkerPolicy.BLOCK));
         if (RedirectValidationPolicy.guardMode() == RedirectValidationPolicy.RedirectGuardMode.STRICT) {
-            page.route("**", (Route route) -> {
+            context.route("**", (Route route) -> {
                 if (RedirectValidationPolicy.isSandboxUrl(route.request().url())) {
                     route.resume();
                 } else {
+                    LOGGER.warn("Blocked non-sandbox browser request (resourceType={})",
+                            route.request().resourceType());
                     route.abort();
                 }
             });
+            context.routeWebSocket("**", (WebSocketRoute route) -> {
+                if (RedirectValidationPolicy.isSandboxWebSocketUrl(route.url())) {
+                    route.connectToServer();
+                } else {
+                    LOGGER.warn("Blocked non-sandbox WebSocket request");
+                    route.close();
+                }
+            });
+        } else {
+            LOGGER.warn("Redirect guard WARN mode is enabled; outbound browser requests are not restricted");
         }
+        Page page = context.newPage();
         page.navigate(targetUrl);
         this.lastPage = page;
         PlaywrightChannel channel = new PlaywrightChannel(page, browser, context, nls);
@@ -132,12 +147,13 @@ public final class RouteTestBedHarness implements IsolationHarness {
      * 启动参数解析：显式注入优先；否则复用生产启动配置，使 MCP 工具与真实回归使用同一浏览器。
      * 只读配置，不触碰生产浏览器生命周期；未配置 channel/executablePath 时回退到自带 chromium。
      */
-    private BrowserType.LaunchOptions resolveLaunchOptions() {
+    BrowserType.LaunchOptions resolveLaunchOptions() {
         if (launchOptions != null) {
             return launchOptions;
         }
-        BrowserType.LaunchOptions options = new BrowserType.LaunchOptions().setHeadless(true);
         PlaywrightConfigManager config = PlaywrightConfigManager.config();
+        BrowserType.LaunchOptions options = new BrowserType.LaunchOptions()
+                .setHeadless(config == null || config.isHeadless());
         if (config == null) {
             return options;
         }
@@ -154,12 +170,12 @@ public final class RouteTestBedHarness implements IsolationHarness {
 
     /**
      * fail-closed 靶场沙箱护栏（R4/R8 运行期落点）：受控重放/验证只能指向
-     * file://（本地 fixture）、loopback 或 {@link #ALLOWED_HOSTS_KEY} 显式列出的主机；
+     * fixture 根目录中的 file:// URL 或 {@link #ALLOWED_ORIGINS_KEY} 显式列出的完整 origin；
      * 其余网络主机一律拒绝，确保隔离靶场不会被误指向生产环境。
      */
     static void rejectNonSandboxTarget(String targetUrl) {
         if (targetUrl == null || targetUrl.isBlank()) {
-            throw new TestBedTargetRejectedException("<blank>", ALLOWED_HOSTS_KEY);
+            throw new TestBedTargetRejectedException("<blank>", ALLOWED_ORIGINS_KEY);
         }
         if (RedirectValidationPolicy.isSandboxUrl(targetUrl)) {
             return;
@@ -171,10 +187,10 @@ public final class RouteTestBedHarness implements IsolationHarness {
         } catch (URISyntaxException e) {
             host = targetUrl;
         }
-        throw new TestBedTargetRejectedException(host, ALLOWED_HOSTS_KEY);
+        throw new TestBedTargetRejectedException(host, ALLOWED_ORIGINS_KEY);
     }
 
-    /** IPv6 字面量在 {@link URI#getHost()} 中带方括号，去掉以便与 allow-list / loopback 判定一致。 */
+    /** IPv6 字面量在 {@link URI#getHost()} 中带方括号，诊断输出时去掉方括号。 */
     private static String stripBrackets(String host) {
         if (host == null) {
             return null;

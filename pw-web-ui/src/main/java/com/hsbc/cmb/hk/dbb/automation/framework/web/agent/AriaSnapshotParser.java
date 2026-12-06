@@ -65,7 +65,15 @@ public final class AriaSnapshotParser {
         String reason = null;
 
         if (raw != null) {
-            for (String line : raw.split("\n", -1)) {
+            int start = 0;
+            while (start <= raw.length()) {
+                int end = raw.indexOf('\n', start);
+                boolean lastLine = end < 0;
+                if (lastLine) {
+                    end = raw.length();
+                }
+                String line = raw.substring(start, end);
+                start = lastLine ? raw.length() + 1 : end + 1;
                 if (nanoClock.getAsLong() > deadline) {
                     reason = "TIMEOUT(" + effective.timeoutMillis() + "ms)";
                     break;

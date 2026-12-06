@@ -1,12 +1,17 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.agent;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChannel;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepVerificationResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.ObservedElement;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.BrowserToolAdapter;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.LocatorSpec;
 import org.junit.Test;
 
-import java.net.URI;
-import java.nio.file.Paths;
 import java.util.List;
 import java.util.Optional;
 
@@ -25,6 +30,9 @@ import static org.junit.Assume.assumeTrue;
  * <p>浏览器不可用时自动跳过，不阻塞构建。</p>
  */
 public class PlaywrightObservationDataI18nTest {
+
+    private static final String INPUT_VALUE_CANARY = "MCP_INPUT_VALUE_CANARY_7e21";
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private static Optional<ObservedElement> byKey(List<ObservedElement> els, String nameKey) {
         return els.stream().filter(e -> nameKey.equals(e.nameKey())).findFirst();
@@ -95,14 +103,91 @@ public class PlaywrightObservationDataI18nTest {
         }
     }
 
-    private static String resolveFixtureUrl() {
-        java.net.URL resource = PlaywrightObservationDataI18nTest.class.getResource(
-                "/com/hsbc/cmb/hk/dbb/automation/framework/web/agent/observation-data-i18n-fixture.html");
-        assumeTrue("observation-data-i18n-fixture.html missing on test classpath", resource != null);
+    @Test
+    public void boundedObservationDoesNotReturnMoreThanRequested() {
+        String fixture = resolveFixtureUrl();
+        RouteTestBedHarness harness = new RouteTestBedHarness();
         try {
-            return Paths.get(URI.create(resource.toURI().toString())).toUri().toString();
-        } catch (Exception e) {
-            throw new IllegalStateException("Cannot resolve fixture URL", e);
+            harness.acquire(fixture);
+            PageObservationProvider provider = harness.observationProvider();
+
+            PageObservation limited = provider.observe("page:bounded", 2);
+
+            assertEquals(2, limited.elements().size());
+        } catch (RuntimeException e) {
+            assumeNoException("Playwright browser unavailable in this environment", e);
+        } finally {
+            harness.closeAll();
         }
+    }
+
+    @Test
+    public void actualInputValuesNeverAppearInMcpSnapshotButLabelsAndNlsKeysRemain() {
+        String fixture = resolveFixtureUrl();
+        RouteTestBedHarness harness = new RouteTestBedHarness();
+        BrowserToolHost host = new BrowserToolHost() {
+            @Override
+            public BrowserCommandChannel open(String url) {
+                return harness.acquire(url);
+            }
+
+            @Override
+            public void close(BrowserCommandChannel channel) {
+                harness.release(channel);
+            }
+
+            @Override
+            public PageObservationProvider observationProvider() {
+                return harness.observationProvider();
+            }
+
+            @Override
+            public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
+                throw new UnsupportedOperationException("run_plan is not used by this test");
+            }
+
+            @Override
+            public void closeAll() {
+                harness.closeAll();
+            }
+        };
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        try {
+            BrowserToolAdapter.Result opened = adapter.call("open_page",
+                    MAPPER.createObjectNode().put("url", fixture));
+            if (opened.isError() && opened.text().contains("Executable doesn't exist")) {
+                assumeTrue("Playwright browser executable is not installed", false);
+            }
+            assertFalse(opened.text(), opened.isError());
+
+            BrowserToolAdapter.Result filled = adapter.call("perform_action",
+                    MAPPER.createObjectNode()
+                            .put("action", "FILL")
+                            .put("target", "role=textbox;name=Password")
+                            .put("value", INPUT_VALUE_CANARY));
+            assertFalse(filled.text(), filled.isError());
+
+            BrowserToolAdapter.Result snapshot = adapter.call("snapshot",
+                    MAPPER.createObjectNode().put("nlsKeys", true));
+            assertFalse(snapshot.isError());
+            assertFalse("input values must not be included in MCP output",
+                    (opened.text() + filled.text() + snapshot.text()).contains(INPUT_VALUE_CANARY));
+            assertTrue("accessible label remains available for locating the input",
+                    snapshot.text().contains("Password"));
+            ObservedElement password = harness.observationProvider().observe("page:input-canary").elements()
+                    .stream().filter(element -> "Password".equals(element.name()))
+                    .findFirst().orElseThrow();
+            assertEquals("form.password", password.nameKey());
+            assertEquals("form.password", password.attributes().get("data-i18n"));
+        } catch (RuntimeException e) {
+            assumeNoException("Playwright browser unavailable in this environment", e);
+        } finally {
+            adapter.closeAll();
+        }
+    }
+
+    private static String resolveFixtureUrl() {
+        return TestBedFixtureSupport.url(PlaywrightObservationDataI18nTest.class,
+                "/com/hsbc/cmb/hk/dbb/automation/framework/web/agent/observation-data-i18n-fixture.html");
     }
 }

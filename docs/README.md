@@ -61,6 +61,7 @@ superseded_by: null
 | [SSO 并发与会话隔离设计](architecture/SSO并发与会话隔离设计.md) | 并发与会话 |
 | [后台 API 重放准入规则](architecture/后台API重放准入规则.md) | 重放准入 |
 | [自建 Serenity 兼容报告方案](architecture/自建Serenity兼容报告方案.md) | 报告实现方案 |
+| [需求到测试设计、Jira 同步与历史管理方案](architecture/需求到测试设计及Jira同步平台化方案.md) | 测试设计评审、Excel、Jira 回写与平台化版本历史 |
 | [CDP 捕获层改造方案](architecture/CDP捕获层改造方案.md) | CDP 采集层 |
 | [AI 录制与独立 Inspector 窗口方案](architecture/AI录制与独立Inspector窗口方案.md) | 录制 / Inspector |
 | [Codegen Inspector 技术方案与实施步骤](architecture/Codegen_Inspector_技术方案与实施步骤.md) | codegen 拾取器 |

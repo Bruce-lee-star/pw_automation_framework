@@ -9,15 +9,12 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.LocatorSpec;
 import org.junit.Test;
 
-import java.net.URI;
-import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assume.assumeNoException;
-import static org.junit.Assume.assumeTrue;
 
 /**
  * 资产驱动验证的端到端示例（真实浏览器，受隔离靶场约束）。
@@ -50,14 +47,8 @@ public class LinkageGraphVerifierSampleTest {
     }
 
     private static String resolveFixtureUrl() {
-        java.net.URL resource = LinkageGraphVerifierSampleTest.class.getResource(
+        return TestBedFixtureSupport.url(LinkageGraphVerifierSampleTest.class,
                 "/com/hsbc/cmb/hk/dbb/automation/framework/web/agent/linkage-fixture.html");
-        assumeTrue("linkage-fixture.html missing on test classpath", resource != null);
-        try {
-            return Paths.get(URI.create(resource.toURI().toString())).toUri().toString();
-        } catch (Exception e) {
-            throw new IllegalStateException("Cannot resolve fixture URL", e);
-        }
     }
 
     /** 两条联动：① 勾选 agree(checkbox) → reason(textbox) 启用(ENABLE)；② accountType(combobox) 选 corporate → purpose(textbox) 出现(APPEAR)。 */

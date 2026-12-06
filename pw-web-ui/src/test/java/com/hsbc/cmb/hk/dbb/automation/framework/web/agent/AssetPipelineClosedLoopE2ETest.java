@@ -17,8 +17,6 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.scope.ParamScopeVi
 
 import org.junit.Test;
 
-import java.net.URI;
-import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -28,7 +26,6 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.junit.Assume.assumeNoException;
-import static org.junit.Assume.assumeTrue;
 
 /**
  * 真实流水线闭环端到端（分析层产出 → 治理预检 → 真实浏览器验证）。
@@ -118,14 +115,8 @@ public class AssetPipelineClosedLoopE2ETest {
     }
 
     private static String resolveFixtureUrl() {
-        java.net.URL resource = AssetPipelineClosedLoopE2ETest.class.getResource(
+        return TestBedFixtureSupport.url(AssetPipelineClosedLoopE2ETest.class,
                 "/com/hsbc/cmb/hk/dbb/automation/framework/web/agent/closedloop-fixture.html");
-        assumeTrue("closedloop-fixture.html missing on test classpath", resource != null);
-        try {
-            return Paths.get(URI.create(resource.toURI().toString())).toUri().toString();
-        } catch (Exception e) {
-            throw new IllegalStateException("Cannot resolve fixture URL", e);
-        }
     }
 
     /** 三类真实联动：FILL→ENABLE、SELECT→APPEAR、CLICK→ENABLE；FILL 取值由需求源覆盖。 */

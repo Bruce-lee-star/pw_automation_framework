@@ -75,6 +75,7 @@ public class BrowserMcpContractTest {
         assertEquals(0, snapshot.at("/inputSchema/properties/offset/minimum").asInt());
         assertEquals("role-name",
                 snapshot.at("/inputSchema/properties/refFormat/default").asText());
+        assertTrue(snapshot.at("/inputSchema/properties/includeOcclusion/default").asBoolean());
     }
 
     @Test
@@ -207,14 +208,15 @@ public class BrowserMcpContractTest {
                         List.of(LocatorSpec.role("button", "Continue", 0)), Map.of(), null, true),
                 new ObservedElement("button", "Continue", "Continue", true, true,
                         List.of(LocatorSpec.role("button", "Continue", 1)), Map.of(), null, false));
-        BrowserToolAdapter adapter = new BrowserToolAdapter(
-                new SnapshotHost(snapshot, observed, List.of("Pending", "Reference: REF-42")));
+        SnapshotHost host = new SnapshotHost(snapshot, observed, List.of("Pending", "Reference: REF-42"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
 
         payload(call(1, "tools/call", arguments("open_page",
                 MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
         JsonNode payload = payload(call(2, "tools/call", arguments("snapshot",
                 MAPPER.createObjectNode()), adapter));
 
+        assertEquals(snapshot.elements().size(), host.lastObservedLimit());
         assertEquals("Pending\nReference: REF-42", payload.path("textSummary").asText());
         assertFalse(payload.path("textSummaryTruncated").asBoolean());
         assertTrue(payload.path("textSummaryBytes").asInt() > 0);
@@ -239,6 +241,24 @@ public class BrowserMcpContractTest {
         assertFalse("遮罩上的按钮不应标记为被遮挡", overlayButton.path("occluded").asBoolean());
         assertFalse("未提供遮挡判定的元素不得伪造 occluded 字段",
                 payload.at("/elements/1").has("occluded"));
+    }
+
+    @Test
+    public void snapshotIncludesOcclusionObservationByDefault() throws Exception {
+        SnapshotHost host = new SnapshotHost(snapshotOf("A"),
+                List.of(new ObservedElement("button", "A", "A", true, true,
+                        List.of(LocatorSpec.role("button", "A", 0)), Map.of(), null, false)),
+                List.of());
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode payload = payload(call(2, "tools/call", arguments("snapshot",
+                MAPPER.createObjectNode()), adapter));
+
+        assertEquals(1, host.lastObservedLimit());
+        assertTrue(payload.at("/elements/0").has("occluded"));
+        assertFalse(payload.at("/elements/0").path("occluded").asBoolean());
     }
 
     @Test
@@ -1144,6 +1164,7 @@ public class BrowserMcpContractTest {
         private final Snapshot snapshot;
         private final List<ObservedElement> observed;
         private final List<String> textLines;
+        private int lastObservedLimit = -1;
 
         SnapshotHost(Snapshot snapshot) {
             this(snapshot, List.of(), List.of());
@@ -1153,6 +1174,10 @@ public class BrowserMcpContractTest {
             this.snapshot = snapshot;
             this.observed = observed;
             this.textLines = textLines;
+        }
+
+        int lastObservedLimit() {
+            return lastObservedLimit;
         }
 
         @Override
@@ -1166,7 +1191,19 @@ public class BrowserMcpContractTest {
 
         @Override
         public PageObservationProvider observationProvider() {
-            return url -> new PageObservation(url, url, observed, "stub");
+            return new PageObservationProvider() {
+                @Override
+                public PageObservation observe(String url) {
+                    return new PageObservation(url, url, observed, "stub");
+                }
+
+                @Override
+                public PageObservation observe(String url, int maxElements) {
+                    lastObservedLimit = maxElements;
+                    return new PageObservation(url, url,
+                            observed.subList(0, Math.min(observed.size(), maxElements)), "stub");
+                }
+            };
         }
 
         @Override

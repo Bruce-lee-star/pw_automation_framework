@@ -23,16 +23,13 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
-import java.net.URI;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assume.assumeNoException;
-import static org.junit.Assume.assumeTrue;
 
 /**
  * <b>真实生产接线的真实浏览器冒烟</b>：{@link AssetVerificationWiring#fromConfig()} 装配真实
@@ -53,7 +50,8 @@ public class AssetVerificationWiringRealBrowserTest {
 
     @After
     public void resetConfig() {
-        System.setProperty(RouteTestBedHarness.ALLOWED_HOSTS_KEY, "");
+        System.setProperty(RouteTestBedHarness.ALLOWED_ORIGINS_KEY, "");
+        System.setProperty(RedirectValidationPolicy.FILE_ROOT_KEY, "");
         System.setProperty(AssetVerificationWiring.ASSET_ROOT_KEY, "");
     }
 
@@ -78,14 +76,8 @@ public class AssetVerificationWiringRealBrowserTest {
     }
 
     private static String resolveFixtureUrl() {
-        java.net.URL resource = AssetVerificationWiringRealBrowserTest.class.getResource(
+        return TestBedFixtureSupport.url(AssetVerificationWiringRealBrowserTest.class,
                 "/com/hsbc/cmb/hk/dbb/automation/framework/web/agent/stepplan-fixture.html");
-        assumeTrue("stepplan-fixture.html missing on test classpath", resource != null);
-        try {
-            return Paths.get(URI.create(resource.toURI().toString())).toUri().toString();
-        } catch (Exception e) {
-            throw new IllegalStateException("Cannot resolve fixture URL", e);
-        }
     }
 
     @Test
@@ -93,7 +85,7 @@ public class AssetVerificationWiringRealBrowserTest {
         String fixtureUrl = resolveFixtureUrl();
         Path root = tmp.newFolder().toPath().resolve("assets-root");
         System.setProperty(AssetVerificationWiring.ASSET_ROOT_KEY, root.toString());
-        System.setProperty(RouteTestBedHarness.ALLOWED_HOSTS_KEY, "");
+        System.setProperty(RouteTestBedHarness.ALLOWED_ORIGINS_KEY, "");
 
         // 一次装配完成「真实仓库落库 → 真实靶场执行 → 报告回写 → 磁盘重建 → 覆盖度聚合」
         try (AssetVerificationWiring wiring = AssetVerificationWiring.fromConfig()) {

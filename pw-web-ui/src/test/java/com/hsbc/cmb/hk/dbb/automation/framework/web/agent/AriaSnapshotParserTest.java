@@ -129,4 +129,15 @@ public class AriaSnapshotParserTest {
         assertNotNull(s.byRef("role=button;name=C"));
         assertEquals(3, s.elements().size());
     }
+
+    @Test
+    public void scansCrLfInputAndFinalLineWithoutAllocatingSplitArray() {
+        AriaSnapshotParser.Result result = parse(
+                "- button \"A\"\r\n  - button \"B\"", SnapshotBounds.DEFAULT, 1L);
+
+        assertFalse(result.truncated());
+        assertEquals(2, result.snapshot().elements().size());
+        assertNotNull(result.snapshot().byRef("role=button;name=A"));
+        assertNotNull(result.snapshot().byRef("role=button;name=B"));
+    }
 }

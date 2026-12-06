@@ -15,4 +15,26 @@ public interface PageObservationProvider {
      * @return 脱敏观测包
      */
     PageObservation observe(String pageRef);
+
+    /**
+     * 采集最多 {@code maxElements} 个页面元素。
+     *
+     * <p>实现可以在达到上限后停止遍历页面；默认实现保持兼容并截取完整观测结果。
+     * 仅用于只需要有限元素提示的调用方，不代表页面其余元素不存在。</p>
+     *
+     * @param pageRef 目标页面引用（路由/指纹）
+     * @param maxElements 最大返回元素数，必须大于等于 0
+     * @return 脱敏观测包
+     */
+    default PageObservation observe(String pageRef, int maxElements) {
+        if (maxElements < 0) {
+            throw new IllegalArgumentException("maxElements must be >= 0");
+        }
+        PageObservation observation = observe(pageRef);
+        if (observation.elements().size() <= maxElements) {
+            return observation;
+        }
+        return new PageObservation(observation.url(), observation.pageRef(),
+                observation.elements().subList(0, maxElements), observation.networkSummary());
+    }
 }

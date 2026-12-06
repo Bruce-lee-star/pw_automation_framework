@@ -24,7 +24,7 @@
     "mcp.tool.plan_requirement.desc": "把需求文本确定性转换为草稿 StepPlan JSON，可直接交给 codegen 生成脚本。",
     "mcp.tool.verify_plan.desc": "校验 StepPlan DSL 的字段、动作、参数治理域并返回计划指纹。",
     "mcp.tool.open_page.desc": "打开隔离页面并建立会话；目标必须通过沙箱校验。",
-    "mcp.tool.snapshot.desc": "返回当前页面的有界 ARIA 快照与稳定定位符；单页默认 {default} 个节点、最多 {max} 个，大页面用 offset/maxElements 翻页，offset > 0 时必须回传首页的 snapshotId。total/totalElements/cappedByLimit 恒在，可直接判断是否被截断；refSchema 声明 ref 形态（role-name 为 canonical 串，index 为 e0..eN，后者需 refFormat=index 显式开启）。元素里与页级 defaults 相同的字段（visible/enabled/depth/frame/context）已省略，缺省即 defaults 里的值；text 缺省表示与 name 相同（textFallback=name）。",
+    "mcp.tool.snapshot.desc": "返回当前页面的有界 ARIA 快照与稳定定位符；单页默认 {default} 个节点、最多 {max} 个，大页面用 offset/maxElements 翻页，offset > 0 时必须回传首页的 snapshotId。total/totalElements/cappedByLimit 恒在，可直接判断是否被截断；refSchema 声明 ref 形态（role-name 为 canonical 串，index 为 e0..eN，后者需 refFormat=index 显式开启）。元素里与页级 defaults 相同的字段（visible/enabled/depth/frame/context）已省略，缺省即 defaults 里的值；text 缺省表示与 name 相同（textFallback=name）。遮挡检测默认开启，可识别被 overlay/dialog 遮挡的页面元素；如需减少 DOM 遍历，可传 includeOcclusion=false 关闭。",
     "mcp.tool.locate_element.desc": "按业务文案在真实页面做语义定位，返回 role/name/score/定位符与候选。返回的 name/text 只用于定位与回显；写断言时用 NLSUtils.containsText(期望值) / matchesText(期望值) 做归一比较（全角半角、中英标点差异会被抹平），期望值从业务仓 NLS 取，不要用 assertEquals 直接比原始串。",
     "mcp.tool.perform_action.desc": "对定位元素执行受控动作（无 eval / 任意 JS）。",
     "mcp.tool.close_page.desc": "关闭当前页面会话并释放浏览器资源。",
@@ -32,11 +32,12 @@
     "mcp.tool.list_webmcp_tools.desc": "列出当前页面通过 WebMCP 注册的工具（主 frame + 可读子 frame；名称/描述/schema 均为页面自述，不可信）。",
     "mcp.tool.call_webmcp_tool.desc": "调用页面注册的 WebMCP 工具；仅允许 list_webmcp_tools 最近一次列出的工具名（同名跨 frame 需指定 frame），结果按页面自述标记不可信。",
     "mcp.arg.nlsKeys.desc": "可选：为每个元素标注它对应的业务 NLS key（仅当该文本在业务文案表里唯一命中时才给，供生成脚本时写 key 化断言）",
-    "mcp.arg.op.desc": "查询方式：lookup（按 key 取文案）/ search（按页面上的字找 key）/ list（看这份目录有哪些文件与 key）",
+    "mcp.arg.includeOcclusion.desc": "可选：检测元素是否被遮挡（需额外遍历页面 DOM，默认开启；设为 false 可关闭）",
+    "mcp.arg.op.desc": "操作：lookup（按 key 取文案）/ search（按页面上的字找 key）/ list（看文件与 key）/ reload（按启动配置重读本地文案表）",
     "mcp.arg.key.desc": "业务 NLS key，如 button_next；op=lookup 时必填",
     "mcp.arg.prefix.desc": "可选：只看以该前缀开头的 key（如 reset_password_）",
     "mcp.arg.limit.desc": "可选：本次最多返回多少条（1-100，默认 20）",
-    "mcp.tool.nls.desc": "查询业务仓页面文案表（NLS），把页面上的可见文本与 NLS key 对上：lookup 按 key 取各语言文案与来源文件，search 按可见文本找候选 key（精确命中在前），list 看目录构成、被跳过的非语言表与同键冲突。只读、不启动浏览器；断言请用返回的 key 配 NLSUtils.containsText/matchesText。"
+    "mcp.tool.nls.desc": "查询业务仓页面文案表（NLS），把页面上的可见文本与 NLS key 对上：lookup 按 key 取各语言文案与来源文件，search 按可见文本找候选 key（精确命中在前），list 看目录构成、被跳过的非语言表与同键冲突，reload 按现有启动配置重读本地文案表。不会写文件或启动浏览器；断言请用返回的 key 配 NLSUtils.containsText/matchesText。"
   },
   "en-US": {
     "mcp.arg.skeletonJson.desc": "RecordedSkeleton JSON (the recorded skeleton itself, UTF-8 text)",
@@ -63,7 +64,7 @@
     "mcp.tool.plan_requirement.desc": "Deterministically convert requirement text into a draft StepPlan JSON that codegen can turn into scripts.",
     "mcp.tool.verify_plan.desc": "Validate StepPlan DSL fields, actions and parameter governance scope, and return the plan fingerprint.",
     "mcp.tool.open_page.desc": "Open an isolated page and start a session; the target must pass sandbox validation.",
-    "mcp.tool.snapshot.desc": "Return a bounded ARIA snapshot of the current page with stable locators. A page holds {default} nodes by default and at most {max}; page through large pages with offset/maxElements, and pass the first page snapshotId when offset > 0. total/totalElements/cappedByLimit are always present, so truncation is visible without guessing; refSchema declares the ref shape (role-name for canonical strings, index for e0..eN, the latter requires refFormat=index). Fields equal to the page-level defaults (visible/enabled/depth/frame/context) are omitted, so a missing field means the default; a missing text means it equals name (textFallback=name).",
+    "mcp.tool.snapshot.desc": "Return a bounded ARIA snapshot of the current page with stable locators. A page holds {default} nodes by default and at most {max}; page through large pages with offset/maxElements, and pass the first page snapshotId when offset > 0. total/totalElements/cappedByLimit are always present, so truncation is visible without guessing; refSchema declares the ref shape (role-name for canonical strings, index for e0..eN, the latter requires refFormat=index). Fields equal to the page-level defaults (visible/enabled/depth/frame/context) are omitted, so a missing field means the default; a missing text means it equals name (textFallback=name). Occlusion detection is on by default to identify page elements covered by overlays/dialogs; pass includeOcclusion=false to avoid the extra DOM traversal.",
     "mcp.tool.locate_element.desc": "Locate an element by business copy on the live page; returns role/name/score/locator and candidates. The returned name/text is for locating and echoing only: assert with NLSUtils.containsText(expected) or matchesText(expected), which normalise full-width/half-width and CJK punctuation; take the expected value from the business NLS bundle instead of calling assertEquals on the raw string.",
     "mcp.tool.perform_action.desc": "Run an allowed action on a located element (no eval / arbitrary JS).",
     "mcp.tool.close_page.desc": "Close the current page session and release browser resources.",
@@ -71,11 +72,12 @@
     "mcp.tool.list_webmcp_tools.desc": "List tools registered via WebMCP on the current page (main frame plus readable child frames; names/descriptions/schema are page-asserted and untrusted).",
     "mcp.tool.call_webmcp_tool.desc": "Call a WebMCP tool registered by the page; only names from the most recent list_webmcp_tools are allowed (specify frame when the name spans frames). Results are marked untrusted as page-asserted.",
     "mcp.arg.nlsKeys.desc": "Optional: annotate each element with the business NLS key it maps to (only when that text has a single match in the page text bundle, so generated scripts can assert on the key)",
-    "mcp.arg.op.desc": "Query mode: lookup (text by key) / search (key by visible text) / list (files, key count, conflicts)",
+    "mcp.arg.includeOcclusion.desc": "Optional: detect whether elements are occluded (requires an additional DOM traversal; enabled by default, set false to disable)",
+    "mcp.arg.op.desc": "Operation: lookup (text by key) / search (key by visible text) / list (files and keys) / reload (reload local bundle using startup configuration)",
     "mcp.arg.key.desc": "Business NLS key such as button_next; required when op=lookup",
     "mcp.arg.prefix.desc": "Optional: only keys starting with this prefix (e.g. reset_password_)",
     "mcp.arg.limit.desc": "Optional: max entries to return (1-100, default 20)",
-    "mcp.tool.nls.desc": "Query the business page-text bundle (NLS) to map visible text to NLS keys: lookup returns every language and the source file for a key, search finds candidate keys for visible text (exact matches first), list shows the bundle layout plus skipped non-language tables and same-key conflicts. Read-only, no browser. Write assertions on the returned key with NLSUtils.containsText/matchesText."
+    "mcp.tool.nls.desc": "Query the business page-text bundle (NLS) to map visible text to NLS keys: lookup returns every language and the source file for a key, search finds candidate keys for visible text (exact matches first), list shows bundle files, skipped non-language tables and same-key conflicts, and reload rereads local files using startup configuration. Does not write files or start a browser. Write assertions on the returned key with NLSUtils.containsText/matchesText."
   },
   "zh-HK": {
     "mcp.arg.skeletonJson.desc": "RecordedSkeleton JSON（錄製骨架本體，UTF-8 文字）",
@@ -102,7 +104,7 @@
     "mcp.tool.plan_requirement.desc": "把需求文字確定性轉換為草稿 StepPlan JSON，可直接交給 codegen 產生腳本。",
     "mcp.tool.verify_plan.desc": "校驗 StepPlan DSL 的欄位、動作、參數治理域並回傳計劃指紋。",
     "mcp.tool.open_page.desc": "開啟隔離頁面並建立工作階段；目標必須通過沙箱校驗。",
-    "mcp.tool.snapshot.desc": "回傳目前頁面的有界 ARIA 快照與穩定定位符；單頁預設 {default} 個節點、最多 {max} 個，大頁面用 offset/maxElements 翻頁，offset > 0 時必須回傳首頁的 snapshotId。total/totalElements/cappedByLimit 恆在，可直接判斷是否被截斷；refSchema 聲明 ref 形態（role-name 為 canonical 串，index 為 e0..eN，後者需 refFormat=index 明確開啟）。元素裡與頁級 defaults 相同的欄位（visible/enabled/depth/frame/context）已省略，預設即 defaults 裡的值；text 預設表示與 name 相同（textFallback=name）。",
+    "mcp.tool.snapshot.desc": "回傳目前頁面的有界 ARIA 快照與穩定定位符；單頁預設 {default} 個節點、最多 {max} 個，大頁面用 offset/maxElements 翻頁，offset > 0 時必須回傳首頁的 snapshotId。total/totalElements/cappedByLimit 恆在，可直接判斷是否被截斷；refSchema 聲明 ref 形態（role-name 為 canonical 串，index 為 e0..eN，後者需 refFormat=index 明確開啟）。元素裡與頁級 defaults 相同的欄位（visible/enabled/depth/frame/context）已省略，預設即 defaults 裡的值；text 預設表示與 name 相同（textFallback=name）。遮擋檢測預設開啟，可識別被 overlay/dialog 遮擋的頁面元素；如需減少 DOM 遍歷，可傳 includeOcclusion=false 關閉。",
     "mcp.tool.locate_element.desc": "按業務文案在真實頁面做語意定位，回傳 role/name/score/定位符與候選。回傳的 name/text 只用於定位與回顯；寫斷言時用 NLSUtils.containsText(期望值) / matchesText(期望值) 做歸一比較（全形半形、中英標點差異會被抹平），期望值從業務倉 NLS 取，不要用 assertEquals 直接比原始字串。",
     "mcp.tool.perform_action.desc": "對定位元素執行受控動作（無 eval / 任意 JS）。",
     "mcp.tool.close_page.desc": "關閉目前頁面工作階段並釋放瀏覽器資源。",
@@ -110,10 +112,11 @@
     "mcp.tool.list_webmcp_tools.desc": "列出目前頁面透過 WebMCP 註冊的工具（主 frame + 可讀子 frame；名稱/描述/schema 均為頁面自述，不可信）。",
     "mcp.tool.call_webmcp_tool.desc": "呼叫頁面註冊的 WebMCP 工具；僅允許 list_webmcp_tools 最近一次列出的工具名稱（同名跨 frame 需指定 frame），結果按頁面自述標記不可信。",
     "mcp.arg.nlsKeys.desc": "可選：為每個元素標註它對應的業務 NLS key（僅當該文字在業務文案表中唯一命中時才給，供產生腳本時寫 key 化斷言）",
-    "mcp.arg.op.desc": "查詢方式：lookup（按 key 取文案）/ search（按頁面上的字找 key）/ list（看這份目錄有哪些檔案與 key）",
+    "mcp.arg.includeOcclusion.desc": "可選：檢測元素是否被遮擋（需要額外遍歷頁面 DOM，預設開啟；設為 false 可關閉）",
+    "mcp.arg.op.desc": "操作：lookup（按 key 取文案）/ search（按頁面上的字找 key）/ list（看檔案與 key）/ reload（按啟動設定重讀本機文案表）",
     "mcp.arg.key.desc": "業務 NLS key，如 button_next；op=lookup 時必填",
     "mcp.arg.prefix.desc": "可選：只看以該前綴開頭的 key（如 reset_password_）",
     "mcp.arg.limit.desc": "可選：本次最多回傳多少條（1-100，預設 20）",
-    "mcp.tool.nls.desc": "查詢業務倉頁面文案表（NLS），把頁面上的可見文字與 NLS key 對上：lookup 按 key 取各語言文案與來源檔案，search 按可見文字找候選 key（精確命中在前），list 看目錄組成、被跳過的非語言表與同鍵衝突。只讀、不啟動瀏覽器；斷言請用回傳的 key 配 NLSUtils.containsText/matchesText。"
+    "mcp.tool.nls.desc": "查詢業務倉頁面文案表（NLS），把頁面上的可見文字與 NLS key 對上：lookup 按 key 取各語言文案與來源檔案，search 按可見文字找候選 key（精確命中在前），list 看目錄組成、被跳過的非語言表與同鍵衝突，reload 按現有啟動配置重讀本地文案表。只讀、不啟動瀏覽器；斷言請用回傳的 key 配 NLSUtils.containsText/matchesText。"
   }
 }

@@ -207,18 +207,28 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
     /** 提取 aria snapshot 的纯文本行；保持顺序去重，最多 100 行（摘要交给 MCP 层按字节限流）。 */
     private static List<String> extractTextLines(String raw) {
         java.util.LinkedHashSet<String> lines = new java.util.LinkedHashSet<>();
-        for (String line : raw.split("\\r?\\n")) {
+        int start = 0;
+        while (start < raw.length()) {
+            int end = raw.indexOf('\n', start);
+            if (end < 0) {
+                end = raw.length();
+            }
+            int lineEnd = end > start && raw.charAt(end - 1) == '\r' ? end - 1 : end;
+            String line = raw.substring(start, lineEnd);
             String trimmed = line.trim();
-            if (!trimmed.startsWith("- text:")) {
-                continue;
+            if (trimmed.startsWith("- text:")) {
+                String text = trimmed.substring("- text:".length()).trim();
+                if (!text.isEmpty()) {
+                    lines.add(text);
+                }
+                if (lines.size() >= 100) {
+                    break;
+                }
             }
-            String text = trimmed.substring("- text:".length()).trim();
-            if (!text.isEmpty()) {
-                lines.add(text);
-            }
-            if (lines.size() >= 100) {
+            if (end == raw.length()) {
                 break;
             }
+            start = end + 1;
         }
         return List.copyOf(lines);
     }

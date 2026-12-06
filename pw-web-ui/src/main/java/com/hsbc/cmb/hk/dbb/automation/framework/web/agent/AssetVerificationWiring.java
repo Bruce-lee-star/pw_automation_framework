@@ -34,8 +34,9 @@ import java.util.List;
  *
  * <p><b>靶场约束（R4/R8，fail-closed）</b>：执行目标恒取落库 {@code STEP_PLAN} 资产自带的
  * {@code pageRef}，{@code VerificationScope.targetUrl()} <b>不会</b>覆盖它。因此产线落库时资产的
- * {@code pageRef} 必须是靶场可达目标——{@code file://} 本地 fixture、loopback，或配置键
- * {@code pw.agent.testbed.allowedHosts} 显式列出的主机。{@link RouteTestBedHarness#acquire(String)}
+ * {@code pageRef} 必须是靶场可达目标——{@code pw.agent.testbed.fixtureRoot} 下的本地 fixture，
+ * 或配置键 {@code pw.agent.testbed.allowedOrigins} 显式列出的完整 HTTP(S) origin。
+ * {@link RouteTestBedHarness#acquire(String)}
  * 在 {@code Playwright.create()} 之前即校验目标，非靶场目标抛
  * {@link TestBedTargetRejectedException}，不会启动浏览器、不会误指向生产环境。</p>
  *

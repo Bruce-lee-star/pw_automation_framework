@@ -99,6 +99,8 @@ src/test/java/<pkg>/function/login/{glue,steps,page}/…
 （正文动作 + 该行字段取值），**没有 api 校验步骤**——接口的 monitor / 断言 / mock / modify / delay
 由使用者在运行时动态编排；表格里的期望（status / code）落在生成的 Steps 类 `API_EXPECTATIONS` 清单里。
 
+> 端到端的目标流程还包括 Jira 需求快照、结构化测试用例设计与评审、Excel 交付、批准后 Jira 同步及版本历史；这些能力不属于当前 `pw gen/flow` 的已实现范围。数据事实来源、业务仓库 `requirements/` 布局、Excel 列契约、Jira adapter 和未来平台路线见[需求到测试设计与 Jira 同步方案](docs/architecture/需求到测试设计及Jira同步平台化方案.md)。
+
 ### 常用开关
 
 | 场景 | 用法 |

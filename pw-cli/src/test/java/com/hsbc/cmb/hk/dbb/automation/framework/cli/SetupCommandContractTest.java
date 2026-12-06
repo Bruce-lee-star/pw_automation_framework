@@ -217,7 +217,7 @@ public class SetupCommandContractTest {
     }
 
     @Test
-    public void setupWritesPageNlsDirsByDefaultSoNobodyHasToPatchTheScript() throws IOException {
+    public void setupWithoutModuleLeavesPageNlsResolutionToBridgeWorkingDirectory() throws IOException {
         Path root = folder.newFolder("root-nls").toPath();
         String override = System.getProperty("pw.root");
         System.setProperty("pw.root", root.toString());
@@ -226,18 +226,70 @@ public class SetupCommandContractTest {
 
             assertEquals(result.err, PwCli.EXIT_OK, result.exit);
             String script = Files.readString(root.resolve(SetupCommand.SCRIPT_NAME), StandardCharsets.UTF_8);
-            String expected = root.resolve("requirements").resolve("nls").toAbsolutePath()
-                    + ";" + root.resolve("src/test/resources").resolve("nls").toAbsolutePath();
-            assertTrue("两个目录都要写：新约定优先、既有资产兜底", script.contains(expected));
-            assertFalse("目录还不存在也要写——脚本是给以后用的", Files.isDirectory(Path.of(expected.split(";")[0])));
-            assertTrue("输出里要标出哪个目录还没建，避免误以为已经生效",
-                    result.out.contains("尚未创建"));
+            assertFalse("没有用例工程时不能把框架仓当成业务仓", script.contains(PageNls.DIR_PROPERTY));
+            assertTrue(result.out, result.out.contains("桥按启动工作目录寻找默认目录"));
         } finally {
             if (override == null) {
                 System.clearProperty("pw.root");
             } else {
                 System.setProperty("pw.root", override);
             }
+        }
+    }
+
+    @Test
+    public void setupResolvesDefaultPageNlsDirsFromExplicitModule() throws IOException {
+        Path root = folder.newFolder("root-module-nls").toPath();
+        Path module = Files.createDirectories(root.resolve("business"));
+        String override = System.getProperty("pw.root");
+        System.setProperty("pw.root", root.toString());
+        try {
+            Result result = run("setup", "--principal", "tester", "--module", "business",
+                    "--page-nls-filter", "reset,footer");
+
+            assertEquals(result.err, PwCli.EXIT_OK, result.exit);
+            String script = Files.readString(root.resolve(SetupCommand.SCRIPT_NAME), StandardCharsets.UTF_8);
+            String expected = module.resolve("requirements").resolve("nls").toAbsolutePath()
+                    + ";" + module.resolve("src/test/resources").resolve("nls").toAbsolutePath();
+            assertTrue("相对默认目录应以业务工程为根", script.contains(expected));
+            assertTrue(script.contains("-D" + PageNls.FILTER_PROPERTY + "=reset,footer"));
+            assertTrue(result.out, result.out.contains("requirements"));
+            assertTrue(result.out, result.out.contains("筛选：reset,footer"));
+        } finally {
+            if (override == null) {
+                System.clearProperty("pw.root");
+            } else {
+                System.setProperty("pw.root", override);
+            }
+        }
+    }
+
+    @Test
+    public void relativePageNlsDirRequiresAnExplicitModule() throws IOException {
+        Path root = folder.newFolder("root-relative-nls-without-module").toPath();
+        String override = System.getProperty("pw.root");
+        System.setProperty("pw.root", root.toString());
+        try {
+            Result result = run("setup", "--principal", "tester",
+                    "--page-nls-dir", "requirements/nls");
+
+            assertEquals(PwCli.EXIT_USAGE, result.exit);
+            assertTrue(result.err, result.err.contains("必须同时指定 --module"));
+        } finally {
+            if (override == null) {
+                System.clearProperty("pw.root");
+            } else {
+                System.setProperty("pw.root", override);
+            }
+        }
+    }
+
+    @Test
+    public void pageNlsFilterRejectsCommandLineMetacharacters() {
+        assertEquals("reset,footer", SetupCommand.parsePageNlsFilter(" reset,footer "));
+        for (String invalid : List.of("reset & calc", "reset\"x", "reset\nfooter", ";")) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> SetupCommand.parsePageNlsFilter(invalid));
         }
     }
 

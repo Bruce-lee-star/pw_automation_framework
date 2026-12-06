@@ -75,7 +75,8 @@ public final class McpToolCatalog {
     private static final Set<String> NLS_ARGUMENTS = Set.of(
             "skeletonJson", "suggestionText", "requirementText", "planJson", "url", "text", "roles",
             "action", "target", "value", "targetUrl", "tool", "frame", "inputJson", "maxElements",
-            "offset", "snapshotId", "refFormat", "nlsKeys", "op", "key", "prefix", "limit");
+            "offset", "snapshotId", "refFormat", "nlsKeys", "includeOcclusion", "op", "key",
+            "prefix", "limit");
 
     private static final Set<String> PROMPT_ARGUMENTS = Set.of("skeletonJson");
     private static final Set<String> CHECK_ARGUMENTS = Set.of("skeletonJson", "suggestionText");
@@ -87,7 +88,7 @@ public final class McpToolCatalog {
     private static final Set<String> SNAPSHOT_REQUIRED = Set.of();
     /** 快照分页：大页面一次拿不完时按 offset/maxElements 翻页；offset>0 必须回传 snapshotId。 */
     private static final Set<String> SNAPSHOT_OPTIONAL = Set.of("maxElements", "offset", "snapshotId",
-            "refFormat", "nlsKeys");
+            "refFormat", "nlsKeys", "includeOcclusion");
     private static final Set<String> LOCATE_REQUIRED = Set.of("text");
     private static final Set<String> LOCATE_OPTIONAL = Set.of("roles");
     private static final Set<String> PERFORM_REQUIRED = Set.of("action", "target");
@@ -343,12 +344,17 @@ public final class McpToolCatalog {
                 property.put("type", "boolean");
                 property.put("default", false);
             }
+            case "includeOcclusion" -> {
+                property.put("type", "boolean");
+                property.put("default", true);
+            }
             case "op" -> {
                 property.put("type", "string");
                 ArrayNode values = MAPPER.createArrayNode();
                 values.add(NlsToolAdapter.OP_LOOKUP);
                 values.add(NlsToolAdapter.OP_SEARCH);
                 values.add(NlsToolAdapter.OP_LIST);
+                values.add(NlsToolAdapter.OP_RELOAD);
                 property.set("enum", values);
             }
             case "limit" -> {

@@ -17,7 +17,14 @@ public enum GovernanceAction {
      * <p>单独成档而不是并进 {@link #DENY}：DENY 断言"动作没发生"，超时既不能断言发生、
      * 也不能断言没发生。并进 DENY 会让报表把"可能已生效"读成"已拦住"。</p>
      */
-    TIMEOUT;
+    TIMEOUT,
+    /**
+     * 桥自身的状态变更：一次显式复位放弃了在途调用，并因此禁用了后续浏览器工具。
+     *
+     * <p>单独成档而不是并进 {@link #TIMEOUT}：超时是“某次调用没回来”，复位是“桥的能力集变了”。
+     * 并进去会让报表把“能力被关闭”读成“一次调用超时”。</p>
+     */
+    RESET;
 
     /** 是否允许进入实际工具执行。 */
     public boolean permitsExecution() {

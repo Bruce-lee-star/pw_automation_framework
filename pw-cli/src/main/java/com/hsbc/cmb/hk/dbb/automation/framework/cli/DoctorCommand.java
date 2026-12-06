@@ -164,8 +164,15 @@ final class DoctorCommand implements PwCommand {
      */
     private static Check pageNlsCheck(DoctorFacts.PageNlsFacts pageNls) {
         if (pageNls.problem() != null) {
-            return new Check(Level.WARN, "页面文案", pageNls.problem()
-                    + "（桥会降级为 nls available:false；建目录或在 pw setup --page-nls-dir 改正）");
+            String detail = pageNls.summary() + "\n问题：" + pageNls.problem()
+                    + "\n文件：" + joinFiles(pageNls.files())
+                    + "\n目录：" + joinDirs(pageNls.dirs())
+                    + (pageNls.languages().isEmpty() ? ""
+                    : "\n语言：" + String.join(", ", pageNls.languages()));
+            if (!pageNls.available()) {
+                detail += "\n桥当前没有可用文案；建目录或在 pw setup --page-nls-dir 改正";
+            }
+            return new Check(Level.WARN, "页面文案", detail);
         }
         if (!pageNls.available() && pageNls.dirs().isEmpty()) {
             //  没配过就不打扰：框架仓自身本来就没有业务文案表，这里报 WARN 只会训练人忽略红灯。
@@ -182,7 +189,8 @@ final class DoctorCommand implements PwCommand {
                 + "\n语言：" + String.join(", ", pageNls.languages());
         if (pageNls.conflicts() > 0) {
             return new Check(Level.WARN, "页面文案", detail
-                    + "\n" + pageNls.conflicts() + " 处同键不同值（前一个目录胜出）；用 nls op=list 看明细");
+                    + "\n" + pageNls.conflicts()
+                    + " 处同键不同值（按目录参数顺序、目录内文件名顺序优先）；用 nls op=list 看明细");
         }
         return new Check(Level.OK, "页面文案", detail);
     }

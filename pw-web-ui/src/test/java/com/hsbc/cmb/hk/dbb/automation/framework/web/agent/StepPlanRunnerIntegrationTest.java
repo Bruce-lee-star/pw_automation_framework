@@ -12,8 +12,6 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.scope.ParamScopeVi
 
 import org.junit.Test;
 
-import java.net.URI;
-import java.nio.file.Paths;
 import java.util.List;
 import java.util.Map;
 
@@ -21,7 +19,6 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeNoException;
-import static org.junit.Assume.assumeTrue;
 
 /**
  * 闭环接入真实 PlaywrightChannel 的端到端验证（完整驱动引擎专项）。
@@ -122,13 +119,7 @@ public class StepPlanRunnerIntegrationTest {
     }
 
     private static String resolveFixtureUrl() {
-        java.net.URL resource = StepPlanRunnerIntegrationTest.class.getResource(
+        return TestBedFixtureSupport.url(StepPlanRunnerIntegrationTest.class,
                 "/com/hsbc/cmb/hk/dbb/automation/framework/web/agent/stepplan-fixture.html");
-        assumeTrue("stepplan-fixture.html missing on test classpath", resource != null);
-        try {
-            return Paths.get(URI.create(resource.toURI().toString())).toUri().toString();
-        } catch (Exception e) {
-            throw new IllegalStateException("Cannot resolve fixture URL", e);
-        }
     }
 }

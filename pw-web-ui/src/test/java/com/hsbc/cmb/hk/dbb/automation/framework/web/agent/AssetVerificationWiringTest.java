@@ -58,7 +58,7 @@ public class AssetVerificationWiringTest {
     @After
     public void resetConfig() {
         // ConfigReader 边界：clearProperty 不保证回落，显式置回默认空串
-        System.setProperty(RouteTestBedHarness.ALLOWED_HOSTS_KEY, "");
+        System.setProperty(RouteTestBedHarness.ALLOWED_ORIGINS_KEY, "");
         System.setProperty(AssetVerificationWiring.ASSET_ROOT_KEY, "");
     }
 
@@ -180,7 +180,7 @@ public class AssetVerificationWiringTest {
      */
     @Test
     public void nonSandboxAssetPageRefIsRejectedAndReportNotWritten() throws Exception {
-        System.setProperty(RouteTestBedHarness.ALLOWED_HOSTS_KEY, "");
+        System.setProperty(RouteTestBedHarness.ALLOWED_ORIGINS_KEY, "");
         InMemoryAssetRepository repo = new InMemoryAssetRepository();
         String productionUrl = "https://prod.example.com/login";
         AssetId id = saveStepPlan(repo, singleNavigateCarrier(productionUrl));
@@ -190,7 +190,7 @@ public class AssetVerificationWiringTest {
             wiring.verify(id, new VerificationScope("ignored", 1));
             fail("expected TestBedTargetRejectedException for non-sandbox asset pageRef");
         } catch (TestBedTargetRejectedException expected) {
-            assertTrue(expected.getMessage().contains("pw.agent.testbed.allowedHosts"));
+            assertTrue(expected.getMessage().contains("pw.agent.testbed.allowedOrigins"));
         } finally {
             wiring.close();
         }

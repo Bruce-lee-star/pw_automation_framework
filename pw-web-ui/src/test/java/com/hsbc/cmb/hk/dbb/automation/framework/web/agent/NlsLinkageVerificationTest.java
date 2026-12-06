@@ -11,13 +11,10 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.nls.JsonNlsCatalog;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.nls.NlsCatalog;
 import org.junit.Test;
 
-import java.net.URI;
-import java.nio.file.Paths;
 import java.util.Collections;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assume.assumeNoException;
-import static org.junit.Assume.assumeTrue;
 
 /**
  * 多语言资产的端到端验证（真实浏览器，设计 §4.7）。
@@ -75,13 +72,7 @@ public class NlsLinkageVerificationTest {
     }
 
     private static String resolveFixtureUrl() {
-        java.net.URL resource = NlsLinkageVerificationTest.class.getResource(
+        return TestBedFixtureSupport.url(NlsLinkageVerificationTest.class,
                 "/com/hsbc/cmb/hk/dbb/automation/framework/web/agent/linkage-nls-fixture.html");
-        assumeTrue("linkage-nls-fixture.html missing on test classpath", resource != null);
-        try {
-            return Paths.get(URI.create(resource.toURI().toString())).toUri().toString();
-        } catch (Exception e) {
-            throw new IllegalStateException("Cannot resolve fixture URL", e);
-        }
     }
 }

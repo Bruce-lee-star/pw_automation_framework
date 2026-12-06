@@ -16,15 +16,16 @@ import java.util.Map;
  *
  * <p><b>解决的问题</b>：生成脚本时要写"断言这一屏出现『下一頁』"，但模型手上只有渲染后的文本。
  * 它需要知道这段文本对应哪个 key（断言才走 NLS、换语言不返工），以及这个 key 属于哪个文件
- * （生成代码要 import 对的那份）。三个 op 正好覆盖这三种问法：</p>
+ * （生成代码要 import 对的那份）。查询操作覆盖三种问法：</p>
  * <ul>
  *   <li>{@code lookup}——已知 key，要文案（含各语言原值，便于核对占位符与 HTML）；</li>
  *   <li>{@code search}——已知页面上的字，要 key（精确命中排前面，模糊的在后）；</li>
  *   <li>{@code list}——要看清这份目录由哪些文件组成、多少 key、有没有冲突与被跳过的表。</li>
+ *   <li>{@code reload}——按现有启动配置重读本地文件，不改变配置或文件。</li>
  * </ul>
  *
- * <p><b>为什么是只读文本工具</b>：不碰浏览器、不读写业务文件（只读已加载的表），也不改任何状态；
- * 风险分级同 {@code prompt}/{@code check}，客户端可自动放行。返回体按 {@code limit} 截断，
+ * <p><b>为什么是只读文本工具</b>：不碰浏览器、不写业务文件；{@code reload} 只重读已配置的本地表，
+ * 不改变文件或配置。返回体按 {@code limit} 截断，
  * 避免把整张 300 键的表倒进上下文。</p>
  */
 public final class NlsToolAdapter {
@@ -32,6 +33,7 @@ public final class NlsToolAdapter {
     public static final String OP_LOOKUP = "lookup";
     public static final String OP_SEARCH = "search";
     public static final String OP_LIST = "list";
+    public static final String OP_RELOAD = "reload";
 
     /** 单次返回条数上限：给模型的默认值。 */
     public static final int DEFAULT_LIMIT = 20;
@@ -45,7 +47,11 @@ public final class NlsToolAdapter {
                                              Integer limit) {
         String operation = op == null ? "" : op.trim().toLowerCase(java.util.Locale.ROOT);
         int size = limit == null ? DEFAULT_LIMIT : Math.max(1, Math.min(MAX_LIMIT, limit));
-        PageNls.Bundle bundle = PageNls.current();
+        if (!operation.isEmpty() && !List.of(OP_LOOKUP, OP_SEARCH, OP_LIST, OP_RELOAD).contains(operation)) {
+            throw new IllegalArgumentException("op must be one of lookup, search, list, reload; got '"
+                    + op + "'");
+        }
+        PageNls.Bundle bundle = OP_RELOAD.equals(operation) ? PageNls.reload() : PageNls.current();
         if (!bundle.available()) {
             //  不是错误：桥没配业务文案而已。给模型一条能解释给用户的话，比回 -32603 有用。
             ObjectNode payload = MAPPER.createObjectNode();
@@ -55,14 +61,17 @@ public final class NlsToolAdapter {
             if (bundle.problem() != null) {
                 payload.put("problem", bundle.problem());
             }
+            if (OP_RELOAD.equals(operation)) {
+                payload.put("reloaded", true);
+            }
             return new SkeletonToolAdapter.Outcome(SkeletonCli.EXIT_OK, payload.toString(), "");
         }
         return switch (operation) {
             case OP_LOOKUP -> lookup(bundle, key);
             case OP_SEARCH -> search(bundle, text, size);
-            case OP_LIST, "" -> list(bundle, prefix, size);
-            default -> throw new IllegalArgumentException("op must be one of lookup, search, list; got '"
-                    + op + "'");
+            case OP_RELOAD -> list(bundle, prefix, size, OP_RELOAD, true);
+            case OP_LIST, "" -> list(bundle, prefix, size, OP_LIST, false);
+            default -> throw new IllegalStateException("validated NLS operation was not handled: " + operation);
         };
     }
 
@@ -95,7 +104,6 @@ public final class NlsToolAdapter {
         payload.put("found", true);
         payload.put("key", entry.key());
         payload.put("file", fileName(entry.file()));
-        payload.put("path", entry.file());
         payload.put("text", entry.visible(bundle.language()));
         payload.set("values", toNode(entry.visible()));
         //  原值与可见值不同才回：{@code <strong>} / {@code &nbsp;} 只影响回显，不影响断言
@@ -118,12 +126,13 @@ public final class NlsToolAdapter {
         payload.put("query", text.trim());
         payload.put("returned", matches.size());
         ArrayNode nodes = MAPPER.createArrayNode();
+        String normalizedQuery = PageNls.visible(text);
         for (PageNls.Entry entry : matches) {
             ObjectNode node = MAPPER.createObjectNode();
             node.put("key", entry.key());
             node.put("text", entry.visible(bundle.language()));
             node.put("file", fileName(entry.file()));
-            node.put("exact", entry.visible().containsValue(PageNls.visible(text)));
+            node.put("exact", entry.visible().containsValue(normalizedQuery));
             nodes.add(node);
         }
         payload.set("matches", nodes);
@@ -136,10 +145,14 @@ public final class NlsToolAdapter {
         return new SkeletonToolAdapter.Outcome(SkeletonCli.EXIT_OK, payload.toString(), "");
     }
 
-    private SkeletonToolAdapter.Outcome list(PageNls.Bundle bundle, String prefix, int limit) {
+    private SkeletonToolAdapter.Outcome list(PageNls.Bundle bundle, String prefix, int limit,
+                                             String operation, boolean reloaded) {
         ObjectNode payload = MAPPER.createObjectNode();
         payload.put("available", true);
-        payload.put("op", OP_LIST);
+        payload.put("op", operation);
+        if (reloaded) {
+            payload.put("reloaded", true);
+        }
         payload.put("language", bundle.language());
         payload.put("keys", bundle.entries().size());
         ArrayNode languages = MAPPER.createArrayNode();

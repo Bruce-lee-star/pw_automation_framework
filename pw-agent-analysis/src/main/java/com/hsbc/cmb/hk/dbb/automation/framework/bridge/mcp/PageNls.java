@@ -4,12 +4,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -30,7 +32,7 @@ import java.util.stream.Stream;
  * 一次 {@code validateNls()} 就会因为业务值不是纯文本而整体起不来；而业务表缺文件时又不该拖垮桥。
  * 所以：<b>桥文案缺键 = 启动失败；业务文案缺文件 = 工具降级并说明原因。</b></p>
  *
- * <p><b>来源</b>（全部合并，先到先得）：</p>
+ * <p><b>来源</b>（全部合并，按配置顺序先到先得；目录内按文件名排序）：</p>
  * <ol>
  *   <li>{@code -Dpw.mcp.pageNls.file=a.json;b.json}——显式文件，{@code ;} 分隔；</li>
  *   <li>{@code -Dpw.mcp.pageNls.dir=d1;d2}——显式目录（递归 3 层找 {@code *.json}）；</li>
@@ -42,7 +44,7 @@ import java.util.stream.Stream;
  * <p><b>宽松加载</b>：业务表是历史资产，{@code NLS_idv_logon.json} 顶层带 {@code log} 这类数据键、
  * {@code reset.json} 有仅大小写不同的键，都是真实存在且不该被删的。这里<b>跳过非语言顶层键</b>并记账，
  * 大小写不同的键按不同 key 保留（业务 key 本就区分大小写），只在"同一个 key + 同一语言、两个文件给出
- * 不同值"时记一条冲突（先到先得，冲突进 {@code nls op=list} 的返回，不静默）。</p>
+ * 不同值"时记一条冲突（按配置顺序先到先得，冲突进 {@code nls op=list} 的返回，不静默）。</p>
  *
  * <p><b>取值为什么要削标签</b>：{@code snapshot} 拿到的是浏览器渲染后的可见文本，
  * 而 NLS 里存的是带标记的原文。两边直接比必然不等，所以这里为每个值准备一份"可见形态"
@@ -73,6 +75,9 @@ public final class PageNls {
     private static final Pattern BRACED = Pattern.compile("\\{\\{[^{}]*}}");
     private static final Pattern ENTITY =
             Pattern.compile("&(?:#(\\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z][a-zA-Z0-9]{1,9}));");
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+    private static final long MAX_NLS_FILE_BYTES = 10L * 1024 * 1024;
+    private static final Set<String> KNOWN_LANGUAGE_CODES = knownLanguageCodes();
     private static final Pattern LANGUAGE_TAG = Pattern.compile("[a-z]{2,3}(?:[-_][A-Za-z]{2,4})?");
     private static final Map<String, String> NAMED_ENTITIES = Map.ofEntries(
             Map.entry("nbsp", " "), Map.entry("amp", "&"), Map.entry("lt", "<"),
@@ -83,7 +88,11 @@ public final class PageNls {
             Map.entry("ldquo", "“"), Map.entry("rdquo", "”"),
             Map.entry("laquo", "«"), Map.entry("raquo", "»"), Map.entry("middot", "·"));
 
-    private static volatile Bundle bundle;
+    private record State(Bundle bundle, Map<String, Map<String, List<String>>> languageKeys,
+                         Map<String, List<String>> allLanguageKeys) {
+    }
+
+    private static volatile State state;
 
     private PageNls() {
     }
@@ -118,7 +127,7 @@ public final class PageNls {
      *
      * @param entries   按文件顺序、文件内原顺序排列
      * @param files     生效的文件（绝对路径）
-     * @param skipped   被跳过的顶层非语言键，形如 {@code NLS_idv_logon.json:log}
+     * @param skipped   被跳过的非语言数据或超限文件及原因
      * @param conflicts 同 key 同语言不同值，形如 {@code button_next@en-US: a.json vs b.json}
      * @param languages 声明过的语言（并集，按首次出现顺序）
      * @param language  当前页面语言
@@ -131,7 +140,7 @@ public final class PageNls {
             return !entries.isEmpty();
         }
 
-        /** 同 key 多次定义时取第一条（文件顺序已排序，结果稳定）。 */
+        /** 同 key 多次定义时取第一条（来源配置顺序优先，目录内文件名排序）。 */
         public Entry byKey(String key) {
             for (Entry entry : entries) {
                 if (entry.key().equals(key)) {
@@ -144,23 +153,62 @@ public final class PageNls {
 
     /** 当前生效的业务文案（懒加载；没有文件时返回空表而不是抛异常）。 */
     public static Bundle current() {
-        Bundle current = bundle;
+        return currentState().bundle();
+    }
+
+    private static State currentState() {
+        State current = state;
         if (current != null) {
             return current;
         }
         synchronized (PageNls.class) {
-            if (bundle == null) {
+            if (state == null) {
                 try {
-                    bundle = load();
+                    state = createState(load());
                 } catch (RuntimeException e) {
-                    //  业务表坏了（JSON 语法、非法路径）只降级：桥还要干别的活，
-                    //  把它变成一张带 problem 的空表，由横幅 / list / doctor 三处同时喊出来
-                    bundle = new Bundle(List.of(), List.of(), List.of(), List.of(), List.of(), "",
-                            firstLine(e));
+                    state = createState(emptyBundle(firstLine(e)));
                 }
             }
-            return bundle;
+            return state;
         }
+    }
+
+    private static Bundle emptyBundle(String problem) {
+        return new Bundle(List.of(), List.of(), List.of(), List.of(), List.of(), "", problem);
+    }
+
+    private static State createState(Bundle bundle) {
+        Map<String, Map<String, LinkedHashSet<String>>> mutableByLanguage = new LinkedHashMap<>();
+        Map<String, LinkedHashSet<String>> mutableAll = new LinkedHashMap<>();
+        for (Entry entry : bundle.entries()) {
+            entry.visible().forEach((language, value) -> {
+                if (value.isEmpty()) {
+                    return;
+                }
+                mutableByLanguage.computeIfAbsent(language, ignored -> new LinkedHashMap<>())
+                        .computeIfAbsent(value, ignored -> new LinkedHashSet<>()).add(entry.key());
+                mutableAll.computeIfAbsent(value, ignored -> new LinkedHashSet<>()).add(entry.key());
+            });
+        }
+        Map<String, Map<String, List<String>>> byLanguage = new LinkedHashMap<>();
+        mutableByLanguage.forEach((language, values) -> byLanguage.put(language, freezeIndex(values)));
+        return new State(bundle, Map.copyOf(byLanguage), freezeIndex(mutableAll));
+    }
+
+    private static Map<String, List<String>> freezeIndex(Map<String, LinkedHashSet<String>> index) {
+        Map<String, List<String>> frozen = new LinkedHashMap<>();
+        index.forEach((value, keys) -> frozen.put(value, List.copyOf(keys)));
+        return Collections.unmodifiableMap(frozen);
+    }
+
+    /** 显式重读磁盘中的业务文案，不写文件或改变启动配置。 */
+    public static synchronized Bundle reload() {
+        try {
+            state = createState(load());
+        } catch (RuntimeException e) {
+            state = createState(emptyBundle(firstLine(e)));
+        }
+        return state.bundle();
     }
 
     private static String firstLine(Throwable error) {
@@ -179,16 +227,16 @@ public final class PageNls {
         }
         if (files == null || files.isBlank()) {
             System.clearProperty(FILE_PROPERTY);
-            bundle = load();
+            state = createState(load());
             return;
         }
         System.setProperty(FILE_PROPERTY, files);
-        bundle = load();
+        state = createState(load());
     }
 
     /** 测试入口：丢弃已加载状态。 */
     public static synchronized void reset() {
-        bundle = null;
+        state = null;
     }
 
     /** 按 key 反查一条（含各语言可见文案），没有则 {@code null}。 */
@@ -240,28 +288,25 @@ public final class PageNls {
     }
 
     /**
-     * 唯一精确命中时返回 key，否则 {@code null}。
+     * 当前语言唯一命中时返回 key；当前语言无命中时，仅在跨语言唯一命中时返回 key，否则 {@code null}。
      *
      * <p>{@code snapshot} 的元素标注只认唯一：{@code Cancel} / {@code Continue} 在业务表里被多个功能
-     * 各自定义（{@code reset_password_4}、{@code button_continue}…），此时给一个"猜的 key"比不给更坏——
-     * 生成脚本会把它断言成另一个功能的文案。跨语言也只认同一个 key。</p>
+     * 各自定义（{@code reset_password_4}、{@code button_continue}…），当前语言自身多义时不给猜测结果；
+     * 当前语言唯一命中优先于其它语言的同文案。当前语言无命中时才跨语言兜底，且仍只认唯一 key。</p>
      */
     public static String uniqueKeyFor(String text) {
         String wanted = visible(text);
         if (wanted.isEmpty()) {
             return null;
         }
-        String found = null;
-        for (Entry entry : current().entries()) {
-            if (!entry.visible().containsValue(wanted)) {
-                continue;
-            }
-            if (found != null && !found.equals(entry.key())) {
-                return null;
-            }
-            found = entry.key();
+        State current = currentState();
+        List<String> localized = current.languageKeys()
+                .getOrDefault(current.bundle().language(), Map.of()).get(wanted);
+        if (localized != null) {
+            return localized.size() == 1 ? localized.get(0) : null;
         }
-        return found;
+        List<String> anyLanguage = current.allLanguageKeys().get(wanted);
+        return anyLanguage != null && anyLanguage.size() == 1 ? anyLanguage.get(0) : null;
     }
 
     /** 当前页面语言。 */
@@ -321,7 +366,12 @@ public final class PageNls {
      * @param language  期望语言；{@code null} 表示跟随桥文案语言
      */
     public static Bundle inspect(Path root, String dirsSpec, String filesSpec, String language) {
-        return load(root, filesSpec, dirsSpec, System.getProperty(FILTER_PROPERTY), language);
+        return inspect(root, dirsSpec, filesSpec, System.getProperty(FILTER_PROPERTY), language);
+    }
+
+    public static Bundle inspect(Path root, String dirsSpec, String filesSpec,
+                                 String filterSpec, String language) {
+        return load(root, filesSpec, dirsSpec, filterSpec, language);
     }
 
     private static Bundle load() {
@@ -345,7 +395,13 @@ public final class PageNls {
         Map<String, String> origin = new LinkedHashMap<>();
         Map<String, String> defined = new LinkedHashMap<>();
         for (Path file : files) {
-            JsonNode table = readTree(file);
+            JsonNode table;
+            try {
+                table = readTree(file);
+            } catch (NlsFileTooLargeException e) {
+                skipped.add(file.getFileName() + ":" + e.getMessage());
+                continue;
+            }
             if (table == null || !table.isObject()) {
                 skipped.add(file.getFileName() + ":not-an-object");
                 continue;
@@ -410,6 +466,13 @@ public final class PageNls {
      * {@code nls op=list} 与 {@code pw doctor} 三处同时暴露。</p>
      */
     private record Resolution(List<Path> files, String problem) {
+    }
+
+    private static final class NlsFileTooLargeException extends IllegalStateException {
+        private NlsFileTooLargeException(Path file) {
+            super("file exceeds " + (MAX_NLS_FILE_BYTES / (1024 * 1024))
+                    + " MiB limit: " + file);
+        }
     }
 
     private static Resolution resolveFiles(Path root, String filesSpec, String dirsSpec,
@@ -482,7 +545,6 @@ public final class PageNls {
                 }
             }
         }
-        kept.sort(Comparator.comparing(Path::toString));
         return kept;
     }
 
@@ -522,8 +584,12 @@ public final class PageNls {
     }
 
     private static JsonNode readTree(Path file) {
-        try {
-            String json = Files.readString(file, StandardCharsets.UTF_8);
+        try (InputStream input = Files.newInputStream(file)) {
+            byte[] content = input.readNBytes((int) MAX_NLS_FILE_BYTES + 1);
+            if (content.length > MAX_NLS_FILE_BYTES) {
+                throw new NlsFileTooLargeException(file);
+            }
+            String json = new String(content, StandardCharsets.UTF_8);
             //  UTF-8 BOM：Windows 编辑器很容易带，Jackson 读到会直接报错
             if (!json.isEmpty() && json.charAt(0) == '\uFEFF') {
                 json = json.substring(1);
@@ -560,8 +626,26 @@ public final class PageNls {
 
     private static boolean isKnownLanguage(String tag) {
         String primary = tag.split("[-_]")[0].toLowerCase(Locale.ROOT);
+        return KNOWN_LANGUAGE_CODES.contains(primary);
+    }
+
+    private static Set<String> knownLanguageCodes() {
         Set<String> known = new LinkedHashSet<>(List.of(Locale.getISOLanguages()));
-        return known.contains(primary);
+        for (Locale locale : Locale.getAvailableLocales()) {
+            String language = locale.getLanguage();
+            if (language != null && !language.isBlank()) {
+                known.add(language.toLowerCase(Locale.ROOT));
+            }
+            try {
+                String iso3 = locale.getISO3Language();
+                if (iso3 != null && !iso3.isBlank()) {
+                    known.add(iso3.toLowerCase(Locale.ROOT));
+                }
+            } catch (java.util.MissingResourceException ignored) {
+                continue;
+            }
+        }
+        return Set.copyOf(known);
     }
 
     private static String normalizeLanguage(String tag) {
@@ -592,7 +676,7 @@ public final class PageNls {
         text = BRACED.matcher(text).replaceAll(" ");
         text = decodeEntities(text);
         text = Normalizer.normalize(text, Normalizer.Form.NFKC);
-        return text.replaceAll("\\s+", " ").trim();
+        return WHITESPACE.matcher(text).replaceAll(" ").trim();
     }
 
     private static String decodeEntities(String text) {

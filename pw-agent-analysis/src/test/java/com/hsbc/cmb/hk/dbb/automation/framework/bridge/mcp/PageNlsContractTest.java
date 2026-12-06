@@ -102,6 +102,22 @@ public class PageNlsContractTest {
     }
 
     @Test
+    public void explicitDirectoryOrderDeterminesConflictWinner() throws IOException {
+        Path root = Files.createTempDirectory("page-nls-order");
+        Path first = Files.createDirectories(root.resolve("z-new"));
+        Path second = Files.createDirectories(root.resolve("a-old"));
+        Files.writeString(first.resolve("NLS.json"),
+                "{\"en-US\":{\"button_next\":\"New\"}}", StandardCharsets.UTF_8);
+        Files.writeString(second.resolve("NLS.json"),
+                "{\"en-US\":{\"button_next\":\"Old\"}}", StandardCharsets.UTF_8);
+
+        PageNls.Bundle bundle = PageNls.inspect(root, first + ";" + second, null, null, "en-US");
+
+        assertEquals("New", bundle.byKey("button_next").visible("en-US"));
+        assertEquals(1, bundle.conflicts().size());
+    }
+
+    @Test
     public void filterKeepsOnlyTheCurrentFeatureFiles() throws IOException {
         Path dir = bundle("""
                 @NLS_idv_logon.json
@@ -118,6 +134,23 @@ public class PageNlsContractTest {
         assertEquals(1, bundle.files().size());
         assertNull(bundle.byKey("button_next"));
         assertNotNull(bundle.byKey("reset_password_1"));
+    }
+
+    @Test
+    public void inspectUsesTheSuppliedFilterInsteadOfProcessProperties() throws IOException {
+        Path dir = bundle("""
+                @NLS_idv_logon.json
+                {"en-US": {"button_next": "Next"}}
+                """, """
+                @NLS_reset.json
+                {"en-US": {"reset_password_1": "Reset"}}
+                """);
+
+        PageNls.Bundle filtered = PageNls.inspect(dir, dir.toString(), null, "reset", "en-US");
+
+        assertEquals(1, filtered.files().size());
+        assertEquals("NLS_reset.json", filtered.files().get(0).getFileName().toString());
+        assertEquals("reset_password_1", filtered.entries().get(0).key());
     }
 
     @Test
@@ -216,6 +249,46 @@ public class PageNlsContractTest {
     }
 
     @Test
+    public void currentLanguageUniquenessWinsOverCollisionsInOtherLanguages() throws IOException {
+        Path dir = bundle("""
+                {"en-US": {"target": "Open", "other": "開啟", "other_2": "開啟"},
+                 "zh-HK": {"target": "開啟", "other": "其他", "other_2": "其他"}}
+                """);
+        System.setProperty(PageNls.DIR_PROPERTY, dir.toString());
+        PageNls.configure(null, "zh-HK");
+
+        assertEquals("target", PageNls.uniqueKeyFor("開啟"));
+        assertNull(PageNls.uniqueKeyFor("其他"));
+        assertEquals("target", PageNls.uniqueKeyFor("Open"));
+    }
+
+    @Test
+    public void threeLetterIsoLanguageTagsAreAccepted() throws IOException {
+        Path dir = bundle("""
+                {"fil": {"next": "Susunod"}, "en-US": {"next": "Next"}}
+                """);
+        System.setProperty(PageNls.DIR_PROPERTY, dir.toString());
+        PageNls.configure(null, "fil");
+
+        assertEquals("fil", PageNls.language());
+        assertEquals("Susunod", PageNls.lookup("next").visible("fil"));
+    }
+
+    @Test
+    public void explicitReloadReadsUpdatedFiles() throws IOException {
+        Path file = Files.createTempFile("page-nls-reload", ".json");
+        file.toFile().deleteOnExit();
+        Files.writeString(file, "{\"en-US\":{\"save\":\"Save\"}}", StandardCharsets.UTF_8);
+        PageNls.configure(file.toString(), "en-US");
+        assertEquals("Save", PageNls.lookup("save").visible("en-US"));
+
+        Files.writeString(file, "{\"en-US\":{\"save\":\"Save changes\"}}", StandardCharsets.UTF_8);
+        PageNls.reload();
+
+        assertEquals("Save changes", PageNls.lookup("save").visible("en-US"));
+    }
+
+    @Test
     public void searchPutsExactMatchesBeforePartialOnes() throws IOException {
         Path dir = bundle("""
                 {"en-US": {"user_name": "Username", "user_name_tip": "Username is case sensitive"}}
@@ -244,6 +317,7 @@ public class PageNlsContractTest {
         assertEquals("下一頁", payload.path("text").asText());
         assertEquals("Next", payload.path("values").path("en-US").asText());
         assertTrue(payload.path("file").asText().endsWith(".json"));
+        assertFalse("本机绝对路径不应暴露给模型", payload.has("path"));
     }
 
     @Test
@@ -317,6 +391,66 @@ public class PageNlsContractTest {
                 () -> adapter.query("lookup", null, null, null, null));
         assertThrows(IllegalArgumentException.class,
                 () -> adapter.query("search", null, null, null, null));
+    }
+
+    @Test
+    public void badOpIsRejectedEvenWhenNoBundleIsAvailable() {
+        System.setProperty("pw.root", Path.of(System.getProperty("java.io.tmpdir"), "pw-empty-root-3").toString());
+        PageNls.configure(null, null);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> new NlsToolAdapter().query("fuzzy", null, null, null, null));
+    }
+
+    @Test
+    public void reloadOperationRefreshesAndReturnsTheCurrentTable() throws Exception {
+        Path dir = bundle("""
+                {"en-US": {"before": "Before"}}
+                """);
+        System.setProperty(PageNls.DIR_PROPERTY, dir.toString());
+        PageNls.configure(null, "en-US");
+        Files.writeString(dir.resolve("NLS_feature_1.json"),
+                "{\"en-US\":{\"after\":\"After\"}}", StandardCharsets.UTF_8);
+
+        JsonNode payload = query("reload", null, null, null, null);
+
+        assertEquals("reload", payload.path("op").asText());
+        assertTrue(payload.path("reloaded").asBoolean());
+        assertTrue(payload.path("sample").toString(), payload.path("sample").toString().contains("after"));
+    }
+
+    @Test
+    public void toolSchemaAdvertisesReloadOperation() {
+        JsonNode tools = McpToolCatalog.tools();
+        JsonNode nls = null;
+        for (JsonNode tool : tools) {
+            if ("nls".equals(tool.path("name").asText())) {
+                nls = tool;
+                break;
+            }
+        }
+
+        assertNotNull(nls);
+        assertTrue(nls.at("/inputSchema/properties/op/enum").toString().contains("\"reload\""));
+    }
+
+    @Test
+    public void oversizedFileIsSkippedWithoutDiscardingOtherFiles() throws IOException {
+        Path dir = bundle("{\"en-US\":{\"button_next\":\"Next\"}}");
+        Path oversized = dir.resolve("NLS_oversized.json");
+        Files.write(oversized, new byte[10 * 1024 * 1024 + 1]);
+        oversized.toFile().deleteOnExit();
+        System.setProperty(PageNls.DIR_PROPERTY, dir.toString());
+        PageNls.reset();
+
+        PageNls.Bundle bundle = PageNls.current();
+
+        assertTrue(bundle.available());
+        assertEquals("Next", bundle.byKey("button_next").visible("en-US"));
+        assertTrue(bundle.skipped().toString(), bundle.skipped().stream()
+                .anyMatch(item -> item.contains("NLS_oversized.json")
+                        && item.contains("exceeds 10 MiB limit")));
+        assertNull(bundle.problem());
     }
 
     @Test

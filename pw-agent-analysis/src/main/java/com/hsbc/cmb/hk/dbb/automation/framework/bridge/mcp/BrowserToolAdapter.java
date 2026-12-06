@@ -290,6 +290,9 @@ public final class BrowserToolAdapter {
      * {@code text} 与 {@code name} 相同时也不重复传输（页级 {@code textFallback="name"} 声明这一约定）。
      * 客户端读到缺省字段时取 {@code defaults} 里的同名值即可还原，信息不丢。
      * {@code defaults} 与 {@code textFallback} 每页都带，翻到第几页都能独立解读。</p>
+     *
+     * <p>遮挡检测会额外遍历页面 DOM，默认开启以识别被 overlay/dialog 遮挡的页面元素；
+     * 可传 {@code includeOcclusion=false} 关闭。该选项在同一分页快照中必须保持一致。</p>
      */
     private Result snapshot(JsonNode args) {
         int offset = optionalInt(args, "offset", 0);
@@ -305,6 +308,7 @@ public final class BrowserToolAdapter {
         }
         String refFormat = refFormatOf(args);
         boolean nlsKeys = optionalBoolean(args, "nlsKeys", false);
+        boolean includeOcclusion = optionalBoolean(args, "includeOcclusion", true);
         if (offset > 0 && (requestedId == null || requestedId.isBlank())) {
             throw new IllegalArgumentException(
                     "snapshotId from the first page is required when offset > 0; "
@@ -313,11 +317,11 @@ public final class BrowserToolAdapter {
         BrowserCommandChannel channel = requireChannel();
         SnapshotPage page;
         if (offset == 0) {
-            page = capture(channel, channel.snapshot(), refFormat, nlsKeys);
+            page = capture(channel, channel.snapshot(), refFormat, nlsKeys, includeOcclusion);
             snapshotPage = page;
             recaptured = false;
         } else {
-            page = pageFor(channel, requestedId.trim(), refFormat, nlsKeys);
+            page = pageFor(channel, requestedId.trim(), refFormat, nlsKeys, includeOcclusion);
             //  同一快照的 ref 形态在首采时就定了：翻页改形态会让两页的 ref 互不兼容
             if (!page.refSchema().equals(refFormat)) {
                 throw new IllegalArgumentException("refFormat cannot change within one snapshot "
@@ -328,6 +332,11 @@ public final class BrowserToolAdapter {
             if (page.nlsKeys() != nlsKeys) {
                 throw new IllegalArgumentException("nlsKeys cannot change within one snapshot "
                         + "(snapshot was taken with nlsKeys=" + page.nlsKeys()
+                        + "); restart paging at offset=0");
+            }
+            if (page.includeOcclusion() != includeOcclusion) {
+                throw new IllegalArgumentException("includeOcclusion cannot change within one snapshot "
+                        + "(snapshot was taken with includeOcclusion=" + page.includeOcclusion()
                         + "); restart paging at offset=0");
             }
         }
@@ -359,14 +368,20 @@ public final class BrowserToolAdapter {
 
     /** 命中缓存直接切窗口；缓存缺失/过期/令牌不符时重采一次，用 digest 判断是否同一版本。 */
     private SnapshotPage pageFor(BrowserCommandChannel channel, String requestedId, String refFormat,
-                                 boolean nlsKeys) {
+                                 boolean nlsKeys, boolean includeOcclusion) {
         SnapshotPage cached = snapshotPage;
+        if (cached != null && cached.snapshotId().equals(requestedId)
+                && cached.includeOcclusion() != includeOcclusion) {
+            throw new IllegalArgumentException("includeOcclusion cannot change within one snapshot "
+                    + "(snapshot was taken with includeOcclusion=" + cached.includeOcclusion()
+                    + "); restart paging at offset=0");
+        }
         if (cached != null && cached.snapshotId().equals(requestedId)
                 && clock.getAsLong() - cached.capturedAtMillis() <= snapshotCacheTtlMillis) {
             recaptured = false;
             return cached;
         }
-        SnapshotPage fresh = capture(channel, channel.snapshot(), refFormat, nlsKeys);
+        SnapshotPage fresh = capture(channel, channel.snapshot(), refFormat, nlsKeys, includeOcclusion);
         if (!fresh.snapshotId().equals(requestedId)) {
             throw new IllegalArgumentException(
                     "snapshot changed; restart paging at offset=0");
@@ -379,7 +394,7 @@ public final class BrowserToolAdapter {
 
     /** 一次性构建整份元素表（含重复组与文本摘要）；后续页只做数组切片。 */
     private SnapshotPage capture(BrowserCommandChannel channel, Snapshot snapshot, String refFormat,
-                                 boolean nlsKeys) {
+                                 boolean nlsKeys, boolean includeOcclusion) {
         List<Snapshot.ElementState> all = snapshot.elements();
         //  总元素硬上限：超大页面只保留前 N 个节点，不为读不完的清单把内存吃光。
         //  超限时 complete=false 并给出分次抓取的建议，而不是假装页面就这么多元素。
@@ -395,7 +410,9 @@ public final class BrowserToolAdapter {
         }
         Map<Snapshot.ElementState, String> contexts = new IdentityHashMap<>();
         collectContexts(snapshot.roots(), List.of(), contexts);
-        Map<String, Boolean> occlusion = occlusionByRef(host.observationProvider(), snapshot.pageRef());
+        Map<String, Boolean> occlusion = includeOcclusion
+                ? occlusionByRef(host.observationProvider(), snapshot.pageRef(), capped)
+                : Map.of();
 
         //  先收集元素取值、再算页级默认值：默认值必须基于<b>整份快照</b>而不是当前页，
         //  否则同一元素翻到不同页会得到不同的默认解释。
@@ -446,7 +463,7 @@ public final class BrowserToolAdapter {
                 snapshot.isComplete() && !cappedByLimit,
                 kept.size(), all.size(), cappedByLimit, duplicated, duplicateGroups, nodes, defaults,
                 summary.text(), summary.bytes(), summary.truncated(), clock.getAsLong(),
-                refFormat, nlsKeys, indexRefs ? List.copyOf(kept) : null);
+                refFormat, nlsKeys, includeOcclusion, indexRefs ? List.copyOf(kept) : null);
     }
 
     private Result page(SnapshotPage page, int offset, int maxElements) {
@@ -520,7 +537,7 @@ public final class BrowserToolAdapter {
                                 ArrayNode elements, ElementDefaults defaults,
                                 String textSummary, int textSummaryBytes,
                                 boolean textSummaryTruncated, long capturedAtMillis,
-                                String refSchema, boolean nlsKeys,
+                                String refSchema, boolean nlsKeys, boolean includeOcclusion,
                                 List<Snapshot.ElementState> indexSource) {
     }
 
@@ -659,13 +676,14 @@ public final class BrowserToolAdapter {
      * 后者兼容快照 nth=0 不带后缀、观测用 NLS key 生成 canonical 的情况。
      * 观测失败时返回空表 —— occluded 是附加提示，不拖垮快照本身。
      */
-    private static Map<String, Boolean> occlusionByRef(PageObservationProvider provider, String pageRef) {
-        if (provider == null) {
+    private static Map<String, Boolean> occlusionByRef(PageObservationProvider provider, String pageRef,
+                                                       int maxElements) {
+        if (provider == null || maxElements == 0) {
             return Map.of();
         }
         try {
             Map<String, Boolean> result = new HashMap<>();
-            for (ObservedElement element : provider.observe(pageRef).elements()) {
+            for (ObservedElement element : provider.observe(pageRef, maxElements).elements()) {
                 LocatorSpec locator = element.primaryLocator();
                 if (locator == null || element.occluded() == null) {
                     continue;

@@ -5,8 +5,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -189,7 +191,8 @@ public class DoctorContractTest {
         DoctorFacts facts = readyFacts().pageNls(new DoctorFacts.PageNlsFacts("mcp-server.cmd",
                 List.of(Path.of("D:/biz/requirements/nls")), "zh-HK",
                 List.of("en-US", "zh-CN", "zh-HK"),
-                List.of("NLS_footer.json", "NLS_idv_logon.json", "reset.json"), 355, 0, null)).build();
+                List.of("NLS_footer.json", "NLS_idv_logon.json", "reset.json"),
+                355, 0, null, null)).build();
 
         assertEquals(DoctorCommand.Level.OK, levelOf(facts, "页面文案"));
         String detail = detailOf(facts, "页面文案");
@@ -203,7 +206,7 @@ public class DoctorContractTest {
     public void pageNlsWithMissingDirectoryIsWarningNotBlocker() {
         DoctorFacts facts = readyFacts().pageNls(new DoctorFacts.PageNlsFacts("mcp-server.cmd",
                 List.of(Path.of("D:/biz/requirements/nls")), "", List.of(), List.of(), 0, 0,
-                "directory not found: D:\\biz\\requirements\\nls")).build();
+                "directory not found: D:\\biz\\requirements\\nls", null)).build();
 
         Result result = report(facts, false);
         assertEquals("业务表缺失不影响 pw run，不能算阻塞", PwCli.EXIT_OK, result.exit);
@@ -212,9 +215,49 @@ public class DoctorContractTest {
     }
 
     @Test
+    public void pageNlsProblemPreservesAvailableCountsAndFilter() {
+        DoctorFacts facts = readyFacts().pageNls(new DoctorFacts.PageNlsFacts("mcp-server.cmd",
+                List.of(Path.of("D:/biz/requirements/nls"), Path.of("D:/biz/src/test/resources/nls")),
+                "zh-HK", List.of("en-US", "zh-HK"),
+                List.of("NLS_footer.json", "NLS_reset.json"), 355, 0,
+                "directory not found: D:\\biz\\requirements\\nls", "reset")).build();
+
+        assertEquals(DoctorCommand.Level.WARN, levelOf(facts, "页面文案"));
+        String detail = detailOf(facts, "页面文案");
+        assertTrue(detail, detail.contains("355 键"));
+        assertTrue(detail, detail.contains("NLS_footer.json"));
+        assertTrue(detail, detail.contains("zh-HK"));
+        assertTrue(detail, detail.contains("directory not found"));
+        assertTrue(detail, detail.contains("文件筛选=reset"));
+        assertFalse("有可用键时不得误报桥降级为 available:false", detail.contains("available:false"));
+    }
+
+    @Test
+    public void inspectUsesFilterFromGeneratedBridgeScript() throws IOException {
+        Path root = Files.createTempDirectory("pw-doctor-nls-filter");
+        Path nlsDir = Files.createDirectories(root.resolve("nls"));
+        Files.writeString(nlsDir.resolve("NLS_reset.json"),
+                "{\"en-US\":{\"reset_password\":\"Reset\"}}", StandardCharsets.UTF_8);
+        Files.writeString(nlsDir.resolve("NLS_profile.json"),
+                "{\"en-US\":{\"profile_name\":\"Profile\"}}", StandardCharsets.UTF_8);
+        String script = SetupCommand.renderScript(SetupCommand.Shell.CMD,
+                root.resolve("lib"), "doctor-test", SetupCommand.DEFAULT_BROWSER_HOST,
+                List.of("codegen"), root.resolve("logs/mcp-audit.jsonl"),
+                root.resolve("logs/mcp-approvals.json"), root.resolve("approval.key"),
+                List.of(nlsDir), "reset", "en-US", false);
+        Files.writeString(root.resolve(SetupCommand.SCRIPT_NAME), script, StandardCharsets.UTF_8);
+
+        DoctorFacts facts = DoctorFacts.inspect(root);
+
+        assertEquals(1, facts.pageNls().keys());
+        assertEquals("reset", facts.pageNls().filter());
+        assertTrue(detailOf(facts, "页面文案").contains("文件筛选=reset"));
+    }
+
+    @Test
     public void unconfiguredPageNlsStaysQuietInsteadOfWarning() {
         DoctorFacts facts = readyFacts().pageNls(new DoctorFacts.PageNlsFacts("当前进程",
-                List.of(), "", List.of(), List.of(), 0, 0, null)).build();
+                List.of(), "", List.of(), List.of(), 0, 0, null, null)).build();
 
         assertEquals(DoctorCommand.Level.OK, levelOf(facts, "页面文案"));
         assertTrue(detailOf(facts, "页面文案").contains("available:false"));
@@ -224,7 +267,7 @@ public class DoctorContractTest {
     public void pageNlsConflictsAreSurfacedAsWarnings() {
         DoctorFacts facts = readyFacts().pageNls(new DoctorFacts.PageNlsFacts("mcp-server.cmd",
                 List.of(Path.of("D:/biz/requirements/nls")), "zh-CN",
-                List.of("zh-CN"), List.of("a.json", "b.json"), 12, 2, null)).build();
+                List.of("zh-CN"), List.of("a.json", "b.json"), 12, 2, null, null)).build();
 
         assertEquals(DoctorCommand.Level.WARN, levelOf(facts, "页面文案"));
         assertTrue(detailOf(facts, "页面文案").contains("2 处同键不同值"));

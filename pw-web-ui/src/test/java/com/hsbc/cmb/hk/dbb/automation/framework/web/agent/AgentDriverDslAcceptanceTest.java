@@ -139,17 +139,17 @@ public class AgentDriverDslAcceptanceTest {
 
     @Test
     public void nonSandboxTargetIsRejectedBeforeBrowserStarts() {
-        System.setProperty(RouteTestBedHarness.ALLOWED_HOSTS_KEY, "");
+        System.setProperty(RouteTestBedHarness.ALLOWED_ORIGINS_KEY, "");
         RouteTestBedHarness harness = new RouteTestBedHarness();
         try {
             // 无需真实浏览器：拒绝发生在 Playwright.create() 之前
             harness.acquire("https://prod.example.com/login");
             fail("expected TestBedTargetRejectedException");
         } catch (TestBedTargetRejectedException expected) {
-            assertTrue(expected.getMessage().contains("pw.agent.testbed.allowedHosts"));
+            assertTrue(expected.getMessage().contains("pw.agent.testbed.allowedOrigins"));
         } finally {
             harness.closeAll();
-            System.setProperty(RouteTestBedHarness.ALLOWED_HOSTS_KEY, "");
+            System.setProperty(RouteTestBedHarness.ALLOWED_ORIGINS_KEY, "");
         }
     }
 

@@ -40,7 +40,7 @@ public final class PlaywrightPageObservationProvider implements PageObservationP
      * （仅在无 {@code data-i18n} 时才用于反查，不影响带埋点元素的资产正确性）。</p>
      */
     private static final String COLLECT_JS = """
-            (() => {
+            maxElements => {
               const implicitRole = (el) => {
                 const explicit = el.getAttribute && el.getAttribute('role');
                 if (explicit) return explicit;
@@ -115,8 +115,10 @@ public final class PlaywrightPageObservationProvider implements PageObservationP
               };
               const out = [];
               const walk = (node) => {
+                if (out.length >= maxElements) return;
                 const children = node.children;
                 for (let i = 0; i < children.length; i++) {
+                  if (out.length >= maxElements) return;
                   const el = children[i];
                   const role = implicitRole(el);
                   if (role && role !== 'generic' && visible(el)) {
@@ -132,12 +134,13 @@ public final class PlaywrightPageObservationProvider implements PageObservationP
                       occluded: occluded(el)
                     });
                   }
+                  if (out.length >= maxElements) return;
                   walk(el);
                 }
               };
               walk(document.body);
               return out;
-            })()
+            }
             """;
 
     private final Page page;
@@ -151,8 +154,20 @@ public final class PlaywrightPageObservationProvider implements PageObservationP
     @Override
     @SuppressWarnings("unchecked")
     public PageObservation observe(String pageRef) {
+        return observe(pageRef, Integer.MAX_VALUE);
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public PageObservation observe(String pageRef, int maxElements) {
+        if (maxElements < 0) {
+            throw new IllegalArgumentException("maxElements must be >= 0");
+        }
+        if (maxElements == 0) {
+            return new PageObservation(page.url(), pageRef, List.of(), null);
+        }
         List<Map<String, Object>> rows =
-                (List<Map<String, Object>>) page.evaluate(COLLECT_JS);
+                (List<Map<String, Object>>) page.evaluate(COLLECT_JS, maxElements);
         List<ObservedElement> elements = new ArrayList<>();
         Map<String, Integer> counters = new HashMap<>();
         for (Map<String, Object> r : rows) {

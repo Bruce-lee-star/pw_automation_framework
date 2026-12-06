@@ -10,8 +10,6 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.scope.ParamScope;
 
 import org.junit.Test;
 
-import java.net.URI;
-import java.nio.file.Paths;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
@@ -26,16 +24,8 @@ import static org.junit.Assume.assumeNoException;
 public class PlaywrightChannelPopupTest {
 
     private static String resolveFixtureUrl() {
-        java.net.URL resource = PlaywrightChannelPopupTest.class.getResource(
+        return TestBedFixtureSupport.url(PlaywrightChannelPopupTest.class,
                 "/com/hsbc/cmb/hk/dbb/automation/framework/web/agent/popup-harness.html");
-        if (resource == null) {
-            throw new IllegalStateException("popup-harness.html missing on test classpath");
-        }
-        try {
-            return Paths.get(URI.create(resource.toURI().toString())).toUri().toString();
-        } catch (Exception e) {
-            throw new IllegalStateException("Cannot resolve fixture URL", e);
-        }
     }
 
     @Test
@@ -51,7 +41,7 @@ public class PlaywrightChannelPopupTest {
             List<CommandResult> results = StepDriver.execute(plan, ch);
             assertEquals(3, results.size());
             assertTrue(results.get(0).success());
-            assertTrue(results.get(1).success());
+            assertTrue(results.get(1).message(), results.get(1).success());
             assertTrue(results.get(2).success());
         } catch (Exception e) {
             assumeNoException("Playwright browser unavailable", e);

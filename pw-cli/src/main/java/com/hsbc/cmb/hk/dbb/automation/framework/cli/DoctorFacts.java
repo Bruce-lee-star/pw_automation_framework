@@ -69,7 +69,7 @@ record DoctorFacts(
      * @param problem  加载期的问题（目录不存在 / JSON 损坏），{@code null} 表示没发现问题
      */
     record PageNlsFacts(String source, List<Path> dirs, String language, List<String> languages,
-                        List<String> files, int keys, int conflicts, String problem) {
+                        List<String> files, int keys, int conflicts, String problem, String filter) {
 
         boolean available() {
             return keys > 0;
@@ -80,7 +80,9 @@ record DoctorFacts(
                 return "无数据（" + source + "）";
             }
             return language + " · " + files.size() + " 文件 · " + keys + " 键"
-                    + (conflicts == 0 ? "" : " · " + conflicts + " 处冲突") + "（" + source + "）";
+                    + (conflicts == 0 ? "" : " · " + conflicts + " 处冲突")
+                    + (filter == null || filter.isBlank() ? "" : " · 文件筛选=" + filter)
+                    + "（" + source + "）";
         }
     }
 
@@ -191,6 +193,7 @@ record DoctorFacts(
     private static PageNlsFacts inspectPageNls(Path root, Map<String, String> bridge, String source) {
         String dirs = property(bridge, PageNls.DIR_PROPERTY);
         String files = property(bridge, PageNls.FILE_PROPERTY);
+        String filter = property(bridge, PageNls.FILTER_PROPERTY);
         String locale = property(bridge, PageNls.LOCALE_PROPERTY);
         List<Path> dirsForReport = new ArrayList<>();
         String[] parts = dirs == null ? new String[0] : dirs.split(";");
@@ -202,17 +205,18 @@ record DoctorFacts(
             }
         }
         try {
-            PageNls.Bundle bundle = PageNls.inspect(root, dirs, files, locale);
+            PageNls.Bundle bundle = PageNls.inspect(root, dirs, files, filter, locale);
             List<String> names = new ArrayList<>();
             for (Path file : bundle.files()) {
                 names.add(file.getFileName().toString());
             }
             return new PageNlsFacts(source, dirsForReport, bundle.language(),
                     bundle.languages(), List.copyOf(names), bundle.entries().size(),
-                    bundle.conflicts().size(), bundle.problem());
+                    bundle.conflicts().size(), bundle.problem(), filter);
         } catch (RuntimeException e) {
             //  预检不能因为"文案表读不了"整条挂掉：那是可选数据源，报一行带原因的降级即可
-            return new PageNlsFacts(source, dirsForReport, "", List.of(), List.of(), 0, 0, firstLine(e));
+            return new PageNlsFacts(source, dirsForReport, "", List.of(), List.of(), 0, 0,
+                    firstLine(e), filter);
         }
     }
 
@@ -372,7 +376,8 @@ record DoctorFacts(
         private String bridgeSource = "当前进程";
         private PageNlsFacts pageNls = new PageNlsFacts("当前进程",
                 List.of(Path.of("requirements/nls").toAbsolutePath()),
-                "zh-HK", List.of("en-US", "zh-CN", "zh-HK"), List.of("reset.json"), 355, 0, null);
+                "zh-HK", List.of("en-US", "zh-CN", "zh-HK"), List.of("reset.json"),
+                355, 0, null, null);
 
         Builder root(Path value) {
             this.root = value;
