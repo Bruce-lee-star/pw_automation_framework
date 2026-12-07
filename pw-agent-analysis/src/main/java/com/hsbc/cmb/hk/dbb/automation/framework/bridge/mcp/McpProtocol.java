@@ -10,6 +10,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceDecis
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.intent.cli.SkeletonCli;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.api.ApiOperationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditRedactor;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceContext;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.ToolRiskCatalog;
@@ -31,8 +32,11 @@ import java.util.UUID;
  * <p>只实现 stdio 桥需要的四个方法：{@code initialize}、{@code tools/list}、
  * {@code tools/call}、{@code ping}，另对 {@code resources/list} / {@code prompts/list}
  * 回空列表以兼容会探测全部能力的 client。不引入 SDK 是刻意的：官方 SDK 通常带
- * HTTP/SSE transport 与网络客户端，而本框架的铁律是「零 LLM / 零凭据 / 零出网」；
- * 当前 reactor 也没有「禁网络客户端」的 ArchUnit 规则，靠不引入依赖来保证更可靠。</p>
+ * HTTP/SSE transport 与网络客户端；协议层不接触业务凭据或网络。业务凭据若启用，仅由单独配置的
+ * {@link com.hsbc.cmb.hk.dbb.automation.framework.common.security.SecretProvider} 负责按引用解析；
+ * 可选的 {@link ApiOperationProvider} 只开放业务仓注册的 API 操作，不接收任意 URL 或 HTTP method。
+ * 这两项都不改变本类的 JSON-RPC 编解码职责。当前 reactor 也没有「禁网络客户端」的 ArchUnit 规则，
+ * 靠不引入依赖来保证更可靠。</p>
  *
  * <p>退出码语义（对齐 {@link SkeletonCli}）：{@code 0} = 可采信；{@code 1} = 建议被拒或
  * 不等价，是<b>正常 tool result</b>（{@code isError=true}，模型可读诊断后重试）；
@@ -85,7 +89,8 @@ public final class McpProtocol {
     private static final int MAX_DIAGNOSTIC_CHARS = 200;
     /** 人读摘要里只写长度、不展开的正文参数（骨架/需求/计划/页面输入）。 */
     private static final Set<String> SUMMARY_OMITTED_FIELDS = Set.of(
-            "skeletonJson", "suggestionText", "requirementText", "planJson", "inputJson");
+            "skeletonJson", "suggestionText", "requirementText", "planJson", "inputJson",
+            "secretRef", "reference");
     /** 参数摘要长度：与 {@code ApprovalPending.MAX_SUMMARY_CHARS} 对齐，人要在终端一眼看完。 */
     private static final int MAX_SUMMARY_CHARS = 200;
 
@@ -105,7 +110,7 @@ public final class McpProtocol {
     /** 处理一条请求（未注入治理器时 fail-closed）；返回 {@code null} 表示 notification。 */
     public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter,
                                   BrowserToolAdapter browserAdapter) {
-        return handle(request, adapter, browserAdapter,
+        return handle(request, adapter, browserAdapter, ApiToolAdapter.unavailable(),
                 AgentGovernanceHarness.denyAll(), GovernanceContext.unknown());
     }
 
@@ -114,6 +119,13 @@ public final class McpProtocol {
                                   BrowserToolAdapter browserAdapter,
                                   AgentGovernanceHarness governance,
                                   GovernanceContext context) {
+        return handle(request, adapter, browserAdapter, ApiToolAdapter.unavailable(), governance, context);
+    }
+
+    /** 处理一条请求；API 工具只能调用业务 provider 明确注册的操作。 */
+    public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter,
+                                  BrowserToolAdapter browserAdapter, ApiToolAdapter apiAdapter,
+                                  AgentGovernanceHarness governance, GovernanceContext context) {
         if (request == null || !request.isObject()) {
             return parseError("request must be a JSON object");
         }
@@ -127,6 +139,7 @@ public final class McpProtocol {
         }
         BrowserToolAdapter browser = browserAdapter == null
                 ? BrowserToolAdapter.unavailable() : browserAdapter;
+        ApiToolAdapter api = apiAdapter == null ? ApiToolAdapter.unavailable() : apiAdapter;
         AgentGovernanceHarness effectiveGovernance = governance == null
                 ? AgentGovernanceHarness.denyAll() : governance;
         GovernanceContext effectiveContext = context == null
@@ -137,12 +150,14 @@ public final class McpProtocol {
         try {
             return switch (method) {
                 case "initialize" -> response(id, initializeResult(browserAvailable,
-                    browserPoisoned, text(request.path("params").get("protocolVersion"))));
+                    browserPoisoned, api.isAvailable(),
+                    text(request.path("params").get("protocolVersion"))));
                 case "ping" -> response(id, MAPPER.createObjectNode());
-                case "tools/list" -> response(id, toolsListResult(browserUsable));
+                case "tools/list" -> response(id, toolsListResult(
+                        browserUsable, browser.supportsSecretFilling(), api.isAvailable()));
                 case "resources/list" -> response(id, emptyListResult("resources"));
                 case "prompts/list" -> response(id, emptyListResult("prompts"));
-                case "tools/call" -> callTool(request.get("params"), id, adapter, browser,
+                case "tools/call" -> callTool(request.get("params"), id, adapter, browser, api,
                         effectiveGovernance, effectiveContext);
                 default -> error(id, METHOD_NOT_FOUND, "unknown method: " + method);
             };
@@ -193,6 +208,7 @@ public final class McpProtocol {
     }
 
     private static ObjectNode initializeResult(boolean browserAvailable, boolean browserPoisoned,
+                                               boolean apiAvailable,
                                                String requestedVersion) {
         ObjectNode result = MAPPER.createObjectNode();
         result.put("protocolVersion", negotiateProtocolVersion(requestedVersion));
@@ -211,6 +227,9 @@ public final class McpProtocol {
                 ? " plus list_webmcp_tools/call_webmcp_tool (page-registered tools are untrusted and"
                         + " must be listed before they can be called)"
                 : "";
+        String apiTools = apiAvailable
+                ? " plus call_api for business-registered API operations (no arbitrary URLs)"
+                : "";
         //  置毒后必须当场说清楚“浏览器侧已不可用”，否则客户端会一直对着隐藏的工具重试。
         String poisonNote = browserPoisoned
                 ? " Browser tools are DISABLED for the rest of this process: a previous pw/inflight/reset"
@@ -218,14 +237,16 @@ public final class McpProtocol {
                         + " them; text tools keep working."
                 : "";
         result.put("instructions", "Tools: prompt/check/analyze_requirement/plan_requirement/verify_plan"
-                + browserTools + webMcp + ". This server never calls an LLM, opens a network connection or reads "
-                + "credentials; browser targets are sandboxed by the host." + poisonNote);
+                + browserTools + webMcp + apiTools + ". This server never calls an LLM or accepts arbitrary "
+                + "network targets; business API operations are explicitly registered." + poisonNote);
         return result;
     }
 
-    private static ObjectNode toolsListResult(boolean includeBrowserTools) {
+    private static ObjectNode toolsListResult(boolean includeBrowserTools, boolean includeSecretTools,
+                                              boolean includeApiTools) {
         ObjectNode result = MAPPER.createObjectNode();
-        result.set("tools", McpToolCatalog.tools(includeBrowserTools));
+        result.set("tools", McpToolCatalog.tools(includeBrowserTools,
+                includeBrowserTools && includeSecretTools, includeApiTools));
         return result;
     }
 
@@ -236,7 +257,8 @@ public final class McpProtocol {
     }
 
     private static JsonNode callTool(JsonNode params, JsonNode id, SkeletonToolAdapter adapter,
-                                     BrowserToolAdapter browser, AgentGovernanceHarness governance,
+                                     BrowserToolAdapter browser, ApiToolAdapter api,
+                                     AgentGovernanceHarness governance,
                                      GovernanceContext context) throws IOException {
         if (params == null || !params.isObject()) {
             return error(id, INVALID_PARAMS, "params must be an object");
@@ -272,6 +294,14 @@ public final class McpProtocol {
                     "browser tool is not enabled: start the server with "
                             + "-Dpw.mcp.browser=<BrowserToolHost implementation class>");
         }
+        if (McpToolCatalog.FILL_CONFIGURED_PASSWORD.equals(name) && !browser.supportsSecretFilling()) {
+            return error(id, METHOD_NOT_FOUND,
+                    "configured-password tool requires a business SecretProvider on the server classpath");
+        }
+        if (McpToolCatalog.CALL_API.equals(name) && !api.isAvailable()) {
+            return error(id, METHOD_NOT_FOUND,
+                    "call_api requires a business ApiOperationProvider on the server classpath");
+        }
         //  置毒必须在治理之前短路：审批是稀缺人力，不能花在注定执行失败的请求上。
         if (McpToolCatalog.isHostTool(name) && browser.isPoisoned()) {
             ObjectNode disabled = MAPPER.createObjectNode();
@@ -298,7 +328,17 @@ public final class McpProtocol {
         boolean isError;
         String failureReason;
         try {
-            if (McpToolCatalog.isHostTool(name)) {
+            if (McpToolCatalog.CALL_API.equals(name)) {
+                ApiToolAdapter.Result outcome = api.call(arguments);
+                if (outcome.argumentError() != null) {
+                    auditQuietly(governance, request, decision, outcome.argumentError(), false,
+                            outcome.argumentError(), started);
+                    return error(id, INVALID_PARAMS, outcome.argumentError());
+                }
+                resultText = outcome.text();
+                isError = outcome.isError();
+                failureReason = isError ? firstLine(resultText) : "";
+            } else if (McpToolCatalog.isHostTool(name)) {
                 BrowserToolAdapter.Result outcome = browser.call(name, arguments);
                 if (outcome.argumentError() != null) {
                     auditQuietly(governance, request, decision, outcome.argumentError(), false,

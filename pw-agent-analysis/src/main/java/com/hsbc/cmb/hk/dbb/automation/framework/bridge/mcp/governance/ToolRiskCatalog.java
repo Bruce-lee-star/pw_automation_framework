@@ -22,8 +22,10 @@ public final class ToolRiskCatalog {
             // 列举本身只读，但会把页面自述的不可信元数据带进模型上下文
             case McpToolCatalog.LIST_WEBMCP_TOOLS -> ToolRisk.MEDIUM;
             // 页面脚本可执行任意页面侧动作，风险按浏览器写动作同等对待（默认 ASK）
-            case McpToolCatalog.PERFORM_ACTION, McpToolCatalog.RUN_PLAN,
+            case McpToolCatalog.PERFORM_ACTION, McpToolCatalog.FILL_CONFIGURED_PASSWORD,
+                 McpToolCatalog.RUN_PLAN,
                  McpToolCatalog.CALL_WEBMCP_TOOL -> ToolRisk.HIGH;
+            case McpToolCatalog.CALL_API -> ToolRisk.HIGH;
             default -> ToolRisk.CRITICAL;
         };
     }
@@ -35,6 +37,9 @@ public final class ToolRiskCatalog {
     public static String sourceOf(String tool) {
         if (McpToolCatalog.isWebMcpTool(tool)) {
             return "page";
+        }
+        if (McpToolCatalog.CALL_API.equals(tool)) {
+            return "business-api";
         }
         return McpToolCatalog.isBrowserTool(tool) ? "browser-host" : "local-cli";
     }

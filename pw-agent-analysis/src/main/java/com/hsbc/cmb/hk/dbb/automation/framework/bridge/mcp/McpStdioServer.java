@@ -9,6 +9,8 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernance
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalStore;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.api.ApiOperationProvider;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SecretProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultAgentGovernanceHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultGovernancePolicy;
@@ -28,7 +30,12 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.io.Reader;
+import java.net.MalformedURLException;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -52,11 +59,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * 默认 ConsoleAppender 都不会污染 JSON 帧。桥接层自身不 import slf4j，
  * CLI 的 stdout 也已被 {@link SkeletonToolAdapter} 收进内存流。</p>
  *
- * <p><b>框架仍零 LLM / 零凭据 / 零出网</b>：本类不发起补全、不读凭据、不创建任何网络连接；
+ * <p><b>框架不拥有业务凭据</b>：本类不发起补全、不实现加解密，也不自行联网取密；业务凭据只可由显式
+ * 配置的业务 {@link SecretProvider} 按非敏感引用按需解析。未配置 provider 时不暴露密码填充工具。
  * 一次 IDE 会话里的「提示词 → 助手建议 → 门禁校验 → StepPlan」由 client 侧的助手补全，
- * 服务端只做协议桥与确定性校验。唯一服务端配置是已批准来源白名单
- * （{@code -Dpw.mcp.approved.origins} 或 {@code PW_MCP_APPROVED_ORIGINS}），未配置时
- * {@code check} 工具 fail-closed 拒绝。</p>
+ * 服务端只做协议桥与确定性校验。来源白名单由服务端配置，未配置时 {@code check} 工具 fail-closed 拒绝。</p>
  *
  * <p>启动方式（IDE MCP client 配置 command/args）：
  * {@code java -cp "<本模块 jar>:<pw-core jar>:<jackson jars>:<slf4j jars>"}
@@ -73,6 +79,15 @@ public final class McpStdioServer {
      * 不在别处再抄一份字面量——键名分叉会让"预检说没问题、桥启动却找不到宿主"。</p>
      */
     public static final String BROWSER_HOST_PROPERTY = "pw.mcp.browser";
+    /** Business-owned credential resolver; its implementation is loaded only when explicitly configured. */
+    public static final String SECRET_PROVIDER_PROPERTY = "pw.mcp.secretProvider";
+    public static final String SECRET_PROVIDER_CLASSPATH_PROPERTY = "pw.mcp.secretProvider.classpath";
+    public static final String SECRET_PROVIDER_ENV = "PW_MCP_SECRET_PROVIDER";
+    public static final String SECRET_PROVIDER_CLASSPATH_ENV = "PW_MCP_EXTENSION_CLASSPATH";
+    public static final String EXTENSION_CLASSPATH_PROPERTY = "pw.mcp.extension.classpath";
+    public static final String API_OPERATION_PROVIDER_PROPERTY = "pw.mcp.apiOperationProvider";
+    public static final String API_OPERATION_PROVIDER_ENV = "PW_MCP_API_OPERATION_PROVIDER";
+    private static volatile URLClassLoader extensionClassLoader;
 
     private McpStdioServer() {
     }
@@ -114,6 +129,15 @@ public final class McpStdioServer {
                     + "=<host class> and put that class on the classpath, or remove the property "
                     + "to run without browser tools";
         }
+        if (message.contains(SECRET_PROVIDER_PROPERTY)) {
+            return "business secret provider cannot be loaded; set -D" + SECRET_PROVIDER_PROPERTY
+                    + "=<implementation class> and include the business implementation on the MCP classpath";
+        }
+        if (message.contains(API_OPERATION_PROVIDER_PROPERTY)) {
+            return "business API operation provider cannot be loaded; set -D"
+                    + API_OPERATION_PROVIDER_PROPERTY
+                    + "=<implementation class> and include the business implementation on the MCP classpath";
+        }
         if (message.contains("approvalSigningKey")
                 || message.contains("approval file is configured")) {
             //  首选是“把密钥补上”，不是“把门禁关掉”：撞上这条的人多半刚配好审批文件。
@@ -141,6 +165,7 @@ public final class McpStdioServer {
     }
 
     private static void serve(PrintStream protocolOut, PrintStream diagnostics) throws IOException {
+        ApiToolAdapter api = loadApiTools(diagnostics);
         BrowserToolAdapter browser = loadBrowserTools(diagnostics);
         McpGovernanceConfig governanceConfig = McpGovernanceConfig.fromEnvironment();
         //  审批文件只有 ASK 档真的会被消费；DENY/ALLOW 下它只是留档（不需要签名密钥）。
@@ -169,11 +194,32 @@ public final class McpStdioServer {
         diagnostics.println("[mcp] governance enabled: principal=" + governanceConfig.principal()
                 + ", browserWrite=" + governanceConfig.browserWritePolicy());
         try {
-            run(System.in, protocolOut, diagnostics, new SkeletonToolAdapter(), browser,
+            run(System.in, protocolOut, diagnostics, new SkeletonToolAdapter(), browser, api,
                     governance, context, governanceConfig.budget().maxExecutionMillis());
         } finally {
             browser.closeAll();
             governance.close();
+            closeExtensionClassLoader(diagnostics);
+        }
+    }
+
+    private static ApiToolAdapter loadApiTools(PrintStream err) {
+        String className = configuredValue(API_OPERATION_PROVIDER_PROPERTY, API_OPERATION_PROVIDER_ENV);
+        if (className == null || className.isBlank()) {
+            return ApiToolAdapter.unavailable();
+        }
+        try {
+            Class<?> type = Class.forName(className.trim(), true, extensionClassLoader());
+            Object instance = type.getDeclaredConstructor().newInstance();
+            if (!(instance instanceof ApiOperationProvider provider)) {
+                throw new IllegalStateException(className + " does not implement "
+                        + ApiOperationProvider.class.getName());
+            }
+            err.println("[mcp] business API operation provider enabled: " + className.trim());
+            return new ApiToolAdapter(provider);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            throw new IllegalStateException("failed to load business API operation provider; check -D"
+                    + API_OPERATION_PROVIDER_PROPERTY + " and the classpath", e);
         }
     }
 
@@ -193,11 +239,95 @@ public final class McpStdioServer {
                 throw new IllegalStateException(className + " does not implement "
                         + BrowserToolHost.class.getName());
             }
+            SecretProvider secretProvider = loadSecretProvider(err);
             err.println("[mcp] browser tools enabled: " + className);
-            return new BrowserToolAdapter(host);
+            return new BrowserToolAdapter(host, secretProvider);
         } catch (ReflectiveOperationException | RuntimeException e) {
-            throw new IllegalStateException("failed to load browser tool host " + className
-                    + "; check -D" + BROWSER_HOST_PROPERTY + " and the classpath", e);
+            throw new IllegalStateException("failed to load browser host or business secret provider; check -D"
+                    + BROWSER_HOST_PROPERTY + " / -D" + SECRET_PROVIDER_PROPERTY + " and the classpath", e);
+        }
+    }
+
+    private static SecretProvider loadSecretProvider(PrintStream err) throws ReflectiveOperationException {
+        String className = configuredValue(SECRET_PROVIDER_PROPERTY, SECRET_PROVIDER_ENV);
+        if (className == null || className.isBlank()) {
+            return null;
+        }
+        Class<?> type = Class.forName(className.trim(), true, extensionClassLoader());
+        Object instance = type.getDeclaredConstructor().newInstance();
+        if (!(instance instanceof SecretProvider provider)) {
+            throw new IllegalStateException(className + " does not implement " + SecretProvider.class.getName());
+        }
+        err.println("[mcp] business secret provider enabled: " + className);
+        return provider;
+    }
+
+    private static ClassLoader extensionClassLoader() {
+        URLClassLoader current = extensionClassLoader;
+        if (current != null) {
+            return current;
+        }
+        synchronized (McpStdioServer.class) {
+            current = extensionClassLoader;
+            if (current != null) {
+                return current;
+            }
+            String extensionClasspath = System.getProperty(EXTENSION_CLASSPATH_PROPERTY);
+            if (extensionClasspath == null || extensionClasspath.isBlank()) {
+                extensionClasspath = configuredValue(
+                        SECRET_PROVIDER_CLASSPATH_PROPERTY, SECRET_PROVIDER_CLASSPATH_ENV);
+            }
+            if (extensionClasspath == null || extensionClasspath.isBlank()) {
+                return McpStdioServer.class.getClassLoader();
+            }
+            URL[] urls;
+            try {
+                urls = java.util.Arrays.stream(extensionClasspath.split(
+                                java.util.regex.Pattern.quote(java.io.File.pathSeparator)))
+                        .map(String::trim)
+                        .filter(part -> !part.isEmpty())
+                        .map(McpStdioServer::extensionUrl)
+                        .toArray(URL[]::new);
+            } catch (RuntimeException e) {
+                throw new IllegalStateException("invalid business extension classpath", e);
+            }
+            if (urls.length == 0) {
+                throw new IllegalStateException("business extension classpath contains no entries");
+            }
+            current = new URLClassLoader(urls, McpStdioServer.class.getClassLoader());
+            extensionClassLoader = current;
+            return current;
+        }
+    }
+
+    private static String configuredValue(String property, String environmentVariable) {
+        String value = System.getProperty(property);
+        return value == null || value.isBlank() ? System.getenv(environmentVariable) : value;
+    }
+
+    private static URL extensionUrl(String entry) {
+        Path path = Path.of(entry).toAbsolutePath().normalize();
+        if (!Files.isDirectory(path) && (!Files.isRegularFile(path)
+                || !path.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".jar"))) {
+            throw new IllegalArgumentException("each extension entry must be an existing directory or JAR");
+        }
+        try {
+            return path.toUri().toURL();
+        } catch (MalformedURLException e) {
+            throw new IllegalArgumentException("invalid business extension classpath entry", e);
+        }
+    }
+
+    private static void closeExtensionClassLoader(PrintStream err) {
+        URLClassLoader loader = extensionClassLoader;
+        extensionClassLoader = null;
+        if (loader == null) {
+            return;
+        }
+        try {
+            loader.close();
+        } catch (IOException e) {
+            err.println("[mcp] business extension classloader close failed: " + e.getClass().getSimpleName());
         }
     }
 
@@ -239,6 +369,16 @@ public final class McpStdioServer {
      */
     public static int run(InputStream in, PrintStream out, PrintStream err,
                           SkeletonToolAdapter adapter, BrowserToolAdapter browserAdapter,
+                          AgentGovernanceHarness governance, GovernanceContext context,
+                          long timeoutMillis) throws IOException {
+        return run(in, out, err, adapter, browserAdapter, ApiToolAdapter.unavailable(),
+                governance, context, timeoutMillis);
+    }
+
+    /** 完整装配：可注入浏览器宿主、业务 API provider 与治理器。 */
+    public static int run(InputStream in, PrintStream out, PrintStream err,
+                          SkeletonToolAdapter adapter, BrowserToolAdapter browserAdapter,
+                          ApiToolAdapter apiAdapter,
                           AgentGovernanceHarness governance, GovernanceContext context,
                           long timeoutMillis) throws IOException {
         BlockReader reader = new BlockReader(
@@ -285,10 +425,10 @@ public final class McpStdioServer {
                 } else if ("tools/call".equals(method)) {
                     //  工具调用带 deadline：超时回错误帧并写审计；worker 上的实际调用
                     //  无法可靠中断（Playwright 不响应 interrupt），但读循环不再被它拖死。
-                    frame = callWithDeadline(request, adapter, browserAdapter, governance, context,
+                    frame = callWithDeadline(request, adapter, browserAdapter, apiAdapter, governance, context,
                             workers.get(), timeoutMillis, inFlight, err);
                 } else {
-                    frame = handleSafely(request, adapter, browserAdapter, governance, context, err);
+                    frame = handleSafely(request, adapter, browserAdapter, apiAdapter, governance, context, err);
                 }
                 if (frame != null) {
                     emit(out, frame);
@@ -456,10 +596,11 @@ public final class McpStdioServer {
     /** 非工具调用：同步处理，不走 worker（轻量、不碰浏览器）。 */
     private static JsonNode handleSafely(JsonNode request, SkeletonToolAdapter adapter,
                                          BrowserToolAdapter browserAdapter,
+                                         ApiToolAdapter apiAdapter,
                                          AgentGovernanceHarness governance, GovernanceContext context,
                                          PrintStream err) {
         try {
-            return McpProtocol.handle(request, adapter, browserAdapter, governance, context);
+            return McpProtocol.handle(request, adapter, browserAdapter, apiAdapter, governance, context);
         } catch (RuntimeException e) {
             err.println("[mcp] internal error: " + e);
             return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
@@ -482,6 +623,7 @@ public final class McpStdioServer {
      */
     private static JsonNode callWithDeadline(JsonNode request, SkeletonToolAdapter adapter,
                                              BrowserToolAdapter browserAdapter,
+                                             ApiToolAdapter apiAdapter,
                                              AgentGovernanceHarness governance, GovernanceContext context,
                                              ExecutorService workers, long timeoutMillis,
                                              InFlight inFlight, PrintStream err) {
@@ -507,7 +649,7 @@ public final class McpStdioServer {
         };
         Future<JsonNode> future = workers.submit(() -> {
             try {
-                return McpProtocol.handle(request, adapter, browserAdapter, lateAware, context);
+                return McpProtocol.handle(request, adapter, browserAdapter, apiAdapter, lateAware, context);
             } finally {
                 inFlight.leave(generation);
             }

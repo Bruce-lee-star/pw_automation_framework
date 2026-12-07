@@ -12,7 +12,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * MCP 工具目录：暴露提示词 / 校验 / 需求规划 / 浏览器交互四组受控工具。
+ * MCP 工具目录：暴露文本设计、浏览器交互，以及显式装配后的业务 API 操作。
  *
  * <p>文本类工具（{@code prompt}、{@code check}、{@code analyze_requirement}、
  * {@code plan_requirement}、{@code verify_plan}）入参只有文本，不访问文件系统、不启动浏览器、
@@ -51,10 +51,13 @@ public final class McpToolCatalog {
     public static final String VERIFY_PLAN = "verify_plan";
     /** 业务页面文案查询：页面元素 ↔ NLS key（只读、不碰浏览器）。 */
     public static final String NLS = "nls";
+    /** 调用业务仓预注册的 API 操作；绝不接受调用方提供任意 URL 或 HTTP method。 */
+    public static final String CALL_API = "call_api";
     public static final String OPEN_PAGE = "open_page";
     public static final String SNAPSHOT = "snapshot";
     public static final String LOCATE_ELEMENT = "locate_element";
     public static final String PERFORM_ACTION = "perform_action";
+    public static final String FILL_CONFIGURED_PASSWORD = "fill_configured_password";
     public static final String CLOSE_PAGE = "close_page";
     public static final String RUN_PLAN = "run_plan";
     /** 列出页面通过 WebMCP 注册的工具（页面自述，不可信）。 */
@@ -76,7 +79,7 @@ public final class McpToolCatalog {
             "skeletonJson", "suggestionText", "requirementText", "planJson", "url", "text", "roles",
             "action", "target", "value", "targetUrl", "tool", "frame", "inputJson", "maxElements",
             "offset", "snapshotId", "refFormat", "nlsKeys", "includeOcclusion", "op", "key",
-            "prefix", "limit");
+            "prefix", "limit", "secretRef", "operation", "reference");
 
     private static final Set<String> PROMPT_ARGUMENTS = Set.of("skeletonJson");
     private static final Set<String> CHECK_ARGUMENTS = Set.of("skeletonJson", "suggestionText");
@@ -93,6 +96,8 @@ public final class McpToolCatalog {
     private static final Set<String> LOCATE_OPTIONAL = Set.of("roles");
     private static final Set<String> PERFORM_REQUIRED = Set.of("action", "target");
     private static final Set<String> PERFORM_OPTIONAL = Set.of("value");
+    private static final Set<String> FILL_PASSWORD_REQUIRED = Set.of("secretRef", "target");
+    private static final Set<String> CALL_API_REQUIRED = Set.of("operation", "reference");
     private static final Set<String> RUN_PLAN_REQUIRED = Set.of("planJson");
     private static final Set<String> RUN_PLAN_OPTIONAL = Set.of("targetUrl");
     private static final Set<String> LIST_WEBMCP_ARGUMENTS = Set.of();
@@ -116,7 +121,7 @@ public final class McpToolCatalog {
 
     /** 有实际副作用的写工具：MCP 规范下 destructiveHint 默认为 true。 */
     private static final Set<String> DESTRUCTIVE_TOOLS = Set.of(
-            PERFORM_ACTION, RUN_PLAN, CALL_WEBMCP_TOOL);
+            PERFORM_ACTION, FILL_CONFIGURED_PASSWORD, RUN_PLAN, CALL_WEBMCP_TOOL, CALL_API);
 
     private McpToolCatalog() {
     }
@@ -132,6 +137,17 @@ public final class McpToolCatalog {
      * @param includeBrowserTools 是否包含浏览器类工具；未装配 {@code BrowserToolHost} 时传 false
      */
     public static ArrayNode tools(boolean includeBrowserTools) {
+        return tools(includeBrowserTools, false);
+    }
+
+    /** 工具目录；凭据输入工具仅在浏览器宿主与业务 SecretProvider 同时装配时暴露。 */
+    public static ArrayNode tools(boolean includeBrowserTools, boolean includeSecretTools) {
+        return tools(includeBrowserTools, includeSecretTools, false);
+    }
+
+    /** 工具目录；业务 API 工具仅在显式装配 ApiOperationProvider 时暴露。 */
+    public static ArrayNode tools(boolean includeBrowserTools, boolean includeSecretTools,
+                                  boolean includeApiTools) {
         ArrayNode tools = MAPPER.createArrayNode();
         tools.add(tool(PROMPT,
                 PROMPT_ARGUMENTS));
@@ -145,6 +161,9 @@ public final class McpToolCatalog {
                 VERIFY_PLAN_ARGUMENTS));
         //  文案查询不依赖浏览器：只要有业务仓的文案表就该可用
         tools.add(tool(NLS, NLS_QUERY_REQUIRED, NLS_QUERY_OPTIONAL));
+        if (includeApiTools) {
+            tools.add(tool(CALL_API, CALL_API_REQUIRED));
+        }
         if (includeBrowserTools) {
             tools.add(tool(OPEN_PAGE,
                     OPEN_PAGE_REQUIRED, OPEN_PAGE_OPTIONAL));
@@ -154,6 +173,9 @@ public final class McpToolCatalog {
                     LOCATE_REQUIRED, LOCATE_OPTIONAL));
             tools.add(tool(PERFORM_ACTION,
                     PERFORM_REQUIRED, PERFORM_OPTIONAL));
+            if (includeSecretTools) {
+                tools.add(tool(FILL_CONFIGURED_PASSWORD, FILL_PASSWORD_REQUIRED));
+            }
             tools.add(tool(CLOSE_PAGE,
                     Set.of(), Set.of()));
             tools.add(tool(RUN_PLAN,
@@ -169,7 +191,8 @@ public final class McpToolCatalog {
     /** 是否属于浏览器类工具（不论当前服务端是否装配宿主）。 */
     public static boolean isBrowserTool(String name) {
         return OPEN_PAGE.equals(name) || SNAPSHOT.equals(name) || LOCATE_ELEMENT.equals(name)
-                || PERFORM_ACTION.equals(name) || CLOSE_PAGE.equals(name) || RUN_PLAN.equals(name);
+                || PERFORM_ACTION.equals(name) || FILL_CONFIGURED_PASSWORD.equals(name)
+                || CLOSE_PAGE.equals(name) || RUN_PLAN.equals(name);
     }
 
     /**
@@ -195,7 +218,8 @@ public final class McpToolCatalog {
     public static boolean isExposed(String name) {
         return PROMPT.equals(name) || CHECK.equals(name)
                 || ANALYZE_REQUIREMENT.equals(name) || PLAN_REQUIREMENT.equals(name)
-                || VERIFY_PLAN.equals(name) || NLS.equals(name) || isHostTool(name);
+                || VERIFY_PLAN.equals(name) || NLS.equals(name) || CALL_API.equals(name)
+                || isHostTool(name);
     }
 
     /** 该工具允许的参数名（用于服务端 fail-closed 拒绝额外字段）。 */
@@ -206,10 +230,12 @@ public final class McpToolCatalog {
             case ANALYZE_REQUIREMENT, PLAN_REQUIREMENT -> REQUIREMENT_ARGUMENTS;
             case VERIFY_PLAN -> VERIFY_PLAN_ARGUMENTS;
             case NLS -> union(NLS_QUERY_REQUIRED, NLS_QUERY_OPTIONAL);
+            case CALL_API -> CALL_API_REQUIRED;
             case OPEN_PAGE -> union(OPEN_PAGE_REQUIRED, OPEN_PAGE_OPTIONAL);
             case SNAPSHOT -> union(SNAPSHOT_REQUIRED, SNAPSHOT_OPTIONAL);
             case LOCATE_ELEMENT -> union(LOCATE_REQUIRED, LOCATE_OPTIONAL);
             case PERFORM_ACTION -> union(PERFORM_REQUIRED, PERFORM_OPTIONAL);
+            case FILL_CONFIGURED_PASSWORD -> FILL_PASSWORD_REQUIRED;
             case CLOSE_PAGE -> Set.of();
             case RUN_PLAN -> union(RUN_PLAN_REQUIRED, RUN_PLAN_OPTIONAL);
             case LIST_WEBMCP_TOOLS -> LIST_WEBMCP_ARGUMENTS;
@@ -232,7 +258,7 @@ public final class McpToolCatalog {
         }
         for (String name : List.of(PROMPT, CHECK, ANALYZE_REQUIREMENT, PLAN_REQUIREMENT, VERIFY_PLAN,
                 NLS, OPEN_PAGE, SNAPSHOT, LOCATE_ELEMENT, PERFORM_ACTION, CLOSE_PAGE, RUN_PLAN,
-                LIST_WEBMCP_TOOLS, CALL_WEBMCP_TOOL)) {
+                FILL_CONFIGURED_PASSWORD, LIST_WEBMCP_TOOLS, CALL_WEBMCP_TOOL)) {
             keys.add("mcp.tool." + name + ".desc");
         }
         return keys;
@@ -258,7 +284,7 @@ public final class McpToolCatalog {
                     + System.getProperty(McpNls.FILE_PROPERTY, "mcp/mcp.nls.json"));
         }
         //  渲染一遍全部工具描述：占位符没给值、残留 {name} 都会在这里抛，而不是发给模型。
-        tools(true);
+        tools(true, true);
     }
 
     private static ObjectNode tool(String name, Set<String> arguments) {
@@ -307,8 +333,8 @@ public final class McpToolCatalog {
         annotations.put("destructiveHint", DESTRUCTIVE_TOOLS.contains(name));
         annotations.put("idempotentHint", READ_ONLY_TOOLS.contains(name) || IDEMPOTENT_TOOLS.contains(name));
         //  open_page / run_plan / WebMCP 会访问沙箱内的页面（对工具而言仍是开放世界），不谎报 false。
-        annotations.put("openWorldHint", isHostTool(name)
-                && !LIST_WEBMCP_TOOLS.equals(name));
+        annotations.put("openWorldHint", (isHostTool(name) && !LIST_WEBMCP_TOOLS.equals(name))
+                || CALL_API.equals(name));
         tool.set("annotations", annotations);
         return tool;
     }
@@ -362,6 +388,16 @@ public final class McpToolCatalog {
                 property.put("minimum", 1);
                 property.put("maximum", NlsToolAdapter.MAX_LIMIT);
                 property.put("default", NlsToolAdapter.DEFAULT_LIMIT);
+            }
+            case "operation" -> {
+                property.put("type", "string");
+                property.put("maxLength", 64);
+                property.put("pattern", "^[A-Za-z][A-Za-z0-9._-]{0,63}$");
+            }
+            case "reference" -> {
+                property.put("type", "string");
+                property.put("maxLength", 256);
+                property.put("pattern", "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$");
             }
             default -> property.put("type", "string");
         }

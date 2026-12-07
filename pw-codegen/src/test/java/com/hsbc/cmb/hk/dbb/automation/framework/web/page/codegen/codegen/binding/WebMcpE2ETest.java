@@ -53,10 +53,13 @@ public class WebMcpE2ETest {
     private static final String PAGE_TOOL = "page_status";
     private static final String FRAME_TOOL = "embedded_status";
 
+    private static final String FIXTURE_ROOT_KEY = "pw.agent.testbed.fixtureRoot";
+
     private PlaywrightBrowserToolHost host;
     private Path fixture;
     private Path frameFixture;
     private String previousEnabledProperty;
+    private String previousFixtureRoot;
     private InMemoryApprovalStore approvals;
 
     @Before
@@ -67,6 +70,10 @@ public class WebMcpE2ETest {
         BrowserType.LaunchOptions options = WebMcpLaunchOptions.apply(localLaunchOptions());
         assumeBrowserAvailable(options);
         Path dir = Files.createTempDirectory("pw-webmcp-e2e-");
+        //  靶场 fail-closed：file:// 只允许 fixtureRoot 下的真实普通文件。
+        //  E2E 必须自己声明根目录，不能为了让用例过而放宽生产侧守卫。
+        previousFixtureRoot = System.getProperty(FIXTURE_ROOT_KEY);
+        System.setProperty(FIXTURE_ROOT_KEY, dir.toAbsolutePath().toString());
         fixture = dir.resolve("index.html");
         frameFixture = dir.resolve("child.html");
         Files.writeString(fixture, pageFixture(), StandardCharsets.UTF_8);
@@ -84,6 +91,14 @@ public class WebMcpE2ETest {
         }
         if (frameFixture != null) {
             Files.deleteIfExists(frameFixture);
+        }
+        if (fixture != null) {
+            Files.deleteIfExists(fixture.getParent());
+        }
+        if (previousFixtureRoot == null) {
+            System.clearProperty(FIXTURE_ROOT_KEY);
+        } else {
+            System.setProperty(FIXTURE_ROOT_KEY, previousFixtureRoot);
         }
         if (previousEnabledProperty == null) {
             System.clearProperty(WebMcpLaunchOptions.ENABLED_PROPERTY);

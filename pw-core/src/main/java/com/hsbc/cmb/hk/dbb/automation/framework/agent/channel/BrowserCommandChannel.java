@@ -5,6 +5,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.scope.ParamScopeGa
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * 受限浏览器命令通道契约（设计 §4.1 / §3.1.3）。
@@ -96,6 +97,17 @@ public interface BrowserCommandChannel {
 
     /** 执行一个类型化命令，返回结果（含执行后快照，供联动断言）。 */
     CommandResult execute(Command command);
+
+    /**
+     * 将敏感值填入真实的 {@code input[type=password]} 控件。
+     *
+     * <p>专用入口不把秘密放进普通 {@link Command}、快照或结构化动作结果。Supplier 应在通道
+     * 确认目标为密码控件后才调用；通道负责清理返回的字符数组。默认拒绝，只有明确支持密码
+     * 输入校验的通道才能执行。</p>
+     */
+    default CommandResult fillSecret(LocatorSpec target, Supplier<char[]> secretSupplier) {
+        return CommandResult.fail("this channel does not support secure secret filling");
+    }
 
     /** 便捷批量执行（用于联动序列的连续触发）。 */
     default List<CommandResult> executeAll(List<Command> commands) {

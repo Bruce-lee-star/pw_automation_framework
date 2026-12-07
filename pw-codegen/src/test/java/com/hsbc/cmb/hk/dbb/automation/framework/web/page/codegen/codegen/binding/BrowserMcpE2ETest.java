@@ -50,16 +50,24 @@ public class BrowserMcpE2ETest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    private static final String FIXTURE_ROOT_KEY = "pw.agent.testbed.fixtureRoot";
+
     private PlaywrightBrowserToolHost host;
     private Path fixture;
     private InMemoryApprovalStore approvals;
+    private String previousFixtureRoot;
 
     @Before
     public void setUp() throws Exception {
         PlaywrightInitializer.initializePlaywrightPaths();
         BrowserType.LaunchOptions options = localLaunchOptions();
         assumeBrowserAvailable(options);
-        fixture = Files.createTempFile("pw-mcp-e2e-", ".html");
+        //  靶场 fail-closed：file:// 只允许 fixtureRoot 下的真实普通文件。
+        //  E2E 必须自己声明根目录，不能为了让用例过而放宽生产侧守卫。
+        previousFixtureRoot = System.getProperty(FIXTURE_ROOT_KEY);
+        Path fixtureDir = Files.createTempDirectory("pw-mcp-e2e-");
+        System.setProperty(FIXTURE_ROOT_KEY, fixtureDir.toAbsolutePath().toString());
+        fixture = fixtureDir.resolve("page.html");
         Files.writeString(fixture, """
                 <!doctype html>
                 <html lang="en"><body>
@@ -89,6 +97,12 @@ public class BrowserMcpE2ETest {
         }
         if (fixture != null) {
             Files.deleteIfExists(fixture);
+            Files.deleteIfExists(fixture.getParent());
+        }
+        if (previousFixtureRoot == null) {
+            System.clearProperty(FIXTURE_ROOT_KEY);
+        } else {
+            System.setProperty(FIXTURE_ROOT_KEY, previousFixtureRoot);
         }
     }
 

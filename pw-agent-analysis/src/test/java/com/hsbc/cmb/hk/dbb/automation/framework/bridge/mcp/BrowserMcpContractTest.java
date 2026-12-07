@@ -54,6 +54,8 @@ public class BrowserMcpContractTest {
         assertTrue(names.contains("snapshot"));
         assertTrue(names.contains("locate_element"));
         assertTrue(names.contains("perform_action"));
+        assertFalse("business secret provider is required before exposing credential tools",
+                names.contains("fill_configured_password"));
         assertTrue(names.contains("close_page"));
         assertTrue(names.contains("run_plan"));
 
@@ -76,6 +78,60 @@ public class BrowserMcpContractTest {
         assertEquals("role-name",
                 snapshot.at("/inputSchema/properties/refFormat/default").asText());
         assertTrue(snapshot.at("/inputSchema/properties/includeOcclusion/default").asBoolean());
+    }
+
+    @Test
+    public void configuredPasswordToolIsListedOnlyWithBusinessSecretProvider() throws Exception {
+        JsonNode frame = call(1, "tools/list", null,
+                new BrowserToolAdapter(new NoopHost(), reference -> "test".toCharArray()));
+        JsonNode secretTool = tool(frame, "fill_configured_password");
+        assertEquals(2, secretTool.at("/inputSchema/required").size());
+        assertTrue(secretTool.at("/inputSchema/properties/secretRef").isObject());
+        assertFalse(secretTool.at("/inputSchema/properties").has("password"));
+    }
+
+    @Test
+    public void configuredPasswordIsResolvedOnlyForPasswordFillAndNeverReturned() throws Exception {
+        String password = "test-only-secret";
+        char[] resolvedSecret = password.toCharArray();
+        RecordingHost host = new RecordingHost(snapshotOf("Password"));
+        BrowserToolAdapter browser = new BrowserToolAdapter(host, reference -> {
+            assertEquals("business-account-alias", reference);
+            return resolvedSecret;
+        });
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), browser));
+
+        JsonNode frame = call(2, "tools/call", arguments("fill_configured_password",
+                MAPPER.createObjectNode().put("secretRef", "business-account-alias")
+                        .put("target", "role=textbox;name=Password")), browser);
+
+        JsonNode result = payload(frame);
+        assertTrue(result.path("success").asBoolean());
+        assertEquals(password, host.lastSecret);
+        assertEquals("role=textbox;name=Password", host.lastSecretTarget);
+        assertFalse("password must not be returned to the MCP client", frame.toString().contains(password));
+        for (char value : resolvedSecret) {
+            assertEquals("provider secret buffer must be cleared after use", '\0', value);
+        }
+    }
+
+    @Test
+    public void secretProviderErrorsAreRedactedFromToolResult() throws Exception {
+        String secret = "sensitive-decryption-error-detail";
+        BrowserToolAdapter browser = new BrowserToolAdapter(new RecordingHost(snapshotOf("Password")),
+                reference -> {
+                    throw new IllegalStateException(secret);
+                });
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), browser));
+
+        JsonNode frame = call(2, "tools/call", arguments("fill_configured_password",
+                MAPPER.createObjectNode().put("secretRef", "account-alias")
+                        .put("target", "role=textbox;name=Password")), browser);
+
+        assertFalse(frame.toString().contains(secret));
+        assertTrue(frame.toString().contains("omitted"));
     }
 
     @Test
@@ -875,6 +931,8 @@ public class BrowserMcpContractTest {
     private static final class RecordingHost implements BrowserToolHost {
         private final Snapshot snapshot;
         private Command lastCommand;
+        private String lastSecret;
+        private String lastSecretTarget;
 
         RecordingHost(Snapshot snapshot) {
             this.snapshot = snapshot;
@@ -900,6 +958,18 @@ public class BrowserMcpContractTest {
                 @Override
                 public CommandResult execute(Command command) {
                     lastCommand = command;
+                    return CommandResult.ok(snapshot);
+                }
+
+                @Override
+                public CommandResult fillSecret(LocatorSpec target, java.util.function.Supplier<char[]> secretSupplier) {
+                    char[] secret = secretSupplier.get();
+                    lastSecretTarget = target.canonical();
+                    try {
+                        lastSecret = new String(secret);
+                    } finally {
+                        java.util.Arrays.fill(secret, '\0');
+                    }
                     return CommandResult.ok(snapshot);
                 }
             };

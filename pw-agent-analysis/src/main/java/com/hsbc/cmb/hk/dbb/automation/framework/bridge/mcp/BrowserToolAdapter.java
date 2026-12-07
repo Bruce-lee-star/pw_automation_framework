@@ -27,6 +27,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.ObservedElemen
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.assertion.AssertionFailure;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SecretProvider;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -102,6 +103,7 @@ public final class BrowserToolAdapter {
     private volatile long snapshotCacheTtlMillis = SNAPSHOT_CACHE_TTL_MILLIS;
 
     private final BrowserToolHost host;
+    private final SecretProvider secretProvider;
     private BrowserCommandChannel channel;
     private PageObservationProvider observation;
     private String currentUrl;
@@ -164,7 +166,12 @@ public final class BrowserToolAdapter {
     }
 
     public BrowserToolAdapter(BrowserToolHost host) {
+        this(host, null);
+    }
+
+    public BrowserToolAdapter(BrowserToolHost host, SecretProvider secretProvider) {
         this.host = host;
+        this.secretProvider = secretProvider;
     }
 
     /** 未装配浏览器宿主：浏览器工具不可用（协议层不列出，调用返回 -32601）。 */
@@ -185,6 +192,10 @@ public final class BrowserToolAdapter {
 
     public boolean isAvailable() {
         return host != null;
+    }
+
+    public boolean supportsSecretFilling() {
+        return host != null && secretProvider != null;
     }
 
     /** 进程收尾：关闭当前会话并释放宿主资源（幂等）。 */
@@ -234,6 +245,7 @@ public final class BrowserToolAdapter {
                 case McpToolCatalog.SNAPSHOT -> snapshot(args);
                 case McpToolCatalog.LOCATE_ELEMENT -> locateElement(args);
                 case McpToolCatalog.PERFORM_ACTION -> performAction(args);
+                case McpToolCatalog.FILL_CONFIGURED_PASSWORD -> fillConfiguredPassword(args);
                 case McpToolCatalog.CLOSE_PAGE -> closePage();
                 case McpToolCatalog.RUN_PLAN -> runPlan(args);
                 case McpToolCatalog.LIST_WEBMCP_TOOLS -> listWebMcpTools();
@@ -802,6 +814,31 @@ public final class BrowserToolAdapter {
             payload.put("snapshotDigest", result.snapshotDigest());
         }
         return new Result(payload.toString(), !result.success(), null);
+    }
+
+    private Result fillConfiguredPassword(JsonNode args) {
+        if (secretProvider == null) {
+            return Result.failed("business SecretProvider is not configured");
+        }
+        String secretRef = required(args, "secretRef", MAX_TARGET_CHARS);
+        String target = required(args, "target", MAX_TARGET_CHARS);
+
+        BrowserCommandChannel activeChannel = requireChannel();
+        LocatorSpec locator = resolveTarget(target);
+        try {
+            CommandResult result = activeChannel.fillSecret(locator, () -> secretProvider.resolve(secretRef));
+            snapshotPage = null;
+            ObjectNode payload = MAPPER.createObjectNode();
+            payload.put("success", result.success());
+            payload.put("action", "FILL_CONFIGURED_PASSWORD");
+            payload.put("locator", locator.canonical());
+            if (!result.success()) {
+                payload.put("message", "configured password fill failed; secret value omitted");
+            }
+            return new Result(payload.toString(), !result.success(), null);
+        } catch (RuntimeException e) {
+            return Result.failed("configured password fill failed; secret value omitted");
+        }
     }
 
     private Result closePage() {

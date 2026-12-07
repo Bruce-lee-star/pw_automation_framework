@@ -26,11 +26,13 @@ import org.slf4j.LoggerFactory;
 
 import static com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command.ActionType.*;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Supplier;
 
 /**
  * BrowserCommandChannel 的 Playwright 真实现（设计 3.1.3 / 4.1 / 4.5）。
@@ -269,6 +271,42 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
         return ownership.runExclusive(() -> executeOnPage(command));
     }
 
+    @Override
+    public CommandResult fillSecret(LocatorSpec target, Supplier<char[]> secretSupplier) {
+        return ownership.runExclusive(() -> {
+            char[] secret = null;
+            try {
+                Locator locator = LocatorResolver.resolve(page, target, nls);
+                if (!isPasswordInput(locator)) {
+                    return CommandResult.fail("configured secret target must be an input[type=password]");
+                }
+                if (secretSupplier == null) {
+                    return CommandResult.fail("configured secret supplier is not available");
+                }
+                secret = secretSupplier.get();
+                if (secret == null || secret.length == 0) {
+                    return CommandResult.fail("business SecretProvider returned no secret");
+                }
+                locator.fill(new String(secret), new Locator.FillOptions().setTimeout(timeoutFor(FILL)));
+                return new CommandResult(true, null, null);
+            } catch (RuntimeException e) {
+                // Browser/Playwright diagnostics can include action details; never propagate them across this boundary.
+                LOGGER.warn("[channel] secure password fill failed; details omitted");
+                return CommandResult.fail("configured password fill failed; secret value omitted");
+            } finally {
+                if (secret != null) {
+                    Arrays.fill(secret, '\0');
+                }
+            }
+        });
+    }
+
+    private static boolean isPasswordInput(Locator locator) {
+        Object tagName = locator.evaluate("el => el.tagName");
+        return "INPUT".equalsIgnoreCase(String.valueOf(tagName))
+                && "password".equalsIgnoreCase(locator.getAttribute("type"));
+    }
+
     private CommandResult executeOnPage(Command command) {
         try {
             Command.ActionType action = command.action();
@@ -284,7 +322,12 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
                             new Locator.ClickOptions().setTimeout(timeoutFor(CLICK)));
                     break;
                 case FILL:
-                    require(locator, action).fill(params.get("value"),
+                    Locator fillTarget = require(locator, action);
+                    if (isPasswordInput(fillTarget)) {
+                        return CommandResult.fail(
+                                "password inputs require the business SecretProvider secure-fill tool");
+                    }
+                    fillTarget.fill(params.get("value"),
                             new Locator.FillOptions().setTimeout(timeoutFor(FILL)));
                     break;
                 case SELECT:
