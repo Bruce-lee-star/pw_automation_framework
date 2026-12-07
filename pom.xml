@@ -19,6 +19,7 @@
         <module>pw-web-ui</module>
         <module>pw-codegen</module>
         <module>pw-route</module>
+        <module>pw-test-design</module>
         <!-- 编排层：reactor 末端，只依赖各能力模块；任何能力模块都不得反向依赖它。 -->
         <module>pw-cli</module>
     </modules>
@@ -46,6 +47,8 @@
         <!-- 供 test-automation 的父 BOM（pw-framework-bom）解析 org.json:json 版本：框架根 POM 此前遗漏定义，
              导致子模块 POM 在读取父 BOM 时无法解析 ${json.version}。 -->
         <json.version>20240303</json.version>
+        <snakeyaml.version>2.5</snakeyaml.version>
+        <poi.version>5.4.1</poi.version>
         <maven-compiler-plugin.version>3.13.0</maven-compiler-plugin.version>
         <maven-surefire-plugin.version>3.2.5</maven-surefire-plugin.version>
         <maven-failsafe-plugin.version>3.2.5</maven-failsafe-plugin.version>
@@ -144,6 +147,16 @@
                 <groupId>com.fasterxml.jackson.core</groupId>
                 <artifactId>jackson-databind</artifactId>
                 <version>${jackson.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.yaml</groupId>
+                <artifactId>snakeyaml</artifactId>
+                <version>${snakeyaml.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.poi</groupId>
+                <artifactId>poi-ooxml</artifactId>
+                <version>${poi.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.mockito</groupId>
