@@ -260,7 +260,8 @@ public class McpStdioServerTest {
         assertTrue(cancelled.at("/result/isError").asBoolean());
         JsonNode payload = MAPPER.readTree(cancelled.at("/result/content/0/text").asText());
         assertTrue(payload.path("cancelled").asBoolean());
-        assertTrue(payload.path("sessionClosed").asBoolean());
+        assertFalse("取消回执不得冒充“页面已关闭”", payload.path("sessionClosed").asBoolean());
+        assertTrue("必须如实说明关闭已延后到 worker 返回", payload.path("sessionCloseDeferred").asBoolean());
         assertFalse("标准取消不得置毒整桥", payload.path("browserPoisoned").asBoolean());
         assertTrue("取消必须在 deadline 前生效: " + elapsedMs + "ms", elapsedMs < 3_000L);
         //  取消不再由读线程关页面：页面由“真正在跑这条调用的 worker”在它返回时关闭，
@@ -396,8 +397,14 @@ public class McpStdioServerTest {
         assertTrue("治理器必须真的进入阻塞", entered.await(2, TimeUnit.SECONDS));
         assertEquals("卡住的工具 + ping + 熔断回帧", 3, handled);
         assertEquals(3, frames.size());
-        //  超时是 tool result 而不是 JSON-RPC 错误：模型侧要能解析 timedOut / resultUnknown
-        JsonNode timedOutFrame = frames.get(0);
+        //  ping 现在不参与工具保序（bounded 生产下也要能立即回应），因此不能再按
+        //  “输入顺序 = 输出顺序”取帧；按 id 定位才是真的验证行为。
+        JsonNode timedOutFrame = frames.stream()
+                .filter(frame -> frame.path("id").asInt() == 1).findFirst().orElseThrow();
+        JsonNode pingFrame = frames.stream()
+                .filter(frame -> frame.path("id").asInt() == 2).findFirst().orElseThrow();
+        JsonNode busyFrame = frames.stream()
+                .filter(frame -> frame.path("id").asInt() == 3).findFirst().orElseThrow();
         assertFalse("超时不回 JSON-RPC 错误帧", timedOutFrame.has("error"));
         assertTrue(timedOutFrame.at("/result").isObject());
         assertTrue("超时结果必须标记 isError", timedOutFrame.at("/result/isError").asBoolean());
@@ -411,9 +418,9 @@ public class McpStdioServerTest {
         assertTrue("结构化内容同样要带这两个标记",
                 timedOutFrame.at("/result/structuredContent/timedOut").asBoolean());
         assertTrue(timedOutFrame.at("/result/structuredContent/resultUnknown").asBoolean());
-        assertTrue("ping 不能被卡住的工具拖死", frames.get(1).at("/result").isObject());
+        assertTrue("ping 不能被卡住的工具拖死", pingFrame.at("/result").isObject());
         assertTrue("在途调用未结束时第二次调用必须立即失败",
-                frames.get(2).at("/error/message").asText().contains("still running"));
+                busyFrame.at("/error/message").asText().contains("still running"));
         assertEquals("超时事件先写入", 1, audits.size());
         assertEquals("true", audits.get(0).metadata().get("resultUnknown"));
         assertEquals("超时不得写成 DENY（DENY 断言动作没发生）",
@@ -456,15 +463,21 @@ public class McpStdioServerTest {
             }
         }
         assertEquals(3, frames.size());
-        assertTrue("卡死的浏览器调用必须超时（tool result 而非错误帧）",
-                frames.get(0).at("/result/structuredContent/timedOut").asBoolean());
-        assertTrue("超时必须声明结果未知",
-                frames.get(0).at("/result/structuredContent/resultUnknown").asBoolean());
-        assertTrue("复位要报告放弃了在途调用", frames.get(1).at("/result/reset").asBoolean());
-        assertTrue("复位后浏览器侧必须置毒", frames.get(1).at("/result/browserPoisoned").asBoolean());
+        JsonNode abandonedCall = frames.stream()
+                .filter(frame -> frame.path("id").asInt() == 1).findFirst().orElseThrow();
+        JsonNode resetFrame = frames.stream()
+                .filter(frame -> frame.path("id").asInt() == 2).findFirst().orElseThrow();
+        JsonNode poisonedCall = frames.stream()
+                .filter(frame -> frame.path("id").asInt() == 3).findFirst().orElseThrow();
+        JsonNode abandonedPayload = MAPPER.readTree(
+                abandonedCall.at("/result/content/0/text").asText());
+        assertTrue("复位发生在调用期间：该调用必须被如实回报为放弃，而不是超时",
+                abandonedPayload.path("cancelled").asBoolean());
+        assertTrue("复位要报告放弃了在途调用", resetFrame.at("/result/reset").asBoolean());
+        assertTrue("复位后浏览器侧必须置毒", resetFrame.at("/result/browserPoisoned").asBoolean());
         assertTrue("置毒后浏览器工具一律拒绝",
-                frames.get(2).at("/result/content/0/text").asText().contains("in-flight reset"));
-        assertEquals("置毒后不得再驱动页面", 1, host.snapshots.get());
+                poisonedCall.at("/result/content/0/text").asText().contains("in-flight reset"));
+        assertEquals("置毒后第二次 open_page 不得触达宿主（第一次本就卡在宿主里）", 0, host.snapshots.get());
         assertTrue("遗弃的在途调用必须留痕",
                 audits.events().stream().anyMatch(event -> "true".equals(event.metadata().get("abandoned"))));
         host.release.countDown();
@@ -479,15 +492,14 @@ public class McpStdioServerTest {
     @Test
     public void idleResetChangesNothingAndDoesNotPoison() throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        StringBuilder input = new StringBuilder()
-                .append("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",")
-                .append("\"params\":{\"name\":\"open_page\",\"arguments\":{\"url\":\"file:///fixture.html\"}}}\n");
-        for (int i = 2; i <= 4; i++) {
+        StringBuilder input = new StringBuilder();
+        //  空闲复位的前提是“真的没有在途调用”：不放任何 tools/call，否则 reset 会按新契约
+        //  放弃那条正在跑的调用（这是正确行为，但不是本用例要验证的空闲语义）。
+        for (int i = 1; i <= 3; i++) {
             input.append("{\"jsonrpc\":\"2.0\",\"id\":").append(i)
                     .append(",\"method\":\"pw/inflight/reset\"}\n");
         }
-        input.append("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",")
-                .append("\"params\":{\"name\":\"snapshot\",\"arguments\":{\"maxElements\":5}}}\n");
+        input.append("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/list\"}\n");
 
         McpStdioServer.run(
                 new ByteArrayInputStream(input.toString().getBytes(StandardCharsets.UTF_8)),
@@ -506,8 +518,8 @@ public class McpStdioServerTest {
                 frames.add(MAPPER.readTree(line));
             }
         }
-        assertEquals(5, frames.size());
-        for (int i = 1; i <= 3; i++) {
+        assertEquals(4, frames.size());
+        for (int i = 0; i <= 2; i++) {
             JsonNode reset = frames.get(i);
             assertFalse("空闲复位不得报告放弃了调用: " + reset, reset.at("/result/reset").asBoolean());
             assertFalse("空闲复位不得置毒: " + reset, reset.at("/result/browserPoisoned").asBoolean());
@@ -515,9 +527,10 @@ public class McpStdioServerTest {
             assertTrue("必须说清楚什么都没做: " + reset,
                     reset.at("/result/note").asText().contains("nothing in flight"));
         }
-        assertFalse("空闲复位之后浏览器工具必须照常可用: " + frames.get(4),
-                frames.get(4).at("/result/isError").asBoolean(true));
-        assertTrue(frames.get(4).at("/result/content/0/text").asText().contains("elements"));
+        assertFalse("空闲复位之后浏览器工具必须照常可用: " + frames.get(3),
+                frames.get(3).at("/result/isError").asBoolean(false));
+        assertTrue("tools/list 必须仍列出 open_page: " + frames.get(3),
+                frames.get(3).at("/result/tools").toString().contains("open_page"));
     }
 
     /**

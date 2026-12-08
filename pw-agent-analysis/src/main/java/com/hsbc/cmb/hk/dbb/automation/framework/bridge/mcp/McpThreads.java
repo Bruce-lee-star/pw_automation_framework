@@ -14,6 +14,7 @@ final class McpThreads {
     static final String STDIN_READER = "pw-mcp-stdin-reader";
     static final String WORKER_PREFIX = "pw-mcp-tool-worker-";
     static final String AUDIT_WRITER = "pw-mcp-audit-writer";
+    static final String CANCEL_CLEANUP = "pw-mcp-cancel-cleanup";
 
     private McpThreads() {
     }
@@ -75,15 +76,36 @@ final class McpThreads {
         return alive;
     }
 
-    /** 是否仍有指定前缀的活线程：审计 sink 据此决定“能否安全关掉底层文件”。 */
-    static boolean hasLiveThreadWithPrefix(String namePrefix) {
-        for (Thread thread : Thread.getAllStackTraces().keySet()) {
-            if (thread.getName().startsWith(namePrefix) && thread.isAlive()
-                    && thread != Thread.currentThread()) {
-                return true;
+    /**
+     * 有界执行一个关闭动作：关闭链里的原生调用可能挂死，进程退出不能被它拖住。
+     *
+     * @return true=在预算内完成；false=超时（线程仍在跑，调用方据此留证/降级）
+     */
+    static boolean runBounded(String name, long millis, Runnable body, PrintStream err) {
+        Thread thread = newDaemon(name, () -> {
+            try {
+                body.run();
+            } catch (Throwable t) {
+                if (err != null) {
+                    err.println("[mcp] bounded task '" + name + "' failed: " + t);
+                }
             }
+        }, err, null);
+        thread.start();
+        try {
+            thread.join(Math.max(0L, millis));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
-        return false;
+        if (thread.isAlive()) {
+            if (err != null) {
+                err.println("[mcp] bounded task '" + name + "' still running after " + millis
+                        + "ms; giving up on it so the process can exit");
+            }
+            dumpThreads(name, err);
+            return false;
+        }
+        return true;
     }
 
     /**

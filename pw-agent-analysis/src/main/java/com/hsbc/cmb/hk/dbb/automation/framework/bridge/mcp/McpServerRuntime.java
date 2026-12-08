@@ -147,6 +147,9 @@ final class McpServerRuntime implements AutoCloseable {
      */
     private static final long WORKER_DRAIN_MILLIS = shutdownDrainMillis();
 
+    /** 单个关闭动作（浏览器 / 治理）的上界：整条 hook 必须能返回。 */
+    private static final long CLOSE_BUDGET_MILLIS = 5_000L;
+
     private static long shutdownDrainMillis() {
         String raw = System.getProperty("pw.mcp.shutdown.drainMillis");
         long value = 10_000L;
@@ -175,17 +178,31 @@ final class McpServerRuntime implements AutoCloseable {
                     + WORKER_DRAIN_MILLIS + "ms; closing audit sink anyway (their late audit may be lost)");
             McpThreads.dumpThreads(McpThreads.WORKER_PREFIX, err);
         }
-        McpStdioServer.closeQuietly("audit sink", auditSink, err);
-        try {
-            browser.closeAll();
-        } catch (RuntimeException e) {
-            err.println("[mcp] browser close failed: " + e);
+        if (aliveWorkers > 0) {
+            //  worker 返回时还要写“迟到完成/取消”审计：只停异步写线程，底层文件保持可写。
+            auditSink.quiesce();
+        } else {
+            McpStdioServer.closeQuietly("audit sink", auditSink, err);
         }
-        try {
-            governance.close();
-        } catch (RuntimeException e) {
-            err.println("[mcp] governance close failed: " + e);
+        if (aliveWorkers > 0) {
+            //  还有 worker 在驱动 page：另一个线程同时 Browser.close 会随机触发驱动异常/半关状态，
+            //  违反“同一 page 单线程驱动”的前提。这里放弃主动关闭，交给进程退出回收子进程。
+            err.println("[mcp] browser left open: " + aliveWorkers
+                    + " tool worker(s) still alive; not closing Playwright concurrently"
+                    + " (OS reaps the driver when this process exits)");
+        } else {
+            //  关闭链里的 Playwright.close 可能挂死：给有界预算，超时就让它成为 daemon 残留，
+            //  非 daemon shutdown hook 必须能返回，否则 JVM 永远退不出去。
+            McpThreads.runBounded("pw-mcp-close-browser", CLOSE_BUDGET_MILLIS,
+                    browser::closeAll, err);
         }
+        McpThreads.runBounded("pw-mcp-close-governance", CLOSE_BUDGET_MILLIS, () -> {
+            try {
+                governance.close();
+            } catch (RuntimeException e) {
+                err.println("[mcp] governance close failed: " + e);
+            }
+        }, err);
         McpStdioServer.closeExtensionClassLoader(err);
         //  线程汇总由 runWithMetrics 在跑完分发循环后打印一次（那里才是“这一轮 run 的收尾”）；
         //  关闭钩子可能在 run 进行中触发，这里再打一行只会得到半截数字。

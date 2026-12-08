@@ -624,17 +624,19 @@ public final class McpProtocol {
     /**
      * 标准取消结果：<b>tool result</b>而不是 JSON-RPC 错误。
      *
-     * <p>{@code sessionClosed=true} 告诉模型当前页面会话已关闭、下次 {@code open_page} 可重建；
-     * 这与 {@code pw/inflight/reset} 的"浏览器工具本进程永久禁用"是两种不同重量的恢复手段。</p>
+     * <p>{@code sessionCloseDeferred=true} 如实告诉模型：取消回执只表示“放弃这次调用”，
+     * 页面由仍在运行的 worker 在返回时关闭；在它返回前，后续工具调用会被拒绝。把回执写成
+     * {@code sessionClosed=true} 会让客户端立刻 {@code open_page} 并撞上 “a page is already open”。</p>
      */
     public static JsonNode cancelledToolResult(JsonNode id, String tool, String reason) {
         ObjectNode structured = MAPPER.createObjectNode();
         structured.put("cancelled", true);
-        structured.put("sessionClosed", true);
+        structured.put("sessionClosed", false);
+        structured.put("sessionCloseDeferred", true);
         structured.put("browserPoisoned", false);
         structured.put("tool", tool == null ? "" : tool);
         structured.put("message", reason == null || reason.isBlank()
-                ? "tool call cancelled; the page session was closed and can be reopened"
+                ? "tool call cancelled; the owning worker closes the page session when it returns"
                 : reason);
         return simpleToolResult(id, structured.toString(), true, structured);
     }

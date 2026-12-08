@@ -210,7 +210,7 @@ public class McpThreadManagementTest {
     }
 
     @Test
-    public void auditSinkKeepsDelegateOpenWhileToolWorkerStillRuns() throws Exception {
+    public void auditSinkCanQuiesceWhileToolWorkerStillRuns() throws Exception {
         List<ToolCallAuditEvent> received = new ArrayList<>();
         boolean[] delegateClosed = {false};
         AuditSink delegate = new AuditSink() {
@@ -238,10 +238,10 @@ public class McpThreadManagementTest {
         }, null, metrics());
         worker.start();
         try {
-            sink.close();
+            sink.quiesce();
             assertFalse("worker 还活着时关底层文件，迟到审计必丢", delegateClosed[0]);
-            assertTrue("必须把“保留了 sink”这件事写进 stderr:\n" + err.toString(StandardCharsets.UTF_8),
-                    err.toString(StandardCharsets.UTF_8).contains("audit sink left open"));
+            assertTrue("必须把“只停异步写线程”这件事写进 stderr:\n" + err.toString(StandardCharsets.UTF_8),
+                    err.toString(StandardCharsets.UTF_8).contains("quiesced"));
             sink.write(event("late"));
             synchronized (received) {
                 assertEquals("关闭后写入必须同步落到仍打开的 delegate", 1, received.size());

@@ -75,8 +75,23 @@ final class AsyncAuditSink implements AuditSink {
      */
     @Override
     public void close() throws IOException {
-        if (!closed.compareAndSet(false, true)) {
+        if (!quiesce()) {
             return;
+        }
+        delegate.close();
+    }
+
+    /**
+     * 只停异步写线程并排空队列，不关底层文件。
+     *
+     * <p>给“仍有 tool worker 存活”的关闭路径用：worker 返回后要写迟到审计，底层文件这时
+     * 必须还能写。之后 {@link #close()} 幂等返回，不会有人在治理器收尾时把它又关掉。</p>
+     *
+     * @return true=本次调用完成了状态迁移；false=已经关闭过（幂等）
+     */
+    boolean quiesce() {
+        if (!closed.compareAndSet(false, true)) {
+            return false;
         }
         boolean poisoned;
         try {
@@ -105,18 +120,10 @@ final class AsyncAuditSink implements AuditSink {
                 Thread.currentThread().interrupt();
             }
         }
-        if (McpThreads.hasLiveThreadWithPrefix(McpThreads.WORKER_PREFIX)) {
-            //  仍有 worker 在跑：它返回时要写“迟到完成/取消”审计。此时关掉底层文件，
-            //  这条记录就必然失败（JsonlAuditSink 对已关闭文件直接抛 IOException）。
-            //  保持打开：closed=true 已让后续写入走同步直写，而 JsonlAuditSink 每条都 force，
-            //  进程退出前落盘的记录不会因缺少 close 而丢。fd 由进程退出统一回收。
-            if (err != null) {
-                err.println("[mcp] audit sink left open: tool worker still running; late audit"
-                        + " will be written synchronously until the process exits");
-            }
-            return;
+        if (err != null) {
+            err.println("[mcp] audit sink quiesced; delegate left open for late tool-worker audits");
         }
-        delegate.close();
+        return true;
     }
 
     /** 关闭后仍留在队列里的事件：逐条同步写，写失败只计数不抛出（关闭路径不能反过来中断收尾）。 */
