@@ -118,12 +118,34 @@ public final class RouteTestBedHarness implements IsolationHarness {
             }
             Browser browser = null;
             BrowserContext context = null;
+            Playwright owner = null;
+            boolean ownsPlaywright = false;
             try {
-                Playwright owner = playwright;
+                synchronized (sessionLock) {
+                    owner = playwright;
+                }
                 if (owner == null) {
                     // 走统一入口：裸 Playwright.create() 会同步跑 cli.js install（无外网时卡到超时）
-                    owner = PlaywrightInitializer.createPlaywrightWithoutBrowserInstall();
-                    playwright = owner;
+                    final Playwright created = PlaywrightInitializer.createPlaywrightWithoutBrowserInstall();
+                    synchronized (sessionLock) {
+                        if (sessionEpoch != epoch) {
+                            // closeAll 在创建期间发生：不能把已关闭世代的实例装回去。
+                            CloseGuard.closeQuietly("route-testbed-playwright", created);
+                            throw new IllegalStateException(
+                                    "testbed session was closed while playwright was starting");
+                        }
+                        if (playwright == null) {
+                            playwright = created;
+                            owner = created;
+                            ownsPlaywright = true;
+                        } else {
+                            // 另一个启动先装上了实例：复用它的，线程本地这个立即释放。
+                            owner = playwright;
+                        }
+                    }
+                    if (!ownsPlaywright) {
+                        CloseGuard.closeQuietly("route-testbed-playwright", created);
+                    }
                 }
                 browser = owner.chromium().launch(WebMcpLaunchOptions.apply(resolveLaunchOptions()));
                 context = browser.newContext(
@@ -167,6 +189,20 @@ public final class RouteTestBedHarness implements IsolationHarness {
             } catch (RuntimeException e) {
                 CloseGuard.closeQuietly("route-testbed-context", context);
                 CloseGuard.closeQuietly("route-testbed-browser", browser);
+                if (ownsPlaywright) {
+                    // 本线程装上的实例若没被任何会话使用，必须在失败路径认领关闭：
+                    // 否则 epoch 失配后 playwright 字段会留下一个无人释放的驱动进程。
+                    boolean closeOwner = false;
+                    synchronized (sessionLock) {
+                        if (playwright == owner && open.isEmpty() && launching == 1) {
+                            playwright = null;
+                            closeOwner = true;
+                        }
+                    }
+                    if (closeOwner) {
+                        CloseGuard.closeQuietly("route-testbed-playwright", owner);
+                    }
+                }
                 throw e;
             } finally {
                 synchronized (sessionLock) {

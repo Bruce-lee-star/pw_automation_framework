@@ -7,17 +7,19 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 异步审计：单写线程 + 有界队列 + 关闭排空。
+ * 异步审计：单写线程 + 有界快队列 + 溢出队列 + 关闭排空。
  *
  * <p>为什么值得多一个线程：审计写在 worker 线程里同步落盘，会把文件锁与 {@code force()}
  * 的耗时算进工具预算；读线程做审计时更糟——它本该只做 stdin 阻塞读。把唯一写点挪到一条
  * 命名线程后，“谁写审计”变成确定的，关闭时也有明确的 drain 点。</p>
  *
- * <p><b>不丢事件</b>：队列满或关闭时降级为调用线程同步写（HSBC 合规口径下审计缺失比慢更严重），
+ * <p><b>不丢事件、也不把 force 塞回业务线程</b>：快队列 200ms 塞不进时转入溢出队列，
+ * 仍由同一个写线程落盘；只有在溢出队列也达到硬上限这种双重饱和下才同步写（保命兜底）。
  * 降级次数计入 {@code mcp.audit.degraded}；只有写失败才计 {@code mcp.audit.failures}。</p>
  */
 final class AsyncAuditSink implements AuditSink {
@@ -25,9 +27,12 @@ final class AsyncAuditSink implements AuditSink {
     private static final Object POISON = new Object();
     private static final long OFFER_TIMEOUT_MILLIS = 200L;
     private static final long CLOSE_JOIN_MILLIS = 1_000L;
+    /** 溢出队列硬上限：按单窗口最大调用数（默认 200）留足余量；超出才退回同步写。 */
+    private static final int OVERFLOW_CAPACITY = 4_096;
 
     private final AuditSink delegate;
     private final BlockingQueue<Object> queue;
+    private final ConcurrentLinkedQueue<ToolCallAuditEvent> overflow = new ConcurrentLinkedQueue<>();
     private final PrintStream err;
     private final McpMetrics metrics;
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -62,7 +67,7 @@ final class AsyncAuditSink implements AuditSink {
             queued = false;
         }
         if (!queued) {
-            //  降级：宁可让调用线程慢一次，也不让审计缺一条（合规优先于吞吐）。
+            //  快队列满：转入由同一写线程消费的溢出队列——绝不在业务线程做 force()。
             degrade(event);
         }
         publishDepth();
@@ -131,24 +136,38 @@ final class AsyncAuditSink implements AuditSink {
         while (true) {
             Object item = queue.poll();
             if (item == null) {
-                publishDepth();
-                return;
+                break;
             }
             if (item == POISON) {
                 continue;
             }
             writeDirect((ToolCallAuditEvent) item);
         }
+        ToolCallAuditEvent overflowed;
+        while ((overflowed = overflow.poll()) != null) {
+            writeDirect(overflowed);
+        }
+        publishDepth();
     }
 
     private void writeLoop() {
         while (true) {
+            //  快队列优先；只在它空闲时才看溢出队列，避免溢出事件长期饥饿。
+            ToolCallAuditEvent overflowed = overflow.poll();
+            if (overflowed != null) {
+                writeDirect(overflowed);
+                publishDepth();
+                continue;
+            }
             Object item;
             try {
-                item = queue.take();
+                item = queue.poll(50L, TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
+            }
+            if (item == null) {
+                continue;
             }
             if (item == POISON) {
                 return;
@@ -175,12 +194,17 @@ final class AsyncAuditSink implements AuditSink {
         if (metrics != null) {
             metrics.auditDegraded();
         }
-        writeDirect(event);
+        if (overflow.size() >= OVERFLOW_CAPACITY) {
+            //  双重饱和（极少）：同步写是最后保命，记录在 failures 之外由 degraded 计数体现。
+            writeDirect(event);
+            return;
+        }
+        overflow.add(event);
     }
 
     private void publishDepth() {
         if (metrics != null) {
-            metrics.auditDepth(queue.size());
+            metrics.auditDepth(queue.size() + overflow.size());
         }
     }
 }

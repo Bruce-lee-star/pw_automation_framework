@@ -1307,6 +1307,62 @@ public class BrowserMcpContractTest {
     }
 
     /** 记录动作命令、导航校验、稳定窗口，并可替换后态快照；用于动作面闭环契约。 */
+    @Test
+    public void cancelClosesSessionThroughHostWithoutClosingPlaywright() throws Exception {
+        Snapshot empty = new Snapshot("file:///fixture.html", List.of());
+        CancelTrackingHost host = new CancelTrackingHost(empty);
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter);
+
+        adapter.cancelCurrentSession();
+
+        assertEquals("取消必须走宿主的会话级收口", 1, host.cancels.get());
+        assertEquals("取消不得先 host.close()，那会顺带 release 并关掉整个 Playwright", 0, host.closes.get());
+    }
+
+    /** 区分“会话级取消”与“关页/关靶场”：取消一次调用不得把 Playwright 一起收掉。 */
+    private static final class CancelTrackingHost implements BrowserToolHost {
+        private final Snapshot snapshot;
+        private final java.util.concurrent.atomic.AtomicInteger closes =
+                new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger cancels =
+                new java.util.concurrent.atomic.AtomicInteger();
+
+        CancelTrackingHost(Snapshot snapshot) {
+            this.snapshot = snapshot;
+        }
+
+        @Override
+        public BrowserCommandChannel open(String url) {
+            return new SnapshotChannel(snapshot, List.of());
+        }
+
+        @Override
+        public void close(BrowserCommandChannel channel) {
+            closes.incrementAndGet();
+        }
+
+        @Override
+        public void cancelCurrentSession() {
+            cancels.incrementAndGet();
+        }
+
+        @Override
+        public PageObservationProvider observationProvider() {
+            return url -> new PageObservation(url, url, List.of(), "cancel-tracking");
+        }
+
+        @Override
+        public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
+            throw new UnsupportedOperationException("no browser in contract test");
+        }
+
+        @Override
+        public void closeAll() {
+        }
+    }
+
     private static final class ActionRecordingHost implements BrowserToolHost {
         private volatile Snapshot snapshot;
         private volatile Snapshot nextSnapshot;

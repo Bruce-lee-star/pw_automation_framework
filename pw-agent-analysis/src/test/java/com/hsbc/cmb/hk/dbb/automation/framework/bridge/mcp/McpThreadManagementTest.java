@@ -122,6 +122,49 @@ public class McpThreadManagementTest {
     }
 
     @Test
+    public void fullQueueDegradesToOverflowWithoutBlockingCallerOnForce() throws Exception {
+        List<ToolCallAuditEvent> received = new ArrayList<>();
+        CountDownLatch writerBusy = new CountDownLatch(1);
+        CountDownLatch releaseWriter = new CountDownLatch(1);
+        AuditSink delegate = new AuditSink() {
+            @Override
+            public void write(ToolCallAuditEvent event) {
+                writerBusy.countDown();
+                try {
+                    releaseWriter.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                synchronized (received) {
+                    received.add(event);
+                }
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        AsyncAuditSink sink = new AsyncAuditSink(delegate, 1, errStream(new ByteArrayOutputStream()), metrics());
+        try {
+            sink.write(event("first"));
+            assertTrue("写线程必须先进入 delegate", writerBusy.await(5, TimeUnit.SECONDS));
+
+            sink.write(event("second")); // 占满容量为 1 的快队列
+            long start = System.nanoTime();
+            sink.write(event("overflow")); // 触发降级：旧实现会在这里同步写并卡住
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            assertTrue("降级不得在调用线程等 delegate 的 force，实测 " + elapsedMs + "ms",
+                    elapsedMs < 1_000L);
+        } finally {
+            releaseWriter.countDown();
+            sink.close();
+        }
+        synchronized (received) {
+            assertEquals("三条事件都不得丢失", 3, received.size());
+        }
+    }
+
+    @Test
     public void asyncAuditSinkDeliversAllEventsAndDrainsOnClose() throws Exception {
         List<ToolCallAuditEvent> received = new ArrayList<>();
         boolean[] closed = {false};

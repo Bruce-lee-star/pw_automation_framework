@@ -89,27 +89,39 @@ final class ToolWorkerSlot implements AutoCloseable {
      * @throws RejectedExecutionException 队列已满 / 已 shutdown（调用方据此返回“worker 不可用”）
      */
     Future<JsonNode> submit(Callable<JsonNode> task) {
-        State previous = state;
-        if (previous == State.ORPHANED || previous == State.TERMINATED) {
-            throw new RejectedExecutionException("tool worker generation " + generation + " is " + previous);
+        State previous;
+        synchronized (this) {
+            previous = state;
+            if (previous == State.ORPHANED || previous == State.TERMINATED) {
+                throw new RejectedExecutionException("tool worker generation " + generation + " is " + previous);
+            }
+            state = State.RUNNING;
         }
-        state = State.RUNNING;
         try {
             return executor.submit(() -> {
-                state = State.RUNNING;
+                synchronized (ToolWorkerSlot.this) {
+                    //  submit 与 abandon 可能重叠：已放弃的代际不能被任务体把状态翻回 RUNNING。
+                    if (state != State.ORPHANED) {
+                        state = State.RUNNING;
+                    }
+                }
                 try {
                     return task.call();
                 } finally {
-                    if (state == State.RUNNING) {
-                        state = State.IDLE;
+                    synchronized (ToolWorkerSlot.this) {
+                        if (state == State.RUNNING) {
+                            state = State.IDLE;
+                        }
                     }
                 }
             });
         } catch (RejectedExecutionException e) {
             //  被拒（队列满 / 已 shutdown）不能把状态留在 RUNNING：那会让 describe/汇总
             //  把“什么都没跑”报成“正在跑”，下一次 reset 还会误以为有在途调用。
-            if (previous != State.RUNNING) {
-                state = previous;
+            synchronized (this) {
+                if (previous != State.RUNNING && state == State.RUNNING) {
+                    state = previous;
+                }
             }
             throw e;
         }
@@ -117,7 +129,9 @@ final class ToolWorkerSlot implements AutoCloseable {
 
     /** 放弃本代：不再接收新任务，在途任务自然跑完（不 shutdownNow、不破坏半开连接）。 */
     void abandon() {
-        state = State.ORPHANED;
+        synchronized (this) {
+            state = State.ORPHANED;
+        }
         executor.shutdown();
     }
 
@@ -132,14 +146,6 @@ final class ToolWorkerSlot implements AutoCloseable {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return false;
-        }
-    }
-
-    /** 仅在关闭宽限期耗尽后使用：best-effort 中断，不保证 Playwright 调用响应。 */
-    void interrupt() {
-        Thread thread = workerThread;
-        if (thread != null) {
-            thread.interrupt();
         }
     }
 

@@ -14,6 +14,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
@@ -52,6 +54,68 @@ public class McpServerRuntimeTest {
     }
 
     @Test
+    public void capabilityRequestsBeforeInitializeAreRejected() throws Exception {
+        CountingHost host = new CountingHost();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        McpServerRuntime runtime = McpServerRuntime.bootstrap(McpGovernanceConfig.testDefaults(),
+                ApiToolAdapter.unavailable(), new BrowserToolAdapter(host), utf8(err));
+        String input = String.join("\n",
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":"
+                        + "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},"
+                        + "\"clientInfo\":{\"name\":\"runtime-test\",\"version\":\"1\"}}}",
+                "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}") + "\n";
+        try {
+            int handled = runtime.run(new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)),
+                    utf8(out));
+            assertEquals("三帧请求都应得到响应", 3, handled);
+        } finally {
+            runtime.close();
+        }
+        String[] frames = out.toString(StandardCharsets.UTF_8).trim().split("\\R");
+        assertEquals(3, frames.length);
+        assertTrue("initialize 之前的能力面请求必须是 -32002", frames[0].contains("\"code\":-32002"));
+        assertFalse("initialize 本身不得被闸门拒绝", frames[1].contains("\"code\":-32002"));
+        assertFalse("initialize 之后 tools/list 应正常返回", frames[2].contains("\"code\":-32002"));
+    }
+
+    @Test
+    public void concurrentCloseWaitsForTheFirstCloseToFinish() throws Exception {
+        CountDownLatch closing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountingHost host = new CountingHost() {
+            @Override
+            public void closeAll() {
+                closing.countDown();
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                super.closeAll();
+            }
+        };
+        McpServerRuntime runtime = McpServerRuntime.bootstrap(McpGovernanceConfig.testDefaults(),
+                ApiToolAdapter.unavailable(), new BrowserToolAdapter(host),
+                utf8(new ByteArrayOutputStream()));
+        Thread first = new Thread(runtime::close, "runtime-close-first");
+        Thread second = new Thread(runtime::close, "runtime-close-second");
+        try {
+            first.start();
+            assertTrue("第一个 close 必须进入浏览器收口", closing.await(5, TimeUnit.SECONDS));
+            second.start();
+            second.join(300L);
+            assertTrue("后到的 close 必须等待第一个真正收口，而不是立即返回", second.isAlive());
+        } finally {
+            release.countDown();
+            first.join(5_000L);
+            second.join(5_000L);
+        }
+        assertEquals("并发 close 只能释放一次浏览器", 1, host.closeAlls.get());
+    }
+
+    @Test
     public void closeIsIdempotentAndReleasesBrowserExactlyOnce() {
         CountingHost host = new CountingHost();
         ByteArrayOutputStream err = new ByteArrayOutputStream();
@@ -80,7 +144,7 @@ public class McpServerRuntimeTest {
     }
 
     /** 只关心“被释放了几次”的宿主；页面通道不会被这些用例打开。 */
-    private static final class CountingHost implements BrowserToolHost {
+    private static class CountingHost implements BrowserToolHost {
 
         private final AtomicInteger closeAlls = new AtomicInteger();
 

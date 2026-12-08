@@ -5,6 +5,12 @@ import com.microsoft.playwright.options.BindResult;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -90,6 +96,76 @@ public class BrowserMcpAttachTest {
 
         when(browser.bind(eq("pw-framework"), isNull())).thenReturn(bindResult("pipe-2"));
         assertEquals("pipe-2", BrowserMcpAttach.bind(browser, "pw-framework", null).endpoint());
+    }
+
+    @Test
+    public void bindDoesNotHoldGlobalLockDuringNativeCall() throws Exception {
+        Browser browser = connectedBrowser();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(browser.bind(eq("pw-framework"), isNull())).thenAnswer(invocation -> {
+            entered.countDown();
+            release.await(10, TimeUnit.SECONDS);
+            return bindResult("pipe-slow");
+        });
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<BrowserMcpAttach.BrowserMcpBinding> binding =
+                    pool.submit(() -> BrowserMcpAttach.bind(browser, "pw-framework", null));
+            assertTrue("原生 bind 必须已经开始", entered.await(5, TimeUnit.SECONDS));
+
+            long start = System.nanoTime();
+            assertFalse("绑定未提交时 isBound 必须是 false", BrowserMcpAttach.isBound(browser));
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            assertTrue("查询绑定状态不得被阻塞中的原生 bind 挡住，实测 " + elapsedMs + "ms",
+                    elapsedMs < 1_000L);
+            assertThrows("同一 Browser 的并发 bind 必须被占位挡住", IllegalStateException.class,
+                    () -> BrowserMcpAttach.bind(browser, "pw-framework", null));
+
+            release.countDown();
+            assertSame("pipe-slow", binding.get(5, TimeUnit.SECONDS).endpoint());
+            assertTrue(BrowserMcpAttach.isBound(browser));
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+            BrowserMcpAttach.unbind(browser);
+        }
+    }
+
+    @Test
+    public void unbindDuringBindAbortsAndCleansUpNativeBinding() throws Exception {
+        Browser browser = connectedBrowser();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(browser.bind(eq("pw-framework"), isNull())).thenAnswer(invocation -> {
+            entered.countDown();
+            release.await(10, TimeUnit.SECONDS);
+            return bindResult("pipe-ghost");
+        });
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<BrowserMcpAttach.BrowserMcpBinding> binding =
+                    pool.submit(() -> BrowserMcpAttach.bind(browser, "pw-framework", null));
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            BrowserMcpAttach.unbind(browser);
+            release.countDown();
+            try {
+                binding.get(5, TimeUnit.SECONDS);
+                throw new AssertionError("并发 unbind 必须让本次 bind 明确失败");
+            } catch (java.util.concurrent.ExecutionException e) {
+                assertTrue("失败原因必须是并发解绑，实际: " + e.getCause(),
+                        e.getCause() instanceof IllegalStateException
+                                && e.getCause().getMessage().contains("unbind"));
+            }
+            verify(browser).unbind();
+            assertFalse("撤销后不得残留绑定", BrowserMcpAttach.isBound(browser));
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+            BrowserMcpAttach.unbind(browser);
+        }
     }
 
     @Test

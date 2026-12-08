@@ -160,8 +160,19 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
             }));
         }
         //  失败请求同样挂在 context 级：page 级注册会打断 window.open 的 popup 事件派发。
-        context.onRequestFailed(request -> safeDiagnostic(() ->
-                remember(failedRequests, request.method() + " " + request.url() + " -> " + request.failure())));
+        //  事件诊断默认开启（MCP page_diagnostics 的证据面），但允许显式关闭：
+        //  这些回调会在驱动的事件派发线程上执行，排障环境可整体摘掉以排除监听器干扰。
+        if (eventDiagnosticsEnabled()) {
+            context.onRequestFailed(request -> safeDiagnostic(() ->
+                    remember(failedRequests, request.method() + " " + request.url() + " -> " + request.failure())));
+        }
+    }
+
+    /** 是否采集 console / requestFailed 事件；默认开启，{@code -Dpw.mcp.diagnostics.events=false} 可整体关闭。 */
+    public static final String EVENT_DIAGNOSTICS_PROPERTY = "pw.mcp.diagnostics.events";
+
+    private static boolean eventDiagnosticsEnabled() {
+        return !"false".equalsIgnoreCase(System.getProperty(EVENT_DIAGNOSTICS_PROPERTY, "true"));
     }
 
     /** 打开 4xx 响应采集的系统属性名；默认关闭。 */
@@ -174,7 +185,7 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
      * console 错误在诊断列表里出现多次。</p>
      */
     private void attachDiagnosticListeners(Page target) {
-        if (!diagnosticPages.add(target)) {
+        if (!eventDiagnosticsEnabled() || !diagnosticPages.add(target)) {
             return;
         }
         target.onConsoleMessage(message -> safeDiagnostic(() -> {

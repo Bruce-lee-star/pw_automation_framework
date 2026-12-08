@@ -375,6 +375,24 @@ public final class McpStdioServer {
                               ApiToolAdapter apiAdapter,
                               AgentGovernanceHarness governance, GovernanceContext context,
                               long timeoutMillis, McpMetrics metrics) throws IOException {
+        return runWithMetrics(in, out, err, adapter, browserAdapter, apiAdapter, governance, context,
+                timeoutMillis, metrics, false);
+    }
+
+    /**
+     * 分发循环主实现（可要求 MCP 生命周期握手）。
+     *
+     * <p>{@code requireInitialize=true} 时，{@code initialize} 之前的 {@code tools/list}、
+     * {@code tools/call} 一律以 JSON-RPC {@code -32002} 拒绝；{@code ping}、取消通知与内部复位
+     * 不受限——它们是诊断/逃生通道，不属于业务能力面。生产 runtime 走严格模式，
+     * 直接喂帧的单元测试走兼容模式，避免测试夹具集体改写。</p>
+     */
+    static int runWithMetrics(InputStream in, PrintStream out, PrintStream err,
+                              SkeletonToolAdapter adapter, BrowserToolAdapter browserAdapter,
+                              ApiToolAdapter apiAdapter,
+                              AgentGovernanceHarness governance, GovernanceContext context,
+                              long timeoutMillis, McpMetrics metrics,
+                              boolean requireInitialize) throws IOException {
         BlockReader reader = new BlockReader(
                 new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8)));
         //  工具调用放到独立 worker：浏览器调用卡住时读循环仍能处理 ping / 下一条帧。
@@ -384,6 +402,7 @@ public final class McpStdioServer {
         AtomicInteger handled = new AtomicInteger();
         InFlight inFlight = new InFlight();
         AtomicInteger resets = new AtomicInteger();
+        boolean initialized = !requireInitialize;
         //  等待工具结果期间读到的后续帧先入队，处理完当前调用再按原顺序消费。
         Deque<JsonNode> queuedInbound = new ArrayDeque<>();
         //  进度帧由读循环统一写 stdout；worker 只投递到有界队列，保证一帧一行不被交错。
@@ -449,7 +468,11 @@ public final class McpStdioServer {
                 }
                 JsonNode frame;
                 String method = request.path("method").asText();
-                if ("pw/inflight/reset".equals(method)) {
+                if (!initialized && isCapabilityRequest(method)) {
+                    //  MCP 生命周期：未完成 initialize 之前不得暴露工具能力面。
+                    frame = McpProtocol.error(request.path("id"), -32002,
+                            "Server not initialized: send initialize before " + method);
+                } else if ("pw/inflight/reset".equals(method)) {
                     //  显式逃生舱：worker 卡死时 inFlight 永远不会自行释放，读循环必须能复位。
                     frame = resetInFlight(request, inFlight, pool, browserAdapter, governance, context,
                             resets, metrics, err);
@@ -468,6 +491,9 @@ public final class McpStdioServer {
                 if (frame != null) {
                     emit(out, frame);
                     handled.incrementAndGet();
+                    if ("initialize".equals(method) && frame.path("error").isMissingNode()) {
+                        initialized = true;
+                    }
                 }
             }
         } finally {
@@ -482,6 +508,11 @@ public final class McpStdioServer {
             }
         }
         return handled.get();
+    }
+
+    /** 只有能力面方法要求 initialize；诊断/逃生通道不受生命周期闸门限制。 */
+    private static boolean isCapabilityRequest(String method) {
+        return "tools/list".equals(method) || "tools/call".equals(method);
     }
 
     /**

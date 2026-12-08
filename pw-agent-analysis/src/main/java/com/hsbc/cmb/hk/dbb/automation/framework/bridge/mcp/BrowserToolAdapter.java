@@ -196,17 +196,21 @@ public final class BrowserToolAdapter {
      * 永久禁用浏览器面"是两种不同重量的恢复手段。</p>
      */
     public void cancelCurrentSession() {
-        if (channel != null) {
-            closePage();
+        try {
+            if (host != null) {
+                //  由宿主按“当前会话”粒度收口：绝不能先 closePage() 走 host.close()，
+                //  那会在单会话靶场里触发 release→关掉整个 Playwright，下一次调用又要冷启动。
+                host.cancelCurrentSession();
+            } else if (channel != null) {
+                closePage();
+            }
+        } finally {
+            channel = null;
+            snapshotPage = null;
+            observation = null;
+            currentUrl = null;
+            resetWebMcpListing();
         }
-        //  run_plan 等批量工具可能绕过适配器的 channel 直接由宿主开会话，必须让宿主一起收口。
-        if (host != null) {
-            host.cancelCurrentSession();
-        }
-        snapshotPage = null;
-        observation = null;
-        currentUrl = null;
-        resetWebMcpListing();
     }
 
     /** 是否已置毒（诊断用）。 */

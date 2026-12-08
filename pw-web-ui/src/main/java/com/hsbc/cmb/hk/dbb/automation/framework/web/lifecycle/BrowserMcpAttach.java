@@ -5,6 +5,7 @@ import com.microsoft.playwright.options.BindResult;
 
 import java.util.Collections;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
 
 /**
@@ -28,6 +29,19 @@ public final class BrowserMcpAttach {
 
     private static final Map<Browser, BrowserMcpBinding> BINDINGS =
             Collections.synchronizedMap(new WeakHashMap<>());
+
+    /**
+     * 绑定中的占位与并发解绑意图。二者都受 {@link #BINDINGS} 监视器保护：
+     * 原生 {@code browser.bind()} 可能耗时数百毫秒，不能持锁执行，否则会阻塞所有 attach 查询；
+     * 但两个线程同时 bind 同一个 Browser 又必须被挡住，所以先用占位集合做两阶段提交。
+     */
+    private static final Set<Browser> BINDING_IN_PROGRESS =
+            Collections.newSetFromMap(new WeakHashMap<>());
+    private static final Set<Browser> UNBIND_REQUESTED =
+            Collections.newSetFromMap(new WeakHashMap<>());
+    /** 正在撤销“被并发 unbind 打断”的原生绑定的 Browser：期间不得开始新的 bind。 */
+    private static final Set<Browser> ABORTING =
+            Collections.newSetFromMap(new WeakHashMap<>());
 
     /** 生命周期协作者使用的绑定通道；把静态门面转换为可注入依赖。 */
     static final BrowserMcpBinder BINDER = new BrowserMcpBinder() {
@@ -66,15 +80,51 @@ public final class BrowserMcpAttach {
         String normalizedTitle = requireTitle(title);
         Browser.BindOptions copied = copyOptions(options);
         synchronized (BINDINGS) {
-            if (BINDINGS.containsKey(browser)) {
+            if (BINDINGS.containsKey(browser) || BINDING_IN_PROGRESS.contains(browser)
+                    || ABORTING.contains(browser)) {
                 throw new IllegalStateException("Browser is already attached to MCP; unbind first");
             }
-            BindResult result = browser.bind(normalizedTitle, copied);
-            BrowserMcpBinding binding = new BrowserMcpBinding(
-                    normalizedTitle, result == null ? null : result.endpoint);
-            BINDINGS.put(browser, binding);
-            return binding;
+            BINDING_IN_PROGRESS.add(browser);
         }
+        BindResult result;
+        try {
+            //  原生调用在锁外：bind 会与驱动握手，可能阻塞；持锁会让所有 isBound/currentBinding 排队。
+            result = browser.bind(normalizedTitle, copied);
+        } catch (RuntimeException | Error e) {
+            synchronized (BINDINGS) {
+                BINDING_IN_PROGRESS.remove(browser);
+            }
+            throw e;
+        }
+        BrowserMcpBinding binding = new BrowserMcpBinding(
+                normalizedTitle, result == null ? null : result.endpoint);
+        boolean aborted;
+        synchronized (BINDINGS) {
+            BINDING_IN_PROGRESS.remove(browser);
+            aborted = UNBIND_REQUESTED.remove(browser);
+            if (aborted) {
+                //  撤销期间继续占位：否则新的 bind 可能在 unbind 尚未返回时又绑上去。
+                ABORTING.add(browser);
+            } else {
+                BINDINGS.put(browser, binding);
+            }
+        }
+        if (aborted) {
+            //  绑定期间到达的 unbind 优先：把刚建立的原生绑定撤销，调用方得到明确失败而不是“幽灵绑定”。
+            try {
+                if (browser.isConnected()) {
+                    browser.unbind();
+                }
+            } catch (RuntimeException e) {
+                throw new IllegalStateException("bind aborted by concurrent unbind; cleanup failed", e);
+            } finally {
+                synchronized (BINDINGS) {
+                    ABORTING.remove(browser);
+                }
+            }
+            throw new IllegalStateException("bind aborted by concurrent unbind");
+        }
+        return binding;
     }
 
     /** 解绑当前 Browser；无活动绑定或 Browser 不可用时为 no-op。 */
@@ -91,14 +141,22 @@ public final class BrowserMcpAttach {
             return;
         }
         synchronized (BINDINGS) {
+            if (BINDING_IN_PROGRESS.contains(browser)) {
+                //  绑定尚未提交：登记解绑意图，由 bind 的提交段撤销原生绑定。
+                UNBIND_REQUESTED.add(browser);
+                return;
+            }
             if (!BINDINGS.containsKey(browser)) {
                 return;
             }
-            try {
-                if (browser.isConnected()) {
-                    browser.unbind();
-                }
-            } finally {
+        }
+        //  原生解绑在锁外：unbind 也可能阻塞，不能挡住其他 Browser 的 attach 查询。
+        try {
+            if (browser.isConnected()) {
+                browser.unbind();
+            }
+        } finally {
+            synchronized (BINDINGS) {
                 BINDINGS.remove(browser);
             }
         }

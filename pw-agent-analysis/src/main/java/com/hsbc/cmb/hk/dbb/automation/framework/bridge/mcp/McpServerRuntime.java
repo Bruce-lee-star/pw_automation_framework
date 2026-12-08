@@ -37,6 +37,9 @@ final class McpServerRuntime implements AutoCloseable {
     private final McpMetrics metrics;
     private final PrintStream err;
     private final AtomicBoolean closed = new AtomicBoolean();
+    /** 让第二个 close 等到第一个真正收口，而不是在 hook 仍在关浏览器时提前返回。 */
+    private final java.util.concurrent.locks.ReentrantLock closeLock =
+            new java.util.concurrent.locks.ReentrantLock();
     private Thread shutdownHook;
 
     private McpServerRuntime(McpGovernanceConfig governanceConfig, ApiToolAdapter api,
@@ -109,7 +112,7 @@ final class McpServerRuntime implements AutoCloseable {
     /** 分发入口：返回处理的帧数；不关闭任何进程级资源（由 {@link #close()} 负责）。 */
     int run(InputStream in, PrintStream out) throws java.io.IOException {
         return McpStdioServer.runWithMetrics(in, out, err, new SkeletonToolAdapter(), browser, api,
-                governance, context, governanceConfig.budget().maxExecutionMillis(), metrics);
+                governance, context, governanceConfig.budget().maxExecutionMillis(), metrics, true);
     }
 
     McpMetrics metrics() {
@@ -166,9 +169,18 @@ final class McpServerRuntime implements AutoCloseable {
 
     @Override
     public void close() {
-        if (!closed.compareAndSet(false, true)) {
-            return;
+        closeLock.lock();
+        try {
+            if (!closed.compareAndSet(false, true)) {
+                return;
+            }
+            doClose();
+        } finally {
+            closeLock.unlock();
         }
+    }
+
+    private void doClose() {
         removeShutdownHook();
         //  先等 worker：runWithMetrics 只等 500ms 宽限，慢调用可能还在跑；它完成时要写审计，
         //  审计 sink 若已关闭，这条“结果未知/迟到完成”的记录就丢了。等待有界，等不到就留证。
