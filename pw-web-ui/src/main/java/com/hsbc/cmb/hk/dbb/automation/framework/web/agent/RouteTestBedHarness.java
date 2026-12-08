@@ -6,7 +6,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.harness.IsolationHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.nls.NlsCatalog;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.CloseGuard;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap.PlaywrightInitializer;
-import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.config.PlaywrightConfigManager;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap.PlaywrightLaunchPlan;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.BrowserType;
@@ -20,7 +20,6 @@ import org.slf4j.LoggerFactory;
 
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Objects;
 import java.util.List;
@@ -147,7 +146,8 @@ public final class RouteTestBedHarness implements IsolationHarness {
                         CloseGuard.closeQuietly("route-testbed-playwright", created);
                     }
                 }
-                browser = owner.chromium().launch(WebMcpLaunchOptions.apply(resolveLaunchOptions()));
+                PlaywrightLaunchPlan.Plan launchPlan = PlaywrightLaunchPlan.resolve(owner, launchOptions);
+                browser = launchPlan.browserType().launch(WebMcpLaunchOptions.apply(launchPlan.options()));
                 context = browser.newContext(
                         new Browser.NewContextOptions().setServiceWorkers(ServiceWorkerPolicy.BLOCK));
                 if (RedirectValidationPolicy.guardMode() == RedirectValidationPolicy.RedirectGuardMode.STRICT) {
@@ -335,27 +335,10 @@ public final class RouteTestBedHarness implements IsolationHarness {
 
     /**
      * 启动参数解析：显式注入优先；否则复用生产启动配置，使 MCP 工具与真实回归使用同一浏览器。
-     * 只读配置，不触碰生产浏览器生命周期；未配置 channel/executablePath 时回退到自带 chromium。
+     * 只投影配置，不触碰生产浏览器生命周期；{@code chrome/edge} 统一归一到 Chromium 引擎。
      */
     BrowserType.LaunchOptions resolveLaunchOptions() {
-        if (launchOptions != null) {
-            return launchOptions;
-        }
-        PlaywrightConfigManager config = PlaywrightConfigManager.config();
-        BrowserType.LaunchOptions options = new BrowserType.LaunchOptions()
-                .setHeadless(config == null || config.isHeadless());
-        if (config == null) {
-            return options;
-        }
-        String channel = config.getBrowserChannel();
-        if (channel != null && !channel.isBlank()) {
-            options.setChannel(channel);
-        }
-        String executablePath = config.getBrowserExecutablePath();
-        if (executablePath != null && !executablePath.isBlank()) {
-            options.setExecutablePath(Paths.get(executablePath.trim()));
-        }
-        return options;
+        return PlaywrightLaunchPlan.resolveOptions(launchOptions);
     }
 
     /**

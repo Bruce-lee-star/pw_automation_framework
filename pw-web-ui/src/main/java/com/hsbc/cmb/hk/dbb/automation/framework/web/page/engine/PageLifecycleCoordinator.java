@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.engine;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.FrameworkConfigManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.TimeoutException;
@@ -438,11 +439,11 @@ public final class PageLifecycleCoordinator {
      * context 默认超时（哨兵值）时原样透传，不额外设置 Playwright timeout。
      */
     private static Page awaitAndAcceptNewPage(BasePage bp, Runnable trigger, long timeoutMs) {
-        long startNanos = System.nanoTime();
+        long startNanos = FrameworkClock.nanoTime();
         Page newPage = awaitPageEvent(bp.context, trigger, timeoutMs);
         long remainingMs = timeoutMs <= 0
                 ? timeoutMs
-                : Math.max(timeoutMs - (System.nanoTime() - startNanos) / 1_000_000L, 1L);
+                : Math.max(timeoutMs - (FrameworkClock.nanoTime() - startNanos) / 1_000_000L, 1L);
         return acceptNewPage(bp, newPage, remainingMs);
     }
 
