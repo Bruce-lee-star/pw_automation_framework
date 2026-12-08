@@ -196,7 +196,7 @@ public final class RouteTestBedHarness implements IsolationHarness {
                 } else {
                     PlaywrightLaunchPlan.Plan launchPlan = PlaywrightLaunchPlan.resolve(owner, launchOptions);
                     browser = launchPlan.browserType().launch(WebMcpLaunchOptions.apply(launchPlan.options()));
-                    context = browser.newContext(PlaywrightContextSpec.mcpDefault().toOptions());
+                    context = browser.newContext(PlaywrightContextSpec.mcpBusinessAligned().toOptions());
                 }
                 if (RedirectValidationPolicy.guardMode() == RedirectValidationPolicy.RedirectGuardMode.STRICT) {
                     context.route("**", (Route route) -> {

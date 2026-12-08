@@ -636,9 +636,17 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
         return LocatorResolver.resolve(page, spec, nls);
     }
 
-    /** 关闭底层上下文/浏览器（幂等）；不触发业务 closeContext 的 trace/video/outcome 收尾。 */
+    /**
+     * 关闭底层上下文/浏览器（幂等）；不触发业务 closeContext 的 trace/video/outcome 收尾。
+     *
+     * <p>关闭动作在 {@link SessionOwnership} 内执行：调用方仍须保证 worker 已停止驱动，
+     * 但即使 cleanup 线程提前到达，也只会等当前命令退出后才关，不会与在途命令并发。</p>
+     */
     public void close() {
-        PlaywrightSessionCloser.close(context, browser);
+        ownership.runExclusive(() -> {
+            PlaywrightSessionCloser.close(context, browser);
+            return null;
+        });
     }
 
     private static Locator require(Locator locator, Command.ActionType action) {

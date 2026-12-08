@@ -10,6 +10,7 @@ import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -76,6 +77,21 @@ public class PlaywrightContextSpecTest {
         assertEquals(Path.of("videos"), options.recordVideoDir);
         assertEquals(800, options.recordVideoSize.width);
         assertEquals(600, options.recordVideoSize.height);
+    }
+
+    @Test
+    public void businessAlignedKeepsSessionIsolation() {
+        Browser.NewContextOptions options = PlaywrightContextSpec.mcpBusinessAligned().toOptions();
+
+        assertEquals(ServiceWorkerPolicy.BLOCK, options.serviceWorkers);
+        assertFalse(options.acceptDownloads);
+        assertNull(options.storageState);
+        assertNull(options.storageStatePath);
+        assertNull(options.recordVideoDir);
+        assertNull(options.proxy);
+        assertNull(options.permissions);
+        assertNotNull(options.locale);
+        assertNotNull(options.viewportSize);
     }
 
     @Test(expected = IllegalArgumentException.class)

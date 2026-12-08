@@ -1,9 +1,11 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.config.PlaywrightConfigManager;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.options.ColorScheme;
 import com.microsoft.playwright.options.ServiceWorkerPolicy;
 
+import java.awt.Dimension;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
@@ -70,6 +72,53 @@ public record PlaywrightContextSpec(
                 null,
                 null,
                 null);
+    }
+
+    /**
+     * MCP 与业务对齐的受控 profile：只继承 locale / timezone / 屏幕与设备基础参数，
+     * 仍然拒绝 storageState、下载、录屏、代理和业务监控器。用于需要与业务渲染尺寸一致的
+     * 页面诊断，而不是把业务 context 生命周期整体搬过来。
+     */
+    public static PlaywrightContextSpec mcpBusinessAligned() {
+        PlaywrightConfigManager config = PlaywrightConfigManager.config();
+        String locale = config == null ? null : config.getContextLocale();
+        String timezone = config == null ? null : config.getContextTimezone();
+        double scale = parseScale(config == null ? null : config.getDeviceScaleFactor());
+        Dimension screen = config == null ? null : config.getAvailableScreenSize();
+        int viewportWidth = screen == null ? 0 : (int) screen.getWidth();
+        int viewportHeight = screen == null ? 0 : Math.max((int) screen.getHeight() - 100, 600);
+        boolean hasTouch = config != null && config.hasTouch();
+        boolean mobile = config != null && config.isMobile();
+        return new PlaywrightContextSpec(
+                ServiceWorkerPolicy.BLOCK,
+                false,
+                null,
+                null,
+                locale,
+                timezone,
+                null,
+                null,
+                null,
+                scale,
+                viewportWidth > 0 ? viewportWidth : null,
+                viewportHeight > 0 ? viewportHeight : null,
+                hasTouch,
+                mobile,
+                null,
+                null,
+                null,
+                null);
+    }
+
+    private static double parseScale(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return 1.0;
+        }
+        try {
+            return Double.parseDouble(raw.trim());
+        } catch (NumberFormatException e) {
+            return 1.0;
+        }
     }
 
     /** 只投影本 spec 的字段；未设置字段留给 Playwright 默认值。 */
