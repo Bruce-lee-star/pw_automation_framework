@@ -145,7 +145,11 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
         this.timeoutResolver = timeoutResolver;
         this.ownership = ownership;
         // Frame 生命周期（P0 第 4 项）：注册 popup 捕获，使 window.open 弹出的新页面可被驱动捕获
-        page.onPopup(popup -> receivedPopups.offer(popup));
+        page.onPopup(popup -> {
+            if (!receivedPopups.offer(popup)) {
+                LOGGER.warn("[channel] popup capture queue rejected page; SWITCH_TO_POPUP may time out");
+            }
+        });
         pageObservers.attachTo(page, text -> safeDiagnostic(() -> remember(consoleErrors, text)));
         pageObservers.attachTo(context, text -> safeDiagnostic(() -> remember(failedRequests, text)));
     }
