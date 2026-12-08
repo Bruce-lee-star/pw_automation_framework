@@ -1,12 +1,16 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.agent;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.CommandResult;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.LoadState;
 
+import org.junit.After;
 import org.junit.Test;
 
+import static org.junit.Assert.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -35,5 +39,26 @@ public class PlaywrightChannelSettleTest {
         ch.settle(0);
         // 关闭时不等待，与现状一致
         verify(page, never()).waitForLoadState(any(), any());
+    }
+
+    /** NAVIGATE 必须在 page.navigate 之前过同一套 fail-closed 靶场校验。 */
+    @Test
+    public void navigateRejectsNonSandboxTargetWithoutTouchingPage() {
+        String key = RedirectValidationPolicy.FILE_ROOT_KEY;
+        String previous = System.getProperty(key);
+        System.setProperty(key, System.getProperty("java.io.tmpdir"));
+        try {
+            Page page = mock(Page.class);
+            PlaywrightChannel ch = new PlaywrightChannel(page, mock(Browser.class), mock(BrowserContext.class));
+            CommandResult result = ch.execute(Command.navigate("https://evil.example.test/app"));
+            assertFalse("非靶场导航必须是失败结果", result.success());
+            verify(page, never()).navigate(any(), any());
+        } finally {
+            if (previous == null) {
+                System.clearProperty(key);
+            } else {
+                System.setProperty(key, previous);
+            }
+        }
     }
 }

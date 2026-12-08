@@ -30,6 +30,13 @@ public final class ActionTypePolicy {
 
     private static final int SEC = 1_000;
 
+    /**
+     * 调用方显式指定超时时的硬上限：防止外部把单步等待拉到无限，覆盖默认分级超时。
+     *
+     * <p>取 120 秒：足够覆盖慢速导航，又不会让一次工具调用长期占住浏览器 worker。</p>
+     */
+    public static final long MAX_TIMEOUT_MS = 120L * SEC;
+
     /** 逐动作固化策略（不可变）。 */
     public record ActionPolicy(
             boolean sideEffecting,

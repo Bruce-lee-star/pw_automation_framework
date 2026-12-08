@@ -184,12 +184,17 @@ public class McpNlsContractTest {
 
     @Test
     public void punctuationStaysInsideItsLanguageFamily() {
+        //  回执文案里也有占位符（{hits} / {last}）：一并给值，才能把"命中多个"这类文案本身
+        //  也纳入标点与全角的检查——它们才是模型最常读到的那几句。
+        Map<String, String> vars = Map.of(
+                "max", String.valueOf(McpBoundaries.MAX_SNAPSHOT_PAGE_ELEMENTS),
+                "default", String.valueOf(McpBoundaries.DEFAULT_SNAPSHOT_PAGE_ELEMENTS),
+                "hits", "3",
+                "last", "2");
         for (String language : List.of("zh-CN", "zh-HK", "en-US")) {
             McpNls.configure(null, language);
             for (String key : McpToolCatalog.nlsKeys()) {
-                String text = McpNls.t(key, Map.of(
-                        "max", String.valueOf(McpBoundaries.MAX_SNAPSHOT_PAGE_ELEMENTS),
-                        "default", String.valueOf(McpBoundaries.DEFAULT_SNAPSHOT_PAGE_ELEMENTS)));
+                String text = McpNls.t(key, vars);
                 //  全角空格是复制粘贴最常见的脏字符：看起来是空格，比对永远不相等。
                 assertFalse(key + " has U+3000: " + text, text.indexOf('\u3000') >= 0);
                 if (language.startsWith("en-")) {

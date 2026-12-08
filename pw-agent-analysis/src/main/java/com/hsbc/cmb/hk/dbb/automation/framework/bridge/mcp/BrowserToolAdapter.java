@@ -6,10 +6,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.ActionTypePolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChannel;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.CommandResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.LocatorSpec;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.PageDiagnostics;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Snapshot;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.SnapshotVerificationResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
@@ -28,6 +30,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservatio
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.assertion.AssertionFailure;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SecretProvider;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditRedactor;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -51,7 +54,7 @@ import java.util.function.Function;
  * {@link SemanticElementResolver} 契约，真实浏览器由注入的宿主提供；未注入宿主时所有浏览器工具
  * 明确不可用（协议层不列出），绝不静默降级成"假成功"。</p>
  *
- * <p><b>动作白名单</b>：仅 CLICK / FILL / SELECT / CHECK / UNCHECK / ASSERT_VISIBLE，
+ * <p><b>动作白名单</b>：与 {@link Command.ActionType} 同源的 10 个受控原语，
  * 不提供 eval、run-code、任意 JS 或网络改包能力。{@code target} 既接受 canonical 定位符
  * （如 {@code role=button;name=Submit}），也接受业务文案（先经语义解析再执行）。</p>
  */
@@ -84,6 +87,38 @@ public final class BrowserToolAdapter {
     private static final int MAX_PLAN_DETAILS = McpBoundaries.MAX_PLAN_DETAILS;
     /** snapshotId 取 digest 前缀：够区分版本，又不必让模型回传 64 位。 */
     private static final int SNAPSHOT_ID_CHARS = 16;
+    /**
+     * 动作后默认稳定窗口：写操作与导航给短等待，避免 SPA 中间态；
+     * {@code WAIT} 本身已等待，不叠加。客户端可用 settleMs 显式覆盖（0 = 关闭）。
+     */
+    private static final Map<Command.ActionType, Integer> DEFAULT_SETTLE_MS = Map.of(
+            Command.ActionType.NAVIGATE, 500,
+            Command.ActionType.CLICK, 500,
+            Command.ActionType.FILL, 100,
+            Command.ActionType.SELECT, 100,
+            Command.ActionType.CHECK, 100,
+            Command.ActionType.UNCHECK, 100,
+            Command.ActionType.WAIT, 0,
+            Command.ActionType.ASSERT_VISIBLE, 100,
+            Command.ActionType.ASSERT_TEXT, 100,
+            Command.ActionType.SWITCH_TO_POPUP, 500);
+    /** 动作结果 delta 里最多列多少条变化；计数仍按全量，超出显式标记。 */
+    private static final int MAX_DELTA_REFS = 50;
+    /**
+     * 需要"唯一目标"的动作：Playwright 对它们做 strict 判定，命中多个会直接抛
+     * {@code strict mode violation}，且错误发生在动作阶段、文案里没有候选。
+     *
+     * <p>只列真正会因多命中而失败的动作；{@code WAIT} 单列不在此处——它本来就是"等到出现"，
+     * 多命中不构成歧义。</p>
+     */
+    private static final Set<Command.ActionType> NEEDS_UNIQUE_TARGET = Set.of(
+            Command.ActionType.CLICK, Command.ActionType.FILL, Command.ActionType.SELECT,
+            Command.ActionType.CHECK, Command.ActionType.UNCHECK,
+            Command.ActionType.ASSERT_VISIBLE, Command.ActionType.ASSERT_TEXT);
+    /** 歧义诊断里最多回几个候选：够模型判断"是同名按钮还是整列"，又不至于让回执膨胀。 */
+    private static final int MAX_AMBIGUOUS_CANDIDATES = 3;
+    /** {@code locate_element} 的结构探测最多列几个候选（模型用来选 nth 或收窄选择器）。 */
+    private static final int MAX_LOCATE_CANDIDATES = 5;
 /**
      * 分页缓存有效期：超过后重采一次，用 digest 判断页面是否已变。
      *
@@ -154,6 +189,26 @@ public final class BrowserToolAdapter {
                 : reason;
     }
 
+    /**
+     * 标准取消：关闭当前页面会话并作废旧 ref / WebMCP 名单，但不置毒整桥。
+     *
+     * <p>下一次 {@code open_page} 可重建会话；与 {@link #poison(String)} 的"放弃 worker 后
+     * 永久禁用浏览器面"是两种不同重量的恢复手段。</p>
+     */
+    public void cancelCurrentSession() {
+        if (channel != null) {
+            closePage();
+        }
+        //  run_plan 等批量工具可能绕过适配器的 channel 直接由宿主开会话，必须让宿主一起收口。
+        if (host != null) {
+            host.cancelCurrentSession();
+        }
+        snapshotPage = null;
+        observation = null;
+        currentUrl = null;
+        resetWebMcpListing();
+    }
+
     /** 是否已置毒（诊断用）。 */
     public boolean isPoisoned() {
         return poisonedReason != null;
@@ -209,7 +264,11 @@ public final class BrowserToolAdapter {
     }
 
     /** 工具调用结果；{@code argumentError} 非空表示参数/用法错误（映射 JSON-RPC -32602）。 */
-    public record Result(String text, boolean isError, String argumentError) {
+    public record Result(String text, boolean isError, String argumentError, String imageBase64) {
+        Result(String text, boolean isError, String argumentError) {
+            this(text, isError, argumentError, null);
+        }
+
         static Result ok(String text) {
             return new Result(text, false, null);
         }
@@ -220,6 +279,10 @@ public final class BrowserToolAdapter {
 
         static Result argument(String message) {
             return new Result(message, true, message);
+        }
+
+        static Result withImage(String text, String imageBase64) {
+            return new Result(text, false, null, imageBase64);
         }
     }
 
@@ -247,11 +310,19 @@ public final class BrowserToolAdapter {
                 case McpToolCatalog.PERFORM_ACTION -> performAction(args);
                 case McpToolCatalog.FILL_CONFIGURED_PASSWORD -> fillConfiguredPassword(args);
                 case McpToolCatalog.CLOSE_PAGE -> closePage();
+                case McpToolCatalog.PAGE_DIAGNOSTICS -> pageDiagnostics(args);
                 case McpToolCatalog.RUN_PLAN -> runPlan(args);
                 case McpToolCatalog.LIST_WEBMCP_TOOLS -> listWebMcpTools();
                 case McpToolCatalog.CALL_WEBMCP_TOOL -> callWebMcpTool(args);
                 default -> Result.argument("unknown browser tool: " + name);
             };
+        } catch (SemanticElementException e) {
+            //  定位失败不是参数错误：回 tool result + 候选，模型会换定位方式而不是改 schema。
+            ObjectNode payload = MAPPER.createObjectNode();
+            payload.put("found", false);
+            payload.put("reason", truncate(e.getMessage(), MAX_TEXT_CHARS));
+            payload.set("candidates", candidateNodes(e.candidates()));
+            return Result.failed(payload.toString());
         } catch (IllegalArgumentException e) {
             return Result.argument(e.getMessage());
         } catch (RuntimeException e) {
@@ -479,6 +550,11 @@ public final class BrowserToolAdapter {
     }
 
     private Result page(SnapshotPage page, int offset, int maxElements) {
+        return Result.ok(pageNode(page, offset, maxElements).toString());
+    }
+
+    /** 分页载荷构帧：snapshot 工具与动作回带共用同一份结构，避免两处口径漂移。 */
+    private ObjectNode pageNode(SnapshotPage page, int offset, int maxElements) {
         ArrayNode window = MAPPER.createArrayNode();
         for (int i = offset; i < page.total() && window.size() < maxElements; i++) {
             window.add(page.elements().get(i));
@@ -533,7 +609,7 @@ public final class BrowserToolAdapter {
             payload.set("omitted", omitted);
         }
         payload.set("elements", window);
-        return Result.ok(payload.toString());
+        return payload;
     }
 
     /**
@@ -763,7 +839,22 @@ public final class BrowserToolAdapter {
         }
     }
 
+    /**
+     * 定位探测：默认按业务文案做语义定位；{@code by=css|xpath} 时改为结构探测。
+     *
+     * <p>结构分支是为"role 定位不到"的元素准备的（无 role 的 div、表格行、只靠属性可辨的控件）：
+     * 模型先用它确认选择器命中几个、分别是哪个，再决定 {@code ;nth=<i>} 还是继续收窄。
+     * 该分支只读，不产生任何动作。</p>
+     */
     private Result locateElement(JsonNode args) {
+        String by = optional(args, "by");
+        String mode = by == null || by.isBlank() ? "text" : by.trim().toLowerCase(Locale.ROOT);
+        if ("css".equals(mode) || "xpath".equals(mode)) {
+            return locateByStructure(args, mode);
+        }
+        if (!"text".equals(mode)) {
+            throw new IllegalArgumentException("by must be one of text, css, xpath; got '" + by + "'");
+        }
         String text = required(args, "text", MAX_TARGET_CHARS);
         Set<String> roles = parseRoles(optional(args, "roles"));
         PageObservation page = currentObservation();
@@ -787,33 +878,334 @@ public final class BrowserToolAdapter {
         }
     }
 
+    /**
+     * 结构探测：{@code by=css|xpath} + {@code selector} → 命中数 + 前若干个候选摘要。
+     *
+     * <p>与动作前的预检共用 {@link BrowserCommandChannel#count} / {@link BrowserCommandChannel#matches}，
+     * 因此"探测到的命中数"与"动作会不会因多命中失败"永远是同一个口径——这正是探测的意义。</p>
+     */
+    private Result locateByStructure(JsonNode args, String mode) {
+        String selector = required(args, "selector", MAX_TARGET_CHARS);
+        LocatorSpec spec = "css".equals(mode) ? LocatorSpec.css(selector) : LocatorSpec.xpath(selector);
+        BrowserCommandChannel channel = requireChannel();
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("by", mode);
+        payload.put("locator", spec.canonical());
+        int hits;
+        try {
+            hits = channel.count(spec);
+        } catch (RuntimeException e) {
+            payload.put("found", false);
+            payload.put("reason", truncate(describe(e), MAX_TEXT_CHARS));
+            return Result.ok(payload.toString());
+        }
+        if (hits < 0) {
+            payload.put("found", false);
+            payload.put("reason", McpNls.t("mcp.err.countUnsupported"));
+            return Result.ok(payload.toString());
+        }
+        payload.put("found", hits > 0);
+        payload.put("hits", hits);
+        if (hits > 0) {
+            ArrayNode candidates = payload.putArray("candidates");
+            try {
+                channel.matches(spec, MAX_LOCATE_CANDIDATES).forEach(candidates::add);
+            } catch (RuntimeException ignored) {
+                //  候选只是诊断信息，取不到就只报数量；但必须留痕，不能静默吞异常。
+                System.err.println("[mcp] locate candidates unavailable (continuing)");
+            }
+        }
+        if (hits == 0) {
+            payload.put("reason", McpNls.t("mcp.err.locateNoMatch"));
+        } else if (hits > 1) {
+            payload.put("reason", McpNls.t("mcp.err.locateAmbiguous",
+                    Map.of("hits", String.valueOf(hits), "last", String.valueOf(hits - 1))));
+        }
+        return Result.ok(payload.toString());
+    }
+
+    /**
+     * 动作前的歧义预检：只拦"已经命中多个"，不拦"此刻 0 个"。
+     *
+     * <p>0 命中必须放行——动作自带自动等待，元素可能只是还没渲染；在这里判失败会把 SPA 的正常
+     * 渲染窗口全变成假失败。命中多个则无解：越早失败越省事，动作阶段失败还要白等一个 timeout，
+     * 且 Playwright 的 strict 文案里没有候选。</p>
+     *
+     * <p>通道不支持计数（{@code count < 0}）或探针本身异常时一律放行：预检是增强，
+     * 不能成为新的失败来源。</p>
+     */
+    private Result rejectAmbiguousTarget(BrowserCommandChannel channel, Command.ActionType action,
+                                         LocatorSpec locator) {
+        if (locator == null || locator.hasNth() || !NEEDS_UNIQUE_TARGET.contains(action)) {
+            return null;
+        }
+        int hits;
+        try {
+            hits = channel.count(locator);
+        } catch (RuntimeException probeFailure) {
+            return null;
+        }
+        if (hits <= 1) {
+            return null;
+        }
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("success", false);
+        payload.put("action", action.name());
+        payload.put("locator", locator.canonical());
+        payload.put("hits", hits);
+        payload.put("reason", McpNls.t("mcp.err.targetAmbiguous",
+                Map.of("hits", String.valueOf(hits), "last", String.valueOf(hits - 1))));
+        ArrayNode candidates = payload.putArray("candidates");
+        try {
+            channel.matches(locator, MAX_AMBIGUOUS_CANDIDATES).forEach(candidates::add);
+        } catch (RuntimeException ignored) {
+            //  候选只是诊断信息：拿不到就只报数量，不把预检变成另一种失败；留痕但不外泄异常内容。
+            System.err.println("[mcp] ambiguous candidates unavailable (continuing)");
+        }
+        return new Result(payload.toString(), true, null);
+    }
+
+    /**
+     * 受控动作：动作集合与执行层 {@link Command.ActionType} 同源；动作后默认等待稳定并回带变化。
+     *
+     * <p>返回值同时保留旧字段（success/action/locator/message/snapshotDigest）与新增的
+     * {@code snapshot}/{@code delta}：老客户端按旧字段读不受影响，新客户端一轮就能拿到后态。</p>
+     */
     private Result performAction(JsonNode args) {
-        String action = required(args, "action", 64).toUpperCase(Locale.ROOT);
-        String target = required(args, "target", MAX_TARGET_CHARS);
+        Command.ActionType action = parseAction(required(args, "action", 64));
+        String rawTarget = optional(args, "target");
         String value = optional(args, "value");
-        LocatorSpec locator = resolveTarget(target);
-        Command command = switch (action) {
-            case "CLICK" -> Command.click(locator);
-            case "FILL" -> Command.fill(locator, requireValue(action, value));
-            case "SELECT" -> Command.select(locator, requireValue(action, value));
-            case "CHECK" -> new Command(Command.ActionType.CHECK, locator, Map.of());
-            case "UNCHECK" -> new Command(Command.ActionType.UNCHECK, locator, Map.of());
-            case "ASSERT_VISIBLE" -> Command.assertVisible(locator);
-            default -> throw new IllegalArgumentException("unsupported action: " + action
-                    + " (allowed: CLICK, FILL, SELECT, CHECK, UNCHECK, ASSERT_VISIBLE)");
-        };
-        CommandResult result = requireChannel().execute(command);
+        String url = optional(args, "url");
+        int timeout = optionalInt(args, "timeout", 0);
+        if (timeout != 0 && (timeout < 1 || timeout > ActionTypePolicy.MAX_TIMEOUT_MS)) {
+            throw new IllegalArgumentException("timeout must be between 1 and "
+                    + ActionTypePolicy.MAX_TIMEOUT_MS);
+        }
+        int settleMs = optionalBoundedInt(args, "settleMs", 0,
+                McpBoundaries.MAX_SETTLE_MS, DEFAULT_SETTLE_MS.get(action));
+        boolean includeSnapshot = optionalBoolean(args, "includeSnapshot", true);
+        int maxElements = optionalInt(args, "maxElements", DEFAULT_SNAPSHOT_ELEMENTS);
+        if (maxElements < 1 || maxElements > MAX_SNAPSHOT_ELEMENTS) {
+            throw new IllegalArgumentException(
+                    "maxElements must be between 1 and " + MAX_SNAPSHOT_ELEMENTS
+                            + " (default " + DEFAULT_SNAPSHOT_ELEMENTS + ")");
+        }
+
+        LocatorSpec locator = null;
+        if (action == Command.ActionType.NAVIGATE || action == Command.ActionType.SWITCH_TO_POPUP) {
+            if (rawTarget != null && !rawTarget.isBlank()) {
+                throw new IllegalArgumentException("target is not used by " + action);
+            }
+        } else if (action == Command.ActionType.WAIT) {
+            if (rawTarget != null && !rawTarget.isBlank()) {
+                locator = resolveTarget(required(args, "target", MAX_TARGET_CHARS));
+            }
+        } else {
+            locator = resolveTarget(required(args, "target", MAX_TARGET_CHARS));
+        }
+
+        Map<String, String> params = new LinkedHashMap<>();
+        if (action == Command.ActionType.NAVIGATE) {
+            url = required(args, "url", MAX_URL_CHARS);
+            //  与 open_page 同一条 fail-closed 护栏：站内跳转也不得逃逸靶场。
+            try {
+                requireChannel().validateTarget(url);
+            } catch (RuntimeException e) {
+                ObjectNode refusal = MAPPER.createObjectNode();
+                refusal.put("success", false);
+                refusal.put("action", action.name());
+                refusal.put("url", url);
+                refusal.put("reason", truncate(describe(e), MAX_TEXT_CHARS));
+                return Result.failed(refusal.toString());
+            }
+            params.put("url", url);
+        } else if (url != null && !url.isBlank()) {
+            throw new IllegalArgumentException("url is only valid for NAVIGATE");
+        }
+
+        switch (action) {
+            case FILL, SELECT -> {
+                String writeValue = requireValue(action.name(), value);
+                params.put(action == Command.ActionType.FILL ? "value" : "option", writeValue);
+            }
+            case ASSERT_TEXT -> params.put("text", resolveExpectedText(requireValue(action.name(), value)));
+            default -> {
+                //  其余动作不需要 value；忽略多余输入，避免老客户端传空串导致误判。
+            }
+        }
+        if (timeout > 0) {
+            params.put("timeoutMs", String.valueOf(timeout));
+        }
+
+        BrowserCommandChannel channel = requireChannel();
+        //  先验后点：命中多于一个且定位符没声明 nth 时，动作注定在 strict 判定处失败。
+        //  在这里拦下，模型拿到的是"命中 3 个，候选是谁，要么加 nth 要么收窄选择器"，
+        //  而不是 Playwright 那句不带候选的 strict mode violation。
+        Result ambiguous = rejectAmbiguousTarget(channel, action, locator);
+        if (ambiguous != null) {
+            return ambiguous;
+        }
+        Snapshot before = includeSnapshot ? channel.snapshot() : null;
+        CommandResult result = channel.execute(new Command(action, locator, params));
         // 动作可能改了 DOM：旧分页版本立即失效，避免后续页返回上一版的元素
         snapshotPage = null;
+        if (result.success()) {
+            try {
+                //  显式 0 也调用一次：no-op 通道立即返回，且回执里的 settleMs 与实际调用一致
+                channel.settle(settleMs);
+            } catch (RuntimeException ignored) {
+                // settle 是稳定性增强，不把等待异常冒充动作失败；留痕但不外泄异常内容。
+                System.err.println("[mcp] settle unavailable (continuing)");
+            }
+        }
+
         ObjectNode payload = MAPPER.createObjectNode();
         payload.put("success", result.success());
-        payload.put("action", action);
-        payload.put("locator", locator.canonical());
+        payload.put("action", action.name());
+        payload.put("locator", locator == null ? "" : locator.canonical());
+        if (url != null && !url.isBlank()) {
+            payload.put("url", url);
+        }
         payload.put("message", truncate(result.message(), MAX_TEXT_CHARS));
         if (result.snapshotDigest() != null) {
             payload.put("snapshotDigest", result.snapshotDigest());
         }
+        //  ASSERT_TEXT 等断言失败的结构化明细（expected/actual）直接进载荷，不靠解析文案。
+        result.details().forEach((key, detail) -> payload.put(key, truncate(detail, MAX_TEXT_CHARS)));
+        if (includeSnapshot) {
+            Snapshot after = channel.snapshot();
+            if (before != null && after != null) {
+                payload.set("delta", deltaNode(before, after));
+            }
+            //  通道拿不到后态快照时跳过快照载荷：动作已成功，不为了附加诊断把成功改成失败。
+            if (after != null) {
+                SnapshotPage page = capture(channel, after, REF_SCHEMA_ROLE_NAME, false, true);
+                payload.set("snapshot", pageNode(page, 0, maxElements));
+            }
+            payload.put("settleMs", settleMs);
+        }
         return new Result(payload.toString(), !result.success(), null);
+    }
+
+    private static Command.ActionType parseAction(String raw) {
+        String normalized = raw.toUpperCase(Locale.ROOT);
+        for (Command.ActionType candidate : Command.ActionType.values()) {
+            if (candidate.name().equals(normalized)) {
+                return candidate;
+            }
+        }
+        String allowed = String.join(", ",
+                java.util.Arrays.stream(Command.ActionType.values())
+                        .map(Command.ActionType::name).toList());
+        throw new IllegalArgumentException("unsupported action: " + normalized + " (allowed: " + allowed + ")");
+    }
+
+    /** ASSERT_TEXT 的期望值既接受字面文案，也接受 NLS key（解析为当前页面语言）。 */
+    private static String resolveExpectedText(String value) {
+        PageNls.Entry entry = PageNls.lookup(value);
+        if (entry != null) {
+            String localized = entry.visible(PageNls.language());
+            if (localized != null && !localized.isBlank()) {
+                return localized;
+            }
+        }
+        return value;
+    }
+
+    /** 带上下界的可选整数：越界属于参数错误，不静默回落到默认值。 */
+    private static int optionalBoundedInt(JsonNode args, String name, int min, int max, int fallback) {
+        int value = optionalInt(args, name, fallback);
+        if (value < min || value > max) {
+            throw new IllegalArgumentException(name + " must be between " + min + " and " + max);
+        }
+        return value;
+    }
+
+    /**
+     * 前后态差异：ref 稳定键按 canonical 串 + 重复序号构造，避免同名同 role 的元素互相覆盖。
+     * appeared/disappeared/changed 的条数按全量统计，列表受 MAX_DELTA_REFS 约束并显式声明截断。
+     */
+    private static ObjectNode deltaNode(Snapshot before, Snapshot after) {
+        Map<String, Snapshot.ElementState> oldByRef = indexElements(before);
+        Map<String, Snapshot.ElementState> newByRef = indexElements(after);
+        ArrayNode appeared = MAPPER.createArrayNode();
+        ArrayNode disappeared = MAPPER.createArrayNode();
+        ArrayNode changed = MAPPER.createArrayNode();
+        int appearedCount = 0;
+        int disappearedCount = 0;
+        int changedCount = 0;
+        for (Map.Entry<String, Snapshot.ElementState> entry : newByRef.entrySet()) {
+            String ref = entry.getKey();
+            Snapshot.ElementState previous = oldByRef.get(ref);
+            if (previous == null) {
+                appearedCount++;
+                if (appeared.size() < MAX_DELTA_REFS) {
+                    appeared.add(ref);
+                }
+                continue;
+            }
+            ArrayNode fields = changedFields(previous, entry.getValue());
+            if (fields.size() > 0) {
+                changedCount++;
+                if (changed.size() < MAX_DELTA_REFS) {
+                    ObjectNode node = MAPPER.createObjectNode();
+                    node.put("ref", ref);
+                    node.set("fields", fields);
+                    changed.add(node);
+                }
+            }
+        }
+        for (String ref : oldByRef.keySet()) {
+            if (!newByRef.containsKey(ref)) {
+                disappearedCount++;
+                if (disappeared.size() < MAX_DELTA_REFS) {
+                    disappeared.add(ref);
+                }
+            }
+        }
+        ObjectNode delta = MAPPER.createObjectNode();
+        delta.put("appearedCount", appearedCount);
+        delta.put("disappearedCount", disappearedCount);
+        delta.put("changedCount", changedCount);
+        delta.put("truncated", appearedCount > appeared.size()
+                || disappearedCount > disappeared.size() || changedCount > changed.size());
+        delta.set("appeared", appeared);
+        delta.set("disappeared", disappeared);
+        delta.set("changed", changed);
+        return delta;
+    }
+
+    private static Map<String, Snapshot.ElementState> indexElements(Snapshot snapshot) {
+        Map<String, Snapshot.ElementState> result = new LinkedHashMap<>();
+        Map<String, Integer> seen = new HashMap<>();
+        for (Snapshot.ElementState element : snapshot == null ? List.<Snapshot.ElementState>of()
+                : snapshot.elements()) {
+            String base = element.ref() == null || element.ref().isBlank()
+                    ? roleNameKey(element.role(), element.name(), 0) : element.ref();
+            int occurrence = seen.merge(base, 1, Integer::sum);
+            result.put(occurrence == 1 ? base : base + ";nth=" + (occurrence - 1), element);
+        }
+        return result;
+    }
+
+    private static ArrayNode changedFields(Snapshot.ElementState before, Snapshot.ElementState after) {
+        ArrayNode fields = MAPPER.createArrayNode();
+        if (!Objects.equals(before.role(), after.role())) {
+            fields.add("role");
+        }
+        if (!Objects.equals(before.name(), after.name())) {
+            fields.add("name");
+        }
+        if (!Objects.equals(before.text(), after.text())) {
+            fields.add("text");
+        }
+        if (before.visible() != after.visible()) {
+            fields.add("visible");
+        }
+        if (before.enabled() != after.enabled()) {
+            fields.add("enabled");
+        }
+        return fields;
     }
 
     private Result fillConfiguredPassword(JsonNode args) {
@@ -839,6 +1231,41 @@ public final class BrowserToolAdapter {
         } catch (RuntimeException e) {
             return Result.failed("configured password fill failed; secret value omitted");
         }
+    }
+
+    /** 排障工具：截图走 image content block，文本摘要在这里统一脱敏，避免页面把敏感串带进上下文。 */
+    private Result pageDiagnostics(JsonNode args) {
+        boolean includeScreenshot = optionalBoolean(args, "includeScreenshot", true);
+        boolean fullPage = optionalBoolean(args, "fullPage", false);
+        int consoleLimit = optionalBoundedInt(args, "maxConsoleErrors", 0,
+                McpBoundaries.MAX_DIAGNOSTIC_EVENTS, 20);
+        int requestLimit = optionalBoundedInt(args, "maxFailedRequests", 0,
+                McpBoundaries.MAX_DIAGNOSTIC_EVENTS, 20);
+        PageDiagnostics diagnostics = requireChannel().diagnostics(
+                consoleLimit, requestLimit, includeScreenshot, fullPage);
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("url", truncate(AuditRedactor.text(diagnostics.url()), MAX_TEXT_CHARS));
+        payload.put("title", truncate(AuditRedactor.text(diagnostics.title()), MAX_TEXT_CHARS));
+        payload.put("fullPage", fullPage);
+        payload.put("screenshotIncluded", diagnostics.screenshotBase64() != null);
+        if (diagnostics.screenshotReason() != null && !diagnostics.screenshotReason().isBlank()) {
+            payload.put("screenshotReason", truncate(diagnostics.screenshotReason(), MAX_TEXT_CHARS));
+        }
+        payload.put("truncated", diagnostics.truncated());
+        payload.set("consoleErrors", redactedLines(diagnostics.consoleErrors()));
+        payload.set("failedRequests", redactedLines(diagnostics.failedRequests()));
+        if (diagnostics.screenshotBase64() != null) {
+            return Result.withImage(payload.toString(), diagnostics.screenshotBase64());
+        }
+        return Result.ok(payload.toString());
+    }
+
+    private static ArrayNode redactedLines(List<String> lines) {
+        ArrayNode nodes = MAPPER.createArrayNode();
+        for (String line : lines == null ? List.<String>of() : lines) {
+            nodes.add(truncate(AuditRedactor.text(line), MAX_TEXT_CHARS));
+        }
+        return nodes;
     }
 
     private Result closePage() {
@@ -1212,9 +1639,24 @@ public final class BrowserToolAdapter {
         if (byIndex != null) {
             return byIndex;
         }
-        if (target.startsWith("role=") || target.startsWith("name=") || target.startsWith("text=")
+        if (target.startsWith("role=") || target.startsWith("text=")
                 || target.startsWith("id=") || target.startsWith("testid=") || target.startsWith("css=")) {
             return LocatorSpec.parse(target);
+        }
+        //  XPath 两种惯用写法都收：显式 `xpath=`，以及直接以 `//` / `(//` 开头的表达式
+        //  （后者是团队在 XPath 工具里复制出来的最常见形态）。不收这两种，
+        //  `xpath=//div` 会被当成业务文案去做语义匹配——最终报的是"找不到元素"，与真实原因无关。
+        if (target.startsWith("xpath=")) {
+            return LocatorSpec.xpath(target.substring("xpath=".length()));
+        }
+        if (target.startsWith("//") || target.startsWith("(//")) {
+            return LocatorSpec.xpath(target);
+        }
+        //  `name=` 不是可独立成立的定位符（可访问名必须挂在某个 role 上）。以前它被当成前缀收下、
+        //  再由 parse 抛 "Cannot parse"，最终被归一成 INVALID_PARAMS —— 模型会以为自己参数写错。
+        if (target.startsWith("name=")) {
+            throw new IllegalArgumentException("target '" + target + "' is not a standalone locator; "
+                    + "use role=<role>;name=<text> (or ;nameKey=<nlsKey>), or css=/xpath= instead");
         }
         return new SemanticElementResolver().resolve(currentObservation(), target, Set.of()).locator();
     }

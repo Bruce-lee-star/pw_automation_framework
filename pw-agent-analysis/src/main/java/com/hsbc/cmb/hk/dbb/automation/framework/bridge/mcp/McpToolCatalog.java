@@ -3,6 +3,8 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.ActionTypePolicy;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -59,6 +61,8 @@ public final class McpToolCatalog {
     public static final String PERFORM_ACTION = "perform_action";
     public static final String FILL_CONFIGURED_PASSWORD = "fill_configured_password";
     public static final String CLOSE_PAGE = "close_page";
+    /** 排障快照：可视区截图 + console error + 失败请求，避免"点了没反应只能猜"。 */
+    public static final String PAGE_DIAGNOSTICS = "page_diagnostics";
     public static final String RUN_PLAN = "run_plan";
     /** 列出页面通过 WebMCP 注册的工具（页面自述，不可信）。 */
     public static final String LIST_WEBMCP_TOOLS = "list_webmcp_tools";
@@ -74,12 +78,24 @@ public final class McpToolCatalog {
             "max", String.valueOf(McpBoundaries.MAX_SNAPSHOT_PAGE_ELEMENTS),
             "default", String.valueOf(McpBoundaries.DEFAULT_SNAPSHOT_PAGE_ELEMENTS));
 
+    /**
+     * 运行期回执文案（不是 schema 描述）：同样要随语言切换，因此一并纳入启动期校验。
+     *
+     * <p>漏一个键的后果比漏描述更糟——描述在 {@code tools/list} 时就会炸，而回执文案只在
+     * "刚好发生歧义"的那一刻才被读取，缺键会变成一次莫名其妙的异常。</p>
+     */
+    private static final Set<String> MESSAGE_KEYS = Set.of(
+            "mcp.err.targetAmbiguous", "mcp.err.locateNoMatch",
+            "mcp.err.locateAmbiguous", "mcp.err.countUnsupported");
+
     /** 出现过的参数名：启动期据此逐个校验 NLS 键，缺一个就失败而不是把 {@code !key!} 发给模型。 */
     private static final Set<String> NLS_ARGUMENTS = Set.of(
             "skeletonJson", "suggestionText", "requirementText", "planJson", "url", "text", "roles",
+            "by", "selector",
             "action", "target", "value", "targetUrl", "tool", "frame", "inputJson", "maxElements",
             "offset", "snapshotId", "refFormat", "nlsKeys", "includeOcclusion", "op", "key",
-            "prefix", "limit", "secretRef", "operation", "reference");
+            "prefix", "limit", "secretRef", "operation", "reference", "timeout", "settleMs",
+            "includeSnapshot", "includeScreenshot", "fullPage", "maxConsoleErrors", "maxFailedRequests");
 
     private static final Set<String> PROMPT_ARGUMENTS = Set.of("skeletonJson");
     private static final Set<String> CHECK_ARGUMENTS = Set.of("skeletonJson", "suggestionText");
@@ -92,10 +108,19 @@ public final class McpToolCatalog {
     /** 快照分页：大页面一次拿不完时按 offset/maxElements 翻页；offset>0 必须回传 snapshotId。 */
     private static final Set<String> SNAPSHOT_OPTIONAL = Set.of("maxElements", "offset", "snapshotId",
             "refFormat", "nlsKeys", "includeOcclusion");
-    private static final Set<String> LOCATE_REQUIRED = Set.of("text");
-    private static final Set<String> LOCATE_OPTIONAL = Set.of("roles");
-    private static final Set<String> PERFORM_REQUIRED = Set.of("action", "target");
-    private static final Set<String> PERFORM_OPTIONAL = Set.of("value");
+    private static final Set<String> LOCATE_REQUIRED = Set.of();
+    /**
+     * locate_element 的参数：{@code by} 决定必填项——{@code text}（默认，业务文案）与
+     * {@code selector}（{@code by=css|xpath} 时的结构选择器）。schema 只声明"可选"，具体必填在
+     * 适配器里按模式判定：写死成 required 会让另一种模式收到一条与自己无关的"缺参数"。
+     */
+    private static final Set<String> LOCATE_OPTIONAL = Set.of("text", "roles", "by", "selector");
+    private static final Set<String> PERFORM_REQUIRED = Set.of("action");
+    private static final Set<String> PERFORM_OPTIONAL = Set.of("target", "value", "url", "timeout",
+            "settleMs", "includeSnapshot", "maxElements");
+    private static final Set<String> DIAGNOSTICS_REQUIRED = Set.of();
+    private static final Set<String> DIAGNOSTICS_OPTIONAL = Set.of("includeScreenshot", "fullPage",
+            "maxConsoleErrors", "maxFailedRequests");
     private static final Set<String> FILL_PASSWORD_REQUIRED = Set.of("secretRef", "target");
     private static final Set<String> CALL_API_REQUIRED = Set.of("operation", "reference");
     private static final Set<String> RUN_PLAN_REQUIRED = Set.of("planJson");
@@ -107,14 +132,18 @@ public final class McpToolCatalog {
     private static final Set<String> NLS_QUERY_REQUIRED = Set.of("op");
     private static final Set<String> NLS_QUERY_OPTIONAL = Set.of("key", "text", "prefix", "limit");
 
-    /** 受控动作枚举（与 BrowserToolAdapter 白名单同源；用 List 保证 tools/list 输出稳定）。 */
-    private static final java.util.List<String> ACTION_ENUM = java.util.List.of(
-            "CLICK", "FILL", "SELECT", "CHECK", "UNCHECK", "ASSERT_VISIBLE");
+    /**
+     * 受控动作枚举直接从执行层 {@link Command.ActionType} 派生；schema 与执行永远同源。
+     *
+     * <p>枚举声明顺序即 tools/list 输出顺序，不依赖 {@code values()} 之外的第二份清单。</p>
+     */
+    private static final java.util.List<String> ACTION_ENUM = java.util.Arrays.stream(
+            Command.ActionType.values()).map(Command.ActionType::name).toList();
 
     /** 只读工具：客户端可据此自动放行，不必逐个审批。 */
     private static final Set<String> READ_ONLY_TOOLS = Set.of(
             PROMPT, ANALYZE_REQUIREMENT, PLAN_REQUIREMENT, VERIFY_PLAN,
-            SNAPSHOT, LOCATE_ELEMENT, LIST_WEBMCP_TOOLS, NLS);
+            SNAPSHOT, LOCATE_ELEMENT, PAGE_DIAGNOSTICS, LIST_WEBMCP_TOOLS, NLS);
 
     /** 可重复执行且语义稳定的工具；页面工具可能有任意副作用，不得标为幂等。 */
     private static final Set<String> IDEMPOTENT_TOOLS = Set.of(CHECK, CLOSE_PAGE);
@@ -178,6 +207,8 @@ public final class McpToolCatalog {
             }
             tools.add(tool(CLOSE_PAGE,
                     Set.of(), Set.of()));
+            tools.add(tool(PAGE_DIAGNOSTICS,
+                    DIAGNOSTICS_REQUIRED, DIAGNOSTICS_OPTIONAL));
             tools.add(tool(RUN_PLAN,
                     RUN_PLAN_REQUIRED, RUN_PLAN_OPTIONAL));
             tools.add(tool(LIST_WEBMCP_TOOLS,
@@ -192,7 +223,7 @@ public final class McpToolCatalog {
     public static boolean isBrowserTool(String name) {
         return OPEN_PAGE.equals(name) || SNAPSHOT.equals(name) || LOCATE_ELEMENT.equals(name)
                 || PERFORM_ACTION.equals(name) || FILL_CONFIGURED_PASSWORD.equals(name)
-                || CLOSE_PAGE.equals(name) || RUN_PLAN.equals(name);
+                || CLOSE_PAGE.equals(name) || PAGE_DIAGNOSTICS.equals(name) || RUN_PLAN.equals(name);
     }
 
     /**
@@ -237,6 +268,7 @@ public final class McpToolCatalog {
             case PERFORM_ACTION -> union(PERFORM_REQUIRED, PERFORM_OPTIONAL);
             case FILL_CONFIGURED_PASSWORD -> FILL_PASSWORD_REQUIRED;
             case CLOSE_PAGE -> Set.of();
+            case PAGE_DIAGNOSTICS -> union(DIAGNOSTICS_REQUIRED, DIAGNOSTICS_OPTIONAL);
             case RUN_PLAN -> union(RUN_PLAN_REQUIRED, RUN_PLAN_OPTIONAL);
             case LIST_WEBMCP_TOOLS -> LIST_WEBMCP_ARGUMENTS;
             case CALL_WEBMCP_TOOL -> union(CALL_WEBMCP_REQUIRED, CALL_WEBMCP_OPTIONAL);
@@ -253,12 +285,14 @@ public final class McpToolCatalog {
     /** 本目录引用的全部 NLS 键（参数 + 工具），供启动期与测试校验。 */
     public static Set<String> nlsKeys() {
         Set<String> keys = new LinkedHashSet<>();
+        keys.addAll(MESSAGE_KEYS);
         for (String argument : NLS_ARGUMENTS) {
             keys.add("mcp.arg." + argument + ".desc");
         }
         for (String name : List.of(PROMPT, CHECK, ANALYZE_REQUIREMENT, PLAN_REQUIREMENT, VERIFY_PLAN,
-                NLS, OPEN_PAGE, SNAPSHOT, LOCATE_ELEMENT, PERFORM_ACTION, CLOSE_PAGE, RUN_PLAN,
-                FILL_CONFIGURED_PASSWORD, LIST_WEBMCP_TOOLS, CALL_WEBMCP_TOOL)) {
+                NLS, OPEN_PAGE, SNAPSHOT, LOCATE_ELEMENT, PERFORM_ACTION, CLOSE_PAGE,
+                PAGE_DIAGNOSTICS, RUN_PLAN, FILL_CONFIGURED_PASSWORD, LIST_WEBMCP_TOOLS,
+                CALL_WEBMCP_TOOL)) {
             keys.add("mcp.tool." + name + ".desc");
         }
         return keys;
@@ -366,13 +400,42 @@ public final class McpToolCatalog {
                 property.put("type", "integer");
                 property.put("minimum", 0);
             }
+            case "by" -> {
+                property.put("type", "string");
+                ArrayNode values = MAPPER.createArrayNode();
+                values.add("text");
+                values.add("css");
+                values.add("xpath");
+                property.set("enum", values);
+                property.put("default", "text");
+            }
             case "nlsKeys" -> {
                 property.put("type", "boolean");
                 property.put("default", false);
             }
-            case "includeOcclusion" -> {
+            case "includeOcclusion", "includeSnapshot", "includeScreenshot" -> {
                 property.put("type", "boolean");
                 property.put("default", true);
+            }
+            case "fullPage" -> {
+                property.put("type", "boolean");
+                property.put("default", false);
+            }
+            case "maxConsoleErrors", "maxFailedRequests" -> {
+                property.put("type", "integer");
+                property.put("minimum", 0);
+                property.put("maximum", McpBoundaries.MAX_DIAGNOSTIC_EVENTS);
+                property.put("default", 20);
+            }
+            case "timeout" -> {
+                property.put("type", "integer");
+                property.put("minimum", 1);
+                property.put("maximum", ActionTypePolicy.MAX_TIMEOUT_MS);
+            }
+            case "settleMs" -> {
+                property.put("type", "integer");
+                property.put("minimum", 0);
+                property.put("maximum", McpBoundaries.MAX_SETTLE_MS);
             }
             case "op" -> {
                 property.put("type", "string");

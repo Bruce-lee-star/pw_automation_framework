@@ -36,6 +36,8 @@ import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -387,34 +389,61 @@ public final class McpStdioServer {
         //  单线程 executor 保证同一时刻只有一个工具在跑（浏览器 page 不是线程安全的）。
         //  pw/inflight/reset 会换一个新 worker：卡死的旧线程是 daemon，不再占住后续调用。
         AtomicReference<ExecutorService> workers = new AtomicReference<>(newToolWorker());
-        int handled = 0;
-        String line;
+        AtomicInteger handled = new AtomicInteger();
         InFlight inFlight = new InFlight();
         AtomicInteger resets = new AtomicInteger();
+        //  等待工具结果期间读到的后续帧先入队，处理完当前调用再按原顺序消费。
+        Deque<JsonNode> queuedInbound = new ArrayDeque<>();
+        //  进度帧由读循环统一写 stdout；worker 只投递到队列，保证一帧一行不被交错。
+        Deque<JsonNode> outbound = new ArrayDeque<>();
+        McpProtocol.ProgressSink progressSink = (token, progress, total, message) -> {
+            ObjectNode frame = MAPPER.createObjectNode();
+            frame.put("jsonrpc", "2.0");
+            frame.put("method", "notifications/progress");
+            ObjectNode params = frame.putObject("params");
+            params.put("progressToken", token);
+            params.put("progress", progress);
+            params.put("total", total);
+            if (message != null && !message.isBlank()) {
+                params.put("message", message);
+            }
+            synchronized (outbound) {
+                outbound.addLast(frame);
+            }
+        };
         try {
-            while ((line = readBoundedLine(reader)) != null) {
-                String frameLine = stripBom(line);
-                if (frameLine.isBlank()) {
-                    continue;
-                }
-                if (OVERSIZED_FRAME.equals(frameLine)) {
-                    emit(out, McpProtocol.error(null, McpProtocol.INVALID_REQUEST,
-                            "frame exceeds " + McpBoundaries.MAX_FRAME_CHARS + " chars"));
-                    handled++;
-                    continue;
-                }
+            while (true) {
+                drainOutbound(out, outbound, handled);
                 JsonNode request;
-                try {
-                    request = MAPPER.readTree(frameLine);
-                } catch (JsonProcessingException e) {
-                    emit(out, McpProtocol.parseError("invalid JSON request"));
-                    handled++;
-                    continue;
-                }
-                if (request == null || !request.isObject()) {
-                    emit(out, McpProtocol.parseError("request must be a JSON object"));
-                    handled++;
-                    continue;
+                if (!queuedInbound.isEmpty()) {
+                    request = queuedInbound.removeFirst();
+                } else {
+                    String line = readBoundedLine(reader);
+                    if (line == null) {
+                        break;
+                    }
+                    String frameLine = stripBom(line);
+                    if (frameLine.isBlank()) {
+                        continue;
+                    }
+                    if (OVERSIZED_FRAME.equals(frameLine)) {
+                        emit(out, McpProtocol.error(null, McpProtocol.INVALID_REQUEST,
+                                "frame exceeds " + McpBoundaries.MAX_FRAME_CHARS + " chars"));
+                        handled.incrementAndGet();
+                        continue;
+                    }
+                    try {
+                        request = MAPPER.readTree(frameLine);
+                    } catch (JsonProcessingException e) {
+                        emit(out, McpProtocol.parseError("invalid JSON request"));
+                        handled.incrementAndGet();
+                        continue;
+                    }
+                    if (request == null || !request.isObject()) {
+                        emit(out, McpProtocol.parseError("request must be a JSON object"));
+                        handled.incrementAndGet();
+                        continue;
+                    }
                 }
                 JsonNode frame;
                 String method = request.path("method").asText();
@@ -423,24 +452,30 @@ public final class McpStdioServer {
                     frame = resetInFlight(request, inFlight, workers, browserAdapter, governance, context,
                             resets, err);
                 } else if ("tools/call".equals(method)) {
-                    //  工具调用带 deadline：超时回错误帧并写审计；worker 上的实际调用
-                    //  无法可靠中断（Playwright 不响应 interrupt），但读循环不再被它拖死。
                     frame = callWithDeadline(request, adapter, browserAdapter, apiAdapter, governance, context,
-                            workers.get(), timeoutMillis, inFlight, err);
+                            workers.get(), timeoutMillis, inFlight, err, out, reader, queuedInbound,
+                            outbound, handled, workers, progressSink);
+                } else if ("notifications/cancelled".equals(method)) {
+                    //  标准取消：关掉当前页会话、放弃旧 worker，但不置毒浏览器面。
+                    handleCancelNotification(request, inFlight, workers, browserAdapter,
+                            governance, context, err);
+                    frame = null;
                 } else {
-                    frame = handleSafely(request, adapter, browserAdapter, apiAdapter, governance, context, err);
+                    frame = handleSafely(request, adapter, browserAdapter, apiAdapter, governance, context,
+                            err, progressSink);
                 }
                 if (frame != null) {
                     emit(out, frame);
-                    handled++;
+                    handled.incrementAndGet();
                 }
             }
         } finally {
+            drainOutbound(out, outbound, handled);
             //  不能用 shutdownNow()：超时后 worker 可能仍在跑，interrupt 会把半开连接和迟到审计
             //  一起打断。线程是 daemon，shutdown() 让它在进程退出前自然完成即可。
             workers.get().shutdown();
         }
-        return handled;
+        return handled.get();
     }
 
     private static ExecutorService newToolWorker() {
@@ -593,14 +628,31 @@ public final class McpStdioServer {
         out.flush();
     }
 
+    /** 把 worker 投递的进度帧交给读循环统一写出；帧数与 handled 计数同步。 */
+    private static void drainOutbound(PrintStream out, Deque<JsonNode> outbound,
+                                      AtomicInteger handled) throws IOException {
+        while (true) {
+            JsonNode frame;
+            synchronized (outbound) {
+                frame = outbound.pollFirst();
+            }
+            if (frame == null) {
+                return;
+            }
+            emit(out, frame);
+            handled.incrementAndGet();
+        }
+    }
+
     /** 非工具调用：同步处理，不走 worker（轻量、不碰浏览器）。 */
     private static JsonNode handleSafely(JsonNode request, SkeletonToolAdapter adapter,
                                          BrowserToolAdapter browserAdapter,
                                          ApiToolAdapter apiAdapter,
                                          AgentGovernanceHarness governance, GovernanceContext context,
-                                         PrintStream err) {
+                                         PrintStream err, McpProtocol.ProgressSink progressSink) {
         try {
-            return McpProtocol.handle(request, adapter, browserAdapter, apiAdapter, governance, context);
+            return McpProtocol.handle(request, adapter, browserAdapter, apiAdapter, governance, context,
+                    progressSink);
         } catch (RuntimeException e) {
             err.println("[mcp] internal error: " + e);
             return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
@@ -626,15 +678,22 @@ public final class McpStdioServer {
                                              ApiToolAdapter apiAdapter,
                                              AgentGovernanceHarness governance, GovernanceContext context,
                                              ExecutorService workers, long timeoutMillis,
-                                             InFlight inFlight, PrintStream err) {
-        long generation = inFlight.enter(request.path("params").path("name").asText(""));
+                                             InFlight inFlight, PrintStream err, PrintStream out,
+                                             BlockReader reader, Deque<JsonNode> queuedInbound,
+                                             Deque<JsonNode> outbound, AtomicInteger handled,
+                                             AtomicReference<ExecutorService> workerRef,
+                                             McpProtocol.ProgressSink progressSink) throws IOException {
+        String tool = request.path("params").path("name").asText("");
+        String requestId = request.hasNonNull("id") ? request.get("id").asText() : "";
+        long generation = inFlight.enter(tool, requestId);
         if (generation < 0L) {
             return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
                     "previous tool call still running; send {\"method\":\"pw/inflight/reset\"} "
                             + "to abandon it, or wait for it to finish");
         }
         AtomicBoolean timedOut = new AtomicBoolean(false);
-        //  不吞掉 worker 的审计：超时后完成的调用仍写真实结果，只追加 lateCompletion 标记。
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        //  不吞掉 worker 的审计：超时/取消后完成的调用仍写真实结果，只追加中断标记。
         AgentGovernanceHarness lateAware = new AgentGovernanceHarness() {
             @Override
             public com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceDecision decide(
@@ -644,29 +703,91 @@ public final class McpStdioServer {
 
             @Override
             public void audit(ToolCallAuditEvent event) {
-                governance.audit(timedOut.get() ? markLateCompletion(event) : event);
+                if (timedOut.get()) {
+                    governance.audit(markLateCompletion(event, "timeout"));
+                } else if (cancelled.get()) {
+                    governance.audit(markLateCompletion(event, "cancel"));
+                } else {
+                    governance.audit(event);
+                }
             }
         };
         Future<JsonNode> future = workers.submit(() -> {
             try {
-                return McpProtocol.handle(request, adapter, browserAdapter, apiAdapter, lateAware, context);
+                return McpProtocol.handle(request, adapter, browserAdapter, apiAdapter, lateAware,
+                        context, progressSink);
             } finally {
                 inFlight.leave(generation);
             }
         });
-        try {
-            return timeoutMillis > 0
-                    ? future.get(timeoutMillis, TimeUnit.MILLISECONDS)
-                    : future.get();
-        } catch (TimeoutException e) {
+        long deadlineNanos = timeoutMillis > 0
+                ? System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+                : Long.MAX_VALUE;
+        while (!future.isDone()) {
+            drainOutbound(out, outbound, handled);
+            if (inFlight.cancelRequested()) {
+                cancelled.set(true);
+                break;
+            }
+            //  读循环在等待期间仍消费输入：否则 notifications/cancelled 只能在 deadline 之后才看到。
+            if (reader.ready()) {
+                String extraLine = readBoundedLine(reader);
+                if (extraLine != null && !OVERSIZED_FRAME.equals(extraLine) && !extraLine.isBlank()) {
+                    try {
+                        JsonNode extra = MAPPER.readTree(extraLine);
+                        if (extra != null && "notifications/cancelled".equals(extra.path("method").asText())) {
+                            if (handleCancelNotification(extra, inFlight, workerRef, browserAdapter,
+                                    governance, context, err)) {
+                                cancelled.set(true);
+                                break;
+                            }
+                        } else if (extra != null) {
+                            queuedInbound.addLast(extra);
+                        }
+                    } catch (JsonProcessingException e) {
+                        queuedInbound.addLast(McpProtocol.parseError("invalid JSON request"));
+                    }
+                }
+            }
+            long waitMs = 10L;
+            if (deadlineNanos != Long.MAX_VALUE) {
+                long remaining = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+                if (remaining <= 0L) {
+                    break;
+                }
+                waitMs = Math.min(waitMs, remaining);
+            }
+            try {
+                future.get(waitMs, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException ignored) {
+                //  继续轮询：每次都先排进度帧、再检查取消与输入
+                continue;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
+                        "mcp read loop interrupted");
+            } catch (Exception e) {
+                err.println("[mcp] tool execution error: " + e);
+                return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
+                        "tool execution failed (see server stderr)");
+            }
+        }
+        drainOutbound(out, outbound, handled);
+        if (cancelled.get()) {
+            //  cancel(false) 不会打断 Playwright；代际已递增，旧 worker 的迟到结果只进审计。
+            future.cancel(false);
+            auditCancelled(governance, context, tool);
+            return McpProtocol.cancelledToolResult(request.get("id"), tool,
+                    "tool call cancelled by client; page session closed, browser tools remain enabled");
+        }
+        if (!future.isDone()) {
             timedOut.set(true);
-            //  cancel(false) 在 FutureTask 上即使任务已启动也会返回 true；不能在此时清 inFlight，
-            //  否则仍在跑的 worker 会让后续调用排队。inFlight 只由 worker 的 finally 释放。
             future.cancel(false);
             auditTimeout(governance, context, request, timeoutMillis);
-            //  超时不是协议错误：回 tool result 而不是 -32603，模型才能读到 timedOut / resultUnknown
-            return McpProtocol.timeoutToolResult(request.get("id"),
-                    request.path("params").path("name").asText(""), timeoutMillis);
+            return McpProtocol.timeoutToolResult(request.get("id"), tool, timeoutMillis);
+        }
+        try {
+            return future.get();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
@@ -697,10 +818,54 @@ public final class McpStdioServer {
         }
     }
 
+    /**
+     * 标准取消：只放弃当前在途调用与页面会话，不碰 poisonedReason。
+     *
+     * <p>与 {@code pw/inflight/reset} 的关键区别：这里换掉 worker 是为了避免旧线程继续驱动已关闭的页，
+     * 但浏览器工具仍然可用——下一次 {@code open_page} 就能重建会话。requestId 不匹配时不动作，
+     * 防止迟到的取消通知误伤另一个调用。</p>
+     */
+    private static boolean handleCancelNotification(JsonNode notification, InFlight inFlight,
+                                                    AtomicReference<ExecutorService> workerRef,
+                                                    BrowserToolAdapter browserAdapter,
+                                                    AgentGovernanceHarness governance,
+                                                    GovernanceContext context, PrintStream err) {
+        String requestId = notification.path("params").path("requestId").asText("");
+        if (!inFlight.cancel(requestId)) {
+            return false;
+        }
+        String abandoned = inFlight.reset();
+        workerRef.getAndSet(newToolWorker()).shutdown();
+        browserAdapter.cancelCurrentSession();
+        auditCancelled(governance, context, abandoned);
+        err.println("[mcp] in-flight tool call (" + abandoned + ") cancelled by client; page session"
+                + " closed, browser tools stay enabled (a later result is only audited, not emitted)");
+        return true;
+    }
+
+    /** 取消审计：与 TIMEOUT/RESET 分开记账，避免把"客户端主动中止"读成"结果未知"或"能力关闭"。 */
+    private static void auditCancelled(AgentGovernanceHarness governance, GovernanceContext context,
+                                       String tool) {
+        String safeTool = tool == null || tool.isBlank() ? "pw/notifications/cancelled" : tool;
+        try {
+            governance.audit(new ToolCallAuditEvent(
+                    UUID.randomUUID().toString(), System.currentTimeMillis(),
+                    context.sessionId(), context.principal(), safeTool,
+                    ToolRiskCatalog.sourceOf(safeTool), ToolRiskCatalog.riskOf(safeTool),
+                    GovernanceAction.CANCELLED, "cancelled by client via notifications/cancelled", "",
+                    false, "page session closed; browser tools remain enabled",
+                    0, 0, 0L, "", "",
+                    Map.of("cancelled", "true", "sessionClosed", "true", "browserPoisoned", "false")));
+        } catch (RuntimeException e) {
+            System.err.println("[mcp] audit write failed for cancel event: " + e);
+        }
+    }
+
     /** worker 在超时后才完成时，保留其真实审计并追加标记，使两事件可被对账。 */
-    private static ToolCallAuditEvent markLateCompletion(ToolCallAuditEvent event) {
+    private static ToolCallAuditEvent markLateCompletion(ToolCallAuditEvent event, String interruptedBy) {
         Map<String, String> metadata = new HashMap<>(event.metadata());
         metadata.put("lateCompletion", "true");
+        metadata.put("interruptedBy", interruptedBy);
         return new ToolCallAuditEvent(
                 event.eventId(), event.timestampMillis(), event.sessionId(), event.principal(),
                 event.tool(), event.source(), event.risk(), event.decision(), event.decisionReason(),
@@ -726,14 +891,30 @@ public final class McpStdioServer {
         private final AtomicBoolean busy = new AtomicBoolean();
         private final AtomicLong generation = new AtomicLong();
         private final AtomicReference<String> tool = new AtomicReference<>("");
+        private final AtomicReference<String> requestId = new AtomicReference<>("");
+        private final AtomicBoolean cancelRequested = new AtomicBoolean();
 
         /** 进入调用并返回本次代际；已有调用在跑时返回 -1。 */
-        long enter(String toolName) {
+        long enter(String toolName, String callId) {
             if (!busy.compareAndSet(false, true)) {
                 return -1L;
             }
             tool.set(toolName == null ? "" : toolName);
+            requestId.set(callId == null ? "" : callId);
+            cancelRequested.set(false);
             return generation.get();
+        }
+
+        /** 标准取消只认当前调用的 requestId；空 ID 或非当前 ID 一律忽略。 */
+        boolean cancel(String callId) {
+            if (callId == null || callId.isBlank() || !callId.equals(requestId.get())) {
+                return false;
+            }
+            return cancelRequested.compareAndSet(false, true);
+        }
+
+        boolean cancelRequested() {
+            return cancelRequested.get();
         }
 
         /** 仅当代际未变时释放，避免被 reset 放弃的旧 worker 误清新调用。 */
@@ -747,8 +928,10 @@ public final class McpStdioServer {
         /** 复位：返回被放弃的在途工具名（没有在途调用时为空），并递增代际使旧 worker 的 leave 失效。 */
         String reset() {
             String abandoned = tool.getAndSet("");
+            requestId.set("");
             boolean wasBusy = busy.getAndSet(false);
             generation.incrementAndGet();
+            //  cancelRequested 有意不清：等待循环要据此立即返回取消结果，下一次 enter 再复位。
             return wasBusy ? abandoned : null;
         }
 
@@ -783,6 +966,11 @@ public final class McpStdioServer {
                 }
             }
             return buffer[position++];
+        }
+
+        /** 等待工具结果期间用 ready() 非阻塞探测输入，以便及时处理 notifications/cancelled。 */
+        boolean ready() throws IOException {
+            return position < length || delegate.ready();
         }
     }
 }

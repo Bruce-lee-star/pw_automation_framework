@@ -40,6 +40,17 @@ public interface BrowserToolHost {
      */
     StepVerificationResult runPlan(StepPlan plan, String targetUrl);
 
+    /**
+     * 标准取消：关闭当前会话但不改变宿主的可用性。
+     *
+     * <p>默认收口到 {@link #closeAll()}——宿主实现会释放 Playwright 实例与全部通道，
+     * 下一次 {@link #open(String)} 可重新创建。与 MCP 的 {@code pw/inflight/reset} 不同，
+     * 取消不应把浏览器工具永久置为不可用。</p>
+     */
+    default void cancelCurrentSession() {
+        closeAll();
+    }
+
     /** 关闭全部通道与底层浏览器实例（进程收尾兜底）。 */
     void closeAll();
 }

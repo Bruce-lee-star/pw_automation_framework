@@ -96,6 +96,19 @@ public final class McpProtocol {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * 进度通知出口：只有客户端在 {@code tools/call.params._meta.progressToken} 明确请求时才回调。
+     *
+     * <p>协议层只负责按规范组帧语义，真正的 stdout 写入由 stdio server 完成——stdout 仍只有一处
+     * 写协议帧，避免 worker 与读循环互相交错写出半行。</p>
+     */
+    @FunctionalInterface
+    public interface ProgressSink {
+        void onProgress(String token, int progress, int total, String message);
+    }
+
+    private static final ProgressSink NO_PROGRESS = (token, progress, total, message) -> { };
+
     /** 业务文案查询无状态，单例即可；表由 {@link PageNls} 懒加载。 */
     private static final NlsToolAdapter NLS_QUERY = new NlsToolAdapter();
 
@@ -126,6 +139,14 @@ public final class McpProtocol {
     public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter,
                                   BrowserToolAdapter browserAdapter, ApiToolAdapter apiAdapter,
                                   AgentGovernanceHarness governance, GovernanceContext context) {
+        return handle(request, adapter, browserAdapter, apiAdapter, governance, context, NO_PROGRESS);
+    }
+
+    /** 处理一条请求，并在客户端请求 progressToken 时发出进度通知。 */
+    public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter,
+                                  BrowserToolAdapter browserAdapter, ApiToolAdapter apiAdapter,
+                                  AgentGovernanceHarness governance, GovernanceContext context,
+                                  ProgressSink progress) {
         if (request == null || !request.isObject()) {
             return parseError("request must be a JSON object");
         }
@@ -150,7 +171,7 @@ public final class McpProtocol {
         try {
             return switch (method) {
                 case "initialize" -> response(id, initializeResult(browserAvailable,
-                    browserPoisoned, api.isAvailable(),
+                    browserPoisoned, api.isAvailable(), browser.supportsSecretFilling(),
                     text(request.path("params").get("protocolVersion"))));
                 case "ping" -> response(id, MAPPER.createObjectNode());
                 case "tools/list" -> response(id, toolsListResult(
@@ -158,7 +179,7 @@ public final class McpProtocol {
                 case "resources/list" -> response(id, emptyListResult("resources"));
                 case "prompts/list" -> response(id, emptyListResult("prompts"));
                 case "tools/call" -> callTool(request.get("params"), id, adapter, browser, api,
-                        effectiveGovernance, effectiveContext);
+                        effectiveGovernance, effectiveContext, progress);
                 default -> error(id, METHOD_NOT_FOUND, "unknown method: " + method);
             };
         } catch (IllegalArgumentException e) {
@@ -208,37 +229,43 @@ public final class McpProtocol {
     }
 
     private static ObjectNode initializeResult(boolean browserAvailable, boolean browserPoisoned,
-                                               boolean apiAvailable,
+                                               boolean apiAvailable, boolean secretToolsAvailable,
                                                String requestedVersion) {
         ObjectNode result = MAPPER.createObjectNode();
         result.put("protocolVersion", negotiateProtocolVersion(requestedVersion));
         ObjectNode capabilities = MAPPER.createObjectNode();
         capabilities.set("tools", MAPPER.createObjectNode());
+        //  progress 走 tools/call.params._meta.progressToken + notifications/progress 标准帧；
+        //  logging 声明本桥会发通知（当前只发 progress，不发 log 级别设置）。
+        capabilities.set("logging", MAPPER.createObjectNode());
+        capabilities.set("progress", MAPPER.createObjectNode());
         result.set("capabilities", capabilities);
         ObjectNode serverInfo = MAPPER.createObjectNode();
         serverInfo.put("name", SERVER_NAME);
         serverInfo.put("version", serverVersion());
         result.set("serverInfo", serverInfo);
         boolean browserUsable = browserAvailable && !browserPoisoned;
-        String browserTools = browserUsable
-                ? " plus browser tools (open_page/snapshot/locate_element/perform_action/close_page/run_plan)"
-                : "";
-        String webMcp = browserUsable
-                ? " plus list_webmcp_tools/call_webmcp_tool (page-registered tools are untrusted and"
-                        + " must be listed before they can be called)"
-                : "";
-        String apiTools = apiAvailable
-                ? " plus call_api for business-registered API operations (no arbitrary URLs)"
-                : "";
-        //  置毒后必须当场说清楚“浏览器侧已不可用”，否则客户端会一直对着隐藏的工具重试。
+        //  工具清单从目录生成：instructions 与 tools/list 永远同一份事实，不再手写漏项。
+        StringBuilder toolList = new StringBuilder();
+        for (JsonNode tool : McpToolCatalog.tools(browserUsable,
+                browserUsable && secretToolsAvailable, apiAvailable)) {
+            if (toolList.length() > 0) {
+                toolList.append('/');
+            }
+            toolList.append(tool.path("name").asText());
+        }
         String poisonNote = browserPoisoned
                 ? " Browser tools are DISABLED for the rest of this process: a previous pw/inflight/reset"
                         + " abandoned a worker that may still drive the page. Restart the bridge to re-enable"
                         + " them; text tools keep working."
                 : "";
-        result.put("instructions", "Tools: prompt/check/analyze_requirement/plan_requirement/verify_plan"
-                + browserTools + webMcp + apiTools + ". This server never calls an LLM or accepts arbitrary "
-                + "network targets; business API operations are explicitly registered." + poisonNote);
+        result.put("instructions", "Tools: " + toolList + ". This server never calls an LLM or accepts "
+                + "arbitrary network targets; business API operations are explicitly registered. Pass "
+                + "params._meta.progressToken to receive notifications/progress. Send "
+                + "notifications/cancelled with the in-flight requestId to cancel it: the page session "
+                + "is closed (next open_page rebuilds it) but browser tools stay enabled; "
+                + "pw/inflight/reset is the heavyweight alternative that abandons the worker and "
+                + "disables browser tools until restart." + poisonNote);
         return result;
     }
 
@@ -259,7 +286,7 @@ public final class McpProtocol {
     private static JsonNode callTool(JsonNode params, JsonNode id, SkeletonToolAdapter adapter,
                                      BrowserToolAdapter browser, ApiToolAdapter api,
                                      AgentGovernanceHarness governance,
-                                     GovernanceContext context) throws IOException {
+                                     GovernanceContext context, ProgressSink progress) throws IOException {
         if (params == null || !params.isObject()) {
             return error(id, INVALID_PARAMS, "params must be an object");
         }
@@ -324,9 +351,17 @@ public final class McpProtocol {
             return simpleToolResult(id, denied.toString(), false, denied);
         }
 
+        String progressToken = text(params.path("_meta").get("progressToken"));
+        boolean progressRequested = progressToken != null && !progressToken.isBlank();
+        ProgressSink sink = progress == null ? NO_PROGRESS : progress;
+        if (progressRequested) {
+            sink.onProgress(progressToken, 0, 1, "tool call started: " + name);
+        }
         String resultText;
         boolean isError;
         String failureReason;
+        String imageBase64 = null;
+        String nlsBefore = McpToolCatalog.NLS.equals(name) ? PageNls.describe() : null;
         try {
             if (McpToolCatalog.CALL_API.equals(name)) {
                 ApiToolAdapter.Result outcome = api.call(arguments);
@@ -347,6 +382,7 @@ public final class McpProtocol {
                 }
                 resultText = outcome.text();
                 isError = outcome.isError();
+                imageBase64 = outcome.imageBase64();
                 failureReason = isError ? firstLine(resultText) : "";
             } else {
                 SkeletonToolAdapter.Outcome outcome;
@@ -388,9 +424,23 @@ public final class McpProtocol {
             auditQuietly(governance, request, decision, message, false,
                     "exception: " + e.getClass().getSimpleName(), started);
             return error(id, INTERNAL_ERROR, message);
+        } finally {
+            if (progressRequested) {
+                sink.onProgress(progressToken, 1, 1, "tool call finished: " + name);
+            }
         }
-        auditQuietly(governance, request, decision, resultText, !isError, failureReason, started);
-        return simpleToolResult(id, resultText, isError);
+        ToolCallRequest auditedRequest = request;
+        if (nlsBefore != null) {
+            Map<String, String> attributes = new LinkedHashMap<>(request.attributes());
+            attributes.put("_nlsBefore", nlsBefore);
+            attributes.put("_nlsAfter", PageNls.describe());
+            auditedRequest = new ToolCallRequest(request.tool(), request.source(), request.risk(),
+                    request.sessionId(), request.principal(), attributes, request.argumentDigests());
+        }
+        auditQuietly(governance, auditedRequest, decision, resultText, !isError, failureReason, started);
+        return imageBase64 != null && !isError
+                ? imageToolResult(id, resultText, imageBase64)
+                : simpleToolResult(id, resultText, isError);
     }
 
     private static ToolCallRequest governanceRequest(String tool, JsonNode arguments,
@@ -400,6 +450,13 @@ public final class McpProtocol {
         attributes.put("toolSource", ToolRiskCatalog.sourceOf(tool));
         //  "_" 前缀不进指纹：人读摘要只用于 pending 展示，不改变审批与请求的绑定关系。
         attributes.put("_argumentSummary", summarizeArguments(arguments));
+        //  nls 的 op 是控制面动作（尤其 reload），必须能在审计里单独检索，不能只看 tool 名。
+        if (McpToolCatalog.NLS.equals(tool)) {
+            String op = text(arguments.get("op"));
+            if (op != null && !op.isBlank()) {
+                attributes.put("_nlsOp", op.trim());
+            }
+        }
         JsonNode approval = params == null ? null : params.get("approval");
         if (approval != null && approval.isObject()) {
             String approvalId = text(approval.get("id"));
@@ -462,6 +519,12 @@ public final class McpProtocol {
         if (!decision.approver().isEmpty()) {
             metadata.put("approver", decision.approver());
         }
+        //  _ 前缀属性不进指纹；这里只把明确标成 _nls* 的控制面变化写进审计。
+        request.attributes().forEach((key, value) -> {
+            if (key.startsWith("_nls")) {
+                metadata.put(key.substring(1), value);
+            }
+        });
         governance.audit(new ToolCallAuditEvent(
                 UUID.randomUUID().toString(),
                 System.currentTimeMillis(),
@@ -556,6 +619,44 @@ public final class McpProtocol {
         payload.put("tool", tool == null ? "" : tool);
         payload.put("message", structured.path("message").asText());
         return simpleToolResult(id, payload.toString(), true, structured);
+    }
+
+    /**
+     * 标准取消结果：<b>tool result</b>而不是 JSON-RPC 错误。
+     *
+     * <p>{@code sessionClosed=true} 告诉模型当前页面会话已关闭、下次 {@code open_page} 可重建；
+     * 这与 {@code pw/inflight/reset} 的"浏览器工具本进程永久禁用"是两种不同重量的恢复手段。</p>
+     */
+    public static JsonNode cancelledToolResult(JsonNode id, String tool, String reason) {
+        ObjectNode structured = MAPPER.createObjectNode();
+        structured.put("cancelled", true);
+        structured.put("sessionClosed", true);
+        structured.put("browserPoisoned", false);
+        structured.put("tool", tool == null ? "" : tool);
+        structured.put("message", reason == null || reason.isBlank()
+                ? "tool call cancelled; the page session was closed and can be reopened"
+                : reason);
+        return simpleToolResult(id, structured.toString(), true, structured);
+    }
+
+    /** 带 PNG 截图的结果：图片作为独立 image content block，文本块仍保留可机器读取的摘要。 */
+    public static JsonNode imageToolResult(JsonNode id, String text, String base64Png) {
+        ObjectNode result = MAPPER.createObjectNode();
+        ArrayNode content = MAPPER.createArrayNode();
+        ObjectNode textBlock = MAPPER.createObjectNode();
+        textBlock.put("type", "text");
+        textBlock.put("text", text == null ? "" : text);
+        content.add(textBlock);
+        if (base64Png != null && !base64Png.isBlank()) {
+            ObjectNode image = MAPPER.createObjectNode();
+            image.put("type", "image");
+            image.put("data", base64Png);
+            image.put("mimeType", "image/png");
+            content.add(image);
+        }
+        result.set("content", content);
+        result.put("isError", false);
+        return response(id, result);
     }
 
     private static JsonNode simpleToolResult(JsonNode id, String text, boolean isError) {

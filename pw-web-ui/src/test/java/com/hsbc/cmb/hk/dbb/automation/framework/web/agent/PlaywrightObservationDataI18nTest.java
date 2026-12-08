@@ -160,10 +160,20 @@ public class PlaywrightObservationDataI18nTest {
             }
             assertFalse(opened.text(), opened.isError());
 
-            BrowserToolAdapter.Result filled = adapter.call("perform_action",
+            //  密码框不能由普通 FILL 写入：秘密必须走业务 SecretProvider 专用工具。
+            BrowserToolAdapter.Result passwordFill = adapter.call("perform_action",
                     MAPPER.createObjectNode()
                             .put("action", "FILL")
                             .put("target", "role=textbox;name=Password")
+                            .put("value", INPUT_VALUE_CANARY));
+            assertTrue(passwordFill.text(), passwordFill.isError());
+            assertTrue(passwordFill.text().contains("SecretProvider"));
+
+            //  用普通文本框放 canary，验证真实输入值不进 MCP 输出；标签与 NLS key 仍保留。
+            BrowserToolAdapter.Result filled = adapter.call("perform_action",
+                    MAPPER.createObjectNode()
+                            .put("action", "FILL")
+                            .put("target", "role=textbox;name=Username")
                             .put("value", INPUT_VALUE_CANARY));
             assertFalse(filled.text(), filled.isError());
 

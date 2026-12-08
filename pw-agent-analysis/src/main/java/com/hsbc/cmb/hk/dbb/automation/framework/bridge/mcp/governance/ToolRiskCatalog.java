@@ -17,8 +17,9 @@ public final class ToolRiskCatalog {
             case McpToolCatalog.PROMPT, McpToolCatalog.ANALYZE_REQUIREMENT,
                  McpToolCatalog.PLAN_REQUIREMENT, McpToolCatalog.VERIFY_PLAN,
                  McpToolCatalog.CLOSE_PAGE, McpToolCatalog.NLS -> ToolRisk.LOW;
+            //  排障快照虽然只读，但会把页面文本/截图带进模型上下文，与 snapshot 同级。
             case McpToolCatalog.CHECK, McpToolCatalog.OPEN_PAGE, McpToolCatalog.SNAPSHOT,
-                 McpToolCatalog.LOCATE_ELEMENT -> ToolRisk.MEDIUM;
+                 McpToolCatalog.LOCATE_ELEMENT, McpToolCatalog.PAGE_DIAGNOSTICS -> ToolRisk.MEDIUM;
             // 列举本身只读，但会把页面自述的不可信元数据带进模型上下文
             case McpToolCatalog.LIST_WEBMCP_TOOLS -> ToolRisk.MEDIUM;
             // 页面脚本可执行任意页面侧动作，风险按浏览器写动作同等对待（默认 ASK）

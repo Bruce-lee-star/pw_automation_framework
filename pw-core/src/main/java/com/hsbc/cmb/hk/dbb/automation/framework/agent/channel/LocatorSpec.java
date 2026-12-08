@@ -5,8 +5,11 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.nls.NlsCatalog;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.nls.NlsText;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 浏览器无关的"定位符"描述（设计 §4.4 + §4.5 Role-First 定位梯队）。
@@ -21,6 +24,7 @@ import java.util.Map;
  *   <li>{@code ID}       —— {@code #id}（稳定 DOM id 兜底）</li>
  *   <li>{@code TEXT}     —— {@code getByText(...)}（文案兜底，易变）</li>
  *   <li>{@code CSS}      —— 任意 CSS（最脆，仅兜底）</li>
+ *   <li>{@code XPATH}    —— XPath 表达式（兼容历史资产与"兄弟/文本谓词"场景；不穿透 shadow DOM）</li>
  * </ol>
  *
  * <p>canonical 字符串作为快照索引键与命令目标，可在 pw-core（无浏览器依赖）与实现层之间无损传递。</p>
@@ -33,10 +37,14 @@ import java.util.Map;
 public final class LocatorSpec {
 
     /** 定位策略梯队（值越小越优先）。 */
-    public enum Strategy { ROLE, TEST_ID, ID, TEXT, CSS }
+    public enum Strategy { ROLE, TEST_ID, ID, TEXT, CSS, XPATH }
 
     private final Strategy strategy;
-    private final Map<String, String> attrs;   // role/name/nth/testId/id/text/css
+    private final Map<String, String> attrs;   // role/name/nth/testId/id/text/css/xpath
+
+    /** canonical 串里允许作为属性键出现的全部名字（切分时用于判定 {@code ;} 是否为分隔符）。 */
+    private static final Set<String> CANONICAL_KEYS =
+            Set.of("role", "name", "nameKey", "nth", "testid", "id", "text", "css", "xpath");
 
     @JsonCreator
     private LocatorSpec(@JsonProperty("strategy") Strategy strategy,
@@ -61,6 +69,7 @@ public final class LocatorSpec {
     public String id() { return attrs.get("id"); }
     public String text() { return attrs.get("text"); }
     public String css() { return attrs.get("css"); }
+    public String xpath() { return attrs.get("xpath"); }
     public int nth() {
         String n = attrs.get("nth");
         return n == null ? 0 : Integer.parseInt(n);
@@ -85,6 +94,7 @@ public final class LocatorSpec {
             case ID:       sb.append("id=").append(id()); break;
             case TEXT:     sb.append("text=").append(text()); break;
             case CSS:      sb.append("css=").append(css()); break;
+            case XPATH:    sb.append("xpath=").append(xpath()); break;
             default:       throw new IllegalStateException("unknown strategy");
         }
         if (name() != null) {
@@ -153,11 +163,26 @@ public final class LocatorSpec {
         return new LocatorSpec(Strategy.CSS, m);
     }
 
+    /**
+     * XPath 兜底定位（{@code xpath=//div[@id="x"]}）。
+     *
+     * <p>用于角色梯队覆盖不到的场景：无 role / 无可用名的元素、按兄弟或文本谓词才能分辨的表单、
+     * 以及历史资产里已经存在的 {@code xpath=} 串（codegen 的锚定 XPath 兜底产物）。</p>
+     *
+     * <p><b>语种与能力边界</b>：不穿透 shadow DOM，也进不了 iframe——需要这两种场合请用
+     * {@code css=}（页面对象层的 {@code frame=} / shadow 前缀只在 {@code LocatorFactory} 侧生效）。</p>
+     */
+    public static LocatorSpec xpath(String expr) {
+        Map<String, String> m = new LinkedHashMap<>();
+        m.put("xpath", expr);
+        return new LocatorSpec(Strategy.XPATH, m);
+    }
+
     /** 从 canonical 字符串还原（快照索引 → 运行期定位）。 */
     public static LocatorSpec parse(String canonical) {
         Strategy s = null;
         Map<String, String> m = new LinkedHashMap<>();
-        for (String part : canonical.split(";")) {
+        for (String part : splitTopLevel(canonical)) {
             int idx = part.indexOf('=');
             if (idx < 0) {
                 continue;
@@ -170,6 +195,7 @@ public final class LocatorSpec {
                 case "id":     s = Strategy.ID;      m.put("id", v); break;
                 case "text":   s = Strategy.TEXT;    m.put("text", v); break;
                 case "css":    s = Strategy.CSS;     m.put("css", v); break;
+                case "xpath":  s = Strategy.XPATH;   m.put("xpath", v); break;
                 default:       m.put(k, v);
             }
         }
@@ -177,6 +203,51 @@ public final class LocatorSpec {
             throw new IllegalArgumentException("Cannot parse LocatorSpec: " + canonical);
         }
         return new LocatorSpec(s, m);
+    }
+
+    /**
+     * canonical 的键感知切分：只在<b>引号外、括号深度 0、且后续紧跟已知键</b>时才按 {@code ;} 断开。
+     *
+     * <p>裸 {@code split(";")} 会把合法选择器截断：{@code css=[data-x="a;b"]} 曾被切成
+     * {@code [data-x="a} 与 {@code b"]}，前半段语法不完整、语义已改变——这类"改错了还不报错"
+     * 比直接抛异常更难排查。XPath 的 {@code contains(text(),'a;b')} 同理。</p>
+     */
+    private static List<String> splitTopLevel(String canonical) {
+        List<String> out = new ArrayList<>();
+        int start = 0;
+        int depth = 0;
+        char quote = 0;
+        for (int i = 0; i < canonical.length(); i++) {
+            char c = canonical.charAt(i);
+            if (quote != 0) {
+                if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '\'' || c == '"') {
+                quote = c;
+            } else if (c == '[' || c == '(' || c == '{') {
+                depth++;
+            } else if (c == ']' || c == ')' || c == '}') {
+                depth = Math.max(0, depth - 1);
+            } else if (c == ';' && depth == 0 && startsKey(canonical, i + 1)) {
+                out.add(canonical.substring(start, i));
+                start = i + 1;
+            }
+        }
+        out.add(canonical.substring(start));
+        return out;
+    }
+
+    /** 分号后是否紧跟 {@code key=}（键必须在白名单内，且中间不得再出现分号）。 */
+    private static boolean startsKey(String s, int at) {
+        int eq = s.indexOf('=', at);
+        if (eq <= at) {
+            return false;
+        }
+        int semi = s.indexOf(';', at);
+        return (semi < 0 || semi > eq) && CANONICAL_KEYS.contains(s.substring(at, eq));
     }
 
     /** 是否为 NLS key 定位（多语言环境下的首选形态）。 */

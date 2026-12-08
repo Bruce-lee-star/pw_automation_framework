@@ -5,7 +5,7 @@ type: standard
 status: active
 owner: team-automation
 created: 2026-10-22
-updated: 2026-12-05
+updated: 2026-12-08
 applies_to: repo
 tags: [changelog]
 supersedes: []
@@ -47,9 +47,14 @@ superseded_by: null
 - `snapshot` 新增 `nlsKeys`（缺省 `false`）：开启后每个元素多一个 `nls` 字段，**只在文本唯一命中业务表时**标注——`Cancel` / `Continue` 这类被多个功能各自定义的文案一律不标，避免生成脚本断言到别的功能文案；翻页中途改这个开关会被拒绝（要求回 `offset=0` 重采），否则同一快照两页的"有没有 key"口径不一致。
 - `pw setup` 默认把 `pageNls.dir` 写进桥脚本：`-Dpw.mcp.pageNls.dir=<工程根>/requirements/nls;<工程根>/src/test/resources/nls`（前者优先，后者兜底既有资产），`--page-nls-locale zh-HK` 可一并写死页面语言，`--no-page-nls` 回到"只认手工 `-D`"。目录**此刻不存在也照写**——脚本是给以后用的，不该为"新目录还没建"再跑一次 setup；`--page-nls-dir` 与其它写进命令行的值同档白名单校验。
 - `pw doctor` 新增「页面文案」一项：报页面语言 / 生效文件名 / 键数 / 目录 / 全部可用语言，走与运行时**同一套**解析（`PageNls.inspect`，只读不改进程状态）。指了目录但不存在、JSON 读不了、同键不同值都按 WARN 报（业务表是数据源，永不阻塞），输出形如 `zh-HK · 3 文件 · 355 键（mcp-server.cmd）`。
+- MCP `perform_action` 动作面补齐到执行层全部 10 个原语（新增 NAVIGATE / WAIT / ASSERT_TEXT / SWITCH_TO_POPUP）。action 枚举直接取自 `Command.ActionType`；NAVIGATE 与 `open_page` 共用靶场 fail-closed 校验；ASSERT_TEXT 支持 NLS key 与结构化 expected/actual；动作结果默认回带稳定后的快照与 `delta`（appeared / disappeared / changed refs），`settleMs=0` 仅在显式传入时关闭静默窗口。
+- MCP 新增 `page_diagnostics`：一次返回 URL / 标题、可视区 PNG（独立 image content block）、console error 与失败请求摘要；默认 `fullPage=false`，列表与截图均有硬上限并声明 `truncated`，文本统一走审计脱敏。该工具只读，但按 `snapshot` 同级（MEDIUM）治理，不再因风险目录缺项被默认 CRITICAL 拒绝。
+- MCP 支持标准 `notifications/progress`（`tools/call.params._meta.progressToken`）与 `notifications/cancelled`：取消只关闭当前页会话、不置毒浏览器，下一次 `open_page` 重建；`pw/inflight/reset` 仍是会禁用浏览器工具的重量级逃生舱。`initialize` 同时声明 `logging` / `progress` 能力。
+- 定位新增 CSS / XPath 与显式 `nth`：`css=` / `xpath=` 保持独立策略，选择器值里的分号不再被误当属性分隔符；结构定位的 `nth` 明确选中第 N 个重复元素，XPath 不穿透 shadow DOM / iframe。
 
 ### 变更
 
+- 变更（MCP 能力面评审）：`initialize.instructions` 的工具清单改由 `McpToolCatalog.tools()` 生成，与 `tools/list` 同源，不再手写漏项；`nls op=reload` 的操作与前后目录摘要进审计 metadata；参数非法仍回 `-32602`，语义定位失败改回 `isError=true` 的工具结果并附 `found=false` / 候选，避免模型把「没找到元素」误判成 schema 写错。
 - 变更：业务页面文案的**配置错误不再让桥起不来**。`-Dpw.mcp.pageNls.dir` / `.file` 指向不存在的路径、或 JSON 语法坏了，此前抛 `IllegalStateException` 让 `McpStdioServer` 启动即失败；现在降级为空表并把原因带进 `Bundle.problem()`，由 stderr 横幅、`nls op=list` 的 `problem` 字段与 `pw doctor` 三处同时暴露（`hint()` 也优先复述该原因）。
 - 变更：治理主体（`principal`）**没配置时落 OS 登录名**（`System.getProperty("user.name")`），不再拒绝启动；四级顺序为 `--principal` → `-Dpw.mcp.governance.principal` → `PW_MCP_GOVERNANCE_PRINCIPAL` → `user.name`，与 `pw setup` 写进桥脚本的默认值同源，审计里的主体因此与 IDE 桥脚本对得上。只有连 `user.name` 都取不到才失败。
 - 变更（MCP 第六轮复审）：`snapshot` 的 `maxElements` **默认值与上限拆开**——默认仍是 200（不传参的客户端行为与字节完全不变），显式请求可到 500。此前一个常量身兼两职，"想一次看更多"只能靠改全局默认值，成本被摊给所有客户端；`tools/list` schema 同步给出 `default` 与 `maximum`。

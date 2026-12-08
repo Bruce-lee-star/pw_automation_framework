@@ -85,10 +85,20 @@ public final class LocatorResolver {
             case TEXT:
                 return page.getByText(spec.text());
             case CSS:
-                return page.locator(spec.css());
+                //  显式 nth 对结构定位同样生效：同一张表的第 N 行、列表里的第 N 个卡片
+                //  只能靠 nth 消歧，否则一律退化到 strict violation，且错误发生在动作阶段。
+                return withNth(page.locator(spec.css()), spec);
+            case XPATH:
+                //  引擎前缀必须显式补 `xpath=`：裸 `//div` 会被当成 CSS 解析并抛语法错。
+                return withNth(page.locator("xpath=" + spec.xpath()), spec);
             default:
                 throw new IllegalArgumentException("Unsupported locator strategy: " + spec.strategy());
         }
+    }
+
+    /** nth 只对"可能命中多个"的结构定位有意义；未声明时保持"靠唯一命中"的原语义。 */
+    private static Locator withNth(Locator locator, LocatorSpec spec) {
+        return spec.hasNth() ? locator.nth(spec.nth()) : locator;
     }
 
     /**

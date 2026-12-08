@@ -34,6 +34,10 @@ public final class McpBoundaries {
     public static final int MAX_CONTEXT_CHARS = 200;
     public static final int MAX_SNAPSHOT_TEXT_BYTES = 2048;
     public static final int MAX_PLAN_DETAILS = 50;
+    /** 动作后稳定窗口的硬上限：客户端可显式给 0 关闭，但不能把 worker 挂住。 */
+    public static final int MAX_SETTLE_MS = 5_000;
+    /** 单次 page_diagnostics 最多回传多少条 console / 失败请求摘要。 */
+    public static final int MAX_DIAGNOSTIC_EVENTS = 50;
 
     private McpBoundaries() {
     }

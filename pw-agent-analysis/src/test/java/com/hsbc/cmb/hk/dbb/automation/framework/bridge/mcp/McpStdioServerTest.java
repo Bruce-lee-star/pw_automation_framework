@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChannel;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command;
@@ -128,10 +129,140 @@ public class McpStdioServerTest {
                 webCall.at("/annotations/idempotentHint").asBoolean(true));
         JsonNode actionEnum = perform.at("/inputSchema/properties/action/enum");
         assertTrue("action 必须给枚举，模型拼错可在 schema 层拒掉", actionEnum.isArray());
-        assertEquals(6, actionEnum.size());
+        assertEquals(Command.ActionType.values().length, actionEnum.size());
         assertTrue("枚举必须与浏览器白名单一致",
                 MAPPER.writeValueAsString(actionEnum).contains("ASSERT_VISIBLE")
                         && MAPPER.writeValueAsString(actionEnum).contains("CLICK"));
+    }
+
+    @Test
+    public void initializeDeclaresLoggingAndProgressCapabilities() throws Exception {
+        JsonNode init = one("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}");
+        assertTrue("声明 logging 能力，客户端才发现通知通道",
+                init.at("/result/capabilities/logging").isObject());
+        assertTrue("声明 progress 能力，progressToken 才有契约依据",
+                init.at("/result/capabilities/progress").isObject());
+        String instructions = init.at("/result/instructions").asText();
+        assertTrue(instructions.contains("progressToken"));
+        assertTrue(instructions.contains("notifications/cancelled"));
+        assertTrue(instructions.contains("pw/inflight/reset"));
+    }
+
+    @Test
+    public void initializeInstructionsComeFromTheSameToolCatalog() throws Exception {
+        JsonNode init = one("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}");
+        String instructions = init.at("/result/instructions").asText();
+
+        StringBuilder expected = new StringBuilder("Tools: ");
+        int index = 0;
+        for (JsonNode tool : McpToolCatalog.tools(false)) {
+            if (index++ > 0) {
+                expected.append('/');
+            }
+            expected.append(tool.path("name").asText());
+        }
+        assertTrue("instructions 必须与未装配浏览器时的 tools/list 同源: " + instructions,
+                instructions.startsWith(expected + "."));
+    }
+
+    @Test
+    public void nlsReloadOperationIsRecordedInAudit() throws Exception {
+        GovernanceTestSupport.ListAuditSink sink = GovernanceTestSupport.auditSink();
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("jsonrpc", "2.0");
+        request.put("id", 9);
+        request.put("method", "tools/call");
+        ObjectNode params = request.putObject("params");
+        params.put("name", "nls");
+        params.putObject("arguments").put("op", "reload");
+
+        JsonNode frame = McpProtocol.handle(request, new SkeletonToolAdapter(),
+                BrowserToolAdapter.unavailable(), ApiToolAdapter.unavailable(),
+                GovernanceTestSupport.allowAll(sink), GovernanceTestSupport.context());
+        assertNotNull(frame);
+        assertFalse(frame.at("/result/isError").asBoolean());
+        assertEquals(1, sink.events().size());
+        ToolCallAuditEvent event = sink.events().get(0);
+        assertEquals("reload", event.metadata().get("nlsOp"));
+        assertTrue(event.metadata().containsKey("nlsBefore"));
+        assertTrue(event.metadata().containsKey("nlsAfter"));
+    }
+
+    @Test
+    public void progressTokenEmitsStandardProgressNotifications() throws Exception {
+        String call = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"plan_requirement\","
+                + "\"arguments\":{\"requirementText\":\"URL: https://example.test/app\"},"
+                + "\"_meta\":{\"progressToken\":\"tok-1\"}}}\n";
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        McpStdioServer.run(new ByteArrayInputStream(call.getBytes(StandardCharsets.UTF_8)),
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(err, true, StandardCharsets.UTF_8),
+                new SkeletonToolAdapter(), BrowserToolAdapter.unavailable(),
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
+                GovernanceTestSupport.context());
+        List<JsonNode> frames = new ArrayList<>();
+        for (String line : out.toString(StandardCharsets.UTF_8).split("\n")) {
+            if (!line.isBlank()) {
+                frames.add(MAPPER.readTree(line));
+            }
+        }
+        JsonNode result = frames.stream().filter(frame -> frame.has("id")).findFirst().orElseThrow();
+        assertFalse(result.has("error"));
+        List<JsonNode> progress = frames.stream()
+                .filter(frame -> "notifications/progress".equals(frame.path("method").asText()))
+                .toList();
+        assertEquals("一次工具调用应有一对开始/结束进度帧", 2, progress.size());
+        assertEquals("tok-1", progress.get(0).at("/params/progressToken").asText());
+        assertEquals(0, progress.get(0).at("/params/progress").asInt());
+        assertEquals(1, progress.get(1).at("/params/progress").asInt());
+    }
+
+    @Test
+    public void standardCancelClosesSessionWithoutPoisoningBrowser() throws Exception {
+        BlockingCancelHost host = new BlockingCancelHost();
+        String planJson = """
+                {"schemaVersion":1,"planId":"cancel-plan",
+                 "scope":{"url":{"allow":["file:///fixture.html"]}},
+                 "steps":[{"action":"NAVIGATE","params":{"url":"file:///fixture.html"},"scope":{}}]}
+                """;
+        String call = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{"
+                + "\"name\":\"run_plan\",\"arguments\":{\"planJson\":" + MAPPER.writeValueAsString(planJson)
+                + ",\"targetUrl\":\"file:///fixture.html\"}}}";
+        String cancel = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\","
+                + "\"params\":{\"requestId\":1}}";
+        String list = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}";
+        String input = String.join("\n", call, cancel, list) + "\n";
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        long start = System.nanoTime();
+        McpStdioServer.run(new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)),
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(err, true, StandardCharsets.UTF_8),
+                new SkeletonToolAdapter(), new BrowserToolAdapter(host),
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
+                GovernanceTestSupport.context(), 5_000L);
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+        List<JsonNode> frames = new ArrayList<>();
+        for (String line : out.toString(StandardCharsets.UTF_8).split("\n")) {
+            if (!line.isBlank()) {
+                frames.add(MAPPER.readTree(line));
+            }
+        }
+        JsonNode cancelled = frames.stream()
+                .filter(frame -> frame.path("id").asInt() == 1).findFirst().orElseThrow();
+        assertTrue(cancelled.at("/result/isError").asBoolean());
+        JsonNode payload = MAPPER.readTree(cancelled.at("/result/content/0/text").asText());
+        assertTrue(payload.path("cancelled").asBoolean());
+        assertTrue(payload.path("sessionClosed").asBoolean());
+        assertFalse("标准取消不得置毒整桥", payload.path("browserPoisoned").asBoolean());
+        assertTrue("取消必须在 deadline 前生效: " + elapsedMs + "ms", elapsedMs < 3_000L);
+        assertTrue(host.closed);
+        JsonNode listed = frames.stream()
+                .filter(frame -> frame.path("id").asInt() == 2).findFirst().orElseThrow();
+        assertTrue("取消后浏览器工具仍可用",
+                listed.at("/result/tools").toString().contains("perform_action"));
     }
 
     @Test
@@ -628,6 +759,54 @@ public class McpStdioServerTest {
         String generic = McpStdioServer.startupHint(new IllegalStateException("something else"));
         assertFalse("兜底提示也不能是空话", generic.isBlank());
         assertTrue(generic.contains("cannot start"));
+    }
+
+    /** run_plan 故意卡住，用来验证标准取消能在 deadline 前接管读循环。 */
+    private static final class BlockingCancelHost implements BrowserToolHost {
+        private final CountDownLatch release = new CountDownLatch(1);
+        private volatile boolean closed;
+
+        @Override
+        public BrowserCommandChannel open(String url) {
+            return new BrowserCommandChannel() {
+                @Override
+                public Snapshot snapshot() {
+                    return new Snapshot(url, List.of());
+                }
+
+                @Override
+                public CommandResult execute(Command command) {
+                    throw new UnsupportedOperationException("cancel test does not execute commands");
+                }
+            };
+        }
+
+        @Override
+        public void close(BrowserCommandChannel channel) {
+            closed = true;
+            release.countDown();
+        }
+
+        @Override
+        public PageObservationProvider observationProvider() {
+            return url -> new PageObservation(url, url, List.of(), "stub");
+        }
+
+        @Override
+        public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new StepVerificationResult(List.of());
+        }
+
+        @Override
+        public void closeAll() {
+            closed = true;
+            release.countDown();
+        }
     }
 
     // ------------------------------------------------------------------

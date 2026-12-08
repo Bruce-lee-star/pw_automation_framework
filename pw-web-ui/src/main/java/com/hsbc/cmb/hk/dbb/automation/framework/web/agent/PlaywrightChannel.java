@@ -5,6 +5,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChan
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.CommandResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.LocatorSpec;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.PageDiagnostics;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Snapshot;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.SnapshotBounds;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.ActionTypePolicy;
@@ -27,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import static com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command.ActionType.*;
 
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -75,6 +77,14 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
     private final SessionOwnership ownership;
     /** 捕获的 popup 新页面（P0 第 4 项 · Frame 生命周期）：click 触发 window.open 后由 onPopup 填充。 */
     private final List<Page> receivedPopups = new CopyOnWriteArrayList<>();
+    /** 排障证据缓冲：只留最近若干条有界摘要，不进快照指纹、不写日志。 */
+    private final List<String> consoleErrors = new CopyOnWriteArrayList<>();
+    private final List<String> failedRequests = new CopyOnWriteArrayList<>();
+    /** 单个诊断事件与缓冲条数的统一上界，避免页面刷屏把内存/上下文吃光。 */
+    private static final int MAX_DIAGNOSTIC_EVENTS = 50;
+    private static final int MAX_DIAGNOSTIC_CHARS = 300;
+    /** 视口截图超过该字节数就不回传，只给原因——避免一张图把工具结果撑爆。 */
+    private static final int MAX_SCREENSHOT_BYTES = 2_000_000;
     /** 本通道内的快照序号，动作后每次重新快照单调递增。 */
     private long snapshotVersion;
     /** 最近一次 aria snapshot 的纯文本节点；仅展示层使用，不进 Snapshot 树 / 指纹。 */
@@ -125,10 +135,125 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
         this.ownership = ownership;
         // Frame 生命周期（P0 第 4 项）：注册 popup 捕获，使 window.open 弹出的新页面可被驱动捕获
         page.onPopup(popup -> receivedPopups.add(popup));
+        attachDiagnosticListeners(page);
+        //  HTTP 4xx/5xx 在 context 级采集；回调异常会中断 Playwright 事件分发并吞掉 popup，
+        //  所以所有诊断监听器都必须经 safeDiagnostic 兜底（file:// / about:blank 已复现）。
+        context.onResponse(response -> safeDiagnostic(() -> {
+            if (response.status() >= 400) {
+                remember(failedRequests,
+                        response.status() + " " + response.request().method() + " " + response.url());
+            }
+        }));
+    }
+
+    /** 只采集 error 级 console 与失败请求；所有文本有界，敏感串由 MCP 层再脱敏一次。 */
+    private void attachDiagnosticListeners(Page target) {
+        target.onConsoleMessage(message -> safeDiagnostic(() -> {
+            if ("error".equalsIgnoreCase(message.type())) {
+                remember(consoleErrors, message.type() + ": " + message.text());
+            }
+        }));
+        target.onRequestFailed(request -> safeDiagnostic(() ->
+                remember(failedRequests, request.method() + " " + request.url() + " -> " + request.failure())));
+    }
+
+    /** 诊断是旁路证据：任何读取失败都不能中断页面事件（尤其 popup / 导航）。 */
+    private static void safeDiagnostic(Runnable action) {
+        try {
+            action.run();
+        } catch (RuntimeException ignored) {
+            //  file:// / about:blank 的响应对象不完整；丢弃这一条证据即可。
+        }
+    }
+
+    private static void remember(List<String> target, String raw) {
+        if (target.size() >= MAX_DIAGNOSTIC_EVENTS) {
+            return;
+        }
+        String text = raw == null ? "" : raw;
+        target.add(text.length() <= MAX_DIAGNOSTIC_CHARS
+                ? text : text.substring(0, MAX_DIAGNOSTIC_CHARS) + "…");
     }
 
     private long timeoutFor(Command.ActionType action) {
+        return timeoutFor(action, Map.of());
+    }
+
+    /**
+     * 运行期超时：命令显式携带 {@code timeoutMs} 时优先，否则取动作策略默认。
+     *
+     * <p>上限由 {@link ActionTypePolicy#MAX_TIMEOUT_MS} 兜底；非法值静默忽略而不是放宽成无限。
+     * MCP 侧已在入参处拒绝越界值，这里再兜一层是因为同一通道也被 StepPlan 复用。</p>
+     */
+    private long timeoutFor(Command.ActionType action, Map<String, String> params) {
+        String raw = params == null ? null : params.get("timeoutMs");
+        if (raw != null && !raw.isBlank()) {
+            try {
+                long explicit = Long.parseLong(raw.trim());
+                if (explicit > 0 && explicit <= ActionTypePolicy.MAX_TIMEOUT_MS) {
+                    return explicit;
+                }
+            } catch (NumberFormatException ignored) {
+                // 非法值不覆盖策略默认
+            }
+        }
         return timeoutResolver.timeoutMillis(action);
+    }
+
+    /** NAVIGATE 与 open_page 共用同一套 fail-closed 靶场校验，防止站内跳转逃逸到生产。 */
+    @Override
+    public void validateTarget(String url) {
+        RouteTestBedHarness.rejectNonSandboxTarget(url);
+    }
+
+    /** 排障快照：默认只截可视区；列表条数由调用方给定并在这里再次收紧到统一上限。 */
+    @Override
+    public PageDiagnostics diagnostics(int maxConsoleErrors, int maxFailedRequests,
+                                       boolean includeScreenshot, boolean fullPage) {
+        int consoleLimit = Math.max(0, Math.min(maxConsoleErrors, MAX_DIAGNOSTIC_EVENTS));
+        int requestLimit = Math.max(0, Math.min(maxFailedRequests, MAX_DIAGNOSTIC_EVENTS));
+        String url;
+        String title;
+        try {
+            url = page.url();
+        } catch (RuntimeException e) {
+            url = "<unknown>";
+        }
+        try {
+            title = page.title();
+        } catch (RuntimeException e) {
+            title = "";
+        }
+        String screenshot = null;
+        String reason = null;
+        if (!includeScreenshot) {
+            reason = "screenshot not requested";
+        } else {
+            try {
+                byte[] bytes = page.screenshot(new Page.ScreenshotOptions().setFullPage(fullPage));
+                if (bytes.length > MAX_SCREENSHOT_BYTES) {
+                    reason = "screenshot exceeds " + MAX_SCREENSHOT_BYTES + " bytes; omitted";
+                } else {
+                    screenshot = Base64.getEncoder().encodeToString(bytes);
+                }
+            } catch (RuntimeException e) {
+                reason = "screenshot unavailable: " + e.getClass().getSimpleName();
+            }
+        }
+        List<String> console = tail(consoleErrors, consoleLimit);
+        List<String> requests = tail(failedRequests, requestLimit);
+        boolean truncated = consoleErrors.size() > console.size()
+                || failedRequests.size() > requests.size()
+                || screenshot == null && includeScreenshot;
+        return new PageDiagnostics(url, title, screenshot, reason, console, requests, truncated);
+    }
+
+    private static List<String> tail(List<String> source, int limit) {
+        if (limit <= 0 || source.isEmpty()) {
+            return List.of();
+        }
+        int from = Math.max(0, source.size() - limit);
+        return List.copyOf(source.subList(from, source.size()));
     }
 
     @Override
@@ -307,6 +432,58 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
                 && "password".equalsIgnoreCase(locator.getAttribute("type"));
     }
 
+    /**
+     * 命中数探针：即时计数，不触发自动等待。
+     *
+     * <p>与 {@link #snapshot()} 共用同一把所有权锁：计数与随后的动作必须看到同一个页面状态，
+     * 否则"预检说唯一、动作说多个"这种自相矛盾的结论会让排查失去锚点。</p>
+     */
+    @Override
+    public int count(LocatorSpec spec) {
+        return ownership.runExclusive(() -> toLocator(spec).count());
+    }
+
+    /**
+     * 命中元素摘要：{@code tag#id.class "前 40 字文本"}，最多 {@code limit} 条。
+     *
+     * <p>这里用一次受限的 {@code evaluate} 取"标签 + id + 前两个 class + 截断文本"，
+     * 只回字符串，不回 DOM、不回 HTML：目的是让模型能在候选之间做选择，而不是把页面搬给它。
+     * 元素来自已解析的 locator，不暴露给调用方做任意脚本。</p>
+     */
+    @Override
+    public List<String> matches(LocatorSpec spec, int limit) {
+        if (limit <= 0) {
+            return List.of();
+        }
+        return ownership.runExclusive(() -> {
+            Locator target = toLocator(spec);
+            int hits = Math.min(target.count(), limit);
+            java.util.ArrayList<String> out = new java.util.ArrayList<>(hits);
+            for (int i = 0; i < hits; i++) {
+                out.add(describeMatch(target.nth(i)));
+            }
+            return List.copyOf(out);
+        });
+    }
+
+    /** 单个命中元素的摘要；取值失败不该让诊断本身变成异常，退化成序号即可。 */
+    private static String describeMatch(Locator locator) {
+        try {
+            Object summary = locator.evaluate("el => {"
+                    + "var tag = el.tagName ? el.tagName.toLowerCase() : '?';"
+                    + "var id = el.id ? '#' + el.id : '';"
+                    + "var cls = (typeof el.className === 'string' && el.className.trim())"
+                    + " ? el.className.trim().split(' ').filter(function (c) { return c; })"
+                    + "   .slice(0, 2).map(function (c) { return '.' + c; }).join('') : '';"
+                    + "var text = (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 40);"
+                    + "return tag + id + cls + (text ? ' \"' + text + '\"' : '');"
+                    + "}");
+            return summary == null ? "?" : String.valueOf(summary);
+        } catch (RuntimeException e) {
+            return "?";
+        }
+    }
+
     private CommandResult executeOnPage(Command command) {
         try {
             Command.ActionType action = command.action();
@@ -314,12 +491,15 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
             Map<String, String> params = command.params();
             switch (action) {
                 case NAVIGATE:
-                    page.navigate(params.get("url"),
-                            new Page.NavigateOptions().setTimeout(timeoutFor(NAVIGATE)));
+                    String url = params.get("url");
+                    // 与 open_page 同一条 fail-closed 护栏：站内跳转也不得逃逸靶场。
+                    validateTarget(url);
+                    page.navigate(url,
+                            new Page.NavigateOptions().setTimeout(timeoutFor(NAVIGATE, params)));
                     break;
                 case CLICK:
                     require(locator, action).click(
-                            new Locator.ClickOptions().setTimeout(timeoutFor(CLICK)));
+                            new Locator.ClickOptions().setTimeout(timeoutFor(CLICK, params)));
                     break;
                 case FILL:
                     Locator fillTarget = require(locator, action);
@@ -328,39 +508,43 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
                                 "password inputs require the business SecretProvider secure-fill tool");
                     }
                     fillTarget.fill(params.get("value"),
-                            new Locator.FillOptions().setTimeout(timeoutFor(FILL)));
+                            new Locator.FillOptions().setTimeout(timeoutFor(FILL, params)));
                     break;
                 case SELECT:
                     require(locator, action).selectOption(params.get("option"),
-                            new Locator.SelectOptionOptions().setTimeout(timeoutFor(SELECT)));
+                            new Locator.SelectOptionOptions().setTimeout(timeoutFor(SELECT, params)));
                     break;
                 case CHECK:
                     require(locator, action).check(
-                            new Locator.CheckOptions().setTimeout(timeoutFor(CHECK)));
+                            new Locator.CheckOptions().setTimeout(timeoutFor(CHECK, params)));
                     break;
                 case UNCHECK:
                     require(locator, action).uncheck(
-                            new Locator.UncheckOptions().setTimeout(timeoutFor(UNCHECK)));
+                            new Locator.UncheckOptions().setTimeout(timeoutFor(UNCHECK, params)));
                     break;
                 case WAIT:
                     if (locator != null) {
-                        locator.waitFor(new Locator.WaitForOptions().setTimeout(timeoutFor(WAIT)));
+                        locator.waitFor(new Locator.WaitForOptions().setTimeout(timeoutFor(WAIT, params)));
                     } else {
                         page.waitForLoadState(LoadState.LOAD,
-                                new Page.WaitForLoadStateOptions().setTimeout(timeoutFor(WAIT)));
+                                new Page.WaitForLoadStateOptions().setTimeout(timeoutFor(WAIT, params)));
                     }
                     break;
                 case ASSERT_VISIBLE:
                     require(locator, action).waitFor(
-                            new Locator.WaitForOptions().setTimeout(timeoutFor(ASSERT_VISIBLE)));
+                            new Locator.WaitForOptions().setTimeout(timeoutFor(ASSERT_VISIBLE, params)));
                     break;
                 case ASSERT_TEXT:
                     require(locator, action);
+                    locator.waitFor(new Locator.WaitForOptions().setTimeout(timeoutFor(ASSERT_TEXT, params)));
                     String actual = locator.textContent();
                     String expected = params.get("text");
                     if (expected == null || !expected.equals((actual == null ? "" : actual.trim()))) {
+                        String actualText = actual == null ? "" : actual.trim();
                         return CommandResult.fail("ASSERT_TEXT mismatch: expected=[" + expected
-                                + "] actual=[" + (actual == null ? "" : actual.trim()) + "]");
+                                + "] actual=[" + actualText + "]",
+                                Map.of("expected", expected == null ? "" : expected,
+                                        "actual", actualText));
                     }
                     break;
                 case SWITCH_TO_POPUP:
@@ -390,7 +574,10 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
         synchronized (this) {
             this.page = popup;
             this.pageId = "page-" + Integer.toHexString(System.identityHashCode(popup));
+            consoleErrors.clear();
+            failedRequests.clear();
         }
+        attachDiagnosticListeners(popup);
         // popup 由 window.open 异步加载，给一点 load 等待（失败不阻断切页）
         long loadTimeoutMs = timeoutFor(WAIT);
         try {

@@ -36,6 +36,51 @@ public interface BrowserCommandChannel {
     }
 
     /**
+     * 命中数探针：当前页面上该定位符命中多少个元素（结构定位的"先验后点"）。
+     *
+     * <p>返回 {@code -1} 表示<b>本通道不提供计数</b>——调用方必须把它与"命中 0 个"区分开：
+     * 前者只能退回动作阶段的 strict 判定；后者说明元素此刻不在页面上（可能尚未渲染），
+     * 不能当"找不到"直接失败，否则会把 SPA 的渲染延迟误判成资产写错。</p>
+     *
+     * <p>计数是<b>即时</b>的，不带自动等待：动作前的预检只用它拦"已经命中多个"这一种真歧义。</p>
+     */
+    default int count(LocatorSpec spec) {
+        return -1;
+    }
+
+    /**
+     * 命中元素的简短描述（如 {@code button#submit.btn "Submit"}），最多 {@code limit} 条。
+     *
+     * <p>只服务歧义诊断：给出"到底命中了哪几个"，让调用方能在 {@code ;nth=<i>} 与更精确的选择器之间做选择。
+     * 不返回选择器、不返回 DOM 片段，避免变成读页面源码的旁路。默认空表 = 本通道不提供。</p>
+     */
+    default List<String> matches(LocatorSpec spec, int limit) {
+        return List.of();
+    }
+
+    /**
+     * 导航目标校验钩子：执行 {@code NAVIGATE} 前由调用方触发，实现必须 fail-closed。
+     *
+     * <p>默认 no-op 只为兼容无浏览器的测试桩；真实实现（隔离靶场）必须覆写为
+     * {@code RouteTestBedHarness.rejectNonSandboxTarget}，禁止把任意 URL 交给浏览器。
+     * 校验抛出的运行时异常由调用方归一为失败结果，不构造成功。</p>
+     */
+    default void validateTarget(String url) {
+        // no-op for in-memory stubs; browser-backed channels must override
+    }
+
+    /**
+     * 排障快照：URL/标题 + 可视区截图 + 有界的 console / 网络失败摘要。
+     *
+     * <p>默认实现明确报告"不支持"，让 MCP 层能把它与"页面没有报错"区分开。
+     * 真实浏览器实现必须限制列表条数与截图体积，且默认只截可视区。</p>
+     */
+    default PageDiagnostics diagnostics(int maxConsoleErrors, int maxFailedRequests,
+                                        boolean includeScreenshot, boolean fullPage) {
+        return PageDiagnostics.unsupported("this browser channel does not provide page diagnostics");
+    }
+
+    /**
      * 验证前静默窗口（D3 稳定语义，I-03）：等待当前页面稳定（网络/导航收敛），供 Verify 阶段断言前调用。
      *
      * <p>默认 no-op（无浏览器能力或无需 settle 的通道，行为与现状一致）；Playwright 实现覆写为

@@ -7,10 +7,12 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChan
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.CommandResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.LocatorSpec;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.PageDiagnostics;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Snapshot;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.SnapshotVerificationResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepVerificationResult;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.navigation.SemanticElementException;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.ObservedElement;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
@@ -57,15 +59,38 @@ public class BrowserMcpContractTest {
         assertFalse("business secret provider is required before exposing credential tools",
                 names.contains("fill_configured_password"));
         assertTrue(names.contains("close_page"));
+        assertTrue("排障工具属于浏览器只读面，装配宿主后必须可用", names.contains("page_diagnostics"));
         assertTrue(names.contains("run_plan"));
 
+        JsonNode diagnostics = tool(frame, "page_diagnostics");
+        assertEquals("boolean", diagnostics.at("/inputSchema/properties/fullPage/type").asText());
+        assertFalse(diagnostics.at("/inputSchema/properties/fullPage/default").asBoolean());
+        assertTrue(diagnostics.at("/inputSchema/properties/includeScreenshot/default").asBoolean());
+        assertEquals(McpBoundaries.MAX_DIAGNOSTIC_EVENTS,
+                diagnostics.at("/inputSchema/properties/maxConsoleErrors/maximum").asInt());
+
         JsonNode locate = tool(frame, "locate_element");
-        assertEquals("text", locate.at("/inputSchema/required/0").asText());
+        //  text / selector 的必填取决于 by，schema 只声明可选，具体由适配器按模式判定
+        assertEquals(0, locate.at("/inputSchema/required").size());
+        assertEquals("text", locate.at("/inputSchema/properties/by/default").asText());
+        assertTrue(locate.at("/inputSchema/properties/selector").isObject());
         assertTrue(locate.at("/inputSchema/properties/roles").isObject());
 
         JsonNode perform = tool(frame, "perform_action");
-        assertEquals(2, perform.at("/inputSchema/required").size());
+        assertEquals(1, perform.at("/inputSchema/required").size());
         assertTrue(perform.at("/inputSchema/properties/value").isObject());
+        JsonNode actionEnum = perform.at("/inputSchema/properties/action/enum");
+        assertEquals("schema 枚举必须与执行层 ActionType 逐项一致",
+                Command.ActionType.values().length, actionEnum.size());
+        for (Command.ActionType type : Command.ActionType.values()) {
+            assertTrue("缺少动作: " + type, actionEnum.toString().contains("\"" + type.name() + "\""));
+        }
+        assertTrue(perform.at("/inputSchema/properties/url").isObject());
+        assertTrue(perform.at("/inputSchema/properties/timeout").isObject());
+        assertTrue(perform.at("/inputSchema/properties/settleMs").isObject());
+        assertTrue(perform.at("/inputSchema/properties/includeSnapshot").isObject());
+        assertTrue(perform.at("/inputSchema/properties/maxElements").isObject());
+        assertTrue(perform.at("/inputSchema/properties/includeSnapshot/default").asBoolean());
 
         JsonNode snapshot = tool(frame, "snapshot");
         assertEquals("integer", snapshot.at("/inputSchema/properties/maxElements/type").asText());
@@ -78,6 +103,59 @@ public class BrowserMcpContractTest {
         assertEquals("role-name",
                 snapshot.at("/inputSchema/properties/refFormat/default").asText());
         assertTrue(snapshot.at("/inputSchema/properties/includeOcclusion/default").asBoolean());
+    }
+
+    @Test
+    public void pageDiagnosticsReturnsImageBlockAndRedactedSummaries() throws Exception {
+        String base64 = "iVBORw0KGgo=";
+        DiagnosticsHost host = new DiagnosticsHost(new PageDiagnostics(
+                "file:///fixture.html?token=s3cr3t", "Fixture", base64, null,
+                List.of("error: token=abc123", "error: reload failed"),
+                List.of("GET https://fixture.test/api?api_key=xyz -> 500"), false));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode frame = call(2, "tools/call", arguments("page_diagnostics",
+                MAPPER.createObjectNode().put("fullPage", false)
+                        .put("maxConsoleErrors", 2).put("maxFailedRequests", 2)), adapter);
+        assertFalse("排障失败不应悄悄变成成功", frame.at("/result/isError").asBoolean());
+        assertEquals("文本摘要 + 独立图片块: " + frame, 2, frame.at("/result/content").size());
+        JsonNode image = frame.at("/result/content/1");
+        assertEquals("image", image.path("type").asText());
+        assertEquals("image/png", image.path("mimeType").asText());
+        assertEquals(base64, image.path("data").asText());
+
+        JsonNode result = payload(frame);
+        assertTrue(result.path("screenshotIncluded").asBoolean());
+        assertFalse(result.path("fullPage").asBoolean());
+        String summary = result.path("consoleErrors").toString()
+                + result.path("failedRequests").toString();
+        assertFalse("console 里的 token 值不得进入结果", summary.contains("abc123"));
+        assertFalse("请求 URL 里的 api_key 值不得进入结果", summary.contains("xyz"));
+        assertTrue(summary.contains("<redacted>"));
+        assertEquals(2, host.lastConsoleLimit);
+        assertEquals(2, host.lastRequestLimit);
+        assertFalse(host.lastFullPage);
+    }
+
+    @Test
+    public void locatorFailureIsToolErrorNotInvalidParams() throws Exception {
+        ActionRecordingHost host = new ActionRecordingHost(snapshotOf("A"));
+        host.nextFailure(SemanticElementException.notFound("Submit", List.of()));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode frame = call(2, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "CLICK")
+                        .put("target", "role=button;name=Submit")), adapter);
+        assertFalse("定位失败不是参数非法，不能回 -32602", frame.has("error"));
+        assertTrue(frame.at("/result/isError").asBoolean());
+        JsonNode result = payload(frame);
+        assertFalse(result.path("found").asBoolean());
+        assertTrue(result.path("reason").asText().contains("No visible element matches"));
+        assertTrue(result.path("candidates").isArray());
     }
 
     @Test
@@ -157,6 +235,307 @@ public class BrowserMcpContractTest {
                 new BrowserToolAdapter(new NoopHost()));
         assertEquals(McpProtocol.INVALID_PARAMS, frame.at("/error/code").asInt());
         assertTrue(frame.at("/error/message").asText().contains("unsupported action"));
+    }
+
+    /** 执行层 10 个原语全部可从 MCP 到达；缺失的四个不再是“unsupported action”。 */
+    @Test
+    public void remainingActionTypesAreReachableThroughPerformAction() throws Exception {
+        ActionRecordingHost host = new ActionRecordingHost(snapshotOf("A"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode navigate = payload(call(2, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "NAVIGATE")
+                        .put("url", "file:///fixture.html")), adapter));
+        assertTrue(navigate.path("success").asBoolean());
+        assertEquals("file:///fixture.html", host.lastValidatedUrl());
+        assertEquals(Command.ActionType.NAVIGATE, host.lastCommand().action());
+        assertEquals("file:///fixture.html", host.lastCommand().params().get("url"));
+
+        JsonNode wait = payload(call(3, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "WAIT")), adapter));
+        assertTrue(wait.path("success").asBoolean());
+        assertEquals(Command.ActionType.WAIT, host.lastCommand().action());
+        assertNull("WAIT 不带 target 时等待页面 load", host.lastCommand().target());
+
+        JsonNode waitOnElement = payload(call(4, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "WAIT")
+                        .put("target", "role=button;name=A")), adapter));
+        assertTrue(waitOnElement.path("success").asBoolean());
+        assertEquals("role=button;name=A", host.lastCommand().targetRef());
+
+        JsonNode popup = payload(call(5, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "SWITCH_TO_POPUP")), adapter));
+        assertTrue(popup.path("success").asBoolean());
+        assertEquals(Command.ActionType.SWITCH_TO_POPUP, host.lastCommand().action());
+        assertNull(host.lastCommand().target());
+
+        JsonNode asserted = payload(call(6, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "ASSERT_TEXT")
+                        .put("target", "role=button;name=A").put("value", "A")), adapter));
+        assertTrue(asserted.path("success").asBoolean());
+        assertEquals(Command.ActionType.ASSERT_TEXT, host.lastCommand().action());
+        assertEquals("A", host.lastCommand().params().get("text"));
+    }
+
+    /**
+     * 结构定位：{@code css=} 原样透传到命令通道，{@code xpath=} 与裸 {@code //} 归一到同一策略，
+     * {@code name=} 给出可执行错误而不是被当成"参数写错"的 INVALID_PARAMS。
+     */
+    @Test
+    public void structuralTargetsReachChannelAsLocators() throws Exception {
+        ActionRecordingHost host = new ActionRecordingHost(snapshotOf("A"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        payload(call(2, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "CLICK").put("target", "css=#login .btn")), adapter));
+        assertEquals("css=#login .btn", host.lastCommand().targetRef());
+
+        payload(call(3, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "CLICK")
+                        .put("target", "xpath=//div[@id='x']//button")), adapter));
+        assertEquals("xpath=//div[@id='x']//button", host.lastCommand().targetRef());
+
+        payload(call(4, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "CLICK").put("target", "//div[@id='x']")), adapter));
+        //  裸 `//` 与 `xpath=` 归一成同一 canonical：下游只认一种形态，避免"同一元素两个 ref"
+        assertEquals("xpath=//div[@id='x']", host.lastCommand().targetRef());
+
+        JsonNode rejected = call(5, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "CLICK").put("target", "name=Submit")), adapter);
+        assertTrue(rejected.at("/error/message").asText().contains("role=<role>;name="));
+    }
+
+    /**
+     * 先验后点：命中多个且定位符没声明 nth 时，动作不得进入命令通道。
+     *
+     * <p>断言四件事：结果是<b>工具错误</b>而不是 INVALID_PARAMS（模型参数没写错，是目标不唯一）、
+     * 回执带 hits 与候选、reason 给出 nth 的可执行建议、命令从未执行。最后一条最关键——
+     * 预检若只报错仍把动作发下去，就等于什么也没拦。</p>
+     */
+    @Test
+    public void ambiguousTargetIsRejectedBeforeTheActionRuns() throws Exception {
+        ActionRecordingHost host = new ActionRecordingHost(snapshotOf("A"));
+        host.nextHits(3, "div.row \"A\"", "div.row \"B\"", "div.row \"C\"");
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode frame = call(2, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "CLICK").put("target", "css=.row")), adapter);
+        assertTrue(frame.at("/result/isError").asBoolean());
+        assertFalse("目标不唯一是执行期事实，不是参数格式错误", frame.has("error"));
+        JsonNode result = payload(frame);
+        assertFalse(result.path("success").asBoolean());
+        assertEquals(3, result.path("hits").asInt());
+        assertEquals(3, result.path("candidates").size());
+        assertEquals("div.row \"B\"", result.at("/candidates/1").asText());
+        assertTrue("必须给出 nth 的可执行建议", result.path("reason").asText().contains("nth"));
+        assertNull("歧义时不得执行动作", host.lastCommand());
+    }
+
+    /** 加了 nth 就必须放行：否则预检会退化成"凡是多命中就谁也点不动"。 */
+    @Test
+    public void explicitNthSkipsTheAmbiguityPrecheck() throws Exception {
+        ActionRecordingHost host = new ActionRecordingHost(snapshotOf("A"));
+        host.nextHits(3, "div.row \"A\"", "div.row \"B\"", "div.row \"C\"");
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode result = payload(call(2, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "CLICK").put("target", "css=.row;nth=1")), adapter));
+        assertTrue(result.path("success").asBoolean());
+        assertEquals("css=.row;nth=1", host.lastCommand().targetRef());
+    }
+
+    /**
+     * 0 命中不得拦截。
+     *
+     * <p>计数是即时快照、不带自动等待：SPA 刚点完还在渲染时命中数就是 0，若在此判失败，
+     * 会把正常的异步渲染窗口全部变成假失败。这条用例把"放行"钉成契约，避免以后被"顺手加严"。</p>
+     */
+    @Test
+    public void zeroHitsDoNotBlockBecauseTheActionOwnsTheAutoWait() throws Exception {
+        ActionRecordingHost host = new ActionRecordingHost(snapshotOf("A"));
+        host.nextHits(0);
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode result = payload(call(2, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "CLICK").put("target", "css=.late")), adapter));
+        assertTrue(result.path("success").asBoolean());
+        assertEquals("css=.late", host.lastCommand().targetRef());
+    }
+
+    /**
+     * 结构探测：{@code by=css} 直接回答"命中几个、分别是谁"。
+     *
+     * <p>与 {@code perform_action} 的预检同源（同一个 count/matches），所以探测结论与动作结论不会分叉。</p>
+     */
+    @Test
+    public void locateElementProbesStructuralSelectorAndReportsHits() throws Exception {
+        ActionRecordingHost host = new ActionRecordingHost(snapshotOf("A"));
+        host.nextHits(2, "div.row#r1 \"A\"", "div.row#r2 \"B\"");
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode result = payload(call(2, "tools/call", arguments("locate_element",
+                MAPPER.createObjectNode().put("by", "css").put("selector", ".row")), adapter));
+        assertTrue(result.path("found").asBoolean());
+        assertEquals(2, result.path("hits").asInt());
+        assertEquals("css=.row", result.path("locator").asText());
+        assertEquals(2, result.path("candidates").size());
+        assertTrue("多命中必须提示 nth", result.path("reason").asText().contains("nth"));
+    }
+
+    /** XPath 探测走同一出口，canonical 归一为 {@code xpath=...}，下游只认一种形态。 */
+    @Test
+    public void locateElementProbesXpathWithCanonicalLocator() throws Exception {
+        ActionRecordingHost host = new ActionRecordingHost(snapshotOf("A"));
+        host.nextHits(1, "button#ok \"OK\"");
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode result = payload(call(2, "tools/call", arguments("locate_element",
+                MAPPER.createObjectNode().put("by", "xpath").put("selector", "//button[@id='ok']")), adapter));
+        assertEquals("xpath=//button[@id='ok']", result.path("locator").asText());
+        assertEquals(1, result.path("hits").asInt());
+        assertFalse("唯一命中不该报歧义", result.has("reason"));
+    }
+
+    /** by 写错必须是参数错误：不能悄悄按 text 处理，否则 selector 会被当成业务文案去搜。 */
+    @Test
+    public void unknownLocateModeIsRejectedAsInvalidParams() throws Exception {
+        ActionRecordingHost host = new ActionRecordingHost(snapshotOf("A"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode frame = call(2, "tools/call", arguments("locate_element",
+                MAPPER.createObjectNode().put("by", "id").put("selector", "x")), adapter);
+        assertTrue(frame.at("/error/message").asText().contains("by must be one of"));
+    }
+
+    /** NAVIGATE 与 open_page 同一护栏：非靶场 URL 必须在不进入命令通道前被拒。 */
+    @Test
+    public void navigateRejectsNonSandboxTargetBeforeCommand() throws Exception {
+        ActionRecordingHost host = new ActionRecordingHost(snapshotOf("A"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode frame = call(2, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "NAVIGATE")
+                        .put("url", "https://evil.example.test/app")), adapter);
+        assertTrue(frame.at("/result/isError").asBoolean());
+        JsonNode result = payload(frame);
+        assertFalse(result.path("success").asBoolean());
+        assertTrue(result.path("reason").asText().contains("非靶场"));
+        assertNull("非靶场 URL 不得进入命令通道", host.lastCommand());
+    }
+
+    /** ASSERT_TEXT 失败必须把实际文本结构化回传，模型才知道该改期望还是改页面。 */
+    @Test
+    public void assertTextFailureReturnsExpectedAndActual() throws Exception {
+        ActionRecordingHost host = new ActionRecordingHost(snapshotOf("A"));
+        host.nextResult(CommandResult.fail("ASSERT_TEXT mismatch: expected=[B] actual=[A]",
+                Map.of("expected", "B", "actual", "A")));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode frame = call(2, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "ASSERT_TEXT")
+                        .put("target", "role=button;name=A").put("value", "B")), adapter);
+        assertTrue(frame.at("/result/isError").asBoolean());
+        JsonNode result = payload(frame);
+        assertEquals("B", result.path("expected").asText());
+        assertEquals("A", result.path("actual").asText());
+        assertTrue(result.path("message").asText().contains("actual=[A]"));
+    }
+
+    @Test
+    public void assertTextResolvesNlsKeyToCurrentLanguage() throws Exception {
+        java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("page-nls-assert");
+        dir.toFile().deleteOnExit();
+        java.nio.file.Path bundle = dir.resolve("NLS_assert.json");
+        java.nio.file.Files.writeString(bundle,
+                "{\"en-US\": {\"confirm_key\": \"Submit\"}}", java.nio.charset.StandardCharsets.UTF_8);
+        bundle.toFile().deleteOnExit();
+        System.setProperty(PageNls.DIR_PROPERTY, dir.toString());
+        PageNls.configure(null, "en-US");
+        try {
+            ActionRecordingHost host = new ActionRecordingHost(snapshotOf("Submit"));
+            BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+            payload(call(1, "tools/call", arguments("open_page",
+                    MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+            payload(call(2, "tools/call", arguments("perform_action",
+                    MAPPER.createObjectNode().put("action", "ASSERT_TEXT")
+                            .put("target", "role=button;name=Submit").put("value", "confirm_key")), adapter));
+            assertEquals("Submit", host.lastCommand().params().get("text"));
+        } finally {
+            PageNls.reset();
+            System.clearProperty(PageNls.DIR_PROPERTY);
+        }
+    }
+
+    /** 动作响应一轮给出稳定后的快照与前后态差异，无需模型再发一次全量 snapshot。 */
+    @Test
+    public void actionResultCarriesSettledSnapshotAndDelta() throws Exception {
+        Snapshot after = new Snapshot("file:///fixture.html", List.of(
+                new Snapshot.ElementState("role=button;name=B", "button", "B", true, true, "B2"),
+                new Snapshot.ElementState("role=button;name=C", "button", "C", true, true, "C")));
+        ActionRecordingHost host = new ActionRecordingHost(snapshotOf("A", "B"));
+        host.nextSnapshot(after);
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode result = payload(call(2, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "CLICK")
+                        .put("target", "role=button;name=A")), adapter));
+        assertEquals("CLICK 默认给 500ms 稳定窗口", 500L, host.lastSettledMs());
+        assertTrue(result.has("snapshot"));
+        assertEquals(after.snapshotDigest(), result.at("/snapshot/digest").asText());
+        JsonNode delta = result.path("delta");
+        assertEquals(1, delta.path("appearedCount").asInt());
+        assertEquals("role=button;name=C", delta.at("/appeared/0").asText());
+        assertEquals(1, delta.path("disappearedCount").asInt());
+        assertEquals("role=button;name=A", delta.at("/disappeared/0").asText());
+        assertEquals(1, delta.path("changedCount").asInt());
+        assertEquals("role=button;name=B", delta.at("/changed/0/ref").asText());
+        assertTrue(delta.at("/changed/0/fields").toString().contains("text"));
+
+        payload(call(3, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "CLICK")
+                        .put("target", "role=button;name=B").put("settleMs", 0)
+                        .put("includeSnapshot", false)), adapter));
+        assertEquals(0L, host.lastSettledMs());
+    }
+
+    /** 后态快照拿不到时动作仍成功：附加诊断不能反过来把成功改成失败。 */
+    @Test
+    public void actionResultSurvivesMissingAfterSnapshot() throws Exception {
+        ActionRecordingHost host = new ActionRecordingHost(snapshotOf("A"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+        host.clearSnapshot();
+
+        JsonNode result = payload(call(2, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "CLICK")
+                        .put("target", "role=button;name=A")), adapter));
+
+        assertTrue(result.path("success").asBoolean());
+        assertFalse(result.has("snapshot"));
+        assertTrue(result.has("settleMs"));
     }
 
     @Test
@@ -925,6 +1304,188 @@ public class BrowserMcpContractTest {
                 .put("offset", 1).put("maxElements", 1).put("snapshotId", snapshotId)), adapter);
         assertEquals(McpProtocol.INVALID_PARAMS, switched.at("/error/code").asInt());
         assertTrue(switched.at("/error/message").asText().contains("refFormat cannot change"));
+    }
+
+    /** 记录动作命令、导航校验、稳定窗口，并可替换后态快照；用于动作面闭环契约。 */
+    private static final class ActionRecordingHost implements BrowserToolHost {
+        private volatile Snapshot snapshot;
+        private volatile Snapshot nextSnapshot;
+        private volatile CommandResult nextResult;
+        private volatile RuntimeException nextFailure;
+        private volatile Command lastCommand;
+        private volatile String lastValidatedUrl;
+        private volatile long lastSettledMs = -1;
+        /** 命中数探针返回值；-1 = 不支持（默认），与真实通道的缺口语义保持一致。 */
+        private volatile int nextHits = -1;
+        private volatile List<String> nextCandidates = List.of();
+
+        ActionRecordingHost(Snapshot snapshot) {
+            this.snapshot = snapshot;
+        }
+
+        void nextSnapshot(Snapshot next) {
+            this.nextSnapshot = next;
+        }
+
+        void clearSnapshot() {
+            this.snapshot = null;
+        }
+
+        void nextResult(CommandResult result) {
+            this.nextResult = result;
+        }
+
+        void nextFailure(RuntimeException failure) {
+            this.nextFailure = failure;
+        }
+
+        /** 让通道交付一个确定的命中数（含候选摘要），用于验证"先验后点"与结构探测。 */
+        void nextHits(int hits, String... candidates) {
+            this.nextHits = hits;
+            this.nextCandidates = List.of(candidates);
+        }
+
+        Command lastCommand() {
+            return lastCommand;
+        }
+
+        String lastValidatedUrl() {
+            return lastValidatedUrl;
+        }
+
+        long lastSettledMs() {
+            return lastSettledMs;
+        }
+
+        @Override
+        public BrowserCommandChannel open(String url) {
+            return new BrowserCommandChannel() {
+                @Override
+                public Snapshot snapshot() {
+                    return snapshot;
+                }
+
+                @Override
+                public List<String> ariaTextLines() {
+                    return List.of();
+                }
+
+                @Override
+                public void validateTarget(String target) {
+                    lastValidatedUrl = target;
+                    if (!"file:///fixture.html".equals(target)) {
+                        throw new IllegalStateException("RouteTestBed 拒绝非靶场目标 [" + target + "]");
+                    }
+                }
+
+                @Override
+                public void settle(long windowMs) {
+                    lastSettledMs = windowMs;
+                }
+
+                @Override
+                public int count(com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.LocatorSpec spec) {
+                    return nextHits;
+                }
+
+                @Override
+                public List<String> matches(
+                        com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.LocatorSpec spec, int limit) {
+                    return nextCandidates.size() <= limit ? nextCandidates : nextCandidates.subList(0, limit);
+                }
+
+                @Override
+                public CommandResult execute(Command command) {
+                    lastCommand = command;
+                    RuntimeException failure = nextFailure;
+                    if (failure != null) {
+                        throw failure;
+                    }
+                    CommandResult scripted = nextResult;
+                    if (scripted != null) {
+                        return scripted;
+                    }
+                    Snapshot pending = nextSnapshot;
+                    if (pending != null) {
+                        snapshot = pending;
+                        nextSnapshot = null;
+                    }
+                    return CommandResult.ok(snapshot);
+                }
+            };
+        }
+
+        @Override
+        public void close(BrowserCommandChannel channel) {
+        }
+
+        @Override
+        public PageObservationProvider observationProvider() {
+            return url -> new PageObservation(url, url, List.of(), "stub");
+        }
+
+        @Override
+        public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
+            throw new UnsupportedOperationException("no browser in contract test");
+        }
+
+        @Override
+        public void closeAll() {
+        }
+    }
+
+    /** 固定诊断返回值的宿主：验证图块、脱敏与调用参数是否被正确透传。 */
+    private static final class DiagnosticsHost implements BrowserToolHost {
+        private final PageDiagnostics diagnostics;
+        private int lastConsoleLimit = -1;
+        private int lastRequestLimit = -1;
+        private boolean lastFullPage = true;
+
+        DiagnosticsHost(PageDiagnostics diagnostics) {
+            this.diagnostics = diagnostics;
+        }
+
+        @Override
+        public BrowserCommandChannel open(String url) {
+            return new BrowserCommandChannel() {
+                @Override
+                public Snapshot snapshot() {
+                    return snapshotOf("A");
+                }
+
+                @Override
+                public CommandResult execute(Command command) {
+                    throw new UnsupportedOperationException("no browser in contract test");
+                }
+
+                @Override
+                public PageDiagnostics diagnostics(int maxConsoleErrors, int maxFailedRequests,
+                                                   boolean includeScreenshot, boolean fullPage) {
+                    lastConsoleLimit = maxConsoleErrors;
+                    lastRequestLimit = maxFailedRequests;
+                    lastFullPage = fullPage;
+                    return diagnostics;
+                }
+            };
+        }
+
+        @Override
+        public void close(BrowserCommandChannel channel) {
+        }
+
+        @Override
+        public PageObservationProvider observationProvider() {
+            return url -> new PageObservation(url, url, List.of(), "stub");
+        }
+
+        @Override
+        public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
+            throw new UnsupportedOperationException("no browser in contract test");
+        }
+
+        @Override
+        public void closeAll() {
+        }
     }
 
     /** 记录最后一次执行的命令：用来证明 ref 解析落到的是<b>哪个</b>元素，而不是"成功执行了"。 */
