@@ -14,7 +14,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpCallResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpListing;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpTool;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.nls.NlsCatalog;
-import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.CloseGuard;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightSessionCloser;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.webmcp.WebMcpAccess;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
@@ -681,10 +681,9 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
         return LocatorResolver.resolve(page, spec, nls);
     }
 
-    /** 关闭底层页面/上下文/浏览器（幂等）。 */
+    /** 关闭底层上下文/浏览器（幂等）；不触发业务 closeContext 的 trace/video/outcome 收尾。 */
     public void close() {
-        CloseGuard.closeQuietly("broker-context", context);
-        CloseGuard.closeQuietly("broker-browser", browser);
+        PlaywrightSessionCloser.close(context, browser);
     }
 
     private static Locator require(Locator locator, Command.ActionType action) {
