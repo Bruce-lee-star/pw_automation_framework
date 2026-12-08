@@ -122,29 +122,29 @@ public final class StepPlanActionSinks {
             if (providerResolved) {
                 return provider;
             }
+            boolean discoveryFailed = false;
             try {
                 ServiceLoader<StepPlanActionSinkProvider> loader = ServiceLoader.load(
                         StepPlanActionSinkProvider.class, StepPlanActionSinks.class.getClassLoader());
                 Iterator<StepPlanActionSinkProvider> iterator = loader.iterator();
-                while (true) {
+                //  逐个探测：一个 provider 加载失败只跳过它，不能把后面还能用的实现一起屏蔽。
+                while (iterator.hasNext()) {
                     try {
-                        if (!iterator.hasNext()) {
-                            break;
-                        }
                         StepPlanActionSinkProvider candidate = iterator.next();
                         if (candidate != null) {
                             provider = candidate;
+                            break;
                         }
-                        break;
                     } catch (Throwable t) {
                         LOGGER.debug("[StepPlanActionSinks] 跳过不可加载的 SPI provider: {}", t.toString());
-                        break;
                     }
                 }
             } catch (Throwable t) {
+                discoveryFailed = true;
                 LOGGER.debug("[StepPlanActionSinks] SPI 发现不可用: {}", t.toString());
             }
-            providerResolved = true;
+            //  发现过程本身出错时不要缓存“没有 provider”，否则后续永远不再重试。
+            providerResolved = !discoveryFailed;
             return provider;
         }
     }

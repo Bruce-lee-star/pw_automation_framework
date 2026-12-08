@@ -263,11 +263,8 @@ public class McpStdioServerTest {
         assertTrue("取消必须在 deadline 前生效: " + elapsedMs + "ms", elapsedMs < 3_000L);
         //  取消不再由读线程关页面：页面由“真正在跑这条调用的 worker”在它返回时关闭，
         //  所以这里等的是收口完成，而不是“取消回执发出时页面已经关好”。
-        long closeDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
-        while (!host.closed && System.nanoTime() < closeDeadline) {
-            Thread.sleep(20L);
-        }
-        assertTrue("取消后会话必须由拥有者线程收口", host.closed);
+        //  事件驱动等待（而不是 20ms 轮询）：等待窗取 stub 自身 5s 阻塞的两倍，失败才说明真的没收口。
+        assertTrue("取消后会话必须由拥有者线程收口", host.awaitClosed(10, TimeUnit.SECONDS));
         JsonNode listed = frames.stream()
                 .filter(frame -> frame.path("id").asInt() == 2).findFirst().orElseThrow();
         assertTrue("取消后浏览器工具仍可用",
@@ -486,7 +483,10 @@ public class McpStdioServerTest {
                 new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
                 new SkeletonToolAdapter(), new BrowserToolAdapter(new StaticBrowserHost()),
                 GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
-                GovernanceTestSupport.context(), 500L);
+                GovernanceTestSupport.context(),
+                //  本用例断言的是“空闲复位不置毒、工具照常可用”，与调用耗时无关：
+                //  500ms 只会在 CI 抖动时把正常调用判成超时，3500ms 仍远小于默认工具预算。
+                3_500L);
 
         List<JsonNode> frames = new ArrayList<>();
         for (String line : out.toString(StandardCharsets.UTF_8).split("\n")) {
@@ -773,7 +773,14 @@ public class McpStdioServerTest {
     /** run_plan 故意卡住，用来验证标准取消能在 deadline 前接管读循环。 */
     private static final class BlockingCancelHost implements BrowserToolHost {
         private final CountDownLatch release = new CountDownLatch(1);
+        /** 收口事件：close/closeAll 任一发生即放行，供用例做事件驱动等待而不是轮询标志。 */
+        private final CountDownLatch closedLatch = new CountDownLatch(1);
         private volatile boolean closed;
+
+        /** @return true 表示在预算内观察到收口；超时返回 false 由用例断言失败。 */
+        boolean awaitClosed(long timeout, TimeUnit unit) throws InterruptedException {
+            return closedLatch.await(timeout, unit);
+        }
 
         @Override
         public BrowserCommandChannel open(String url) {
@@ -794,6 +801,7 @@ public class McpStdioServerTest {
         public void close(BrowserCommandChannel channel) {
             closed = true;
             release.countDown();
+            closedLatch.countDown();
         }
 
         @Override
@@ -815,6 +823,7 @@ public class McpStdioServerTest {
         public void closeAll() {
             closed = true;
             release.countDown();
+            closedLatch.countDown();
         }
     }
 

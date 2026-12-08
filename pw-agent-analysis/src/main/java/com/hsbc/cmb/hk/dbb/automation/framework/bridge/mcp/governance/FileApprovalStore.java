@@ -28,7 +28,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * 跨进程审批存储：桥写 pending，人类签核写 grant，桥只验签并消费 grant。
@@ -55,7 +56,13 @@ public final class FileApprovalStore implements ApprovalStore {
     private static final String SIGNATURE_KEY = "signature";
     private static final ObjectMapper MAPPER = new ObjectMapper();
     /** JVM 内按审批文件串行：FileLock 是进程级的，同 JVM 双实例再取锁会抛 OverlappingFileLockException。 */
-    private static final Map<Path, ReentrantLock> JVM_LOCKS = new ConcurrentHashMap<>();
+    private static final Map<Path, ReentrantReadWriteLock> JVM_LOCKS = new ConcurrentHashMap<>();
+
+    /** 锁等待上限的运维开关：`-Dpw.mcp.approval.lockWaitMillis=...`，用于慢盘/CI 上放宽（有上下界）。 */
+    static final String LOCK_WAIT_PROPERTY = "pw.mcp.approval.lockWaitMillis";
+    static final long DEFAULT_LOCK_WAIT_MILLIS = 2_000L;
+    static final long MIN_LOCK_WAIT_MILLIS = 100L;
+    static final long MAX_LOCK_WAIT_MILLIS = 30_000L;
 
     private final Path file;
     private final String signingSecret;
@@ -493,28 +500,51 @@ public final class FileApprovalStore implements ApprovalStore {
     }
 
     /**
-     * 进程内 + 跨进程双重串行。
+     * 进程内 + 跨进程的写串行；读只做进程内共享、不参与跨进程互斥。
      *
-     * <p>{@link FileLock} 是<b>进程级</b>的：同一 JVM 里两个实例（例如两个测试、或 IDE 里两个
-     * 同名存储对象）对同一文件再取锁会抛 {@code OverlappingFileLockException}（RuntimeException，
-     * 不会被 IOException 兜住）。因此先按文件路径取 JVM 内锁，再取文件锁。</p>
+     * <p><b>为什么写要两把锁</b>：{@link FileLock} 是<b>JVM 级</b>的——同一个 JVM 里两次
+     * {@code tryLock} 命中同一区域会直接抛 {@code OverlappingFileLockException}（RuntimeException，
+     * 不会被 IOException 兜住），即便两次都声明 shared。因此同 JVM 内必须先按文件路径互斥，
+     * 保证“同一时刻本进程只有一个线程持有该文件的 OS 锁”。</p>
+     *
+     * <p><b>为什么读不需要 OS 锁</b>：{@link #writeDocument} 是“临时文件 + {@code ATOMIC_MOVE}”
+     * 原子替换，读者永远看到某个完整版本（旧或新），不存在读到半截 JSON 的窗口；而写者之间
+     * 的互斥已经由 OS 锁保证。给读也加 OS 锁只会把并发读变成串行，且在同一 JVM 内必然撞上
+     * {@code OverlappingFileLockException}——既没换来一致性，又把并发打回原点。</p>
+     *
+     * <p>进程内仍用 {@link ReentrantReadWriteLock}：写者与读者之间需要有内存可见性/顺序保证，
+     * 读读之间则不该互相等待。</p>
      */
-    /** 跨进程文件锁的等待上限（秒）：超出即 fail-closed，返回可解释的失败而不是无限挂起。 */
-    static final long APPROVAL_LOCK_WAIT_SECONDS = 10L;
-
-    private <T> T withExclusiveAccess(LockedAction<T> action) throws IOException {
-        ReentrantLock jvmLock = JVM_LOCKS.computeIfAbsent(file, key -> new ReentrantLock());
-        jvmLock.lock();
+    private <T> T withAccess(LockedAction<T> action, boolean shared) throws IOException {
+        ReentrantReadWriteLock jvmLock = JVM_LOCKS.computeIfAbsent(file,
+                key -> new ReentrantReadWriteLock());
+        Lock guard = shared ? jvmLock.readLock() : jvmLock.writeLock();
+        long budgetMillis = lockWaitMillis();
+        boolean held;
         try {
+            held = guard.tryLock(budgetMillis, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("interrupted while waiting for the approval store lock: " + file);
+        }
+        if (!held) {
+            throw new IOException("approval store is busy in this process (waited "
+                    + budgetMillis + "ms): " + file);
+        }
+        try {
+            if (shared) {
+                //  只读快照：原子替换保证完整性，不需要跨进程锁。
+                return action.run();
+            }
             Path lockFile = lockFile();
             try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE,
-                    StandardOpenOption.WRITE)) {
+                    StandardOpenOption.READ, StandardOpenOption.WRITE)) {
                 //  不用无参 lock()：另一个进程（pw approve）卡住时它会无限阻塞，
                 //  worker 被拖死 => inFlight 永不释放 => 之后每次工具调用都被拒绝。
-                FileLock lock = tryLockWithDeadline(channel);
+                FileLock lock = tryLockWithDeadline(channel, budgetMillis);
                 if (lock == null) {
                     throw new IOException("approval store is locked by another process (waited "
-                            + APPROVAL_LOCK_WAIT_SECONDS + "s): " + file);
+                            + budgetMillis + "ms): " + file);
                 }
                 try {
                     return action.run();
@@ -523,7 +553,25 @@ public final class FileApprovalStore implements ApprovalStore {
                 }
             }
         } finally {
-            jvmLock.unlock();
+            guard.unlock();
+        }
+    }
+
+    /**
+     * 锁等待上限：审批文件是“几十条记录的小 JSON”，无争用时是微秒级操作；
+     * 等上几秒只说明对端进程卡住或自身被调度饿死，再等下去只会把 worker 拖过工具 deadline。
+     * 因此默认 2s 且可运维调参，默认值不做“越长越安全”的假设。
+     */
+    static long lockWaitMillis() {
+        String raw = System.getProperty(LOCK_WAIT_PROPERTY);
+        if (raw == null || raw.isBlank()) {
+            return DEFAULT_LOCK_WAIT_MILLIS;
+        }
+        try {
+            long parsed = Long.parseLong(raw.trim());
+            return Math.max(MIN_LOCK_WAIT_MILLIS, Math.min(MAX_LOCK_WAIT_MILLIS, parsed));
+        } catch (NumberFormatException e) {
+            return DEFAULT_LOCK_WAIT_MILLIS;
         }
     }
 
@@ -533,35 +581,42 @@ public final class FileApprovalStore implements ApprovalStore {
      * <p>{@code FileChannel} 没有带超时的 {@code tryLock}，只能短睡轮询；返回 {@code null}
      * 由调用方转成可解释的失败（fail-closed），而不是把 worker 线程挂死在锁上。</p>
      */
-    private static FileLock tryLockWithDeadline(FileChannel channel) throws IOException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(APPROVAL_LOCK_WAIT_SECONDS);
+    private static FileLock tryLockWithDeadline(FileChannel channel, long budgetMillis)
+            throws IOException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMillis);
+        long pauseMillis = 5L;
         while (true) {
             FileLock lock = channel.tryLock();
             if (lock != null) {
                 return lock;
             }
-            if (System.nanoTime() >= deadline) {
+            long remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (remainingMillis <= 0L) {
                 return null;
             }
+            //  指数退避：低争用时少醒，高争用时也不会一路 50Hz 空转到底。
             try {
-                Thread.sleep(20L);
+                Thread.sleep(Math.min(pauseMillis, remainingMillis));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return null;
             }
+            pauseMillis = Math.min(200L, pauseMillis * 2L);
         }
     }
 
-    private <T> T read(DocumentReader<T> reader) throws IOException {        return withExclusiveAccess(() -> reader.apply(readDocument()));
+    private <T> T read(DocumentReader<T> reader) throws IOException {
+        //  读走共享锁：只有“读到一致快照”的需求，没有排他的需求（写入是原子替换）。
+        return withAccess(() -> reader.apply(readDocument()), true);
     }
 
     private <T> T mutate(Mutation<T> mutation) throws IOException {
-        return withExclusiveAccess(() -> {
+        return withAccess(() -> {
             Document document = readDocument();
             T result = mutation.apply(document);
             writeDocument(document);
             return result;
-        });
+        }, false);
     }
 
     private Path lockFile() {

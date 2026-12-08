@@ -52,8 +52,17 @@ public final class RouteTestBedHarness implements IsolationHarness {
     private final BrowserType.LaunchOptions launchOptions;
     /** 最近一次 acquire 创建的页面（供观察提供方复用，保证「执行」与「观察」同源同页面）。 */
     private volatile Page lastPage;
-    /** 会话创建 / 关闭的串行点：acquire、release、closeAll 与取消收口都可能来自不同线程。 */
+    /**
+     * 会话<b>状态</b>锁：只保护 {@link #open}、{@link #lastPage}、{@link #playwright} 这几个字段的
+     * 登记/摘除，绝不覆盖任何 Playwright 调用（create/launch/close 都是秒级阻塞）。
+     */
     private final Object sessionLock = new Object();
+    /** 启动串行点：创建 Playwright、启动 Browser、开 Context/Page、导航都在这把锁内，避免并发双重启动。 */
+    private final Object launchLock = new Object();
+    /** 正在启动的会话数（受 {@link #sessionLock} 保护）：存在启动中的会话时，release 不得顺手关掉 Playwright。 */
+    private int launching;
+    /** 会话代际（受 {@link #sessionLock} 保护）：closeAll 每次 +1，启动完成时用它判断“启动期间是否已被关停”。 */
+    private long sessionEpoch;
 
     public RouteTestBedHarness() {
         this(null, null);
@@ -78,17 +87,25 @@ public final class RouteTestBedHarness implements IsolationHarness {
     @Override
     public BrowserCommandChannel acquire(String targetUrl) {
         rejectNonSandboxTarget(targetUrl);
-        synchronized (sessionLock) {
-            //  三段资源（Playwright / Browser / Context）都要能在失败路径回收：以前 page.navigate
-            //  失败时异常直接冲出，已启动的浏览器进程不在 open 列表里，closeAll 也看不见它。
+        //  启动（create/launch/newContext/newPage/navigate）是 5–30s 的阻塞段，必须在独立启动锁内完成：
+        //  以前整段都在 sessionLock 里，取消/收尾（release、closeAll）只能排在它后面，且没有任何超时，
+        //  被超时放弃的 worker 会永久卡在 release 上（线程泄漏）。状态锁现在只做登记。
+        synchronized (launchLock) {
+            long epoch;
+            synchronized (sessionLock) {
+                launching++;
+                epoch = sessionEpoch;
+            }
             Browser browser = null;
             BrowserContext context = null;
             try {
-                if (playwright == null) {
+                Playwright owner = playwright;
+                if (owner == null) {
                     // 走统一入口：裸 Playwright.create() 会同步跑 cli.js install（无外网时卡到超时）
-                    playwright = PlaywrightInitializer.createPlaywrightWithoutBrowserInstall();
+                    owner = PlaywrightInitializer.createPlaywrightWithoutBrowserInstall();
+                    playwright = owner;
                 }
-                browser = playwright.chromium().launch(WebMcpLaunchOptions.apply(resolveLaunchOptions()));
+                browser = owner.chromium().launch(WebMcpLaunchOptions.apply(resolveLaunchOptions()));
                 context = browser.newContext(
                         new Browser.NewContextOptions().setServiceWorkers(ServiceWorkerPolicy.BLOCK));
                 if (RedirectValidationPolicy.guardMode() == RedirectValidationPolicy.RedirectGuardMode.STRICT) {
@@ -115,13 +132,24 @@ public final class RouteTestBedHarness implements IsolationHarness {
                 Page page = context.newPage();
                 page.navigate(targetUrl);
                 PlaywrightChannel channel = new PlaywrightChannel(page, browser, context, nls);
-                this.lastPage = page;
-                open.add(channel);
+                synchronized (sessionLock) {
+                    if (sessionEpoch != epoch) {
+                        // 启动期间有人 closeAll：不要把这套已经被关掉的资源登记进 open。
+                        throw new IllegalStateException(
+                                "testbed session was closed while the browser was starting");
+                    }
+                    this.lastPage = page;
+                    open.add(channel);
+                }
                 return channel;
             } catch (RuntimeException e) {
                 CloseGuard.closeQuietly("route-testbed-context", context);
                 CloseGuard.closeQuietly("route-testbed-browser", browser);
                 throw e;
+            } finally {
+                synchronized (sessionLock) {
+                    launching--;
+                }
             }
         }
     }
@@ -142,13 +170,20 @@ public final class RouteTestBedHarness implements IsolationHarness {
         if (page == null) {
             return;
         }
-        for (PlaywrightChannel channel : open) {
-            if (channel.currentPage() == page) {
-                channel.close();
-                open.remove(channel);
-                lastPage = null;
-                return;
+        PlaywrightChannel target = null;
+        synchronized (sessionLock) {
+            for (PlaywrightChannel channel : open) {
+                if (channel.currentPage() == page) {
+                    open.remove(channel);
+                    lastPage = null;
+                    target = channel;
+                    break;
+                }
             }
+        }
+        //  close 是 Playwright 调用，放锁外：取消路径不能因为别人正在启动浏览器而阻塞。
+        if (target != null) {
+            target.close();
         }
     }
 
@@ -171,27 +206,43 @@ public final class RouteTestBedHarness implements IsolationHarness {
         if (!(channel instanceof PlaywrightChannel pc)) {
             return;
         }
+        Playwright idle = null;
         synchronized (sessionLock) {
-            pc.close();
             open.remove(pc);
             if (lastPage != null && lastPage == pc.currentPage()) {
                 lastPage = null;
             }
-            if (open.isEmpty() && playwright != null) {
-                quietlyClosePlaywright();
+            //  只有“没有通道、也没有启动中的会话”时才轮到关 Playwright：
+            //  否则会把别人正在启动/刚启动的实例关掉。
+            if (open.isEmpty() && launching == 0 && playwright != null) {
+                idle = playwright;
+                playwright = null;
             }
+        }
+        pc.close();
+        if (idle != null) {
+            CloseGuard.closeQuietly("route-testbed-playwright", idle);
         }
     }
 
-    /** 强制关闭所有通道与 Playwright 实例（测试 teardown 兜底）。 */
+    /** 强制关闭所有通道与 Playwright 实例（测试 teardown / 桥收尾兜底）。 */
     public void closeAll() {
+        List<PlaywrightChannel> closing;
+        Playwright idle;
         synchronized (sessionLock) {
-            for (PlaywrightChannel pc : open) {
-                pc.close();
-            }
+            sessionEpoch++;
+            closing = new ArrayList<>(open);
             open.clear();
             lastPage = null;
-            quietlyClosePlaywright();
+            idle = playwright;
+            playwright = null;
+        }
+        //  所有 Playwright 调用都在锁外：close 慢不会把并发 acquire 挡在门外。
+        for (PlaywrightChannel pc : closing) {
+            pc.close();
+        }
+        if (idle != null) {
+            CloseGuard.closeQuietly("route-testbed-playwright", idle);
         }
     }
 
@@ -251,10 +302,5 @@ public final class RouteTestBedHarness implements IsolationHarness {
             return host.substring(1, host.length() - 1);
         }
         return host;
-    }
-
-    private void quietlyClosePlaywright() {
-        CloseGuard.closeQuietly("route-testbed-playwright", playwright);
-        playwright = null;
     }
 }

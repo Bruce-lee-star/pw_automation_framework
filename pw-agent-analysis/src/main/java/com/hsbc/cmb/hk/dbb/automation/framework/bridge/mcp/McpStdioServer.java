@@ -431,13 +431,12 @@ public final class McpStdioServer {
                         continue;
                     }
                 } else {
-                    Inbound next = inbound.poll(INBOUND_POLL_MILLIS);
+                    //  常态阻塞等下一帧：空闲的常驻进程不该 100Hz 醒来轮询；
+                    //  只有“输入已结束、可能还有遗留帧”这一种情况才做非阻塞取。
+                    Inbound next = inputClosed.get() ? inbound.poll(0L) : inbound.take();
                     if (next == null) {
-                        //  队列空：只有在“输入已结束且没有遗留帧”时才能收尾，否则继续等下一帧。
-                        if (inputClosed.get()) {
-                            break;
-                        }
-                        continue;
+                        //  输入结束且队列已空：没有待处理帧了。
+                        break;
                     }
                     if (next.isEof()) {
                         inputClosed.set(true);
@@ -756,7 +755,7 @@ public final class McpStdioServer {
                 cancelled.set(true);
                 break;
             }
-            long waitMs = 10L;
+            long waitMs = INBOUND_POLL_MILLIS;
             if (deadlineNanos != Long.MAX_VALUE) {
                 long remaining = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
                 if (remaining <= 0L) {
@@ -765,9 +764,7 @@ public final class McpStdioServer {
                 waitMs = Math.min(waitMs, remaining);
             }
             //  等待期间只从队列取“完整帧”：半行留在读线程里，deadline 与取消检查照常推进。
-            if (!waitingForInput) {
-                sleepQuietly(waitMs);
-            } else {
+            if (waitingForInput) {
                 Inbound extra = pollOrNull(inbound, waitMs);
                 if (extra == null) {
                     //  队列空：本轮没有输入，继续看结果。
@@ -944,7 +941,12 @@ public final class McpStdioServer {
         return !line.isEmpty() && line.charAt(0) == '\uFEFF' ? line.substring(1) : line;
     }
 
-    /** 等待工具结果期间轮询入站队列的单个时间片（毫秒）：既够快响应取消，也不空转烧 CPU。 */
+    /**
+     * 等待工具结果时，“响应取消/复位/进度帧”这一侧的观察时间片（毫秒）。
+     *
+     * <p>只用于 {@code callWithDeadline} 的等待节奏：不是空闲轮询——空闲的分发循环已改为阻塞
+     * {@code take()}，这里的时间片只决定一次调用进行中对外界刺激的响应粒度。</p>
+     */
     private static final long INBOUND_POLL_MILLIS = 10L;
 
     /** 入站队列上限：满了就让读线程阻塞（stdin 背压），而不是把帧堆进堆内存。 */
@@ -959,12 +961,11 @@ public final class McpStdioServer {
      * 分发循环只见“完整帧或 EOF”，任何停顿都只表现为“队列暂时为空”。</p>
      */
     private static void startReader(BlockReader reader, InboundQueue inbound) {
-        Thread t = new Thread(() -> {
+        Thread thread = new Thread(() -> {
             try {
                 while (true) {
                     String line = readBoundedLine(reader);
                     if (line == null) {
-                        inbound.put(Inbound.end());
                         return;
                     }
                     Inbound item = toInbound(line);
@@ -973,13 +974,17 @@ public final class McpStdioServer {
                     }
                 }
             } catch (IOException e) {
+                //  管道读取失败 == 输入结束：走 finally 投递 EOF。
+            } catch (Throwable t) {
+                //  读者线程自己死掉时也必须让分发循环知道“不会再有一帧”，否则桥会“活着但永不再响应”。
+                System.err.println("[mcp] stdin reader terminated abnormally: " + t);
+            } finally {
+                //  所有退出路径（EOF / 异常 / 中断）都在这里投递一次 EOF，消灭“读者静默死亡”的窗口。
                 putEofQuietly(inbound);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
             }
         }, "pw-mcp-stdin-reader");
-        t.setDaemon(true);
-        t.start();
+        thread.setDaemon(true);
+        thread.start();
     }
 
     /**
@@ -1010,14 +1015,6 @@ public final class McpStdioServer {
     private static void putEofQuietly(InboundQueue inbound) {
         try {
             inbound.put(Inbound.end());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
-    private static void sleepQuietly(long millis) {
-        try {
-            Thread.sleep(Math.max(1L, millis));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -1058,12 +1055,23 @@ public final class McpStdioServer {
             queue.put(item);
         }
 
+        /** 阻塞取下一帧：空闲时零唤醒，由读线程的 EOF 哨兵终结。 */
+        Inbound take() throws IOException {
+            try {
+                return queue.take();
+            } catch (InterruptedException e) {
+                //  中断被视为“停止服务”：不让分发循环继续空转，也不把标记丢掉。
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+
         Inbound poll(long millis) throws IOException {
             try {
                 return queue.poll(millis, TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return Inbound.end();
+                return null;
             }
         }
     }

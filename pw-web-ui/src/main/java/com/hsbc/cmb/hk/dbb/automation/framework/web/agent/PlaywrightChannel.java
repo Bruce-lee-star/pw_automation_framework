@@ -31,7 +31,9 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
@@ -75,8 +77,13 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
     private final TimeoutResolver timeoutResolver;
     /** 通道会话所有权（P0 第 4 项 · 并发所有权）：保证同一 page 会话的命令独占串行执行。 */
     private final SessionOwnership ownership;
-    /** 捕获的 popup 新页面（P0 第 4 项 · Frame 生命周期）：click 触发 window.open 后由 onPopup 填充。 */
-    private final List<Page> receivedPopups = new CopyOnWriteArrayList<>();
+    /**
+     * 捕获的 popup 新页面（P0 第 4 项 · Frame 生命周期）：click 触发 window.open 后由 onPopup 填充。
+     *
+     * <p>用阻塞队列而不是列表 + 轮询：等待方可被 timeout 与中断直接唤醒，不会在中断位置位后
+     * 退化成“parkNanos 立即返回”的空转（{@code parkNanos} 在中断时立刻返回且不清标记）。</p>
+     */
+    private final BlockingQueue<Page> receivedPopups = new LinkedBlockingQueue<>();
     /** 排障证据缓冲：只留最近若干条有界摘要，不进快照指纹、不写日志。 */
     private final List<String> consoleErrors = new CopyOnWriteArrayList<>();
     private final List<String> failedRequests = new CopyOnWriteArrayList<>();
@@ -86,6 +93,8 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
     /** 单个诊断事件与缓冲条数的统一上界，避免页面刷屏把内存/上下文吃光。 */
     private static final int MAX_DIAGNOSTIC_EVENTS = 50;
     private static final int MAX_DIAGNOSTIC_CHARS = 300;
+    /** settle 静默窗口的分段长度：每段都重新检查中断/预算，避免一整段 park 把取消拖到 5s。 */
+    private static final long SETTLE_SLICE_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
     /** 视口截图超过该字节数就不回传，只给原因——避免一张图把工具结果撑爆。 */
     private static final int MAX_SCREENSHOT_BYTES = 2_000_000;
     /** 本通道内的快照序号，动作后每次重新快照单调递增。 */
@@ -137,7 +146,7 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
         this.timeoutResolver = timeoutResolver;
         this.ownership = ownership;
         // Frame 生命周期（P0 第 4 项）：注册 popup 捕获，使 window.open 弹出的新页面可被驱动捕获
-        page.onPopup(popup -> receivedPopups.add(popup));
+        page.onPopup(popup -> receivedPopups.offer(popup));
         attachDiagnosticListeners(page);
         //  4xx 证据默认不采：context.onResponse 的派发路径会先 getExistingObject(guid)，页面关闭或
         //  句柄回收时异常会抛给“任意正在等回包的线程”（本仓其它位置因此明确不订阅它）。
@@ -414,10 +423,14 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
         } catch (RuntimeException t) {
             LOGGER.debug("[settle] waitForLoadState interrupted (navigation in progress / network active / timeout), ignored: {}", t.toString());
         }
-        // 静默窗口下限：补足到 budget（覆盖纯 JS 延迟渲染等无网络活动的稳定期）
-        long stillNanos = deadlineNanos - FrameworkClock.nanoTime();
-        if (stillNanos > 0L) {
-            LockSupport.parkNanos(stillNanos);
+        // 静默窗口下限：补足到 budget（覆盖纯 JS 延迟渲染等无网络活动的稳定期）。
+        //  分段等待：整段 park 会让“取消/收尾”多等最多 5s，也让中断标记被静默忽略。
+        while (true) {
+            long stillNanos = deadlineNanos - FrameworkClock.nanoTime();
+            if (stillNanos <= 0L || Thread.currentThread().isInterrupted()) {
+                return;
+            }
+            LockSupport.parkNanos(Math.min(stillNanos, SETTLE_SLICE_NANOS));
         }
     }
 
@@ -629,14 +642,22 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
      */
     private Page awaitPopup() {
         long timeoutMs = timeoutFor(WAIT);
-        long deadlineNanos = FrameworkClock.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
-        while (receivedPopups.isEmpty()) {
-            if (FrameworkClock.nanoTime() >= deadlineNanos) {
-                throw new IllegalStateException("No popup captured within " + timeoutMs + "ms");
-            }
-            LockSupport.parkNanos(20_000_000L);
+        Page popup;
+        try {
+            popup = receivedPopups.poll(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while waiting for a popup", e);
         }
-        return receivedPopups.get(receivedPopups.size() - 1);
+        if (popup == null) {
+            throw new IllegalStateException("No popup captured within " + timeoutMs + "ms");
+        }
+        //  一次点击可能连开多个窗口：取最新那个，避免切到更早的弹窗（旧实现取列表末元素但不清空）。
+        Page newer;
+        while ((newer = receivedPopups.poll()) != null) {
+            popup = newer;
+        }
+        return popup;
     }
 
     /**

@@ -15,8 +15,13 @@ import org.junit.rules.TemporaryFolder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -277,6 +282,84 @@ public class FileApprovalStoreTest {
     public void bridgeCannotIssueConsumableGrantThroughApprovalStorePut() {
         store(file()).put(new ApprovalGrant("self-signed", "perform_action",
                 request("perform_action", "self").fingerprint(), NOW + 10_000L, 1));
+    }
+
+    @Test
+    public void lockWaitBudgetIsConfigurableAndClamped() {
+        String previous = System.getProperty(FileApprovalStore.LOCK_WAIT_PROPERTY);
+        try {
+            System.clearProperty(FileApprovalStore.LOCK_WAIT_PROPERTY);
+            assertEquals(FileApprovalStore.DEFAULT_LOCK_WAIT_MILLIS, FileApprovalStore.lockWaitMillis());
+
+            System.setProperty(FileApprovalStore.LOCK_WAIT_PROPERTY, "5000");
+            assertEquals(5000L, FileApprovalStore.lockWaitMillis());
+
+            //  越界值一律夹到上下界：不能让运维把 worker 挂到工具 deadline 之外。
+            System.setProperty(FileApprovalStore.LOCK_WAIT_PROPERTY, "999999");
+            assertEquals(FileApprovalStore.MAX_LOCK_WAIT_MILLIS, FileApprovalStore.lockWaitMillis());
+            System.setProperty(FileApprovalStore.LOCK_WAIT_PROPERTY, "1");
+            assertEquals(FileApprovalStore.MIN_LOCK_WAIT_MILLIS, FileApprovalStore.lockWaitMillis());
+
+            //  非数字（写错配置）回落到默认值，而不是让审批路径直接不可用。
+            System.setProperty(FileApprovalStore.LOCK_WAIT_PROPERTY, "not-a-number");
+            assertEquals(FileApprovalStore.DEFAULT_LOCK_WAIT_MILLIS, FileApprovalStore.lockWaitMillis());
+        } finally {
+            if (previous == null) {
+                System.clearProperty(FileApprovalStore.LOCK_WAIT_PROPERTY);
+            } else {
+                System.setProperty(FileApprovalStore.LOCK_WAIT_PROPERTY, previous);
+            }
+        }
+    }
+
+    /**
+     * 读共享 + 写排他：并发读不阻塞、写不会被读到半截。
+     *
+     * <p>写入用“临时文件 + ATOMIC_MOVE”，读者只应看到旧版本或新版本；若读路径也走排他锁，
+     * 这里会退化成一串串行等待（仍然正确但失去并发意义），所以断言只针对“不报错 + 最终一致”。</p>
+     */
+    @Test
+    public void concurrentReadersAndWriterKeepDocumentConsistent() throws Exception {
+        Path file = file();
+        FileApprovalStore store = store(file);
+        //  第二个实例：同一 JVM 里两个 Store 指向同一文件时，FileLock 会在第二次 tryLock 上抛
+        //  OverlappingFileLockException，必须由进程内锁先串行化——这里就是这条路径的回归网。
+        FileApprovalStore secondStore = store(file);
+        int rounds = 40;
+        //  过期时间必须用真实时钟：putPending 内部按 System.currentTimeMillis() 压实，
+        //  用固定 NOW 会让 40 条 pending 在第一次写入后就被判过期清掉。
+        long live = System.currentTimeMillis() + 60_000L;
+        ExecutorService pool = Executors.newFixedThreadPool(3);
+        try {
+            List<Future<?>> futures = new ArrayList<>();
+            futures.add(pool.submit(() -> {
+                for (int i = 0; i < rounds; i++) {
+                    //  交替使用两个实例：验证同 JVM 多实例不会撞上 OverlappingFileLockException。
+                    FileApprovalStore writer = (i % 2 == 0) ? store : secondStore;
+                    writer.putPending(new ApprovalPending("p-" + i, "perform_action",
+                            request("perform_action", "m-" + i).fingerprint(), live));
+                }
+                return null;
+            }));
+            for (int reader = 0; reader < 2; reader++) {
+                futures.add(pool.submit(() -> {
+                    for (int i = 0; i < rounds; i++) {
+                        //  读取结果可能是“还没写”（empty）或“已写”，但不能抛错、也不能读到半截 JSON。
+                        store.findPending("p-" + i, System.currentTimeMillis());
+                        store.find("g-less", System.currentTimeMillis());
+                    }
+                    return null;
+                }));
+            }
+            for (Future<?> future : futures) {
+                future.get(30, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertTrue(store.findPending("p-" + (rounds - 1), System.currentTimeMillis()).isPresent());
+        JsonNode root = MAPPER.readTree(Files.readString(file, StandardCharsets.UTF_8));
+        assertEquals("最终文档必须能被完整解析", rounds, root.path("pending").size());
     }
 
     private Path file() {

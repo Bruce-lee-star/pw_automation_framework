@@ -8,8 +8,11 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepDriver;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.scope.ParamScope;
 
+import com.microsoft.playwright.BrowserType;
 import org.junit.Test;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
@@ -30,7 +33,9 @@ public class PlaywrightChannelPopupTest {
 
     @Test
     public void clickTriggersPopupAndDriverSwitchesToIt() {
-        RouteTestBedHarness harness = new RouteTestBedHarness();
+        //  显式走本地 Chrome/Edge：仅靠框架配置时本机没有对应 chromium，用例会永远落在 assume 里跳过，
+        //  等于 popup 等待路径没有任何自动化证据。
+        RouteTestBedHarness harness = new RouteTestBedHarness(null, localBrowserOptions());
         try {
             BrowserCommandChannel ch = harness.acquire(resolveFixtureUrl());
             StepPlan plan = new StepPlan(1, "popup-plan", List.of(
@@ -48,5 +53,32 @@ public class PlaywrightChannelPopupTest {
         } finally {
             harness.closeAll();
         }
+    }
+
+    /** 本机优先 Chrome，其次 Edge；都没有时返回 null 交给框架配置（回退自带 chromium）。 */
+    private static BrowserType.LaunchOptions localBrowserOptions() {
+        BrowserType.LaunchOptions options = new BrowserType.LaunchOptions().setHeadless(true);
+        String chrome = firstExisting(
+                "C:/Program Files/Google/Chrome/Application/chrome.exe",
+                "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe");
+        if (chrome != null) {
+            return options.setChannel("chrome").setExecutablePath(Path.of(chrome));
+        }
+        String edge = firstExisting(
+                "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+                "C:/Program Files/Microsoft/Edge/Application/msedge.exe");
+        if (edge != null) {
+            return options.setChannel("msedge").setExecutablePath(Path.of(edge));
+        }
+        return null;
+    }
+
+    private static String firstExisting(String... paths) {
+        for (String path : paths) {
+            if (Files.isRegularFile(Path.of(path))) {
+                return path;
+            }
+        }
+        return null;
     }
 }
