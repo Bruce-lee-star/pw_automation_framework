@@ -12,6 +12,8 @@ import java.util.ArrayList;
 import java.util.List;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.PlaywrightException;
+import com.microsoft.playwright.assertions.LocatorAssertions;
+import com.microsoft.playwright.assertions.PlaywrightAssertions;
 import com.microsoft.playwright.TimeoutError;
 import com.microsoft.playwright.options.AriaRole;
 import com.microsoft.playwright.options.MouseButton;
@@ -1297,6 +1299,61 @@ public class PageElement {
 
     public PageElement waitForTextExists(String text, boolean exact, int timeoutSec) {
         return waitForTextState(text, exact, timeoutSec, WaitForSelectorState.ATTACHED, "waitForTextExists");
+    }
+
+    /**
+     * 等待<b>本元素自身</b> innerText 命中指定文本且元素可见。
+     *
+     * <p>与 {@link #waitForTextVisible(String)} 的区别：后者用 {@code getByText} 在元素子树里找
+     * 文本节点，本方法走 Playwright 原生断言 {@code expect(locator).toBeVisible() +
+     * toHaveText()/toContainText()}（{@code useInnerText=true}），只判定该元素自己的 innerText。</p>
+     *
+     * <p>两次断言共享同一份总预算，超时经断言 options 下传给 Playwright 自动等待，框架侧不轮询。</p>
+     */
+    public PageElement waitForText(String text) {
+        return waitForText(text, false, defaultTimeoutSec());
+    }
+
+    public PageElement waitForText(String text, int timeoutSec) {
+        return waitForText(text, false, timeoutSec);
+    }
+
+    public PageElement waitForText(String text, boolean exact) {
+        return waitForText(text, exact, defaultTimeoutSec());
+    }
+
+    public PageElement waitForText(String text, boolean exact, int timeoutSec) {
+        Objects.requireNonNull(text, "text cannot be null");
+        MonitorAssertionCheckpoint.checkNow();
+        long timeoutMs = Math.max(1L, (long) timeoutSec * 1000L);
+        long deadlineNanos = FrameworkClock.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        String targetDesc = selector + " >> innerText=" + text + (exact ? " exact" : "");
+        LocatorAssertions assertions = textAssertions(locatorInternal());
+        try {
+            assertions.isVisible(new LocatorAssertions.IsVisibleOptions().setTimeout(timeoutMs));
+            long remainingMs = Math.min(timeoutMs, Math.max(timeoutMs - TimeUnit.NANOSECONDS.toMillis(
+                    deadlineNanos - FrameworkClock.nanoTime()), 1L));
+            if (exact) {
+                assertions.hasText(text, new LocatorAssertions.HasTextOptions()
+                        .setTimeout(remainingMs).setUseInnerText(true));
+            } else {
+                assertions.containsText(text, new LocatorAssertions.ContainsTextOptions()
+                        .setTimeout(remainingMs).setUseInnerText(true));
+            }
+            return this;
+        } catch (AssertionError e) {
+            throw new ElementOperationException("waitForText", targetDesc,
+                    "Element text '" + text + "' not visible within " + timeoutSec
+                            + " seconds: " + targetDesc, e);
+        } catch (PlaywrightException e) {
+            throw new ElementOperationException("waitForText", targetDesc,
+                    "Failed to wait for element text '" + text + "': " + targetDesc, e);
+        }
+    }
+
+    /** Playwright 原生断言入口；单测可覆写以钉住 timeout 确实下传给 Playwright。 */
+    LocatorAssertions textAssertions(Locator target) {
+        return PlaywrightAssertions.assertThat(target);
     }
 
     /** 文本等待 = 文本定位 + 复用元素状态的 waitFor 模板（含总预算与导航韧性）。 */

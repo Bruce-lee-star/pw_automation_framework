@@ -1774,9 +1774,10 @@ function checkedStateOf(el) {
      *   <li>最近的集合容器（listbox/list/grid/table/tablist/tree/menu/ul/ol/table/tbody/select）可唯一分段；</li>
      *   <li>容器内同类项 ≥2，且能算出用户点中项在组内的下标。</li>
      * </ol>
-     * 显式 {@code role="option"} 的自定义下拉常被 div 包一层、且混有头/尾节点：按「子节点必须同标签」
-     * 判定会漏掉整组。此时按 role 选后代项，下标仍与 Playwright {@code PageElementList.nth} 一致；
-     * 隐式角色（ul&gt;li / table&gt;tr）仍只按同标签直接子节点，避免深层后代错位。
+     * 显式 {@code role="option"} 与隐式角色（ul&gt;li / table&gt;tr）一视同仁：只认容器的同标签
+     * 直接子节点。混有头/尾节点或被 div 包一层时，下标与 {@code nth} 不再对应，宁可放弃成组。
+     * 选择器必须是「容器唯一段 + 条目标签」，不能拼 {@code [role=...]}：隐式 ARIA 角色的元素
+     * 身上没有这个属性，拼上会让整组选择器命中 0 个。
      *
      * @return {@code {selector, count, index}} 或 {@code null}
      */
@@ -1813,22 +1814,14 @@ function checkedStateOf(el) {
         }
         if (!scope) scope = listScopeSeg(p);
         if (!scope) return null;
-        var explicitRole = ((x.getAttribute && x.getAttribute('role')) || '').toLowerCase();
-        var rel, suffix;
-        if (explicitRole && ITEM[explicitRole]) {
-            rel = '[role="' + attrEsc(explicitRole) + '"]';
-            suffix = ' ' + rel;
-        } else {
-            rel = ':scope > ' + tag;
-            suffix = ' > ' + tag;
+        var kids = p.children || [], same = 0, idx = -1;
+        for (var i = 0; i < kids.length; i++) {
+            if (kids[i].tagName !== x.tagName) continue;
+            if (kids[i] === x) idx = same;
+            same++;
         }
-        var items = [];
-        try {
-            items = p.querySelectorAll ? Array.prototype.slice.call(p.querySelectorAll(rel)) : [];
-        } catch (ignore) { return null; }
-        var idx = items.indexOf(x);
-        if (items.length < 2 || idx < 0) return null;
-        return { selector: scope + suffix, count: items.length, index: idx };
+        if (same < 2 || same !== kids.length || idx < 0) return null;
+        return { selector: scope + ' > ' + tag, count: same, index: idx };
     }
 
 /** 祖先事实（比 factsOf 轻）：供 Java 侧 {@code :has()} 作用域与祖先属性前缀使用。 */

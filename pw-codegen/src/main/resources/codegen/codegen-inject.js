@@ -22,6 +22,9 @@
     // 向控件转发的「合成 click」——否则点一次 radio/checkbox 的 label（含 label 内任意文本/svg）
     // 会同时生成两条元素定位。
     var __codegenLastLabel = null;
+    // 真实鼠标按下的目标：label 转发的合成 click 没有自己的 mousedown，
+    // 用它区分「500ms 内真实二次点击」与「转发补偿 click」，避免误吞真实点击。
+    var __codegenPointerDownTarget = null;
 
     /**
      * 元素身份（文档标识 + 元素标识）：供 Java 侧 {@code CodegenLauncher#matchFieldKey} 判定
@@ -402,9 +405,16 @@
                 // stopPropagation 吞掉点击，document 捕获层监听收不到（症状：新页面 enable 后
                 // 点击零日志、拾取无显示）。本脚本经 context.addInitScript 注入，先于页面任何脚本执行，
                 // 故 window 捕获监听总是最早注册 —— 页面脚本的 stopImmediatePropagation 拦不到我们。
+                // 记录真实左键按下目标：label 的默认行为只派发 click，不会再派发 mousedown。
+                window.addEventListener('mousedown', function (ev) {
+                    __codegenPointerDownTarget = (ev.isTrusted && ev.button === 0) ? ev.target : null;
+                }, true);
                 window.addEventListener('click', function (ev) {
                     try {
                         var target = ev.target;
+                        // 本次 click 对应的真实按下目标；用完即清，避免跨事件残留。
+                        var realPressTarget = __codegenPointerDownTarget;
+                        __codegenPointerDownTarget = null;
                         // 框架自绘 UI（控制条按钮等）不参与录制与拾取：本监听在捕获阶段先于按钮自身
                         // 的 onclick 执行，若照常上报，「点暂停」会把暂停按钮自己拾取进面板
                         // （此刻 Java 侧 pickOn 尚未被 pause 命令置 false）。
@@ -417,14 +427,15 @@
                         // 与真实点击几乎同时、目标即控件；若照常上报会生成「label + 控件」两条记录
                         // （用户 2026-11-15 反馈：点 radio 的 label 会产出两个元素定位）。
                         // P1-14：仅按「时间窗 + 控件对象」会在 500ms 内吞掉用户对同一控件的真实二次点击。
-                        // 改用合成 click 的特征位：label 转发的 click 其 detail === 0（无真实鼠标按下计数），
-                        // 而用户真实点击 detail >= 1。只有 detail === 0 才可能是 label 合成事件，避免误吞真实点击。
+                        // 用真实 mousedown 目标区分：用户真点控件一定有控件自身的 mousedown；label 转发
+                        // 的补偿 click 没有。不能靠 ev.detail===0 / ev.isTrusted 判别——Chromium 中
+                        // label 转发的 click 仍可能 detail>=1 且 isTrusted=true。
                         if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'
                                 || target.tagName === 'SELECT')) {
                             var now = (typeof performance !== 'undefined') ? performance.now() : Date.now();
-                            var isSynthetic = (ev.detail === 0);
-                            if (isSynthetic && __codegenLastLabel && __codegenLastLabel.ctrl === target
-                                    && (now - __codegenLastLabel.t) < 500) {
+                            var realPressOnControl = (realPressTarget === target);
+                            if (__codegenLastLabel && __codegenLastLabel.ctrl === target
+                                    && !realPressOnControl && (now - __codegenLastLabel.t) < 500) {
                                 __codegenLastLabel = null;
                                 return;
                             }

@@ -218,8 +218,16 @@ public final class PageElementList extends AbstractList<PageElement> {
     // ========================== 获取元素（一次等待） ==========================
     @Override
     public PageElement get(int index) {
-        int currentSize = size();
-        Objects.checkIndex(index, currentSize);
+        return getAt(index, size());
+    }
+
+    /**
+     * 已持有列表数量的内部取元素路径：复用调用方算出的 count，跳过 {@link #size()} 中
+     * 「首元素可见性等待 + count()」的重复往返（遍历 N 个元素原本会做 N+1 次）。
+     * 索引上界仍按传入的 count 校验，行为与 {@link #get(int)} 一致。
+     */
+    private PageElement getAt(int index, int knownCount) {
+        Objects.checkIndex(index, knownCount);
         return new PageElementWithIndex(selector, page, index, frameSegs, locatorSupplier);
     }
 
@@ -240,7 +248,7 @@ public final class PageElementList extends AbstractList<PageElement> {
             @Override
             public PageElement next() {
                 if (!hasNext())  {throw new NoSuchElementException();} 
-                return get(idx++);
+                return getAt(idx++, count);
             }
         };
     }
@@ -250,7 +258,7 @@ public final class PageElementList extends AbstractList<PageElement> {
         int count = size();
         for (int i = 0; i < count; i++) {
             try {
-                action.accept(get(i));
+                action.accept(getAt(i, count));
             } catch (Exception e) {
                 logger.warn("Skip element at index [{}] for selector: {}", i, selector, e);
             }
@@ -281,10 +289,11 @@ public final class PageElementList extends AbstractList<PageElement> {
     // ========================== 快捷方法 ==========================
     /** 返回第一个【可见】元素（默认语义）。无可见元素时抛异常。 */
     public PageElement first() {
-        if (isEmpty(defaultTimeoutSec())) {
+        int count = size(defaultTimeoutSec());
+        if (count == 0) {
             throw new IllegalStateException("Element list has no visible element, cannot get first: " + selector);
         }
-        return get(0);
+        return getAt(0, count);
     }
 
     /** 返回最后一个【可见】元素（默认语义）。无可见元素时抛异常。 */
@@ -293,7 +302,7 @@ public final class PageElementList extends AbstractList<PageElement> {
         if (s == 0) {
             throw new IllegalStateException("Element list is empty, cannot get last: " + selector);
         }
-        return get(s - 1);
+        return getAt(s - 1, s);
     }
 
     /**

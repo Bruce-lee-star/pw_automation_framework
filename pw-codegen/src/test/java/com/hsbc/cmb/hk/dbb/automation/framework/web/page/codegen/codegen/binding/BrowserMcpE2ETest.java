@@ -97,7 +97,10 @@ public class BrowserMcpE2ETest {
         }
         if (fixture != null) {
             Files.deleteIfExists(fixture);
-            Files.deleteIfExists(fixture.getParent());
+            Path parent = fixture.getParent();
+            if (parent != null) {
+                Files.deleteIfExists(parent);
+            }
         }
         if (previousFixtureRoot == null) {
             System.clearProperty(FIXTURE_ROOT_KEY);

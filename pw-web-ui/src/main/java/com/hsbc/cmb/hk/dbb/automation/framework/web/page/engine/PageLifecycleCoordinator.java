@@ -6,9 +6,11 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.TimeoutException;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.codegen.spi.RoleCodegenBridgeRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.CloseGuard;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
+import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Download;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.PlaywrightException;
+import com.microsoft.playwright.options.LoadState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -31,6 +33,9 @@ public final class PageLifecycleCoordinator {
 
     // 路由回 BasePage 的日志类别，保证生产日志溯源与原实现一致（委派类跨包无法直访 BasePage.logger）。
     private static final Logger log = LoggerFactory.getLogger(BasePage.class);
+
+    /** 哨兵值：不向 Playwright 传 timeout，沿用 BrowserContext 配置的默认超时。 */
+    private static final long CONTEXT_DEFAULT_TIMEOUT_MS = -1L;
 
     private PageLifecycleCoordinator() {
         // 纯静态工具类，禁止实例化
@@ -118,7 +123,7 @@ public final class PageLifecycleCoordinator {
         requireNonNullPage(bp);
         bp.ensureContextValid();
         try {
-            return acceptNewPage(bp, bp.context.waitForPage(() -> trigger.run()));
+            return awaitAndAcceptNewPage(bp, trigger, timeoutMs(timeoutSecs));
         } catch (PlaywrightException e) {
             throw new TimeoutException("Waiting for new page timed out after " + timeoutSecs + " seconds", e);
         }
@@ -135,16 +140,17 @@ public final class PageLifecycleCoordinator {
     public static Page waitForNewPage(BasePage bp, int timeoutSecs) {
         requireNonNullPage(bp);
         bp.ensureContextValid();
+        long budgetMs = timeoutMs(timeoutSecs);
         // 快速路径：前序步骤可能已触发新页面，直接检查是否已存在
         for (int i = bp.context.pages().size() - 1; i >= 0; i--) {
             Page p = bp.context.pages().get(i);
             if (p != bp.getPageRaw() && !bp.isPageClosed(p)) {
-                return acceptNewPage(bp, p);
+                return acceptNewPage(bp, p, budgetMs);
             }
         }
         // 慢路径：注册 Playwright 原生 page 事件监听
         try {
-            return acceptNewPage(bp, bp.context.waitForPage(() -> {}));
+            return awaitAndAcceptNewPage(bp, () -> {}, budgetMs);
         } catch (PlaywrightException e) {
             throw new TimeoutException("Waiting for new page timed out after " + timeoutSecs + " seconds", e);
         }
@@ -163,8 +169,7 @@ public final class PageLifecycleCoordinator {
         requireNonNullPage(bp);
         bp.ensureContextValid();
         try {
-            return acceptNewPage(bp, bp.context.waitForPage(
-                    new com.microsoft.playwright.BrowserContext.WaitForPageOptions(), () -> trigger.run()));
+            return awaitAndAcceptNewPage(bp, trigger, CONTEXT_DEFAULT_TIMEOUT_MS);
         } catch (PlaywrightException e) {
             throw new TimeoutException("Waiting for new page timed out (context default timeout)", e);
         }
@@ -404,8 +409,8 @@ public final class PageLifecycleCoordinator {
                 pages.size() - 1);
     }
 
-    /** 新页面校验 + 切换 + 日志，供两个重载共用 */
-    private static Page acceptNewPage(BasePage bp, Page newPage) {
+    /** 新页面校验 + 等待加载 + 切换 + 日志，供三个重载共用；timeoutMs <= 0 表示 context 默认超时。 */
+    private static Page acceptNewPage(BasePage bp, Page newPage, long timeoutMs) {
         try {
             if (newPage.isClosed()) {
                 throw new TimeoutException("New page was created but already closed");
@@ -415,11 +420,55 @@ public final class PageLifecycleCoordinator {
             log.warn("isClosed() check failed, page may already be gone: {}", e.getMessage());
             throw new TimeoutException("New page is no longer available (closed/destroyed)");
         }
+        waitForNewPageLoaded(newPage, timeoutMs);
         bp.setPageReference(newPage);
         bp.safeBringToFront();
         bp.onPageSwitched();
         logPageSwitchInfo(bp);
         return newPage;
+    }
+
+    /** 显式秒数 → 毫秒；0/负数回落哨兵值，避免 Playwright 中 timeout=0 表示永不超时。 */
+    private static long timeoutMs(int timeoutSecs) {
+        return timeoutSecs > 0 ? (long) timeoutSecs * 1000 : CONTEXT_DEFAULT_TIMEOUT_MS;
+    }
+
+    /**
+     * 等 page 事件与等加载共享同一份预算：用剩余预算等 LOAD，整个调用最坏耗时仍是 1×timeoutSecs。
+     * context 默认超时（哨兵值）时原样透传，不额外设置 Playwright timeout。
+     */
+    private static Page awaitAndAcceptNewPage(BasePage bp, Runnable trigger, long timeoutMs) {
+        long startNanos = System.nanoTime();
+        Page newPage = awaitPageEvent(bp.context, trigger, timeoutMs);
+        long remainingMs = timeoutMs <= 0
+                ? timeoutMs
+                : Math.max(timeoutMs - (System.nanoTime() - startNanos) / 1_000_000L, 1L);
+        return acceptNewPage(bp, newPage, remainingMs);
+    }
+
+    /** 把显式超时真正下传给 Playwright（原实现只在异常文案里写了 timeoutSecs）。 */
+    private static Page awaitPageEvent(BrowserContext context, Runnable trigger, long timeoutMs) {
+        BrowserContext.WaitForPageOptions options = new BrowserContext.WaitForPageOptions();
+        if (timeoutMs > 0) {
+            options.setTimeout(timeoutMs);
+        }
+        return context.waitForPage(options, trigger);
+    }
+
+    /**
+     * {@code waitForPage} 在 page 事件触发时即返回，新页可能仍停在 about:blank / 加载中。
+     * 返回前统一等到 LOAD；加载超时沿用弹窗口径——不阻断切页，仅留日志。
+     */
+    private static void waitForNewPageLoaded(Page newPage, long timeoutMs) {
+        try {
+            Page.WaitForLoadStateOptions options = new Page.WaitForLoadStateOptions();
+            if (timeoutMs > 0) {
+                options.setTimeout(timeoutMs);
+            }
+            newPage.waitForLoadState(LoadState.LOAD, options);
+        } catch (RuntimeException e) {
+            log.warn("New page did not reach LOAD within {}ms; continuing: {}", timeoutMs, e.getMessage());
+        }
     }
 
     /** 安全记录页面切换日志（url/title 可能在 page 已关闭时抛异常）。 */

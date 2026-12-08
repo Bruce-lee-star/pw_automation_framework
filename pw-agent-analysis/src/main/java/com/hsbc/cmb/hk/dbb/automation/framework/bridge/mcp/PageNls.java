@@ -107,6 +107,22 @@ public final class PageNls {
      */
     public record Entry(String key, String file, Map<String, String> raw, Map<String, String> visible) {
 
+        public Entry {
+            //  保留插入顺序（visible/raw 的兜底取第一条），但切断外部可变引用。
+            raw = raw == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(raw));
+            visible = visible == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(visible));
+        }
+
+        @Override
+        public Map<String, String> raw() {
+            return Collections.unmodifiableMap(new LinkedHashMap<>(raw));
+        }
+
+        @Override
+        public Map<String, String> visible() {
+            return Collections.unmodifiableMap(new LinkedHashMap<>(visible));
+        }
+
         /** 当前页面语言下的可见文案；该语言缺这条时退回第一条（与 {@code NLSUtils} 的兜底同向）。 */
         public String visible(String language) {
             String value = visible.get(language);
@@ -135,6 +151,39 @@ public final class PageNls {
     public record Bundle(List<Entry> entries, List<Path> files, List<String> skipped,
                          List<String> conflicts, List<String> languages, String language,
                          String problem) {
+
+        public Bundle {
+            entries = entries == null ? List.of() : List.copyOf(entries);
+            files = files == null ? List.of() : List.copyOf(files);
+            skipped = skipped == null ? List.of() : List.copyOf(skipped);
+            conflicts = conflicts == null ? List.of() : List.copyOf(conflicts);
+            languages = languages == null ? List.of() : List.copyOf(languages);
+        }
+
+        @Override
+        public List<Entry> entries() {
+            return List.copyOf(entries);
+        }
+
+        @Override
+        public List<Path> files() {
+            return List.copyOf(files);
+        }
+
+        @Override
+        public List<String> skipped() {
+            return List.copyOf(skipped);
+        }
+
+        @Override
+        public List<String> conflicts() {
+            return List.copyOf(conflicts);
+        }
+
+        @Override
+        public List<String> languages() {
+            return List.copyOf(languages);
+        }
 
         public boolean available() {
             return !entries.isEmpty();
@@ -537,7 +586,11 @@ public final class PageNls {
                 kept.add(file);
                 continue;
             }
-            String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
+            Path fileName = file.getFileName();
+            if (fileName == null) {
+                continue;
+            }
+            String name = fileName.toString().toLowerCase(Locale.ROOT);
             for (String token : tokens) {
                 if (name.contains(token)) {
                     kept.add(file);

@@ -216,7 +216,8 @@ public final class NlsToolAdapter {
 
     private static String fileName(String path) {
         try {
-            return Path.of(path).getFileName().toString();
+            Path name = Path.of(path).getFileName();
+            return name == null ? path : name.toString();
         } catch (RuntimeException e) {
             return path;
         }

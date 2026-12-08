@@ -62,7 +62,8 @@ public class AgentGovernanceContractTest {
         String originalPolicy = System.getProperty(policyProperty);
         org.junit.Assume.assumeTrue(System.getenv("PW_MCP_GOVERNANCE_PRINCIPAL") == null);
         org.junit.Assume.assumeTrue(System.getenv("PW_MCP_GOVERNANCE_BROWSER_WRITE") == null);
-        org.junit.Assume.assumeTrue(user != null && !user.isBlank());
+        String expectedPrincipal = user == null || user.isBlank() ? null : user.trim();
+        org.junit.Assume.assumeTrue(expectedPrincipal != null);
         try {
             System.clearProperty(property);
             //  ASK 还要求审批文件，与本用例无关：先钉成 DENY，只看 principal 的落点。
@@ -70,7 +71,7 @@ public class AgentGovernanceContractTest {
             //  四级回退的末级：落 OS 登录名，而不是拒绝启动、也不是降级成 unknown。
             var config = com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance
                     .McpGovernanceConfig.fromEnvironment();
-            assertEquals(user.trim(), config.principal());
+            assertEquals(expectedPrincipal, config.principal());
         } finally {
             if (original == null) {
                 System.clearProperty(property);

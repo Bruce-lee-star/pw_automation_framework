@@ -241,13 +241,14 @@ public class McpGovernanceConfigMatrixTest {
     public void principalFallsBackToTheOsUserWhenNothingIsConfigured() {
         Assume.assumeTrue(System.getenv("PW_MCP_GOVERNANCE_PRINCIPAL") == null);
         String user = System.getProperty("user.name");
-        Assume.assumeTrue(user != null && !user.isBlank());
+        String expectedPrincipal = user == null || user.isBlank() ? null : user.trim();
+        Assume.assumeTrue(expectedPrincipal != null);
         apply("DENY", null, null);
         System.clearProperty(PRINCIPAL);
 
         McpGovernanceConfig config = McpGovernanceConfig.fromEnvironment();
 
-        assertEquals(user.trim(), config.principal());
+        assertEquals(expectedPrincipal, config.principal());
     }
 
     private void apply(String policy, Path file, String signingKey) {

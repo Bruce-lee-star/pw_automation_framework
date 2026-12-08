@@ -5,6 +5,7 @@ import com.microsoft.playwright.Locator;
 import org.junit.Test;
 
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import static org.junit.Assert.assertEquals;
@@ -16,6 +17,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -108,5 +110,54 @@ public class PageElementListSupplierTest {
         assertTrue("indexed element must resolve via supplier and be visible", list.get(0).isVisible());
         // 关键回归点：索引元素不得回退到 page.locatorInternal(descriptionString)
         verify(bp, never()).locatorInternal(anyString());
+    }
+
+    // ==================== 遍历只做一次 size()/可见性等待 ====================
+    /** 每次遍历只触发一次首元素可见性等待 + 一次 count()，不得随元素数量线性增长。 */
+    private static void assertSingleSizeProbe(Consumer<PageElementList> traversal) {
+        Locator locator = mock(Locator.class);
+        Locator first = mock(Locator.class);
+        when(locator.first()).thenReturn(first);
+        when(locator.count()).thenReturn(3);
+        PageElementList list = new PageElementList(() -> locator, "role=LISTITEM", mock(BasePage.class));
+
+        traversal.accept(list);
+
+        verify(first, times(1)).waitFor(any(Locator.WaitForOptions.class));
+        verify(locator, times(1)).count();
+    }
+
+    @Test
+    public void iterator_traversal_reusesSingleSizeProbe() {
+        assertSingleSizeProbe(list -> {
+            AtomicInteger seen = new AtomicInteger();
+            for (PageElement element : list) {
+                assertNotNull(element);
+                seen.incrementAndGet();
+            }
+            assertEquals(3, seen.get());
+        });
+    }
+
+    @Test
+    public void forEachSafe_traversal_reusesSingleSizeProbe() {
+        assertSingleSizeProbe(list -> {
+            AtomicInteger seen = new AtomicInteger();
+            list.forEachSafe(element -> {
+                assertNotNull(element);
+                seen.incrementAndGet();
+            });
+            assertEquals(3, seen.get());
+        });
+    }
+
+    @Test
+    public void first_reusesSingleSizeProbe() {
+        assertSingleSizeProbe(list -> assertNotNull(list.first()));
+    }
+
+    @Test
+    public void last_reusesSingleSizeProbe() {
+        assertSingleSizeProbe(list -> assertNotNull(list.last()));
     }
 }

@@ -10,7 +10,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -461,6 +464,34 @@ public class PageNlsContractTest {
         JsonNode payload = query("list", null, null, null, null);
         assertFalse(payload.path("available").asBoolean());
         assertTrue(payload.path("hint").asText().contains(PageNls.DIR_PROPERTY));
+    }
+
+    @Test
+    public void recordsDoNotExposeTheirMutableCollections() {
+        Map<String, String> raw = new LinkedHashMap<>();
+        raw.put("en-US", "Next");
+        Map<String, String> visible = new LinkedHashMap<>();
+        visible.put("en-US", "Next");
+        PageNls.Entry entry = new PageNls.Entry("button_next", "/tmp/a.json", raw, visible);
+        raw.put("en-US", "tampered");
+        visible.put("en-US", "tampered");
+        assertEquals("Next", entry.raw("en-US"));
+        assertEquals("Next", entry.visible("en-US"));
+        assertThrows(UnsupportedOperationException.class, () -> entry.raw().put("zh-HK", "x"));
+        assertThrows(UnsupportedOperationException.class, () -> entry.visible().put("zh-HK", "x"));
+
+        List<PageNls.Entry> entries = new ArrayList<>();
+        entries.add(entry);
+        List<Path> files = new ArrayList<>();
+        files.add(Path.of("/tmp/a.json"));
+        PageNls.Bundle bundle = new PageNls.Bundle(entries, files, new ArrayList<>(),
+                new ArrayList<>(), new ArrayList<>(), "en-US", null);
+        entries.clear();
+        files.clear();
+        assertEquals(1, bundle.entries().size());
+        assertEquals(1, bundle.files().size());
+        assertThrows(UnsupportedOperationException.class, () -> bundle.entries().clear());
+        assertThrows(UnsupportedOperationException.class, () -> bundle.files().clear());
     }
 
     // ------------------------------------------------------------------ 夹具

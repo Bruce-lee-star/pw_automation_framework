@@ -92,6 +92,19 @@ public class CodegenRecorderLabelClickTest {
         assertEquals("radio", info.get("role"));
     }
 
+    /** P1-14：500ms 内真实再点一次控件必须仍被记录，不能把用户操作当成 label 转发吞掉。 */
+    @Test
+    public void realSecondClickOnControlIsNotSwallowed() {
+        page.click("label.option");
+        page.waitForTimeout(50);
+        page.click("#opt-security");
+        page.waitForTimeout(200);
+
+        List<Map<String, Object>> clicks = clicks();
+        assertEquals("label 点击 + 500ms 内真实二次点击应各留一条记录，实际: " + clicks,
+                2, clicks.size());
+    }
+
     /** 点按钮文案 ⇒ 一条记录，且拾取对象是 button（不是内部 span）。 */
     @Test
     public void buttonTextClick_recordsTheButtonItself() {

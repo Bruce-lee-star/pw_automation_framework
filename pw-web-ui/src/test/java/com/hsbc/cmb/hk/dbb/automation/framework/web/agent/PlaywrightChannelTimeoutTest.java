@@ -31,7 +31,8 @@ import static org.junit.Assume.assumeTrue;
  */
 public class PlaywrightChannelTimeoutTest {
 
-    private static final long SHORT_TIMEOUT_MS = 300L;
+    /** 2s 仍远低于 Playwright 默认 30s，同时给全量套件下的浏览器调度留足余量。 */
+    private static final long POLICY_TIMEOUT_MS = 2_000L;
 
     private Playwright playwright;
 
@@ -50,7 +51,7 @@ public class PlaywrightChannelTimeoutTest {
         Page page = ctx.newPage();
         page.navigate(fixtureUrl);
         return new PlaywrightChannel(page, browser, ctx, null, SnapshotBounds.DEFAULT,
-                a -> SHORT_TIMEOUT_MS);
+                a -> POLICY_TIMEOUT_MS);
     }
 
     private static String resolveFixtureUrl() {
@@ -101,7 +102,7 @@ public class PlaywrightChannelTimeoutTest {
             CommandResult r = ch.execute(absent);
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
             assertFalse(r.success());
-            assertTrue("should abort at policy timeout (~300ms), not Playwright default 30s; elapsed="
+            assertTrue("should abort at policy timeout (~2s), not Playwright default 30s; elapsed="
                     + elapsedMs, elapsedMs < 5_000L);
         } finally {
             if (ch != null) {

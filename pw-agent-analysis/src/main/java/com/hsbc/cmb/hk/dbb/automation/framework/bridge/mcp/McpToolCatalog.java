@@ -329,10 +329,6 @@ public final class McpToolCatalog {
         return tool(name, McpNls.t("mcp.tool." + name + ".desc", NLS_VARS), required, optional);
     }
 
-    private static ObjectNode tool(String name, String description, Set<String> arguments) {
-        return tool(name, description, arguments, Set.of());
-    }
-
     private static ObjectNode tool(String name, String description,
                                    Set<String> required, Set<String> optional) {
         ObjectNode tool = MAPPER.createObjectNode();

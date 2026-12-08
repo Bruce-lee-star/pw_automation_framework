@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.nls.JsonNlsCatalog;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.utils.JsonUtils;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -183,13 +184,14 @@ public final class McpNls {
             throw new IllegalStateException("[mcp][nls] no language tables in " + path);
         }
         List<String> available = new ArrayList<>();
-        for (String tag : tables.keySet()) {
+        for (Map.Entry<String, Map<String, String>> languageTable : tables.entrySet()) {
+            String tag = languageTable.getKey();
             if (!LANGUAGE_TAG.matcher(tag).matches() || !isKnownLanguage(tag)) {
                 throw new IllegalStateException("[mcp][nls] top-level key '" + tag + "' in " + path
                         + " is not a language tag; only language tables are allowed"
                         + " (available=" + tables.keySet() + ")");
             }
-            requireNoCaseCollision(path, tables.get(tag), tag);
+            requireNoCaseCollision(path, languageTable.getValue(), tag);
             available.add(tag);
         }
         Resolved resolved = resolveLanguage(locale, available);
@@ -294,8 +296,9 @@ public final class McpNls {
             if (in != null) {
                 return true;
             }
-        } catch (Exception ignored) {
-            //  落到文件系统判断
+        } catch (IOException | RuntimeException resourceProbeFailure) {
+            //  落到文件系统判断；异常内容可能带路径，不写进日志。
+            return Files.isRegularFile(Path.of(path));
         }
         return Files.isRegularFile(Path.of(path));
     }

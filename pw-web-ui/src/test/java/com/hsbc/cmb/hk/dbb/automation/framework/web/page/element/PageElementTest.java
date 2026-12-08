@@ -4,6 +4,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.ElementOperationE
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.engine.BasePage;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
+import com.microsoft.playwright.assertions.LocatorAssertions;
 import com.microsoft.playwright.TimeoutError;
 import com.microsoft.playwright.options.AriaRole;
 import com.microsoft.playwright.options.WaitForSelectorState;
@@ -619,5 +620,77 @@ public class PageElementTest {
         assertEquals("多文件应逐个解析为 2 个路径", 2, resolved.length);
         assertTrue("第一个文件应取自 resources", resolved[0].toString().replace('\\', '/').endsWith("test-upload/sample.txt"));
         assertEquals("第二个文件（用户路径）应真实存在并按字面路径解析", userFile.toAbsolutePath().toString(), resolved[1].toAbsolutePath().toString());
+    }
+
+    // ---------- 等待元素自身文本可见（timeout 真实下传 Playwright 原生断言） ----------
+
+    @Test
+    public void waitForText_passesTimeoutToNativePlaywrightAssertions() {
+        BasePage bp = bpWith(mock(Page.class));
+        Locator loc = mock(Locator.class);
+        LocatorAssertions assertions = mock(LocatorAssertions.class);
+        PageElement el = new PageElement(() -> loc, "#status", bp) {
+            @Override
+            LocatorAssertions textAssertions(Locator target) {
+                assertSame(loc, target);
+                return assertions;
+            }
+        };
+
+        assertSame(el, el.waitForText("Success", true, 7));
+
+        ArgumentCaptor<LocatorAssertions.IsVisibleOptions> visibleOpts =
+                ArgumentCaptor.forClass(LocatorAssertions.IsVisibleOptions.class);
+        verify(assertions).isVisible(visibleOpts.capture());
+        assertEquals("显式秒数必须下传给可见断言", Double.valueOf(7000), visibleOpts.getValue().timeout);
+
+        ArgumentCaptor<LocatorAssertions.HasTextOptions> textOpts =
+                ArgumentCaptor.forClass(LocatorAssertions.HasTextOptions.class);
+        verify(assertions).hasText(eq("Success"), textOpts.capture());
+        assertTrue("文本断言只花剩余预算", textOpts.getValue().timeout > 0 && textOpts.getValue().timeout <= 7000);
+        assertEquals("只判定元素自身 innerText", Boolean.TRUE, textOpts.getValue().useInnerText);
+        verify(assertions, never()).containsText(anyString(), any(LocatorAssertions.ContainsTextOptions.class));
+    }
+
+    @Test
+    public void waitForText_substringModeUsesContainsText() {
+        BasePage bp = bpWith(mock(Page.class));
+        Locator loc = mock(Locator.class);
+        LocatorAssertions assertions = mock(LocatorAssertions.class);
+        PageElement el = new PageElement(() -> loc, "#status", bp) {
+            @Override
+            LocatorAssertions textAssertions(Locator target) {
+                return assertions;
+            }
+        };
+
+        assertSame(el, el.waitForText("Success", 3));
+
+        ArgumentCaptor<LocatorAssertions.ContainsTextOptions> textOpts =
+                ArgumentCaptor.forClass(LocatorAssertions.ContainsTextOptions.class);
+        verify(assertions).containsText(eq("Success"), textOpts.capture());
+        assertTrue("文本断言必须拿到正数的剩余预算",
+                textOpts.getValue().timeout != null && textOpts.getValue().timeout > 0);
+        assertTrue("两次断言共享总预算", textOpts.getValue().timeout <= 3000);
+        assertEquals(Boolean.TRUE, textOpts.getValue().useInnerText);
+    }
+
+    @Test
+    public void waitForText_assertionFailureMapsToElementOperationException() {
+        BasePage bp = bpWith(mock(Page.class));
+        Locator loc = mock(Locator.class);
+        LocatorAssertions assertions = mock(LocatorAssertions.class);
+        doThrow(new AssertionError("timeout")).when(assertions)
+                .isVisible(any(LocatorAssertions.IsVisibleOptions.class));
+        PageElement el = new PageElement(() -> loc, "#status", bp) {
+            @Override
+            LocatorAssertions textAssertions(Locator target) {
+                return assertions;
+            }
+        };
+
+        ElementOperationException ex = assertThrows(ElementOperationException.class,
+                () -> el.waitForText("Success", 2));
+        assertTrue(ex.getMessage().contains("not visible within"));
     }
 }
