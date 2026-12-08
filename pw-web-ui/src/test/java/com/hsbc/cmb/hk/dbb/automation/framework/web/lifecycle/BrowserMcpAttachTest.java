@@ -111,7 +111,7 @@ public class BrowserMcpAttachTest {
         CountDownLatch release = new CountDownLatch(1);
         when(browser.bind(eq("pw-framework"), isNull())).thenAnswer(invocation -> {
             entered.countDown();
-            release.await(10, TimeUnit.SECONDS);
+            assertTrue("释放信号必须在 10 秒内到达", release.await(10, TimeUnit.SECONDS));
             throw new IllegalStateException("native bind failed");
         });
 
@@ -140,7 +140,7 @@ public class BrowserMcpAttachTest {
         CountDownLatch release = new CountDownLatch(1);
         when(browser.bind(eq("pw-framework"), isNull())).thenAnswer(invocation -> {
             entered.countDown();
-            release.await(10, TimeUnit.SECONDS);
+            assertTrue("释放信号必须在 10 秒内到达", release.await(10, TimeUnit.SECONDS));
             return bindResult("pipe-slow");
         });
 
@@ -175,7 +175,7 @@ public class BrowserMcpAttachTest {
         CountDownLatch release = new CountDownLatch(1);
         when(browser.bind(eq("pw-framework"), isNull())).thenAnswer(invocation -> {
             entered.countDown();
-            release.await(10, TimeUnit.SECONDS);
+            assertTrue("释放信号必须在 10 秒内到达", release.await(10, TimeUnit.SECONDS));
             return bindResult("pipe-ghost");
         });
 

@@ -61,10 +61,22 @@ public final class PlaywrightLaunchPlan {
     }
 
     private static BrowserType.LaunchOptions options(BrowserType.LaunchOptions explicit) {
+        PlaywrightConfigManager config = PlaywrightConfigManager.config();
         if (explicit != null) {
+            //  显式参数保持优先，只补调用方未设置的默认；避免测试/桥接显式 options 丢掉超时。
+            if (config != null) {
+                if (explicit.headless == null) {
+                    explicit.setHeadless(config.isHeadless());
+                }
+                if (explicit.slowMo == null) {
+                    explicit.setSlowMo(config.getBrowserSlowMo());
+                }
+                if (explicit.timeout == null) {
+                    explicit.setTimeout(config.getBrowserTimeout());
+                }
+            }
             return explicit;
         }
-        PlaywrightConfigManager config = PlaywrightConfigManager.config();
         BrowserType.LaunchOptions options = new BrowserType.LaunchOptions()
                 .setHeadless(config == null || config.isHeadless());
         if (config == null) {

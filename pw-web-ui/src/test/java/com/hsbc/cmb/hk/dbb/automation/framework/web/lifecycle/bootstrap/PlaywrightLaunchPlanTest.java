@@ -56,9 +56,15 @@ public class PlaywrightLaunchPlanTest {
     }
 
     @Test
-    public void resolveOptions_keepsExplicitOptionsUntouched() {
-        BrowserType.LaunchOptions explicit = new BrowserType.LaunchOptions();
+    public void resolveOptions_keepsExplicitValuesAndOnlyFillsMissingDefaults() {
+        BrowserType.LaunchOptions explicit = new BrowserType.LaunchOptions()
+                .setHeadless(true)
+                .setSlowMo(50)
+                .setTimeout(123);
 
         assertSame(explicit, PlaywrightLaunchPlan.resolveOptions(explicit));
+        assertEquals(Boolean.TRUE, explicit.headless);
+        assertEquals(50, explicit.slowMo.intValue());
+        assertEquals(123, explicit.timeout.intValue());
     }
 }

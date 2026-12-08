@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.config.ProxyConfigResolver;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.FrameworkConfigManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.InitializationException;
@@ -45,6 +46,12 @@ public class PlaywrightInitializer {
 
     /** 驱动隐式安装开关：置 1 后 {@code Playwright.create()} 不再同步执行 {@code cli.js install}。 */
     private static final String SKIP_BROWSER_DOWNLOAD_ENV = "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD";
+
+    /**
+     * 只清理超过该年龄的驱动临时目录：同一 JVM 内可能已有其它测试先创建了 Playwright，
+     * 静态初始化若把刚解压的 {@code package/cli.js} 一并删掉，后续 create 会直接 pipe closed。
+     */
+    private static final long STALE_DRIVER_TEMP_AGE_MS = 5L * 60L * 1000L;
     
     // 下载进程列表
     private static final List<Process> downloadProcesses = new ArrayList<>();
@@ -169,7 +176,9 @@ public class PlaywrightInitializer {
             try (Stream<Path> stream = Files.list(tempPath)) {
                 stream.filter(path -> {
                             String fileName = path.getFileName().toString();
-                            return fileName.startsWith("playwright") && Files.isDirectory(path);
+                            return fileName.startsWith("playwright")
+                                    && Files.isDirectory(path)
+                                    && isStaleDriverTemp(path);
                         })
                         .forEach(playwrightTempDirs::add);
             }
@@ -208,6 +217,16 @@ public class PlaywrightInitializer {
 
         } catch (Exception e) {
             logger.warn("[Static Init] Failed to cleanup playwright temp directories in project: {}", e.getMessage());
+        }
+    }
+
+    private static boolean isStaleDriverTemp(Path path) {
+        try {
+            long lastModified = Files.getLastModifiedTime(path).toMillis();
+            return lastModified < FrameworkClock.currentTimeMillis() - STALE_DRIVER_TEMP_AGE_MS;
+        } catch (IOException e) {
+            logger.debug("Failed to read driver temp mtime, skip cleanup: {} - {}", path.getFileName(), e.getMessage());
+            return false;
         }
     }
 

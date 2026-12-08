@@ -18,6 +18,7 @@ import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.Route;
 import com.microsoft.playwright.WebSocketRoute;
 import com.microsoft.playwright.options.ServiceWorkerPolicy;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -262,6 +263,8 @@ public final class RouteTestBedHarness implements IsolationHarness {
     }
 
     /** 最近一次 acquire 的页面；未开会话时为 {@code null}。 */
+    @SuppressFBWarnings(value = "EI_EXPOSE_REP",
+            justification = "Playwright Page 是活句柄，无法复制；调用方只读，关闭仍由通道/所有权收口")
     public Page lastPage() {
         return lastPage;
     }
