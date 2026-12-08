@@ -1,0 +1,118 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
+
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * 桥内线程与背压计数（进程内，仅用于观测，不做决策）。
+ *
+ * <p>存在的理由：{@code pw/inflight/reset} 最多 3 次、worker 被遗弃后线程仍可能活着——
+ * 这些约束如果只写在注释里就等于没有。关闭时打一行汇总，把“被遗弃但仍活着的线程”
+ * 从口头约束变成可核对的事实。</p>
+ */
+final class McpMetrics {
+
+    private final AtomicInteger workerLive = new AtomicInteger();
+    private final AtomicInteger workerAbandoned = new AtomicInteger();
+    private final AtomicInteger workerOrphanedThreads = new AtomicInteger();
+    private final AtomicInteger workerCrashed = new AtomicInteger();
+    private final AtomicInteger resetCount = new AtomicInteger();
+    private final AtomicBoolean readerTerminated = new AtomicBoolean();
+    private final AtomicInteger inboundDepth = new AtomicInteger();
+    private final AtomicInteger inboundMax = new AtomicInteger();
+    private final AtomicLong outboundDropped = new AtomicLong();
+    private final AtomicInteger auditDepth = new AtomicInteger();
+    private final AtomicLong auditDropped = new AtomicLong();
+    private final AtomicLong auditDegraded = new AtomicLong();
+    private final AtomicLong auditWriteFailures = new AtomicLong();
+    private final AtomicLong threadUncaught = new AtomicLong();
+
+    void workerStarted() {
+        workerLive.incrementAndGet();
+    }
+
+    void workerTerminated() {
+        workerLive.updateAndGet(v -> Math.max(0, v - 1));
+    }
+
+    void workerAbandoned() {
+        workerAbandoned.incrementAndGet();
+    }
+
+    void orphanedThreads(int live) {
+        workerOrphanedThreads.set(live);
+    }
+
+    void workerCrashed() {
+        workerCrashed.incrementAndGet();
+    }
+
+    void reset() {
+        resetCount.incrementAndGet();
+    }
+
+    int resets() {
+        return resetCount.get();
+    }
+
+    void readerTerminated() {
+        readerTerminated.set(true);
+    }
+
+    boolean readerTerminatedFlag() {
+        return readerTerminated.get();
+    }
+
+    void inboundDepth(int depth) {
+        inboundDepth.set(depth);
+        inboundMax.accumulateAndGet(depth, Math::max);
+    }
+
+    int inboundDepthValue() {
+        return inboundDepth.get();
+    }
+
+    void outboundDropped() {
+        outboundDropped.incrementAndGet();
+    }
+
+    long outboundDroppedValue() {
+        return outboundDropped.get();
+    }
+
+    void auditDepth(int depth) {
+        auditDepth.set(depth);
+    }
+
+    void auditDropped() {
+        auditDropped.incrementAndGet();
+    }
+
+    /** 队列满时降级为同步写：事件没丢，但“异步”这条路径退化了一次。 */
+    void auditDegraded() {
+        auditDegraded.incrementAndGet();
+    }
+
+    void auditWriteFailure() {
+        auditWriteFailures.incrementAndGet();
+    }
+
+    void threadUncaught() {
+        threadUncaught.incrementAndGet();
+    }
+
+    /** 关闭时的一行汇总：字段名固定，便于日志采集侧直接解析。 */
+    String summary() {
+        return "workers=" + workerLive.get() + "(abandoned=" + workerAbandoned.get()
+                + ",alive=" + workerOrphanedThreads.get() + ",crashed=" + workerCrashed.get() + ")"
+                + " resets=" + resetCount.get()
+                + " reader=" + (readerTerminated.get() ? "terminated" : "alive")
+                + " inbound=" + inboundDepth.get() + "/" + inboundMax.get()
+                + " outboundDropped=" + outboundDropped.get()
+                + " audit=" + auditDepth.get() + "(dropped=" + auditDropped.get()
+                + ",degraded=" + auditDegraded.get()
+                + ",failures=" + auditWriteFailures.get() + ")"
+                + " uncaught=" + threadUncaught.get();
+    }
+}

@@ -240,12 +240,14 @@ public class McpStdioServerTest {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         ByteArrayOutputStream err = new ByteArrayOutputStream();
         long start = System.nanoTime();
+        long testStartAt = System.currentTimeMillis();
         McpStdioServer.run(new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)),
                 new PrintStream(out, true, StandardCharsets.UTF_8),
                 new PrintStream(err, true, StandardCharsets.UTF_8),
                 new SkeletonToolAdapter(), new BrowserToolAdapter(host),
                 GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
                 GovernanceTestSupport.context(), 5_000L);
+        long runReturnedAt = System.currentTimeMillis();
         long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
         List<JsonNode> frames = new ArrayList<>();
         for (String line : out.toString(StandardCharsets.UTF_8).split("\n")) {
@@ -264,7 +266,17 @@ public class McpStdioServerTest {
         //  取消不再由读线程关页面：页面由“真正在跑这条调用的 worker”在它返回时关闭，
         //  所以这里等的是收口完成，而不是“取消回执发出时页面已经关好”。
         //  事件驱动等待（而不是 20ms 轮询）：等待窗取 stub 自身 5s 阻塞的两倍，失败才说明真的没收口。
-        assertTrue("取消后会话必须由拥有者线程收口", host.awaitClosed(10, TimeUnit.SECONDS));
+        if (!host.awaitClosed(10, TimeUnit.SECONDS)) {
+            //  失败时留下现场，而不是只给一句“没收口”：worker 线程栈里能直接看出它卡在哪一层。
+            ByteArrayOutputStream dump = new ByteArrayOutputStream();
+            McpThreads.dumpThreads(McpThreads.WORKER_PREFIX, new PrintStream(dump, true, StandardCharsets.UTF_8));
+            throw new AssertionError("取消后会话必须由拥有者线程收口：closed=" + host.closed
+                    + "，run 返回于 " + (runReturnedAt - testStartAt) + "ms"
+                    + "，runPlan 进入于 " + (host.enteredAtMillis == 0 ? -1 : host.enteredAtMillis - testStartAt) + "ms"
+                    + "，runPlan 离开于 " + (host.exitedAtMillis == 0 ? -1 : host.exitedAtMillis - testStartAt) + "ms"
+                    + "，close 于 " + (host.closedAtMillis == 0 ? -1 : host.closedAtMillis - testStartAt) + "ms"
+                    + "，工具 worker 线程现场:\n" + dump.toString(StandardCharsets.UTF_8));
+        }
         JsonNode listed = frames.stream()
                 .filter(frame -> frame.path("id").asInt() == 2).findFirst().orElseThrow();
         assertTrue("取消后浏览器工具仍可用",
@@ -776,6 +788,9 @@ public class McpStdioServerTest {
         /** 收口事件：close/closeAll 任一发生即放行，供用例做事件驱动等待而不是轮询标志。 */
         private final CountDownLatch closedLatch = new CountDownLatch(1);
         private volatile boolean closed;
+        private volatile long enteredAtMillis;
+        private volatile long exitedAtMillis;
+        private volatile long closedAtMillis;
 
         /** @return true 表示在预算内观察到收口；超时返回 false 由用例断言失败。 */
         boolean awaitClosed(long timeout, TimeUnit unit) throws InterruptedException {
@@ -800,6 +815,7 @@ public class McpStdioServerTest {
         @Override
         public void close(BrowserCommandChannel channel) {
             closed = true;
+            closedAtMillis = System.currentTimeMillis();
             release.countDown();
             closedLatch.countDown();
         }
@@ -811,11 +827,13 @@ public class McpStdioServerTest {
 
         @Override
         public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
+            enteredAtMillis = System.currentTimeMillis();
             try {
                 release.await(5, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
+            exitedAtMillis = System.currentTimeMillis();
             return new StepVerificationResult(List.of());
         }
 

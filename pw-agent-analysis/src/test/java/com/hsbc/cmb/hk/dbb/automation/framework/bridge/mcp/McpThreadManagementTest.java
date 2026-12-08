@@ -1,0 +1,194 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
+
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSink;
+import org.junit.Test;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * 桥内线程治理的单元级证据：结束信号、代际池、异步审计、前缀转储。
+ *
+ * <p>这些断言都落在“可观测状态”上（terminated 标志、代际号、收到的事件数），
+ * 不做 sleep 赌时序；唯一的时间上限是“关闭必须有界”。</p>
+ */
+public class McpThreadManagementTest {
+
+    private static PrintStream errStream(ByteArrayOutputStream buffer) {
+        return new PrintStream(buffer, true, StandardCharsets.UTF_8);
+    }
+
+    private static McpMetrics metrics() {
+        return new McpMetrics();
+    }
+
+    private static ToolCallAuditEvent event(String tool) {
+        return new ToolCallAuditEvent("event-" + tool, 1_700_000_000_000L, "session", "user", tool,
+                "mcp-server", ToolRisk.MEDIUM, GovernanceAction.ALLOW, "allowed", "", true, "",
+                10, 20, 1L, "fp", "rf", Map.of("k", "v"));
+    }
+
+    @Test
+    public void stdinReaderMarksTerminatedAndClosesQueueOnEof() throws Exception {
+        CountDownLatch neverSupply = new CountDownLatch(1);
+        McpMetrics metrics = metrics();
+        InboundQueue queue = new InboundQueue(4, metrics);
+        StdinReader reader = new StdinReader(() -> {
+            try {
+                neverSupply.await();
+            } catch (InterruptedException e) {
+                throw new IOException("interrupted", e);
+            }
+            return null;
+        }, queue, line -> queue.put(Inbound.request(null)), errStream(new ByteArrayOutputStream()), metrics);
+
+        reader.start();
+        assertFalse("启动后不应已终止", reader.isTerminated());
+        reader.close(100L);
+        assertTrue("close 后必须给出确定的终止信号", reader.isTerminated());
+        assertNull("队列关闭后 take 必须返回 null，而不是永久阻塞", queue.take());
+        assertFalse("关闭后不得再接受新帧", queue.put(Inbound.end()));
+    }
+
+    @Test
+    public void inboundQueueBackpressuresAndSurfacesDepth() {
+        McpMetrics metrics = metrics();
+        InboundQueue queue = new InboundQueue(2, metrics);
+        assertTrue(queue.put(Inbound.request(null)));
+        assertTrue(queue.put(Inbound.request(null)));
+        assertEquals("水位应反映真实积压", 2, queue.depth());
+        assertEquals(2, queue.maxDepth());
+        assertNotNull(queue.poll(0L));
+        assertEquals(1, queue.depth());
+        queue.markClosed();
+        assertFalse("关闭后不得再接受新帧", queue.put(Inbound.request(null)));
+        assertNotNull("关闭只拒绝新输入，已入队帧仍要被分发（否则丢调用）", queue.poll(0L));
+        assertNull("队列已空且已关闭，才是可判定终态", queue.poll(0L));
+    }
+
+    @Test
+    public void workerPoolAbandonsOldGenerationAndKeepsNewOneUsable() throws Exception {
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        McpMetrics metrics = metrics();
+        ToolWorkerPool pool = new ToolWorkerPool(metrics, errStream(err));
+        CountDownLatch blocked = new CountDownLatch(1);
+        CountDownLatch entered = new CountDownLatch(1);
+
+        Future<?> stuck = pool.current().submit(() -> {
+            entered.countDown();
+            try {
+                blocked.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return null;
+        });
+        assertTrue("第一代必须真的开始执行", entered.await(2, TimeUnit.SECONDS));
+        long firstGeneration = pool.current().generation();
+
+        ToolWorkerSlot next = pool.nextGeneration();
+        assertEquals("换代必须递增代际号", firstGeneration + 1, next.generation());
+        assertEquals("旧代必须进入遗弃清单", 1, pool.abandonedCount());
+        assertEquals(ToolWorkerSlot.State.ORPHANED, pool.abandoned().get(0).state());
+
+        Future<?> quick = pool.current().submit(() -> null);
+        assertEquals("新代必须可用", null, quick.get(2, TimeUnit.SECONDS));
+
+        long start = System.nanoTime();
+        pool.close(120L);
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+        assertTrue("关闭必须有界（旧代卡在 latch 上也不能无限等），实测 " + elapsedMs + "ms",
+                elapsedMs < 2_000L);
+        assertTrue("被遗弃代仍卡在任务里，必须能观测到活线程", pool.abandoned().get(0).hasLiveThread());
+        blocked.countDown();
+        stuck.get(2, TimeUnit.SECONDS);
+    }
+
+    @Test
+    public void asyncAuditSinkDeliversAllEventsAndDrainsOnClose() throws Exception {
+        List<ToolCallAuditEvent> received = new ArrayList<>();
+        boolean[] closed = {false};
+        AuditSink delegate = new AuditSink() {
+            @Override
+            public void write(ToolCallAuditEvent event) {
+                synchronized (received) {
+                    received.add(event);
+                }
+            }
+
+            @Override
+            public void close() {
+                closed[0] = true;
+            }
+        };
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        AsyncAuditSink sink = new AsyncAuditSink(delegate, 16, errStream(err), metrics());
+        for (int i = 0; i < 5; i++) {
+            sink.write(event("tool-" + i));
+        }
+        sink.close();
+        synchronized (received) {
+            assertEquals("关闭必须排空全部事件", 5, received.size());
+        }
+        assertTrue("delegate 必须在关闭时被关闭", closed[0]);
+        sink.close();
+        assertTrue("重复关闭必须幂等（不得把 delegate.close 二次调用变成半关闭）", closed[0]);
+    }
+
+    @Test
+    public void threadDumpOnlyPrintsMatchingPrefix() throws Exception {
+        CountDownLatch hold = new CountDownLatch(1);
+        Thread probe = McpThreads.newDaemon("pw-mcp-test-probe-1", () -> {
+            try {
+                hold.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, errStream(new ByteArrayOutputStream()), metrics());
+        probe.start();
+        try {
+            ByteArrayOutputStream dump = new ByteArrayOutputStream();
+            int matched = McpThreads.dumpThreads("pw-mcp-test-probe", errStream(dump));
+            assertTrue("必须命中探针线程", matched >= 1);
+            assertTrue("转储必须包含线程名与状态",
+                    dump.toString(StandardCharsets.UTF_8).contains("pw-mcp-test-probe-1"));
+        } finally {
+            hold.countDown();
+            probe.join(2_000L);
+        }
+    }
+
+    @Test
+    public void rejectedSubmitOnAbandonedGenerationIsVisible() throws Exception {
+        McpMetrics metrics = metrics();
+        ToolWorkerPool pool = new ToolWorkerPool(metrics, errStream(new ByteArrayOutputStream()));
+        ToolWorkerSlot orphan = pool.current();
+        orphan.abandon();
+        try {
+            orphan.submit(() -> null);
+            throw new AssertionError("被遗弃的代际不得再接收任务");
+        } catch (RuntimeException expected) {
+            //  期望：RejectedExecutionException（或包装），提示 worker 已不可用。
+            assertNotNull(expected);
+        }
+        pool.close(50L);
+        assertEquals(0, pool.abandonedCount());
+    }
+}
