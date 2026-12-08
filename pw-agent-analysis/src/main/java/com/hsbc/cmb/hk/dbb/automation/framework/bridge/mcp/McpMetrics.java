@@ -23,7 +23,6 @@ final class McpMetrics {
     private final AtomicInteger inboundMax = new AtomicInteger();
     private final AtomicLong outboundDropped = new AtomicLong();
     private final AtomicInteger auditDepth = new AtomicInteger();
-    private final AtomicLong auditDropped = new AtomicLong();
     private final AtomicLong auditDegraded = new AtomicLong();
     private final AtomicLong auditWriteFailures = new AtomicLong();
     private final AtomicLong threadUncaught = new AtomicLong();
@@ -85,10 +84,6 @@ final class McpMetrics {
         auditDepth.set(depth);
     }
 
-    void auditDropped() {
-        auditDropped.incrementAndGet();
-    }
-
     /** 队列满时降级为同步写：事件没丢，但“异步”这条路径退化了一次。 */
     void auditDegraded() {
         auditDegraded.incrementAndGet();
@@ -110,8 +105,7 @@ final class McpMetrics {
                 + " reader=" + (readerTerminated.get() ? "terminated" : "alive")
                 + " inbound=" + inboundDepth.get() + "/" + inboundMax.get()
                 + " outboundDropped=" + outboundDropped.get()
-                + " audit=" + auditDepth.get() + "(dropped=" + auditDropped.get()
-                + ",degraded=" + auditDegraded.get()
+                + " audit=" + auditDepth.get() + "(degraded=" + auditDegraded.get()
                 + ",failures=" + auditWriteFailures.get() + ")"
                 + " uncaught=" + threadUncaught.get();
     }

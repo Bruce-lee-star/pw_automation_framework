@@ -739,6 +739,8 @@ public final class McpStdioServer {
                 } finally {
                     //  取消后的收口（关页面 / 清 ref / 作废 WebMCP 名单）必须由真正驱动过这个 page 的
                     //  线程执行：读线程在别人还在点击时关 context，就是在两个线程上同时驱动同一批对象。
+                    //  按已确认的契约：只要这次调用被取消过（哪怕它随后跑完），页面会话就算被放弃，
+                    //  由 worker 返回时关闭；下一轮 open_page 重新建会话。
                     if (inFlight.wasCancelledByClient(generation)) {
                         try {
                             browserAdapter.cancelCurrentSession();

@@ -40,7 +40,9 @@ final class AsyncAuditSink implements AuditSink {
         this.metrics = metrics;
         this.writer = McpThreads.newDaemon(McpThreads.AUDIT_WRITER, this::writeLoop, err, metrics);
         this.writer.start();
-        registerShutdownHook();
+        //  不在这里登记 shutdown hook：进程级收口由 McpServerRuntime 负责（它本身就是唯一钩子）。
+        //  两处各登记一个钩子会让“排空审计”和“关浏览器/治理”在 SIGTERM 下并发执行，
+        //  顺序不可控；而钩子本身又很难在正常关闭后可靠注销。
     }
 
     @Override
@@ -76,7 +78,14 @@ final class AsyncAuditSink implements AuditSink {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
-        queue.offer(POISON);
+        boolean poisoned;
+        try {
+            //  队列可能正好满：给写线程 200ms 腾一个槽；腾不出来也不能在这里永久阻塞。
+            poisoned = queue.offer(POISON, OFFER_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            poisoned = false;
+        }
         try {
             writer.join(CLOSE_JOIN_MILLIS);
         } catch (InterruptedException e) {
@@ -84,9 +93,18 @@ final class AsyncAuditSink implements AuditSink {
         }
         if (writer.isAlive() && err != null) {
             err.println("[mcp] audit writer did not stop within " + CLOSE_JOIN_MILLIS
-                    + "ms; remaining events are written synchronously");
+                    + "ms (poison=" + poisoned + "); remaining events are written synchronously");
         }
         drainSynchronously();
+        if (writer.isAlive()) {
+            //  排空后队列已空：写线程只剩 take() 这一个阻塞点，可以安全打断，避免 close 拖满 join 预算。
+            writer.interrupt();
+            try {
+                writer.join(200L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         delegate.close();
     }
 
@@ -95,6 +113,7 @@ final class AsyncAuditSink implements AuditSink {
         while (true) {
             Object item = queue.poll();
             if (item == null) {
+                publishDepth();
                 return;
             }
             if (item == POISON) {
@@ -144,21 +163,6 @@ final class AsyncAuditSink implements AuditSink {
     private void publishDepth() {
         if (metrics != null) {
             metrics.auditDepth(queue.size());
-        }
-    }
-
-    private void registerShutdownHook() {
-        try {
-            Runtime.getRuntime().addShutdownHook(McpThreads.newDaemon(
-                    "pw-mcp-audit-shutdown", () -> {
-                        try {
-                            close();
-                        } catch (IOException e) {
-                            //  关闭序列里无法再补救，只确保不抛出到 hook 之外。
-                        }
-                    }, err, metrics));
-        } catch (IllegalStateException e) {
-            //  JVM 已在关闭序列：忽略。
         }
     }
 }

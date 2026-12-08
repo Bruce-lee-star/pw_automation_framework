@@ -50,6 +50,16 @@ final class ToolWorkerSlot implements AutoCloseable {
                 },
                 new ThreadPoolExecutor.AbortPolicy()) {
             @Override
+            protected void afterExecute(Runnable task, Throwable thrown) {
+                //  FutureTask 会吞掉任务异常（交回 Future），所以这里只会在执行器自身出错时看到 thrown。
+                //  这正是“worker 线程崩溃”的唯一直实信号；不接到指标上，汇总里的 crashed 永远是 0。
+                if (thrown != null && metrics != null) {
+                    metrics.workerCrashed();
+                }
+                super.afterExecute(task, thrown);
+            }
+
+            @Override
             protected void terminated() {
                 state = State.TERMINATED;
                 if (metrics != null) {
@@ -76,20 +86,30 @@ final class ToolWorkerSlot implements AutoCloseable {
      * @throws RejectedExecutionException 队列已满 / 已 shutdown（调用方据此返回“worker 不可用”）
      */
     Future<JsonNode> submit(Callable<JsonNode> task) {
-        if (state == State.ORPHANED || state == State.TERMINATED) {
-            throw new RejectedExecutionException("tool worker generation " + generation + " is " + state);
+        State previous = state;
+        if (previous == State.ORPHANED || previous == State.TERMINATED) {
+            throw new RejectedExecutionException("tool worker generation " + generation + " is " + previous);
         }
         state = State.RUNNING;
-        return executor.submit(() -> {
-            state = State.RUNNING;
-            try {
-                return task.call();
-            } finally {
-                if (state == State.RUNNING) {
-                    state = State.IDLE;
+        try {
+            return executor.submit(() -> {
+                state = State.RUNNING;
+                try {
+                    return task.call();
+                } finally {
+                    if (state == State.RUNNING) {
+                        state = State.IDLE;
+                    }
                 }
+            });
+        } catch (RejectedExecutionException e) {
+            //  被拒（队列满 / 已 shutdown）不能把状态留在 RUNNING：那会让 describe/汇总
+            //  把“什么都没跑”报成“正在跑”，下一次 reset 还会误以为有在途调用。
+            if (previous != State.RUNNING) {
+                state = previous;
             }
-        });
+            throw e;
+        }
     }
 
     /** 放弃本代：不再接收新任务，在途任务自然跑完（不 shutdownNow、不破坏半开连接）。 */

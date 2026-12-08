@@ -60,8 +60,13 @@ final class McpServerRuntime implements AutoCloseable {
      * {@link FileApprovalStore} 会让桥起不来。</p>
      */
     static McpServerRuntime bootstrap(ApiToolAdapter api, BrowserToolAdapter browser, PrintStream err) {
+        return bootstrap(McpGovernanceConfig.fromEnvironment(), api, browser, err);
+    }
+
+    /** 可测装配：配置显式注入，不读进程环境（生产入口用上面那个重载）。 */
+    static McpServerRuntime bootstrap(McpGovernanceConfig governanceConfig, ApiToolAdapter api,
+                                      BrowserToolAdapter browser, PrintStream err) {
         McpMetrics metrics = new McpMetrics();
-        McpGovernanceConfig governanceConfig = McpGovernanceConfig.fromEnvironment();
         ApprovalStore approvals;
         if (governanceConfig.approvalFile() == null || governanceConfig.approvalSigningKey() == null) {
             if (governanceConfig.approvalFile() != null) {
@@ -81,17 +86,24 @@ final class McpServerRuntime implements AutoCloseable {
         //  关闭时也有明确排空点（见 AsyncAuditSink.close）。
         AsyncAuditSink auditSink = new AsyncAuditSink(rawAuditSink, McpStdioServer.AUDIT_QUEUE_CAPACITY,
                 err, metrics);
-        DefaultAgentGovernanceHarness governance = new DefaultAgentGovernanceHarness(
-                governanceConfig, new DefaultGovernancePolicy(governanceConfig, approvals),
-                approvals, auditSink);
-        GovernanceContext context = new GovernanceContext(
-                governanceConfig.sessionId(), governanceConfig.principal());
-        err.println("[mcp] governance enabled: principal=" + governanceConfig.principal()
-                + ", browserWrite=" + governanceConfig.browserWritePolicy());
-        McpServerRuntime runtime = new McpServerRuntime(governanceConfig, api, browser, governance,
-                context, auditSink, metrics, err);
-        runtime.installShutdownHook();
-        return runtime;
+        try {
+            DefaultAgentGovernanceHarness governance = new DefaultAgentGovernanceHarness(
+                    governanceConfig, new DefaultGovernancePolicy(governanceConfig, approvals),
+                    approvals, auditSink);
+            GovernanceContext context = new GovernanceContext(
+                    governanceConfig.sessionId(), governanceConfig.principal());
+            err.println("[mcp] governance enabled: principal=" + governanceConfig.principal()
+                    + ", browserWrite=" + governanceConfig.browserWritePolicy());
+            McpServerRuntime runtime = new McpServerRuntime(governanceConfig, api, browser, governance,
+                    context, auditSink, metrics, err);
+            runtime.installShutdownHook();
+            return runtime;
+        } catch (RuntimeException | Error e) {
+            //  审计写线程已经起来了：后续构造失败必须把它收掉，否则启动失败的进程里
+            //  还留着一条只会占内存的 daemon 线程与半开的审计文件。
+            McpStdioServer.closeQuietly("audit sink", auditSink, err);
+            throw e;
+        }
     }
 
     /** 分发入口：返回处理的帧数；不关闭任何进程级资源（由 {@link #close()} 负责）。 */
@@ -117,17 +129,29 @@ final class McpServerRuntime implements AutoCloseable {
     }
 
     /**
-     * 幂等关闭：审计排空 → 浏览器 → 治理 → 扩展类加载器。
+     * 幂等关闭：等 worker 有界收尾 → 审计排空 → 浏览器 → 治理 → 扩展类加载器。
      *
      * <p>审计必须早于浏览器：浏览器 close 可能阻塞甚至永久不返回，不能让审计 durability 等它。
-     * 浏览器必须早于类加载器：{@link BrowserToolAdapter} 的关闭路径可能反射加载类。</p>
+     * 浏览器必须早于类加载器：{@link BrowserToolAdapter} 的关闭路径可能反射加载类。
+     * worker 必须早于审计：慢调用的“迟到完成”审计要赶在 sink 关闭前入队。</p>
      */
+    /** 关桥前等 worker 收尾的预算：只为了让“迟到审计”赶在审计 sink 关闭之前入队。 */
+    private static final long WORKER_DRAIN_MILLIS = 2_000L;
+
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
         removeShutdownHook();
+        //  先等 worker：runWithMetrics 只等 500ms 宽限，慢调用可能还在跑；它完成时要写审计，
+        //  审计 sink 若已关闭，这条“结果未知/迟到完成”的记录就丢了。等待有界，等不到就留证。
+        int aliveWorkers = McpThreads.joinThreadsWithPrefix(McpThreads.WORKER_PREFIX, WORKER_DRAIN_MILLIS);
+        if (aliveWorkers > 0) {
+            err.println("[mcp] " + aliveWorkers + " tool worker(s) still alive after "
+                    + WORKER_DRAIN_MILLIS + "ms; closing audit sink anyway (their late audit may be lost)");
+            McpThreads.dumpThreads(McpThreads.WORKER_PREFIX, err);
+        }
         McpStdioServer.closeQuietly("audit sink", auditSink, err);
         try {
             browser.closeAll();
@@ -140,7 +164,8 @@ final class McpServerRuntime implements AutoCloseable {
             err.println("[mcp] governance close failed: " + e);
         }
         McpStdioServer.closeExtensionClassLoader(err);
-        err.println("[mcp] threads: " + metrics.summary());
+        //  线程汇总由 runWithMetrics 在跑完分发循环后打印一次（那里才是“这一轮 run 的收尾”）；
+        //  关闭钩子可能在 run 进行中触发，这里再打一行只会得到半截数字。
     }
 
     private void removeShutdownHook() {

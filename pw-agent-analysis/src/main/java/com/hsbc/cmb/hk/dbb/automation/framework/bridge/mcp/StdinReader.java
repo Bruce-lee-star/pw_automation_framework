@@ -73,6 +73,9 @@ final class StdinReader implements AutoCloseable {
         Thread worker = thread;
         if (worker == null) {
             terminated = true;
+            if (metrics != null) {
+                metrics.readerTerminated();
+            }
             return;
         }
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, joinMs));

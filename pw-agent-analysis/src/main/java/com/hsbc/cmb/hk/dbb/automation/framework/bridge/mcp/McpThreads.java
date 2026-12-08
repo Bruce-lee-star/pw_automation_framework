@@ -42,6 +42,40 @@ final class McpThreads {
     }
 
     /**
+     * 关桥时等待某一类线程收尾：按前缀逐个 {@code join}，总预算 {@code millis}。
+     *
+     * <p>只用于进程收尾（EOF / SIGTERM）：调用方需要“让在途 worker 把最后一条审计写完”
+     * 再关审计 sink。预算必须有界——Playwright 原生调用不响应中断，等不到就留证退出。</p>
+     *
+     * @return 仍然存活的匹配线程数（0 表示已全部结束）
+     */
+    static int joinThreadsWithPrefix(String namePrefix, long millis) {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(
+                Math.max(0L, millis));
+        int alive = 0;
+        for (Thread thread : Thread.getAllStackTraces().keySet()) {
+            if (!thread.getName().startsWith(namePrefix) || thread == Thread.currentThread()) {
+                continue;
+            }
+            long remaining = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (remaining <= 0L) {
+                alive++;
+                continue;
+            }
+            try {
+                thread.join(remaining);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return alive + 1;
+            }
+            if (thread.isAlive()) {
+                alive++;
+            }
+        }
+        return alive;
+    }
+
+    /**
      * 只转储指定前缀的线程（名字、状态、栈），避免把整个 JVM 的线程刷进日志。
      *
      * @return 匹配到的线程数；0 表示没有残留
