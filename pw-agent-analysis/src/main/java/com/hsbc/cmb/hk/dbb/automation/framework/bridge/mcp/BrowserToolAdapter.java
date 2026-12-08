@@ -1057,6 +1057,20 @@ public final class BrowserToolAdapter {
                 // settle 是稳定性增强，不把等待异常冒充动作失败；留痕但不外泄异常内容。
                 System.err.println("[mcp] settle unavailable (continuing)");
             }
+            if (action == Command.ActionType.NAVIGATE || action == Command.ActionType.SWITCH_TO_POPUP) {
+                //  换页/导航后观测源必须跟着换：否则 locate_element 还在读上一张页面（popup 一关就报
+                //  Target closed），回执里的 URL 也停在切页之前。
+                try {
+                    observation = host.observationProvider();
+                    String live = channel.currentUrl();
+                    if (live != null && !live.isBlank()) {
+                        currentUrl = live;
+                    }
+                } catch (RuntimeException e) {
+                    //  宿主不提供观测（测试桩）或页面已关闭：保留原观测源，不在这里把定位能力打掉。
+                    System.err.println("[mcp] observation refresh after page switch failed (continuing)");
+                }
+            }
         }
 
         ObjectNode payload = MAPPER.createObjectNode();

@@ -59,6 +59,16 @@ public interface BrowserCommandChannel {
     }
 
     /**
+     * 当前页地址（含 popup 切换后的新地址）；{@code ""} 表示本通道不提供。
+     *
+     * <p>切换 popup 或导航后，调用方缓存的地址必须随之更新，否则后续观测拿旧 URL 当上下文，
+     * 排障报告里的“在哪个页面出的错”就是错的。</p>
+     */
+    default String currentUrl() {
+        return "";
+    }
+
+    /**
      * 导航目标校验钩子：执行 {@code NAVIGATE} 前由调用方触发，实现必须 fail-closed。
      *
      * <p>默认 no-op 只为兼容无浏览器的测试桩；真实实现（隔离靶场）必须覆写为

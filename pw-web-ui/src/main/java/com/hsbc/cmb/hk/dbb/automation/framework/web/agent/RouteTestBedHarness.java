@@ -39,14 +39,21 @@ public final class RouteTestBedHarness implements IsolationHarness {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(RouteTestBedHarness.class);
 
-    private Playwright playwright;
-    private final List<PlaywrightChannel> open = new ArrayList<>();
+    /** 惰性创建的 Playwright 实例；teardown 与 acquire 可能来自不同线程，故 volatile。 */
+    private volatile Playwright playwright;
+    /**
+     * 已打开的通道：写侧（acquire 的 worker）与读侧（取消收口 / teardown）不是同一个线程，
+     * 普通 ArrayList 在并发 add/remove 上既会丢条目也会抛越界。
+     */
+    private final List<PlaywrightChannel> open = new java.util.concurrent.CopyOnWriteArrayList<>();
     /** 多语言目录（可选）：注入后靶场通道即可直接执行带 NLS key 的定位符（设计 §4.7）。 */
     private final NlsCatalog nls;
     /** 显式启动参数；null 表示按框架配置解析（支持本地 Chrome / Edge）。 */
     private final BrowserType.LaunchOptions launchOptions;
     /** 最近一次 acquire 创建的页面（供观察提供方复用，保证「执行」与「观察」同源同页面）。 */
-    private Page lastPage;
+    private volatile Page lastPage;
+    /** 会话创建 / 关闭的串行点：acquire、release、closeAll 与取消收口都可能来自不同线程。 */
+    private final Object sessionLock = new Object();
 
     public RouteTestBedHarness() {
         this(null, null);
@@ -71,40 +78,78 @@ public final class RouteTestBedHarness implements IsolationHarness {
     @Override
     public BrowserCommandChannel acquire(String targetUrl) {
         rejectNonSandboxTarget(targetUrl);
-        if (playwright == null) {
-            // 走统一入口：裸 Playwright.create() 会同步跑 cli.js install（无外网时卡到超时）
-            playwright = PlaywrightInitializer.createPlaywrightWithoutBrowserInstall();
-        }
-        Browser browser = playwright.chromium().launch(WebMcpLaunchOptions.apply(resolveLaunchOptions()));
-        BrowserContext context = browser.newContext(
-                new Browser.NewContextOptions().setServiceWorkers(ServiceWorkerPolicy.BLOCK));
-        if (RedirectValidationPolicy.guardMode() == RedirectValidationPolicy.RedirectGuardMode.STRICT) {
-            context.route("**", (Route route) -> {
-                if (RedirectValidationPolicy.isSandboxUrl(route.request().url())) {
-                    route.resume();
-                } else {
-                    LOGGER.warn("Blocked non-sandbox browser request (resourceType={})",
-                            route.request().resourceType());
-                    route.abort();
+        synchronized (sessionLock) {
+            //  三段资源（Playwright / Browser / Context）都要能在失败路径回收：以前 page.navigate
+            //  失败时异常直接冲出，已启动的浏览器进程不在 open 列表里，closeAll 也看不见它。
+            Browser browser = null;
+            BrowserContext context = null;
+            try {
+                if (playwright == null) {
+                    // 走统一入口：裸 Playwright.create() 会同步跑 cli.js install（无外网时卡到超时）
+                    playwright = PlaywrightInitializer.createPlaywrightWithoutBrowserInstall();
                 }
-            });
-            context.routeWebSocket("**", (WebSocketRoute route) -> {
-                if (RedirectValidationPolicy.isSandboxWebSocketUrl(route.url())) {
-                    route.connectToServer();
+                browser = playwright.chromium().launch(WebMcpLaunchOptions.apply(resolveLaunchOptions()));
+                context = browser.newContext(
+                        new Browser.NewContextOptions().setServiceWorkers(ServiceWorkerPolicy.BLOCK));
+                if (RedirectValidationPolicy.guardMode() == RedirectValidationPolicy.RedirectGuardMode.STRICT) {
+                    context.route("**", (Route route) -> {
+                        if (RedirectValidationPolicy.isSandboxUrl(route.request().url())) {
+                            route.resume();
+                        } else {
+                            LOGGER.warn("Blocked non-sandbox browser request (resourceType={})",
+                                    route.request().resourceType());
+                            route.abort();
+                        }
+                    });
+                    context.routeWebSocket("**", (WebSocketRoute route) -> {
+                        if (RedirectValidationPolicy.isSandboxWebSocketUrl(route.url())) {
+                            route.connectToServer();
+                        } else {
+                            LOGGER.warn("Blocked non-sandbox WebSocket request");
+                            route.close();
+                        }
+                    });
                 } else {
-                    LOGGER.warn("Blocked non-sandbox WebSocket request");
-                    route.close();
+                    LOGGER.warn("Redirect guard WARN mode is enabled; outbound browser requests are not restricted");
                 }
-            });
-        } else {
-            LOGGER.warn("Redirect guard WARN mode is enabled; outbound browser requests are not restricted");
+                Page page = context.newPage();
+                page.navigate(targetUrl);
+                PlaywrightChannel channel = new PlaywrightChannel(page, browser, context, nls);
+                this.lastPage = page;
+                open.add(channel);
+                return channel;
+            } catch (RuntimeException e) {
+                CloseGuard.closeQuietly("route-testbed-context", context);
+                CloseGuard.closeQuietly("route-testbed-browser", browser);
+                throw e;
+            }
         }
-        Page page = context.newPage();
-        page.navigate(targetUrl);
-        this.lastPage = page;
-        PlaywrightChannel channel = new PlaywrightChannel(page, browser, context, nls);
-        open.add(channel);
-        return channel;
+    }
+
+    /** 最近一次 acquire 的页面；未开会话时为 {@code null}。 */
+    public Page lastPage() {
+        return lastPage;
+    }
+
+    /**
+     * 只关掉“最近一次 acquire”的会话，而不是整个靶场。
+     *
+     * <p>取消一次工具调用不该连带拆掉其它页面（更不该关掉 Playwright 实例）：以前
+     * {@code BrowserToolHost} 的默认实现是 {@code closeAll()}，于是“取消当前调用”= 全靶场报废。</p>
+     */
+    public void closeCurrentSession() {
+        Page page = lastPage;
+        if (page == null) {
+            return;
+        }
+        for (PlaywrightChannel channel : open) {
+            if (channel.currentPage() == page) {
+                channel.close();
+                open.remove(channel);
+                lastPage = null;
+                return;
+            }
+        }
     }
 
     /**
@@ -123,24 +168,31 @@ public final class RouteTestBedHarness implements IsolationHarness {
 
     @Override
     public void release(BrowserCommandChannel channel) {
-        if (!(channel instanceof PlaywrightChannel)) {
+        if (!(channel instanceof PlaywrightChannel pc)) {
             return;
         }
-        PlaywrightChannel pc = (PlaywrightChannel) channel;
-        pc.close();
-        open.remove(pc);
-        if (open.isEmpty() && playwright != null) {
-            quietlyClosePlaywright();
+        synchronized (sessionLock) {
+            pc.close();
+            open.remove(pc);
+            if (lastPage != null && lastPage == pc.currentPage()) {
+                lastPage = null;
+            }
+            if (open.isEmpty() && playwright != null) {
+                quietlyClosePlaywright();
+            }
         }
     }
 
     /** 强制关闭所有通道与 Playwright 实例（测试 teardown 兜底）。 */
     public void closeAll() {
-        for (PlaywrightChannel pc : new ArrayList<>(open)) {
-            pc.close();
+        synchronized (sessionLock) {
+            for (PlaywrightChannel pc : open) {
+                pc.close();
+            }
+            open.clear();
+            lastPage = null;
+            quietlyClosePlaywright();
         }
-        open.clear();
-        quietlyClosePlaywright();
     }
 
     /**

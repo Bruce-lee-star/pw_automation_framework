@@ -22,7 +22,13 @@ import java.util.List;
  */
 public final class PlaywrightBrowserToolHost implements BrowserToolHost {
 
+    /** 交互式会话（open_page / 页面工具）专用靶场。 */
     private final RouteTestBedHarness harness;
+    /**
+     * 批量执行专用靶场：{@code run_plan} 会把自己的页面写成“最近一次页面”，
+     * 与交互会话共用同一个 harness 时，交互侧随后的定位会指到批量执行已释放的页面上。
+     */
+    private final RouteTestBedHarness planHarness;
     private final AgentDriver driver;
 
     /** 单语言环境（无 NLS 目录），启动参数复用框架配置。 */
@@ -43,7 +49,8 @@ public final class PlaywrightBrowserToolHost implements BrowserToolHost {
      */
     public PlaywrightBrowserToolHost(NlsCatalog nls, BrowserType.LaunchOptions launchOptions) {
         this.harness = new RouteTestBedHarness(nls, launchOptions);
-        this.driver = new AgentDriver(harness, StepIdempotency.none(), AgentRuntimeContext.empty(), null);
+        this.planHarness = new RouteTestBedHarness(nls, launchOptions);
+        this.driver = new AgentDriver(planHarness, StepIdempotency.none(), AgentRuntimeContext.empty(), null);
     }
 
     @Override
@@ -66,8 +73,20 @@ public final class PlaywrightBrowserToolHost implements BrowserToolHost {
         return driver.run(plan, List.of(), targetUrl);
     }
 
+    /**
+     * 取消只收口“当前交互会话”，绝不 {@code closeAll()}。
+     *
+     * <p>{@link BrowserToolHost} 的默认实现是关掉所有通道与整个 Playwright 实例，那等于
+     * “取消一次调用就报废整个靶场”；而且它会在 worker 线程上执行，此时其它会话仍在被驱动。</p>
+     */
+    @Override
+    public void cancelCurrentSession() {
+        harness.closeCurrentSession();
+    }
+
     @Override
     public void closeAll() {
         harness.closeAll();
+        planHarness.closeAll();
     }
 }

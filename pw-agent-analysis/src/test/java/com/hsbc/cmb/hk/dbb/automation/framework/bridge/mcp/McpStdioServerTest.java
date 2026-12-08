@@ -22,6 +22,9 @@ import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.OutputStream;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -258,7 +261,13 @@ public class McpStdioServerTest {
         assertTrue(payload.path("sessionClosed").asBoolean());
         assertFalse("标准取消不得置毒整桥", payload.path("browserPoisoned").asBoolean());
         assertTrue("取消必须在 deadline 前生效: " + elapsedMs + "ms", elapsedMs < 3_000L);
-        assertTrue(host.closed);
+        //  取消不再由读线程关页面：页面由“真正在跑这条调用的 worker”在它返回时关闭，
+        //  所以这里等的是收口完成，而不是“取消回执发出时页面已经关好”。
+        long closeDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
+        while (!host.closed && System.nanoTime() < closeDeadline) {
+            Thread.sleep(20L);
+        }
+        assertTrue("取消后会话必须由拥有者线程收口", host.closed);
         JsonNode listed = frames.stream()
                 .filter(frame -> frame.path("id").asInt() == 2).findFirst().orElseThrow();
         assertTrue("取消后浏览器工具仍可用",
@@ -809,6 +818,178 @@ public class McpStdioServerTest {
         }
     }
 
+    /**
+     * 迟到的取消通知不得命中“已经结束的调用”。
+     *
+     * <p>IDE 侧为超时请求补发 cancel 是常态：只按 requestId 字符串比对（不校验是否仍在执行），
+     * 就会把用户刚重建的会话当成那一条调用的会话关掉——表现为“页面莫名其妙被关”。
+     */
+    @Test
+    public void lateCancelForAFinishedCallLeavesTheNextSessionAlone() throws Exception {
+        CountingHost host = new CountingHost();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        PipedInputStream stdin = new PipedInputStream(8192);
+        PipedOutputStream feed = new PipedOutputStream(stdin);
+        Thread writer = new Thread(() -> {
+            try {
+                feed.write(("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":"
+                        + "{\"name\":\"open_page\",\"arguments\":{\"url\":\"file:///fixture.html\"}}}\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                feed.flush();
+                //  等第一帧真的写出去，再补发取消：这才是“迟到的取消”，而不是对在途调用的取消。
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (!out.toString(StandardCharsets.UTF_8).contains("\"id\":1")
+                        && System.nanoTime() < deadline) {
+                    Thread.sleep(5L);
+                }
+                Thread.sleep(100L);
+                feed.write(("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\","
+                        + "\"params\":{\"requestId\":1}}\n").getBytes(StandardCharsets.UTF_8));
+                feed.write(("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":"
+                        + "{\"name\":\"open_page\",\"arguments\":{\"url\":\"file:///fixture.html\"}}}\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                feed.flush();
+                feed.close();
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }, "test-late-cancel-writer");
+        writer.setDaemon(true);
+        writer.start();
+
+        int handled = McpStdioServer.run(
+                stdin,
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new SkeletonToolAdapter(), new BrowserToolAdapter(host),
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
+                GovernanceTestSupport.context(), 2_000L);
+        writer.join(5_000L);
+
+        assertEquals(2, handled);
+        assertEquals("已经结束的调用不得被迟到的取消命中", 0, host.sessionClosed.get());
+        List<JsonNode> frames = framesOf(out);
+        assertTrue(frames.get(0).has("result"));
+        assertTrue("第二次 open_page 必须照常可用: " + frames.get(1) + " / out=" + out,
+                frames.get(1).has("result"));
+    }
+
+    /**
+     * 客户端把一帧拆成两段写（先半行、停顿、再补完）时，工具调用的 deadline 不能被卡住。
+     *
+     * <p>{@code BufferedReader.ready()} 只保证“有字符”，不保证“有整行”：直接读流会在半行处阻塞，
+     * deadline 检查随之中断——表现出来就是“调用了、不超时、也不回帧”。
+     */
+    @Test
+    public void halfWrittenFrameDoesNotFreezeTheToolDeadline() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        AgentGovernanceHarness slow = new AgentGovernanceHarness() {
+            @Override
+            public GovernanceDecision decide(ToolCallRequest request) {
+                try {
+                    release.await(3, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return GovernanceDecision.deny("late result");
+            }
+
+            @Override
+            public void audit(ToolCallAuditEvent event) {
+            }
+        };
+        FirstFrameTimestamp out = new FirstFrameTimestamp();
+        PipedInputStream stdin = new PipedInputStream(8192);
+        PipedOutputStream feed = new PipedOutputStream(stdin);
+        Thread writer = new Thread(() -> {
+            try {
+                feed.write(("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":"
+                        + "{\"name\":\"check\",\"arguments\":{}}}\n").getBytes(StandardCharsets.UTF_8));
+                feed.flush();
+                Thread.sleep(20L);
+                feed.write("{\"jsonrpc\":\"2.0\",\"id\":2,\"met".getBytes(StandardCharsets.UTF_8));
+                feed.flush();
+                Thread.sleep(1_200L);
+                feed.write("hod\":\"ping\"}\n".getBytes(StandardCharsets.UTF_8));
+                feed.flush();
+                feed.close();
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }, "test-half-frame-writer");
+        writer.setDaemon(true);
+        writer.start();
+
+        long start = System.nanoTime();
+        McpStdioServer.run(stdin, new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new SkeletonToolAdapter(), BrowserToolAdapter.unavailable(), slow,
+                GovernanceTestSupport.context(), 200L);
+        long firstFrameMs = TimeUnit.NANOSECONDS.toMillis(out.firstFrameNanos - start);
+
+        assertTrue("半行不得推迟 deadline 回帧（实测 " + firstFrameMs + "ms）", firstFrameMs < 700L);
+        release.countDown();
+        writer.join(1_000L);
+    }
+
+    /** 记录会话被关闭的次数：用于验证“取消不再拆整个靶场”。 */
+    private static final class CountingHost implements BrowserToolHost {
+        private final AtomicInteger sessionClosed = new AtomicInteger();
+
+        @Override
+        public BrowserCommandChannel open(String url) {
+            return new BrowserCommandChannel() {
+                @Override
+                public Snapshot snapshot() {
+                    return new Snapshot(url, List.of());
+                }
+
+                @Override
+                public CommandResult execute(Command command) {
+                    return CommandResult.ok(new Snapshot(url, List.of()));
+                }
+            };
+        }
+
+        @Override
+        public void close(BrowserCommandChannel channel) {
+            sessionClosed.incrementAndGet();
+        }
+
+        @Override
+        public PageObservationProvider observationProvider() {
+            return url -> new PageObservation(url, url, List.of(), "counting");
+        }
+
+        @Override
+        public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
+            throw new UnsupportedOperationException("not used by this test");
+        }
+
+        @Override
+        public void cancelCurrentSession() {
+            sessionClosed.incrementAndGet();
+        }
+
+        @Override
+        public void closeAll() {
+            sessionClosed.incrementAndGet();
+        }
+    }
+
+    /** 只关心“第一帧是在什么时候写出去的”：用来断言 deadline 没有被输入读取拖住。 */
+    private static final class FirstFrameTimestamp extends ByteArrayOutputStream {
+        private volatile long firstFrameNanos = -1L;
+
+        @Override
+        public synchronized void write(byte[] bytes, int offset, int length) {
+            if (firstFrameNanos < 0L && length > 0) {
+                firstFrameNanos = System.nanoTime();
+            }
+            super.write(bytes, offset, length);
+        }
+    }
+
     // ------------------------------------------------------------------
     // 夹具
     // ------------------------------------------------------------------
@@ -827,13 +1008,18 @@ public class McpStdioServerTest {
                 new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)),
                 new PrintStream(out, true, StandardCharsets.UTF_8),
                 new PrintStream(err, true, StandardCharsets.UTF_8));
+        List<JsonNode> frames = framesOf(out);
+        assertEquals("回帧数必须与 handled 一致", handled, frames.size());
+        return frames;
+    }
+
+    private static List<JsonNode> framesOf(ByteArrayOutputStream out) throws Exception {
         List<JsonNode> frames = new ArrayList<>();
         for (String line : out.toString(StandardCharsets.UTF_8).split("\n")) {
             if (!line.isBlank()) {
                 frames.add(MAPPER.readTree(line));
             }
         }
-        assertEquals("回帧数必须与 handled 一致", handled, frames.size());
         return frames;
     }
 }

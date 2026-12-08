@@ -29,6 +29,8 @@ public final class JsonlAuditSink implements AuditSink {
     private final Path file;
     private final long maxFileBytes;
     private FileChannel channel;
+    /** 关闭后拒绝重开：迟到 worker 的审计不该把服务收尾时关掉的文件再打开一次。 */
+    private boolean closed;
 
     public JsonlAuditSink(Path file) {
         this(file, MAX_FILE_BYTES);
@@ -59,6 +61,7 @@ public final class JsonlAuditSink implements AuditSink {
 
     @Override
     public synchronized void close() throws IOException {
+        closed = true;
         if (channel != null) {
             channel.close();
             channel = null;
@@ -66,6 +69,9 @@ public final class JsonlAuditSink implements AuditSink {
     }
 
     private void ensureOpen() throws IOException {
+        if (closed) {
+            throw new IOException("audit sink is closed: " + file);
+        }
         if (channel != null && channel.isOpen()) {
             return;
         }

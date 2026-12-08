@@ -80,6 +80,9 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
     /** 排障证据缓冲：只留最近若干条有界摘要，不进快照指纹、不写日志。 */
     private final List<String> consoleErrors = new CopyOnWriteArrayList<>();
     private final List<String> failedRequests = new CopyOnWriteArrayList<>();
+    /** 已挂过 console 监听的页面（按对象身份判重，避免同一 popup 被反复注册）。 */
+    private final java.util.Set<Page> diagnosticPages = java.util.Collections.synchronizedSet(
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
     /** 单个诊断事件与缓冲条数的统一上界，避免页面刷屏把内存/上下文吃光。 */
     private static final int MAX_DIAGNOSTIC_EVENTS = 50;
     private static final int MAX_DIAGNOSTIC_CHARS = 300;
@@ -136,25 +139,40 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
         // Frame 生命周期（P0 第 4 项）：注册 popup 捕获，使 window.open 弹出的新页面可被驱动捕获
         page.onPopup(popup -> receivedPopups.add(popup));
         attachDiagnosticListeners(page);
-        //  HTTP 4xx/5xx 在 context 级采集；回调异常会中断 Playwright 事件分发并吞掉 popup，
-        //  所以所有诊断监听器都必须经 safeDiagnostic 兜底（file:// / about:blank 已复现）。
-        context.onResponse(response -> safeDiagnostic(() -> {
-            if (response.status() >= 400) {
-                remember(failedRequests,
-                        response.status() + " " + response.request().method() + " " + response.url());
-            }
-        }));
+        //  4xx 证据默认不采：context.onResponse 的派发路径会先 getExistingObject(guid)，页面关闭或
+        //  句柄回收时异常会抛给“任意正在等回包的线程”（本仓其它位置因此明确不订阅它）。
+        //  需要时用系统属性显式打开，代价是接受这条已知的驱动竞态。
+        if (Boolean.getBoolean(RESPONSE_DIAGNOSTICS_PROPERTY)) {
+            context.onResponse(response -> safeDiagnostic(() -> {
+                if (response.status() >= 400) {
+                    remember(failedRequests,
+                            response.status() + " " + response.request().method() + " " + response.url());
+                }
+            }));
+        }
+        //  失败请求同样挂在 context 级：page 级注册会打断 window.open 的 popup 事件派发。
+        context.onRequestFailed(request -> safeDiagnostic(() ->
+                remember(failedRequests, request.method() + " " + request.url() + " -> " + request.failure())));
     }
 
-    /** 只采集 error 级 console 与失败请求；所有文本有界，敏感串由 MCP 层再脱敏一次。 */
+    /** 打开 4xx 响应采集的系统属性名；默认关闭。 */
+    public static final String RESPONSE_DIAGNOSTICS_PROPERTY = "pw.mcp.diagnostics.response";
+
+    /**
+     * 只采集 error 级 console；失败请求在 context 级采集。所有文本有界，敏感串由 MCP 层再脱敏一次。
+     *
+     * <p>同一页面只注册一次：popup 反复 {@code SWITCH_TO_POPUP} 回到同一页时，重复注册会让一条
+     * console 错误在诊断列表里出现多次。</p>
+     */
     private void attachDiagnosticListeners(Page target) {
+        if (!diagnosticPages.add(target)) {
+            return;
+        }
         target.onConsoleMessage(message -> safeDiagnostic(() -> {
             if ("error".equalsIgnoreCase(message.type())) {
                 remember(consoleErrors, message.type() + ": " + message.text());
             }
         }));
-        target.onRequestFailed(request -> safeDiagnostic(() ->
-                remember(failedRequests, request.method() + " " + request.url() + " -> " + request.failure())));
     }
 
     /** 诊断是旁路证据：任何读取失败都不能中断页面事件（尤其 popup / 导航）。 */
@@ -162,17 +180,20 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
         try {
             action.run();
         } catch (RuntimeException ignored) {
-            //  file:// / about:blank 的响应对象不完整；丢弃这一条证据即可。
+            //  file:// / about:blank 的响应对象不完整；丢弃这一条证据即可，异常内容不进日志。
+            LOGGER.debug("[diagnostics] event capture failed; evidence dropped");
         }
     }
 
+    /** 环形保留：满了淘汰最旧一条，而不是“到达上限后永久停止采集”。 */
     private static void remember(List<String> target, String raw) {
-        if (target.size() >= MAX_DIAGNOSTIC_EVENTS) {
-            return;
-        }
         String text = raw == null ? "" : raw;
-        target.add(text.length() <= MAX_DIAGNOSTIC_CHARS
-                ? text : text.substring(0, MAX_DIAGNOSTIC_CHARS) + "…");
+        String bounded = text.length() <= MAX_DIAGNOSTIC_CHARS
+                ? text : text.substring(0, MAX_DIAGNOSTIC_CHARS) + "…";
+        if (target.size() >= MAX_DIAGNOSTIC_EVENTS) {
+            target.remove(0);
+        }
+        target.add(bounded);
     }
 
     private long timeoutFor(Command.ActionType action) {
@@ -194,7 +215,8 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
                     return explicit;
                 }
             } catch (NumberFormatException ignored) {
-                // 非法值不覆盖策略默认
+                // 非法值不覆盖策略默认；留痕但不把原始输入写进日志。
+                LOGGER.debug("[channel] invalid timeoutMs ignored");
             }
         }
         return timeoutResolver.timeoutMillis(action);
@@ -327,8 +349,18 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
     }
 
     /** 读取当前页（{@code page} 为 volatile，popup 切页后立即可见）。 */
-    private Page currentPage() {
+    Page currentPage() {
         return page;
+    }
+
+    @Override
+    public String currentUrl() {
+        try {
+            return page.url();
+        } catch (RuntimeException e) {
+            //  页面已关闭：不把驱动异常冒充成"这里没有 URL"。
+            return "";
+        }
     }
 
     /** 提取 aria snapshot 的纯文本行；保持顺序去重，最多 100 行（摘要交给 MCP 层按字节限流）。 */

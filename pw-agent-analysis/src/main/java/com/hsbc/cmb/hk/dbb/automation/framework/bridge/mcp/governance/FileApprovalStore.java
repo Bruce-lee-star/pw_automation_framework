@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -498,22 +499,60 @@ public final class FileApprovalStore implements ApprovalStore {
      * 同名存储对象）对同一文件再取锁会抛 {@code OverlappingFileLockException}（RuntimeException，
      * 不会被 IOException 兜住）。因此先按文件路径取 JVM 内锁，再取文件锁。</p>
      */
+    /** 跨进程文件锁的等待上限（秒）：超出即 fail-closed，返回可解释的失败而不是无限挂起。 */
+    static final long APPROVAL_LOCK_WAIT_SECONDS = 10L;
+
     private <T> T withExclusiveAccess(LockedAction<T> action) throws IOException {
         ReentrantLock jvmLock = JVM_LOCKS.computeIfAbsent(file, key -> new ReentrantLock());
         jvmLock.lock();
         try {
             Path lockFile = lockFile();
             try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE,
-                    StandardOpenOption.WRITE); FileLock ignored = channel.lock()) {
-                return action.run();
+                    StandardOpenOption.WRITE)) {
+                //  不用无参 lock()：另一个进程（pw approve）卡住时它会无限阻塞，
+                //  worker 被拖死 => inFlight 永不释放 => 之后每次工具调用都被拒绝。
+                FileLock lock = tryLockWithDeadline(channel);
+                if (lock == null) {
+                    throw new IOException("approval store is locked by another process (waited "
+                            + APPROVAL_LOCK_WAIT_SECONDS + "s): " + file);
+                }
+                try {
+                    return action.run();
+                } finally {
+                    lock.release();
+                }
             }
         } finally {
             jvmLock.unlock();
         }
     }
 
-    private <T> T read(DocumentReader<T> reader) throws IOException {
-        return withExclusiveAccess(() -> reader.apply(readDocument()));
+    /**
+     * 带截止时间的文件锁获取：{@link FileChannel#tryLock()} 返回 {@code null} 即“别的进程占着”。
+     *
+     * <p>{@code FileChannel} 没有带超时的 {@code tryLock}，只能短睡轮询；返回 {@code null}
+     * 由调用方转成可解释的失败（fail-closed），而不是把 worker 线程挂死在锁上。</p>
+     */
+    private static FileLock tryLockWithDeadline(FileChannel channel) throws IOException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(APPROVAL_LOCK_WAIT_SECONDS);
+        while (true) {
+            FileLock lock = channel.tryLock();
+            if (lock != null) {
+                return lock;
+            }
+            if (System.nanoTime() >= deadline) {
+                return null;
+            }
+            try {
+                Thread.sleep(20L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+    }
+
+    private <T> T read(DocumentReader<T> reader) throws IOException {        return withExclusiveAccess(() -> reader.apply(readDocument()));
     }
 
     private <T> T mutate(Mutation<T> mutation) throws IOException {
