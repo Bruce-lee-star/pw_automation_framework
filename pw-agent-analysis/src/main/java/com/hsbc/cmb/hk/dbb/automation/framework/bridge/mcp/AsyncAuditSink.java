@@ -105,6 +105,17 @@ final class AsyncAuditSink implements AuditSink {
                 Thread.currentThread().interrupt();
             }
         }
+        if (McpThreads.hasLiveThreadWithPrefix(McpThreads.WORKER_PREFIX)) {
+            //  仍有 worker 在跑：它返回时要写“迟到完成/取消”审计。此时关掉底层文件，
+            //  这条记录就必然失败（JsonlAuditSink 对已关闭文件直接抛 IOException）。
+            //  保持打开：closed=true 已让后续写入走同步直写，而 JsonlAuditSink 每条都 force，
+            //  进程退出前落盘的记录不会因缺少 close 而丢。fd 由进程退出统一回收。
+            if (err != null) {
+                err.println("[mcp] audit sink left open: tool worker still running; late audit"
+                        + " will be written synchronously until the process exits");
+            }
+            return;
+        }
         delegate.close();
     }
 

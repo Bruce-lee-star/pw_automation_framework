@@ -116,6 +116,11 @@ final class McpServerRuntime implements AutoCloseable {
         return metrics;
     }
 
+    /** 仅供测试：验证 SIGTERM 钩子的线程体确实指向本对象的幂等 close（OS 信号本机不可造）。 */
+    Thread shutdownHookThread() {
+        return shutdownHook;
+    }
+
     private void installShutdownHook() {
         Thread hook = new Thread(this::close, "pw-mcp-shutdown");
         hook.setDaemon(false);
@@ -136,7 +141,25 @@ final class McpServerRuntime implements AutoCloseable {
      * worker 必须早于审计：慢调用的“迟到完成”审计要赶在 sink 关闭前入队。</p>
      */
     /** 关桥前等 worker 收尾的预算：只为了让“迟到审计”赶在审计 sink 关闭之前入队。 */
-    private static final long WORKER_DRAIN_MILLIS = 2_000L;
+    /**
+     * 关桥时给在途 worker 的收尾预算：必须覆盖一次普通工具调用的尾部（含 Playwright 收口与审计），
+     * 又不能让 IDE 重启时无限期等待。可用 {@code -Dpw.mcp.shutdown.drainMillis} 覆盖，硬上限 30s。
+     */
+    private static final long WORKER_DRAIN_MILLIS = shutdownDrainMillis();
+
+    private static long shutdownDrainMillis() {
+        String raw = System.getProperty("pw.mcp.shutdown.drainMillis");
+        long value = 10_000L;
+        if (raw != null) {
+            try {
+                value = Long.parseLong(raw.trim());
+            } catch (NumberFormatException e) {
+                System.err.println("[mcp] invalid pw.mcp.shutdown.drainMillis='" + raw
+                        + "', using " + value + "ms");
+            }
+        }
+        return Math.max(1_000L, Math.min(30_000L, value));
+    }
 
     @Override
     public void close() {

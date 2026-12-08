@@ -75,12 +75,22 @@ final class McpThreads {
         return alive;
     }
 
+    /** 是否仍有指定前缀的活线程：审计 sink 据此决定“能否安全关掉底层文件”。 */
+    static boolean hasLiveThreadWithPrefix(String namePrefix) {
+        for (Thread thread : Thread.getAllStackTraces().keySet()) {
+            if (thread.getName().startsWith(namePrefix) && thread.isAlive()
+                    && thread != Thread.currentThread()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * 只转储指定前缀的线程（名字、状态、栈），避免把整个 JVM 的线程刷进日志。
      *
      * @return 匹配到的线程数；0 表示没有残留
-     */
-    static int dumpThreads(String namePrefix, PrintStream out) {
+     */    static int dumpThreads(String namePrefix, PrintStream out) {
         if (out == null) {
             return 0;
         }

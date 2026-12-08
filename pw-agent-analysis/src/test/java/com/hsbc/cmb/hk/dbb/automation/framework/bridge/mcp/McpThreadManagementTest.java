@@ -176,8 +176,7 @@ public class McpThreadManagementTest {
     }
 
     @Test
-    public void rejectedSubmitOnAbandonedGenerationIsVisible() throws Exception {
-        McpMetrics metrics = metrics();
+    public void rejectedSubmitOnAbandonedGenerationIsVisible() throws Exception {        McpMetrics metrics = metrics();
         ToolWorkerPool pool = new ToolWorkerPool(metrics, errStream(new ByteArrayOutputStream()));
         ToolWorkerSlot orphan = pool.current();
         orphan.abandon();
@@ -190,5 +189,66 @@ public class McpThreadManagementTest {
         }
         pool.close(50L);
         assertEquals(0, pool.abandonedCount());
+    }
+
+    @Test
+    public void workerThreadIsPrestartedBeforeFirstSubmit() throws Exception {
+        ToolWorkerSlot slot = new ToolWorkerSlot(42L, metrics(), errStream(new ByteArrayOutputStream()));
+        try {
+            long deadline = System.currentTimeMillis() + 1_000L;
+            while (!slot.hasLiveThread() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(2L);
+            }
+            assertTrue("预启动必须在线程池构造时就建好 worker 线程", slot.hasLiveThread());
+            assertTrue("线程名必须带代际号，排障时才能定位是哪一代",
+                    slot.thread().getName().startsWith(McpThreads.WORKER_PREFIX + "42-"));
+            assertEquals("预启动不得改变状态机初值", ToolWorkerSlot.State.CREATED, slot.state());
+        } finally {
+            slot.close();
+        }
+        assertFalse("close 后不得留下活线程", slot.hasLiveThread());
+    }
+
+    @Test
+    public void auditSinkKeepsDelegateOpenWhileToolWorkerStillRuns() throws Exception {
+        List<ToolCallAuditEvent> received = new ArrayList<>();
+        boolean[] delegateClosed = {false};
+        AuditSink delegate = new AuditSink() {
+            @Override
+            public void write(ToolCallAuditEvent event) {
+                synchronized (received) {
+                    received.add(event);
+                }
+            }
+
+            @Override
+            public void close() {
+                delegateClosed[0] = true;
+            }
+        };
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        AsyncAuditSink sink = new AsyncAuditSink(delegate, 16, errStream(err), metrics());
+        CountDownLatch hold = new CountDownLatch(1);
+        Thread worker = McpThreads.newDaemon(McpThreads.WORKER_PREFIX + "9-1", () -> {
+            try {
+                hold.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, null, metrics());
+        worker.start();
+        try {
+            sink.close();
+            assertFalse("worker 还活着时关底层文件，迟到审计必丢", delegateClosed[0]);
+            assertTrue("必须把“保留了 sink”这件事写进 stderr:\n" + err.toString(StandardCharsets.UTF_8),
+                    err.toString(StandardCharsets.UTF_8).contains("audit sink left open"));
+            sink.write(event("late"));
+            synchronized (received) {
+                assertEquals("关闭后写入必须同步落到仍打开的 delegate", 1, received.size());
+            }
+        } finally {
+            hold.countDown();
+            worker.join(2_000L);
+        }
     }
 }

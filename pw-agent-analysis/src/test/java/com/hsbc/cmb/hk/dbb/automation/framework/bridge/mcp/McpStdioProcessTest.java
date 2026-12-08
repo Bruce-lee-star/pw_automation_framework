@@ -80,8 +80,45 @@ public class McpStdioProcessTest {
         assertTrue("审计文件必须被创建（治理器真的完成了装配）", Files.exists(auditFile));
     }
 
-    private static String readAll(java.io.InputStream stream) throws IOException {
-        StringBuilder text = new StringBuilder();
+    @Test(timeout = 60_000L)
+    public void malformedAndUnknownRequestsDoNotKillTheBridge() throws Exception {
+        Path java = Path.of(System.getProperty("java.home"), "bin",
+                System.getProperty("os.name").toLowerCase().contains("win") ? "java.exe" : "java");
+        String classpath = System.getProperty("surefire.test.class.path",
+                System.getProperty("java.class.path"));
+        Path auditFile = Files.createTempFile("pw-mcp-process-bad", ".jsonl");
+        ProcessBuilder builder = new ProcessBuilder(java.toString(), "-cp", classpath,
+                "-Dpw.mcp.governance.browserWrite=DENY",
+                "-Dpw.mcp.governance.auditFile=" + auditFile.toAbsolutePath(),
+                "-Dpw.mcp.governance.principal=process-test",
+                "com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer");
+        Process process = builder.start();
+        try (OutputStream stdin = process.getOutputStream()) {
+            stdin.write(("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n"
+                    + "{not-a-json-frame}\n"
+                    + "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\","
+                    + "\"params\":{\"name\":\"no_such_tool\",\"arguments\":{}}}\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            stdin.flush();
+        }
+        String stdout = readAll(process.getInputStream());
+        String stderr = readAll(process.getErrorStream());
+        assertTrue("坏帧不能让桥卡死或退出非 0", process.waitFor(30, TimeUnit.SECONDS));
+        assertEquals("坏帧必须被协议层吸收，而不是杀掉进程", 0, process.exitValue());
+
+        List<JsonNode> frames = new ArrayList<>();
+        for (String line : stdout.split("\n")) {
+            if (!line.isBlank()) {
+                frames.add(MAPPER.readTree(line));
+            }
+        }
+        assertTrue("坏 JSON 与未知工具都必须各得一帧错误响应，实际:\n" + stdout, frames.size() >= 3);
+        boolean hasError = frames.stream().anyMatch(frame -> frame.has("error"));
+        assertTrue("未知工具必须返回 error 帧，实际:\n" + stdout, hasError);
+        assertTrue("坏帧之后桥仍须留下线程汇总:\n" + stderr, stderr.contains("[mcp] threads:"));
+    }
+
+    private static String readAll(java.io.InputStream stream) throws IOException {        StringBuilder text = new StringBuilder();
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(stream, StandardCharsets.UTF_8))) {
             String line;

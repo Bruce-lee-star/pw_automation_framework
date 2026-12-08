@@ -17,6 +17,9 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -58,6 +61,22 @@ public class McpServerRuntimeTest {
         runtime.close();
         runtime.close();
         assertEquals("重复 close 只能释放一次浏览器", 1, host.closeAlls.get());
+    }
+
+    @Test
+    public void shutdownHookBodyClosesRuntimeAndIsUnregisteredOnClose() throws Exception {
+        CountingHost host = new CountingHost();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        McpServerRuntime runtime = McpServerRuntime.bootstrap(McpGovernanceConfig.testDefaults(),
+                ApiToolAdapter.unavailable(), new BrowserToolAdapter(host), utf8(err));
+        Thread hook = runtime.shutdownHookThread();
+        assertNotNull("组合根必须登记 SIGTERM 钩子", hook);
+        assertEquals("钩子线程不能是 daemon（JVM 关机时要保证它执行）", false, hook.isDaemon());
+        hook.start();
+        hook.join(5_000L);
+        assertFalse("钩子线程体必须在预算内跑完", hook.isAlive());
+        assertEquals("钩子线程体等价于一次 close：只释放一次浏览器", 1, host.closeAlls.get());
+        assertNull("close 后必须注销钩子并清空引用", runtime.shutdownHookThread());
     }
 
     /** 只关心“被释放了几次”的宿主；页面通道不会被这些用例打开。 */

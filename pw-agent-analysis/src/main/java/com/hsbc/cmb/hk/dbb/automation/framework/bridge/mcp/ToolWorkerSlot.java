@@ -67,6 +67,9 @@ final class ToolWorkerSlot implements AutoCloseable {
                 }
             }
         };
+        //  预先创建核心线程：否则第一次调用要把“建线程 + 线程启动”算进工具预算，
+        //  在线程调度紧张时会出现“调用还没开始执行就被判超时”。预启动后首调只等地调度。
+        executor.prestartCoreThread();
         if (metrics != null) {
             metrics.workerStarted();
         }
