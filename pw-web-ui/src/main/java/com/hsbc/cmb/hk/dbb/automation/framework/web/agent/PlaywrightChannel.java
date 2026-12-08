@@ -35,6 +35,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
 
@@ -77,6 +78,8 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
     private final TimeoutResolver timeoutResolver;
     /** 通道会话所有权（P0 第 4 项 · 并发所有权）：保证同一 page 会话的命令独占串行执行。 */
     private final SessionOwnership ownership;
+    /** 关闭幂等：release 可能被重复调用，第二次不得再碰已关闭的 Playwright 句柄。 */
+    private final AtomicBoolean closed = new AtomicBoolean(false);
     /**
      * 捕获的 popup 新页面（P0 第 4 项 · Frame 生命周期）：click 触发 window.open 后由 onPopup 填充。
      *
@@ -648,6 +651,9 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
      */
     public void close() {
         ownership.runExclusive(() -> {
+            if (!closed.compareAndSet(false, true)) {
+                return null;
+            }
             PlaywrightSessionCloser.close(context, browser);
             return null;
         });

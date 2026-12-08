@@ -9,6 +9,8 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.nls.NlsCatalog;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.runtime.AgentRuntimeContext;
 import com.microsoft.playwright.BrowserType;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.List;
 
@@ -21,6 +23,8 @@ import java.util.List;
  * 保证「定位」与「动作」看到的是同一份实时页面状态。</p>
  */
 public final class PlaywrightBrowserToolHost implements BrowserToolHost {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(PlaywrightBrowserToolHost.class);
 
     /** 交互式会话（open_page / 页面工具）专用靶场。 */
     private final RouteTestBedHarness harness;
@@ -48,6 +52,9 @@ public final class PlaywrightBrowserToolHost implements BrowserToolHost {
      * @param launchOptions 浏览器启动参数；{@code null} 表示复用框架配置（channel / executablePath）
      */
     public PlaywrightBrowserToolHost(NlsCatalog nls, BrowserType.LaunchOptions launchOptions) {
+        RouteTestBedHarness.BrowserPlanMode mode = RouteTestBedHarness.browserPlanMode();
+        LOGGER.info("MCP browser plan is {} ({}), interactive and run_plan harnesses share it",
+                mode, RouteTestBedHarness.BROWSER_PLAN_PROPERTY);
         this.harness = new RouteTestBedHarness(nls, launchOptions, TimeoutProfile.webConfig());
         this.planHarness = new RouteTestBedHarness(nls, launchOptions, TimeoutProfile.policyDefaults());
         this.driver = new AgentDriver(planHarness, StepIdempotency.none(), AgentRuntimeContext.empty(), null);
