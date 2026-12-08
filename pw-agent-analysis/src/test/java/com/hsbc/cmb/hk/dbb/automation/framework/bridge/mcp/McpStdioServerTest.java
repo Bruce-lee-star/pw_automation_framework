@@ -22,6 +22,7 @@ import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
@@ -1022,6 +1023,120 @@ public class McpStdioServerTest {
         release.countDown();
         writer.join(1_000L);
     }
+
+    /**
+     * stdout 管道写满（对端不读）时，分发线程必须还能处理复位帧。
+     *
+     * <p>构造顺序：先让一个工具调用卡在 governance 里（in-flight 保持 busy），再发
+     * {@code tools/list} 触发一次大响应把底层管道写阻塞，最后发 {@code pw/inflight/reset}。
+     * 同步写 stdout 的实现会钉在 {@code tools/list} 的 println/flush 上，复位永远读不进来；
+     * 异步写线程实现则能在写线程仍阻塞时完成复位。</p>
+     */
+    @Test
+    public void resetIsProcessedWhileStdoutPipeIsBlocked() throws Exception {
+        CountDownLatch governanceEntered = new CountDownLatch(1);
+        CountDownLatch releaseGovernance = new CountDownLatch(1);
+        AgentGovernanceHarness slow = new AgentGovernanceHarness() {
+            @Override
+            public GovernanceDecision decide(ToolCallRequest request) {
+                governanceEntered.countDown();
+                try {
+                    releaseGovernance.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return GovernanceDecision.deny("denied by test");
+            }
+
+            @Override
+            public void audit(ToolCallAuditEvent event) {
+            }
+        };
+        CountDownLatch stdoutBlocked = new CountDownLatch(1);
+        CountDownLatch releaseStdout = new CountDownLatch(1);
+        OutputStream blockedPipe = new OutputStream() {
+            private void await() throws IOException {
+                stdoutBlocked.countDown();
+                try {
+                    if (!releaseStdout.await(10, TimeUnit.SECONDS)) {
+                        throw new IOException("test did not release the blocked stdout pipe");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("interrupted while blocked on stdout", e);
+                }
+            }
+
+            @Override
+            public void write(int b) throws IOException {
+                await();
+            }
+
+            @Override
+            public void write(byte[] bytes, int offset, int length) throws IOException {
+                await();
+            }
+        };
+        PipedInputStream stdin = new PipedInputStream(8192);
+        PipedOutputStream feed = new PipedOutputStream(stdin);
+        McpMetrics metrics = new McpMetrics();
+        Throwable[] serverFailure = new Throwable[1];
+        Thread server = new Thread(() -> {
+            try {
+                McpStdioServer.runWithMetrics(stdin,
+                        new PrintStream(blockedPipe, true, StandardCharsets.UTF_8),
+                        new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                        new SkeletonToolAdapter(), BrowserToolAdapter.unavailable(),
+                        ApiToolAdapter.unavailable(),
+                        slow, GovernanceTestSupport.context(), 500L, metrics, false);
+            } catch (Throwable t) {
+                serverFailure[0] = t;
+            }
+        }, "test-stdout-backpressure-server");
+        server.setDaemon(true);
+        server.start();
+        try {
+            feed.write(("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+                    + "\"params\":{\"name\":\"check\",\"arguments\":{}}}\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            feed.flush();
+            assertTrue("工具调用必须已经进入 in-flight（等 3s 未进入）",
+                    governanceEntered.await(3, TimeUnit.SECONDS));
+
+            //  超时响应会先写 stdout；客户端不读时，写线程在这一帧上阻塞。
+            //  给它 800ms 越过 500ms 的调用预算，确保分发线程已从 callWithDeadline 返回。
+            Thread.sleep(800L);
+            assertTrue("超时响应的首个字节必须已经把底层 stdout 写阻塞（等 3s 未阻塞）",
+                    stdoutBlocked.await(3, TimeUnit.SECONDS));
+
+            feed.write("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"pw/inflight/reset\"}\n"
+                    .getBytes(StandardCharsets.UTF_8));
+            feed.flush();
+
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (metrics.resets() < 1 && System.nanoTime() < deadline) {
+                Thread.sleep(20L);
+            }
+            assertEquals("stdout 写线程仍阻塞时，分发票必须已经处理复位帧", 1, metrics.resets());
+        } finally {
+            releaseGovernance.countDown();
+            releaseStdout.countDown();
+            try {
+                feed.close();
+            } catch (IOException ignored) {
+                //  feed 已随 server 关闭时正常退出。
+            }
+            server.join(6_000L);
+            try {
+                stdin.close();
+                blockedPipe.close();
+            } catch (IOException ignored) {
+                //  测试夹具的管道流没有需要刷新的缓冲。
+            }
+        }
+        assertTrue("stdio 服务线程异常退出: " + serverFailure[0], serverFailure[0] == null);
+    }
+
 
     /** 记录会话被关闭的次数：用于验证“取消不再拆整个靶场”。 */
     private static final class CountingHost implements BrowserToolHost {

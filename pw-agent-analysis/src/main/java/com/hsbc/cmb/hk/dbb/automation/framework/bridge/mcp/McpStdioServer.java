@@ -393,6 +393,10 @@ public final class McpStdioServer {
                               AgentGovernanceHarness governance, GovernanceContext context,
                               long timeoutMillis, McpMetrics metrics,
                               boolean requireInitialize) throws IOException {
+        //  stdout 写入移到独立线程：客户端不读管道时，分发线程仍能处理 ping / 取消 / 复位。
+        PrintStream synchronousOut = out;
+        out = new PrintStream(new AsyncOutputStream(synchronousOut, "mcp-stdout-writer"),
+                true, StandardCharsets.UTF_8);
         BlockReader reader = new BlockReader(
                 new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8)));
         //  工具调用放到独立 worker：浏览器调用卡住时读循环仍能处理 ping / 下一条帧。
@@ -497,12 +501,16 @@ public final class McpStdioServer {
                 }
             }
         } finally {
-            drainOutbound(out, outbound, handled);
-            //  先关读线程再关 worker：读线程可能还在向队列投帧，先让它停；
-            //  不能用 shutdownNow 打断 worker：超时后它可能仍在跑，interrupt 会把半开连接
-            //  与迟到审计一起打断。worker 自行结束，关闭宽限期后才 best-effort 中断。
-            stdin.close(StdinReader.DEFAULT_CLOSE_JOIN_MILLIS);
-            pool.close(WORKER_CLOSE_GRACE_MILLIS);
+            try {
+                drainOutbound(out, outbound, handled);
+            } finally {
+                //  先关读线程再关 worker：读线程可能还在向队列投帧，先让它停；
+                //  不能用 shutdownNow 打断 worker：超时后它可能仍在跑，interrupt 会把半开连接
+                //  与迟到审计一起打断。worker 自行结束，关闭宽限期后才 best-effort 中断。
+                stdin.close(StdinReader.DEFAULT_CLOSE_JOIN_MILLIS);
+                pool.close(WORKER_CLOSE_GRACE_MILLIS);
+                out.close();
+            }
             if (err != null) {
                 err.println("[mcp] threads: " + metrics.summary());
             }
