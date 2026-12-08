@@ -1,0 +1,94 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.Test;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * 进程级验收：真的把 {@code main} 起起来，走 stdin/stdout，靠 EOF 收尾。
+ *
+ * <p>为什么单测不够：{@code serve} 的启动顺序（NLS 校验 → 适配器加载 → 治理装配 → 分发）
+ * 与关闭顺序只存在于 {@code main/serve} 这条路径上，单测直接调 {@code run(...)} 永远覆盖不到。
+ * 这里用一个独立 JVM 验证“能被 IDE 当 MCP server 启动、EOF 后能自己收敛并留下汇总”。</p>
+ *
+ * <p>平台限制：Windows 上 {@link Process#destroy()} 走 TerminateProcess，不会触发 shutdown hook，
+ * 因此本用例只验 EOF 收尾；SIGTERM 钩子由 {@code McpServerRuntimeTest} 的幂等 close 间接保证。</p>
+ */
+public class McpStdioProcessTest {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @Test(timeout = 60_000L)
+    public void serveProcessHandlesEofAndReportsThreadSummary() throws Exception {
+        Path java = Path.of(System.getProperty("java.home"), "bin",
+                System.getProperty("os.name").toLowerCase().contains("win") ? "java.exe" : "java");
+        String classpath = System.getProperty("surefire.test.class.path",
+                System.getProperty("java.class.path"));
+        Path auditFile = Files.createTempFile("pw-mcp-process", ".jsonl");
+
+        ProcessBuilder builder = new ProcessBuilder(java.toString(), "-cp", classpath,
+                //  ASK 档必须配审批文件；进程级用例只验协议与生命周期，显式 DENY 最省依赖。
+                "-Dpw.mcp.governance.browserWrite=DENY",
+                "-Dpw.mcp.governance.auditFile=" + auditFile.toAbsolutePath(),
+                "-Dpw.mcp.governance.principal=process-test",
+                "com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer");
+        Process process = builder.start();
+        try (OutputStream stdin = process.getOutputStream()) {
+            stdin.write(("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n"
+                    + "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            stdin.flush();
+        }
+        String stdout = readAll(process.getInputStream());
+        String stderr = readAll(process.getErrorStream());
+        assertTrue("桥进程必须在 EOF 后自行退出，实测未在 30s 内结束", process.waitFor(30, TimeUnit.SECONDS));
+        assertEquals("退出码必须为 0（正常 EOF 收尾）", 0, process.exitValue());
+
+        List<JsonNode> frames = new ArrayList<>();
+        for (String line : stdout.split("\n")) {
+            if (!line.isBlank()) {
+                frames.add(MAPPER.readTree(line));
+            }
+        }
+        assertEquals("两帧请求应各得一帧响应", 2, frames.size());
+        assertFalse("initialize 不得报错", frames.get(0).has("error"));
+        assertTrue("tools/list 必须返回工具清单，实际:\n" + frames.get(1),
+                frames.get(1).at("/result/tools").isArray()
+                        && frames.get(1).at("/result/tools").size() >= 6
+                        && frames.get(1).at("/result/tools").toString().contains("\"check\""));
+
+        assertTrue("进程收尾必须留下线程汇总（关闭现场可核对）:\n" + stderr,
+                stderr.contains("[mcp] threads:"));
+        assertTrue("读线程必须在 EOF 后标记为终止:\n" + stderr, stderr.contains("reader=terminated"));
+        assertFalse("正常 EOF 不应留下“线程仍在跑”的告警:\n" + stderr,
+                stderr.contains("still running after"));
+        assertTrue("审计文件必须被创建（治理器真的完成了装配）", Files.exists(auditFile));
+    }
+
+    private static String readAll(java.io.InputStream stream) throws IOException {
+        StringBuilder text = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                text.append(line).append('\n');
+            }
+        }
+        return text.toString();
+    }
+}

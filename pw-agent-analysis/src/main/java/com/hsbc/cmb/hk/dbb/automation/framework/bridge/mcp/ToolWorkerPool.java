@@ -16,6 +16,8 @@ import java.util.concurrent.atomic.AtomicLong;
 final class ToolWorkerPool implements AutoCloseable {
 
     private static final long ABANDONED_JOIN_MILLIS = 100L;
+    /** 与被遗弃代际的硬上限保持一致：每次 reset 都会留下一个可能仍握着 page 的 daemon 线程。 */
+    private static final int MAX_ABANDONED_GENERATIONS = 3;
 
     private final McpMetrics metrics;
     private final PrintStream err;
@@ -39,6 +41,12 @@ final class ToolWorkerPool implements AutoCloseable {
      * <p>只在 {@code pw/inflight/reset} 路径调用；调用方必须已确认确有在途调用。</p>
      */
     ToolWorkerSlot nextGeneration() {
+        //  防御性上限：调用方（pw/inflight/reset）已经按 3 次拒绝，这里再守一层，
+        //  避免未来新增调用点绕过计数，把“遗弃线程 ≤3”的约束悄悄破坏掉。
+        if (abandoned.size() >= MAX_ABANDONED_GENERATIONS) {
+            throw new IllegalStateException("refusing to abandon more than "
+                    + MAX_ABANDONED_GENERATIONS + " tool worker generations in one process");
+        }
         ToolWorkerSlot previous = current;
         ToolWorkerSlot next = create();
         current = next;

@@ -64,7 +64,7 @@ public class McpThreadManagementTest {
         reader.close(100L);
         assertTrue("close 后必须给出确定的终止信号", reader.isTerminated());
         assertNull("队列关闭后 take 必须返回 null，而不是永久阻塞", queue.take());
-        assertFalse("关闭后不得再接受新帧", queue.put(Inbound.end()));
+        assertFalse("关闭后不得再接受新帧", queue.put(Inbound.request(null)));
     }
 
     @Test

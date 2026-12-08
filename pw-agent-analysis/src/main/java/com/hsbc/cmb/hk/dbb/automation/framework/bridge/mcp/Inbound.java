@@ -3,27 +3,19 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 import com.fasterxml.jackson.databind.JsonNode;
 
 /**
- * 一个入站项：待处理请求、已组好的响应帧（解析错误 / 超限），或“输入结束”标记。
+ * 一个入站项：待处理请求，或已组好的响应帧（解析错误 / 超限）。
  *
- * <p>最后的 {@code stop} 项保留，是为了兼容 {@code poll} 的非阻塞取帧路径；分发循环判断
- * “可以退出”用的是 {@link StdinReader#isTerminated()} 加队列空，而不是依赖这个哨兵——
- * 哨兵投递本身可能被中断（关闭路径必然 interrupt 读线程），那时就不能再指望它送达。</p>
+ * <p>不再有“输入结束”哨兵：结束事实只由 {@link StdinReader#isTerminated()} 表达，
+ * 队列的关闭由 {@link InboundQueue#markClosed()} 表达。哨兵投递本身依赖 {@code put}，
+ * 而关闭路径一定会 interrupt 读线程——用哨兵表示结束，正好在最需要它的路径上最容易丢。</p>
  */
-record Inbound(JsonNode frame, boolean prebuilt, boolean stop) {
+record Inbound(JsonNode frame, boolean prebuilt) {
 
     static Inbound request(JsonNode frame) {
-        return new Inbound(frame, false, false);
+        return new Inbound(frame, false);
     }
 
     static Inbound prebuilt(JsonNode frame) {
-        return new Inbound(frame, true, false);
-    }
-
-    static Inbound end() {
-        return new Inbound(null, false, true);
-    }
-
-    boolean isEof() {
-        return stop;
+        return new Inbound(frame, true);
     }
 }

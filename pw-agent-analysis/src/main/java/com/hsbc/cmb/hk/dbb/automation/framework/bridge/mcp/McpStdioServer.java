@@ -439,10 +439,6 @@ public final class McpStdioServer {
                         }
                         continue;
                     }
-                    if (next.isEof()) {
-                        //  兼容旧哨兵：本实现不再依赖它，收到时按“输入结束”处理。
-                        continue;
-                    }
                     if (next.prebuilt()) {
                         //  解析失败等“已组好的响应帧”：直接回给客户端，不进请求管线（否则 id 为空被静默丢弃）。
                         emit(out, next.frame());
@@ -711,6 +707,10 @@ public final class McpStdioServer {
         }
         AtomicBoolean timedOut = new AtomicBoolean(false);
         AtomicBoolean cancelled = new AtomicBoolean(false);
+        //  一次调用的“结局归属”：谁先把 RUNNING 改成终态，谁就有权决定要不要收口页面。
+        //  worker 跑完 → COMPLETED（不动页面）；分发线程收到取消 → ABANDONED（由 worker 关页面）。
+        //  两个 CAS 互斥，避免“取消刚好压在完成上”时既回 cancelled 又关掉一个有效页面。
+        AtomicInteger outcome = new AtomicInteger(CALL_RUNNING);
         //  不吞掉 worker 的审计：超时/取消后完成的调用仍写真实结果，只追加中断标记。
         AgentGovernanceHarness lateAware = new AgentGovernanceHarness() {
             @Override
@@ -731,17 +731,23 @@ public final class McpStdioServer {
             }
         };
         Future<JsonNode> future;
+        long submittedAtNanos = System.nanoTime();
+        AtomicLong startedAtNanos = new AtomicLong();
         try {
             future = pool.current().submit(() -> {
+                //  第一件事就是记“我真正开始跑了”：这个时延是“调用还没开始就被 deadline 判超时”的先兆。
+                startedAtNanos.set(System.nanoTime());
                 try {
-                    return McpProtocol.handle(request, adapter, browserAdapter, apiAdapter, lateAware,
+                    JsonNode result = McpProtocol.handle(request, adapter, browserAdapter, apiAdapter, lateAware,
                             context, progressSink);
+                    //  先认领“完成”，再返回：若分发线程已经抢到 ABANDONED，这里 CAS 失败，
+                    //  finally 就按取消契约收口页面。
+                    outcome.compareAndSet(CALL_RUNNING, CALL_COMPLETED);
+                    return result;
                 } finally {
                     //  取消后的收口（关页面 / 清 ref / 作废 WebMCP 名单）必须由真正驱动过这个 page 的
                     //  线程执行：读线程在别人还在点击时关 context，就是在两个线程上同时驱动同一批对象。
-                    //  按已确认的契约：只要这次调用被取消过（哪怕它随后跑完），页面会话就算被放弃，
-                    //  由 worker 返回时关闭；下一轮 open_page 重新建会话。
-                    if (inFlight.wasCancelledByClient(generation)) {
+                    if (outcome.get() == CALL_ABANDONED) {
                         try {
                             browserAdapter.cancelCurrentSession();
                         } catch (RuntimeException e) {
@@ -786,9 +792,6 @@ public final class McpStdioServer {
                     if (inbound.isClosed() && inbound.isEmpty()) {
                         waitingForInput = false;
                     }
-                } else if (extra.isEof()) {
-                    //  stdin 关了：不会再有输入，但本次调用仍按自己的 deadline 收尾。
-                    waitingForInput = false;
                 } else if (extra.prebuilt()) {
                     emit(out, extra.frame());
                     handled.incrementAndGet();
@@ -796,9 +799,17 @@ public final class McpStdioServer {
                     JsonNode frame = extra.frame();
                     String method = frame.path("method").asText();
                     if ("notifications/cancelled".equals(method)) {
-                        if (handleCancelNotification(frame, inFlight, governance, context, err)) {
+                        String cancelId = frame.path("params").path("requestId").asText("");
+                        //  只对“确实还在跑的那一条”认领取消：先比对 requestId，再抢结局。
+                        //  抢不到（worker 已先认领 COMPLETED）就当作迟到取消忽略，回真实结果。
+                        if (inFlight.matchesCurrent(cancelId)
+                                && outcome.compareAndSet(CALL_RUNNING, CALL_ABANDONED)) {
+                            handleCancelNotification(frame, inFlight, governance, context, err);
                             cancelled.set(true);
                             break;
+                        } else if (inFlight.matchesCurrent(cancelId)) {
+                            err.println("[mcp] cancel arrived after the call finished; ignored"
+                                    + " (result is already on its way)");
                         }
                     } else if ("ping".equals(method) && unbounded && queuedInbound.isEmpty()) {
                         //  不限时调用期间存活探测必须能得到回答，否则客户端会判定失联。
@@ -840,6 +851,7 @@ public final class McpStdioServer {
             }
         }
         drainOutbound(out, outbound, handled);
+        recordWorkerStartLatency(submittedAtNanos, startedAtNanos, metrics, err);
         if (resetAbandoned) {
             future.cancel(false);
             return McpProtocol.cancelledToolResult(request.get("id"), tool,
@@ -874,6 +886,29 @@ public final class McpStdioServer {
             err.println("[mcp] tool execution error: " + e);
             return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
                     "tool execution failed (see server stderr)");
+        }
+    }
+
+    /**
+     * 记录“任务从投递到真正开始执行”的时延。
+     *
+     * <p>0 表示任务从未开始（队列里被 deadline 抢先，或已被 reset 取消）；这种情形由超时/取消
+     * 各自的结果帧解释。超过阈值时打一行 WARN 并计入汇总的 {@code startMax}，让下一次现场
+     * 不必再靠猜“线程是不是没起来”。</p>
+     */
+    private static void recordWorkerStartLatency(long submittedAtNanos, AtomicLong startedAtNanos,
+                                                 McpMetrics metrics, PrintStream err) {
+        long started = startedAtNanos.get();
+        if (started == 0L) {
+            return;
+        }
+        long latencyMillis = TimeUnit.NANOSECONDS.toMillis(started - submittedAtNanos);
+        if (metrics != null) {
+            metrics.workerStartLatency(latencyMillis);
+        }
+        if (latencyMillis > WORKER_START_WARN_MILLIS && err != null) {
+            err.println("[mcp] tool worker started " + latencyMillis
+                    + "ms after submit; the call may be judged timed out before it actually runs");
         }
     }
 
@@ -969,6 +1004,14 @@ public final class McpStdioServer {
      */
     private static final long INBOUND_POLL_MILLIS = 10L;
 
+    /** 一次工具调用的结局归属：RUNNING → COMPLETED（worker 认领）或 ABANDONED（分发线程认领）。 */
+    private static final int CALL_RUNNING = 0;
+    private static final int CALL_COMPLETED = 1;
+    private static final int CALL_ABANDONED = 2;
+
+    /** worker 从 submit 到开始执行超过这个时延就要留痕：它解释“为什么调用还没跑就被判超时”。 */
+    private static final long WORKER_START_WARN_MILLIS = 500L;
+
     /** 入站队列上限：满了就让读线程阻塞（stdin 背压），而不是把帧堆进堆内存。 */
     static final int MAX_QUEUED_INBOUND = 64;
 
@@ -1037,22 +1080,24 @@ public final class McpStdioServer {
          * 遗留的 requestId，把用户刚重建的会话当成“这条调用的会话”处理掉。</p>
          */
         boolean cancel(String callId) {
-            if (!busy.get()) {
-                return false;
-            }
-            if (callId == null || callId.isBlank() || !callId.equals(requestId.get())) {
+            if (!matchesCurrent(callId)) {
                 return false;
             }
             return cancelRequested.compareAndSet(false, true);
         }
 
-        /** 本代际是否已被客户端取消（复位会递增代际，从而让旧 worker 的标记失效）。 */
-        boolean cancellationRequested(long enteredGeneration) {
-            return cancelRequested.get() && generation.get() == enteredGeneration;
+        /**
+         * 这条 requestId 是否就是当前在途调用：{@code busy} 必须为真且 id 完全一致。
+         *
+         * <p>分发线程在“认领取消”之前必须先用它挡掉迟到通知——否则会把用户刚重建的会话
+         * 当成上一条调用关掉。</p>
+         */
+        boolean matchesCurrent(String callId) {
+            return busy.get() && callId != null && !callId.isBlank() && callId.equals(requestId.get());
         }
 
-        /** worker 在返回时用它判断“要不要顺手关掉被取消的页面会话”。 */
-        boolean wasCancelledByClient(long enteredGeneration) {
+        /** 本代际是否已被客户端取消（复位会递增代际，从而让旧 worker 的标记失效）。 */
+        boolean cancellationRequested(long enteredGeneration) {
             return cancelRequested.get() && generation.get() == enteredGeneration;
         }
 

@@ -17,6 +17,7 @@ final class McpMetrics {
     private final AtomicInteger workerAbandoned = new AtomicInteger();
     private final AtomicInteger workerOrphanedThreads = new AtomicInteger();
     private final AtomicInteger workerCrashed = new AtomicInteger();
+    private final AtomicLong workerStartMaxMillis = new AtomicLong();
     private final AtomicInteger resetCount = new AtomicInteger();
     private final AtomicBoolean readerTerminated = new AtomicBoolean();
     private final AtomicInteger inboundDepth = new AtomicInteger();
@@ -45,6 +46,15 @@ final class McpMetrics {
 
     void workerCrashed() {
         workerCrashed.incrementAndGet();
+    }
+
+    /**
+     * 任务从 submit 到真正开始执行的时延上限。
+     *
+     * <p>这是“调用还没开始就被 deadline 判超时”的唯一先兆：线程池已创建线程，但调度器还没给它时间片。</p>
+     */
+    void workerStartLatency(long millis) {
+        workerStartMaxMillis.accumulateAndGet(Math.max(0L, millis), Math::max);
     }
 
     void reset() {
@@ -100,7 +110,8 @@ final class McpMetrics {
     /** 关闭时的一行汇总：字段名固定，便于日志采集侧直接解析。 */
     String summary() {
         return "workers=" + workerLive.get() + "(abandoned=" + workerAbandoned.get()
-                + ",alive=" + workerOrphanedThreads.get() + ",crashed=" + workerCrashed.get() + ")"
+                + ",alive=" + workerOrphanedThreads.get() + ",crashed=" + workerCrashed.get()
+                + ",startMax=" + workerStartMaxMillis.get() + "ms)"
                 + " resets=" + resetCount.get()
                 + " reader=" + (readerTerminated.get() ? "terminated" : "alive")
                 + " inbound=" + inboundDepth.get() + "/" + inboundMax.get()
