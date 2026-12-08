@@ -5,6 +5,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservatio
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.harness.IsolationHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.nls.NlsCatalog;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.CloseGuard;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap.PlaywrightContextSpec;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap.PlaywrightInitializer;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap.PlaywrightLaunchPlan;
 import com.microsoft.playwright.Browser;
@@ -14,7 +15,6 @@ import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.Route;
 import com.microsoft.playwright.WebSocketRoute;
-import com.microsoft.playwright.options.ServiceWorkerPolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -148,8 +148,7 @@ public final class RouteTestBedHarness implements IsolationHarness {
                 }
                 PlaywrightLaunchPlan.Plan launchPlan = PlaywrightLaunchPlan.resolve(owner, launchOptions);
                 browser = launchPlan.browserType().launch(WebMcpLaunchOptions.apply(launchPlan.options()));
-                context = browser.newContext(
-                        new Browser.NewContextOptions().setServiceWorkers(ServiceWorkerPolicy.BLOCK));
+                context = browser.newContext(PlaywrightContextSpec.mcpDefault().toOptions());
                 if (RedirectValidationPolicy.guardMode() == RedirectValidationPolicy.RedirectGuardMode.STRICT) {
                     context.route("**", (Route route) -> {
                         if (RedirectValidationPolicy.isSandboxUrl(route.request().url())) {

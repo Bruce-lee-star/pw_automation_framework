@@ -1,0 +1,123 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap;
+
+import com.microsoft.playwright.Browser;
+import com.microsoft.playwright.options.ColorScheme;
+import com.microsoft.playwright.options.ServiceWorkerPolicy;
+
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Objects;
+
+/**
+ * MCP 靶场 context 的显式参数面。
+ *
+ * <p>这里不复制业务 {@code PlaywrightContextManager#configureDefaultContextOptions} 的
+ * 副作用，而是把 MCP 需要的每个字段写死成可审查的值：不继承 storageState、不录屏、
+ * 不允许下载、不挂业务监控器；只保留隔离靶场必须的 Service Worker 阻断。</p>
+ *
+ * <p>字段为空表示“不设置该选项”，与 Playwright 默认值保持一致；{@code mcpDefault()}
+ * 明确设置 {@code serviceWorkers=BLOCK} 与 {@code acceptDownloads=false}，避免依赖
+ * 不同版本的默认值。</p>
+ */
+public record PlaywrightContextSpec(
+        ServiceWorkerPolicy serviceWorkers,
+        boolean acceptDownloads,
+        String storageState,
+        Path storageStatePath,
+        String locale,
+        String timezoneId,
+        String userAgent,
+        List<String> permissions,
+        String proxy,
+        Double deviceScaleFactor,
+        Integer viewportWidth,
+        Integer viewportHeight,
+        Boolean hasTouch,
+        Boolean isMobile,
+        ColorScheme colorScheme,
+        Path recordVideoDir,
+        Integer recordVideoWidth,
+        Integer recordVideoHeight) {
+
+    public PlaywrightContextSpec {
+        permissions = permissions == null ? null : List.copyOf(permissions);
+        if ((viewportWidth == null) != (viewportHeight == null)) {
+            throw new IllegalArgumentException("viewportWidth and viewportHeight must be both set or both null");
+        }
+        if ((recordVideoWidth == null) != (recordVideoHeight == null)) {
+            throw new IllegalArgumentException("recordVideoWidth and recordVideoHeight must be both set or both null");
+        }
+    }
+
+    /** MCP 隔离靶场默认：阻断 Service Worker、禁止下载、无会话、无录屏、无业务监控。 */
+    public static PlaywrightContextSpec mcpDefault() {
+        return new PlaywrightContextSpec(
+                ServiceWorkerPolicy.BLOCK,
+                false,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null);
+    }
+
+    /** 只投影本 spec 的字段；未设置字段留给 Playwright 默认值。 */
+    public Browser.NewContextOptions toOptions() {
+        Browser.NewContextOptions options = new Browser.NewContextOptions()
+                .setServiceWorkers(Objects.requireNonNull(serviceWorkers, "serviceWorkers"))
+                .setAcceptDownloads(acceptDownloads);
+        if (storageStatePath != null) {
+            options.setStorageStatePath(storageStatePath);
+        } else if (storageState != null && !storageState.isBlank()) {
+            options.setStorageState(storageState);
+        }
+        if (locale != null && !locale.isBlank()) {
+            options.setLocale(locale);
+        }
+        if (timezoneId != null && !timezoneId.isBlank()) {
+            options.setTimezoneId(timezoneId);
+        }
+        if (userAgent != null && !userAgent.isBlank()) {
+            options.setUserAgent(userAgent);
+        }
+        if (permissions != null) {
+            options.setPermissions(permissions);
+        }
+        if (proxy != null && !proxy.isBlank()) {
+            options.setProxy(proxy);
+        }
+        if (deviceScaleFactor != null) {
+            options.setDeviceScaleFactor(deviceScaleFactor);
+        }
+        if (viewportWidth != null && viewportHeight != null) {
+            options.setViewportSize(viewportWidth, viewportHeight);
+        }
+        if (hasTouch != null) {
+            options.setHasTouch(hasTouch);
+        }
+        if (isMobile != null) {
+            options.setIsMobile(isMobile);
+        }
+        if (colorScheme != null) {
+            options.setColorScheme(colorScheme);
+        }
+        if (recordVideoDir != null) {
+            options.setRecordVideoDir(recordVideoDir);
+            if (recordVideoWidth != null && recordVideoHeight != null) {
+                options.setRecordVideoSize(recordVideoWidth, recordVideoHeight);
+            }
+        }
+        return options;
+    }
+}
