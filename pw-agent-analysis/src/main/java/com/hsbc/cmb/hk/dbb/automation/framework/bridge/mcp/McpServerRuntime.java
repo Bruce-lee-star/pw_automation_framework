@@ -40,12 +40,14 @@ final class McpServerRuntime implements AutoCloseable {
     /** 让第二个 close 等到第一个真正收口，而不是在 hook 仍在关浏览器时提前返回。 */
     private final java.util.concurrent.locks.ReentrantLock closeLock =
             new java.util.concurrent.locks.ReentrantLock();
+    /** 本实例的线程归属：worker/审计/清理都落在这个组里，关闭只收自己的线程。 */
+    private final ThreadGroup threadGroup;
     private Thread shutdownHook;
 
     private McpServerRuntime(McpGovernanceConfig governanceConfig, ApiToolAdapter api,
                              BrowserToolAdapter browser, DefaultAgentGovernanceHarness governance,
                              GovernanceContext context, AsyncAuditSink auditSink, McpMetrics metrics,
-                             PrintStream err) {
+                             PrintStream err, ThreadGroup threadGroup) {
         this.governanceConfig = governanceConfig;
         this.api = api;
         this.browser = browser;
@@ -54,6 +56,7 @@ final class McpServerRuntime implements AutoCloseable {
         this.auditSink = auditSink;
         this.metrics = metrics;
         this.err = err;
+        this.threadGroup = threadGroup;
     }
 
     /**
@@ -70,26 +73,29 @@ final class McpServerRuntime implements AutoCloseable {
     static McpServerRuntime bootstrap(McpGovernanceConfig governanceConfig, ApiToolAdapter api,
                                       BrowserToolAdapter browser, PrintStream err) {
         McpMetrics metrics = new McpMetrics();
-        ApprovalStore approvals;
-        if (governanceConfig.approvalFile() == null || governanceConfig.approvalSigningKey() == null) {
-            if (governanceConfig.approvalFile() != null) {
-                err.println("[mcp] approval file is configured but browserWrite="
-                        + governanceConfig.browserWritePolicy()
-                        + ": approvals are not used, keeping the in-process store");
-            }
-            approvals = new InMemoryApprovalStore();
-        } else {
-            approvals = new FileApprovalStore(governanceConfig.approvalFile(),
-                    governanceConfig.approvalSigningKey());
-        }
-        AuditSink rawAuditSink = governanceConfig.auditFile() == null
-                ? new StderrAuditSink(err)
-                : new JsonlAuditSink(governanceConfig.auditFile());
-        //  审计落盘从 worker / 读线程挪到唯一写线程：文件锁与 force() 不再计入工具预算，
-        //  关闭时也有明确排空点（见 AsyncAuditSink.close）。
-        AsyncAuditSink auditSink = new AsyncAuditSink(rawAuditSink, McpStdioServer.AUDIT_QUEUE_CAPACITY,
-                err, metrics);
+        ThreadGroup group = McpThreads.newRuntimeThreadGroup();
+        ThreadGroup previous = McpThreads.enterGroup(group);
+        AsyncAuditSink auditSink = null;
         try {
+            ApprovalStore approvals;
+            if (governanceConfig.approvalFile() == null || governanceConfig.approvalSigningKey() == null) {
+                if (governanceConfig.approvalFile() != null) {
+                    err.println("[mcp] approval file is configured but browserWrite="
+                            + governanceConfig.browserWritePolicy()
+                            + ": approvals are not used, keeping the in-process store");
+                }
+                approvals = new InMemoryApprovalStore();
+            } else {
+                approvals = new FileApprovalStore(governanceConfig.approvalFile(),
+                        governanceConfig.approvalSigningKey());
+            }
+            AuditSink rawAuditSink = governanceConfig.auditFile() == null
+                    ? new StderrAuditSink(err)
+                    : new JsonlAuditSink(governanceConfig.auditFile());
+            //  审计落盘从 worker / 读线程挪到唯一写线程：文件锁与 force() 不再计入工具预算，
+            //  关闭时也有明确排空点（见 AsyncAuditSink.close）。
+            auditSink = new AsyncAuditSink(rawAuditSink, McpStdioServer.AUDIT_QUEUE_CAPACITY,
+                    err, metrics);
             DefaultAgentGovernanceHarness governance = new DefaultAgentGovernanceHarness(
                     governanceConfig, new DefaultGovernancePolicy(governanceConfig, approvals),
                     approvals, auditSink);
@@ -98,25 +104,39 @@ final class McpServerRuntime implements AutoCloseable {
             err.println("[mcp] governance enabled: principal=" + governanceConfig.principal()
                     + ", browserWrite=" + governanceConfig.browserWritePolicy());
             McpServerRuntime runtime = new McpServerRuntime(governanceConfig, api, browser, governance,
-                    context, auditSink, metrics, err);
+                    context, auditSink, metrics, err, group);
             runtime.installShutdownHook();
             return runtime;
         } catch (RuntimeException | Error e) {
             //  审计写线程已经起来了：后续构造失败必须把它收掉，否则启动失败的进程里
             //  还留着一条只会占内存的 daemon 线程与半开的审计文件。
-            McpStdioServer.closeQuietly("audit sink", auditSink, err);
+            if (auditSink != null) {
+                McpStdioServer.closeQuietly("audit sink", auditSink, err);
+            }
             throw e;
+        } finally {
+            McpThreads.exitGroup(previous);
         }
     }
 
     /** 分发入口：返回处理的帧数；不关闭任何进程级资源（由 {@link #close()} 负责）。 */
     int run(InputStream in, PrintStream out) throws java.io.IOException {
-        return McpStdioServer.runWithMetrics(in, out, err, new SkeletonToolAdapter(), browser, api,
-                governance, context, governanceConfig.budget().maxExecutionMillis(), metrics, true);
+        ThreadGroup previous = McpThreads.enterGroup(threadGroup);
+        try {
+            return McpStdioServer.runWithMetrics(in, out, err, new SkeletonToolAdapter(), browser, api,
+                    governance, context, governanceConfig.budget().maxExecutionMillis(), metrics, true);
+        } finally {
+            McpThreads.exitGroup(previous);
+        }
     }
 
     McpMetrics metrics() {
         return metrics;
+    }
+
+    /** 仅供测试：验证线程收尾只作用于本实例的线程组。 */
+    ThreadGroup threadGroup() {
+        return threadGroup;
     }
 
     /** 仅供测试：验证 SIGTERM 钩子的线程体确实指向本对象的幂等 close（OS 信号本机不可造）。 */
@@ -125,7 +145,7 @@ final class McpServerRuntime implements AutoCloseable {
     }
 
     private void installShutdownHook() {
-        Thread hook = new Thread(this::close, "pw-mcp-shutdown");
+        Thread hook = new Thread(threadGroup, this::close, "pw-mcp-shutdown");
         hook.setDaemon(false);
         try {
             Runtime.getRuntime().addShutdownHook(hook);
@@ -170,12 +190,14 @@ final class McpServerRuntime implements AutoCloseable {
     @Override
     public void close() {
         closeLock.lock();
+        ThreadGroup previous = McpThreads.enterGroup(threadGroup);
         try {
             if (!closed.compareAndSet(false, true)) {
                 return;
             }
             doClose();
         } finally {
+            McpThreads.exitGroup(previous);
             closeLock.unlock();
         }
     }

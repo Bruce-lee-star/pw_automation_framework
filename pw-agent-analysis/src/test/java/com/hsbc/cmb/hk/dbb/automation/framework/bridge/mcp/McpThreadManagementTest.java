@@ -165,6 +165,42 @@ public class McpThreadManagementTest {
     }
 
     @Test
+    public void threadGroupScopesJoinAndDumpToOwningRuntime() throws Exception {
+        ThreadGroup runtimeA = McpThreads.newRuntimeThreadGroup();
+        ThreadGroup runtimeB = McpThreads.newRuntimeThreadGroup();
+        ThreadGroup previous = McpThreads.enterGroup(runtimeA);
+        CountDownLatch hold = new CountDownLatch(1);
+        Thread worker = McpThreads.newDaemon(McpThreads.WORKER_PREFIX + "7-1", () -> {
+            try {
+                hold.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, null, metrics());
+        try {
+            worker.start();
+            assertEquals("本实例必须看见自己的 worker", 1,
+                    McpThreads.joinThreadsWithPrefix(McpThreads.WORKER_PREFIX, 0L));
+
+            ThreadGroup previousB = McpThreads.enterGroup(runtimeB);
+            try {
+                assertEquals("另一个 runtime 的同名 worker 不得被算进本实例关闭预算", 0,
+                        McpThreads.joinThreadsWithPrefix(McpThreads.WORKER_PREFIX, 300L));
+                ByteArrayOutputStream dump = new ByteArrayOutputStream();
+                assertEquals("线程转储同样只能看见本实例", 0,
+                        McpThreads.dumpThreads(McpThreads.WORKER_PREFIX, errStream(dump)));
+            } finally {
+                McpThreads.exitGroup(previousB);
+            }
+        } finally {
+            hold.countDown();
+            worker.join(2_000L);
+            McpThreads.exitGroup(previous);
+        }
+        assertTrue("worker 必须由本实例的组收尾", !worker.isAlive());
+    }
+
+    @Test
     public void asyncAuditSinkDeliversAllEventsAndDrainsOnClose() throws Exception {
         List<ToolCallAuditEvent> received = new ArrayList<>();
         boolean[] closed = {false};

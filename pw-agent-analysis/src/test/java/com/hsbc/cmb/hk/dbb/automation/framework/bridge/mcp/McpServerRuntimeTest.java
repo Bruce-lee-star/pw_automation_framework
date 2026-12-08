@@ -116,6 +116,43 @@ public class McpServerRuntimeTest {
     }
 
     @Test
+    public void closeDoesNotJoinWorkersOwnedByAnotherRuntime() throws Exception {
+        McpServerRuntime runtimeA = McpServerRuntime.bootstrap(McpGovernanceConfig.testDefaults(),
+                ApiToolAdapter.unavailable(), new BrowserToolAdapter(new CountingHost()),
+                utf8(new ByteArrayOutputStream()));
+        McpServerRuntime runtimeB = McpServerRuntime.bootstrap(McpGovernanceConfig.testDefaults(),
+                ApiToolAdapter.unavailable(), new BrowserToolAdapter(new CountingHost()),
+                utf8(new ByteArrayOutputStream()));
+        CountDownLatch hold = new CountDownLatch(1);
+        ThreadGroup previous = McpThreads.enterGroup(runtimeB.threadGroup());
+        Thread foreign;
+        try {
+            foreign = McpThreads.newDaemon(McpThreads.WORKER_PREFIX + "foreign-1", () -> {
+                try {
+                    hold.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }, null, runtimeB.metrics());
+            foreign.start();
+        } finally {
+            McpThreads.exitGroup(previous);
+        }
+        try {
+            long start = System.nanoTime();
+            runtimeA.close();
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            assertTrue("关闭 A 不得等待 B 的 worker（旧全局前缀会等满 drain），实测 " + elapsedMs + "ms",
+                    elapsedMs < 2_000L);
+            assertTrue("关闭 A 后 B 的 worker 必须仍然存活", foreign.isAlive());
+        } finally {
+            hold.countDown();
+            foreign.join(2_000L);
+            runtimeB.close();
+        }
+    }
+
+    @Test
     public void closeIsIdempotentAndReleasesBrowserExactlyOnce() {
         CountingHost host = new CountingHost();
         ByteArrayOutputStream err = new ByteArrayOutputStream();

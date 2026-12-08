@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 
 import java.io.PrintStream;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 桥内线程创建与转储的唯一入口。
@@ -8,6 +9,12 @@ import java.io.PrintStream;
  * <p>为什么必须收口：线程名是排障时唯一的“坐标”。裸 {@code new Thread(...)} 散落在各处时，
  * 关闭宽限期超时只能看到一堆 {@code pool-N-thread-M}，无法判断是读线程还是某一代 worker。
  * 因此本模块内的线程一律经此创建，并统一带上前缀、daemon 属性与未捕获异常处理。</p>
+ *
+ * <p><b>实例归属</b>：每个 {@link McpServerRuntime} 拥有独立 {@link ThreadGroup}，创建/收尾时
+ * 通过 {@link #enterGroup(ThreadGroup)} 把当前线程绑定到该组；组内新建的线程（含
+ * {@code InheritableThreadLocal} 传播到的 worker / 清理线程）都落在这个组里。这样
+ * {@link #joinThreadsWithPrefix} 与 {@link #dumpThreads} 只看见“本实例”的线程，
+ * 同 JVM 多桥（测试/嵌入式）不会互相把对方的 worker 算进关闭预算。</p>
  */
 final class McpThreads {
 
@@ -16,7 +23,39 @@ final class McpThreads {
     static final String AUDIT_WRITER = "pw-mcp-audit-writer";
     static final String CANCEL_CLEANUP = "pw-mcp-cancel-cleanup";
 
+    private static final InheritableThreadLocal<ThreadGroup> CURRENT_GROUP = new InheritableThreadLocal<>();
+    private static final AtomicInteger GROUP_SEQUENCE = new AtomicInteger();
+
     private McpThreads() {
+    }
+
+    /** 为一个 runtime 创建独立的线程组；不要设为 daemon 组，否则空组会被自动销毁、后续建线程失败。 */
+    static ThreadGroup newRuntimeThreadGroup() {
+        return new ThreadGroup("pw-mcp-runtime-" + GROUP_SEQUENCE.incrementAndGet());
+    }
+
+    /** 绑定当前线程到指定 runtime 组，返回之前的绑定（可为 null）。 */
+    static ThreadGroup enterGroup(ThreadGroup group) {
+        ThreadGroup previous = CURRENT_GROUP.get();
+        if (group == null) {
+            CURRENT_GROUP.remove();
+        } else {
+            CURRENT_GROUP.set(group);
+        }
+        return previous;
+    }
+
+    /** 恢复之前的绑定；null 表示清除，避免线程复用（如 ForkJoinPool）把实例归属带出去。 */
+    static void exitGroup(ThreadGroup previous) {
+        if (previous == null) {
+            CURRENT_GROUP.remove();
+        } else {
+            CURRENT_GROUP.set(previous);
+        }
+    }
+
+    static ThreadGroup currentGroup() {
+        return CURRENT_GROUP.get();
     }
 
     /**
@@ -28,7 +67,8 @@ final class McpThreads {
      * @param metrics 可为 null；非空时累计 {@code mcp.thread.uncaught}
      */
     static Thread newDaemon(String name, Runnable body, PrintStream err, McpMetrics metrics) {
-        Thread thread = new Thread(body, name);
+        ThreadGroup group = CURRENT_GROUP.get();
+        Thread thread = group == null ? new Thread(body, name) : new Thread(group, body, name);
         thread.setDaemon(true);
         thread.setPriority(Thread.NORM_PRIORITY);
         thread.setUncaughtExceptionHandler((t, e) -> {
@@ -54,8 +94,13 @@ final class McpThreads {
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(
                 Math.max(0L, millis));
         int alive = 0;
+        ThreadGroup group = CURRENT_GROUP.get();
         for (Thread thread : Thread.getAllStackTraces().keySet()) {
             if (!thread.getName().startsWith(namePrefix) || thread == Thread.currentThread()) {
+                continue;
+            }
+            if (group != null && thread.getThreadGroup() != group) {
+                //  别的 runtime 实例的同名 worker 不在本实例关闭预算里。
                 continue;
             }
             long remaining = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
@@ -117,8 +162,12 @@ final class McpThreads {
             return 0;
         }
         int matched = 0;
+        ThreadGroup group = CURRENT_GROUP.get();
         for (Thread thread : Thread.getAllStackTraces().keySet()) {
             if (!thread.getName().startsWith(namePrefix)) {
+                continue;
+            }
+            if (group != null && thread.getThreadGroup() != group) {
                 continue;
             }
             matched++;
