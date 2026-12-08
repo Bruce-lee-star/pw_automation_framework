@@ -189,19 +189,19 @@ public final class RouteTestBedHarness implements IsolationHarness {
             } catch (RuntimeException e) {
                 CloseGuard.closeQuietly("route-testbed-context", context);
                 CloseGuard.closeQuietly("route-testbed-browser", browser);
-                if (ownsPlaywright) {
-                    // 本线程装上的实例若没被任何会话使用，必须在失败路径认领关闭：
-                    // 否则 epoch 失配后 playwright 字段会留下一个无人释放的驱动进程。
-                    boolean closeOwner = false;
-                    synchronized (sessionLock) {
-                        if (playwright == owner && open.isEmpty() && launching == 1) {
-                            playwright = null;
-                            closeOwner = true;
-                        }
+                //  本线程装上的实例若没被任何会话使用，必须在失败路径认领关闭：
+                //  否则 epoch 失配后 playwright 字段会留下一个无人释放的驱动进程。
+                //  不限于 ownsPlaywright：closeAll 在启动期间会把关闭责任交给本次 acquire，
+                //  即使实例是更早的 launch 装上的，只要 open 为空，本次失败就是最后持有者。
+                boolean closeOwner = false;
+                synchronized (sessionLock) {
+                    if (playwright == owner && open.isEmpty() && launching == 1) {
+                        playwright = null;
+                        closeOwner = true;
                     }
-                    if (closeOwner) {
-                        CloseGuard.closeQuietly("route-testbed-playwright", owner);
-                    }
+                }
+                if (closeOwner) {
+                    CloseGuard.closeQuietly("route-testbed-playwright", owner);
                 }
                 throw e;
             } finally {
@@ -312,8 +312,17 @@ public final class RouteTestBedHarness implements IsolationHarness {
             closing = new ArrayList<>(open);
             open.clear();
             lastPage = null;
-            idle = playwright;
-            playwright = null;
+            //  L4：启动中的 acquire 正在同一 Playwright 实例上 launch/newContext。closeAll
+            //  此时置空并在锁外关闭实例，会和启动线程并发驱动它。把关闭交给 acquire 的
+            //  失败路径（它发现 epoch 失配、且 open 为空时自行认领）。
+            if (launching == 0) {
+                idle = playwright;
+                playwright = null;
+            } else {
+                idle = null;
+                LOGGER.info("closeAll deferred Playwright close to the in-flight acquire (epoch={})",
+                        sessionEpoch);
+            }
         }
         //  所有 Playwright 调用都在锁外：close 慢不会把并发 acquire 挡在门外。
         for (PlaywrightChannel pc : closing) {

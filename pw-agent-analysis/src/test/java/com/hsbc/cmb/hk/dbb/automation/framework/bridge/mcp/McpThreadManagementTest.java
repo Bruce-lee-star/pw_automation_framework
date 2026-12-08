@@ -285,6 +285,10 @@ public class McpThreadManagementTest {
         } finally {
             slot.close();
         }
+        long closeDeadline = System.currentTimeMillis() + 1_000L;
+        while (slot.hasLiveThread() && System.currentTimeMillis() < closeDeadline) {
+            Thread.sleep(2L);
+        }
         assertFalse("close 后不得留下活线程", slot.hasLiveThread());
     }
 

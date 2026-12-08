@@ -93,6 +93,9 @@ public final class BrowserMcpAttach {
         } catch (RuntimeException | Error e) {
             synchronized (BINDINGS) {
                 BINDING_IN_PROGRESS.remove(browser);
+                //  bind 原生调用失败时，期间接收到的 unbind 意图也必须一并清掉：否则下一次
+                //  正常 bind 会在提交段误读这个残留标记，把自己判成 aborted 并撤销。
+                UNBIND_REQUESTED.remove(browser);
             }
             throw e;
         }

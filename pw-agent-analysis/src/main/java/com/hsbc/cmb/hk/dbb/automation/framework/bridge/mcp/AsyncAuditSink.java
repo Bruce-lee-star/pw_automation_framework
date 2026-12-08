@@ -69,6 +69,11 @@ final class AsyncAuditSink implements AuditSink {
         if (!queued) {
             //  快队列满：转入由同一写线程消费的溢出队列——绝不在业务线程做 force()。
             degrade(event);
+        } else if (closed.get() && queue.remove(event)) {
+            //  M4：closed 判定与入队之间，quiesce 可能已经排空并停掉了写线程；这时事件会
+            //  永久留在队列里且无人计数。入队后复查 closed，能取回就自己同步写（关闭路径允许
+            //  force）；取不回说明写线程/quiesce 已经接手，不重复写。
+            writeDirect(event);
         }
         publishDepth();
     }
@@ -200,6 +205,10 @@ final class AsyncAuditSink implements AuditSink {
             return;
         }
         overflow.add(event);
+        if (closed.get() && overflow.remove(event)) {
+            //  同 write()：quiesce 已经排空 overflow 之后才加入的事件必须由当前线程补写。
+            writeDirect(event);
+        }
     }
 
     private void publishDepth() {

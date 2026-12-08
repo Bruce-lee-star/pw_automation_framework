@@ -170,8 +170,11 @@ final class McpServerRuntime implements AutoCloseable {
      */
     private static final long WORKER_DRAIN_MILLIS = shutdownDrainMillis();
 
-    /** 单个关闭动作（浏览器 / 治理）的上界：整条 hook 必须能返回。 */
+    /** 单个关闭动作（浏览器 / 治理 / 审计 / 类加载器）的上界：整条 hook 必须能返回。 */
     private static final long CLOSE_BUDGET_MILLIS = 5_000L;
+
+    /** cancel cleanup daemon 的收尾预算：worker 内部只 join 2s，关桥时再给一段，等它退出原生关闭。 */
+    private static final long CANCEL_CLEANUP_DRAIN_MILLIS = 2_000L;
 
     private static long shutdownDrainMillis() {
         String raw = System.getProperty("pw.mcp.shutdown.drainMillis");
@@ -212,17 +215,31 @@ final class McpServerRuntime implements AutoCloseable {
                     + WORKER_DRAIN_MILLIS + "ms; closing audit sink anyway (their late audit may be lost)");
             McpThreads.dumpThreads(McpThreads.WORKER_PREFIX, err);
         }
-        if (aliveWorkers > 0) {
-            //  worker 返回时还要写“迟到完成/取消”审计：只停异步写线程，底层文件保持可写。
-            auditSink.quiesce();
-        } else {
-            McpStdioServer.closeQuietly("audit sink", auditSink, err);
+        //  收口链的最后一环：worker 可能已经把 cleanup daemon 放飞并返回。此时 aliveWorkers=0，
+        //  但 cleanup 仍可能卡在 cancelCurrentSession 里；必须先等它，否则下面的 browser.closeAll
+        //  会和它并发驱动同一个 Playwright 会话（违反“同一 page 单线程驱动”）。
+        int aliveCleanup = McpThreads.joinThreadsWithPrefix(
+                McpThreads.CANCEL_CLEANUP, CANCEL_CLEANUP_DRAIN_MILLIS);
+        if (aliveCleanup > 0) {
+            err.println("[mcp] cancel cleanup still alive after " + CANCEL_CLEANUP_DRAIN_MILLIS
+                    + "ms; browser will be left open instead of being closed concurrently");
+            McpThreads.dumpThreads(McpThreads.CANCEL_CLEANUP, err);
+            browser.poison("cancel cleanup did not finish within " + CANCEL_CLEANUP_DRAIN_MILLIS
+                    + "ms during shutdown; browser tools are disabled");
         }
-        if (aliveWorkers > 0) {
-            //  还有 worker 在驱动 page：另一个线程同时 Browser.close 会随机触发驱动异常/半关状态，
-            //  违反“同一 page 单线程驱动”的前提。这里放弃主动关闭，交给进程退出回收子进程。
-            err.println("[mcp] browser left open: " + aliveWorkers
-                    + " tool worker(s) still alive; not closing Playwright concurrently"
+        McpThreads.runBounded("pw-mcp-close-audit", CLOSE_BUDGET_MILLIS, () -> {
+            if (aliveWorkers > 0) {
+                //  worker 返回时还要写“迟到完成/取消”审计：只停异步写线程，底层文件保持可写。
+                auditSink.quiesce();
+            } else {
+                McpStdioServer.closeQuietly("audit sink", auditSink, err);
+            }
+        }, err);
+        if (aliveWorkers > 0 || aliveCleanup > 0) {
+            //  还有 worker/cleanup 在驱动 page：另一个线程同时 Browser.close 会随机触发驱动异常/半关状态。
+            err.println("[mcp] browser left open: " + aliveWorkers + " tool worker(s), "
+                    + aliveCleanup + " cancel cleanup thread(s) still alive;"
+                    + " not closing Playwright concurrently"
                     + " (OS reaps the driver when this process exits)");
         } else {
             //  关闭链里的 Playwright.close 可能挂死：给有界预算，超时就让它成为 daemon 残留，
@@ -237,7 +254,9 @@ final class McpServerRuntime implements AutoCloseable {
                 err.println("[mcp] governance close failed: " + e);
             }
         }, err);
-        McpStdioServer.closeExtensionClassLoader(err);
+        //  类加载器关闭同样不能挂在 hook 线程上：URLClassLoader.close 会等所有已加载类收尾。
+        McpThreads.runBounded("pw-mcp-close-classloader", CLOSE_BUDGET_MILLIS,
+                () -> McpStdioServer.closeExtensionClassLoader(err), err);
         //  线程汇总由 runWithMetrics 在跑完分发循环后打印一次（那里才是“这一轮 run 的收尾”）；
         //  关闭钩子可能在 run 进行中触发，这里再打一行只会得到半截数字。
     }

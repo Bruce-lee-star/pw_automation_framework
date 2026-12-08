@@ -166,6 +166,14 @@ public final class BrowserToolAdapter {
     /** 复位后置毒原因；非空时所有浏览器工具一律拒绝（保护"单线程串行"前提）。 */
     private volatile String poisonedReason;
     /**
+     * 是否仍有被放弃会话的宿主收口在跑。
+     *
+     * <p>收口线程只调宿主，不再写本适配器的任何会话字段；但新调用若在收口完成前
+     * {@code open_page}，宿主侧的“当前会话”可能被旧收口误关。这个门闩在 worker 归还
+     * 票据之前就置位，新浏览器调用会被明确拒绝，直到收口结束。</p>
+     */
+    private volatile boolean sessionCleanupPending;
+    /**
      * 最近一次翻页是否触发了重新采集（缓存过期后重跑一次全量观测）。
      *
      * <p>要显式告诉客户端：重采意味着观测层又跑了一遍，页面可能已经变了，
@@ -205,12 +213,40 @@ public final class BrowserToolAdapter {
                 closePage();
             }
         } finally {
-            channel = null;
-            snapshotPage = null;
-            observation = null;
-            currentUrl = null;
-            resetWebMcpListing();
+            forgetCurrentSession();
         }
+    }
+
+    /**
+     * 被放弃会话的宿主收口：只在 cleanup daemon 上调用，绝不写适配器字段。
+     *
+     * <p>字段（channel/snapshotPage/observation/currentUrl）必须在 worker 线程归还票据前
+     * 由 {@link #forgetCurrentSession()} 清掉；cleanup 线程只碰宿主，避免与新调用的
+     * {@code open_page} 形成 data race（评审 L3）。</p>
+     */
+    public void cancelHostSessionOnly() {
+        if (host != null) {
+            host.cancelCurrentSession();
+        }
+    }
+
+    /** 在 worker 线程清空会话字段；调用方保证此刻没有别的线程在读写这些字段。 */
+    public void forgetCurrentSession() {
+        channel = null;
+        snapshotPage = null;
+        observation = null;
+        currentUrl = null;
+        resetWebMcpListing();
+    }
+
+    /** worker 归还票据前置位：新浏览器调用必须等旧会话收口结束。 */
+    public void beginSessionCleanup() {
+        sessionCleanupPending = true;
+    }
+
+    /** cleanup 结束（含超时置毒）后放行；置毒时 {@link #call} 仍会先拒绝。 */
+    public void endSessionCleanup() {
+        sessionCleanupPending = false;
     }
 
     /** 是否已置毒（诊断用）。 */
@@ -305,6 +341,11 @@ public final class BrowserToolAdapter {
             //  复位后旧 worker 可能还在驱动同一个 page：新调用一律拒绝，直到服务重启。
             //  让新调用与旧调用并行会把"单线程串行"这个前提打破，ref 与元素表就地对不上了。
             return Result.failed(poison);
+        }
+        if (sessionCleanupPending) {
+            //  标准取消的宿主收口还没结束：此刻 open_page 会把宿主“当前会话”换成新的，
+            //  旧收口随后关的就不是它自己那一页。宁可让调用方重试一次。
+            return Result.failed("previous browser session is still being closed; retry after it finishes");
         }
         try {
             return switch (name) {

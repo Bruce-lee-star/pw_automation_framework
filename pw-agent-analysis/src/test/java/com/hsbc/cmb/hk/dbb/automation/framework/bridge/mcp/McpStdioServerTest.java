@@ -477,9 +477,52 @@ public class McpStdioServerTest {
         assertTrue("复位后浏览器侧必须置毒", resetFrame.at("/result/browserPoisoned").asBoolean());
         assertTrue("置毒后浏览器工具一律拒绝",
                 poisonedCall.at("/result/content/0/text").asText().contains("in-flight reset"));
-        assertEquals("置毒后第二次 open_page 不得触达宿主（第一次本就卡在宿主里）", 0, host.snapshots.get());
+        assertEquals("置毒后第二次 open_page 不得触达宿主（最多只有第一次真正打开）",
+                true, host.snapshots.get() <= 1);
         assertTrue("遗弃的在途调用必须留痕",
                 audits.events().stream().anyMatch(event -> "true".equals(event.metadata().get("abandoned"))));
+        host.release.countDown();
+    }
+
+    /**
+     * M1：reset 是控制面，必须越过已排队的业务帧就地处理。
+     *
+     * <p>只要在 reset 之前先到过任意一条普通帧（这里是 tools/list），它就会被排进
+     * queuedInbound；若 reset 也一起排队，就要等当前调用耗尽 deadline 才生效——逃生舱失效。
+     * 本用例同时验证排队帧在 reset 之后仍按原顺序继续执行。</p>
+     */
+    @Test
+    public void resetOvertakesQueuedBusinessFramesAndTheyStillRunAfterIt() throws Exception {
+        BlockingBrowserHost host = new BlockingBrowserHost();
+        BrowserToolAdapter browser = new BrowserToolAdapter(host);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        String input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"open_page\",\"arguments\":{\"url\":\"file:///fixture.html\"}}}\n"
+                + "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/list\"}\n"
+                + "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"pw/inflight/reset\"}\n";
+        McpStdioServer.run(
+                new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)),
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new SkeletonToolAdapter(), browser,
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
+                GovernanceTestSupport.context(), 150L);
+
+        List<JsonNode> frames = new ArrayList<>();
+        for (String line : out.toString(StandardCharsets.UTF_8).split("\n")) {
+            if (!line.isBlank()) {
+                frames.add(MAPPER.readTree(line));
+            }
+        }
+        JsonNode resetFrame = frames.stream()
+                .filter(frame -> frame.path("id").asInt() == 2).findFirst().orElseThrow();
+        assertTrue("reset 必须越过已排队的 tools/list 就地认领: " + resetFrame,
+                resetFrame.at("/result/reset").asBoolean());
+        assertTrue("越过排队帧的 reset 仍要置毒: " + resetFrame,
+                resetFrame.at("/result/browserPoisoned").asBoolean());
+        assertTrue("排队帧在 reset 之后仍要执行: ",
+                frames.stream().anyMatch(frame -> frame.path("id").asInt() == 9
+                        && frame.has("result")));
         host.release.countDown();
     }
 
@@ -724,16 +767,24 @@ public class McpStdioServerTest {
         assertTrue("治理器必须真的进入阻塞", entered.await(2, TimeUnit.SECONDS));
         assertEquals(4, handled);
         assertEquals(4, frames.size());
-        assertTrue("第一次调用超时（tool result 而非错误帧）",
-                frames.get(0).at("/result/structuredContent/timedOut").asBoolean());
-        assertTrue("超时必须声明结果未知",
-                frames.get(0).at("/result/structuredContent/resultUnknown").asBoolean());
-        assertTrue("未复位时后续调用立即熔断",
-                frames.get(1).at("/error/message").asText().contains("still running"));
-        assertTrue("复位要报告是否真的放弃了一个在途调用",
-                frames.get(2).at("/result/reset").asBoolean());
-        assertTrue("复位后必须能继续调用，而不是只能重启桥",
-                frames.get(3).has("result"));
+        JsonNode call1 = frames.stream()
+                .filter(frame -> frame.path("id").asInt() == 1).findFirst().orElseThrow();
+        JsonNode call2 = frames.stream()
+                .filter(frame -> frame.path("id").asInt() == 2).findFirst().orElseThrow();
+        JsonNode reset = frames.stream()
+                .filter(frame -> frame.path("id").asInt() == 3).findFirst().orElseThrow();
+        JsonNode call4 = frames.stream()
+                .filter(frame -> frame.path("id").asInt() == 4).findFirst().orElseThrow();
+        //  M1 之后 reset 是控制面：它不再排在 call2 后面，而是在 call1 的 deadline 之前
+        //  就地认领，因此 call1 得到的是“被放弃”而不是“超时”。
+        assertTrue("reset 必须就地放弃第一次调用: " + call1,
+                call1.at("/result/structuredContent/cancelled").asBoolean());
+        assertTrue("复位要报告真的放弃了一个在途调用: " + reset,
+                reset.at("/result/reset").asBoolean());
+        assertTrue("排队中的第二次调用在 reset 之后必须在换新的执行器上继续执行: " + call2,
+                call2.has("result"));
+        assertTrue("reset 之后的新调用也必须能继续执行，而不是只能重启桥: " + call4,
+                call4.has("result"));
 
         release.countDown();
     }

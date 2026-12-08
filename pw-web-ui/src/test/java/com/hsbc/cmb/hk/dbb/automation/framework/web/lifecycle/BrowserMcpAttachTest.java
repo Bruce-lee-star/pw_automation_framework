@@ -98,6 +98,41 @@ public class BrowserMcpAttachTest {
         assertEquals("pipe-2", BrowserMcpAttach.bind(browser, "pw-framework", null).endpoint());
     }
 
+    /**
+     * L1：bind 原生调用失败时，期间登记的 unbind 意图必须一并清掉。
+     *
+     * <p>失败路径只移除 BINDING_IN_PROGRESS 时，UNBIND_REQUESTED 会残留；下一次正常 bind
+     * 在提交段读到它就会把自己判成 aborted，撤销刚建立的绑定并抛错。</p>
+     */
+    @Test
+    public void failedBindDoesNotLeaveAnUnbindIntentForTheNextBind() throws Exception {
+        Browser browser = connectedBrowser();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(browser.bind(eq("pw-framework"), isNull())).thenAnswer(invocation -> {
+            entered.countDown();
+            release.await(10, TimeUnit.SECONDS);
+            throw new IllegalStateException("native bind failed");
+        });
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> failed = pool.submit(() -> BrowserMcpAttach.bind(browser, "pw-framework", null));
+            assertTrue("原生 bind 必须已经开始", entered.await(5, TimeUnit.SECONDS));
+            BrowserMcpAttach.unbind(browser);
+            release.countDown();
+            assertThrows("原生 bind 失败必须原样抛出", java.util.concurrent.ExecutionException.class,
+                    failed::get);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+
+        when(browser.bind(eq("pw-framework"), isNull())).thenReturn(bindResult("pipe-retry"));
+        assertEquals("失败 bind 之后的下一次正常 bind 不得被残留的 unbind 意图撤销",
+                "pipe-retry", BrowserMcpAttach.bind(browser, "pw-framework", null).endpoint());
+    }
+
     @Test
     public void bindDoesNotHoldGlobalLockDuringNativeCall() throws Exception {
         Browser browser = connectedBrowser();

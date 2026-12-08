@@ -561,13 +561,14 @@ public final class McpStdioServer {
             return resetFrame(request, inFlight, browserAdapter, resets.get(), false,
                     "reset limit reached; restart the bridge instead");
         }
-        //  认领结局是复位的线性化点：抢不到说明 worker 已先完成，页面有效，这次复位什么都没放弃。
-        if (!inFlight.abandonCall()) {
+        //  认领结局是复位的唯一线性化点：抢不到说明 worker 已先完成，页面有效，这次复位什么都没放弃。
+        Call claimed = inFlight.claimReset();
+        if (claimed == null) {
             return resetFrame(request, inFlight, browserAdapter, resets.get(), false,
                     "the in-flight call already completed; no state changed");
         }
         int count = resets.incrementAndGet();
-        String abandonedTool = inFlight.resetIfBusy();
+        String abandonedTool = claimed.tool;
         try {
             pool.nextGeneration();
             metrics.reset();
@@ -743,8 +744,8 @@ public final class McpStdioServer {
                                              McpProtocol.ProgressSink progressSink) throws IOException {
         String tool = request.path("params").path("name").asText("");
         String requestId = request.hasNonNull("id") ? request.get("id").asText() : "";
-        long generation = inFlight.enter(tool, requestId);
-        if (generation < 0L) {
+        Call call = inFlight.enter(tool, requestId);
+        if (call == null) {
             return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
                     "previous tool call still running; send {\"method\":\"pw/inflight/reset\"} "
                             + "to abandon it, or wait for it to finish");
@@ -763,7 +764,10 @@ public final class McpStdioServer {
 
             @Override
             public void audit(ToolCallAuditEvent event) {
-                if (timedOut.get()) {
+                String abandonReason = call.abandonReason();
+                if (abandonReason != null) {
+                    governance.audit(markLateCompletion(event, abandonReason));
+                } else if (timedOut.get()) {
                     governance.audit(markLateCompletion(event, "timeout"));
                 } else if (cancelled.get()) {
                     governance.audit(markLateCompletion(event, "cancel"));
@@ -781,7 +785,7 @@ public final class McpStdioServer {
                 startedAtNanos.set(System.nanoTime());
                 String toolName = request.path("params").path("name").asText("");
                 try {
-                    if (inFlight.outcome() == CALL_ABANDONED) {
+                    if (call.outcome() == CALL_ABANDONED) {
                         //  取消/复位发生在任务排队期间：工具绝不能照常执行（写动作的副作用不可撤销）。
                         //  直接返回，由 finally 走会话收口；结果帧对客户端已无意义（取消回执已发）。
                         return McpProtocol.cancelledToolResult(request.get("id"), toolName,
@@ -791,21 +795,31 @@ public final class McpStdioServer {
                             context, progressSink);
                     //  先认领“完成”，再返回：若分发线程已经抢到 ABANDONED，这里 CAS 失败，
                     //  finally 就按取消契约收口页面。
-                    inFlight.completeCall();
+                    call.complete();
                     return result;
                 } finally {
                     //  先解 busy，再做清理：收口可能卡在原生 close 上，而“是否 busy”不该由它决定。
                     //  同一代际是单线程 executor，下一任务只会排在本次 finally 之后，不会并发驱动页面。
-                    boolean abandoned = inFlight.outcome() == CALL_ABANDONED || inFlight.wasAbandoned();
-                    inFlight.leave(generation);
+                    boolean abandoned = call.isAbandoned();
                     if (abandoned) {
-                        cleanupAbandonedSession(browserAdapter, err);
+                        //  会话字段必须由 worker 线程在归还票据之前清掉；cleanup daemon 只碰宿主。
+                        //  门闩先置位，新浏览器调用在收口完成前被明确拒绝。
+                        browserAdapter.beginSessionCleanup();
+                        browserAdapter.forgetCurrentSession();
+                    }
+                    inFlight.leave(call);
+                    if (abandoned) {
+                        try {
+                            cleanupAbandonedSession(browserAdapter, err);
+                        } finally {
+                            browserAdapter.endSessionCleanup();
+                        }
                     }
                 }
             });
         } catch (RejectedExecutionException e) {
             //  executor 已关闭：不释放 inFlight 会让之后每次调用都报“上一次还没回来”。
-            inFlight.leave(generation);
+            inFlight.leave(call);
             err.println("[mcp] tool worker rejected the call: " + e);
             return McpProtocol.error(request.get("id"), McpProtocol.INTERNAL_ERROR,
                     "tool worker is no longer available (see server stderr)");
@@ -818,7 +832,7 @@ public final class McpStdioServer {
         boolean waitingForInput = true;
         while (!future.isDone()) {
             drainOutbound(out, outbound, handled);
-            if (inFlight.cancellationRequested(generation)) {
+            if (call.cancelRequested.get()) {
                 cancelled.set(true);
                 break;
             }
@@ -846,14 +860,17 @@ public final class McpStdioServer {
                     String method = frame.path("method").asText();
                     if ("notifications/cancelled".equals(method)) {
                         String cancelId = frame.path("params").path("requestId").asText("");
-                        //  只对“确实还在跑的那一条”认领取消：先比对 requestId，再抢结局。
+                        //  只对“确实是当前票据的那一条”认领取消：先比对 requestId，再抢 outcome。
                         //  抢不到（worker 已先认领 COMPLETED）就当作迟到取消忽略，回真实结果。
-                        if (inFlight.matchesCurrent(cancelId)
-                                && inFlight.abandonCall()) {
-                            handleCancelNotification(frame, inFlight, governance, context, err);
+                        Call cancelledCall = inFlight.abandonCurrent(cancelId, "cancel");
+                        if (cancelledCall != null) {
+                            auditCancelled(governance, context, cancelledCall.tool);
+                            err.println("[mcp] in-flight tool call (" + cancelledCall.tool + ") cancelled by client;"
+                                    + " the owning worker closes the page session when it returns"
+                                    + " (no other thread touches Playwright)");
                             cancelled.set(true);
                             break;
-                        } else if (inFlight.matchesCurrent(cancelId)) {
+                        } else if (call.matches(cancelId)) {
                             err.println("[mcp] cancel arrived after the call finished; ignored"
                                     + " (result is already on its way)");
                         }
@@ -863,10 +880,10 @@ public final class McpStdioServer {
                         emit(out, handleSafely(frame, adapter, browserAdapter, apiAdapter, governance,
                                 context, err, progressSink));
                         handled.incrementAndGet();
-                    } else if ("pw/inflight/reset".equals(method) && queuedInbound.isEmpty()) {
-                        //  逃生舱必须能在 bounded 调用期间生效（bounded 是生产常态）。但仍只在
-                        //  “前面没有已排队帧”时就地处理：有排队帧时它必须保持请求公平，不能越过
-                        //  更早到达的调用去改变它们的执行结果。
+                    } else if ("pw/inflight/reset".equals(method)) {
+                        //  逃生舱属于控制面，与 ping、取消同级：必须就地处理，不能被任何已排队的
+                        //  业务帧门控。它只作用于“当前在途调用”，不改变排队帧自身的执行顺序；
+                        //  被放弃的调用由 worker 返回时收口，随后 queuedInbound 继续按原顺序执行。
                         emit(out, resetInFlight(frame, inFlight, pool, browserAdapter, governance,
                                 context, resets, metrics, err));
                         handled.incrementAndGet();
@@ -874,10 +891,14 @@ public final class McpStdioServer {
                         break;
                     } else if (queuedInbound.size() < MAX_QUEUED_INBOUND) {
                         queuedInbound.addLast(frame);
-                    } else {
+                    } else if (frame.hasNonNull("id")) {
                         emit(out, McpProtocol.error(frame.get("id"), McpProtocol.INVALID_REQUEST,
                                 "server is busy with a tool call; retry after it returns"));
                         handled.incrementAndGet();
+                    } else {
+                        //  JSON-RPC 通知没有 id，不得回响应；队列满时只能丢弃并留证。
+                        err.println("[mcp] dropped inbound notification while busy: "
+                                + frame.path("method").asText(""));
                     }
                 }
             }
@@ -947,7 +968,8 @@ public final class McpStdioServer {
     private static void cleanupAbandonedSession(BrowserToolAdapter browserAdapter, PrintStream err) {
         Thread cleanup = McpThreads.newDaemon(McpThreads.CANCEL_CLEANUP, () -> {
             try {
-                browserAdapter.cancelCurrentSession();
+                //  只调宿主：适配器字段已由 worker 在归还票据前清空，cleanup 线程不再写字段。
+                browserAdapter.cancelHostSessionOnly();
             } catch (Throwable t) {
                 //  包括 Error：finally 里的收口失败不能再抛回线程池，否则 leave 之后的现场无人知晓。
                 err.println("[mcp] cancel cleanup failed: " + t);
@@ -1021,17 +1043,14 @@ public final class McpStdioServer {
                                                     AgentGovernanceHarness governance,
                                                     GovernanceContext context, PrintStream err) {
         String requestId = notification.path("params").path("requestId").asText("");
-        if (!inFlight.cancel(requestId)) {
-            //  没有在途调用、或 requestId 不是当前这一条：迟到的取消通知一律忽略。
+        Call claimed = inFlight.abandonCurrent(requestId, "cancel");
+        if (claimed == null) {
+            //  没有在途调用、或 requestId 不是当前这一条、或 worker 已先完成：迟到取消一律忽略。
             return false;
         }
-        String abandoned = inFlight.currentTool();
-        //  等待循环已经返回（超时）之后才到的取消：outcome 没人再读，必须靠这个标记让
-        //  worker 返回时仍执行收口；否则页面会一直留到进程退出。
-        inFlight.requestAbandon(requestId);
         //  这里只记账与打标：真正的关闭动作由 worker 在返回时自己执行（见 callWithDeadline 的 finally）。
-        auditCancelled(governance, context, abandoned);
-        err.println("[mcp] in-flight tool call (" + abandoned + ") cancelled by client;"
+        auditCancelled(governance, context, claimed.tool);
+        err.println("[mcp] in-flight tool call (" + claimed.tool + ") cancelled by client;"
                 + " the owning worker closes the page session when it returns"
                 + " (no other thread touches Playwright)");
         return true;
@@ -1087,9 +1106,9 @@ public final class McpStdioServer {
     private static final long INBOUND_POLL_MILLIS = 10L;
 
     /** 一次工具调用的结局归属：RUNNING → COMPLETED（worker 认领）或 ABANDONED（分发线程认领）。 */
-    private static final int CALL_RUNNING = 0;
-    private static final int CALL_COMPLETED = 1;
-    private static final int CALL_ABANDONED = 2;
+    static final int CALL_RUNNING = 0;
+    static final int CALL_COMPLETED = 1;
+    static final int CALL_ABANDONED = 2;
 
     /** worker 从 submit 到开始执行超过这个时延就要留痕：它解释“为什么调用还没跑就被判超时”。 */
     private static final long WORKER_START_WARN_MILLIS = 500L;
@@ -1132,116 +1151,112 @@ public final class McpStdioServer {
 
 
     /**
-     * 在途状态 + 代际号：{@code pw/inflight/reset} 放弃旧 worker 后，它的 {@code finally}
-     * 不得把新调用的标志清掉，否则两个工具调用会同时跑在同一个 page 上。
+     * 在途状态：只保存“当前调用票据”的指针。
+     *
+     * <p>为什么不再是共享字段：reset 会允许新调用在旧 worker 返回前进入。若 outcome/requestId/
+     * abandoned 挂在 InFlight 上，旧 worker 的 {@code completeCall()} 会抢走新调用的 RUNNING，
+     * 旧 finally 又会把新调用的 requestId 清掉。改成 {@link Call} 票据后，worker 只读写自己那张
+     * 票据，{@code leave} 也只在自己仍是 current 时才清指针，跨代互不污染。</p>
      */
-    private static final class InFlight {
-        private final AtomicBoolean busy = new AtomicBoolean();
-        private final AtomicLong generation = new AtomicLong();
-        private final AtomicReference<String> tool = new AtomicReference<>("");
-        private final AtomicReference<String> requestId = new AtomicReference<>("");
-        private final AtomicBoolean cancelRequested = new AtomicBoolean();
-        /** 取消/复位发生在调用已返回主循环之后：worker 收口时据此判断“还要不要关会话”。 */
-        private final AtomicBoolean abandoned = new AtomicBoolean();
-        /** 当前调用的结局：RUNNING/COMPLETED/ABANDONED；保留在 InFlight 上，迟到取消/复位才认领得到。 */
-        private final AtomicInteger outcome = new AtomicInteger(CALL_RUNNING);
+    static final class InFlight {
+        private final Object lock = new Object();
+        private Call current;
 
-        /** 进入调用并返回本次代际；已有调用在跑时返回 -1。 */
-        long enter(String toolName, String callId) {
-            if (!busy.compareAndSet(false, true)) {
-                return -1L;
-            }
-            tool.set(toolName == null ? "" : toolName);
-            requestId.set(callId == null ? "" : callId);
-            cancelRequested.set(false);
-            abandoned.set(false);
-            outcome.set(CALL_RUNNING);
-            return generation.get();
-        }
-
-        /** 当前在途工具名（无在途时为空串）；取消审计用它，避免把名字记成空。 */
-        String currentTool() {
-            return tool.get();
-        }
-
-        /**
-         * 标准取消只认“正在跑的那一条”调用：{@code busy} 必须为真，且 requestId 必须匹配。
-         *
-         * <p>没有 busy 前置时，客户端给一条已经结束（或已超时）的请求补发取消，会命中
-         * 遗留的 requestId，把用户刚重建的会话当成“这条调用的会话”处理掉。</p>
-         */
-        boolean cancel(String callId) {
-            if (!matchesCurrent(callId)) {
-                return false;
-            }
-            return cancelRequested.compareAndSet(false, true);
-        }
-
-        /**
-         * 这条 requestId 是否就是当前在途调用：{@code busy} 必须为真且 id 完全一致。
-         *
-         * <p>分发线程在“认领取消”之前必须先用它挡掉迟到通知——否则会把用户刚重建的会话
-         * 当成上一条调用关掉。</p>
-         */
-        boolean matchesCurrent(String callId) {
-            return busy.get() && callId != null && !callId.isBlank() && callId.equals(requestId.get());
-        }
-
-        /** 本代际是否已被客户端取消（复位会递增代际，从而让旧 worker 的标记失效）。 */
-        boolean cancellationRequested(long enteredGeneration) {
-            return cancelRequested.get() && generation.get() == enteredGeneration;
-        }
-
-        /**
-         * 认领“这次调用的会话要由 worker 收口”。
-         *
-         * <p>用于取消通知在等待循环退出之后才到达的情形：回执已经按超时发了，后续取消不能让
-         * 页面永久留在那里。只在确实有在途调用时置位，避免误伤下一条。</p>
-         */
-        boolean requestAbandon(String callId) {
-            if (!matchesCurrent(callId)) {
-                return false;
-            }
-            return abandoned.compareAndSet(false, true);
-        }
-
-        /** worker 在 finally 里读取；leave 会清掉，所以必须在 leave 之前调用。 */
-        boolean wasAbandoned() {
-            return abandoned.get();
-        }
-
-        /** 仅当代际未变时释放，避免被 reset 放弃的旧 worker 误清新调用。 */
-        void leave(long enteredGeneration) {
-            if (generation.get() == enteredGeneration) {
-                busy.set(false);
-                tool.set("");
-                //  requestId / 取消 / 放弃标记必须一起清：否则迟到通知还能匹配到已经结束的调用。
-                requestId.set("");
-                cancelRequested.set(false);
-                abandoned.set(false);
+        /** 进入调用并返回本次票据；已有调用在跑时返回 {@code null}。 */
+        Call enter(String toolName, String callId) {
+            synchronized (lock) {
+                if (current != null) {
+                    return null;
+                }
+                current = new Call(toolName == null ? "" : toolName, callId == null ? "" : callId);
+                return current;
             }
         }
 
         /**
-         * 原子复位：只有确实有在途调用时才递增代际并返回工具名；空闲复位返回 null 且不改状态。
+         * 取消/复位认领“放弃当前调用”：id 必须匹配且 outcome 仍是 RUNNING。
          *
-         * <p>“检查 busy”与“清零/换代”合成一次 CAS，避免两者之间 worker 恰好 leave，
-         * 出现“响应说 reset=true、实际什么都没放弃，浏览器却被置毒”。</p>
+         * <p>返回票据表示认领成功；返回 null 表示没有在途调用、id 不匹配，或 worker 已先完成。
+         * 只有认领成功才置 cancel/abandoned 标记，避免迟到通知污染下一条。</p>
          */
-        String resetIfBusy() {
-            if (!busy.compareAndSet(true, false)) {
-                return null;
+        Call abandonCurrent(String callId, String reason) {
+            synchronized (lock) {
+                Call call = current;
+                if (call == null || !call.matches(callId)) {
+                    return null;
+                }
+                if (!call.outcome.compareAndSet(CALL_RUNNING, CALL_ABANDONED)) {
+                    return null;
+                }
+                call.cancelRequested.set(true);
+                call.abandoned.set(true);
+                call.abandonReason.compareAndSet(null, reason);
+                return call;
             }
-            String abandonedTool = tool.getAndSet("");
-            requestId.set("");
-            generation.incrementAndGet();
-            //  cancelRequested 有意不清：等待循环要据此立即返回取消结果，下一次 enter 再复位。
-            return abandonedTool;
+        }
+
+        /**
+         * 复位认领：原子完成“CAS outcome→ABANDONED + 摘除 current”，成功后才允许换代/置毒。
+         *
+         * <p>失败（worker 已先完成）时不改任何状态；这修掉了“abandonCall 成功但 resetIfBusy
+         * 输掉 CAS 仍换代置毒”的自相矛盾。</p>
+         */
+        Call claimReset() {
+            synchronized (lock) {
+                Call call = current;
+                if (call == null) {
+                    return null;
+                }
+                if (!call.outcome.compareAndSet(CALL_RUNNING, CALL_ABANDONED)) {
+                    return null;
+                }
+                call.abandoned.set(true);
+                call.abandonReason.compareAndSet(null, "reset");
+                current = null;
+                return call;
+            }
+        }
+
+        /** worker 归还票据：只有自己仍是 current 时才清指针，旧代 leave 不会清新调用。 */
+        void leave(Call call) {
+            synchronized (lock) {
+                if (current == call) {
+                    current = null;
+                }
+            }
         }
 
         /** 当前是否仍有调用在途。 */
         boolean busy() {
-            return busy.get();
+            synchronized (lock) {
+                return current != null;
+            }
+        }
+
+        /** 当前在途工具名；无在途时为空串。取消审计用它，避免把名字记成空。 */
+        String currentTool() {
+            synchronized (lock) {
+                return current == null ? "" : current.tool;
+            }
+        }
+    }
+
+    /** 一次工具调用的私有状态；随调用创建、随 worker finally 归还，不跨代共享。 */
+    static final class Call {
+        private final String tool;
+        private final String requestId;
+        private final AtomicBoolean cancelRequested = new AtomicBoolean();
+        private final AtomicBoolean abandoned = new AtomicBoolean();
+        private final AtomicInteger outcome = new AtomicInteger(CALL_RUNNING);
+        private final AtomicReference<String> abandonReason = new AtomicReference<>();
+
+        Call(String tool, String requestId) {
+            this.tool = tool;
+            this.requestId = requestId;
+        }
+
+        boolean matches(String callId) {
+            return callId != null && !callId.isBlank() && callId.equals(requestId);
         }
 
         int outcome() {
@@ -1249,13 +1264,17 @@ public final class McpStdioServer {
         }
 
         /** worker 认领“跑完了”；抢不到说明已被取消/复位认领，最终必须由 worker 收口。 */
-        boolean completeCall() {
+        boolean complete() {
             return outcome.compareAndSet(CALL_RUNNING, CALL_COMPLETED);
         }
 
-        /** 取消/复位认领“放弃这次调用”；抢不到说明 worker 已先完成，页面是有效的，不能关。 */
-        boolean abandonCall() {
-            return outcome.compareAndSet(CALL_RUNNING, CALL_ABANDONED);
+        /** 是否要按“放弃”收口：显式 abandoned 标记或 outcome 已被认领为 ABANDONED。 */
+        boolean isAbandoned() {
+            return abandoned.get() || outcome.get() == CALL_ABANDONED;
+        }
+
+        String abandonReason() {
+            return abandonReason.get();
         }
     }
 
@@ -1288,3 +1307,4 @@ public final class McpStdioServer {
 
     }
 }
+

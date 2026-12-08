@@ -1,0 +1,133 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
+
+import org.junit.Test;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * 在途票据的代际隔离：reset 后旧 worker 返回，绝不能污染新调用的结局。
+ *
+ * <p>对应评审 B1/H1：旧实现把 outcome/requestId/abandoned 挂在共享的 InFlight 上，
+ * {@code enter()} 会把旧代 worker 的 {@code completeCall()} 抢到的新调用改成 COMPLETED，
+ * 导致新调用无法再被取消、旧调用也不再收口会话。这里的断言全部落在票据对象本身上。</p>
+ */
+public class McpInFlightTicketTest {
+
+    @Test
+    public void resetClaimsOnlyTheCurrentTicketAndOldWorkerCannotCompleteTheNextOne() {
+        McpStdioServer.InFlight inFlight = new McpStdioServer.InFlight();
+
+        McpStdioServer.Call oldCall = inFlight.enter("open_page", "1");
+        assertNotNull(oldCall);
+
+        assertSame("reset 必须认领唯一在途票据", oldCall, inFlight.claimReset());
+        assertEquals("reset 成功后不得再有 current", "", inFlight.currentTool());
+
+        McpStdioServer.Call nextCall = inFlight.enter("echo", "2");
+        assertNotNull("reset 摘除 current 后，新调用必须能立即进入", nextCall);
+
+        //  旧 worker 迟到返回：它只认领自己的票据；已经 ABANDONED，CAS 必须失败。
+        assertTrue("reset 后旧票据必须处于 ABANDONED", oldCall.isAbandoned());
+        assertEquals(McpStdioServer.CALL_ABANDONED, oldCall.outcome());
+        assertFalse("旧代不得把结局翻回 COMPLETED", oldCall.complete());
+
+        //  新票据仍是 RUNNING，且能被自己的 requestId 取消。
+        assertEquals(McpStdioServer.CALL_RUNNING, nextCall.outcome());
+        assertSame("新票据必须能被自己的 id 取消", nextCall, inFlight.abandonCurrent("2", "cancel"));
+        assertEquals(McpStdioServer.CALL_ABANDONED, nextCall.outcome());
+
+        //  旧代 finally 的 leave 只清自己：current 已经不是它，绝不能把新票据清掉。
+        inFlight.leave(oldCall);
+        assertEquals("旧代 leave 不得清掉新调用", "echo", inFlight.currentTool());
+        assertEquals(McpStdioServer.CALL_ABANDONED, nextCall.outcome());
+
+        inFlight.leave(nextCall);
+        assertFalse("票据归还后必须空闲", inFlight.busy());
+        assertEquals("", inFlight.currentTool());
+    }
+
+    @Test
+    public void resetThatLosesTheCompletionRaceChangesNothing() {
+        McpStdioServer.InFlight inFlight = new McpStdioServer.InFlight();
+        McpStdioServer.Call call = inFlight.enter("open_page", "1");
+        assertNotNull(call);
+
+        assertTrue("worker 先完成", call.complete());
+        assertNull("CAS 失败时 reset 必须整体失败", inFlight.claimReset());
+        assertEquals("不得把已完成改写成 ABANDONED", McpStdioServer.CALL_COMPLETED, call.outcome());
+        assertFalse("失败 reset 不得置 abandoned", call.isAbandoned());
+        assertEquals("失败 reset 不得摘除 current", "open_page", inFlight.currentTool());
+
+        inFlight.leave(call);
+        assertFalse("票据归还后必须空闲", inFlight.busy());
+    }
+
+    @Test
+    public void cancelForAnotherRequestIdNeverTouchesTheCurrentTicket() {
+        McpStdioServer.InFlight inFlight = new McpStdioServer.InFlight();
+        McpStdioServer.Call call = inFlight.enter("open_page", "1");
+        assertNotNull(call);
+
+        assertNull("id 不匹配时不得误伤当前调用", inFlight.abandonCurrent("2", "cancel"));
+        assertEquals(McpStdioServer.CALL_RUNNING, call.outcome());
+        assertFalse("误伤取消不得置 abandoned", call.isAbandoned());
+
+        assertSame(call, inFlight.abandonCurrent("1", "cancel"));
+        inFlight.leave(call);
+    }
+
+    /**
+     * 并发压测：enter/claimReset/abandonCurrent/leave 必须始终只允许一个 current，
+     * 且任一时刻最多一张票据处于 RUNNING。
+     */
+    @Test
+    public void concurrentEnterAndResetKeepExactlyOneRunningTicket() throws Exception {
+        McpStdioServer.InFlight inFlight = new McpStdioServer.InFlight();
+        int rounds = 2_000;
+        ExecutorService workers = Executors.newFixedThreadPool(4);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        try {
+            for (int i = 0; i < 4; i++) {
+                workers.submit(() -> {
+                    try {
+                        start.await();
+                        for (int round = 0; round < rounds; round++) {
+                            McpStdioServer.Call entered = inFlight.enter("echo", "r" + round);
+                            if (entered != null) {
+                                inFlight.abandonCurrent("r" + round, "cancel");
+                                inFlight.leave(entered);
+                            } else {
+                                inFlight.claimReset();
+                            }
+                        }
+                    } catch (Throwable t) {
+                        failure.compareAndSet(null, t);
+                    }
+                });
+            }
+            start.countDown();
+            workers.shutdown();
+            assertTrue("并发用例不得挂死", workers.awaitTermination(10, TimeUnit.SECONDS));
+        } finally {
+            workers.shutdownNow();
+        }
+        assertNull("并发路径不得抛异常", failure.get());
+        assertFalse("所有票据归还后必须空闲", inFlight.busy());
+    }
+}
+
+
+
+
