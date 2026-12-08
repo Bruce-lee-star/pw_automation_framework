@@ -68,6 +68,25 @@ public class McpThreadManagementTest {
     }
 
     @Test
+    public void stdinReaderReportsUnexpectedPipeFailureInsteadOfSilentlySwallowingIt() {
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        StdinReader reader = new StdinReader(() -> {
+            throw new IOException("pipe closed unexpectedly");
+        }, new InboundQueue(4, metrics()), line -> true, errStream(err), metrics());
+
+        reader.start();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (!reader.isTerminated() && System.nanoTime() < deadline) {
+            Thread.yield();
+        }
+        assertTrue("管道读失败后必须进入确定终态", reader.isTerminated());
+        assertNotNull("失败原因必须可诊断，不能只留注释", reader.readFailure());
+        assertTrue("非关闭路径的管道读失败必须留 WARN:\n" + err.toString(StandardCharsets.UTF_8),
+                err.toString(StandardCharsets.UTF_8).contains("stdin read failed"));
+        reader.close(100L);
+    }
+
+    @Test
     public void inboundQueueBackpressuresAndSurfacesDepth() {
         McpMetrics metrics = metrics();
         InboundQueue queue = new InboundQueue(2, metrics);

@@ -193,15 +193,21 @@ final class McpServerRuntime implements AutoCloseable {
     @Override
     public void close() {
         closeLock.lock();
-        ThreadGroup previous = McpThreads.enterGroup(threadGroup);
+        ThreadGroup previous = null;
         try {
+            //  绑定线程组也放进 try：enterGroup 异常时同样必须释放 closeLock。
+            previous = McpThreads.enterGroup(threadGroup);
             if (!closed.compareAndSet(false, true)) {
                 return;
             }
             doClose();
         } finally {
-            McpThreads.exitGroup(previous);
-            closeLock.unlock();
+            //  exitGroup 自身异常也不能挡住 unlock，否则后续 close / 钩子会永久阻塞。
+            try {
+                McpThreads.exitGroup(previous);
+            } finally {
+                closeLock.unlock();
+            }
         }
     }
 

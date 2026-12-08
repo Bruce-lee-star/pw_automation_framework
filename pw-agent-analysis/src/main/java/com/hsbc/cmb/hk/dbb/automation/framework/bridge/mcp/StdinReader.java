@@ -34,6 +34,8 @@ final class StdinReader implements AutoCloseable {
     private volatile boolean terminated;
     private volatile Thread thread;
     private volatile boolean leaked;
+    /** 非预期管道读失败的原因；正常 EOF / 主动关闭均为 null。 */
+    private volatile IOException readFailure;
 
     StdinReader(BlockingLineReader source, InboundQueue queue, Predicate<String> lineSink,
                 PrintStream err, McpMetrics metrics) {
@@ -62,6 +64,11 @@ final class StdinReader implements AutoCloseable {
     /** 关闭后仍卡在管道读上的读线程被标记为 leaked（用于关闭汇总）。 */
     boolean isLeaked() {
         return leaked;
+    }
+
+    /** 管道读失败原因（正常 EOF / 主动关闭为 null），供诊断与关闭汇总核对。 */
+    IOException readFailure() {
+        return readFailure;
     }
 
     /** 幂等关闭：{@code markClosed → interrupt → join(joinMs)}；仍存活只记 WARN，不再等。 */
@@ -118,7 +125,11 @@ final class StdinReader implements AutoCloseable {
                 }
             }
         } catch (IOException e) {
-            //  管道读失败等价于输入结束：走 finally 的终态标记。
+            //  管道读失败等价于输入结束：记录失败原因并留 WARN，再由 finally 标记终态。
+            readFailure = e;
+            if (!closed.get() && err != null) {
+                err.println("[mcp] stdin read failed, treating as end of input: " + e.getMessage());
+            }
         } catch (Throwable t) {
             if (err != null) {
                 err.println("[mcp] stdin reader terminated abnormally: " + t);
