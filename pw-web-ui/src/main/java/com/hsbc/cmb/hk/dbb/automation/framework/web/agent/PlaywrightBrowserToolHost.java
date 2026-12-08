@@ -48,8 +48,8 @@ public final class PlaywrightBrowserToolHost implements BrowserToolHost {
      * @param launchOptions 浏览器启动参数；{@code null} 表示复用框架配置（channel / executablePath）
      */
     public PlaywrightBrowserToolHost(NlsCatalog nls, BrowserType.LaunchOptions launchOptions) {
-        this.harness = new RouteTestBedHarness(nls, launchOptions);
-        this.planHarness = new RouteTestBedHarness(nls, launchOptions);
+        this.harness = new RouteTestBedHarness(nls, launchOptions, TimeoutProfile.webConfig());
+        this.planHarness = new RouteTestBedHarness(nls, launchOptions, TimeoutProfile.policyDefaults());
         this.driver = new AgentDriver(planHarness, StepIdempotency.none(), AgentRuntimeContext.empty(), null);
     }
 

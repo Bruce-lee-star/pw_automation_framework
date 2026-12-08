@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.agent;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChannel;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.SnapshotBounds;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.harness.IsolationHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.nls.NlsCatalog;
@@ -89,6 +90,8 @@ public final class RouteTestBedHarness implements IsolationHarness {
     private long sessionEpoch;
     /** 启动闸门（测试注入点）：在资源就绪、登记进 open 之前被调用。 */
     private final LaunchGate launchGate;
+    /** 逐动作超时：默认沿用 ActionTypePolicy；MCP 浏览器工具注入 web 配置 profile。 */
+    private final TimeoutProfile timeoutProfile;
 
     public RouteTestBedHarness() {
         this(null, null);
@@ -107,14 +110,27 @@ public final class RouteTestBedHarness implements IsolationHarness {
         });
     }
 
+    /** MCP 浏览器工具：显式注入超时 profile；run_plan 不要使用本构造器。 */
+    public RouteTestBedHarness(NlsCatalog nls, BrowserType.LaunchOptions launchOptions,
+                               TimeoutProfile timeoutProfile) {
+        this(nls, launchOptions, timeoutProfile, () -> {
+        });
+    }
+
     /**
      * @param launchGate 启动闸门：在“资源已就绪、尚未登记进 open”的那一刻执行，生产实现为空。
      *                   存在的唯一目的是让“启动中被 closeAll / release 打断”这条路径可被确定性覆盖——
      *                   否则只能靠人肉时序复现。
      */
     RouteTestBedHarness(NlsCatalog nls, BrowserType.LaunchOptions launchOptions, LaunchGate launchGate) {
+        this(nls, launchOptions, TimeoutProfile.policyDefaults(), launchGate);
+    }
+
+    RouteTestBedHarness(NlsCatalog nls, BrowserType.LaunchOptions launchOptions,
+                        TimeoutProfile timeoutProfile, LaunchGate launchGate) {
         this.nls = nls;
         this.launchOptions = launchOptions;
+        this.timeoutProfile = Objects.requireNonNull(timeoutProfile, "timeoutProfile");
         this.launchGate = Objects.requireNonNull(launchGate, "launchGate");
     }
 
@@ -205,7 +221,8 @@ public final class RouteTestBedHarness implements IsolationHarness {
                 }
                 Page page = context.newPage();
                 page.navigate(targetUrl);
-                PlaywrightChannel channel = new PlaywrightChannel(page, browser, context, nls);
+                PlaywrightChannel channel = new PlaywrightChannel(
+                        page, browser, context, nls, SnapshotBounds.DEFAULT, timeoutProfile::timeoutMillis);
                 //  闸门：只给测试用，用来把“启动中被 closeAll / release 打断”变成确定性时序。
                 launchGate.beforeRegister();
                 synchronized (sessionLock) {

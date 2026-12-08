@@ -87,9 +87,8 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
     /** 排障证据缓冲：只留最近若干条有界摘要，不进快照指纹、不写日志。 */
     private final List<String> consoleErrors = new CopyOnWriteArrayList<>();
     private final List<String> failedRequests = new CopyOnWriteArrayList<>();
-    /** 已挂过 console 监听的页面（按对象身份判重，避免同一 popup 被反复注册）。 */
-    private final java.util.Set<Page> diagnosticPages = java.util.Collections.synchronizedSet(
-            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
+    /** MCP 自己的诊断订阅策略；不复用业务 PageEventMonitor/PageInteractionMonitor。 */
+    private final PlaywrightPageObservers pageObservers = new PlaywrightPageObservers();
     /** 单个诊断事件与缓冲条数的统一上界，避免页面刷屏把内存/上下文吃光。 */
     private static final int MAX_DIAGNOSTIC_EVENTS = 50;
     private static final int MAX_DIAGNOSTIC_CHARS = 300;
@@ -147,52 +146,8 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
         this.ownership = ownership;
         // Frame 生命周期（P0 第 4 项）：注册 popup 捕获，使 window.open 弹出的新页面可被驱动捕获
         page.onPopup(popup -> receivedPopups.offer(popup));
-        attachDiagnosticListeners(page);
-        //  4xx 证据默认不采：context.onResponse 的派发路径会先 getExistingObject(guid)，页面关闭或
-        //  句柄回收时异常会抛给“任意正在等回包的线程”（本仓其它位置因此明确不订阅它）。
-        //  需要时用系统属性显式打开，代价是接受这条已知的驱动竞态。
-        if (Boolean.getBoolean(RESPONSE_DIAGNOSTICS_PROPERTY)) {
-            context.onResponse(response -> safeDiagnostic(() -> {
-                if (response.status() >= 400) {
-                    remember(failedRequests,
-                            response.status() + " " + response.request().method() + " " + response.url());
-                }
-            }));
-        }
-        //  失败请求同样挂在 context 级：page 级注册会打断 window.open 的 popup 事件派发。
-        //  事件诊断默认开启（MCP page_diagnostics 的证据面），但允许显式关闭：
-        //  这些回调会在驱动的事件派发线程上执行，排障环境可整体摘掉以排除监听器干扰。
-        if (eventDiagnosticsEnabled()) {
-            context.onRequestFailed(request -> safeDiagnostic(() ->
-                    remember(failedRequests, request.method() + " " + request.url() + " -> " + request.failure())));
-        }
-    }
-
-    /** 是否采集 console / requestFailed 事件；默认开启，{@code -Dpw.mcp.diagnostics.events=false} 可整体关闭。 */
-    public static final String EVENT_DIAGNOSTICS_PROPERTY = "pw.mcp.diagnostics.events";
-
-    private static boolean eventDiagnosticsEnabled() {
-        return !"false".equalsIgnoreCase(System.getProperty(EVENT_DIAGNOSTICS_PROPERTY, "true"));
-    }
-
-    /** 打开 4xx 响应采集的系统属性名；默认关闭。 */
-    public static final String RESPONSE_DIAGNOSTICS_PROPERTY = "pw.mcp.diagnostics.response";
-
-    /**
-     * 只采集 error 级 console；失败请求在 context 级采集。所有文本有界，敏感串由 MCP 层再脱敏一次。
-     *
-     * <p>同一页面只注册一次：popup 反复 {@code SWITCH_TO_POPUP} 回到同一页时，重复注册会让一条
-     * console 错误在诊断列表里出现多次。</p>
-     */
-    private void attachDiagnosticListeners(Page target) {
-        if (!eventDiagnosticsEnabled() || !diagnosticPages.add(target)) {
-            return;
-        }
-        target.onConsoleMessage(message -> safeDiagnostic(() -> {
-            if ("error".equalsIgnoreCase(message.type())) {
-                remember(consoleErrors, message.type() + ": " + message.text());
-            }
-        }));
+        pageObservers.attachTo(page, text -> safeDiagnostic(() -> remember(consoleErrors, text)));
+        pageObservers.attachTo(context, text -> safeDiagnostic(() -> remember(failedRequests, text)));
     }
 
     /** 诊断是旁路证据：任何读取失败都不能中断页面事件（尤其 popup / 导航）。 */
@@ -633,7 +588,7 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
             consoleErrors.clear();
             failedRequests.clear();
         }
-        attachDiagnosticListeners(popup);
+        pageObservers.attachTo(popup, text -> safeDiagnostic(() -> remember(consoleErrors, text)));
         // popup 由 window.open 异步加载，给一点 load 等待（失败不阻断切页）
         long loadTimeoutMs = timeoutFor(WAIT);
         try {
