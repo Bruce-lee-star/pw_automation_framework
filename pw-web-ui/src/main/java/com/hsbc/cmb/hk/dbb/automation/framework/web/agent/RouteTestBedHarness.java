@@ -22,6 +22,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Objects;
 import java.util.List;
 
 /**
@@ -63,6 +64,8 @@ public final class RouteTestBedHarness implements IsolationHarness {
     private int launching;
     /** 会话代际（受 {@link #sessionLock} 保护）：closeAll 每次 +1，启动完成时用它判断“启动期间是否已被关停”。 */
     private long sessionEpoch;
+    /** 启动闸门（测试注入点）：在资源就绪、登记进 open 之前被调用。 */
+    private final LaunchGate launchGate;
 
     public RouteTestBedHarness() {
         this(null, null);
@@ -77,8 +80,25 @@ public final class RouteTestBedHarness implements IsolationHarness {
      *                      未配置时回退到 Playwright 自带 chromium
      */
     public RouteTestBedHarness(NlsCatalog nls, BrowserType.LaunchOptions launchOptions) {
+        this(nls, launchOptions, () -> {
+        });
+    }
+
+    /**
+     * @param launchGate 启动闸门：在“资源已就绪、尚未登记进 open”的那一刻执行，生产实现为空。
+     *                   存在的唯一目的是让“启动中被 closeAll / release 打断”这条路径可被确定性覆盖——
+     *                   否则只能靠人肉时序复现。
+     */
+    RouteTestBedHarness(NlsCatalog nls, BrowserType.LaunchOptions launchOptions, LaunchGate launchGate) {
         this.nls = nls;
         this.launchOptions = launchOptions;
+        this.launchGate = Objects.requireNonNull(launchGate, "launchGate");
+    }
+
+    /** 启动闸门（测试注入点）；生产构造器传空实现。 */
+    @FunctionalInterface
+    interface LaunchGate {
+        void beforeRegister();
     }
 
     /** 靶场允许目标 origin 配置键；必须包含 scheme 和 host，可选端口。 */
@@ -132,6 +152,8 @@ public final class RouteTestBedHarness implements IsolationHarness {
                 Page page = context.newPage();
                 page.navigate(targetUrl);
                 PlaywrightChannel channel = new PlaywrightChannel(page, browser, context, nls);
+                //  闸门：只给测试用，用来把“启动中被 closeAll / release 打断”变成确定性时序。
+                launchGate.beforeRegister();
                 synchronized (sessionLock) {
                     if (sessionEpoch != epoch) {
                         // 启动期间有人 closeAll：不要把这套已经被关掉的资源登记进 open。
@@ -157,6 +179,26 @@ public final class RouteTestBedHarness implements IsolationHarness {
     /** 最近一次 acquire 的页面；未开会话时为 {@code null}。 */
     public Page lastPage() {
         return lastPage;
+    }
+
+    /** 正在启动的会话数：只给生命周期护栏用例自证“释放确实发生在启动中间”，生产代码不依赖。 */
+    int inFlightLaunches() {
+        synchronized (sessionLock) {
+            return launching;
+        }
+    }
+
+    /**
+     * 靶场是否仍持有一个可用的 Playwright 实例（{@code false} 表示已被 release/closeAll 认领关闭）。
+     *
+     * <p>给生命周期护栏用例提供一条<b>不依赖驱动往返</b>的断言通道：驱动本身因环境原因断连时，
+     * 调用页面 API 只能得到 {@code Playwright connection closed}，无法区分“被误关”与“驱动自己死了”。
+     * 这里直接读状态位，判据只落在“release 有没有把实例认领走”。</p>
+     */
+    boolean hasPlaywrightInstance() {
+        synchronized (sessionLock) {
+            return playwright != null;
+        }
     }
 
     /**
