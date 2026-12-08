@@ -7,6 +7,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Deterministic structural gate for one requirement change directory.
@@ -20,6 +21,8 @@ public final class TestDesignValidator {
             Set.of("initial_html", "nls", "locale_api", "runtime_api", "unknown");
     private static final Set<String> COVERAGE_STATES =
             Set.of("COVERED", "PARTIAL", "NOT_COVERED", "BLOCKED");
+    private static final Pattern JIRA_NUMBER =
+            Pattern.compile("^[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+$");
 
     public ValidationReport validate(Path changeDirectory) throws IOException {
         if (changeDirectory == null || !java.nio.file.Files.isDirectory(changeDirectory)) {
@@ -41,6 +44,14 @@ public final class TestDesignValidator {
         Set<String> requirementIds = validateRequirements(requirementsRoot, activeRequirementIds, issues);
         Set<String> caseIds = validateCases(casesRoot, requirementIds, issues);
         validateCoverage(coverageRoot, requirementIds, activeRequirementIds, caseIds, issues);
+        return new ValidationReport(issues);
+    }
+
+    public ValidationReport validate(Path changeDirectory, Path sensitivePolicyFile) throws IOException {
+        List<Issue> issues = new ArrayList<>(validate(changeDirectory).issues());
+        if (sensitivePolicyFile != null) {
+            issues.addAll(SensitiveFieldsPolicy.scan(changeDirectory, sensitivePolicyFile));
+        }
         return new ValidationReport(issues);
     }
 
@@ -82,6 +93,9 @@ public final class TestDesignValidator {
                 issues.add(new Issue("DUPLICATE_REQUIREMENT_ID", "requirements.yaml",
                         path + ".requirementItemId", "Duplicate requirementItemId"));
             }
+            optionalJiraNumber(item, "requirements.yaml", path, issues);
+            optionalJiraNumberHistory(item, "requirements.yaml", path, issues);
+            validateStory(item, "requirements.yaml", path, issues);
             required(item, "text", "requirements.yaml", path, issues);
             String status = required(item, "status", "requirements.yaml", path, issues);
             if (status != null && !Set.of("ACTIVE", "WITHDRAWN", "SUPERSEDED").contains(status)) {
@@ -119,6 +133,8 @@ public final class TestDesignValidator {
                 issues.add(new Issue("DUPLICATE_CASE_ID", "test-cases.yaml", path + ".caseId",
                         "Duplicate caseId"));
             }
+            optionalJiraNumber(testCase, "test-cases.yaml", path, issues);
+            optionalJiraNumberHistory(testCase, "test-cases.yaml", path, issues);
             required(testCase, "name", "test-cases.yaml", path, issues);
             positiveInteger(testCase.get("caseRevision"), "test-cases.yaml",
                     path + ".caseRevision", issues);
@@ -300,6 +316,55 @@ public final class TestDesignValidator {
             if (!coveredRequirements.contains(id)) {
                 issues.add(new Issue("COVERAGE_GAP", "coverage.yaml", "coverage",
                         "Requirement item has no coverage record"));
+            }
+        }
+    }
+
+    private static void validateStory(Map<?, ?> item, String file, String path, List<Issue> issues) {
+        Object value = item.get("story");
+        if (value == null) {
+            return;
+        }
+        if (!(value instanceof Map<?, ?> story)) {
+            issues.add(new Issue("STORY_SHAPE", file, path + ".story",
+                    "story must be a mapping"));
+            return;
+        }
+        optionalJiraNumber(story, file, path + ".story", issues);
+        optionalJiraNumberHistory(story, file, path + ".story", issues);
+    }
+
+    private static void optionalJiraNumber(Map<?, ?> item, String file, String path,
+                                           List<Issue> issues) {
+        Object value = item.get("jiraNumber");
+        if (value == null) {
+            return;
+        }
+        String number = text(value);
+        if (number == null || !JIRA_NUMBER.matcher(number).matches()) {
+            issues.add(new Issue("JIRA_NUMBER", file, path + ".jiraNumber",
+                    "jiraNumber must be a non-blank Jira-style number such as PAY-123"));
+        }
+    }
+
+    private static void optionalJiraNumberHistory(Map<?, ?> item, String file, String path,
+                                                  List<Issue> issues) {
+        Object value = item.get("jiraNumberHistory");
+        if (value == null) {
+            return;
+        }
+        List<?> history = list(value);
+        if (history == null) {
+            issues.add(new Issue("JIRA_NUMBER_HISTORY", file, path + ".jiraNumberHistory",
+                    "jiraNumberHistory must be a list"));
+            return;
+        }
+        for (int i = 0; i < history.size(); i++) {
+            String number = text(history.get(i));
+            if (number == null || !JIRA_NUMBER.matcher(number).matches()) {
+                issues.add(new Issue("JIRA_NUMBER_HISTORY", file,
+                        path + ".jiraNumberHistory[" + i + "]",
+                        "Jira number history entry must be Jira-style number"));
             }
         }
     }

@@ -34,6 +34,42 @@ public class CasesCommandContractTest {
     }
 
     @Test
+    public void recordsHumanJiraLinksWithoutContactingJira() throws Exception {
+        Path root = temporaryFolder.getRoot().toPath();
+        Path changeDirectory = root.resolve("v1");
+        Files.createDirectories(changeDirectory);
+        writeAssets(changeDirectory, "ACTIVE", "COVERED");
+
+        Path workbook = root.resolve("approved.xlsx");
+        Files.writeString(workbook, "approved-workbook-bytes");
+        Path mapping = root.resolve("jira-keys.csv");
+        Files.writeString(mapping, """
+                caseId,jiraNumber,status
+                CASE-1,PAY-T456,RECONCILED
+                """);
+        Path ledger = root.resolve("integrations/jira-test-links.yaml");
+
+        Result first = run("cases", "record-jira-links", "--change-dir", changeDirectory.toString(),
+                "--mapping", mapping.toString(), "--workbook", workbook.toString(),
+                "--baseline-id", "B0001", "--operator", "qa.lead",
+                "--uploaded-at", "2026-12-08T00:00:00Z", "--ledger", ledger.toString());
+        assertEquals(PwCli.EXIT_OK, first.exitCode);
+        assertTrue(first.stdout.contains("recorded=1"));
+
+        Result second = run("cases", "record-jira-links", "--change-dir", changeDirectory.toString(),
+                "--mapping", mapping.toString(), "--workbook", workbook.toString(),
+                "--baseline-id", "B0001", "--operator", "qa.lead",
+                "--uploaded-at", "2026-12-08T00:00:00Z", "--ledger", ledger.toString());
+        assertEquals(PwCli.EXIT_OK, second.exitCode);
+        assertTrue(second.stdout.contains("recorded=0, skipped=1"));
+
+        String content = Files.readString(ledger);
+        assertTrue(content.contains("schemaVersion: 1"));
+        assertTrue(content.contains("jiraNumber: PAY-T456"));
+        assertTrue(content.contains("baselineId: B0001"));
+    }
+
+    @Test
     public void rejectsUnknownOptionsAndSupportsHelp() {
         Result invalid = run("cases", "validate", "--change-dir", "unused", "--typo");
         assertEquals(PwCli.EXIT_USAGE, invalid.exitCode);
@@ -41,6 +77,7 @@ public class CasesCommandContractTest {
         Result help = run("help", "cases");
         assertEquals(PwCli.EXIT_OK, help.exitCode);
         assertTrue(help.stdout.contains("export-xlsx"));
+        assertTrue(help.stdout.contains("record-jira-links"));
     }
 
     private static Result run(String... args) {

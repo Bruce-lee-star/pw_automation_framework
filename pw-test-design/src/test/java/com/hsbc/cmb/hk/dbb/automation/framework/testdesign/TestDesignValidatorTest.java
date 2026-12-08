@@ -37,6 +37,14 @@ public class TestDesignValidatorTest {
              var workbook = WorkbookFactory.create(input)) {
             assertEquals(6, workbook.getNumberOfSheets());
             assertEquals("Cases", workbook.getSheetAt(0).getSheetName());
+            assertEquals("step", workbook.getSheet("Cases").getRow(0).getCell(4).getStringCellValue());
+            assertEquals("expect_result",
+                    workbook.getSheet("Cases").getRow(0).getCell(5).getStringCellValue());
+            assertEquals("Open the page.",
+                    workbook.getSheet("Cases").getRow(1).getCell(4).getStringCellValue());
+            assertEquals("Page title and help text are correct.",
+                    workbook.getSheet("Cases").getRow(1).getCell(5).getStringCellValue());
+            assertEquals("case_id", workbook.getSheet("Cases").getRow(0).getCell(0).getStringCellValue());
             assertEquals(3, workbook.getSheet("Checks").getPhysicalNumberOfRows());
             assertEquals(CellType.STRING,
                     workbook.getSheet("Steps").getRow(1).getCell(4).getCellType());
@@ -77,6 +85,48 @@ public class TestDesignValidatorTest {
                 """);
         assertTrue(validator.validate(changeDirectory).issues().stream()
                 .anyMatch(issue -> issue.code().equals("ASSET_READ")));
+    }
+
+    @Test
+    public void acceptsJiraNumberFieldsAndRejectsMalformedValues() throws Exception {
+        String requirements = validRequirements().replace("status: ACTIVE",
+                "jiraNumber: PAY-123\n    story:\n      jiraNumber: PAY-100\n    status: ACTIVE");
+        String cases = validCases().replace("caseId: CASE-1",
+                "caseId: CASE-1\n    jiraNumber: PAY-T456\n    jiraNumberHistory: [PAY-T123]");
+        Path changeDirectory = writeAssets(requirements, cases, validCoverage());
+        assertTrue(validator.validate(changeDirectory).issues().toString(),
+                validator.validate(changeDirectory).valid());
+
+        Files.writeString(changeDirectory.resolve("test-cases.yaml"),
+                cases.replace("jiraNumber: PAY-T456", "jiraNumber: PAY T456"));
+        assertTrue(validator.validate(changeDirectory).issues().stream()
+                .anyMatch(issue -> issue.code().equals("JIRA_NUMBER")));
+    }
+
+    @Test
+    public void sensitivePolicyRejectsRawCredentialCanary() throws Exception {
+        String requirements = validRequirements()
+                .replace("text: Active requirement", "text: password=hunter2secret");
+        Path changeDirectory = writeAssets(requirements, validCases(), validCoverage());
+        Path policy = temporaryFolder.newFile("sensitive-fields.yaml").toPath();
+        Files.writeString(policy, """
+                schemaVersion: 1
+                owner: qa-platform
+                securityOwner: security-team
+                fields:
+                  - field: password
+                    level: L4
+                    action: BLOCK
+                    scope: [requirement, excel, report]
+                  - field: jiraNumber
+                    level: L1
+                    action: ALLOW
+                    scope: [requirement, testcase, jira]
+                """);
+
+        var report = validator.validate(changeDirectory, policy);
+        assertTrue(report.issues().toString(), report.issues().stream()
+                .anyMatch(issue -> issue.code().equals("SENSITIVE_VALUE")));
     }
 
     @Test

@@ -106,22 +106,32 @@ public final class TestDesignWorkbookExporter {
 
     private static void createCasesSheet(XSSFWorkbook workbook, CellStyle header, Map<String, Object> root) {
         Sheet sheet = workbook.createSheet("Cases");
-        String[] columns = {"case_id", "case_revision", "case_name", "case_type", "priority",
-                "precondition", "test_data_ref", "lifecycle"};
+        String[] columns = {"case_id", "case_name", "step_id", "step_no", "step", "expect_result"};
         addHeader(sheet, header, columns);
         int rowNo = 1;
         for (Map<?, ?> testCase : maps(root.get("cases"))) {
-            Row row = sheet.createRow(rowNo++);
-            put(row, 0, testCase.get("caseId"));
-            put(row, 1, testCase.get("caseRevision"));
-            put(row, 2, testCase.get("name"));
-            put(row, 3, testCase.get("type"));
-            put(row, 4, testCase.get("priority"));
-            put(row, 5, join(testCase.get("preconditions")));
-            put(row, 6, testCase.get("testDataRef"));
-            put(row, 7, testCase.get("lifecycle"));
+            List<Map<?, ?>> steps = maps(testCase.get("steps"));
+            if (steps.isEmpty()) {
+                putCaseStepRow(sheet.createRow(rowNo++), testCase, null, null, null, null);
+                continue;
+            }
+            for (int i = 0; i < steps.size(); i++) {
+                Map<?, ?> step = steps.get(i);
+                putCaseStepRow(sheet.createRow(rowNo++), testCase, step.get("stepId"),
+                        i + 1, step.get("step"), step.get("expectedResult"));
+            }
         }
         finishSheet(sheet, columns.length);
+    }
+
+    private static void putCaseStepRow(Row row, Map<?, ?> testCase, Object stepId,
+                                       Object stepNo, Object step, Object expectResult) {
+        put(row, 0, testCase.get("caseId"));
+        put(row, 1, testCase.get("name"));
+        put(row, 2, stepId);
+        put(row, 3, stepNo);
+        put(row, 4, step);
+        put(row, 5, expectResult);
     }
 
     private static void createStepsSheet(XSSFWorkbook workbook, CellStyle header, Map<String, Object> root) {
