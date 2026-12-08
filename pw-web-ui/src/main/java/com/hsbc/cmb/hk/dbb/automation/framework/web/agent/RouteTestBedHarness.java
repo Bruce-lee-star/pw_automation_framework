@@ -8,6 +8,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.CloseGuard;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap.PlaywrightContextSpec;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap.PlaywrightInitializer;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap.PlaywrightLaunchPlan;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.config.PlaywrightConfigManager;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.BrowserType;
@@ -15,12 +16,15 @@ import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.Route;
 import com.microsoft.playwright.WebSocketRoute;
+import com.microsoft.playwright.options.ServiceWorkerPolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.List;
 
@@ -38,6 +42,26 @@ import java.util.List;
 public final class RouteTestBedHarness implements IsolationHarness {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(RouteTestBedHarness.class);
+
+    /** 回退开关：{@code modern}（默认）走 LaunchPlan/ContextSpec；{@code legacy} 走旧启动/旧 context。 */
+    static final String BROWSER_PLAN_PROPERTY = "pw.mcp.browser.plan";
+
+    /** 两条浏览器启动路径的显式模式；非法值 fail-closed，避免拼错后静默走错路径。 */
+    enum BrowserPlanMode {
+        MODERN,
+        LEGACY
+    }
+
+    static BrowserPlanMode browserPlanMode() {
+        String raw = System.getProperty(BROWSER_PLAN_PROPERTY, "modern");
+        String value = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
+        return switch (value) {
+            case "", "modern" -> BrowserPlanMode.MODERN;
+            case "legacy" -> BrowserPlanMode.LEGACY;
+            default -> throw new IllegalArgumentException(
+                    "Unsupported " + BROWSER_PLAN_PROPERTY + ": " + raw + " (expected modern/legacy)");
+        };
+    }
 
     /** 惰性创建的 Playwright 实例；teardown 与 acquire 可能来自不同线程，故 volatile。 */
     private volatile Playwright playwright;
@@ -146,9 +170,18 @@ public final class RouteTestBedHarness implements IsolationHarness {
                         CloseGuard.closeQuietly("route-testbed-playwright", created);
                     }
                 }
-                PlaywrightLaunchPlan.Plan launchPlan = PlaywrightLaunchPlan.resolve(owner, launchOptions);
-                browser = launchPlan.browserType().launch(WebMcpLaunchOptions.apply(launchPlan.options()));
-                context = browser.newContext(PlaywrightContextSpec.mcpDefault().toOptions());
+                if (browserPlanMode() == BrowserPlanMode.LEGACY) {
+                    LOGGER.warn("MCP browser plan is LEGACY ({}); using pre-LaunchPlan path",
+                            BROWSER_PLAN_PROPERTY);
+                    browser = owner.chromium().launch(
+                            WebMcpLaunchOptions.apply(resolveLegacyLaunchOptions()));
+                    context = browser.newContext(
+                            new Browser.NewContextOptions().setServiceWorkers(ServiceWorkerPolicy.BLOCK));
+                } else {
+                    PlaywrightLaunchPlan.Plan launchPlan = PlaywrightLaunchPlan.resolve(owner, launchOptions);
+                    browser = launchPlan.browserType().launch(WebMcpLaunchOptions.apply(launchPlan.options()));
+                    context = browser.newContext(PlaywrightContextSpec.mcpDefault().toOptions());
+                }
                 if (RedirectValidationPolicy.guardMode() == RedirectValidationPolicy.RedirectGuardMode.STRICT) {
                     context.route("**", (Route route) -> {
                         if (RedirectValidationPolicy.isSandboxUrl(route.request().url())) {
@@ -337,7 +370,34 @@ public final class RouteTestBedHarness implements IsolationHarness {
      * 只投影配置，不触碰生产浏览器生命周期；{@code chrome/edge} 统一归一到 Chromium 引擎。
      */
     BrowserType.LaunchOptions resolveLaunchOptions() {
-        return PlaywrightLaunchPlan.resolveOptions(launchOptions);
+        return browserPlanMode() == BrowserPlanMode.LEGACY
+                ? resolveLegacyLaunchOptions()
+                : PlaywrightLaunchPlan.resolveOptions(launchOptions);
+    }
+
+    /**
+     * 旧启动参数路径，仅供 {@code pw.mcp.browser.plan=legacy} 回退；行为与改造前保持一致：
+     * 固定 Chromium 引擎，只覆盖 headless / channel / executablePath。
+     */
+    BrowserType.LaunchOptions resolveLegacyLaunchOptions() {
+        if (launchOptions != null) {
+            return launchOptions;
+        }
+        PlaywrightConfigManager config = PlaywrightConfigManager.config();
+        BrowserType.LaunchOptions options = new BrowserType.LaunchOptions()
+                .setHeadless(config == null || config.isHeadless());
+        if (config == null) {
+            return options;
+        }
+        String channel = config.getBrowserChannel();
+        if (channel != null && !channel.isBlank()) {
+            options.setChannel(channel);
+        }
+        String executablePath = config.getBrowserExecutablePath();
+        if (executablePath != null && !executablePath.isBlank()) {
+            options.setExecutablePath(Paths.get(executablePath.trim()));
+        }
+        return options;
     }
 
     /**
