@@ -51,11 +51,11 @@ public record PlaywrightContextSpec(
         }
     }
 
-    /** MCP 隔离靶场默认：阻断 Service Worker、禁止下载、无会话、无录屏、无业务监控。 */
+    /** MCP 隔离靶场默认：阻断 Service Worker、允许受控下载、无会话、无录屏、无业务监控。 */
     public static PlaywrightContextSpec mcpDefault() {
         return new PlaywrightContextSpec(
                 ServiceWorkerPolicy.BLOCK,
-                false,
+                true,
                 null,
                 null,
                 null,
@@ -76,8 +76,7 @@ public record PlaywrightContextSpec(
 
     /**
      * MCP 与业务对齐的受控 profile：只继承 locale / timezone / 屏幕与设备基础参数，
-     * 仍然拒绝 storageState、下载、录屏、代理和业务监控器。用于需要与业务渲染尺寸一致的
-     * 页面诊断，而不是把业务 context 生命周期整体搬过来。
+     * 仍然拒绝 storageState、录屏、代理和业务监控器；下载只允许落盘到通道自己的目录。
      */
     public static PlaywrightContextSpec mcpBusinessAligned() {
         PlaywrightConfigManager config = PlaywrightConfigManager.config();
@@ -91,7 +90,7 @@ public record PlaywrightContextSpec(
         boolean mobile = config != null && config.isMobile();
         return new PlaywrightContextSpec(
                 ServiceWorkerPolicy.BLOCK,
-                false,
+                true,
                 null,
                 null,
                 locale,

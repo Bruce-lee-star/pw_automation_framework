@@ -38,6 +38,41 @@ public class BrowserMcpContractTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Test
+    public void dialogAndDownloadToolsDispatchToChannel() throws Exception {
+        InteractionHost host = new InteractionHost();
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        JsonNode opened = payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+        assertTrue(opened.at("/opened").asBoolean());
+
+        JsonNode dialog = payload(call(2, "tools/call", arguments("handle_dialog",
+                MAPPER.createObjectNode().put("accept", true)), adapter));
+        assertTrue(dialog.toString(), dialog.at("/success").asBoolean());
+        assertEquals("accept", dialog.at("/nextDialog").asText());
+        assertTrue(host.channel().lastDialogAccept);
+
+        JsonNode download = payload(call(3, "tools/call", arguments("wait_for_download",
+                MAPPER.createObjectNode().put("timeoutMs", 10).put("target", "css=#download")), adapter));
+        assertTrue(download.at("/success").asBoolean());
+        assertEquals("target/mcp-downloads/file.txt", download.at("/path").asText());
+        assertEquals("42", download.at("/bytes").asText());
+        assertEquals(10L, host.channel().lastDownloadTimeout);
+        assertTrue(host.channel().lastDownloadAtomic);
+    }
+
+    @Test
+    public void handleDialogRejectsMissingBooleanAccept() throws Exception {
+        InteractionHost host = new InteractionHost();
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+        JsonNode invalid = call(2, "tools/call", arguments("handle_dialog",
+                MAPPER.createObjectNode().put("accept", "true")), adapter);
+        assertTrue(invalid.toString(), invalid.at("/error").isObject());
+        assertTrue(invalid.at("/error/message").asText().contains("boolean"));
+    }
+
+    @Test
     public void browserToolsAreHiddenWhenHostIsNotConfigured() throws Exception {
         JsonNode frame = call(1, "tools/list", null, BrowserToolAdapter.unavailable());
         List<String> names = names(frame);
@@ -56,6 +91,8 @@ public class BrowserMcpContractTest {
         assertTrue(names.contains("snapshot"));
         assertTrue(names.contains("locate_element"));
         assertTrue(names.contains("perform_action"));
+        assertTrue(names.contains("handle_dialog"));
+        assertTrue(names.contains("wait_for_download"));
         assertFalse("business secret provider is required before exposing credential tools",
                 names.contains("fill_configured_password"));
         assertTrue(names.contains("close_page"));
@@ -91,6 +128,15 @@ public class BrowserMcpContractTest {
         assertTrue(perform.at("/inputSchema/properties/includeSnapshot").isObject());
         assertTrue(perform.at("/inputSchema/properties/maxElements").isObject());
         assertTrue(perform.at("/inputSchema/properties/includeSnapshot/default").asBoolean());
+
+        JsonNode dialog = tool(frame, "handle_dialog");
+        assertEquals("accept 必须显式必填，缺省不能默默 dismiss",
+                "boolean", dialog.at("/inputSchema/properties/accept/type").asText());
+        assertTrue(dialog.at("/inputSchema/required").toString().contains("accept"));
+
+        JsonNode download = tool(frame, "wait_for_download");
+        assertEquals("integer", download.at("/inputSchema/properties/timeoutMs/type").asText());
+        assertEquals(0, download.at("/inputSchema/properties/timeoutMs/minimum").asInt());
 
         JsonNode snapshot = tool(frame, "snapshot");
         assertEquals("integer", snapshot.at("/inputSchema/properties/maxElements/type").asText());
@@ -1789,6 +1835,80 @@ public class BrowserMcpContractTest {
     }
 
     /** 只验证装配与参数门禁：任何浏览器调用都会显式失败，防止测试误触真实浏览器。 */
+    /** 记录 dialog/download 调用的桩宿主；页面本身不启动浏览器。 */
+    private static final class InteractionHost implements BrowserToolHost {
+        private InteractionChannel channel;
+
+        InteractionChannel channel() {
+            return channel;
+        }
+
+        @Override
+        public BrowserCommandChannel open(String url) {
+            channel = new InteractionChannel();
+            return channel;
+        }
+
+        @Override
+        public void close(BrowserCommandChannel channel) {
+        }
+
+        @Override
+        public PageObservationProvider observationProvider() {
+            return url -> new PageObservation(url, url, List.of(), "stub");
+        }
+
+        @Override
+        public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
+            throw new UnsupportedOperationException("no browser in contract test");
+        }
+
+        @Override
+        public void closeAll() {
+        }
+    }
+
+    private static final class InteractionChannel implements BrowserCommandChannel {
+        private boolean lastDialogAccept;
+        private boolean lastDownloadAtomic;
+        private long lastDownloadTimeout = -1;
+
+        @Override
+        public Snapshot snapshot() {
+            return snapshotOf("A");
+        }
+
+        @Override
+        public CommandResult execute(Command command) {
+            throw new UnsupportedOperationException("no browser in contract test");
+        }
+
+        @Override
+        public CommandResult setNextDialogPolicy(boolean acceptNext) {
+            lastDialogAccept = acceptNext;
+            return new CommandResult(true, null, "dialog policy recorded", null,
+                    Map.of("nextDialog", acceptNext ? "accept" : "dismiss"));
+        }
+
+        @Override
+        public CommandResult waitForDownload(long timeoutMillis) {
+            lastDownloadTimeout = timeoutMillis;
+            return downloadResult();
+        }
+
+        @Override
+        public CommandResult clickAndWaitDownload(LocatorSpec locator, long timeoutMillis) {
+            lastDownloadAtomic = true;
+            lastDownloadTimeout = timeoutMillis;
+            return downloadResult();
+        }
+
+        private CommandResult downloadResult() {
+            return new CommandResult(true, null, "download saved", null,
+                    Map.of("path", "target/mcp-downloads/file.txt", "bytes", "42"));
+        }
+    }
+
     private static final class NoopHost implements BrowserToolHost {
         @Override
         public BrowserCommandChannel open(String url) {

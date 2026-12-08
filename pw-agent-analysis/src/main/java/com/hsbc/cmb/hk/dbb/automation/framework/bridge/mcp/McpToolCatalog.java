@@ -59,6 +59,10 @@ public final class McpToolCatalog {
     public static final String SNAPSHOT = "snapshot";
     public static final String LOCATE_ELEMENT = "locate_element";
     public static final String PERFORM_ACTION = "perform_action";
+    /** 下一次 JavaScript 对话框的处置策略；对话框阻塞页面线程，必须先设策略再触发。 */
+    public static final String HANDLE_DIALOG = "handle_dialog";
+    /** 等待并落盘本次会话触发的下一个下载。 */
+    public static final String WAIT_FOR_DOWNLOAD = "wait_for_download";
     public static final String FILL_CONFIGURED_PASSWORD = "fill_configured_password";
     public static final String CLOSE_PAGE = "close_page";
     /** 排障快照：可视区截图 + console error + 失败请求，避免"点了没反应只能猜"。 */
@@ -95,7 +99,8 @@ public final class McpToolCatalog {
             "action", "target", "value", "targetUrl", "tool", "frame", "inputJson", "maxElements",
             "offset", "snapshotId", "refFormat", "nlsKeys", "includeOcclusion", "op", "key",
             "prefix", "limit", "secretRef", "operation", "reference", "timeout", "settleMs",
-            "includeSnapshot", "includeScreenshot", "fullPage", "maxConsoleErrors", "maxFailedRequests");
+            "includeSnapshot", "includeScreenshot", "fullPage", "maxConsoleErrors", "maxFailedRequests",
+            "accept", "timeoutMs");
 
     private static final Set<String> PROMPT_ARGUMENTS = Set.of("skeletonJson");
     private static final Set<String> CHECK_ARGUMENTS = Set.of("skeletonJson", "suggestionText");
@@ -118,6 +123,9 @@ public final class McpToolCatalog {
     private static final Set<String> PERFORM_REQUIRED = Set.of("action");
     private static final Set<String> PERFORM_OPTIONAL = Set.of("target", "value", "url", "timeout",
             "settleMs", "includeSnapshot", "maxElements");
+    private static final Set<String> HANDLE_DIALOG_REQUIRED = Set.of("accept");
+    private static final Set<String> WAIT_FOR_DOWNLOAD_REQUIRED = Set.of();
+    private static final Set<String> WAIT_FOR_DOWNLOAD_OPTIONAL = Set.of("timeoutMs", "target");
     private static final Set<String> DIAGNOSTICS_REQUIRED = Set.of();
     private static final Set<String> DIAGNOSTICS_OPTIONAL = Set.of("includeScreenshot", "fullPage",
             "maxConsoleErrors", "maxFailedRequests");
@@ -150,7 +158,7 @@ public final class McpToolCatalog {
 
     /** 有实际副作用的写工具：MCP 规范下 destructiveHint 默认为 true。 */
     private static final Set<String> DESTRUCTIVE_TOOLS = Set.of(
-            PERFORM_ACTION, FILL_CONFIGURED_PASSWORD, RUN_PLAN, CALL_WEBMCP_TOOL, CALL_API);
+            PERFORM_ACTION, HANDLE_DIALOG, FILL_CONFIGURED_PASSWORD, RUN_PLAN, CALL_WEBMCP_TOOL, CALL_API);
 
     private McpToolCatalog() {
     }
@@ -202,6 +210,8 @@ public final class McpToolCatalog {
                     LOCATE_REQUIRED, LOCATE_OPTIONAL));
             tools.add(tool(PERFORM_ACTION,
                     PERFORM_REQUIRED, PERFORM_OPTIONAL));
+            tools.add(tool(HANDLE_DIALOG, HANDLE_DIALOG_REQUIRED));
+            tools.add(tool(WAIT_FOR_DOWNLOAD, WAIT_FOR_DOWNLOAD_REQUIRED, WAIT_FOR_DOWNLOAD_OPTIONAL));
             if (includeSecretTools) {
                 tools.add(tool(FILL_CONFIGURED_PASSWORD, FILL_PASSWORD_REQUIRED));
             }
@@ -222,7 +232,8 @@ public final class McpToolCatalog {
     /** 是否属于浏览器类工具（不论当前服务端是否装配宿主）。 */
     public static boolean isBrowserTool(String name) {
         return OPEN_PAGE.equals(name) || SNAPSHOT.equals(name) || LOCATE_ELEMENT.equals(name)
-                || PERFORM_ACTION.equals(name) || FILL_CONFIGURED_PASSWORD.equals(name)
+                || PERFORM_ACTION.equals(name) || HANDLE_DIALOG.equals(name)
+                || WAIT_FOR_DOWNLOAD.equals(name) || FILL_CONFIGURED_PASSWORD.equals(name)
                 || CLOSE_PAGE.equals(name) || PAGE_DIAGNOSTICS.equals(name) || RUN_PLAN.equals(name);
     }
 
@@ -266,6 +277,8 @@ public final class McpToolCatalog {
             case SNAPSHOT -> union(SNAPSHOT_REQUIRED, SNAPSHOT_OPTIONAL);
             case LOCATE_ELEMENT -> union(LOCATE_REQUIRED, LOCATE_OPTIONAL);
             case PERFORM_ACTION -> union(PERFORM_REQUIRED, PERFORM_OPTIONAL);
+            case HANDLE_DIALOG -> HANDLE_DIALOG_REQUIRED;
+            case WAIT_FOR_DOWNLOAD -> union(WAIT_FOR_DOWNLOAD_REQUIRED, WAIT_FOR_DOWNLOAD_OPTIONAL);
             case FILL_CONFIGURED_PASSWORD -> FILL_PASSWORD_REQUIRED;
             case CLOSE_PAGE -> Set.of();
             case PAGE_DIAGNOSTICS -> union(DIAGNOSTICS_REQUIRED, DIAGNOSTICS_OPTIONAL);
@@ -290,9 +303,9 @@ public final class McpToolCatalog {
             keys.add("mcp.arg." + argument + ".desc");
         }
         for (String name : List.of(PROMPT, CHECK, ANALYZE_REQUIREMENT, PLAN_REQUIREMENT, VERIFY_PLAN,
-                NLS, OPEN_PAGE, SNAPSHOT, LOCATE_ELEMENT, PERFORM_ACTION, CLOSE_PAGE,
-                PAGE_DIAGNOSTICS, RUN_PLAN, FILL_CONFIGURED_PASSWORD, LIST_WEBMCP_TOOLS,
-                CALL_WEBMCP_TOOL)) {
+                NLS, OPEN_PAGE, SNAPSHOT, LOCATE_ELEMENT, PERFORM_ACTION, HANDLE_DIALOG,
+                WAIT_FOR_DOWNLOAD, CLOSE_PAGE, PAGE_DIAGNOSTICS, RUN_PLAN, FILL_CONFIGURED_PASSWORD,
+                LIST_WEBMCP_TOOLS, CALL_WEBMCP_TOOL)) {
             keys.add("mcp.tool." + name + ".desc");
         }
         return keys;
@@ -378,6 +391,13 @@ public final class McpToolCatalog {
     private static ObjectNode property(String argument) {
         ObjectNode property = MAPPER.createObjectNode();
         switch (argument) {
+            case "accept" -> property.put("type", "boolean");
+            case "timeoutMs" -> {
+                property.put("type", "integer");
+                property.put("minimum", 0);
+                property.put("maximum", ActionTypePolicy.MAX_TIMEOUT_MS);
+                property.put("default", 0);
+            }
             case "maxElements" -> {
                 property.put("type", "integer");
                 property.put("minimum", 1);

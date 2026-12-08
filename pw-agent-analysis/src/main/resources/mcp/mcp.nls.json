@@ -56,7 +56,11 @@
     "mcp.arg.key.desc": "业务 NLS key，如 button_next；op=lookup 时必填",
     "mcp.arg.prefix.desc": "可选：只看以该前缀开头的 key（如 reset_password_）",
     "mcp.arg.limit.desc": "可选：本次最多返回多少条（1-100，默认 20）",
-    "mcp.tool.nls.desc": "查询业务仓页面文案表（NLS），把页面上的可见文本与 NLS key 对上：lookup 按 key 取各语言文案与来源文件，search 按可见文本找候选 key（精确命中在前），list 看目录构成、被跳过的非语言表与同键冲突，reload 按现有启动配置重读本地文案表。不会写文件或启动浏览器；断言请用返回的 key 配 NLSUtils.containsText/matchesText。"
+    "mcp.tool.nls.desc": "查询业务仓页面文案表（NLS），把页面上的可见文本与 NLS key 对上：lookup 按 key 取各语言文案与来源文件，search 按可见文本找候选 key（精确命中在前），list 看目录构成、被跳过的非语言表与同键冲突，reload 按现有启动配置重读本地文案表。不会写文件或启动浏览器；断言请用返回的 key 配 NLSUtils.containsText/matchesText。",
+    "mcp.arg.accept.desc": "必填：true=接受下一个 JavaScript 对话框，false=关闭它；策略只生效一次",
+    "mcp.arg.timeoutMs.desc": "可选：等待下载的毫秒数（0 表示默认 30 秒，硬上限 120 秒）",
+    "mcp.tool.handle_dialog.desc": "设置“下一个 JavaScript 对话框”的处置策略（accept 或 dismiss）。对话框会阻塞页面线程，必须先设策略再触发；策略只生效一次，默认 dismiss。",
+    "mcp.tool.wait_for_download.desc": "等待本次页面会话触发的下一个下载并落盘；传 target 时在同一次调用内完成点击+等待，避免错过下载事件。返回建议文件名、本地路径、字节数与 URL。"
   },
   "en-US": {
     "mcp.arg.skeletonJson.desc": "RecordedSkeleton JSON (the recorded skeleton itself, UTF-8 text)",
@@ -115,7 +119,11 @@
     "mcp.arg.key.desc": "Business NLS key such as button_next; required when op=lookup",
     "mcp.arg.prefix.desc": "Optional: only keys starting with this prefix (e.g. reset_password_)",
     "mcp.arg.limit.desc": "Optional: max entries to return (1-100, default 20)",
-    "mcp.tool.nls.desc": "Query the business page-text bundle (NLS) to map visible text to NLS keys: lookup returns every language and the source file for a key, search finds candidate keys for visible text (exact matches first), list shows bundle files, skipped non-language tables and same-key conflicts, and reload rereads local files using startup configuration. Does not write files or start a browser. Write assertions on the returned key with NLSUtils.containsText/matchesText."
+    "mcp.tool.nls.desc": "Query the business page-text bundle (NLS) to map visible text to NLS keys: lookup returns every language and the source file for a key, search finds candidate keys for visible text (exact matches first), list shows bundle files, skipped non-language tables and same-key conflicts, and reload rereads local files using startup configuration. Does not write files or start a browser. Write assertions on the returned key with NLSUtils.containsText/matchesText.",
+    "mcp.arg.accept.desc": "Required: true accepts the next JavaScript dialog, false dismisses it; the policy applies once.",
+    "mcp.arg.timeoutMs.desc": "Optional wait for a download in milliseconds (0 uses the 30s default; hard cap 120s).",
+    "mcp.tool.handle_dialog.desc": "Set the disposition for the next JavaScript dialog (accept or dismiss). Dialogs block the page thread, so set the policy before triggering; it applies once and defaults to dismiss.",
+    "mcp.tool.wait_for_download.desc": "Wait for the next download triggered by this page session and save it locally. When target is supplied, click and wait happen atomically in one call so the event cannot be missed. Returns suggested filename, local path, byte count and URL."
   },
   "zh-HK": {
     "mcp.arg.skeletonJson.desc": "RecordedSkeleton JSON（錄製骨架本體，UTF-8 文字）",
@@ -174,6 +182,10 @@
     "mcp.arg.key.desc": "業務 NLS key，如 button_next；op=lookup 時必填",
     "mcp.arg.prefix.desc": "可選：只看以該前綴開頭的 key（如 reset_password_）",
     "mcp.arg.limit.desc": "可選：本次最多回傳多少條（1-100，預設 20）",
-    "mcp.tool.nls.desc": "查詢業務倉頁面文案表（NLS），把頁面上的可見文字與 NLS key 對上：lookup 按 key 取各語言文案與來源檔案，search 按可見文字找候選 key（精確命中在前），list 看目錄組成、被跳過的非語言表與同鍵衝突，reload 按現有啟動配置重讀本地文案表。只讀、不啟動瀏覽器；斷言請用回傳的 key 配 NLSUtils.containsText/matchesText。"
+    "mcp.tool.nls.desc": "查詢業務倉頁面文案表（NLS），把頁面上的可見文字與 NLS key 對上：lookup 按 key 取各語言文案與來源檔案，search 按可見文字找候選 key（精確命中在前），list 看目錄組成、被跳過的非語言表與同鍵衝突，reload 按現有啟動配置重讀本地文案表。只讀、不啟動瀏覽器；斷言請用回傳的 key 配 NLSUtils.containsText/matchesText。",
+    "mcp.arg.accept.desc": "必填：true=接受下一個 JavaScript 對話框，false=關閉它；策略只生效一次",
+    "mcp.arg.timeoutMs.desc": "可選：等待下載的毫秒數（0 表示預設 30 秒，硬上限 120 秒）",
+    "mcp.tool.handle_dialog.desc": "設定「下一個 JavaScript 對話框」的處置策略（accept 或 dismiss）。對話框會阻塞頁面執行緒，必須先設策略再觸發；策略只生效一次，預設 dismiss。",
+    "mcp.tool.wait_for_download.desc": "等待本次頁面工作階段觸發的下一個下載並落盤；傳 target 時在同一次呼叫內完成點擊+等待，避免錯過下載事件。回傳建議檔名、本機路徑、位元組數與 URL。"
   }
 }

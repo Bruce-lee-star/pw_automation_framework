@@ -193,7 +193,9 @@ public final class RouteTestBedHarness implements IsolationHarness {
                     browser = owner.chromium().launch(
                             WebMcpLaunchOptions.apply(resolveLegacyLaunchOptions()));
                     context = browser.newContext(
-                            new Browser.NewContextOptions().setServiceWorkers(ServiceWorkerPolicy.BLOCK));
+                            new Browser.NewContextOptions()
+                                    .setServiceWorkers(ServiceWorkerPolicy.BLOCK)
+                                    .setAcceptDownloads(true));
                 } else {
                     PlaywrightLaunchPlan.Plan launchPlan = PlaywrightLaunchPlan.resolve(owner, launchOptions);
                     browser = launchPlan.browserType().launch(WebMcpLaunchOptions.apply(launchPlan.options()));

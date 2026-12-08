@@ -14,7 +14,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
-/** MCP context 默认必须显式拒绝业务会话、下载、录屏与业务监控，而不是依赖 Playwright 默认值。 */
+/** MCP context 默认必须显式拒绝业务会话、录屏与业务监控，下载只允许落盘到通道目录。 */
 public class PlaywrightContextSpecTest {
 
     @Test
@@ -22,7 +22,7 @@ public class PlaywrightContextSpecTest {
         Browser.NewContextOptions options = PlaywrightContextSpec.mcpDefault().toOptions();
 
         assertEquals(ServiceWorkerPolicy.BLOCK, options.serviceWorkers);
-        assertFalse(options.acceptDownloads);
+        assertTrue(options.acceptDownloads);
         assertNull(options.storageState);
         assertNull(options.storageStatePath);
         assertNull(options.recordVideoDir);
@@ -84,7 +84,7 @@ public class PlaywrightContextSpecTest {
         Browser.NewContextOptions options = PlaywrightContextSpec.mcpBusinessAligned().toOptions();
 
         assertEquals(ServiceWorkerPolicy.BLOCK, options.serviceWorkers);
-        assertFalse(options.acceptDownloads);
+        assertTrue(options.acceptDownloads);
         assertNull(options.storageState);
         assertNull(options.storageStatePath);
         assertNull(options.recordVideoDir);

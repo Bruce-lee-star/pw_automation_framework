@@ -353,6 +353,8 @@ public final class BrowserToolAdapter {
                 case McpToolCatalog.SNAPSHOT -> snapshot(args);
                 case McpToolCatalog.LOCATE_ELEMENT -> locateElement(args);
                 case McpToolCatalog.PERFORM_ACTION -> performAction(args);
+                case McpToolCatalog.HANDLE_DIALOG -> handleDialog(args);
+                case McpToolCatalog.WAIT_FOR_DOWNLOAD -> waitForDownload(args);
                 case McpToolCatalog.FILL_CONFIGURED_PASSWORD -> fillConfiguredPassword(args);
                 case McpToolCatalog.CLOSE_PAGE -> closePage();
                 case McpToolCatalog.PAGE_DIAGNOSTICS -> pageDiagnostics(args);
@@ -1007,6 +1009,53 @@ public final class BrowserToolAdapter {
             //  候选只是诊断信息：拿不到就只报数量，不把预检变成另一种失败；留痕但不外泄异常内容。
             System.err.println("[mcp] ambiguous candidates unavailable (continuing)");
         }
+        return new Result(payload.toString(), true, null);
+    }
+
+    /**
+     * 设置“下一个 JavaScript 对话框”的处置策略。
+     *
+     * <p>只接受布尔值，且一次性生效：对话框会阻塞页面线程，必须在监听器里立即
+     * accept/dismiss；一次性策略避免一次 accept 之后所有对话框都被默认接受。</p>
+     */
+    private Result handleDialog(JsonNode args) {
+        JsonNode raw = args == null ? null : args.get("accept");
+        if (raw == null || !raw.isBoolean()) {
+            throw new IllegalArgumentException("accept is required and must be a boolean");
+        }
+        BrowserCommandChannel channel = requireChannel();
+        CommandResult result = channel.setNextDialogPolicy(raw.booleanValue());
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("success", result.success());
+        payload.put("message", truncate(result.message(), MAX_TEXT_CHARS));
+        payload.put("nextDialog", raw.booleanValue() ? "accept" : "dismiss");
+        result.details().forEach((key, detail) -> payload.put(key, truncate(detail, MAX_TEXT_CHARS)));
+        return new Result(payload.toString(), true, null);
+    }
+
+    /**
+     * 等待本次会话触发的下一个下载并落盘；等待上限由通道收敛，返回值只暴露
+     * 建议文件名、落盘路径、字节数与 URL，不暴露页面可控的任意路径。
+     */
+    private Result waitForDownload(JsonNode args) {
+        int timeoutMs = optionalInt(args, "timeoutMs", 0);
+        if (timeoutMs < 0 || timeoutMs > ActionTypePolicy.MAX_TIMEOUT_MS) {
+            throw new IllegalArgumentException("timeoutMs must be between 0 and "
+                    + ActionTypePolicy.MAX_TIMEOUT_MS);
+        }
+        String rawTarget = optional(args, "target");
+        BrowserCommandChannel channel = requireChannel();
+        CommandResult result;
+        if (rawTarget != null && !rawTarget.isBlank()) {
+            LocatorSpec locator = resolveTarget(rawTarget);
+            result = channel.clickAndWaitDownload(locator, timeoutMs);
+        } else {
+            result = channel.waitForDownload(timeoutMs);
+        }
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("success", result.success());
+        payload.put("message", truncate(result.message(), MAX_TEXT_CHARS));
+        result.details().forEach((key, detail) -> payload.put(key, truncate(detail, MAX_TEXT_CHARS)));
         return new Result(payload.toString(), true, null);
     }
 

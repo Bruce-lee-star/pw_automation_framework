@@ -18,8 +18,10 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightSessionC
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.webmcp.WebMcpAccess;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
+import com.microsoft.playwright.Download;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
+import com.microsoft.playwright.PlaywrightException;
 import com.microsoft.playwright.options.LoadState;
 
 import org.slf4j.Logger;
@@ -27,6 +29,10 @@ import org.slf4j.LoggerFactory;
 
 import static com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command.ActionType.*;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
@@ -36,6 +42,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
 
@@ -87,6 +94,16 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
      * 退化成“parkNanos 立即返回”的空转（{@code parkNanos} 在中断时立刻返回且不清标记）。</p>
      */
     private final BlockingQueue<Page> receivedPopups = new LinkedBlockingQueue<>();
+    /**
+     * 本次页面会话触发的下载。下载事件不保证与 click 同一线程到达，因此先用有界队列接住；
+     * 真正落盘在 {@link #waitForDownload(long)} 中完成，避免事件回调里做磁盘 IO。
+     */
+    private final BlockingQueue<Download> receivedDownloads = new LinkedBlockingQueue<>();
+    /**
+     * “下一个对话框”的一次性策略：{@code null}=dismiss（默认），{@code true}=accept。
+     * 对话框出现即消费，下一次调用要重新设置，避免一次 accept 永久生效。
+     */
+    private final AtomicReference<Boolean> nextDialogAccepts = new AtomicReference<>();
     /** 排障证据缓冲：只留最近若干条有界摘要，不进快照指纹、不写日志。 */
     private final List<String> consoleErrors = new CopyOnWriteArrayList<>();
     private final List<String> failedRequests = new CopyOnWriteArrayList<>();
@@ -99,6 +116,9 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
     private static final long SETTLE_SLICE_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
     /** 视口截图超过该字节数就不回传，只给原因——避免一张图把工具结果撑爆。 */
     private static final int MAX_SCREENSHOT_BYTES = 2_000_000;
+    /** 下载等待：默认 30s、硬上限 120s，避免调用方传一个无限等待把分发线程钉死。 */
+    private static final long DEFAULT_DOWNLOAD_WAIT_MS = 30_000L;
+    private static final long MAX_DOWNLOAD_WAIT_MS = 120_000L;
     /** 本通道内的快照序号，动作后每次重新快照单调递增。 */
     private long snapshotVersion;
     /** 最近一次 aria snapshot 的纯文本节点；仅展示层使用，不进 Snapshot 树 / 指纹。 */
@@ -149,12 +169,129 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
         this.ownership = ownership;
         // Frame 生命周期（P0 第 4 项）：注册 popup 捕获，使 window.open 弹出的新页面可被驱动捕获
         page.onPopup(popup -> {
+            registerPageHooks(popup);
             if (!receivedPopups.offer(popup)) {
                 LOGGER.warn("[channel] popup capture queue rejected page; SWITCH_TO_POPUP may time out");
             }
         });
+        registerPageHooks(page);
         pageObservers.attachTo(page, text -> safeDiagnostic(() -> remember(consoleErrors, text)));
         pageObservers.attachTo(context, text -> safeDiagnostic(() -> remember(failedRequests, text)));
+    }
+
+    /**
+     * 每个实际承载文档的 Page 都要挂 dialog/download 监听：popup 是新 Page，不会继承初始
+     * Page 的监听。只登记一次，且回调里不做磁盘 IO / 不读对话框正文。
+     */
+    private void registerPageHooks(Page target) {
+        target.onDialog(dialog -> {
+            boolean accept = Boolean.TRUE.equals(nextDialogAccepts.getAndSet(null));
+            try {
+                if (accept) {
+                    dialog.accept();
+                } else {
+                    dialog.dismiss();
+                }
+            } catch (PlaywrightException e) {
+                // 对话框可能已被页面自身关闭，或 context 正在关闭；只记录类型，不记录正文。
+                LOGGER.warn("[channel] dialog {} failed: {}", accept ? "accept" : "dismiss",
+                        e.getClass().getSimpleName());
+            }
+        });
+        target.onDownload(download -> {
+            if (!receivedDownloads.offer(download)) {
+                LOGGER.warn("[channel] download capture queue rejected item; wait_for_download may time out");
+            }
+        });
+    }
+
+    @Override
+    public CommandResult setNextDialogPolicy(boolean acceptNext) {
+        if (closed.get()) {
+            return CommandResult.fail("browser session is closed");
+        }
+        nextDialogAccepts.set(acceptNext);
+        return new CommandResult(true, null,
+                acceptNext ? "next JavaScript dialog will be accepted"
+                        : "next JavaScript dialog will be dismissed",
+                null, Map.of("nextDialog", acceptNext ? "accept" : "dismiss"));
+    }
+
+    @Override
+    public CommandResult waitForDownload(long timeoutMillis) {
+        if (closed.get()) {
+            return CommandResult.fail("browser session is closed");
+        }
+        long wait = boundedDownloadWait(timeoutMillis);
+        Download download;
+        try {
+            download = receivedDownloads.poll(wait, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return CommandResult.fail("interrupted while waiting for download");
+        }
+        if (download == null) {
+            return CommandResult.fail("no download was triggered within " + wait + "ms");
+        }
+        return persistDownload(download);
+    }
+
+    @Override
+    public CommandResult clickAndWaitDownload(LocatorSpec locator, long timeoutMillis) {
+        if (closed.get()) {
+            return CommandResult.fail("browser session is closed");
+        }
+        long wait = boundedDownloadWait(timeoutMillis);
+        try {
+            Download download = page.waitForDownload(
+                    new Page.WaitForDownloadOptions().setTimeout((double) wait),
+                    () -> toLocator(locator).click(
+                            new Locator.ClickOptions().setTimeout((double) wait)));
+            return persistDownload(download);
+        } catch (PlaywrightException e) {
+            return CommandResult.fail("download did not start within " + wait + "ms",
+                    Map.of("failure", e.getClass().getSimpleName()));
+        }
+    }
+
+    private static long boundedDownloadWait(long timeoutMillis) {
+        return timeoutMillis > 0
+                ? Math.min(timeoutMillis, MAX_DOWNLOAD_WAIT_MS) : DEFAULT_DOWNLOAD_WAIT_MS;
+    }
+
+    private CommandResult persistDownload(Download download) {
+        String failure = download.failure();
+        if (failure != null) {
+            return CommandResult.fail("download failed", Map.of("failure", failure));
+        }
+        Path stored;
+        try {
+            Path dir = Paths.get("target", "mcp-downloads", contextId);
+            Files.createDirectories(dir);
+            String suggested = download.suggestedFilename();
+            Path leaf = suggested == null || suggested.isBlank() ? null : Paths.get(suggested).getFileName();
+            String safeName = leaf == null ? "download.bin"
+                    : leaf.toString().replaceAll("[^A-Za-z0-9._-]", "_");
+            stored = dir.resolve(FrameworkClock.currentTimeMillis() + "-" + safeName).normalize();
+            if (!stored.startsWith(dir.normalize())) {
+                return CommandResult.fail("download filename escaped the download directory");
+            }
+            download.saveAs(stored);
+        } catch (IOException | PlaywrightException e) {
+            return CommandResult.fail("download could not be saved",
+                    Map.of("failure", e.getClass().getSimpleName()));
+        }
+        try {
+            return new CommandResult(true, null, "download saved",
+                    null, Map.of(
+                            "suggestedFilename", String.valueOf(download.suggestedFilename()),
+                            "path", stored.toString(),
+                            "bytes", String.valueOf(Files.size(stored)),
+                            "url", String.valueOf(download.url())));
+        } catch (IOException e) {
+            return CommandResult.fail("download saved but size could not be read",
+                    Map.of("path", stored.toString(), "failure", e.getClass().getSimpleName()));
+        }
     }
 
     /** 诊断是旁路证据：任何读取失败都不能中断页面事件（尤其 popup / 导航）。 */

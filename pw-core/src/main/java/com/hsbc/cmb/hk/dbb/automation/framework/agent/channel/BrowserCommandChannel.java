@@ -150,6 +150,41 @@ public interface BrowserCommandChannel {
                 "this channel cannot call WebMCP tools from frame '" + frame + "'");
     }
 
+    /**
+     * 设置“下一个 JavaScript 对话框”的处理策略。
+     *
+     * <p>对话框会阻塞页面线程，因此通道注册监听后必须立即 accept/dismiss；本方法只设置
+     * <b>下一个</b>对话框的一次性策略，默认仍是 dismiss。返回失败表示通道不支持对话框。</p>
+     *
+     * @param acceptNext {@code true}=接受，{@code false}=关闭
+     */
+    default CommandResult setNextDialogPolicy(boolean acceptNext) {
+        return CommandResult.fail("this browser channel does not support dialog handling");
+    }
+
+    /**
+     * 等待本次页面会话触发的下一个下载并落盘，返回有界元数据。
+     *
+     * <p>默认实现明确报告不支持，调用方不得把它当作“没有下载”。超时必须收敛到固定上限，
+     * 返回的路径只能是通道自己的下载目录，不能透传页面提供的任意路径。</p>
+     *
+     * @param timeoutMillis 等待上限（毫秒）；非正值由实现收敛到固定上限
+     */
+    default CommandResult waitForDownload(long timeoutMillis) {
+        return CommandResult.fail("this browser channel does not support download capture");
+    }
+
+    /**
+     * 原子“点击并等待下载”：点击与下载等待必须在同一个动作内完成，避免 click 返回后才
+     * 注册等待而错过事件。目标定位仍走通道的 canonical 定位翻译。
+     *
+     * @param locator       触发下载的定位符
+     * @param timeoutMillis 等待上限（毫秒）；非正值由实现收敛到固定上限
+     */
+    default CommandResult clickAndWaitDownload(LocatorSpec locator, long timeoutMillis) {
+        return CommandResult.fail("this browser channel does not support download capture");
+    }
+
     /** 执行一个类型化命令，返回结果（含执行后快照，供联动断言）。 */
     CommandResult execute(Command command);
 
