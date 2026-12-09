@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeNoException;
 import static org.junit.Assume.assumeTrue;
@@ -82,6 +83,10 @@ public class PlaywrightChannelDialogDownloadTest {
             assertEquals("mcp download payload", Files.readString(saved));
             assertTrue(download.details().containsKey("suggestedFilename"));
             assertTrue(download.details().containsKey("bytes"));
+            //  原子“点击+等待”消费过的下载不能再留在队列里，否则下一次 wait 会拿到陈旧事件。
+            Thread.sleep(500L);
+            CommandResult stale = ch.waitForDownload(200L);
+            assertFalse("atomic download must not be captured again: " + stale.message(), stale.success());
         } catch (Exception e) {
             assumeNoException("Playwright browser unavailable", e);
         } finally {

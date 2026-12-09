@@ -33,8 +33,10 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
@@ -99,6 +101,10 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
      * 真正落盘在 {@link #waitForDownload(long)} 中完成，避免事件回调里做磁盘 IO。
      */
     private final BlockingQueue<Download> receivedDownloads = new LinkedBlockingQueue<>();
+    /** 原子下载已自己消费的事件；防止 onDownload 回调把它再次排到队列，下一轮 wait 拿到陈旧下载。 */
+    private static final int CONSUMED_DOWNLOAD_HISTORY = 32;
+    private final Object downloadCaptureLock = new Object();
+    private final Deque<Download> consumedDownloads = new ArrayDeque<>();
     /**
      * “下一个对话框”的一次性策略：{@code null}=dismiss（默认），{@code true}=accept。
      * 对话框出现即消费，下一次调用要重新设置，避免一次 accept 永久生效。
@@ -199,10 +205,37 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
             }
         });
         target.onDownload(download -> {
-            if (!receivedDownloads.offer(download)) {
-                LOGGER.warn("[channel] download capture queue rejected item; wait_for_download may time out");
+            synchronized (downloadCaptureLock) {
+                if (isConsumedDownload(download)) {
+                    return;
+                }
+                if (!receivedDownloads.offer(download)) {
+                    LOGGER.warn("[channel] download capture queue rejected item;"
+                            + " wait_for_download may time out");
+                }
             }
         });
+    }
+
+    private boolean isConsumedDownload(Download download) {
+        for (Download consumed : consumedDownloads) {
+            if (consumed == download) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 原子“点击 + 等待”已经拿到该下载，后续 onDownload 回调不能再把它当新事件入队。 */
+    private void markDownloadConsumed(Download download) {
+        synchronized (downloadCaptureLock) {
+            consumedDownloads.removeIf(consumed -> consumed == download);
+            while (consumedDownloads.size() >= CONSUMED_DOWNLOAD_HISTORY) {
+                consumedDownloads.removeFirst();
+            }
+            consumedDownloads.addLast(download);
+            receivedDownloads.remove(download);
+        }
     }
 
     @Override
@@ -247,6 +280,7 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
                     new Page.WaitForDownloadOptions().setTimeout((double) wait),
                     () -> toLocator(locator).click(
                             new Locator.ClickOptions().setTimeout((double) wait)));
+            markDownloadConsumed(download);
             return persistDownload(download);
         } catch (PlaywrightException e) {
             return CommandResult.fail("download did not start within " + wait + "ms",
