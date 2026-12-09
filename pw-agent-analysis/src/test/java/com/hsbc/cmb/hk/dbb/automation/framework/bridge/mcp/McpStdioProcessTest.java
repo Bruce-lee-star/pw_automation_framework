@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.Test;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -116,6 +117,79 @@ public class McpStdioProcessTest {
         boolean hasError = frames.stream().anyMatch(frame -> frame.has("error"));
         assertTrue("未知工具必须返回 error 帧，实际:\n" + stdout, hasError);
         assertTrue("坏帧之后桥仍须留下线程汇总:\n" + stderr, stderr.contains("[mcp] threads:"));
+    }
+
+    /**
+     * 进程级 stdout 背压：真实 OS 管道写满、父进程暂不读时，分发线程仍要处理复位。
+     *
+     * <p>复位日志走 stderr，因此不依赖已经被堵死的 stdout；旧同步实现会停在
+     * {@code tools/list} 的 println/flush 上，日志不会出现。</p>
+     */
+    @Test(timeout = 60_000L)
+    public void resetIsProcessedWhileStdoutPipeIsFull() throws Exception {
+        Path java = Path.of(System.getProperty("java.home"), "bin",
+                System.getProperty("os.name").toLowerCase().contains("win") ? "java.exe" : "java");
+        String classpath = System.getProperty("surefire.test.class.path",
+                System.getProperty("java.class.path"));
+        Process process = new ProcessBuilder(java.toString(), "-cp", classpath,
+                McpStdioBackpressureHarness.class.getName()).start();
+        ByteArrayOutputStream stderr = new ByteArrayOutputStream();
+        Thread stderrReader = new Thread(() -> {
+            try {
+                process.getErrorStream().transferTo(stderr);
+            } catch (IOException e) {
+                throw new IllegalStateException(e);
+            }
+        }, "test-backpressure-stderr");
+        stderrReader.setDaemon(true);
+        stderrReader.start();
+        try {
+            try (OutputStream stdin = process.getOutputStream()) {
+                stdin.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+                        .concat("\"params\":{\"name\":\"check\",\"arguments\":{}}}\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                for (int i = 0; i < 40; i++) {
+                    stdin.write(("{\"jsonrpc\":\"2.0\",\"id\":" + (i + 2)
+                            + ",\"method\":\"tools/list\"}\n").getBytes(StandardCharsets.UTF_8));
+                }
+                stdin.flush();
+                //  500ms 调用预算到点后先写超时结果，再连续写 tools/list，真实管道很快写满。
+                Thread.sleep(1_000L);
+                stdin.write("{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"pw/inflight/reset\"}\n"
+                        .getBytes(StandardCharsets.UTF_8));
+                stdin.flush();
+
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (!stderr.toString(StandardCharsets.UTF_8).contains("reset on request")
+                        && System.nanoTime() < deadline) {
+                    Thread.sleep(20L);
+                }
+                assertTrue("stdout 管道写满时复位未被处理，stderr:\n"
+                        + stderr.toString(StandardCharsets.UTF_8),
+                        stderr.toString(StandardCharsets.UTF_8).contains("reset on request"));
+            }
+            ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+            Thread stdoutDrain = new Thread(() -> {
+                try {
+                    process.getInputStream().transferTo(stdout);
+                } catch (IOException e) {
+                    throw new IllegalStateException(e);
+                }
+            }, "test-backpressure-stdout");
+            stdoutDrain.setDaemon(true);
+            stdoutDrain.start();
+            assertTrue("背压解除后桥进程必须在 30s 内收敛",
+                    process.waitFor(30, TimeUnit.SECONDS));
+            assertEquals("正常 EOF 收尾退出码必须为 0", 0, process.exitValue());
+            stdoutDrain.join(1_000L);
+            stderrReader.join(1_000L);
+            assertTrue("stdout 应包含复位响应:\n" + stdout,
+                    stdout.toString(StandardCharsets.UTF_8).contains("\"id\":99"));
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
+        }
     }
 
     private static String readAll(java.io.InputStream stream) throws IOException {        StringBuilder text = new StringBuilder();
