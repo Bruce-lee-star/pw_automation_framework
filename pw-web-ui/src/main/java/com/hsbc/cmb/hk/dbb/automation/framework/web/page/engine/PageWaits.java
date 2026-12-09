@@ -1,10 +1,10 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.engine;
 
-import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.ElementException;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bridge.MonitorAssertionCheckpoint;
 import com.microsoft.playwright.Page;
+import com.microsoft.playwright.TimeoutError;
 import com.microsoft.playwright.options.LoadState;
 
 import org.slf4j.Logger;
@@ -182,31 +182,30 @@ public final class PageWaits {
     // ═══════════════════════════════════════════════════════════
 
     /**
-     * 以小步长等待条件成立，<b>成立即返回</b>（避免固定间隔盲等）。
+     * 等待条件成立，成立即返回。
      *
-     * <p>轮询步长取 {@code playwright.polling.interval}（该键的语义 = 「各种等待方法的轮询检查间隔」）；
-     * 2026-10-10 修正接线：原实现读 {@code playwright.waits.poll.step.ms}（默认 50ms，用户配置里未声明），
-     * 与用户配置的轮询间隔脱节，且 50ms 的步长会把条件探测（可能触达浏览器）打到 20 次/秒。</p>
+     * <p>轮询由 Playwright {@link Page#waitForCondition(java.util.function.BooleanSupplier,
+     * Page.WaitForConditionOptions)} 驱动，等待期间 Playwright 事件继续派发；不再手写
+     * {@code while + waitForTimeout}。条件探测抛异常时按“尚未成立”处理，直到总预算耗尽。
      */
     private static void waitUntil(BasePage bp, BooleanSupplier condition, int maxWaitMs) {
-        long deadline = FrameworkClock.currentTimeMillis() + Math.max(0, maxWaitMs);
-        while (FrameworkClock.currentTimeMillis() < deadline) {
-            // 小步长轮询天然是业务线程安全点：每个切片都推进一次 MONITOR 断言结算。
-            MonitorAssertionCheckpoint.checkNow();
-            try {
-                if (condition.getAsBoolean()) {
-                    return;
+        int waitMs = Math.max(0, maxWaitMs);
+        if (waitMs == 0) {
+            return;
+        }
+        try {
+            bp.getPage().waitForCondition(() -> {
+                MonitorAssertionCheckpoint.checkNow();
+                try {
+                    return condition.getAsBoolean();
+                } catch (Exception e) {
+                    log.debug("[PageWaits] validation check threw during wait: {}", e.toString());
+                    return false;
                 }
-            } catch (Exception e) {
-                // 条件校验本身抛异常：继续等至超时
-                log.debug("[PageWaits] validation check threw during wait: {}", e.toString());
-            }
-            long remaining = deadline - FrameworkClock.currentTimeMillis();
-            if (remaining <= 0) {
-                break;
-            }
-            bp.getPage().waitForTimeout((double) Math.min(
-                    WebFrameworkConfig.PLAYWRIGHT_POLLING_INTERVAL.getLongValue(), remaining));
+            }, new Page.WaitForConditionOptions().setTimeout(waitMs));
+        } catch (TimeoutError e) {
+            // 条件未在预算内成立：由调用方按重试结果处理
+            log.debug("[PageWaits] condition not met within {}ms: {}", waitMs, e.getMessage());
         }
     }
 

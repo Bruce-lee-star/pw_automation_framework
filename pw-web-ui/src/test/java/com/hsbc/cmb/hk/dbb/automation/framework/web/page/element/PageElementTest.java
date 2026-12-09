@@ -28,6 +28,7 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -36,6 +37,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.mockito.ArgumentCaptor;
+import java.util.function.BooleanSupplier;
 
 /**
  * WEB-P1-5 种子测试：元素门面 {@code PageElement}（无浏览器，Mockito 隔离 BasePage/Page/Locator）。
@@ -58,6 +60,19 @@ public class PageElementTest {
         BasePage bp = mock(BasePage.class);
         when(bp.getPage()).thenReturn(page);
         return bp;
+    }
+
+    /** 让 Playwright 的 waitForCondition 在 mock Page 上按条件求值，直到成功或尝试耗尽。 */
+    private static void stubWaitForCondition(Page page, int maxAttempts) {
+        doAnswer(invocation -> {
+            BooleanSupplier condition = invocation.getArgument(0);
+            for (int i = 0; i < maxAttempts; i++) {
+                if (condition.getAsBoolean()) {
+                    return null;
+                }
+            }
+            throw new TimeoutError("timeout");
+        }).when(page).waitForCondition(any(BooleanSupplier.class), any(Page.WaitForConditionOptions.class));
     }
 
     // ---------- 入参守卫 ----------
@@ -418,8 +433,9 @@ public class PageElementTest {
     public void isClickable_returnsTrue_whenVisibleAndEnabled() {
         BasePage bp = bpWith(mock(Page.class));
         Locator loc = mock(Locator.class);
+        when(loc.count()).thenReturn(1);
         when(loc.isVisible()).thenReturn(true);
-        when(loc.isEnabled()).thenReturn(true);
+        when(loc.isEnabled(any(Locator.IsEnabledOptions.class))).thenReturn(true);
         PageElement el = new PageElement(() -> loc, "role=button name=提交", bp);
 
         assertTrue("可见且可用应判可点击", el.isClickable());
@@ -427,22 +443,23 @@ public class PageElementTest {
     }
 
     @Test
-    public void isClickable_returnsFalse_whenHidden_andWaitTimesOut() {
+    public void isClickable_returnsFalse_whenHidden() {
         BasePage bp = bpWith(mock(Page.class));
         Locator loc = mock(Locator.class);
+        when(loc.count()).thenReturn(1);
         when(loc.isVisible()).thenReturn(false);
-        doThrow(new TimeoutError("timeout")).when(loc).waitFor(any(Locator.WaitForOptions.class));
         PageElement el = new PageElement(() -> loc, "#hidden-btn", bp);
 
-        assertFalse("隐藏且等待超时应判不可点击", el.isClickable());
+        assertFalse("隐藏元素应判不可点击且不等待", el.isClickable());
+        verify(loc, never()).waitFor(any(Locator.WaitForOptions.class));
     }
 
     @Test
     public void isClickable_returnsFalse_whenVisibleButDisabled() {
         BasePage bp = bpWith(mock(Page.class));
         Locator loc = mock(Locator.class);
+        when(loc.count()).thenReturn(1);
         when(loc.isVisible()).thenReturn(true);
-        when(loc.isEnabled()).thenReturn(false);
         when(loc.isEnabled(any(Locator.IsEnabledOptions.class))).thenReturn(false);
         PageElement el = new PageElement(() -> loc, "#disabled-btn", bp);
 
@@ -450,15 +467,18 @@ public class PageElementTest {
     }
 
     @Test
-    public void isClickable_returnsTrue_afterWaitWhenBecomesEnabled() {
-        BasePage bp = bpWith(mock(Page.class));
+    public void isClickable_withTimeout_waitsUntilEnabled() {
+        Page page = mock(Page.class);
+        stubWaitForCondition(page, 5);
+        BasePage bp = bpWith(page);
         Locator loc = mock(Locator.class);
-        when(loc.isVisible()).thenReturn(false); // 首查不可见 → 走等待兜底
+        when(loc.count()).thenReturn(1);
+        when(loc.isVisible()).thenReturn(false, true);
         when(loc.isEnabled(any(Locator.IsEnabledOptions.class))).thenReturn(true);
         PageElement el = new PageElement(() -> loc, "#late-btn", bp);
 
-        assertTrue("等待后可用应判可点击", el.isClickable());
-        verify(loc).waitFor(any(Locator.WaitForOptions.class));
+        assertTrue("等待后可用应判可点击", el.isClickable(2));
+        verify(loc, never()).waitFor(any(Locator.WaitForOptions.class));
     }
 
     // ---------- 等待文本：Playwright getByText().waitFor(VISIBLE/ATTACHED) ----------

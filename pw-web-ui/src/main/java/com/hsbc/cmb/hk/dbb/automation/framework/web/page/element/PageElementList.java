@@ -3,19 +3,15 @@ package com.hsbc.cmb.hk.dbb.automation.framework.web.page.element;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.engine.BasePage;
 import com.microsoft.playwright.Locator;
-import com.microsoft.playwright.PlaywrightException;
 import com.microsoft.playwright.TimeoutError;
 import com.microsoft.playwright.options.WaitForSelectorState;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.*;
-import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 public final class PageElementList extends AbstractList<PageElement> {
-    private static final Logger logger = LoggerFactory.getLogger(PageElementList.class);
     private final String selector;
     private final BasePage page;
     private final int defaultTimeoutMs = PlaywrightManager.config().getElementCheckTimeout();
@@ -90,11 +86,11 @@ public final class PageElementList extends AbstractList<PageElement> {
     }
 
     /**
-     * 返回绑定到当前列表选择器的 {@link PageElement}（实时解析、不缓存 Locator）。
+     * 返回绑定到当前列表<b>首个</b>匹配元素的 {@link PageElement}（实时解析、不缓存 Locator）。
      * 遵循框架元素返回规则：统一返回 {@code PageElement}，不向业务泄漏 Playwright 驱动类型。
      */
     public PageElement locator() {
-        return new PageElement(() -> locatorInternal(), selector, page);
+        return new PageElement(() -> locatorInternal().visible().first(), selector, page);
     }
 
     public String getSelector() {
@@ -103,78 +99,81 @@ public final class PageElementList extends AbstractList<PageElement> {
 
     // ========================== 核心等待 ==========================
     public void waitForExists(int timeoutSec) {
+        requirePositiveTimeout(timeoutSec);
         try {
-            locatorInternal().waitFor(new Locator.WaitForOptions()
+            locatorInternal().visible().first().waitFor(new Locator.WaitForOptions()
                     .setState(WaitForSelectorState.ATTACHED)
                     .setTimeout((long) timeoutSec * 1000));
-        } catch (Exception e) {
+        } catch (TimeoutError e) {
             throw new IllegalStateException(String.format("[%ds] No elements attached: %s", timeoutSec, selector), e);
         }
     }
 
     public void waitForVisible(int timeoutSec) {
+        requirePositiveTimeout(timeoutSec);
         try {
-            locatorInternal().waitFor(new Locator.WaitForOptions()
+            locatorInternal().visible().first().waitFor(new Locator.WaitForOptions()
                     .setState(WaitForSelectorState.VISIBLE)
                     .setTimeout((long) timeoutSec * 1000));
-        } catch (Exception e) {
+        } catch (TimeoutError e) {
             throw new IllegalStateException(String.format("[%ds] No elements visible: %s", timeoutSec, selector), e);
         }
     }
 
+    private static void requirePositiveTimeout(int timeoutSec) {
+        if (timeoutSec <= 0) {
+            throw new IllegalArgumentException("timeoutSec must be > 0");
+        }
+    }
+
     /**
-     * 等待元素数量 ≥ expectCount
+     * 等待<b>可见</b>元素数量 ≥ expectCount
      *
      * 使用 Playwright 原生 Locator.waitFor() 而非忙等轮询，避免 CPU 浪费。
      * 策略：
      * 1. expectCount == 0：立即返回（无需等待）
-     * 2. 先等待第 expectCount 个元素 ATTACHED（Playwright 原生等待，零 CPU 开销）
-     * 3. 确认数量达标
+     * 2. 先等待第 expectCount 个可见元素 ATTACHED（Playwright 原生等待，零 CPU 开销）
+     * 3. 确认可见数量达标
      *
-     * @param expectCount 期望的最小元素数量
-     * @param timeoutSec  超时时间（秒）
+     * @param expectCount 期望的最小可见元素数量
+     * @param timeoutSec  超时时间（秒，必须 &gt; 0，避免 0 变成无限等待）
      */
     public void waitForCount(int expectCount, int timeoutSec) {
         if (expectCount <= 0) {
             return;
         }
+        requirePositiveTimeout(timeoutSec);
 
         long timeoutMs = (long) timeoutSec * 1000;
 
         try {
-            // 使用 Playwright 原生等待：等待第 expectCount 个元素出现在 DOM 中
-            // nth(expectCount - 1) 定位到第 N 个元素（0-based），waitFor ATTACHED 等待其出现
-            locatorInternal().nth(expectCount - 1).waitFor(new Locator.WaitForOptions()
+            // 使用 Playwright 原生等待：等待第 expectCount 个可见元素出现
+            locatorInternal().visible().nth(expectCount - 1).waitFor(new Locator.WaitForOptions()
                     .setState(WaitForSelectorState.ATTACHED)
                     .setTimeout(timeoutMs));
 
-            // 确认数量（此时第 N 个元素已出现在 DOM，但 count 可能更多）
-            int actual = locatorInternal().count();
+            int actual = size();
             if (actual < expectCount) {
                 throw new IllegalStateException(
-                        String.format("Expected >= %d, found %d: %s", expectCount, actual, selector));
+                        String.format("Expected >= %d visible, found %d: %s", expectCount, actual, selector));
             }
         } catch (TimeoutError e) {
-            int actual = locatorInternal().count();
+            int actual = size();
             throw new IllegalStateException(
-                    String.format("Timeout after %ds: expected >= %d, found %d: %s",
+                    String.format("Timeout after %ds: expected >= %d visible, found %d: %s",
                             timeoutSec, expectCount, actual, selector), e);
         }
     }
 
-    // ========================== 大小（实时查询 DOM） ==========================
+    // ========================== 大小（实时查询 DOM，只计可见项） ==========================
     /**
-     * 列表大小 = 当前 DOM 中匹配的元素总数（含隐藏副本），<b>并非</b>「可见数量」。
-     * <p>实现：对首个匹配元素 {@code waitFor(VISIBLE)} 做存活保护（确保列表非空时不会因首元素隐藏而抛错），
-     * 随后返回 {@code count()} —— {@code count()} 统计的是 DOM 匹配总数，<b>不过滤</b>可见性，
-     * 因此隐藏（display:none / visibility:hidden / 落在隐藏容器内）的元素也会被计入。
-     * 若需「只统计可见项」，请改用 {@link #visibleSize()}。</p>
-     * <p>注意：{@link #get(int)} 的上界即本方法返回值（总数），调用方若期望「只取可见项」需自行结合
-     * {@link #visibleSize()} 约束索引范围。</p>
+     * 列表大小 = 当前 DOM 中<b>可见</b>的匹配元素数量，即时查询、不等待。
+     * <p>隐藏元素（display:none / visibility:hidden / 零尺寸祖先隐藏）不计入，也不会通过
+     * {@link #get(int)} / {@link #iterator()} / {@link #stream()} 返回。</p>
      */
     @Override
     public int size() {
-        return size(defaultTimeoutSec());
+        return locatorInternal().visible().count();
     }
 
     // CT2-11：默认超时换算统一收敛为 ceil + 下限 1，避免 defaultTimeoutMs < 1000 时整数除法得 0
@@ -183,47 +182,27 @@ public final class PageElementList extends AbstractList<PageElement> {
         return Math.max(1, (int) Math.ceil(defaultTimeoutMs / 1000.0));
     }
 
+    /**
+     * 兼容旧语义的「有界等待后返回可见数量」：在 timeoutSec 内等待至少 1 个可见元素，
+     * 再返回可见总数；超时返回 0。
+     */
     public int size(int timeoutSec) {
         try {
-            Locator loc = locatorInternal();
-            loc.first().waitFor(new Locator.WaitForOptions()
-                    .setState(WaitForSelectorState.VISIBLE)
-                    .setTimeout((long) timeoutSec * 1000));
-            return loc.count();
-        } catch (TimeoutError e) {
-            return 0;
-        } catch (Exception e) {
-            logger.warn("Unexpected error getting size: {}", selector, e);
+            waitForCount(1, timeoutSec);
+            return size();
+        } catch (IllegalStateException e) {
             return 0;
         }
     }
 
-    // ========================== 可见数量（实时查询 DOM） ==========================
-    /**
-     * 返回当前【真正可见】元素数量（排除 display:none / visibility:hidden / 零尺寸祖先隐藏）。
-     * <p>与 {@link #size()} 的区别：{@code size()} 返回 DOM 匹配总数（含隐藏），本方法只计可见项。</p>
-     * <p>实现：Playwright 1.63 原生 {@code Locator.visible()} 快捷方式后 {@code count()}，
-     * 单次往返、零 JS 注入，判定口径与原生 {@code :visible} 完全同源（浏览器层执行，识别全部祖先隐藏）。
-     * 查询失败（页面已关闭 / 元素 detached）降级为 {@code 0}，不抛异常。</p>
-     */
-    public int visibleSize() {
-        try {
-            return locatorInternal().visible().count();
-        } catch (PlaywrightException e) {
-            logger.debug("visibleSize probe failed; treating as zero: {}", selector, e);
-            return 0;
-        }
-    }
-
-    // ========================== 获取元素（一次等待） ==========================
+    // ========================== 获取元素 ==========================
     @Override
     public PageElement get(int index) {
         return getAt(index, size());
     }
 
     /**
-     * 已持有列表数量的内部取元素路径：复用调用方算出的 count，跳过 {@link #size()} 中
-     * 「首元素可见性等待 + count()」的重复往返（遍历 N 个元素原本会做 N+1 次）。
+     * 已持有列表数量的内部取元素路径：复用调用方算出的 count，跳过 {@link #size()} 的重复往返。
      * 索引上界仍按传入的 count 校验，行为与 {@link #get(int)} 一致。
      */
     private PageElement getAt(int index, int knownCount) {
@@ -253,31 +232,18 @@ public final class PageElementList extends AbstractList<PageElement> {
         };
     }
 
-    // ========================== 安全遍历 ==========================
-    public void forEachSafe(Consumer<PageElement> action) {
-        int count = size();
-        for (int i = 0; i < count; i++) {
-            try {
-                action.accept(getAt(i, count));
-            } catch (Exception e) {
-                logger.warn("Skip element at index [{}] for selector: {}", i, selector, e);
-            }
-        }
-    }
-
     // ========================== 空判断 ==========================
     @Override
     public boolean isEmpty() {
-        return isEmpty(defaultTimeoutSec());
+        return size() == 0;
     }
 
+    /** 在指定超时内等待列表至少出现 1 个元素；超时返回 {@code true}。 */
     public boolean isEmpty(int timeoutSec) {
         try {
-            locatorInternal().first().waitFor(new Locator.WaitForOptions()
-                    .setState(WaitForSelectorState.VISIBLE)
-                    .setTimeout((long) timeoutSec * 1000));
+            waitForCount(1, timeoutSec);
             return false;
-        } catch (Exception e) {
+        } catch (IllegalStateException e) {
             return true;
         }
     }
@@ -287,33 +253,61 @@ public final class PageElementList extends AbstractList<PageElement> {
     }
 
     // ========================== 快捷方法 ==========================
-    /** 返回第一个【可见】元素（默认语义）。无可见元素时抛异常。 */
+    /**
+     * 返回第一个<b>可见</b>元素（即时查询）。无可见元素时抛异常，隐藏元素不会被返回。
+     */
     public PageElement first() {
-        int count = size(defaultTimeoutSec());
+        int count = locatorInternal().visible().count();
         if (count == 0) {
             throw new IllegalStateException("Element list has no visible element, cannot get first: " + selector);
         }
-        return getAt(0, count);
-    }
-
-    /** 返回最后一个【可见】元素（默认语义）。无可见元素时抛异常。 */
-    public PageElement last() {
-        int s = size(defaultTimeoutSec());
-        if (s == 0) {
-            throw new IllegalStateException("Element list is empty, cannot get last: " + selector);
-        }
-        return getAt(s - 1, s);
+        return new PageElement(() -> locatorInternal().visible().first(), selector, page);
     }
 
     /**
-     * 返回当前 DOM 快照中的所有元素（非实时集合，调用后 DOM 变化不会反映在返回列表中）。
-     * 统一返回 {@code List<PageElement>}，不再泄漏 Playwright 驱动类型。
+     * 返回最后一个<b>可见</b>元素（即时查询）。无可见元素时抛异常，隐藏元素不会被返回。
+     */
+    public PageElement last() {
+        int count = locatorInternal().visible().count();
+        if (count == 0) {
+            throw new IllegalStateException("Element list has no visible element, cannot get last: " + selector);
+        }
+        return new PageElement(() -> locatorInternal().visible().last(), selector, page);
+    }
+
+    /**
+     * 返回当前 DOM 快照中所有<b>可见</b>元素（即时查询、不等待；调用后 DOM 变化不会反映在返回列表中）。
+     * 隐藏元素不会返回；多元素列表不会再因为 {@code locator.waitFor} 的 strict 校验而失败。
      */
     public List<PageElement> allLocators() {
-        waitForVisible(defaultTimeoutSec());
-        return locatorInternal().all().stream()
+        return locatorInternal().visible().all().stream()
                 .map(loc -> new PageElement(() -> loc, selector, page))
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * 流式遍历使用当前 DOM 快照：只包含可见元素，隐藏元素不会返回；空列表不会触发
+     * {@code AbstractCollection} 默认的 {@code size()+get()} 隐式等待。
+     */
+    @Override
+    public Stream<PageElement> stream() {
+        return allLocators().stream();
+    }
+
+    /**
+     * 元素列表禁止并行流。
+     *
+     * <p>列表中的 {@link PageElement} 共享同一个 Playwright {@code Page}/{@code Locator}，
+     * 而 Playwright 对象必须在同一线程使用；并行流会把点击、输入、状态探测调度到
+     * ForkJoinPool，既破坏交互顺序，也可能并发驱动同一页面。需要并行时，应按线程
+     * 拆分独立的 browser/context/page，而不是并行遍历同一个列表。</p>
+     *
+     * @throws UnsupportedOperationException 始终抛出，避免调用方误用
+     */
+    @Override
+    public Stream<PageElement> parallelStream() {
+        throw new UnsupportedOperationException(
+                "PageElementList does not support parallelStream: Playwright Page/Locator are not thread-safe");
     }
 
     public void waitFor() {
@@ -334,20 +328,20 @@ public final class PageElementList extends AbstractList<PageElement> {
         }
 
         /**
-         * 复用父列表的定位策略获取第 index 个元素的定位器：
+         * 复用父列表的定位策略获取第 index 个<b>可见</b>元素的定位器：
          * <ul>
          *   <li>父列表为角色/NLS 动态定位（{@code locatorSupplier != null}）⇒
-         *       {@code supplier.get().nth(index)}，<b>绝不</b>回退到把描述串当 CSS 选择器解析；</li>
-         *   <li>父列表为选择器定位 ⇒ {@code super.locatorInternal().nth(index)}（selector + frame 下钻）。</li>
+         *       {@code supplier.get().visible().nth(index)}，<b>绝不</b>回退到把描述串当 CSS 选择器解析；</li>
+         *   <li>父列表为选择器定位 ⇒ {@code super.locatorInternal().visible().nth(index)}（selector + frame 下钻）。</li>
          * </ul>
          * Locator 不缓存——父类的 locator() 每次动态绑定新 Page 实例，页面切换后自动使用新的 Page 重新创建。
          */
         @Override
         protected Locator locatorInternal() {
             if (locatorSupplier != null) {
-                return locatorSupplier.get().nth(index);
+                return locatorSupplier.get().visible().nth(index);
             }
-            return super.locatorInternal().nth(index);
+            return super.locatorInternal().visible().nth(index);
         }
     }
 }

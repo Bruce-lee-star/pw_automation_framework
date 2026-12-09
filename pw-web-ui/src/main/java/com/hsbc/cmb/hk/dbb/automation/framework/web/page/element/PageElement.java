@@ -11,6 +11,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.utils.TextNormalizer;
 import java.util.ArrayList;
 import java.util.List;
 import com.microsoft.playwright.Locator;
+import com.microsoft.playwright.Page;
 import com.microsoft.playwright.PlaywrightException;
 import com.microsoft.playwright.assertions.LocatorAssertions;
 import com.microsoft.playwright.assertions.PlaywrightAssertions;
@@ -689,191 +690,175 @@ public class PageElement {
     }
 
     // ==================== State Check ====================
+    /** 单次状态探测上限：只防"探测途中元素被摘除"，绝不把查询变成隐式等待。 */
+    private static final double STATE_PROBE_TIMEOUT_MS = 250.0;
+
     /**
-     * 判断元素是否可见，带框架默认超时（页面加载友好）。
+     * 即时状态探测：元素不存在直接 {@code false}；存在则只执行一次状态查询。
+     * 仅吸收探测窗口内的 {@link TimeoutError}，页面关闭、非法 selector、非 checkbox 等错误必须抛出。
+     */
+    private boolean stateNow(Function<Locator, Boolean> probe) {
+        Locator loc = locatorInternal();
+        if (loc.count() == 0) {
+            return false;
+        }
+        try {
+            return Boolean.TRUE.equals(probe.apply(loc));
+        } catch (TimeoutError e) {
+            return false;
+        }
+    }
+
+    /**
+     * 原生条件等待：{@code probe} 返回 {@code null} 表示元素尚未出现（不算命中）；
+     * 返回期望值立即成功；到达超时返回 {@code false}。
      *
-     * <p>在 {@code getElementCheckTimeout()} 时间内等待元素变为可见；超时仍未可见返回 {@code false}。
-     * 这是"页面加载中元素稍后会出现"场景的正确语义——不会因加载中途查询而误判为不可见。
-     * 元素被永久隐藏（如 {@code display:none}）时，会等待至超时后返回 {@code false}。</p>
+     * <p>轮询由 Playwright {@link Page#waitForCondition(java.util.function.BooleanSupplier,
+     * Page.WaitForConditionOptions)} 驱动，事件在等待期间继续派发；不在业务线程里手写
+     * {@code sleep + 轮询}。只吞探测窗口内的 {@link TimeoutError}，页面关闭等错误直接抛出。</p>
+     */
+    private boolean waitForLocatorState(Function<Locator, Boolean> probe,
+                                        boolean expected, int timeoutSec) {
+        requirePositiveTimeout(timeoutSec);
+        MonitorAssertionCheckpoint.checkNow();
+        long timeoutMs = TimeUnit.SECONDS.toMillis(timeoutSec);
+        try {
+            page.getPage().waitForCondition(() -> {
+                MonitorAssertionCheckpoint.checkNow();
+                try {
+                    Boolean actual = probe.apply(locatorInternal());
+                    return actual != null && actual == expected;
+                } catch (TimeoutError e) {
+                    return false; // 探测窗口内被摘除：交给 Playwright 继续轮询
+                }
+            }, new Page.WaitForConditionOptions().setTimeout(timeoutMs));
+            return true;
+        } catch (TimeoutError e) {
+            return false;
+        }
+    }
+
+    /** 等待 Playwright 原生 selector 状态；超时返回 {@code false}，其它异常照常抛出。 */
+    private boolean waitForSelectorStateQuietly(WaitForSelectorState state, int timeoutSec) {
+        try {
+            waitForStateOn(locatorInternal(), selector, state, timeoutSec,
+                    (e, t) -> e != null ? e : new TimeoutError(
+                            "Timeout after " + t + "s waiting for " + state + ": " + selector),
+                    (e, t) -> e);
+            return true;
+        } catch (TimeoutError e) {
+            return false;
+        }
+    }
+
+    private static void requirePositiveTimeout(int timeoutSec) {
+        if (timeoutSec <= 0) {
+            throw new IllegalArgumentException("timeoutSec must be > 0");
+        }
+    }
+
+    /**
+     * 判断元素当前是否可见（即时查询，不等待）。
+     *
+     * <p>只观察当前 DOM 状态：隐藏/不存在立即 {@code false}。需要"等它出现"时用
+     * {@link #waitForVisible()} / {@link #waitForExists()}，不要用查询方法承担等待。</p>
      */
     public boolean isVisible() {
-        return isVisible(defaultTimeoutSec());
+        return locatorInternal().isVisible();
     }
 
-    /**
-     * 在指定超时内等待元素变为可见。超时仍未可见则返回 {@code false}。
-     *
-     * <p>性能（2026-10-29 用户反馈：元素已出现但 isVisible 仍慢）：先做<b>一次无等待探测</b>
-     * {@code locator.isVisible()}（Playwright 的轻量单次评估命令），已可见立即返回——已出现场景
-     * 从「waitFor 的全量协议轮询」降到「单次 RPC」；未命中再回落 {@code waitFor(VISIBLE, timeout)}，
-     * 保持"页面加载中稍后出现"的等待语义不变。行为与旧实现完全兼容（已可见：立即 true；
-     * 未可见：等待至超时）。</p>
-     */
+    /** 在指定超时内等待元素可见；超时返回 {@code false}。 */
     public boolean isVisible(int timeoutSec) {
-        try {
-            Locator loc = locatorInternal();
-            if (loc.isVisible()) {
-                return true; // 已出现：毫秒级返回，不再走 waitFor 全量等待
-            }
-            loc.waitFor(new Locator.WaitForOptions().setState(WaitForSelectorState.VISIBLE).setTimeout((long) timeoutSec * 1000));
-            return true;
-        } catch (PlaywrightException e) {
-            return false;
-        }
+        return waitForSelectorStateQuietly(WaitForSelectorState.VISIBLE, timeoutSec);
     }
 
-    /** 判断元素是否不可见，带框架默认超时（页面加载友好）。 */
+    /** 判断元素当前是否不可见（即时查询，不等待）。 */
     public boolean isNotVisible() {
-        return isNotVisible(defaultTimeoutSec());
+        return !isVisible();
     }
 
+    /** 在指定超时内等待元素不可见；超时返回 {@code false}。 */
     public boolean isNotVisible(int timeoutSec) {
-        try {
-            Locator loc = locatorInternal();
-            if (!loc.isVisible()) {
-                return true; // 已不可见：毫秒级返回（性能同 isVisible 的快速探测）
-            }
-            loc.waitFor(new Locator.WaitForOptions().setState(WaitForSelectorState.HIDDEN).setTimeout((long) timeoutSec * 1000));
-            return true;
-        } catch (PlaywrightException e) {
-            return false;
-        }
+        return waitForSelectorStateQuietly(WaitForSelectorState.HIDDEN, timeoutSec);
     }
 
-    /**
-     * 判断元素是否存在于 DOM，带框架默认超时（页面加载友好）。
-     *
-     * <p>在 {@code getElementCheckTimeout()} 时间内等待元素挂载；超时仍未挂载返回 {@code false}。
-     * 页面加载中元素可能尚未解析到 DOM，等待语义可避免误判为不存在。</p>
-     */
+    /** 判断元素当前是否存在于 DOM（即时查询，不等待）。 */
     public boolean exists() {
-        return exists(defaultTimeoutSec());
+        return locatorInternal().count() > 0;
     }
 
-    /**
-     * 在指定超时内等待元素挂载到 DOM。超时仍未挂载则返回 {@code false}。
-     *
-     * <p>性能同 {@link #isVisible(int)}：先做一次无等待 {@code count() > 0} 探测，
-     * 已挂载立即返回；未命中再回落 {@code waitFor(ATTACHED, timeout)}。</p>
-     */
+    /** 在指定超时内等待元素挂载；超时返回 {@code false}。 */
     public boolean exists(int timeoutSec) {
-        try {
-            Locator loc = locatorInternal();
-            if (loc.count() > 0) {
-                return true; // 已挂载：毫秒级返回
-            }
-            loc.waitFor(new Locator.WaitForOptions().setState(WaitForSelectorState.ATTACHED).setTimeout((long) timeoutSec * 1000));
-            return true;
-        } catch (PlaywrightException e) {
-            return false;
-        }
+        return waitForSelectorStateQuietly(WaitForSelectorState.ATTACHED, timeoutSec);
     }
 
-    /**
-     * 判断元素是否可用，带框架默认超时（页面加载友好）。
-     *
-     * <p>在 {@code getElementCheckTimeout()} 时间内等待元素变为可用；超时仍未可用返回 {@code false}。
-     * 页面加载中元素可能尚未 enable，等待语义可避免误判。</p>
-     */
+    /** 判断元素当前是否可用（即时查询，不等待）；不存在返回 {@code false}。 */
     public boolean isEnabled() {
-        return isEnabled(defaultTimeoutSec());
+        return stateNow(loc -> loc.isEnabled(new Locator.IsEnabledOptions()
+                .setTimeout(STATE_PROBE_TIMEOUT_MS)));
     }
 
-    /**
-     * 在指定超时内等待元素变为可用；超时仍未可用则返回 {@code false}。
-     */
+    /** 在指定超时内等待元素变为可用；超时返回 {@code false}。 */
     public boolean isEnabled(int timeoutSec) {
-        try {
-            return locatorInternal().isEnabled(new Locator.IsEnabledOptions()
-                    .setTimeout((double) timeoutSec * 1000));
-        } catch (PlaywrightException e) {
-            return false;
-        }
+        return waitForLocatorState(loc -> loc.count() == 0 ? null : loc.isEnabled(
+                new Locator.IsEnabledOptions().setTimeout(STATE_PROBE_TIMEOUT_MS)), true, timeoutSec);
     }
 
-    /** 判断元素是否禁用，带框架默认超时（页面加载友好）。 */
+    /** 判断元素当前是否禁用（即时查询）；不存在返回 {@code false}，不再把"缺失"误判为禁用。 */
     public boolean isDisabled() {
-        return !isEnabled();
+        return stateNow(loc -> loc.isDisabled(new Locator.IsDisabledOptions()
+                .setTimeout(STATE_PROBE_TIMEOUT_MS)));
     }
 
+    /** 在指定超时内等待元素变为禁用；超时返回 {@code false}。 */
     public boolean isDisabled(int timeoutSec) {
-        return !isEnabled(timeoutSec);
+        return waitForLocatorState(loc -> loc.count() == 0 ? null : loc.isDisabled(
+                new Locator.IsDisabledOptions().setTimeout(STATE_PROBE_TIMEOUT_MS)), true, timeoutSec);
     }
 
     /**
-     * 判断元素当前是否可点击（可见且可用），带框架默认超时（页面加载友好）。
+     * 判断元素当前是否可点击（可见且可用，即时查询，不等待）。
      *
-     * <p>语义（2026-10-31 用户需求）：可点击 = <b>可见（visible）且可用（enabled）</b>——
-     * disabled 按钮是"看得见但点不了"的典型；Playwright 无原生 {@code isClickable}，本方法以
-     * visible + enabled 组合给出务实语义。采用与 {@link #isVisible(int)} 同款的快速探测：
-     * 先无等待查询，已满足立即毫秒级返回；未满足再按超时等待（先 {@code waitFor VISIBLE}，
-     * 再以原生 {@code isEnabled(timeout)} 等待启用），保持"页面加载中稍后出现/启用"的等待语义。
-     *
-     * <p>边界：不含"被遮挡导致无法接收事件"的命中测试（Playwright Java 无公开 actionability
-     * 查询 API）；真正可点击性由 {@link #click()} 内置 actionability 保证，
-     * 需要强可点击断言时用 {@link #waitForClickable()} 或直接 {@code click()}。</p>
+     * <p>不含遮挡命中测试；真正点击的 actionability 由 {@link #click()} 保证。</p>
      */
     public boolean isClickable() {
-        return isClickable(defaultTimeoutSec());
+        Locator loc = locatorInternal();
+        return loc.count() > 0 && loc.isVisible() && loc.isEnabled(
+                new Locator.IsEnabledOptions().setTimeout(STATE_PROBE_TIMEOUT_MS));
     }
 
-    /**
-     * 在指定超时内等待元素变为可点击（可见且可用）。超时仍未满足则返回 {@code false}。
-     */
+    /** 在指定超时内等待元素变为可点击（可见且可用）；超时返回 {@code false}。 */
     public boolean isClickable(int timeoutSec) {
-        try {
-            Locator loc = locatorInternal();
-            if (loc.isVisible() && loc.isEnabled()) {
-                return true; // 已可点击：毫秒级返回
-            }
-            loc.waitFor(new Locator.WaitForOptions().setState(WaitForSelectorState.VISIBLE)
-                    .setTimeout((long) timeoutSec * 1000));
-            return loc.isEnabled(new Locator.IsEnabledOptions().setTimeout((double) timeoutSec * 1000));
-        } catch (PlaywrightException e) {
-            return false;
-        }
+        return waitForLocatorState(PageElement::clickableProbe, true, timeoutSec);
     }
 
-    /**
-     * 判断元素是否可编辑，带框架默认超时（页面加载友好）。
-     *
-     * <p>在 {@code getElementCheckTimeout()} 时间内等待元素变为可编辑；超时仍未可编辑返回 {@code false}。</p>
-     */
+    private static boolean clickableProbe(Locator loc) {
+        return loc.count() > 0 && loc.isVisible() && loc.isEnabled(
+                new Locator.IsEnabledOptions().setTimeout(STATE_PROBE_TIMEOUT_MS));
+    }
+
+    /** 判断元素当前是否可编辑（即时查询，不等待）；不存在返回 {@code false}。 */
     public boolean isEditable() {
-        return isEditable(defaultTimeoutSec());
+        return stateNow(loc -> loc.isEditable(new Locator.IsEditableOptions()
+                .setTimeout(STATE_PROBE_TIMEOUT_MS)));
     }
 
-    /**
-     * 在指定超时内等待元素变为可编辑；超时仍未可编辑则返回 {@code false}。
-     */
+    /** 在指定超时内等待元素变为可编辑；超时返回 {@code false}。 */
     public boolean isEditable(int timeoutSec) {
-        try {
-            return locatorInternal().isEditable(new Locator.IsEditableOptions()
-                    .setTimeout((double) timeoutSec * 1000));
-        } catch (PlaywrightException e) {
-            return false;
-        }
+        return waitForLocatorState(loc -> loc.count() == 0 ? null : loc.isEditable(
+                new Locator.IsEditableOptions().setTimeout(STATE_PROBE_TIMEOUT_MS)), true, timeoutSec);
     }
 
-    /**
-     * 判断勾选框/单选是否被选中，带框架默认超时（页面加载友好）。
-     *
-     * <p>在 {@code getElementCheckTimeout()} 时间内等待元素被选中；超时仍未选中返回 {@code false}。</p>
-     */
+    /** 判断元素当前是否被选中（即时查询，不等待）；不存在返回 {@code false}。 */
     public boolean isChecked() {
-        return isChecked(defaultTimeoutSec());
+        return stateNow(loc -> loc.isChecked(new Locator.IsCheckedOptions()
+                .setTimeout(STATE_PROBE_TIMEOUT_MS)));
     }
 
-    /**
-     * 在指定超时内等待元素被选中；超时仍未选中则返回 {@code false}。
-     */
+    /** 在指定超时内等待元素被选中；超时返回 {@code false}。 */
     public boolean isChecked(int timeoutSec) {
-        try {
-            return locatorInternal().isChecked(new Locator.IsCheckedOptions()
-                    .setTimeout((double) timeoutSec * 1000));
-        } catch (PlaywrightException e) {
-            return false;
-        }
+        return waitForLocatorState(loc -> loc.count() == 0 ? null : loc.isChecked(
+                new Locator.IsCheckedOptions().setTimeout(STATE_PROBE_TIMEOUT_MS)), true, timeoutSec);
     }
 
     // ==================== Text & Attribute ====================
@@ -1045,13 +1030,13 @@ public class PageElement {
     }
 
     public PageElement waitForClickable(int timeoutSec) {
-        // Playwright click() 内置完整 actionability 检查（visible+stable+enabled+receives events）
-        // waitForClickable 仅需确认元素已可见即可，实际可交互性由 click() 保证
-        return waitForState(WaitForSelectorState.VISIBLE, timeoutSec, false,
-                (e, t) -> new ElementOperationException("waitForClickable", selector,
-                        "Element is not clickable within " + t + " seconds: " + selector, e),
-                (e, t) -> new ElementOperationException("waitForClickable", selector,
-                        "Failed to check element state: " + selector, e));
+        MonitorAssertionCheckpoint.checkNow();
+        if (!waitForLocatorState(PageElement::clickableProbe, true, timeoutSec)) {
+            throw new ElementOperationException("waitForClickable", selector,
+                    "Element is not clickable (visible && enabled) within " + timeoutSec
+                            + " seconds: " + selector, null);
+        }
+        return this;
     }
 
     public PageElement waitForEditable() {
@@ -1059,10 +1044,13 @@ public class PageElement {
     }
 
     public PageElement waitForEditable(int timeoutSec) {
-        return waitForPredicate(
-                l -> l.isEditable(new Locator.IsEditableOptions().setTimeout((double) timeoutSec * 1000)),
-                true, timeoutSec, "waitForEditable",
-                "Element is not editable: " + selector);
+        MonitorAssertionCheckpoint.checkNow();
+        if (!waitForLocatorState(loc -> loc.count() == 0 ? null : loc.isEditable(
+                new Locator.IsEditableOptions().setTimeout(STATE_PROBE_TIMEOUT_MS)), true, timeoutSec)) {
+            throw new ElementOperationException("waitForEditable", selector,
+                    "Element is not editable within " + timeoutSec + " seconds: " + selector, null);
+        }
+        return this;
     }
 
     public PageElement waitForEnabled() {
@@ -1070,10 +1058,13 @@ public class PageElement {
     }
 
     public PageElement waitForEnabled(int timeoutSec) {
-        return waitForPredicate(
-                l -> l.isEnabled(new Locator.IsEnabledOptions().setTimeout((double) timeoutSec * 1000)),
-                true, timeoutSec, "waitForEnabled",
-                "Element is not enabled: " + selector);
+        MonitorAssertionCheckpoint.checkNow();
+        if (!waitForLocatorState(loc -> loc.count() == 0 ? null : loc.isEnabled(
+                new Locator.IsEnabledOptions().setTimeout(STATE_PROBE_TIMEOUT_MS)), true, timeoutSec)) {
+            throw new ElementOperationException("waitForEnabled", selector,
+                    "Element is not enabled within " + timeoutSec + " seconds: " + selector, null);
+        }
+        return this;
     }
 
     public PageElement waitForDisabled() {
@@ -1081,10 +1072,13 @@ public class PageElement {
     }
 
     public PageElement waitForDisabled(int timeoutSec) {
-        return waitForPredicate(
-                l -> l.isEnabled(new Locator.IsEnabledOptions().setTimeout((double) timeoutSec * 1000)),
-                false, timeoutSec, "waitForDisabled",
-                "Element is not disabled (still enabled): " + selector);
+        MonitorAssertionCheckpoint.checkNow();
+        if (!waitForLocatorState(loc -> loc.count() == 0 ? null : loc.isDisabled(
+                new Locator.IsDisabledOptions().setTimeout(STATE_PROBE_TIMEOUT_MS)), true, timeoutSec)) {
+            throw new ElementOperationException("waitForDisabled", selector,
+                    "Element is not disabled within " + timeoutSec + " seconds: " + selector, null);
+        }
+        return this;
     }
 
     public PageElement waitForChecked() {
@@ -1092,10 +1086,13 @@ public class PageElement {
     }
 
     public PageElement waitForChecked(int timeoutSec) {
-        return waitForPredicate(
-                l -> l.isChecked(new Locator.IsCheckedOptions().setTimeout((double) timeoutSec * 1000)),
-                true, timeoutSec, "waitForChecked",
-                "Element is not checked: " + selector);
+        MonitorAssertionCheckpoint.checkNow();
+        if (!waitForLocatorState(loc -> loc.count() == 0 ? null : loc.isChecked(
+                new Locator.IsCheckedOptions().setTimeout(STATE_PROBE_TIMEOUT_MS)), true, timeoutSec)) {
+            throw new ElementOperationException("waitForChecked", selector,
+                    "Element is not checked within " + timeoutSec + " seconds: " + selector, null);
+        }
+        return this;
     }
 
     public PageElement waitForNotChecked() {
@@ -1103,10 +1100,13 @@ public class PageElement {
     }
 
     public PageElement waitForNotChecked(int timeoutSec) {
-        return waitForPredicate(
-                l -> l.isChecked(new Locator.IsCheckedOptions().setTimeout((double) timeoutSec * 1000)),
-                false, timeoutSec, "waitForNotChecked",
-                "Element is checked (expected not checked): " + selector);
+        MonitorAssertionCheckpoint.checkNow();
+        if (!waitForLocatorState(loc -> loc.count() == 0 ? null : loc.isChecked(
+                new Locator.IsCheckedOptions().setTimeout(STATE_PROBE_TIMEOUT_MS)), false, timeoutSec)) {
+            throw new ElementOperationException("waitForNotChecked", selector,
+                    "Element is still checked after " + timeoutSec + " seconds: " + selector, null);
+        }
+        return this;
     }
 
     // ==================== 导航韧性等待（抗重定向重试） ====================
@@ -1175,6 +1175,9 @@ public class PageElement {
     private PageElement waitForStateOn(Locator target, String targetDesc, WaitForSelectorState expect,
             int timeoutSec, BiFunction<TimeoutError, Integer, RuntimeException> onTimeout,
             BiFunction<PlaywrightException, Integer, RuntimeException> onOther) {
+        if (timeoutSec <= 0) {
+            throw new IllegalArgumentException("timeoutSec must be > 0");
+        }
         // 全部 waitFor* 的公共入口：等待前先结算本 case 的 MONITOR 断言，避免被长等待拖住。
         MonitorAssertionCheckpoint.checkNow();
         if (!NAV_RETRY_ENABLED) {
@@ -1230,31 +1233,6 @@ public class PageElement {
             throw onTimeout.apply(e, timeoutSec);
         } catch (PlaywrightException e) {
             throw onOther.apply(e, timeoutSec);
-        }
-    }
-
-    /**
-     * 基于布尔谓词（isEnabled/isEditable/isChecked）的等待模板。
-     * 先调谓词判断是否达成，未达成则显式抛出（而非依赖 TimeoutError）。
-     *
-     * @param check      带超时的判定函数（超时通过闭包传入，类型安全）
-     * @param expectTrue 期望谓词返回 true 还是 false
-     * @param timeoutSec 超时秒数
-     * @param op         操作名（用于异常与日志）
-     * @param failMsg    未达成时抛出的异常信息
-     */
-    private PageElement waitForPredicate(Function<Locator, Boolean> check,
-            boolean expectTrue, int timeoutSec, String op, String failMsg) {
-        MonitorAssertionCheckpoint.checkNow();
-        try {
-            boolean actual = Boolean.TRUE.equals(check.apply(locatorInternal()));
-            if (actual != expectTrue) {
-                throw new ElementOperationException(op, selector, failMsg, null);
-            }
-            return this;
-        } catch (PlaywrightException e) {
-            throw new ElementOperationException(op, selector,
-                    "Failed to check element state: " + selector, e);
         }
     }
 

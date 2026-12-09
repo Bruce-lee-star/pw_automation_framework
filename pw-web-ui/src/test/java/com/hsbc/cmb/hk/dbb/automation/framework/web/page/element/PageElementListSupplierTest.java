@@ -12,9 +12,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -32,9 +30,14 @@ public class PageElementListSupplierTest {
 
     private static Locator mockListLocator(int count) {
         Locator locator = mock(Locator.class);
+        Locator visible = mock(Locator.class);
         Locator first = mock(Locator.class);
-        when(locator.first()).thenReturn(first);
+        Locator last = mock(Locator.class);
+        when(locator.visible()).thenReturn(visible);
         when(locator.count()).thenReturn(count);
+        when(visible.count()).thenReturn(count);
+        when(visible.first()).thenReturn(first);
+        when(visible.last()).thenReturn(last);
         return locator;
     }
 
@@ -89,7 +92,7 @@ public class PageElementListSupplierTest {
 
         assertEquals(1, list.size());
         verify(bp).locatorInternal("#items");
-        verify(locator.first()).waitFor(any(Locator.WaitForOptions.class));
+        verify(locator.visible()).count();
     }
 
     /**
@@ -100,9 +103,12 @@ public class PageElementListSupplierTest {
     @Test
     public void supplierList_indexedElement_usesSupplierNotSelectorFallback() {
         Locator locator = mockListLocator(2);
+        Locator visible = mock(Locator.class);
         Locator nth0 = mock(Locator.class);
-        when(locator.nth(0)).thenReturn(nth0);
-        doNothing().when(nth0).waitFor(any(Locator.WaitForOptions.class));
+        when(locator.visible()).thenReturn(visible);
+        when(visible.count()).thenReturn(2);
+        when(visible.nth(0)).thenReturn(nth0);
+        when(nth0.isVisible()).thenReturn(true);
 
         BasePage bp = mock(BasePage.class);
         PageElementList list = new PageElementList(() -> locator, "role=BUTTON[name:Submit]", bp);
@@ -112,24 +118,40 @@ public class PageElementListSupplierTest {
         verify(bp, never()).locatorInternal(anyString());
     }
 
-    // ==================== 遍历只做一次 size()/可见性等待 ====================
-    /** 每次遍历只触发一次首元素可见性等待 + 一次 count()，不得随元素数量线性增长。 */
-    private static void assertSingleSizeProbe(Consumer<PageElementList> traversal) {
+    // ==================== 遍历只做一次可见数量探针 ====================
+    /** 每次遍历只触发一次即时 visible().count()，不得随元素数量线性增长。 */
+    private static void assertSingleCountProbe(Consumer<PageElementList> traversal) {
         Locator locator = mock(Locator.class);
-        Locator first = mock(Locator.class);
-        when(locator.first()).thenReturn(first);
-        when(locator.count()).thenReturn(3);
+        Locator visible = mock(Locator.class);
+        when(locator.visible()).thenReturn(visible);
+        when(visible.count()).thenReturn(3);
         PageElementList list = new PageElementList(() -> locator, "role=LISTITEM", mock(BasePage.class));
 
         traversal.accept(list);
 
-        verify(first, times(1)).waitFor(any(Locator.WaitForOptions.class));
-        verify(locator, times(1)).count();
+        verify(visible, times(1)).count();
+        verify(locator, never()).count();
+    }
+
+    /** first/last 只返回可见元素：只做一次 visible().count() 探针。 */
+    private static void assertSingleVisibleProbe(Consumer<PageElementList> traversal) {
+        Locator locator = mock(Locator.class);
+        Locator visible = mock(Locator.class);
+        when(locator.visible()).thenReturn(visible);
+        when(visible.count()).thenReturn(3);
+        when(visible.first()).thenReturn(mock(Locator.class));
+        when(visible.last()).thenReturn(mock(Locator.class));
+        PageElementList list = new PageElementList(() -> locator, "role=LISTITEM", mock(BasePage.class));
+
+        traversal.accept(list);
+
+        verify(visible, times(1)).count();
+        verify(locator, never()).count();
     }
 
     @Test
     public void iterator_traversal_reusesSingleSizeProbe() {
-        assertSingleSizeProbe(list -> {
+        assertSingleCountProbe(list -> {
             AtomicInteger seen = new AtomicInteger();
             for (PageElement element : list) {
                 assertNotNull(element);
@@ -140,24 +162,12 @@ public class PageElementListSupplierTest {
     }
 
     @Test
-    public void forEachSafe_traversal_reusesSingleSizeProbe() {
-        assertSingleSizeProbe(list -> {
-            AtomicInteger seen = new AtomicInteger();
-            list.forEachSafe(element -> {
-                assertNotNull(element);
-                seen.incrementAndGet();
-            });
-            assertEquals(3, seen.get());
-        });
+    public void first_reusesSingleVisibleProbe() {
+        assertSingleVisibleProbe(list -> assertNotNull(list.first()));
     }
 
     @Test
-    public void first_reusesSingleSizeProbe() {
-        assertSingleSizeProbe(list -> assertNotNull(list.first()));
-    }
-
-    @Test
-    public void last_reusesSingleSizeProbe() {
-        assertSingleSizeProbe(list -> assertNotNull(list.last()));
+    public void last_reusesSingleVisibleProbe() {
+        assertSingleVisibleProbe(list -> assertNotNull(list.last()));
     }
 }
