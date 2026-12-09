@@ -11,7 +11,6 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.utils.TextNormalizer;
 import java.util.ArrayList;
 import java.util.List;
 import com.microsoft.playwright.Locator;
-import com.microsoft.playwright.Page;
 import com.microsoft.playwright.PlaywrightException;
 import com.microsoft.playwright.assertions.LocatorAssertions;
 import com.microsoft.playwright.assertions.PlaywrightAssertions;
@@ -690,9 +689,6 @@ public class PageElement {
     }
 
     // ==================== State Check ====================
-    /** 单次状态探测上限：只防"探测途中元素被摘除"，绝不把查询变成隐式等待。 */
-    private static final double STATE_PROBE_TIMEOUT_MS = 250.0;
-
     /**
      * 即时状态探测：元素不存在直接 {@code false}；存在则只执行一次状态查询。
      * 仅吸收探测窗口内的 {@link TimeoutError}，页面关闭、非法 selector、非 checkbox 等错误必须抛出。
@@ -709,32 +705,106 @@ public class PageElement {
         }
     }
 
+    @FunctionalInterface
+    private interface StateAssertion {
+        void check(LocatorAssertions assertions, long timeoutMs);
+    }
+
+    /** Playwright 断言入口；单测可覆写以钉住 timeout 确实下传给断言引擎。 */
+    LocatorAssertions stateAssertions(Locator target) {
+        return PlaywrightAssertions.assertThat(target);
+    }
+
+    private static String describeActual(Supplier<Object> actual) {
+        try {
+            return String.valueOf(actual.get());
+        } catch (RuntimeException e) {
+            return "unavailable(" + e.getClass().getSimpleName() + ": " + e.getMessage() + ")";
+        }
+    }
+
     /**
-     * 原生条件等待：{@code probe} 返回 {@code null} 表示元素尚未出现（不算命中）；
-     * 返回期望值立即成功；到达超时返回 {@code false}。
-     *
-     * <p>轮询由 Playwright {@link Page#waitForCondition(java.util.function.BooleanSupplier,
-     * Page.WaitForConditionOptions)} 驱动，事件在等待期间继续派发；不在业务线程里手写
-     * {@code sleep + 轮询}。只吞探测窗口内的 {@link TimeoutError}，页面关闭等错误直接抛出。</p>
+     * Playwright 断言在“元素类型不对 / 页面关闭 / 上下文销毁”等真实错误上也会抛 AssertionError，
+     * 但消息中以 {@code Error: } 标记，而不是普通超时。此类错误不能降级为 false 或包装成超时异常。
      */
-    private boolean waitForLocatorState(Function<Locator, Boolean> probe,
-                                        boolean expected, int timeoutSec) {
+    private static boolean assertionIndicatesRuntimeError(AssertionError error) {
+        String message = error.getMessage();
+        return message != null && message.contains("Error: ");
+    }
+
+    private static PlaywrightException assertionRuntimeError(AssertionError error) {
+        String message = error.getMessage() == null
+                ? "Playwright assertion failed" : error.getMessage();
+        return new PlaywrightException(message, error);
+    }
+
+    /** 有界状态查询：断言超时返回 false；页面关闭、非法元素等真实错误原样抛出。 */
+    private boolean stateWithin(String expected, StateAssertion assertion,
+                                Supplier<Object> actual, int timeoutSec) {
         requirePositiveTimeout(timeoutSec);
         MonitorAssertionCheckpoint.checkNow();
         long timeoutMs = TimeUnit.SECONDS.toMillis(timeoutSec);
         try {
-            page.getPage().waitForCondition(() -> {
-                MonitorAssertionCheckpoint.checkNow();
-                try {
-                    Boolean actual = probe.apply(locatorInternal());
-                    return actual != null && actual == expected;
-                } catch (TimeoutError e) {
-                    return false; // 探测窗口内被摘除：交给 Playwright 继续轮询
-                }
-            }, new Page.WaitForConditionOptions().setTimeout(timeoutMs));
+            assertion.check(stateAssertions(locatorInternal()), timeoutMs);
             return true;
-        } catch (TimeoutError e) {
+        } catch (AssertionError e) {
+            if (assertionIndicatesRuntimeError(e)) {
+                throw assertionRuntimeError(e);
+            }
+            logger.debug("[stateWithin] {} not reached within {}ms for {}: actual={}",
+                    expected, timeoutMs, selector, describeActual(actual));
             return false;
+        }
+    }
+
+    /** 有界状态要求：断言超时包装成带期望值、实际状态与耗时的 ElementOperationException。 */
+    private void requireState(String operation, String expected, StateAssertion assertion,
+                              Supplier<Object> actual, int timeoutSec) {
+        requirePositiveTimeout(timeoutSec);
+        MonitorAssertionCheckpoint.checkNow();
+        long started = FrameworkClock.nanoTime();
+        long timeoutMs = TimeUnit.SECONDS.toMillis(timeoutSec);
+        try {
+            assertion.check(stateAssertions(locatorInternal()), timeoutMs);
+        } catch (AssertionError e) {
+            if (assertionIndicatesRuntimeError(e)) {
+                throw assertionRuntimeError(e);
+            }
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(FrameworkClock.nanoTime() - started);
+            throw new ElementOperationException(operation, selector,
+                    operation + " failed within " + timeoutSec + "s (elapsed=" + elapsedMs
+                            + "ms, expected=" + expected + ", actual=" + describeActual(actual)
+                            + "): " + selector, e);
+        }
+    }
+
+    /** clickable 是 visible && enabled 的组合语义，用两段原生断言共享一个总预算。 */
+    private boolean awaitClickable(int timeoutSec, String operation, boolean throwOnTimeout) {
+        requirePositiveTimeout(timeoutSec);
+        MonitorAssertionCheckpoint.checkNow();
+        long started = FrameworkClock.nanoTime();
+        long timeoutMs = TimeUnit.SECONDS.toMillis(timeoutSec);
+        try {
+            LocatorAssertions assertions = stateAssertions(locatorInternal());
+            assertions.isVisible(new LocatorAssertions.IsVisibleOptions().setTimeout(timeoutMs));
+            long remainingMs = Math.max(1L, timeoutMs
+                    - TimeUnit.NANOSECONDS.toMillis(FrameworkClock.nanoTime() - started));
+            assertions.isEnabled(new LocatorAssertions.IsEnabledOptions()
+                    .setEnabled(true).setTimeout(remainingMs));
+            return true;
+        } catch (AssertionError e) {
+            if (assertionIndicatesRuntimeError(e)) {
+                throw assertionRuntimeError(e);
+            }
+            if (!throwOnTimeout) {
+                return false;
+            }
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(FrameworkClock.nanoTime() - started);
+            throw new ElementOperationException(operation, selector,
+                    operation + " failed within " + timeoutSec + "s (elapsed=" + elapsedMs
+                            + "ms, expected=visible && enabled, actual="
+                            + describeActual(() -> stateNow(PageElement::clickableProbe))
+                            + "): " + selector, e);
         }
     }
 
@@ -794,26 +864,28 @@ public class PageElement {
 
     /** 判断元素当前是否可用（即时查询，不等待）；不存在返回 {@code false}。 */
     public boolean isEnabled() {
-        return stateNow(loc -> loc.isEnabled(new Locator.IsEnabledOptions()
-                .setTimeout(STATE_PROBE_TIMEOUT_MS)));
+        return stateNow(Locator::isEnabled);
     }
 
     /** 在指定超时内等待元素变为可用；超时返回 {@code false}。 */
     public boolean isEnabled(int timeoutSec) {
-        return waitForLocatorState(loc -> loc.count() == 0 ? null : loc.isEnabled(
-                new Locator.IsEnabledOptions().setTimeout(STATE_PROBE_TIMEOUT_MS)), true, timeoutSec);
+        return stateWithin("enabled=true",
+                (assertions, timeoutMs) -> assertions.isEnabled(new LocatorAssertions.IsEnabledOptions()
+                        .setEnabled(true).setTimeout(timeoutMs)),
+                () -> stateNow(Locator::isEnabled), timeoutSec);
     }
 
     /** 判断元素当前是否禁用（即时查询）；不存在返回 {@code false}，不再把"缺失"误判为禁用。 */
     public boolean isDisabled() {
-        return stateNow(loc -> loc.isDisabled(new Locator.IsDisabledOptions()
-                .setTimeout(STATE_PROBE_TIMEOUT_MS)));
+        return stateNow(Locator::isDisabled);
     }
 
     /** 在指定超时内等待元素变为禁用；超时返回 {@code false}。 */
     public boolean isDisabled(int timeoutSec) {
-        return waitForLocatorState(loc -> loc.count() == 0 ? null : loc.isDisabled(
-                new Locator.IsDisabledOptions().setTimeout(STATE_PROBE_TIMEOUT_MS)), true, timeoutSec);
+        return stateWithin("disabled=true",
+                (assertions, timeoutMs) -> assertions.isDisabled(
+                        new LocatorAssertions.IsDisabledOptions().setTimeout(timeoutMs)),
+                () -> stateNow(Locator::isDisabled), timeoutSec);
     }
 
     /**
@@ -822,43 +894,42 @@ public class PageElement {
      * <p>不含遮挡命中测试；真正点击的 actionability 由 {@link #click()} 保证。</p>
      */
     public boolean isClickable() {
-        Locator loc = locatorInternal();
-        return loc.count() > 0 && loc.isVisible() && loc.isEnabled(
-                new Locator.IsEnabledOptions().setTimeout(STATE_PROBE_TIMEOUT_MS));
+        return stateNow(PageElement::clickableProbe);
     }
 
     /** 在指定超时内等待元素变为可点击（可见且可用）；超时返回 {@code false}。 */
     public boolean isClickable(int timeoutSec) {
-        return waitForLocatorState(PageElement::clickableProbe, true, timeoutSec);
+        return awaitClickable(timeoutSec, "isClickable", false);
     }
 
     private static boolean clickableProbe(Locator loc) {
-        return loc.count() > 0 && loc.isVisible() && loc.isEnabled(
-                new Locator.IsEnabledOptions().setTimeout(STATE_PROBE_TIMEOUT_MS));
+        return loc.count() > 0 && loc.isVisible() && loc.isEnabled();
     }
 
     /** 判断元素当前是否可编辑（即时查询，不等待）；不存在返回 {@code false}。 */
     public boolean isEditable() {
-        return stateNow(loc -> loc.isEditable(new Locator.IsEditableOptions()
-                .setTimeout(STATE_PROBE_TIMEOUT_MS)));
+        return stateNow(Locator::isEditable);
     }
 
     /** 在指定超时内等待元素变为可编辑；超时返回 {@code false}。 */
     public boolean isEditable(int timeoutSec) {
-        return waitForLocatorState(loc -> loc.count() == 0 ? null : loc.isEditable(
-                new Locator.IsEditableOptions().setTimeout(STATE_PROBE_TIMEOUT_MS)), true, timeoutSec);
+        return stateWithin("editable=true",
+                (assertions, timeoutMs) -> assertions.isEditable(new LocatorAssertions.IsEditableOptions()
+                        .setEditable(true).setTimeout(timeoutMs)),
+                () -> stateNow(Locator::isEditable), timeoutSec);
     }
 
     /** 判断元素当前是否被选中（即时查询，不等待）；不存在返回 {@code false}。 */
     public boolean isChecked() {
-        return stateNow(loc -> loc.isChecked(new Locator.IsCheckedOptions()
-                .setTimeout(STATE_PROBE_TIMEOUT_MS)));
+        return stateNow(Locator::isChecked);
     }
 
     /** 在指定超时内等待元素被选中；超时返回 {@code false}。 */
     public boolean isChecked(int timeoutSec) {
-        return waitForLocatorState(loc -> loc.count() == 0 ? null : loc.isChecked(
-                new Locator.IsCheckedOptions().setTimeout(STATE_PROBE_TIMEOUT_MS)), true, timeoutSec);
+        return stateWithin("checked=true",
+                (assertions, timeoutMs) -> assertions.isChecked(new LocatorAssertions.IsCheckedOptions()
+                        .setChecked(true).setTimeout(timeoutMs)),
+                () -> stateNow(Locator::isChecked), timeoutSec);
     }
 
     // ==================== Text & Attribute ====================
@@ -1030,12 +1101,7 @@ public class PageElement {
     }
 
     public PageElement waitForClickable(int timeoutSec) {
-        MonitorAssertionCheckpoint.checkNow();
-        if (!waitForLocatorState(PageElement::clickableProbe, true, timeoutSec)) {
-            throw new ElementOperationException("waitForClickable", selector,
-                    "Element is not clickable (visible && enabled) within " + timeoutSec
-                            + " seconds: " + selector, null);
-        }
+        awaitClickable(timeoutSec, "waitForClickable", true);
         return this;
     }
 
@@ -1044,12 +1110,10 @@ public class PageElement {
     }
 
     public PageElement waitForEditable(int timeoutSec) {
-        MonitorAssertionCheckpoint.checkNow();
-        if (!waitForLocatorState(loc -> loc.count() == 0 ? null : loc.isEditable(
-                new Locator.IsEditableOptions().setTimeout(STATE_PROBE_TIMEOUT_MS)), true, timeoutSec)) {
-            throw new ElementOperationException("waitForEditable", selector,
-                    "Element is not editable within " + timeoutSec + " seconds: " + selector, null);
-        }
+        requireState("waitForEditable", "editable=true",
+                (assertions, timeoutMs) -> assertions.isEditable(new LocatorAssertions.IsEditableOptions()
+                        .setEditable(true).setTimeout(timeoutMs)),
+                () -> stateNow(Locator::isEditable), timeoutSec);
         return this;
     }
 
@@ -1058,12 +1122,10 @@ public class PageElement {
     }
 
     public PageElement waitForEnabled(int timeoutSec) {
-        MonitorAssertionCheckpoint.checkNow();
-        if (!waitForLocatorState(loc -> loc.count() == 0 ? null : loc.isEnabled(
-                new Locator.IsEnabledOptions().setTimeout(STATE_PROBE_TIMEOUT_MS)), true, timeoutSec)) {
-            throw new ElementOperationException("waitForEnabled", selector,
-                    "Element is not enabled within " + timeoutSec + " seconds: " + selector, null);
-        }
+        requireState("waitForEnabled", "enabled=true",
+                (assertions, timeoutMs) -> assertions.isEnabled(new LocatorAssertions.IsEnabledOptions()
+                        .setEnabled(true).setTimeout(timeoutMs)),
+                () -> stateNow(Locator::isEnabled), timeoutSec);
         return this;
     }
 
@@ -1072,12 +1134,10 @@ public class PageElement {
     }
 
     public PageElement waitForDisabled(int timeoutSec) {
-        MonitorAssertionCheckpoint.checkNow();
-        if (!waitForLocatorState(loc -> loc.count() == 0 ? null : loc.isDisabled(
-                new Locator.IsDisabledOptions().setTimeout(STATE_PROBE_TIMEOUT_MS)), true, timeoutSec)) {
-            throw new ElementOperationException("waitForDisabled", selector,
-                    "Element is not disabled within " + timeoutSec + " seconds: " + selector, null);
-        }
+        requireState("waitForDisabled", "disabled=true",
+                (assertions, timeoutMs) -> assertions.isDisabled(
+                        new LocatorAssertions.IsDisabledOptions().setTimeout(timeoutMs)),
+                () -> stateNow(Locator::isDisabled), timeoutSec);
         return this;
     }
 
@@ -1086,12 +1146,10 @@ public class PageElement {
     }
 
     public PageElement waitForChecked(int timeoutSec) {
-        MonitorAssertionCheckpoint.checkNow();
-        if (!waitForLocatorState(loc -> loc.count() == 0 ? null : loc.isChecked(
-                new Locator.IsCheckedOptions().setTimeout(STATE_PROBE_TIMEOUT_MS)), true, timeoutSec)) {
-            throw new ElementOperationException("waitForChecked", selector,
-                    "Element is not checked within " + timeoutSec + " seconds: " + selector, null);
-        }
+        requireState("waitForChecked", "checked=true",
+                (assertions, timeoutMs) -> assertions.isChecked(new LocatorAssertions.IsCheckedOptions()
+                        .setChecked(true).setTimeout(timeoutMs)),
+                () -> stateNow(Locator::isChecked), timeoutSec);
         return this;
     }
 
@@ -1100,12 +1158,10 @@ public class PageElement {
     }
 
     public PageElement waitForNotChecked(int timeoutSec) {
-        MonitorAssertionCheckpoint.checkNow();
-        if (!waitForLocatorState(loc -> loc.count() == 0 ? null : loc.isChecked(
-                new Locator.IsCheckedOptions().setTimeout(STATE_PROBE_TIMEOUT_MS)), false, timeoutSec)) {
-            throw new ElementOperationException("waitForNotChecked", selector,
-                    "Element is still checked after " + timeoutSec + " seconds: " + selector, null);
-        }
+        requireState("waitForNotChecked", "checked=false",
+                (assertions, timeoutMs) -> assertions.isChecked(new LocatorAssertions.IsCheckedOptions()
+                        .setChecked(false).setTimeout(timeoutMs)),
+                () -> stateNow(Locator::isChecked), timeoutSec);
         return this;
     }
 

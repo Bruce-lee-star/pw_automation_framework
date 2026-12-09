@@ -28,7 +28,6 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -37,7 +36,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.mockito.ArgumentCaptor;
-import java.util.function.BooleanSupplier;
 
 /**
  * WEB-P1-5 种子测试：元素门面 {@code PageElement}（无浏览器，Mockito 隔离 BasePage/Page/Locator）。
@@ -60,19 +58,6 @@ public class PageElementTest {
         BasePage bp = mock(BasePage.class);
         when(bp.getPage()).thenReturn(page);
         return bp;
-    }
-
-    /** 让 Playwright 的 waitForCondition 在 mock Page 上按条件求值，直到成功或尝试耗尽。 */
-    private static void stubWaitForCondition(Page page, int maxAttempts) {
-        doAnswer(invocation -> {
-            BooleanSupplier condition = invocation.getArgument(0);
-            for (int i = 0; i < maxAttempts; i++) {
-                if (condition.getAsBoolean()) {
-                    return null;
-                }
-            }
-            throw new TimeoutError("timeout");
-        }).when(page).waitForCondition(any(BooleanSupplier.class), any(Page.WaitForConditionOptions.class));
     }
 
     // ---------- 入参守卫 ----------
@@ -427,7 +412,7 @@ public class PageElementTest {
         assertThrows(NullPointerException.class, () -> { PageElement r = el.altText(null); });
     }
 
-    // ---------- isClickable（2026-10-31 新增：可见且可用 = 可点击，快速探测 + 等待兜底） ----------
+    // ---------- 状态查询与等待：即时快照 + Playwright 断言 ----------
 
     @Test
     public void isClickable_returnsTrue_whenVisibleAndEnabled() {
@@ -435,7 +420,7 @@ public class PageElementTest {
         Locator loc = mock(Locator.class);
         when(loc.count()).thenReturn(1);
         when(loc.isVisible()).thenReturn(true);
-        when(loc.isEnabled(any(Locator.IsEnabledOptions.class))).thenReturn(true);
+        when(loc.isEnabled()).thenReturn(true);
         PageElement el = new PageElement(() -> loc, "role=button name=提交", bp);
 
         assertTrue("可见且可用应判可点击", el.isClickable());
@@ -460,25 +445,63 @@ public class PageElementTest {
         Locator loc = mock(Locator.class);
         when(loc.count()).thenReturn(1);
         when(loc.isVisible()).thenReturn(true);
-        when(loc.isEnabled(any(Locator.IsEnabledOptions.class))).thenReturn(false);
+        when(loc.isEnabled()).thenReturn(false);
         PageElement el = new PageElement(() -> loc, "#disabled-btn", bp);
 
         assertFalse("可见但禁用应判不可点击", el.isClickable());
     }
 
     @Test
-    public void isClickable_withTimeout_waitsUntilEnabled() {
-        Page page = mock(Page.class);
-        stubWaitForCondition(page, 5);
-        BasePage bp = bpWith(page);
+    public void isClickable_withTimeout_usesPlaywrightAssertionsWithSharedBudget() {
+        BasePage bp = bpWith(mock(Page.class));
         Locator loc = mock(Locator.class);
         when(loc.count()).thenReturn(1);
-        when(loc.isVisible()).thenReturn(false, true);
-        when(loc.isEnabled(any(Locator.IsEnabledOptions.class))).thenReturn(true);
-        PageElement el = new PageElement(() -> loc, "#late-btn", bp);
+        LocatorAssertions assertions = mock(LocatorAssertions.class);
+        PageElement el = new PageElement(() -> loc, "#late-btn", bp) {
+            @Override
+            LocatorAssertions stateAssertions(Locator target) {
+                assertSame(loc, target);
+                return assertions;
+            }
+        };
 
         assertTrue("等待后可用应判可点击", el.isClickable(2));
+
+        ArgumentCaptor<LocatorAssertions.IsVisibleOptions> visibleOpts =
+                ArgumentCaptor.forClass(LocatorAssertions.IsVisibleOptions.class);
+        verify(assertions).isVisible(visibleOpts.capture());
+        assertEquals(Double.valueOf(2000.0), visibleOpts.getValue().timeout);
+
+        ArgumentCaptor<LocatorAssertions.IsEnabledOptions> enabledOpts =
+                ArgumentCaptor.forClass(LocatorAssertions.IsEnabledOptions.class);
+        verify(assertions).isEnabled(enabledOpts.capture());
+        assertTrue(Boolean.TRUE.equals(enabledOpts.getValue().enabled));
+        assertTrue(enabledOpts.getValue().timeout > 0 && enabledOpts.getValue().timeout <= 2000.0);
         verify(loc, never()).waitFor(any(Locator.WaitForOptions.class));
+    }
+
+    @Test
+    public void waitForChecked_timeoutCarriesExpectedActualElapsedAndCause() {
+        BasePage bp = bpWith(mock(Page.class));
+        Locator loc = mock(Locator.class);
+        when(loc.count()).thenReturn(1);
+        when(loc.isChecked()).thenReturn(false);
+        LocatorAssertions assertions = mock(LocatorAssertions.class);
+        AssertionError failure = new AssertionError("expected checked");
+        doThrow(failure).when(assertions).isChecked(any(LocatorAssertions.IsCheckedOptions.class));
+        PageElement el = new PageElement(() -> loc, "#cb", bp) {
+            @Override
+            LocatorAssertions stateAssertions(Locator target) {
+                return assertions;
+            }
+        };
+
+        ElementOperationException ex = assertThrows(ElementOperationException.class,
+                () -> el.waitForChecked(1));
+        assertTrue(ex.getMessage().contains("checked=true"));
+        assertTrue(ex.getMessage().contains("actual=false"));
+        assertTrue(ex.getMessage().contains("elapsed="));
+        assertSame(failure, ex.getCause());
     }
 
     // ---------- 等待文本：Playwright getByText().waitFor(VISIBLE/ATTACHED) ----------

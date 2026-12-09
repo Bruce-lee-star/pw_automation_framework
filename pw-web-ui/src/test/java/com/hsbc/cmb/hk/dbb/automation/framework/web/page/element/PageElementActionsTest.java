@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.web.page.element;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.engine.BasePage;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
+import com.microsoft.playwright.assertions.LocatorAssertions;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
@@ -69,9 +70,18 @@ public class PageElementActionsTest {
 
     @Test
     public void timeoutVariants_completeWithoutThrowing() {
-        PageElement el = element(mock(Locator.class));
+        Locator loc = mock(Locator.class);
+        LocatorAssertions assertions = mock(LocatorAssertions.class);
+        BasePage bp = mock(BasePage.class);
+        when(bp.getPage()).thenReturn(mock(Page.class));
+        PageElement el = new PageElement(() -> loc, "#el", bp) {
+            @Override
+            LocatorAssertions stateAssertions(Locator target) {
+                return assertions;
+            }
+        };
 
-        // 带超时重载走「等待 + 判定」路径，底层 mock 超时即返回默认值，框架须安全处理不抛裸异常
+        // 带超时重载把状态判定交给 Playwright 断言；mock 默认不抛异常即视为命中
         el.isVisible(1);
         el.exists(1);
         el.isEnabled(1);

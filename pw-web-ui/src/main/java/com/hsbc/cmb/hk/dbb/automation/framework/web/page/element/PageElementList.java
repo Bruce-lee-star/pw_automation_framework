@@ -11,6 +11,15 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+/**
+ * 可见元素过滤视图：{@link #size()}、{@link #get(int)}、{@link #iterator()}、
+ * {@link #stream()}、{@link #first()}、{@link #last()} 只暴露当前可见元素，
+ * 隐藏元素不属于本视图；没有 {@code visibleSize()} / {@code visibleCount()}。
+ *
+ * <p>本类是实时视图而非 DOM 快照：{@code get(i)} / {@code iterator()} 按索引动态解析，
+ * 遍历期间 DOM 增删会导致索引漂移。需要固定本次匹配结果时用 {@link #allLocators()}，
+ * 但它固定的是 Locator 引用；若 page/frame 之后重建，快照内的 Locator 可能失效。</p>
+ */
 public final class PageElementList extends AbstractList<PageElement> {
     private final String selector;
     private final BasePage page;
@@ -276,8 +285,12 @@ public final class PageElementList extends AbstractList<PageElement> {
     }
 
     /**
-     * 返回当前 DOM 快照中所有<b>可见</b>元素（即时查询、不等待；调用后 DOM 变化不会反映在返回列表中）。
-     * 隐藏元素不会返回；多元素列表不会再因为 {@code locator.waitFor} 的 strict 校验而失败。
+     * 返回当前匹配到的所有<b>可见</b> Locator 的快照包装（即时查询、不等待）。
+     * 多元素列表不会再因为 {@code locator.waitFor} 的 strict 校验而失败。
+     *
+     * <p>快照只固定本次匹配到的 Locator 引用，不复制 DOM 元素。调用后 DOM 增删仍可能让
+     * 索引型 Locator 漂移；若 page/frame 被重建，这些 Locator 也可能失效。需要持续跟随实时视图时
+     * 应使用 {@link #get(int)} / {@link #iterator()}，并接受索引漂移语义。</p>
      */
     public List<PageElement> allLocators() {
         return locatorInternal().visible().all().stream()

@@ -5,9 +5,13 @@ import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserType;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
+import com.microsoft.playwright.PlaywrightException;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+
+import java.util.List;
+import java.util.stream.Collectors;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -47,8 +51,12 @@ public class PageElementStateSemanticsTest {
                   <li id="b">B</li>
                 </ul>
                 <ul id="empty"></ul>
+                <ul id="hidden-items"><li style="display:none">X</li></ul>
                 <input id="cb" type="checkbox">
+                <input id="cb-checked" type="checkbox" checked>
+                <input id="ro" value="draft" readonly>
                 <button id="btn" disabled>Go</button>
+                <button id="btn2">Open</button>
                 """);
     }
 
@@ -146,5 +154,66 @@ public class PageElementStateSemanticsTest {
         PageElement button = element("#btn");
         assertSame(button, button.waitForClickable(2));
         assertTrue(button.isClickable());
+    }
+
+    @Test
+    public void waitForEditableObservesLaterStateChange() {
+        page.evaluate("setTimeout(() => { document.getElementById('ro').readOnly = false; }, 400)");
+        PageElement input = element("#ro");
+        assertSame(input, input.waitForEditable(2));
+        assertTrue(input.isEditable());
+    }
+
+    @Test
+    public void waitForNotCheckedObservesLaterStateChange() {
+        page.evaluate("setTimeout(() => { document.getElementById('cb-checked').checked = false; }, 400)");
+        PageElement checkbox = element("#cb-checked");
+        assertSame(checkbox, checkbox.waitForNotChecked(2));
+        assertFalse(checkbox.isChecked());
+    }
+
+    @Test
+    public void waitForDisabledObservesLaterStateChange() {
+        page.evaluate("setTimeout(() => { document.getElementById('btn2').disabled = true; }, 400)");
+        PageElement button = element("#btn2");
+        assertSame(button, button.waitForDisabled(2));
+        assertTrue(button.isDisabled());
+    }
+
+    @Test
+    public void allHiddenListIsEmptyImmediately() {
+        PageElementList list = new PageElementList(
+                () -> page.locator("#hidden-items li"), "hidden-items", basePage);
+        assertEquals(0, list.size());
+        assertTrue(list.isEmpty());
+        assertEquals(0, list.stream().count());
+    }
+
+    @Test
+    public void streamSnapshotKeepsSizeAfterDomMutation() {
+        PageElementList list = new PageElementList(() -> page.locator("#items li"), "items", basePage);
+        List<PageElement> snapshot = list.stream().collect(Collectors.toList());
+        assertEquals(2, snapshot.size());
+
+        page.evaluate("""
+                const li = document.createElement('li');
+                li.textContent = 'C';
+                document.getElementById('items').appendChild(li);
+                """);
+        assertEquals("快照数量不随 DOM 增删变化", 2, snapshot.size());
+        assertEquals("A", snapshot.get(0).getText());
+    }
+
+    @Test
+    public void pageClosePropagatesAsPlaywrightException() {
+        PageElement checkbox = element("#cb");
+        page.close();
+        assertThrows(PlaywrightException.class, () -> checkbox.isChecked());
+    }
+
+    @Test
+    public void nonCheckboxCheckedAssertionDoesNotSilentlyReturnFalse() {
+        PageElement button = element("#btn");
+        assertThrows(PlaywrightException.class, () -> button.waitForChecked(1));
     }
 }
