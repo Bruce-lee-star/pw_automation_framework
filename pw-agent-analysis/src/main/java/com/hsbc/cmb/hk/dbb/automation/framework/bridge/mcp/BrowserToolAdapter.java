@@ -11,6 +11,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChan
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.CommandResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.LocatorSpec;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.MatchCandidate;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.PageDiagnostics;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Snapshot;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.SnapshotVerificationResult;
@@ -955,8 +956,10 @@ public final class BrowserToolAdapter {
         payload.put("hits", hits);
         if (hits > 0) {
             ArrayNode candidates = payload.putArray("candidates");
+            ArrayNode details = payload.putArray("candidateDetails");
             try {
-                channel.matches(spec, MAX_LOCATE_CANDIDATES).forEach(candidates::add);
+                appendMatchCandidates(candidates, details,
+                        channel.matchCandidates(spec, MAX_LOCATE_CANDIDATES));
             } catch (RuntimeException ignored) {
                 //  候选只是诊断信息，取不到就只报数量；但必须留痕，不能静默吞异常。
                 System.err.println("[mcp] locate candidates unavailable (continuing)");
@@ -1003,8 +1006,10 @@ public final class BrowserToolAdapter {
         payload.put("reason", McpNls.t("mcp.err.targetAmbiguous",
                 Map.of("hits", String.valueOf(hits), "last", String.valueOf(hits - 1))));
         ArrayNode candidates = payload.putArray("candidates");
+        ArrayNode details = payload.putArray("candidateDetails");
         try {
-            channel.matches(locator, MAX_AMBIGUOUS_CANDIDATES).forEach(candidates::add);
+            appendMatchCandidates(candidates, details,
+                    channel.matchCandidates(locator, MAX_AMBIGUOUS_CANDIDATES));
         } catch (RuntimeException ignored) {
             //  候选只是诊断信息：拿不到就只报数量，不把预检变成另一种失败；留痕但不外泄异常内容。
             System.err.println("[mcp] ambiguous candidates unavailable (continuing)");
@@ -1857,6 +1862,38 @@ public final class BrowserToolAdapter {
         if (!Objects.equals(draft.context(), defaults.context())) {
             node.put("context", draft.context());
         }
+        return node;
+    }
+
+    /**
+     * 同时写旧式 {@code candidates}（字符串）与结构化 {@code candidateDetails}。
+     *
+     * <p>旧客户端只读字符串，新客户端/AI 读 role/name、定位符与 CSS/XPath 兜底。
+     * {@code executable=false} 表示该项只是旧通道的展示摘要，不得直接回传执行。
+     * 框架不替调用方选候选，因此这里只做无损投影。</p>
+     */
+    private static void appendMatchCandidates(ArrayNode candidates, ArrayNode details,
+                                              List<MatchCandidate> matches) {
+        for (MatchCandidate match : matches) {
+            candidates.add(match.primaryLocator());
+            details.add(matchCandidateNode(match));
+        }
+    }
+
+    private static ObjectNode matchCandidateNode(MatchCandidate match) {
+        ObjectNode node = MAPPER.createObjectNode();
+        node.put("index", match.index());
+        node.put("executable", match.executable());
+        node.put("label", match.displayLabel());
+        if (match.role() != null) {
+            node.put("role", match.role());
+        }
+        if (match.name() != null) {
+            node.put("name", match.name());
+        }
+        node.put("locator", match.primaryLocator());
+        ArrayNode alternatives = node.putArray("alternatives");
+        match.alternativeLocators().forEach(alternatives::add);
         return node;
     }
 

@@ -85,6 +85,21 @@ public final class LocatorSpec {
         return attrs.containsKey("nth");
     }
 
+    /**
+     * 复制当前定位符并显式绑定命中序号。
+     *
+     * <p>歧义诊断必须给出可执行的 nth 候选，而角色 / CSS / XPath 的原始策略不能改变——否则诊断出的
+     * 候选与随后动作走的就不是同一条翻译路径。显式 nth（含 0）会覆盖原有值。</p>
+     *
+     * @param nth 0 基命中序号
+     * @return 仅附加/覆盖 nth 的新定位符
+     */
+    public LocatorSpec withNth(int nth) {
+        Map<String, String> copy = new LinkedHashMap<>(attrs);
+        copy.put("nth", Integer.toString(nth));
+        return new LocatorSpec(strategy, copy);
+    }
+
     /** 规范化字符串，例如 {@code role=checkbox;name=I agree to the terms} 或 {@code testid=purpose}。 */
     public String canonical() {
         StringBuilder sb = new StringBuilder();
@@ -220,7 +235,10 @@ public final class LocatorSpec {
         for (int i = 0; i < canonical.length(); i++) {
             char c = canonical.charAt(i);
             if (quote != 0) {
-                if (c == quote) {
+                // CSS/XPath 属性值里的转义引号不得提前结束 quote 状态，否则 `;name=` 会被误切成新键。
+                if (c == '\\' && i + 1 < canonical.length()) {
+                    i++;
+                } else if (c == quote) {
                     quote = 0;
                 }
                 continue;

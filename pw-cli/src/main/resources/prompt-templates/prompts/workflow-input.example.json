@@ -1,0 +1,16 @@
+{
+  "setId": "portal_logon_user",
+  "version": "v1",
+  "requirement": "requirements/portal_logon_user/v1/requirement.md",
+  "jiraNumber": "暂无",
+  "sensitivePolicy": "requirements/schemas/sensitive-fields.yaml",
+  "approvalStatus": "PENDING",
+  "jiraPublishMode": "MANUAL_UPLOAD",
+  "resultWritebackMode": "LOCAL_LEDGER",
+  "baselinePromotionMode": "CI_MERGE_PROMOTE",
+  "runScope": "--module . --tags @portal_logon",
+  "baselineId": "B0001",
+  "operator": "qa.lead",
+  "jiraMappingCsv": "暂无",
+  "configuredCommand": "无"
+}

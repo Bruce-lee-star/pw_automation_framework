@@ -381,6 +381,11 @@ public class BrowserMcpContractTest {
         assertEquals(3, result.path("hits").asInt());
         assertEquals(3, result.path("candidates").size());
         assertEquals("div.row \"B\"", result.at("/candidates/1").asText());
+        assertEquals(3, result.path("candidateDetails").size());
+        assertEquals("div.row \"B\"", result.at("/candidateDetails/1/locator").asText());
+        assertFalse("旧通道展示串不得冒充可执行定位符",
+                result.at("/candidateDetails/1/executable").asBoolean());
+        assertEquals("div.row \"B\"", result.at("/candidateDetails/1/label").asText());
         assertTrue("必须给出 nth 的可执行建议", result.path("reason").asText().contains("nth"));
         assertNull("歧义时不得执行动作", host.lastCommand());
     }
@@ -439,6 +444,7 @@ public class BrowserMcpContractTest {
         assertEquals(2, result.path("hits").asInt());
         assertEquals("css=.row", result.path("locator").asText());
         assertEquals(2, result.path("candidates").size());
+        assertEquals(2, result.path("candidateDetails").size());
         assertTrue("多命中必须提示 nth", result.path("reason").asText().contains("nth"));
     }
 

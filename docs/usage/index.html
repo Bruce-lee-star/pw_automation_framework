@@ -114,6 +114,7 @@
   <a href="#mcp-bridge">15 · MCP 协议桥（IDE 助手）</a>
   <div class="grp">编排</div>
   <a href="#pw-cli">16 · pw 单入口命令</a>
+  <a href="#cases-workflow">17 · 测试设计资产工作流</a>
 </nav>
 <main>
 
@@ -1361,6 +1362,8 @@ sensitive.data.extra.query.keys   = sign, ts</code></pre>
       <tr><td><code>impact</code></td><td colspan="2"><b>不注册为 tool</b>，调用返回 <code>-32601</code>。该子命令可读任意绝对路径并把源码命中行原文写进报告，IDE client 通常由第三方模型驱动，暴露即「任意文件读 + 内容出域」；保留在<b>本地 CLI</b> 由人显式执行。</td></tr>
     </tbody>
   </table>
+  <div class="note"><b>歧义候选的机器可读形态</b>：<code>locate_element</code> 与 <code>perform_action</code> 的歧义回执除了旧的 <code>candidates</code> 字符串数组，还追加 <code>candidateDetails</code>。每项含 <code>index</code> / <code>role</code> / <code>name</code> / <code>label</code> / <code>executable</code> / <code>locator</code> / <code>alternatives</code>：<code>executable=true</code> 时 <code>locator</code> 是原定位符加显式 <code>nth</code>，可直接回传执行；<code>alternatives</code> 是按 codegen 同口径派生的稳定 CSS / XPath 兜底，均批量复核为「唯一命中且就是当前元素」。<code>executable=false</code> 表示旧通道只给了展示串，<code>locator</code> 不得直接执行。证据来自 ARIA 快照与框架内部固定脚本；<b>不向 MCP/AI 暴露任意 JS</b>，也不回 DOM/HTML。框架不自动替调用方选第一个，AI 可据此显式选 nth 或改用兜底定位符。</div>
+  <div class="note"><b>自动生成编排 prompt</b>：框架内置模板 <code>pw-cli/src/main/resources/prompt-templates/</code> 是 P0–P7 prompt/Skill 的<b>唯一来源</b>；在业务仓执行 <code>pw.cmd prompt init</code> 生成 <code>.github/prompts/</code> 与 <code>.github/skills/</code> 副本，编辑其中的 <code>workflow-input.example.json</code> 为本次输入，再执行 <code>pw.cmd prompt bundle --config &lt;file.json&gt; --output &lt;file.md&gt;</code>。业务副本的手改会在 <code>prompt init --force</code> 时被框架模板覆盖；生成的 prompt 内嵌 Workflow input JSON 与 P0–P7 全文，IDE 助手只需消费这一个文件；<code>pw</code> 本身不调用 LLM、不访问 Jira、不执行用例。</div>
   <div class="note">协议版本 <code>2025-11-25</code>（握手回显客户端请求的受支持版本，否则回退到它）；实现 <code>initialize</code> / <code>tools/list</code> / <code>tools/call</code> / <code>ping</code>，并对 <code>resources/list</code> / <code>prompts/list</code> 回空列表。stdin 一行一帧、stdout 一行一帧，notification（无 <code>id</code>）不回帧。设计依据见 <a href="../pw-agent-driver-design/pw-agent-driver-design.html#s114">设计稿 §11.4</a>。</div>
 
   <h3>15.2 一次性准备：<code>pw setup</code> 生成启动脚本</h3>
@@ -1643,6 +1646,11 @@ pw.cmd version       # 版本（来自 pom，构建期过滤进 pw-cli.propertie
       <tr><td><code>pw approve [--list] [--pending id | --id id --tool t --fingerprint fp] [--signer name] [--file p] [--ttl ms]</code></td><td>MCP 写动作的人类签核入口：<code>--list</code> 列出待签核事项与未过期授权；<code>--pending</code> 从桥写入的记录读工具名/指纹后签发一次性 grant。<code>--ttl</code> 是<b>签完之后授权还能用多久</b>（默认 300000，即 5 分钟；上限 1800000），与「人还有多久可以回来签核」的待签核窗口（默认 30 分钟）是两件事；<b>不得超过待签核事项的剩余窗口，超出即报错退出 3</b>（提示改用更小的 <code>--ttl</code> 或让模型重新发起），不会静默截断成几秒——那会让审批人以为批了 5 分钟。签名密钥只从服务端配置读取，<b>不接受命令行参数</b>；退出码 0 成功 / 1 参数非法 / 2 审批文件不可写 / 3 冲突、pending 不存在或 TTL 超出剩余窗口。</td></tr>
       <tr><td><code>pw flow (--text T | --text-file p) [--package] [--module] [--tags] [--offline] [--mvn] [--audit-file] [--skip-run] [--skip-audit] [--run-dir] [--json]</code></td><td>串联 <code>gen → run → audit</code>，任一步失败即停，写 <code>run.json</code> 台账。</td></tr>
       <tr><td><code>pw check [--skip-build] [--skip-coverage] [--skip-docs] [--offline] [--mvn] [--json]</code></td><td>本地门禁：<code>mvn -B verify</code> → 各模块 <code>target/site/jacoco/jacoco.xml</code> 覆盖率 → <code>docs</code> 与根 README 的相对链接。结果写 <code>tmp/pw-check/&lt;runId&gt;/check.json</code>；<b>构建失败时覆盖率记 <code>skipped</code> 并写明"读到的是上一轮报告"</b>，不报 0% 通过。</td></tr>
+      <tr><td><code>pw cases validate --change-dir &lt;dir&gt; [--policy &lt;file.yaml&gt;]</code></td><td>结构化测试设计资产门禁：校验 <code>requirements.yaml</code> / <code>test-cases.yaml</code> / <code>coverage.yaml</code> 的结构、ID 唯一性、引用与覆盖，并校验 <code>jiraNumber</code> / <code>jiraNumberHistory</code> 字段格式。带 <code>--policy</code> 时同时校验业务敏感字段清单并扫描明文敏感值。退出码 0 通过 / 1 用法错误 / 2 文件不可读 / 3 校验失败。</td></tr>
+      <tr><td><code>pw cases export-xlsx --change-dir &lt;dir&gt; --output &lt;file.xlsx&gt; [--force] [--policy &lt;file.yaml&gt;]</code></td><td>只从通过校验的 YAML 单向生成评审工作簿，不读取 Excel 回写 YAML。<code>Cases</code> 表按设计步骤逐行展开，列为 <code>case_id</code> / <code>case_name</code> / <code>step_id</code> / <code>step_no</code> / <code>step</code> / <code>expect_result</code>；另有 <code>Steps</code> / <code>Checks</code> / <code>Traceability</code> / <code>DesignBasis</code> / <code>Metadata</code>。</td></tr>
+      <tr><td><code>pw cases record-jira-links --change-dir &lt;dir&gt; --mapping &lt;csv&gt; --workbook &lt;xlsx&gt; --baseline-id &lt;id&gt; --operator &lt;name&gt; [--uploaded-at &lt;ISO-8601&gt;] [--ledger &lt;file.yaml&gt;]</code></td><td>人工上传 Excel 后，把 Jira number 追加到 <code>integrations/jira-test-links.yaml</code>。只做本地校验与台账追加，<b>不连接 Jira、不读取任何凭据</b>。重复同一映射会跳过，冲突会失败；不做盲重试。</td></tr>
+      <tr><td><code>pw prompt init [--repo &lt;dir&gt;] [--force]</code></td><td>把框架内置模板生成到业务仓 <code>.github/prompts/</code>（公共契约、P0–P7、配置样例）与 <code>.github/skills/</code>（各阶段 Skill）。<b>框架模板是唯一来源</b>：同名内容相同则跳过，不同则需 <code>--force</code> 用框架模板覆盖本地副本；不删除其它文件。</td></tr>
+      <tr><td><code>pw prompt bundle --config &lt;file.json&gt; --output &lt;file.md&gt; [--repo &lt;dir&gt;] [--force]</code></td><td>按一份 JSON 配置把公共契约与 P0–P7 渲染成单个自动编排 prompt；Workflow input 以 JSON 内嵌，IDE 助手不再要求手工替换占位符。只装配、不调用 LLM、不访问 Jira。</td></tr>
     </tbody>
   </table>
 
@@ -1706,6 +1714,87 @@ pw.cmd doctor --json</code></pre>
     <li><b>不做用例间依赖编排</b>：用例之间互相依赖时，失败定位成本远高于省下的几秒；需要就写进同一个 Scenario。</li>
     <li><b>不做并行分片</b>：并行交给 CI 的矩阵 / 分片能力，编排层只负责「一次运行一次台账」。</li>
     <li><b>不改写第三方配置</b>：<code>pw setup</code> 只产出脚本与片段，IDE 的 MCP 配置路径不在本仓库可控范围。</li>
+  </ul>
+</section>
+
+<!-- ============ 17 测试设计资产工作流 ============ -->
+<section id="cases-workflow">
+  <h2><span class="n">17</span>测试设计资产工作流（结构化 case）</h2>
+  <p class="lead">这一节说明“需求 → 结构化测试设计 → 评审 Excel → 人工建 Jira case → Jira number 回记 → 自动化执行”的实际操作顺序。它用于业务仓库（例如 <code>test-automation</code>），<b>不是</b>“需求直接生成脚本”的快捷入口。</p>
+
+  <div class="warn"><b>边界</b>：当前先不做 Jira 认证、Jira API 写入、执行结果回写与自动基线晋升。Jira case 由人工按导出的 Excel 创建；AI / Skill / CLI 不接触 Jira 凭据，不推断 Jira 编号。</div>
+
+  <h3>17.1 一次性准备</h3>
+  <pre><code># 1. 安装/更新 pw 命令（在框架仓库执行一次）
+install.cmd          # POSIX 用 install.sh
+pw.cmd version
+
+# 2. 业务仓库使用符合 pw gen 约束的 setId 目录
+requirements/
+  portal_logon_user/
+    set.yaml
+    v1/
+      requirement.md
+      requirements.yaml
+      test-cases.yaml
+      coverage.yaml
+      analysis.yaml
+      review/
+    integrations/
+      jira-test-links.yaml
+      jira-keys.template.csv
+  schemas/
+    sensitive-fields.yaml</code></pre>
+  <p><code>setId</code> 必须满足 <code>[a-z][a-z0-9_]*</code>，版本目录必须形如 <code>v1</code>。旧目录可保留作历史，但新流程不要在旧目录上继续生成。</p>
+
+  <h3>17.2 日常使用顺序</h3>
+  <table>
+    <thead><tr><th style="width:8%">步骤</th><th style="width:24%">做什么</th><th>命令 / 产物</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>写需求快照</td><td>在 <code>requirements/&lt;setId&gt;/vN/requirement.md</code> 记录纯文本需求。<code>jiraNumber</code> 未知时写 <code>null</code>，不要猜。</td></tr>
+      <tr><td>2</td><td>生成/迭代测试设计草稿</td><td>用业务仓库 <code>.github/skills/test-design/SKILL.md</code> 或 <code>.github/prompts/P1-test-design.md</code>，产出四份 YAML 与 <code>analysis.yaml</code>。</td></tr>
+      <tr><td>3</td><td>结构校验</td><td><code>pw.cmd cases validate --change-dir requirements/&lt;setId&gt;/vN --policy requirements/schemas/sensitive-fields.yaml</code></td></tr>
+      <tr><td>4</td><td>导出评审 Excel</td><td><code>pw.cmd cases export-xlsx --change-dir requirements/&lt;setId&gt;/vN --output requirements/&lt;setId&gt;/vN/review/case-review.xlsx --policy requirements/schemas/sensitive-fields.yaml</code></td></tr>
+      <tr><td>5</td><td>人工评审</td><td>用 <code>.github/prompts/P2-test-case-review.md</code> 生成 <code>review/findings.yaml</code>；批准仍由人完成，Skill 不批准。</td></tr>
+      <tr><td>6</td><td>人工建 Jira case</td><td>把 <code>case-review.xlsx</code> 的 <code>Cases</code> 表导入自定义测试管理。当前没有 Jira API 自动化。</td></tr>
+      <tr><td>7</td><td>回记 Jira number</td><td>填写 <code>jira-keys.csv</code> 后执行 <code>pw.cmd cases record-jira-links ...</code>，写入 <code>integrations/jira-test-links.yaml</code>。</td></tr>
+      <tr><td>8</td><td>脚本生成 / 执行 / 对账</td><td>用 P3–P4 prompt 与对应 Skill；没有批准基线时脚本生成返回 <code>blocked</code>。</td></tr>
+    </tbody>
+  </table>
+
+  <h3>17.3 最小可复制命令</h3>
+  <pre><code># 校验（带敏感字段策略）
+pw.cmd cases validate --change-dir requirements\portal_logon_user\v1 --policy requirements\schemas\sensitive-fields.yaml
+
+# 导出评审/手工建 case 用工作簿
+pw.cmd cases export-xlsx --change-dir requirements\portal_logon_user\v1 --output requirements\portal_logon_user\v1\review\case-review.xlsx --policy requirements\schemas\sensitive-fields.yaml
+
+# 人工上传 Excel 后，填写 jira-keys.csv：
+# caseId,jiraNumber,status
+# CASE-USERNAME-INVALID-FORMAT,PAY-T456,RECONCILED
+
+pw.cmd cases record-jira-links --change-dir requirements\portal_logon_user\v1 --mapping requirements\portal_logon_user\integrations\jira-keys.csv --workbook requirements\portal_logon_user\v1\review\case-review.xlsx --baseline-id B0001 --operator qa.lead</code></pre>
+
+  <h3>17.4 导出的 Cases 表长什么样</h3>
+  <table>
+    <thead><tr><th>列</th><th>来源</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td><code>case_id</code></td><td><code>cases[].caseId</code></td><td>本地稳定身份；同一 case 的每个步骤重复填写。</td></tr>
+      <tr><td><code>case_name</code></td><td><code>cases[].name</code></td><td>业务可读名称。</td></tr>
+      <tr><td><code>step_id</code></td><td><code>cases[].steps[].stepId</code></td><td>步骤稳定身份。</td></tr>
+      <tr><td><code>step_no</code></td><td>步骤序号</td><td>case 内 1-based 顺序。</td></tr>
+      <tr><td><code>step</code></td><td><code>cases[].steps[].step</code></td><td>一个设计步骤一行。</td></tr>
+      <tr><td><code>expect_result</code></td><td><code>cases[].steps[].expectedResult</code></td><td>该步骤可观察、可判定的预期结果。</td></tr>
+    </tbody>
+  </table>
+  <p><code>case_revision</code> / <code>case_type</code> / <code>priority</code> / <code>precondition</code> / <code>test_data_ref</code> / <code>lifecycle</code> 仍留在 YAML 中治理使用，但不在手工建 case 的 Excel 模板里。</p>
+
+  <h3>17.5 失败与状态口径</h3>
+  <ul>
+    <li>校验失败看退出码：<code>0</code> 通过，<code>1</code> 参数错误，<code>2</code> 文件不可读，<code>3</code> 资产校验失败。</li>
+    <li>Jira number 未确认时写 <code>null</code>；<code>record-jira-links</code> 只接受人工提供的映射 CSV。</li>
+    <li><code>skipped</code> / <code>not_run</code> 不能写成 <code>passed</code>。</li>
+    <li>没有批准基线时，脚本生成和基线晋升返回 <code>blocked</code>，不得从 <code>requirement.md</code> 直接生成脚本。</li>
   </ul>
 </section>
 

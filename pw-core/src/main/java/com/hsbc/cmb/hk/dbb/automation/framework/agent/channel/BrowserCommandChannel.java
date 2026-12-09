@@ -49,13 +49,31 @@ public interface BrowserCommandChannel {
     }
 
     /**
-     * 命中元素的简短描述（如 {@code button#submit.btn "Submit"}），最多 {@code limit} 条。
+     * 命中元素的旧式简短摘要，最多 {@code limit} 条。
+     *
+     * <p>保留兼容形状：实现层返回 {@link MatchCandidate#primaryLocator()} 即可。新调用方应使用
+     * {@link #matchCandidates(LocatorSpec, int)} 拿到携带 CSS / XPath 兜底的结构化候选。</p>
      *
      * <p>只服务歧义诊断：给出"到底命中了哪几个"，让调用方能在 {@code ;nth=<i>} 与更精确的选择器之间做选择。
-     * 不返回选择器、不返回 DOM 片段，避免变成读页面源码的旁路。默认空表 = 本通道不提供。</p>
+     * 不返回 DOM 片段，避免变成读页面源码的旁路。默认空表 = 本通道不提供。</p>
      */
     default List<String> matches(LocatorSpec spec, int limit) {
         return List.of();
+    }
+
+    /**
+     * 命中候选的结构化摘要，最多 {@code limit} 条。
+     *
+     * <p>与 {@link #matches(LocatorSpec, int)} 同源；默认实现把旧式字符串包成不可执行候选，保证只实现旧方法的
+     * 通道仍可被新调用方消费，但不会把展示串伪装成可执行定位符。框架不自动选第一个，也不向调用方暴露任意 JS。</p>
+     */
+    default List<MatchCandidate> matchCandidates(LocatorSpec spec, int limit) {
+        List<String> legacy = matches(spec, limit);
+        List<MatchCandidate> out = new java.util.ArrayList<>(legacy.size());
+        for (int i = 0; i < legacy.size(); i++) {
+            out.add(MatchCandidate.fromLocator(legacy.get(i), i));
+        }
+        return List.copyOf(out);
     }
 
     /**

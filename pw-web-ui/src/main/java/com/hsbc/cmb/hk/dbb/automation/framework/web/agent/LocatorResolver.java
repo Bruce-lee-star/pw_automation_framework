@@ -76,14 +76,14 @@ public final class LocatorResolver {
                 Locator l = page.getByRole(role, opts);
                 // 显式 nth（含 0）必须落到 .nth()：同名同 role 的第 0 个按钮也会命中多个节点，
                 // 不显式取第 0 个就会触发 strict violation（overlay/遮罩场景）。
-                return spec.hasNth() ? l.nth(spec.nth()) : l;
+                return withNth(l, spec);
             }
             case TEST_ID:
-                return page.getByTestId(spec.testId());
+                return withNth(page.getByTestId(spec.testId()), spec);
             case ID:
-                return page.locator("#" + spec.id());
+                return withNth(page.locator("#" + spec.id()), spec);
             case TEXT:
-                return page.getByText(spec.text());
+                return withNth(page.getByText(spec.text()), spec);
             case CSS:
                 //  显式 nth 对结构定位同样生效：同一张表的第 N 行、列表里的第 N 个卡片
                 //  只能靠 nth 消歧，否则一律退化到 strict violation，且错误发生在动作阶段。
@@ -96,7 +96,7 @@ public final class LocatorResolver {
         }
     }
 
-    /** nth 只对"可能命中多个"的结构定位有意义；未声明时保持"靠唯一命中"的原语义。 */
+    /** 所有策略都可能命中多个；未声明时保持"靠唯一命中"的原语义。 */
     private static Locator withNth(Locator locator, LocatorSpec spec) {
         return spec.hasNth() ? locator.nth(spec.nth()) : locator;
     }

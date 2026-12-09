@@ -5,6 +5,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChan
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.CommandResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.LocatorSpec;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.MatchCandidate;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.PageDiagnostics;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Snapshot;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.SnapshotBounds;
@@ -33,6 +34,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
@@ -125,6 +127,11 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
     @FunctionalInterface
     interface TimeoutResolver {
         long timeoutMillis(Command.ActionType action);
+    }
+
+    /** 密码框探测三态：未知必须 fail-closed，不能退化成"不是密码"。 */
+    private enum PasswordProbe {
+        PASSWORD, NOT_PASSWORD, UNKNOWN
     }
 
     private static final TimeoutResolver DEFAULT_TIMEOUT_RESOLVER =
@@ -529,7 +536,7 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
             char[] secret = null;
             try {
                 Locator locator = LocatorResolver.resolve(page, target, nls);
-                if (!isPasswordInput(locator)) {
+                if (passwordProbe(locator) != PasswordProbe.PASSWORD) {
                     return CommandResult.fail("configured secret target must be an input[type=password]");
                 }
                 if (secretSupplier == null) {
@@ -553,10 +560,28 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
         });
     }
 
-    private static boolean isPasswordInput(Locator locator) {
-        Object tagName = locator.evaluate("el => el.tagName");
-        return "INPUT".equalsIgnoreCase(String.valueOf(tagName))
-                && "password".equalsIgnoreCase(locator.getAttribute("type"));
+    /**
+     * 密码框三态探测：必须同时确认 {@code input} 标签与 {@code type=password}。
+     *
+     * <p>ARIA 快照可能因 {@code aria-hidden} 或取数失败返回空，不能据此推断"不是密码"。
+     * 标签读取走框架固定脚本（不是 MCP 暴露的 eval 能力）；任何读取失败都归 UNKNOWN，
+     * 由调用方 fail-closed。</p>
+     */
+    private PasswordProbe passwordProbe(Locator locator) {
+        try {
+            String tag = LocatorCandidateProbe.tagOf(locator);
+            if (tag == null || tag.isBlank()) {
+                return PasswordProbe.UNKNOWN;
+            }
+            if (!"input".equals(tag)) {
+                return PasswordProbe.NOT_PASSWORD;
+            }
+            return "password".equalsIgnoreCase(locator.getAttribute("type"))
+                    ? PasswordProbe.PASSWORD : PasswordProbe.NOT_PASSWORD;
+        } catch (RuntimeException e) {
+            LOGGER.debug("[channel] password probe unavailable (failing closed): {}", e.toString());
+            return PasswordProbe.UNKNOWN;
+        }
     }
 
     /**
@@ -570,45 +595,79 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
         return ownership.runExclusive(() -> toLocator(spec).count());
     }
 
-    /**
-     * 命中元素摘要：{@code tag#id.class "前 40 字文本"}，最多 {@code limit} 条。
-     *
-     * <p>这里用一次受限的 {@code evaluate} 取"标签 + id + 前两个 class + 截断文本"，
-     * 只回字符串，不回 DOM、不回 HTML：目的是让模型能在候选之间做选择，而不是把页面搬给它。
-     * 元素来自已解析的 locator，不暴露给调用方做任意脚本。</p>
-     */
+    /** 旧式字符串视图：候选主定位符。保留该形状给既有 MCP 客户端。 */
     @Override
     public List<String> matches(LocatorSpec spec, int limit) {
+        return matchCandidates(spec, limit).stream().map(MatchCandidate::primaryLocator).toList();
+    }
+
+    /**
+     * 结构化候选：原定位符 + 显式 nth 为主，ARIA role/name 为展示元数据，稳定属性派生 CSS/XPath 兜底。
+     *
+     * <p>证据来自 ARIA 快照与框架内部的固定脚本（不暴露任意 JS，不返回 DOM/HTML）。候选只做诊断与建议，
+     * 框架不自动选第一个；AI 可据此显式选 nth 或改用兜底定位符。</p>
+     */
+    @Override
+    public List<MatchCandidate> matchCandidates(LocatorSpec spec, int limit) {
         if (limit <= 0) {
             return List.of();
         }
         return ownership.runExclusive(() -> {
             Locator target = toLocator(spec);
             int hits = Math.min(target.count(), limit);
-            java.util.ArrayList<String> out = new java.util.ArrayList<>(hits);
+            List<MatchCandidate> out = new ArrayList<>(hits);
             for (int i = 0; i < hits; i++) {
-                out.add(describeMatch(target.nth(i)));
+                Locator hit = target.nth(i);
+                AriaMeta meta = ariaMetaOf(hit);
+                out.add(new MatchCandidate(i, meta.role(), meta.name(),
+                        spec.withNth(i).canonical(), stableAlternatives(hit, meta.name()), true));
             }
             return List.copyOf(out);
         });
     }
 
-    /** 单个命中元素的摘要；取值失败不该让诊断本身变成异常，退化成序号即可。 */
-    private static String describeMatch(Locator locator) {
+    /** ARIA 元数据只取首节点角色/可访问名；取不到一律 null，不让诊断失败影响动作。 */
+    private AriaMeta ariaMetaOf(Locator locator) {
         try {
-            Object summary = locator.evaluate("el => {"
-                    + "var tag = el.tagName ? el.tagName.toLowerCase() : '?';"
-                    + "var id = el.id ? '#' + el.id : '';"
-                    + "var cls = (typeof el.className === 'string' && el.className.trim())"
-                    + " ? el.className.trim().split(' ').filter(function (c) { return c; })"
-                    + "   .slice(0, 2).map(function (c) { return '.' + c; }).join('') : '';"
-                    + "var text = (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 40);"
-                    + "return tag + id + cls + (text ? ' \"' + text + '\"' : '');"
-                    + "}");
-            return summary == null ? "?" : String.valueOf(summary);
+            String raw = locator.ariaSnapshot(
+                    new Locator.AriaSnapshotOptions().setTimeout(timeoutFor(WAIT)));
+            String currentPageId;
+            long currentSnapshotVersion;
+            synchronized (this) {
+                currentPageId = pageId;
+                currentSnapshotVersion = snapshotVersion;
+            }
+            List<Snapshot.ElementState> states = AriaSnapshotParser.parse(raw, "", contextId, currentPageId,
+                    "main", currentSnapshotVersion, bounds).snapshot().elements();
+            if (states.isEmpty()) {
+                return AriaMeta.EMPTY;
+            }
+            return new AriaMeta(blankToNull(states.get(0).role()), blankToNull(states.get(0).name()));
         } catch (RuntimeException e) {
-            return "?";
+            LOGGER.debug("[channel] aria metadata unavailable (continuing): {}", e.toString());
+            return AriaMeta.EMPTY;
         }
+    }
+
+    private record AriaMeta(String role, String name) {
+        private static final AriaMeta EMPTY = new AriaMeta(null, null);
+    }
+
+    /**
+     * 兜底候选交给框架内部探针：固定脚本只采集 DOM 事实并批量复核，稳定性判定、父子锚点、
+     * {@code :has()} / {@code :not()} 与 XPath 兜底都在 Java 侧按 codegen 同口径完成。
+     */
+    private List<String> stableAlternatives(Locator hit, String accessibleName) {
+        try {
+            return LocatorCandidateProbe.candidates(hit, accessibleName);
+        } catch (RuntimeException e) {
+            LOGGER.debug("[channel] candidate probe unavailable (continuing): {}", e.toString());
+            return List.of();
+        }
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 
     private CommandResult executeOnPage(Command command) {
@@ -630,9 +689,14 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
                     break;
                 case FILL:
                     Locator fillTarget = require(locator, action);
-                    if (isPasswordInput(fillTarget)) {
+                    PasswordProbe probe = passwordProbe(fillTarget);
+                    if (probe == PasswordProbe.PASSWORD) {
                         return CommandResult.fail(
                                 "password inputs require the business SecretProvider secure-fill tool");
+                    }
+                    if (probe == PasswordProbe.UNKNOWN) {
+                        return CommandResult.fail(
+                                "cannot verify whether target is a password input; use the secure-fill tool");
                     }
                     fillTarget.fill(params.get("value"),
                             new Locator.FillOptions().setTimeout(timeoutFor(FILL, params)));

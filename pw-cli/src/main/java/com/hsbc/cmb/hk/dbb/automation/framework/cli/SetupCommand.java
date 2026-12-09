@@ -23,6 +23,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import java.util.regex.Pattern;
 
 /**
@@ -45,6 +47,7 @@ import java.util.regex.Pattern;
 final class SetupCommand implements PwCommand {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final Logger LOG = Logger.getLogger(SetupCommand.class.getName());
 
     /** 生成的启动脚本名（与文档 §15.3 约定一致）。 */
     static final String SCRIPT_NAME = "mcp-server.cmd";
@@ -446,15 +449,25 @@ final class SetupCommand implements PwCommand {
         Files.writeString(keyFile, HexFormat.of().formatHex(raw) + System.lineSeparator(),
                 StandardCharsets.UTF_8,
                 StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+        tightenKeyFilePermissions(keyFile);
+        return "created";
+    }
+
+    /**
+     * 尽力收紧签名密钥权限：POSIX 平台设置 0600；Windows/非 POSIX 无等价语义，
+     * 只按 FINE 级别记录平台诊断，不打扰用户，也不把平台差异当作失败。
+     * 真正的访问控制由文件系统 ACL 决定；实际收紧失败仍显式告警。
+     */
+    private static void tightenKeyFilePermissions(Path keyFile) {
         try {
             Files.setPosixFilePermissions(keyFile,
                     java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
         } catch (UnsupportedOperationException e) {
-            // Windows / 非 POSIX：没有对应语义，ACL 由系统默认策略控制；不算失败，也不打扰用户
+            LOG.log(Level.FINE, "POSIX permissions unavailable for {0}; relying on filesystem ACL: {1}",
+                    new Object[]{keyFile, e.getMessage()});
         } catch (IOException e) {
             System.err.println("[pw] cannot tighten key file permissions: " + e.getMessage());
         }
-        return "created";
     }
 
     // ------------------------------------------------------------------
