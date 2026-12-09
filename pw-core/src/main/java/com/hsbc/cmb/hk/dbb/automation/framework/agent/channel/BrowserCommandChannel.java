@@ -163,20 +163,11 @@ public interface BrowserCommandChannel {
     }
 
     /**
-     * 等待本次页面会话触发的下一个下载并落盘，返回有界元数据。
+     * 原子“点击并等待下载”：点击与下载等待必须在同一个动作内完成，避免 click 返回后才
+     * 注册等待而错过事件。目标定位仍走通道的 canonical 定位翻译。
      *
      * <p>默认实现明确报告不支持，调用方不得把它当作“没有下载”。超时必须收敛到固定上限，
      * 返回的路径只能是通道自己的下载目录，不能透传页面提供的任意路径。</p>
-     *
-     * @param timeoutMillis 等待上限（毫秒）；非正值由实现收敛到固定上限
-     */
-    default CommandResult waitForDownload(long timeoutMillis) {
-        return CommandResult.fail("this browser channel does not support download capture");
-    }
-
-    /**
-     * 原子“点击并等待下载”：点击与下载等待必须在同一个动作内完成，避免 click 返回后才
-     * 注册等待而错过事件。目标定位仍走通道的 canonical 定位翻译。
      *
      * @param locator       触发下载的定位符
      * @param timeoutMillis 等待上限（毫秒）；非正值由实现收敛到固定上限

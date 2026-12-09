@@ -1034,7 +1034,7 @@ public final class BrowserToolAdapter {
     }
 
     /**
-     * 等待本次会话触发的下一个下载并落盘；等待上限由通道收敛，返回值只暴露
+     * 点击必填 target 并在同一次调用内等待下载落盘；等待上限由通道收敛，返回值只暴露
      * 建议文件名、落盘路径、字节数与 URL，不暴露页面可控的任意路径。
      */
     private Result waitForDownload(JsonNode args) {
@@ -1043,15 +1043,9 @@ public final class BrowserToolAdapter {
             throw new IllegalArgumentException("timeoutMs must be between 0 and "
                     + ActionTypePolicy.MAX_TIMEOUT_MS);
         }
-        String rawTarget = optional(args, "target");
+        LocatorSpec locator = resolveTarget(required(args, "target", MAX_TARGET_CHARS));
         BrowserCommandChannel channel = requireChannel();
-        CommandResult result;
-        if (rawTarget != null && !rawTarget.isBlank()) {
-            LocatorSpec locator = resolveTarget(rawTarget);
-            result = channel.clickAndWaitDownload(locator, timeoutMs);
-        } else {
-            result = channel.waitForDownload(timeoutMs);
-        }
+        CommandResult result = channel.clickAndWaitDownload(locator, timeoutMs);
         ObjectNode payload = MAPPER.createObjectNode();
         payload.put("success", result.success());
         payload.put("message", truncate(result.message(), MAX_TEXT_CHARS));

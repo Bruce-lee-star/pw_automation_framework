@@ -124,8 +124,8 @@ public final class McpToolCatalog {
     private static final Set<String> PERFORM_OPTIONAL = Set.of("target", "value", "url", "timeout",
             "settleMs", "includeSnapshot", "maxElements");
     private static final Set<String> HANDLE_DIALOG_REQUIRED = Set.of("accept");
-    private static final Set<String> WAIT_FOR_DOWNLOAD_REQUIRED = Set.of();
-    private static final Set<String> WAIT_FOR_DOWNLOAD_OPTIONAL = Set.of("timeoutMs", "target");
+    private static final Set<String> WAIT_FOR_DOWNLOAD_REQUIRED = Set.of("target");
+    private static final Set<String> WAIT_FOR_DOWNLOAD_OPTIONAL = Set.of("timeoutMs");
     private static final Set<String> DIAGNOSTICS_REQUIRED = Set.of();
     private static final Set<String> DIAGNOSTICS_OPTIONAL = Set.of("includeScreenshot", "fullPage",
             "maxConsoleErrors", "maxFailedRequests");

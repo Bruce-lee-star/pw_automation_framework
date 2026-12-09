@@ -33,10 +33,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Base64;
-import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
@@ -96,15 +94,6 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
      * 退化成“parkNanos 立即返回”的空转（{@code parkNanos} 在中断时立刻返回且不清标记）。</p>
      */
     private final BlockingQueue<Page> receivedPopups = new LinkedBlockingQueue<>();
-    /**
-     * 本次页面会话触发的下载。下载事件不保证与 click 同一线程到达，因此先用有界队列接住；
-     * 真正落盘在 {@link #waitForDownload(long)} 中完成，避免事件回调里做磁盘 IO。
-     */
-    private final BlockingQueue<Download> receivedDownloads = new LinkedBlockingQueue<>();
-    /** 原子下载已自己消费的事件；防止 onDownload 回调把它再次排到队列，下一轮 wait 拿到陈旧下载。 */
-    private static final int CONSUMED_DOWNLOAD_HISTORY = 32;
-    private final Object downloadCaptureLock = new Object();
-    private final Deque<Download> consumedDownloads = new ArrayDeque<>();
     /**
      * “下一个对话框”的一次性策略：{@code null}=dismiss（默认），{@code true}=accept。
      * 对话框出现即消费，下一次调用要重新设置，避免一次 accept 永久生效。
@@ -186,8 +175,9 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
     }
 
     /**
-     * 每个实际承载文档的 Page 都要挂 dialog/download 监听：popup 是新 Page，不会继承初始
-     * Page 的监听。只登记一次，且回调里不做磁盘 IO / 不读对话框正文。
+     * 每个实际承载文档的 Page 只注册 dialog 监听：popup 是新 Page，不会继承初始 Page 的监听。
+     * 下载不做常驻订阅，也不把页面下载事件长期攒在通道里；只提供
+     * {@link #clickAndWaitDownload(LocatorSpec, long)} 的原子“点击 + 等待”。
      */
     private void registerPageHooks(Page target) {
         target.onDialog(dialog -> {
@@ -204,38 +194,6 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
                         e.getClass().getSimpleName());
             }
         });
-        target.onDownload(download -> {
-            synchronized (downloadCaptureLock) {
-                if (isConsumedDownload(download)) {
-                    return;
-                }
-                if (!receivedDownloads.offer(download)) {
-                    LOGGER.warn("[channel] download capture queue rejected item;"
-                            + " wait_for_download may time out");
-                }
-            }
-        });
-    }
-
-    private boolean isConsumedDownload(Download download) {
-        for (Download consumed : consumedDownloads) {
-            if (consumed == download) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** 原子“点击 + 等待”已经拿到该下载，后续 onDownload 回调不能再把它当新事件入队。 */
-    private void markDownloadConsumed(Download download) {
-        synchronized (downloadCaptureLock) {
-            consumedDownloads.removeIf(consumed -> consumed == download);
-            while (consumedDownloads.size() >= CONSUMED_DOWNLOAD_HISTORY) {
-                consumedDownloads.removeFirst();
-            }
-            consumedDownloads.addLast(download);
-            receivedDownloads.remove(download);
-        }
     }
 
     @Override
@@ -251,25 +209,6 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
     }
 
     @Override
-    public CommandResult waitForDownload(long timeoutMillis) {
-        if (closed.get()) {
-            return CommandResult.fail("browser session is closed");
-        }
-        long wait = boundedDownloadWait(timeoutMillis);
-        Download download;
-        try {
-            download = receivedDownloads.poll(wait, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return CommandResult.fail("interrupted while waiting for download");
-        }
-        if (download == null) {
-            return CommandResult.fail("no download was triggered within " + wait + "ms");
-        }
-        return persistDownload(download);
-    }
-
-    @Override
     public CommandResult clickAndWaitDownload(LocatorSpec locator, long timeoutMillis) {
         if (closed.get()) {
             return CommandResult.fail("browser session is closed");
@@ -280,7 +219,6 @@ public final class PlaywrightChannel implements BrowserCommandChannel {
                     new Page.WaitForDownloadOptions().setTimeout((double) wait),
                     () -> toLocator(locator).click(
                             new Locator.ClickOptions().setTimeout((double) wait)));
-            markDownloadConsumed(download);
             return persistDownload(download);
         } catch (PlaywrightException e) {
             return CommandResult.fail("download did not start within " + wait + "ms",

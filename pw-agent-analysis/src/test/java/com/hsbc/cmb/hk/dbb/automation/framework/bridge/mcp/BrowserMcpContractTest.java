@@ -137,6 +137,8 @@ public class BrowserMcpContractTest {
         JsonNode download = tool(frame, "wait_for_download");
         assertEquals("integer", download.at("/inputSchema/properties/timeoutMs/type").asText());
         assertEquals(0, download.at("/inputSchema/properties/timeoutMs/minimum").asInt());
+        assertTrue("下载等待必须要求 target，避免 click 与等待分离",
+                download.at("/inputSchema/required").toString().contains("target"));
 
         JsonNode snapshot = tool(frame, "snapshot");
         assertEquals("integer", snapshot.at("/inputSchema/properties/maxElements/type").asText());
@@ -1888,12 +1890,6 @@ public class BrowserMcpContractTest {
             lastDialogAccept = acceptNext;
             return new CommandResult(true, null, "dialog policy recorded", null,
                     Map.of("nextDialog", acceptNext ? "accept" : "dismiss"));
-        }
-
-        @Override
-        public CommandResult waitForDownload(long timeoutMillis) {
-            lastDownloadTimeout = timeoutMillis;
-            return downloadResult();
         }
 
         @Override
