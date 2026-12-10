@@ -53,6 +53,11 @@ public class McpDistributionContractTest {
         Files.writeString(root.resolve("SHA256SUMS"), sha + "  a.txt\n", StandardCharsets.UTF_8);
         assertEquals(1, McpChecksums.verifyTree(root, root.resolve("SHA256SUMS")));
 
+        Files.writeString(root.resolve("extra.jar"), "unlisted", StandardCharsets.UTF_8);
+        assertThrows(McpDistributionException.class,
+                () -> McpChecksums.verifyTree(root, root.resolve("SHA256SUMS")));
+        Files.delete(root.resolve("extra.jar"));
+
         Files.writeString(root.resolve("a.txt"), "tampered", StandardCharsets.UTF_8);
         assertThrows(McpDistributionException.class,
                 () -> McpChecksums.verifyTree(root, root.resolve("SHA256SUMS")));
@@ -65,9 +70,9 @@ public class McpDistributionContractTest {
         Path first = createDist("1.2.3");
         Path second = createDist("1.2.4");
 
-        McpInstallReceipt firstReceipt = McpLocalState.install(paths, first,
+        McpInstallReceipt firstReceipt = McpLocalState.install(paths, first, "1.2.3",
                 "sha256:" + McpChecksums.sha256(first), false, true);
-        McpInstallReceipt secondReceipt = McpLocalState.install(paths, second,
+        McpInstallReceipt secondReceipt = McpLocalState.install(paths, second, "1.2.4",
                 "sha256:" + McpChecksums.sha256(second), false, true);
 
         assertEquals("1.2.3", firstReceipt.version());
@@ -76,11 +81,14 @@ public class McpDistributionContractTest {
         assertEquals(List.of("1.2.3", "1.2.4"), McpLocalState.installedVersions(paths));
         assertTrue(Files.isRegularFile(paths.shimPosix()));
         assertTrue(Files.isRegularFile(paths.shimWindows()));
+        assertEquals(List.of("lib/pw-mcp-stub.jar"),
+                McpClasspath.read(paths.versionDir("1.2.4")));
+        McpLauncherArgs.validate(paths.versionDir("1.2.4"));
 
         McpLocalState.use(paths, "1.2.3");
         assertEquals("1.2.3", McpLocalState.currentVersion(paths));
         assertThrows(McpDistributionException.class,
-                () -> McpLocalState.install(paths, first, null, false, false));
+                () -> McpLocalState.install(paths, first, "1.2.3", null, false, false));
     }
 
     @Test
@@ -125,6 +133,21 @@ public class McpDistributionContractTest {
     }
 
     @Test
+    public void ideMergeBacksUpExistingFileWhenAddingFirstPwEntry() throws IOException {
+        Path ide = temp.newFolder("ide-backup").toPath().resolve("mcp.json");
+        Files.writeString(ide, """
+                {"mcpServers":{"other":{"command":"other-server"}}}
+                """, StandardCharsets.UTF_8);
+
+        assertTrue(McpIdeConfigEditor.merge(ide, ".pw-mcp/config.json", false).changed());
+
+        Path backup = ide.resolveSibling("mcp.json.pw-mcp.bak");
+        assertTrue(Files.isRegularFile(backup));
+        assertTrue(Files.readString(backup, StandardCharsets.UTF_8).contains("other-server"));
+        assertFalse(Files.readString(backup, StandardCharsets.UTF_8).contains("\"pw\""));
+    }
+
+    @Test
     public void launcherMapsConfigToBridgeProperties() throws IOException {
         Path root = temp.newFolder("project").toPath();
         McpProjectConfig config = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
@@ -158,6 +181,7 @@ public class McpDistributionContractTest {
         Files.writeString(stage.resolve("bin/pw-mcp"), "#!/bin/sh\nexit 0\n", StandardCharsets.UTF_8);
         Files.writeString(stage.resolve("bin/pw-mcp.cmd"), "@echo off\r\n", StandardCharsets.UTF_8);
         Files.writeString(stage.resolve("lib/pw-mcp-stub.jar"), "stub", StandardCharsets.UTF_8);
+        Files.writeString(stage.resolve("classpath.txt"), "lib/pw-mcp-stub.jar\n", StandardCharsets.UTF_8);
 
         ObjectNode manifest = MAPPER.createObjectNode();
         manifest.put("schemaVersion", 1);

@@ -38,6 +38,12 @@
             <artifactId>pw-test-design</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- MCP 分发 classpath 的浏览器宿主：由 pw-cli 统一装配，能力实现仍在 pw-web-ui。 -->
+        <dependency>
+            <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>
+            <artifactId>pw-web-ui</artifactId>
+            <version>${project.version}</version>
+        </dependency>
         <!-- 直接使用：doctor/flow 输出机器可读 JSON。版本由根 pom 的 dependencyManagement 统一。 -->
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
@@ -69,9 +75,21 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-dependency-plugin</artifactId>
                 <version>3.7.0</version>
-                <executions>
-                    <execution>
-                        <id>copy-runtime-dependencies</id>
+          <executions>
+            <execution>
+              <id>copy-mcp-dist-runtime</id>
+              <phase>prepare-package</phase>
+              <goals><goal>copy-dependencies</goal></goals>
+              <configuration>
+                <outputDirectory>${project.build.directory}/mcp-dist-staging/lib</outputDirectory>
+                <includeScope>runtime</includeScope>
+                <includeProjectArtifact>true</includeProjectArtifact>
+                <overWriteIfNewer>true</overWriteIfNewer>
+                <silent>true</silent>
+              </configuration>
+            </execution>
+            <execution>
+              <id>copy-runtime-dependencies</id>
                         <phase>package</phase>
                         <goals>
                             <goal>copy-dependencies</goal>
@@ -81,6 +99,104 @@
                             <includeScope>runtime</includeScope>
                             <overWriteIfNewer>true</overWriteIfNewer>
                             <silent>true</silent>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-resources-plugin</artifactId>
+                <version>3.3.1</version>
+                <executions>
+                    <execution>
+                        <id>copy-mcp-dist-resources</id>
+                        <phase>prepare-package</phase>
+                        <goals><goal>copy-resources</goal></goals>
+                        <configuration>
+                            <outputDirectory>${project.build.directory}/mcp-dist-staging</outputDirectory>
+                            <resources>
+                                <resource>
+                                    <directory>src/main/resources/mcp-dist</directory>
+                                    <filtering>false</filtering>
+                                </resource>
+                            </resources>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-assembly-plugin</artifactId>
+                <version>3.7.1</version>
+                <executions>
+                    <execution>
+                        <id>assemble-mcp-dist</id>
+                        <phase>package</phase>
+                        <goals><goal>single</goal></goals>
+                        <configuration>
+                            <descriptors>
+                                <descriptor>src/assembly/mcp-dist.xml</descriptor>
+                            </descriptors>
+                            <finalName>pw-mcp-${project.version}</finalName>
+                            <appendAssemblyId>true</appendAssemblyId>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>3.1.0</version>
+                <executions>
+                    <execution>
+                        <id>build-mcp-dist-project-jar</id>
+                        <phase>prepare-package</phase>
+                        <goals><goal>run</goal></goals>
+                        <configuration>
+                            <target>
+                                <jar destfile="${project.build.directory}/mcp-dist-staging/lib/pw-cli-${project.version}.jar">
+                                    <fileset dir="${project.build.outputDirectory}"/>
+                                </jar>
+                            </target>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>write-mcp-dist-archive-checksum</id>
+                        <phase>package</phase>
+                        <goals><goal>run</goal></goals>
+                        <configuration>
+                            <target>
+                                <checksum file="${project.build.directory}/pw-mcp-${project.version}-dist.zip"
+                                          algorithm="SHA-256" property="mcp.dist.zip.sha256"/>
+                                <echo file="${project.build.directory}/pw-mcp-${project.version}-dist.zip.sha256"
+                                      message="${mcp.dist.zip.sha256}  pw-mcp-${project.version}-dist.zip${line.separator}"/>
+                            </target>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.5.0</version>
+                <executions>
+                    <execution>
+                        <id>generate-mcp-dist-manifest</id>
+                        <phase>prepare-package</phase>
+                        <goals><goal>java</goal></goals>
+                        <configuration>
+                            <mainClass>com.hsbc.cmb.hk.dbb.automation.framework.cli.mcpdist.McpDistGenerator</mainClass>
+                            <arguments>
+                                <argument>${project.build.directory}/mcp-dist-staging</argument>
+                                <argument>${project.version}</argument>
+                                <argument>com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpLauncherMain</argument>
+                                <argument>com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer</argument>
+                                <argument>lib/pw-cli-${project.version}.jar</argument>
+                            </arguments>
                         </configuration>
                     </execution>
                 </executions>

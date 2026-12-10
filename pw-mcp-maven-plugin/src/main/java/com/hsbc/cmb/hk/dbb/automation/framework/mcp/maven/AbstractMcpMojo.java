@@ -34,7 +34,7 @@ public abstract class AbstractMcpMojo extends AbstractMojo {
     protected String distGroupId = "com.hsbc.cmb.dbb.hk.automation";
 
     /** 分发包 artifactId。 */
-    protected String distArtifactId = "pw-mcp-dist";
+    protected String distArtifactId = "pw-cli";
 
     /** 分发包 classifier。 */
     protected String distClassifier = "dist";

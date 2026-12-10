@@ -59,6 +59,8 @@ superseded_by: null
       <version>1.0.1</version>
       <configuration>
         <mcpVersion>1.0.1</mcpVersion>
+        <!-- 由发布流水线/发布单外部提供，禁止从待安装 zip 自算 -->
+        <expectedSha256>sha256:REPLACE_WITH_RELEASE_SHA256</expectedSha256>
       </configuration>
     </plugin>
   </plugins>
@@ -70,13 +72,14 @@ mvn pw-mcp:setup
 mvn pw-mcp:doctor
 ```
 
-插件从 Maven 仓库解析 `pw-mcp-dist:zip:dist`，安装到 `~/.pw/mcp/versions/`，生成 `.pw-mcp/config.json` 并安全合并 `.vscode/mcp.json`。业务仓不写框架源码路径、不写版本化 JAR 路径、不写私钥内容。
+插件从 Maven 仓库解析 `pw-cli:zip:dist`，先用业务仓声明的 `expectedSha256` 验证归档，再安装到 `~/.pw/mcp/versions/`，生成 `.pw-mcp/config.json` 并安全合并 `.vscode/mcp.json`。校验值必须由发布流水线/发布单外部提供；插件不会从待安装 zip 自算校验值。业务仓不写框架源码路径、不写版本化 JAR 路径、不写私钥内容。
 
 框架维护者仍可使用 CLI 做本地调试：
 
 ```bash
-mvn -pl pw-mcp-dist -am -DskipTests package
-pw mcp install 1.0.1 --from pw-mcp-dist/target/pw-mcp-1.0.1-dist.zip --set-current
+mvn -pl pw-cli -am -DskipTests package
+pw mcp install 1.0.1 --from pw-cli/target/pw-mcp-1.0.1-dist.zip \
+  --expected-sha256 sha256:REPLACE_WITH_RELEASE_SHA256 --set-current
 pw mcp init --ide vscode --repo <business-repo>
 pw mcp doctor --repo <business-repo>
 ```

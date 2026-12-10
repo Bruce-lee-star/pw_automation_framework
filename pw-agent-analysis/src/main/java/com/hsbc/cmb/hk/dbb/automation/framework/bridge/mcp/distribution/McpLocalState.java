@@ -15,10 +15,18 @@ public final class McpLocalState {
     private McpLocalState() {
     }
 
-    /** 安装归档，返回安装回执。 */
+    /** 安装归档，返回安装回执；安装状态写入受用户级锁保护。 */
     public static McpInstallReceipt install(McpDistributionPaths paths, Path archive,
-                                            String expectedArchiveSha, boolean force,
-                                            boolean setCurrent) throws IOException {
+                                            String requestedVersion, String expectedArchiveSha,
+                                            boolean force, boolean setCurrent) throws IOException {
+        return McpLocks.withLock(paths.lockFile(), () -> installInternal(
+                paths, archive, requestedVersion, expectedArchiveSha, force, setCurrent));
+    }
+
+    private static McpInstallReceipt installInternal(McpDistributionPaths paths, Path archive,
+                                                     String requestedVersion,
+                                                     String expectedArchiveSha, boolean force,
+                                                     boolean setCurrent) throws IOException {
         if (archive == null || !Files.isRegularFile(archive)) {
             throw McpDistributionException.input("分发包不存在：" + archive);
         }
@@ -34,7 +42,13 @@ public final class McpLocalState {
         McpChecksums.verifyTree(temp, temp.resolve("SHA256SUMS"));
 
         McpArtifactManifest manifest = McpArtifactManifest.parse(temp.resolve("manifest.json"));
-        String version = manifest.version();
+        McpClasspath.validate(temp, manifest);
+        String version = McpVersion.validate(manifest.version());
+        if (requestedVersion != null && !requestedVersion.isBlank()
+                && !requestedVersion.equals(version)) {
+            throw McpDistributionException.input("请求版本与分发包版本不一致：requested="
+                    + requestedVersion + ", manifest=" + version);
+        }
         Path target = paths.versionDir(version);
         if (Files.exists(target) && !force) {
             throw McpDistributionException.conflict("版本已安装，需 --force 覆盖：" + version);
@@ -43,13 +57,7 @@ public final class McpLocalState {
             deleteRecursively(target);
         }
         McpFiles.move(temp, target);
-
-        for (String entry : manifest.classpath()) {
-            Path jar = target.resolve(entry.replace('/', java.io.File.separatorChar));
-            if (!Files.isRegularFile(jar)) {
-                throw McpDistributionException.input("分发包缺少 classpath jar：" + entry);
-            }
-        }
+        McpLauncherArgs.write(target);
 
         String manifestSha = McpChecksums.sha256(target.resolve("manifest.json"));
         McpInstallReceipt receipt = McpInstallReceipt.create(version, archive.toAbsolutePath().normalize().toString(),
@@ -65,9 +73,12 @@ public final class McpLocalState {
 
     /** 切换当前版本；只更新跨平台的 current.version 指针。 */
     public static void use(McpDistributionPaths paths, String version) throws IOException {
-        String validated = McpVersion.validate(version);
-        ensureInstalled(paths, validated);
-        McpFiles.atomicWrite(paths.currentVersionFile(), validated + "\n");
+        McpLocks.withLock(paths.lockFile(), () -> {
+            String validated = McpVersion.validate(version);
+            ensureInstalled(paths, validated);
+            McpFiles.atomicWrite(paths.currentVersionFile(), validated + "\n");
+            return null;
+        });
     }
 
     /** 读取当前版本；未设置时给出明确指引。 */

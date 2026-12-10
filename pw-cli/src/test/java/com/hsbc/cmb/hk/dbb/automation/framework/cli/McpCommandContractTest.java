@@ -54,6 +54,8 @@ public class McpCommandContractTest {
     public void usageErrorsReturnOne() {
         assertEquals(PwCli.EXIT_USAGE, run("mcp", "bogus").exitCode);
         assertEquals(PwCli.EXIT_USAGE, run("mcp", "install", "--from", "x.zip").exitCode);
+        assertEquals(PwCli.EXIT_USAGE,
+                run("mcp", "install", "1.2.3", "--from", "x.zip").exitCode);
         assertEquals(PwCli.EXIT_USAGE, run("mcp", "use").exitCode);
     }
 

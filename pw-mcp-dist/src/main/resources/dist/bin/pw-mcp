@@ -1,5 +1,0 @@
-#!/bin/sh
-set -eu
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-ROOT=$(dirname -- "$SCRIPT_DIR")
-exec java -cp "$ROOT/lib/*" com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpLauncherMain "$@"

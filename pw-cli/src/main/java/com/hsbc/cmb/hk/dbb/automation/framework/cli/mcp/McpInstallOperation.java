@@ -23,9 +23,12 @@ public final class McpInstallOperation {
         if (request.from() == null) {
             throw McpDistributionException.usage("install 需要 --from <zip>");
         }
+        if (request.expectedSha256() == null || request.expectedSha256().isBlank()) {
+            throw McpDistributionException.usage("install 需要 --expected-sha256 <sha>；禁止从待安装 zip 自算校验值");
+        }
         McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
         McpInstallReceipt receipt = McpLocalState.install(paths, request.from(),
-                request.expectedSha256(), request.force(), request.setCurrent());
+                request.version(), request.expectedSha256(), request.force(), request.setCurrent());
         out.println("MCP Server 已安装：" + receipt.version());
         out.println("  archive=" + receipt.archiveSha256());
         out.println("  source=" + receipt.source());

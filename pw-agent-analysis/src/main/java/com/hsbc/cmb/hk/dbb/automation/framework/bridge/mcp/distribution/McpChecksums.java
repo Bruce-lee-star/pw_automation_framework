@@ -4,6 +4,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.stream.Stream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -56,6 +59,7 @@ public final class McpChecksums {
             throw McpDistributionException.input("缺少 SHA256SUMS：" + sumsFile);
         }
         int checked = 0;
+        Set<String> listed = new HashSet<>();
         for (String line : Files.readAllLines(sumsFile, StandardCharsets.UTF_8)) {
             String trimmed = line.trim();
             if (trimmed.isEmpty() || trimmed.startsWith("#")) {
@@ -74,7 +78,20 @@ public final class McpChecksums {
             if (!expected.equals(actual)) {
                 throw McpDistributionException.input("文件校验失败：" + parts[1]);
             }
+            listed.add(parts[1].replace('\\', '/'));
             checked++;
+        }
+        String sumsRelative = root.toAbsolutePath().normalize()
+                .relativize(sumsFile.toAbsolutePath().normalize())
+                .toString().replace('\\', '/');
+        try (Stream<Path> walk = Files.walk(root)) {
+            for (Path path : walk.filter(Files::isRegularFile).toList()) {
+                String relative = root.relativize(path).toString().replace('\\', '/');
+                if (listed.contains(relative) || relative.equals(sumsRelative)) {
+                    continue;
+                }
+                throw McpDistributionException.input("SHA256SUMS 未覆盖文件：" + relative);
+            }
         }
         if (checked == 0) {
             throw McpDistributionException.input("SHA256SUMS 没有任何校验条目：" + sumsFile);

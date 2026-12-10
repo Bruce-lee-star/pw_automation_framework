@@ -12,7 +12,7 @@
   <mojos>
     <mojo>
       <goal>setup</goal>
-      <description>从 Maven 仓库解析 pw-mcp-dist:zip:dist，安装到 ~/.pw/mcp 并生成业务仓 IDE 配置。</description>
+      <description>从 Maven 仓库解析 pw-cli:zip:dist，安装到 ~/.pw/mcp 并生成业务仓 IDE 配置。</description>
       <requiresDependencyResolution>none</requiresDependencyResolution>
       <directInvocationOnly>false</directInvocationOnly>
       <aggregator>false</aggregator>
@@ -32,6 +32,7 @@
         <parameter><name>distClassifier</name><type>java.lang.String</type><required>false</required><editable>true</editable></parameter>
         <parameter><name>distType</name><type>java.lang.String</type><required>false</required><editable>true</editable></parameter>
         <parameter><name>mcpVersion</name><type>java.lang.String</type><required>false</required><editable>true</editable></parameter>
+        <parameter><name>expectedSha256</name><type>java.lang.String</type><required>true</required><editable>true</editable></parameter>
         <parameter><name>pluginVersion</name><type>java.lang.String</type><required>false</required><editable>false</editable></parameter>
       </parameters>
       <configuration>
@@ -41,10 +42,11 @@
         <offline implementation="boolean" default-value="${settings.offline}" readonly="true"/>
         <forceUpdate implementation="boolean" default-value="${pw.mcp.forceUpdate}"/>
         <distGroupId implementation="java.lang.String" default-value="com.hsbc.cmb.dbb.hk.automation"/>
-        <distArtifactId implementation="java.lang.String" default-value="pw-mcp-dist"/>
+        <distArtifactId implementation="java.lang.String" default-value="pw-cli"/>
         <distClassifier implementation="java.lang.String" default-value="dist"/>
         <distType implementation="java.lang.String" default-value="zip"/>
         <mcpVersion implementation="java.lang.String" default-value="${pw.mcp.version}"/>
+        <expectedSha256 implementation="java.lang.String" default-value="${pw.mcp.expectedSha256}"/>
         <pluginVersion implementation="java.lang.String" default-value="${plugin.version}" readonly="true"/>
       </configuration>
       <requirements>

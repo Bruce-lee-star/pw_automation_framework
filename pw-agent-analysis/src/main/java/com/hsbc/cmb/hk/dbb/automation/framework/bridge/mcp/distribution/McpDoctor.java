@@ -100,7 +100,13 @@ public final class McpDoctor {
     private static void checkVersion(Builder builder, McpDistributionPaths paths, McpProjectConfig config) {
         try {
             McpLocalState.ensureInstalled(paths, config.version());
-            builder.ok("版本", config.version() + " 已安装");
+            String current = McpLocalState.currentVersion(paths);
+            if (!config.version().equals(current)) {
+                builder.error("版本", "当前版本 " + current + " 与 config.version " + config.version()
+                        + " 不一致；执行 pw mcp use " + config.version());
+                return;
+            }
+            builder.ok("版本", config.version() + " 已安装且为当前版本");
         } catch (IOException | RuntimeException e) {
             builder.error("版本", e.getMessage());
         }
@@ -108,7 +114,7 @@ public final class McpDoctor {
 
     private static void checkChecksum(Builder builder, McpDistributionPaths paths, McpProjectConfig config) {
         if (!config.hasChecksum()) {
-            builder.warn("校验值", "config.checksum 缺失或仍是模板占位符");
+            builder.error("校验值", "config.checksum 缺失或仍是模板占位符；必须写入外部提供的 sha256");
             return;
         }
         try {
@@ -131,15 +137,10 @@ public final class McpDoctor {
         }
         try {
             McpArtifactManifest parsed = McpArtifactManifest.parse(manifest);
-            for (String entry : parsed.classpath()) {
-                Path jar = paths.versionDir(config.version())
-                        .resolve(entry.replace('/', java.io.File.separatorChar));
-                if (!Files.isRegularFile(jar)) {
-                    builder.error("清单", "缺少 jar：" + entry);
-                    return;
-                }
-            }
-            builder.ok("清单", "manifest 与 " + parsed.classpath().size() + " 个 jar 就绪");
+            McpClasspath.validate(paths.versionDir(config.version()), parsed);
+            McpLauncherArgs.validate(paths.versionDir(config.version()));
+            builder.ok("清单", "manifest/classpath/launcher.args 与 "
+                    + parsed.classpath().size() + " 个 jar 就绪");
         } catch (IOException | RuntimeException e) {
             builder.error("清单", e.getMessage());
         }
@@ -247,13 +248,7 @@ public final class McpDoctor {
             builder.warn("stdio 握手", "版本未安装，跳过");
             return;
         }
-        String javaExe = Path.of(System.getProperty("java.home", "java"), "bin",
-                java.io.File.separatorChar == '\\' ? "java.exe" : "java").toString();
-        String classpath = versionDir.resolve("lib").toString() + java.io.File.separator + "*";
-        String runtimeHome = McpGovernanceConfig.runtimeHome().toString();
-        List<String> command = List.of(javaExe, "-Dpw.home=" + runtimeHome, "-cp", classpath,
-                McpLauncherMain.class.getName(), "serve", "--config",
-                configPath.toAbsolutePath().normalize().toString());
+        List<String> command = launcherCommand(paths, configPath);
         ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
             Thread thread = new Thread(runnable, "pw-mcp-doctor-smoke");
             thread.setDaemon(true);
@@ -290,6 +285,16 @@ public final class McpDoctor {
                 process.destroyForcibly();
             }
         }
+    }
+
+    /** 冒烟必须走 IDE 实际使用的稳定 shim，绕过 shim 会漏掉启动入口故障。 */
+    private static List<String> launcherCommand(McpDistributionPaths paths, Path configPath) {
+        String config = configPath.toAbsolutePath().normalize().toString();
+        if (java.io.File.separatorChar == '\\') {
+            return List.of("cmd.exe", "/c", paths.shimWindows().toString(),
+                    "serve", "--config", config);
+        }
+        return List.of(paths.shimPosix().toString(), "serve", "--config", config);
     }
 
     private static String mappedProtocolVersion(JsonNode initialize) {

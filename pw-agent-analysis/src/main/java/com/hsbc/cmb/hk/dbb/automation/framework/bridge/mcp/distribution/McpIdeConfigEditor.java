@@ -35,6 +35,12 @@ public final class McpIdeConfigEditor {
 
     /** 合并或新增 pw 段；configRelative 必须是相对业务仓库的路径。 */
     public static MergeResult merge(Path mcpJson, String configRelative, boolean force) throws IOException {
+        return McpLocks.withLock(McpDistributionPaths.defaultPaths().lockFile(),
+                () -> mergeInternal(mcpJson, configRelative, force));
+    }
+
+    private static MergeResult mergeInternal(Path mcpJson, String configRelative, boolean force)
+            throws IOException {
         if (configRelative == null || configRelative.isBlank()
                 || Path.of(configRelative).isAbsolute() || configRelative.contains("..")) {
             throw McpDistributionException.usage("--config 必须是相对业务仓库的安全路径：" + configRelative);
@@ -60,7 +66,7 @@ public final class McpIdeConfigEditor {
             throw McpDistributionException.conflict(
                     "mcpServers.pw 不是稳定入口，需 --force 才替换：" + target);
         }
-        if (existing != null) {
+        if (Files.exists(target)) {
             Path backup = target.resolveSibling(target.getFileName() + BACKUP_SUFFIX);
             Files.copy(target, backup, StandardCopyOption.REPLACE_EXISTING);
         }

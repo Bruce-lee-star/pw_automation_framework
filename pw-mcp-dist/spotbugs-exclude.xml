@@ -1,4 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<FindBugsFilter>
-    <!-- 分发装配层不登记基线：新代码必须自行消除 SpotBugs 问题。 -->
-</FindBugsFilter>

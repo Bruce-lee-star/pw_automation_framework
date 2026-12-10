@@ -21,12 +21,16 @@ public final class SetupMojo extends AbstractMcpMojo {
     private static final String CONFIG_RELATIVE = ".pw-mcp/config.json";
     private static final String IDE_RELATIVE = ".vscode/mcp.json";
 
+    /** 外部信任锚：业务仓显式声明的分发包 SHA-256；禁止从待安装 zip 自算。 */
+    protected String expectedSha256;
+
     @Override
     public void execute() throws MojoExecutionException {
         try {
             Path zip = resolveDistribution();
             String version = resolvedVersion();
-            String checksum = "sha256:" + McpChecksums.sha256(zip);
+            String checksum = resolvedChecksum();
+            McpChecksums.verifyArchive(zip, checksum);
             McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
             installIfNeeded(paths, zip, version, checksum);
 
@@ -50,6 +54,18 @@ public final class SetupMojo extends AbstractMcpMojo {
         }
     }
 
+    /** 规范化外部校验值；空值直接拒绝，避免形成“从制品自算再写回业务仓”的循环。 */
+    protected String resolvedChecksum() throws MojoExecutionException {
+        String raw = expectedSha256 == null ? "" : expectedSha256.trim();
+        if (raw.isEmpty()) {
+            throw new MojoExecutionException(
+                    "必须显式配置 <expectedSha256> 或 -Dpw.mcp.expectedSha256；"
+                            + "禁止使用从分发包自算的校验值");
+        }
+        String normalized = raw.startsWith("sha256:") ? raw : "sha256:" + raw;
+        return "sha256:" + McpChecksums.parse(normalized);
+    }
+
     private void installIfNeeded(McpDistributionPaths paths, Path zip, String version, String checksum)
             throws IOException {
         Path manifest = paths.versionDir(version).resolve("manifest.json");
@@ -61,7 +77,7 @@ public final class SetupMojo extends AbstractMcpMojo {
                 return;
             }
         }
-        McpLocalState.install(paths, zip, checksum, true, true);
+        McpLocalState.install(paths, zip, version, checksum, true, true);
         getLog().info("MCP Server 已安装：" + version);
     }
 }

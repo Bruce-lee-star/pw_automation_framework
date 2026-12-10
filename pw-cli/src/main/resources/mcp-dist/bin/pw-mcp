@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT=$(dirname -- "$SCRIPT_DIR")
+VERSION_FILE="$ROOT/current.version"
+if [ ! -f "$VERSION_FILE" ]; then
+  echo "pw-mcp: missing $VERSION_FILE; run 'pw mcp use <version>'" >&2
+  exit 4
+fi
+VERSION=$(tr -d '[:space:]' < "$VERSION_FILE")
+if [ -z "$VERSION" ]; then
+  echo "pw-mcp: empty $VERSION_FILE; run 'pw mcp use <version>'" >&2
+  exit 4
+fi
+VERSION_DIR="$ROOT/versions/$VERSION"
+ARGS_FILE="$VERSION_DIR/launcher.args"
+if [ ! -f "$ARGS_FILE" ]; then
+  echo "pw-mcp: missing $ARGS_FILE; reinstall version $VERSION" >&2
+  exit 4
+fi
+exec java "@$ARGS_FILE" "$@"

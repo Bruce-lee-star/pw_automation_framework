@@ -28,7 +28,8 @@ final class McpCommand implements PwCommand {
 
                 install <version> --from <zip> [--expected-sha256 <sha>] [--force] [--set-current]
                   把版本化分发包安装到 ~/.pw/mcp/versions/<version>；校验 SHA256SUMS 后原子落盘。
-                  --expected-sha256 可传裸 hex 或 sha256:<hex>；--set-current 安装后立即切换。
+                  --expected-sha256 必填，可传裸 hex 或 sha256:<hex>；禁止从待安装 zip 自算。
+                  --set-current 安装后立即切换。
 
                 use <version> [--local-only] [--repo <dir>]
                   切换当前版本。默认同时更新业务仓 .pw-mcp/config.json 的版本与校验值；

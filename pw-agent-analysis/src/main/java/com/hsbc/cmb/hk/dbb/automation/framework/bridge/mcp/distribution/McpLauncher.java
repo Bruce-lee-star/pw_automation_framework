@@ -100,7 +100,7 @@ public final class McpLauncher {
     private static void verifyChecksum(McpDistributionPaths paths, McpProjectConfig config)
             throws IOException {
         if (!config.hasChecksum()) {
-            return;
+            throw McpDistributionException.input("config.checksum 缺失或仍是模板占位符；拒绝启动");
         }
         McpInstallReceipt receipt = McpInstallReceipt.read(paths.receiptFile(config.version()));
         if (!McpChecksums.same(config.checksum(), receipt.archiveSha256())) {

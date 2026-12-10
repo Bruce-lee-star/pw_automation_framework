@@ -20,10 +20,8 @@
         <module>pw-codegen</module>
         <module>pw-route</module>
         <module>pw-test-design</module>
-        <!-- 编排层：reactor 末端，只依赖各能力模块；任何能力模块都不得反向依赖它。 -->
+        <!-- 编排层 + 分发装配层：reactor 末端，只依赖各能力模块；版本化 zip/manifest/launcher 由此模块附着产出。 -->
         <module>pw-cli</module>
-        <!-- 分发层：只装配版本化 zip/manifest/launcher，不实现任何工具能力。 -->
-        <module>pw-mcp-dist</module>
         <!-- 业务仓零源码接入层：只解析制品并调用分发领域能力。 -->
         <module>pw-mcp-maven-plugin</module>
     </modules>

@@ -1,8 +1,9 @@
-package com.hsbc.cmb.hk.dbb.automation.framework.mcpdist;
+package com.hsbc.cmb.hk.dbb.automation.framework.cli.mcpdist;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpClasspath;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -10,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
@@ -30,9 +32,10 @@ public final class McpDistGenerator {
     }
 
     public static void main(String[] args) throws IOException {
-        if (args.length != 4) {
+        if (args.length < 4 || args.length > 6) {
             throw new IllegalArgumentException(
-                    "usage: McpDistGenerator <stagingDir> <version> <launcherMain> <bridgeMain>");
+                    "usage: McpDistGenerator <stagingDir> <version> <launcherMain> "
+                            + "<bridgeMain> [projectJarEntry] [projectJarSource]");
         }
         Path staging = Path.of(args[0]).toAbsolutePath().normalize();
         String version = args[1].trim();
@@ -45,7 +48,22 @@ public final class McpDistGenerator {
             throw new IllegalArgumentException("staging directory does not exist: " + staging);
         }
 
-        String manifest = manifest(version, launcherMain, bridgeMain, staging);
+        String projectJar = args.length >= 5 ? args[4].trim() : "";
+        if (!projectJar.isEmpty() && args.length == 6) {
+            Path source = Path.of(args[5].trim());
+            if (!Files.isRegularFile(source)) {
+                throw new IOException("project jar does not exist: " + source);
+            }
+            Files.copy(source, staging.resolve(projectJar),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+        List<String> classpath = new ArrayList<>(runtimeClasspath(staging));
+        if (!projectJar.isEmpty() && !classpath.contains(projectJar)) {
+            classpath.add(projectJar);
+        }
+        classpath.sort(Comparator.naturalOrder());
+        McpClasspath.write(staging, classpath);
+        String manifest = manifest(version, launcherMain, bridgeMain, classpath);
         Files.writeString(staging.resolve("manifest.json"), manifest, StandardCharsets.UTF_8);
 
         StringBuilder sums = new StringBuilder();
@@ -60,7 +78,7 @@ public final class McpDistGenerator {
     }
 
     private static String manifest(String version, String launcherMain, String bridgeMain,
-                                   Path staging) throws IOException {
+                                   List<String> classpath) throws IOException {
         ObjectNode root = MAPPER.createObjectNode();
         root.put("schemaVersion", 1);
         root.put("version", version);
@@ -74,18 +92,23 @@ public final class McpDistGenerator {
         launchers.put("posix", "bin/pw-mcp");
         launchers.put("windows", "bin/pw-mcp.cmd");
 
-        ArrayNode classpath = root.putArray("classpath");
+        ArrayNode classpathNode = root.putArray("classpath");
+        classpath.forEach(classpathNode::add);
+        return MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n";
+    }
+
+    private static List<String> runtimeClasspath(Path staging) throws IOException {
         try (Stream<Path> jars = Files.list(staging.resolve("lib"))) {
-            jars.filter(Files::isRegularFile)
+            List<String> classpath = jars.filter(Files::isRegularFile)
                     .filter(path -> path.getFileName().toString().endsWith(".jar"))
                     .sorted(Comparator.comparing(path -> path.getFileName().toString()))
                     .map(path -> "lib/" + path.getFileName())
-                    .forEach(classpath::add);
+                    .toList();
+            if (classpath.isEmpty()) {
+                throw new IOException("no runtime jars in " + staging.resolve("lib"));
+            }
+            return classpath;
         }
-        if (classpath.isEmpty()) {
-            throw new IOException("no runtime jars in " + staging.resolve("lib"));
-        }
-        return MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n";
     }
 
     private static List<Path> stagedFiles(Path staging) throws IOException {
