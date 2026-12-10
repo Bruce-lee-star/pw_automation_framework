@@ -1,0 +1,113 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.cli;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
+/** {@code pw mcp} 契约：参数校验、退出码、配置生成与 IDE 安全合并。 */
+public class McpCommandContractTest {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
+
+    private String originalHome;
+
+    @Before
+    public void isolateHome() throws IOException {
+        originalHome = System.getProperty("pw.home");
+        System.setProperty("pw.home", temp.newFolder("pw-home").getAbsolutePath());
+    }
+
+    @After
+    public void restoreHome() {
+        if (originalHome == null) {
+            System.clearProperty("pw.home");
+        } else {
+            System.setProperty("pw.home", originalHome);
+        }
+    }
+
+    @Test
+    public void helpListsMcpCommand() {
+        RunResult result = run("help");
+        assertEquals(PwCli.EXIT_OK, result.exitCode);
+        assertTrue(result.out.contains("mcp"));
+    }
+
+    @Test
+    public void usageErrorsReturnOne() {
+        assertEquals(PwCli.EXIT_USAGE, run("mcp", "bogus").exitCode);
+        assertEquals(PwCli.EXIT_USAGE, run("mcp", "install", "--from", "x.zip").exitCode);
+        assertEquals(PwCli.EXIT_USAGE, run("mcp", "use").exitCode);
+    }
+
+    @Test
+    public void doctorWithoutConfigReturnsEnvironmentError() throws IOException {
+        Path repo = temp.newFolder("repo").toPath();
+        RunResult result = run("mcp", "doctor", "--repo", repo.toString());
+        assertEquals(PwCli.EXIT_ENVIRONMENT, result.exitCode);
+        assertTrue(result.err.contains("缺少"));
+    }
+
+    @Test
+    public void initGeneratesStableConfigAndIdeEntry() throws IOException {
+        Path repo = temp.newFolder("repo").toPath();
+        RunResult result = run("mcp", "init", "--ide", "vscode", "--repo", repo.toString(),
+                "--version", "1.2.3");
+        assertEquals(PwCli.EXIT_OK, result.exitCode);
+
+        Path config = repo.resolve(".pw-mcp/config.json");
+        Path ide = repo.resolve(".vscode/mcp.json");
+        assertTrue(Files.isRegularFile(config));
+        assertTrue(Files.isRegularFile(ide));
+        assertEquals("1.2.3", MAPPER.readTree(Files.readString(config)).path("version").asText());
+        JsonNode pw = MAPPER.readTree(Files.readString(ide)).path("mcpServers").get("pw");
+        assertEquals("pw-mcp", pw.path("command").asText());
+        assertEquals(".pw-mcp/config.json", pw.path("args").get(2).asText());
+    }
+
+    @Test
+    public void initRejectsLegacyIdeEntryWithoutForce() throws IOException {
+        Path repo = temp.newFolder("repo").toPath();
+        Path ide = repo.resolve(".vscode/mcp.json");
+        Files.createDirectories(ide.getParent());
+        Files.writeString(ide, """
+                {"mcpServers":{"pw":{"command":"java","args":["-jar","target/old.jar"]}}}
+                """, StandardCharsets.UTF_8);
+
+        RunResult result = run("mcp", "init", "--ide", "vscode", "--repo", repo.toString(),
+                "--version", "1.2.3");
+        assertEquals(PwCli.EXIT_INPUT, result.exitCode);
+        assertTrue(result.err.contains("--force"));
+    }
+
+    private static RunResult run(String... args) {
+        ByteArrayOutputStream outBytes = new ByteArrayOutputStream();
+        ByteArrayOutputStream errBytes = new ByteArrayOutputStream();
+        try (PrintStream out = new PrintStream(outBytes, true, StandardCharsets.UTF_8);
+             PrintStream err = new PrintStream(errBytes, true, StandardCharsets.UTF_8)) {
+            int exitCode = PwCli.run(args, out, err);
+            return new RunResult(exitCode, outBytes.toString(StandardCharsets.UTF_8),
+                    errBytes.toString(StandardCharsets.UTF_8));
+        }
+    }
+
+    private record RunResult(int exitCode, String out, String err) {
+    }
+}

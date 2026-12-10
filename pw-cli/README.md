@@ -36,7 +36,8 @@ superseded_by: null
 | 命令 | 作用 | 退出码要点 |
 |---|---|---|
 | `doctor` | 预检 JDK、依赖、浏览器渠道、MCP 白名单、宿主类、治理/审计、WebMCP、桥脚本 | 有阻塞项 → 4；提醒项不阻塞 |
-| `setup` | 生成 `mcp-server.cmd` 并打印 `mcpServers` 片段；`--principal` 写入治理主体（缺省取环境变量/系统属性，最后回退系统用户名） | 目标已存在且内容不同 → 2（需 `--force`） |
+| `setup` | 源码开发模式：生成 `mcp-server.cmd` 并打印 `mcpServers` 片段；`--principal` 写入治理主体 | 目标已存在且内容不同 → 2（需 `--force`） |
+| `mcp` | 制品消费模式：`install/use/init/doctor` 管理版本化 MCP Server、IDE 接入与诊断 | 用法错 → 1；输入/冲突 → 2；执行失败 → 3；环境不就绪 → 4 |
 | `approve` | 签核 MCP 写动作的审批授权：写入桥读取的审批文件，必须绑定工具名与请求指纹 | 未指定审批文件 → 2；授权已存在 → 3 |
 | `init` | 生成最小用例工程骨架（`pom.xml` + feature + Runner/Glue/Steps/Page 四层各一个文件 + `pw.conf` + 需求树说明） | 目标文件已存在且内容不同 → 2（需 `--force`）；根 pom 读不到版本 → 2 |
 | `gen` | 需求 → Feature / Glue / Steps。给了 `--function` 就落**用例工程源码树**（目录由 `pw.artifacts.*` 决定）；不给就是草稿落 `tmp/pw-run/<runId>/gen/` | 需求不可读 → 2；落点不可用（包名推不出）→ 2；校验失败 → 3 |
@@ -44,6 +45,46 @@ superseded_by: null
 | `audit` | 审计 JSONL 汇总（只读） | 文件不可读 → 2；含畸形行 → 3 |
 | `flow` | `gen → run → audit`，失败即停，写 `run.json` | 继承失败那一步的退出码 |
 | `check` | 本地门禁聚合：`mvn verify`、各模块 jacoco 覆盖率、文档相对链接 | 任一项失败 → 3；构建失败时覆盖率记 `skipped` 而不是 0% |
+
+### 2.1 业务仓零源码接入：`pw-mcp-maven-plugin`
+
+`pw setup` 仍服务框架源码开发。业务仓只声明 Maven 插件，不持有框架源码：
+
+```xml
+<build>
+  <plugins>
+    <plugin>
+      <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>
+      <artifactId>pw-mcp-maven-plugin</artifactId>
+      <version>1.0.1</version>
+      <configuration>
+        <mcpVersion>1.0.1</mcpVersion>
+      </configuration>
+    </plugin>
+  </plugins>
+</build>
+```
+
+```bash
+mvn pw-mcp:setup
+mvn pw-mcp:doctor
+```
+
+插件从 Maven 仓库解析 `pw-mcp-dist:zip:dist`，安装到 `~/.pw/mcp/versions/`，生成 `.pw-mcp/config.json` 并安全合并 `.vscode/mcp.json`。业务仓不写框架源码路径、不写版本化 JAR 路径、不写私钥内容。
+
+框架维护者仍可使用 CLI 做本地调试：
+
+```bash
+mvn -pl pw-mcp-dist -am -DskipTests package
+pw mcp install 1.0.1 --from pw-mcp-dist/target/pw-mcp-1.0.1-dist.zip --set-current
+pw mcp init --ide vscode --repo <business-repo>
+pw mcp doctor --repo <business-repo>
+```
+
+- `.vscode/mcp.json` 只写 `pw-mcp serve --config .pw-mcp/config.json`；
+- `.pw-mcp/config.json` 锁定版本、归档 checksum、来源白名单与审计/审批目录；
+- 多版本安装在 `~/.pw/mcp/versions/`，`pw mcp use <version>` 可回滚；
+- `pw mcp doctor` 与 `mvn pw-mcp:doctor` 只做 `initialize` / `tools/list` 握手，不调用 tool、不访问 Jira、不执行测试。
 
 ## 3. 产物布局
 

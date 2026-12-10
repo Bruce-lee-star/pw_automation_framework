@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plugin>
+  <name>pw-mcp-maven-plugin</name>
+  <description>业务仓零源码接入：解析 MCP 分发包、安装版本、生成 IDE 配置并诊断。</description>
+  <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>
+  <artifactId>pw-mcp-maven-plugin</artifactId>
+  <version>1.0.1</version>
+  <goalPrefix>pw-mcp</goalPrefix>
+  <isolatedRealm>false</isolatedRealm>
+  <inheritedByDefault>false</inheritedByDefault>
+
+  <mojos>
+    <mojo>
+      <goal>setup</goal>
+      <description>从 Maven 仓库解析 pw-mcp-dist:zip:dist，安装到 ~/.pw/mcp 并生成业务仓 IDE 配置。</description>
+      <requiresDependencyResolution>none</requiresDependencyResolution>
+      <directInvocationOnly>false</directInvocationOnly>
+      <aggregator>false</aggregator>
+      <implementation>com.hsbc.cmb.hk.dbb.automation.framework.mcp.maven.SetupMojo</implementation>
+      <language>java</language>
+      <instantiationStrategy>per-lookup</instantiationStrategy>
+      <executionStrategy>once-per-session</executionStrategy>
+      <threadSafe>true</threadSafe>
+      <parameters>
+        <parameter><name>project</name><type>org.apache.maven.project.MavenProject</type><required>true</required><editable>false</editable></parameter>
+        <parameter><name>localRepository</name><type>org.apache.maven.artifact.repository.ArtifactRepository</type><required>true</required><editable>false</editable></parameter>
+        <parameter><name>remoteRepositories</name><type>java.util.List</type><required>true</required><editable>false</editable></parameter>
+        <parameter><name>offline</name><type>boolean</type><required>false</required><editable>false</editable></parameter>
+        <parameter><name>forceUpdate</name><type>boolean</type><required>false</required><editable>true</editable></parameter>
+        <parameter><name>distGroupId</name><type>java.lang.String</type><required>false</required><editable>true</editable></parameter>
+        <parameter><name>distArtifactId</name><type>java.lang.String</type><required>false</required><editable>true</editable></parameter>
+        <parameter><name>distClassifier</name><type>java.lang.String</type><required>false</required><editable>true</editable></parameter>
+        <parameter><name>distType</name><type>java.lang.String</type><required>false</required><editable>true</editable></parameter>
+        <parameter><name>mcpVersion</name><type>java.lang.String</type><required>false</required><editable>true</editable></parameter>
+        <parameter><name>pluginVersion</name><type>java.lang.String</type><required>false</required><editable>false</editable></parameter>
+      </parameters>
+      <configuration>
+        <project implementation="org.apache.maven.project.MavenProject" default-value="${project}" readonly="true"/>
+        <localRepository implementation="org.apache.maven.artifact.repository.ArtifactRepository" default-value="${localRepository}" readonly="true"/>
+        <remoteRepositories implementation="java.util.List" default-value="${project.remoteArtifactRepositories}" readonly="true"/>
+        <offline implementation="boolean" default-value="${settings.offline}" readonly="true"/>
+        <forceUpdate implementation="boolean" default-value="${pw.mcp.forceUpdate}"/>
+        <distGroupId implementation="java.lang.String" default-value="com.hsbc.cmb.dbb.hk.automation"/>
+        <distArtifactId implementation="java.lang.String" default-value="pw-mcp-dist"/>
+        <distClassifier implementation="java.lang.String" default-value="dist"/>
+        <distType implementation="java.lang.String" default-value="zip"/>
+        <mcpVersion implementation="java.lang.String" default-value="${pw.mcp.version}"/>
+        <pluginVersion implementation="java.lang.String" default-value="${plugin.version}" readonly="true"/>
+      </configuration>
+      <requirements>
+        <requirement>
+          <role>org.apache.maven.repository.RepositorySystem</role>
+          <role-hint>default</role-hint>
+          <field-name>repositorySystem</field-name>
+        </requirement>
+      </requirements>
+    </mojo>
+
+    <mojo>
+      <goal>doctor</goal>
+      <description>诊断业务仓 MCP 配置、版本安装、校验值、stdio 握手；存在 ERROR 时构建失败。</description>
+      <requiresDependencyResolution>none</requiresDependencyResolution>
+      <directInvocationOnly>false</directInvocationOnly>
+      <aggregator>false</aggregator>
+      <implementation>com.hsbc.cmb.hk.dbb.automation.framework.mcp.maven.DoctorMojo</implementation>
+      <language>java</language>
+      <instantiationStrategy>per-lookup</instantiationStrategy>
+      <executionStrategy>once-per-session</executionStrategy>
+      <threadSafe>true</threadSafe>
+      <parameters>
+        <parameter><name>project</name><type>org.apache.maven.project.MavenProject</type><required>true</required><editable>false</editable></parameter>
+      </parameters>
+      <configuration>
+        <project implementation="org.apache.maven.project.MavenProject" default-value="${project}" readonly="true"/>
+      </configuration>
+    </mojo>
+  </mojos>
+
+  <dependencies>
+    <dependency>
+      <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>
+      <artifactId>pw-agent-analysis</artifactId>
+      <version>1.0.1</version>
+    </dependency>
+  </dependencies>
+</plugin>

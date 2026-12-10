@@ -65,7 +65,8 @@ public final class PwCli {
             new FlowCommand(),
             new CheckCommand(),
             new CasesCommand(),
-            new PromptCommand());
+            new PromptCommand(),
+            new McpCommand());
 
     private PwCli() {
     }

@@ -1,0 +1,221 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
+
+/** 分发领域的契约测试：安装、切换、IDE 合并、配置、诊断。 */
+public class McpDistributionContractTest {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @Rule
+    public TemporaryFolder temp = new TemporaryFolder();
+
+    @Test
+    public void versionRejectsPathTraversal() {
+        assertEquals("1.2.3", McpVersion.validate(" 1.2.3 "));
+        assertThrows(McpDistributionException.class, () -> McpVersion.validate("../../1.2.3"));
+        assertThrows(McpDistributionException.class, () -> McpVersion.validate("1.2"));
+    }
+
+    @Test
+    public void checksumParsingAndTreeVerificationFailClosed() throws IOException {
+        assertEquals("a".repeat(64), McpChecksums.parse("sha256:" + "a".repeat(64)));
+        assertTrue(McpChecksums.same("sha256:" + "a".repeat(64), " sha256:" + "A".repeat(64) + " "));
+        assertThrows(McpDistributionException.class, () -> McpChecksums.parse("sha256:short"));
+
+        Path root = temp.newFolder("tree").toPath();
+        Files.writeString(root.resolve("a.txt"), "hello", StandardCharsets.UTF_8);
+        String sha = McpChecksums.sha256(root.resolve("a.txt"));
+        Files.writeString(root.resolve("SHA256SUMS"), sha + "  a.txt\n", StandardCharsets.UTF_8);
+        assertEquals(1, McpChecksums.verifyTree(root, root.resolve("SHA256SUMS")));
+
+        Files.writeString(root.resolve("a.txt"), "tampered", StandardCharsets.UTF_8);
+        assertThrows(McpDistributionException.class,
+                () -> McpChecksums.verifyTree(root, root.resolve("SHA256SUMS")));
+    }
+
+    @Test
+    public void installUseAndRollbackKeepReceiptsAndShims() throws IOException {
+        Path home = temp.newFolder("home").toPath();
+        McpDistributionPaths paths = McpDistributionPaths.of(home);
+        Path first = createDist("1.2.3");
+        Path second = createDist("1.2.4");
+
+        McpInstallReceipt firstReceipt = McpLocalState.install(paths, first,
+                "sha256:" + McpChecksums.sha256(first), false, true);
+        McpInstallReceipt secondReceipt = McpLocalState.install(paths, second,
+                "sha256:" + McpChecksums.sha256(second), false, true);
+
+        assertEquals("1.2.3", firstReceipt.version());
+        assertEquals("1.2.4", secondReceipt.version());
+        assertEquals("1.2.4", McpLocalState.currentVersion(paths));
+        assertEquals(List.of("1.2.3", "1.2.4"), McpLocalState.installedVersions(paths));
+        assertTrue(Files.isRegularFile(paths.shimPosix()));
+        assertTrue(Files.isRegularFile(paths.shimWindows()));
+
+        McpLocalState.use(paths, "1.2.3");
+        assertEquals("1.2.3", McpLocalState.currentVersion(paths));
+        assertThrows(McpDistributionException.class,
+                () -> McpLocalState.install(paths, first, null, false, false));
+    }
+
+    @Test
+    public void projectConfigRoundTripAndVersionUpdate() throws IOException {
+        Path file = temp.newFolder("config").toPath().resolve("config.json");
+        McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
+        template.write(file);
+        assertEquals(template, McpProjectConfig.parse(file));
+
+        McpProjectConfig updated = template.withVersion("1.2.4", "sha256:" + "b".repeat(64));
+        updated.write(file);
+        assertEquals("1.2.4", McpProjectConfig.parse(file).version());
+        assertFalse(McpProjectConfig.template("1.2.3", "").hasChecksum());
+    }
+
+    @Test
+    public void ideMergePreservesOtherServersAndRequiresForceForLegacy() throws IOException {
+        Path ide = temp.newFolder("ide").toPath().resolve("mcp.json");
+        ObjectNode root = MAPPER.createObjectNode();
+        ObjectNode servers = root.putObject("mcpServers");
+        ObjectNode legacy = servers.putObject("pw");
+        legacy.put("command", "java");
+        ArrayNode args = legacy.putArray("args");
+        args.add("-jar");
+        args.add("target/old.jar");
+        servers.putObject("other").put("command", "other-server");
+        Files.writeString(ide, MAPPER.writeValueAsString(root), StandardCharsets.UTF_8);
+
+        assertThrows(McpDistributionException.class,
+                () -> McpIdeConfigEditor.merge(ide, ".pw-mcp/config.json", false));
+        McpIdeConfigEditor.MergeResult result = McpIdeConfigEditor.merge(ide, ".pw-mcp/config.json", true);
+        assertTrue(result.changed());
+
+        JsonNode merged = MAPPER.readTree(Files.readString(ide, StandardCharsets.UTF_8));
+        JsonNode pw = merged.path("mcpServers").get("pw");
+        assertTrue(McpIdeConfigEditor.isStable(pw, ".pw-mcp/config.json"));
+        assertEquals("other-server", merged.path("mcpServers").path("other").path("command").asText());
+        assertTrue(Files.isRegularFile(ide.resolveSibling("mcp.json.pw-mcp.bak")));
+
+        McpIdeConfigEditor.MergeResult again = McpIdeConfigEditor.merge(ide, ".pw-mcp/config.json", false);
+        assertFalse(again.changed());
+    }
+
+    @Test
+    public void launcherMapsConfigToBridgeProperties() throws IOException {
+        Path root = temp.newFolder("project").toPath();
+        McpProjectConfig config = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
+        Map<String, String> saved = saveProperties();
+        try {
+            McpLauncher.applyProperties(config, root);
+            assertEquals("codegen", System.getProperty(McpConfig.ORIGINS_PROPERTY));
+            assertEquals("codegen", System.getProperty(McpLauncher.TESTBED_ORIGINS_PROPERTY));
+            assertEquals(McpLauncher.DEFAULT_BROWSER_HOST,
+                    System.getProperty(McpStdioServer.BROWSER_HOST_PROPERTY));
+            assertTrue(Files.isDirectory(root.resolve(".pw/audit")));
+        } finally {
+            restoreProperties(saved);
+        }
+    }
+
+    @Test
+    public void doctorReportsMissingConfigAsError() throws IOException {
+        Path root = temp.newFolder("doctor").toPath();
+        McpDoctor.Report report = McpDoctor.check(root, root.resolve(".pw-mcp/config.json"), 1000);
+        assertTrue(report.hasError());
+        assertTrue(report.checks().stream()
+                .anyMatch(check -> check.level() == McpDoctor.Level.ERROR
+                        && "配置".equals(check.name())));
+    }
+
+    private Path createDist(String version) throws IOException {
+        Path stage = temp.newFolder("stage-" + version.replace('.', '-')).toPath();
+        Files.createDirectories(stage.resolve("bin"));
+        Files.createDirectories(stage.resolve("lib"));
+        Files.writeString(stage.resolve("bin/pw-mcp"), "#!/bin/sh\nexit 0\n", StandardCharsets.UTF_8);
+        Files.writeString(stage.resolve("bin/pw-mcp.cmd"), "@echo off\r\n", StandardCharsets.UTF_8);
+        Files.writeString(stage.resolve("lib/pw-mcp-stub.jar"), "stub", StandardCharsets.UTF_8);
+
+        ObjectNode manifest = MAPPER.createObjectNode();
+        manifest.put("schemaVersion", 1);
+        manifest.put("version", version);
+        manifest.put("configSchemaVersion", 1);
+        manifest.put("transport", "stdio");
+        manifest.put("java", ">=17");
+        manifest.put("mainClass", McpLauncherMain.class.getName());
+        manifest.put("bridgeMainClass", McpStdioServer.class.getName());
+        ObjectNode launchers = manifest.putObject("launchers");
+        launchers.put("posix", "bin/pw-mcp");
+        launchers.put("windows", "bin/pw-mcp.cmd");
+        ArrayNode classpath = manifest.putArray("classpath");
+        classpath.add("lib/pw-mcp-stub.jar");
+        Files.writeString(stage.resolve("manifest.json"), MAPPER.writeValueAsString(manifest),
+                StandardCharsets.UTF_8);
+
+        List<Path> files;
+        try (var walk = Files.walk(stage)) {
+            files = walk.filter(Files::isRegularFile)
+                    .sorted(Comparator.comparing(path -> stage.relativize(path).toString()))
+                    .toList();
+        }
+        StringBuilder sums = new StringBuilder();
+        for (Path file : files) {
+            sums.append(McpChecksums.sha256(file)).append("  ")
+                    .append(stage.relativize(file).toString().replace('\\', '/')).append('\n');
+        }
+        Files.writeString(stage.resolve("SHA256SUMS"), sums.toString(), StandardCharsets.UTF_8);
+
+        Path zip = temp.newFile("dist-" + version + ".zip").toPath();
+        try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(zip));
+             var walk = Files.walk(stage)) {
+            for (Path file : walk.filter(Files::isRegularFile)
+                    .sorted(Comparator.comparing(path -> stage.relativize(path).toString())).toList()) {
+                out.putNextEntry(new ZipEntry(stage.relativize(file).toString().replace('\\', '/')));
+                Files.copy(file, out);
+                out.closeEntry();
+            }
+        }
+        return zip;
+    }
+
+    private static Map<String, String> saveProperties() {
+        Map<String, String> saved = new HashMap<>();
+        for (String key : McpLauncher.managedProperties()) {
+            saved.put(key, System.getProperty(key));
+        }
+        return saved;
+    }
+
+    private static void restoreProperties(Map<String, String> saved) {
+        for (Map.Entry<String, String> entry : saved.entrySet()) {
+            if (entry.getValue() == null) {
+                System.clearProperty(entry.getKey());
+            } else {
+                System.setProperty(entry.getKey(), entry.getValue());
+            }
+        }
+    }
+}

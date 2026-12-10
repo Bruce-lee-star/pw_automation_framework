@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.PageNls;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.FileApprovalStore;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpApprovalKeys;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
 
 import java.io.File;
@@ -14,17 +15,12 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
-import java.security.SecureRandom;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 import java.util.regex.Pattern;
 
 /**
@@ -47,7 +43,6 @@ import java.util.regex.Pattern;
 final class SetupCommand implements PwCommand {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final Logger LOG = Logger.getLogger(SetupCommand.class.getName());
 
     /** 生成的启动脚本名（与文档 §15.3 约定一致）。 */
     static final String SCRIPT_NAME = "mcp-server.cmd";
@@ -90,8 +85,6 @@ final class SetupCommand implements PwCommand {
     static final String PAGE_NLS_LOCALE_PROPERTY = PageNls.LOCALE_PROPERTY;
     private static final List<String> DEFAULT_PAGE_NLS_DIRS =
             List.of("requirements/nls", "src/test/resources/nls");
-    /** 密钥生成用共享实例：每次新建 SecureRandom 会被 SpotBugs 判成 one-shot RNG。 */
-    private static final SecureRandom RANDOM = new SecureRandom();
     private static final Pattern PRINCIPAL = Pattern.compile("[A-Za-z0-9._-]{1,64}");
     private static final Pattern LOCALE = Pattern.compile("[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})?");
 
@@ -434,40 +427,7 @@ final class SetupCommand implements PwCommand {
      * @return {@code created} / {@code reused}，用于输出说明
      */
     static String ensureSigningKey(Path keyFile) throws IOException {
-        if (Files.isRegularFile(keyFile)) {
-            String existing = readSilently(keyFile).trim();
-            if (existing.length() >= 32) {
-                return "reused";
-            }
-        }
-        Path parent = keyFile.getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
-        }
-        byte[] raw = new byte[32];
-        RANDOM.nextBytes(raw);
-        Files.writeString(keyFile, HexFormat.of().formatHex(raw) + System.lineSeparator(),
-                StandardCharsets.UTF_8,
-                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
-        tightenKeyFilePermissions(keyFile);
-        return "created";
-    }
-
-    /**
-     * 尽力收紧签名密钥权限：POSIX 平台设置 0600；Windows/非 POSIX 无等价语义，
-     * 只按 FINE 级别记录平台诊断，不打扰用户，也不把平台差异当作失败。
-     * 真正的访问控制由文件系统 ACL 决定；实际收紧失败仍显式告警。
-     */
-    private static void tightenKeyFilePermissions(Path keyFile) {
-        try {
-            Files.setPosixFilePermissions(keyFile,
-                    java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
-        } catch (UnsupportedOperationException e) {
-            LOG.log(Level.FINE, "POSIX permissions unavailable for {0}; relying on filesystem ACL: {1}",
-                    new Object[]{keyFile, e.getMessage()});
-        } catch (IOException e) {
-            System.err.println("[pw] cannot tighten key file permissions: " + e.getMessage());
-        }
+        return McpApprovalKeys.ensure(keyFile);
     }
 
     // ------------------------------------------------------------------

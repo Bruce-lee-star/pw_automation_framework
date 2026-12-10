@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "version": "${PW_MCP_VERSION}",
+  "checksum": "sha256:REPLACE_WITH_ARCHIVE_SHA256",
+  "browser": {
+    "enabled": true
+  },
+  "origins": [
+    "codegen"
+  ],
+  "governance": {
+    "principal": "REPLACE_WITH_YOUR_ID"
+  },
+  "audit": {
+    "dir": ".pw/audit"
+  },
+  "approval": {
+    "dir": ".pw/approvals",
+    "requiredFor": [
+      "write"
+    ],
+    "mode": "ide-runtime"
+  }
+}
