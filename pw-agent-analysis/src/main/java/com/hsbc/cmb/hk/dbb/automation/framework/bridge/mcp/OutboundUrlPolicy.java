@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -79,24 +80,49 @@ public final class OutboundUrlPolicy {
                 || uri.getFragment() != null) {
             throw new IllegalArgumentException("file targets must be plain local paths");
         }
+        String rawPath = uri.getRawPath();
         String path = uri.getPath();
         if (path == null || path.isBlank() || roots.isEmpty()) {
             throw new IllegalArgumentException("file targets require configured fixture roots");
         }
-        String normalized = path.replace('\\', '/');
+        //  %2e%2e 会在 getPath() 里解码成 ..，必须在解码前后都拒绝，不能靠前缀比对漏过去。
+        rejectDotDot(rawPath);
+        rejectDotDot(path);
+        String normalized = lexicalNormalize(path);
         for (String root : roots) {
-            String candidate = root.replace('\\', '/');
+            String candidate = root;
             if (!candidate.startsWith("/")) {
                 candidate = "/" + candidate;
             }
-            if (candidate.endsWith("/")) {
-                candidate = candidate.substring(0, candidate.length() - 1);
-            }
-            if (normalized.equals(candidate) || normalized.startsWith(candidate + "/")) {
+            if (normalized.equals(lexicalNormalize(candidate))
+                    || normalized.startsWith(lexicalNormalize(candidate) + "/")) {
                 return;
             }
         }
         throw new IllegalArgumentException("file target is outside configured fixture roots");
+    }
+
+    private static void rejectDotDot(String path) {
+        if (path == null) {
+            return;
+        }
+        for (String segment : path.replace('\\', '/').split("/")) {
+            if ("..".equals(segment)) {
+                throw new IllegalArgumentException("file targets must not contain .. segments");
+            }
+        }
+    }
+
+    /** 纯词法规范化：只折叠空段与 "."，绝不解析符号链接，也不做平台相关路径转换。 */
+    private static String lexicalNormalize(String path) {
+        List<String> segments = new ArrayList<>();
+        for (String segment : path.replace('\\', '/').split("/")) {
+            if (segment.isEmpty() || ".".equals(segment)) {
+                continue;
+            }
+            segments.add(segment);
+        }
+        return "/" + String.join("/", segments);
     }
 
     private static Set<String> allowedSchemes() {

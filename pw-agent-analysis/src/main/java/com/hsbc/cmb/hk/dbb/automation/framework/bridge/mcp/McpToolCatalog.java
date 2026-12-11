@@ -376,8 +376,8 @@ public final class McpToolCatalog {
         schema.set("required", requiredNode);
         schema.put("additionalProperties", false);
         tool.set("inputSchema", schema);
-        //  业务结果仍是 text content；只有控制面结果带 structuredContent，这里给客户端一个可校验的 schema。
-        tool.set("outputSchema", controlResultOutputSchema());
+        //  每条工具结果都带 structuredContent（普通结果用 toolResult 标记），schema 覆盖全部形态。
+        tool.set("outputSchema", toolResultOutputSchema());
         //  MCP 2025-11-25 annotations：客户端可按只读提示自动放行，不必逐个审批。
         //  只声明真实成立的语义——不写 readOnlyHint=true 在写工具上（那是误导）。
         ObjectNode annotations = MAPPER.createObjectNode();
@@ -391,18 +391,32 @@ public final class McpToolCatalog {
         return tool;
     }
 
-    /** 控制面结构化结果的共同 schema；普通工具成功/失败仍是 text content，不强制套用。 */
-    private static ObjectNode controlResultOutputSchema() {
+    /**
+     * 工具结果 structuredContent 的共同 schema。
+     *
+     * <p>普通结果带 {@code toolResult}；超时/忙/取消/禁用/治理决策各有自己的布尔或字符串标记。
+     * 每个标记都声明类型，客户端拿它做的不只是“键存在”检查。</p>
+     */
+    private static ObjectNode toolResultOutputSchema() {
         ObjectNode schema = MAPPER.createObjectNode();
         ArrayNode alternatives = schema.putArray("anyOf");
-        for (String marker : List.of("timedOut", "busy", "cancelled", "browserToolsDisabled", "decision")) {
-            ObjectNode variant = MAPPER.createObjectNode();
-            variant.put("type", "object");
-            variant.putArray("required").add(marker);
-            variant.put("additionalProperties", true);
-            alternatives.add(variant);
-        }
+        addResultVariant(alternatives, McpProtocol.TOOL_RESULT_MARKER, "boolean");
+        addResultVariant(alternatives, "timedOut", "boolean");
+        addResultVariant(alternatives, "busy", "boolean");
+        addResultVariant(alternatives, "cancelled", "boolean");
+        addResultVariant(alternatives, "browserToolsDisabled", "boolean");
+        addResultVariant(alternatives, "decision", "string");
         return schema;
+    }
+
+    private static void addResultVariant(ArrayNode alternatives, String marker, String type) {
+        ObjectNode variant = MAPPER.createObjectNode();
+        variant.put("type", "object");
+        ObjectNode properties = variant.putObject("properties");
+        properties.putObject(marker).put("type", type);
+        variant.putArray("required").add(marker);
+        variant.put("additionalProperties", true);
+        alternatives.add(variant);
     }
 
     private static List<String> sorted(Set<String> arguments) {

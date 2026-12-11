@@ -65,6 +65,9 @@ public final class McpProtocol {
     public static final int INVALID_PARAMS = -32602;
     public static final int INTERNAL_ERROR = -32603;
 
+    /** 普通工具结果的统一标记：让 outputSchema 能覆盖“成功但没有特殊状态”的形态。 */
+    public static final String TOOL_RESULT_MARKER = "toolResult";
+
     private static final String SERVER_NAME = "pw-agent-driver-mcp";
 
     /** 兜底版本：只在构建资源缺失（例如直接从 target/classes 跑、没走 Maven）时使用。 */
@@ -738,11 +741,19 @@ public final class McpProtocol {
         }
         result.set("content", content);
         result.put("isError", false);
+        ObjectNode structured = MAPPER.createObjectNode();
+        structured.put(TOOL_RESULT_MARKER, true);
+        structured.put("isError", false);
+        structured.put("hasImage", base64Png != null && !base64Png.isBlank());
+        result.set("structuredContent", structured);
         return ToolResultSanitizer.sanitize(response(id, result));
     }
 
-    private static JsonNode simpleToolResult(JsonNode id, String text, boolean isError) {
-        return simpleToolResult(id, text, isError, null);
+    static JsonNode simpleToolResult(JsonNode id, String text, boolean isError) {
+        ObjectNode structured = MAPPER.createObjectNode();
+        structured.put(TOOL_RESULT_MARKER, true);
+        structured.put("isError", isError);
+        return simpleToolResult(id, text, isError, structured);
     }
 
     private static JsonNode simpleToolResult(JsonNode id, String text, boolean isError,

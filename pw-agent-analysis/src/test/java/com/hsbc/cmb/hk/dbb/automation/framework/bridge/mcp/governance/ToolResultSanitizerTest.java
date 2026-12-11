@@ -81,6 +81,29 @@ public class ToolResultSanitizerTest {
     }
 
     @Test
+    public void masksSensitiveDataInsideErrorData() throws Exception {
+        System.setProperty(McpConfig.INTERNAL_HOST_SUFFIXES_PROPERTY, "internal.example.test");
+        ObjectNode frame = MAPPER.createObjectNode();
+        ObjectNode error = frame.putObject("error");
+        error.put("code", -32603);
+        error.put("message", "internal error in tool execution");
+        ObjectNode data = error.putObject("data");
+        data.put("phase", "tool execution");
+        data.put("reason", "GET https://api.internal.example.test/x?token=abc123 failed;"
+                + " otp=654321");
+        data.putArray("chain").add("Authorization: Bearer token-456789");
+
+        ToolResultSanitizer.sanitize(frame);
+
+        String serialized = frame.toString();
+        assertFalse(serialized.contains("abc123"));
+        assertFalse(serialized.contains("token-456789"));
+        assertFalse(serialized.contains("api.internal.example.test"));
+        assertFalse(serialized.contains("654321"));
+        assertEquals("tool execution", frame.at("/error/data/phase").asText());
+    }
+
+    @Test
     public void masksConfiguredInternalHostsWithoutTouchingPublicHosts() throws Exception {
         System.setProperty(McpConfig.INTERNAL_HOST_SUFFIXES_PROPERTY, "internal.example.test");
         ObjectNode frame = MAPPER.createObjectNode();

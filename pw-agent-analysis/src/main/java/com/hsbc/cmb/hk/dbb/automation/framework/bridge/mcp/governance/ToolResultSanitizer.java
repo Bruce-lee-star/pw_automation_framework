@@ -20,9 +20,10 @@ import java.util.regex.Pattern;
  * MCP 出域前的最后一道脱敏闸门。
  *
  * <p>本类不替代各适配层按工具语义做的字段裁剪，只在 JSON-RPC 帧构造完成时做兜底：
- * 对 {@code result.content[*].text}、{@code result.structuredContent} 与
- * {@code error.message} 中的文本做<b>键名遮蔽 + URL 结构化脱敏 + 验证码形态遮蔽</b>。
- * 先按字段名整体遮蔽，再做文本形态兜底，避免带 key 的查询串先被截断后残留片段。</p>
+ * 对 {@code result.content[*].text}、{@code result.structuredContent} 与整个
+ * {@code error} 对象（含 {@code error.message}、{@code error.data}）中的文本做
+ * <b>键名遮蔽 + URL 结构化脱敏 + 验证码形态遮蔽</b>。先按字段名整体遮蔽，再做文本形态兜底，
+ * 避免带 key 的查询串先被截断后残留片段。</p>
  *
  * <p>刻意不处理 {@code content[type=image].data}：图片内容由工具自身负责生成，
  * 在这里做字符串脱敏只会破坏 PNG 数据且没有任何安全收益。</p>
@@ -80,9 +81,10 @@ public final class ToolResultSanitizer {
             return frame;
         }
         JsonNode error = frame.get("error");
-        if (error != null && error.isObject() && error.has("message")) {
-            ObjectNode errorNode = (ObjectNode) error;
-            errorNode.put("message", sanitizeText(errorNode.path("message").asText("")));
+        if (error != null && error.isObject()) {
+            //  error.data 是 -32603 的可行动根因载体，和 message 一样属于出域文本：
+            //  必须走同一套递归规则，否则同一根因会在 data 分支原样泄漏。
+            sanitizeObject((ObjectNode) error);
         }
         JsonNode result = frame.get("result");
         if (result != null && result.isObject()) {

@@ -32,10 +32,10 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -412,8 +412,9 @@ public final class McpStdioServer {
         boolean initialized = !requireInitialize;
         //  等待工具结果期间读到的后续帧先入队，处理完当前调用再按原顺序消费。
         Deque<JsonNode> queuedInbound = new ArrayDeque<>();
-        //  进度帧由读循环统一写 stdout；worker 只投递到有界队列，保证一帧一行不被交错。
-        Deque<JsonNode> outbound = new ArrayDeque<>();
+        //  出站分两条：进度帧可丢最旧，控制通知（尤其 list_changed）是能力契约，绝不丢。
+        OutboundQueues outbound = new OutboundQueues();
+        int announcedToolFace = toolFaceVersion(browserAdapter, apiAdapter);
         //  唯一的阻塞读点在独立读线程上：分发循环只从有界队列取帧，因此
         //  “客户端只写了半行”不会卡住 deadline 检查、ping 与取消/复位的处理。
         InboundQueue inbound = new InboundQueue(MAX_QUEUED_INBOUND, metrics);
@@ -433,11 +434,12 @@ public final class McpStdioServer {
             if (message != null && !message.isBlank()) {
                 params.put("message", message);
             }
-            enqueueOutbound(outbound, frame, metrics);
+            outbound.enqueueProgress(frame, metrics);
         };
         try {
             while (true) {
-                drainOutbound(out, outbound, handled);
+                announcedToolFace = reconcileToolFace(announcedToolFace, browserAdapter, apiAdapter, outbound);
+                outbound.drain(out, handled);
                 JsonNode request;
                 if (!queuedInbound.isEmpty()) {
                     request = queuedInbound.removeFirst();
@@ -475,7 +477,7 @@ public final class McpStdioServer {
                 } else if ("pw/inflight/reset".equals(method)) {
                     //  显式逃生舱：worker 卡死时 inFlight 永远不会自行释放，读循环必须能复位。
                     frame = resetInFlight(request, inFlight, pool, browserAdapter, governance, context,
-                            resets, metrics, outbound, err);
+                            resets, metrics, err);
                 } else if ("tools/call".equals(method)) {
                     frame = callWithDeadline(request, adapter, browserAdapter, apiAdapter, governance, context,
                             pool, timeoutMillis, inFlight, err, out, inbound, queuedInbound,
@@ -495,10 +497,11 @@ public final class McpStdioServer {
                         initialized = true;
                     }
                 }
+                announcedToolFace = reconcileToolFace(announcedToolFace, browserAdapter, apiAdapter, outbound);
             }
         } finally {
             try {
-                drainOutbound(out, outbound, handled);
+                outbound.drain(out, handled);
             } finally {
                 //  先关读线程再关 worker：读线程可能还在向队列投帧，先让它停；
                 //  不能用 shutdownNow 打断 worker：超时后它可能仍在跑，interrupt 会把半开连接
@@ -531,6 +534,9 @@ public final class McpStdioServer {
     /** 进度帧队列上限：满了丢最旧，绝不阻塞 worker。 */
     static final int MAX_QUEUED_OUTBOUND = 64;
 
+    /** busy 回执的重试提示上限：瞬态冲突不该提示模型空等一整个 deadline。 */
+    static final long MAX_BUSY_RETRY_AFTER_MILLIS = 1_000L;
+
     /** 审计队列上限：1024 条事件足够吸收一次工具调用的突发审计。 */
     static final int AUDIT_QUEUE_CAPACITY = 1_024;
 
@@ -553,8 +559,7 @@ public final class McpStdioServer {
                                           ToolWorkerPool pool,
                                           BrowserToolAdapter browserAdapter,
                                           AgentGovernanceHarness governance, GovernanceContext context,
-                                          AtomicInteger resets, McpMetrics metrics, Deque<JsonNode> outbound,
-                                          PrintStream err) {
+                                          AtomicInteger resets, McpMetrics metrics, PrintStream err) {
         //  空转复位必须是纯查询：没有在途调用就没有“被放弃的 worker”，置毒只会让浏览器侧白白报废。
         if (!inFlight.busy()) {
             return resetFrame(request, inFlight, browserAdapter, resets.get(), false,
@@ -574,7 +579,6 @@ public final class McpStdioServer {
         }
         int count = resets.incrementAndGet();
         String abandonedTool = claimed.tool;
-        boolean toolsChanged = browserAdapter.isAvailable() && !browserAdapter.isPoisoned();
         try {
             pool.nextGeneration();
             metrics.reset();
@@ -589,9 +593,7 @@ public final class McpStdioServer {
             browserAdapter.poison("in-flight reset claimed the call but worker rotation failed: " + e);
             err.println("[mcp] in-flight reset could not rotate the worker: " + e);
         }
-        if (toolsChanged) {
-            announceToolsListChanged(outbound, metrics);
-        }
+        //  list_changed 不在这里逐点发送：分发循环用工具面指纹统一比对，覆盖所有置毒路径。
         return resetFrame(request, inFlight, browserAdapter, count, true,
                 "previous worker abandoned and browser tools disabled;"
                 + " reopen the page after restarting the bridge; late results are still audited");
@@ -696,39 +698,83 @@ public final class McpStdioServer {
         out.flush();
     }
 
-    /** 把 worker 投递的帧交给读循环统一写出；帧数与 handled 计数同步。 */
-    private static void drainOutbound(PrintStream out, Deque<JsonNode> outbound,
-                                      AtomicInteger handled) throws IOException {
-        while (true) {
-            JsonNode frame;
-            synchronized (outbound) {
-                frame = outbound.pollFirst();
+    /**
+     * 出站帧分两类：进度帧可以丢最旧以免拖慢 worker；控制帧是能力契约的一部分，绝不丢。
+     *
+     * <p>两类都由分发循环统一写出，仍然保证 stdout 单一写者、一帧一行。</p>
+     */
+    private static final class OutboundQueues {
+        private final Deque<JsonNode> progress = new ArrayDeque<>();
+        private final Deque<JsonNode> control = new ArrayDeque<>();
+
+        void enqueueProgress(JsonNode frame, McpMetrics metrics) {
+            synchronized (progress) {
+                if (progress.size() >= MAX_QUEUED_OUTBOUND) {
+                    progress.removeFirst();
+                    metrics.outboundDropped();
+                }
+                progress.addLast(frame);
             }
-            if (frame == null) {
-                return;
+        }
+
+        void enqueueControl(JsonNode frame) {
+            synchronized (control) {
+                control.addLast(frame);
             }
-            emit(out, frame);
-            handled.incrementAndGet();
+        }
+
+        void drain(PrintStream out, AtomicInteger handled) throws IOException {
+            drainOne(control, out, handled);
+            drainOne(progress, out, handled);
+        }
+
+        private static void drainOne(Deque<JsonNode> queue, PrintStream out,
+                                     AtomicInteger handled) throws IOException {
+            while (true) {
+                JsonNode frame;
+                synchronized (queue) {
+                    frame = queue.pollFirst();
+                }
+                if (frame == null) {
+                    return;
+                }
+                emit(out, frame);
+                handled.incrementAndGet();
+            }
         }
     }
 
-    /** 有界出站队列：通知可以丢最旧，但绝不阻塞 worker 或控制帧处理。 */
-    private static void enqueueOutbound(Deque<JsonNode> outbound, JsonNode frame, McpMetrics metrics) {
-        synchronized (outbound) {
-            if (outbound.size() >= MAX_QUEUED_OUTBOUND) {
-                outbound.removeFirst();
-                metrics.outboundDropped();
-            }
-            outbound.addLast(frame);
+    /**
+     * 工具面指纹：只取真正决定 tools/list 内容的状态。
+     *
+     * <p>用指纹而不是“每个置毒点记得发一次通知”：取消收口超时、复位失败回退路径都会置毒，
+     * 靠调用点记忆必然漏。分发循环每轮比对，变化即发一次标准通知。</p>
+     */
+    static int toolFaceVersion(BrowserToolAdapter browser, ApiToolAdapter api) {
+        //  tools/list 只关心“浏览器面是否可用”：未装配宿主时再置毒也不会改变工具清单。
+        boolean browserUsable = browser != null && browser.isAvailable() && !browser.isPoisoned();
+        int version = 17;
+        version = 31 * version + (browserUsable ? 1 : 0);
+        version = 31 * version + (browserUsable && browser.supportsSecretFilling() ? 1 : 0);
+        version = 31 * version + (api != null && api.isAvailable() ? 1 : 0);
+        return version;
+    }
+
+    private static int reconcileToolFace(int announced, BrowserToolAdapter browser,
+                                         ApiToolAdapter api, OutboundQueues outbound) {
+        int current = toolFaceVersion(browser, api);
+        if (current != announced) {
+            announceToolsListChanged(outbound);
         }
+        return current;
     }
 
     /** 工具面变化的标准通知；置毒后浏览器工具会永久从 tools/list 移除。 */
-    private static void announceToolsListChanged(Deque<JsonNode> outbound, McpMetrics metrics) {
+    private static void announceToolsListChanged(OutboundQueues outbound) {
         ObjectNode frame = MAPPER.createObjectNode();
         frame.put("jsonrpc", "2.0");
         frame.put("method", "notifications/tools/list_changed");
-        enqueueOutbound(outbound, frame, metrics);
+        outbound.enqueueControl(frame);
     }
 
     /** 非工具调用：同步处理，不走 worker（轻量、不碰浏览器）。 */
@@ -766,17 +812,23 @@ public final class McpStdioServer {
                                              ToolWorkerPool pool, long timeoutMillis,
                                              InFlight inFlight, PrintStream err, PrintStream out,
                                              InboundQueue inbound, Deque<JsonNode> queuedInbound,
-                                             Deque<JsonNode> outbound, AtomicInteger handled,
+                                             OutboundQueues outbound, AtomicInteger handled,
                                              AtomicInteger resets, McpMetrics metrics,
                                              McpProtocol.ProgressSink progressSink) throws IOException {
         String tool = request.path("params").path("name").asText("");
         String requestId = request.hasNonNull("id") ? request.get("id").asText() : "";
         Call call = inFlight.enter(tool, requestId);
         if (call == null) {
-            long retryAfterMillis = timeoutMillis > 0
-                    ? Math.max(1L, timeoutMillis - TimeUnit.NANOSECONDS.toMillis(
-                            System.nanoTime() - inFlight.currentStartedAtNanos()))
-                    : 1_000L;
+            //  剩余预算可能接近整个 deadline；把它直接提示给模型会诱导“等 30 秒再试”，
+            //  而这个冲突多半只是一个尚未收口的瞬态。给一个短重试窗口即可。
+            long remaining = timeoutMillis > 0
+                    ? timeoutMillis - TimeUnit.NANOSECONDS.toMillis(
+                            System.nanoTime() - inFlight.currentStartedAtNanos())
+                    : MAX_BUSY_RETRY_AFTER_MILLIS;
+            long retryAfterMillis = Math.min(MAX_BUSY_RETRY_AFTER_MILLIS, Math.max(1L, remaining));
+            auditRejected(governance, context, tool,
+                    "another tool call is still in flight; busy result returned",
+                    Map.of("busy", "true", "retryAfterMillis", Long.toString(retryAfterMillis)));
             return McpProtocol.busyToolResult(request.get("id"), tool, retryAfterMillis);
         }
         AtomicBoolean timedOut = new AtomicBoolean(false);
@@ -813,25 +865,26 @@ public final class McpStdioServer {
                 //  第一件事就是记“我真正开始跑了”：这个时延是“调用还没开始就被 deadline 判超时”的先兆。
                 startedAtNanos.set(System.nanoTime());
                 String toolName = request.path("params").path("name").asText("");
+                JsonNode outcome = null;
+                AtomicReference<Throwable> failure = new AtomicReference<>();
                 try {
                     if (call.outcome() == CALL_ABANDONED) {
                         //  取消/复位发生在任务排队期间：工具绝不能照常执行（写动作的副作用不可撤销）。
                         //  结果帧对客户端已无意义（取消回执已发），只完成 future 让分发线程收口。
-                        resultFuture.complete(McpProtocol.cancelledToolResult(request.get("id"), toolName,
-                                "tool call was abandoned before it started; no side effect was performed"));
-                        return null;
+                        outcome = McpProtocol.cancelledToolResult(request.get("id"), toolName,
+                                "tool call was abandoned before it started; no side effect was performed");
+                    } else {
+                        outcome = McpProtocol.handle(request, adapter, browserAdapter, apiAdapter, lateAware,
+                                context, progressSink);
+                        //  先认领“完成”，再发信号：若分发线程已经抢到 ABANDONED，这里 CAS 失败，
+                        //  finally 就按取消契约收口页面。
+                        call.complete();
                     }
-                    JsonNode result = McpProtocol.handle(request, adapter, browserAdapter, apiAdapter, lateAware,
-                            context, progressSink);
-                    //  先认领“完成”，再发信号：若分发线程已经抢到 ABANDONED，这里 CAS 失败，
-                    //  finally 就按取消契约收口页面。
-                    call.complete();
-                    resultFuture.complete(result);
                 } catch (Throwable t) {
-                    resultFuture.completeExceptionally(t);
+                    failure.set(t);
                 } finally {
-                    //  先解 busy，再做清理：收口可能卡在原生 close 上，而“是否 busy”不该由它决定。
-                    //  同一代际是单线程 executor，下一任务只会排在本次 finally 之后，不会并发驱动页面。
+                    //  先解 busy，再发结果，最后做清理：收口可能卡在原生 close 上，
+                    //  而“是否 busy”和“客户端能否继续”都不该由它决定。
                     boolean abandoned = call.isAbandoned();
                     if (abandoned) {
                         //  会话字段必须由 worker 线程在归还票据之前清掉；cleanup daemon 只碰宿主。
@@ -840,6 +893,12 @@ public final class McpStdioServer {
                         browserAdapter.forgetCurrentSession();
                     }
                     inFlight.leave(call);
+                    Throwable thrown = failure.get();
+                    if (thrown == null) {
+                        resultFuture.complete(outcome);
+                    } else {
+                        resultFuture.completeExceptionally(thrown);
+                    }
                     if (abandoned) {
                         try {
                             cleanupAbandonedSession(browserAdapter, err);
@@ -862,20 +921,31 @@ public final class McpStdioServer {
         if (timeoutMillis > 0) {
             guardedResult.orTimeout(timeoutMillis, TimeUnit.MILLISECONDS);
         }
-        BlockingQueue<Inbound> liveFrames = new LinkedBlockingQueue<>();
+        //  有界队列把背压一路传回 stdin 读线程：工具卡住期间客户端持续灌帧不能无界吃堆。
+        BlockingQueue<Inbound> liveFrames = new ArrayBlockingQueue<>(MAX_QUEUED_INBOUND);
         AtomicReference<CompletableFuture<Inbound>> frameWaiter =
                 new AtomicReference<>(new CompletableFuture<>());
         AtomicBoolean inputClosed = new AtomicBoolean();
         Thread pump = McpThreads.newDaemon(INFLIGHT_PUMP_THREAD, () -> {
             while (!Thread.currentThread().isInterrupted()) {
                 Inbound item = inbound.take();
+                //  take() 把“关闭”和“被中断”都映射成 null；这里只看中断标志区分两者。
+                //  收尾时的 interrupt 不是 EOF，不能置 inputClosed，否则等待方会误判输入已结束。
+                if (Thread.currentThread().isInterrupted()) {
+                    return;
+                }
                 if (item == null) {
                     inputClosed.set(true);
                     frameWaiter.get().complete(null);
                     return;
                 }
-                liveFrames.add(item);
-                frameWaiter.getAndSet(new CompletableFuture<>()).complete(item);
+                try {
+                    liveFrames.put(item);
+                    frameWaiter.getAndSet(new CompletableFuture<>()).complete(item);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
             }
         }, err, metrics);
         pump.start();
@@ -884,11 +954,14 @@ public final class McpStdioServer {
         boolean waitingForInput = true;
         try {
             while (!resultFuture.isDone() && !timedOutByFuture && !resetAbandoned) {
-                drainOutbound(out, outbound, handled);
+                outbound.drain(out, handled);
                 if (call.cancelRequested.get()) {
                     cancelled.set(true);
                     break;
                 }
+                //  先挂等待再查队列：pump 只会完成“被换出去的那一个”future。
+                //  反过来（先 poll 再取 future）会读到刚换上的新 future，把已入队的帧睡到下一次唤醒。
+                CompletableFuture<Inbound> waiter = frameWaiter.get();
                 Inbound extra = liveFrames.poll();
                 if (extra == null) {
                     if (inputClosed.get()) {
@@ -896,7 +969,7 @@ public final class McpStdioServer {
                     }
                     try {
                         if (waitingForInput) {
-                            CompletableFuture.anyOf(guardedResult, frameWaiter.get()).get();
+                            CompletableFuture.anyOf(guardedResult, waiter).get();
                         } else {
                             guardedResult.get();
                         }
@@ -947,18 +1020,24 @@ public final class McpStdioServer {
                     //  逃生舱属于控制面，与 ping、取消同级：必须就地处理，不能被任何已排队的
                     //  业务帧门控。它只作用于“当前在途调用”，不改变排队帧自身的执行顺序。
                     emit(out, resetInFlight(frame, inFlight, pool, browserAdapter, governance,
-                            context, resets, metrics, outbound, err));
+                            context, resets, metrics, err));
                     handled.incrementAndGet();
                     resetAbandoned = true;
                     break;
                 } else if (queuedInbound.size() < MAX_QUEUED_INBOUND) {
                     queuedInbound.addLast(frame);
                 } else if (frame.hasNonNull("id")) {
+                    auditRejected(governance, context, method,
+                            "inbound queue is full while a tool call is running",
+                            Map.of("inboundQueueFull", "true", "method", method));
                     emit(out, McpProtocol.error(frame.get("id"), McpProtocol.INVALID_REQUEST,
                             "server is busy with a tool call; retry after it returns"));
                     handled.incrementAndGet();
                 } else {
                     //  JSON-RPC 通知没有 id，不得回响应；队列满时只能丢弃并留证。
+                    auditRejected(governance, context, method,
+                            "inbound notification dropped while a tool call is running",
+                            Map.of("inboundQueueFull", "true", "method", method));
                     err.println("[mcp] dropped inbound notification while busy: "
                             + frame.path("method").asText(""));
                 }
@@ -981,7 +1060,7 @@ public final class McpStdioServer {
                 }
             }
         }
-        drainOutbound(out, outbound, handled);
+        outbound.drain(out, handled);
         recordWorkerStartLatency(submittedAtNanos, startedAtNanos, metrics, err);
         if (resetAbandoned) {
             //  不 cancel future：复位已把 outcome 置为 ABANDONED。任务若还在队列里，它会很快
@@ -1114,6 +1193,27 @@ public final class McpStdioServer {
                 + " the owning worker closes the page session when it returns"
                 + " (no other thread touches Playwright)");
         return true;
+    }
+
+    /**
+     * 拒绝也要留痕：busy 与入站队列满都没有进入工具治理域，不能因此从审计里消失。
+     *
+     * <p>用 DENY 的“没有副作用”语义，但靠 metadata 区分是被桥的串行约束拒绝，
+     * 而不是策略引擎判定的高危工具。</p>
+     */
+    private static void auditRejected(AgentGovernanceHarness governance, GovernanceContext context,
+                                      String tool, String reason, Map<String, String> metadata) {
+        String safeTool = tool == null || tool.isBlank() ? "pw/bridge/rejected" : tool;
+        try {
+            governance.audit(new ToolCallAuditEvent(
+                    UUID.randomUUID().toString(), System.currentTimeMillis(),
+                    context.sessionId(), context.principal(), safeTool,
+                    ToolRiskCatalog.sourceOf(safeTool), ToolRiskCatalog.riskOf(safeTool),
+                    GovernanceAction.DENY, reason, "", false, reason,
+                    0, 0, 0L, "", "", metadata));
+        } catch (RuntimeException e) {
+            System.err.println("[mcp] audit write failed for bridge rejection: " + e);
+        }
     }
 
     /** 取消审计：与 TIMEOUT/RESET 分开记账，避免把"客户端主动中止"读成"结果未知"或"能力关闭"。 */

@@ -39,11 +39,13 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /** stdio 帧协议契约：帧纯净、notification 静默、错误码与工具目录边界。 */
 public class McpStdioServerTest {
@@ -214,13 +216,16 @@ public class McpStdioServerTest {
                     new TreeSet<>(McpToolCatalog.allowedArguments(name)), schemaFields);
             assertEquals(name, false, tool.path("inputSchema").path("additionalProperties").asBoolean(true));
 
-            String outputSchema = tool.path("outputSchema").toString();
-            assertTrue(name + " 必须声明控制面结构化结果 schema",
-                    tool.path("outputSchema").path("anyOf").isArray());
-            for (String marker : List.of("timedOut", "busy", "cancelled", "browserToolsDisabled", "decision")) {
+            JsonNode outputSchema = tool.path("outputSchema");
+            assertTrue(name + " 必须声明结构化结果 schema", outputSchema.path("anyOf").isArray());
+            for (String marker : List.of(McpProtocol.TOOL_RESULT_MARKER, "timedOut", "busy",
+                    "cancelled", "browserToolsDisabled", "decision")) {
                 assertTrue(name + " 的 outputSchema 缺少标记 " + marker,
-                        outputSchema.contains("\"" + marker + "\""));
+                        outputSchema.toString().contains("\"" + marker + "\""));
             }
+            JsonNode plainSuccess = McpProtocol.simpleToolResult(MAPPER.valueToTree(1), "ok", false);
+            assertStructuredMatchesOutputSchema(name, outputSchema,
+                    plainSuccess.at("/result/structuredContent"));
         }
     }
 
@@ -267,7 +272,8 @@ public class McpStdioServerTest {
         ((ObjectNode) called.path("result").path("content").get(0)).put("text", "<text>");
         assertEquals(MAPPER.readTree("""
                 {"jsonrpc":"2.0","id":3,"result":{
-                  "content":[{"type":"text","text":"<text>"}],"isError":false}}
+                  "content":[{"type":"text","text":"<text>"}],"isError":false,
+                  "structuredContent":{"toolResult":true,"isError":false}}}
                 """), called);
     }
 
@@ -385,6 +391,65 @@ public class McpStdioServerTest {
                 .filter(frame -> frame.path("id").asInt() == 2).findFirst().orElseThrow();
         assertTrue("取消后浏览器工具仍可用",
                 listed.at("/result/tools").toString().contains("perform_action"));
+    }
+
+    /**
+     * 工具已经进入等待后投递取消：帧必须先唤醒在途等待，而不是躺在队列里等工具自然结束。
+     *
+     * <p>这里用真实 stdin 泵复现“帧在分发线程 poll 之后到达”的路径；如果 waiter 在 poll
+     * 之后才捕获，取消会被睡到下一次结果事件，端到端耗时就会贴着 5s deadline。</p>
+     */
+    @Test
+    public void cancelFrameQueuedAfterToolStartsIsNotLostByWaiterRace() throws Exception {
+        BlockingCancelHost host = new BlockingCancelHost();
+        String planJson = """
+                {"schemaVersion":1,"planId":"waiter-race-plan",
+                 "scope":{"url":{"allow":["file:///fixture.html"]}},
+                 "steps":[{"action":"NAVIGATE","params":{"url":"file:///fixture.html"},"scope":{}}]}
+                """;
+        String call = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{"
+                + "\"name\":\"run_plan\",\"arguments\":{\"planJson\":" + MAPPER.writeValueAsString(planJson)
+                + ",\"targetUrl\":\"file:///fixture.html\"}}}";
+        String cancel = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\","
+                + "\"params\":{\"requestId\":1}}";
+        PipedInputStream stdin = new PipedInputStream(8192);
+        PipedOutputStream feed = new PipedOutputStream(stdin);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        AtomicReference<Throwable> writerFailure = new AtomicReference<>();
+        Thread writer = new Thread(() -> {
+            try {
+                feed.write((call + "\n").getBytes(StandardCharsets.UTF_8));
+                feed.flush();
+                if (!host.awaitEntered(5, TimeUnit.SECONDS)) {
+                    throw new AssertionError("tool worker never entered run_plan");
+                }
+                feed.write((cancel + "\n").getBytes(StandardCharsets.UTF_8));
+                feed.flush();
+                feed.close();
+            } catch (Throwable t) {
+                writerFailure.set(t);
+            }
+        }, "waiter-race-writer");
+        writer.start();
+        long start = System.nanoTime();
+        McpStdioServer.run(stdin,
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new SkeletonToolAdapter(), new BrowserToolAdapter(host),
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
+                GovernanceTestSupport.context(), 5_000L);
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+        writer.join(5_000L);
+        if (writerFailure.get() != null) {
+            throw new AssertionError("cancel writer failed", writerFailure.get());
+        }
+        JsonNode cancelled = framesOf(out).stream()
+                .filter(frame -> frame.path("id").asInt() == 1).findFirst().orElseThrow();
+        //  丢唤醒会让取消一直睡到工具 5s 超时；正常路径还包含 stdin/worker 的收口宽限。
+        assertTrue("取消回执必须先于 5s deadline 到达: " + elapsedMs + "ms", elapsedMs < 3_000L);
+        assertTrue(MAPPER.readTree(cancelled.at("/result/content/0/text").asText())
+                .path("cancelled").asBoolean());
+        assertTrue("被取消的 worker 仍要收口页面", host.awaitClosed(5, TimeUnit.SECONDS));
     }
 
     @Test
@@ -566,17 +631,19 @@ public class McpStdioServerTest {
                 busyContent.path("message").asText().contains("pw/inflight/reset"));
         assertTrue("结构化内容同样要带 busy 标记",
                 busyFrame.at("/result/structuredContent/busy").asBoolean());
-        assertEquals("超时事件先写入", 1, audits.size());
+        assertEquals("超时与 busy 拒绝都要留痕", 2, audits.size());
         assertEquals("true", audits.get(0).metadata().get("resultUnknown"));
         assertEquals("超时不得写成 DENY（DENY 断言动作没发生）",
                 GovernanceAction.TIMEOUT, audits.get(0).decision());
         assertEquals("风险等级取工具实际等级，不写死 CRITICAL",
                 ToolRisk.MEDIUM, audits.get(0).risk());
+        assertTrue("busy 拒绝也必须有审计记录",
+                audits.stream().anyMatch(event -> "true".equals(event.metadata().get("busy"))));
 
         release.countDown();
         assertTrue("worker 迟到完成仍要写真实审计", lateAudited.await(2, TimeUnit.SECONDS));
-        assertEquals(2, audits.size());
-        assertEquals("true", audits.get(1).metadata().get("lateCompletion"));
+        assertEquals(3, audits.size());
+        assertEquals("true", audits.get(2).metadata().get("lateCompletion"));
     }
 
     /**
@@ -771,6 +838,36 @@ public class McpStdioServerTest {
                 frames.get(2).at("/result/structuredContent/remediation").asText().contains("restart"));
         assertTrue("置毒后不得再产生任何治理事件（尤其是待签）",
                 audits.events().isEmpty());
+    }
+
+    /** 轻量校验 anyOf + required + 标记类型，避免为协议测试引入新的 JSON Schema 依赖。 */
+    private static void assertStructuredMatchesOutputSchema(String tool, JsonNode schema,
+                                                            JsonNode structured) {
+        for (JsonNode variant : schema.path("anyOf")) {
+            boolean matched = true;
+            for (JsonNode keyNode : variant.path("required")) {
+                String key = keyNode.asText();
+                String expectedType = variant.path("properties").path(key).path("type").asText();
+                JsonNode value = structured.get(key);
+                if (value == null || !matchesJsonType(value, expectedType)) {
+                    matched = false;
+                    break;
+                }
+            }
+            if (matched) {
+                return;
+            }
+        }
+        fail(tool + " 的普通成功结果不满足声明的 outputSchema: " + structured);
+    }
+
+    private static boolean matchesJsonType(JsonNode value, String type) {
+        return switch (type) {
+            case "boolean" -> value.isBoolean();
+            case "string" -> value.isTextual();
+            case "integer" -> value.isIntegralNumber();
+            default -> true;
+        };
     }
 
     /** 立即返回的浏览器宿主：用于验证“正常路径不被复位/置毒逻辑误伤”。 */
@@ -998,6 +1095,8 @@ public class McpStdioServerTest {
     /** run_plan 故意卡住，用来验证标准取消能在 deadline 前接管读循环。 */
     private static final class BlockingCancelHost implements BrowserToolHost {
         private final CountDownLatch release = new CountDownLatch(1);
+        /** 进入卡点的事件：测试据此在工具已启动后再投递取消帧。 */
+        private final CountDownLatch enteredLatch = new CountDownLatch(1);
         /** 收口事件：close/closeAll 任一发生即放行，供用例做事件驱动等待而不是轮询标志。 */
         private final CountDownLatch closedLatch = new CountDownLatch(1);
         private volatile boolean closed;
@@ -1008,6 +1107,10 @@ public class McpStdioServerTest {
         /** @return true 表示在预算内观察到收口；超时返回 false 由用例断言失败。 */
         boolean awaitClosed(long timeout, TimeUnit unit) throws InterruptedException {
             return closedLatch.await(timeout, unit);
+        }
+
+        boolean awaitEntered(long timeout, TimeUnit unit) throws InterruptedException {
+            return enteredLatch.await(timeout, unit);
         }
 
         @Override
@@ -1041,6 +1144,7 @@ public class McpStdioServerTest {
         @Override
         public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
             enteredAtMillis = System.currentTimeMillis();
+            enteredLatch.countDown();
             try {
                 release.await(5, TimeUnit.SECONDS);
             } catch (InterruptedException e) {

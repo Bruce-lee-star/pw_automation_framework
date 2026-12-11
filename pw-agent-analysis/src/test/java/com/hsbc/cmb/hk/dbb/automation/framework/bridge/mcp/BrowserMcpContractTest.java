@@ -540,6 +540,28 @@ public class BrowserMcpContractTest {
         assertNull("危险 URL 不得进入命令通道", host.lastCommand());
     }
 
+    /** file 根路径只按词法比对时，.. 与 %2e%2e 不能借前缀匹配逃出 fixture 根。 */
+    @Test
+    public void outboundPolicyRejectsEncodedFileTraversal() throws Exception {
+        String previous = System.getProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY);
+        try {
+            System.setProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY, "/fixtures");
+            ActionRecordingHost host = new ActionRecordingHost(snapshotOf("A"));
+            BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+            for (String url : List.of("file:///fixtures/../secret.txt",
+                    "file:///fixtures/%2e%2e/secret.txt",
+                    "file:///fixtures/%2E%2E/secret.txt")) {
+                JsonNode frame = call(1, "tools/call", arguments("open_page",
+                        MAPPER.createObjectNode().put("url", url)), adapter);
+                assertTrue(url + " 必须被框架拒绝", frame.at("/result/isError").asBoolean());
+                assertTrue(url + " 必须标记 blocked", payload(frame).path("blocked").asBoolean());
+            }
+            assertNull("穿越路径不得进入命令通道", host.lastCommand());
+        } finally {
+            restoreProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY, previous);
+        }
+    }
+
     /** 内部域名后缀来自服务端脱敏配置，不能因为模型给出域名就绕过。 */
     @Test
     public void outboundPolicyBlocksConfiguredInternalSuffixes() throws Exception {
