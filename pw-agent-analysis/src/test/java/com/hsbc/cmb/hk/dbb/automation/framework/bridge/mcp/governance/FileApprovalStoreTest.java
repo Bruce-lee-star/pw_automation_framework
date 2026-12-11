@@ -55,6 +55,15 @@ public class FileApprovalStoreTest {
     }
 
     @Test
+    public void unmatchedConsumeDoesNotCreateAnEmptyApprovalFile() throws Exception {
+        Path file = file();
+        FileApprovalStore store = store(file);
+        assertFalse("伪造 ID 不得消费成功",
+                store.consume("forged-id", request("perform_action", "forged"), NOW));
+        assertFalse("无文件=无授权：未命中的消费不得创建空审批文件", Files.exists(file));
+    }
+
+    @Test
     public void pendingCannotBeConsumedUntilHumanSigns() throws Exception {
         Path file = file();
         FileApprovalStore bridge = store(file);

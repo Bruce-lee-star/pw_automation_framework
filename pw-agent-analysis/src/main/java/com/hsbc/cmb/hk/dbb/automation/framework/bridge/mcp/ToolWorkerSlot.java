@@ -5,7 +5,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.io.PrintStream;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -51,9 +54,24 @@ final class ToolWorkerSlot implements AutoCloseable {
                 new ThreadPoolExecutor.AbortPolicy()) {
             @Override
             protected void afterExecute(Runnable task, Throwable thrown) {
-                //  FutureTask 会吞掉任务异常（交回 Future），所以这里只会在执行器自身出错时看到 thrown。
-                //  这正是“worker 线程崩溃”的唯一直实信号；不接到指标上，汇总里的 crashed 永远是 0。
-                if (thrown != null && metrics != null) {
+                //  FutureTask 把任务异常交回 Future：afterExecute 的 thrown 只覆盖执行器自身故障。
+                //  两类都要进 crashed 指标，否则“任务异常”会被永久统计为 0。
+                Throwable crash = thrown;
+                if (crash == null && task instanceof FutureTask<?> future && future.isDone()) {
+                    try {
+                        future.get();
+                    } catch (CancellationException ignored) {
+                        //  主动取消不是 worker 崩溃：这里刻意不计数，也不改变代际状态。
+                        if (err != null) {
+                            err.println("[mcp] tool worker task was cancelled in generation " + generation);
+                        }
+                    } catch (ExecutionException e) {
+                        crash = e.getCause() == null ? e : e.getCause();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                if (crash != null && metrics != null) {
                     metrics.workerCrashed();
                 }
                 super.afterExecute(task, thrown);

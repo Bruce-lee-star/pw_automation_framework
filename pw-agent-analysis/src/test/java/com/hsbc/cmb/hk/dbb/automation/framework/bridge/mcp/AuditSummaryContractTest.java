@@ -358,6 +358,35 @@ public class AuditSummaryContractTest {
     }
 
     @Test
+    public void intentWithoutResultIsAnAuditGap() throws Exception {
+        Path file = folder.newFile("intent-only.jsonl").toPath();
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        sink.write(new ToolCallAuditEvent("intent-only-" + UUID.randomUUID(), 1_000L,
+                "s1", "u1", "perform_action", "browser-host", ToolRisk.HIGH,
+                GovernanceAction.ALLOW, "allowed", null, false, "", 12, 0, 0L, "fp", "",
+                Map.of("auditphase", "intent", "callid", "call-only-intent")));
+        sink.close();
+
+        AuditSummary summary = AuditSummary.read(file);
+
+        assertEquals(1L, summary.totalEvents());
+        assertEquals("intent 不算执行", 0L, summary.executed());
+        assertEquals("intent 的 pending 提示不算失败原因", 0L, summary.failureReasons().size());
+        assertEquals(1L, summary.unknownOutcome());
+        assertEquals(1L, summary.auditGaps());
+        assertFalse("审计缺口必须让报告变脏", summary.clean());
+        JsonNode json = MAPPER.readTree(summary.toJson(5));
+        assertEquals(1, json.at("/events/auditGaps").asInt());
+        assertEquals(1, json.at("/outcomes/unknownOutcome").asInt());
+        assertFalse(json.at("/events/clean").asBoolean());
+
+        Capture capture = run("--file", file.toString());
+        assertEquals(AuditReportCli.EXIT_DIRTY, capture.exit);
+        assertTrue(capture.out.contains("缺口    : 1"));
+        assertTrue(capture.err.contains("intent 没有配对 result"));
+    }
+
+    @Test
     public void cliPrintsReportAndExitsZeroOnCleanFile() throws Exception {
         Path file = folder.newFile("cli.jsonl").toPath();
         new JsonlAuditSink(file).write(event("verify_plan", "local-cli", ToolRisk.LOW,

@@ -79,7 +79,11 @@ public final class JsonlAuditSink implements AuditSink {
                 String chained = AuditChain.decorate(
                         AuditJson.toLine(event), chainKey, chainSeq, chainPrev);
                 byte[] line = (chained + "\n").getBytes(StandardCharsets.UTF_8);
-                channel.write(ByteBuffer.wrap(line));
+                ByteBuffer buffer = ByteBuffer.wrap(line);
+                while (buffer.hasRemaining()) {
+                    //  FileChannel.write 不保证一次写满；短写会让审计行截断且链无法校验。
+                    channel.write(buffer);
+                }
                 channel.force(false);
                 long writtenSeq = chainSeq;
                 chainPrev = AuditChain.hashOf(chained);

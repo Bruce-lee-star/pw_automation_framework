@@ -113,6 +113,16 @@ public final class McpProtocol {
 
     private static final ProgressSink NO_PROGRESS = (token, progress, total, message) -> { };
 
+    /**
+     * 执行前同步审计能力：刻意在 MCP 侧定义，而不是给 pw-core 的治理接口加方法。
+     *
+     * <p>这样 {@code -pl pw-agent-analysis} 不需要本地先装一份新版 pw-core；没实现此能力的
+     * 治理器在真正执行前直接 fail-closed，不会退化成“先执行、后补审计”。</p>
+     */
+    public interface IntentAuditCapable {
+        void auditIntent(ToolCallRequest request, GovernanceDecision decision, ToolCallAuditEvent event);
+    }
+
     /** 业务文案查询无状态，单例即可；表由 {@link PageNls} 懒加载。 */
     private static final NlsToolAdapter NLS_QUERY = new NlsToolAdapter();
 
@@ -155,12 +165,25 @@ public final class McpProtocol {
             return invalidRequest("request must be a JSON object");
         }
         JsonNode id = request.get("id");
+        if (!"2.0".equals(text(request.get("jsonrpc")))) {
+            return invalidRequest(id, "jsonrpc must be the string \"2.0\"");
+        }
         if (id == null || id.isNull()) {
             return null;
         }
         String method = text(request.get("method"));
         if (method == null || method.isEmpty()) {
             return error(id, INVALID_REQUEST, "method is required");
+        }
+        JsonNode params = request.get("params");
+        if ("tools/call".equals(method)) {
+            if (params == null || !params.isObject()) {
+                return error(id, INVALID_PARAMS, "tools/call params must be a JSON object");
+            }
+        } else if (params != null && !params.isNull() && !params.isObject()
+                && ("initialize".equals(method) || "ping".equals(method)
+                    || method.endsWith("/list"))) {
+            return error(id, INVALID_PARAMS, method + " params must be a JSON object when present");
         }
         BrowserToolAdapter browser = browserAdapter == null
                 ? BrowserToolAdapter.unavailable() : browserAdapter;
@@ -202,7 +225,12 @@ public final class McpProtocol {
 
     /** 解析成功但不是合法 JSON-RPC Request 对象：规范上是 Invalid Request，不是 Parse Error。 */
     public static JsonNode invalidRequest(String message) {
-        return error(NullNode.getInstance(), INVALID_REQUEST, message);
+        return invalidRequest(null, message);
+    }
+
+    /** 能读出 id 时保留它；只有连 id 都不可用才回 null——与 missing method 的错误帧一致。 */
+    public static JsonNode invalidRequest(JsonNode id, String message) {
+        return error(id, INVALID_REQUEST, message);
     }
 
     public static JsonNode error(JsonNode id, int code, String message) {
@@ -402,6 +430,13 @@ public final class McpProtocol {
                     false, decision.reason(), started);
             return simpleToolResult(id, denied.toString(), false, denied);
         }
+        //  执行前先同步落盘意图审计：磁盘满/锁超时/链锚点损坏都必须在这里拒绝执行，
+        //  不能等动作已发生后再发现“审计写失败只打了 stderr”。
+        try {
+            auditIntent(governance, request, decision, started);
+        } catch (RuntimeException e) {
+            return internalError(id, "intent audit", e);
+        }
 
         String progressToken = text(params.path("_meta").get("progressToken"));
         boolean progressRequested = progressToken != null && !progressToken.isBlank();
@@ -498,6 +533,8 @@ public final class McpProtocol {
                                                       JsonNode params, GovernanceContext context,
                                                       BrowserToolAdapter browser) {
         Map<String, String> attributes = new LinkedHashMap<>();
+        //  _ 前缀不进请求指纹，但会随审计事件落盘：intent/result 靠它配对，审批绑定不受影响。
+        attributes.put("_callId", UUID.randomUUID().toString());
         attributes.put("argumentBytes", Integer.toString(arguments.toString().getBytes(StandardCharsets.UTF_8).length));
         attributes.put("toolSource", ToolRiskCatalog.sourceOf(tool));
         //  "_" 前缀不进指纹：人读摘要只用于 pending 展示，不改变审批与请求的绑定关系。
@@ -548,10 +585,9 @@ public final class McpProtocol {
     }
 
     /**
-     * 记录审计事件：已获准执行的调用写审计失败即 fail-closed；未放行的调用只记 stderr。
+     * 记录审计事件：执行前的意图审计负责 fail-closed；结果审计尽量同步上抛失败。
      *
-     * <p>企业场景不能出现"动作已发生但没有审计证据"。已放行调用一旦审计失败就向上抛错，
-     * 让客户端明确知道本次调用不可采信；拒绝/待审批没有副作用，仍保留降级告警。</p>
+     * <p>生产装配的异步 sink 只在意图通道等待落盘确认；拒绝/待审批没有副作用，仍保留降级告警。</p>
      */
     private static void auditQuietly(AgentGovernanceHarness governance, ToolCallRequest request,
                                      GovernanceDecision decision, String resultText, boolean succeeded,
@@ -567,14 +603,36 @@ public final class McpProtocol {
         }
     }
 
+    private static void auditIntent(AgentGovernanceHarness governance, ToolCallRequest request,
+                                    GovernanceDecision decision, long started) {
+        if (!(governance instanceof IntentAuditCapable capable)) {
+            throw new IllegalStateException("governance harness does not support fail-closed intent audit");
+        }
+        capable.auditIntent(request, decision, auditEvent(request, decision, "", false,
+                "", started, "intent"));
+    }
+
     private static void audit(AgentGovernanceHarness governance, ToolCallRequest request,
                               GovernanceDecision decision, String resultText, boolean succeeded,
                               String failureReason, long started) {
+        governance.audit(auditEvent(request, decision, resultText, succeeded,
+                failureReason, started, "result"));
+    }
+
+    private static ToolCallAuditEvent auditEvent(ToolCallRequest request, GovernanceDecision decision,
+                                                 String resultText, boolean succeeded,
+                                                 String failureReason, long started, String phase) {
         String text = resultText == null ? "" : resultText;
         int argumentBytes = Integer.parseInt(request.attribute("argumentBytes"));
         //  签核人写进 metadata：授权文件里已签名绑定，这里让审计也能直接回答"谁批的"。
         Map<String, String> metadata = new LinkedHashMap<>();
-        metadata.put("approvalId", decision.approvalId() == null ? "" : decision.approvalId());
+        //  键名与 AuditRedactor.key 的落盘形态一致；读侧仍兼容旧的大小写写法。
+        metadata.put("auditphase", phase);
+        String callId = request.attribute("_callId");
+        if (callId != null && !callId.isBlank()) {
+            metadata.put("callid", callId);
+        }
+        metadata.put("approvalid", decision.approvalId() == null ? "" : decision.approvalId());
         if (!decision.approver().isEmpty()) {
             metadata.put("approver", decision.approver());
         }
@@ -584,7 +642,7 @@ public final class McpProtocol {
                 metadata.put(key.substring(1), value);
             }
         });
-        governance.audit(new ToolCallAuditEvent(
+        return new ToolCallAuditEvent(
                 UUID.randomUUID().toString(),
                 System.currentTimeMillis(),
                 request.sessionId(),
@@ -602,7 +660,7 @@ public final class McpProtocol {
                 (System.nanoTime() - started) / 1_000_000L,
                 request.fingerprint(),
                 sha256(text),
-                metadata));
+                metadata);
     }
 
     /**

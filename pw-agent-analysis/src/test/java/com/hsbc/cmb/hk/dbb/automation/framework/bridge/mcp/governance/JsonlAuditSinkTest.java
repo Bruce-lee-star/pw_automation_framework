@@ -97,6 +97,32 @@ public class JsonlAuditSinkTest {
     }
 
     @Test
+    public void legacyKeyPlantedInAuditDirectoryIsIgnored() throws Exception {
+        String keyProperty = McpGovernanceConfig.AUDIT_CHAIN_KEY_FILE_PROPERTY;
+        String configured = System.getProperty(keyProperty);
+        System.clearProperty(keyProperty);
+        try {
+            Path file = tmp.getRoot().toPath().resolve("planted.jsonl");
+            Path legacy = file.resolveSibling(McpGovernanceConfig.AUDIT_CHAIN_KEY_NAME)
+                    .toAbsolutePath().normalize();
+            Files.writeString(legacy, "ab".repeat(32), StandardCharsets.UTF_8);
+
+            Path resolved = McpGovernanceConfig.auditChainKeyFile(file);
+
+            assertFalse("审计目录里的同名文件不能被当成信任锚",
+                    legacy.equals(resolved.toAbsolutePath().normalize()));
+            assertEquals(McpGovernanceConfig.runtimeHome().resolve(McpGovernanceConfig.AUDIT_CHAIN_KEY_NAME),
+                    resolved);
+        } finally {
+            if (configured == null) {
+                System.clearProperty(keyProperty);
+            } else {
+                System.setProperty(keyProperty, configured);
+            }
+        }
+    }
+
+    @Test
     public void chainSurvivesRotation() throws Exception {
         Path file = tmp.getRoot().toPath().resolve("rotated.jsonl");
         JsonlAuditSink sink = new JsonlAuditSink(file, 500);

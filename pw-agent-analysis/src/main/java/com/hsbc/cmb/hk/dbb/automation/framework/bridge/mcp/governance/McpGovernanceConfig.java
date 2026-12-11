@@ -121,9 +121,9 @@ public record McpGovernanceConfig(
                 positiveLong("pw.mcp.governance.maxExecutionMillis",
                         "PW_MCP_GOVERNANCE_MAX_EXECUTION_MILLIS", 120_000L));
         String policy = value("pw.mcp.governance.browserWrite", "PW_MCP_GOVERNANCE_BROWSER_WRITE");
-        BrowserWritePolicy writePolicy = policy == null
-                ? BrowserWritePolicy.ASK
-                : BrowserWritePolicy.valueOf(policy.trim().toUpperCase(Locale.ROOT));
+        BrowserWritePolicy writePolicy = browserWritePolicy(
+                "pw.mcp.governance.browserWrite", "PW_MCP_GOVERNANCE_BROWSER_WRITE",
+                policy, BrowserWritePolicy.ASK);
         int ttl = positiveInt("pw.mcp.governance.approvalTtlMillis",
                 "PW_MCP_GOVERNANCE_APPROVAL_TTL_MILLIS", DEFAULT_PENDING_TTL_MILLIS);
         String auditPath = value("pw.mcp.governance.auditFile", "PW_MCP_GOVERNANCE_AUDIT_FILE");
@@ -222,23 +222,17 @@ public record McpGovernanceConfig(
     }
 
     /**
-     * 审计链密钥路径：显式配置 &gt; 旧的同目录密钥 &gt; 用户级 {@code ~/.pw/audit.chain.key}。
+     * 审计链密钥路径：显式配置 &gt; 用户级 {@code ~/.pw/audit.chain.key}。
      *
-     * <p>默认不放审计目录，避免“能改审计文件的人也能改密钥、重算整条链”。
-     * 旧版本在审计目录生成过密钥时继续复用，升级不会让历史链失效；新部署可通过
-     * {@code -Dpw.mcp.governance.auditChainKeyFile} 指向受控位置（例如只读挂载）。</p>
+     * <p>绝不自动探测审计目录里的同名文件：能写审计目录的人就能种一个自己掌握的密钥并重算整条链。
+     * 旧版本曾把密钥放在审计目录，升级后需显式设置
+     * {@code -Dpw.mcp.governance.auditChainKeyFile=<旧路径>} 才能继续验旧链；默认位置由用户级
+     * 目录独占，新部署也可指向只读挂载。</p>
      */
     public static Path auditChainKeyFile(Path auditFile) {
         String raw = value(AUDIT_CHAIN_KEY_FILE_PROPERTY, AUDIT_CHAIN_KEY_FILE_ENV);
         if (raw != null) {
             return resolveGovernancePath(raw);
-        }
-        Path parent = auditFile.toAbsolutePath().normalize().getParent();
-        if (parent != null) {
-            Path legacy = parent.resolve(AUDIT_CHAIN_KEY_NAME);
-            if (Files.isRegularFile(legacy)) {
-                return legacy;
-            }
         }
         return runtimeHome().resolve(AUDIT_CHAIN_KEY_NAME);
     }
@@ -301,9 +295,9 @@ public record McpGovernanceConfig(
                     + " re-run pw setup（或加 --principal）");
         }
         String rawPolicy = properties.get("pw.mcp.governance.browserWrite");
-        BrowserWritePolicy policy = rawPolicy == null || rawPolicy.isBlank()
-                ? BrowserWritePolicy.ASK
-                : BrowserWritePolicy.valueOf(rawPolicy.trim().toUpperCase(Locale.ROOT));
+        BrowserWritePolicy policy = browserWritePolicy(
+                "pw.mcp.governance.browserWrite", "PW_MCP_GOVERNANCE_BROWSER_WRITE",
+                rawPolicy, BrowserWritePolicy.ASK);
         if (policy != BrowserWritePolicy.ASK) {
             //  DENY / ALLOW：审批文件只是留档（桥不消费授权），不需要签名密钥。
             //  这条组合必须能起得来——"把写动作关掉"是最常见的合规动作。
@@ -341,7 +335,12 @@ public record McpGovernanceConfig(
         if (raw == null) {
             return fallback;
         }
-        int parsed = Integer.parseInt(raw);
+        int parsed;
+        try {
+            parsed = Integer.parseInt(raw);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("invalid " + property + " / " + env + ": " + raw, e);
+        }
         if (parsed <= 0) {
             throw new IllegalArgumentException(property + " must be positive: " + parsed);
         }
@@ -353,10 +352,28 @@ public record McpGovernanceConfig(
         if (raw == null) {
             return fallback;
         }
-        long parsed = Long.parseLong(raw);
+        long parsed;
+        try {
+            parsed = Long.parseLong(raw);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("invalid " + property + " / " + env + ": " + raw, e);
+        }
         if (parsed <= 0L) {
             throw new IllegalArgumentException(property + " must be positive: " + parsed);
         }
         return parsed;
+    }
+
+    private static BrowserWritePolicy browserWritePolicy(String property, String env,
+                                                          String raw, BrowserWritePolicy fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            return BrowserWritePolicy.valueOf(raw.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("invalid " + property + " / " + env + ": " + raw
+                    + " (expected ALLOW, ASK or DENY)", e);
+        }
     }
 }

@@ -36,6 +36,9 @@ import java.util.Set;
  * <ul>
  *   <li>{@code decision} 为 {@code ALLOW} 才视为"已执行"；{@code ASK} 与 {@code DENY} 从未进入工具执行，
  *       它们的 {@code succeeded=false} 不代表"执行失败"。</li>
+ *   <li>带 {@code metadata.auditphase} 的事件按 {@code callid} 配对：intent 只是执行前承诺，
+ *       <b>只有 result 计入 executed / tools.calls / approvalUsed / failureReasons</b>；intent 找不到
+ *       配对 result 时单列 {@code unknownOutcome}（报告判脏）。旧事件没有 phase，按 result 兼容。</li>
  *   <li>因此 {@code succeeded + failed == executed}，{@code failed} 仅统计"放行了但执行报错"；
  *       {@code TIMEOUT}（结果未知）既不计入 {@code failed}，也不计入"未执行"，单列 {@code timedOut}。</li>
  *   <li>{@code approvalRequested} 统计需要审批（{@code ASK}）的事件；{@code approvalUsed} 统计
@@ -90,6 +93,7 @@ public final class AuditSummary {
     private final long succeeded;
     private final long failed;
     private final long timedOut;
+    private final long unknownOutcome;
     private final long approvalRequested;
     private final long approvalUsed;
     private final long totalArgumentBytes;
@@ -122,6 +126,7 @@ public final class AuditSummary {
         this.succeeded = acc.succeeded;
         this.failed = acc.failed;
         this.timedOut = acc.timedOut;
+        this.unknownOutcome = acc.unknownOutcome();
         this.approvalRequested = acc.approvalRequested;
         this.approvalUsed = acc.approvalUsed;
         this.totalArgumentBytes = acc.totalArgumentBytes;
@@ -212,9 +217,12 @@ public final class AuditSummary {
         return lastConfigSnapshot;
     }
 
-    /** 文件整体是否可信（无畸形行、无链损坏）；false 时 CLI 以非 0 退出码提示人工核查。 */
+    /**
+     * 文件整体是否可信（无畸形行、无链损坏、无 intent/result 缺口）；
+     * false 时 CLI 以非 0 退出码提示人工核查。
+     */
     public boolean clean() {
-        return malformedLines == 0L && chainFailures == 0L;
+        return malformedLines == 0L && chainFailures == 0L && unknownOutcome == 0L;
     }
 
     /** 最早事件时间（epoch millis）；无合法事件时为 0。 */
@@ -306,6 +314,16 @@ public final class AuditSummary {
         return timedOut;
     }
 
+    /** 写了 intent 却没有配对 result 的调用数：执行是否发生无法从审计证明。 */
+    public long unknownOutcome() {
+        return unknownOutcome;
+    }
+
+    /** 离线报告能观测到的审计缺口；当前与 {@link #unknownOutcome()} 同义。 */
+    public long auditGaps() {
+        return unknownOutcome;
+    }
+
     /** 需要审批（ASK）的次数，即签发的审批数。 */
     public long approvalRequested() {
         return approvalRequested;
@@ -355,12 +373,14 @@ public final class AuditSummary {
         events.put("controlEvents", controlEvents);
         events.put("sessions", sessionCount);
         events.put("clean", clean());
+        events.put("auditGaps", unknownOutcome);
 
         ObjectNode outcomes = root.putObject("outcomes");
         outcomes.put("executed", executed);
         outcomes.put("succeeded", succeeded);
         outcomes.put("failed", failed);
         outcomes.put("timedOut", timedOut);
+        outcomes.put("unknownOutcome", unknownOutcome);
         outcomes.put("approvalRequested", approvalRequested);
         outcomes.put("approvalUsed", approvalUsed);
 
@@ -505,12 +525,19 @@ public final class AuditSummary {
         private long succeeded;
         private long failed;
         private long timedOut;
+        private final Set<String> intentCallIds = new HashSet<>();
+        private final Set<String> resultCallIds = new HashSet<>();
         private long approvalRequested;
         private long approvalUsed;
         private long totalArgumentBytes;
         private long totalResultBytes;
         private long totalDurationMillis;
         private long maxDurationMillis;
+
+        /** intent 没有对应 result：调用是否发生无法证明，按审计缺口计。 */
+        long unknownOutcome() {
+            return intentCallIds.stream().filter(id -> !resultCallIds.contains(id)).count();
+        }
 
         void accept(String line, String key, boolean keyPresent, ChainCursor cursor,
                     AuditChain.Anchor anchor) {
@@ -596,6 +623,24 @@ public final class AuditSummary {
             }
             if (action.isControlPlane()) {
                 controlEvents++;
+                return;
+            }
+
+            JsonNode metadata = node.path(AuditJson.METADATA);
+            String phase = metadataText(metadata, AuditJson.AUDIT_PHASE, "auditPhase");
+            boolean intent = "intent".equalsIgnoreCase(phase);
+            String callId = metadataText(metadata, AuditJson.CALL_ID, "callId");
+            if (callId.isEmpty()) {
+                callId = text(node, AuditJson.EVENT_ID);
+            }
+            if (intent) {
+                intentCallIds.add(callId);
+            } else {
+                //  无 phase 的旧事件与 result 一样按一次已观测到的调用处理。
+                resultCallIds.add(callId);
+            }
+            if (intent) {
+                //  intent 已经进了决策/主体/时间窗，但没有任何执行结论可统计。
                 return;
             }
 
@@ -690,6 +735,17 @@ public final class AuditSummary {
         private static String text(JsonNode node, String field) {
             JsonNode value = node.get(field);
             return value == null || value.isNull() ? "" : value.asText("").trim();
+        }
+
+        /** metadata 键同时兼容落盘后的小写形式和直接构造事件时的驼峰形式。 */
+        private static String metadataText(JsonNode metadata, String... fields) {
+            for (String field : fields) {
+                String value = text(metadata, field);
+                if (!value.isEmpty()) {
+                    return value;
+                }
+            }
+            return "";
         }
 
         /** 与启动侧同一口径取 browserWrite 策略值；键名兼容脱敏后的小写形式。 */

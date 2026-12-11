@@ -479,18 +479,18 @@ public final class BrowserToolAdapter {
             page = pageFor(channel, requestedId.trim(), refFormat, nlsKeys, includeOcclusion);
             //  同一快照的 ref 形态在首采时就定了：翻页改形态会让两页的 ref 互不兼容
             if (!page.refSchema().equals(refFormat)) {
-                throw new IllegalArgumentException("refFormat cannot change within one snapshot "
+                throw new IllegalStateException("refFormat cannot change within one snapshot "
                         + "(snapshot is " + page.refSchema() + ", request was " + refFormat
                         + "); restart paging at offset=0");
             }
             //  nlsKeys 同理：一页标了、一页没标，客户端会以为"这段没有 key"
             if (page.nlsKeys() != nlsKeys) {
-                throw new IllegalArgumentException("nlsKeys cannot change within one snapshot "
+                throw new IllegalStateException("nlsKeys cannot change within one snapshot "
                         + "(snapshot was taken with nlsKeys=" + page.nlsKeys()
                         + "); restart paging at offset=0");
             }
             if (page.includeOcclusion() != includeOcclusion) {
-                throw new IllegalArgumentException("includeOcclusion cannot change within one snapshot "
+                throw new IllegalStateException("includeOcclusion cannot change within one snapshot "
                         + "(snapshot was taken with includeOcclusion=" + page.includeOcclusion()
                         + "); restart paging at offset=0");
             }
@@ -527,7 +527,7 @@ public final class BrowserToolAdapter {
         SnapshotPage cached = snapshotPage;
         if (cached != null && cached.snapshotId().equals(requestedId)
                 && cached.includeOcclusion() != includeOcclusion) {
-            throw new IllegalArgumentException("includeOcclusion cannot change within one snapshot "
+            throw new IllegalStateException("includeOcclusion cannot change within one snapshot "
                     + "(snapshot was taken with includeOcclusion=" + cached.includeOcclusion()
                     + "); restart paging at offset=0");
         }

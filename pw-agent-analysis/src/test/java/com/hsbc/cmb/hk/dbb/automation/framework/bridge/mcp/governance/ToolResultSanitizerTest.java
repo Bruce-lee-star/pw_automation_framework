@@ -90,7 +90,7 @@ public class ToolResultSanitizerTest {
         ObjectNode data = error.putObject("data");
         data.put("phase", "tool execution");
         data.put("reason", "GET https://api.internal.example.test/x?token=abc123 failed;"
-                + " otp=654321");
+                + " otp=654321; see C:\\Users\\svc\\secret\\session.json");
         data.putArray("chain").add("Authorization: Bearer token-456789");
 
         ToolResultSanitizer.sanitize(frame);
@@ -100,7 +100,26 @@ public class ToolResultSanitizerTest {
         assertFalse(serialized.contains("token-456789"));
         assertFalse(serialized.contains("api.internal.example.test"));
         assertFalse(serialized.contains("654321"));
+        assertFalse("Windows 绝对路径不得出域: " + serialized,
+                serialized.contains("C:\\Users\\svc\\secret\\session.json"));
         assertEquals("tool execution", frame.at("/error/data/phase").asText());
+    }
+
+    @Test
+    public void masksWindowsPathsWithSpacesAndUncShares() {
+        ObjectNode frame = MAPPER.createObjectNode();
+        ObjectNode error = frame.putObject("error");
+        error.put("message", "read C:\\Program Files\\Acme\\secrets\\key.txt;"
+                + " then \\\\fileserver\\share\\private folder\\key.txt; failed");
+
+        ToolResultSanitizer.sanitize(frame);
+
+        String serialized = frame.toString();
+        assertFalse("路径段含空格也不得残留", serialized.contains("Program Files"));
+        assertFalse("UNC 主机不得出域", serialized.contains("fileserver"));
+        assertFalse("文件名不得出域", serialized.contains("key.txt"));
+        assertEquals("read <redacted-path>; then <redacted-path>; failed",
+                frame.at("/error/message").asText());
     }
 
     @Test

@@ -165,7 +165,8 @@ public final class FileApprovalStore implements ApprovalStore {
                 return Optional.empty();
             });
         } catch (IOException e) {
-            return Optional.empty();
+            throw new IllegalStateException("failed to read approval pending " + approvalId
+                    + "; treat storage as unavailable, not as 'not found'", e);
         }
     }
 
@@ -358,7 +359,8 @@ public final class FileApprovalStore implements ApprovalStore {
                 return Optional.empty();
             });
         } catch (IOException e) {
-            return Optional.empty();
+            throw new IllegalStateException("failed to read approval grant " + approvalId
+                    + "; treat storage as unavailable, not as 'not found'", e);
         }
     }
 
@@ -640,7 +642,13 @@ public final class FileApprovalStore implements ApprovalStore {
     private <T> T mutate(Mutation<T> mutation) throws IOException {
         return withAccess(() -> {
             Document document = readDocument();
+            String before = MAPPER.writeValueAsString(document);
             T result = mutation.apply(document);
+            //  伪造/过期 ID 的 consume 不该产生一次全量读改写；文件本来不存在时更不能
+            //  因为“没命中”就创建空审批文件（无文件=无授权是存储语义的一部分）。
+            if (before.equals(MAPPER.writeValueAsString(document))) {
+                return result;
+            }
             writeDocument(document);
             return result;
         }, false);

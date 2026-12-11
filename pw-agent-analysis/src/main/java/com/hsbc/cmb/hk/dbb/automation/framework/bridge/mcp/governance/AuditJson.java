@@ -36,6 +36,9 @@ final class AuditJson {
     static final String REQUEST_FINGERPRINT = "requestFingerprint";
     static final String RESULT_FINGERPRINT = "resultFingerprint";
     static final String METADATA = "metadata";
+    /** 一次工具调用的 intent/result 配对键；写在 metadata 里，eventId 仍只标识单条事件。 */
+    static final String CALL_ID = "callid";
+    static final String AUDIT_PHASE = "auditphase";
 
     private AuditJson() {
     }

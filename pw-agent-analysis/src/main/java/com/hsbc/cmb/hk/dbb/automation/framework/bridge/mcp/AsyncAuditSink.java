@@ -10,6 +10,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 异步审计：单写线程 + 有界快队列 + 溢出队列 + 关闭排空。
@@ -36,6 +37,8 @@ final class AsyncAuditSink implements AuditSink {
     private final PrintStream err;
     private final McpMetrics metrics;
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final AtomicBoolean delegateClosed = new AtomicBoolean();
+    private final AtomicLong lostEvents = new AtomicLong();
     private final Thread writer;
 
     AsyncAuditSink(AuditSink delegate, int capacity, PrintStream err, McpMetrics metrics) {
@@ -56,7 +59,12 @@ final class AsyncAuditSink implements AuditSink {
             return;
         }
         if (closed.get()) {
-            delegate.write(event);
+            try {
+                delegate.write(event);
+            } catch (IOException | RuntimeException e) {
+                recordLoss(e, "[mcp] closed-path audit write failed");
+                throw e;
+            }
             return;
         }
         boolean queued;
@@ -79,16 +87,40 @@ final class AsyncAuditSink implements AuditSink {
     }
 
     /**
+     * 执行前意图审计的同步通道：绕过快队列，直接落盘并把失败抛回调用方。
+     *
+     * <p>delegate 自身按审计文件加锁且 {@code write} 同步，业务线程与后台写线程并发调用是安全的。</p>
+     */
+    @Override
+    public void writeSync(ToolCallAuditEvent event) throws IOException {
+        if (event == null) {
+            return;
+        }
+        try {
+            delegate.write(event);
+        } catch (IOException | RuntimeException e) {
+            recordLoss(e, "[mcp] intent audit write failed");
+            throw e;
+        }
+    }
+
+    @Override
+    public long lostEvents() {
+        return lostEvents.get();
+    }
+
+    /**
      * 关闭：毒丸 → join(1000) → 剩余事件由调用线程同步写出 → delegate.close()。
      *
      * <p>幂等：治理器的 close() 也会走到这里，重复调用不得二次关闭 delegate。</p>
      */
     @Override
     public void close() throws IOException {
-        if (!quiesce()) {
-            return;
+        //  quiesce 可能为 false（之前已为迟到 worker 调过）：delegate 仍必须在这里关闭一次。
+        quiesce();
+        if (delegateClosed.compareAndSet(false, true)) {
+            delegate.close();
         }
-        delegate.close();
     }
 
     /**
@@ -186,12 +218,17 @@ final class AsyncAuditSink implements AuditSink {
         try {
             delegate.write(event);
         } catch (IOException | RuntimeException e) {
-            if (metrics != null) {
-                metrics.auditWriteFailure();
-            }
-            if (err != null) {
-                err.println("[mcp] audit write failed (event kept only in memory): " + e);
-            }
+            recordLoss(e, "[mcp] async audit write failed (event kept only in memory)");
+        }
+    }
+
+    private void recordLoss(Throwable cause, String message) {
+        lostEvents.incrementAndGet();
+        if (metrics != null) {
+            metrics.auditWriteFailure();
+        }
+        if (err != null) {
+            err.println(message + ": " + cause);
         }
     }
 

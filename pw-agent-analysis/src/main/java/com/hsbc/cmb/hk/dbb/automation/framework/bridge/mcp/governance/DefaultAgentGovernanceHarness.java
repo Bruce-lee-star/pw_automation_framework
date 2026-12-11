@@ -1,18 +1,21 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalGrant;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalStore;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceDecision;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpProtocol;
 
 import java.io.IOException;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** 默认治理器：组合策略、一次性审批与审计 sink；调用次数预算在决策前检查。 */
-public final class DefaultAgentGovernanceHarness implements AgentGovernanceHarness {
+public final class DefaultAgentGovernanceHarness
+        implements AgentGovernanceHarness, McpProtocol.IntentAuditCapable {
 
     private final McpGovernanceConfig config;
     private final GovernancePolicy policy;
@@ -35,8 +38,9 @@ public final class DefaultAgentGovernanceHarness implements AgentGovernanceHarne
         if (request == null) {
             return GovernanceDecision.deny("tool call request is missing");
         }
-        int used = calls.incrementAndGet();
-        if (used > config.budget().maxCallsPerSession()) {
+        //  预算只统计真正放行并进入执行的调用；ASK 重试与 DENY 不应消耗执行额度。
+        int used = calls.get();
+        if (used >= config.budget().maxCallsPerSession()) {
             return GovernanceDecision.deny("session call budget exhausted: " + used);
         }
         long now = System.currentTimeMillis();
@@ -49,9 +53,9 @@ public final class DefaultAgentGovernanceHarness implements AgentGovernanceHarne
         }
         String approvalId = request.attribute("_approvalId");
         if (approvalId != null) {
-            //  先读 grant 拿到签核人，再消费；消费失败（已被别的进程用掉/不匹配）就保持原决策。
-            java.util.Optional<com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalGrant>
-                    grant = approvals.find(approvalId, now);
+            //  先读 grant 校验签核人与请求绑定；真正消费推迟到意图审计落盘成功之后。
+            //  否则磁盘满会让"没执行的调用"白白烧掉一次性授权。
+            java.util.Optional<ApprovalGrant> grant = approvals.find(approvalId, now);
             String expectedSigner = config.principal();
             if (grant.isPresent() && expectedSigner != null && !expectedSigner.isBlank()
                     && !expectedSigner.equals(grant.get().signer())) {
@@ -61,9 +65,9 @@ public final class DefaultAgentGovernanceHarness implements AgentGovernanceHarne
                         "approval signer does not match the configured principal " + expectedSigner,
                         decision.approvalId(), decision.expiresAtMillis(), "");
             }
-            if (grant.isPresent() && approvals.consume(approvalId, request, now)) {
+            if (grant.isPresent() && grant.get().matches(request)) {
                 String signer = grant.get().signer();
-                // 把被消费的审批 ID 与签核人留在决策上：审计据此区分"策略直接放行"与"谁批的"。
+                //  授权 ID 与签核人随决策带出供审计使用；consume 在 auditIntent 成功后进行。
                 return new GovernanceDecision(GovernanceAction.ALLOW,
                         "approved by one-time grant " + approvalId
                                 + (signer.isEmpty() ? "" : " (signer=" + signer + ")"),
@@ -71,6 +75,42 @@ public final class DefaultAgentGovernanceHarness implements AgentGovernanceHarne
             }
         }
         return decision;
+    }
+
+    /** 兼容测试与最小宿主：没有 request/decision 时不消费审批，只验证审计与预算。 */
+    public void auditIntent(ToolCallAuditEvent event) {
+        auditIntent(null, null, event);
+    }
+
+    @Override
+    public void auditIntent(ToolCallRequest request, GovernanceDecision decision,
+                            ToolCallAuditEvent event) {
+        //  一旦出现过丢事件，后续调用全部拒绝：审计缺口不能靠"这次可能会成功"糊过去。
+        if (auditSink.lostEvents() > 0L) {
+            throw new IllegalStateException("audit events were lost; fail-closed until the bridge is restarted");
+        }
+        int used = calls.incrementAndGet();
+        boolean claimed = false;
+        try {
+            if (used > config.budget().maxCallsPerSession()) {
+                throw new IllegalStateException("session call budget exhausted: " + used);
+            }
+            try {
+                auditSink.writeSync(event);
+            } catch (IOException e) {
+                throw new IllegalStateException("governance intent audit write failed; fail-closed", e);
+            }
+            //  审计已落盘才消费一次性授权：写失败时授权仍可用，且这次调用没占执行额度。
+            if (decision != null && decision.approvalId() != null && !decision.approvalId().isBlank()
+                    && !approvals.consume(decision.approvalId(), request, System.currentTimeMillis())) {
+                throw new IllegalStateException("approval grant is no longer valid; fail-closed");
+            }
+            claimed = true;
+        } finally {
+            if (!claimed) {
+                calls.decrementAndGet();
+            }
+        }
     }
 
     @Override

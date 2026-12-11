@@ -33,7 +33,9 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -95,6 +97,21 @@ public class AgentGovernanceContractTest {
         assertEquals("DENY", payload.path("decision").asText());
         assertTrue(payload.path("reason").asText().contains("fail-closed"));
         assertEquals("DENY", frame.at("/result/structuredContent/decision").asText());
+    }
+
+    @Test
+    public void invalidJsonRpcVersionKeepsTheRequestId() throws Exception {
+        ObjectNode request = (ObjectNode) browserCall("analyze_requirement",
+                MAPPER.createObjectNode().put("requirementText", "登录成功后展示欢迎文案"));
+        request.put("jsonrpc", "1.0");
+        request.put("id", 77);
+
+        JsonNode frame = call(request, new SkeletonToolAdapter(),
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
+                GovernanceTestSupport.context());
+
+        assertEquals(77, frame.path("id").asInt());
+        assertEquals(McpProtocol.INVALID_REQUEST, frame.at("/error/code").asInt());
     }
 
     @Test
@@ -224,6 +241,39 @@ public class AgentGovernanceContractTest {
         assertFalse(frame.at("/result/isError").asBoolean());
     }
 
+    /** 一次真实 tools/call 写两条审计事件，但报告只能承认一次执行、一次结果、零失败原因。 */
+    @Test
+    public void oneToolCallProducesOneResultOutcome() throws Exception {
+        Path audit = Files.createTempFile("pw-pair-audit-", ".jsonl");
+        try {
+            JsonlAuditSink sink = new JsonlAuditSink(audit);
+            McpGovernanceConfig config = new McpGovernanceConfig("s-pair", "alice",
+                    GovernanceBudget.unlimited(), McpGovernanceConfig.BrowserWritePolicy.ALLOW,
+                    120_000, audit);
+            InMemoryApprovalStore approvals = new InMemoryApprovalStore();
+            AgentGovernanceHarness harness = new DefaultAgentGovernanceHarness(
+                    config, new DefaultGovernancePolicy(config, approvals), approvals, sink);
+            try {
+                JsonNode frame = call(analyzeRequest(), new SkeletonToolAdapter(), harness,
+                        GovernanceTestSupport.context());
+                assertFalse(frame.at("/result/isError").asBoolean());
+            } finally {
+                harness.close();
+            }
+
+            AuditSummary summary = AuditSummary.read(audit);
+            assertEquals(1L, summary.executed());
+            assertEquals(1L, summary.succeeded());
+            assertEquals(0L, summary.failed());
+            assertTrue("intent 的 pending 提示不能被当成执行失败: " + summary.failureReasons(),
+                    summary.failureReasons().isEmpty());
+            assertEquals(0L, summary.unknownOutcome());
+            assertTrue(summary.clean());
+        } finally {
+            Files.deleteIfExists(audit);
+        }
+    }
+
     @Test
     public void askDecisionDoesNotExecuteBrowserWrite() throws Exception {
         BrowserToolAdapter browser = new BrowserToolAdapter(new NoopHost());
@@ -252,9 +302,14 @@ public class AgentGovernanceContractTest {
 
         assertTrue("宿主异常应作为工具失败返回，而不是静默成功",
                 frame.at("/result/isError").asBoolean());
-        assertEquals("抛异常也必须留下审计", 1, sink.events().size());
-        assertFalse(sink.events().get(0).succeeded());
-        assertTrue(sink.events().get(0).failureReason().contains("IllegalStateException"));
+        List<com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent> results =
+                sink.events().stream()
+                        .filter(event -> "result".equals(event.metadata().get("auditphase")))
+                        .toList();
+        assertEquals("抛异常也必须留下结果审计", 1, results.size());
+        assertFalse(results.get(0).succeeded());
+        assertTrue("异常原因必须留痕: " + results.get(0).failureReason(),
+                !results.get(0).failureReason().isBlank());
     }
 
     @Test
@@ -310,6 +365,37 @@ public class AgentGovernanceContractTest {
     }
 
     @Test
+    public void approvalIsConsumedOnlyAfterIntentAuditSucceeds() {
+        McpGovernanceConfig config = config(McpGovernanceConfig.BrowserWritePolicy.ASK, "alice");
+        InMemoryApprovalStore store = new InMemoryApprovalStore();
+        AgentGovernanceHarness harness = new DefaultAgentGovernanceHarness(
+                config, new DefaultGovernancePolicy(config, store), store,
+                GovernanceTestSupport.auditSink());
+        ToolCallRequest first = writeRequest("consume-timing");
+        GovernanceDecision asked = harness.decide(first);
+        store.grant(new ApprovalGrant(asked.approvalId(), first.tool(), first.fingerprint(),
+                asked.expiresAtMillis(), 1, "alice"));
+        Map<String, String> retryAttributes = new java.util.LinkedHashMap<>(first.attributes());
+        retryAttributes.put("_approvalId", asked.approvalId());
+        ToolCallRequest retry = new ToolCallRequest(first.tool(), first.source(), first.risk(),
+                first.sessionId(), first.principal(), retryAttributes, first.argumentDigests());
+        GovernanceDecision approved = harness.decide(retry);
+        assertTrue(approved.permitsExecution());
+        assertTrue("意图审计还没落盘，一次性授权不得先被烧掉",
+                store.find(asked.approvalId(), System.currentTimeMillis()).isPresent());
+
+        ToolCallAuditEvent intent = new ToolCallAuditEvent("intent-consume", System.currentTimeMillis(),
+                "test-session", "test-user", retry.tool(), retry.source(), retry.risk(),
+                approved.action(), approved.reason(), approved.approvalId(), false, "",
+                0, 0, 0L, retry.fingerprint(), "",
+                Map.of("auditphase", "intent", "callid", "consume-timing"));
+        ((McpProtocol.IntentAuditCapable) harness).auditIntent(retry, approved, intent);
+
+        assertFalse("审计成功后授权才被消费",
+                store.find(asked.approvalId(), System.currentTimeMillis()).isPresent());
+    }
+
+    @Test
     public void grantSignerMustMatchTheConfiguredPrincipal() {
         McpGovernanceConfig config = config(McpGovernanceConfig.BrowserWritePolicy.ASK, "alice");
         InMemoryApprovalStore store = new InMemoryApprovalStore();
@@ -358,7 +444,14 @@ public class AgentGovernanceContractTest {
         ToolCallRequest request = new ToolCallRequest("verify_plan", "local-cli", ToolRisk.LOW,
                 "test-session", "test-user", Map.of(), Map.of());
 
+        //  只做决策/被拒/ASK 重试不占执行额度；真正进入执行时才认领预算。
         assertTrue(harness.decide(request).permitsExecution());
+        assertTrue(harness.decide(request).permitsExecution());
+        ((McpProtocol.IntentAuditCapable) harness).auditIntent(null, null,
+                new ToolCallAuditEvent("budget-1", System.currentTimeMillis(),
+                        "test-session", "test-user", "verify_plan", "local-cli", ToolRisk.LOW,
+                        com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction.ALLOW,
+                        "allowed", null, false, "", 0, 0, 0L, "fp", "rf", Map.of()));
         assertFalse(harness.decide(request).permitsExecution());
     }
 
@@ -519,6 +612,79 @@ public class AgentGovernanceContractTest {
             fail("audit failure must fail closed");
         } catch (IllegalStateException expected) {
             assertTrue(expected.getMessage().contains("fail-closed"));
+        }
+    }
+
+    /** 生产装配经 AsyncAuditSink 时，意图审计也必须同步等待落盘并把失败传回调用方。 */
+    @Test
+    public void intentAuditThroughAsyncSinkFailsClosed() throws Exception {
+        AtomicBoolean delegateReached = new AtomicBoolean();
+        AuditSink failing = event -> {
+            delegateReached.set(true);
+            throw new IOException("disk full");
+        };
+        PrintStream err = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+        AsyncAuditSink async = new AsyncAuditSink(failing, 8, err, new McpMetrics());
+        try {
+            McpGovernanceConfig config = config(McpGovernanceConfig.BrowserWritePolicy.ALLOW);
+            InMemoryApprovalStore approvals = new InMemoryApprovalStore();
+            AgentGovernanceHarness harness = new DefaultAgentGovernanceHarness(config,
+                    new DefaultGovernancePolicy(config, approvals), approvals, async);
+            ToolCallAuditEvent event = new ToolCallAuditEvent("evt-intent", System.currentTimeMillis(),
+                    "test-session", "test-user", "verify_plan", "local-cli", ToolRisk.LOW,
+                    com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction.ALLOW,
+                    "allowed", null, false, "execution intent", 0, 0, 0L, "fp", "rf", Map.of());
+
+            try {
+                ((McpProtocol.IntentAuditCapable) harness).auditIntent(null, null, event);
+                fail("intent audit through async sink must fail closed");
+            } catch (IllegalStateException expected) {
+                assertTrue(expected.getMessage().contains("intent audit"));
+            }
+            assertTrue("must reach the real sink before execution", delegateReached.get());
+        } finally {
+            async.close();
+        }
+    }
+
+    /** 丢过事件之后不得继续放行；写失败的那次也不能占掉执行额度。 */
+    @Test
+    public void lostAuditEventBlocksFutureIntentAndRollsBackBudget() throws Exception {
+        AuditSink failing = event -> {
+            throw new IOException("disk full");
+        };
+        PrintStream err = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+        AsyncAuditSink async = new AsyncAuditSink(failing, 8, err, new McpMetrics());
+        try {
+            McpGovernanceConfig config = new McpGovernanceConfig("s-loss", "alice",
+                    new GovernanceBudget(1, 1_000_000, 60_000L),
+                    McpGovernanceConfig.BrowserWritePolicy.ALLOW, 120_000, null);
+            InMemoryApprovalStore approvals = new InMemoryApprovalStore();
+            AgentGovernanceHarness harness = new DefaultAgentGovernanceHarness(config,
+                    new DefaultGovernancePolicy(config, approvals), approvals, async);
+            ToolCallAuditEvent event = new ToolCallAuditEvent("loss-1", System.currentTimeMillis(),
+                    "test-session", "alice", "verify_plan", "local-cli", ToolRisk.LOW,
+                    com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction.ALLOW,
+                    "allowed", null, false, "", 0, 0, 0L, "fp", "rf",
+                    Map.of("auditphase", "intent", "callid", "loss-1"));
+            try {
+                ((McpProtocol.IntentAuditCapable) harness).auditIntent(null, null, event);
+                fail("intent audit write failure must fail closed");
+            } catch (IllegalStateException expected) {
+                assertTrue(expected.getMessage().contains("intent audit"));
+            }
+            assertEquals(1L, async.lostEvents());
+            assertTrue("写审计失败的那次调用没有执行，必须退还预算",
+                    harness.decide(writeRequest("budget-rollback")).permitsExecution());
+            try {
+                ((McpProtocol.IntentAuditCapable) harness).auditIntent(null, null, event);
+                fail("已有审计缺口后不得继续放行");
+            } catch (IllegalStateException expected) {
+                assertTrue("错误必须点明是丢失事件: " + expected.getMessage(),
+                        expected.getMessage().contains("lost"));
+            }
+        } finally {
+            async.close();
         }
     }
 

@@ -293,8 +293,11 @@ public class McpStdioServerTest {
                 GovernanceTestSupport.allowAll(sink), GovernanceTestSupport.context());
         assertNotNull(frame);
         assertFalse(frame.at("/result/isError").asBoolean());
-        assertEquals(1, sink.events().size());
-        ToolCallAuditEvent event = sink.events().get(0);
+        List<ToolCallAuditEvent> results = sink.events().stream()
+                .filter(event -> "result".equals(event.metadata().get("auditphase")))
+                .toList();
+        assertEquals(1, results.size());
+        ToolCallAuditEvent event = results.get(0);
         assertEquals("reload", event.metadata().get("nlsOp"));
         assertTrue(event.metadata().containsKey("nlsBefore"));
         assertTrue(event.metadata().containsKey("nlsAfter"));
@@ -463,6 +466,21 @@ public class McpStdioServerTest {
         assertEquals("无 params 的 initialize 也回服务端版本",
                 McpProtocol.PROTOCOL_VERSION,
                 frames.get(0).at("/result/protocolVersion").asText());
+    }
+
+    @Test
+    public void jsonRpcEnvelopeAndParamsAreValidated() throws Exception {
+        List<JsonNode> frames = exchange(
+                "{\"id\":1,\"method\":\"tools/list\"}",
+                "{\"jsonrpc\":\"1.0\",\"id\":2,\"method\":\"tools/list\"}",
+                "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":[]}");
+
+        assertEquals(3, frames.size());
+        assertEquals(McpProtocol.INVALID_REQUEST, frames.get(0).at("/error/code").asInt());
+        assertEquals(McpProtocol.INVALID_REQUEST, frames.get(1).at("/error/code").asInt());
+        assertEquals(McpProtocol.INVALID_PARAMS, frames.get(2).at("/error/code").asInt());
+        assertTrue(frames.get(0).at("/error/message").asText().contains("jsonrpc"));
+        assertTrue(frames.get(2).at("/error/message").asText().contains("params"));
     }
 
     @Test

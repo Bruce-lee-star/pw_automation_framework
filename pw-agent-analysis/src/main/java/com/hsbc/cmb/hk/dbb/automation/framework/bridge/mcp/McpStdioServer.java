@@ -579,24 +579,35 @@ public final class McpStdioServer {
         }
         int count = resets.incrementAndGet();
         String abandonedTool = claimed.tool;
+        //  只有被放弃的调用可能正握着 page 时才需要置毒：prompt/check 这类纯文本调用
+        //  没有浏览器会话，误置毒会让整个桥只剩重启一条路。
+        boolean browserTool = McpToolCatalog.isHostTool(abandonedTool);
         try {
             pool.nextGeneration();
             metrics.reset();
-            browserAdapter.poison("browser tools are disabled after an in-flight reset;"
-                    + " the previous worker may still drive this page — restart the bridge");
+            if (browserTool) {
+                browserAdapter.poison("browser tools are disabled after an in-flight reset;"
+                        + " the previous worker may still drive this page — restart the bridge");
+            }
             auditReset(governance, context, abandonedTool, count, err);
             err.println("[mcp] in-flight tool call (" + abandonedTool + ") reset on request;"
                     + " the previous worker was abandoned (its late result will still be audited);"
-                    + " browser tools are now disabled until restart");
+                    + (browserTool ? " browser tools are now disabled until restart"
+                            : " browser tools remain available"));
         } catch (RuntimeException e) {
-            //  防御性上限/换代失败不能把分发循环打死：至少保住“已置毒 + 已放弃”的现场。
-            browserAdapter.poison("in-flight reset claimed the call but worker rotation failed: " + e);
+            //  防御性上限/换代失败不能把分发循环打死；只有浏览器调用才需要保住置毒现场。
+            if (browserTool) {
+                browserAdapter.poison("in-flight reset claimed the call but worker rotation failed: " + e);
+            }
             err.println("[mcp] in-flight reset could not rotate the worker: " + e);
         }
         //  list_changed 不在这里逐点发送：分发循环用工具面指纹统一比对，覆盖所有置毒路径。
         return resetFrame(request, inFlight, browserAdapter, count, true,
-                "previous worker abandoned and browser tools disabled;"
-                + " reopen the page after restarting the bridge; late results are still audited");
+                "previous worker abandoned;"
+                + (browserTool
+                        ? " browser tools disabled; reopen the page after restarting the bridge"
+                        : " browser tools remain available")
+                + "; late results are still audited");
     }
 
     /**
@@ -836,11 +847,25 @@ public final class McpStdioServer {
         //  结局归属放在 InFlight 上（而不是调用栈局部）：超时返回主循环后，迟到的取消/复位
         //  仍需要能认领同一次调用，否则页面直到进程退出都没人关。
         //  不吞掉 worker 的审计：超时/取消后完成的调用仍写真实结果，只追加中断标记。
-        AgentGovernanceHarness lateAware = new AgentGovernanceHarness() {
+        //  超时/取消的迟到结果要改写审计，但意图审计能力必须原样透传，不能在这里丢掉。
+        final class LateAwareGovernance implements AgentGovernanceHarness,
+                McpProtocol.IntentAuditCapable {
             @Override
             public com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceDecision decide(
                     com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest request) {
                 return governance.decide(request);
+            }
+
+            @Override
+            public void auditIntent(
+                    com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest request,
+                    com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceDecision decision,
+                    ToolCallAuditEvent event) {
+                if (governance instanceof McpProtocol.IntentAuditCapable capable) {
+                    capable.auditIntent(request, decision, event);
+                    return;
+                }
+                throw new IllegalStateException("governance harness does not support fail-closed intent audit");
             }
 
             @Override
@@ -856,7 +881,8 @@ public final class McpStdioServer {
                     governance.audit(event);
                 }
             }
-        };
+        }
+        AgentGovernanceHarness lateAware = new LateAwareGovernance();
         CompletableFuture<JsonNode> resultFuture = new CompletableFuture<>();
         long submittedAtNanos = System.nanoTime();
         AtomicLong startedAtNanos = new AtomicLong();
@@ -1030,8 +1056,9 @@ public final class McpStdioServer {
                     auditRejected(governance, context, method,
                             "inbound queue is full while a tool call is running",
                             Map.of("inboundQueueFull", "true", "method", method));
-                    emit(out, McpProtocol.error(frame.get("id"), McpProtocol.INVALID_REQUEST,
-                            "server is busy with a tool call; retry after it returns"));
+                    emit(out, McpProtocol.error(frame.get("id"), McpProtocol.INTERNAL_ERROR,
+                            "server is busy with a tool call and the inbound queue is full;"
+                            + " retry after it returns"));
                     handled.incrementAndGet();
                 } else {
                     //  JSON-RPC 通知没有 id，不得回响应；队列满时只能丢弃并留证。

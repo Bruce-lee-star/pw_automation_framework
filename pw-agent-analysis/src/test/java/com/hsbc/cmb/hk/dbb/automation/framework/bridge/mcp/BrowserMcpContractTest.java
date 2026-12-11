@@ -1426,8 +1426,9 @@ public class BrowserMcpContractTest {
         JsonNode frame = call(2, "tools/call", arguments("snapshot", MAPPER.createObjectNode()
                 .put("offset", 2).put("maxElements", 2).put("snapshotId", snapshotId)
                 .put("nlsKeys", true)), adapter);
-        assertEquals(McpProtocol.INVALID_PARAMS, frame.at("/error/code").asInt());
-        assertTrue(frame.at("/error/message").asText().contains("nlsKeys cannot change"));
+        assertTrue("快照不变量冲突不是参数格式错误，而是工具失败",
+                frame.at("/result/isError").asBoolean());
+        assertTrue(frame.at("/result/content/0/text").asText().contains("nlsKeys cannot change"));
     }
 
     /** 双读的负面用例：role-name 快照下收到 eN 必须报错，且错误说明怎么改，而不是猜一个元素。 */
@@ -1468,8 +1469,9 @@ public class BrowserMcpContractTest {
 
         JsonNode switched = call(3, "tools/call", arguments("snapshot", MAPPER.createObjectNode()
                 .put("offset", 1).put("maxElements", 1).put("snapshotId", snapshotId)), adapter);
-        assertEquals(McpProtocol.INVALID_PARAMS, switched.at("/error/code").asInt());
-        assertTrue(switched.at("/error/message").asText().contains("refFormat cannot change"));
+        assertTrue("快照不变量冲突不是参数格式错误，而是工具失败",
+                switched.at("/result/isError").asBoolean());
+        assertTrue(switched.at("/result/content/0/text").asText().contains("refFormat cannot change"));
     }
 
     /** 记录动作命令、导航校验、稳定窗口，并可替换后态快照；用于动作面闭环契约。 */

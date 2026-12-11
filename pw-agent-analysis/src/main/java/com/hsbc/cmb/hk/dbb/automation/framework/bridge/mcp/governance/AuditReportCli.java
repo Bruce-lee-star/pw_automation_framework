@@ -25,7 +25,7 @@ import java.util.Map;
  *   0  报告已生成，且文件没有畸形行
  *   1  用法错误（未知参数 / 缺少 --file / --top 非法）
  *   2  输入不可读（文件不存在、无权限、不是文件）
- *   3  报告已生成，但存在畸形行或哈希链失败——数据面破损，需人工核查，不等于"没有问题"
+ *   3  报告已生成，但存在畸形行、哈希链失败或 intent/result 缺口——数据面破损，需人工核查
  * </pre>
  *
  * <p>JSON 输出是稳定契约（见 {@link AuditSummary#toJson(int)}）；文本输出面向人读，措辞可改。
@@ -91,7 +91,8 @@ public final class AuditReportCli {
 
         if (!summary.clean()) {
             err.println("警告：有 " + summary.malformedLines() + " 行无法解析的审计记录（已跳过，不猜归类），"
-                    + summary.chainFailures() + " 行哈希链校验失败。");
+                    + summary.chainFailures() + " 行哈希链校验失败，"
+                    + summary.auditGaps() + " 个 intent 没有配对 result。");
             err.println("      汇总可能低估实际调用，请核查文件是否被截断、拼接、删行或手工编辑过。");
             return EXIT_DIRTY;
         }
@@ -114,6 +115,7 @@ public final class AuditReportCli {
         out.println("  决策    : " + flat(summary.decisionsInOrder()));
         out.println("  执行    : " + summary.executed() + "（成功 " + summary.succeeded()
                 + " / 失败 " + summary.failed() + " / 超时结果未知 " + summary.timedOut() + "）");
+        out.println("  缺口    : " + summary.auditGaps() + "（有 intent 但没有配对 result，结果无法证明）");
         out.println("  审批    : 签发 " + summary.approvalRequested() + " / 使用 " + summary.approvalUsed()
                 + approvalGapNote(summary));
         out.println("  风险    : " + flat(summary.risksInOrder()));

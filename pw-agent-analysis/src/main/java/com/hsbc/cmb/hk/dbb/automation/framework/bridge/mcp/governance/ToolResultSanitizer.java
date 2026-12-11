@@ -46,6 +46,15 @@ public final class ToolResultSanitizer {
             "(?i)\\b(bearer|basic|digest)\\s+[A-Za-z0-9+/=._-]{8,}");
 
     /**
+     * 异常消息常带 Windows 绝对路径；URL 规则不覆盖盘符与 UNC，必须单独遮蔽。
+     *
+     * <p>路径段允许空格，但到分号/引号/换行即止：既不会把 {@code C:\Program Files\...} 截成半截，
+     * 也不会把后面的整句提示吞掉。</p>
+     */
+    private static final Pattern WINDOWS_PATH = Pattern.compile(
+            "(?i)(?<![A-Za-z0-9_])(?:[a-z]:[\\\\/]|\\\\\\\\)[^\\r\\n\"'<>|;]*");
+
+    /**
      * 自由文本里的敏感键值遮蔽。刻意不复用 {@code AuditRedactor}：审计侧会截断到 1000 字，
      * 工具结果必须逐字保留提示词与 StepPlan；也不把泛化的 {@code value=} 纳入键名，避免误伤合法参数。
      */
@@ -166,6 +175,7 @@ public final class ToolResultSanitizer {
             }
         }
         String safe = maskAuthScheme(text);
+        safe = WINDOWS_PATH.matcher(safe).replaceAll("<redacted-path>");
         safe = SECRET_ASSIGNMENT.matcher(safe).replaceAll("$1=<redacted>");
         safe = maskNonAllowedAliases(safe);
         safe = maskSensitiveCodes(sanitizeUrls(safe));
