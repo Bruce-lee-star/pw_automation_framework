@@ -141,7 +141,7 @@ public final class McpProtocol {
      */
     @FunctionalInterface
     public interface ProgressSink {
-        void onProgress(String token, int progress, int total, String message);
+        void onProgress(JsonNode token, int progress, int total, String message);
     }
 
     private static final ProgressSink NO_PROGRESS = (token, progress, total, message) -> { };
@@ -422,6 +422,8 @@ public final class McpProtocol {
             }
             return error(id, INVALID_PARAMS, "unknown tool: " + name);
         }
+        //  进度 token 也是请求参数的一部分：非法类型必须在治理与审计前拒绝。
+        JsonNode progressToken = readProgressToken(params);
         JsonNode arguments = params.get("arguments");
         if (arguments == null || arguments.isNull()) {
             arguments = MAPPER.createObjectNode();
@@ -483,8 +485,7 @@ public final class McpProtocol {
             return internalError(id, "intent audit", e);
         }
 
-        String progressToken = text(params.path("_meta").get("progressToken"));
-        boolean progressRequested = progressToken != null && !progressToken.isBlank();
+        boolean progressRequested = progressToken != null;
         ProgressSink sink = progress == null ? NO_PROGRESS : progress;
         if (progressRequested) {
             sink.onProgress(progressToken, 0, 1, "tool call started: " + name);
@@ -992,6 +993,31 @@ public final class McpProtocol {
         String first = diagnostics.trim().lines().findFirst().orElse("no diagnostics");
         return first.length() > MAX_DIAGNOSTIC_CHARS
                 ? first.substring(0, MAX_DIAGNOSTIC_CHARS) + "…" : first;
+    }
+
+    /**
+     * MCP 的 progressToken 允许 string 或 integer；原样保留 JSON 类型，通知必须回显同一个值。
+     * 空白字符串与未提供等价，其他类型在审计前按非法参数拒绝。
+     */
+    private static JsonNode readProgressToken(JsonNode params) {
+        JsonNode meta = params.get("_meta");
+        if (meta == null || meta.isNull()) {
+            return null;
+        }
+        if (!meta.isObject()) {
+            throw new IllegalArgumentException("params._meta must be an object");
+        }
+        JsonNode token = meta.get("progressToken");
+        if (token == null || token.isNull()) {
+            return null;
+        }
+        if (token.isTextual()) {
+            return token.asText().isBlank() ? null : token;
+        }
+        if (token.isIntegralNumber()) {
+            return token;
+        }
+        throw new IllegalArgumentException("progressToken must be a string or integer");
     }
 
     private static String text(JsonNode node) {

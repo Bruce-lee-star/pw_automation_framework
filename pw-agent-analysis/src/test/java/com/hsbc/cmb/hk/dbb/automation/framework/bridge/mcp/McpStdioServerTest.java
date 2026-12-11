@@ -311,10 +311,61 @@ public class McpStdioServerTest {
 
     @Test
     public void progressTokenEmitsStandardProgressNotifications() throws Exception {
+        assertProgressTokenPreserved("\"tok-1\"", MAPPER.readTree("\"tok-1\""));
+    }
+
+    @Test
+    public void numericProgressTokenIsPreserved() throws Exception {
+        assertProgressTokenPreserved("7", MAPPER.readTree("7"));
+    }
+
+    @Test
+    public void invalidProgressTokenIsRejectedBeforeAudit() throws Exception {
+        JsonNode frame = one("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"plan_requirement\","
+                + "\"arguments\":{\"requirementText\":\"URL: https://example.test/app\"},"
+                + "\"_meta\":{\"progressToken\":true}}}\n");
+        assertEquals(McpProtocol.INVALID_PARAMS, frame.at("/error/code").asInt());
+        assertTrue(frame.at("/error/message").asText().contains("progressToken"));
+    }
+
+    @Test
+    public void timedOutCallSuppressesLateProgressFrames() throws Exception {
+        McpStdioServer.Call call = new McpStdioServer.Call("check", "1");
+        List<String> emitted = new ArrayList<>();
+        JsonNode token = MAPPER.readTree("\"tok-timeout\"");
+        McpProtocol.ProgressSink sink = McpStdioServer.callProgress(call,
+                (frameToken, progress, total, message) -> emitted.add(progress + ":" + frameToken.asText()));
+
+        sink.onProgress(token, 0, 1, "started");
+        call.settleProgress();
+        sink.onProgress(token, 1, 1, "finished");
+
+        assertEquals("超时后结束的调用不得再发进度帧", List.of("0:tok-timeout"), emitted);
+    }
+
+    @Test
+    public void abandonedCallSuppressesLateProgressFrames() throws Exception {
+        McpStdioServer.InFlight inFlight = new McpStdioServer.InFlight();
+        McpStdioServer.Call call = inFlight.enter("check", "1");
+        List<String> emitted = new ArrayList<>();
+        JsonNode token = MAPPER.readTree("\"tok-cancel\"");
+        McpProtocol.ProgressSink sink = McpStdioServer.callProgress(call,
+                (frameToken, progress, total, message) -> emitted.add(progress + ":" + frameToken.asText()));
+
+        sink.onProgress(token, 0, 1, "started");
+        assertNotNull("取消必须认领当前票据", inFlight.abandonCurrent("1", "cancel"));
+        sink.onProgress(token, 1, 1, "finished");
+
+        assertEquals("取消后结束的调用不得再发进度帧", List.of("0:tok-cancel"), emitted);
+    }
+
+    private static void assertProgressTokenPreserved(String tokenJson, JsonNode expectedToken)
+            throws Exception {
         String call = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\","
                 + "\"params\":{\"name\":\"plan_requirement\","
                 + "\"arguments\":{\"requirementText\":\"URL: https://example.test/app\"},"
-                + "\"_meta\":{\"progressToken\":\"tok-1\"}}}\n";
+                + "\"_meta\":{\"progressToken\":" + tokenJson + "}}}\n";
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         ByteArrayOutputStream err = new ByteArrayOutputStream();
         McpStdioServer.run(new ByteArrayInputStream(call.getBytes(StandardCharsets.UTF_8)),
@@ -335,7 +386,8 @@ public class McpStdioServerTest {
                 .filter(frame -> "notifications/progress".equals(frame.path("method").asText()))
                 .toList();
         assertEquals("一次工具调用应有一对开始/结束进度帧", 2, progress.size());
-        assertEquals("tok-1", progress.get(0).at("/params/progressToken").asText());
+        assertEquals(expectedToken, progress.get(0).at("/params/progressToken"));
+        assertEquals(expectedToken, progress.get(1).at("/params/progressToken"));
         assertEquals(0, progress.get(0).at("/params/progress").asInt());
         assertEquals(1, progress.get(0).at("/params/total").asInt());
         assertEquals(1, progress.get(1).at("/params/progress").asInt());
@@ -778,6 +830,9 @@ public class McpStdioServerTest {
             AuditSummary summary = AuditSummary.read(auditFile);
             assertEquals("超时后迟到的完整结果不得误报 unknownOutcome", 0, summary.unknownOutcome());
             assertEquals("缺口口径应与 unknownOutcome 一致", 0, summary.auditGaps());
+            AuditSummary.ToolCounts counts = summary.tools().get("nls");
+            assertEquals("超时中断证据不得冒充第二次调用", 1L, counts.calls());
+            assertEquals("超时仍单列计数", 1L, counts.timedOut());
         } finally {
             sink.close();
             Files.deleteIfExists(auditFile);

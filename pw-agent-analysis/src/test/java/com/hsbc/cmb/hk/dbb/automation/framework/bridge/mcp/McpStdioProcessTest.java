@@ -120,6 +120,39 @@ public class McpStdioProcessTest {
         assertTrue("坏帧之后桥仍须留下线程汇总:\n" + stderr, stderr.contains("[mcp][info] threads:"));
     }
 
+    @Test(timeout = 60_000L)
+    public void startupFailureKeepsLevelPrefixesOnEveryLine() throws Exception {
+        Path java = Path.of(System.getProperty("java.home"), "bin",
+                System.getProperty("os.name").toLowerCase().contains("win") ? "java.exe" : "java");
+        String classpath = System.getProperty("surefire.test.class.path",
+                System.getProperty("java.class.path"));
+        Path nlsFile = Files.createTempFile("pw-mcp-nls-broken-", ".json");
+        Files.writeString(nlsFile, "{}", StandardCharsets.UTF_8);
+
+        ProcessBuilder builder = new ProcessBuilder(java.toString(), "-cp", classpath,
+                "-Dpw.mcp.nls.file=" + nlsFile.toAbsolutePath(),
+                "-Dpw.mcp.governance.browserWrite=DENY",
+                "-Dpw.mcp.governance.principal=process-test",
+                "com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer");
+        Process process = builder.start();
+        try (OutputStream stdin = process.getOutputStream()) {
+            //  启动校验先于 stdin：这里关闭管道只是避免父进程被写端阻塞。
+        }
+        String stdout = readAll(process.getInputStream());
+        String stderr = readAll(process.getErrorStream());
+
+        assertTrue("启动失败也必须尽快退出", process.waitFor(30, TimeUnit.SECONDS));
+        assertTrue("NLS 契约失败必须以非零退出码拒绝启动", process.exitValue() != 0);
+        assertTrue("启动失败不得向 stdout 写协议帧:" + stdout, stdout.isEmpty());
+        String[] lines = stderr.split("\n");
+        assertTrue("首行必须是带级别的行动指引:" + stderr,
+                lines.length > 0 && lines[0].startsWith("[mcp][error] startup failed: "));
+        assertTrue("次行必须是带级别的原始原因:" + stderr,
+                lines.length > 1 && lines[1].startsWith("[mcp][error] cause: "));
+        assertFalse("stderr 不得遗留无级别前缀:" + stderr, stderr.contains("[mcp] "));
+        assertTrue("行动指引必须指向 NLS 配置:" + stderr, stderr.contains("pw.mcp.nls.file"));
+    }
+
     /**
      * 进程级 stdout 背压：真实 OS 管道写满、父进程暂不读时，分发线程仍要处理复位。
      *

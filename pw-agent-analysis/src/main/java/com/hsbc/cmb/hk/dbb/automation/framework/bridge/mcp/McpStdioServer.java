@@ -428,7 +428,7 @@ public final class McpStdioServer {
             frame.put("jsonrpc", "2.0");
             frame.put("method", "notifications/progress");
             ObjectNode params = frame.putObject("params");
-            params.put("progressToken", token);
+            params.set("progressToken", token);
             params.put("progress", progress);
             params.put("total", total);
             if (message != null && !message.isBlank()) {
@@ -804,6 +804,22 @@ public final class McpStdioServer {
     }
 
     /**
+     * 把进度通知绑定到一次调用票据：主循环一旦认领超时/取消，worker 的迟到完成就不再发进度帧。
+     *
+     * <p>审计必须保留真实迟到结果，协议通知却不能引用已经结束的请求——两者语义不同。
+     */
+    static McpProtocol.ProgressSink callProgress(Call call, McpProtocol.ProgressSink delegate) {
+        if (delegate == null) {
+            return null;
+        }
+        return (token, progress, total, message) -> {
+            if (call.progressActive()) {
+                delegate.onProgress(token, progress, total, message);
+            }
+        };
+    }
+
+    /**
      * 工具调用：在 worker 上执行并限时等待。
      *
      * <p>超时回 <b>tool result</b>（{@code timedOut} / {@code resultUnknown}）并写一条「结果未知」审计，
@@ -901,7 +917,7 @@ public final class McpStdioServer {
                                 "tool call was abandoned before it started; no side effect was performed");
                     } else {
                         outcome = McpProtocol.handle(request, adapter, browserAdapter, apiAdapter, lateAware,
-                                context, progressSink);
+                                context, callProgress(call, progressSink));
                         //  先认领“完成”，再发信号：若分发线程已经抢到 ABANDONED，这里 CAS 失败，
                         //  finally 就按取消契约收口页面。
                         call.complete();
@@ -1109,6 +1125,8 @@ public final class McpStdioServer {
         }
         if (!resultFuture.isDone() || timedOutByFuture) {
             timedOut.set(true);
+            //  客户端侧已经结束：迟到 worker 仍写真实审计、收口会话，但不得再发进度通知。
+            call.settleProgress();
             //  同理不撤销提交：迟到完成的 worker 仍要写真实审计、收口自己的会话并释放 inFlight。
             auditTimeout(governance, context, request, timeoutMillis);
             return McpProtocol.timeoutToolResult(request.get("id"), tool, timeoutMillis);
@@ -1191,7 +1209,8 @@ public final class McpStdioServer {
                     GovernanceAction.TIMEOUT, "execution deadline exceeded; result unknown", "",
                     false, timeoutMillis + " ms deadline exceeded; result unknown",
                     0, 0, timeoutMillis, "", "",
-                    Map.of("resultUnknown", "true", "timeoutMillis", Long.toString(timeoutMillis))));
+                    Map.of("auditphase", "interrupt", "resultUnknown", "true",
+                            "timeoutMillis", Long.toString(timeoutMillis))));
         } catch (RuntimeException e) {
             //  审计写失败不能把超时结果变成读循环异常：客户端需要收到“结果未知”这一帧。
             McpProtocol.diagError("audit write failed for timeout event: " + e);
@@ -1437,6 +1456,7 @@ public final class McpStdioServer {
         private final AtomicBoolean abandoned = new AtomicBoolean();
         private final AtomicInteger outcome = new AtomicInteger(CALL_RUNNING);
         private final AtomicReference<String> abandonReason = new AtomicReference<>();
+        private final AtomicBoolean progressSettled = new AtomicBoolean();
 
         Call(String tool, String requestId) {
             this.tool = tool;
@@ -1460,6 +1480,15 @@ public final class McpStdioServer {
         /** 是否要按“放弃”收口：显式 abandoned 标记或 outcome 已被认领为 ABANDONED。 */
         boolean isAbandoned() {
             return abandoned.get() || outcome.get() == CALL_ABANDONED;
+        }
+
+        /** 主循环认领超时后关闭进度通道，不撤销 worker 的审计与会话收口责任。 */
+        void settleProgress() {
+            progressSettled.set(true);
+        }
+
+        boolean progressActive() {
+            return !progressSettled.get() && !isAbandoned();
         }
 
         String abandonReason() {

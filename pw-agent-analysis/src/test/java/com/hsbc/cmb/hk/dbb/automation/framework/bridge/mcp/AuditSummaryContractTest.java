@@ -387,6 +387,34 @@ public class AuditSummaryContractTest {
     }
 
     @Test
+    public void interruptEvidenceDoesNotDoubleCountLateResult() throws Exception {
+        Path file = folder.newFile("interrupt-count.jsonl").toPath();
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        sink.write(new ToolCallAuditEvent("intent-1", 1_000L, "s1", "u1", "check", "local-cli",
+                ToolRisk.MEDIUM, GovernanceAction.ALLOW, "allowed", null, false, "", 12, 0, 0L,
+                "fp", "", Map.of("auditphase", "intent", "callid", "call-1")));
+        sink.write(new ToolCallAuditEvent("timeout-1", 2_000L, "s1", "u1", "check", "local-cli",
+                ToolRisk.MEDIUM, GovernanceAction.TIMEOUT, "deadline exceeded", null, false,
+                "result unknown", 0, 0, 120L, "", "",
+                Map.of("auditphase", "interrupt", "resultUnknown", "true")));
+        sink.write(new ToolCallAuditEvent("result-1", 3_000L, "s1", "u1", "check", "local-cli",
+                ToolRisk.MEDIUM, GovernanceAction.ALLOW, "allowed", null, true, "", 12, 34, 240L,
+                "fp", "rf", Map.of("auditphase", "result", "callid", "call-1")));
+        sink.close();
+
+        AuditSummary summary = AuditSummary.read(file);
+
+        assertEquals(3L, summary.totalEvents());
+        assertEquals("超时事件只保留独立指标", 1L, summary.timedOut());
+        assertEquals("迟到的真实 result 才是唯一一次调用", 1L, summary.executed());
+        assertEquals("配对成功后不留缺口", 0L, summary.auditGaps());
+        AuditSummary.ToolCounts counts = summary.tools().get("check");
+        assertEquals(1L, counts.calls());
+        assertEquals(1L, counts.timedOut());
+        assertEquals(1L, counts.succeeded());
+    }
+
+    @Test
     public void cliPrintsReportAndExitsZeroOnCleanFile() throws Exception {
         Path file = folder.newFile("cli.jsonl").toPath();
         new JsonlAuditSink(file).write(event("verify_plan", "local-cli", ToolRisk.LOW,

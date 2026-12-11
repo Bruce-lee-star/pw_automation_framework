@@ -40,7 +40,9 @@ import java.util.Set;
  *       <b>只有 result 计入 executed / tools.calls / approvalUsed / failureReasons</b>；intent 找不到
  *       配对 result 时单列 {@code unknownOutcome}（报告判脏）。旧事件没有 phase，按 result 兼容。</li>
  *   <li>因此 {@code succeeded + failed == executed}，{@code failed} 仅统计"放行了但执行报错"；
- *       {@code TIMEOUT}（结果未知）既不计入 {@code failed}，也不计入"未执行"，单列 {@code timedOut}。</li>
+ *       {@code TIMEOUT}（结果未知）既不计入 {@code failed}，也不计入“未执行”，单列 {@code timedOut}。
+ *       带 {@code metadata.auditphase=interrupt} 的超时事件只是中断证据：保留 {@code timedOut}，
+ *       但不参与 result 配对与工具调用次数；迟到完成的真实 result 才是唯一一次调用记录。</li>
  *   <li>{@code approvalRequested} 统计需要审批（{@code ASK}）的事件；{@code approvalUsed} 统计
  *       <b>携带 approvalId 的 ALLOW 事件</b>，即一次性授权真正被消费的次数。两者之差 = 签发了但没用上的审批。</li>
  *   <li>畸形行（JSON 解析失败 / 非对象 / 缺 tool / decision 取值未知）不猜、不归入任何桶，只计数：
@@ -629,9 +631,18 @@ public final class AuditSummary {
             JsonNode metadata = node.path(AuditJson.METADATA);
             String phase = metadataText(metadata, AuditJson.AUDIT_PHASE, "auditPhase");
             boolean intent = "intent".equalsIgnoreCase(phase);
+            boolean interrupt = "interrupt".equalsIgnoreCase(phase);
             String callId = metadataText(metadata, AuditJson.CALL_ID, "callId");
             if (callId.isEmpty()) {
                 callId = text(node, AuditJson.EVENT_ID);
+            }
+            if (interrupt) {
+                //  超时/中断证据保留独立指标，但不冒充 result：迟到真实结果才是唯一一次调用。
+                if (action == GovernanceAction.TIMEOUT) {
+                    timedOut++;
+                    tools.computeIfAbsent(tool, toolName -> new ToolAcc()).timedOut++;
+                }
+                return;
             }
             if (intent) {
                 intentCallIds.add(callId);

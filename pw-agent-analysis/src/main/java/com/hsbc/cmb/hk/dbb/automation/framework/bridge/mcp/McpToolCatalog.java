@@ -369,7 +369,7 @@ public final class McpToolCatalog {
             }
         }
         if (!missing.isEmpty()) {
-            throw new IllegalStateException("[mcp] startup failed: NLS keys missing for language "
+            throw new IllegalStateException("NLS keys missing for language "
                     + McpNls.language() + ": " + missing + "; available languages="
                     + McpNls.availableLanguages() + "; add them to "
                     + System.getProperty(McpNls.FILE_PROPERTY, "mcp/mcp.nls.json"));
