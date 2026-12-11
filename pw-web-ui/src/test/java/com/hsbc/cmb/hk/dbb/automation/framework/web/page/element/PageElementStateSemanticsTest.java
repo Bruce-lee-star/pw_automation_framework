@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.element;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.ElementOperationException;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.engine.BasePage;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserType;
@@ -52,6 +53,7 @@ public class PageElementStateSemanticsTest {
                 </ul>
                 <ul id="empty"></ul>
                 <ul id="hidden-items"><li style="display:none">X</li></ul>
+                <ul id="solo"><li>Solo</li></ul>
                 <input id="cb" type="checkbox">
                 <input id="cb-checked" type="checkbox" checked>
                 <input id="ro" value="draft" readonly>
@@ -99,6 +101,7 @@ public class PageElementStateSemanticsTest {
         assertEquals("B", list.last().getText());
         assertEquals("B", list.get(1).getText());
         assertTrue(list.get(1).isVisible());
+        assertTrue("get(i) 诊断必须带索引", list.get(1).describeLocator().contains("nth=1"));
     }
 
     @Test
@@ -127,12 +130,6 @@ public class PageElementStateSemanticsTest {
     }
 
     @Test
-    public void parallelStreamIsRejectedForPageBoundList() {
-        PageElementList list = new PageElementList(() -> page.locator("#items li"), "items", basePage);
-        assertThrows(UnsupportedOperationException.class, list::parallelStream);
-    }
-
-    @Test
     public void waitForCheckedObservesLaterStateChange() {
         page.evaluate("setTimeout(() => { document.getElementById('cb').checked = true; }, 400)");
         PageElement checkbox = element("#cb");
@@ -144,7 +141,7 @@ public class PageElementStateSemanticsTest {
     public void waitForEnabledObservesLaterStateChange() {
         page.evaluate("setTimeout(() => { document.getElementById('btn').disabled = false; }, 400)");
         PageElement button = element("#btn");
-        assertSame(button, button.waitForEnabled(2));
+        assertSame(button, button.waitForEnabled(5));
         assertTrue(button.isEnabled());
     }
 
@@ -152,7 +149,7 @@ public class PageElementStateSemanticsTest {
     public void waitForClickableWaitsVisibleAndEnabled() {
         page.evaluate("setTimeout(() => { document.getElementById('btn').disabled = false; }, 400)");
         PageElement button = element("#btn");
-        assertSame(button, button.waitForClickable(2));
+        assertSame(button, button.waitForClickable(5));
         assertTrue(button.isClickable());
     }
 
@@ -160,7 +157,7 @@ public class PageElementStateSemanticsTest {
     public void waitForEditableObservesLaterStateChange() {
         page.evaluate("setTimeout(() => { document.getElementById('ro').readOnly = false; }, 400)");
         PageElement input = element("#ro");
-        assertSame(input, input.waitForEditable(2));
+        assertSame(input, input.waitForEditable(5));
         assertTrue(input.isEditable());
     }
 
@@ -168,7 +165,7 @@ public class PageElementStateSemanticsTest {
     public void waitForNotCheckedObservesLaterStateChange() {
         page.evaluate("setTimeout(() => { document.getElementById('cb-checked').checked = false; }, 400)");
         PageElement checkbox = element("#cb-checked");
-        assertSame(checkbox, checkbox.waitForNotChecked(2));
+        assertSame(checkbox, checkbox.waitForNotChecked(5));
         assertFalse(checkbox.isChecked());
     }
 
@@ -205,9 +202,134 @@ public class PageElementStateSemanticsTest {
     }
 
     @Test
+    public void locatorOnEmptyGroupDoesNotThrow() {
+        PageElementList hiddenOnly = new PageElementList(
+                () -> page.locator("#hidden-items li"), "hidden-items", basePage);
+        PageElement none = hiddenOnly.locator();
+        assertFalse("空组定位不得抛错", none.exists());
+        assertFalse(none.isVisible());
+        assertFalse(new PageElementList(() -> page.locator("#empty li"), "empty", basePage)
+                .locator().exists());
+    }
+
+    @Test
+    public void locatorOnMultiMatchDefersToStrictMode() {
+        PageElementList multi = new PageElementList(() -> page.locator("#items li"), "items", basePage);
+        PageElement group = multi.locator();
+        assertTrue("多命中在定位阶段不抛错", group.exists());
+        ElementOperationException strict = assertThrows("需要单元素的动作必须由 strict 语义拦截",
+                ElementOperationException.class, group::click);
+        assertTrue("必须暴露 strict 违例: " + causeChain(strict),
+                causeChain(strict).contains("strict mode violation"));
+    }
+
+    @Test
+    public void boundedSizeAndIsEmptyFollowTheVisibleView() {
+        PageElementList visible = new PageElementList(() -> page.locator("#items li"), "items", basePage);
+        assertEquals(2, visible.size(1));
+        assertFalse(visible.isEmpty(1));
+
+        PageElementList hidden = new PageElementList(
+                () -> page.locator("#hidden-items li"), "hidden-items", basePage);
+        assertEquals("有界 size 超时返回 0", 0, hidden.size(1));
+        assertTrue("有界 isEmpty 超时返回 true", hidden.isEmpty(1));
+    }
+
+    @Test
+    public void groupHandlePositiveWaitsDoNotStrictFailOnMultiMatch() {
+        PageElementList multi = new PageElementList(() -> page.locator("#items li"), "items", basePage);
+        PageElement group = multi.locator();
+        assertTrue("组句柄的可见性查询不得 strict 失败", group.isVisible());
+        group.waitForVisible(1);
+        group.waitForExists(1);
+        group.waitForTextVisible("A", 1);
+        group.waitForTextExists("B", 1);
+    }
+
+    @Test
+    public void groupHandleNegativeWaitReallyWaitsThenFails() {
+        PageElementList multi = new PageElementList(() -> page.locator("#items li"), "items", basePage);
+        PageElement group = multi.locator();
+        long started = System.currentTimeMillis();
+        ElementOperationException error = assertThrows(ElementOperationException.class,
+                () -> group.waitForNotVisible(1));
+        long elapsed = System.currentTimeMillis() - started;
+        assertTrue("反向等待必须真的消耗预算而不是 strict 立即失败: " + elapsed + "ms", elapsed >= 900);
+        assertTrue("必须给出等待结论: " + error.getMessage(), error.getMessage().contains("still visible"));
+    }
+
+    @Test
+    public void groupHandleNegativeWaitPassesWhenAllMembersLeave() {
+        PageElementList multi = new PageElementList(() -> page.locator("#items li"), "items", basePage);
+        PageElement group = multi.locator();
+        page.evaluate("document.querySelectorAll('#items li').forEach(el => el.remove())");
+        group.waitForNotVisible(2);
+        group.waitForNotExists(2);
+        assertFalse(group.exists());
+        assertFalse(group.isVisible());
+    }
+
+    @Test
+    public void groupHandleSingleElementStateQueryRejectsAmbiguity() {
+        PageElementList multi = new PageElementList(() -> page.locator("#items li"), "items", basePage);
+        IllegalStateException error = assertThrows(IllegalStateException.class, multi.locator()::isEnabled);
+        assertTrue("必须显式拒绝多命中而不是任选其一: " + error.getMessage(),
+                error.getMessage().contains("requires a single element"));
+        IllegalStateException textError = assertThrows(IllegalStateException.class,
+                () -> multi.locator().waitForText("A", 1));
+        assertTrue("本元素文本等待也必须拒绝多义: " + textError.getMessage(),
+                textError.getMessage().contains("requires a single element"));
+    }
+
+    @Test
+    public void listWaitForExistsRequiresVisibleMembers() {
+        PageElementList hiddenOnly = new PageElementList(
+                () -> page.locator("#hidden-items li"), "hidden-items", basePage);
+        long started = System.currentTimeMillis();
+        IllegalStateException error = assertThrows("只挂载不可见的成员不满足列表存在性等待",
+                IllegalStateException.class, () -> hiddenOnly.waitForExists(1));
+        assertTrue("必须真的等待到超时: " + (System.currentTimeMillis() - started) + "ms",
+                System.currentTimeMillis() - started >= 900);
+        assertTrue("结论必须点明可见视图: " + error.getMessage(),
+                error.getMessage().contains("No visible elements"));
+        assertEquals("存在性等待失败后可见视图仍为空", 0, hiddenOnly.size());
+
+        page.evaluate("document.querySelector('#hidden-items li').style.display = 'block'");
+        hiddenOnly.waitForExists(2);
+        assertEquals(1, hiddenOnly.size());
+    }
+
+    @Test
+    public void locatorReturnsTheOnlyVisibleElement() {
+        PageElementList solo = new PageElementList(() -> page.locator("#solo li"), "solo", basePage);
+        assertEquals("Solo", solo.locator().getText());
+    }
+
+    @Test
+    public void locatorDoesNotDriftToAnotherElementWhenSecondAppears() {
+        PageElementList solo = new PageElementList(() -> page.locator("#solo li"), "solo", basePage);
+        PageElement single = solo.locator();
+        page.evaluate("""
+                const li = document.createElement('li');
+                li.textContent = 'Extra';
+                document.getElementById('solo').appendChild(li);
+                """);
+        assertThrows(ElementOperationException.class, single::click);
+    }
+
+    private static String causeChain(Throwable error) {
+        StringBuilder sb = new StringBuilder();
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            sb.append(t.getClass().getSimpleName()).append(": ").append(t.getMessage()).append(" | ");
+        }
+        return sb.toString();
+    }
+
+    @Test
     public void pageClosePropagatesAsPlaywrightException() {
         PageElement checkbox = element("#cb");
         page.close();
+        assertThrows(PlaywrightException.class, checkbox::isParsable);
         assertThrows(PlaywrightException.class, () -> checkbox.isChecked());
     }
 

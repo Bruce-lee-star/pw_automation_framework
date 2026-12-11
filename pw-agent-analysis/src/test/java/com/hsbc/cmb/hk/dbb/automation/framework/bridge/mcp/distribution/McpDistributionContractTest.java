@@ -99,10 +99,42 @@ public class McpDistributionContractTest {
         template.write(file);
         assertEquals(template, McpProjectConfig.parse(file));
 
-        McpProjectConfig updated = template.withVersion("1.2.4", "sha256:" + "b".repeat(64));
+        McpProjectConfig configured = new McpProjectConfig(template.schemaVersion(), template.version(),
+                template.checksum(), template.browser(), template.origins(), template.governance(),
+                template.audit(), template.approval(),
+                new McpProjectConfig.Aliases(List.of("O63_SIT1"),
+                        Map.of("O63_SIT1", List.of("user.alias"))),
+                new McpProjectConfig.Redaction(List.of("internal.example.test")));
+        configured.write(file);
+        assertEquals(configured, McpProjectConfig.parse(file));
+
+        McpProjectConfig updated = configured.withVersion("1.2.4", "sha256:" + "b".repeat(64));
         updated.write(file);
-        assertEquals("1.2.4", McpProjectConfig.parse(file).version());
+        McpProjectConfig reread = McpProjectConfig.parse(file);
+        assertEquals("1.2.4", reread.version());
+        assertEquals(List.of("O63_SIT1"), reread.aliases().envProfiles());
+        assertEquals(List.of("user.alias"), reread.aliases().usersByEnv().get("O63_SIT1"));
+        assertEquals(List.of("internal.example.test"), reread.redaction().internalHostSuffixes());
         assertFalse(McpProjectConfig.template("1.2.3", "").hasChecksum());
+    }
+
+    @Test
+    public void legacyConfigWithoutAliasFieldsStillParsesAndSurvivesRoundTrip() throws IOException {
+        Path file = temp.newFolder("legacy-config").toPath().resolve("config.json");
+        Files.writeString(file, ("{\"schemaVersion\":1,\"version\":\"1.2.3\",\"checksum\":\"sha256:%s\",%n"
+                + " \"browser\":{\"enabled\":true},\"origins\":[\"codegen\"],%n"
+                + " \"governance\":{\"principal\":\"tester\"},\"audit\":{\"dir\":\".pw/audit\"},%n"
+                + " \"approval\":{\"dir\":\".pw/approvals\",\"requiredFor\":[\"write\"],"
+                + "\"mode\":\"ide-runtime\"}}%n")
+                .formatted("a".repeat(64)), StandardCharsets.UTF_8);
+
+        McpProjectConfig parsed = McpProjectConfig.parse(file);
+        assertTrue(parsed.aliases().envProfiles().isEmpty());
+        assertTrue(parsed.aliases().usersByEnv().isEmpty());
+        assertTrue(parsed.redaction().internalHostSuffixes().isEmpty());
+
+        parsed.write(file);
+        assertEquals(parsed, McpProjectConfig.parse(file));
     }
 
     @Test
@@ -151,7 +183,13 @@ public class McpDistributionContractTest {
     @Test
     public void launcherMapsConfigToBridgeProperties() throws IOException {
         Path root = temp.newFolder("project").toPath();
-        McpProjectConfig config = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
+        McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
+        McpProjectConfig config = new McpProjectConfig(template.schemaVersion(), template.version(),
+                template.checksum(), template.browser(), template.origins(), template.governance(),
+                template.audit(), template.approval(),
+                new McpProjectConfig.Aliases(List.of("O63_SIT1"),
+                        Map.of("O63_SIT1", List.of("user.alias", "fallback.alias"))),
+                new McpProjectConfig.Redaction(List.of("internal.example.test")));
         Map<String, String> saved = saveProperties();
         try {
             McpLauncher.applyProperties(config, root);
@@ -159,6 +197,11 @@ public class McpDistributionContractTest {
             assertEquals("codegen", System.getProperty(McpLauncher.TESTBED_ORIGINS_PROPERTY));
             assertEquals(McpLauncher.DEFAULT_BROWSER_HOST,
                     System.getProperty(McpStdioServer.BROWSER_HOST_PROPERTY));
+            assertEquals("O63_SIT1", System.getProperty(McpConfig.ENV_PROFILES_PROPERTY));
+            assertEquals("O63_SIT1=user.alias|fallback.alias",
+                    System.getProperty(McpConfig.USER_ALIASES_PROPERTY));
+            assertEquals("internal.example.test",
+                    System.getProperty(McpConfig.INTERNAL_HOST_SUFFIXES_PROPERTY));
             assertTrue(Files.isDirectory(root.resolve(".pw/audit")));
         } finally {
             restoreProperties(saved);

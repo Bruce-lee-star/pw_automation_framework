@@ -15,6 +15,10 @@ argument-hint: "Target URL and interaction or test case"
 - **Required sequence**: `open_page` → `snapshot` → `locate_element` → `perform_action` → fresh `snapshot` → `close_page`.
 - **Downstream handoff**: observed accessible state, exact error text, navigation result, and `passed/failed/blocked/inconclusive` status.
 - **Blocked conditions**: framework MCP tools unavailable, target origin not allowlisted, stale refs, or a request for real credentials/secret values.
+- **Tool boundary**: use only tools currently present in `tools/list`; never invent tool names and never request test execution, eval/run_code, or direct OTP retrieval inside MCP.
+- **Sensitive surface**: pass environment/user identities as configured aliases and secrets only as non-secret `secretRef`; never paste real credentials into prompts, fills, or results. Screenshots and OCR text must not be saved into the repository or report body.
+- **Error contract**: report a canonical error code plus a safe summary; never repeat raw `e.getMessage()`, `responseBody`, query keys, or captured verification codes.
+- **Anchor policy**: prefer accessible role/text and stable nearby labels over layout; full-page template matching alone is not an acceptable anchor.
 
 ## Purpose
 

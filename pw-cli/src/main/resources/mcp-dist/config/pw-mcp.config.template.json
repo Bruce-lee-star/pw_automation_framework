@@ -20,5 +20,12 @@
       "write"
     ],
     "mode": "ide-runtime"
+  },
+  "aliases": {
+    "envProfiles": [],
+    "usersByEnv": {}
+  },
+  "redaction": {
+    "internalHostSuffixes": []
   }
 }

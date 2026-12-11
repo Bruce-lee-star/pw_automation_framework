@@ -1548,6 +1548,7 @@ src/test/java/com/acme/tests/function/login/page/LoginPage.java     包 …login
       <tr><td><code>-Dpw.mcp.governance.auditChainAnchorDir</code> / <code>PW_MCP_GOVERNANCE_AUDIT_CHAIN_ANCHOR_DIR</code></td><td><code>~/.pw/audit-chain-anchors</code></td><td>外部链锚点目录；每份审计文件按 ID 单独保存一个锚点，记录曾达到的最大 <code>seq</code> / <code>hash</code> / <code>keyId</code>，与审计追加在同一把锁内单调推进。生产应指向与审计目录隔离的受控/只读存储；若审计文件、密钥与锚点同时可写，仍可合谋回滚。</td></tr>
     </tbody>
   </table>
+  <div class="note"><b>业务仓 MCP 配置的别名与遮蔽字段</b>：<code>.pw-mcp/config.json</code> 保持 <code>schemaVersion=1</code>，新增可选 <code>aliases.envProfiles</code>、<code>aliases.usersByEnv</code> 与 <code>redaction.internalHostSuffixes</code>。三者只放非秘密别名或域名后缀，框架代码不内置真实账号、内部域名、URL、口令或 key；旧配置缺字段按空值兼容，未配置时保持旧出参行为，<code>pw mcp doctor</code> 给 WARN。配置后，白名单外的 <code>username</code>/<code>user</code>/<code>account</code>/<code>profile</code>/<code>env</code> 类字段统一替换为 <code>&lt;redacted&gt;</code>；内部域名按配置后缀做点边界匹配并遮蔽 host，保留 path 与端口便于排障。<code>pw mcp init</code> 会写出空值，<code>pw-mcp:setup</code> 的 parse→write 会保留业务仓已填值。</div>
   <p>决策语义：<code>ALLOW</code> 才执行；<code>DENY</code> / <code>ASK</code> 都返回 <code>isError=false</code> 的结构化结果且不执行，由正文里的 <code>decision</code> 区分「被拒绝」与「待签核」。<code>ASK</code> 结果含 <code>approvalRequired=true</code>、<code>approvalId</code> 与 <code>expiresAtMillis</code>。批准必须由 IDE 安全确认或运维在桥外完成，不能由同一助手自行放行；随后用同一工具、同一业务参数重发，并在 JSON-RPC <code>params.approval.id</code> 带上审批 ID：</p>
   <pre><code>{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{
   "name":"perform_action",

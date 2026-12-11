@@ -16,6 +16,8 @@ import java.util.stream.Stream;
  * {@link #stream()}、{@link #first()}、{@link #last()} 只暴露当前可见元素，
  * 隐藏元素不属于本视图；没有 {@code visibleSize()} / {@code visibleCount()}。
  *
+ * <p>{@link #locator()} 返回整组可见元素的句柄：空组不抛错，多命中不隐式取首。</p>
+ *
  * <p>本类是实时视图而非 DOM 快照：{@code get(i)} / {@code iterator()} 按索引动态解析，
  * 遍历期间 DOM 增删会导致索引漂移。需要固定本次匹配结果时用 {@link #allLocators()}，
  * 但它固定的是 Locator 引用；若 page/frame 之后重建，快照内的 Locator 可能失效。</p>
@@ -23,7 +25,6 @@ import java.util.stream.Stream;
 public final class PageElementList extends AbstractList<PageElement> {
     private final String selector;
     private final BasePage page;
-    private final int defaultTimeoutMs = PlaywrightManager.config().getElementCheckTimeout();
     /** iframe 嵌套路径（自顶向下）；非空时在 locator() 中以 frameLocator 逐层下钻，对齐 page.pause 录制。 */
     private final List<String> frameSegs;
     /**
@@ -40,9 +41,9 @@ public final class PageElementList extends AbstractList<PageElement> {
 
     public PageElementList(String selector, BasePage page, List<String> frameSegs) {
         if (selector == null || selector.isBlank())
-             {throw new IllegalArgumentException("Selector cannot be null or blank");} 
+             {throw new IllegalArgumentException("Selector cannot be null or blank");}
         if (page == null)
-             {throw new IllegalArgumentException("BasePage cannot be null");} 
+             {throw new IllegalArgumentException("BasePage cannot be null");}
         this.selector = selector;
         this.page = page;
         this.frameSegs = (frameSegs == null || frameSegs.isEmpty()) ? null : new ArrayList<>(frameSegs);
@@ -61,11 +62,11 @@ public final class PageElementList extends AbstractList<PageElement> {
      */
     public PageElementList(Supplier<Locator> locatorSupplier, String description, BasePage page) {
         if (locatorSupplier == null)
-             {throw new IllegalArgumentException("Locator supplier cannot be null");} 
+             {throw new IllegalArgumentException("Locator supplier cannot be null");}
         if (description == null || description.isBlank())
-             {throw new IllegalArgumentException("Description cannot be null or blank");} 
+             {throw new IllegalArgumentException("Description cannot be null or blank");}
         if (page == null)
-             {throw new IllegalArgumentException("BasePage cannot be null");} 
+             {throw new IllegalArgumentException("BasePage cannot be null");}
         this.locatorSupplier = locatorSupplier;
         this.selector = description;
         this.page = page;
@@ -95,11 +96,23 @@ public final class PageElementList extends AbstractList<PageElement> {
     }
 
     /**
-     * 返回绑定到当前列表<b>首个</b>匹配元素的 {@link PageElement}（实时解析、不缓存 Locator）。
+     * 返回绑定到本列表「当前匹配到的可见元素集合」的 {@link PageElement}（实时解析、不缓存 Locator）。
      * 遵循框架元素返回规则：统一返回 {@code PageElement}，不向业务泄漏 Playwright 驱动类型。
+     *
+     * <p>定位阶段不做数量断言：一组元素匹配到 0 个是合法状态，不抛错；
+     * 多命中也不隐式取首。后续操作按 Playwright 语义处理——{@code exists()} / {@code isVisible()}
+     * 返回 {@code false}，{@code waitForXxx()} 在预算内等待，需要单元素的动作（click/fill/...）
+     * 以 strict 违例失败，而不是换一个元素继续执行。</p>
+     *
+     * <p>返回的句柄是<b>组句柄</b>：{@code waitForVisible/Exists} 等待「至少一个可见成员」，
+     * {@code waitForNotVisible/NotExists} 等待「可见成员一个都不剩」，状态查询对 0 个成员返回 false；
+     * 单元素状态查询（{@code isEnabled()} 等）在多命中时显式报错而不是任选其一。
+     * 用 {@code nth(i)} / {@code first()} 取得具体成员后再做单元素语义的操作。</p>
+     *
+     * @return 绑定到该组可见元素的 PageElement；无匹配时返回一个当前不存在的元素
      */
     public PageElement locator() {
-        return new PageElement(() -> locatorInternal().visible().first(), selector, page);
+        return new PageElement(() -> locatorInternal().visible(), selector, page, true);
     }
 
     public String getSelector() {
@@ -107,14 +120,22 @@ public final class PageElementList extends AbstractList<PageElement> {
     }
 
     // ========================== 核心等待 ==========================
+    /**
+     * 等待列表出现至少 1 个<b>可见</b>元素（与 {@link #waitForVisible(int)} 同义，保留旧方法名）。
+     *
+     * <p>列表整体是可见视图：只挂载但被隐藏的元素不算列表成员，也不满足本等待。
+     * 需要判断 DOM 是否已挂载时，用 {@link #locator()} 之外的页面级元素定位
+     * （{@code page.locator(sel).waitForExists()}），本方法不会因为隐藏元素而成功。</p>
+     */
     public void waitForExists(int timeoutSec) {
         requirePositiveTimeout(timeoutSec);
         try {
             locatorInternal().visible().first().waitFor(new Locator.WaitForOptions()
-                    .setState(WaitForSelectorState.ATTACHED)
+                    .setState(WaitForSelectorState.VISIBLE)
                     .setTimeout((long) timeoutSec * 1000));
         } catch (TimeoutError e) {
-            throw new IllegalStateException(String.format("[%ds] No elements attached: %s", timeoutSec, selector), e);
+            throw new IllegalStateException(
+                    String.format("[%ds] No visible elements: %s", timeoutSec, selector), e);
         }
     }
 
@@ -129,7 +150,7 @@ public final class PageElementList extends AbstractList<PageElement> {
         }
     }
 
-    private static void requirePositiveTimeout(int timeoutSec) {
+    private static void  requirePositiveTimeout(int timeoutSec) {
         if (timeoutSec <= 0) {
             throw new IllegalArgumentException("timeoutSec must be > 0");
         }
@@ -185,10 +206,11 @@ public final class PageElementList extends AbstractList<PageElement> {
         return locatorInternal().visible().count();
     }
 
-    // CT2-11：默认超时换算统一收敛为 ceil + 下限 1，避免 defaultTimeoutMs < 1000 时整数除法得 0
-    // → setTimeout(0) 永不超时（套件挂死）。与 PageElement:547 的 Math.max(1, ceil(ms/1000.0)) 对齐。
+    // 默认超时按需读取，避免配置运行期变更后列表仍使用构造时快照。
+    // ceil + 下限 1，避免 <1000ms 时整数除法得 0 → setTimeout(0) 永不超时；与 PageElement 对齐。
     private int defaultTimeoutSec() {
-        return Math.max(1, (int) Math.ceil(defaultTimeoutMs / 1000.0));
+        return Math.max(1, (int) Math.ceil(
+                PlaywrightManager.config().getElementCheckTimeout() / 1000.0));
     }
 
     /**
@@ -223,7 +245,7 @@ public final class PageElementList extends AbstractList<PageElement> {
     @Override
     public Iterator<PageElement> iterator() {
         int count = size();
-        if (count == 0)  {return Collections.emptyIterator();} 
+        if (count == 0)  {return Collections.emptyIterator();}
 
         return new Iterator<>() {
             private int idx = 0;
@@ -235,7 +257,7 @@ public final class PageElementList extends AbstractList<PageElement> {
 
             @Override
             public PageElement next() {
-                if (!hasNext())  {throw new NoSuchElementException();} 
+                if (!hasNext())  {throw new NoSuchElementException();}
                 return getAt(idx++, count);
             }
         };
@@ -247,7 +269,7 @@ public final class PageElementList extends AbstractList<PageElement> {
         return size() == 0;
     }
 
-    /** 在指定超时内等待列表至少出现 1 个元素；超时返回 {@code true}。 */
+    /** 在指定超时内等待列表至少出现 1 个可见元素；超时返回 {@code true}。 */
     public boolean isEmpty(int timeoutSec) {
         try {
             waitForCount(1, timeoutSec);
@@ -307,22 +329,6 @@ public final class PageElementList extends AbstractList<PageElement> {
         return allLocators().stream();
     }
 
-    /**
-     * 元素列表禁止并行流。
-     *
-     * <p>列表中的 {@link PageElement} 共享同一个 Playwright {@code Page}/{@code Locator}，
-     * 而 Playwright 对象必须在同一线程使用；并行流会把点击、输入、状态探测调度到
-     * ForkJoinPool，既破坏交互顺序，也可能并发驱动同一页面。需要并行时，应按线程
-     * 拆分独立的 browser/context/page，而不是并行遍历同一个列表。</p>
-     *
-     * @throws UnsupportedOperationException 始终抛出，避免调用方误用
-     */
-    @Override
-    public Stream<PageElement> parallelStream() {
-        throw new UnsupportedOperationException(
-                "PageElementList does not support parallelStream: Playwright Page/Locator are not thread-safe");
-    }
-
     public void waitFor() {
         waitForVisible(defaultTimeoutSec());
     }
@@ -335,7 +341,7 @@ public final class PageElementList extends AbstractList<PageElement> {
 
         private PageElementWithIndex(String selector, BasePage page, int index, List<String> frameSegs,
                                     Supplier<Locator> locatorSupplier) {
-            super(selector, page, frameSegs);
+            super(selector + " >> nth=" + index, page, frameSegs);
             this.index = index;
             this.locatorSupplier = locatorSupplier;
         }

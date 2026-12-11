@@ -45,6 +45,14 @@ public class PageElement {
     private Supplier<Locator> locatorSupplier;
     /** iframe 嵌套路径（自顶向下）；非空时在 locator() 中以 frameLocator 逐层下钻，对齐 page.pause 录制。 */
     private final List<String> frameSegs;
+    /**
+     * 组句柄标记：由 {@link PageElementList#locator()} 创建，底层定位器绑定「整组匹配元素」。
+     *
+     * <p>组句柄与单元素句柄的区别只在两处：状态查询 / 正向等待按「集合中至少一个」执行，
+     * 反向等待按「集合中一个都不剩」执行；需要落到某个具体元素的动作（click/fill/getText...）
+     * 仍然保持 Playwright strict 语义，多命中即失败，绝不隐式取首。</p>
+     */
+    private final boolean group;
 
     // ==================== Constructor ====================
     public PageElement(String selector, BasePage page) {
@@ -66,6 +74,7 @@ public class PageElement {
         this.selector = selector;
         this.page = page;
         this.frameSegs = (frameSegs == null || frameSegs.isEmpty()) ? null : new ArrayList<>(frameSegs);
+        this.group = false;
     }
 
     /**
@@ -78,6 +87,18 @@ public class PageElement {
      * @param page            所属页面
      */
     public PageElement(Supplier<Locator> locatorSupplier, String description, BasePage page) {
+        this(locatorSupplier, description, page, false);
+    }
+
+    /**
+     * 组句柄构造：把「一组元素」当作一个逻辑元素使用（供 {@link PageElementList#locator()} 调用）。
+     *
+     * @param locatorSupplier 动态定位器供应商（返回整组匹配）
+     * @param description     描述
+     * @param page            所属页面
+     * @param group           是否为组句柄
+     */
+    PageElement(Supplier<Locator> locatorSupplier, String description, BasePage page, boolean group) {
         if (locatorSupplier == null) {
             throw new IllegalArgumentException("Locator supplier cannot be null");
         }
@@ -91,6 +112,12 @@ public class PageElement {
         this.selector = description;
         this.page = page;
         this.frameSegs = null;
+        this.group = group;
+    }
+
+    /** 是否为组句柄（绑定整组匹配元素，而非单个元素）。 */
+    boolean isGroupHandle() {
+        return group;
     }
 
     public String getSelector() {
@@ -138,7 +165,7 @@ public class PageElement {
      */
     public PageElement nth(int index) {
         return new PageElement(() -> locatorInternal().nth(index),
-                selector + " >> nth=" + index, page);
+                selector + " >> nth=" + index, page, false);
     }
 
     // ==================== 组合定位：filter / or（收口 Playwright Locator 组合能力） ====================
@@ -152,13 +179,13 @@ public class PageElement {
     public PageElement filter(String text) {
         return new PageElement(() -> locatorInternal().filter(
                         new Locator.FilterOptions().setHasText(text)),
-                selector + " >> filter(text=" + text + ")", page);
+                selector + " >> filter(text=" + text + ")", page, group);
     }
 
     /** 无参过滤（保留原定位器语义，等价 {@code Locator.filter()}）。 */
     public PageElement filter() {
         return new PageElement(() -> locatorInternal().filter(),
-                selector + " >> filter()", page);
+                selector + " >> filter()", page, group);
     }
 
     /**
@@ -171,7 +198,7 @@ public class PageElement {
         Objects.requireNonNull(has, "has locator cannot be null");
         return new PageElement(() -> locatorInternal().filter(
                         new Locator.FilterOptions().setHas(has.locatorInternal())),
-                selector + " >> filter(has=" + has.getSelector() + ")", page);
+                selector + " >> filter(has=" + has.getSelector() + ")", page, group);
     }
 
     /**
@@ -184,7 +211,7 @@ public class PageElement {
         Objects.requireNonNull(hasNot, "hasNot locator cannot be null");
         return new PageElement(() -> locatorInternal().filter(
                         new Locator.FilterOptions().setHasNot(hasNot.locatorInternal())),
-                selector + " >> filter(hasNot=" + hasNot.getSelector() + ")", page);
+                selector + " >> filter(hasNot=" + hasNot.getSelector() + ")", page, group);
     }
 
     /**
@@ -196,7 +223,7 @@ public class PageElement {
     public PageElement or(PageElement other) {
         Objects.requireNonNull(other, "other locator cannot be null");
         return new PageElement(() -> locatorInternal().or(other.locatorInternal()),
-                selector + " | " + other.getSelector(), page);
+                selector + " | " + other.getSelector(), page, group);
     }
 
     /**
@@ -210,7 +237,7 @@ public class PageElement {
      */
     public PageElement visible() {
         return new PageElement(() -> locatorInternal().visible(),
-                selector + " >> visible()", page);
+                selector + " >> visible()", page, group);
     }
 
     /**
@@ -225,7 +252,7 @@ public class PageElement {
     public PageElement within(PageElement parent) {
         Objects.requireNonNull(parent, "parent locator cannot be null");
         return new PageElement(() -> locatorInternal().within(parent.locatorInternal()),
-                selector + " >> within(" + parent.getSelector() + ")", page);
+                selector + " >> within(" + parent.getSelector() + ")", page, group);
     }
 
     /**
@@ -694,6 +721,7 @@ public class PageElement {
      * 仅吸收探测窗口内的 {@link TimeoutError}，页面关闭、非法 selector、非 checkbox 等错误必须抛出。
      */
     private boolean stateNow(Function<Locator, Boolean> probe) {
+        requireSingleForStateQuery("state query");
         Locator loc = locatorInternal();
         if (loc.count() == 0) {
             return false;
@@ -702,6 +730,21 @@ public class PageElement {
             return Boolean.TRUE.equals(probe.apply(loc));
         } catch (TimeoutError e) {
             return false;
+        }
+    }
+
+    /**
+     * 组句柄只有在「恰好 1 个成员」时才允许做单元素状态查询；
+     * 0 个按各自方法返回 false，多于 1 个显式报错（不隐式取首）。
+     */
+    private void requireSingleForStateQuery(String operation) {
+        if (!group) {
+            return;
+        }
+        int matched = locatorInternal().count();
+        if (matched > 1) {
+            throw new IllegalStateException(operation + " requires a single element but the group matched "
+                    + matched + "; use nth(index) to pick a member: " + selector);
         }
     }
 
@@ -742,6 +785,7 @@ public class PageElement {
     private boolean stateWithin(String expected, StateAssertion assertion,
                                 Supplier<Object> actual, int timeoutSec) {
         requirePositiveTimeout(timeoutSec);
+        requireSingleForStateQuery(expected);
         MonitorAssertionCheckpoint.checkNow();
         long timeoutMs = TimeUnit.SECONDS.toMillis(timeoutSec);
         try {
@@ -761,6 +805,7 @@ public class PageElement {
     private void requireState(String operation, String expected, StateAssertion assertion,
                               Supplier<Object> actual, int timeoutSec) {
         requirePositiveTimeout(timeoutSec);
+        requireSingleForStateQuery(operation);
         MonitorAssertionCheckpoint.checkNow();
         long started = FrameworkClock.nanoTime();
         long timeoutMs = TimeUnit.SECONDS.toMillis(timeoutSec);
@@ -781,6 +826,7 @@ public class PageElement {
     /** clickable 是 visible && enabled 的组合语义，用两段原生断言共享一个总预算。 */
     private boolean awaitClickable(int timeoutSec, String operation, boolean throwOnTimeout) {
         requirePositiveTimeout(timeoutSec);
+        requireSingleForStateQuery(operation);
         MonitorAssertionCheckpoint.checkNow();
         long started = FrameworkClock.nanoTime();
         long timeoutMs = TimeUnit.SECONDS.toMillis(timeoutSec);
@@ -808,9 +854,53 @@ public class PageElement {
         }
     }
 
+    /** 等待目标：组句柄等待「至少一个成员」，单元素句柄等待自身。 */
+    private Locator waitTarget() {
+        return group ? locatorInternal().first() : locatorInternal();
+    }
+
+    /**
+     * 等待「整组一个都不剩」。用 Playwright 断言在 expect 预算内自动重试，框架不手写轮询。
+     * 组句柄绑定的是可见视图，因此「不可见」与「不存在」都落在「可见成员数为 0」上。
+     */
+    private void waitForEmpty(int timeoutSec,
+            BiFunction<TimeoutError, Integer, RuntimeException> onTimeout,
+            BiFunction<PlaywrightException, Integer, RuntimeException> onOther) {
+        requirePositiveTimeout(timeoutSec);
+        MonitorAssertionCheckpoint.checkNow();
+        try {
+            stateAssertions(locatorInternal()).hasCount(0,
+                    new LocatorAssertions.HasCountOptions()
+                            .setTimeout(TimeUnit.SECONDS.toMillis(timeoutSec)));
+        } catch (AssertionError e) {
+            if (assertionIndicatesRuntimeError(e)) {
+                throw assertionRuntimeError(e);
+            }
+            throw onTimeout.apply(null, timeoutSec);
+        } catch (PlaywrightException e) {
+            throw onOther.apply(e, timeoutSec);
+        }
+    }
+
     /** 等待 Playwright 原生 selector 状态；超时返回 {@code false}，其它异常照常抛出。 */
     private boolean waitForSelectorStateQuietly(WaitForSelectorState state, int timeoutSec) {
         try {
+            if (group) {
+                boolean positive = state == WaitForSelectorState.VISIBLE
+                        || state == WaitForSelectorState.ATTACHED;
+                if (positive) {
+                    waitForStateOn(locatorInternal().first(), selector, state, timeoutSec,
+                            (e, t) -> e != null ? e : new TimeoutError(
+                                    "Timeout after " + t + "s waiting for " + state + ": " + selector),
+                            (e, t) -> e);
+                } else {
+                    waitForEmpty(timeoutSec,
+                            (e, t) -> e != null ? e : new TimeoutError(
+                                    "Timeout after " + t + "s waiting for " + state + ": " + selector),
+                            (e, t) -> e);
+                }
+                return true;
+            }
             waitForStateOn(locatorInternal(), selector, state, timeoutSec,
                     (e, t) -> e != null ? e : new TimeoutError(
                             "Timeout after " + t + "s waiting for " + state + ": " + selector),
@@ -834,6 +924,10 @@ public class PageElement {
      * {@link #waitForVisible()} / {@link #waitForExists()}，不要用查询方法承担等待。</p>
      */
     public boolean isVisible() {
+        // 组句柄：集合中有可见成员即视为可见（隐藏成员不参与判定），不会因多命中抛 strict。
+        if (group) {
+            return locatorInternal().visible().count() > 0;
+        }
         return locatorInternal().isVisible();
     }
 
@@ -1065,11 +1159,15 @@ public class PageElement {
     }
 
     public PageElement waitForNotVisible(int timeoutSec) {
-        return waitForState(WaitForSelectorState.HIDDEN, timeoutSec, false,
-                (e, t) -> new ElementOperationException("waitForNotVisible", selector,
-                        "Element still visible after " + t + " seconds: " + selector, e),
-                (e, t) -> new ElementOperationException("waitForNotVisible", selector,
-                        "Failed to wait for element hidden: " + selector, e));
+        BiFunction<TimeoutError, Integer, RuntimeException> onTimeout = (e, t) -> new ElementOperationException(
+                "waitForNotVisible", selector, "Element still visible after " + t + " seconds: " + selector, e);
+        BiFunction<PlaywrightException, Integer, RuntimeException> onOther = (e, t) -> new ElementOperationException(
+                "waitForNotVisible", selector, "Failed to wait for element hidden: " + selector, e);
+        if (group) {
+            waitForEmpty(timeoutSec, onTimeout, onOther);
+            return this;
+        }
+        return waitForState(WaitForSelectorState.HIDDEN, timeoutSec, false, onTimeout, onOther);
     }
 
     public PageElement waitForExists() {
@@ -1089,11 +1187,15 @@ public class PageElement {
     }
 
     public PageElement waitForNotExists(int timeoutSec) {
-        return waitForState(WaitForSelectorState.DETACHED, timeoutSec, false,
-                (e, t) -> new ElementOperationException("waitForNotExists", selector,
-                        "Element still exists in DOM after " + t + " seconds: " + selector, e),
-                (e, t) -> new ElementOperationException("waitForNotExists", selector,
-                        "Failed to wait for element detached: " + selector, e));
+        BiFunction<TimeoutError, Integer, RuntimeException> onTimeout = (e, t) -> new ElementOperationException(
+                "waitForNotExists", selector, "Element still exists in DOM after " + t + " seconds: " + selector, e);
+        BiFunction<PlaywrightException, Integer, RuntimeException> onOther = (e, t) -> new ElementOperationException(
+                "waitForNotExists", selector, "Failed to wait for element detached: " + selector, e);
+        if (group) {
+            waitForEmpty(timeoutSec, onTimeout, onOther);
+            return this;
+        }
+        return waitForState(WaitForSelectorState.DETACHED, timeoutSec, false, onTimeout, onOther);
     }
 
     public PageElement waitForClickable() {
@@ -1220,8 +1322,8 @@ public class PageElement {
     private PageElement waitForState(WaitForSelectorState expect, int timeoutSec, boolean negate,
             BiFunction<TimeoutError, Integer, RuntimeException> onTimeout,
             BiFunction<PlaywrightException, Integer, RuntimeException> onOther) {
-        // 元素自身的等待：沿用原 selector 作为诊断标识。
-        return waitForStateOn(locatorInternal(), selector, expect, timeoutSec, onTimeout, onOther);
+        // 元素自身的等待：沿用原 selector 作为诊断标识；组句柄等待「至少一个成员」。
+        return waitForStateOn(waitTarget(), selector, expect, timeoutSec, onTimeout, onOther);
     }
 
     /**
@@ -1300,7 +1402,8 @@ public class PageElement {
      * 空白自动归一）；exact 用 {@link #waitForTextVisible(String, boolean, int)}。</p>
      *
      * <p>注意：{@code getByText} 在本元素子树内定位文本节点所属元素；若要等本元素自身
-     * {@code innerText} 的精确变化，用 {@link #getText()} 配合 Step 层断言。</p>
+     * {@code innerText} 的精确变化，用 {@link #getText()} 配合 Step 层断言。
+     * 组句柄按「至少一个匹配成员」等待，不隐式取首成员执行动作。</p>
      */
     public PageElement waitForTextVisible(String text) {
         return waitForTextVisible(text, false, defaultTimeoutSec());
@@ -1342,7 +1445,8 @@ public class PageElement {
      * 文本节点，本方法走 Playwright 原生断言 {@code expect(locator).toBeVisible() +
      * toHaveText()/toContainText()}（{@code useInnerText=true}），只判定该元素自己的 innerText。</p>
      *
-     * <p>两次断言共享同一份总预算，超时经断言 options 下传给 Playwright 自动等待，框架侧不轮询。</p>
+     * <p>两次断言共享同一份总预算，超时经断言 options 下传给 Playwright 自动等待，框架侧不轮询。
+     * 组句柄含多个可见成员时按单元素语义拒绝，与 {@link #waitForEnabled()} 等保持一致。</p>
      */
     public PageElement waitForText(String text) {
         return waitForText(text, false, defaultTimeoutSec());
@@ -1358,6 +1462,7 @@ public class PageElement {
 
     public PageElement waitForText(String text, boolean exact, int timeoutSec) {
         Objects.requireNonNull(text, "text cannot be null");
+        requireSingleForStateQuery("waitForText");
         MonitorAssertionCheckpoint.checkNow();
         long timeoutMs = Math.max(1L, (long) timeoutSec * 1000L);
         long deadlineNanos = FrameworkClock.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
@@ -1394,9 +1499,11 @@ public class PageElement {
     private PageElement waitForTextState(String text, boolean exact, int timeoutSec,
             WaitForSelectorState state, String op) {
         Objects.requireNonNull(text, "text cannot be null");
-        Locator target = exact
+        Locator matched = exact
                 ? locatorInternal().getByText(text, new Locator.GetByTextOptions().setExact(true))
                 : locatorInternal().getByText(text);
+        // 组句柄的文本等待按「至少一个匹配成员」收敛，不隐式取某个具体元素。
+        Locator target = group ? matched.first() : matched;
         String targetDesc = selector + " >> text=" + text + (exact ? " exact" : "");
         String stateName = state == WaitForSelectorState.VISIBLE ? "visible" : "attached";
         return waitForStateOn(target, targetDesc, state, timeoutSec,
@@ -1654,12 +1761,17 @@ public class PageElement {
     /**
      * 仅校验 Locator 语法/可解析性（不表示元素存在，count=0 也算 true）。
      * 与 exists() 区分：exists() 关注“是否有匹配元素”，本方法关注“定位器是否合法可用”。
+     * 页面/上下文关闭与导航上下文失效属于真实运行错误，按原异常抛出，不降级为 false。
      */
     public boolean isParsable() {
         try {
             locatorInternal().count();
             return true;
-        } catch (Exception e) {
+        } catch (PlaywrightException e) {
+            String message = e.getMessage();
+            if (isNavigationOrContextLoss(e) || (message != null && message.contains("has been closed"))) {
+                throw e;
+            }
             return false;
         }
     }

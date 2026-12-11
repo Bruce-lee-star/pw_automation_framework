@@ -13,6 +13,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.intent.cli.SkeletonCli;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.api.ApiOperationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditRedactor;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceContext;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.ToolResultSanitizer;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.ToolRiskCatalog;
 
 import java.io.IOException;
@@ -204,7 +205,7 @@ public final class McpProtocol {
         error.put("code", code);
         error.put("message", message == null ? "" : message);
         frame.set("error", error);
-        return frame;
+        return ToolResultSanitizer.sanitize(frame);
     }
 
     private static JsonNode response(JsonNode id, JsonNode result) {
@@ -666,7 +667,7 @@ public final class McpProtocol {
         }
         result.set("content", content);
         result.put("isError", false);
-        return response(id, result);
+        return ToolResultSanitizer.sanitize(response(id, result));
     }
 
     private static JsonNode simpleToolResult(JsonNode id, String text, boolean isError) {
@@ -686,7 +687,7 @@ public final class McpProtocol {
         if (structuredContent != null) {
             result.set("structuredContent", structuredContent);
         }
-        return response(id, result);
+        return ToolResultSanitizer.sanitize(response(id, result));
     }
 
     private static String firstLine(String diagnostics) {

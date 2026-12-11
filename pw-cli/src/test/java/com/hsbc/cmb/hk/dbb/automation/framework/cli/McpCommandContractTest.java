@@ -78,7 +78,11 @@ public class McpCommandContractTest {
         Path ide = repo.resolve(".vscode/mcp.json");
         assertTrue(Files.isRegularFile(config));
         assertTrue(Files.isRegularFile(ide));
-        assertEquals("1.2.3", MAPPER.readTree(Files.readString(config)).path("version").asText());
+        JsonNode configNode = MAPPER.readTree(Files.readString(config));
+        assertEquals("1.2.3", configNode.path("version").asText());
+        assertTrue(configNode.path("aliases").path("envProfiles").isArray());
+        assertTrue(configNode.path("aliases").path("usersByEnv").isObject());
+        assertTrue(configNode.path("redaction").path("internalHostSuffixes").isArray());
         JsonNode pw = MAPPER.readTree(Files.readString(ide)).path("mcpServers").get("pw");
         assertEquals("pw-mcp", pw.path("command").asText());
         assertEquals(".pw-mcp/config.json", pw.path("args").get(2).asText());

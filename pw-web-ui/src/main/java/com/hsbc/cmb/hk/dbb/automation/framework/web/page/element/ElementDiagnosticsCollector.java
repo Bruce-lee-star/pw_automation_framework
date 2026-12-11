@@ -220,7 +220,7 @@ public class ElementDiagnosticsCollector {
         } catch (TimeoutError e) {
             return classifyActionability(e.getMessage());
         } catch (PlaywrightException e) {
-            return "Unable to check: " + firstLine(e.getMessage());
+            return "Unable to check: " + firstMeaningfulLine(e.getMessage());
         }
     }
 
@@ -272,6 +272,32 @@ public class ElementDiagnosticsCollector {
         int idx = message.indexOf('\n');
         String line = (idx < 0 ? message : message.substring(0, idx)).trim();
         return line.isEmpty() ? "unknown" : line;
+    }
+
+    /**
+     * Playwright 的 {@code Error { message='...' ... }} 包装：首行只有 {@code Error {}，
+     * 真正原因在 {@code message='...'} 里。直接取首行会把 strict 违例等关键信息截断成
+     * {@code Unable to check: Error {}，这里优先取 message 行。
+     */
+    private static String firstMeaningfulLine(String message) {
+        if (message == null) {
+            return "unknown";
+        }
+        for (String raw : message.split("\\R")) {
+            String line = raw.trim();
+            if (line.isEmpty() || "Error {".equals(line) || "}".equals(line)
+                    || line.startsWith("stack='") || line.startsWith("name='")) {
+                continue;
+            }
+            int msgIdx = line.indexOf("message='");
+            if (msgIdx >= 0) {
+                line = line.substring(msgIdx + "message='".length());
+            }
+            if (!line.isEmpty()) {
+                return line;
+            }
+        }
+        return firstLine(message);
     }
 
 }

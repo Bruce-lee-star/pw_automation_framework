@@ -117,7 +117,8 @@ public final class SkeletonToolAdapter {
         } catch (IllegalArgumentException e) {
             return new Outcome(SkeletonCli.EXIT_REJECTED, "", e.getMessage());
         } catch (Exception e) {
-            return new Outcome(SkeletonCli.EXIT_REJECTED, "", "requirement analysis failed: " + e.getMessage());
+            return new Outcome(SkeletonCli.EXIT_REJECTED, "",
+                    "requirement analysis failed: " + e.getClass().getSimpleName());
         }
     }
 
@@ -131,7 +132,8 @@ public final class SkeletonToolAdapter {
         } catch (IllegalArgumentException e) {
             return new Outcome(SkeletonCli.EXIT_REJECTED, "", e.getMessage());
         } catch (Exception e) {
-            return new Outcome(SkeletonCli.EXIT_REJECTED, "", "requirement planning failed: " + e.getMessage());
+            return new Outcome(SkeletonCli.EXIT_REJECTED, "",
+                    "requirement planning failed: " + e.getClass().getSimpleName());
         }
     }
 
@@ -150,7 +152,8 @@ public final class SkeletonToolAdapter {
         } catch (IllegalArgumentException e) {
             return new Outcome(SkeletonCli.EXIT_REJECTED, "", e.getMessage());
         } catch (Exception e) {
-            return new Outcome(SkeletonCli.EXIT_REJECTED, "", "plan verification failed: " + e.getMessage());
+            return new Outcome(SkeletonCli.EXIT_REJECTED, "",
+                    "plan verification failed: " + e.getClass().getSimpleName());
         }
     }
 

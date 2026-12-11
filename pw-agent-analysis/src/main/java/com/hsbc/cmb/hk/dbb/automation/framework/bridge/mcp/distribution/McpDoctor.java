@@ -174,6 +174,7 @@ public final class McpDoctor {
         } else {
             builder.ok("来源白名单", String.join(",", config.origins()));
         }
+        checkAliases(builder, config);
         if (config.browser().enabled()) {
             Path libDir = paths.libDir(config.version());
             try (Stream<Path> jars = Files.list(libDir)) {
@@ -200,6 +201,31 @@ public final class McpDoctor {
             builder.error("密钥", "签名密钥缺失：" + key + "；先执行 pw mcp init");
         } else {
             builder.ok("密钥", "签名密钥位于业务仓库外：" + key);
+        }
+    }
+
+    private static void checkAliases(Builder builder, McpProjectConfig config) {
+        var aliases = config.aliases();
+        boolean hasEnv = !aliases.envProfiles().isEmpty();
+        boolean hasUsers = !aliases.usersByEnv().isEmpty();
+        if (!hasEnv && !hasUsers) {
+            builder.warn("别名白名单", "未配置 aliases；env/user 将按框架既有规则出参，建议补充非秘密别名");
+        } else if (!hasEnv && hasUsers) {
+            builder.error("别名白名单", "usersByEnv 已配置但 envProfiles 为空");
+        } else {
+            boolean unknownEnv = aliases.usersByEnv().keySet().stream()
+                    .anyMatch(env -> !aliases.envProfiles().contains(env));
+            if (unknownEnv) {
+                builder.error("别名白名单", "usersByEnv 含 envProfiles 之外的环境别名");
+            } else {
+                builder.ok("别名白名单", "env=" + aliases.envProfiles().size()
+                        + ", userGroups=" + aliases.usersByEnv().size());
+            }
+        }
+        if (config.redaction().internalHostSuffixes().isEmpty()) {
+            builder.warn("域名遮蔽", "未配置 redaction.internalHostSuffixes；MCP 出参不会遮蔽内部域名 host");
+        } else {
+            builder.ok("域名遮蔽", "已配置 " + config.redaction().internalHostSuffixes().size() + " 个内部域名后缀");
         }
     }
 

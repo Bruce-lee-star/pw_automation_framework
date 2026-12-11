@@ -371,7 +371,7 @@ public final class BrowserToolAdapter {
             //  定位失败不是参数错误：回 tool result + 候选，模型会换定位方式而不是改 schema。
             ObjectNode payload = MAPPER.createObjectNode();
             payload.put("found", false);
-            payload.put("reason", truncate(e.getMessage(), MAX_TEXT_CHARS));
+            payload.put("reason", truncate(AuditRedactor.text(e.getMessage()), MAX_TEXT_CHARS));
             payload.set("candidates", candidateNodes(e.candidates()));
             return Result.failed(payload.toString());
         } catch (IllegalArgumentException e) {
@@ -923,7 +923,7 @@ public final class BrowserToolAdapter {
         } catch (SemanticElementException e) {
             ObjectNode payload = MAPPER.createObjectNode();
             payload.put("found", false);
-            payload.put("reason", truncate(e.getMessage(), MAX_TEXT_CHARS));
+            payload.put("reason", truncate(AuditRedactor.text(e.getMessage()), MAX_TEXT_CHARS));
             payload.set("candidates", candidateNodes(e.candidates()));
             return Result.ok(payload.toString());
         }
@@ -1783,7 +1783,7 @@ public final class BrowserToolAdapter {
         node.put("step", index);
         node.put("action", actionName(command));
         node.put("target", targetRef(command));
-        node.put("message", truncate(failure.getMessage(), MAX_TEXT_CHARS));
+        node.put("message", truncate(AuditRedactor.text(failure.getMessage()), MAX_TEXT_CHARS));
         node.put("expected", describeValue(failure.getExpected()));
         node.put("actual", describeValue(failure.getActual()));
         return node;
@@ -2060,8 +2060,8 @@ public final class BrowserToolAdapter {
     }
 
     private static String describe(RuntimeException e) {
-        String message = e.getMessage();
-        String text = e.getClass().getSimpleName() + (message == null ? "" : ": " + message);
+        String message = AuditRedactor.text(e.getMessage());
+        String text = e.getClass().getSimpleName() + (message.isEmpty() ? "" : ": " + message);
         return truncate(text, MAX_TEXT_CHARS);
     }
 }

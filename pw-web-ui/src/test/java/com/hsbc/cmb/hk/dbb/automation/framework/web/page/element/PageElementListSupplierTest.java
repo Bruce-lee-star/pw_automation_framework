@@ -67,7 +67,7 @@ public class PageElementListSupplierTest {
 
         PageElement first = list.get(0);
         assertNotNull(first);
-        assertEquals("role=BUTTON[name:Submit]", first.getSelector());
+        assertEquals("role=BUTTON[name:Submit] >> nth=0", first.getSelector());
         assertNotNull(first.getPage());
     }
 

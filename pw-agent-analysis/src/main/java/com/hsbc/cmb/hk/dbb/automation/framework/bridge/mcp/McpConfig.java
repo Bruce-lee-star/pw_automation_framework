@@ -2,9 +2,10 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
- * MCP 桥的<b>服务端配置</b>：唯一对外可配置项是「已批准来源」白名单。
+ * MCP 桥的<b>服务端配置</b>：集中承载启动进程提供的白名单，客户端不得注入。
  *
  * <p>为什么不能由 IDE client 传 {@code origins}：{@code SkeletonCli check --origin} 是
  * 确定性基线翻译器的取值域白名单（批准裁决的一部分）。若交给第三方模型驱动的 client 任意指定，
@@ -22,6 +23,18 @@ public final class McpConfig {
     public static final String ORIGINS_PROPERTY = "pw.mcp.approved.origins";
     /** 已批准来源的环境变量形态（CI / IDE MCP 配置里更方便）。 */
     public static final String ORIGINS_ENV = "PW_MCP_APPROVED_ORIGINS";
+    /** 非秘密环境别名（逗号分隔）。 */
+    public static final String ENV_PROFILES_PROPERTY = "pw.mcp.aliases.envProfiles";
+    /** 非秘密环境别名的环境变量形态。 */
+    public static final String ENV_PROFILES_ENV = "PW_MCP_ALIASES_ENV_PROFILES";
+    /** 用户别名映射：{@code env=user1|user2,env2=user3}。 */
+    public static final String USER_ALIASES_PROPERTY = "pw.mcp.aliases.usersByEnv";
+    /** 用户别名映射的环境变量形态。 */
+    public static final String USER_ALIASES_ENV = "PW_MCP_ALIASES_USERS_BY_ENV";
+    /** 需要遮蔽的内部域名后缀（逗号分隔）。 */
+    public static final String INTERNAL_HOST_SUFFIXES_PROPERTY = "pw.mcp.redaction.internalHostSuffixes";
+    /** 内部域名后缀的环境变量形态。 */
+    public static final String INTERNAL_HOST_SUFFIXES_ENV = "PW_MCP_REDACTION_INTERNAL_HOST_SUFFIXES";
 
     private McpConfig() {
     }
@@ -48,5 +61,59 @@ public final class McpConfig {
     /** {@code SkeletonCli --origin} 的实参形态；空配置返回空串（调用方须先判空并拒绝）。 */
     public static String originsArgument() {
         return String.join(",", approvedOrigins());
+    }
+
+    /** 非秘密环境别名列表；未配置返回空列表。 */
+    public static List<String> envProfileAliases() {
+        return csv(property(ENV_PROFILES_PROPERTY, ENV_PROFILES_ENV));
+    }
+
+    /** 所有已配置用户的非秘密别名；未配置返回空集合。 */
+    public static Set<String> userAliases() {
+        String raw = property(USER_ALIASES_PROPERTY, USER_ALIASES_ENV);
+        if (raw == null || raw.isBlank()) {
+            return Set.of();
+        }
+        Set<String> users = new LinkedHashSet<>();
+        for (String entry : raw.split(",")) {
+            int equals = entry.indexOf('=');
+            if (equals <= 0 || equals >= entry.length() - 1) {
+                continue;
+            }
+            for (String user : entry.substring(equals + 1).split("\\|")) {
+                String trimmed = user.trim();
+                if (!trimmed.isEmpty()) {
+                    users.add(trimmed);
+                }
+            }
+        }
+        return Set.copyOf(users);
+    }
+
+    /** 内部域名后缀列表；未配置返回空列表。 */
+    public static List<String> internalHostSuffixes() {
+        return csv(property(INTERNAL_HOST_SUFFIXES_PROPERTY, INTERNAL_HOST_SUFFIXES_ENV));
+    }
+
+    private static String property(String systemKey, String envKey) {
+        String raw = System.getProperty(systemKey);
+        if (raw == null || raw.isBlank()) {
+            raw = System.getenv(envKey);
+        }
+        return raw;
+    }
+
+    private static List<String> csv(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        LinkedHashSet<String> values = new LinkedHashSet<>();
+        for (String part : raw.split(",")) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) {
+                values.add(trimmed);
+            }
+        }
+        return List.copyOf(values);
     }
 }

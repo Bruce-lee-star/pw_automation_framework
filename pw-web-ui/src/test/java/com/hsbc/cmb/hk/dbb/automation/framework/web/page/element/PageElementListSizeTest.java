@@ -19,7 +19,7 @@ import static org.mockito.Mockito.when;
  * {@link PageElementList} 尺寸与可见元素入口测试（mock，无浏览器）。
  *
  * <p>契约：{@code size()} 是即时可见元素数量查询，不含隐式等待；隐藏元素不返回。
- * {@code first()/last()} 只返回可见元素；{@code parallelStream()} 明确不支持。</p>
+ * {@code first()/last()} 只返回可见元素。</p>
  */
 public class PageElementListSizeTest {
 
@@ -64,11 +64,4 @@ public class PageElementListSizeTest {
         assertThrows(IllegalStateException.class, () -> listOver(base).first());
     }
 
-    @Test
-    public void parallelStreamIsExplicitlyUnsupported() {
-        Locator base = mock(Locator.class);
-        PageElementList list = listOver(base);
-
-        assertThrows(UnsupportedOperationException.class, list::parallelStream);
-    }
 }

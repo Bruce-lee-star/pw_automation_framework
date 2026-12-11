@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 稳定入口 {@code pw-mcp serve --config ...} 的配置解析层。
@@ -91,10 +92,34 @@ public final class McpLauncher {
         if (config.hasPrincipal()) {
             System.setProperty(PRINCIPAL_PROPERTY, config.governance().principal());
         }
+        String envProfiles = String.join(",", config.aliases().envProfiles());
+        if (!envProfiles.isBlank()) {
+            System.setProperty(McpConfig.ENV_PROFILES_PROPERTY, envProfiles);
+        }
+        String userAliases = encodeUserAliases(config.aliases().usersByEnv());
+        if (!userAliases.isBlank()) {
+            System.setProperty(McpConfig.USER_ALIASES_PROPERTY, userAliases);
+        }
+        String hostSuffixes = String.join(",", config.redaction().internalHostSuffixes());
+        if (!hostSuffixes.isBlank()) {
+            System.setProperty(McpConfig.INTERNAL_HOST_SUFFIXES_PROPERTY, hostSuffixes);
+        }
         Path auditFile = resolveUnder(projectRoot, config.audit().dir(), "mcp-audit.jsonl");
         Path approvalFile = resolveUnder(projectRoot, config.approval().dir(), "mcp-approvals.json");
         System.setProperty(AUDIT_FILE_PROPERTY, auditFile.toString());
         System.setProperty(APPROVAL_FILE_PROPERTY, approvalFile.toString());
+    }
+
+    /** 用户别名映射编码为 {@code env=user1|user2,env2=user3}，避免引入嵌套系统属性。 */
+    static String encodeUserAliases(Map<String, List<String>> usersByEnv) {
+        StringBuilder encoded = new StringBuilder();
+        usersByEnv.forEach((env, users) -> {
+            if (encoded.length() > 0) {
+                encoded.append(',');
+            }
+            encoded.append(env).append('=').append(String.join("|", users));
+        });
+        return encoded.toString();
     }
 
     private static void verifyChecksum(McpDistributionPaths paths, McpProjectConfig config)
@@ -130,6 +155,8 @@ public final class McpLauncher {
     public static List<String> managedProperties() {
         return List.of(McpConfig.ORIGINS_PROPERTY, TESTBED_ORIGINS_PROPERTY,
                 McpStdioServer.BROWSER_HOST_PROPERTY, PRINCIPAL_PROPERTY,
+                McpConfig.ENV_PROFILES_PROPERTY, McpConfig.USER_ALIASES_PROPERTY,
+                McpConfig.INTERNAL_HOST_SUFFIXES_PROPERTY,
                 AUDIT_FILE_PROPERTY, APPROVAL_FILE_PROPERTY);
     }
 }

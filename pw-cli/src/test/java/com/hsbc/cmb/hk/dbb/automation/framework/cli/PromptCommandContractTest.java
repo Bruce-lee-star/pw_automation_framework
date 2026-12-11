@@ -91,6 +91,9 @@ public class PromptCommandContractTest {
         assertTrue(prompt.contains("analysis.yaml.dataContracts[].oneTime"));
         assertTrue(prompt.contains("AskUserQuestion"));
         assertTrue(prompt.contains("prompt 文本本身不是安全边界"));
+        assertTrue(prompt.contains("【MCP 与视觉敏感面契约】"));
+        assertTrue(prompt.contains("canonical error code"));
+        assertTrue(prompt.contains("artifactRef"));
     }
 
     @Test

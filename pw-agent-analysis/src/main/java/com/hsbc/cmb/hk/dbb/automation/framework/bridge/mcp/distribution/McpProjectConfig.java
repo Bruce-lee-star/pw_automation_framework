@@ -3,13 +3,19 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SensitiveDataSanitizer;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
 
 /** 业务仓库中的最小 MCP 配置；不放密钥、Token 或机器绝对路径。 */
 public record McpProjectConfig(int schemaVersion,
@@ -19,10 +25,14 @@ public record McpProjectConfig(int schemaVersion,
                                List<String> origins,
                                Governance governance,
                                Audit audit,
-                               Approval approval) {
+                               Approval approval,
+                               Aliases aliases,
+                               Redaction redaction) {
 
     public McpProjectConfig {
         origins = origins == null ? List.of() : List.copyOf(origins);
+        aliases = aliases == null ? new Aliases(List.of(), Map.of()) : aliases;
+        redaction = redaction == null ? new Redaction(List.of()) : redaction;
     }
 
     /** 当前配置 schema。 */
@@ -33,6 +43,9 @@ public record McpProjectConfig(int schemaVersion,
     public static final String CHECKSUM_PLACEHOLDER = "sha256:REPLACE_WITH_ARCHIVE_SHA256";
     /** 框架内置模板中等待替换的主体占位符。 */
     public static final String PRINCIPAL_PLACEHOLDER = "REPLACE_WITH_YOUR_ID";
+
+    private static final Pattern ALIAS_VALUE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}");
+    private static final Pattern HOST_SUFFIX = Pattern.compile("[A-Za-z0-9][A-Za-z0-9.-]{0,253}");
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -55,11 +68,33 @@ public record McpProjectConfig(int schemaVersion,
         }
     }
 
+    /** 环境/用户别名白名单；只放非秘密别名，不放 URL、口令、客户号。 */
+    public record Aliases(List<String> envProfiles, Map<String, List<String>> usersByEnv) {
+        public Aliases {
+            envProfiles = envProfiles == null ? List.of() : List.copyOf(envProfiles);
+            Map<String, List<String>> normalized = new LinkedHashMap<>();
+            if (usersByEnv != null) {
+                usersByEnv.forEach((env, users) -> normalized.put(env,
+                        users == null ? List.of() : List.copyOf(users)));
+            }
+            usersByEnv = Collections.unmodifiableMap(normalized);
+        }
+    }
+
+    /** 需要在 MCP 出参中遮蔽的内部域名后缀；不得写入框架代码常量。 */
+    public record Redaction(List<String> internalHostSuffixes) {
+        public Redaction {
+            internalHostSuffixes = internalHostSuffixes == null
+                    ? List.of() : List.copyOf(internalHostSuffixes);
+        }
+    }
+
     /** 从内置模板默认值构造配置。 */
     public static McpProjectConfig template(String version, String checksum) {
         return new McpProjectConfig(CURRENT_SCHEMA, McpVersion.validate(version), checksum,
                 new Browser(true), List.of("codegen"), new Governance(PRINCIPAL_PLACEHOLDER),
-                new Audit(".pw/audit"), new Approval(".pw/approvals", List.of("write"), "ide-runtime"));
+                new Audit(".pw/audit"), new Approval(".pw/approvals", List.of("write"), "ide-runtime"),
+                new Aliases(List.of(), Map.of()), new Redaction(List.of()));
     }
 
     /** 读取并归一化配置。 */
@@ -91,6 +126,22 @@ public record McpProjectConfig(int schemaVersion,
         if (requiredNode != null && requiredNode.isArray()) {
             requiredNode.forEach(item -> requiredFor.add(item.asText()));
         }
+        JsonNode aliasesNode = object.get("aliases");
+        List<String> envProfiles = readValues(aliasesNode == null ? null : aliasesNode.get("envProfiles"),
+                "aliases.envProfiles", ALIAS_VALUE);
+        Map<String, List<String>> usersByEnv = new LinkedHashMap<>();
+        JsonNode usersNode = aliasesNode == null ? null : aliasesNode.get("usersByEnv");
+        if (usersNode != null && usersNode.isObject()) {
+            usersNode.fields().forEachRemaining(entry -> {
+                String env = validateValue("aliases.usersByEnv key", entry.getKey(), ALIAS_VALUE);
+                usersByEnv.put(env, readValues(entry.getValue(),
+                        "aliases.usersByEnv." + env, ALIAS_VALUE));
+            });
+        }
+        JsonNode redactionNode = object.get("redaction");
+        List<String> internalHostSuffixes = readValues(
+                redactionNode == null ? null : redactionNode.get("internalHostSuffixes"),
+                "redaction.internalHostSuffixes", HOST_SUFFIX);
         return new McpProjectConfig(schema, version, checksum.trim(), new Browser(enabled),
                 List.copyOf(origins),
                 new Governance(governance == null ? "" : governance.path("principal").asText("")),
@@ -99,7 +150,25 @@ public record McpProjectConfig(int schemaVersion,
                                 : approval.path("dir").asText(".pw/approvals"),
                         List.copyOf(requiredFor),
                         approval == null ? "ide-runtime"
-                                : approval.path("mode").asText("ide-runtime")));
+                                : approval.path("mode").asText("ide-runtime")),
+                new Aliases(envProfiles, usersByEnv), new Redaction(internalHostSuffixes));
+    }
+
+    private static List<String> readValues(JsonNode node, String field, Pattern pattern) {
+        LinkedHashSet<String> values = new LinkedHashSet<>();
+        if (node != null && node.isArray()) {
+            node.forEach(item -> values.add(validateValue(field, item.asText(), pattern)));
+        }
+        return List.copyOf(values);
+    }
+
+    private static String validateValue(String field, String value, Pattern pattern) {
+        String trimmed = value == null ? "" : value.trim();
+        if (trimmed.isEmpty() || !pattern.matcher(trimmed).matches()
+                || trimmed.contains("://") || SensitiveDataSanitizer.looksSensitiveByValue(trimmed)) {
+            throw McpDistributionException.input("config." + field + " 含非法或非别名值：" + field);
+        }
+        return trimmed;
     }
 
     /** 写入配置；目录不存在时创建。 */
@@ -121,6 +190,17 @@ public record McpProjectConfig(int schemaVersion,
         var requiredNode = approvalNode.putArray("requiredFor");
         approval.requiredFor.forEach(requiredNode::add);
         approvalNode.put("mode", approval.mode);
+        ObjectNode aliasesNode = root.putObject("aliases");
+        var envNode = aliasesNode.putArray("envProfiles");
+        aliases.envProfiles().forEach(envNode::add);
+        ObjectNode usersNode = aliasesNode.putObject("usersByEnv");
+        aliases.usersByEnv().forEach((env, users) -> {
+            var userNode = usersNode.putArray(env);
+            users.forEach(userNode::add);
+        });
+        ObjectNode redactionNode = root.putObject("redaction");
+        var hostNode = redactionNode.putArray("internalHostSuffixes");
+        redaction.internalHostSuffixes().forEach(hostNode::add);
         Path parent = file.toAbsolutePath().normalize().getParent();
         if (parent != null) {
             Files.createDirectories(parent);
@@ -132,7 +212,7 @@ public record McpProjectConfig(int schemaVersion,
     /** 返回替换版本与校验值后的副本。 */
     public McpProjectConfig withVersion(String newVersion, String newChecksum) {
         return new McpProjectConfig(schemaVersion, McpVersion.validate(newVersion), newChecksum,
-                browser, origins, governance, audit, approval);
+                browser, origins, governance, audit, approval, aliases, redaction);
     }
 
     /** 校验值是否为空或仍是模板占位符。 */
