@@ -2,9 +2,13 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceBudget;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpBoundaries;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpToolCatalog;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -177,6 +181,87 @@ public record McpGovernanceConfig(
     /** 本机审批签名密钥文件：{@code <runtimeHome>/approval.key}，桥与 CLI 共读，不进命令行与仓库。 */
     public static Path defaultSigningKeyFile() {
         return runtimeHome().resolve("approval.key");
+    }
+
+    public static final String AUDIT_CHAIN_KEY_FILE_PROPERTY = "pw.mcp.governance.auditChainKeyFile";
+    public static final String AUDIT_CHAIN_KEY_FILE_ENV = "PW_MCP_GOVERNANCE_AUDIT_CHAIN_KEY_FILE";
+    public static final String AUDIT_CHAIN_KEY_NAME = "audit.chain.key";
+    public static final String AUDIT_CHAIN_ANCHOR_DIR_PROPERTY = "pw.mcp.governance.auditChainAnchorDir";
+    public static final String AUDIT_CHAIN_ANCHOR_DIR_ENV = "PW_MCP_GOVERNANCE_AUDIT_CHAIN_ANCHOR_DIR";
+    public static final String AUDIT_CHAIN_ANCHOR_DIR_NAME = "audit-chain-anchors";
+
+    /**
+     * 审计链锚点目录：按审计文件分开存，避免多个审计实例互相覆盖。
+     *
+     * <p>默认与链密钥同在用户级目录，但可用独立属性指到只读/受控挂载；
+     * 能改审计文件但改不了这里的人，无法把整条链删回 legacy 或回滚到旧有效链。</p>
+     */
+    public static Path auditChainAnchorDir() {
+        String raw = value(AUDIT_CHAIN_ANCHOR_DIR_PROPERTY, AUDIT_CHAIN_ANCHOR_DIR_ENV);
+        return raw == null
+                ? runtimeHome().resolve(AUDIT_CHAIN_ANCHOR_DIR_NAME)
+                : resolveGovernancePath(raw);
+    }
+
+    /** 审计文件身份：规范化绝对路径的 SHA-256 前 16 字节，避免把本机路径写进锚点。 */
+    public static String auditFileId(Path auditFile) {
+        String path = Objects.requireNonNull(auditFile, "audit file")
+                .toAbsolutePath().normalize().toString();
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256")
+                    .digest(path.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash, 0, 16);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is required by the audit chain", e);
+        }
+    }
+
+    /** 单个审计文件对应的锚点文件。 */
+    public static Path auditChainAnchorFile(Path auditFile) {
+        return auditChainAnchorDir().resolve(auditFileId(auditFile) + ".anchor.json");
+    }
+
+    /**
+     * 审计链密钥路径：显式配置 &gt; 旧的同目录密钥 &gt; 用户级 {@code ~/.pw/audit.chain.key}。
+     *
+     * <p>默认不放审计目录，避免“能改审计文件的人也能改密钥、重算整条链”。
+     * 旧版本在审计目录生成过密钥时继续复用，升级不会让历史链失效；新部署可通过
+     * {@code -Dpw.mcp.governance.auditChainKeyFile} 指向受控位置（例如只读挂载）。</p>
+     */
+    public static Path auditChainKeyFile(Path auditFile) {
+        String raw = value(AUDIT_CHAIN_KEY_FILE_PROPERTY, AUDIT_CHAIN_KEY_FILE_ENV);
+        if (raw != null) {
+            return resolveGovernancePath(raw);
+        }
+        Path parent = auditFile.toAbsolutePath().normalize().getParent();
+        if (parent != null) {
+            Path legacy = parent.resolve(AUDIT_CHAIN_KEY_NAME);
+            if (Files.isRegularFile(legacy)) {
+                return legacy;
+            }
+        }
+        return runtimeHome().resolve(AUDIT_CHAIN_KEY_NAME);
+    }
+
+    /**
+     * 治理配置快照：启动时写进一个控制面审计事件，配置未变时不再重复。
+     *
+     * <p>只放安全相关且非凭据的值；签名密钥只记“配没配”，WebMCP 记录固定入口的风险分级，
+     * 代码升级改变工具面时也会在下一次启动留下差异。</p>
+     */
+    public String governanceSnapshot() {
+        return String.join(";",
+                "browserWrite=" + browserWritePolicy.name(),
+                "principal=" + principal,
+                "approvalFile=" + (approvalFile == null ? "<unset>" : approvalFile),
+                "auditFile=" + (auditFile == null ? "<unset>" : auditFile),
+                "approvalTtlMillis=" + approvalTtlMillis,
+                "maxCallsPerSession=" + budget.maxCallsPerSession(),
+                "maxInputChars=" + budget.maxInputChars(),
+                "maxExecutionMillis=" + budget.maxExecutionMillis(),
+                "signingKey=" + (approvalSigningKey == null || approvalSigningKey.isBlank()
+                        ? "<unset>" : "configured"),
+                "webMcp=" + McpToolCatalog.webMcpSurface());
     }
 
     /**

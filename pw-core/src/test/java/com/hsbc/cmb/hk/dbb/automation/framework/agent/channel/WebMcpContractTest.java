@@ -7,6 +7,7 @@ import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -100,6 +101,20 @@ public class WebMcpContractTest {
                 "frame-2", "https://example.test/embedded");
         assertFalse("跨 frame 同名工具必须有不同的调用身份", tool.callKey().equals(child.callKey()));
         assertEquals("frame-2", child.frame());
+    }
+
+    @Test
+    public void frameUrlDigestCoversSuffixBeyondDisplayTruncation() {
+        String prefix = "https://example.test/" + "x".repeat(WebMcpLimits.MAX_FRAME_URL_CHARS);
+        WebMcpTool one = WebMcpTool.of("page_tool", "", "", WebMcpToolHints.unknown(),
+                WebMcpTool.MAIN_FRAME, prefix + "?tenant=one");
+        WebMcpTool two = WebMcpTool.of("page_tool", "", "", WebMcpToolHints.unknown(),
+                WebMcpTool.MAIN_FRAME, prefix + "?tenant=two");
+
+        assertEquals("展示用 URL 仍必须有界（含截断省略号）",
+                WebMcpLimits.MAX_FRAME_URL_CHARS + 1, one.frameUrl().length());
+        assertEquals("两个 URL 的展示值相同，测试才有意义", one.frameUrl(), two.frameUrl());
+        assertNotEquals("尾部差异不能被展示截断吞掉", one.frameUrlDigest(), two.frameUrlDigest());
     }
 
     @Test

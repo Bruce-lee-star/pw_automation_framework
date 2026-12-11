@@ -4,11 +4,16 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
 
+import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * {@code pw doctor}：把"跑不起来"的原因提前到执行之前。
@@ -48,7 +53,8 @@ final class DoctorCommand implements PwCommand {
                 用法：pw doctor [--json]
 
                 检查 JDK、~/.pw/lib、浏览器渠道、MCP 来源白名单、浏览器宿主类、
-                治理配置与审计目录、WebMCP 开关、mcp-server.cmd、业务页面文案（语言 / 文件 / 键数）。
+                治理配置与审计目录、审计链密钥/锚点、WebMCP 开关、mcp-server.cmd、
+                业务页面文案（语言 / 文件 / 键数）。
                 阻塞项（缺依赖 / 显式配置不可用）→ 退出码 4；提醒项不阻塞。
                 预检不启动浏览器、不创建目录。
 
@@ -143,6 +149,9 @@ final class DoctorCommand implements PwCommand {
             checks.add(new Check(Level.OK, "审计文件", facts.auditSummary()));
         }
 
+        checks.add(auditChainKeyCheck(facts.auditFile()));
+        checks.add(auditChainAnchorCheck(facts.auditFile()));
+
         checks.add(new Check(Level.OK, "WebMCP",
                 facts.webMcpEnabled() ? "已开启（启动参数追加 --enable-features=WebMCP）" : "未开启（默认）"));
 
@@ -162,6 +171,58 @@ final class DoctorCommand implements PwCommand {
      * <p>永不阻塞：这份表只是数据源，缺了它桥照样起、用例照样跑，只是 {@code nls} 工具查不到东西。
      * 但<b>指了目录却不存在</b>要按 WARN 报出来——那是配置错，不是"暂时没数据"。</p>
      */
+    /** 链密钥位置与权限：同目录或过宽权限都会削弱“审计防篡改”的可信度。 */
+    private static Check auditChainKeyCheck(Path auditFile) {
+        if (auditFile == null) {
+            return new Check(Level.WARN, "审计链密钥", "未配置审计文件；审计只写 stderr，不启用文件链");
+        }
+        Path key = McpGovernanceConfig.auditChainKeyFile(auditFile).toAbsolutePath().normalize();
+        if (!Files.isRegularFile(key)) {
+            return new Check(Level.OK, "审计链密钥", "首次写审计时生成：" + key);
+        }
+        Path auditParent = auditFile.toAbsolutePath().normalize().getParent();
+        if (auditParent != null && auditParent.equals(key.getParent())) {
+            return new Check(Level.WARN, "审计链密钥",
+                    "与审计文件同目录；建议设置 -D" + McpGovernanceConfig.AUDIT_CHAIN_KEY_FILE_PROPERTY
+                            + " 指向用户目录或只读挂载：" + key);
+        }
+        try {
+            Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(key);
+            if (permissions.contains(PosixFilePermission.GROUP_READ)
+                    || permissions.contains(PosixFilePermission.OTHERS_READ)
+                    || permissions.contains(PosixFilePermission.GROUP_WRITE)
+                    || permissions.contains(PosixFilePermission.OTHERS_WRITE)) {
+                return new Check(Level.WARN, "审计链密钥",
+                        "权限过宽，应仅属主可读写：" + key);
+            }
+        } catch (UnsupportedOperationException e) {
+            // Windows / ACL 文件系统没有 POSIX 权限视图，交由文件系统 ACL 管理。
+            return new Check(Level.OK, "审计链密钥", key + "（文件系统 ACL）");
+        } catch (IOException e) {
+            return new Check(Level.WARN, "审计链密钥", "无法读取权限：" + key + "（" + e.getMessage() + "）");
+        }
+        return new Check(Level.OK, "审计链密钥", key.toString());
+    }
+
+    /** 链锚点位置：缺失表示尚未写审计，位于审计目录内则防回滚能力被削弱。 */
+    private static Check auditChainAnchorCheck(Path auditFile) {
+        if (auditFile == null) {
+            return new Check(Level.WARN, "审计链锚点", "未配置审计文件；不启用文件链锚点");
+        }
+        Path anchor = McpGovernanceConfig.auditChainAnchorFile(auditFile)
+                .toAbsolutePath().normalize();
+        if (!Files.isRegularFile(anchor)) {
+            return new Check(Level.OK, "审计链锚点", "首次写审计时生成：" + anchor);
+        }
+        Path auditParent = auditFile.toAbsolutePath().normalize().getParent();
+        if (auditParent != null && anchor.startsWith(auditParent)) {
+            return new Check(Level.WARN, "审计链锚点",
+                    "锚点在审计目录内；建议设置 -D" + McpGovernanceConfig.AUDIT_CHAIN_ANCHOR_DIR_PROPERTY
+                            + " 指向独立受控目录：" + anchor);
+        }
+        return new Check(Level.OK, "审计链锚点", anchor.toString());
+    }
+
     private static Check pageNlsCheck(DoctorFacts.PageNlsFacts pageNls) {
         if (pageNls.problem() != null) {
             String detail = pageNls.summary() + "\n问题：" + pageNls.problem()

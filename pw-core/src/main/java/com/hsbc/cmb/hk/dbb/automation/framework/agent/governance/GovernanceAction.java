@@ -31,10 +31,21 @@ public enum GovernanceAction {
      * <p>单独成档而不是并进 {@link #TIMEOUT}：超时是“某次调用没回来”，复位是“桥的能力集变了”。
      * 并进去会让报表把“能力被关闭”读成“一次调用超时”。</p>
      */
-    RESET;
+    RESET,
+    /**
+     * 服务端治理配置发生变更（例如 {@code browserWrite} 从 ASK 改成 ALLOW）。
+     *
+     * <p>这是控制面事件，不是工具调用；汇总器单列，不能混进“执行次数”或“未执行次数”。</p>
+     */
+    POLICY_CHANGE;
 
     /** 是否允许进入实际工具执行。 */
     public boolean permitsExecution() {
         return this == ALLOW;
+    }
+
+    /** 是否为桥/客户端/服务端治理状态变更，而非一次工具调用决策。 */
+    public boolean isControlPlane() {
+        return this == CANCELLED || this == RESET || this == POLICY_CHANGE;
     }
 }

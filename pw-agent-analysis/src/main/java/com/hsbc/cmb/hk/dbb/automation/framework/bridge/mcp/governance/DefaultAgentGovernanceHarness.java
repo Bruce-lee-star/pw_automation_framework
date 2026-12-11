@@ -52,6 +52,15 @@ public final class DefaultAgentGovernanceHarness implements AgentGovernanceHarne
             //  先读 grant 拿到签核人，再消费；消费失败（已被别的进程用掉/不匹配）就保持原决策。
             java.util.Optional<com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalGrant>
                     grant = approvals.find(approvalId, now);
+            String expectedSigner = config.principal();
+            if (grant.isPresent() && expectedSigner != null && !expectedSigner.isBlank()
+                    && !expectedSigner.equals(grant.get().signer())) {
+                //  签名有效但签核人不是服务端 principal：不消费，也不把这次调用当成已批准。
+                //  这道检查独立于 CLI，防止有人绕过 pw approve 直接用合法 HMAC 写入他人签核的 grant。
+                return new GovernanceDecision(decision.action(),
+                        "approval signer does not match the configured principal " + expectedSigner,
+                        decision.approvalId(), decision.expiresAtMillis(), "");
+            }
             if (grant.isPresent() && approvals.consume(approvalId, request, now)) {
                 String signer = grant.get().signer();
                 // 把被消费的审批 ID 与签核人留在决策上：审计据此区分"策略直接放行"与"谁批的"。

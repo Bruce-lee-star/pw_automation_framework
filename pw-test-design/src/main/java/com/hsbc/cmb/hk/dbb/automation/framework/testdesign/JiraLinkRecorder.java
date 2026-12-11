@@ -124,7 +124,11 @@ public final class JiraLinkRecorder {
             block.append("    operator: ").append(yaml(row.operator())).append('\n');
             block.append("    recordedAt: ").append(yaml(row.recordedAt())).append('\n');
         }
-        Files.createDirectories(ledger.getParent());
+        Path parent = ledger.getParent();
+        if (parent == null) {
+            throw new IOException("Cannot resolve ledger directory: " + ledger);
+        }
+        Files.createDirectories(parent);
         Files.writeString(ledger, block.toString(), StandardCharsets.UTF_8,
                 StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         return new RecordResult(ledger, append.size(), skipped);

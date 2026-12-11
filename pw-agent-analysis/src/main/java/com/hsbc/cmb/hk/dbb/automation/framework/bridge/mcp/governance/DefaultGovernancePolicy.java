@@ -63,7 +63,7 @@ public final class DefaultGovernancePolicy implements GovernancePolicy {
         //  桥只登记待签核事项；可消费授权必须由桥外的人类流程签发。
         approvals.putPending(new ApprovalPending(
                 approvalId, request.tool(), request.fingerprint(), expiresAt,
-                request.attribute("_argumentSummary")));
+                request.attribute("_argumentSummary"), request.principal()));
         return GovernanceDecision.ask(
                 "high-risk tool requires out-of-band approval", approvalId, expiresAt);
     }

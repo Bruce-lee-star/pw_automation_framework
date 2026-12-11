@@ -5,7 +5,7 @@ type: standard
 status: active
 owner: team-automation
 created: 2026-10-22
-updated: 2026-12-08
+updated: 2026-12-11
 applies_to: repo
 tags: [changelog]
 supersedes: []
@@ -25,6 +25,9 @@ superseded_by: null
 
 ### 新增
 
+- MCP 审计增加 HMAC-SHA256 哈希链与治理配置快照：每条 JSONL 记录写 `seq` / `prevHash` / `chainHash` / `keyId`，读侧校验删行、改行与重排；链密钥默认落 `~/.pw/audit.chain.key`（可用 `-Dpw.mcp.governance.auditChainKeyFile` 指向受控位置），不再与审计文件同目录。写入按「JVM 内路径锁 + `.lock` 文件锁」串行，锁内刷新链尾再追加；轮转跨代续链，升级前的无链历史按 legacy 前缀处理，链开始后混入无链行才报脏。审计链另增独立外部锚点：`-Dpw.mcp.governance.auditChainAnchorDir` / `PW_MCP_GOVERNANCE_AUDIT_CHAIN_ANCHOR_DIR`（默认 `~/.pw/audit-chain-anchors`），每份审计文件按 ID 单调记录已达到的最大 `seq` / `hash` / `keyId`，与审计追加在同一把锁内推进；读侧把锚点无效、同序号 hash/keyId 不一致、审计链短于锚点都计入 `chainFailures`，允许审计链领先锚点以容忍「写完审计、更新锚点前崩溃」。`pw doctor` 增加「审计链密钥」与「审计链锚点」检查，锚点落在审计目录内会 WARN，生产应指向独立受控/只读存储（若审计、密钥与锚点全部可写，仍可合谋回滚）；启动配置快照覆盖 `browserWrite`、principal、审批/审计文件、预算、签名密钥有无与 WebMCP 工具面，配置未变不重复留痕。
+- MCP 审批与 WebMCP 身份绑定收紧：pending 携带服务端 principal，`pw approve --pending` 缺省签核人取该 principal（桥侧拒绝 `signer != principal` 的 grant），`--list` 展示绑定主体，手工签核显式警告可能不被桥接受。WebMCP 审批指纹绑定 `frame + 工具名 + 未截断 frameUrl 摘要`，页面自述的 description/schema/hints 不参与治理；长 URL 尾部差异、显式 frame 切换都会让旧授权失效，调用前重新列举发现实现变化时驱逐名单并拒绝执行。
+- 审计汇总口径新增 `events.chainFailures` 与 `events.controlEvents`：`RESET` / `CANCELLED` / `POLICY_CHANGE` 统一按控制面事件处理，不再把复位/取消算成工具 `notExecuted`；`AuditReportCli` 对篡改、删行、缺密钥等链损坏返回退出码 3（原「畸形行」口径保留）。已放行调用的审计写失败 fail-closed，未放行调用的审计写失败只告警——原「所有审计写失败都不翻转结论」的文案已修正。
 - MCP 桥的对外文案（`tools/list` 的 13 条工具描述 + 18 条参数描述）改由 NLS 资源 `mcp/mcp.nls.json` 提供，内置 `zh-CN` / `en-US` / `zh-HK` 三语言；语言按 `-Dpw.mcp.nls.locale` → 系统 Locale（精确、再同语言）→ 文件首个语言键解析；文件按 `-Dpw.mcp.nls.file`（单文件）→ `-Dpw.mcp.nls.dir` + `-Dpw.mcp.nls.name`（目录 + 文件名，业务仓文件名不固定，故不设默认名，缺名时报错并列出该目录可选的 `*.json`）→ 只给名字时在 `<工程根>/src/test/resources/nls`、`<工程根>/requirements/nls` 下找 → classpath 默认解析。`maxElements` 上限与默认值以 `{max}` / `{default}` 占位符注入，仍只从常量来。启动即校验：缺键、残留占位符、顶层非语言键（如 `log`）、仅大小写不同的重复键都直接启动失败并在 stderr 写明"缺哪些键 / 有哪些语言 / 改哪个文件"。错误消息与 stderr 运维日志不进 NLS（它们是脚本与客户端匹配的契约）。`locate_element` 的描述写明：返回的 `name`/`text` 只用于定位与回显，写断言要 `NLSUtils.containsText/matchesText`（全角半角与中英标点由它归一），期望值取业务 NLS，不要 `assertEquals` 原始串。`zh-CN` 文案与迁移前逐字一致，默认语言下行为不变。
 - `pw gen` 支持接口案例表 → 用例：`requirements/<功能>/api/*.md` 里的**一行 = 一条独立 Scenario**（不合成 Scenario Outline），生成的 feature **只有 UI 行为**（正文动作 + 该行字段取值）、**没有 api 校验步骤**——接口的 monitor / 断言 / mock / modify / delay 仍在运行时动态编排；表格里的期望（status / code）落在生成的 Steps 类 `API_EXPECTATIONS` 清单里，生成物不引入路由 DSL 依赖。生成台账新增 `apiCaseFiles` / `apiCases` / `warnings`（提醒不阻断生成）。
 - `docs/README.md` 文档总索引：按「意图 / 模块 / 架构 / 设计 / 历史评审」分区登记，**只登记已存在且链接可达的文件**。

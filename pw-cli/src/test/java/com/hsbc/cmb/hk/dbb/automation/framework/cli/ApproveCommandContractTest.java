@@ -74,7 +74,7 @@ public class ApproveCommandContractTest {
     public void signsGrantIntoApprovalFile() throws Exception {
         Path file = file();
 
-        Result result = run("approve", "--file", file.toString(),
+        Result result = run("approve", "--file", file.toString(), "--allow-manual",
                 "--id", "approval-1", "--tool", "perform_action", "--fingerprint", FINGERPRINT);
 
         assertEquals(result.err, PwCli.EXIT_OK, result.exit);
@@ -84,8 +84,31 @@ public class ApproveCommandContractTest {
     }
 
     @Test
+    public void manualApprovalRequiresExplicitOptIn() {
+        Result result = run("approve", "--file", file().toString(),
+                "--id", "approval-1", "--tool", "perform_action", "--fingerprint", FINGERPRINT);
+
+        assertEquals(PwCli.EXIT_USAGE, result.exit);
+        assertTrue(result.err.contains("手工签核默认禁用"));
+        assertTrue(result.err.contains("--allow-manual"));
+    }
+
+    @Test
+    public void manualApprovalWarnsThatGrantMayBeRejected() {
+        Result result = run("approve", "--file", file().toString(), "--allow-manual",
+                "--id", "approval-1", "--tool", "perform_action", "--fingerprint", FINGERPRINT,
+                "--signer", "someone-else");
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exit);
+        assertTrue("手工签核必须提示身份不绑定风险",
+                result.err.contains("未绑定服务端 pending 的 principal"));
+        assertTrue(result.err.contains("grant 会被拒绝"));
+        assertTrue("要给出安全替代路径", result.err.contains("--pending"));
+    }
+
+    @Test
     public void missingBindingArgumentsIsUsageError() {
-        Result result = run("approve", "--file", file().toString(), "--id", "approval-1");
+        Result result = run("approve", "--file", file().toString(), "--allow-manual", "--id", "approval-1");
 
         assertEquals(PwCli.EXIT_USAGE, result.exit);
         assertTrue(result.err.contains("--tool"));
@@ -93,8 +116,8 @@ public class ApproveCommandContractTest {
 
     @Test
     public void missingApprovalFileFailsClosed() {
-        Result result = run("approve", "--id", "approval-1", "--tool", "perform_action",
-                "--fingerprint", FINGERPRINT);
+        Result result = run("approve", "--allow-manual", "--id", "approval-1",
+                "--tool", "perform_action", "--fingerprint", FINGERPRINT);
 
         assertEquals("未配置审批文件时拒绝签核，不写到桥不读的地方",
                 PwCli.EXIT_INPUT, result.exit);
@@ -122,7 +145,7 @@ public class ApproveCommandContractTest {
         long expiresAt = System.currentTimeMillis() + 60_000L;
         store(file).putPending(new com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalPending(
                 "pending-1", "perform_action", FINGERPRINT, expiresAt,
-                "action=CLICK; target=role=button;name=Submit"));
+                "action=CLICK; target=role=button;name=Submit", "e2e-user"));
 
         Result result = run("approve", "--file", file.toString(), "--list");
 
@@ -131,14 +154,16 @@ public class ApproveCommandContractTest {
         assertTrue("参数摘要要展示出来", result.out.contains("action=CLICK"));
         assertTrue("要直接给出签核命令",
                 result.out.contains("pw approve --pending pending-1"));
+        assertTrue("要展示 pending 绑定的服务端 principal", result.out.contains("绑定主体：e2e-user"));
+        assertTrue("要提示签核人默认取绑定主体", result.out.contains("签核人默认取绑定主体"));
         assertTrue("列示不得消费 pending",
                 store(file).findPending("pending-1", System.currentTimeMillis()).isPresent());
     }
 
     @Test
     public void invalidFingerprintIsRejected() {
-        Result result = run("approve", "--file", file().toString(), "--id", "approval-1",
-                "--tool", "perform_action", "--fingerprint", "abc123");
+        Result result = run("approve", "--file", file().toString(), "--allow-manual",
+                "--id", "approval-1", "--tool", "perform_action", "--fingerprint", "abc123");
 
         assertEquals(PwCli.EXIT_USAGE, result.exit);
         assertTrue(result.err.contains("64 位十六进制"));
@@ -232,12 +257,13 @@ public class ApproveCommandContractTest {
         assertTrue(askPayload.path("approvalCli").asText().contains(approvalId));
         assertEquals("没有人类签核不得执行动作", 0, executions.get());
 
-        Result signed = run("approve", "--file", file.toString(), "--pending", approvalId,
-                "--signer", "alice");
+        assertEquals("pending 必须携带服务端 principal，CLI 才能按绑定身份签核", principal,
+                store(file).findPendingAnyState(approvalId).orElseThrow().principal());
+        Result signed = run("approve", "--file", file.toString(), "--pending", approvalId);
         assertEquals(signed.err, PwCli.EXIT_OK, signed.exit);
         assertTrue(signed.out.contains(fingerprint));
-        assertTrue("签核人要展示出来", signed.out.contains("alice"));
-        assertEquals("签核人必须落进 grant", "alice",
+        assertTrue("签核人要展示出来", signed.out.contains(principal));
+        assertEquals("未传 --signer 时签核人取 pending 绑定的 principal", principal,
                 store(file).find(approvalId, System.currentTimeMillis()).orElseThrow().signer());
 
         JsonNode approved = protocolCall("perform_action", action, approvalId,
@@ -250,7 +276,7 @@ public class ApproveCommandContractTest {
                 .filter(event -> event.decision() == GovernanceAction.ALLOW)
                 .findFirst().orElseThrow();
         assertEquals("审计要能回答“谁批的”，而不是只有一句 approved",
-                "alice", approvedEvent.metadata().get("approver"));
+                principal, approvedEvent.metadata().get("approver"));
 
         JsonNode replay = protocolCall("perform_action", action, approvalId,
                 browser, harness, session, principal);

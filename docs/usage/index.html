@@ -206,7 +206,7 @@ pw.cmd flow --text-file requirement.txt --module test-automation</code></pre>
       <tr><td><code>pw.cmd gen --text-file requirement.txt</code></td><td>生成 Feature / Glue / Steps 三个文件并做确定性校验，产物落 <code>tmp/pw-run/&lt;runId&gt;/gen</code>。</td></tr>
       <tr><td><code>pw.cmd run --module test-automation --tags @smoke</code></td><td>执行 Maven 用例；日志与 surefire 汇总落 run 目录，失败时回显日志末尾 30 行。</td></tr>
       <tr><td><code>pw.cmd check</code></td><td>本地门禁：<code>mvn verify</code> + 覆盖率汇总 + 文档死链，任一项失败退出 3。</td></tr>
-      <tr><td><code>pw.cmd audit</code></td><td>审计 JSONL 汇总；文件不可读退出 2，含畸形行退出 3。</td></tr>
+      <tr><td><code>pw.cmd audit</code></td><td>审计 JSONL 汇总；文件不可读退出 2，含畸形行或哈希链失败退出 3。</td></tr>
       <tr><td><code>pw.cmd flow ... --skip-run</code></td><td>只做生成（<code>run.json</code> 里记为 <code>skipped</code>，不伪装成通过）。</td></tr>
     </tbody>
   </table>
@@ -1534,7 +1534,7 @@ src/test/java/com/acme/tests/function/login/page/LoginPage.java     包 …login
   <table>
     <thead><tr><th style="width:34%">服务端配置</th><th style="width:18%">默认值</th><th>含义</th></tr></thead>
     <tbody>
-      <tr><td><code>-Dpw.mcp.governance.principal</code> / <code>PW_MCP_GOVERNANCE_PRINCIPAL</code></td><td><code>unknown</code></td><td>调用主体；高风险动作在 <code>unknown</code> 下直接拒绝。</td></tr>
+      <tr><td><code>-Dpw.mcp.governance.principal</code> / <code>PW_MCP_GOVERNANCE_PRINCIPAL</code></td><td>当前系统用户名</td><td>治理主体与签核身份；缺省依次取系统属性、环境变量、<code>user.name</code>，取不到才拒绝启动。grant 的签核人必须与此值一致。</td></tr>
       <tr><td><code>-Dpw.mcp.governance.browserWrite</code></td><td><code>ASK</code></td><td>浏览器写动作策略：<code>DENY</code> / <code>ASK</code> / <code>ALLOW</code>；仅 <code>ALLOW</code> 会跳过审批。</td></tr>
       <tr><td><code>-Dpw.mcp.governance.session</code></td><td>自动生成</td><td>会话 ID，用于预算与审计关联。</td></tr>
       <tr><td><code>-Dpw.mcp.governance.maxCalls</code></td><td><code>200</code></td><td>单会话工具调用次数上限。</td></tr>
@@ -1543,7 +1543,9 @@ src/test/java/com/acme/tests/function/login/page/LoginPage.java     包 …login
       <tr><td><code>-Dpw.mcp.governance.approvalTtlMillis</code></td><td><code>1800000</code></td><td><b>待签核窗口</b>（pending TTL）：审批人还有多久可以回来签核。签核之后授权能活多久由 <code>pw approve --ttl</code> 决定（默认 5 分钟），两者是解耦的两件事。</td></tr>
       <tr><td><code>-Dpw.mcp.governance.approvalFile</code> / <code>PW_MCP_GOVERNANCE_APPROVAL_FILE</code></td><td>(空)</td><td>跨进程审批文件。<code>browserWrite=ASK</code> 时<b>必填</b>，缺失即拒绝启动（不再退回进程内存储）。<code>DENY</code> / <code>ALLOW</code> 下允许配置但<b>不参与判定</b>（留档用），此时不需要签名密钥——「把写动作关掉」是合规评审最常要求的一步，不能因为留档文件存在就拒绝启动。</td></tr>
       <tr><td><code>-Dpw.mcp.governance.approvalSigningKey</code> / <code>..._FILE</code></td><td>(空)</td><td>grant 的 HMAC 签名密钥；直配密钥优先，其次密钥文件，最后回退 <code>~/.pw/approval.key</code>（<code>pw setup</code> 生成）。<b>只从服务端配置读取</b>，命令行无法传入；<code>toString()</code> 输出已掩码。</td></tr>
-      <tr><td><code>-Dpw.mcp.governance.auditFile</code></td><td>(空)</td><td>JSONL 审计文件路径；未配置时审计写 stderr。文件写满 10 MB 轮转，保留 5 代；每个事件写完即 <code>force</code>。</td></tr>
+      <tr><td><code>-Dpw.mcp.governance.auditFile</code></td><td>(空)</td><td>JSONL 审计文件路径；未配置时审计写 stderr。文件写满 10 MB 轮转，保留 5 代；每个事件写完即 <code>force</code>，并带 HMAC 链字段。</td></tr>
+      <tr><td><code>-Dpw.mcp.governance.auditChainKeyFile</code> / <code>PW_MCP_GOVERNANCE_AUDIT_CHAIN_KEY_FILE</code></td><td><code>~/.pw/audit.chain.key</code></td><td>审计链密钥；旧版本写在审计目录的密钥继续复用，新部署应指向只读/受控位置。能改审计文件但改不了密钥的人无法重算整条链。</td></tr>
+      <tr><td><code>-Dpw.mcp.governance.auditChainAnchorDir</code> / <code>PW_MCP_GOVERNANCE_AUDIT_CHAIN_ANCHOR_DIR</code></td><td><code>~/.pw/audit-chain-anchors</code></td><td>外部链锚点目录；每份审计文件按 ID 单独保存一个锚点，记录曾达到的最大 <code>seq</code> / <code>hash</code> / <code>keyId</code>，与审计追加在同一把锁内单调推进。生产应指向与审计目录隔离的受控/只读存储；若审计文件、密钥与锚点同时可写，仍可合谋回滚。</td></tr>
     </tbody>
   </table>
   <p>决策语义：<code>ALLOW</code> 才执行；<code>DENY</code> / <code>ASK</code> 都返回 <code>isError=false</code> 的结构化结果且不执行，由正文里的 <code>decision</code> 区分「被拒绝」与「待签核」。<code>ASK</code> 结果含 <code>approvalRequired=true</code>、<code>approvalId</code> 与 <code>expiresAtMillis</code>。批准必须由 IDE 安全确认或运维在桥外完成，不能由同一助手自行放行；随后用同一工具、同一业务参数重发，并在 JSON-RPC <code>params.approval.id</code> 带上审批 ID：</p>
@@ -1552,9 +1554,10 @@ src/test/java/com/acme/tests/function/login/page/LoginPage.java     包 …login
   "arguments":{"action":"CLICK","target":"role=button;name=Submit"},
   "approval":{"id":"e6a2..."}
 }}</code></pre>
-  <p><b>签核入口</b>：<code>pw approve --list</code> 同时列出待签核事项（工具名、短指纹、脱敏参数摘要与到期时刻）和未过期授权；<code>pw approve --pending &lt;id&gt; [--signer &lt;name&gt;]</code> 从 pending 读取工具名与指纹后签发一次性 grant。<code>--signer</code> 缺省取当前系统用户名并归一字符集，它<b>参与 HMAC</b>（签完再改名字直接验签失败），审批后放行的审计事件以 <code>approver</code> 记录签核人——能回答「谁批的」，而不只是「有个 grant」。pending 只描述待办、不可消费；同一工具 + 指纹重试只刷新同一条，换请求复用同一 ID 会被拒绝。</p>
+  <p><b>签核入口</b>：<code>pw approve --list</code> 同时列出待签核事项（工具名、短指纹、脱敏参数摘要、绑定的服务端 principal 与到期时刻）和未过期授权；<code>pw approve --pending &lt;id&gt; [--signer &lt;name&gt;]</code> 从 pending 读取工具名与指纹后签发一次性 grant。<code>--signer</code> 缺省取 pending 的 principal（手工签核才回退系统用户名）并归一字符集，它<b>参与 HMAC</b>（签完再改名字直接验签失败），桥侧还会拒绝签核人与配置 principal 不一致的 grant。显式 <code>--allow-manual</code> 会警告该 grant 可能不被桥接受；审批后放行的审计事件以 <code>approver</code> 记录签核人——能回答「谁批的」，而不只是「有个 grant」。pending 只描述待办、不可消费；同一工具 + 指纹重试只刷新同一条，换请求复用同一 ID 会被拒绝。</p>
   <p>审批授权按工具名与请求指纹绑定、一次性、短时有效；<code>params.approval</code> 属于传输层字段，不进入业务 <code>arguments</code>，也不参与请求指纹。<b>请求指纹按参数<b>原始字节</b>的 SHA-256 计算</b>——脱敏只用于审计与 pending 展示，不参与绑定：否则 URL 里只有 token 不同的两次请求会算出同一个指纹（一次批准覆盖任意 token），超长参数第 1001 字符之后的差异也会被截掉。审批文件读改写走「JVM 内按路径加锁 + 文件锁」双重串行，同一 JVM 多实例不会撞上 <code>OverlappingFileLockException</code>。审计记录 session、principal、工具、风险、决策、脱敏后的失败原因、请求/结果摘要与耗时，审批后放行额外带 <code>approver</code>；敏感键整值替换为 <code>&lt;redacted&gt;</code>。审批后放行的决策会带上<b>被消费的</b> <code>approvalId</code>，汇总据此区分「策略直接放行」与「审批后放行」，见 §15.13。</p>
-  <div class="note"><b>审计写失败不翻转调用结论</b>：动作可能已经发生，把「审计写不进去」变成 <code>-32603</code> 会让客户端误以为工具失败甚至重试一次副作用。工具调用路径上的审计失败只向 stderr 告警，原结果照常返回；轮转失败也继续写原文件。审计读取侧仍按「畸形行 → 退出码 3」处理，不会把读不出当成没有风险。</div>
+  <div class="note"><b>审计写失败按结论分流</b>：已放行调用一旦审计写失败即 fail-closed——不能出现「动作已发生却没有证据」，调用方必须收到不可采信的信号；<code>DENY</code> / <code>ASK</code> 等未执行决策没有副作用，审计失败只向 stderr 告警，原结果照常返回。轮转失败继续写原文件并告警。读取侧对畸形行与哈希链失败都返回退出码 3（报告仍生成、结论不可直接采信），不会把读不出当成没有风险。</div>
+  <div class="note"><b>外部锚点防整链回滚</b>：HMAC 链能发现改行、删行与重排，但发现不了「整条链被删回升级前的 legacy 状态」或「整个文件回滚到旧的有效链」。因此每次成功追加后会在审计目录外单调写入锚点；审计链允许领先锚点（写完审计、更新锚点前崩溃），但不允许短于锚点，也不允许在锚点对应序号上给出不同的 <code>hash</code> / <code>keyId</code>。锚点损坏、被换密钥重算或与审计链不一致都计入 <code>chainFailures</code> 并让退出码变成 3。<code>pw doctor</code> 的「审计链锚点」检查在锚点落入审计目录时给出 WARN。</div>
   <div class="note"><b>进度与取消</b>：在 <code>tools/call.params._meta.progressToken</code> 传入 token 即收到标准 <code>notifications/progress</code> 帧；<code>initialize</code> 同时声明 <code>logging</code> / <code>progress</code> 能力，<code>instructions</code> 中的工具清单由 <code>McpToolCatalog.tools()</code> 生成，与 <code>tools/list</code> 永远同源。调用在途时发送 <code>notifications/cancelled</code>（带被取消请求的 <code>requestId</code>）会关闭当前页会话而不置毒：下一次 <code>open_page</code> 重建页面，浏览器工具继续可用。<code>pw/inflight/reset</code> 仍是重量级逃生舱——它放弃 worker 并让浏览器工具在本进程余生不可用，只有标准取消无效时才用。</div>
   <div class="tip"><b>卡死的工具调用可复位，但复位后浏览器侧作废</b>：单次调用超过 deadline 后读循环立即返回「结果未知」的工具结果（见下条），但 Playwright 调用无法可靠中断，worker 可能一直占着执行位。此时发送 <code>{"jsonrpc":"2.0","id":N,"method":"pw/inflight/reset"}</code> 会放弃该 worker、换一个新的单线程执行器并清除在途标志；旧线程的迟到结果仍写审计（<code>lateCompletion=true</code>），但不再阻塞后续调用。<b>被放弃的 worker 仍可能握着同一个页面</b>，而新 worker 拿到的还是同一个适配器——两个线程同时驱动一个页面会让快照缓存与 <code>ref</code> 索引失效。因此复位后<b>浏览器类工具一律拒绝并提示重启服务</b>（文本类工具不受影响，仍可继续用）；复位次数也有上限（每进程 3 次），超限直接拒绝——每次复位都会遗弃一个仍握着浏览器会话的线程，反复复位等于一边泄漏会话一边让状态更乱。</div>
   <div class="note"><b>超时回 tool result，不是 JSON-RPC 错误</b>：超时不是协议错误——请求本身合法，只是执行没在 deadline 内回来。结果以 <code>isError=true</code> 的<b>工具结果</b>返回，<code>content</code> 与 <code>structuredContent</code> 里都带 <code>timedOut=true</code>、<code>resultUnknown=true</code>、<code>timeoutMillis</code> 与被调用的工具名。模型据此能区分「工具坏了」与「可能已经生效、结果未知」：后者必须先核对页面状态，<b>不能盲目重试</b>。回 <code>-32603</code> 的话模型只会看到一个没有细节的通用错误。</div>
@@ -1572,9 +1575,9 @@ src/test/java/com/acme/tests/function/login/page/LoginPage.java     包 …login
  "tools":[{"name":"page_status","frame":"main","frameUrl":"http://127.0.0.1:8080/",
            "description":"...","inputSchema":"{\"type\":\"object\"}",
            "pageReadOnlyHint":true,"trusted":false}]}</code></pre>
-  <p><code>supported=false</code> 表示浏览器/通道不具备 WebMCP（未开启 feature、非 Chromium 系等），<code>reason</code> 给出原因；这与「支持但页面没有注册工具」（<code>supported=true</code>、<code>count=0</code>）是<b>两种不同状态</b>，不会被压成同一个空列表。条数上限 50、工具名上限 64 字符：超出条数或名称超长的工具<b>不展示</b>并置 <code>truncated=true</code>（名称是调用身份，绝不截断成「列得出、调不到」的假名字）；frame 引用上限 64 字符、<code>frameUrl</code> 200 字符；描述 240 字符、<code>inputSchema</code> 4096 字符、调用结果 20000 字符的截断由 <code>inputSchemaTruncated</code> / <code>resultTruncated</code> 显式标记。</p>
+  <p><code>supported=false</code> 表示浏览器/通道不具备 WebMCP（未开启 feature、非 Chromium 系等），<code>reason</code> 给出原因；这与「支持但页面没有注册工具」（<code>supported=true</code>、<code>count=0</code>）是<b>两种不同状态</b>，不会被压成同一个空列表。条数上限 50、工具名上限 64 字符：超出条数或名称超长的工具<b>不展示</b>并置 <code>truncated=true</code>（名称是调用身份，绝不截断成「列得出、调不到」的假名字）；frame 引用上限 64 字符、<code>frameUrl</code> 展示上限 200 字符（尾部以省略号标记截断）；治理身份另行取<b>未截断 URL 的 SHA-256 摘要</b>，因此展示值相同、尾部不同的两个 URL 不会被当成同一个实现。描述 240 字符、<code>inputSchema</code> 4096 字符、调用结果 20000 字符的截断由 <code>inputSchemaTruncated</code> / <code>resultTruncated</code> 显式标记。</p>
   <p>调用门禁（全部 fail-closed）：未列举过 → 拒绝并提示先 <code>list_webmcp_tools</code>；<code>frame + 名称</code> 不在最近一次列举结果中 → 拒绝且不触达浏览器；同名工具分布在多个 frame 且未点名 <code>frame</code> → 返回 <code>ambiguous=true</code> 与候选 <code>frames</code>，<b>既不猜、也不降级到主 frame</b>；<code>inputJson</code> 不是 JSON 对象 → 参数错误 <code>-32602</code>；换页 / <code>close_page</code> 后名单清空，必须重新列举。列举与调用都带固定超时（5s / 30s），不允许「无超时」。</p>
-  <p><b>注销与 frame 身份变化</b>：名单只是列举那一刻的快照，页面可以在两次调用之间注销工具或重建 frame。因此每次调用前都会重新列举一次，目标必须仍注册在<b>同一个 frame</b>、且该 frame 的 URL 未变；否则把这一条从名单中驱逐并返回「请重新列举」，<b>不靠匹配 Playwright 的错误文案</b>去猜「是不是注销了」。若宿主通道不支持在非主 frame 调用，返回结构化失败，不会改从主 frame「碰运气」执行。</p>
+  <p><b>注销与 frame 身份变化</b>：名单只是列举那一刻的快照，页面可以在两次调用之间注销工具或重建 frame。因此每次调用前都会重新列举一次，目标必须仍注册在<b>同一个 frame</b>、且该 frame 的未截断 URL 摘要未变；否则把这一条从名单中驱逐并返回「请重新列举」，<b>不靠匹配 Playwright 的错误文案</b>去猜「是不是注销了」。审批指纹同样绑定该实现身份，旧授权在 frame 或 URL 变化后不可复用。若宿主通道不支持在非主 frame 调用，返回结构化失败，不会改从主 frame「碰运气」执行。</p>
   <div class="warn"><b>风险与审批</b>：<code>list_webmcp_tools</code> 为 MEDIUM（只读，但会把页面自述内容带进模型上下文）；<code>call_webmcp_tool</code> 为 <b>HIGH</b>，与 <code>perform_action</code> / <code>run_plan</code> 同等对待——在默认 <code>ASK</code> 策略下必须带一次性审批 ID 才能执行，<code>DENY</code> 策略下直接拒绝。审计事件记录 <code>source=page</code> 与真实风险等级（frame 归属体现在调用参数里），页面声明的 <code>readOnly</code> / <code>consequential</code> 只作为 <code>page*Hint</code> 展示，<b>不参与任何放行决策</b>。若页面工具返回 <code>{isError:true}</code>，工具结果同样标记 <code>isError=true</code>，不会伪装成功。</div>
   <div class="tip"><b>已知边界</b>：WebMCP 是实验特性，各浏览器版本 API 有漂移（Chrome 150 起推荐 <code>document.modelContext</code>，<code>unregisterTool</code> 已移除）。子 frame 是否透出 <code>document.modelContext</code> 取决于浏览器实现：读不到的子 frame 只计入 <code>framesFailed</code>，不会被当成「该 frame 没有工具」。真实浏览器 E2E 在浏览器不支持时显式 skip 并输出原因，不会静默通过；页面自述的 <code>annotations</code> 是否透出同样取决于浏览器实现。</div>
 
@@ -1595,14 +1598,14 @@ pw.cmd audit --run-dir tmp\pw-run\&lt;runId&gt;   # 另存 &lt;runId&gt;/audit/s
   <table>
     <thead><tr><th style="width:14%">退出码</th><th>含义</th></tr></thead>
     <tbody>
-      <tr><td><code>0</code></td><td>报告已生成，且文件中没有畸形行。</td></tr>
+      <tr><td><code>0</code></td><td>报告已生成，且文件中没有畸形行、哈希链失败或外部锚点不一致。</td></tr>
       <tr><td><code>1</code></td><td>用法错误：未知参数、缺少 <code>--file</code>、<code>--top</code> 超出范围。</td></tr>
       <tr><td><code>2</code></td><td>输入不可读：文件不存在 / 无权限 / 不是文件。<b>不会</b>降级成「0 事件」的假报告。</td></tr>
-      <tr><td><code>3</code></td><td>报告已生成，但存在畸形行（数据面破损）。报告仍可读，结论不可直接采信，须人工核查。</td></tr>
+      <tr><td><code>3</code></td><td>报告已生成，但存在畸形行、哈希链失败（篡改 / 删行 / 缺密钥）或外部锚点不一致（整链回滚 / 换密钥重算）。报告仍可读，结论不可直接采信，须人工核查。</td></tr>
     </tbody>
   </table>
-  <p><b>口径（读侧唯一解释）</b>：只有 <code>decision=ALLOW</code> 才算「执行」，<code>ASK</code> / <code>DENY</code> 从未进入工具执行，它们的 <code>succeeded=false</code> <b>不是</b>执行失败；因此 <code>succeeded + failed = executed</code>，而 <code>notExecuted</code> 单独统计。审批看两个数：<code>approvalRequested</code>（签发的审批数）与 <code>approvalUsed</code>（放行事件里带 <code>approvalId</code> 的条数，即真正被消费的审批）；两者之差就是「签了没用」。失败/拒绝原因<b>不含</b> <code>ASK</code> 的固定提示语——待审批不是失败，混进来会把真正的失败挤出 TOP N。畸形行不猜归类（未知 <code>decision</code> 取值既不算 ALLOW 也不算 DENY），只计数。</p>
-  <div class="warn"><b>读不出 ≠ 没有风险</b>：审计文件为空、被截断、被拼接都会让计数偏低。CLI 对「空文件」在 stderr 明确提示，对「畸形行」以退出码 3 让 CI 停下来；<b>不要</b>把退出码 0 之外的结果当成「没有问题」。</div>
+  <p><b>口径（读侧唯一解释）</b>：只有 <code>decision=ALLOW</code> 才算「执行」，<code>ASK</code> / <code>DENY</code> 从未进入工具执行，它们的 <code>succeeded=false</code> <b>不是</b>执行失败；因此 <code>succeeded + failed = executed</code>，而 <code>notExecuted</code> 单独统计。审批看两个数：<code>approvalRequested</code>（签发的审批数）与 <code>approvalUsed</code>（放行事件里带 <code>approvalId</code> 的条数，即真正被消费的审批）；两者之差就是「签了没用」。失败/拒绝原因<b>不含</b> <code>ASK</code> 的固定提示语——待审批不是失败，混进来会把真正的失败挤出 TOP N。畸形行不猜归类（未知 <code>decision</code> 取值既不算 ALLOW 也不算 DENY），只计数；<code>chainFailures</code> 记录 HMAC 链损坏与外部锚点不一致的计数，<code>controlEvents</code> 单列 <code>RESET</code> / <code>CANCELLED</code> / <code>POLICY_CHANGE</code>——它们改变桥能力或治理状态，不属于工具调用，也不进入 <code>notExecuted</code>。</p>
+  <div class="warn"><b>读不出 ≠ 没有风险</b>：审计文件为空、被截断、被拼接都会让计数偏低。CLI 对「空文件」在 stderr 明确提示，对「畸形行 / 哈希链失败」以退出码 3 让 CI 停下来；<b>不要</b>把退出码 0 之外的结果当成「没有问题」。</div>
   <div class="note"><b>与 §15.11 的对应</b>：审计只在 <code>tools/call</code> 经过治理后写入，一次调用一条事件；<code>ASK</code> 与随后带审批 ID 的重发是两条独立事件（前者签发、后者消费），这正是 <code>approvalRequested</code> 与 <code>approvalUsed</code> 能分别统计的原因。</div>
 </section>
 
@@ -1623,10 +1626,10 @@ pw.cmd version       # 版本（来自 pom，构建期过滤进 pw-cli.propertie
   <table>
     <thead><tr><th style="width:12%">码</th><th style="width:34%">含义</th><th>典型来源</th></tr></thead>
     <tbody>
-      <tr><td><code>0</code></td><td>通过</td><td>预检无阻塞项；脚本生成且校验通过；用例全绿；审计无畸形行</td></tr>
+      <tr><td><code>0</code></td><td>通过</td><td>预检无阻塞项；脚本生成且校验通过；用例全绿；审计无畸形行且哈希链完整</td></tr>
       <tr><td><code>1</code></td><td>用法错误</td><td>未知命令 / 未知选项 / 必填取值缺失 / 参数形态非法（如 <code>--origin "a&amp;b"</code>）</td></tr>
       <tr><td><code>2</code></td><td>输入不可读或目标冲突</td><td>需求文件读不到；产物目录建不了；<code>mcp-server.cmd</code> 已存在且内容不同（需 <code>--force</code>）</td></tr>
-      <tr><td><code>3</code></td><td>校验或执行失败</td><td>生成脚本校验失败；<code>mvn test</code> 非 0；审计含畸形行；审计目录不可写</td></tr>
+      <tr><td><code>3</code></td><td>校验或执行失败</td><td>生成脚本校验失败；<code>mvn test</code> 非 0；审计含畸形行或哈希链失败；审计目录不可写</td></tr>
       <tr><td><code>4</code></td><td>环境不就绪</td><td><code>doctor</code> 有阻塞项；找不到 <code>mvn</code>（可用 <code>--mvn</code> 指定）</td></tr>
     </tbody>
   </table>

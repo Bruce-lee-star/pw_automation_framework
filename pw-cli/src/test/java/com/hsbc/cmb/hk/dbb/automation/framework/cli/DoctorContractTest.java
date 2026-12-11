@@ -47,12 +47,22 @@ public class DoctorContractTest {
         assertTrue(json.get("ready").asBoolean());
         assertEquals(0, json.get("blockers").asInt());
         assertEquals(0, json.get("warnings").asInt());
-        assertEquals(10, json.get("checks").size());
+        assertEquals(12, json.get("checks").size());
+        boolean chainKeyChecked = false;
+        boolean chainAnchorChecked = false;
         for (JsonNode check : json.get("checks")) {
             assertTrue("每项检查都必须带 name", check.hasNonNull("name"));
             assertTrue("每项检查都必须带 detail", check.hasNonNull("detail"));
             assertEquals("OK", check.get("level").asText());
+            if ("审计链密钥".equals(check.get("name").asText())) {
+                chainKeyChecked = true;
+            }
+            if ("审计链锚点".equals(check.get("name").asText())) {
+                chainAnchorChecked = true;
+            }
         }
+        assertTrue("doctor 必须检查链密钥位置与权限", chainKeyChecked);
+        assertTrue("doctor 必须检查链锚点位置", chainAnchorChecked);
     }
 
     @Test
@@ -189,7 +199,7 @@ public class DoctorContractTest {
     @Test
     public void pageNlsReportsLanguageFilesAndKeyCount() {
         DoctorFacts facts = readyFacts().pageNls(new DoctorFacts.PageNlsFacts("mcp-server.cmd",
-                List.of(Path.of("D:/biz/requirements/nls")), "zh-HK",
+                List.of(Path.of("requirements").resolve("nls")), "zh-HK",
                 List.of("en-US", "zh-CN", "zh-HK"),
                 List.of("NLS_footer.json", "NLS_idv_logon.json", "reset.json"),
                 355, 0, null, null)).build();
@@ -205,7 +215,7 @@ public class DoctorContractTest {
     @Test
     public void pageNlsWithMissingDirectoryIsWarningNotBlocker() {
         DoctorFacts facts = readyFacts().pageNls(new DoctorFacts.PageNlsFacts("mcp-server.cmd",
-                List.of(Path.of("D:/biz/requirements/nls")), "", List.of(), List.of(), 0, 0,
+                List.of(Path.of("requirements").resolve("nls")), "", List.of(), List.of(), 0, 0,
                 "directory not found: D:\\biz\\requirements\\nls", null)).build();
 
         Result result = report(facts, false);
@@ -217,7 +227,7 @@ public class DoctorContractTest {
     @Test
     public void pageNlsProblemPreservesAvailableCountsAndFilter() {
         DoctorFacts facts = readyFacts().pageNls(new DoctorFacts.PageNlsFacts("mcp-server.cmd",
-                List.of(Path.of("D:/biz/requirements/nls"), Path.of("D:/biz/src/test/resources/nls")),
+                List.of(Path.of("requirements").resolve("nls"), Path.of("src/test/resources/nls")),
                 "zh-HK", List.of("en-US", "zh-HK"),
                 List.of("NLS_footer.json", "NLS_reset.json"), 355, 0,
                 "directory not found: D:\\biz\\requirements\\nls", "reset")).build();
@@ -266,7 +276,7 @@ public class DoctorContractTest {
     @Test
     public void pageNlsConflictsAreSurfacedAsWarnings() {
         DoctorFacts facts = readyFacts().pageNls(new DoctorFacts.PageNlsFacts("mcp-server.cmd",
-                List.of(Path.of("D:/biz/requirements/nls")), "zh-CN",
+                List.of(Path.of("requirements").resolve("nls")), "zh-CN",
                 List.of("zh-CN"), List.of("a.json", "b.json"), 12, 2, null, null)).build();
 
         assertEquals(DoctorCommand.Level.WARN, levelOf(facts, "页面文案"));

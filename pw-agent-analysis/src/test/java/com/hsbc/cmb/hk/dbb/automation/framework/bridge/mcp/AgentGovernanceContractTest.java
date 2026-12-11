@@ -16,15 +16,21 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSink;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSummary;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultAgentGovernanceHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultGovernancePolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceContext;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.InMemoryApprovalStore;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.JsonlAuditSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
@@ -40,6 +46,44 @@ import static org.junit.Assert.fail;
 public class AgentGovernanceContractTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private String previousChainKey;
+    private String previousAnchorDir;
+    private Path chainKeyDir;
+
+    @Before
+    public void isolateChainKey() throws IOException {
+        chainKeyDir = Files.createTempDirectory("pw-chain-key-");
+        previousChainKey = System.getProperty(McpGovernanceConfig.AUDIT_CHAIN_KEY_FILE_PROPERTY);
+        System.setProperty(McpGovernanceConfig.AUDIT_CHAIN_KEY_FILE_PROPERTY,
+                chainKeyDir.resolve("audit.chain.key").toString());
+        previousAnchorDir = System.getProperty(McpGovernanceConfig.AUDIT_CHAIN_ANCHOR_DIR_PROPERTY);
+        System.setProperty(McpGovernanceConfig.AUDIT_CHAIN_ANCHOR_DIR_PROPERTY,
+                chainKeyDir.resolve("anchors").toString());
+    }
+
+    @After
+    public void restoreChainKey() throws IOException {
+        if (previousChainKey == null) {
+            System.clearProperty(McpGovernanceConfig.AUDIT_CHAIN_KEY_FILE_PROPERTY);
+        } else {
+            System.setProperty(McpGovernanceConfig.AUDIT_CHAIN_KEY_FILE_PROPERTY, previousChainKey);
+        }
+        if (previousAnchorDir == null) {
+            System.clearProperty(McpGovernanceConfig.AUDIT_CHAIN_ANCHOR_DIR_PROPERTY);
+        } else {
+            System.setProperty(McpGovernanceConfig.AUDIT_CHAIN_ANCHOR_DIR_PROPERTY, previousAnchorDir);
+        }
+        try (var paths = Files.walk(chainKeyDir)) {
+            paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                    // 临时目录清理失败不应掩盖测试结论。
+                }
+            });
+        }
+    }
 
     @Test
     public void unconfiguredGovernanceDeniesToolCall() throws Exception {
@@ -237,7 +281,7 @@ public class AgentGovernanceContractTest {
 
     @Test
     public void approvedRetryCarriesConsumedApprovalIdOnDecision() {
-        McpGovernanceConfig config = config(McpGovernanceConfig.BrowserWritePolicy.ASK);
+        McpGovernanceConfig config = config(McpGovernanceConfig.BrowserWritePolicy.ASK, "alice");
         InMemoryApprovalStore store = new InMemoryApprovalStore();
         AgentGovernanceHarness harness = new DefaultAgentGovernanceHarness(
                 config, new DefaultGovernancePolicy(config, store), store,
@@ -263,6 +307,30 @@ public class AgentGovernanceContractTest {
         assertEquals("签核人要随放行决策带出，审计才能记录谁批的",
                 "alice", approved.approver());
         assertTrue(approved.reason().contains("signer=alice"));
+    }
+
+    @Test
+    public void grantSignerMustMatchTheConfiguredPrincipal() {
+        McpGovernanceConfig config = config(McpGovernanceConfig.BrowserWritePolicy.ASK, "alice");
+        InMemoryApprovalStore store = new InMemoryApprovalStore();
+        AgentGovernanceHarness harness = new DefaultAgentGovernanceHarness(
+                config, new DefaultGovernancePolicy(config, store), store,
+                GovernanceTestSupport.auditSink());
+        ToolCallRequest first = writeRequest("wrong-signer");
+        GovernanceDecision asked = harness.decide(first);
+        store.grant(new ApprovalGrant(asked.approvalId(), first.tool(), first.fingerprint(),
+                asked.expiresAtMillis(), 1, "mallory"));
+        Map<String, String> retryAttributes = new java.util.LinkedHashMap<>(first.attributes());
+        retryAttributes.put("_approvalId", asked.approvalId());
+        ToolCallRequest retry = new ToolCallRequest(first.tool(), first.source(), first.risk(),
+                first.sessionId(), first.principal(), retryAttributes, first.argumentDigests());
+
+        GovernanceDecision decision = harness.decide(retry);
+
+        assertFalse("签名有效但签核人不是服务端 principal，不得放行", decision.permitsExecution());
+        assertTrue(decision.reason().contains("configured principal"));
+        assertTrue("签核人错误不能消费掉授权",
+                store.find(asked.approvalId(), System.currentTimeMillis()).isPresent());
     }
 
     @Test
@@ -292,6 +360,122 @@ public class AgentGovernanceContractTest {
 
         assertTrue(harness.decide(request).permitsExecution());
         assertFalse(harness.decide(request).permitsExecution());
+    }
+
+    @Test
+    public void allowPolicyChangeIsAuditedOnceAtBootstrap() throws Exception {
+        Path audit = Files.createTempFile("pw-policy-audit-", ".jsonl");
+        try {
+            McpGovernanceConfig config = new McpGovernanceConfig("s1", "alice",
+                    GovernanceBudget.unlimited(), McpGovernanceConfig.BrowserWritePolicy.ALLOW,
+                    120_000, audit);
+            ByteArrayOutputStream err = new ByteArrayOutputStream();
+            try (PrintStream errStream = new PrintStream(err, true, StandardCharsets.UTF_8)) {
+                McpServerRuntime runtime = McpServerRuntime.bootstrap(config,
+                        ApiToolAdapter.unavailable(), BrowserToolAdapter.unavailable(), errStream);
+                runtime.close();
+            }
+
+            String content = Files.readString(audit, StandardCharsets.UTF_8);
+            assertTrue("ALLOW 把审批关掉了，必须留下可复核的策略变更",
+                    content.contains("browserWrite policy changed from <unset> to ALLOW"));
+            assertTrue(err.toString(StandardCharsets.UTF_8).contains("policy audit recorded"));
+
+            AuditSummary summary = AuditSummary.read(audit);
+            assertEquals(1L, summary.controlEvents());
+            assertEquals(Long.valueOf(1L), summary.decisions().get("POLICY_CHANGE"));
+            assertEquals("控制面事件不能伪装成工具执行", 0L, summary.executed());
+            assertEquals(Long.valueOf(1L), summary.sources().get("server-config"));
+
+            try (PrintStream errStream = new PrintStream(new ByteArrayOutputStream(), true,
+                    StandardCharsets.UTF_8)) {
+                McpServerRuntime again = McpServerRuntime.bootstrap(config,
+                        ApiToolAdapter.unavailable(), BrowserToolAdapter.unavailable(), errStream);
+                again.close();
+            }
+            assertEquals("策略没变不得每次启动都记一条", 1L,
+                    AuditSummary.read(audit).controlEvents());
+        } finally {
+            Files.deleteIfExists(audit);
+            Files.deleteIfExists(audit.resolveSibling("audit.chain.key"));
+        }
+    }
+
+    @Test
+    public void nonBrowserWriteGovernanceConfigChangesAreAuditedOnce() throws Exception {
+        Path audit = Files.createTempFile("pw-config-audit-", ".jsonl");
+        try {
+            McpGovernanceConfig first = new McpGovernanceConfig("s3", "alice",
+                    new GovernanceBudget(10, 1_000, 1_000),
+                    McpGovernanceConfig.BrowserWritePolicy.ALLOW, 120_000, audit);
+            try (PrintStream errStream = new PrintStream(new ByteArrayOutputStream(), true,
+                    StandardCharsets.UTF_8)) {
+                McpServerRuntime runtime = McpServerRuntime.bootstrap(first,
+                        ApiToolAdapter.unavailable(), BrowserToolAdapter.unavailable(), errStream);
+                runtime.close();
+            }
+
+            McpGovernanceConfig changed = new McpGovernanceConfig("s3", "bob",
+                    new GovernanceBudget(20, 1_000, 1_000),
+                    McpGovernanceConfig.BrowserWritePolicy.ALLOW, 120_000, audit);
+            try (PrintStream errStream = new PrintStream(new ByteArrayOutputStream(), true,
+                    StandardCharsets.UTF_8)) {
+                McpServerRuntime runtime = McpServerRuntime.bootstrap(changed,
+                        ApiToolAdapter.unavailable(), BrowserToolAdapter.unavailable(), errStream);
+                runtime.close();
+            }
+
+            String content = Files.readString(audit, StandardCharsets.UTF_8);
+            assertTrue("principal 变化必须留痕: " + content, content.contains("principal: alice -> bob"));
+            assertTrue("预算变化必须留痕: " + content, content.contains("maxCallsPerSession: 10 -> 20"));
+            assertTrue("WebMCP 工具面要进入快照: " + content, content.contains("webMcp="));
+            assertEquals(2L, AuditSummary.read(audit).controlEvents());
+
+            try (PrintStream errStream = new PrintStream(new ByteArrayOutputStream(), true,
+                    StandardCharsets.UTF_8)) {
+                McpServerRuntime again = McpServerRuntime.bootstrap(changed,
+                        ApiToolAdapter.unavailable(), BrowserToolAdapter.unavailable(), errStream);
+                again.close();
+            }
+            assertEquals("配置未变不得重复记审计", 2L, AuditSummary.read(audit).controlEvents());
+        } finally {
+            Files.deleteIfExists(audit);
+        }
+    }
+
+    @Test
+    public void forgedLegacyPolicyChangeCannotSuppressBootstrapAudit() throws Exception {
+        Path audit = Files.createTempFile("pw-forged-policy-audit-", ".jsonl");
+        try {
+            Files.writeString(audit, "{\"eventId\":\"forged\",\"tool\":\"governance_policy_change\","
+                    + "\"decision\":\"POLICY_CHANGE\",\"risk\":\"MEDIUM\",\"succeeded\":true,"
+                    + "\"metadata\":{\"browserwritepolicy\":\"ALLOW\"}}\n", StandardCharsets.UTF_8);
+            McpGovernanceConfig config = new McpGovernanceConfig("s2", "alice",
+                    GovernanceBudget.unlimited(), McpGovernanceConfig.BrowserWritePolicy.ALLOW,
+                    120_000, audit);
+
+            try (PrintStream errStream = new PrintStream(new ByteArrayOutputStream(), true,
+                    StandardCharsets.UTF_8)) {
+                McpServerRuntime runtime = McpServerRuntime.bootstrap(config,
+                        ApiToolAdapter.unavailable(), BrowserToolAdapter.unavailable(), errStream);
+                runtime.close();
+            }
+
+            String content = Files.readString(audit, StandardCharsets.UTF_8);
+            assertTrue("无链伪造行不能冒充既有策略状态",
+                    content.contains("browserWrite policy changed from <unset> to ALLOW"));
+
+            try (PrintStream errStream = new PrintStream(new ByteArrayOutputStream(), true,
+                    StandardCharsets.UTF_8)) {
+                McpServerRuntime again = McpServerRuntime.bootstrap(config,
+                        ApiToolAdapter.unavailable(), BrowserToolAdapter.unavailable(), errStream);
+                again.close();
+            }
+            assertEquals("真正的链记录仍应作为下一次启动的去重依据", 2L,
+                    AuditSummary.read(audit).controlEvents());
+        } finally {
+            Files.deleteIfExists(audit);
+        }
     }
 
     @Test
@@ -371,7 +555,12 @@ public class AgentGovernanceContractTest {
     }
 
     private static McpGovernanceConfig config(McpGovernanceConfig.BrowserWritePolicy policy) {
-        return new McpGovernanceConfig("test-session", "test-user",
+        return config(policy, "test-user");
+    }
+
+    private static McpGovernanceConfig config(McpGovernanceConfig.BrowserWritePolicy policy,
+                                              String principal) {
+        return new McpGovernanceConfig("test-session", principal,
                 GovernanceBudget.unlimited(), policy, 120_000, null);
     }
 

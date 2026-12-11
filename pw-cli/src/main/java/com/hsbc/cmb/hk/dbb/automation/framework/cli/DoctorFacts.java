@@ -208,7 +208,8 @@ record DoctorFacts(
             PageNls.Bundle bundle = PageNls.inspect(root, dirs, files, filter, locale);
             List<String> names = new ArrayList<>();
             for (Path file : bundle.files()) {
-                names.add(file.getFileName().toString());
+                Path name = file.getFileName();
+                names.add(name == null ? file.toString() : name.toString());
             }
             return new PageNlsFacts(source, dirsForReport, bundle.language(),
                     bundle.languages(), List.copyOf(names), bundle.entries().size(),

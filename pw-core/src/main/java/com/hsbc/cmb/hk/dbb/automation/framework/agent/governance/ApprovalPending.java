@@ -13,14 +13,21 @@ public record ApprovalPending(
         String tool,
         String requestFingerprint,
         long expiresAtMillis,
-        String summary) {
+        String summary,
+        String principal) {
 
     /** 参数摘要上限：人要在终端一眼看完，长参数只保留开头。 */
     public static final int MAX_SUMMARY_CHARS = 200;
 
     /** 兼容旧调用：没有参数摘要时留空（人只能看到工具名 + 指纹）。 */
     public ApprovalPending(String approvalId, String tool, String requestFingerprint, long expiresAtMillis) {
-        this(approvalId, tool, requestFingerprint, expiresAtMillis, "");
+        this(approvalId, tool, requestFingerprint, expiresAtMillis, "", "");
+    }
+
+    /** 兼容旧调用：pending 尚未携带 principal（旧审批文件按无绑定处理）。 */
+    public ApprovalPending(String approvalId, String tool, String requestFingerprint, long expiresAtMillis,
+                           String summary) {
+        this(approvalId, tool, requestFingerprint, expiresAtMillis, summary, "");
     }
 
     public ApprovalPending {
@@ -42,6 +49,10 @@ public record ApprovalPending(
         summary = summary == null ? "" : summary.trim();
         if (summary.length() > MAX_SUMMARY_CHARS) {
             summary = summary.substring(0, MAX_SUMMARY_CHARS);
+        }
+        principal = principal == null ? "" : principal.trim();
+        if (principal.length() > ApprovalGrant.MAX_SIGNER_CHARS) {
+            principal = principal.substring(0, ApprovalGrant.MAX_SIGNER_CHARS);
         }
     }
 

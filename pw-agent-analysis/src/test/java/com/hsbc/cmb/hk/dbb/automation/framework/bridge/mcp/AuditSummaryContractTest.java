@@ -2,13 +2,17 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditReportCli;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSummary;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.JsonlAuditSink;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
 
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -19,6 +23,7 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -39,6 +44,33 @@ public class AuditSummaryContractTest {
 
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
+
+    private String previousChainKey;
+    private String previousAnchorDir;
+
+    @Before
+    public void isolateChainKey() {
+        previousChainKey = System.getProperty(McpGovernanceConfig.AUDIT_CHAIN_KEY_FILE_PROPERTY);
+        System.setProperty(McpGovernanceConfig.AUDIT_CHAIN_KEY_FILE_PROPERTY,
+                folder.getRoot().toPath().resolve("audit.chain.key").toString());
+        previousAnchorDir = System.getProperty(McpGovernanceConfig.AUDIT_CHAIN_ANCHOR_DIR_PROPERTY);
+        System.setProperty(McpGovernanceConfig.AUDIT_CHAIN_ANCHOR_DIR_PROPERTY,
+                folder.getRoot().toPath().resolve("anchors").toString());
+    }
+
+    @After
+    public void restoreChainKey() {
+        if (previousChainKey == null) {
+            System.clearProperty(McpGovernanceConfig.AUDIT_CHAIN_KEY_FILE_PROPERTY);
+        } else {
+            System.setProperty(McpGovernanceConfig.AUDIT_CHAIN_KEY_FILE_PROPERTY, previousChainKey);
+        }
+        if (previousAnchorDir == null) {
+            System.clearProperty(McpGovernanceConfig.AUDIT_CHAIN_ANCHOR_DIR_PROPERTY);
+        } else {
+            System.setProperty(McpGovernanceConfig.AUDIT_CHAIN_ANCHOR_DIR_PROPERTY, previousAnchorDir);
+        }
+    }
 
     @Test
     public void summarizesDecisionsOutcomesAndApprovals() throws Exception {
@@ -116,6 +148,159 @@ public class AuditSummaryContractTest {
         assertFalse(summary.clean());
         assertEquals(1L, summary.decisions().get("ALLOW").longValue());
         assertEquals(0L, summary.decisions().get("DENY").longValue());
+    }
+
+    @Test
+    public void legacyPrefixBeforeFirstChainedRecordIsNotChainFailure() throws Exception {
+        Path file = folder.newFile("migrated.jsonl").toPath();
+        Files.writeString(file, String.join("\n",
+                "{\"tool\":\"check\",\"decision\":\"ALLOW\",\"risk\":\"LOW\",\"succeeded\":true}",
+                "{\"tool\":\"check\",\"decision\":\"DENY\",\"risk\":\"LOW\",\"succeeded\":false}")
+                + "\n", StandardCharsets.UTF_8);
+        // 共享信任锚已存在：不能因为别的审计文件创建过密钥就把这里的历史行全判脏。
+        Files.writeString(McpGovernanceConfig.auditChainKeyFile(file), "ab".repeat(32),
+                StandardCharsets.UTF_8);
+
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        sink.write(event("snapshot", "browser-host", ToolRisk.MEDIUM, GovernanceAction.ALLOW,
+                null, true, "", 1_000L, "allowed"));
+        sink.close();
+
+        AuditSummary summary = AuditSummary.read(file);
+        assertEquals(3L, summary.totalEvents());
+        assertEquals(0L, summary.chainFailures());
+        assertTrue(summary.clean());
+
+        List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+        JsonNode firstChained = MAPPER.readTree(lines.get(2));
+        assertEquals("迁移后的第一条链记录必须以 seq=1 建立基线", 1L,
+                firstChained.path("seq").asLong());
+        assertEquals("0".repeat(64), firstChained.path("prevHash").asText());
+    }
+
+    @Test
+    public void unchainedLineAfterChainStartIsChainFailure() throws Exception {
+        Path file = folder.newFile("mixed.jsonl").toPath();
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        sink.write(event("snapshot", "browser-host", ToolRisk.MEDIUM, GovernanceAction.ALLOW,
+                null, true, "", 1_000L, "allowed"));
+        sink.close();
+
+        String chained = Files.readString(file, StandardCharsets.UTF_8).trim();
+        Files.writeString(file, chained + "\n"
+                + "{\"tool\":\"check\",\"decision\":\"ALLOW\",\"risk\":\"LOW\",\"succeeded\":true}\n",
+                StandardCharsets.UTF_8);
+
+        AuditSummary summary = AuditSummary.read(file);
+        assertEquals("链开始后混入无链行必须报脏", 1L, summary.chainFailures());
+        assertEquals("链损坏行不计入合法事件", 1L, summary.totalEvents());
+        assertFalse(summary.clean());
+    }
+
+    @Test
+    public void tamperedLineFailsChainVerificationAndIsNotCounted() throws Exception {
+        Path file = folder.newFile("tampered.jsonl").toPath();
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        sink.write(event("check", "local-cli", ToolRisk.MEDIUM, GovernanceAction.ALLOW,
+                null, true, "", 1_000L, "allowed"));
+        sink.write(event("check", "local-cli", ToolRisk.MEDIUM, GovernanceAction.DENY,
+                null, false, "denied", 2_000L, "denied"));
+        sink.close();
+
+        String[] lines = Files.readString(file, StandardCharsets.UTF_8).split("\n");
+        ObjectNode first = (ObjectNode) MAPPER.readTree(lines[0]);
+        first.put("decision", "DENY");
+        Files.writeString(file, first + "\n" + lines[1] + "\n", StandardCharsets.UTF_8);
+
+        AuditSummary summary = AuditSummary.read(file);
+
+        assertEquals("改过的行不能算作合法 DENY", 1L, summary.chainFailures());
+        assertFalse(summary.clean());
+        assertEquals("链在损坏行之后重同步，未篡改的那条仍可读", 1L, summary.totalEvents());
+        assertEquals(Long.valueOf(1L), summary.decisions().get("DENY"));
+        assertEquals(Long.valueOf(0L), summary.decisions().get("ALLOW"));
+    }
+
+    @Test
+    public void deletedMiddleLineBreaksTheChain() throws Exception {
+        Path file = folder.newFile("deleted.jsonl").toPath();
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        for (int i = 0; i < 3; i++) {
+            sink.write(event("check", "local-cli", ToolRisk.MEDIUM, GovernanceAction.ALLOW,
+                    null, true, "", 1_000L + i, "allowed"));
+        }
+        sink.close();
+
+        String[] lines = Files.readString(file, StandardCharsets.UTF_8).split("\n");
+        Files.writeString(file, lines[0] + "\n" + lines[2] + "\n", StandardCharsets.UTF_8);
+
+        AuditSummary summary = AuditSummary.read(file);
+
+        assertEquals("删行造成序号断口，锚点也会指出链尾缺失", 2L, summary.chainFailures());
+        assertFalse(summary.clean());
+        assertEquals("断口处那条的前驱已被删掉，不能因为它 JSON 完整就当合法事件", 1L,
+                summary.totalEvents());
+    }
+
+    @Test
+    public void anchorDetectsWholeChainDeletion() throws Exception {
+        Path file = folder.newFile("anchor-deleted.jsonl").toPath();
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        for (int i = 0; i < 3; i++) {
+            sink.write(event("check", "local-cli", ToolRisk.MEDIUM, GovernanceAction.ALLOW,
+                    null, true, "", 1_000L + i, "allowed"));
+        }
+        sink.close();
+        Files.writeString(file, "", StandardCharsets.UTF_8);
+
+        AuditSummary summary = AuditSummary.read(file);
+
+        assertEquals("整条链被删回空文件也必须报脏", 1L, summary.chainFailures());
+        assertFalse(summary.clean());
+    }
+
+    @Test
+    public void anchorDetectsRollbackToEarlierValidChain() throws Exception {
+        Path file = folder.newFile("anchor-rollback.jsonl").toPath();
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        for (int i = 0; i < 3; i++) {
+            sink.write(event("check", "local-cli", ToolRisk.MEDIUM, GovernanceAction.ALLOW,
+                    null, true, "", 1_000L + i, "allowed"));
+        }
+        sink.close();
+
+        String[] lines = Files.readString(file, StandardCharsets.UTF_8).split("\n");
+        Files.writeString(file, lines[0] + "\n" + lines[1] + "\n", StandardCharsets.UTF_8);
+
+        AuditSummary summary = AuditSummary.read(file);
+
+        assertEquals("回滚到旧的合法链仍应被锚点发现", 1L, summary.chainFailures());
+        assertFalse(summary.clean());
+    }
+
+    @Test
+    public void anchorLagAfterCrashIsTolerated() throws Exception {
+        Path file = folder.newFile("anchor-lag.jsonl").toPath();
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        for (int i = 0; i < 3; i++) {
+            sink.write(event("check", "local-cli", ToolRisk.MEDIUM, GovernanceAction.ALLOW,
+                    null, true, "", 1_000L + i, "allowed"));
+        }
+        sink.close();
+
+        String[] lines = Files.readString(file, StandardCharsets.UTF_8).split("\n");
+        JsonNode second = MAPPER.readTree(lines[1]);
+        Path anchorFile = McpGovernanceConfig.auditChainAnchorFile(file);
+        ObjectNode lagged = (ObjectNode) MAPPER.readTree(Files.readString(anchorFile, StandardCharsets.UTF_8));
+        lagged.put("seq", 2L);
+        lagged.put("hash", second.path("chainHash").asText());
+        Files.writeString(anchorFile, lagged.toString(), StandardCharsets.UTF_8);
+
+        AuditSummary summary = AuditSummary.read(file);
+
+        assertEquals("写审计后、更新锚点前崩溃应允许锚点落后", 0L, summary.chainFailures());
+        assertEquals(3L, summary.totalEvents());
+        assertTrue(summary.clean());
     }
 
     @Test
@@ -199,6 +384,63 @@ public class AuditSummaryContractTest {
     }
 
     @Test
+    public void cliExitsDirtyWhenChainLineIsTampered() throws Exception {
+        Path file = folder.newFile("tampered-cli-chain.jsonl").toPath();
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        sink.write(event("check", "local-cli", ToolRisk.MEDIUM, GovernanceAction.ALLOW,
+                null, true, "", 1_000L, "allowed"));
+        sink.write(event("check", "local-cli", ToolRisk.MEDIUM, GovernanceAction.DENY,
+                null, false, "denied", 2_000L, "denied"));
+        sink.close();
+
+        String[] lines = Files.readString(file, StandardCharsets.UTF_8).split("\n");
+        ObjectNode tampered = (ObjectNode) MAPPER.readTree(lines[1]);
+        tampered.put("decision", "ALLOW");
+        Files.writeString(file, lines[0] + "\n" + tampered + "\n", StandardCharsets.UTF_8);
+
+        Capture capture = run("--file", file.toString());
+
+        assertEquals(AuditReportCli.EXIT_DIRTY, capture.exit);
+        assertTrue(capture.out.contains("链失败 2"));
+        assertTrue(capture.err.contains("哈希链校验失败"));
+    }
+
+    @Test
+    public void cliExitsDirtyWhenChainedLineWasDeleted() throws Exception {
+        Path file = folder.newFile("deleted-cli-chain.jsonl").toPath();
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        for (int i = 0; i < 3; i++) {
+            sink.write(event("check", "local-cli", ToolRisk.MEDIUM, GovernanceAction.ALLOW,
+                    null, true, "", 1_000L + i, "allowed"));
+        }
+        sink.close();
+
+        String[] lines = Files.readString(file, StandardCharsets.UTF_8).split("\n");
+        Files.writeString(file, lines[0] + "\n" + lines[2] + "\n", StandardCharsets.UTF_8);
+
+        Capture capture = run("--file", file.toString());
+
+        assertEquals(AuditReportCli.EXIT_DIRTY, capture.exit);
+        assertTrue(capture.out.contains("链失败 2"));
+        assertTrue(capture.err.contains("删行"));
+    }
+
+    @Test
+    public void cliExitsDirtyWhenChainKeyIsMissing() throws Exception {
+        Path file = folder.newFile("missing-key-cli.jsonl").toPath();
+        new JsonlAuditSink(file).write(event("check", "local-cli", ToolRisk.MEDIUM,
+                GovernanceAction.ALLOW, null, true, "", 1_000L, "allowed"));
+        assertTrue("用例前提：链密钥必须真的存在过",
+                Files.deleteIfExists(McpGovernanceConfig.auditChainKeyFile(file)));
+
+        Capture capture = run("--file", file.toString());
+
+        assertEquals("缺密钥时不能把带链记录当成干净文件", AuditReportCli.EXIT_DIRTY, capture.exit);
+        assertTrue(capture.out.contains("链失败 2"));
+        assertTrue(capture.err.contains("哈希链校验失败"));
+    }
+
+    @Test
     public void cliRejectsUsageErrorsWithoutTouchingFiles() throws Exception {
         assertEquals(AuditReportCli.EXIT_USAGE, run().exit);
         assertEquals(AuditReportCli.EXIT_USAGE, run("--file").exit);
@@ -253,6 +495,35 @@ public class AuditSummaryContractTest {
         assertEquals(1, json.at("/outcomes/timedOut").asInt());
         assertEquals(1, json.at("/decisions/TIMEOUT").asInt());
         assertEquals(1, json.at("/tools/0/timedOut").asInt());
+    }
+
+    @Test
+    public void controlPlaneActionsAreNotCountedAsToolNotExecuted() throws Exception {
+        Path file = folder.newFile("control.jsonl").toPath();
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        sink.write(event("pw/inflight/reset", "server-config", ToolRisk.MEDIUM,
+                GovernanceAction.RESET, null, true, "", 1_000L, "reset"));
+        sink.write(event("snapshot", "browser-host", ToolRisk.MEDIUM,
+                GovernanceAction.CANCELLED, null, false, "cancelled", 2_000L, "cancelled"));
+        sink.write(event("governance_policy_change", "server-config", ToolRisk.MEDIUM,
+                GovernanceAction.POLICY_CHANGE, null, true, "", 3_000L, "policy changed"));
+        sink.write(event("check", "local-cli", ToolRisk.MEDIUM,
+                GovernanceAction.DENY, null, false, "denied", 4_000L, "denied"));
+        sink.close();
+
+        AuditSummary summary = AuditSummary.read(file);
+
+        assertEquals(4L, summary.totalEvents());
+        assertEquals("复位、取消、策略变更都是控制面事件", 3L, summary.controlEvents());
+        assertEquals(0L, summary.executed());
+        assertEquals(0L, summary.timedOut());
+        assertFalse(summary.tools().containsKey("pw/inflight/reset"));
+        assertFalse(summary.tools().containsKey("snapshot"));
+        assertFalse(summary.tools().containsKey("governance_policy_change"));
+        assertEquals(1L, summary.tools().get("check").notExecuted());
+        assertEquals(Long.valueOf(1L), summary.decisions().get("RESET"));
+        assertEquals(Long.valueOf(1L), summary.decisions().get("CANCELLED"));
+        assertEquals(Long.valueOf(1L), summary.decisions().get("POLICY_CHANGE"));
     }
 
     // ------------------------------------------------------------------

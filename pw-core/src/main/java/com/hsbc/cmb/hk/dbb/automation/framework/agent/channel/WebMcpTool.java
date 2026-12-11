@@ -1,5 +1,10 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.agent.channel;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+
 /**
  * 页面通过 WebMCP 注册的单个工具（页面自述，<b>不可信</b>）。
  *
@@ -21,13 +26,21 @@ package com.hsbc.cmb.hk.dbb.automation.framework.agent.channel;
  * @param hints               页面自述提示；{@code null} 归一为"全部未知"
  * @param frame               所属 frame 引用：{@value #MAIN_FRAME} 或实现层生成的 {@code frame-N}
  * @param frameUrl            frame 的 URL（仅作上下文展示，已截断）；主 frame 通常为页面 URL
+ * @param frameUrlDigest      未截断 frame URL 的 SHA-256，供治理身份绑定；展示截断不得混淆实现身份
  */
 public record WebMcpTool(String name, String description, String inputSchemaJson,
                          boolean inputSchemaTruncated, WebMcpToolHints hints,
-                         String frame, String frameUrl) {
+                         String frame, String frameUrl, String frameUrlDigest) {
 
     /** 主 frame 的固定引用（唯一稳定、无需解析的 frame 标识）。 */
     public static final String MAIN_FRAME = "main";
+
+    /** 兼容旧调用：URL 摘要由原始 URL 计算，调用方无需传。 */
+    public WebMcpTool(String name, String description, String inputSchemaJson,
+                      boolean inputSchemaTruncated, WebMcpToolHints hints,
+                      String frame, String frameUrl) {
+        this(name, description, inputSchemaJson, inputSchemaTruncated, hints, frame, frameUrl, "");
+    }
 
     public WebMcpTool {
         if (name == null || name.isBlank()) {
@@ -46,8 +59,24 @@ public record WebMcpTool(String name, String description, String inputSchemaJson
         inputSchemaTruncated = inputSchemaTruncated || schemaCut;
         hints = hints == null ? WebMcpToolHints.unknown() : hints;
         frame = frame == null || frame.isBlank() ? MAIN_FRAME : frame.trim();
-        frameUrl = WebMcpLimits.truncate(frameUrl == null ? "" : frameUrl.trim(),
-                WebMcpLimits.MAX_FRAME_URL_CHARS);
+        String rawUrl = frameUrl == null ? "" : frameUrl.trim();
+        String expectedDigest = sha256Hex(rawUrl);
+        if (frameUrlDigest == null || frameUrlDigest.isBlank()) {
+            frameUrlDigest = expectedDigest;
+        } else if (!expectedDigest.equals(frameUrlDigest.trim())) {
+            throw new IllegalArgumentException("frameUrlDigest does not match frameUrl");
+        }
+        frameUrl = WebMcpLimits.truncate(rawUrl, WebMcpLimits.MAX_FRAME_URL_CHARS);
+    }
+
+    private static String sha256Hex(String value) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is required by the WebMCP boundary", e);
+        }
     }
 
     /** 便捷工厂（主 frame）：按边界自动计算 schema 截断标记。 */

@@ -55,7 +55,8 @@ final class ApproveCommand implements PwCommand {
                   --id <id>            手工指定授权 ID（需同时给 --tool 与 --fingerprint）
                   --tool <name>        被批准的工具名（如 perform_action）
                   --fingerprint <fp>   被批准那次调用的 64 位十六进制 SHA-256 指纹
-                  --signer <name>      签核人（写进 grant 并参与签名；缺省取当前系统用户名）
+                  --signer <name>      签核人（写进 grant 并参与签名；--pending 缺省取待签项携带的
+                                       服务端 principal，手工签核缺省取当前系统用户名）
 
                   --file <path>        审批文件；缺省取 pw.mcp.governance.approvalFile /
                                        PW_MCP_GOVERNANCE_APPROVAL_FILE（未配置则拒绝，退出 2）
@@ -63,6 +64,8 @@ final class ApproveCommand implements PwCommand {
                                        不得超过待签核事项的剩余有效期，超出即报错（不静默截断）
                   --uses <n>           仅接受 1；授权始终一次性
                   --list               列出待签核事项与未过期授权后退出（不消费）
+                  --allow-manual       显式允许 --id/--tool/--fingerprint 手工签核；
+                                       仅供本地调试，生产应使用 --pending（默认拒绝）
 
                 签名密钥只从服务端环境读取：pw.mcp.governance.approvalSigningKey /
                                        PW_MCP_GOVERNANCE_APPROVAL_SIGNING_KEY，或
@@ -75,7 +78,14 @@ final class ApproveCommand implements PwCommand {
     @Override
     public int run(CliOptions options, PrintStream out, PrintStream err) {
         options.requireOnly("id", "tool", "fingerprint", "file", "ttl", "uses", "list", "pending",
-                "signer");
+                "signer", "allow-manual");
+
+        boolean manual = options.has("id") || options.has("tool") || options.has("fingerprint");
+        if (manual && (!options.flag("allow-manual") || options.has("pending"))) {
+            err.println("手工签核默认禁用：请使用 --pending <approvalId> 从桥写入的待签核事项签发；"
+                    + "仅本地调试可显式加 --allow-manual");
+            return PwCli.EXIT_USAGE;
+        }
 
         Path file = approvalFile(options, err);
         if (file == null) {
@@ -103,8 +113,11 @@ final class ApproveCommand implements PwCommand {
                     if (!pending.summary().isEmpty()) {
                         out.println("      参数：" + pending.summary());
                     }
+                    out.println("      绑定主体：" + (pending.principal().isEmpty()
+                            ? "-（旧 pending，无服务端 principal 绑定）" : pending.principal()));
                     out.println("      签核：pw approve --pending " + pending.approvalId()
-                            + "（授权有效期默认 300000 ms，不得超过剩余 " + remaining + " ms）");
+                            + "（签核人默认取绑定主体；授权有效期默认 300000 ms，"
+                            + "不得超过剩余 " + remaining + " ms）");
                 }
                 List<ApprovalGrant> grants = store.list(now);
                 out.println("pw approve —— 未过期授权（" + grants.size() + "）：");
@@ -122,14 +135,17 @@ final class ApproveCommand implements PwCommand {
             }
         }
 
+        if (manual) {
+            err.println("警告：手工签核未绑定服务端 pending 的 principal；"
+                    + "若签核人与桥配置的 principal 不一致，grant 会被拒绝。生产请使用 --pending。");
+        }
         int ttl = options.intValue("ttl", DEFAULT_TTL_MILLIS, 1, MAX_TTL_MILLIS);
         options.intValue("uses", 1, 1, 1);
-        String signer = resolveSigner(options);
 
         ApprovalGrant grant;
         try {
-            grant = options.has("pending") ? approvePending(options, store, ttl, now, signer)
-                    : approveManual(options, store, ttl, now, signer);
+            grant = options.has("pending") ? approvePending(options, store, ttl, now)
+                    : approveManual(options, store, ttl, now, resolveSigner(options, ""));
         } catch (FileApprovalStore.TtlExceedsPendingWindowException e) {
             err.println("授权有效期超出待签核事项的剩余窗口："
                     + e.requestedTtlMillis() + " ms > 剩余 " + e.remainingMillis() + " ms");
@@ -156,13 +172,16 @@ final class ApproveCommand implements PwCommand {
     }
 
     /**
-     * 签核人：{@code --signer} &gt; 当前系统用户名（归一成同一字符集）。
+     * 签核人：{@code --signer} &gt; 待签项携带的服务端 principal &gt; 当前系统用户名。
      *
-     * <p>它<b>参与 grant 的 HMAC</b>：签完再改文件里的名字，验签直接失败。</p>
+     * <p>它<b>参与 grant 的 HMAC</b>：签完再改文件里的名字，验签直接失败。
+     * 手工签核没有 pending 可绑定，仍回退系统用户名，但生产路径应使用 {@code --pending}。</p>
      */
-    private static String resolveSigner(CliOptions options) {
+    private static String resolveSigner(CliOptions options, String fallback) {
         String explicit = options.has("signer") ? options.require("signer", "签核人").trim() : "";
-        String value = explicit.isEmpty() ? System.getProperty("user.name", "") : explicit;
+        String base = fallback == null ? "" : fallback.trim();
+        String value = !explicit.isEmpty() ? explicit
+                : (!base.isEmpty() ? base : System.getProperty("user.name", ""));
         String normalized = value.trim().replaceAll("[^A-Za-z0-9._-]", "-");
         if (normalized.length() > ApprovalGrant.MAX_SIGNER_CHARS) {
             normalized = normalized.substring(0, ApprovalGrant.MAX_SIGNER_CHARS);
@@ -178,13 +197,17 @@ final class ApproveCommand implements PwCommand {
     }
 
     private static ApprovalGrant approvePending(CliOptions options, FileApprovalStore store,
-                                                int ttl, long now, String signer) throws IOException {
+                                                int ttl, long now) throws IOException {
         if (options.has("id") || options.has("tool") || options.has("fingerprint")) {
             throw new IllegalArgumentException("--pending 不能与 --id/--tool/--fingerprint 同时使用");
         }
+        String pendingId = options.require("pending", "待签核 ID");
+        ApprovalPending pending = store.findPendingAnyState(pendingId).orElseThrow(
+                () -> new IllegalStateException("approval pending not found: " + pendingId));
+        String signer = resolveSigner(options, pending.principal());
         //  缺省 TTL 不在这里静默收敛到剩余窗口：那样"批了 5 分钟"实际只活几秒，
         //  审批人无从察觉。窗口不够时由存储层报错，CLI 给出可执行的改法。
-        return store.approvePending(options.require("pending", "待签核 ID"), ttl, now, signer);
+        return store.approvePending(pendingId, ttl, now, signer);
     }
 
     private static ApprovalGrant approveManual(CliOptions options, FileApprovalStore store,

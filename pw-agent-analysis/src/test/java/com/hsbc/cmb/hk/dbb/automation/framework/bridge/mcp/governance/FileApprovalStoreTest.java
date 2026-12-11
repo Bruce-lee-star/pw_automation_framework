@@ -151,6 +151,31 @@ public class FileApprovalStoreTest {
     }
 
     @Test
+    public void pendingPrincipalBindsTheApproverIdentity() throws Exception {
+        Path file = file();
+        ToolCallRequest request = request("perform_action", "principal-bound");
+        FileApprovalStore store = store(file);
+        store.putPending(new ApprovalPending("pending-1", request.tool(),
+                request.fingerprint(), NOW + 10_000L, "summary", "alice"));
+        assertEquals("principal 要落盘，CLI 才能据此无参签核", "alice",
+                store.findPendingAnyState("pending-1").orElseThrow().principal());
+
+        ApprovalGrant grant = store.approvePending("pending-1", 5_000, NOW, "alice");
+
+        assertEquals("签核人必须来自 pending 绑定的服务端 principal", "alice", grant.signer());
+
+        store.putPending(new ApprovalPending("pending-2", request.tool(),
+                request.fingerprint(), NOW + 10_000L, "summary", "alice"));
+        try {
+            store.approvePending("pending-2", 5_000, NOW, "mallory");
+            fail("签核人与 principal 不一致必须拒绝");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("principal"));
+        }
+        assertTrue("拒绝后不得留下可消费授权", store.find("pending-2", NOW).isEmpty());
+    }
+
+    @Test
     public void repeatedPendingForSameRequestRefreshesInsteadOfDuplicating() throws Exception {
         long base = System.currentTimeMillis();
         Path file = file();

@@ -38,7 +38,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * <ul>
  *   <li>pending 与 grant 分节保存；{@link #put} 不接受可消费授权，桥不能自签 grant；</li>
  *   <li>grant 必须带 HMAC-SHA256 签名，签名密钥只来自服务端配置；桥进程只验签；</li>
- *   <li>每条 grant 绑定工具名、请求指纹、到期时刻，且只能消费一次；</li>
+ *   <li>每条 grant 绑定工具名、请求指纹、到期时刻与签核人（签核人来自 pending 携带的服务端 principal），且只能消费一次；</li>
  *   <li>读改写由独立锁文件加 {@link FileLock}，跨进程消费同一 ID 只有一个成功；</li>
  *   <li>文件不存在 = 没有任何授权（fail-closed），不创建空文件假装已配置。</li>
  * </ul>
@@ -169,6 +169,27 @@ public final class FileApprovalStore implements ApprovalStore {
         }
     }
 
+    /**
+     * 签核前读取 pending 的绑定信息（含 principal），不过滤到期。
+     *
+     * <p>CLI 要区分“没这条”与“这条已过期”，后者由 {@link #approvePending} 给出明确过期提示；
+     * 用带 now 的 {@link #findPending} 预查会把过期项误报成“不存在”。</p>
+     */
+    public Optional<ApprovalPending> findPendingAnyState(String approvalId) throws IOException {
+        if (approvalId == null || approvalId.isBlank()) {
+            return Optional.empty();
+        }
+        return read(document -> {
+            for (JsonNode node : document.pending()) {
+                ApprovalPending pending = fromPending(node);
+                if (pending != null && pending.approvalId().equals(approvalId.trim())) {
+                    return Optional.of(pending);
+                }
+            }
+            return Optional.empty();
+        });
+    }
+
     @Override
     public void removePending(String approvalId) {
         if (approvalId == null || approvalId.isBlank()) {
@@ -275,6 +296,12 @@ public final class FileApprovalStore implements ApprovalStore {
                             + " ms left until " + pending.expiresAtMillis() + ");"
                             + " sign with a smaller --ttl, or ask for a new call",
                             ttlMillis, remaining);
+                }
+                if (!pending.principal().isEmpty() && !pending.principal().equals(signer)) {
+                    throw new IllegalArgumentException("signer '" + signer
+                            + "' does not match the governance principal '"
+                            + pending.principal() + "' bound to this pending; re-run pw approve"
+                            + " without --signer, or ask for a new call under the intended principal");
                 }
                 ApprovalGrant grant = new ApprovalGrant(pending.approvalId(), pending.tool(),
                         pending.requestFingerprint(), expiry, 1, signer);
@@ -639,6 +666,7 @@ public final class FileApprovalStore implements ApprovalStore {
         node.put("requestFingerprint", pending.requestFingerprint());
         node.put("expiresAtMillis", pending.expiresAtMillis());
         node.put("summary", pending.summary());
+        node.put("principal", pending.principal());
         return node;
     }
 
@@ -661,7 +689,8 @@ public final class FileApprovalStore implements ApprovalStore {
                     node.path("tool").asText(),
                     node.path("requestFingerprint").asText(),
                     node.path("expiresAtMillis").asLong(),
-                    node.path("summary").asText(""));
+                    node.path("summary").asText(""),
+                    node.path("principal").asText(""));
         } catch (IllegalArgumentException e) {
             return null;
         }

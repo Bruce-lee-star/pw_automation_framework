@@ -34,7 +34,7 @@ public final class SensitiveFieldsPolicy {
             root = YamlAssetReader.read(policyFile);
         } catch (IOException e) {
             issues.add(new TestDesignValidator.Issue("SENSITIVE_POLICY_READ",
-                    policyFile.getFileName().toString(), "$", e.getMessage()));
+                    displayName(policyFile), "$", e.getMessage()));
             return issues;
         }
         Map<String, String> actions = validatePolicy(root, policyFile, issues);
@@ -50,7 +50,7 @@ public final class SensitiveFieldsPolicy {
 
     private static Map<String, String> validatePolicy(Map<String, Object> root, Path policyFile,
                                                       List<TestDesignValidator.Issue> issues) {
-        String file = policyFile.getFileName().toString();
+        String file = displayName(policyFile);
         if (!"1".equals(String.valueOf(root.get("schemaVersion")))) {
             issues.add(new TestDesignValidator.Issue("SENSITIVE_POLICY_SCHEMA", file,
                     "schemaVersion", "schemaVersion must be 1"));
@@ -160,5 +160,11 @@ public final class SensitiveFieldsPolicy {
 
     private static String text(Object value) {
         return value instanceof String string && !string.isBlank() ? string.trim() : null;
+    }
+
+    /** 路径可能没有文件名（例如根路径），诊断文案退回完整路径而不是解引用 null。 */
+    private static String displayName(Path path) {
+        Path fileName = path == null ? null : path.getFileName();
+        return fileName == null ? String.valueOf(path) : fileName.toString();
     }
 }

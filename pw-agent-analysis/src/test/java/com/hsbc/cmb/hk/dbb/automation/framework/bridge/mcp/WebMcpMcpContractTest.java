@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpLimits;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChannel;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.Command;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.CommandResult;
@@ -14,18 +15,26 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpCallResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpListing;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpTool;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.WebMcpToolHints;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceBudget;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultAgentGovernanceHarness;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultGovernancePolicy;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.FileApprovalStore;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
 import org.junit.Test;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -270,6 +279,110 @@ public class WebMcpMcpContractTest {
     }
 
     @Test
+    public void approvalFingerprintBindsPageToolImplementationIdentity() throws Exception {
+        StubChannel channel = StubChannel.supported();
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new WebMcpHost(channel));
+        openPage(adapter);
+        allowAllList(adapter, 2);
+
+        GovernanceTestSupport.ListAuditSink sink = GovernanceTestSupport.auditSink();
+        JsonNode first = payload(call(3, "tools/call", arguments(McpToolCatalog.CALL_WEBMCP_TOOL,
+                MAPPER.createObjectNode().put("tool", PAGE_TOOL)), adapter,
+                GovernanceTestSupport.ask(sink)));
+        assertEquals("ASK", first.path("decision").asText());
+        String firstFingerprint = first.path("requestFingerprint").asText();
+
+        //  同名工具还在，但落到另一个 frame URL：这是另一个实现，旧审批不得复用。
+        channel.listing = WebMcpListing.of(List.of(WebMcpTool.of(PAGE_TOOL,
+                "Return the page status", "{\"type\":\"object\"}",
+                new WebMcpToolHints(true, null, null), WebMcpTool.MAIN_FRAME,
+                "https://example.test/changed")), false);
+        allowAllList(adapter, 4);
+
+        JsonNode second = payload(call(5, "tools/call", arguments(McpToolCatalog.CALL_WEBMCP_TOOL,
+                MAPPER.createObjectNode().put("tool", PAGE_TOOL)), adapter,
+                GovernanceTestSupport.ask(sink)));
+        assertEquals("ASK", second.path("decision").asText());
+        assertNotEquals("参数相同但页面工具实现身份变化时，审批指纹必须变化",
+                firstFingerprint, second.path("requestFingerprint").asText());
+    }
+
+    @Test
+    public void grantCannotBeReusedWhenLongFrameUrlSuffixChanges() throws Exception {
+        String prefix = "https://example.test/" + "x".repeat(WebMcpLimits.MAX_FRAME_URL_CHARS);
+        String firstUrl = prefix + "?tenant=one";
+        String secondUrl = prefix + "?tenant=two";
+        String secret = "webmcp-approval-secret";
+        String previousSecret = System.getProperty(FileApprovalStore.SIGNING_SECRET_PROPERTY);
+        Path approvalFile = Files.createTempFile("pw-webmcp-approval-", ".json");
+        System.setProperty(FileApprovalStore.SIGNING_SECRET_PROPERTY, secret);
+        try {
+            FileApprovalStore approvals = new FileApprovalStore(approvalFile, secret);
+            McpGovernanceConfig config = new McpGovernanceConfig("webmcp-session", "test-user",
+                    GovernanceBudget.unlimited(), McpGovernanceConfig.BrowserWritePolicy.ASK,
+                    120_000, null, approvalFile, secret);
+            GovernanceTestSupport.ListAuditSink sink = GovernanceTestSupport.auditSink();
+            DefaultAgentGovernanceHarness harness = new DefaultAgentGovernanceHarness(config,
+                    new DefaultGovernancePolicy(config, approvals), approvals, sink);
+            StubChannel channel = new StubChannel(WebMcpListing.of(List.of(webMcpTool(firstUrl)), false));
+            BrowserToolAdapter adapter = new BrowserToolAdapter(new WebMcpHost(channel));
+            openPage(adapter);
+            assertFalse("列举必须在治理装配下成功", call(2, "tools/call",
+                    arguments(McpToolCatalog.LIST_WEBMCP_TOOLS, MAPPER.createObjectNode()),
+                    adapter, harness).at("/result/isError").asBoolean());
+
+            JsonNode asked = payload(webMcpCall(3, adapter, harness, null));
+            assertEquals("ASK", asked.path("decision").asText());
+            String approvalId = asked.path("approvalId").asText();
+            approvals.approvePending(approvalId, 60_000, System.currentTimeMillis(), "test-user");
+
+            JsonNode allowed = payload(webMcpCall(4, adapter, harness, approvalId));
+            assertFalse("已签核调用应真正触达页面工具", allowed.path("isError").asBoolean(false));
+            assertEquals(1, channel.toolCalls);
+
+            // 展示 URL 被截断后完全相同，只有未截断摘要能区分两个实现。
+            channel.listing = WebMcpListing.of(List.of(webMcpTool(secondUrl)), false);
+            assertFalse("身份变化后必须重新列举", call(5, "tools/call",
+                    arguments(McpToolCatalog.LIST_WEBMCP_TOOLS, MAPPER.createObjectNode()),
+                    adapter, harness).at("/result/isError").asBoolean());
+            JsonNode reuse = payload(webMcpCall(6, adapter, harness, approvalId));
+            assertNotEquals("实现身份变化后旧授权不得复用", "ALLOW", reuse.path("decision").asText());
+            assertEquals("旧授权不得触达新实现的页面工具", 1, channel.toolCalls);
+        } finally {
+            if (previousSecret == null) {
+                System.clearProperty(FileApprovalStore.SIGNING_SECRET_PROPERTY);
+            } else {
+                System.setProperty(FileApprovalStore.SIGNING_SECRET_PROPERTY, previousSecret);
+            }
+            Files.deleteIfExists(approvalFile);
+        }
+    }
+
+    @Test
+    public void explicitFrameParticipatesInImplementationIdentity() throws Exception {
+        StubChannel channel = new StubChannel(WebMcpListing.of(List.of(
+                webMcpTool(WebMcpTool.MAIN_FRAME, "https://example.test/same"),
+                webMcpTool("frame-1", "https://example.test/same")), false));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new WebMcpHost(channel));
+        openPage(adapter);
+        allowAllList(adapter, 2);
+        GovernanceTestSupport.ListAuditSink sink = GovernanceTestSupport.auditSink();
+
+        ObjectNode mainArgs = MAPPER.createObjectNode().put("tool", PAGE_TOOL)
+                .put("frame", WebMcpTool.MAIN_FRAME);
+        ObjectNode childArgs = MAPPER.createObjectNode().put("tool", PAGE_TOOL).put("frame", "frame-1");
+        JsonNode main = payload(call(3, "tools/call", arguments(McpToolCatalog.CALL_WEBMCP_TOOL, mainArgs),
+                adapter, GovernanceTestSupport.ask(sink)));
+        JsonNode child = payload(call(4, "tools/call", arguments(McpToolCatalog.CALL_WEBMCP_TOOL, childArgs),
+                adapter, GovernanceTestSupport.ask(sink)));
+
+        assertEquals("ASK", main.path("decision").asText());
+        assertEquals("ASK", child.path("decision").asText());
+        assertNotEquals("同一个 URL 下不同 frame 仍是不同实现，审批指纹必须不同",
+                main.path("requestFingerprint").asText(), child.path("requestFingerprint").asText());
+    }
+
+    @Test
     public void subFrameToolsAreListedWithFrameIdentity() throws Exception {
         StubChannel channel = subFrameChannel();
         BrowserToolAdapter adapter = new BrowserToolAdapter(new WebMcpHost(channel));
@@ -393,6 +506,26 @@ public class WebMcpMcpContractTest {
                 new WebMcpToolHints(true, null, null));
     }
 
+    private static WebMcpTool webMcpTool(String frameUrl) {
+        return webMcpTool(WebMcpTool.MAIN_FRAME, frameUrl);
+    }
+
+    private static WebMcpTool webMcpTool(String frame, String frameUrl) {
+        return WebMcpTool.of(PAGE_TOOL, "Return the page status", "{\"type\":\"object\"}",
+                new WebMcpToolHints(true, null, null), frame, frameUrl);
+    }
+
+    private static JsonNode webMcpCall(int id, BrowserToolAdapter adapter,
+                                       com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness
+                                               governance, String approvalId) throws Exception {
+        ObjectNode args = MAPPER.createObjectNode().put("tool", PAGE_TOOL);
+        ObjectNode params = arguments(McpToolCatalog.CALL_WEBMCP_TOOL, args);
+        if (approvalId != null) {
+            params.putObject("approval").put("id", approvalId);
+        }
+        return call(id, "tools/call", params, adapter, governance);
+    }
+
     private static StubChannel subFrameChannel() {
         return new StubChannel(WebMcpListing.of(List.of(
                 mainTool(),
@@ -438,7 +571,7 @@ public class WebMcpMcpContractTest {
         return frame;
     }
 
-    private static JsonNode arguments(String name, JsonNode args) {
+    private static ObjectNode arguments(String name, JsonNode args) {
         ObjectNode params = MAPPER.createObjectNode();
         params.put("name", name);
         params.set("arguments", args);

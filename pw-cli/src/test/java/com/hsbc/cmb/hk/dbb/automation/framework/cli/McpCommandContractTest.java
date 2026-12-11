@@ -88,7 +88,7 @@ public class McpCommandContractTest {
     public void initRejectsLegacyIdeEntryWithoutForce() throws IOException {
         Path repo = temp.newFolder("repo").toPath();
         Path ide = repo.resolve(".vscode/mcp.json");
-        Files.createDirectories(ide.getParent());
+        Files.createDirectories(repo.resolve(".vscode"));
         Files.writeString(ide, """
                 {"mcpServers":{"pw":{"command":"java","args":["-jar","target/old.jar"]}}}
                 """, StandardCharsets.UTF_8);

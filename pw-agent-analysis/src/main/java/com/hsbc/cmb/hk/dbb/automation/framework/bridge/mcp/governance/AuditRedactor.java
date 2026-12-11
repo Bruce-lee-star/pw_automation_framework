@@ -7,10 +7,12 @@ import java.util.regex.Pattern;
 public final class AuditRedactor {
 
     private static final int MAX_CHARS = 1000;
+    private static final String SENSITIVE_WORDS =
+            "token|password|passwd|secret|authorization|auth|bearer|credential"
+                    + "|api[_-]?key|client[_-]?secret|access[_-]?key|value";
     private static final Pattern SECRET_ASSIGNMENT = Pattern.compile(
-            "(?i)\\b(token|password|passwd|secret|authorization|api[_-]?key|client[_-]?secret)\\s*[:=]\\s*[^\\s,;}\"']+");
-    private static final Pattern SECRET_KEY = Pattern.compile(
-            "(?i)(token|password|passwd|secret|authorization|api[_-]?key|client[_-]?secret)");
+            "(?i)\\b(" + SENSITIVE_WORDS + ")\\s*[:=]\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s,;]+)");
+    private static final Pattern SECRET_KEY = Pattern.compile("(?i)(" + SENSITIVE_WORDS + ")");
 
     private AuditRedactor() {
     }

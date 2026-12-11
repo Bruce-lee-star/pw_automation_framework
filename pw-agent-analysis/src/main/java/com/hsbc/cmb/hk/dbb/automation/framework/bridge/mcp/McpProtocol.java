@@ -341,7 +341,7 @@ public final class McpProtocol {
             return simpleToolResult(id, disabled.toString(), true, disabled);
         }
 
-        ToolCallRequest request = governanceRequest(name, arguments, params, context);
+        ToolCallRequest request = governanceRequest(name, arguments, params, context, browser);
         long started = System.nanoTime();
         GovernanceDecision decision = governance.decide(request);
         if (!decision.permitsExecution()) {
@@ -444,7 +444,8 @@ public final class McpProtocol {
     }
 
     private static ToolCallRequest governanceRequest(String tool, JsonNode arguments,
-                                                      JsonNode params, GovernanceContext context) {
+                                                      JsonNode params, GovernanceContext context,
+                                                      BrowserToolAdapter browser) {
         Map<String, String> attributes = new LinkedHashMap<>();
         attributes.put("argumentBytes", Integer.toString(arguments.toString().getBytes(StandardCharsets.UTF_8).length));
         attributes.put("toolSource", ToolRiskCatalog.sourceOf(tool));
@@ -470,6 +471,10 @@ public final class McpProtocol {
         //  一次批准就覆盖了另一条请求。脱敏只用于展示（审计、pending 摘要），不参与绑定。
         arguments.fieldNames().forEachRemaining(field ->
                 digests.put(field, sha256(nodeText(arguments.get(field)))));
+        //  WebMCP 审批不能只绑定客户端传来的工具名：同名工具换到另一个 frame/URL 后，
+        //  同一个 grant 不能继续生效。身份由服务端从最近一次列举里解析，client 无法伪造。
+        attributes.putAll(browser.governanceAttributes(tool, arguments));
+        digests.putAll(browser.governanceDigests(tool, arguments));
         return new ToolCallRequest(tool, ToolRiskCatalog.sourceOf(tool), ToolRiskCatalog.riskOf(tool),
                 context.sessionId(), context.principal(), attributes, digests);
     }
@@ -492,19 +497,22 @@ public final class McpProtocol {
     }
 
     /**
-     * 记录审计事件；写失败只降级成 stderr 告警，<b>不翻转调用结论</b>。
+     * 记录审计事件：已获准执行的调用写审计失败即 fail-closed；未放行的调用只记 stderr。
      *
-     * <p>动作可能已经发生：把"审计写不进去"变成 -32603，客户端会以为工具失败（甚至重试一次
-     * 副作用），而审计本身并没有补回来。拒绝/待审批的事件同样走这里——那两种情况下动作没执行，
-     * 结果照原样返回即可。</p>
+     * <p>企业场景不能出现"动作已发生但没有审计证据"。已放行调用一旦审计失败就向上抛错，
+     * 让客户端明确知道本次调用不可采信；拒绝/待审批没有副作用，仍保留降级告警。</p>
      */
     private static void auditQuietly(AgentGovernanceHarness governance, ToolCallRequest request,
                                      GovernanceDecision decision, String resultText, boolean succeeded,
                                      String failureReason, long started) {
+        if (decision.permitsExecution()) {
+            audit(governance, request, decision, resultText, succeeded, failureReason, started);
+            return;
+        }
         try {
             audit(governance, request, decision, resultText, succeeded, failureReason, started);
         } catch (RuntimeException e) {
-            System.err.println("[mcp] audit write failed (result returned unchanged): " + e);
+            System.err.println("[mcp] audit write failed for non-executed decision: " + e);
         }
     }
 
@@ -519,9 +527,9 @@ public final class McpProtocol {
         if (!decision.approver().isEmpty()) {
             metadata.put("approver", decision.approver());
         }
-        //  _ 前缀属性不进指纹；这里只把明确标成 _nls* 的控制面变化写进审计。
+        //  _ 前缀属性不进指纹；这里把明确标成控制面的变化写进审计，便于回答“落在哪个工具实现上”。
         request.attributes().forEach((key, value) -> {
-            if (key.startsWith("_nls")) {
+            if (key.startsWith("_nls") || key.startsWith("_webMcp")) {
                 metadata.put(key.substring(1), value);
             }
         });
@@ -558,7 +566,7 @@ public final class McpProtocol {
             if (SUMMARY_OMITTED_FIELDS.contains(field)) {
                 parts.put(field, "<" + nodeText(value).length() + " chars>");
             } else if (value != null && value.isValueNode()) {
-                parts.put(field, AuditRedactor.text(nodeText(value)));
+                parts.put(field, AuditRedactor.value(field, nodeText(value)));
             } else {
                 parts.put(field, "<json>");
             }

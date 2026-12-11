@@ -40,8 +40,9 @@ public final class TestDesignWorkbookExporter {
     }
 
     public ExportResult export(Path changeDirectory, Path output, boolean force) throws IOException {
-        if (output == null || output.getFileName() == null
-                || !output.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".xlsx")) {
+        Path fileName = output == null ? null : output.getFileName();
+        if (fileName == null
+                || !fileName.toString().toLowerCase(java.util.Locale.ROOT).endsWith(".xlsx")) {
             throw new IllegalArgumentException("Output path must end with .xlsx");
         }
         TestDesignValidator.ValidationReport report = validator.validate(changeDirectory);

@@ -44,6 +44,10 @@ import java.util.Set;
  *       读侧把未知取值"猜"成 DENY 或 ALLOW 都会让报告撒谎。</li>
  *   <li>失败/拒绝原因<b>不含</b> {@code ASK} 事件：待审批不是失败，其原因是固定提示语，
  *       计入会把真正的失败挤出 TOP N。</li>
+ *   <li>{@code RESET} / {@code CANCELLED} / {@code POLICY_CHANGE} 是控制面事件：只进决策/主体/时间窗
+ *       与 {@code controlEvents}，不进工具调用与 {@code notExecuted}。</li>
+ *   <li>每条 HMAC 链记录按 {@code seq + prevHash + 正文} 验签；升级前的无链前缀按 legacy 处理，
+ *       第一条链记录之后的无链行算链损坏，{@code chainFailures} 非 0 时报告不可直接采信。</li>
  * </ul>
  *
  * <p>本类只读文件、不写、不联网、不引入新依赖；字段名与 {@link AuditJson} 共用同一份常量。
@@ -59,14 +63,20 @@ public final class AuditSummary {
 
     private static final List<String> DECISION_ORDER = List.of(
             GovernanceAction.ALLOW.name(), GovernanceAction.ASK.name(), GovernanceAction.DENY.name(),
-            GovernanceAction.TIMEOUT.name());
+            GovernanceAction.TIMEOUT.name(), GovernanceAction.CANCELLED.name(),
+            GovernanceAction.RESET.name(), GovernanceAction.POLICY_CHANGE.name());
     private static final List<String> RISK_ORDER = List.of(
             ToolRisk.LOW.name(), ToolRisk.MEDIUM.name(), ToolRisk.HIGH.name(), ToolRisk.CRITICAL.name());
-    private static final List<String> SOURCE_ORDER = List.of("local-cli", "browser-host", "page");
+    private static final List<String> SOURCE_ORDER = List.of(
+            "local-cli", "browser-host", "page", "server-config");
 
     private final long totalEvents;
     private final long malformedLines;
     private final long blankLines;
+    private final long chainFailures;
+    private final long controlEvents;
+    private final String lastPolicyChange;
+    private final String lastConfigSnapshot;
     private final long firstTimestampMillis;
     private final long lastTimestampMillis;
     private final int sessionCount;
@@ -91,6 +101,10 @@ public final class AuditSummary {
         this.totalEvents = acc.totalEvents;
         this.malformedLines = acc.malformedLines;
         this.blankLines = acc.blankLines;
+        this.chainFailures = acc.chainFailures;
+        this.controlEvents = acc.controlEvents;
+        this.lastPolicyChange = acc.lastPolicyChange;
+        this.lastConfigSnapshot = acc.lastConfigSnapshot;
         this.firstTimestampMillis = acc.firstTimestampMillis == Long.MAX_VALUE ? 0L : acc.firstTimestampMillis;
         this.lastTimestampMillis = acc.lastTimestampMillis == Long.MIN_VALUE ? 0L : acc.lastTimestampMillis;
         this.sessionCount = acc.sessions.size();
@@ -124,18 +138,43 @@ public final class AuditSummary {
     public static AuditSummary read(Path file) throws IOException {
         Objects.requireNonNull(file, "audit file");
         Accumulator acc = new Accumulator();
-        try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-            boolean first = true;
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (first) {
-                    line = stripBom(line);
-                    first = false;
+        String key = AuditChain.key(file, false);
+        boolean keyPresent = !AuditChain.MISSING_KEY.equals(key);
+        AuditChain.Anchor anchor = AuditChain.readAnchor(file);
+        ChainCursor cursor = new ChainCursor();
+        //  链跨轮转连续：从最旧一代读到现役文件，留档代数与 JsonlAuditSink 共用同一常量。
+        for (Path candidate : auditFiles(file)) {
+            try (BufferedReader reader = Files.newBufferedReader(candidate, StandardCharsets.UTF_8)) {
+                boolean first = true;
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (first) {
+                        line = stripBom(line);
+                        first = false;
+                    }
+                    acc.accept(line, key, keyPresent, cursor, anchor);
                 }
-                acc.accept(line);
             }
         }
+        acc.verifyAnchor(anchor);
         return new AuditSummary(acc);
+    }
+
+    /** 旧 → 新：最旧一代在前，现役文件最后；缺失的代数会让链序号出现断口并被报脏。 */
+    private static List<Path> auditFiles(Path file) {
+        List<Path> files = new ArrayList<>();
+        Path fileName = file.getFileName();
+        if (fileName != null) {
+            String name = fileName.toString();
+            for (int generation = JsonlAuditSink.MAX_GENERATIONS; generation >= 1; generation--) {
+                Path older = file.resolveSibling(name + "." + generation);
+                if (Files.isRegularFile(older)) {
+                    files.add(older);
+                }
+            }
+        }
+        files.add(file);
+        return files;
     }
 
     /** 合法事件条数（畸形行与空行不计入）。 */
@@ -153,9 +192,29 @@ public final class AuditSummary {
         return blankLines;
     }
 
-    /** 文件整体是否可信（无畸形行）；false 时 CLI 以非 0 退出码提示人工核查。 */
+    /** 哈希链校验失败条数（改行、删行、重排或密钥缺失）；0 表示链完整。 */
+    public long chainFailures() {
+        return chainFailures;
+    }
+
+    /** 控制面事件条数（RESET / CANCELLED / POLICY_CHANGE）；不计入工具执行次数。 */
+    public long controlEvents() {
+        return controlEvents;
+    }
+
+    /** 最后一条通过链校验的 browserWrite 策略值；无有效记录时为 {@code null}。 */
+    public String lastPolicyChange() {
+        return lastPolicyChange;
+    }
+
+    /** 最后一条通过链校验的治理配置快照；旧事件没有时为 {@code null}。 */
+    public String lastConfigSnapshot() {
+        return lastConfigSnapshot;
+    }
+
+    /** 文件整体是否可信（无畸形行、无链损坏）；false 时 CLI 以非 0 退出码提示人工核查。 */
     public boolean clean() {
-        return malformedLines == 0L;
+        return malformedLines == 0L && chainFailures == 0L;
     }
 
     /** 最早事件时间（epoch millis）；无合法事件时为 0。 */
@@ -292,6 +351,8 @@ public final class AuditSummary {
         events.put("total", totalEvents);
         events.put("malformed", malformedLines);
         events.put("blankLines", blankLines);
+        events.put("chainFailures", chainFailures);
+        events.put("controlEvents", controlEvents);
         events.put("sessions", sessionCount);
         events.put("clean", clean());
 
@@ -425,6 +486,12 @@ public final class AuditSummary {
         private long totalEvents;
         private long malformedLines;
         private long blankLines;
+        private long chainFailures;
+        private long maxChainSeq;
+        private boolean anchorMatched;
+        private long controlEvents;
+        private String lastPolicyChange;
+        private String lastConfigSnapshot;
         private long firstTimestampMillis = Long.MAX_VALUE;
         private long lastTimestampMillis = Long.MIN_VALUE;
         private final Set<String> sessions = new HashSet<>();
@@ -445,20 +512,51 @@ public final class AuditSummary {
         private long totalDurationMillis;
         private long maxDurationMillis;
 
-        void accept(String line) {
+        void accept(String line, String key, boolean keyPresent, ChainCursor cursor,
+                    AuditChain.Anchor anchor) {
             if (line.isBlank()) {
                 blankLines++;
                 return;
             }
+            AuditChain.Tail tail = AuditChain.tail(line);
             if (line.length() > MAX_LINE_CHARS) {
                 malformedLines++;
+                markChainBreak(cursor, tail, keyPresent);
                 return;
             }
             JsonNode node = parse(line);
             if (node == null) {
                 malformedLines++;
+                markChainBreak(cursor, tail, keyPresent);
                 return;
             }
+
+            //  迁移边界：第一条带链字段的记录之前是无链历史前缀，按原口径读；
+            //  从第一条链记录起，任何无链行都算链损坏。不能只凭“密钥存在”就把历史行全判脏：
+            //  密钥已是用户级共享信任锚，别的审计文件也会让它存在。
+            boolean strictLegacy = cursor.chainStarted();
+            long expectedSeq = cursor.nextSeq == null
+                    ? (tail.chained() ? tail.seq() : 1L) : cursor.nextSeq;
+            String expectedPrev = cursor.seen
+                    ? cursor.prev : (tail.chained() ? tail.prevHash() : AuditChain.GENESIS);
+            AuditChain.Verification verification =
+                    AuditChain.verify(key, strictLegacy, line, expectedSeq, expectedPrev);
+            if (!verification.valid()) {
+                chainFailures++;
+                resync(cursor, tail);
+                return;
+            }
+            if (verification.chained()) {
+                cursor.nextSeq = verification.seq() + 1L;
+                cursor.prev = verification.hash();
+                cursor.seen = true;
+                maxChainSeq = Math.max(maxChainSeq, verification.seq());
+                if (anchor != null && anchor.seq() == verification.seq()) {
+                    anchorMatched = anchor.hash().equals(verification.hash())
+                            && anchor.keyId().equals(text(node, AuditChain.FIELD_KEY_ID));
+                }
+            }
+
             String tool = text(node, AuditJson.TOOL);
             String decision = text(node, AuditJson.DECISION);
             GovernanceAction action = parseAction(decision);
@@ -483,6 +581,24 @@ public final class AuditSummary {
                 lastTimestampMillis = Math.max(lastTimestampMillis, timestamp);
             }
 
+            //  控制面事件只进决策/主体/时间窗，绝不混进工具调用次数。
+            //  策略状态只从「带链字段且通过校验」的行恢复：legacy 前缀里的无链 POLICY_CHANGE
+            //  可以是任意人塞进去的，不能据此抑制下一次策略审计。
+            if (tail.chained()) {
+                String policyChange = policyChange(node);
+                if (policyChange != null) {
+                    lastPolicyChange = policyChange;
+                }
+                String configSnapshot = text(node.path(AuditJson.METADATA), "configsnapshot");
+                if (!configSnapshot.isEmpty()) {
+                    lastConfigSnapshot = configSnapshot;
+                }
+            }
+            if (action.isControlPlane()) {
+                controlEvents++;
+                return;
+            }
+
             int argumentBytes = node.path(AuditJson.ARGUMENT_BYTES).asInt(0);
             int resultBytes = node.path(AuditJson.RESULT_BYTES).asInt(0);
             long duration = node.path(AuditJson.DURATION_MILLIS).asLong(0L);
@@ -492,7 +608,7 @@ public final class AuditSummary {
             maxDurationMillis = Math.max(maxDurationMillis, duration);
 
             boolean ok = node.path(AuditJson.SUCCEEDED).asBoolean(false);
-            ToolAcc toolAcc = tools.computeIfAbsent(tool, key -> new ToolAcc());
+            ToolAcc toolAcc = tools.computeIfAbsent(tool, toolName -> new ToolAcc());
             toolAcc.calls++;
             if (action == GovernanceAction.ALLOW) {
                 executed++;
@@ -522,6 +638,37 @@ public final class AuditSummary {
             }
         }
 
+        /**
+         * 校验外部锚点：审计文件可以比锚点新（写审计后、更新锚点前崩溃），
+         * 但不能比锚点短，也不能在锚点序号上给出不同的 hash / keyId。
+         */
+        void verifyAnchor(AuditChain.Anchor anchor) {
+            if (anchor == null) {
+                return;
+            }
+            boolean ok = anchor.valid() && anchorMatched && maxChainSeq >= anchor.seq();
+            if (!ok) {
+                chainFailures++;
+            }
+        }
+
+        /** 无法解析但有链字段：既是畸形行，也是链破损；能读出序号就据此重同步。 */
+        private void markChainBreak(ChainCursor cursor, AuditChain.Tail tail, boolean keyPresent) {
+            if (keyPresent && tail.chained()) {
+                chainFailures++;
+                resync(cursor, tail);
+            }
+        }
+
+        /** 出错行之后的记录仍可独立校验；不让一处破损把后续所有行都算成失败。 */
+        private static void resync(ChainCursor cursor, AuditChain.Tail tail) {
+            if (tail.chained()) {
+                cursor.nextSeq = tail.seq() + 1L;
+                cursor.prev = tail.hash();
+                cursor.seen = true;
+            }
+        }
+
         private static JsonNode parse(String line) {
             try {
                 JsonNode node = MAPPER.readTree(line);
@@ -545,12 +692,34 @@ public final class AuditSummary {
             return value == null || value.isNull() ? "" : value.asText("").trim();
         }
 
+        /** 与启动侧同一口径取 browserWrite 策略值；键名兼容脱敏后的小写形式。 */
+        private static String policyChange(JsonNode node) {
+            if (!GovernanceAction.POLICY_CHANGE.name().equals(text(node, AuditJson.DECISION))) {
+                return null;
+            }
+            JsonNode metadata = node.path(AuditJson.METADATA);
+            String policy = text(metadata, "browserwritepolicy");
+            return policy.isEmpty() ? text(metadata, "browserWritePolicy") : policy;
+        }
+
         private static String orUnknown(String value) {
             return orUnknown(value, UNKNOWN);
         }
 
         private static String orUnknown(String value, String fallback) {
             return value.isEmpty() ? fallback : value;
+        }
+    }
+
+    /** 一次读取内的链游标；旧格式文件不推进它，第一条链记录按自身位置自举。 */
+    private static final class ChainCursor {
+        private Long nextSeq;
+        private String prev = AuditChain.GENESIS;
+        private boolean seen;
+
+        /** 是否已经越过 legacy 前缀；这是唯一的链迁移边界。 */
+        boolean chainStarted() {
+            return seen;
         }
     }
 

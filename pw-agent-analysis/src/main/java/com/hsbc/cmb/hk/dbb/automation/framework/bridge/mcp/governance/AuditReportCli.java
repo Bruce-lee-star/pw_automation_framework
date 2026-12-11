@@ -25,7 +25,7 @@ import java.util.Map;
  *   0  报告已生成，且文件没有畸形行
  *   1  用法错误（未知参数 / 缺少 --file / --top 非法）
  *   2  输入不可读（文件不存在、无权限、不是文件）
- *   3  报告已生成，但存在畸形行——数据面破损，需人工核查，不等于"没有问题"
+ *   3  报告已生成，但存在畸形行或哈希链失败——数据面破损，需人工核查，不等于"没有问题"
  * </pre>
  *
  * <p>JSON 输出是稳定契约（见 {@link AuditSummary#toJson(int)}）；文本输出面向人读，措辞可改。
@@ -90,8 +90,9 @@ public final class AuditReportCli {
         }
 
         if (!summary.clean()) {
-            err.println("警告：有 " + summary.malformedLines() + " 行无法解析的审计记录（已跳过，不猜归类）。");
-            err.println("      汇总可能低估实际调用，请核查文件是否被截断、拼接或手工编辑过。");
+            err.println("警告：有 " + summary.malformedLines() + " 行无法解析的审计记录（已跳过，不猜归类），"
+                    + summary.chainFailures() + " 行哈希链校验失败。");
+            err.println("      汇总可能低估实际调用，请核查文件是否被截断、拼接、删行或手工编辑过。");
             return EXIT_DIRTY;
         }
         if (summary.totalEvents() == 0L) {
@@ -108,7 +109,8 @@ public final class AuditReportCli {
         out.println("审计汇总  " + file.toAbsolutePath());
         out.println("  时间窗  : " + window(summary));
         out.println("  事件    : " + summary.totalEvents() + " 条（畸形 " + summary.malformedLines()
-                + " / 空行 " + summary.blankLines() + " / 会话 " + summary.sessionCount() + "）");
+                + " / 空行 " + summary.blankLines() + " / 链失败 " + summary.chainFailures()
+                + " / 控制面 " + summary.controlEvents() + " / 会话 " + summary.sessionCount() + "）");
         out.println("  决策    : " + flat(summary.decisionsInOrder()));
         out.println("  执行    : " + summary.executed() + "（成功 " + summary.succeeded()
                 + " / 失败 " + summary.failed() + " / 超时结果未知 " + summary.timedOut() + "）");
@@ -217,7 +219,7 @@ public final class AuditReportCli {
         out.println("  --top <N>     失败/拒绝原因保留条数，默认 " + DEFAULT_TOP + "，上限 " + MAX_TOP);
         out.println("  --help        显示本帮助");
         out.println();
-        out.println("退出码： 0 成功 / 1 用法错误 / 2 输入不可读 / 3 报告已生成但含畸形行");
+        out.println("退出码： 0 成功 / 1 用法错误 / 2 输入不可读 / 3 报告已生成但含畸形行或链失败");
     }
 
     // ------------------------------------------------------------------

@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditRedactor;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -172,6 +173,16 @@ public class McpDistributionContractTest {
         assertTrue(report.checks().stream()
                 .anyMatch(check -> check.level() == McpDoctor.Level.ERROR
                         && "配置".equals(check.name())));
+    }
+
+    @Test
+    public void auditRedactorMasksSensitiveKeysAndAssignments() {
+        assertEquals("<redacted>", AuditRedactor.value("value", "MyP@ssw0rd"));
+        assertEquals("<redacted>", AuditRedactor.value("X-API-Key", "abc123"));
+        assertTrue(AuditRedactor.text("authorization: \"Bearer eyJhbGciOi\"")
+                .contains("<redacted>"));
+        assertFalse(AuditRedactor.text("authorization: \"Bearer eyJhbGciOi\"")
+                .contains("eyJhbGciOi"));
     }
 
     private Path createDist(String version) throws IOException {

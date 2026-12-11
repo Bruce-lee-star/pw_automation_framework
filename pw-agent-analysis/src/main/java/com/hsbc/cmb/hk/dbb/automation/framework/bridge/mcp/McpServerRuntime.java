@@ -1,7 +1,11 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalStore;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSink;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSummary;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultAgentGovernanceHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultGovernancePolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.FileApprovalStore;
@@ -11,8 +15,20 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.JsonlAudit
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.StderrAuditSink;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -27,6 +43,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 因为它们是“每次 run 一份”，而本对象持有的是“每进程一份”。</p>
  */
 final class McpServerRuntime implements AutoCloseable {
+
+    /** 控制面审计事件：不在 tools/list，也不计入工具执行次数。 */
+    private static final String POLICY_TOOL = "governance_policy_change";
 
     private final McpGovernanceConfig governanceConfig;
     private final ApiToolAdapter api;
@@ -99,6 +118,7 @@ final class McpServerRuntime implements AutoCloseable {
             DefaultAgentGovernanceHarness governance = new DefaultAgentGovernanceHarness(
                     governanceConfig, new DefaultGovernancePolicy(governanceConfig, approvals),
                     approvals, auditSink);
+            auditPolicyState(governanceConfig, governance, err);
             GovernanceContext context = new GovernanceContext(
                     governanceConfig.sessionId(), governanceConfig.principal());
             err.println("[mcp] governance enabled: principal=" + governanceConfig.principal()
@@ -116,6 +136,126 @@ final class McpServerRuntime implements AutoCloseable {
             throw e;
         } finally {
             McpThreads.exitGroup(previous);
+        }
+    }
+
+    /**
+     * 记录治理配置变更。
+     *
+     * <p>ALLOW 是“放行所有高风险写动作”的配置，不能只在启动日志里一闪而过；principal、审批文件、
+     * 审计文件、预算与 WebMCP 工具面同样决定“谁能批、批了算谁、能查到哪、能被调用多少”。
+     * 启动时比较一份非凭据快照，变了才写一条控制面事件；审计写失败直接让启动失败（fail-closed）。</p>
+     */
+    private static void auditPolicyState(McpGovernanceConfig config,
+                                         DefaultAgentGovernanceHarness governance,
+                                         PrintStream err) {
+        String currentSnapshot = config.governanceSnapshot();
+        AuditSummary previousSummary = config.auditFile() == null
+                ? null : readPreviousSummary(config.auditFile());
+        String previousSnapshot = previousSummary == null ? null : previousSummary.lastConfigSnapshot();
+        String previousPolicy = previousSnapshot == null
+                ? (previousSummary == null ? null : previousSummary.lastPolicyChange())
+                : snapshotValue(previousSnapshot, "browserWrite");
+        String current = config.browserWritePolicy().name();
+        if (current.equals(previousPolicy) && currentSnapshot.equals(previousSnapshot)) {
+            return;
+        }
+        String from = previousPolicy == null || previousPolicy.isEmpty() ? "<unset>" : previousPolicy;
+        StringBuilder reason = new StringBuilder("browserWrite policy changed from ")
+                .append(from).append(" to ").append(current);
+        if (config.browserWritePolicy() == McpGovernanceConfig.BrowserWritePolicy.ALLOW) {
+            reason.append("; high-risk browser writes now run without per-call approval");
+        }
+        String changes = describeConfigChanges(previousSnapshot, currentSnapshot);
+        if (!changes.isEmpty()) {
+            reason.append("; governance config changed: ").append(changes);
+        }
+        Map<String, String> metadata = new LinkedHashMap<>();
+        metadata.put("browserWritePolicy", current);
+        metadata.put("previousBrowserWritePolicy", from);
+        metadata.put("configSnapshot", currentSnapshot);
+        metadata.put("previousConfigSnapshot", previousSnapshot == null ? "<unset>" : previousSnapshot);
+        metadata.put("configChanges", changes.isEmpty() ? "<none>" : changes);
+        metadata.put("policySource", "server-config");
+        String text = reason.toString();
+        governance.audit(new ToolCallAuditEvent(
+                UUID.randomUUID().toString(), System.currentTimeMillis(),
+                config.sessionId(), config.principal(), POLICY_TOOL, "server-config",
+                ToolRisk.MEDIUM, GovernanceAction.POLICY_CHANGE, text, null,
+                true, "", 0, text.getBytes(StandardCharsets.UTF_8).length, 0L,
+                sha256(text), "", metadata));
+        err.println("[mcp] governance policy audit recorded: " + text);
+    }
+
+    /** 从历史审计取可信状态；只接受通过链校验的记录，读不出来就当成未设置。 */
+    private static AuditSummary readPreviousSummary(Path auditFile) {
+        try {
+            //  AuditSummary.read 已覆盖轮转代、链迁移边界与 HMAC 校验；
+            //  这里不再自己裸读 JSONL，否则伪造的 POLICY_CHANGE 能抑制下一次策略审计。
+            return AuditSummary.read(auditFile);
+        } catch (IOException | RuntimeException e) {
+            //  审计文件损坏不能阻止启动诊断；写侧会用一条新事件把当前配置钉下来。
+            return null;
+        }
+    }
+
+    private static String snapshotValue(String snapshot, String key) {
+        for (String part : snapshot.split(";")) {
+            int eq = part.indexOf('=');
+            if (eq > 0 && part.substring(0, eq).equals(key)) {
+                return part.substring(eq + 1);
+            }
+        }
+        return null;
+    }
+
+    private static Map<String, String> parseSnapshot(String snapshot) {
+        Map<String, String> values = new LinkedHashMap<>();
+        if (snapshot == null) {
+            return values;
+        }
+        for (String part : snapshot.split(";")) {
+            int eq = part.indexOf('=');
+            if (eq > 0) {
+                values.put(part.substring(0, eq), part.substring(eq + 1));
+            }
+        }
+        return values;
+    }
+
+    /** 只列差异；首次启动时没有旧快照，browserWrite 文案已说明从 unset 变更。 */
+    private static String describeConfigChanges(String previousSnapshot, String currentSnapshot) {
+        if (previousSnapshot == null) {
+            return "";
+        }
+        Map<String, String> before = parseSnapshot(previousSnapshot);
+        Map<String, String> after = parseSnapshot(currentSnapshot);
+        List<String> keys = new ArrayList<>(after.keySet());
+        keys.sort(String::compareTo);
+        StringBuilder changes = new StringBuilder();
+        for (String key : keys) {
+            String oldValue = before.get(key);
+            String newValue = after.get(key);
+            if (Objects.equals(oldValue, newValue)) {
+                continue;
+            }
+            if (!changes.isEmpty()) {
+                changes.append("; ");
+            }
+            changes.append(key).append(": ")
+                    .append(oldValue == null ? "<unset>" : oldValue)
+                    .append(" -> ").append(newValue);
+        }
+        return changes.toString();
+    }
+
+    private static String sha256(String value) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is required by the governance boundary", e);
         }
     }
 

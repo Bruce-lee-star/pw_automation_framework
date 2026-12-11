@@ -320,11 +320,19 @@ final class PromptCommand implements PwCommand {
         }
     }
 
+    /** 相对路径可能没有父目录；此时以当前目录为父，不做 createDirectories(null)。 */
+    private static void createParentDirectories(Path path) throws IOException {
+        Path parent = path.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+    }
+
     private static boolean writeIfDifferent(Path path, String content) throws IOException {
         if (Files.exists(path) && contentEquals(path, content)) {
             return false;
         }
-        Files.createDirectories(path.getParent());
+        createParentDirectories(path);
         Files.writeString(path, content, StandardCharsets.UTF_8);
         return true;
     }
@@ -332,7 +340,7 @@ final class PromptCommand implements PwCommand {
     private static int writeOutput(Path outputPath, String content, boolean force,
                                    PrintStream out, PrintStream err) {
         try {
-            Files.createDirectories(outputPath.getParent());
+            createParentDirectories(outputPath);
             if (Files.exists(outputPath)) {
                 String existing = Files.readString(outputPath, StandardCharsets.UTF_8);
                 if (existing.equals(content)) {

@@ -35,9 +35,12 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditRedac
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -1392,6 +1395,69 @@ public final class BrowserToolAdapter {
     }
 
     /**
+     * 为治理层补充 WebMCP 的目标身份（只展示、不进指纹）。
+     *
+     * <p>审批人需要看到这次调用落在哪个 frame 的哪个页面上；下划线前缀与
+     * {@code _argumentSummary} 一样不参与请求指纹。</p>
+     */
+    public Map<String, String> governanceAttributes(String tool, JsonNode arguments) {
+        String identity = webMcpImplementationDigest(tool, arguments);
+        return identity.isEmpty() ? Map.of() : Map.of("_webMcpImplementation", identity);
+    }
+
+    /**
+     * 为治理层补充 WebMCP 的实现身份指纹。
+     *
+     * <p>身份取 {@code frame + 工具名 + 未截断 frameUrl 摘要}，不含页面自述的 description/schema/hints：
+     * 后者是<b>不可信内容</b>，参与治理会让页面自己影响放行口径；frame 与 URL 才是调用会落到
+     * 哪段页面代码的实现身份。</p>
+     */
+    public Map<String, String> governanceDigests(String tool, JsonNode arguments) {
+        String identity = webMcpImplementationDigest(tool, arguments);
+        return identity.isEmpty() ? Map.of() : Map.of("webMcpImplementation", identity);
+    }
+
+    private String webMcpImplementationDigest(String tool, JsonNode arguments) {
+        if (!McpToolCatalog.CALL_WEBMCP_TOOL.equals(tool) || arguments == null
+                || !arguments.isObject()) {
+            return "";
+        }
+        String name = optional(arguments, "tool");
+        if (name == null || name.isBlank()) {
+            return "";
+        }
+        String frame;
+        try {
+            frame = requestedFrame(arguments);
+        } catch (IllegalArgumentException e) {
+            //  非法 frame 会在工具执行前被参数校验拒绝；这里不给它一个可批准的伪身份。
+            return "";
+        }
+        if (frame == null) {
+            List<String> frames = webMcpFramesByName.getOrDefault(name, List.of());
+            if (frames.size() != 1) {
+                return "";
+            }
+            frame = frames.get(0);
+        }
+        WebMcpTool listed = webMcpListing.get(WebMcpTool.callKey(frame, name));
+        return listed == null ? "" : implementationId(listed);
+    }
+
+    /** WebMCP 调用目标的实现身份：页面描述变化不改变它，frame/URL 变化会改变它。 */
+    static String implementationId(WebMcpTool tool) {
+        //  用未截断 URL 的摘要，避免长 URL 尾部差异被展示截断吞掉后仍被当成同一实现。
+        String canonical = tool.callKey() + '\n' + tool.frameUrlDigest();
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256")
+                    .digest(canonical.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is required by the WebMCP boundary", e);
+        }
+    }
+
+    /**
      * 列出页面注册的 WebMCP 工具，并把结果固定为下一步调用的白名单。
      *
      * <p>通道报告不支持时返回 {@code isError=true} 的结构化失败（{@code supported=false} + 原因）：
@@ -1442,8 +1508,8 @@ public final class BrowserToolAdapter {
      * 未点名 frame → 歧义拒绝（给出候选 frame）；输入不是 JSON 对象 → 参数错误 <b>且不触达浏览器</b>。</p>
      *
      * <p><b>调用前重新校验注册态</b>：名单是列举那一刻的快照，页面可能已注销工具或 frame 已重建。
-     * 因此执行前重新列举一次，目标必须仍在同一 frame 且 frame URL 未变；否则驱逐该条并拒绝，
-     * 要求重新列举——不靠匹配 Playwright 的错误文案猜"是不是注销了"。</p>
+     * 因此执行前重新列举一次，目标必须仍在同一 frame 且实现身份（frame + 名称 + 未截断 URL 摘要）未变；
+     * 否则驱逐该条并拒绝，要求重新列举——不靠匹配 Playwright 的错误文案猜"是不是注销了"。</p>
      */
     private Result callWebMcpTool(JsonNode args) {
         String tool = required(args, "tool", WebMcpLimits.MAX_NAME_CHARS);
@@ -1493,9 +1559,9 @@ public final class BrowserToolAdapter {
             return Result.failed(webMcpRefusal("tool '" + tool + "' is no longer registered in frame '"
                     + frame + "'; call list_webmcp_tools again"));
         }
-        if (listed != null && !current.frameUrl().isEmpty() && !listed.frameUrl().equals(current.frameUrl())) {
+        if (listed != null && !implementationId(listed).equals(implementationId(current))) {
             evictWebMcpTool(frame, tool);
-            return Result.failed(webMcpRefusal("frame '" + frame
+            return Result.failed(webMcpRefusal("tool '" + tool + "' in frame '" + frame
                     + "' identity changed; call list_webmcp_tools again"));
         }
 

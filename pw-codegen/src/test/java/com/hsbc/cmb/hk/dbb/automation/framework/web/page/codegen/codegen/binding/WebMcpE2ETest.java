@@ -182,7 +182,7 @@ public class WebMcpE2ETest {
         // 模拟人类 CLI：用 ASK 返回的指纹登记一次性 grant；桥不会自签。
         approvals.grant(new ApprovalGrant(approvalId, "call_webmcp_tool",
                 denied.path("requestFingerprint").asText(),
-                denied.path("expiresAtMillis").asLong(), 1));
+                denied.path("expiresAtMillis").asLong(), 1, "e2e-user"));
 
         List<JsonNode> second = runFrames(List.of(
                 call(5, "list_webmcp_tools", MAPPER.createObjectNode()),

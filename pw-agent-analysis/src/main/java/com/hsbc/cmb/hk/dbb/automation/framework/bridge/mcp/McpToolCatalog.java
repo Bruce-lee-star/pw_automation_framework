@@ -247,6 +247,13 @@ public final class McpToolCatalog {
         return LIST_WEBMCP_TOOLS.equals(name) || CALL_WEBMCP_TOOL.equals(name);
     }
 
+    /** WebMCP 治理面快照：固定入口的风险分级变化也要在配置审计里留痕。 */
+    public static String webMcpSurface() {
+        return LIST_WEBMCP_TOOLS + ":" + (READ_ONLY_TOOLS.contains(LIST_WEBMCP_TOOLS)
+                ? "read-only" : "write") + ";" + CALL_WEBMCP_TOOL + ":"
+                + (DESTRUCTIVE_TOOLS.contains(CALL_WEBMCP_TOOL) ? "write" : "read-only");
+    }
+
     /**
      * 是否需要浏览器宿主（页面会话）才能执行：浏览器工具与 WebMCP 工具都算。
      *

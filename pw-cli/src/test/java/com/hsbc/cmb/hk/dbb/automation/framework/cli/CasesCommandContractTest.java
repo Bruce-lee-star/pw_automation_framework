@@ -99,8 +99,8 @@ public class CasesCommandContractTest {
                 requirements:
                   - requirementItemId: REQ-1
                     text: Verify the page.
-                    status: %s
-                """.formatted(requirementStatus));
+                    status: @STATUS@
+                """.replace("@STATUS@", requirementStatus));
         Files.writeString(directory.resolve("test-cases.yaml"), """
                 schemaVersion: 1
                 cases:
@@ -125,10 +125,10 @@ public class CasesCommandContractTest {
                 schemaVersion: 1
                 coverage:
                   - requirementItemId: REQ-1
-                    status: %s
+                    status: @STATUS@
                     caseIds: [CASE-1]
                     reason: Deliberate test state.
-                """.formatted(coverageStatus));
+                """.replace("@STATUS@", coverageStatus));
     }
 
     private record Result(int exitCode, String stdout, String stderr) {
