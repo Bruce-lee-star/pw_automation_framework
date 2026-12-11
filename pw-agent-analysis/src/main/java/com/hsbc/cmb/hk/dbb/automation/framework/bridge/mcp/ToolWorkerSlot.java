@@ -63,7 +63,7 @@ final class ToolWorkerSlot implements AutoCloseable {
                     } catch (CancellationException ignored) {
                         //  主动取消不是 worker 崩溃：这里刻意不计数，也不改变代际状态。
                         if (err != null) {
-                            err.println("[mcp] tool worker task was cancelled in generation " + generation);
+                            err.println("[mcp][warn] tool worker task was cancelled in generation " + generation);
                         }
                     } catch (ExecutionException e) {
                         crash = e.getCause() == null ? e : e.getCause();

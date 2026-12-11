@@ -17,6 +17,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.ToolResult
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.ToolRiskCatalog;
 
 import java.io.IOException;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -26,6 +27,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * 最小 MCP / JSON-RPC 2.0 编解码（<b>手写、零 MCP SDK</b>）。
@@ -86,7 +88,7 @@ public final class McpProtocol {
             }
         } catch (java.io.IOException e) {
             //  读不到构建资源时退回兜底值，握手不因此失败；记录到 stderr 供排障
-            System.err.println("[mcp] mcp-bridge.properties unreadable: " + e.getMessage());
+            diagWarn("mcp-bridge.properties unreadable: " + e.getMessage());
         }
         return FALLBACK_SERVER_VERSION;
     }
@@ -99,6 +101,37 @@ public final class McpProtocol {
     private static final int MAX_SUMMARY_CHARS = 200;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /**
+     * stderr 分级出口：stdout 只输出协议帧，诊断按 info/warn/error 三级落 stderr。
+     *
+     * <p>本桥不提供 MCP {@code logging/setLevel}，也不发 {@code notifications/message}；
+     * 这两级是固定文本前缀，不伪装成可配置的日志能力。</p>
+     */
+    public static void diagInfo(String message) {
+        diagInfo(System.err, message);
+    }
+
+    public static void diagInfo(PrintStream out, String message) {
+        out.println("[mcp][info] " + message);
+    }
+
+    public static void diagWarn(String message) {
+        diagWarn(System.err, message);
+    }
+
+    public static void diagWarn(PrintStream out, String message) {
+        out.println("[mcp][warn] " + message);
+    }
+
+    /** 审计写失败、启动失败等已改变调用结论或可用性的事件走 error 级。 */
+    public static void diagError(String message) {
+        diagError(System.err, message);
+    }
+
+    public static void diagError(PrintStream out, String message) {
+        out.println("[mcp][error] " + message);
+    }
 
     /**
      * 进度通知出口：只有客户端在 {@code tools/call.params._meta.progressToken} 明确请求时才回调。
@@ -207,6 +240,11 @@ public final class McpProtocol {
                 case "prompts/list" -> response(id, emptyListResult("prompts"));
                 case "tools/call" -> callTool(request.get("params"), id, adapter, browser, api,
                         effectiveGovernance, effectiveContext, progress);
+                case "shutdown", "exit" -> error(id, METHOD_NOT_FOUND,
+                        method + " is not implemented by this stdio bridge; close stdin to stop it");
+                case "resources/read", "resources/subscribe", "resources/unsubscribe", "prompts/get" ->
+                        error(id, METHOD_NOT_FOUND, method + " is not implemented by this server;"
+                                + " resources/list and prompts/list are compatibility empty lists only");
                 default -> error(id, METHOD_NOT_FOUND, "unknown method: " + method);
             };
         } catch (IllegalArgumentException e) {
@@ -344,7 +382,10 @@ public final class McpProtocol {
                 + "is closed (next open_page rebuilds it) but browser tools stay enabled; after a result "
                 + "with cancelled=true, ignore any late result for that requestId. pw/inflight/reset is "
                 + "the heavyweight alternative that abandons the worker and disables browser tools until "
-                + "restart." + poisonNote);
+                + "restart. Lifecycle shutdown/exit are not implemented; close stdin to stop this stdio "
+                + "bridge. resources/list and prompts/list are compatibility empty lists only;"
+                + " resources/read, resources/subscribe and prompts/get are not implemented."
+                + poisonNote);
         return result;
     }
 
@@ -395,6 +436,10 @@ public final class McpProtocol {
             if (!allowed.contains(field)) {
                 return error(id, INVALID_PARAMS, "unsupported argument: " + field);
             }
+        }
+        String argumentError = validateArguments(name, arguments);
+        if (argumentError != null) {
+            return error(id, INVALID_PARAMS, argumentError);
         }
         if (McpToolCatalog.isHostTool(name) && !browser.isAvailable()) {
             return error(id, INVALID_PARAMS,
@@ -529,6 +574,116 @@ public final class McpProtocol {
                 : simpleToolResult(id, resultText, isError);
     }
 
+    /**
+     * 按 tools/list 的同一份 inputSchema 做服务端校验。
+     *
+     * <p>只实现本目录实际用到的 JSON Schema 子集（required/type/enum/min/max/length/pattern）。
+     * 整数接受适配层也已接受的数字字符串，但枚举与布尔不接受字符串猜测：schema 说什么就是什么。</p>
+     */
+    private static String validateArguments(String name, JsonNode arguments) {
+        ObjectNode schema = McpToolCatalog.toolSchema(name);
+        for (JsonNode required : schema.path("required")) {
+            String field = required.asText();
+            JsonNode value = arguments.get(field);
+            if (value == null || value.isNull()) {
+                return "argument '" + field + "' is required";
+            }
+        }
+        JsonNode properties = schema.path("properties");
+        Iterator<String> fields = arguments.fieldNames();
+        while (fields.hasNext()) {
+            String field = fields.next();
+            JsonNode rule = properties.get(field);
+            JsonNode value = arguments.get(field);
+            if (rule == null || value == null || value.isNull()) {
+                continue;
+            }
+            String type = rule.path("type").asText("string");
+            Long number = null;
+            switch (type) {
+                case "string" -> {
+                    if (!value.isTextual()) {
+                        return "argument '" + field + "' must be a string";
+                    }
+                }
+                case "boolean" -> {
+                    if (!value.isBoolean()) {
+                        return "argument '" + field + "' must be a boolean";
+                    }
+                }
+                case "integer" -> {
+                    if (value.isIntegralNumber()) {
+                        number = value.asLong();
+                    } else if (value.isTextual()) {
+                        String raw = value.asText().trim();
+                        if (!raw.matches("-?\\d{1,9}")) {
+                            return "argument '" + field + "' must be an integer";
+                        }
+                        try {
+                            number = Long.parseLong(raw);
+                        } catch (NumberFormatException e) {
+                            return "argument '" + field + "' must be an integer";
+                        }
+                    } else {
+                        return "argument '" + field + "' must be an integer";
+                    }
+                }
+                case "number" -> {
+                    if (!value.isNumber()) {
+                        return "argument '" + field + "' must be a number";
+                    }
+                    number = value.asLong();
+                }
+                case "object" -> {
+                    if (!value.isObject()) {
+                        return "argument '" + field + "' must be an object";
+                    }
+                }
+                case "array" -> {
+                    if (!value.isArray()) {
+                        return "argument '" + field + "' must be an array";
+                    }
+                }
+                default -> {
+                    //  目录没有声明的类型不猜：由适配器按自身契约处理。
+                }
+            }
+            if (rule.has("enum")) {
+                String actual = value.isValueNode() ? value.asText() : value.toString();
+                boolean matched = false;
+                for (JsonNode candidate : rule.path("enum")) {
+                    if (candidate.asText().equals(actual)) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) {
+                    return "argument '" + field + "' must be one of " + rule.path("enum");
+                }
+            }
+            if (number != null && rule.has("minimum") && number < rule.path("minimum").asLong()) {
+                return "argument '" + field + "' must be >= " + rule.path("minimum").asLong();
+            }
+            if (number != null && rule.has("maximum") && number > rule.path("maximum").asLong()) {
+                return "argument '" + field + "' must be <= " + rule.path("maximum").asLong();
+            }
+            if (value.isTextual()) {
+                String text = value.asText();
+                if (rule.has("minLength") && text.length() < rule.path("minLength").asInt()) {
+                    return "argument '" + field + "' is too short";
+                }
+                if (rule.has("maxLength") && text.length() > rule.path("maxLength").asInt()) {
+                    return "argument '" + field + "' is too long";
+                }
+                if (rule.has("pattern")
+                        && !Pattern.compile(rule.path("pattern").asText()).matcher(text).matches()) {
+                    return "argument '" + field + "' has an invalid format";
+                }
+            }
+        }
+        return null;
+    }
+
     private static ToolCallRequest governanceRequest(String tool, JsonNode arguments,
                                                       JsonNode params, GovernanceContext context,
                                                       BrowserToolAdapter browser) {
@@ -599,7 +754,7 @@ public final class McpProtocol {
         try {
             audit(governance, request, decision, resultText, succeeded, failureReason, started);
         } catch (RuntimeException e) {
-            System.err.println("[mcp] audit write failed for non-executed decision: " + e);
+            diagError("audit write failed for non-executed decision: " + e);
         }
     }
 

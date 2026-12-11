@@ -2,6 +2,10 @@ package com.hsbc.cmb.hk.dbb.automation.framework.cli;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.JsonlAuditSink;
 import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -11,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -47,9 +52,10 @@ public class DoctorContractTest {
         assertTrue(json.get("ready").asBoolean());
         assertEquals(0, json.get("blockers").asInt());
         assertEquals(0, json.get("warnings").asInt());
-        assertEquals(12, json.get("checks").size());
+        assertEquals(13, json.get("checks").size());
         boolean chainKeyChecked = false;
         boolean chainAnchorChecked = false;
+        boolean auditGapChecked = false;
         for (JsonNode check : json.get("checks")) {
             assertTrue("每项检查都必须带 name", check.hasNonNull("name"));
             assertTrue("每项检查都必须带 detail", check.hasNonNull("detail"));
@@ -60,9 +66,13 @@ public class DoctorContractTest {
             if ("审计链锚点".equals(check.get("name").asText())) {
                 chainAnchorChecked = true;
             }
+            if ("审计缺口".equals(check.get("name").asText())) {
+                auditGapChecked = true;
+            }
         }
         assertTrue("doctor 必须检查链密钥位置与权限", chainKeyChecked);
         assertTrue("doctor 必须检查链锚点位置", chainAnchorChecked);
+        assertTrue("doctor 必须检查 intent/result 配对缺口", auditGapChecked);
     }
 
     @Test
@@ -281,6 +291,47 @@ public class DoctorContractTest {
 
         assertEquals(DoctorCommand.Level.WARN, levelOf(facts, "页面文案"));
         assertTrue(detailOf(facts, "页面文案").contains("2 处同键不同值"));
+    }
+
+    @Test
+    public void doctorReportsIntentWithoutResultAsAuditGap() throws Exception {
+        Path audit = Files.createTempFile("pw-doctor-audit-gap-", ".jsonl");
+        JsonlAuditSink sink = new JsonlAuditSink(audit);
+        try {
+            sink.write(auditEvent("gap-intent", "intent", "gap-1", false));
+            DoctorFacts facts = readyFacts().governance(null, "ASK", audit, null, null).build();
+
+            assertEquals(DoctorCommand.Level.WARN, levelOf(facts, "审计缺口"));
+            assertTrue(detailOf(facts, "审计缺口").contains("unknownOutcome"));
+        } finally {
+            sink.close();
+            Files.deleteIfExists(audit);
+        }
+    }
+
+    @Test
+    public void doctorAcceptsPairedIntentAndResult() throws Exception {
+        Path audit = Files.createTempFile("pw-doctor-audit-paired-", ".jsonl");
+        JsonlAuditSink sink = new JsonlAuditSink(audit);
+        try {
+            sink.write(auditEvent("paired-intent", "intent", "paired-1", false));
+            sink.write(auditEvent("paired-result", "result", "paired-1", true));
+            DoctorFacts facts = readyFacts().governance(null, "ASK", audit, null, null).build();
+
+            assertEquals(DoctorCommand.Level.OK, levelOf(facts, "审计缺口"));
+            assertTrue(detailOf(facts, "审计缺口").contains("callId"));
+        } finally {
+            sink.close();
+            Files.deleteIfExists(audit);
+        }
+    }
+
+    private static ToolCallAuditEvent auditEvent(String eventId, String phase, String callId,
+                                                 boolean succeeded) {
+        return new ToolCallAuditEvent(eventId, System.currentTimeMillis(), "session", "user",
+                "check", "local-cli", ToolRisk.MEDIUM, GovernanceAction.ALLOW, "allowed",
+                null, succeeded, "", 0, 0, 0L, "fp", "rf",
+                Map.of("auditphase", phase, "callid", callId));
     }
 
     @Test

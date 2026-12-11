@@ -18,6 +18,8 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSummary;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.JsonlAuditSink;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -30,6 +32,8 @@ import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -181,6 +185,8 @@ public class McpStdioServerTest {
                 capabilities.has("progress"));
         String instructions = init.at("/result/instructions").asText();
         assertTrue(instructions.contains("progressToken"));
+        assertTrue("必须声明只有开始/结束两个进度点，避免客户端期待中间百分比",
+                instructions.contains("0/1 only, no intermediate percentage"));
         assertTrue(instructions.contains("notifications/cancelled"));
         assertTrue(instructions.contains("pw/inflight/reset"));
         assertTrue(instructions.contains("notifications/tools/list_changed"));
@@ -331,7 +337,9 @@ public class McpStdioServerTest {
         assertEquals("一次工具调用应有一对开始/结束进度帧", 2, progress.size());
         assertEquals("tok-1", progress.get(0).at("/params/progressToken").asText());
         assertEquals(0, progress.get(0).at("/params/progress").asInt());
+        assertEquals(1, progress.get(0).at("/params/total").asInt());
         assertEquals(1, progress.get(1).at("/params/progress").asInt());
+        assertEquals(1, progress.get(1).at("/params/total").asInt());
     }
 
     @Test
@@ -523,7 +531,7 @@ public class McpStdioServerTest {
         request.put("method", "tools/call");
         ObjectNode params = request.putObject("params");
         params.put("name", "prompt");
-        params.putObject("arguments");
+        params.putObject("arguments").put("skeletonJson", "{}");
 
         JsonNode frame = McpProtocol.handle(request, new SkeletonToolAdapter(),
                 BrowserToolAdapter.unavailable(), ApiToolAdapter.unavailable(), boom,
@@ -548,6 +556,33 @@ public class McpStdioServerTest {
         assertTrue(frames.get(0).at("/result").isObject());
         assertTrue(frames.get(1).at("/result/resources").isArray());
         assertTrue(frames.get(2).at("/result/prompts").isArray());
+    }
+
+    @Test
+    public void initializeDeclaresUnsupportedLifecycleAndCapabilityBoundaries() throws Exception {
+        String instructions = one("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"initialize\"}")
+                .at("/result/instructions").asText();
+
+        assertTrue("必须说明 stdio 桥如何停止，而不是让客户端猜 shutdown: " + instructions,
+                instructions.contains("shutdown/exit are not implemented"));
+        assertTrue("空列表兼容探针不能伪装成完整 resources/prompts 能力: " + instructions,
+                instructions.contains("resources/read"));
+    }
+
+    @Test
+    public void unimplementedLifecycleAndCapabilityMethodsAreExplicit() throws Exception {
+        List<JsonNode> frames = exchange(
+                "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"shutdown\"}",
+                "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"resources/read\"}",
+                "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"prompts/get\"}");
+
+        assertEquals(3, frames.size());
+        for (JsonNode frame : frames) {
+            assertEquals(McpProtocol.METHOD_NOT_FOUND, frame.at("/error/code").asInt());
+            assertTrue("未实现方法必须给出可行动提示: " + frame,
+                    frame.at("/error/message").asText().contains("not implemented"));
+        }
+        assertTrue(frames.get(0).at("/error/message").asText().contains("close stdin"));
     }
 
     @Test
@@ -597,10 +632,10 @@ public class McpStdioServerTest {
         };
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         String input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
-                + "\"params\":{\"name\":\"check\",\"arguments\":{}}}\n"
+                + "\"params\":{\"name\":\"check\",\"arguments\":{\"skeletonJson\":\"{}\",\"suggestionText\":\"ok\"}}}\n"
                 + "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n"
                 + "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\","
-                + "\"params\":{\"name\":\"check\",\"arguments\":{}}}\n";
+                + "\"params\":{\"name\":\"check\",\"arguments\":{\"skeletonJson\":\"{}\",\"suggestionText\":\"ok\"}}}\n";
         int handled = McpStdioServer.run(
                 new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)),
                 new PrintStream(out, true, StandardCharsets.UTF_8),
@@ -662,6 +697,91 @@ public class McpStdioServerTest {
         assertTrue("worker 迟到完成仍要写真实审计", lateAudited.await(2, TimeUnit.SECONDS));
         assertEquals(3, audits.size());
         assertEquals("true", audits.get(2).metadata().get("lateCompletion"));
+    }
+
+    @Test
+    public void lateCompletionPairsIntentAndResultWithoutAuditGap() throws Exception {
+        Path auditFile = Files.createTempFile("pw-mcp-late-audit-", ".jsonl");
+        JsonlAuditSink sink = new JsonlAuditSink(auditFile);
+        try {
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            CountDownLatch lateResult = new CountDownLatch(1);
+            List<ToolCallAuditEvent> events = new CopyOnWriteArrayList<>();
+
+            final class RecordingHarness implements AgentGovernanceHarness,
+                    McpProtocol.IntentAuditCapable {
+                @Override
+                public GovernanceDecision decide(ToolCallRequest request) {
+                    entered.countDown();
+                    try {
+                        if (!release.await(5, TimeUnit.SECONDS)) {
+                            throw new IllegalStateException("test did not release the worker");
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(e);
+                    }
+                    return GovernanceDecision.allow("late allowed");
+                }
+
+                @Override
+                public void audit(ToolCallAuditEvent event) {
+                    persist(event);
+                    if ("true".equals(event.metadata().get("lateCompletion"))) {
+                        lateResult.countDown();
+                    }
+                }
+
+                @Override
+                public void auditIntent(ToolCallRequest request, GovernanceDecision decision,
+                                        ToolCallAuditEvent event) {
+                    persist(event);
+                }
+
+                private void persist(ToolCallAuditEvent event) {
+                    events.add(event);
+                    try {
+                        sink.write(event);
+                    } catch (IOException e) {
+                        throw new IllegalStateException("audit file write failed", e);
+                    }
+                }
+            }
+
+            String call = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+                    + "\"params\":{\"name\":\"nls\",\"arguments\":{\"op\":\"list\"}}}\n";
+            int handled = McpStdioServer.run(
+                    new ByteArrayInputStream(call.getBytes(StandardCharsets.UTF_8)),
+                    new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                    new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                    new SkeletonToolAdapter(), BrowserToolAdapter.unavailable(),
+                    ApiToolAdapter.unavailable(), new RecordingHarness(),
+                    GovernanceTestSupport.context(), 120L);
+            assertEquals(1, handled);
+            assertTrue("工作线程必须进入治理器", entered.await(2, TimeUnit.SECONDS));
+            release.countDown();
+            assertTrue("迟到完成必须写出 result 审计", lateResult.await(3, TimeUnit.SECONDS));
+
+            String intentCallId = events.stream()
+                    .filter(event -> "intent".equals(event.metadata().get("auditphase")))
+                    .map(event -> event.metadata().get("callid"))
+                    .findFirst().orElse(null);
+            String lateCallId = events.stream()
+                    .filter(event -> "true".equals(event.metadata().get("lateCompletion")))
+                    .map(event -> event.metadata().get("callid"))
+                    .findFirst().orElse(null);
+            assertNotNull("超时后放行必须补 intent 审计", intentCallId);
+            assertNotNull("迟到完成必须补 result 审计", lateCallId);
+            assertEquals("intent 与迟到 result 必须共用同一 callId", intentCallId, lateCallId);
+
+            AuditSummary summary = AuditSummary.read(auditFile);
+            assertEquals("超时后迟到的完整结果不得误报 unknownOutcome", 0, summary.unknownOutcome());
+            assertEquals("缺口口径应与 unknownOutcome 一致", 0, summary.auditGaps());
+        } finally {
+            sink.close();
+            Files.deleteIfExists(auditFile);
+        }
     }
 
     /**
@@ -1009,12 +1129,12 @@ public class McpStdioServerTest {
         };
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         String input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
-                + "\"params\":{\"name\":\"check\",\"arguments\":{}}}\n"
+                + "\"params\":{\"name\":\"check\",\"arguments\":{\"skeletonJson\":\"{}\",\"suggestionText\":\"ok\"}}}\n"
                 + "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\","
-                + "\"params\":{\"name\":\"check\",\"arguments\":{}}}\n"
+                + "\"params\":{\"name\":\"check\",\"arguments\":{\"skeletonJson\":\"{}\",\"suggestionText\":\"ok\"}}}\n"
                 + "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"pw/inflight/reset\"}\n"
                 + "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\","
-                + "\"params\":{\"name\":\"check\",\"arguments\":{}}}\n";
+                + "\"params\":{\"name\":\"check\",\"arguments\":{\"skeletonJson\":\"{}\",\"suggestionText\":\"ok\"}}}\n";
         int handled = McpStdioServer.run(
                 new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)),
                 new PrintStream(out, true, StandardCharsets.UTF_8),
@@ -1266,7 +1386,7 @@ public class McpStdioServerTest {
         Thread writer = new Thread(() -> {
             try {
                 feed.write(("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":"
-                        + "{\"name\":\"check\",\"arguments\":{}}}\n").getBytes(StandardCharsets.UTF_8));
+                        + "{\"name\":\"check\",\"arguments\":{\"skeletonJson\":\"{}\",\"suggestionText\":\"ok\"}}}\n").getBytes(StandardCharsets.UTF_8));
                 feed.flush();
                 Thread.sleep(20L);
                 feed.write("{\"jsonrpc\":\"2.0\",\"id\":2,\"met".getBytes(StandardCharsets.UTF_8));
@@ -1367,7 +1487,7 @@ public class McpStdioServerTest {
         server.start();
         try {
             feed.write(("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
-                    + "\"params\":{\"name\":\"check\",\"arguments\":{}}}\n")
+                    + "\"params\":{\"name\":\"check\",\"arguments\":{\"skeletonJson\":\"{}\",\"suggestionText\":\"ok\"}}}\n")
                     .getBytes(StandardCharsets.UTF_8));
             feed.flush();
             assertTrue("工具调用必须已经进入 in-flight（等 3s 未进入）",

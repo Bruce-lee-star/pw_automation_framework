@@ -296,6 +296,43 @@ public final class McpToolCatalog {
         };
     }
 
+    /**
+     * 该工具 schema 中 required 的唯一来源，与 {@link #tools(boolean, boolean, boolean)} 同源。
+     *
+     * <p>服务端校验与 tools/list 共用它，避免“schema 写了必填、运行时却放过”的分叉。</p>
+     */
+    public static Set<String> requiredArguments(String name) {
+        return switch (name) {
+            case PROMPT -> PROMPT_ARGUMENTS;
+            case CHECK -> CHECK_ARGUMENTS;
+            case ANALYZE_REQUIREMENT, PLAN_REQUIREMENT -> REQUIREMENT_ARGUMENTS;
+            case VERIFY_PLAN -> VERIFY_PLAN_ARGUMENTS;
+            case NLS -> NLS_QUERY_REQUIRED;
+            case CALL_API -> CALL_API_REQUIRED;
+            case OPEN_PAGE -> OPEN_PAGE_REQUIRED;
+            case SNAPSHOT -> SNAPSHOT_REQUIRED;
+            case LOCATE_ELEMENT -> LOCATE_REQUIRED;
+            case PERFORM_ACTION -> PERFORM_REQUIRED;
+            case HANDLE_DIALOG -> HANDLE_DIALOG_REQUIRED;
+            case WAIT_FOR_DOWNLOAD -> WAIT_FOR_DOWNLOAD_REQUIRED;
+            case FILL_CONFIGURED_PASSWORD -> FILL_PASSWORD_REQUIRED;
+            case CLOSE_PAGE -> Set.of();
+            case PAGE_DIAGNOSTICS -> DIAGNOSTICS_REQUIRED;
+            case RUN_PLAN -> RUN_PLAN_REQUIRED;
+            case LIST_WEBMCP_TOOLS -> LIST_WEBMCP_ARGUMENTS;
+            case CALL_WEBMCP_TOOL -> CALL_WEBMCP_REQUIRED;
+            default -> Set.of();
+        };
+    }
+
+    /** 服务端参数校验使用的 inputSchema；与 tools/list 由同一个构造器生成。 */
+    public static ObjectNode toolSchema(String name) {
+        Set<String> required = requiredArguments(name);
+        Set<String> optional = new LinkedHashSet<>(allowedArguments(name));
+        optional.removeAll(required);
+        return (ObjectNode) tool(name, required, optional).get("inputSchema");
+    }
+
     private static Set<String> union(Set<String> required, Set<String> optional) {
         Set<String> all = new LinkedHashSet<>(required);
         all.addAll(optional);
@@ -514,6 +551,12 @@ public final class McpToolCatalog {
                 property.put("type", "string");
                 property.put("maxLength", 256);
                 property.put("pattern", "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$");
+            }
+            case "secretRef" -> {
+                //  业务凭据别名，不是路径：拒绝 ../、URL 与空白，防止把引用当成文件/网络入口。
+                property.put("type", "string");
+                property.put("maxLength", 128);
+                property.put("pattern", "^[A-Za-z][A-Za-z0-9._:-]{0,127}$");
             }
             default -> property.put("type", "string");
         }

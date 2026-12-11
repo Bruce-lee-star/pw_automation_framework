@@ -16,11 +16,15 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.navigation.SemanticElement
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.ObservedElement;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSink;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.JsonlAuditSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.assertion.AssertionFailure;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -288,6 +292,75 @@ public class BrowserMcpContractTest {
     }
 
     @Test
+    public void securityInputMatrixRedactsFramesAndPersistedAudit() throws Exception {
+        Path auditFile = Files.createTempFile("pw-mcp-security-matrix-", ".jsonl");
+        JsonlAuditSink audit = new JsonlAuditSink(auditFile);
+        try {
+            String password = "matrix-only-secret";
+            ActionRecordingHost urlHost = new ActionRecordingHost(snapshotOf("A"));
+            BrowserToolAdapter urlBrowser = new BrowserToolAdapter(urlHost);
+            for (String url : List.of("http://127.0.0.1/app",
+                    "\\\\fileserver\\share\\otp-654321.txt",
+                    "file:///fixtures/..%2f..%2fsecret.txt")) {
+                JsonNode frame = call(1, "tools/call", arguments("open_page",
+                        MAPPER.createObjectNode().put("url", url)), urlBrowser, audit);
+                assertTrue(url + " 必须被框架拦截: " + frame, frame.at("/result/isError").asBoolean());
+                assertTrue(url + " 必须标记 blocked", payload(frame).path("blocked").asBoolean());
+                assertFalse("危险目标不得回显到帧: " + frame, frame.toString().contains("otp-654321"));
+            }
+            assertNull("危险目标不得进入命令通道", urlHost.lastCommand());
+
+            payload(call(2, "tools/call", arguments("open_page",
+                    MAPPER.createObjectNode().put("url", "file:///fixture.html")), urlBrowser, audit));
+            JsonNode secretUrlFrame = call(3, "tools/call", arguments("perform_action",
+                    MAPPER.createObjectNode().put("action", "NAVIGATE")
+                            .put("url", "https://example.test/app?token=abc123&otp=654321")),
+                    urlBrowser, audit);
+            assertTrue(secretUrlFrame.at("/result/isError").asBoolean());
+            assertFalse("token 不得回显: " + secretUrlFrame, secretUrlFrame.toString().contains("abc123"));
+            assertFalse("otp 不得回显: " + secretUrlFrame, secretUrlFrame.toString().contains("654321"));
+
+            RecordingHost passwordHost = new RecordingHost(snapshotOf("Password"));
+            BrowserToolAdapter passwordBrowser = new BrowserToolAdapter(passwordHost,
+                    reference -> password.toCharArray());
+            payload(call(4, "tools/call", arguments("open_page",
+                    MAPPER.createObjectNode().put("url", "file:///fixture.html")), passwordBrowser, audit));
+            JsonNode fill = call(5, "tools/call", arguments("perform_action",
+                    MAPPER.createObjectNode().put("action", "FILL")
+                            .put("target", "role=textbox;name=Token")
+                            .put("value", "Authorization: Bearer token-789")), passwordBrowser, audit);
+            assertFalse("合法 FILL 不应被参数门禁拦下: " + fill, fill.has("error"));
+            assertFalse("Authorization 值不得回显: " + fill, fill.toString().contains("token-789"));
+
+            for (String reference : List.of("https://evil.test/key", "has space",
+                    "x".repeat(129), "_leading")) {
+                JsonNode frame = call(6, "tools/call", arguments("fill_configured_password",
+                        MAPPER.createObjectNode().put("secretRef", reference)
+                                .put("target", "role=textbox;name=Password")), passwordBrowser, audit);
+                assertEquals(McpProtocol.INVALID_PARAMS, frame.at("/error/code").asInt());
+                String message = frame.at("/error/message").asText();
+                assertTrue(message, message.contains("invalid format") || message.contains("too long"));
+            }
+            JsonNode validAlias = call(7, "tools/call", arguments("fill_configured_password",
+                    MAPPER.createObjectNode().put("secretRef", "business.alias_1:wp7")
+                            .put("target", "role=textbox;name=Password")), passwordBrowser, audit);
+            assertFalse(validAlias.has("error"));
+            assertTrue(payload(validAlias).path("success").asBoolean());
+            assertFalse(validAlias.toString().contains(password));
+            assertEquals(password, passwordHost.lastSecret);
+
+            String auditText = Files.readString(auditFile);
+            for (String secret : List.of("abc123", "654321", "token-789", password)) {
+                assertFalse("审计不得落盘敏感值: " + secret, auditText.contains(secret));
+            }
+            assertTrue("审计必须保留可追踪的脱敏标记", auditText.contains("<redacted>"));
+        } finally {
+            audit.close();
+            Files.deleteIfExists(auditFile);
+        }
+    }
+
+    @Test
     public void callingBrowserToolWithoutHostFailsClosed() throws Exception {
         JsonNode frame = call(1, "tools/call", arguments("open_page", MAPPER.createObjectNode()
                 .put("url", "https://example.test")), BrowserToolAdapter.unavailable());
@@ -310,7 +383,8 @@ public class BrowserMcpContractTest {
                                 .put("target", "role=button;name=Submit")),
                 new BrowserToolAdapter(new NoopHost()));
         assertEquals(McpProtocol.INVALID_PARAMS, frame.at("/error/code").asInt());
-        assertTrue(frame.at("/error/message").asText().contains("unsupported action"));
+        String message = frame.at("/error/message").asText();
+        assertTrue(message, message.contains("'action' must be one of"));
     }
 
     /** 执行层 10 个原语全部可从 MCP 到达；缺失的四个不再是“unsupported action”。 */
@@ -502,7 +576,8 @@ public class BrowserMcpContractTest {
 
         JsonNode frame = call(2, "tools/call", arguments("locate_element",
                 MAPPER.createObjectNode().put("by", "id").put("selector", "x")), adapter);
-        assertTrue(frame.at("/error/message").asText().contains("by must be one of"));
+        String message = frame.at("/error/message").asText();
+        assertTrue(message, message.contains("'by' must be one of"));
     }
 
     /** NAVIGATE 与 open_page 同一护栏：非靶场 URL 必须在不进入命令通道前被拒。 */
@@ -1853,6 +1928,11 @@ public class BrowserMcpContractTest {
 
     private static JsonNode call(int id, String method, JsonNode params,
                                  BrowserToolAdapter browser) throws Exception {
+        return call(id, method, params, browser, GovernanceTestSupport.auditSink());
+    }
+
+    private static JsonNode call(int id, String method, JsonNode params,
+                                 BrowserToolAdapter browser, AuditSink sink) throws Exception {
         var request = MAPPER.createObjectNode();
         request.put("jsonrpc", "2.0");
         request.put("id", id);
@@ -1861,8 +1941,7 @@ public class BrowserMcpContractTest {
             request.set("params", params);
         }
         JsonNode frame = McpProtocol.handle(request, new SkeletonToolAdapter(), browser,
-                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
-                GovernanceTestSupport.context());
+                GovernanceTestSupport.allowAll(sink), GovernanceTestSupport.context());
         assertNotNull(frame);
         return frame;
     }

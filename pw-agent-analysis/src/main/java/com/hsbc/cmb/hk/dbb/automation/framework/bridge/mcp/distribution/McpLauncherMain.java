@@ -1,5 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpProtocol;
+
 import java.io.IOException;
 
 /** 分发包稳定入口：{@code pw-mcp serve --config .pw-mcp/config.json}。 */
@@ -12,10 +14,10 @@ public final class McpLauncherMain {
         try {
             McpLauncher.serve(args);
         } catch (IllegalArgumentException | McpDistributionException e) {
-            System.err.println("[pw-mcp] " + e.getMessage());
+            McpProtocol.diagError(e.getMessage());
             System.exit(exitCode(e));
         } catch (IOException e) {
-            System.err.println("[pw-mcp] 启动失败：" + e.getMessage());
+            McpProtocol.diagError("启动失败：" + e.getMessage());
             System.exit(3);
         }
     }

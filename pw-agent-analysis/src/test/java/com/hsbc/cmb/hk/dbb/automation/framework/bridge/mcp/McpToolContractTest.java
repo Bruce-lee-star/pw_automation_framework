@@ -25,8 +25,11 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Enumeration;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.junit.Assert.assertEquals;
@@ -277,6 +280,56 @@ public class McpToolContractTest {
         assertTrue(frame.at("/result/isError").asBoolean());
     }
 
+    @Test
+    public void listedToolsShareOneSchemaAndValidationContract() {
+        JsonNode tools = McpToolCatalog.tools(true, true, true);
+        assertTrue("tools/list 不能为空", tools.size() > 0);
+        Set<String> seen = new HashSet<>();
+        for (JsonNode tool : tools) {
+            String name = tool.path("name").asText();
+            assertTrue("工具名不得重复: " + name, seen.add(name));
+            JsonNode schema = tool.path("inputSchema");
+            assertEquals("inputSchema 必须禁止未声明字段: " + name,
+                    false, schema.path("additionalProperties").asBoolean(true));
+            assertEquals("运行时 schema 必须与 tools/list 同源: " + name,
+                    schema, McpToolCatalog.toolSchema(name));
+            assertEquals("required 必须与运行时必填一致: " + name,
+                    McpToolCatalog.requiredArguments(name), names(schema.path("required")));
+            assertEquals("properties 必须与允许字段一致: " + name,
+                    McpToolCatalog.allowedArguments(name), names(schema.path("properties").fieldNames()));
+        }
+    }
+
+    @Test
+    public void everyListedToolRejectsArgumentsOutsideItsSchema() throws Exception {
+        for (JsonNode tool : McpToolCatalog.tools(true, true, true)) {
+            String name = tool.path("name").asText();
+            ObjectNode arguments = MAPPER.createObjectNode().put("__contract_probe__", "x");
+            assertInvalid(name, arguments, "unsupported argument", "__contract_probe__");
+        }
+    }
+
+    @Test
+    public void runtimeValidationMatchesSchemaRules() throws Exception {
+        assertInvalid("prompt", MAPPER.createObjectNode(), "skeletonJson", "required");
+        assertInvalid("prompt", MAPPER.createObjectNode().put("skeletonJson", 7), "must be a string");
+        assertInvalid("locate_element", MAPPER.createObjectNode()
+                .put("by", "id").put("selector", "x"), "'by' must be one of");
+        assertInvalid("nls", MAPPER.createObjectNode()
+                .put("op", "lookup").put("limit", 0), "must be >= 1");
+        assertInvalid("fill_configured_password", MAPPER.createObjectNode()
+                .put("secretRef", "../outside").put("target", "role=textbox;name=Password"),
+                "invalid format");
+    }
+
+    @Test
+    public void schemaConformingArgumentsStillReachTheTool() throws Exception {
+        JsonNode frame = call("prompt", args(singleClickSkeleton(), null));
+
+        assertFalse("合法参数不得被 schema 门禁拦下: " + frame, frame.has("error"));
+        assertFalse(frame.at("/result/isError").asBoolean(true));
+    }
+
     // ------------------------------------------------------------------
     // 夹具
     // ------------------------------------------------------------------
@@ -324,6 +377,32 @@ public class McpToolContractTest {
 
     private static String contentText(JsonNode frame) {
         return frame.at("/result/content/0/text").asText();
+    }
+
+    private static void assertInvalid(String tool, ObjectNode arguments, String... messageParts)
+            throws Exception {
+        JsonNode frame = call(tool, arguments.toString());
+        assertEquals("参数错误必须是 Invalid Params: " + tool + " " + arguments,
+                McpProtocol.INVALID_PARAMS, frame.at("/error/code").asInt());
+        String message = frame.at("/error/message").asText();
+        for (String part : messageParts) {
+            assertTrue("错误信息需可操作: " + message, message.contains(part));
+        }
+        assertFalse("参数错误不得回工具结果: " + frame, frame.has("result"));
+    }
+
+    private static Set<String> names(JsonNode array) {
+        Set<String> result = new HashSet<>();
+        for (JsonNode item : array) {
+            result.add(item.asText());
+        }
+        return result;
+    }
+
+    private static Set<String> names(Iterator<String> fields) {
+        Set<String> result = new HashSet<>();
+        fields.forEachRemaining(result::add);
+        return result;
     }
 
     private static String singleClickSkeleton() {

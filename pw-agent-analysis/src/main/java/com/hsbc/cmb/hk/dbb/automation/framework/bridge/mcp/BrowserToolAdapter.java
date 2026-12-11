@@ -986,7 +986,7 @@ public final class BrowserToolAdapter {
                         channel.matchCandidates(spec, MAX_LOCATE_CANDIDATES));
             } catch (RuntimeException ignored) {
                 //  候选只是诊断信息，取不到就只报数量；但必须留痕，不能静默吞异常。
-                System.err.println("[mcp] locate candidates unavailable (continuing)");
+                McpProtocol.diagWarn("locate candidates unavailable (continuing)");
             }
         }
         if (hits == 0) {
@@ -1036,7 +1036,7 @@ public final class BrowserToolAdapter {
                     channel.matchCandidates(locator, MAX_AMBIGUOUS_CANDIDATES));
         } catch (RuntimeException ignored) {
             //  候选只是诊断信息：拿不到就只报数量，不把预检变成另一种失败；留痕但不外泄异常内容。
-            System.err.println("[mcp] ambiguous candidates unavailable (continuing)");
+            McpProtocol.diagWarn("ambiguous candidates unavailable (continuing)");
         }
         return new Result(payload.toString(), true, null);
     }
@@ -1176,7 +1176,7 @@ public final class BrowserToolAdapter {
                 channel.settle(settleMs);
             } catch (RuntimeException ignored) {
                 // settle 是稳定性增强，不把等待异常冒充动作失败；留痕但不外泄异常内容。
-                System.err.println("[mcp] settle unavailable (continuing)");
+                McpProtocol.diagWarn("settle unavailable (continuing)");
             }
             if (action == Command.ActionType.NAVIGATE || action == Command.ActionType.SWITCH_TO_POPUP) {
                 //  换页/导航后观测源必须跟着换：否则 locate_element 还在读上一张页面（popup 一关就报
@@ -1189,7 +1189,7 @@ public final class BrowserToolAdapter {
                     }
                 } catch (RuntimeException e) {
                     //  宿主不提供观测（测试桩）或页面已关闭：保留原观测源，不在这里把定位能力打掉。
-                    System.err.println("[mcp] observation refresh after page switch failed (continuing)");
+                    McpProtocol.diagWarn("observation refresh after page switch failed (continuing)");
                 }
             }
         }

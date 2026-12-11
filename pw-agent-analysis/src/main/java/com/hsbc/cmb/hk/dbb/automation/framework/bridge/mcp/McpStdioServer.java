@@ -99,15 +99,15 @@ public final class McpStdioServer {
             //  文案在对外暴露任何东西之前先校验一次：缺键/占位符残留要在这里失败，
             //  而不是让客户端拿到 "!mcp.tool.snapshot.desc!" 这种半截描述。
             McpToolCatalog.validateNls();
-            diagnostics.println("[mcp] nls=" + McpNls.language() + " (" + McpNls.source() + ") file="
+            diagnostics.println("[mcp][info] nls=" + McpNls.language() + " (" + McpNls.source() + ") file="
                     + McpNls.file());
             //  业务页面文案是数据不是契约：缺文件只降级（nls 工具回 available=false），不影响启动
-            diagnostics.println("[mcp] " + PageNls.describe());
+            McpProtocol.diagInfo(diagnostics, PageNls.describe());
             serve(protocolOut, diagnostics);
         } catch (RuntimeException | Error e) {
             //  启动失败时 stderr 首行必须是"做什么"，不是一坨栈：客户端只看得见这一行
-            diagnostics.println("[mcp] startup failed: " + startupHint(e));
-            diagnostics.println("[mcp] cause: " + e);
+            McpProtocol.diagError(diagnostics, "startup failed: " + startupHint(e));
+            McpProtocol.diagError(diagnostics, "cause: " + e);
             throw e;
         }
     }
@@ -183,7 +183,7 @@ public final class McpStdioServer {
                 throw new IllegalStateException(className + " does not implement "
                         + ApiOperationProvider.class.getName());
             }
-            err.println("[mcp] business API operation provider enabled: " + className.trim());
+            err.println("[mcp][info] business API operation provider enabled: " + className.trim());
             return new ApiToolAdapter(provider);
         } catch (ReflectiveOperationException | RuntimeException e) {
             throw new IllegalStateException("failed to load business API operation provider; check -D"
@@ -210,7 +210,7 @@ public final class McpStdioServer {
                         + BrowserToolHost.class.getName());
             }
             SecretProvider secretProvider = loadSecretProvider(err);
-            err.println("[mcp] browser tools enabled: " + className);
+            err.println("[mcp][info] browser tools enabled: " + className);
             return new BrowserToolAdapter(host, secretProvider);
         } catch (ReflectiveOperationException | RuntimeException e) {
             throw new IllegalStateException("failed to load browser host or business secret provider; check -D"
@@ -228,7 +228,7 @@ public final class McpStdioServer {
         if (!(instance instanceof SecretProvider provider)) {
             throw new IllegalStateException(className + " does not implement " + SecretProvider.class.getName());
         }
-        err.println("[mcp] business secret provider enabled: " + className);
+        err.println("[mcp][info] business secret provider enabled: " + className);
         return provider;
     }
 
@@ -296,7 +296,7 @@ public final class McpStdioServer {
         try {
             closeable.close();
         } catch (Exception e) {
-            err.println("[mcp] " + what + " close failed: " + e);
+            err.println("[mcp][error] " + what + " close failed: " + e);
         }
     }
 
@@ -309,7 +309,7 @@ public final class McpStdioServer {
         try {
             loader.close();
         } catch (IOException e) {
-            err.println("[mcp] business extension classloader close failed: " + e.getClass().getSimpleName());
+            err.println("[mcp][error] business extension classloader close failed: " + e.getClass().getSimpleName());
         }
     }
 
@@ -511,7 +511,7 @@ public final class McpStdioServer {
                 out.close();
             }
             if (err != null) {
-                err.println("[mcp] threads: " + metrics.summary());
+                McpProtocol.diagInfo(err, "threads: " + metrics.summary());
             }
         }
         return handled.get();
@@ -566,7 +566,7 @@ public final class McpStdioServer {
                     "nothing in flight; no state changed (reset only abandons a running call)");
         }
         if (resets.get() >= MAX_INFLIGHT_RESETS) {
-            err.println("[mcp] in-flight reset refused: the limit of " + MAX_INFLIGHT_RESETS
+            err.println("[mcp][warn] in-flight reset refused: the limit of " + MAX_INFLIGHT_RESETS
                     + " resets per process is reached");
             return resetFrame(request, inFlight, browserAdapter, resets.get(), false,
                     "reset limit reached; restart the bridge instead");
@@ -590,7 +590,7 @@ public final class McpStdioServer {
                         + " the previous worker may still drive this page — restart the bridge");
             }
             auditReset(governance, context, abandonedTool, count, err);
-            err.println("[mcp] in-flight tool call (" + abandonedTool + ") reset on request;"
+            err.println("[mcp][info] in-flight tool call (" + abandonedTool + ") reset on request;"
                     + " the previous worker was abandoned (its late result will still be audited);"
                     + (browserTool ? " browser tools are now disabled until restart"
                             : " browser tools remain available"));
@@ -599,7 +599,7 @@ public final class McpStdioServer {
             if (browserTool) {
                 browserAdapter.poison("in-flight reset claimed the call but worker rotation failed: " + e);
             }
-            err.println("[mcp] in-flight reset could not rotate the worker: " + e);
+            err.println("[mcp][error] in-flight reset could not rotate the worker: " + e);
         }
         //  list_changed 不在这里逐点发送：分发循环用工具面指纹统一比对，覆盖所有置毒路径。
         return resetFrame(request, inFlight, browserAdapter, count, true,
@@ -656,9 +656,9 @@ public final class McpStdioServer {
                     Map.of("reset", "true", "resets", String.valueOf(resets),
                             "browserPoisoned", "true", "abandoned", String.valueOf(abandoned))));
         } catch (RuntimeException e) {
-            System.err.println("[mcp] audit write failed for reset event: " + e);
+            McpProtocol.diagError("audit write failed for reset event: " + e);
             if (err != null) {
-                err.println("[mcp] audit write failed for reset event: " + e);
+                McpProtocol.diagError(err, "audit write failed for reset event: " + e);
             }
         }
     }
@@ -798,7 +798,7 @@ public final class McpStdioServer {
             return McpProtocol.handle(request, adapter, browserAdapter, apiAdapter, governance, context,
                     progressSink);
         } catch (RuntimeException e) {
-            err.println("[mcp] internal error: " + e);
+            err.println("[mcp][error] internal error: " + e);
             return McpProtocol.internalError(request.get("id"), "request dispatch", e);
         }
     }
@@ -939,7 +939,7 @@ public final class McpStdioServer {
         } catch (RejectedExecutionException e) {
             //  executor 已关闭：不释放 inFlight 会让之后每次调用都报“上一次还没回来”。
             inFlight.leave(call);
-            err.println("[mcp] tool worker rejected the call: " + e);
+            err.println("[mcp][error] tool worker rejected the call: " + e);
             return McpProtocol.internalError(request.get("id"), "worker submit", e);
         }
         //  orTimeout 使用 JDK 的延迟任务：没有 10ms 定时器被叫醒，只有结果/输入/截止三个事件源。
@@ -1008,7 +1008,7 @@ public final class McpStdioServer {
                             timedOutByFuture = true;
                             break;
                         }
-                        err.println("[mcp] tool execution error: " + cause);
+                        err.println("[mcp][error] tool execution error: " + cause);
                         return McpProtocol.internalError(request.get("id"), "tool worker", cause);
                     }
                     continue;
@@ -1027,13 +1027,13 @@ public final class McpStdioServer {
                     Call cancelledCall = inFlight.abandonCurrent(cancelId, "cancel");
                     if (cancelledCall != null) {
                         auditCancelled(governance, context, cancelledCall.tool);
-                        err.println("[mcp] in-flight tool call (" + cancelledCall.tool + ") cancelled by client;"
+                        err.println("[mcp][warn] in-flight tool call (" + cancelledCall.tool + ") cancelled by client;"
                                 + " the owning worker closes the page session when it returns"
                                 + " (no other thread touches Playwright)");
                         cancelled.set(true);
                         break;
                     } else if (call.matches(cancelId)) {
-                        err.println("[mcp] cancel arrived after the call finished; ignored"
+                        err.println("[mcp][warn] cancel arrived after the call finished; ignored"
                                 + " (result is already on its way)");
                     }
                 } else if ("ping".equals(method)) {
@@ -1065,7 +1065,7 @@ public final class McpStdioServer {
                     auditRejected(governance, context, method,
                             "inbound notification dropped while a tool call is running",
                             Map.of("inboundQueueFull", "true", "method", method));
-                    err.println("[mcp] dropped inbound notification while busy: "
+                    err.println("[mcp][warn] dropped inbound notification while busy: "
                             + frame.path("method").asText(""));
                 }
             }
@@ -1119,7 +1119,7 @@ public final class McpStdioServer {
             Thread.currentThread().interrupt();
             return McpProtocol.internalError(request.get("id"), "read loop interrupt", e);
         } catch (Exception e) {
-            err.println("[mcp] tool execution error: " + e);
+            err.println("[mcp][error] tool execution error: " + e);
             return McpProtocol.internalError(request.get("id"), "tool worker", e);
         }
     }
@@ -1138,7 +1138,7 @@ public final class McpStdioServer {
                 browserAdapter.cancelHostSessionOnly();
             } catch (Throwable t) {
                 //  包括 Error：finally 里的收口失败不能再抛回线程池，否则 leave 之后的现场无人知晓。
-                err.println("[mcp] cancel cleanup failed: " + t);
+                err.println("[mcp][error] cancel cleanup failed: " + t);
             }
         }, err, null);
         cleanup.start();
@@ -1150,7 +1150,7 @@ public final class McpStdioServer {
         if (cleanup.isAlive()) {
             browserAdapter.poison("cancel cleanup exceeded " + CANCEL_CLEANUP_MILLIS
                     + "ms; browser tools are disabled until restart");
-            err.println("[mcp] cancel cleanup still running after " + CANCEL_CLEANUP_MILLIS
+            err.println("[mcp][warn] cancel cleanup still running after " + CANCEL_CLEANUP_MILLIS
                     + "ms; browser tools are now disabled until restart");
             McpThreads.dumpThreads(McpThreads.CANCEL_CLEANUP, err);
         }
@@ -1174,7 +1174,7 @@ public final class McpStdioServer {
             metrics.workerStartLatency(latencyMillis);
         }
         if (latencyMillis > WORKER_START_WARN_MILLIS && err != null) {
-            err.println("[mcp] tool worker started " + latencyMillis
+            err.println("[mcp][info] tool worker started " + latencyMillis
                     + "ms after submit; the call may be judged timed out before it actually runs");
         }
     }
@@ -1194,7 +1194,7 @@ public final class McpStdioServer {
                     Map.of("resultUnknown", "true", "timeoutMillis", Long.toString(timeoutMillis))));
         } catch (RuntimeException e) {
             //  审计写失败不能把超时结果变成读循环异常：客户端需要收到“结果未知”这一帧。
-            System.err.println("[mcp] audit write failed for timeout event: " + e);
+            McpProtocol.diagError("audit write failed for timeout event: " + e);
         }
     }
 
@@ -1216,7 +1216,7 @@ public final class McpStdioServer {
         }
         //  这里只记账与打标：真正的关闭动作由 worker 在返回时自己执行（见 callWithDeadline 的 finally）。
         auditCancelled(governance, context, claimed.tool);
-        err.println("[mcp] in-flight tool call (" + claimed.tool + ") cancelled by client;"
+        err.println("[mcp][warn] in-flight tool call (" + claimed.tool + ") cancelled by client;"
                 + " the owning worker closes the page session when it returns"
                 + " (no other thread touches Playwright)");
         return true;
@@ -1239,7 +1239,7 @@ public final class McpStdioServer {
                     GovernanceAction.DENY, reason, "", false, reason,
                     0, 0, 0L, "", "", metadata));
         } catch (RuntimeException e) {
-            System.err.println("[mcp] audit write failed for bridge rejection: " + e);
+            McpProtocol.diagError("audit write failed for bridge rejection: " + e);
         }
     }
 
@@ -1258,7 +1258,7 @@ public final class McpStdioServer {
                     Map.of("cancelled", "true", "sessionClosedByWorker", "true",
                             "browserPoisoned", "false")));
         } catch (RuntimeException e) {
-            System.err.println("[mcp] audit write failed for cancel event: " + e);
+            McpProtocol.diagError("audit write failed for cancel event: " + e);
         }
     }
 

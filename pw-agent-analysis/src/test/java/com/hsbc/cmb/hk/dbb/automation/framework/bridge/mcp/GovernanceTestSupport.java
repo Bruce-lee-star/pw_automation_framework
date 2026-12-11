@@ -28,6 +28,10 @@ public final class GovernanceTestSupport {
     }
 
     public static AgentGovernanceHarness allowAll(ListAuditSink sink) {
+        return allowAll((AuditSink) sink);
+    }
+
+    public static AgentGovernanceHarness allowAll(AuditSink sink) {
         return harness(McpGovernanceConfig.BrowserWritePolicy.ALLOW, sink, GovernanceBudget.unlimited());
     }
 
@@ -44,7 +48,7 @@ public final class GovernanceTestSupport {
     }
 
     private static AgentGovernanceHarness harness(McpGovernanceConfig.BrowserWritePolicy policy,
-                                                  ListAuditSink sink,
+                                                  AuditSink sink,
                                                   GovernanceBudget budget) {
         McpGovernanceConfig config = new McpGovernanceConfig(
                 "test-session", "test-user", budget, policy, 120_000, null);

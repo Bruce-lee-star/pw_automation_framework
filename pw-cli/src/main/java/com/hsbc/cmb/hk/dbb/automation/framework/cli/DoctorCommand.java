@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSummary;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
 
 import java.io.IOException;
@@ -151,6 +152,7 @@ final class DoctorCommand implements PwCommand {
 
         checks.add(auditChainKeyCheck(facts.auditFile()));
         checks.add(auditChainAnchorCheck(facts.auditFile()));
+        checks.add(auditGapCheck(facts.auditFile()));
 
         checks.add(new Check(Level.OK, "WebMCP",
                 facts.webMcpEnabled() ? "已开启（启动参数追加 --enable-features=WebMCP）" : "未开启（默认）"));
@@ -171,6 +173,23 @@ final class DoctorCommand implements PwCommand {
      * <p>永不阻塞：这份表只是数据源，缺了它桥照样起、用例照样跑，只是 {@code nls} 工具查不到东西。
      * 但<b>指了目录却不存在</b>要按 WARN 报出来——那是配置错，不是"暂时没数据"。</p>
      */
+    /** 最近审计文件的 intent/result 缺口：启动前就能看到 unknownOutcome，而不是等事后审报告。 */
+    private static Check auditGapCheck(Path auditFile) {
+        if (auditFile == null || !Files.isRegularFile(auditFile)) {
+            return new Check(Level.OK, "审计缺口", "没有可读取的审计文件，暂无历史缺口可核对");
+        }
+        try {
+            AuditSummary summary = AuditSummary.read(auditFile);
+            long gaps = summary.auditGaps();
+            return gaps == 0
+                    ? new Check(Level.OK, "审计缺口", "intent/result 已按 callId 配对，无 unknownOutcome")
+                    : new Check(Level.WARN, "审计缺口",
+                            gaps + " 条 intent 没有配对 result（unknownOutcome）；运行 pw audit 查看明细");
+        } catch (IOException | RuntimeException e) {
+            return new Check(Level.WARN, "审计缺口", "无法读取审计文件：" + e.getMessage());
+        }
+    }
+
     /** 链密钥位置与权限：同目录或过宽权限都会削弱“审计防篡改”的可信度。 */
     private static Check auditChainKeyCheck(Path auditFile) {
         if (auditFile == null) {

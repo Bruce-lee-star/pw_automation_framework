@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpProtocol;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer;
 
 import java.io.IOException;
@@ -51,7 +52,7 @@ public final class McpLauncher {
 
         Path projectRoot = projectRootOf(configPath);
         applyProperties(config, projectRoot);
-        System.err.println("[pw-mcp] version=" + config.version() + " config=" + configPath);
+        McpProtocol.diagInfo("version=" + config.version() + " config=" + configPath);
         McpStdioServer.main(new String[0]);
     }
 

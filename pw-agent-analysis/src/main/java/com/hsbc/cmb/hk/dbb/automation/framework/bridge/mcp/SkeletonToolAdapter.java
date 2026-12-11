@@ -176,7 +176,7 @@ public final class SkeletonToolAdapter {
                     java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
         } catch (UnsupportedOperationException e) {
             // Windows / 非 POSIX 文件系统：无对应语义，不算失败；把原因记进诊断流便于排障
-            System.err.println("[mcp] cannot tighten temp file permissions: " + e.getMessage());
+            McpProtocol.diagWarn("cannot tighten temp file permissions: " + e.getMessage());
         }
         //  不登记 deleteOnExit：长驻服务里每帧都在 finally 删掉，而 deleteOnExit 的钩子集合只增不减。
         try {

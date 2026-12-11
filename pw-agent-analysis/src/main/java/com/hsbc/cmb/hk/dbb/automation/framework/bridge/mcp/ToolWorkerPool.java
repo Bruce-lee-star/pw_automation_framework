@@ -80,7 +80,7 @@ final class ToolWorkerPool implements AutoCloseable {
         boolean terminated = currentSlot.awaitTermination(graceMillis);
         if (!terminated) {
             if (err != null) {
-                err.println("[mcp] tool worker (gen=" + currentSlot.generation() + ") still running after "
+                err.println("[mcp][warn] tool worker (gen=" + currentSlot.generation() + ") still running after "
                         + graceMillis + "ms; left to finish on its own (late audit and page cleanup stay intact)");
             }
             McpThreads.dumpThreads(McpThreads.WORKER_PREFIX, err);
@@ -95,7 +95,7 @@ final class ToolWorkerPool implements AutoCloseable {
         }
         if (err != null && abandoned.stream().anyMatch(ToolWorkerSlot::hasLiveThread)) {
             abandoned.stream().filter(ToolWorkerSlot::hasLiveThread)
-                    .forEach(slot -> err.println("[mcp] abandoned tool worker still alive: " + slot.describe()));
+                    .forEach(slot -> err.println("[mcp][warn] abandoned tool worker still alive: " + slot.describe()));
         }
     }
 

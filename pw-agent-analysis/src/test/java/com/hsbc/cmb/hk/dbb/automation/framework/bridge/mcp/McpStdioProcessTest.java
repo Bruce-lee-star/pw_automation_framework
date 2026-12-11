@@ -74,7 +74,8 @@ public class McpStdioProcessTest {
                         && frames.get(1).at("/result/tools").toString().contains("\"check\""));
 
         assertTrue("进程收尾必须留下线程汇总（关闭现场可核对）:\n" + stderr,
-                stderr.contains("[mcp] threads:"));
+                stderr.contains("[mcp][info] threads:"));
+        assertFalse("stderr 不得遗留无级别前缀:\n" + stderr, stderr.contains("[mcp] "));
         assertTrue("读线程必须在 EOF 后标记为终止:\n" + stderr, stderr.contains("reader=terminated"));
         assertFalse("正常 EOF 不应留下“线程仍在跑”的告警:\n" + stderr,
                 stderr.contains("still running after"));
@@ -116,7 +117,7 @@ public class McpStdioProcessTest {
         assertTrue("坏 JSON 与未知工具都必须各得一帧错误响应，实际:\n" + stdout, frames.size() >= 3);
         boolean hasError = frames.stream().anyMatch(frame -> frame.has("error"));
         assertTrue("未知工具必须返回 error 帧，实际:\n" + stdout, hasError);
-        assertTrue("坏帧之后桥仍须留下线程汇总:\n" + stderr, stderr.contains("[mcp] threads:"));
+        assertTrue("坏帧之后桥仍须留下线程汇总:\n" + stderr, stderr.contains("[mcp][info] threads:"));
     }
 
     /**

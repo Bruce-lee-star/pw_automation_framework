@@ -102,7 +102,7 @@ final class StdinReader implements AutoCloseable {
         if (worker.isAlive()) {
             leaked = true;
             if (err != null) {
-                err.println("[mcp] stdin reader still alive after " + joinMs
+                err.println("[mcp][warn] stdin reader still alive after " + joinMs
                         + "ms join (blocked in pipe read); it will be reclaimed on process exit");
             }
         }
@@ -128,11 +128,11 @@ final class StdinReader implements AutoCloseable {
             //  管道读失败等价于输入结束：记录失败原因并留 WARN，再由 finally 标记终态。
             readFailure = e;
             if (!closed.get() && err != null) {
-                err.println("[mcp] stdin read failed, treating as end of input: " + e.getMessage());
+                err.println("[mcp][error] stdin read failed, treating as end of input: " + e.getMessage());
             }
         } catch (Throwable t) {
             if (err != null) {
-                err.println("[mcp] stdin reader terminated abnormally: " + t);
+                err.println("[mcp][error] stdin reader terminated abnormally: " + t);
             }
         } finally {
             terminated = true;

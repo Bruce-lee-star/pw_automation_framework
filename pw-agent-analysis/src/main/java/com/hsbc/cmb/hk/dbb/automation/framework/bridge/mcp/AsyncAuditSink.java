@@ -62,7 +62,7 @@ final class AsyncAuditSink implements AuditSink {
             try {
                 delegate.write(event);
             } catch (IOException | RuntimeException e) {
-                recordLoss(e, "[mcp] closed-path audit write failed");
+                recordLoss(e, "[mcp][error] closed-path audit write failed");
                 throw e;
             }
             return;
@@ -99,7 +99,7 @@ final class AsyncAuditSink implements AuditSink {
         try {
             delegate.write(event);
         } catch (IOException | RuntimeException e) {
-            recordLoss(e, "[mcp] intent audit write failed");
+            recordLoss(e, "[mcp][error] intent audit write failed");
             throw e;
         }
     }
@@ -149,7 +149,7 @@ final class AsyncAuditSink implements AuditSink {
             Thread.currentThread().interrupt();
         }
         if (writer.isAlive() && err != null) {
-            err.println("[mcp] audit writer did not stop within " + CLOSE_JOIN_MILLIS
+            err.println("[mcp][warn] audit writer did not stop within " + CLOSE_JOIN_MILLIS
                     + "ms (poison=" + poisoned + "); remaining events are written synchronously");
         }
         drainSynchronously();
@@ -163,7 +163,7 @@ final class AsyncAuditSink implements AuditSink {
             }
         }
         if (err != null) {
-            err.println("[mcp] audit sink quiesced; delegate left open for late tool-worker audits");
+            err.println("[mcp][warn] audit sink quiesced; delegate left open for late tool-worker audits");
         }
         return true;
     }
@@ -218,7 +218,7 @@ final class AsyncAuditSink implements AuditSink {
         try {
             delegate.write(event);
         } catch (IOException | RuntimeException e) {
-            recordLoss(e, "[mcp] async audit write failed (event kept only in memory)");
+            recordLoss(e, "[mcp][error] async audit write failed (event kept only in memory)");
         }
     }
 

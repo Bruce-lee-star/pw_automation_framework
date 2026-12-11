@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpProtocol;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -96,7 +97,7 @@ public final class JsonlAuditSink implements AuditSink {
                         rotateLocked();
                     } catch (IOException e) {
                         // 轮转失败不该让已发生的动作变成工具错误：继续写原文件，只把告警打到 stderr。
-                        System.err.println("[mcp] audit rotation failed (continuing on the same file): " + e);
+                        McpProtocol.diagWarn("audit rotation failed (continuing on the same file): " + e);
                         ensureOpenLocked();
                     }
                 }

@@ -99,7 +99,7 @@ final class McpServerRuntime implements AutoCloseable {
             ApprovalStore approvals;
             if (governanceConfig.approvalFile() == null || governanceConfig.approvalSigningKey() == null) {
                 if (governanceConfig.approvalFile() != null) {
-                    err.println("[mcp] approval file is configured but browserWrite="
+                    err.println("[mcp][info] approval file is configured but browserWrite="
                             + governanceConfig.browserWritePolicy()
                             + ": approvals are not used, keeping the in-process store");
                 }
@@ -121,7 +121,7 @@ final class McpServerRuntime implements AutoCloseable {
             auditPolicyState(governanceConfig, governance, err);
             GovernanceContext context = new GovernanceContext(
                     governanceConfig.sessionId(), governanceConfig.principal());
-            err.println("[mcp] governance enabled: principal=" + governanceConfig.principal()
+            err.println("[mcp][info] governance enabled: principal=" + governanceConfig.principal()
                     + ", browserWrite=" + governanceConfig.browserWritePolicy());
             McpServerRuntime runtime = new McpServerRuntime(governanceConfig, api, browser, governance,
                     context, auditSink, metrics, err, group);
@@ -184,7 +184,7 @@ final class McpServerRuntime implements AutoCloseable {
                 ToolRisk.MEDIUM, GovernanceAction.POLICY_CHANGE, text, null,
                 true, "", 0, text.getBytes(StandardCharsets.UTF_8).length, 0L,
                 sha256(text), "", metadata));
-        err.println("[mcp] governance policy audit recorded: " + text);
+        err.println("[mcp][info] governance policy audit recorded: " + text);
     }
 
     /** 从历史审计取可信状态；只接受通过链校验的记录，读不出来就当成未设置。 */
@@ -292,7 +292,7 @@ final class McpServerRuntime implements AutoCloseable {
             this.shutdownHook = hook;
         } catch (IllegalStateException e) {
             //  已经在关进程：不再登记，close 仍由调用方执行。
-            err.println("[mcp] shutdown hook not registered (JVM already shutting down): " + e.getMessage());
+            err.println("[mcp][warn] shutdown hook not registered (JVM already shutting down): " + e.getMessage());
         }
     }
 
@@ -323,7 +323,7 @@ final class McpServerRuntime implements AutoCloseable {
             try {
                 value = Long.parseLong(raw.trim());
             } catch (NumberFormatException e) {
-                System.err.println("[mcp] invalid pw.mcp.shutdown.drainMillis='" + raw
+                McpProtocol.diagWarn("invalid pw.mcp.shutdown.drainMillis='" + raw
                         + "', using " + value + "ms");
             }
         }
@@ -357,7 +357,7 @@ final class McpServerRuntime implements AutoCloseable {
         //  审计 sink 若已关闭，这条“结果未知/迟到完成”的记录就丢了。等待有界，等不到就留证。
         int aliveWorkers = McpThreads.joinThreadsWithPrefix(McpThreads.WORKER_PREFIX, WORKER_DRAIN_MILLIS);
         if (aliveWorkers > 0) {
-            err.println("[mcp] " + aliveWorkers + " tool worker(s) still alive after "
+            err.println("[mcp][warn] " + aliveWorkers + " tool worker(s) still alive after "
                     + WORKER_DRAIN_MILLIS + "ms; closing audit sink anyway (their late audit may be lost)");
             McpThreads.dumpThreads(McpThreads.WORKER_PREFIX, err);
         }
@@ -367,7 +367,7 @@ final class McpServerRuntime implements AutoCloseable {
         int aliveCleanup = McpThreads.joinThreadsWithPrefix(
                 McpThreads.CANCEL_CLEANUP, CANCEL_CLEANUP_DRAIN_MILLIS);
         if (aliveCleanup > 0) {
-            err.println("[mcp] cancel cleanup still alive after " + CANCEL_CLEANUP_DRAIN_MILLIS
+            err.println("[mcp][warn] cancel cleanup still alive after " + CANCEL_CLEANUP_DRAIN_MILLIS
                     + "ms; browser will be left open instead of being closed concurrently");
             McpThreads.dumpThreads(McpThreads.CANCEL_CLEANUP, err);
             browser.poison("cancel cleanup did not finish within " + CANCEL_CLEANUP_DRAIN_MILLIS
@@ -383,7 +383,7 @@ final class McpServerRuntime implements AutoCloseable {
         }, err);
         if (aliveWorkers > 0 || aliveCleanup > 0) {
             //  还有 worker/cleanup 在驱动 page：另一个线程同时 Browser.close 会随机触发驱动异常/半关状态。
-            err.println("[mcp] browser left open: " + aliveWorkers + " tool worker(s), "
+            err.println("[mcp][warn] browser left open: " + aliveWorkers + " tool worker(s), "
                     + aliveCleanup + " cancel cleanup thread(s) still alive;"
                     + " not closing Playwright concurrently"
                     + " (OS reaps the driver when this process exits)");
@@ -397,7 +397,7 @@ final class McpServerRuntime implements AutoCloseable {
             try {
                 governance.close();
             } catch (RuntimeException e) {
-                err.println("[mcp] governance close failed: " + e);
+                err.println("[mcp][error] governance close failed: " + e);
             }
         }, err);
         //  类加载器关闭同样不能挂在 hook 线程上：URLClassLoader.close 会等所有已加载类收尾。
@@ -417,7 +417,7 @@ final class McpServerRuntime implements AutoCloseable {
             Runtime.getRuntime().removeShutdownHook(hook);
         } catch (IllegalStateException e) {
             //  JVM 正在关机：钩子已经在跑，remove 会拒绝，这不是错误。
-            err.println("[mcp] shutdown hook already running");
+            err.println("[mcp][warn] shutdown hook already running");
         }
     }
 }

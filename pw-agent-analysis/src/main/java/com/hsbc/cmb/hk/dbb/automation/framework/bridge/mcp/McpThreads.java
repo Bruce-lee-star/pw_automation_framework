@@ -76,7 +76,7 @@ final class McpThreads {
                 metrics.threadUncaught();
             }
             if (err != null) {
-                err.println("[mcp] thread '" + t.getName() + "' terminated abnormally: " + e);
+                err.println("[mcp][error] thread '" + t.getName() + "' terminated abnormally: " + e);
             }
         });
         return thread;
@@ -132,7 +132,7 @@ final class McpThreads {
                 body.run();
             } catch (Throwable t) {
                 if (err != null) {
-                    err.println("[mcp] bounded task '" + name + "' failed: " + t);
+                    err.println("[mcp][error] bounded task '" + name + "' failed: " + t);
                 }
             }
         }, err, null);
@@ -144,7 +144,7 @@ final class McpThreads {
         }
         if (thread.isAlive()) {
             if (err != null) {
-                err.println("[mcp] bounded task '" + name + "' still running after " + millis
+                err.println("[mcp][warn] bounded task '" + name + "' still running after " + millis
                         + "ms; giving up on it so the process can exit");
             }
             dumpThreads(name, err);
@@ -171,10 +171,10 @@ final class McpThreads {
                 continue;
             }
             matched++;
-            out.println("[mcp] thread-dump " + thread.getName() + " state=" + thread.getState()
+            out.println("[mcp][info] thread-dump " + thread.getName() + " state=" + thread.getState()
                     + " daemon=" + thread.isDaemon());
             for (StackTraceElement element : thread.getStackTrace()) {
-                out.println("[mcp]     at " + element);
+                out.println("[mcp][info]     at " + element);
             }
         }
         return matched;
