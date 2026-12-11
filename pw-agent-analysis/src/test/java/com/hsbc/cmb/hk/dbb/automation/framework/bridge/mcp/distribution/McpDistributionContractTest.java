@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditRedactor;
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -15,6 +17,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -34,6 +39,40 @@ public class McpDistributionContractTest {
 
     @Rule
     public TemporaryFolder temp = new TemporaryFolder();
+
+    private String previousPrivateKey;
+    private String previousPublicKey;
+
+    @Before
+    public void configureDistributionTrust() throws Exception {
+        previousPrivateKey = System.getProperty(McpManifestSignatures.PRIVATE_KEY_PROPERTY);
+        previousPublicKey = System.getProperty(McpManifestSignatures.PUBLIC_KEY_PROPERTY);
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        KeyPair pair = generator.generateKeyPair();
+        Path privateKey = temp.newFile("dist-private.key").toPath();
+        Path publicKey = temp.newFile("dist-public.key").toPath();
+        Files.writeString(privateKey, Base64.getEncoder().encodeToString(pair.getPrivate().getEncoded()),
+                StandardCharsets.UTF_8);
+        Files.writeString(publicKey, Base64.getEncoder().encodeToString(pair.getPublic().getEncoded()),
+                StandardCharsets.UTF_8);
+        System.setProperty(McpManifestSignatures.PRIVATE_KEY_PROPERTY, privateKey.toString());
+        System.setProperty(McpManifestSignatures.PUBLIC_KEY_PROPERTY, publicKey.toString());
+    }
+
+    @After
+    public void restoreDistributionTrust() {
+        restoreProperty(McpManifestSignatures.PRIVATE_KEY_PROPERTY, previousPrivateKey);
+        restoreProperty(McpManifestSignatures.PUBLIC_KEY_PROPERTY, previousPublicKey);
+    }
+
+    private static void restoreProperty(String key, String value) {
+        if (value == null) {
+            System.clearProperty(key);
+        } else {
+            System.setProperty(key, value);
+        }
+    }
 
     @Test
     public void versionRejectsPathTraversal() {
@@ -62,6 +101,20 @@ public class McpDistributionContractTest {
         Files.writeString(root.resolve("a.txt"), "tampered", StandardCharsets.UTF_8);
         assertThrows(McpDistributionException.class,
                 () -> McpChecksums.verifyTree(root, root.resolve("SHA256SUMS")));
+    }
+
+    @Test
+    public void manifestSignatureFailsClosedOnTamperOrMissingSignature() throws Exception {
+        Path stage = temp.newFolder("signature-stage").toPath();
+        Files.writeString(stage.resolve("manifest.json"), "{}", StandardCharsets.UTF_8);
+        McpManifestSignatures.sign(stage, Path.of(System.getProperty(
+                McpManifestSignatures.PRIVATE_KEY_PROPERTY)));
+        McpManifestSignatures.verify(stage);
+
+        Files.writeString(stage.resolve("manifest.json"), "{ }", StandardCharsets.UTF_8);
+        assertThrows(McpDistributionException.class, () -> McpManifestSignatures.verify(stage));
+        Files.delete(stage.resolve(McpManifestSignatures.SIGNATURE_FILE));
+        assertThrows(McpDistributionException.class, () -> McpManifestSignatures.verify(stage));
     }
 
     @Test
@@ -252,6 +305,8 @@ public class McpDistributionContractTest {
         classpath.add("lib/pw-mcp-stub.jar");
         Files.writeString(stage.resolve("manifest.json"), MAPPER.writeValueAsString(manifest),
                 StandardCharsets.UTF_8);
+        McpManifestSignatures.sign(stage, Path.of(System.getProperty(
+                McpManifestSignatures.PRIVATE_KEY_PROPERTY)));
 
         List<Path> files;
         try (var walk = Files.walk(stage)) {

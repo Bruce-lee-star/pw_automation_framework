@@ -17,6 +17,8 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.ObservedElemen
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.assertion.AssertionFailure;
+import org.junit.AfterClass;
+import org.junit.BeforeClass;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -36,6 +38,31 @@ import static org.junit.Assert.assertTrue;
 public class BrowserMcpContractTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static String previousSchemes;
+    private static String previousFileRoots;
+
+    /** 契约测试只访问固定 fixture；生产默认仍只有 http/https。 */
+    @BeforeClass
+    public static void allowFixtureTargetsForContractTests() {
+        previousSchemes = System.getProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY);
+        previousFileRoots = System.getProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY);
+        System.setProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY, "http,https,file");
+        System.setProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY, "/fixture.html");
+    }
+
+    @AfterClass
+    public static void restoreOutboundTargetPolicy() {
+        restoreProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY, previousSchemes);
+        restoreProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY, previousFileRoots);
+    }
+
+    private static void restoreProperty(String key, String value) {
+        if (value == null) {
+            System.clearProperty(key);
+        } else {
+            System.setProperty(key, value);
+        }
+    }
 
     @Test
     public void dialogAndDownloadToolsDispatchToChannel() throws Exception {
@@ -264,7 +291,8 @@ public class BrowserMcpContractTest {
     public void callingBrowserToolWithoutHostFailsClosed() throws Exception {
         JsonNode frame = call(1, "tools/call", arguments("open_page", MAPPER.createObjectNode()
                 .put("url", "https://example.test")), BrowserToolAdapter.unavailable());
-        assertEquals(McpProtocol.METHOD_NOT_FOUND, frame.at("/error/code").asInt());
+        assertEquals("工具未装配属于 tools/call 参数不可用，不是未知方法",
+                McpProtocol.INVALID_PARAMS, frame.at("/error/code").asInt());
     }
 
     @Test
@@ -493,6 +521,68 @@ public class BrowserMcpContractTest {
         assertFalse(result.path("success").asBoolean());
         assertTrue(result.path("reason").asText().contains("非靶场"));
         assertNull("非靶场 URL 不得进入命令通道", host.lastCommand());
+    }
+
+    /** 框架级护栏必须在宿主之前挡住 userinfo / IP 直连 / 本地文件等标准 SSRF 通道。 */
+    @Test
+    public void outboundPolicyBlocksDangerousTargetsBeforeHost() throws Exception {
+        ActionRecordingHost host = new ActionRecordingHost(snapshotOf("A"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        for (String url : List.of("https://user:pass@example.test/app",
+                "http://127.0.0.1/app", "http://[::1]/app", "file:///etc/passwd")) {
+            JsonNode frame = call(1, "tools/call", arguments("open_page",
+                    MAPPER.createObjectNode().put("url", url)), adapter);
+            assertTrue(url + " 必须被框架拒绝", frame.at("/result/isError").asBoolean());
+            JsonNode result = payload(frame);
+            assertTrue(url + " 必须标记 blocked", result.path("blocked").asBoolean());
+            assertFalse("不得把 userinfo 原样回显: " + result, result.toString().contains("user:pass"));
+        }
+        assertNull("危险 URL 不得进入命令通道", host.lastCommand());
+    }
+
+    /** 内部域名后缀来自服务端脱敏配置，不能因为模型给出域名就绕过。 */
+    @Test
+    public void outboundPolicyBlocksConfiguredInternalSuffixes() throws Exception {
+        String previous = System.getProperty(McpConfig.INTERNAL_HOST_SUFFIXES_PROPERTY);
+        try {
+            System.setProperty(McpConfig.INTERNAL_HOST_SUFFIXES_PROPERTY, "internal.example.test");
+            ActionRecordingHost host = new ActionRecordingHost(snapshotOf("A"));
+            JsonNode frame = call(1, "tools/call", arguments("open_page",
+                    MAPPER.createObjectNode().put("url", "https://app.internal.example.test/app")),
+                    new BrowserToolAdapter(host));
+            assertTrue(frame.at("/result/isError").asBoolean());
+            assertTrue(payload(frame).path("blocked").asBoolean());
+            assertNull("内部域名不得进入命令通道", host.lastCommand());
+        } finally {
+            restoreProperty(McpConfig.INTERNAL_HOST_SUFFIXES_PROPERTY, previous);
+        }
+    }
+
+    /** NAVIGATE 与 run_plan 必须复用 open_page 的同一条 URL 策略，不能只管其中一个入口。 */
+    @Test
+    public void outboundPolicyCoversNavigateAndRunPlanTargets() throws Exception {
+        ActionRecordingHost host = new ActionRecordingHost(snapshotOf("A"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode navigate = call(2, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "NAVIGATE")
+                        .put("url", "http://169.254.169.254/latest/meta-data")), adapter);
+        assertTrue(navigate.at("/result/isError").asBoolean());
+        assertTrue(payload(navigate).path("blocked").asBoolean());
+        assertNull("链路本地地址不得进入命令通道", host.lastCommand());
+
+        String planJson = """
+                {"schemaVersion":1,"planId":"url-policy-plan",
+                 "scope":{"url":{"allow":["https://example.test"]}},
+                 "steps":[{"action":"NAVIGATE","params":{"url":"https://example.test/app"},"scope":{}}]}
+                """;
+        JsonNode plan = call(3, "tools/call", arguments("run_plan",
+                MAPPER.createObjectNode().put("planJson", planJson)
+                        .put("targetUrl", "https://user@example.test/app")), adapter);
+        assertTrue(plan.at("/result/isError").asBoolean());
+        assertTrue("run_plan 的 targetUrl 必须走同一护栏", payload(plan).path("blocked").asBoolean());
     }
 
     /** ASSERT_TEXT 失败必须把实际文本结构化回传，模型才知道该改期望还是改页面。 */

@@ -376,6 +376,8 @@ public final class McpToolCatalog {
         schema.set("required", requiredNode);
         schema.put("additionalProperties", false);
         tool.set("inputSchema", schema);
+        //  业务结果仍是 text content；只有控制面结果带 structuredContent，这里给客户端一个可校验的 schema。
+        tool.set("outputSchema", controlResultOutputSchema());
         //  MCP 2025-11-25 annotations：客户端可按只读提示自动放行，不必逐个审批。
         //  只声明真实成立的语义——不写 readOnlyHint=true 在写工具上（那是误导）。
         ObjectNode annotations = MAPPER.createObjectNode();
@@ -387,6 +389,20 @@ public final class McpToolCatalog {
                 || CALL_API.equals(name));
         tool.set("annotations", annotations);
         return tool;
+    }
+
+    /** 控制面结构化结果的共同 schema；普通工具成功/失败仍是 text content，不强制套用。 */
+    private static ObjectNode controlResultOutputSchema() {
+        ObjectNode schema = MAPPER.createObjectNode();
+        ArrayNode alternatives = schema.putArray("anyOf");
+        for (String marker : List.of("timedOut", "busy", "cancelled", "browserToolsDisabled", "decision")) {
+            ObjectNode variant = MAPPER.createObjectNode();
+            variant.put("type", "object");
+            variant.putArray("required").add(marker);
+            variant.put("additionalProperties", true);
+            alternatives.add(variant);
+        }
+        return schema;
     }
 
     private static List<String> sorted(Set<String> arguments) {

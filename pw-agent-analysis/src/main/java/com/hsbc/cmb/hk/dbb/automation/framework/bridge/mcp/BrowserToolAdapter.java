@@ -381,8 +381,29 @@ public final class BrowserToolAdapter {
         }
     }
 
+    /** 桥级出站目标护栏：任何 URL 入口都必须在触达宿主前通过同一策略。 */
+    private static Result rejectOutboundUrl(String url, String tool) {
+        try {
+            OutboundUrlPolicy.validate(url);
+            return null;
+        } catch (RuntimeException e) {
+            ObjectNode refusal = MAPPER.createObjectNode();
+            refusal.put("success", false);
+            refusal.put("tool", tool);
+            refusal.put("blocked", true);
+            refusal.put("reason", truncate(AuditRedactor.text(e.getMessage()), MAX_TEXT_CHARS));
+            refusal.put("remediation", "Use a server-approved http(s) origin; file targets require server-side"
+                    + " scheme and fixture-root configuration");
+            return Result.failed(refusal.toString());
+        }
+    }
+
     private Result openPage(JsonNode args) {
         String url = required(args, "url", MAX_URL_CHARS);
+        Result blocked = rejectOutboundUrl(url, McpToolCatalog.OPEN_PAGE);
+        if (blocked != null) {
+            return blocked;
+        }
         if (channel != null) {
             return Result.failed("a page is already open; call close_page first");
         }
@@ -1103,6 +1124,10 @@ public final class BrowserToolAdapter {
         Map<String, String> params = new LinkedHashMap<>();
         if (action == Command.ActionType.NAVIGATE) {
             url = required(args, "url", MAX_URL_CHARS);
+            Result blocked = rejectOutboundUrl(url, McpToolCatalog.PERFORM_ACTION);
+            if (blocked != null) {
+                return blocked;
+            }
             //  与 open_page 同一条 fail-closed 护栏：站内跳转也不得逃逸靶场。
             try {
                 requireChannel().validateTarget(url);
@@ -1716,6 +1741,10 @@ public final class BrowserToolAdapter {
         if (url == null || url.isBlank()) {
             throw new IllegalArgumentException(
                     "targetUrl is required when the plan has no NAVIGATE step");
+        }
+        Result blocked = rejectOutboundUrl(url, McpToolCatalog.RUN_PLAN);
+        if (blocked != null) {
+            return blocked;
         }
         StepVerificationResult result = host.runPlan(plan, url);
         snapshotPage = null;

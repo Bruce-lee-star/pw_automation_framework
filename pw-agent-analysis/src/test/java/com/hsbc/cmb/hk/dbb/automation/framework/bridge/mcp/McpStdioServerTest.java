@@ -18,6 +18,8 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
+import org.junit.AfterClass;
+import org.junit.BeforeClass;
 import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
@@ -32,6 +34,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -46,6 +49,31 @@ import static org.junit.Assert.assertTrue;
 public class McpStdioServerTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static String previousSchemes;
+    private static String previousFileRoots;
+
+    /** 这些帧契约使用固定 fixture；生产默认仍只有 http/https。 */
+    @BeforeClass
+    public static void allowFixtureTargetsForProtocolTests() {
+        previousSchemes = System.getProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY);
+        previousFileRoots = System.getProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY);
+        System.setProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY, "http,https,file");
+        System.setProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY, "/fixture.html");
+    }
+
+    @AfterClass
+    public static void restoreOutboundTargetPolicy() {
+        restoreProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY, previousSchemes);
+        restoreProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY, previousFileRoots);
+    }
+
+    private static void restoreProperty(String key, String value) {
+        if (value == null) {
+            System.clearProperty(key);
+        } else {
+            System.setProperty(key, value);
+        }
+    }
 
     @Test
     public void initializeReturnsProtocolVersionAndCapabilities() throws Exception {
@@ -140,16 +168,22 @@ public class McpStdioServerTest {
     }
 
     @Test
-    public void initializeDeclaresLoggingAndProgressCapabilities() throws Exception {
+    public void initializeDeclaresOnlyImplementedCapabilities() throws Exception {
         JsonNode init = one("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}");
-        assertTrue("声明 logging 能力，客户端才发现通知通道",
-                init.at("/result/capabilities/logging").isObject());
-        assertTrue("声明 progress 能力，progressToken 才有契约依据",
-                init.at("/result/capabilities/progress").isObject());
+        JsonNode capabilities = init.at("/result/capabilities");
+        assertEquals("工具面会随置毒变化，必须声明 listChanged",
+                true, capabilities.at("/tools/listChanged").asBoolean(false));
+        assertFalse("未实现 logging/setLevel 与 notifications/message，不得假声明",
+                capabilities.has("logging"));
+        assertFalse("progress 由 _meta.progressToken 触发，不是 capability 键",
+                capabilities.has("progress"));
         String instructions = init.at("/result/instructions").asText();
         assertTrue(instructions.contains("progressToken"));
         assertTrue(instructions.contains("notifications/cancelled"));
         assertTrue(instructions.contains("pw/inflight/reset"));
+        assertTrue(instructions.contains("notifications/tools/list_changed"));
+        assertTrue("必须声明不支持 batch，避免客户端误发数组帧", instructions.contains("batch"));
+        assertTrue("必须说明取消后的迟到结果语义", instructions.contains("ignore any late result"));
     }
 
     @Test
@@ -161,12 +195,80 @@ public class McpStdioServerTest {
         int index = 0;
         for (JsonNode tool : McpToolCatalog.tools(false)) {
             if (index++ > 0) {
-                expected.append('/');
+                expected.append(", ");
             }
             expected.append(tool.path("name").asText());
         }
         assertTrue("instructions 必须与未装配浏览器时的 tools/list 同源: " + instructions,
                 instructions.startsWith(expected + "."));
+    }
+
+    @Test
+    public void inputSchemaAndAllowedArgumentsStayInSync() throws Exception {
+        JsonNode tools = MAPPER.valueToTree(McpToolCatalog.tools(true));
+        for (JsonNode tool : tools) {
+            String name = tool.path("name").asText();
+            Set<String> schemaFields = new TreeSet<>();
+            tool.path("inputSchema").path("properties").fieldNames().forEachRemaining(schemaFields::add);
+            assertEquals(name + " 的 inputSchema 与 allowedArguments 不能分叉",
+                    new TreeSet<>(McpToolCatalog.allowedArguments(name)), schemaFields);
+            assertEquals(name, false, tool.path("inputSchema").path("additionalProperties").asBoolean(true));
+
+            String outputSchema = tool.path("outputSchema").toString();
+            assertTrue(name + " 必须声明控制面结构化结果 schema",
+                    tool.path("outputSchema").path("anyOf").isArray());
+            for (String marker : List.of("timedOut", "busy", "cancelled", "browserToolsDisabled", "decision")) {
+                assertTrue(name + " 的 outputSchema 缺少标记 " + marker,
+                        outputSchema.contains("\"" + marker + "\""));
+            }
+        }
+    }
+
+    @Test
+    public void goldenFramesMatchNormalizedProtocolContract() throws Exception {
+        String input = String.join("\n", List.of(
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
+                        + "\"params\":{\"protocolVersion\":\"2025-11-25\"}}",
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}",
+                "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{"
+                        + "\"name\":\"nls\",\"arguments\":{\"op\":\"reload\"}}}")) + "\n";
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        McpStdioServer.run(new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)),
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new SkeletonToolAdapter(), BrowserToolAdapter.unavailable(),
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
+                GovernanceTestSupport.context());
+        List<JsonNode> frames = framesOf(out);
+        assertEquals(3, frames.size());
+
+        JsonNode init = frames.get(0).deepCopy();
+        ((ObjectNode) init.path("result").path("serverInfo")).put("version", "<version>");
+        ((ObjectNode) init.path("result")).put("instructions", "<instructions>");
+        assertEquals(MAPPER.readTree("""
+                {"jsonrpc":"2.0","id":1,"result":{
+                  "protocolVersion":"2025-11-25",
+                  "capabilities":{"tools":{"listChanged":true}},
+                  "serverInfo":{"name":"pw-agent-driver-mcp","version":"<version>"},
+                  "instructions":"<instructions>"}}
+                """), init);
+
+        JsonNode listed = frames.get(1).deepCopy();
+        List<String> names = new ArrayList<>();
+        listed.path("result").path("tools").forEach(tool -> names.add(tool.path("name").asText()));
+        names.sort(String::compareTo);
+        ((ObjectNode) listed.path("result")).set("tools", MAPPER.valueToTree(names));
+        assertEquals(MAPPER.readTree("""
+                {"jsonrpc":"2.0","id":2,"result":{"tools":[
+                  "analyze_requirement","check","nls","plan_requirement","prompt","verify_plan"]}}
+                """), listed);
+
+        JsonNode called = frames.get(2).deepCopy();
+        ((ObjectNode) called.path("result").path("content").get(0)).put("text", "<text>");
+        assertEquals(MAPPER.readTree("""
+                {"jsonrpc":"2.0","id":3,"result":{
+                  "content":[{"type":"text","text":"<text>"}],"isError":false}}
+                """), called);
     }
 
     @Test
@@ -313,9 +415,43 @@ public class McpStdioServerTest {
 
         assertEquals(3, frames.size());
         assertEquals(McpProtocol.METHOD_NOT_FOUND, frames.get(0).at("/error/code").asInt());
-        assertEquals(McpProtocol.PARSE_ERROR, frames.get(1).at("/error/code").asInt());
-        assertEquals(McpProtocol.PARSE_ERROR, frames.get(2).at("/error/code").asInt());
+        assertEquals("无法解析的文本仍是 Parse Error", McpProtocol.PARSE_ERROR,
+                frames.get(1).at("/error/code").asInt());
+        assertEquals("合法 JSON 但不是请求对象必须是 Invalid Request", McpProtocol.INVALID_REQUEST,
+                frames.get(2).at("/error/code").asInt());
         assertEquals("2.0", frames.get(0).at("/jsonrpc").asText());
+    }
+
+    @Test
+    public void internalErrorCarriesRootCauseForStdioClients() throws Exception {
+        AgentGovernanceHarness boom = new AgentGovernanceHarness() {
+            @Override
+            public GovernanceDecision decide(ToolCallRequest request) {
+                throw new IllegalStateException("boom while deciding prompt");
+            }
+
+            @Override
+            public void audit(ToolCallAuditEvent event) {
+            }
+        };
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("jsonrpc", "2.0");
+        request.put("id", 41);
+        request.put("method", "tools/call");
+        ObjectNode params = request.putObject("params");
+        params.put("name", "prompt");
+        params.putObject("arguments");
+
+        JsonNode frame = McpProtocol.handle(request, new SkeletonToolAdapter(),
+                BrowserToolAdapter.unavailable(), ApiToolAdapter.unavailable(), boom,
+                GovernanceTestSupport.context());
+
+        assertEquals(McpProtocol.INTERNAL_ERROR, frame.at("/error/code").asInt());
+        assertTrue(frame.at("/error/message").asText().contains("boom while deciding prompt"));
+        assertEquals("request dispatch", frame.at("/error/data/phase").asText());
+        assertEquals("IllegalStateException", frame.at("/error/data/type").asText());
+        assertTrue(frame.at("/error/data/reason").asText().contains("boom while deciding prompt"));
+        assertFalse("不能让客户端只能去读 stderr", frame.at("/error/message").asText().contains("see server stderr"));
     }
 
     @Test
@@ -420,8 +556,16 @@ public class McpStdioServerTest {
                 timedOutFrame.at("/result/structuredContent/timedOut").asBoolean());
         assertTrue(timedOutFrame.at("/result/structuredContent/resultUnknown").asBoolean());
         assertTrue("ping 不能被卡住的工具拖死", pingFrame.at("/result").isObject());
-        assertTrue("在途调用未结束时第二次调用必须立即失败",
-                busyFrame.at("/error/message").asText().contains("still running"));
+        assertFalse("busy 是可恢复状态，不是 JSON-RPC 内部错误", busyFrame.has("error"));
+        JsonNode busyContent = MAPPER.readTree(
+                busyFrame.at("/result/content/0/text").asText());
+        assertTrue("模型侧必须能读到 busy", busyContent.path("busy").asBoolean());
+        long retry = busyContent.path("retryAfterMillis").asLong();
+        assertTrue("重试时间必须在工具预算内且为正数: " + retry, retry > 0 && retry <= 200L);
+        assertTrue("必须给出逃生舱说明",
+                busyContent.path("message").asText().contains("pw/inflight/reset"));
+        assertTrue("结构化内容同样要带 busy 标记",
+                busyFrame.at("/result/structuredContent/busy").asBoolean());
         assertEquals("超时事件先写入", 1, audits.size());
         assertEquals("true", audits.get(0).metadata().get("resultUnknown"));
         assertEquals("超时不得写成 DENY（DENY 断言动作没发生）",
@@ -463,13 +607,17 @@ public class McpStdioServerTest {
                 frames.add(MAPPER.readTree(line));
             }
         }
-        assertEquals(3, frames.size());
+        assertEquals("复位响应、list_changed 通知、放弃回执、置毒拒绝共四帧",
+                4, frames.size());
         JsonNode abandonedCall = frames.stream()
                 .filter(frame -> frame.path("id").asInt() == 1).findFirst().orElseThrow();
         JsonNode resetFrame = frames.stream()
                 .filter(frame -> frame.path("id").asInt() == 2).findFirst().orElseThrow();
         JsonNode poisonedCall = frames.stream()
                 .filter(frame -> frame.path("id").asInt() == 3).findFirst().orElseThrow();
+        assertEquals("工具面变化必须通知客户端重新拉 tools/list", 1, frames.stream()
+                .filter(frame -> "notifications/tools/list_changed".equals(frame.path("method").asText()))
+                .count());
         JsonNode abandonedPayload = MAPPER.readTree(
                 abandonedCall.at("/result/content/0/text").asText());
         assertTrue("复位发生在调用期间：该调用必须被如实回报为放弃，而不是超时",

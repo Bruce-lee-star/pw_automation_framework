@@ -49,9 +49,9 @@ public final class McpProtocol {
     /**
      * 本桥首选的 MCP 协议版本（客户端未声明或声明的版本不支持时回退到它）。
      *
-     * <p>服务端只声明<b>自己实现</b>的版本，不假装支持整条协议链。当前实现只覆盖 tools 能力，
-     * 与 2024-11-05 / 2025-06-18 / 2025-11-25 的 tools 子集一致；声明新版本不等于实现新能力
-     * （annotations / structuredContent / elicitation 尚未实现，见 T03）。</p>
+     * <p>服务端只声明<b>自己实现</b>的版本，不假装支持整条协议链。当前实现覆盖 tools 子集
+     * （含 listChanged）、按需进度通知与标准取消；不声明 logging / elicitation，也不把进度
+     * 伪造成 capability。声明新版本不等于实现该版本的全部能力。</p>
      */
     public static final String PROTOCOL_VERSION = "2025-11-25";
 
@@ -149,7 +149,7 @@ public final class McpProtocol {
                                   AgentGovernanceHarness governance, GovernanceContext context,
                                   ProgressSink progress) {
         if (request == null || !request.isObject()) {
-            return parseError("request must be a JSON object");
+            return invalidRequest("request must be a JSON object");
         }
         JsonNode id = request.get("id");
         if (id == null || id.isNull()) {
@@ -186,9 +186,9 @@ public final class McpProtocol {
         } catch (IllegalArgumentException e) {
             return error(id, INVALID_PARAMS, e.getMessage());
         } catch (IOException e) {
-            return error(id, INTERNAL_ERROR, "tool IO failed (see server stderr)");
+            return internalError(id, "tool IO", e);
         } catch (RuntimeException e) {
-            return error(id, INTERNAL_ERROR, "internal tool error (see server stderr)");
+            return internalError(id, "request dispatch", e);
         }
     }
 
@@ -197,15 +197,57 @@ public final class McpProtocol {
         return error(NullNode.getInstance(), PARSE_ERROR, message);
     }
 
+    /** 解析成功但不是合法 JSON-RPC Request 对象：规范上是 Invalid Request，不是 Parse Error。 */
+    public static JsonNode invalidRequest(String message) {
+        return error(NullNode.getInstance(), INVALID_REQUEST, message);
+    }
+
     public static JsonNode error(JsonNode id, int code, String message) {
+        return error(id, code, message, null);
+    }
+
+    public static JsonNode error(JsonNode id, int code, String message, JsonNode data) {
         ObjectNode frame = MAPPER.createObjectNode();
         frame.put("jsonrpc", "2.0");
         frame.set("id", id == null ? NullNode.getInstance() : id);
         ObjectNode error = MAPPER.createObjectNode();
         error.put("code", code);
         error.put("message", message == null ? "" : message);
+        if (data != null && !data.isNull()) {
+            error.set("data", data);
+        }
         frame.set("error", error);
         return ToolResultSanitizer.sanitize(frame);
+    }
+
+    /**
+     * 内部错误：stdio 客户端读不到 stderr，消息里必须带可行动的根因摘要。
+     *
+     * <p>摘要取异常首行、去掉换行并限长；完整帧仍走 {@link ToolResultSanitizer}，
+     * stderr 与审计保留原始异常，不给客户端栈或凭据。</p>
+     */
+    public static JsonNode internalError(JsonNode id, String phase, Throwable cause) {
+        String where = phase == null || phase.isBlank() ? "request" : phase;
+        String summary = diagnosticSummary(cause);
+        ObjectNode data = MAPPER.createObjectNode();
+        data.put("phase", where);
+        data.put("type", cause == null ? "UnknownError" : cause.getClass().getSimpleName());
+        data.put("reason", summary);
+        data.put("remediation", "Check pw doctor and audit records; do not retry blindly");
+        return error(id, INTERNAL_ERROR, "internal error in " + where + ": " + summary, data);
+    }
+
+    private static String diagnosticSummary(Throwable cause) {
+        if (cause == null) {
+            return "no exception detail";
+        }
+        String message = cause.getMessage();
+        if (message == null || message.isBlank()) {
+            return cause.getClass().getSimpleName();
+        }
+        String oneLine = message.replace('\r', ' ').replace('\n', ' ').trim();
+        return oneLine.length() > MAX_DIAGNOSTIC_CHARS
+                ? oneLine.substring(0, MAX_DIAGNOSTIC_CHARS) + "…" : oneLine;
     }
 
     private static JsonNode response(JsonNode id, JsonNode result) {
@@ -235,11 +277,12 @@ public final class McpProtocol {
         ObjectNode result = MAPPER.createObjectNode();
         result.put("protocolVersion", negotiateProtocolVersion(requestedVersion));
         ObjectNode capabilities = MAPPER.createObjectNode();
-        capabilities.set("tools", MAPPER.createObjectNode());
-        //  progress 走 tools/call.params._meta.progressToken + notifications/progress 标准帧；
-        //  logging 声明本桥会发通知（当前只发 progress，不发 log 级别设置）。
-        capabilities.set("logging", MAPPER.createObjectNode());
-        capabilities.set("progress", MAPPER.createObjectNode());
+        ObjectNode toolsCapability = MAPPER.createObjectNode();
+        //  置毒会让 tools/list 永久少一组浏览器工具，必须让客户端通过标准通知重新拉取。
+        toolsCapability.put("listChanged", true);
+        capabilities.set("tools", toolsCapability);
+        //  progress 由 _meta.progressToken 按需触发；logging/setLevel 与 notifications/message
+        //  均未实现，因此都不声明——假声明会让客户端误判能力面。
         result.set("capabilities", capabilities);
         ObjectNode serverInfo = MAPPER.createObjectNode();
         serverInfo.put("name", SERVER_NAME);
@@ -251,7 +294,7 @@ public final class McpProtocol {
         for (JsonNode tool : McpToolCatalog.tools(browserUsable,
                 browserUsable && secretToolsAvailable, apiAvailable)) {
             if (toolList.length() > 0) {
-                toolList.append('/');
+                toolList.append(", ");
             }
             toolList.append(tool.path("name").asText());
         }
@@ -260,13 +303,17 @@ public final class McpProtocol {
                         + " abandoned a worker that may still drive the page. Restart the bridge to re-enable"
                         + " them; text tools keep working."
                 : "";
-        result.put("instructions", "Tools: " + toolList + ". This server never calls an LLM or accepts "
-                + "arbitrary network targets; business API operations are explicitly registered. Pass "
-                + "params._meta.progressToken to receive notifications/progress. Send "
+        result.put("instructions", "Tools: " + toolList + ". Tool list changes are announced with "
+                + "notifications/tools/list_changed; tools/list is not paginated and returns no cursor. "
+                + "This server never calls an LLM or accepts arbitrary network targets; business API "
+                + "operations are explicitly registered. One JSON-RPC object per line; batch frames are "
+                + "not supported. Pass params._meta.progressToken to receive start/end "
+                + "notifications/progress (0/1 only, no intermediate percentage). Send "
                 + "notifications/cancelled with the in-flight requestId to cancel it: the page session "
-                + "is closed (next open_page rebuilds it) but browser tools stay enabled; "
-                + "pw/inflight/reset is the heavyweight alternative that abandons the worker and "
-                + "disables browser tools until restart." + poisonNote);
+                + "is closed (next open_page rebuilds it) but browser tools stay enabled; after a result "
+                + "with cancelled=true, ignore any late result for that requestId. pw/inflight/reset is "
+                + "the heavyweight alternative that abandons the worker and disables browser tools until "
+                + "restart." + poisonNote);
         return result;
     }
 
@@ -296,11 +343,12 @@ public final class McpProtocol {
             return error(id, INVALID_PARAMS, "tool name is required");
         }
         if (!McpToolCatalog.isExposed(name)) {
+            //  tools/call 方法本身存在，缺的是合法工具名：MCP 示例把这一类归为 -32602。
             if (McpToolCatalog.IMPACT.equals(name)) {
-                return error(id, METHOD_NOT_FOUND,
+                return error(id, INVALID_PARAMS,
                         "tool 'impact' is not exposed by this server; use the local CLI instead");
             }
-            return error(id, METHOD_NOT_FOUND, "unknown tool: " + name);
+            return error(id, INVALID_PARAMS, "unknown tool: " + name);
         }
         JsonNode arguments = params.get("arguments");
         if (arguments == null || arguments.isNull()) {
@@ -318,7 +366,7 @@ public final class McpProtocol {
             }
         }
         if (McpToolCatalog.isHostTool(name) && !browser.isAvailable()) {
-            return error(id, METHOD_NOT_FOUND,
+            return error(id, INVALID_PARAMS,
                     "browser tool is not enabled: start the server with "
                             + "-Dpw.mcp.browser=<BrowserToolHost implementation class>");
         }
@@ -421,10 +469,9 @@ public final class McpProtocol {
             //  参数错误由 handle 统一映射 -32602，不降级成内部错误。
             throw e;
         } catch (Exception e) {
-            String message = "tool execution threw " + e.getClass().getSimpleName();
-            auditQuietly(governance, request, decision, message, false,
-                    "exception: " + e.getClass().getSimpleName(), started);
-            return error(id, INTERNAL_ERROR, message);
+            auditQuietly(governance, request, decision, "tool execution threw " + e.getClass().getSimpleName(),
+                    false, "exception: " + e.getClass().getSimpleName(), started);
+            return internalError(id, "tool execution", e);
         } finally {
             if (progressRequested) {
                 sink.onProgress(progressToken, 1, 1, "tool call finished: " + name);
@@ -626,6 +673,30 @@ public final class McpProtocol {
         payload.set("resultUnknown", structured.get("resultUnknown"));
         payload.put("timeoutMillis", timeoutMillis);
         payload.put("tool", tool == null ? "" : tool);
+        payload.put("message", structured.path("message").asText());
+        return simpleToolResult(id, payload.toString(), true, structured);
+    }
+
+    /**
+     * 在途冲突结果：串行排队期间的第二次调用是正常可恢复状态，不是内部错误。
+     *
+     * <p>超时后旧 worker 可能仍未归还票据，此时新调用会立即撞上 busy。用结构化 tool result
+     * 返回 {@code busy/retryAfterMillis}，模型可以等待或选择 reset 逃生舱；回 -32603 只会让它
+     * 误以为服务端坏了。</p>
+     */
+    public static JsonNode busyToolResult(JsonNode id, String tool, long retryAfterMillis) {
+        long retry = Math.max(1L, retryAfterMillis);
+        ObjectNode structured = MAPPER.createObjectNode();
+        structured.put("busy", true);
+        structured.put("retryAfterMillis", retry);
+        structured.put("tool", tool == null ? "" : tool);
+        structured.put("message", "another tool call is still in flight; retry after approximately "
+                + retry + " ms, or send {\"method\":\"pw/inflight/reset\"} to abandon it"
+                + " (browser tools stay disabled until restart)");
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.set("busy", structured.get("busy"));
+        payload.set("retryAfterMillis", structured.get("retryAfterMillis"));
+        payload.put("tool", structured.path("tool").asText());
         payload.put("message", structured.path("message").asText());
         return simpleToolResult(id, payload.toString(), true, structured);
     }

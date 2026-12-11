@@ -35,6 +35,14 @@ public final class McpConfig {
     public static final String INTERNAL_HOST_SUFFIXES_PROPERTY = "pw.mcp.redaction.internalHostSuffixes";
     /** 内部域名后缀的环境变量形态。 */
     public static final String INTERNAL_HOST_SUFFIXES_ENV = "PW_MCP_REDACTION_INTERNAL_HOST_SUFFIXES";
+    /** 允许的出站 scheme（逗号分隔）；默认仅 http/https。 */
+    public static final String OUTBOUND_SCHEMES_PROPERTY = "pw.mcp.outbound.schemes";
+    /** 允许的出站 scheme 环境变量形态。 */
+    public static final String OUTBOUND_SCHEMES_ENV = "PW_MCP_OUTBOUND_SCHEMES";
+    /** 显式开启 file 后允许的本地 fixture 根（逗号分隔的 URI 路径前缀）。 */
+    public static final String OUTBOUND_FILE_ROOTS_PROPERTY = "pw.mcp.outbound.fileRoots";
+    /** 本地 fixture 根的环境变量形态。 */
+    public static final String OUTBOUND_FILE_ROOTS_ENV = "PW_MCP_OUTBOUND_FILE_ROOTS";
 
     private McpConfig() {
     }
@@ -93,6 +101,17 @@ public final class McpConfig {
     /** 内部域名后缀列表；未配置返回空列表。 */
     public static List<String> internalHostSuffixes() {
         return csv(property(INTERNAL_HOST_SUFFIXES_PROPERTY, INTERNAL_HOST_SUFFIXES_ENV));
+    }
+
+    /** 允许的出站 scheme；未配置时 fail-closed 为 http/https。 */
+    public static List<String> outboundSchemes() {
+        List<String> configured = csv(property(OUTBOUND_SCHEMES_PROPERTY, OUTBOUND_SCHEMES_ENV));
+        return configured.isEmpty() ? List.of("http", "https") : configured;
+    }
+
+    /** 本地 file fixture 根；未配置返回空列表，file scheme 因此不可用。 */
+    public static List<String> outboundFileRoots() {
+        return csv(property(OUTBOUND_FILE_ROOTS_PROPERTY, OUTBOUND_FILE_ROOTS_ENV));
     }
 
     private static String property(String systemKey, String envKey) {

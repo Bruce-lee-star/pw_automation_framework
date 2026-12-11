@@ -89,6 +89,7 @@ public final class McpDoctor {
         McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
         checkVersion(builder, paths, config);
         checkChecksum(builder, paths, config);
+        checkSignature(builder, paths, config);
         checkManifest(builder, paths, config);
         checkLauncher(builder, paths);
         checkRuntime(builder, config, projectRoot, paths);
@@ -126,6 +127,15 @@ public final class McpDoctor {
             }
         } catch (IOException | RuntimeException e) {
             builder.error("校验值", e.getMessage());
+        }
+    }
+
+    private static void checkSignature(Builder builder, McpDistributionPaths paths, McpProjectConfig config) {
+        try {
+            McpManifestSignatures.verify(paths.versionDir(config.version()));
+            builder.ok("清单签名", "manifest 签名与配置公钥一致");
+        } catch (IOException | RuntimeException e) {
+            builder.error("清单签名", e.getMessage());
         }
     }
 

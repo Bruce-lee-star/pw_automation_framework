@@ -1,0 +1,118 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution;
+
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.Signature;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.security.spec.X509EncodedKeySpec;
+import java.util.Base64;
+
+/**
+ * 分发清单的非对称签名：发布侧持私钥，安装/诊断侧只持公钥。
+ *
+ * <p>签名放在 {@code manifest.json.sig} 旁路文件，不写进 manifest，避免自指与 schema 升级；
+ * 签名文件本身仍在 {@code SHA256SUMS} 覆盖范围内。私钥路径只从发布进程的
+ * {@link #PRIVATE_KEY_PROPERTY} / {@link #PRIVATE_KEY_ENV} 读取，绝不进仓库或分发包。
+ * 公钥默认从用户级信任目录读取，缺失即 fail-closed。</p>
+ */
+public final class McpManifestSignatures {
+
+    public static final String SIGNATURE_FILE = "manifest.json.sig";
+    /** 发布机私钥文件（Base64 PKCS#8），只用于构建期。 */
+    public static final String PRIVATE_KEY_PROPERTY = "pw.mcp.dist.signingKeyFile";
+    public static final String PRIVATE_KEY_ENV = "PW_MCP_DIST_SIGNING_KEY_FILE";
+    /** 运行机公钥文件（Base64 X.509），不是秘密，可随发布渠道分发。 */
+    public static final String PUBLIC_KEY_PROPERTY = "pw.mcp.dist.publicKeyFile";
+    public static final String PUBLIC_KEY_ENV = "PW_MCP_DIST_PUBLIC_KEY_FILE";
+
+    private static final String ALGORITHM = "SHA256withRSA";
+    private static final String KEY_ALGORITHM = "RSA";
+
+    private McpManifestSignatures() {
+    }
+
+    /** 构建期对 manifest 原始字节签名；私钥文件缺失时拒绝继续。 */
+    public static void sign(Path root, Path privateKeyFile) throws IOException {
+        Path manifest = root.resolve("manifest.json");
+        if (!Files.isRegularFile(manifest)) {
+            throw McpDistributionException.input("缺少 " + manifest + "，无法签名");
+        }
+        if (privateKeyFile == null || !Files.isRegularFile(privateKeyFile)) {
+            throw McpDistributionException.environment("manifest 签名私钥不存在：" + privateKeyFile
+                    + "；设置 " + PRIVATE_KEY_PROPERTY + " 或 " + PRIVATE_KEY_ENV);
+        }
+        try {
+            Signature signer = Signature.getInstance(ALGORITHM);
+            signer.initSign(privateKey(privateKeyFile));
+            signer.update(Files.readAllBytes(manifest));
+            String encoded = Base64.getEncoder().encodeToString(signer.sign());
+            Files.writeString(root.resolve(SIGNATURE_FILE), encoded + "\n", StandardCharsets.UTF_8);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("manifest signing failed", e);
+        }
+    }
+
+    /** 安装/诊断期验签；签名或公钥缺失、不匹配一律拒绝。 */
+    public static void verify(Path root) throws IOException {
+        Path manifest = root.resolve("manifest.json");
+        Path signatureFile = root.resolve(SIGNATURE_FILE);
+        Path publicKeyFile = configuredPublicKeyFile();
+        if (!Files.isRegularFile(manifest) || !Files.isRegularFile(signatureFile)) {
+            throw McpDistributionException.input("manifest 或 " + SIGNATURE_FILE + " 缺失，拒绝安装/启动");
+        }
+        if (!Files.isRegularFile(publicKeyFile)) {
+            throw McpDistributionException.environment("MCP 分发公钥不存在：" + publicKeyFile
+                    + "；设置 " + PUBLIC_KEY_PROPERTY + " 或 " + PUBLIC_KEY_ENV);
+        }
+        try {
+            Signature verifier = Signature.getInstance(ALGORITHM);
+            verifier.initVerify(publicKey(publicKeyFile));
+            verifier.update(Files.readAllBytes(manifest));
+            byte[] signature = Base64.getMimeDecoder()
+                    .decode(Files.readString(signatureFile, StandardCharsets.UTF_8).trim());
+            if (!verifier.verify(signature)) {
+                throw McpDistributionException.input("manifest 签名与公钥不匹配，分发包可能被篡改");
+            }
+        } catch (GeneralSecurityException | IllegalArgumentException e) {
+            throw McpDistributionException.input("manifest 签名无效：" + e.getMessage());
+        }
+    }
+
+    /** 构建期私钥路径：不提供默认值，避免误把开发机临时钥匙当发布信任根。 */
+    public static Path configuredPrivateKeyFile() {
+        String raw = System.getProperty(PRIVATE_KEY_PROPERTY);
+        if (raw == null || raw.isBlank()) {
+            raw = System.getenv(PRIVATE_KEY_ENV);
+        }
+        return raw == null || raw.isBlank() ? null : Path.of(raw.trim());
+    }
+
+    /** 运行期公钥路径：用户级信任目录兜底，不落在业务仓库内。 */
+    public static Path configuredPublicKeyFile() {
+        String raw = System.getProperty(PUBLIC_KEY_PROPERTY);
+        if (raw == null || raw.isBlank()) {
+            raw = System.getenv(PUBLIC_KEY_ENV);
+        }
+        return raw == null || raw.isBlank()
+                ? McpGovernanceConfig.runtimeHome().resolve("mcp-trust/pw-mcp-dist-public.key")
+                : Path.of(raw.trim());
+    }
+
+    private static PrivateKey privateKey(Path file) throws IOException, GeneralSecurityException {
+        byte[] der = Base64.getMimeDecoder().decode(Files.readString(file, StandardCharsets.UTF_8).trim());
+        return KeyFactory.getInstance(KEY_ALGORITHM).generatePrivate(new PKCS8EncodedKeySpec(der));
+    }
+
+    private static PublicKey publicKey(Path file) throws IOException, GeneralSecurityException {
+        byte[] der = Base64.getMimeDecoder().decode(Files.readString(file, StandardCharsets.UTF_8).trim());
+        return KeyFactory.getInstance(KEY_ALGORITHM).generatePublic(new X509EncodedKeySpec(der));
+    }
+}

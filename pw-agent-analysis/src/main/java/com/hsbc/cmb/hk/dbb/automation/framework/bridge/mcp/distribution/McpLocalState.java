@@ -40,6 +40,8 @@ public final class McpLocalState {
         Files.createDirectories(temp);
         McpFiles.unzip(archive, temp);
         McpChecksums.verifyTree(temp, temp.resolve("SHA256SUMS"));
+        //  SHA256SUMS 与 manifest 同包，只能证明自洽；签名才是包外信任锚。
+        McpManifestSignatures.verify(temp);
 
         McpArtifactManifest manifest = McpArtifactManifest.parse(temp.resolve("manifest.json"));
         McpClasspath.validate(temp, manifest);

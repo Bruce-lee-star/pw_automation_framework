@@ -1,6 +1,9 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.cli;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpManifestSignatures;
 import com.hsbc.cmb.hk.dbb.automation.framework.cli.mcpdist.McpDistGenerator;
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -9,6 +12,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.util.Base64;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -19,6 +25,29 @@ public class McpLauncherScriptsTest {
 
     @Rule
     public TemporaryFolder temp = new TemporaryFolder();
+
+    private String previousSigningKey;
+
+    @Before
+    public void configureSigningKey() throws Exception {
+        previousSigningKey = System.getProperty(McpManifestSignatures.PRIVATE_KEY_PROPERTY);
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        KeyPair pair = generator.generateKeyPair();
+        Path key = temp.newFile("dist-signing.key").toPath();
+        Files.writeString(key, Base64.getEncoder().encodeToString(pair.getPrivate().getEncoded()),
+                StandardCharsets.UTF_8);
+        System.setProperty(McpManifestSignatures.PRIVATE_KEY_PROPERTY, key.toString());
+    }
+
+    @After
+    public void restoreSigningKey() {
+        if (previousSigningKey == null) {
+            System.clearProperty(McpManifestSignatures.PRIVATE_KEY_PROPERTY);
+        } else {
+            System.setProperty(McpManifestSignatures.PRIVATE_KEY_PROPERTY, previousSigningKey);
+        }
+    }
 
     @Test
     public void stableShimsResolveVersionAndExplicitClasspath() throws IOException {
@@ -51,6 +80,8 @@ public class McpLauncherScriptsTest {
         String sums = Files.readString(staging.resolve("SHA256SUMS"), StandardCharsets.UTF_8);
         assertTrue(sums.contains("  classpath.txt\n"));
         assertTrue(sums.contains("  manifest.json\n"));
+        assertTrue("签名必须进入 SHA256SUMS，捆包时不能被重算绕过",
+                sums.contains("  manifest.json.sig\n"));
     }
 
     @Test

@@ -133,15 +133,19 @@ public class McpToolContractTest {
 
         JsonNode frame = call("check", args(singleClickSkeleton(), clickPlan()));
 
-        assertEquals(McpProtocol.INVALID_PARAMS, frame.at("/error/code").asInt());
+        assertEquals("服务端配置缺失不是客户端参数错误", McpProtocol.INTERNAL_ERROR,
+                frame.at("/error/code").asInt());
         assertTrue(frame.at("/error/message").asText().contains("approved origins"));
+        assertTrue(frame.at("/error/data/reason").asText().contains("approved origins"));
+        assertTrue(frame.at("/error/data/remediation").asText().contains("doctor"));
     }
 
     @Test
     public void impactIsNotCallableOverTheProtocol() throws Exception {
         JsonNode frame = call("impact", args(singleClickSkeleton(), null));
 
-        assertEquals(McpProtocol.METHOD_NOT_FOUND, frame.at("/error/code").asInt());
+        assertEquals("tools/call 方法存在，缺的是工具名：按 MCP 语义回 Invalid Params",
+                McpProtocol.INVALID_PARAMS, frame.at("/error/code").asInt());
         assertTrue(frame.at("/error/message").asText().contains("not exposed"));
     }
 

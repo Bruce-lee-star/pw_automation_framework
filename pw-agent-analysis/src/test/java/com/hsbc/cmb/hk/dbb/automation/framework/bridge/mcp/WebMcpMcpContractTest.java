@@ -24,6 +24,8 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.FileApprov
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
+import org.junit.AfterClass;
+import org.junit.BeforeClass;
 import org.junit.Test;
 
 import java.nio.file.Files;
@@ -48,6 +50,31 @@ public class WebMcpMcpContractTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String PAGE_TOOL = "page_transfer_status";
+    private static String previousSchemes;
+    private static String previousFileRoots;
+
+    /** WebMCP 名单探针用固定 fixture；生产默认仍只有 http/https。 */
+    @BeforeClass
+    public static void allowFixtureTargetsForWebMcpTests() {
+        previousSchemes = System.getProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY);
+        previousFileRoots = System.getProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY);
+        System.setProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY, "http,https,file");
+        System.setProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY, "/fixture.html");
+    }
+
+    @AfterClass
+    public static void restoreOutboundTargetPolicy() {
+        restoreProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY, previousSchemes);
+        restoreProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY, previousFileRoots);
+    }
+
+    private static void restoreProperty(String key, String value) {
+        if (value == null) {
+            System.clearProperty(key);
+        } else {
+            System.setProperty(key, value);
+        }
+    }
     private static final String FRAME_TOOL = "embedded_status";
     private static final String FILE_URL = "file:///fixture.html";
 
@@ -245,7 +272,8 @@ public class WebMcpMcpContractTest {
         JsonNode frame = call(1, "tools/call", arguments(McpToolCatalog.LIST_WEBMCP_TOOLS,
                 MAPPER.createObjectNode()), BrowserToolAdapter.unavailable(),
                 GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()));
-        assertEquals(McpProtocol.METHOD_NOT_FOUND, frame.at("/error/code").asInt());
+        assertEquals("工具未装配属于 tools/call 参数不可用，不是未知方法",
+                McpProtocol.INVALID_PARAMS, frame.at("/error/code").asInt());
     }
 
     @Test

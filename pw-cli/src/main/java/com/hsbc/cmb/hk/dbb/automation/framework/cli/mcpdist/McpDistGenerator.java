@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpClasspath;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpManifestSignatures;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -65,6 +66,8 @@ public final class McpDistGenerator {
         McpClasspath.write(staging, classpath);
         String manifest = manifest(version, launcherMain, bridgeMain, classpath);
         Files.writeString(staging.resolve("manifest.json"), manifest, StandardCharsets.UTF_8);
+        //  发布机必须提供私钥；没有签名就不生成可分发的归档。
+        McpManifestSignatures.sign(staging, McpManifestSignatures.configuredPrivateKeyFile());
 
         StringBuilder sums = new StringBuilder();
         List<Path> files = stagedFiles(staging);

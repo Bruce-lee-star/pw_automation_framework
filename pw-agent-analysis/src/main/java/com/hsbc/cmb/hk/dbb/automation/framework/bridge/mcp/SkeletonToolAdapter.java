@@ -83,9 +83,10 @@ public final class SkeletonToolAdapter {
         requireInput("suggestionText", suggestionText);
         String origins = McpConfig.originsArgument();
         if (origins.isEmpty()) {
-            return new Outcome(SkeletonCli.EXIT_INPUT_ERROR, "",
-                    "server is missing approved origins; set -D" + McpConfig.ORIGINS_PROPERTY
-                            + " or " + McpConfig.ORIGINS_ENV);
+            //  服务端没配好校验基准，不是客户端参数非法；让协议层回 -32603 + remediation，
+            //  否则模型会反复改参数，永远猜不到要改启动配置。
+            throw new IllegalStateException("server is missing approved origins; set -D"
+                    + McpConfig.ORIGINS_PROPERTY + " or " + McpConfig.ORIGINS_ENV);
         }
         return withSkeleton(skeletonJson, file -> {
             CliResult result = invoke(
