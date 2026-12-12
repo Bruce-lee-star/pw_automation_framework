@@ -17,6 +17,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEv
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.BrowserToolAdapter;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpProtocol;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.SkeletonToolAdapter;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSink;
@@ -54,11 +55,15 @@ public class ApproveCommandContractTest {
     public TemporaryFolder tmp = new TemporaryFolder();
 
     private String previousSecret;
+    private String previousAllowLoopback;
 
     @Before
     public void configureSigningSecret() {
         previousSecret = System.getProperty(FileApprovalStore.SIGNING_SECRET_PROPERTY);
         System.setProperty(FileApprovalStore.SIGNING_SECRET_PROPERTY, SECRET);
+        //  本类用 http://localhost/ 做桥侧 E2E；回环放行仅限测试进程。
+        previousAllowLoopback = System.getProperty(McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY);
+        System.setProperty(McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY, "true");
     }
 
     @After
@@ -67,6 +72,11 @@ public class ApproveCommandContractTest {
             System.clearProperty(FileApprovalStore.SIGNING_SECRET_PROPERTY);
         } else {
             System.setProperty(FileApprovalStore.SIGNING_SECRET_PROPERTY, previousSecret);
+        }
+        if (previousAllowLoopback == null) {
+            System.clearProperty(McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY);
+        } else {
+            System.setProperty(McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY, previousAllowLoopback);
         }
     }
 
@@ -272,7 +282,7 @@ public class ApproveCommandContractTest {
         assertEquals("动作只执行一次", 1, executions.get());
 
         ToolCallAuditEvent approvedEvent = audit.events().stream()
-                .filter(event -> approvalId.equals(event.metadata().get("approvalId")))
+                .filter(event -> approvalId.equals(event.approvalId()))
                 .filter(event -> event.decision() == GovernanceAction.ALLOW)
                 .findFirst().orElseThrow();
         assertEquals("审计要能回答“谁批的”，而不是只有一句 approved",

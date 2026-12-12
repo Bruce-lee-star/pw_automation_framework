@@ -1,0 +1,1154 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.NullNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceDecision;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.intent.cli.SkeletonCli;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.api.ApiOperationProvider;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditRedactor;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceContext;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.ToolResultSanitizer;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.ToolRiskCatalog;
+
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
+
+/**
+ * 最小 MCP / JSON-RPC 2.0 编解码（<b>手写、零 MCP SDK</b>）。
+ *
+ * <p>只实现 stdio 桥需要的四个方法：{@code initialize}、{@code tools/list}、
+ * {@code tools/call}、{@code ping}；未实现的能力不假声明，也不回成功空列表——
+ * {@code resources/*} 与 {@code prompts/*} 一律回 {@code METHOD_NOT_FOUND}。不引入 SDK 是刻意的：官方 SDK 通常带
+ * HTTP/SSE transport 与网络客户端；协议层不接触业务凭据或网络。业务凭据若启用，仅由单独配置的
+ * {@link com.hsbc.cmb.hk.dbb.automation.framework.common.security.SecretProvider} 负责按引用解析；
+ * 可选的 {@link ApiOperationProvider} 只开放业务仓注册的 API 操作，不接收任意 URL 或 HTTP method。
+ * 这两项都不改变本类的 JSON-RPC 编解码职责。当前 reactor 也没有「禁网络客户端」的 ArchUnit 规则，
+ * 靠不引入依赖来保证更可靠。</p>
+ *
+ * <p>退出码语义（对齐 {@link SkeletonCli}）：{@code 0} = 可采信；{@code 1} = 建议被拒或
+ * 不等价，是<b>正常 tool result</b>（{@code isError=true}，模型可读诊断后重试）；
+ * {@code 2} = 用法/IO/解析失败，映射 JSON-RPC {@code -32602}，不把 CLI 的
+ * {@code System.exit} 语义带进协议。</p>
+ */
+public final class McpProtocol {
+
+    /**
+     * 本桥首选的 MCP 协议版本（客户端未声明或声明的版本不支持时回退到它）。
+     *
+     * <p>服务端只声明<b>自己实现</b>的版本，不假装支持整条协议链。当前实现覆盖 tools 子集
+     * （含 listChanged）、按需进度通知与标准取消；不声明 logging / elicitation，也不把进度
+     * 伪造成 capability。声明新版本不等于实现该版本的全部能力。</p>
+     */
+    public static final String PROTOCOL_VERSION = "2025-11-25";
+
+    /** 可协商的协议版本（新 → 旧）。握手时回显客户端请求的受支持版本。 */
+    public static final java.util.List<String> SUPPORTED_PROTOCOL_VERSIONS =
+            java.util.List.of(PROTOCOL_VERSION, "2025-06-18", "2024-11-05");
+
+    public static final int PARSE_ERROR = -32700;
+    public static final int INVALID_REQUEST = -32600;
+    public static final int METHOD_NOT_FOUND = -32601;
+    public static final int INVALID_PARAMS = -32602;
+    public static final int INTERNAL_ERROR = -32603;
+
+    /** 普通工具结果的统一标记：让 outputSchema 能覆盖“成功但没有特殊状态”的形态。 */
+    public static final String TOOL_RESULT_MARKER = "toolResult";
+
+    private static final String SERVER_NAME = "pw-agent-driver-mcp";
+
+    /** 兜底版本：只在构建资源缺失（例如直接从 target/classes 跑、没走 Maven）时使用。 */
+    private static final String FALLBACK_SERVER_VERSION = "1.0.0";
+
+    /** 构建版本：与 {@code pw version} 同一来源（pom）。 */
+    static String serverVersion() {
+        try (java.io.InputStream in = McpProtocol.class.getResourceAsStream("/mcp-bridge.properties")) {
+            if (in != null) {
+                java.util.Properties props = new java.util.Properties();
+                props.load(in);
+                String version = props.getProperty("version");
+                if (version != null && !version.isBlank() && !version.startsWith("${")) {
+                    return version.trim();
+                }
+            }
+        } catch (java.io.IOException e) {
+            //  读不到构建资源时退回兜底值，握手不因此失败；记录到 stderr 供排障
+            diagWarn("mcp-bridge.properties unreadable: " + e.getMessage());
+        }
+        return FALLBACK_SERVER_VERSION;
+    }
+    private static final int MAX_DIAGNOSTIC_CHARS = 200;
+    /** 人读摘要里只写长度、不展开的正文参数（骨架/需求/计划/页面输入）。 */
+    private static final Set<String> SUMMARY_OMITTED_FIELDS = Set.of(
+            "skeletonJson", "suggestionText", "requirementText", "planJson", "inputJson",
+            "secretRef", "reference");
+    /** 参数摘要长度：与 {@code ApprovalPending.MAX_SUMMARY_CHARS} 对齐，人要在终端一眼看完。 */
+    private static final int MAX_SUMMARY_CHARS = 200;
+    /** 参数/工具校验拒绝也要留痕；按类别限流，畸形调用洪泛不能把审计文件刷爆。 */
+    private static final int MAX_VALIDATION_AUDITS_PER_CATEGORY = 64;
+    private static final Map<String, AtomicInteger> VALIDATION_AUDITS = new ConcurrentHashMap<>();
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /**
+     * stderr 分级出口的兼容别名；实现已拆到 {@link McpDiagnostics}，治理层无需再反向依赖协议层。
+     *
+     * <p>本桥不提供 MCP {@code logging/setLevel}，也不发 {@code notifications/message}；
+     * 这三级是固定文本前缀，不伪装成可配置的日志能力。</p>
+     */
+    public static void diagInfo(String message) {
+        McpDiagnostics.info(message);
+    }
+
+    public static void diagInfo(PrintStream out, String message) {
+        McpDiagnostics.info(out, message);
+    }
+
+    public static void diagWarn(String message) {
+        McpDiagnostics.warn(message);
+    }
+
+    public static void diagWarn(PrintStream out, String message) {
+        McpDiagnostics.warn(out, message);
+    }
+
+    /** 审计写失败、启动失败等已改变调用结论或可用性的事件走 error 级。 */
+    public static void diagError(String message) {
+        McpDiagnostics.error(message);
+    }
+
+    public static void diagError(PrintStream out, String message) {
+        McpDiagnostics.error(out, message);
+    }
+
+    /**
+     * 进度通知出口：只有客户端在 {@code tools/call.params._meta.progressToken} 明确请求时才回调。
+     *
+     * <p>协议层只负责按规范组帧语义，真正的 stdout 写入由 stdio server 完成——stdout 仍只有一处
+     * 写协议帧，避免 worker 与读循环互相交错写出半行。</p>
+     */
+    @FunctionalInterface
+    public interface ProgressSink {
+        void onProgress(JsonNode token, int progress, int total, String message);
+    }
+
+    private static final ProgressSink NO_PROGRESS = (token, progress, total, message) -> { };
+
+    /**
+     * 执行前同步审计能力：刻意在 MCP 侧定义，而不是给 pw-core 的治理接口加方法。
+     *
+     * <p>这样 {@code -pl pw-mcp-runtime} 不需要本地先装一份新版 pw-core；没实现此能力的
+     * 治理器在真正执行前直接 fail-closed，不会退化成“先执行、后补审计”。</p>
+     */
+    public interface IntentAuditCapable {
+        void auditIntent(ToolCallRequest request, GovernanceDecision decision, ToolCallAuditEvent event);
+    }
+
+    /** 业务文案查询无状态，单例即可；表由 {@link PageNls} 懒加载。 */
+    private static final NlsToolAdapter NLS_QUERY = new NlsToolAdapter();
+
+    private McpProtocol() {
+    }
+
+    /** 处理一条请求（浏览器工具不可用、治理 fail-closed）；返回 {@code null} 表示 notification。 */
+    public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter) {
+        return handle(request, adapter, BrowserToolAdapter.unavailable());
+    }
+
+    /** 处理一条请求（未注入治理器时 fail-closed）；返回 {@code null} 表示 notification。 */
+    public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter,
+                                  BrowserToolAdapter browserAdapter) {
+        return handle(request, adapter, browserAdapter, ApiToolAdapter.unavailable(),
+                AgentGovernanceHarness.denyAll(), GovernanceContext.unknown());
+    }
+
+    /** 处理一条请求（可注入治理器与服务端上下文）；返回 {@code null} 表示 notification。 */
+    public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter,
+                                  BrowserToolAdapter browserAdapter,
+                                  AgentGovernanceHarness governance,
+                                  GovernanceContext context) {
+        return handle(request, adapter, browserAdapter, ApiToolAdapter.unavailable(), governance, context);
+    }
+
+    /** 处理一条请求；API 工具只能调用业务 provider 明确注册的操作。 */
+    public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter,
+                                  BrowserToolAdapter browserAdapter, ApiToolAdapter apiAdapter,
+                                  AgentGovernanceHarness governance, GovernanceContext context) {
+        return handle(request, adapter, browserAdapter, apiAdapter, governance, context, NO_PROGRESS);
+    }
+
+    /** 处理一条请求，并在客户端请求 progressToken 时发出进度通知。 */
+    public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter,
+                                  BrowserToolAdapter browserAdapter, ApiToolAdapter apiAdapter,
+                                  AgentGovernanceHarness governance, GovernanceContext context,
+                                  ProgressSink progress) {
+        if (request == null || !request.isObject()) {
+            return invalidRequest("request must be a JSON object");
+        }
+        JsonNode id = request.get("id");
+        if (!"2.0".equals(text(request.get("jsonrpc")))) {
+            return invalidRequest(id, "jsonrpc must be the string \"2.0\"");
+        }
+        if (id == null || id.isNull()) {
+            return null;
+        }
+        String method = text(request.get("method"));
+        if (method == null || method.isEmpty()) {
+            return error(id, INVALID_REQUEST, "method is required");
+        }
+        JsonNode params = request.get("params");
+        if ("tools/call".equals(method)) {
+            if (params == null || !params.isObject()) {
+                return error(id, INVALID_PARAMS, "tools/call params must be a JSON object");
+            }
+        } else if (params != null && !params.isNull() && !params.isObject()
+                && ("initialize".equals(method) || "ping".equals(method)
+                    || method.endsWith("/list"))) {
+            return error(id, INVALID_PARAMS, method + " params must be a JSON object when present");
+        }
+        BrowserToolAdapter browser = browserAdapter == null
+                ? BrowserToolAdapter.unavailable() : browserAdapter;
+        ApiToolAdapter api = apiAdapter == null ? ApiToolAdapter.unavailable() : apiAdapter;
+        AgentGovernanceHarness effectiveGovernance = governance == null
+                ? AgentGovernanceHarness.denyAll() : governance;
+        GovernanceContext effectiveContext = context == null
+                ? GovernanceContext.unknown() : context;
+        boolean browserAvailable = browser.isAvailable();
+        boolean browserPoisoned = browser.isPoisoned();
+        boolean browserUsable = browserAvailable && !browserPoisoned;
+        try {
+            return switch (method) {
+                case "initialize" -> response(id, initializeResult(browserAvailable,
+                    browserPoisoned, api.isAvailable(), browser.supportsSecretFilling(),
+                    text(request.path("params").get("protocolVersion"))));
+                case "ping" -> response(id, MAPPER.createObjectNode());
+                case "tools/list" -> response(id, toolsListResult(
+                        browserUsable, browser.supportsSecretFilling(), api.isAvailable()));
+                case "resources/list", "prompts/list" -> error(id, METHOD_NOT_FOUND,
+                        method + " is not implemented by this server; only the tools capability is advertised");
+                case "tools/call" -> callTool(request.get("params"), id, adapter, browser, api,
+                        effectiveGovernance, effectiveContext, progress);
+                case "shutdown", "exit" -> error(id, METHOD_NOT_FOUND,
+                        method + " is not implemented by this stdio bridge; close stdin to stop it");
+                case "resources/read", "resources/subscribe", "resources/unsubscribe", "prompts/get" ->
+                        error(id, METHOD_NOT_FOUND, method + " is not implemented by this server;"
+                                + " only the tools capability is advertised");
+                default -> error(id, METHOD_NOT_FOUND, "unknown method: " + method);
+            };
+        } catch (IllegalArgumentException e) {
+            return error(id, INVALID_PARAMS, e.getMessage());
+        } catch (IOException e) {
+            return internalError(id, "tool IO", e);
+        } catch (RuntimeException e) {
+            return internalError(id, "request dispatch", e);
+        }
+    }
+
+    /** 顶层 JSON 解析失败时回帧（此时没有可用 id）。 */
+    public static JsonNode parseError(String message) {
+        return error(NullNode.getInstance(), PARSE_ERROR, message);
+    }
+
+    /** 解析成功但不是合法 JSON-RPC Request 对象：规范上是 Invalid Request，不是 Parse Error。 */
+    public static JsonNode invalidRequest(String message) {
+        return invalidRequest(null, message);
+    }
+
+    /** 能读出 id 时保留它；只有连 id 都不可用才回 null——与 missing method 的错误帧一致。 */
+    public static JsonNode invalidRequest(JsonNode id, String message) {
+        return error(id, INVALID_REQUEST, message);
+    }
+
+    public static JsonNode error(JsonNode id, int code, String message) {
+        return error(id, code, message, null);
+    }
+
+    public static JsonNode error(JsonNode id, int code, String message, JsonNode data) {
+        ObjectNode frame = MAPPER.createObjectNode();
+        frame.put("jsonrpc", "2.0");
+        frame.set("id", id == null ? NullNode.getInstance() : id);
+        ObjectNode error = MAPPER.createObjectNode();
+        error.put("code", code);
+        error.put("message", message == null ? "" : message);
+        if (data != null && !data.isNull()) {
+            error.set("data", data);
+        }
+        frame.set("error", error);
+        return ToolResultSanitizer.sanitize(frame);
+    }
+
+    /**
+     * 内部错误：stdio 客户端读不到 stderr，消息里必须带可行动的根因摘要。
+     *
+     * <p>摘要取异常首行、去掉换行并限长；完整帧仍走 {@link ToolResultSanitizer}，
+     * stderr 与审计保留原始异常，不给客户端栈或凭据。</p>
+     */
+    public static JsonNode internalError(JsonNode id, String phase, Throwable cause) {
+        String where = phase == null || phase.isBlank() ? "request" : phase;
+        String summary = diagnosticSummary(cause);
+        ObjectNode data = MAPPER.createObjectNode();
+        data.put("phase", where);
+        data.put("type", cause == null ? "UnknownError" : cause.getClass().getSimpleName());
+        data.put("reason", summary);
+        data.put("remediation", "Check pw doctor and audit records; do not retry blindly");
+        return error(id, INTERNAL_ERROR, "internal error in " + where + ": " + summary, data);
+    }
+
+    private static String diagnosticSummary(Throwable cause) {
+        if (cause == null) {
+            return "no exception detail";
+        }
+        String message = cause.getMessage();
+        if (message == null || message.isBlank()) {
+            return cause.getClass().getSimpleName();
+        }
+        String oneLine = message.replace('\r', ' ').replace('\n', ' ').trim();
+        return oneLine.length() > MAX_DIAGNOSTIC_CHARS
+                ? oneLine.substring(0, MAX_DIAGNOSTIC_CHARS) + "…" : oneLine;
+    }
+
+    private static JsonNode response(JsonNode id, JsonNode result) {
+        ObjectNode frame = MAPPER.createObjectNode();
+        frame.put("jsonrpc", "2.0");
+        frame.set("id", id);
+        frame.set("result", result);
+        return frame;
+    }
+
+    /**
+     * 握手结果：回显客户端请求且本桥支持的版本；未声明或不兼容时回退到 {@link #PROTOCOL_VERSION}。
+     *
+     * <p>不兼容时回退（而不是报错）是 MCP 的约定：服务端报出自己唯一的版本，客户端据此判断
+     * 能否继续。回显受支持版本则让老客户端不必为了新服务端改配置。</p>
+     */
+    static String negotiateProtocolVersion(String requested) {
+        //  List.of(...).contains(null) 会抛 NPE（不可变集合元素禁止 null）：
+        //  无 params 的 initialize 因此会变成 internal error。先判空再查表。
+        return requested != null && SUPPORTED_PROTOCOL_VERSIONS.contains(requested)
+                ? requested : PROTOCOL_VERSION;
+    }
+
+    private static ObjectNode initializeResult(boolean browserAvailable, boolean browserPoisoned,
+                                               boolean apiAvailable, boolean secretToolsAvailable,
+                                               String requestedVersion) {
+        ObjectNode result = MAPPER.createObjectNode();
+        result.put("protocolVersion", negotiateProtocolVersion(requestedVersion));
+        ObjectNode capabilities = MAPPER.createObjectNode();
+        ObjectNode toolsCapability = MAPPER.createObjectNode();
+        //  置毒会让 tools/list 永久少一组浏览器工具，必须让客户端通过标准通知重新拉取。
+        toolsCapability.put("listChanged", true);
+        capabilities.set("tools", toolsCapability);
+        //  progress 由 _meta.progressToken 按需触发；logging/setLevel 与 notifications/message
+        //  均未实现，因此都不声明——假声明会让客户端误判能力面。
+        result.set("capabilities", capabilities);
+        ObjectNode serverInfo = MAPPER.createObjectNode();
+        serverInfo.put("name", SERVER_NAME);
+        serverInfo.put("version", serverVersion());
+        result.set("serverInfo", serverInfo);
+        boolean browserUsable = browserAvailable && !browserPoisoned;
+        //  工具清单从目录生成：instructions 与 tools/list 永远同一份事实，不再手写漏项。
+        StringBuilder toolList = new StringBuilder();
+        for (JsonNode tool : McpToolCatalog.tools(browserUsable,
+                browserUsable && secretToolsAvailable, apiAvailable)) {
+            if (toolList.length() > 0) {
+                toolList.append(", ");
+            }
+            toolList.append(tool.path("name").asText());
+        }
+        String poisonNote = browserPoisoned
+                ? " Browser tools are DISABLED for the rest of this process: a previous pw/inflight/reset"
+                        + " abandoned a worker that may still drive the page. Restart the bridge to re-enable"
+                        + " them; text tools keep working."
+                : "";
+        result.put("instructions", "Tools: " + toolList + ". Tool list changes are announced with "
+                + "notifications/tools/list_changed; tools/list is not paginated and returns no cursor. "
+                + "This server never calls an LLM or accepts arbitrary network targets; business API "
+                + "operations are explicitly registered. One JSON-RPC object per line; batch frames are "
+                + "not supported. Pass params._meta.progressToken to receive start/end "
+                + "notifications/progress (0/1 only, no intermediate percentage). Send "
+                + "notifications/cancelled with the in-flight requestId to cancel it: the page session "
+                + "is closed (next open_page rebuilds it) but browser tools stay enabled; after a result "
+                + "with cancelled=true, ignore any late result for that requestId. pw/inflight/reset is "
+                + "the heavyweight alternative that abandons the worker and disables browser tools until "
+                + "restart. Lifecycle shutdown/exit are not implemented; close stdin to stop this stdio "
+                + "bridge. Only the tools capability is advertised; resources/list, resources/read,"
+                + " resources/subscribe, resources/unsubscribe, prompts/list and prompts/get are not"
+                + " implemented and return METHOD_NOT_FOUND rather than success with empty data."
+                + poisonNote);
+        return result;
+    }
+
+    private static ObjectNode toolsListResult(boolean includeBrowserTools, boolean includeSecretTools,
+                                              boolean includeApiTools) {
+        ObjectNode result = MAPPER.createObjectNode();
+        result.set("tools", McpToolCatalog.tools(includeBrowserTools,
+                includeBrowserTools && includeSecretTools, includeApiTools));
+        return result;
+    }
+
+    /** 校验拒绝：响应码保持协议原样，审计补足"被拒尝试"这条证据。 */
+    private static JsonNode rejectedToolCall(JsonNode id, AgentGovernanceHarness governance,
+                                             GovernanceContext context, JsonNode params,
+                                             String tool, String category, String reason, int code) {
+        auditValidationRejection(governance, context, params, tool, category, reason);
+        return error(id, code, reason);
+    }
+
+    /**
+     * 参数/工具校验失败发生在治理域之前，不能靠 `governance.decide` 留痕。
+     *
+     * <p>这里只写 result 级 DENY 事件：没有副作用、不占执行预算、不做意图配对。调用方仍拿到原来的
+     * JSON-RPC 错误；审计侧则能回答"这个工具名/参数被拒过"，不会只剩策略拒绝有记录。</p>
+     */
+    private static void auditValidationRejection(AgentGovernanceHarness governance,
+                                                 GovernanceContext context, JsonNode params,
+                                                 String tool, String category, String reason) {
+        if (governance == null || category == null) {
+            return;
+        }
+        int seen = VALIDATION_AUDITS.computeIfAbsent(category, key -> new AtomicInteger())
+                .incrementAndGet();
+        if (seen > MAX_VALIDATION_AUDITS_PER_CATEGORY) {
+            return;
+        }
+        String safeTool = tool == null || tool.isBlank() ? "pw/bridge/validation" : tool;
+        Map<String, String> attributes = new LinkedHashMap<>();
+        String callId = UUID.randomUUID().toString();
+        attributes.put("_callId", callId);
+        attributes.put("argumentBytes", Integer.toString(
+                params == null ? 0 : params.toString().getBytes(StandardCharsets.UTF_8).length));
+        attributes.put("toolSource", ToolRiskCatalog.sourceOf(safeTool));
+        attributes.put("_validationCategory", category);
+        ToolCallRequest request = new ToolCallRequest(safeTool, ToolRiskCatalog.sourceOf(safeTool),
+                ToolRiskCatalog.riskOf(safeTool), context.sessionId(), context.principal(),
+                attributes, Map.of());
+        GovernanceDecision decision = GovernanceDecision.deny("validation: " + reason);
+        Map<String, String> metadata = new LinkedHashMap<>();
+        metadata.put("auditphase", "result");
+        metadata.put("callid", callId);
+        metadata.put("validation", "true");
+        metadata.put("validationCategory", category);
+        if (seen == MAX_VALIDATION_AUDITS_PER_CATEGORY) {
+            metadata.put("validationAuditTruncated", "true");
+        }
+        ToolCallAuditEvent event = new ToolCallAuditEvent(
+                UUID.randomUUID().toString(), System.currentTimeMillis(),
+                request.sessionId(), request.principal(), request.tool(), request.source(),
+                request.risk(), GovernanceAction.DENY, decision.reason(), "", false, reason,
+                Integer.parseInt(request.attribute("argumentBytes")), 0, 0L,
+                request.fingerprint(), "", metadata);
+        try {
+            governance.audit(event);
+        } catch (RuntimeException e) {
+            //  校验拒绝没有副作用；审计失败只告警，不把 INVALID_PARAMS 变成 INTERNAL_ERROR。
+            diagWarn("audit write failed for validation rejection: " + e);
+        }
+    }
+
+    private static JsonNode callTool(JsonNode params, JsonNode id, SkeletonToolAdapter adapter,
+                                     BrowserToolAdapter browser, ApiToolAdapter api,
+                                     AgentGovernanceHarness governance,
+                                     GovernanceContext context, ProgressSink progress) throws IOException {
+        if (params == null || !params.isObject()) {
+            return rejectedToolCall(id, governance, context, params, null, "params-type",
+                    "params must be an object", INVALID_PARAMS);
+        }
+        String name = text(params.get("name"));
+        if (name == null || name.isEmpty()) {
+            return rejectedToolCall(id, governance, context, params, null, "tool-name",
+                    "tool name is required", INVALID_PARAMS);
+        }
+        if (!McpToolCatalog.isExposed(name)) {
+            //  tools/call 方法本身存在，缺的是合法工具名：MCP 示例把这一类归为 -32602。
+            if (McpToolCatalog.IMPACT.equals(name)) {
+                return rejectedToolCall(id, governance, context, params, name, "unknown-tool",
+                        "tool 'impact' is not exposed by this server; use the local CLI instead",
+                        INVALID_PARAMS);
+            }
+            return rejectedToolCall(id, governance, context, params, name, "unknown-tool",
+                    "unknown tool: " + name, INVALID_PARAMS);
+        }
+        //  进度 token 也是请求参数的一部分：非法类型不进入治理与工具执行，但必须留痕。
+        JsonNode progressToken;
+        try {
+            progressToken = readProgressToken(params);
+        } catch (IllegalArgumentException e) {
+            return rejectedToolCall(id, governance, context, params, name, "progress-token",
+                    e.getMessage(), INVALID_PARAMS);
+        }
+        JsonNode arguments = params.get("arguments");
+        if (arguments == null || arguments.isNull()) {
+            arguments = MAPPER.createObjectNode();
+        }
+        if (!arguments.isObject()) {
+            return rejectedToolCall(id, governance, context, params, name, "arguments-type",
+                    "arguments must be an object", INVALID_PARAMS);
+        }
+        Set<String> allowed = McpToolCatalog.allowedArguments(name);
+        Iterator<String> fields = arguments.fieldNames();
+        while (fields.hasNext()) {
+            String field = fields.next();
+            if (!allowed.contains(field)) {
+                return rejectedToolCall(id, governance, context, params, name, "unsupported-argument",
+                        "unsupported argument: " + field, INVALID_PARAMS);
+            }
+        }
+        String argumentError = validateArguments(name, arguments);
+        if (argumentError != null) {
+            return rejectedToolCall(id, governance, context, params, name, "schema",
+                    argumentError, INVALID_PARAMS);
+        }
+        if (McpToolCatalog.isHostTool(name) && !browser.isAvailable()) {
+            return rejectedToolCall(id, governance, context, params, name, "browser-unavailable",
+                    "browser tool is not enabled: start the server with "
+                            + "-Dpw.mcp.browser=<BrowserToolHost implementation class>", INVALID_PARAMS);
+        }
+        if (McpToolCatalog.FILL_CONFIGURED_PASSWORD.equals(name) && !browser.supportsSecretFilling()) {
+            return rejectedToolCall(id, governance, context, params, name, "provider-unavailable",
+                    "configured-password tool requires a business SecretProvider on the server classpath",
+                    METHOD_NOT_FOUND);
+        }
+        if (McpToolCatalog.CALL_API.equals(name) && !api.isAvailable()) {
+            return rejectedToolCall(id, governance, context, params, name, "provider-unavailable",
+                    "call_api requires a business ApiOperationProvider on the server classpath",
+                    METHOD_NOT_FOUND);
+        }
+        //  置毒必须在治理之前短路：审批是稀缺人力，不能花在注定执行失败的请求上。
+        if (McpToolCatalog.isHostTool(name) && browser.isPoisoned()) {
+            auditValidationRejection(governance, context, params, name, "browser-poisoned",
+                    browser.poisonReason());
+            ObjectNode disabled = MAPPER.createObjectNode();
+            disabled.put("browserToolsDisabled", true);
+            disabled.put("tool", name);
+            disabled.put("reason", browser.poisonReason());
+            disabled.put("remediation", "restart the bridge to re-enable browser tools;"
+                    + " text tools (prompt/check/analyze_requirement/plan_requirement/verify_plan)"
+                    + " keep working");
+            return simpleToolResult(id, disabled.toString(), true, disabled);
+        }
+
+        ToolCallRequest request = governanceRequest(name, arguments, params, context, browser);
+        long started = System.nanoTime();
+        GovernanceDecision decision = governance.decide(request);
+        if (!decision.permitsExecution()) {
+            ObjectNode denied = governanceResult(request, decision);
+            auditQuietly(governance, request, decision, MAPPER.writeValueAsString(denied),
+                    false, decision.reason(), started);
+            return simpleToolResult(id, denied.toString(), false, denied);
+        }
+        //  执行前先同步落盘意图审计：磁盘满/锁超时/链锚点损坏都必须在这里拒绝执行，
+        //  不能等动作已发生后再发现“审计写失败只打了 stderr”。
+        try {
+            auditIntent(governance, request, decision, started);
+        } catch (RuntimeException e) {
+            return internalError(id, "intent audit", e);
+        }
+
+        boolean progressRequested = progressToken != null;
+        ProgressSink sink = progress == null ? NO_PROGRESS : progress;
+        if (progressRequested) {
+            sink.onProgress(progressToken, 0, 1, "tool call started: " + name);
+        }
+        String resultText;
+        boolean isError;
+        String failureReason;
+        String imageBase64 = null;
+        String nlsBefore = McpToolCatalog.NLS.equals(name) ? PageNls.describe() : null;
+        try {
+            if (McpToolCatalog.CALL_API.equals(name)) {
+                ApiToolAdapter.Result outcome = api.call(arguments);
+                if (outcome.argumentError() != null) {
+                    auditQuietly(governance, request, decision, outcome.argumentError(), false,
+                            outcome.argumentError(), started);
+                    return error(id, INVALID_PARAMS, outcome.argumentError());
+                }
+                resultText = outcome.text();
+                isError = outcome.isError();
+                failureReason = isError ? firstLine(resultText) : "";
+            } else if (McpToolCatalog.isHostTool(name)) {
+                BrowserToolAdapter.Result outcome = browser.call(name, arguments);
+                if (outcome.argumentError() != null) {
+                    auditQuietly(governance, request, decision, outcome.argumentError(), false,
+                            outcome.argumentError(), started);
+                    return error(id, INVALID_PARAMS, outcome.argumentError());
+                }
+                resultText = outcome.text();
+                isError = outcome.isError();
+                imageBase64 = outcome.imageBase64();
+                failureReason = isError ? firstLine(resultText) : "";
+            } else {
+                SkeletonToolAdapter.Outcome outcome;
+                switch (name) {
+                    case McpToolCatalog.PROMPT -> outcome =
+                            adapter.prompt(text(arguments.get("skeletonJson")));
+                    case McpToolCatalog.CHECK -> outcome = adapter.check(
+                            text(arguments.get("skeletonJson")), text(arguments.get("suggestionText")));
+                    case McpToolCatalog.ANALYZE_REQUIREMENT -> outcome =
+                            adapter.analyzeRequirement(text(arguments.get("requirementText")));
+                    case McpToolCatalog.PLAN_REQUIREMENT -> outcome =
+                            adapter.planRequirement(text(arguments.get("requirementText")));
+                    case McpToolCatalog.VERIFY_PLAN -> outcome =
+                            adapter.verifyPlan(text(arguments.get("planJson")));
+                    case McpToolCatalog.NLS -> outcome = NLS_QUERY.query(
+                            text(arguments.get("op")), text(arguments.get("key")),
+                            text(arguments.get("text")), text(arguments.get("prefix")),
+                            integer(arguments.get("limit")));
+                    default -> {
+                        String message = "tool is exposed but not wired: " + name;
+                        auditQuietly(governance, request, decision, message, false, message, started);
+                        return error(id, METHOD_NOT_FOUND, message);
+                    }
+                }
+                if (outcome.cliExit() == SkeletonCli.EXIT_INPUT_ERROR) {
+                    String message = "CLI rejected input: " + firstLine(outcome.diagnostics());
+                    auditQuietly(governance, request, decision, message, false, message, started);
+                    return error(id, INVALID_PARAMS, message);
+                }
+                resultText = outcome.text();
+                isError = outcome.cliExit() != SkeletonCli.EXIT_OK;
+                failureReason = isError ? firstLine(outcome.diagnostics()) : "";
+            }
+        } catch (IllegalArgumentException e) {
+            //  参数错误由 handle 统一映射 -32602，不降级成内部错误。
+            throw e;
+        } catch (Exception e) {
+            auditQuietly(governance, request, decision, "tool execution threw " + e.getClass().getSimpleName(),
+                    false, "exception: " + e.getClass().getSimpleName(), started);
+            return internalError(id, "tool execution", e);
+        } finally {
+            if (progressRequested) {
+                sink.onProgress(progressToken, 1, 1, "tool call finished: " + name);
+            }
+        }
+        ToolCallRequest auditedRequest = request;
+        if (nlsBefore != null) {
+            Map<String, String> attributes = new LinkedHashMap<>(request.attributes());
+            attributes.put("_nlsBefore", nlsBefore);
+            attributes.put("_nlsAfter", PageNls.describe());
+            auditedRequest = new ToolCallRequest(request.tool(), request.source(), request.risk(),
+                    request.sessionId(), request.principal(), attributes, request.argumentDigests());
+        }
+        auditQuietly(governance, auditedRequest, decision, resultText, !isError, failureReason, started);
+        return imageBase64 != null && !isError
+                ? imageToolResult(id, resultText, imageBase64)
+                : simpleToolResult(id, resultText, isError);
+    }
+
+    /**
+     * 按 tools/list 的同一份 inputSchema 做服务端校验。
+     *
+     * <p>只实现本目录实际用到的 JSON Schema 子集（required/type/enum/min/max/length/pattern）。
+     * 整数接受适配层也已接受的数字字符串，但枚举与布尔不接受字符串猜测：schema 说什么就是什么。</p>
+     */
+    private static String validateArguments(String name, JsonNode arguments) {
+        ObjectNode schema = McpToolCatalog.toolSchema(name);
+        for (JsonNode required : schema.path("required")) {
+            String field = required.asText();
+            JsonNode value = arguments.get(field);
+            if (value == null || value.isNull()) {
+                return "argument '" + field + "' is required";
+            }
+        }
+        JsonNode properties = schema.path("properties");
+        Iterator<String> fields = arguments.fieldNames();
+        while (fields.hasNext()) {
+            String field = fields.next();
+            JsonNode rule = properties.get(field);
+            JsonNode value = arguments.get(field);
+            if (rule == null || value == null || value.isNull()) {
+                continue;
+            }
+            String type = rule.path("type").asText("string");
+            Double number = null;
+            String scalar = value.isValueNode() ? value.asText() : value.toString();
+            try {
+                switch (type) {
+                    case "string" -> {
+                        if (!value.isTextual()) {
+                            return "argument '" + field + "' must be a string";
+                        }
+                    }
+                    case "boolean" -> {
+                        if (value.isBoolean()) {
+                            scalar = Boolean.toString(value.asBoolean());
+                        } else if (value.isTextual()) {
+                            String raw = value.asText().trim();
+                            if (!"true".equalsIgnoreCase(raw) && !"false".equalsIgnoreCase(raw)) {
+                                return "argument '" + field + "' must be a boolean";
+                            }
+                            scalar = raw.toLowerCase(Locale.ROOT);
+                        } else {
+                            return "argument '" + field + "' must be a boolean";
+                        }
+                    }
+                    case "integer" -> {
+                        double parsed = finiteNumber(value, field, "integer");
+                        if (parsed != Math.rint(parsed)
+                                || parsed < Long.MIN_VALUE || parsed > Long.MAX_VALUE) {
+                            return "argument '" + field + "' must be an integer";
+                        }
+                        number = parsed;
+                        scalar = Long.toString((long) parsed);
+                    }
+                    case "number" -> {
+                        number = finiteNumber(value, field, "number");
+                        scalar = value.isTextual() ? value.asText().trim() : value.asText();
+                    }
+                    case "object" -> {
+                        if (!value.isObject()) {
+                            return "argument '" + field + "' must be an object";
+                        }
+                    }
+                    case "array" -> {
+                        if (!value.isArray()) {
+                            return "argument '" + field + "' must be an array";
+                        }
+                    }
+                    default -> {
+                        //  目录没有声明的类型不猜：由适配器按自身契约处理。
+                    }
+                }
+            } catch (IllegalArgumentException e) {
+                return e.getMessage();
+            }
+            if (rule.has("enum")) {
+                boolean matched = false;
+                for (JsonNode candidate : rule.path("enum")) {
+                    if (candidate.asText().equals(scalar)) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) {
+                    return "argument '" + field + "' must be one of " + rule.path("enum");
+                }
+            }
+            if (number != null && rule.has("minimum")
+                    && number < rule.path("minimum").asDouble()) {
+                return "argument '" + field + "' must be >= " + rule.path("minimum").asText();
+            }
+            if (number != null && rule.has("maximum")
+                    && number > rule.path("maximum").asDouble()) {
+                return "argument '" + field + "' must be <= " + rule.path("maximum").asText();
+            }
+            if ("string".equals(type) && value.isTextual()) {
+                String text = value.asText();
+                if (rule.has("minLength") && text.length() < rule.path("minLength").asInt()) {
+                    return "argument '" + field + "' is too short";
+                }
+                if (rule.has("maxLength") && text.length() > rule.path("maxLength").asInt()) {
+                    return "argument '" + field + "' is too long";
+                }
+                if (rule.has("pattern")
+                        && !Pattern.compile(rule.path("pattern").asText()).matcher(text).matches()) {
+                    return "argument '" + field + "' has an invalid format";
+                }
+            }
+        }
+        return null;
+    }
+
+    private static ToolCallRequest governanceRequest(String tool, JsonNode arguments,
+                                                      JsonNode params, GovernanceContext context,
+                                                      BrowserToolAdapter browser) {
+        Map<String, String> attributes = new LinkedHashMap<>();
+        //  _ 前缀不进请求指纹，但会随审计事件落盘：intent/result 靠它配对，审批绑定不受影响。
+        attributes.put("_callId", UUID.randomUUID().toString());
+        attributes.put("argumentBytes", Integer.toString(arguments.toString().getBytes(StandardCharsets.UTF_8).length));
+        attributes.put("toolSource", ToolRiskCatalog.sourceOf(tool));
+        //  "_" 前缀不进指纹：人读摘要只用于 pending 展示，不改变审批与请求的绑定关系。
+        attributes.put("_argumentSummary", summarizeArguments(arguments));
+        //  nls 的 op 是控制面动作（尤其 reload），必须能在审计里单独检索，不能只看 tool 名。
+        if (McpToolCatalog.NLS.equals(tool)) {
+            String op = text(arguments.get("op"));
+            if (op != null && !op.isBlank()) {
+                attributes.put("_nlsOp", op.trim());
+            }
+        }
+        JsonNode approval = params == null ? null : params.get("approval");
+        if (approval != null && approval.isObject()) {
+            String approvalId = text(approval.get("id"));
+            if (approvalId != null && !approvalId.isBlank()) {
+                attributes.put("_approvalId", approvalId.trim());
+            }
+        }
+        Map<String, String> digests = new LinkedHashMap<>();
+        //  指纹必须绑定"原始字节"：脱敏会把 token=… 整段替换成 <redacted>、还会截断到 1000 字符，
+        //  于是只有 token 不同（或差异在 1000 字符之后）的两次请求会算出同一个指纹，
+        //  一次批准就覆盖了另一条请求。脱敏只用于展示（审计、pending 摘要），不参与绑定。
+        arguments.fieldNames().forEachRemaining(field ->
+                digests.put(field, sha256(nodeText(arguments.get(field)))));
+        //  WebMCP 审批不能只绑定客户端传来的工具名：同名工具换到另一个 frame/URL 后，
+        //  同一个 grant 不能继续生效。身份由服务端从最近一次列举里解析，client 无法伪造。
+        attributes.putAll(browser.governanceAttributes(tool, arguments));
+        digests.putAll(browser.governanceDigests(tool, arguments));
+        return new ToolCallRequest(tool, ToolRiskCatalog.sourceOf(tool), ToolRiskCatalog.riskOf(tool),
+                context.sessionId(), context.principal(), attributes, digests);
+    }
+
+    private static ObjectNode governanceResult(ToolCallRequest request, GovernanceDecision decision) {
+        ObjectNode node = MAPPER.createObjectNode();
+        node.put("tool", request.tool());
+        node.put("decision", decision.action().name());
+        node.put("reason", decision.reason());
+        node.put("approved", false);
+        node.put("requestFingerprint", request.fingerprint());
+        if (decision.requiresApproval()) {
+            node.put("approvalRequired", true);
+            node.put("approvalId", decision.approvalId());
+            node.put("expiresAtMillis", decision.expiresAtMillis());
+            node.put("approvalTransport", "tools/call.params.approval.id");
+            node.put("approvalCli", "pw approve --pending " + decision.approvalId());
+        }
+        return node;
+    }
+
+    /**
+     * 记录审计事件：执行前的意图审计负责 fail-closed；结果审计尽量同步上抛失败。
+     *
+     * <p>生产装配的异步 sink 只在意图通道等待落盘确认；拒绝/待审批没有副作用，仍保留降级告警。</p>
+     */
+    private static void auditQuietly(AgentGovernanceHarness governance, ToolCallRequest request,
+                                     GovernanceDecision decision, String resultText, boolean succeeded,
+                                     String failureReason, long started) {
+        if (decision.permitsExecution()) {
+            audit(governance, request, decision, resultText, succeeded, failureReason, started);
+            return;
+        }
+        try {
+            audit(governance, request, decision, resultText, succeeded, failureReason, started);
+        } catch (RuntimeException e) {
+            diagError("audit write failed for non-executed decision: " + e);
+        }
+    }
+
+    private static void auditIntent(AgentGovernanceHarness governance, ToolCallRequest request,
+                                    GovernanceDecision decision, long started) {
+        if (!(governance instanceof IntentAuditCapable capable)) {
+            throw new IllegalStateException("governance harness does not support fail-closed intent audit");
+        }
+        capable.auditIntent(request, decision, auditEvent(request, decision, "", false,
+                "", started, "intent"));
+    }
+
+    private static void audit(AgentGovernanceHarness governance, ToolCallRequest request,
+                              GovernanceDecision decision, String resultText, boolean succeeded,
+                              String failureReason, long started) {
+        governance.audit(auditEvent(request, decision, resultText, succeeded,
+                failureReason, started, "result"));
+    }
+
+    private static ToolCallAuditEvent auditEvent(ToolCallRequest request, GovernanceDecision decision,
+                                                 String resultText, boolean succeeded,
+                                                 String failureReason, long started, String phase) {
+        String text = resultText == null ? "" : resultText;
+        int argumentBytes = Integer.parseInt(request.attribute("argumentBytes"));
+        //  签核人写进 metadata：授权文件里已签名绑定，这里让审计也能直接回答"谁批的"。
+        Map<String, String> metadata = new LinkedHashMap<>();
+        //  键名与 AuditRedactor.key 的落盘形态一致；读侧仍兼容旧的大小写写法。
+        metadata.put("auditphase", phase);
+        String callId = request.attribute("_callId");
+        if (callId != null && !callId.isBlank()) {
+            metadata.put("callid", callId);
+        }
+        metadata.put("approvalid", decision.approvalId() == null ? "" : decision.approvalId());
+        if (!decision.approver().isEmpty()) {
+            metadata.put("approver", decision.approver());
+        }
+        //  _ 前缀属性不进指纹；这里把明确标成控制面的变化写进审计，便于回答“落在哪个工具实现上”。
+        request.attributes().forEach((key, value) -> {
+            if (key.startsWith("_nls") || key.startsWith("_webMcp")) {
+                metadata.put(key.substring(1), value);
+            }
+        });
+        return new ToolCallAuditEvent(
+                UUID.randomUUID().toString(),
+                System.currentTimeMillis(),
+                request.sessionId(),
+                request.principal(),
+                request.tool(),
+                request.source(),
+                request.risk(),
+                decision.action(),
+                decision.reason(),
+                decision.approvalId(),
+                succeeded,
+                failureReason,
+                argumentBytes,
+                text.getBytes(StandardCharsets.UTF_8).length,
+                (System.nanoTime() - started) / 1_000_000L,
+                request.fingerprint(),
+                sha256(text),
+                metadata);
+    }
+
+    /**
+     * 人读参数摘要（写进 pending，供 {@code pw approve} 显示）：键名 + 脱敏后的标量值，
+     * 正文类参数只给长度。排序后拼接，同一次调用每次得到同一串。
+     */
+    private static String summarizeArguments(JsonNode arguments) {
+        java.util.TreeMap<String, String> parts = new java.util.TreeMap<>();
+        arguments.fields().forEachRemaining(entry -> {
+            String field = entry.getKey();
+            JsonNode value = entry.getValue();
+            if (SUMMARY_OMITTED_FIELDS.contains(field)) {
+                parts.put(field, "<" + nodeText(value).length() + " chars>");
+            } else if (value != null && value.isValueNode()) {
+                parts.put(field, AuditRedactor.value(field, nodeText(value)));
+            } else {
+                parts.put(field, "<json>");
+            }
+        });
+        StringBuilder summary = new StringBuilder();
+        for (Map.Entry<String, String> part : parts.entrySet()) {
+            if (summary.length() > 0) {
+                summary.append("; ");
+            }
+            summary.append(part.getKey()).append('=').append(part.getValue());
+        }
+        return summary.length() <= MAX_SUMMARY_CHARS
+                ? summary.toString()
+                : summary.substring(0, MAX_SUMMARY_CHARS) + "…";
+    }
+
+    private static String nodeText(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return "";
+        }
+        return node.isTextual() ? node.asText() : node.toString();
+    }
+
+    private static String sha256(String value) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is required by the governance boundary", e);
+        }
+    }
+
+    /**
+     * 超时结果：<b>tool result</b>而不是 JSON-RPC 错误帧。
+     *
+     * <p>超时不是协议错误：请求本身合法，只是执行没在 deadline 内回来。做成 tool result，
+     * 模型侧就能读到结构化的 {@code timedOut} / {@code resultUnknown}，据此决定
+     * "重试"还是"先查页面状态"——回 -32603 的话模型只会看到一个没有细节的通用错误。</p>
+     *
+     * <p>{@code resultUnknown=true} 表示副作用是否已经发生<b>无法确定</b>：
+     * 调用可能仍在跑，也可能已落地。模型必须先核对页面状态，不能盲目重试。</p>
+     *
+     * @param timeoutMillis 触发超时的 deadline
+     * @param tool 被调用的工具名（写进结果，便于模型定位）
+     */
+    public static JsonNode timeoutToolResult(JsonNode id, String tool, long timeoutMillis) {
+        ObjectNode structured = MAPPER.createObjectNode();
+        structured.put("timedOut", true);
+        structured.put("resultUnknown", true);
+        structured.put("timeoutMillis", timeoutMillis);
+        structured.put("tool", tool == null ? "" : tool);
+        structured.put("message", "tool execution exceeded " + timeoutMillis
+                + " ms deadline; the result is unknown and the call may still be running");
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.set("timedOut", structured.get("timedOut"));
+        payload.set("resultUnknown", structured.get("resultUnknown"));
+        payload.put("timeoutMillis", timeoutMillis);
+        payload.put("tool", tool == null ? "" : tool);
+        payload.put("message", structured.path("message").asText());
+        return simpleToolResult(id, payload.toString(), true, structured);
+    }
+
+    /**
+     * 在途冲突结果：串行排队期间的第二次调用是正常可恢复状态，不是内部错误。
+     *
+     * <p>超时后旧 worker 可能仍未归还票据，此时新调用会立即撞上 busy。用结构化 tool result
+     * 返回 {@code busy/retryAfterMillis}，模型可以等待或选择 reset 逃生舱；回 -32603 只会让它
+     * 误以为服务端坏了。</p>
+     */
+    public static JsonNode busyToolResult(JsonNode id, String tool, long retryAfterMillis) {
+        long retry = Math.max(1L, retryAfterMillis);
+        ObjectNode structured = MAPPER.createObjectNode();
+        structured.put("busy", true);
+        structured.put("retryAfterMillis", retry);
+        structured.put("tool", tool == null ? "" : tool);
+        structured.put("message", "another tool call is still in flight; retry after approximately "
+                + retry + " ms, or send {\"method\":\"pw/inflight/reset\"} to abandon it"
+                + " (browser tools stay disabled until restart)");
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.set("busy", structured.get("busy"));
+        payload.set("retryAfterMillis", structured.get("retryAfterMillis"));
+        payload.put("tool", structured.path("tool").asText());
+        payload.put("message", structured.path("message").asText());
+        return simpleToolResult(id, payload.toString(), true, structured);
+    }
+
+    /**
+     * 标准取消结果：<b>tool result</b>而不是 JSON-RPC 错误。
+     *
+     * <p>{@code sessionCloseDeferred=true} 如实告诉模型：取消回执只表示“放弃这次调用”，
+     * 页面由仍在运行的 worker 在返回时关闭；在它返回前，后续工具调用会被拒绝。把回执写成
+     * {@code sessionClosed=true} 会让客户端立刻 {@code open_page} 并撞上 “a page is already open”。</p>
+     */
+    public static JsonNode cancelledToolResult(JsonNode id, String tool, String reason) {
+        ObjectNode structured = MAPPER.createObjectNode();
+        structured.put("cancelled", true);
+        structured.put("sessionClosed", false);
+        structured.put("sessionCloseDeferred", true);
+        structured.put("browserPoisoned", false);
+        structured.put("tool", tool == null ? "" : tool);
+        structured.put("message", reason == null || reason.isBlank()
+                ? "tool call cancelled; the owning worker closes the page session when it returns"
+                : reason);
+        return simpleToolResult(id, structured.toString(), true, structured);
+    }
+
+    /** 带 PNG 截图的结果：图片作为独立 image content block，文本块仍保留可机器读取的摘要。 */
+    public static JsonNode imageToolResult(JsonNode id, String text, String base64Png) {
+        ObjectNode result = MAPPER.createObjectNode();
+        ArrayNode content = MAPPER.createArrayNode();
+        ObjectNode textBlock = MAPPER.createObjectNode();
+        textBlock.put("type", "text");
+        textBlock.put("text", text == null ? "" : text);
+        content.add(textBlock);
+        if (base64Png != null && !base64Png.isBlank()) {
+            ObjectNode image = MAPPER.createObjectNode();
+            image.put("type", "image");
+            image.put("data", base64Png);
+            image.put("mimeType", "image/png");
+            content.add(image);
+        }
+        result.set("content", content);
+        result.put("isError", false);
+        ObjectNode structured = MAPPER.createObjectNode();
+        structured.put(TOOL_RESULT_MARKER, true);
+        structured.put("isError", false);
+        structured.put("hasImage", base64Png != null && !base64Png.isBlank());
+        result.set("structuredContent", structured);
+        return ToolResultSanitizer.sanitize(response(id, result));
+    }
+
+    static JsonNode simpleToolResult(JsonNode id, String text, boolean isError) {
+        ObjectNode structured = MAPPER.createObjectNode();
+        structured.put(TOOL_RESULT_MARKER, true);
+        structured.put("isError", isError);
+        return simpleToolResult(id, text, isError, structured);
+    }
+
+    private static JsonNode simpleToolResult(JsonNode id, String text, boolean isError,
+                                             JsonNode structuredContent) {
+        ObjectNode result = MAPPER.createObjectNode();
+        ArrayNode content = MAPPER.createArrayNode();
+        ObjectNode textBlock = MAPPER.createObjectNode();
+        textBlock.put("type", "text");
+        textBlock.put("text", text);
+        content.add(textBlock);
+        result.set("content", content);
+        result.put("isError", isError);
+        if (structuredContent != null) {
+            result.set("structuredContent", structuredContent);
+        }
+        return ToolResultSanitizer.sanitize(response(id, result));
+    }
+
+    private static String firstLine(String diagnostics) {
+        if (diagnostics == null || diagnostics.isBlank()) {
+            return "no diagnostics";
+        }
+        String first = diagnostics.trim().lines().findFirst().orElse("no diagnostics");
+        return first.length() > MAX_DIAGNOSTIC_CHARS
+                ? first.substring(0, MAX_DIAGNOSTIC_CHARS) + "…" : first;
+    }
+
+    /**
+     * MCP 的 progressToken 允许 string 或 integer；原样保留 JSON 类型，通知必须回显同一个值。
+     * 空白字符串与未提供等价，其他类型在审计前按非法参数拒绝。
+     */
+    private static JsonNode readProgressToken(JsonNode params) {
+        JsonNode meta = params.get("_meta");
+        if (meta == null || meta.isNull()) {
+            return null;
+        }
+        if (!meta.isObject()) {
+            throw new IllegalArgumentException("params._meta must be an object");
+        }
+        JsonNode token = meta.get("progressToken");
+        if (token == null || token.isNull()) {
+            return null;
+        }
+        if (token.isTextual()) {
+            return token.asText().isBlank() ? null : token;
+        }
+        if (token.isIntegralNumber()) {
+            return token;
+        }
+        throw new IllegalArgumentException("progressToken must be a string or integer");
+    }
+
+    private static String text(JsonNode node) {
+        return node != null && node.isTextual() ? node.asText() : null;
+    }
+
+    /**
+     * 标量数值统一解析：JSON 数字与可解析的数字字符串同义；NaN / Infinity 与非有限文本一律拒绝。
+     *
+     * <p>只用于 schema 校验与下游取参，不做隐式单位换算；整数是否可接受由调用方按值判定，
+     * 不再用"最多 9 位"这种与 schema 无关的魔数。</p>
+     */
+    private static double finiteNumber(JsonNode value, String field, String type) {
+        String raw;
+        String article = "integer".equals(type) ? "an" : "a";
+        if (value.isNumber()) {
+            raw = value.asText();
+        } else if (value.isTextual()) {
+            raw = value.asText().trim();
+        } else {
+            throw new IllegalArgumentException("argument '" + field + "' must be " + article + " " + type);
+        }
+        if (raw.isEmpty()) {
+            throw new IllegalArgumentException("argument '" + field + "' must be " + article + " " + type);
+        }
+        try {
+            double parsed = Double.parseDouble(raw);
+            if (!Double.isFinite(parsed)) {
+                throw new NumberFormatException("non-finite number");
+            }
+            return parsed;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("argument '" + field + "' must be " + article + " " + type);
+        }
+    }
+
+    /** 整数参数：schema 已校验过值与边界，这里只把可解析标量收敛下游需要的 int。 */
+    private static Integer integer(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        try {
+            double parsed = finiteNumber(node, "argument", "integer");
+            if (parsed != Math.rint(parsed) || parsed < Integer.MIN_VALUE || parsed > Integer.MAX_VALUE) {
+                return null;
+            }
+            return (int) parsed;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+}

@@ -195,6 +195,10 @@ final class DoctorCommand implements PwCommand {
         if (auditFile == null) {
             return new Check(Level.WARN, "审计链密钥", "未配置审计文件；审计只写 stderr，不启用文件链");
         }
+        String migrationHint = McpGovernanceConfig.auditChainKeyMigrationHint(auditFile);
+        if (migrationHint != null) {
+            return new Check(Level.WARN, "审计链密钥", migrationHint);
+        }
         Path key = McpGovernanceConfig.auditChainKeyFile(auditFile).toAbsolutePath().normalize();
         if (!Files.isRegularFile(key)) {
             return new Check(Level.OK, "审计链密钥", "首次写审计时生成：" + key);

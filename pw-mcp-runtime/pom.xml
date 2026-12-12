@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>
+        <artifactId>pw_automation_framework</artifactId>
+        <version>1.0.1</version>
+        <relativePath>../pom.xml</relativePath>
+    </parent>
+
+    <artifactId>pw-mcp-runtime</artifactId>
+    <name>pw-mcp-runtime (MCP stdio bridge, governance and distribution)</name>
+    <description>MCP 运行时：stdio 协议桥、工具适配、审计治理、签名分发与 IDE 装配领域逻辑。
+        只依赖 pw-core 与可选分析层；不承载需求分析流水线本身。</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>
+            <artifactId>pw-core</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <!-- 唯一的向上依赖：文本工具复用分析层的 requirement 服务；分析层不反向依赖 MCP。 -->
+        <dependency>
+            <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>
+            <artifactId>pw-agent-analysis</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>junit</groupId>
+            <artifactId>junit</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <resources>
+            <!-- 版本号只有一份：构建期从 pom 过滤进 mcp-bridge.properties，
+                 MCP 握手的 serverInfo.version 不再硬编码（与 pw-cli.properties 同一口径）。 -->
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>true</filtering>
+                <!-- NLS 文案不走过滤：过滤按属性文件的平台编码落盘，中文会被按 cp936 重写；
+                     它也不需要 ${} 变量替换。 -->
+                <excludes>
+                    <exclude>mcp/*.json</exclude>
+                </excludes>
+            </resource>
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>false</filtering>
+                <includes>
+                    <include>mcp/*.json</include>
+                </includes>
+            </resource>
+        </resources>
+    </build>
+</project>

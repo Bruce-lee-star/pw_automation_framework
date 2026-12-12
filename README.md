@@ -37,11 +37,12 @@ Serenity 兼容渲染（**无** `serenity-*` 依赖）。多模块 Maven 工程�
 | `pw-web-ui` | Web / UI 层：`framework.web`（PageObject / RoleElement、并发 Context 执行器、浏览器生命周期、截图 / trace）；**不含 `route`** |
 | `pw-codegen` | 元素拾取与代码生成：RolePicker、NLS 名称翻译、`RoleElementPageGenerator` |
 | `pw-route` | 网络拦截层：`RouteDsl` 声明式 **monitor / mock / modify / delay**，并发安全分发、按目的撤销与响应采集 |
-| `pw-agent-analysis` | 需求 → 脚本的分析与 MCP 桥（`bridge.mcp`、治理与审计） |
+| `pw-mcp-runtime` | MCP stdio 桥、治理/审计、签名分发与 IDE 装配领域逻辑（`framework.bridge.mcp`） |
+| `pw-agent-analysis` | 需求 → 脚本的分析流水线与资产校验；不承载 MCP 运行时 |
 | `pw-cli` | 编排层：单入口 `pw`（`doctor` / `setup` / `init` / `gen` / `run` / `audit` / `flow` / `check`） |
 | `test-automation`（**不在本仓库**） | 业务用例工程：由 `pw init` 生成到仓库根，含 features、step definitions 与 Runner |
 
-依赖方向：`pw-reports` / `pw-api-core` / `pw-route` → `pw-core`；`pw-web-ui` → `pw-core` + `pw-reports`；`pw-codegen` → `pw-web-ui`；`pw-cli` 装配全部。
+依赖方向：`pw-reports` / `pw-api-core` / `pw-route` / `pw-agent-analysis` → `pw-core`；`pw-web-ui` → `pw-core` + `pw-reports`；`pw-codegen` → `pw-web-ui`；`pw-mcp-runtime` → `pw-agent-analysis` + `pw-core`；`pw-cli` 装配全部。
 分层与依赖规则由 ArchUnit 守卫（如 `pw-codegen` 的 `ArchitectureTest` / `LocatorRoleMappingArchTest`）。
 
 ## 快速开始

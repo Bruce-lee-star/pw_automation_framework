@@ -27,7 +27,7 @@ superseded_by: null
 
 走团队内部安全渠道联系仓库 owner（见 `CODEOWNERS` 与各文件元数据头的 `owner`）。报告请包含：
 
-- 受影响的模块与版本（`pw-core` / `pw-web-ui` / `pw-route` / `pw-agent-analysis` / `pw-cli` …）；
+- 受影响的模块与版本（`pw-core` / `pw-web-ui` / `pw-route` / `pw-agent-analysis` / `pw-mcp-runtime` / `pw-cli` …）；
 - 复现步骤或最小复现工程（**不要**附带真实的账号、口令、内网地址）；
 - 影响面：能否读到不该读的数据、能否绕过 MCP 治理审批、能否在目标机器执行命令；
 - 如果已知修复思路，一并说明。
@@ -40,7 +40,7 @@ superseded_by: null
 
 | 边界 | 位置 | 约束 |
 |---|---|---|
-| MCP 来源白名单 | `pw-agent-analysis` 治理层、`pw setup --origin` | 只按白名单校验，不做「转义后放行」 |
+| MCP 来源白名单 | `pw-mcp-runtime` 治理层、`pw setup --origin` | 只按白名单校验，不做「转义后放行」 |
 | 写操作人工审批（HITL） | 治理策略引擎 + 一次性令牌 | 令牌只能用一次；审批被消费要进审计 |
 | 浏览器工具治理 | `McpGovernanceConfig`、工具风险目录 | 高风险工具默认拒绝/需审批，不因缺少配置而放开 |
 | 审计脱敏 | 审计 sink、日志脱敏 | 凭据、Cookie、Authorization 头不落明文 |

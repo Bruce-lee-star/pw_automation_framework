@@ -14,7 +14,7 @@
     <artifactId>pw-agent-analysis</artifactId>
     <name>pw-agent-analysis (Agent analysis / asset production, optional)</name>
     <description>可选分析适配模块：LLM/规则页面理解、需求解析、候选校验、资产生产流水线（SPI）。
-        零浏览器依赖、零强制 LLM 依赖——仅 SPI 契约；分析链路不进运行时（R6）。</description>
+        零浏览器依赖、零强制 LLM 依赖——仅 SPI 契约；MCP 运行时已拆至 pw-mcp-runtime。</description>
 
     <dependencies>
         <!-- 复用 pw-core 的契约/编排/资产层（BrowserCommandChannel、ElementRef、LinkageGraph、AssetRepository…）。 -->
@@ -45,26 +45,4 @@
         </dependency>
     </dependencies>
 
-    <build>
-        <resources>
-            <!-- 版本号只有一份：构建期从 pom 过滤进 mcp-bridge.properties，
-                 MCP 握手的 serverInfo.version 不再硬编码（与 pw-cli.properties 同一口径）。 -->
-            <resource>
-                <directory>src/main/resources</directory>
-                <filtering>true</filtering>
-                <!-- NLS 文案不走过滤：过滤按属性文件的平台编码落盘，中文会被按 cp936 重写；
-                     它也不需要 ${} 变量替换。 -->
-                <excludes>
-                    <exclude>mcp/*.json</exclude>
-                </excludes>
-            </resource>
-            <resource>
-                <directory>src/main/resources</directory>
-                <filtering>false</filtering>
-                <includes>
-                    <include>mcp/*.json</include>
-                </includes>
-            </resource>
-        </resources>
-    </build>
 </project>

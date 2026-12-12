@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.agent;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.microsoft.playwright.BrowserType;
 
 import java.net.URL;
@@ -19,7 +20,16 @@ final class TestBedFixtureSupport {
         }
         try {
             Path fixture = Paths.get(resource.toURI()).toRealPath();
-            System.setProperty(RedirectValidationPolicy.FILE_ROOT_KEY, fixture.getParent().toString());
+            Path parent = fixture.toAbsolutePath().getParent();
+            if (parent == null) {
+                throw new IllegalStateException("Test fixture has no parent directory: " + resourcePath);
+            }
+            String root = parent.toString();
+            System.setProperty(RedirectValidationPolicy.FILE_ROOT_KEY, root);
+            //  同一份 fixture 同时声明给 MCP 桥：file scheme 与根目录仍由测试进程显式给出。
+            System.setProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY, "http,https,file");
+            System.setProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY, root);
+            System.setProperty(McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY, "true");
             return fixture.toUri().toString();
         } catch (Exception e) {
             throw new IllegalStateException("Cannot resolve test fixture: " + resourcePath, e);

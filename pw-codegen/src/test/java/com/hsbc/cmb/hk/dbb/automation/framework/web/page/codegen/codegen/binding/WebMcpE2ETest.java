@@ -7,6 +7,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernance
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalGrant;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceBudget;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.BrowserToolAdapter;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.SkeletonToolAdapter;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultAgentGovernanceHarness;
@@ -60,6 +61,9 @@ public class WebMcpE2ETest {
     private Path frameFixture;
     private String previousEnabledProperty;
     private String previousFixtureRoot;
+    private String previousSchemes;
+    private String previousFileRoots;
+    private String previousAllowLoopback;
     private InMemoryApprovalStore approvals;
 
     @Before
@@ -74,6 +78,12 @@ public class WebMcpE2ETest {
         //  E2E 必须自己声明根目录，不能为了让用例过而放宽生产侧守卫。
         previousFixtureRoot = System.getProperty(FIXTURE_ROOT_KEY);
         System.setProperty(FIXTURE_ROOT_KEY, dir.toAbsolutePath().toString());
+        previousSchemes = System.getProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY);
+        previousFileRoots = System.getProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY);
+        previousAllowLoopback = System.getProperty(McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY);
+        System.setProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY, "http,https,file");
+        System.setProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY, dir.toAbsolutePath().toString());
+        System.setProperty(McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY, "true");
         fixture = dir.resolve("index.html");
         frameFixture = dir.resolve("child.html");
         Files.writeString(fixture, pageFixture(), StandardCharsets.UTF_8);
@@ -103,10 +113,21 @@ public class WebMcpE2ETest {
         } else {
             System.setProperty(FIXTURE_ROOT_KEY, previousFixtureRoot);
         }
+        restoreProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY, previousSchemes);
+        restoreProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY, previousFileRoots);
+        restoreProperty(McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY, previousAllowLoopback);
         if (previousEnabledProperty == null) {
             System.clearProperty(WebMcpLaunchOptions.ENABLED_PROPERTY);
         } else {
             System.setProperty(WebMcpLaunchOptions.ENABLED_PROPERTY, previousEnabledProperty);
+        }
+    }
+
+    private static void restoreProperty(String key, String value) {
+        if (value == null) {
+            System.clearProperty(key);
+        } else {
+            System.setProperty(key, value);
         }
     }
 

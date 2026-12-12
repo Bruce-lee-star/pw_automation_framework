@@ -20,7 +20,7 @@ superseded_by: null
 - 坐标：`com.hsbc.cmb.dbb.hk.automation:pw-cli:1.0.1`
 - 入口：`com.hsbc.cmb.hk.dbb.automation.framework.cli.PwCli`
 - 启动：仓库根 `pw.cmd`（Windows）/ `pw`（POSIX），classpath = `~/.pw/lib/*`（`install.cmd` / `install.sh` 安装；`PW_HOME` 可覆盖）
-- 运行时依赖：`pw-core`、`pw-agent-analysis`、`pw-codegen`、`jackson-databind`（版本由根 pom 统一）
+- 运行时依赖：`pw-core`、`pw-agent-analysis`、`pw-mcp-runtime`、`pw-codegen`、`jackson-databind`（版本由根 pom 统一）
 
 ## 1. 职责边界
 

@@ -28,6 +28,12 @@
             <artifactId>pw-agent-analysis</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- MCP 运行时从分析层拆出：CLI 仍只装配，不实现协议/治理细节。 -->
+        <dependency>
+            <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>
+            <artifactId>pw-mcp-runtime</artifactId>
+            <version>${project.version}</version>
+        </dependency>
         <dependency>
             <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>
             <artifactId>pw-codegen</artifactId>

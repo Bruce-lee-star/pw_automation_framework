@@ -79,6 +79,13 @@
             <artifactId>junit</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- WebMCP/BrowserMcp 端到端测试复用 MCP 运行时；生产 classpath 不引入。 -->
+        <dependency>
+            <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>
+            <artifactId>pw-mcp-runtime</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
 
         <!-- P4 第三刀：R1-R9 分层测试 + 结构护栏。ArchUnit 仅检查结构约束
              （治理闭包零运行时浏览器 / 零 LLM、治理逻辑纯内存、审批入口无旁路）。 -->

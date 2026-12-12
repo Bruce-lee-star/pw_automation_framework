@@ -324,7 +324,7 @@ public interface ManagedBasePage {
     int getPageSize();
 
     // ===================== 浏览器 WebMCP（Playwright 1.64+，实验特性） =====================
-    // 调用页面 navigator.modelContext 注册的工具；与 pw-agent-analysis 的 MCP stdio bridge 无关。
+    // 调用页面 navigator.modelContext 注册的工具；与 pw-mcp-runtime 的 MCP stdio bridge 无关。
 
     List<WebMCPTool> webMcpTools();
 

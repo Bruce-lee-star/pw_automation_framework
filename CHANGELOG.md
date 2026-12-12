@@ -5,7 +5,7 @@ type: standard
 status: active
 owner: team-automation
 created: 2026-10-22
-updated: 2026-12-11
+updated: 2026-12-12
 applies_to: repo
 tags: [changelog]
 supersedes: []
@@ -60,6 +60,10 @@ superseded_by: null
 
 ### 变更
 
+- 变更（MCP 审计可信度）：一次性授权重放导致的 `consume` 失败现在补写同 `callId` 的 DENY result，不再留下无结论 intent；`pw/inflight/reset` 审计按真实状态记录 `browserPoisoned`，纯文本调用复位不再虚报浏览器置毒；工具名/参数/进度 token/能力缺失等校验拒绝也按类别限量留痕，不再只有策略拒绝可追溯；检测到旧版同目录审计链密钥时，`pw audit` / `pw doctor` 直接提示 `-Dpw.mcp.governance.auditChainKeyFile=<旧路径>`，不把「密钥换位置」误报成「链被篡改」。
+- 变更（MCP 协议与审计口径）：数值/整数/布尔标量统一接受 JSON 原生值与可解析字符串，按 double 校验有限性与 schema 边界，移除整数 9 位魔数；`failureReasons` 只统计 ALLOW 后执行失败，DENY/TIMEOUT 原因单列 `denyReasons`；审计报表不再把拒绝次数混进失败率；同步写入失败改计 `rejectedWrites`、异步写失败才计 `lostEvents`，治理门禁读两者之和；未声明的 resources/prompts 能力统一回 `METHOD_NOT_FOUND` 而不是成功空列表；治理层诊断不再反向依赖协议层。
+- 变更（测试出站策略）：本机测试进程可显式设置 `-Dpw.mcp.outbound.testAllowLoopback=true`，仅放行 `localhost` / `*.localhost` 与回环 IP（如 `127.0.0.1`、`::1`），非回环 IP 仍拦截；生产默认关闭，且不要在生产 MCP 配置中设置该开关。`file://` 仍按既有约定由测试自己声明 `-Dpw.mcp.outbound.schemes` 与 `pw.mcp.outbound.fileRoots`，不放宽生产侧 fixture 根约束。
+- 变更（模块边界）：MCP stdio 桥、治理/审计、签名分发与 IDE 装配逻辑从 `pw-agent-analysis` 拆到独立模块 `pw-mcp-runtime`；Java 包名 `framework.bridge.mcp`、工具契约、配置键与 CLI / IDE 使用方式保持不变。`pw-cli` 与 `pw-mcp-maven-plugin` 改为依赖新模块，`pw-codegen` / `pw-web-ui` 仅在端到端测试中使用它；直接依赖 `pw-agent-analysis` 获取 MCP 运行时的业务工程需改为 `pw-mcp-runtime`。
 - 变更（MCP 能力面评审）：`initialize.instructions` 的工具清单改由 `McpToolCatalog.tools()` 生成，与 `tools/list` 同源，不再手写漏项；`nls op=reload` 的操作与前后目录摘要进审计 metadata；参数非法仍回 `-32602`，语义定位失败改回 `isError=true` 的工具结果并附 `found=false` / 候选，避免模型把「没找到元素」误判成 schema 写错。
 - 变更：业务页面文案的**配置错误不再让桥起不来**。`-Dpw.mcp.pageNls.dir` / `.file` 指向不存在的路径、或 JSON 语法坏了，此前抛 `IllegalStateException` 让 `McpStdioServer` 启动即失败；现在降级为空表并把原因带进 `Bundle.problem()`，由 stderr 横幅、`nls op=list` 的 `problem` 字段与 `pw doctor` 三处同时暴露（`hint()` 也优先复述该原因）。
 - 变更：治理主体（`principal`）**没配置时落 OS 登录名**（`System.getProperty("user.name")`），不再拒绝启动；四级顺序为 `--principal` → `-Dpw.mcp.governance.principal` → `PW_MCP_GOVERNANCE_PRINCIPAL` → `user.name`，与 `pw setup` 写进桥脚本的默认值同源，审计里的主体因此与 IDE 桥脚本对得上。只有连 `user.name` 都取不到才失败。

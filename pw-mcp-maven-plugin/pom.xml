@@ -19,7 +19,7 @@
         <!-- 复用分发领域逻辑，不在插件里重写安装/校验/IDE 合并。 -->
         <dependency>
             <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>
-            <artifactId>pw-agent-analysis</artifactId>
+            <artifactId>pw-mcp-runtime</artifactId>
             <version>${project.version}</version>
         </dependency>
         <dependency>

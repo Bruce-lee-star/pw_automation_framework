@@ -14,7 +14,7 @@ import java.util.WeakHashMap;
  * <p><b>边界</b>：本类对应 Playwright {@code Browser.bind()}（v1.59+，1.65.1 可用），把浏览器
  * 绑定到命名管道或 WebSocket，外部客户端通过返回的 {@code endpoint} 连接。它<b>不是</b>页面内
  * {@code page.webmcp()} 工具（见 {@code ManagedBasePage.webMcpTools}），也<b>不是</b>
- * {@code pw-agent-analysis} 的 stdio MCP 桥。三条链路各自独立，不得互相替代。</p>
+ * {@code pw-mcp-runtime} 的 stdio MCP 桥。三条链路各自独立，不得互相替代。</p>
  *
  * <p><b>策略</b>：配置开关默认关闭；开启后由 {@link BrowserMcpAttachLifecycle} 在 Browser 创建/关闭时
  * 自动 attach/detach，也可由调用方显式 attach。每个 Browser 只允许一个活动绑定，重复绑定直接失败

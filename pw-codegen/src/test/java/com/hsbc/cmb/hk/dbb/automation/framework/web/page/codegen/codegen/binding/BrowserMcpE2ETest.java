@@ -8,6 +8,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernance
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalGrant;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceBudget;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.BrowserToolAdapter;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.SkeletonToolAdapter;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultAgentGovernanceHarness;
@@ -56,6 +57,9 @@ public class BrowserMcpE2ETest {
     private Path fixture;
     private InMemoryApprovalStore approvals;
     private String previousFixtureRoot;
+    private String previousSchemes;
+    private String previousFileRoots;
+    private String previousAllowLoopback;
 
     @Before
     public void setUp() throws Exception {
@@ -67,6 +71,12 @@ public class BrowserMcpE2ETest {
         previousFixtureRoot = System.getProperty(FIXTURE_ROOT_KEY);
         Path fixtureDir = Files.createTempDirectory("pw-mcp-e2e-");
         System.setProperty(FIXTURE_ROOT_KEY, fixtureDir.toAbsolutePath().toString());
+        previousSchemes = System.getProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY);
+        previousFileRoots = System.getProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY);
+        previousAllowLoopback = System.getProperty(McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY);
+        System.setProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY, "http,https,file");
+        System.setProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY, fixtureDir.toAbsolutePath().toString());
+        System.setProperty(McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY, "true");
         fixture = fixtureDir.resolve("page.html");
         Files.writeString(fixture, """
                 <!doctype html>
@@ -107,6 +117,17 @@ public class BrowserMcpE2ETest {
         } else {
             System.setProperty(FIXTURE_ROOT_KEY, previousFixtureRoot);
         }
+        restoreProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY, previousSchemes);
+        restoreProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY, previousFileRoots);
+        restoreProperty(McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY, previousAllowLoopback);
+    }
+
+    private static void restoreProperty(String key, String value) {
+        if (value == null) {
+            System.clearProperty(key);
+        } else {
+            System.setProperty(key, value);
+        }
     }
 
     @Test
@@ -135,7 +156,9 @@ public class BrowserMcpE2ETest {
 
         JsonNode opened = payload(responses.get(2));
         assertTrue(opened.path("opened").asBoolean());
-        assertEquals(fileUrl, opened.path("pageRef").asText());
+        String pageRef = opened.path("pageRef").asText();
+        assertTrue("pageRef 应指向刚打开的 fixture，本地路径按脱敏契约回显: " + pageRef,
+                pageRef.contains("<redacted-path>") || pageRef.equals(fileUrl));
 
         JsonNode snapshot = payload(responses.get(3));
         assertNotNull("快照必须包含 Submit 按钮", element(snapshot, "button", "Submit"));

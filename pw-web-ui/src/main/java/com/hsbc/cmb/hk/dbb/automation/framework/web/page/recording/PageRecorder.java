@@ -246,7 +246,7 @@ public final class PageRecorder {
     // ==================== 浏览器 WebMCP（Playwright 1.64+，实验特性） ====================
     // 唯一实现在 web.page.webmcp.WebMcpAccess，与 MCP 通道共用同一套超时归一与形状处理；
     // 这里只保留页面对象契约（Playwright 原生类型）与录制钩子。
-    // 与 pw-agent-analysis 的 MCP stdio bridge 不同：页面对象 API 直接返回原始对象，调用方自行消费。
+    // 与 pw-mcp-runtime 的 MCP stdio bridge 不同：页面对象 API 直接返回原始对象，调用方自行消费。
 
     /** 列出主 frame 注册的 WebMCP 工具；timeoutMs 为 null 时使用 Playwright 默认值（30s，仍有上限）。 */
     public List<WebMCPTool> webMcpTools(BasePage bp) {

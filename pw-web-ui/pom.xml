@@ -46,6 +46,13 @@
             <version>${project.version}</version>
             <scope>test</scope>
         </dependency>
+        <!-- 闭环浏览器测试里的 MCP 适配层断言只走 test 作用域。 -->
+        <dependency>
+            <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>
+            <artifactId>pw-mcp-runtime</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
 
         <dependency>
             <groupId>org.slf4j</groupId>

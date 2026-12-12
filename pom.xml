@@ -14,6 +14,8 @@
     <modules>
         <module>pw-core</module>
         <module>pw-agent-analysis</module>
+        <!-- MCP 运行时：依赖分析层，但不被分析层反向依赖；拆出后Maven插件/CLI可各自精确装配。 -->
+        <module>pw-mcp-runtime</module>
         <module>pw-reports</module>
         <module>pw-api-core</module>
         <module>pw-web-ui</module>
