@@ -268,11 +268,11 @@ public class McpStdioServerTest {
     }
 
     /**
-     * 工具结果帧被输出预算拒绝时，必须补一条按 callId 配对的 OUTPUT_REJECTED，
-     * 并让客户端看到带真实拒绝原因的 -32603；JSON-RPC error 帧不应误报为工具交付失败。
+     * 工具结果帧与校验拒绝的 error 帧被输出预算拒绝时，都必须补一条按 callId 配对的
+     * OUTPUT_REJECTED，并让客户端看到带真实拒绝原因的 -32603。
      */
     @Test
-    public void rejectedToolResultAuditsCallIdWithRealBudgetReason() throws Exception {
+    public void rejectedResponseFramesAuditDeliveryWithRealBudgetReason() throws Exception {
         CountDownLatch writerEntered = new CountDownLatch(1);
         CountDownLatch releaseWriter = new CountDownLatch(1);
         ByteArrayOutputStream delivered = new ByteArrayOutputStream();
@@ -337,15 +337,33 @@ public class McpStdioServerTest {
             assertEquals("77", rejected.metadata().get("rpcid"));
             assertEquals(GovernanceAction.OUTPUT_REJECTED, rejected.decision());
             assertTrue(rejected.decisionReason().contains("byte budget exhausted"));
+            assertTrue(rejected.failureReason().contains("response frame"));
             assertFalse(rejected.decisionReason().contains("queue is full"));
 
             long beforeErrorFrame = audits.events().stream()
                     .filter(event -> "true".equals(event.metadata().get("outputrejected"))).count();
-            JsonNode errorFrame = McpProtocol.error(MAPPER.readTree("77"),
-                    McpProtocol.INTERNAL_ERROR, "guard probe");
-            McpStdioServer.emitGuarded(out, errorFrame, governance, context);
-            assertEquals(beforeErrorFrame, audits.events().stream()
+            JsonNode validationRequest = MAPPER.readTree("{\"jsonrpc\":\"2.0\",\"id\":88,"
+                    + "\"method\":\"tools/call\",\"params\":{\"name\":\"unknown-tool\","
+                    + "\"arguments\":{}}}");
+            JsonNode validationFrame = McpProtocol.handle(validationRequest, new SkeletonToolAdapter(),
+                    BrowserToolAdapter.unavailable(), ApiToolAdapter.unavailable(),
+                    governance, context);
+            McpStdioServer.emitGuarded(out, validationFrame, governance, context);
+
+            assertEquals(beforeErrorFrame + 1, audits.events().stream()
                     .filter(event -> "true".equals(event.metadata().get("outputrejected"))).count());
+            ToolCallAuditEvent validationRejected = audits.events().stream()
+                    .filter(event -> "true".equals(event.metadata().get("outputrejected")))
+                    .skip(1)
+                    .findFirst().orElseThrow();
+            ToolCallAuditEvent validationAudit = audits.events().stream()
+                    .filter(event -> "true".equals(event.metadata().get("validation")))
+                    .findFirst().orElseThrow();
+            assertEquals(validationAudit.metadata().get("callid"),
+                    validationRejected.metadata().get("callid"));
+            assertEquals("88", validationRejected.metadata().get("rpcid"));
+            assertTrue(validationRejected.failureReason().contains("response frame"));
+            assertTrue(validationRejected.metadata().containsKey("rejectedFrameBytes"));
         } finally {
             releaseWriter.countDown();
             stream.close();
@@ -389,6 +407,8 @@ public class McpStdioServerTest {
                 McpProtocol.registerResultCallId(frame, request);
                 frames.add(frame);
             }
+            assertNull("有序淘汰必须淘汰最早登记的票据",
+                    McpProtocol.takeResultCallId(frames.get(0)));
             assertEquals("call-" + McpProtocol.MAX_RESULT_CALL_IDS,
                     McpProtocol.takeResultCallId(frames.get(frames.size() - 1)));
             assertEquals("call-" + (McpProtocol.MAX_RESULT_CALL_IDS - 1),

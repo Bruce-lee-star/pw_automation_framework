@@ -787,14 +787,16 @@ public final class McpStdioServer {
      * 追加一条 OUTPUT_REJECTED 控制面审计：以唯一 {@code callId} 配对，
      * 只有拿不到调用票据时才退回客户端可复用的 {@code rpcid} 作为辅助线索。
      *
+     * <p>工具结果帧与 JSON-RPC error 帧都可能承载一次调用的响应；两者被输出预算拒绝时，
+     * 客户端同样什么都收不到，因此都留交付证据。记录字段 {@code resultBytes} 在此处
+     * 表示被拒响应帧的序列化字节数，另以 metadata {@code rejectedFrameBytes} 明示语义。</p>
+     *
      * <p>与 result 事件同级，走治理器的异步审计通道；同步落盘只保留给 intent 与审批补偿。</p>
      */
     private static void auditOutputRejected(AgentGovernanceHarness governance,
                                             GovernanceContext context, JsonNode frame,
                                             String callId, IOException cause) {
-        if (governance == null || context == null || frame == null
-                || !frame.has("result")
-                || !frame.path("result").has("structuredContent")) {
+        if (governance == null || context == null || frame == null || !hasAuditableResponse(frame)) {
             return;
         }
         String rpcId = frame.path("id").asText("");
@@ -807,12 +809,14 @@ public final class McpStdioServer {
         if (!rpcId.isBlank()) {
             metadata.put("rpcid", rpcId);
         }
-        String resultText;
+        String frameText;
         try {
-            resultText = MAPPER.writeValueAsString(frame);
+            frameText = MAPPER.writeValueAsString(frame);
         } catch (JsonProcessingException e) {
-            resultText = frame.toString();
+            frameText = frame.toString();
         }
+        int rejectedBytes = frameText.getBytes(StandardCharsets.UTF_8).length;
+        metadata.put("rejectedFrameBytes", Integer.toString(rejectedBytes));
         ToolCallAuditEvent event = new ToolCallAuditEvent(
                 UUID.randomUUID().toString(),
                 System.currentTimeMillis(),
@@ -825,9 +829,9 @@ public final class McpStdioServer {
                 cause.getMessage(),
                 "",
                 false,
-                "result frame was rejected by stdout budget",
+                "response frame was rejected by stdout budget",
                 0,
-                resultText.getBytes(StandardCharsets.UTF_8).length,
+                rejectedBytes,
                 0L,
                 "",
                 "",
@@ -837,6 +841,12 @@ public final class McpStdioServer {
         } catch (RuntimeException e) {
             McpProtocol.diagWarn("output rejection audit failed: " + e);
         }
+    }
+
+    /** 只有能代表一次请求交付结果的帧才留证：工具结果或 JSON-RPC error。 */
+    private static boolean hasAuditableResponse(JsonNode frame) {
+        return (frame.has("result") && frame.path("result").has("structuredContent"))
+                || frame.has("error");
     }
 
     /** 持有异步写入面的 PrintStream；协议帧只允许走整帧写入，禁止 PrintStream 切片。 */

@@ -584,11 +584,11 @@ public final class McpProtocol {
         if (!McpToolCatalog.isExposed(name)) {
             //  tools/call 方法本身存在，缺的是合法工具名：MCP 示例把这一类归为 -32602。
             if (McpToolCatalog.IMPACT.equals(name)) {
-                return rejectedToolCall(id, governance, context, params, requestRef,name, "unknown-tool",
+                return rejectedToolCall(id, governance, context, params, requestRef, name, "unknown-tool",
                         "tool 'impact' is not exposed by this server; use the local CLI instead",
                         INVALID_PARAMS);
             }
-            return rejectedToolCall(id, governance, context, params, requestRef,name, "unknown-tool",
+            return rejectedToolCall(id, governance, context, params, requestRef, name, "unknown-tool",
                     "unknown tool: " + name, INVALID_PARAMS);
         }
         //  进度 token 也是请求参数的一部分：非法类型不进入治理与工具执行，但必须留痕。
@@ -596,7 +596,7 @@ public final class McpProtocol {
         try {
             progressToken = readProgressToken(params);
         } catch (IllegalArgumentException e) {
-            return rejectedToolCall(id, governance, context, params, requestRef,name, "progress-token",
+            return rejectedToolCall(id, governance, context, params, requestRef, name, "progress-token",
                     e.getMessage(), INVALID_PARAMS);
         }
         JsonNode arguments = params.get("arguments");
@@ -604,7 +604,7 @@ public final class McpProtocol {
             arguments = MAPPER.createObjectNode();
         }
         if (!arguments.isObject()) {
-            return rejectedToolCall(id, governance, context, params, requestRef,name, "arguments-type",
+            return rejectedToolCall(id, governance, context, params, requestRef, name, "arguments-type",
                     "arguments must be an object", INVALID_PARAMS);
         }
         Set<String> allowed = McpToolCatalog.allowedArguments(name);
@@ -612,27 +612,27 @@ public final class McpProtocol {
         while (fields.hasNext()) {
             String field = fields.next();
             if (!allowed.contains(field)) {
-                return rejectedToolCall(id, governance, context, params, requestRef,name, "unsupported-argument",
+                return rejectedToolCall(id, governance, context, params, requestRef, name, "unsupported-argument",
                         "unsupported argument: " + field, INVALID_PARAMS);
             }
         }
         String argumentError = validateArguments(name, arguments);
         if (argumentError != null) {
-            return rejectedToolCall(id, governance, context, params, requestRef,name, "schema",
+            return rejectedToolCall(id, governance, context, params, requestRef, name, "schema",
                     argumentError, INVALID_PARAMS);
         }
         if (McpToolCatalog.isHostTool(name) && !browser.isAvailable()) {
-            return rejectedToolCall(id, governance, context, params, requestRef,name, "browser-unavailable",
+            return rejectedToolCall(id, governance, context, params, requestRef, name, "browser-unavailable",
                     "browser tool is not enabled: start the server with "
                             + "-Dpw.mcp.browser=<BrowserToolHost implementation class>", INVALID_PARAMS);
         }
         if (McpToolCatalog.FILL_CONFIGURED_PASSWORD.equals(name) && !browser.supportsSecretFilling()) {
-            return rejectedToolCall(id, governance, context, params, requestRef,name, "provider-unavailable",
+            return rejectedToolCall(id, governance, context, params, requestRef, name, "provider-unavailable",
                     "configured-password tool requires a business SecretProvider on the server classpath",
                     METHOD_NOT_FOUND);
         }
         if (McpToolCatalog.CALL_API.equals(name) && !api.isAvailable()) {
-            return rejectedToolCall(id, governance, context, params, requestRef,name, "provider-unavailable",
+            return rejectedToolCall(id, governance, context, params, requestRef, name, "provider-unavailable",
                     "call_api requires a business ApiOperationProvider on the server classpath",
                     METHOD_NOT_FOUND);
         }
@@ -958,6 +958,7 @@ public final class McpProtocol {
         if (frame == null || callId == null || callId.isBlank()) {
             return;
         }
+        boolean overflowed = false;
         synchronized (RESULT_CALL_IDS) {
             // 正常路径每帧都会取走；这里只兜底防止异常路径长期累积。
             while (RESULT_CALL_IDS.size() >= MAX_RESULT_CALL_IDS) {
@@ -965,9 +966,13 @@ public final class McpProtocol {
                         RESULT_CALL_IDS.entrySet().iterator();
                 oldest.next();
                 oldest.remove();
-                diagWarn("result call-id registry overflowed; evicted the oldest ticket");
+                overflowed = true;
             }
             RESULT_CALL_IDS.put(new IdentityFrameKey(frame), callId);
+        }
+        //  stderr 是阻塞式 I/O，不能持注册表锁写，否则会连带卡住其他帧的登记/取用。
+        if (overflowed) {
+            diagWarn("result call-id registry overflowed; evicted the oldest ticket");
         }
     }
 

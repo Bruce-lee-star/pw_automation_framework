@@ -606,7 +606,7 @@ public class AuditSummaryContractTest {
         JsonlAuditSink sink = new JsonlAuditSink(file);
         sink.write(event("protocol", "output", ToolRisk.LOW,
                 GovernanceAction.OUTPUT_REJECTED, null, false,
-                "result frame was rejected by stdout budget", 1_000L, "output rejected"));
+                "response frame was rejected by stdout budget", 1_000L, "output rejected"));
         sink.close();
 
         AuditSummary summary = AuditSummary.read(file);
