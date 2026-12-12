@@ -18,6 +18,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditJson;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSummary;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceContext;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.JsonlAuditSink;
@@ -305,6 +306,7 @@ public class McpStdioServerTest {
         GovernanceTestSupport.ListAuditSink audits = GovernanceTestSupport.auditSink();
         AgentGovernanceHarness governance = GovernanceTestSupport.allowAll(audits);
         GovernanceContext context = GovernanceTestSupport.context();
+        McpStdioServer.resetOutputRejectionAuditLimiter();
         try {
             int dataCapacity = McpBoundaries.MAX_STDOUT_QUEUE_BYTES
                     - McpBoundaries.RESERVED_STDOUT_ERROR_BYTES
@@ -329,6 +331,8 @@ public class McpStdioServerTest {
                     .findFirst().orElseThrow();
             ToolCallAuditEvent rejected = audits.events().stream()
                     .filter(event -> "true".equals(event.metadata().get("outputrejected")))
+                    .filter(event -> AuditJson.FRAME_KIND_RESULT.equals(
+                            event.metadata().get(AuditJson.FRAME_KIND)))
                     .findFirst().orElseThrow();
             assertEquals(1L, audits.events().stream()
                     .filter(event -> "true".equals(event.metadata().get("outputrejected"))).count());
@@ -354,7 +358,9 @@ public class McpStdioServerTest {
                     .filter(event -> "true".equals(event.metadata().get("outputrejected"))).count());
             ToolCallAuditEvent validationRejected = audits.events().stream()
                     .filter(event -> "true".equals(event.metadata().get("outputrejected")))
-                    .skip(1)
+                    .filter(event -> "88".equals(event.metadata().get("rpcid")))
+                    .filter(event -> AuditJson.FRAME_KIND_ERROR.equals(
+                            event.metadata().get(AuditJson.FRAME_KIND)))
                     .findFirst().orElseThrow();
             ToolCallAuditEvent validationAudit = audits.events().stream()
                     .filter(event -> "true".equals(event.metadata().get("validation")))
@@ -363,7 +369,7 @@ public class McpStdioServerTest {
                     validationRejected.metadata().get("callid"));
             assertEquals("88", validationRejected.metadata().get("rpcid"));
             assertTrue(validationRejected.failureReason().contains("response frame"));
-            assertTrue(validationRejected.metadata().containsKey("rejectedFrameBytes"));
+            assertFalse(validationRejected.metadata().containsKey("rejectedFrameBytes"));
         } finally {
             releaseWriter.countDown();
             stream.close();
@@ -372,6 +378,39 @@ public class McpStdioServerTest {
         assertTrue(stdout.contains("\"code\":-32603"));
         assertTrue(stdout.contains("byte budget exhausted"));
         assertFalse(stdout.contains("queue is full"));
+    }
+
+    @Test
+    public void outputRejectionAuditIsLimitedAndSummarized() throws Exception {
+        GovernanceTestSupport.ListAuditSink audits = GovernanceTestSupport.auditSink();
+        AgentGovernanceHarness governance = GovernanceTestSupport.allowAll(audits);
+        GovernanceContext context = GovernanceTestSupport.context();
+        IOException cause = new IOException("protocol stdout byte budget exhausted");
+        McpStdioServer.resetOutputRejectionAuditLimiter();
+        try {
+            int attempts = McpProtocol.AuditLimiter.MAX_PER_CATEGORY + 2;
+            for (int i = 0; i < attempts; i++) {
+                JsonNode frame = McpProtocol.error(MAPPER.readTree(Integer.toString(i)),
+                        McpProtocol.INVALID_PARAMS, "rejected");
+                McpStdioServer.auditOutputRejected(governance, context, frame,
+                        "call-" + i, cause);
+            }
+            List<ToolCallAuditEvent> rejections = audits.events().stream()
+                    .filter(event -> "true".equals(event.metadata().get("outputrejected")))
+                    .toList();
+            assertEquals(McpProtocol.AuditLimiter.MAX_PER_CATEGORY + 1L, rejections.size());
+            assertEquals(McpProtocol.AuditLimiter.MAX_PER_CATEGORY, rejections.stream()
+                    .filter(event -> event.metadata().containsKey("callid")).count());
+            ToolCallAuditEvent summary = rejections.get(rejections.size() - 1);
+            assertEquals("true", summary.metadata().get(AuditJson.OUTPUT_REJECTION_SUMMARY));
+            assertEquals("1", summary.metadata().get(AuditJson.SUPPRESSED));
+            assertNull(summary.metadata().get("callid"));
+            assertNull(summary.metadata().get("rpcid"));
+            assertEquals(AuditJson.FRAME_KIND_ERROR,
+                    summary.metadata().get(AuditJson.FRAME_KIND));
+        } finally {
+            McpStdioServer.resetOutputRejectionAuditLimiter();
+        }
     }
 
     @Test

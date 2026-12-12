@@ -106,20 +106,13 @@ public final class McpProtocol {
             "secretRef", "reference");
     /** 参数摘要长度：与 {@code ApprovalPending.MAX_SUMMARY_CHARS} 对齐，人要在终端一眼看完。 */
     private static final int MAX_SUMMARY_CHARS = 200;
-    /**
-     * 参数/工具校验拒绝的按类别窗口限流：畸形调用洪泛不能刷爆审计文件，
-     * 但窗口滚动后必须重新留痕，不能一个班次只记 64 条就永久静默。
-     */
-    private static final int MAX_VALIDATION_AUDITS_PER_CATEGORY = 64;
-    private static final long VALIDATION_AUDIT_WINDOW_NANOS = TimeUnit.MINUTES.toNanos(1);
     /** 整数只接受十进制写法；允许 `.0` 仅是枚举归一化所需，指数/十六进制/后缀一律拒绝。 */
     private static final Pattern DECIMAL_INTEGER = Pattern.compile("-?(?:0|[1-9]\\d*)(?:\\.0+)?");
     private static final Pattern DECIMAL_NUMBER =
             Pattern.compile("-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?");
     private static final BigDecimal DECIMAL_LONG_MIN = BigDecimal.valueOf(Long.MIN_VALUE);
     private static final BigDecimal DECIMAL_LONG_MAX = BigDecimal.valueOf(Long.MAX_VALUE);
-    private static final ValidationAuditLimiter VALIDATION_AUDITS =
-            new ValidationAuditLimiter(System::nanoTime, VALIDATION_AUDIT_WINDOW_NANOS);
+    private static final AuditLimiter VALIDATION_AUDITS = new AuditLimiter(System::nanoTime);
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     /** 异常路径的票据上限；达到后按登记顺序淘汰最旧一条并告警，不清空仍在途的票据。 */
@@ -457,7 +450,7 @@ public final class McpProtocol {
         if (governance == null || category == null) {
             return null;
         }
-        ValidationAuditLimiter.Acquisition acquisition = VALIDATION_AUDITS.acquire(category);
+        AuditLimiter.Acquisition acquisition = VALIDATION_AUDITS.acquire(category);
         if (acquisition.summary()) {
             auditValidationSuppressed(governance, context, tool, category, acquisition.suppressed());
         }
@@ -1376,44 +1369,49 @@ public final class McpProtocol {
         VALIDATION_AUDITS.reset();
     }
 
-    /** 按类别、按时间窗的校验审计限流器；被抑制的数量不丢，汇总后仍能落盘。 */
-    private static final class ValidationAuditLimiter {
+    /**
+     * 按类别、按时间窗的审计限流器；被抑制的数量不丢，汇总后仍能落盘。
+     *
+     * <p>校验拒绝与输出交付证据共用同一限流语义，但各自持有实例，互不挤占配额。</p>
+     */
+    static final class AuditLimiter {
+        static final int MAX_PER_CATEGORY = 64;
+        private static final long WINDOW_NANOS = TimeUnit.MINUTES.toNanos(1);
+
         private volatile LongSupplier clock;
-        private final long windowNanos;
         private final Map<String, Bucket> buckets = new ConcurrentHashMap<>();
 
-        private ValidationAuditLimiter(LongSupplier clock, long windowNanos) {
+        AuditLimiter(LongSupplier clock) {
             this.clock = clock;
-            this.windowNanos = windowNanos;
         }
 
-        private void useClock(LongSupplier newClock) {
+        void useClock(LongSupplier newClock) {
             clock = newClock;
             buckets.clear();
         }
 
-        private void reset() {
+        void reset() {
             buckets.clear();
         }
 
-        private Acquisition acquire(String category) {
+        Acquisition acquire(String category) {
             long now = clock.getAsLong();
             Bucket bucket = buckets.computeIfAbsent(category, key -> new Bucket(now));
             synchronized (bucket) {
                 long carry = 0L;
-                if (now - bucket.windowStartNanos >= windowNanos) {
+                if (now - bucket.windowStartNanos >= WINDOW_NANOS) {
                     carry = bucket.suppressed;
                     bucket.windowStartNanos = now;
                     bucket.audited = 0L;
                     bucket.suppressed = 0L;
                 }
-                if (bucket.audited < MAX_VALIDATION_AUDITS_PER_CATEGORY) {
+                if (bucket.audited < MAX_PER_CATEGORY) {
                     bucket.audited++;
                     return new Acquisition(true, carry > 0L, carry, bucket.suppressed > 0L);
                 }
                 bucket.suppressed++;
                 boolean summary = carry > 0L || bucket.suppressed == 1L
-                        || bucket.suppressed % MAX_VALIDATION_AUDITS_PER_CATEGORY == 0L;
+                        || bucket.suppressed % MAX_PER_CATEGORY == 0L;
                 return new Acquisition(false, summary,
                         Math.max(carry, bucket.suppressed), true);
             }
@@ -1429,8 +1427,8 @@ public final class McpProtocol {
             }
         }
 
-        private record Acquisition(boolean audited, boolean summary, long suppressed,
-                                   boolean truncated) {
+        record Acquisition(boolean audited, boolean summary, long suppressed,
+                           boolean truncated) {
         }
     }
 }

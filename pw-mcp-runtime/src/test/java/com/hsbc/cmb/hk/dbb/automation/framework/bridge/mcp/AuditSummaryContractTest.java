@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditJson;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditReportCli;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSummary;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.JsonlAuditSink;
@@ -604,19 +605,32 @@ public class AuditSummaryContractTest {
     public void outputRejectionIsCountedAsDeliveryEvidenceNotToolExecution() throws Exception {
         Path file = folder.newFile("output-rejected.jsonl").toPath();
         JsonlAuditSink sink = new JsonlAuditSink(file);
-        sink.write(event("protocol", "output", ToolRisk.LOW,
-                GovernanceAction.OUTPUT_REJECTED, null, false,
-                "response frame was rejected by stdout budget", 1_000L, "output rejected"));
+        sink.write(rejectionEvent(AuditJson.FRAME_KIND_RESULT));
+        sink.write(rejectionEvent(AuditJson.FRAME_KIND_ERROR));
         sink.close();
 
         AuditSummary summary = AuditSummary.read(file);
 
-        assertEquals(1L, summary.totalEvents());
-        assertEquals(1L, summary.controlEvents());
-        assertEquals(1L, summary.outputRejected());
+        assertEquals(2L, summary.totalEvents());
+        assertEquals(2L, summary.controlEvents());
+        assertEquals(2L, summary.outputRejected());
+        assertEquals(1L, summary.outputRejectedResults());
+        assertEquals(1L, summary.outputRejectedErrors());
+        assertEquals(0L, summary.outputRejectedUnclassified());
         assertEquals(0L, summary.executed());
-        assertEquals(Long.valueOf(1L), summary.decisions().get("OUTPUT_REJECTED"));
+        assertEquals(Long.valueOf(2L), summary.decisions().get("OUTPUT_REJECTED"));
         assertFalse(summary.tools().containsKey("protocol"));
+
+        Capture capture = run("--file", file.toString());
+        assertTrue(capture.out.contains("result 1 / error 1 / 未标注 0"));
+    }
+
+    private static ToolCallAuditEvent rejectionEvent(String frameKind) {
+        return new ToolCallAuditEvent(UUID.randomUUID().toString(), 1_000L, "s1", "u1",
+                "protocol", "output", ToolRisk.LOW, GovernanceAction.OUTPUT_REJECTED,
+                "byte budget exhausted", "", false,
+                "response frame was rejected by stdout budget", 0, 34, 0L, "", "",
+                Map.of(AuditJson.FRAME_KIND, frameKind));
     }
 
     // ------------------------------------------------------------------

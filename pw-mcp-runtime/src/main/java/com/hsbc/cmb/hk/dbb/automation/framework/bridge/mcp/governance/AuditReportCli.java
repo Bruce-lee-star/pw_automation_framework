@@ -126,8 +126,11 @@ public final class AuditReportCli {
                 + "CANCELLED/RESET/POLICY_CHANGE/OUTPUT_REJECTED 仅单列为控制面证据，不计入工具调用；"
                 + "事件行另含 intent");
         out.println("  缺口    : " + summary.auditGaps() + "（有 intent 但没有配对 result，结果无法证明）");
-        out.println("  交付    : 结果帧被输出预算拒绝 " + summary.outputRejected()
-                + "（工具可能已成功执行，但客户端收到 -32603）");
+        out.println("  交付    : 响应帧被输出预算拒绝 " + summary.outputRejected()
+                + "（result " + summary.outputRejectedResults()
+                + " / error " + summary.outputRejectedErrors()
+                + " / 未标注 " + summary.outputRejectedUnclassified()
+                + "；工具可能已成功执行，但客户端收到 -32603）");
         out.println("  审批    : 签发 " + summary.approvalRequested() + " / 使用 " + summary.approvalUsed()
                 + approvalGapNote(summary));
         out.println("  风险    : " + flat(summary.risksInOrder()));

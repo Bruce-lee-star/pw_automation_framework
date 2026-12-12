@@ -14,7 +14,7 @@ import java.util.Map;
  * 汇总器按名字读 JSONL，若两边各写一份字面量，任何一侧改名都会让汇总<b>静默变成 0</b>
  * ——看起来"没有高危调用"，实际是读错了键。因此这里只保留一份。
  */
-final class AuditJson {
+public final class AuditJson {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -39,6 +39,13 @@ final class AuditJson {
     /** 一次工具调用的 intent/result 配对键；写在 metadata 里，eventId 仍只标识单条事件。 */
     static final String CALL_ID = "callid";
     static final String AUDIT_PHASE = "auditphase";
+    /** 被拒响应帧的种类：工具 result 或 JSON-RPC error。 */
+    public static final String FRAME_KIND = "framekind";
+    public static final String FRAME_KIND_RESULT = "result";
+    public static final String FRAME_KIND_ERROR = "error";
+    /** 限流汇总标记与被抑制事件数；键名保持小写，避免 key() 规范化后读写不一致。 */
+    public static final String OUTPUT_REJECTION_SUMMARY = "outputrejectionsummary";
+    public static final String SUPPRESSED = "suppressed";
 
     private AuditJson() {
     }

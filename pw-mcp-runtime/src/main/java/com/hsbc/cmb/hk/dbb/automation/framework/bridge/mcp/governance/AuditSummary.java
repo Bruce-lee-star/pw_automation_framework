@@ -83,6 +83,8 @@ public final class AuditSummary {
     private final long chainFailures;
     private final long controlEvents;
     private final long outputRejected;
+    private final long outputRejectedResults;
+    private final long outputRejectedErrors;
     private final String lastPolicyChange;
     private final String lastConfigSnapshot;
     private final long firstTimestampMillis;
@@ -114,6 +116,8 @@ public final class AuditSummary {
         this.chainFailures = acc.chainFailures;
         this.controlEvents = acc.controlEvents;
         this.outputRejected = acc.outputRejected;
+        this.outputRejectedResults = acc.outputRejectedResults;
+        this.outputRejectedErrors = acc.outputRejectedErrors;
         this.lastPolicyChange = acc.lastPolicyChange;
         this.lastConfigSnapshot = acc.lastConfigSnapshot;
         this.firstTimestampMillis = acc.firstTimestampMillis == Long.MAX_VALUE ? 0L : acc.firstTimestampMillis;
@@ -215,9 +219,24 @@ public final class AuditSummary {
         return controlEvents;
     }
 
-    /** 结果帧被输出预算拒绝、已改写为 -32603 的次数；工具本身仍按执行结果计数。 */
+    /** 响应帧被输出预算拒绝、已改写为 -32603 的次数；工具本身仍按执行结果计数。 */
     public long outputRejected() {
         return outputRejected;
+    }
+
+    /** 其中 metadata.framekind=result 的条数：工作可能已完成但模型没看到结果。 */
+    public long outputRejectedResults() {
+        return outputRejectedResults;
+    }
+
+    /** 其中 metadata.framekind=error 的条数：客户端没收到拒绝原因，可安全重发。 */
+    public long outputRejectedErrors() {
+        return outputRejectedErrors;
+    }
+
+    /** 旧事件没有 framekind 标注时的未分类条数。 */
+    public long outputRejectedUnclassified() {
+        return outputRejected - outputRejectedResults - outputRejectedErrors;
     }
 
     /** 最后一条通过链校验的 browserWrite 策略值；无有效记录时为 {@code null}。 */
@@ -390,6 +409,8 @@ public final class AuditSummary {
         events.put("chainFailures", chainFailures);
         events.put("controlEvents", controlEvents);
         events.put("outputRejected", outputRejected);
+        events.put("outputRejectedResults", outputRejectedResults);
+        events.put("outputRejectedErrors", outputRejectedErrors);
         events.put("sessions", sessionCount);
         events.put("clean", clean());
         events.put("auditGaps", unknownOutcome);
@@ -549,6 +570,8 @@ public final class AuditSummary {
         private boolean anchorMatched;
         private long controlEvents;
         private long outputRejected;
+        private long outputRejectedResults;
+        private long outputRejectedErrors;
         private String lastPolicyChange;
         private String lastConfigSnapshot;
         private long firstTimestampMillis = Long.MAX_VALUE;
@@ -662,17 +685,23 @@ public final class AuditSummary {
                     lastConfigSnapshot = configSnapshot;
                 }
             }
+            JsonNode metadata = node.path(AuditJson.METADATA);
             if (action.isControlPlane()) {
                 principals.merge(orUnknown(text(node, AuditJson.PRINCIPAL)), 1L, Long::sum);
                 countDecision(action);
                 controlEvents++;
                 if (action == GovernanceAction.OUTPUT_REJECTED) {
                     outputRejected++;
+                    String frameKind = text(metadata, AuditJson.FRAME_KIND);
+                    if (AuditJson.FRAME_KIND_ERROR.equals(frameKind)) {
+                        outputRejectedErrors++;
+                    } else if (AuditJson.FRAME_KIND_RESULT.equals(frameKind)) {
+                        outputRejectedResults++;
+                    }
                 }
                 return;
             }
 
-            JsonNode metadata = node.path(AuditJson.METADATA);
             String phase = metadataText(metadata, AuditJson.AUDIT_PHASE, "auditPhase");
             boolean intent = "intent".equalsIgnoreCase(phase);
             boolean interrupt = "interrupt".equalsIgnoreCase(phase);

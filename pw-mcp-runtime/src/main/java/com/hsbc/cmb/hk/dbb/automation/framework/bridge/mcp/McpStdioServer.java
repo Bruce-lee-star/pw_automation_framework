@@ -11,6 +11,8 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEv
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.api.ApiOperationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SecretProvider;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditJson;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditRedactor;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceContext;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.ToolRiskCatalog;
 
@@ -69,6 +71,14 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class McpStdioServer {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    /** 交付证据限流：校验拒绝的 error 帧可由客户端高频制造，不能逐条同步拖住分发线程。 */
+    private static final McpProtocol.AuditLimiter OUTPUT_REJECTION_AUDITS =
+            new McpProtocol.AuditLimiter(System::nanoTime);
+
+    static void resetOutputRejectionAuditLimiter() {
+        OUTPUT_REJECTION_AUDITS.reset();
+    }
+
     /**
      * 浏览器工具宿主实现类名；未配置时浏览器工具整体不可用。
      *
@@ -788,35 +798,52 @@ public final class McpStdioServer {
      * 只有拿不到调用票据时才退回客户端可复用的 {@code rpcid} 作为辅助线索。
      *
      * <p>工具结果帧与 JSON-RPC error 帧都可能承载一次调用的响应；两者被输出预算拒绝时，
-     * 客户端同样什么都收不到，因此都留交付证据。记录字段 {@code resultBytes} 在此处
-     * 表示被拒响应帧的序列化字节数，另以 metadata {@code rejectedFrameBytes} 明示语义。</p>
+     * 客户端同样什么都收不到，因此都留交付证据。metadata {@code framekind} 区分两类丢失；
+     * 记录字段 {@code resultBytes} 在此处表示被拒响应帧的序列化字节数，
+     * 不再另写会被 {@link AuditRedactor#key} 小写化的冗余 metadata。</p>
      *
-     * <p>与 result 事件同级，走治理器的异步审计通道；同步落盘只保留给 intent 与审批补偿。</p>
+     * <p>交付证据与校验拒绝共用按类别窗口限流：正常逐条留证，抑制期只写一条汇总，
+     * 避免客户端用畸形调用洪泛把分发线程拖进同步审计写。与 result 事件同级走治理器异步通道。</p>
      */
-    private static void auditOutputRejected(AgentGovernanceHarness governance,
-                                            GovernanceContext context, JsonNode frame,
-                                            String callId, IOException cause) {
-        if (governance == null || context == null || frame == null || !hasAuditableResponse(frame)) {
+    static void auditOutputRejected(AgentGovernanceHarness governance,
+                                    GovernanceContext context, JsonNode frame,
+                                    String callId, IOException cause) {
+        String frameKind = auditableFrameKind(frame);
+        if (governance == null || context == null || frameKind.isEmpty()) {
+            return;
+        }
+        McpProtocol.AuditLimiter.Acquisition acquisition =
+                OUTPUT_REJECTION_AUDITS.acquire("output-rejected:" + frameKind);
+        boolean summary = !acquisition.audited();
+        if (summary && !acquisition.summary()) {
             return;
         }
         String rpcId = frame.path("id").asText("");
         Map<String, String> metadata = new LinkedHashMap<>();
         metadata.put("auditphase", "output-rejected");
         metadata.put("outputrejected", "true");
-        if (callId != null && !callId.isBlank()) {
-            metadata.put("callid", callId);
+        metadata.put(AuditJson.FRAME_KIND, frameKind);
+        if (summary) {
+            metadata.put(AuditJson.OUTPUT_REJECTION_SUMMARY, "true");
+            metadata.put(AuditJson.SUPPRESSED, Long.toString(acquisition.suppressed()));
+        } else {
+            if (callId != null && !callId.isBlank()) {
+                metadata.put("callid", callId);
+            }
+            if (!rpcId.isBlank()) {
+                metadata.put("rpcid", rpcId);
+            }
         }
-        if (!rpcId.isBlank()) {
-            metadata.put("rpcid", rpcId);
+        int rejectedBytes = 0;
+        if (!summary) {
+            String frameText;
+            try {
+                frameText = MAPPER.writeValueAsString(frame);
+            } catch (JsonProcessingException e) {
+                frameText = frame.toString();
+            }
+            rejectedBytes = frameText.getBytes(StandardCharsets.UTF_8).length;
         }
-        String frameText;
-        try {
-            frameText = MAPPER.writeValueAsString(frame);
-        } catch (JsonProcessingException e) {
-            frameText = frame.toString();
-        }
-        int rejectedBytes = frameText.getBytes(StandardCharsets.UTF_8).length;
-        metadata.put("rejectedFrameBytes", Integer.toString(rejectedBytes));
         ToolCallAuditEvent event = new ToolCallAuditEvent(
                 UUID.randomUUID().toString(),
                 System.currentTimeMillis(),
@@ -826,10 +853,13 @@ public final class McpStdioServer {
                 "output",
                 ToolRisk.LOW,
                 GovernanceAction.OUTPUT_REJECTED,
-                cause.getMessage(),
+                summary ? "output rejection delivery audit suppressed by limiter" : cause.getMessage(),
                 "",
                 false,
-                "response frame was rejected by stdout budget",
+                summary
+                        ? acquisition.suppressed()
+                                + " response frames were rejected by stdout budget; only a summary is audited"
+                        : "response frame was rejected by stdout budget",
                 0,
                 rejectedBytes,
                 0L,
@@ -844,9 +874,17 @@ public final class McpStdioServer {
     }
 
     /** 只有能代表一次请求交付结果的帧才留证：工具结果或 JSON-RPC error。 */
-    private static boolean hasAuditableResponse(JsonNode frame) {
-        return (frame.has("result") && frame.path("result").has("structuredContent"))
-                || frame.has("error");
+    private static String auditableFrameKind(JsonNode frame) {
+        if (frame == null) {
+            return "";
+        }
+        if (frame.has("error")) {
+            return AuditJson.FRAME_KIND_ERROR;
+        }
+        if (frame.has("result") && frame.path("result").has("structuredContent")) {
+            return AuditJson.FRAME_KIND_RESULT;
+        }
+        return "";
     }
 
     /** 持有异步写入面的 PrintStream；协议帧只允许走整帧写入，禁止 PrintStream 切片。 */
