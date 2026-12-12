@@ -174,10 +174,7 @@ record DoctorFacts(
         boolean webMcpEnabled = bridge == null
                 ? WebMcpLaunchOptions.enabled()
                 : "true".equalsIgnoreCase(bridge.get(WebMcpLaunchOptions.ENABLED_PROPERTY));
-        boolean outboundTestAllowLoopback = bridge == null
-                ? McpConfig.outboundTestAllowLoopback()
-                : Boolean.parseBoolean(bridge.getOrDefault(
-                        McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY, "false"));
+        boolean outboundTestAllowLoopback = outboundTestAllowLoopback(bridge);
 
         PageNlsFacts pageNls = inspectPageNls(root, bridge, bridgeSource);
 
@@ -187,6 +184,11 @@ record DoctorFacts(
                 hostProblem, governanceProblem, policy, auditFile, auditProblem, auditNote,
                 webMcpEnabled, outboundTestAllowLoopback, mcpScript,
                 Files.isRegularFile(mcpScript), bridgeSource, pageNls);
+    }
+
+    /** 与 MCP doctor 共用的回环开关口径：进程属性和桥脚本配置任一开启即视为开启。 */
+    static boolean outboundTestAllowLoopback(Map<String, String> bridge) {
+        return McpConfig.outboundTestAllowLoopback(bridge);
     }
 
     /**

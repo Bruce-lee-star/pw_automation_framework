@@ -416,6 +416,9 @@ public class AuditSummaryContractTest {
                 Long.valueOf(1L), summary.decisions().get("ALLOW"));
         assertEquals("interrupt 只是超时证据，不是一次决策",
                 Long.valueOf(0L), summary.decisions().get("TIMEOUT"));
+        assertEquals("风险不能按 intent+result 双计", Long.valueOf(1L), summary.risks().get("MEDIUM"));
+        assertEquals("来源不能按 intent+result 双计", Long.valueOf(1L), summary.sources().get("local-cli"));
+        assertEquals("主体不能按 intent+result 双计", Long.valueOf(1L), summary.principals().get("u1"));
         assertEquals("配对成功后不留缺口", 0L, summary.auditGaps());
         AuditSummary.ToolCounts counts = summary.tools().get("check");
         assertEquals(1L, counts.calls());
@@ -590,6 +593,9 @@ public class AuditSummaryContractTest {
         assertEquals(Long.valueOf(1L), summary.decisions().get("RESET"));
         assertEquals(Long.valueOf(1L), summary.decisions().get("CANCELLED"));
         assertEquals(Long.valueOf(1L), summary.decisions().get("POLICY_CHANGE"));
+        assertEquals("控制面不进风险面", Long.valueOf(1L), summary.risks().get("MEDIUM"));
+        assertEquals("控制面不进来源面", Long.valueOf(1L), summary.sources().get("local-cli"));
+        assertEquals("控制面只进主体面", Long.valueOf(4L), summary.principals().get("u1"));
     }
 
     // ------------------------------------------------------------------

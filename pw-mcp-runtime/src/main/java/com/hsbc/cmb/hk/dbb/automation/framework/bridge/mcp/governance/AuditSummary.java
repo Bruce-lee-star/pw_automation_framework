@@ -628,9 +628,6 @@ public final class AuditSummary {
             }
 
             totalEvents++;
-            risks.merge(orUnknown(text(node, AuditJson.RISK), "UNKNOWN"), 1L, Long::sum);
-            sources.merge(orUnknown(text(node, AuditJson.SOURCE)), 1L, Long::sum);
-            principals.merge(orUnknown(text(node, AuditJson.PRINCIPAL)), 1L, Long::sum);
             String sessionId = text(node, AuditJson.SESSION_ID);
             if (!sessionId.isEmpty()) {
                 sessions.add(sessionId);
@@ -642,7 +639,7 @@ public final class AuditSummary {
                 lastTimestampMillis = Math.max(lastTimestampMillis, timestamp);
             }
 
-            //  控制面事件只进决策/主体/时间窗，绝不混进工具调用次数。
+            //  控制面事件只进决策/主体/时间窗，绝不混进工具调用次数或风险/来源面。
             //  策略状态只从「带链字段且通过校验」的行恢复：legacy 前缀里的无链 POLICY_CHANGE
             //  可以是任意人塞进去的，不能据此抑制下一次策略审计。
             if (tail.chained()) {
@@ -656,6 +653,7 @@ public final class AuditSummary {
                 }
             }
             if (action.isControlPlane()) {
+                principals.merge(orUnknown(text(node, AuditJson.PRINCIPAL)), 1L, Long::sum);
                 countDecision(action);
                 controlEvents++;
                 return;
@@ -684,9 +682,13 @@ public final class AuditSummary {
                 resultCallIds.add(callId);
             }
             if (intent) {
-                //  intent 只是执行前承诺；只有配对的 result 才是一次已结算的决策。
+                //  intent 只是执行前承诺；风险/来源/主体也只在配对的 result 上结算一次，
+                //  否则一次调用会在报告里被读成两倍的风险面。
                 return;
             }
+            risks.merge(orUnknown(text(node, AuditJson.RISK), "UNKNOWN"), 1L, Long::sum);
+            sources.merge(orUnknown(text(node, AuditJson.SOURCE)), 1L, Long::sum);
+            principals.merge(orUnknown(text(node, AuditJson.PRINCIPAL)), 1L, Long::sum);
             countDecision(action);
 
             int argumentBytes = node.path(AuditJson.ARGUMENT_BYTES).asInt(0);

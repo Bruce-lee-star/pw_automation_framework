@@ -119,7 +119,7 @@ final class McpServerRuntime implements AutoCloseable {
                     governanceConfig, new DefaultGovernancePolicy(governanceConfig, approvals),
                     approvals, auditSink);
             if (McpConfig.outboundTestAllowLoopback()) {
-                McpProtocol.diagWarn(err, "[mcp][warn] -D"
+                McpProtocol.diagWarn(err, "-D"
                         + McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY
                         + "=true: loopback targets are allowed for local tests ONLY."
                         + " Never set this in a production MCP config; non-loopback IPs remain"

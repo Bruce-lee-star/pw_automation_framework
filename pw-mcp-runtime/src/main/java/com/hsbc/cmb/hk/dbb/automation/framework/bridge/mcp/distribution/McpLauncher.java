@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpProtocol;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -47,8 +48,7 @@ public final class McpLauncher {
 
         McpProjectConfig config = McpProjectConfig.parse(configPath);
         McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
-        McpLocalState.ensureInstalled(paths, config.version());
-        verifyChecksum(paths, config);
+        verifyDistribution(paths, config);
 
         Path projectRoot = projectRootOf(configPath);
         applyProperties(config, projectRoot);
@@ -105,8 +105,10 @@ public final class McpLauncher {
         if (!hostSuffixes.isBlank()) {
             System.setProperty(McpConfig.INTERNAL_HOST_SUFFIXES_PROPERTY, hostSuffixes);
         }
-        Path auditFile = resolveUnder(projectRoot, config.audit().dir(), "mcp-audit.jsonl");
-        Path approvalFile = resolveUnder(projectRoot, config.approval().dir(), "mcp-approvals.json");
+        Path auditFile = resolveUnder(projectRoot, config.audit().dir(),
+                McpGovernanceConfig.DEFAULT_AUDIT_FILE_NAME);
+        Path approvalFile = resolveUnder(projectRoot, config.approval().dir(),
+                McpGovernanceConfig.DEFAULT_APPROVAL_FILE_NAME);
         System.setProperty(AUDIT_FILE_PROPERTY, auditFile.toString());
         System.setProperty(APPROVAL_FILE_PROPERTY, approvalFile.toString());
     }
@@ -121,6 +123,23 @@ public final class McpLauncher {
             encoded.append(env).append('=').append(String.join("|", users));
         });
         return encoded.toString();
+    }
+
+    /** 启动前的完整信任检查：安装状态、配置 checksum 与清单签名缺一不可。 */
+    static void verifyDistribution(McpDistributionPaths paths, McpProjectConfig config)
+            throws IOException {
+        McpLocalState.ensureInstalled(paths, config.version());
+        verifyChecksum(paths, config);
+        verifySignature(paths, config);
+    }
+
+    private static void verifySignature(McpDistributionPaths paths, McpProjectConfig config)
+            throws IOException {
+        try {
+            McpManifestSignatures.verify(paths.versionDir(config.version()));
+        } catch (IOException | RuntimeException e) {
+            throw McpDistributionException.input("分发包签名校验失败，拒绝启动：" + e.getMessage());
+        }
     }
 
     private static void verifyChecksum(McpDistributionPaths paths, McpProjectConfig config)

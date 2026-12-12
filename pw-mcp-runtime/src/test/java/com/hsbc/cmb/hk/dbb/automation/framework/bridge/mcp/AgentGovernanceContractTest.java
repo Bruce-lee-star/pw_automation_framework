@@ -9,6 +9,8 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepVerificationResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalGrant;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalPending;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalStore;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceBudget;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceDecision;
@@ -36,6 +38,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.Assert.assertEquals;
@@ -443,6 +446,80 @@ public class AgentGovernanceContractTest {
     }
 
     @Test
+    public void approvalStorageFailureIsNotReportedAsInvalidGrant() {
+        McpGovernanceConfig config = config(McpGovernanceConfig.BrowserWritePolicy.ASK, "alice");
+        InMemoryApprovalStore backing = new InMemoryApprovalStore();
+        ApprovalStore unavailable = new ApprovalStore() {
+            @Override
+            public void put(ApprovalGrant grant) {
+                backing.put(grant);
+            }
+
+            @Override
+            public void putPending(ApprovalPending pending) {
+                backing.putPending(pending);
+            }
+
+            @Override
+            public Optional<ApprovalPending> findPending(String approvalId, long nowMillis) {
+                return backing.findPending(approvalId, nowMillis);
+            }
+
+            @Override
+            public void removePending(String approvalId) {
+                backing.removePending(approvalId);
+            }
+
+            @Override
+            public Optional<ApprovalGrant> find(String approvalId, long nowMillis) {
+                return backing.find(approvalId, nowMillis);
+            }
+
+            @Override
+            public boolean consume(String approvalId, ToolCallRequest request, long nowMillis) {
+                throw new ApprovalStore.UnavailableException("approval file is locked",
+                        new IOException("disk full"));
+            }
+        };
+        GovernanceTestSupport.ListAuditSink sink = GovernanceTestSupport.auditSink();
+        AgentGovernanceHarness harness = new DefaultAgentGovernanceHarness(
+                config, new DefaultGovernancePolicy(config, unavailable), unavailable, sink);
+        ToolCallRequest first = writeRequest("approval-storage");
+        GovernanceDecision asked = harness.decide(first);
+        backing.grant(new ApprovalGrant(asked.approvalId(), first.tool(), first.fingerprint(),
+                asked.expiresAtMillis(), 1, "alice"));
+        Map<String, String> retryAttributes = new java.util.LinkedHashMap<>(first.attributes());
+        retryAttributes.put("_approvalId", asked.approvalId());
+        ToolCallRequest retry = new ToolCallRequest(first.tool(), first.source(), first.risk(),
+                first.sessionId(), first.principal(), retryAttributes, first.argumentDigests());
+        GovernanceDecision approved = harness.decide(retry);
+        ToolCallAuditEvent intent = new ToolCallAuditEvent("intent-storage",
+                System.currentTimeMillis(), "test-session", "test-user", retry.tool(),
+                retry.source(), retry.risk(), approved.action(), approved.reason(),
+                approved.approvalId(), false, "", 0, 0, 0L, retry.fingerprint(), "",
+                Map.of("auditphase", "intent", "callid", "approval-storage"));
+
+        try {
+            ((McpProtocol.IntentAuditCapable) harness).auditIntent(retry, approved, intent);
+            fail("审批存储不可用必须 fail-closed");
+        } catch (IllegalStateException expected) {
+            assertTrue("故障归因必须是存储不可用: " + expected.getMessage(),
+                    expected.getMessage().contains("approvalStorageUnavailable"));
+            assertFalse("不能把磁盘/锁故障说成授权失效: " + expected.getMessage(),
+                    expected.getMessage().contains("no longer valid"));
+        }
+
+        List<ToolCallAuditEvent> events = sink.events();
+        assertEquals("意图与配对拒绝各一条", 2, events.size());
+        ToolCallAuditEvent paired = events.get(1);
+        assertEquals(GovernanceAction.DENY, paired.decision());
+        assertEquals("true", paired.metadata().get("approvalStorageUnavailable"));
+        assertTrue(paired.failureReason().contains("approvalStorageUnavailable"));
+        assertTrue("存储故障时授权未被消费，保留可重试语义",
+                backing.find(asked.approvalId(), System.currentTimeMillis()).isPresent());
+    }
+
+    @Test
     public void failedApprovalCompensationFailsClosedAndCountsRejectedWrite() {
         McpGovernanceConfig config = config(McpGovernanceConfig.BrowserWritePolicy.ASK, "alice");
         InMemoryApprovalStore store = new InMemoryApprovalStore();
@@ -585,7 +662,8 @@ public class AgentGovernanceContractTest {
             assertEquals(1L, summary.controlEvents());
             assertEquals(Long.valueOf(1L), summary.decisions().get("POLICY_CHANGE"));
             assertEquals("控制面事件不能伪装成工具执行", 0L, summary.executed());
-            assertEquals(Long.valueOf(1L), summary.sources().get("server-config"));
+            assertEquals("控制面只进决策/主体，不进来源面",
+                    Long.valueOf(0L), summary.sources().get("server-config"));
 
             try (PrintStream errStream = new PrintStream(new ByteArrayOutputStream(), true,
                     StandardCharsets.UTF_8)) {
@@ -626,6 +704,8 @@ public class AgentGovernanceContractTest {
             String diagnostics = err.toString(StandardCharsets.UTF_8);
             assertTrue("启用降级必须在 stderr 告警: " + diagnostics,
                     diagnostics.contains("[mcp][warn]"));
+            assertFalse("诊断前缀只能出现一次: " + diagnostics,
+                    diagnostics.contains("[mcp][warn] [mcp][warn]"));
             assertTrue(diagnostics.contains(McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY));
         } finally {
             if (previous == null) {

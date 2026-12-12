@@ -23,6 +23,7 @@ final class McpMetrics {
     private final AtomicInteger inboundDepth = new AtomicInteger();
     private final AtomicInteger inboundMax = new AtomicInteger();
     private final AtomicLong outboundDropped = new AtomicLong();
+    private final AtomicLong stdoutRejected = new AtomicLong();
     private final AtomicInteger auditDepth = new AtomicInteger();
     private final AtomicLong auditDegraded = new AtomicLong();
     private final AtomicLong auditWriteFailures = new AtomicLong();
@@ -90,6 +91,15 @@ final class McpMetrics {
         return outboundDropped.get();
     }
 
+    /** 输出队列字节预算耗尽：该次调用被拒绝，帧没有被静默丢弃。 */
+    void stdoutRejected() {
+        stdoutRejected.incrementAndGet();
+    }
+
+    long stdoutRejectedValue() {
+        return stdoutRejected.get();
+    }
+
     void auditDepth(int depth) {
         auditDepth.set(depth);
     }
@@ -116,6 +126,7 @@ final class McpMetrics {
                 + " reader=" + (readerTerminated.get() ? "terminated" : "alive")
                 + " inbound=" + inboundDepth.get() + "/" + inboundMax.get()
                 + " outboundDropped=" + outboundDropped.get()
+                + " stdoutRejected=" + stdoutRejected.get()
                 + " audit=" + auditDepth.get() + "(degraded=" + auditDegraded.get()
                 + ",failures=" + auditWriteFailures.get() + ")"
                 + " uncaught=" + threadUncaught.get();

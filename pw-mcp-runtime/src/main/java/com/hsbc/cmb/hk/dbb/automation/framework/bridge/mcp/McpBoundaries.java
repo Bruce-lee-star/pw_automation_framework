@@ -8,6 +8,13 @@ public final class McpBoundaries {
     public static final int MAX_INPUT_CHARS = 1_000_000;
     /** 单帧硬上限（字符）：先于 JSON 解析生效，避免超长行先吃掉内存再谈预算校验。 */
     public static final int MAX_FRAME_CHARS = 2_000_000;
+    /**
+     * stdout 异步队列的总预算（字节）。按块计数会让“256 块 × 单帧 6MB”变成约 1.5GB 常驻，
+     * 因此背压必须按真实字节计价；超限的调用返回 -32603，而不是无限排队。
+     */
+    public static final int MAX_STDOUT_QUEUE_BYTES = 16 * 1024 * 1024;
+    /** 为 -32603、控制帧等小型错误回执预留的字节，避免预算耗尽后连拒绝都发不出去。 */
+    public static final int RESERVED_STDOUT_ERROR_BYTES = 64 * 1024;
     public static final int MAX_TEXT_CHARS = 200;
     /**
      * 单页<b>默认</b>元素数：客户端不传 {@code maxElements} 时得到的窗口大小。

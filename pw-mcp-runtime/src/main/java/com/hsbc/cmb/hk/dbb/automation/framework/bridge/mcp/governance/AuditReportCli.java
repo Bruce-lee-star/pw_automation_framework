@@ -120,6 +120,7 @@ public final class AuditReportCli {
         out.println("  决策    : " + flat(summary.decisionsInOrder()));
         out.println("  执行    : " + summary.executed() + "（成功 " + summary.succeeded()
                 + " / 失败 " + summary.failed() + " / 超时结果未知 " + summary.timedOut() + "）");
+        out.println("  口径    : 决策/风险/来源/主体/工具按每次结算调用计数；事件行另含 intent 与控制面证据");
         out.println("  缺口    : " + summary.auditGaps() + "（有 intent 但没有配对 result，结果无法证明）");
         out.println("  审批    : 签发 " + summary.approvalRequested() + " / 使用 " + summary.approvalUsed()
                 + approvalGapNote(summary));

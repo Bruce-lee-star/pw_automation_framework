@@ -359,7 +359,7 @@ public final class FileApprovalStore implements ApprovalStore {
                 return Optional.empty();
             });
         } catch (IOException e) {
-            throw new IllegalStateException("failed to read approval grant " + approvalId
+            throw new ApprovalStore.UnavailableException("failed to read approval grant " + approvalId
                     + "; treat storage as unavailable, not as 'not found'", e);
         }
     }
@@ -388,7 +388,8 @@ public final class FileApprovalStore implements ApprovalStore {
                 return MutationResult.unchanged(false);
             });
         } catch (IOException e) {
-            return false;
+            throw new ApprovalStore.UnavailableException("failed to consume approval grant "
+                    + approvalId + "; treat storage as unavailable, not as 'invalid grant'", e);
         }
     }
 

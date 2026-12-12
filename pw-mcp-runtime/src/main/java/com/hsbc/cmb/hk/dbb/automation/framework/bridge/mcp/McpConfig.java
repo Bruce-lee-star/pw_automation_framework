@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -124,6 +125,17 @@ public final class McpConfig {
     /** 测试进程专用的回环放行开关；默认关闭，生产 MCP 配置不得设置。 */
     public static boolean outboundTestAllowLoopback() {
         return Boolean.parseBoolean(System.getProperty(OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY, "false"));
+    }
+
+    /**
+     * 进程开关与外部配置（IDE args / 启动脚本）合并后的回环放行状态。
+     *
+     * <p>两个 doctor 必须共用这一口径：只看其中一处会出现“一个说开、一个说关”。</p>
+     */
+    public static boolean outboundTestAllowLoopback(Map<String, String> configuredProperties) {
+        return outboundTestAllowLoopback() || (configuredProperties != null
+                && Boolean.parseBoolean(configuredProperties.getOrDefault(
+                        OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY, "false")));
     }
 
     private static String property(String systemKey, String envKey) {

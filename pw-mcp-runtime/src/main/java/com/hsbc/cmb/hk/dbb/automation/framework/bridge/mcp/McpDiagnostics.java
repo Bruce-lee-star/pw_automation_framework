@@ -19,7 +19,7 @@ public final class McpDiagnostics {
     }
 
     public static void info(PrintStream out, String message) {
-        out.println("[mcp][info] " + message);
+        out.println("[mcp][info] " + withoutOwnPrefix(message, "[mcp][info] "));
     }
 
     public static void warn(String message) {
@@ -27,7 +27,7 @@ public final class McpDiagnostics {
     }
 
     public static void warn(PrintStream out, String message) {
-        out.println("[mcp][warn] " + message);
+        out.println("[mcp][warn] " + withoutOwnPrefix(message, "[mcp][warn] "));
     }
 
     public static void error(String message) {
@@ -35,6 +35,12 @@ public final class McpDiagnostics {
     }
 
     public static void error(PrintStream out, String message) {
-        out.println("[mcp][error] " + message);
+        out.println("[mcp][error] " + withoutOwnPrefix(message, "[mcp][error] "));
+    }
+
+    /** 调用方偶尔会带上同级别前缀；统一在这里去掉，避免日志出现双前缀。 */
+    private static String withoutOwnPrefix(String message, String prefix) {
+        String text = message == null ? "" : message;
+        return text.startsWith(prefix) ? text.substring(prefix.length()) : text;
     }
 }

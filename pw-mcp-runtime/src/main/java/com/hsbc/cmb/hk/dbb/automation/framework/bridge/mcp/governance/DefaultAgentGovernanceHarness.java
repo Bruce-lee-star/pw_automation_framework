@@ -107,19 +107,21 @@ public final class DefaultAgentGovernanceHarness
                 throw new IllegalStateException("governance intent audit write failed; fail-closed", e);
             }
             //  审计已落盘才消费一次性授权：写失败时授权仍可用，且这次调用没占执行额度。
-            if (decision != null && decision.approvalId() != null && !decision.approvalId().isBlank()
-                    && !approvals.consume(decision.approvalId(), request, System.currentTimeMillis())) {
-                //  意图已经落盘：这里若不写配对 result，正常重试留下的 intent 会被读侧判成 unknownOutcome。
-                //  补一条 DENY result 说明授权已失效，审计结论与"没有执行副作用"保持一致。
-                StringBuilder rejection = new StringBuilder(
-                        "approval grant is no longer valid; fail-closed");
+            if (decision != null && decision.approvalId() != null && !decision.approvalId().isBlank()) {
                 try {
-                    auditApprovalRejected(event, decision);
-                } catch (IOException e) {
-                    rejection.append("; auditCompensationFailed: ").append(e.getMessage());
-                    throw new IllegalStateException(rejection.toString(), e);
+                    if (!approvals.consume(decision.approvalId(), request,
+                            System.currentTimeMillis())) {
+                        rejectApproval(event, decision,
+                                "approval grant is no longer valid; fail-closed",
+                                "approvalGrantInvalid", null);
+                    }
+                } catch (ApprovalStore.UnavailableException e) {
+                    //  磁盘/锁/权限故障不是授权失效：两者必须分开归因，否则复盘会把
+                    //  “存储不可用”误读成“用户授权被篡改或用尽”。授权未被消费，允许重试。
+                    rejectApproval(event, decision,
+                            "approvalStorageUnavailable; fail-closed (retry may be possible)",
+                            "approvalStorageUnavailable", e);
                 }
-                throw new IllegalStateException(rejection.toString());
             }
             claimed = true;
         } finally {
@@ -129,22 +131,38 @@ public final class DefaultAgentGovernanceHarness
         }
     }
 
-    /** 意图已落盘但授权被并发消费时，补一条同 callId 的 DENY result，避免审计出现无结论意图。 */
-    private void auditApprovalRejected(ToolCallAuditEvent intent, GovernanceDecision decision)
-            throws IOException {
+    /** 意图已落盘但授权无法消费时，补一条同 callId 的 DENY result，避免审计出现无结论意图。 */
+    private void auditApprovalRejected(ToolCallAuditEvent intent, GovernanceDecision decision,
+                                       String reason, String causeFlag) throws IOException {
         Map<String, String> metadata = new LinkedHashMap<>(intent.metadata());
         metadata.put("auditphase", "result");
         metadata.put("approvalConsumed", "false");
         metadata.put("approvalRejected", "true");
+        metadata.put(causeFlag, "true");
         ToolCallAuditEvent result = new ToolCallAuditEvent(
                 UUID.randomUUID().toString(), System.currentTimeMillis(),
                 intent.sessionId(), intent.principal(), intent.tool(), intent.source(), intent.risk(),
-                GovernanceAction.DENY, "approval grant is no longer valid; fail-closed",
+                GovernanceAction.DENY, reason,
                 decision == null ? "" : decision.approvalId(), false,
-                "approval grant is no longer valid", intent.argumentBytes(), 0, 0L,
+                reason, intent.argumentBytes(), 0, 0L,
                 intent.requestFingerprint(), "", metadata);
         //  配对证据必须走同步通道：异步入队失败只会计入 lostEvents，且可能晚于下一次门禁检查。
         auditSink.writeSync(result);
+    }
+
+    private void rejectApproval(ToolCallAuditEvent intent, GovernanceDecision decision,
+                                String reason, String causeFlag, Throwable cause) {
+        StringBuilder diagnostic = new StringBuilder(reason);
+        try {
+            auditApprovalRejected(intent, decision, reason, causeFlag);
+        } catch (IOException e) {
+            diagnostic.append("; auditCompensationFailed: ").append(e.getMessage());
+            throw new IllegalStateException(diagnostic.toString(), e);
+        }
+        if (cause != null) {
+            throw new IllegalStateException(diagnostic.toString(), cause);
+        }
+        throw new IllegalStateException(diagnostic.toString());
     }
 
     @Override

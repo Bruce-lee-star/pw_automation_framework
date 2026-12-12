@@ -398,8 +398,9 @@ public final class McpStdioServer {
                               boolean requireInitialize) throws IOException {
         //  stdout 写入移到独立线程：客户端不读管道时，分发线程仍能处理 ping / 取消 / 复位。
         PrintStream synchronousOut = out;
-        out = new PrintStream(new AsyncOutputStream(synchronousOut, "mcp-stdout-writer"),
-                true, StandardCharsets.UTF_8);
+        AsyncOutputStream asyncOut = new AsyncOutputStream(
+                synchronousOut, "mcp-stdout-writer", metrics);
+        out = new ProtocolOut(asyncOut);
         BlockReader reader = new BlockReader(
                 new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8)));
         //  工具调用放到独立 worker：浏览器调用卡住时读循环仍能处理 ping / 下一条帧。
@@ -462,7 +463,7 @@ public final class McpStdioServer {
                     }
                     if (next.prebuilt()) {
                         //  解析失败等“已组好的响应帧”：直接回给客户端，不进请求管线（否则 id 为空被静默丢弃）。
-                        emit(out, next.frame());
+                        emitGuarded(out, next.frame());
                         handled.incrementAndGet();
                         continue;
                     }
@@ -491,7 +492,7 @@ public final class McpStdioServer {
                             err, progressSink);
                 }
                 if (frame != null) {
-                    emit(out, frame);
+                    emitGuarded(out, frame);
                     handled.incrementAndGet();
                     if ("initialize".equals(method) && frame.path("error").isMissingNode()) {
                         initialized = true;
@@ -706,12 +707,66 @@ public final class McpStdioServer {
 
     /** 单帧输出：stdout 只在这里写，保证一帧一行且及时 flush。 */
     private static void emit(PrintStream out, JsonNode frame) throws IOException {
+        emit(out, frame, false);
+    }
+
+    /** 通过预留配额写出 -32603；原帧因预算被拒时仍能给出可诊断回执。 */
+    private static void emitCritical(PrintStream out, JsonNode frame) throws IOException {
+        emit(out, frame, true);
+    }
+
+    private static void emit(PrintStream out, JsonNode frame, boolean critical) throws IOException {
         if (frame == null) {
             //  notification 与无 id 的 reset 合法地没有响应；写出字面量 null 会污染协议流。
             return;
         }
-        out.println(MAPPER.writeValueAsString(frame));
+        String line = MAPPER.writeValueAsString(frame);
+        if (critical && out instanceof ProtocolOut protocolOut) {
+            protocolOut.async.writeCritical((line + "\n").getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        out.println(line);
         out.flush();
+        if (out.checkError()) {
+            AsyncOutputStream.BudgetRejection rejection = out instanceof ProtocolOut protocolOut
+                    ? protocolOut.async.lastRejection() : null;
+            if (rejection != null) {
+                throw rejection;
+            }
+            throw new IOException("protocol stdout write failed");
+        }
+    }
+
+    /** 预算拒绝时把该次调用换成 -32603；通知类帧没有 id，仍按异常上抛避免伪造响应。 */
+    private static void emitGuarded(PrintStream out, JsonNode frame) throws IOException {
+        try {
+            emit(out, frame);
+        } catch (AsyncOutputStream.BudgetRejection e) {
+            if (frame == null || frame.get("id") == null || frame.get("id").isNull()) {
+                throw e;
+            }
+            //  PrintStream 会把底层 IOException 记成 sticky trouble；错误帧改走预留配额，
+            //  必须清掉旧标记，否则后续正常帧会被误判为写失败。
+            if (out instanceof ProtocolOut protocolOut) {
+                protocolOut.clearProtocolError();
+            }
+            emitCritical(out, McpProtocol.error(frame.get("id"), McpProtocol.INTERNAL_ERROR,
+                    "protocol stdout byte budget exhausted; retry with a smaller response"));
+        }
+    }
+
+    /** 持有异步写入面的 PrintStream，便于错误帧走预留配额而不经过正常预算。 */
+    private static final class ProtocolOut extends PrintStream {
+        private final AsyncOutputStream async;
+
+        ProtocolOut(AsyncOutputStream async) {
+            super(async, true, StandardCharsets.UTF_8);
+            this.async = async;
+        }
+
+        void clearProtocolError() {
+            clearError();
+        }
     }
 
     /**
@@ -1035,7 +1090,7 @@ public final class McpStdioServer {
                     continue;
                 }
                 if (extra.prebuilt()) {
-                    emit(out, extra.frame());
+                    emitGuarded(out, extra.frame());
                     handled.incrementAndGet();
                     continue;
                 }
@@ -1060,13 +1115,13 @@ public final class McpStdioServer {
                 } else if ("ping".equals(method)) {
                     //  存活探测不参与工具保序：生产恒为 bounded 调用，若也排队，工具卡住时
                     //  客户端会先判定连接失效。ping 无状态，立即回。
-                    emit(out, handleSafely(frame, adapter, browserAdapter, apiAdapter, governance,
+                    emitGuarded(out, handleSafely(frame, adapter, browserAdapter, apiAdapter, governance,
                             context, err, progressSink));
                     handled.incrementAndGet();
                 } else if ("pw/inflight/reset".equals(method)) {
                     //  逃生舱属于控制面，与 ping、取消同级：必须就地处理，不能被任何已排队的
                     //  业务帧门控。它只作用于“当前在途调用”，不改变排队帧自身的执行顺序。
-                    emit(out, resetInFlight(frame, inFlight, pool, browserAdapter, governance,
+                    emitGuarded(out, resetInFlight(frame, inFlight, pool, browserAdapter, governance,
                             context, resets, metrics, err));
                     handled.incrementAndGet();
                     resetAbandoned = true;
@@ -1077,7 +1132,7 @@ public final class McpStdioServer {
                     auditRejected(governance, context, method,
                             "inbound queue is full while a tool call is running",
                             Map.of("inboundQueueFull", "true", "method", method));
-                    emit(out, McpProtocol.error(frame.get("id"), McpProtocol.INTERNAL_ERROR,
+                    emitGuarded(out, McpProtocol.error(frame.get("id"), McpProtocol.INTERNAL_ERROR,
                             "server is busy with a tool call and the inbound queue is full;"
                             + " retry after it returns"));
                     handled.incrementAndGet();
@@ -1101,7 +1156,7 @@ public final class McpStdioServer {
             while ((pending = liveFrames.poll()) != null) {
                 if (pending.prebuilt()) {
                     //  已组好的错误帧没有 id，不能塞回请求管线；这里按原顺序直接写出。
-                    emit(out, pending.frame());
+                    emitGuarded(out, pending.frame());
                     handled.incrementAndGet();
                 } else {
                     queuedInbound.addLast(pending.frame());

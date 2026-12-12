@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditRedactor;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -147,6 +148,24 @@ public class McpDistributionContractTest {
     }
 
     @Test
+    public void launcherVerifiesDistributionSignatureBeforeStartup() throws Exception {
+        Path home = temp.newFolder("launcher-home").toPath();
+        McpDistributionPaths paths = McpDistributionPaths.of(home);
+        Path dist = createDist("1.2.3");
+        String sha = "sha256:" + McpChecksums.sha256(dist);
+        McpLocalState.install(paths, dist, "1.2.3", sha, false, true);
+        McpProjectConfig config = McpProjectConfig.template("1.2.3", sha);
+
+        McpLauncher.verifyDistribution(paths, config);
+
+        Files.writeString(paths.versionDir("1.2.3")
+                        .resolve(McpManifestSignatures.SIGNATURE_FILE),
+                "tampered\n", StandardCharsets.UTF_8);
+        assertThrows(McpDistributionException.class,
+                () -> McpLauncher.verifyDistribution(paths, config));
+    }
+
+    @Test
     public void projectConfigRoundTripAndVersionUpdate() throws IOException {
         Path file = temp.newFolder("config").toPath().resolve("config.json");
         McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
@@ -256,6 +275,10 @@ public class McpDistributionContractTest {
                     System.getProperty(McpConfig.USER_ALIASES_PROPERTY));
             assertEquals("internal.example.test",
                     System.getProperty(McpConfig.INTERNAL_HOST_SUFFIXES_PROPERTY));
+            assertTrue(System.getProperty(McpLauncher.AUDIT_FILE_PROPERTY)
+                    .endsWith(McpGovernanceConfig.DEFAULT_AUDIT_FILE_NAME));
+            assertTrue(System.getProperty(McpLauncher.APPROVAL_FILE_PROPERTY)
+                    .endsWith(McpGovernanceConfig.DEFAULT_APPROVAL_FILE_NAME));
             assertTrue(Files.isDirectory(root.resolve(".pw/audit")));
         } finally {
             restoreProperties(saved);

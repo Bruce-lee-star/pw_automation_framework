@@ -37,6 +37,10 @@ public record McpGovernanceConfig(
      */
     public static final int DEFAULT_PENDING_TTL_MILLIS = 1_800_000;
 
+    /** 分发安装器与 doctor 共用的默认文件名；改名只需改这一处。 */
+    public static final String DEFAULT_AUDIT_FILE_NAME = "mcp-audit.jsonl";
+    public static final String DEFAULT_APPROVAL_FILE_NAME = "mcp-approvals.json";
+
     /** 旧签名兼容：未配置审批文件时退回进程内存储（仅测试/老调用方使用）。 */
     public McpGovernanceConfig(String sessionId, String principal, GovernanceBudget budget,
                                BrowserWritePolicy browserWritePolicy, int approvalTtlMillis,

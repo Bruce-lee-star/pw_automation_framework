@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.JsonlAuditSink;
 import org.junit.Test;
 
@@ -121,6 +122,28 @@ public class DoctorContractTest {
         assertEquals(PwCli.EXIT_OK, report(facts, false).exit);
         assertEquals(DoctorCommand.Level.WARN, levelOf(facts, "出站回环开关"));
         assertTrue(detailOf(facts, "出站回环开关").contains("生产 MCP 配置严禁设置"));
+    }
+
+    @Test
+    public void loopbackSwitchUsesSameProcessAndBridgeORAsMcpDoctor() {
+        String property = McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY;
+        String previous = System.getProperty(property);
+        try {
+            System.clearProperty(property);
+            assertFalse(DoctorFacts.outboundTestAllowLoopback(Map.of()));
+            assertTrue("桥脚本里的开关不能被忽略",
+                    DoctorFacts.outboundTestAllowLoopback(Map.of(property, "true")));
+
+            System.setProperty(property, "true");
+            assertTrue("进程里的开关不能被桥配置覆盖成关",
+                    DoctorFacts.outboundTestAllowLoopback(Map.of(property, "false")));
+        } finally {
+            if (previous == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, previous);
+            }
+        }
     }
 
     @Test

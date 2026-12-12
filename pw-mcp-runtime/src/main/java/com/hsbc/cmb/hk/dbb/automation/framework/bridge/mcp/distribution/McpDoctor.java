@@ -204,8 +204,10 @@ public final class McpDoctor {
         } else {
             builder.ok("浏览器", "已禁用，MCP 不暴露浏览器工具");
         }
-        checkDir(builder, projectRoot, config.audit().dir(), "审计目录", "mcp-audit.jsonl");
-        checkDir(builder, projectRoot, config.approval().dir(), "审批目录", "mcp-approvals.json");
+        checkDir(builder, projectRoot, config.audit().dir(), "审计目录",
+                McpGovernanceConfig.DEFAULT_AUDIT_FILE_NAME);
+        checkDir(builder, projectRoot, config.approval().dir(), "审批目录",
+                McpGovernanceConfig.DEFAULT_APPROVAL_FILE_NAME);
         Path key = McpGovernanceConfig.defaultSigningKeyFile().toAbsolutePath().normalize();
         Path root = projectRoot.toAbsolutePath().normalize();
         if (key.startsWith(root)) {
@@ -264,7 +266,7 @@ public final class McpDoctor {
     private static void checkAuditChainKeyMigration(Builder builder, Path projectRoot,
                                                    McpProjectConfig config) {
         Path auditFile = projectRoot.resolve(config.audit().dir())
-                .resolve("mcp-audit.jsonl").normalize();
+                .resolve(McpGovernanceConfig.DEFAULT_AUDIT_FILE_NAME).normalize();
         String hint = McpGovernanceConfig.auditChainKeyMigrationHint(auditFile);
         if (hint != null) {
             builder.warn("审计链密钥", hint);
@@ -273,7 +275,7 @@ public final class McpDoctor {
 
     /** 测试用回环放行开关不能在审计链里隐身；doctor 从 IDE 启动参数与当前进程双重判定。 */
     private static void checkOutboundTestSwitch(Builder builder, Path projectRoot) {
-        boolean enabled = McpConfig.outboundTestAllowLoopback();
+        Map<String, String> properties = new HashMap<>();
         Path ide = projectRoot.resolve(IDE_CONFIG);
         if (Files.isRegularFile(ide)) {
             try {
@@ -282,9 +284,10 @@ public final class McpDoctor {
                 if (pw != null) {
                     for (JsonNode arg : pw.path("args")) {
                         String text = arg.asText("");
-                        String prefix = "-D" + McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY + "=";
-                        if (text.startsWith(prefix)) {
-                            enabled |= Boolean.parseBoolean(text.substring(prefix.length()).trim());
+                        int separator = text.indexOf('=');
+                        if (text.startsWith("-D") && separator > 2) {
+                            properties.put(text.substring(2, separator),
+                                    text.substring(separator + 1).trim());
                         }
                     }
                 }
@@ -292,6 +295,7 @@ public final class McpDoctor {
                 McpProtocol.diagWarn("IDE config unreadable while checking outbound switch: " + e);
             }
         }
+        boolean enabled = McpConfig.outboundTestAllowLoopback(properties);
         if (enabled) {
             builder.warn("出站回环开关", "-D" + McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY
                     + "=true 仅供本机测试；生产 MCP 配置严禁设置，否则回环目标不再被拦截");

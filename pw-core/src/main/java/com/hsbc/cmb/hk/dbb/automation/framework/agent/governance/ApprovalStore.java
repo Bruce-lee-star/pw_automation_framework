@@ -8,6 +8,19 @@ import java.util.Optional;
  */
 public interface ApprovalStore {
 
+    /**
+     * 存储层不可用（IO、锁、权限等），与“授权不存在/已用尽/不匹配”必须严格区分。
+     *
+     * <p>调用方据此 fail-closed 保留重试语义，不能把磁盘故障写成“授权被篡改”。</p>
+     */
+    class UnavailableException extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+
+        public UnavailableException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
     /** 登记一条服务端生成的授权（测试/进程内装配使用）；重复 ID 必须拒绝而不是覆盖。 */
     void put(ApprovalGrant grant);
 

@@ -48,6 +48,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -78,6 +79,46 @@ public class McpStdioServerTest {
             System.clearProperty(key);
         } else {
             System.setProperty(key, value);
+        }
+    }
+
+    @Test
+    public void asyncOutputStreamBoundsQueuedBytesAndKeepsCriticalReply() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        OutputStream blocked = new OutputStream() {
+            @Override
+            public void write(int b) throws IOException {
+                write(new byte[] {(byte) b}, 0, 1);
+            }
+
+            @Override
+            public void write(byte[] bytes, int offset, int length) throws IOException {
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("blocked writer interrupted", e);
+                }
+            }
+        };
+        McpMetrics metrics = new McpMetrics();
+        AsyncOutputStream stream = new AsyncOutputStream(blocked, "budget-test-writer", metrics);
+        try {
+            int capacity = McpBoundaries.MAX_STDOUT_QUEUE_BYTES
+                    - McpBoundaries.RESERVED_STDOUT_ERROR_BYTES;
+            byte[] chunk = new byte[64 * 1024];
+            for (int written = 0; written < capacity; written += chunk.length) {
+                stream.write(chunk, 0, chunk.length);
+            }
+
+            AsyncOutputStream.BudgetRejection rejection = assertThrows(
+                    AsyncOutputStream.BudgetRejection.class, () -> stream.write(chunk, 0, 1));
+            assertTrue(rejection.getMessage().contains("byte budget"));
+            assertEquals(1L, metrics.stdoutRejectedValue());
+            stream.writeCritical("-32603\n".getBytes(StandardCharsets.UTF_8));
+        } finally {
+            release.countDown();
+            stream.close();
         }
     }
 
