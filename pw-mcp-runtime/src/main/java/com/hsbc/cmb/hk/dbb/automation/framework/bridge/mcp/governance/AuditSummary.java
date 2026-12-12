@@ -70,7 +70,8 @@ public final class AuditSummary {
     private static final List<String> DECISION_ORDER = List.of(
             GovernanceAction.ALLOW.name(), GovernanceAction.ASK.name(), GovernanceAction.DENY.name(),
             GovernanceAction.TIMEOUT.name(), GovernanceAction.CANCELLED.name(),
-            GovernanceAction.RESET.name(), GovernanceAction.POLICY_CHANGE.name());
+            GovernanceAction.RESET.name(), GovernanceAction.POLICY_CHANGE.name(),
+            GovernanceAction.OUTPUT_REJECTED.name());
     private static final List<String> RISK_ORDER = List.of(
             ToolRisk.LOW.name(), ToolRisk.MEDIUM.name(), ToolRisk.HIGH.name(), ToolRisk.CRITICAL.name());
     private static final List<String> SOURCE_ORDER = List.of(
@@ -81,6 +82,7 @@ public final class AuditSummary {
     private final long blankLines;
     private final long chainFailures;
     private final long controlEvents;
+    private final long outputRejected;
     private final String lastPolicyChange;
     private final String lastConfigSnapshot;
     private final long firstTimestampMillis;
@@ -111,6 +113,7 @@ public final class AuditSummary {
         this.blankLines = acc.blankLines;
         this.chainFailures = acc.chainFailures;
         this.controlEvents = acc.controlEvents;
+        this.outputRejected = acc.outputRejected;
         this.lastPolicyChange = acc.lastPolicyChange;
         this.lastConfigSnapshot = acc.lastConfigSnapshot;
         this.firstTimestampMillis = acc.firstTimestampMillis == Long.MAX_VALUE ? 0L : acc.firstTimestampMillis;
@@ -210,6 +213,11 @@ public final class AuditSummary {
     /** 控制面事件条数（RESET / CANCELLED / POLICY_CHANGE）；不计入工具执行次数。 */
     public long controlEvents() {
         return controlEvents;
+    }
+
+    /** 结果帧被输出预算拒绝、已改写为 -32603 的次数；工具本身仍按执行结果计数。 */
+    public long outputRejected() {
+        return outputRejected;
     }
 
     /** 最后一条通过链校验的 browserWrite 策略值；无有效记录时为 {@code null}。 */
@@ -381,6 +389,7 @@ public final class AuditSummary {
         events.put("blankLines", blankLines);
         events.put("chainFailures", chainFailures);
         events.put("controlEvents", controlEvents);
+        events.put("outputRejected", outputRejected);
         events.put("sessions", sessionCount);
         events.put("clean", clean());
         events.put("auditGaps", unknownOutcome);
@@ -539,6 +548,7 @@ public final class AuditSummary {
         private long maxChainSeq;
         private boolean anchorMatched;
         private long controlEvents;
+        private long outputRejected;
         private String lastPolicyChange;
         private String lastConfigSnapshot;
         private long firstTimestampMillis = Long.MAX_VALUE;
@@ -656,6 +666,9 @@ public final class AuditSummary {
                 principals.merge(orUnknown(text(node, AuditJson.PRINCIPAL)), 1L, Long::sum);
                 countDecision(action);
                 controlEvents++;
+                if (action == GovernanceAction.OUTPUT_REJECTED) {
+                    outputRejected++;
+                }
                 return;
             }
 

@@ -60,6 +60,9 @@ superseded_by: null
 
 ### 变更
 
+- 变更（MCP 输出契约）：stdout 帧改为整帧序列化/整帧入队，单帧上限 8MB，队列与预算按字节计价，超限时回 `-32603` 并区分「字节预算不足」与「队列满」；进度通知被预算拒绝时计数后丢弃，但 `notifications/tools/list_changed` 等控制通知走独立 64KB 预留配额，预留也耗尽时放回队首等待下一轮，不再违背能力声明。结果帧最终被输出拒绝时，审计另写一条 `OUTPUT_REJECTED` 控制面证据（按 `rpcid` 与工具结果配对），`pw audit` 单列「交付」指标；工具执行的 `succeeded` 语义不变。
+- 变更（MCP 诊断语言）：MCP 运行时、审计 CLI、`setup` / `approve` / CLI 顶层与 Maven 插件的诊断输出改为英文，便于日志采集与脚本匹配；`--help`、审计报告正文等面向人的材料继续沿用中文，不属于日志语言切换范围。
+- 变更（分发验签运维）：稳定入口启动前验证清单签名，公钥默认读取 `~/.pw/mcp-trust/pw-mcp-dist-public.key`，可用 `-Dpw.mcp.dist.publicKeyFile` / `PW_MCP_DIST_PUBLIC_KEY_FILE` 指向只读挂载；换机或 CI 首次启动必须先由发布渠道投放公钥，缺失时 fail-closed，安装说明已补充这一步。
 - 变更（MCP 二次复核）：审批存储 IO/锁故障改为显式 `approvalStorageUnavailable`，不再写成授权失效且授权保持可重试；审计报告的 `risks/sources/principals` 与决策/tools 统一按每次结算调用计数，控制面只进决策/主体；stdout 异步队列改按 16MB 字节预算约束，超限时该次调用回 `-32603` 并计入 `stdoutRejected`，预留 64KB 保证错误回执可写出；稳定入口启动前补验清单签名；审计文件名收敛到治理配置常量；两个 doctor 共用回环开关合并口径，诊断行不再出现双前缀。
 - 变更（MCP 审计与协议口径）：`pw audit` 的「决策」只统计已结算结果与控制面事件，intent / interrupt 不再让 `ALLOW` 翻倍；校验拒绝审计改为按时间窗限流并汇总被抑制数量，拒绝事件携带参数摘要；schema 标量改为严格十进制 + `BigDecimal`，非法 JSON-RPC id 回 `-32600`；审批补偿写失败计入 `rejectedWrites` 并 fail-closed，审批文件 no-op mutation 不再全量序列化；导航/切页后的最终 URL 二次校验，命中即返回 `blocked` 并收口会话；测试用回环开关启动时告警、进入治理配置快照，`pw doctor` / `pw mcp doctor` 均可提示生产禁用，审计链密钥迁移提示接入 `pw mcp doctor`。
 - 变更（MCP 审计可信度）：一次性授权重放导致的 `consume` 失败现在补写同 `callId` 的 DENY result，不再留下无结论 intent；`pw/inflight/reset` 审计按真实状态记录 `browserPoisoned`，纯文本调用复位不再虚报浏览器置毒；工具名/参数/进度 token/能力缺失等校验拒绝也按类别限量留痕，不再只有策略拒绝可追溯；检测到旧版同目录审计链密钥时，`pw audit` / `pw doctor` 直接提示 `-Dpw.mcp.governance.auditChainKeyFile=<旧路径>`，不把「密钥换位置」误报成「链被篡改」。

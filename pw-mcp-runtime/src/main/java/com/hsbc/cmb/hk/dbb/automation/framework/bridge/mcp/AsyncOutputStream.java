@@ -27,15 +27,18 @@ final class AsyncOutputStream extends OutputStream {
     private static final long OFFER_TIMEOUT_MILLIS = 100L;
     private static final long CLOSE_QUEUE_TIMEOUT_MILLIS = 2_000L;
     private static final int DATA_BUDGET_BYTES = McpBoundaries.MAX_STDOUT_QUEUE_BYTES
-            - McpBoundaries.RESERVED_STDOUT_ERROR_BYTES;
+            - McpBoundaries.RESERVED_STDOUT_ERROR_BYTES
+            - McpBoundaries.RESERVED_STDOUT_CONTROL_BYTES;
     private static final byte[] END_BYTES = new byte[0];
-    private static final QueuedChunk END = new QueuedChunk(END_BYTES, false);
+    private static final QueuedChunk END = new QueuedChunk(END_BYTES, OutputClass.DATA);
     private static final String QUEUE_FULL_MESSAGE =
             "protocol stdout queue is full; retry with fewer in-flight frames";
 
     private final OutputStream delegate;
     private final BlockingQueue<QueuedChunk> queue = new ArrayBlockingQueue<>(QUEUE_CAPACITY);
     private final Semaphore dataPermits = new Semaphore(DATA_BUDGET_BYTES);
+    private final Semaphore controlPermits =
+            new Semaphore(McpBoundaries.RESERVED_STDOUT_CONTROL_BYTES);
     private final Semaphore criticalPermits =
             new Semaphore(McpBoundaries.RESERVED_STDOUT_ERROR_BYTES);
     private final AtomicBoolean closed = new AtomicBoolean(false);
@@ -60,7 +63,11 @@ final class AsyncOutputStream extends OutputStream {
         }
     }
 
-    private record QueuedChunk(byte[] bytes, boolean critical) {
+    private enum OutputClass {
+        DATA, CONTROL, CRITICAL
+    }
+
+    private record QueuedChunk(byte[] bytes, OutputClass outputClass) {
     }
 
     private void drain() {
@@ -74,7 +81,7 @@ final class AsyncOutputStream extends OutputStream {
                     delegate.write(chunk.bytes());
                     delegate.flush();
                 } finally {
-                    (chunk.critical() ? criticalPermits : dataPermits).release(chunk.bytes().length);
+                    permits(chunk.outputClass()).release(chunk.bytes().length);
                 }
             }
         } catch (InterruptedException e) {
@@ -103,16 +110,28 @@ final class AsyncOutputStream extends OutputStream {
 
     /** 写一个完整协议帧；帧要么整体入队，要么整体拒绝，绝不产生半帧。 */
     void writeFrame(byte[] frame) throws IOException {
-        enqueueFrame(frame, false,
+        enqueueFrame(frame, OutputClass.DATA,
                 "protocol stdout byte budget exhausted; retry with a smaller response");
     }
 
-    /** 小型控制/错误帧使用预留配额，确保预算耗尽时仍能回 -32603。 */
-    void writeCritical(byte[] frame) throws IOException {
-        enqueueFrame(frame, true, "protocol stdout reserved error budget exhausted");
+    /** 控制通知使用独立预留配额，数据预算耗尽时仍能兑现能力声明中的 tools/list_changed。 */
+    void writeControl(byte[] frame) throws IOException {
+        enqueueFrame(frame, OutputClass.CONTROL,
+                "protocol stdout reserved control budget exhausted; retry after draining stdout");
     }
 
-    private void enqueueFrame(byte[] frame, boolean critical, String budgetMessage)
+    /**
+     * -32603 错误回执使用独立预留配额。
+     *
+     * <p>预留不是无限兜底：连续拒绝且写线程不前进时同样会耗尽，此时 {@link BudgetRejection}
+     * 会继续上抛并由分发循环记日志，不能假设错误帧一定送达。</p>
+     */
+    void writeCritical(byte[] frame) throws IOException {
+        enqueueFrame(frame, OutputClass.CRITICAL,
+                "protocol stdout reserved error budget exhausted");
+    }
+
+    private void enqueueFrame(byte[] frame, OutputClass outputClass, String budgetMessage)
             throws IOException {
         if (failure != null) {
             throw failure;
@@ -128,7 +147,7 @@ final class AsyncOutputStream extends OutputStream {
                     + McpBoundaries.MAX_STDOUT_FRAME_BYTES
                     + " bytes; retry with a smaller response");
         }
-        Semaphore permits = critical ? criticalPermits : dataPermits;
+        Semaphore permits = permits(outputClass);
         boolean acquired = false;
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(OFFER_TIMEOUT_MILLIS);
         try {
@@ -144,7 +163,7 @@ final class AsyncOutputStream extends OutputStream {
                 }
             }
             acquired = true;
-            while (!queue.offer(new QueuedChunk(frame, critical), remainingNanos(deadline),
+            while (!queue.offer(new QueuedChunk(frame, outputClass), remainingNanos(deadline),
                     TimeUnit.NANOSECONDS)) {
                 if (failure != null) {
                     throw failure;
@@ -168,6 +187,14 @@ final class AsyncOutputStream extends OutputStream {
                 permits.release(frame.length);
             }
         }
+    }
+
+    private Semaphore permits(OutputClass outputClass) {
+        return switch (outputClass) {
+            case DATA -> dataPermits;
+            case CONTROL -> controlPermits;
+            case CRITICAL -> criticalPermits;
+        };
     }
 
     private static long remainingNanos(long deadline) {

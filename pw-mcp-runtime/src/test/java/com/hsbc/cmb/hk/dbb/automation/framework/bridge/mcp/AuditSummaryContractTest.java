@@ -598,6 +598,25 @@ public class AuditSummaryContractTest {
         assertEquals("控制面只进主体面", Long.valueOf(4L), summary.principals().get("u1"));
     }
 
+    @Test
+    public void outputRejectionIsCountedAsDeliveryEvidenceNotToolExecution() throws Exception {
+        Path file = folder.newFile("output-rejected.jsonl").toPath();
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        sink.write(event("protocol", "output", ToolRisk.LOW,
+                GovernanceAction.OUTPUT_REJECTED, null, false,
+                "result frame was rejected by stdout budget", 1_000L, "output rejected"));
+        sink.close();
+
+        AuditSummary summary = AuditSummary.read(file);
+
+        assertEquals(1L, summary.totalEvents());
+        assertEquals(1L, summary.controlEvents());
+        assertEquals(1L, summary.outputRejected());
+        assertEquals(0L, summary.executed());
+        assertEquals(Long.valueOf(1L), summary.decisions().get("OUTPUT_REJECTED"));
+        assertFalse(summary.tools().containsKey("protocol"));
+    }
+
     // ------------------------------------------------------------------
     // 装配
     // ------------------------------------------------------------------

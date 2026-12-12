@@ -23,6 +23,7 @@ final class McpMetrics {
     private final AtomicInteger inboundDepth = new AtomicInteger();
     private final AtomicInteger inboundMax = new AtomicInteger();
     private final AtomicLong outboundDropped = new AtomicLong();
+    private final AtomicLong outboundDeferred = new AtomicLong();
     private final AtomicLong stdoutRejected = new AtomicLong();
     private final AtomicInteger auditDepth = new AtomicInteger();
     private final AtomicLong auditDegraded = new AtomicLong();
@@ -91,6 +92,15 @@ final class McpMetrics {
         return outboundDropped.get();
     }
 
+    /** 控制通知因预留配额耗尽被放回队首，等待下一轮排空。 */
+    void outboundDeferred() {
+        outboundDeferred.incrementAndGet();
+    }
+
+    long outboundDeferredValue() {
+        return outboundDeferred.get();
+    }
+
     /** 输出队列字节预算耗尽：该次调用被拒绝，帧没有被静默丢弃。 */
     void stdoutRejected() {
         stdoutRejected.incrementAndGet();
@@ -126,6 +136,7 @@ final class McpMetrics {
                 + " reader=" + (readerTerminated.get() ? "terminated" : "alive")
                 + " inbound=" + inboundDepth.get() + "/" + inboundMax.get()
                 + " outboundDropped=" + outboundDropped.get()
+                + " outboundDeferred=" + outboundDeferred.get()
                 + " stdoutRejected=" + stdoutRejected.get()
                 + " audit=" + auditDepth.get() + "(degraded=" + auditDegraded.get()
                 + ",failures=" + auditWriteFailures.get() + ")"

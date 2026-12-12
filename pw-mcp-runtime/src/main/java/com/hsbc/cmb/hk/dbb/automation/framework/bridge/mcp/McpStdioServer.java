@@ -8,6 +8,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.api.ApiOperationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SecretProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceContext;
@@ -30,6 +31,7 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -463,7 +465,7 @@ public final class McpStdioServer {
                     }
                     if (next.prebuilt()) {
                         //  解析失败等“已组好的响应帧”：直接回给客户端，不进请求管线（否则 id 为空被静默丢弃）。
-                        emitGuarded(out, next.frame());
+                        emitGuarded(out, next.frame(), governance, context);
                         handled.incrementAndGet();
                         continue;
                     }
@@ -492,7 +494,7 @@ public final class McpStdioServer {
                             err, progressSink);
                 }
                 if (frame != null) {
-                    emitGuarded(out, frame);
+                    emitGuarded(out, frame, governance, context);
                     handled.incrementAndGet();
                     if ("initialize".equals(method) && frame.path("error").isMissingNode()) {
                         initialized = true;
@@ -707,15 +709,21 @@ public final class McpStdioServer {
 
     /** 单帧输出：stdout 只在这里写，整帧一次入队，保证一帧一行且及时 flush。 */
     private static void emit(PrintStream out, JsonNode frame) throws IOException {
-        emit(out, frame, false);
+        emit(out, frame, false, false);
     }
 
     /** 通过预留配额写出 -32603；原帧因预算被拒时仍能给出可诊断回执。 */
     private static void emitCritical(PrintStream out, JsonNode frame) throws IOException {
-        emit(out, frame, true);
+        emit(out, frame, true, false);
     }
 
-    private static void emit(PrintStream out, JsonNode frame, boolean critical) throws IOException {
+    /** 通过控制预留配额写出能力变更通知；它不随数据预算一起降级。 */
+    private static void emitControl(PrintStream out, JsonNode frame) throws IOException {
+        emit(out, frame, false, true);
+    }
+
+    private static void emit(PrintStream out, JsonNode frame, boolean critical, boolean control)
+            throws IOException {
         if (frame == null) {
             //  notification 与无 id 的 reset 合法地没有响应；写出字面量 null 会污染协议流。
             return;
@@ -724,6 +732,8 @@ public final class McpStdioServer {
         if (out instanceof ProtocolOut protocolOut) {
             if (critical) {
                 protocolOut.async.writeCritical(bytes);
+            } else if (control) {
+                protocolOut.async.writeControl(bytes);
             } else {
                 protocolOut.async.writeFrame(bytes);
             }
@@ -742,14 +752,81 @@ public final class McpStdioServer {
 
     /** 预算拒绝时把该次调用换成 -32603；通知类帧没有 id，仍按异常上抛避免伪造响应。 */
     private static void emitGuarded(PrintStream out, JsonNode frame) throws IOException {
+        emitGuarded(out, frame, null, null);
+    }
+
+    /**
+     * 带审计上下文的受保护写出：结果帧被预算拒绝时，先补一条控制面证据再回 -32603。
+     *
+     * <p>工具执行结果与结果交付是两件事：审计里的 succeeded 仍描述工具执行，
+     * OUTPUT_REJECTED 则解释客户端为什么只看到 -32603。</p>
+     */
+    private static void emitGuarded(PrintStream out, JsonNode frame,
+                                    AgentGovernanceHarness governance,
+                                    GovernanceContext context) throws IOException {
         try {
             emit(out, frame);
         } catch (AsyncOutputStream.BudgetRejection e) {
             if (frame == null || frame.get("id") == null || frame.get("id").isNull()) {
                 throw e;
             }
-            emitCritical(out, McpProtocol.error(frame.get("id"), McpProtocol.INTERNAL_ERROR,
-                    "protocol stdout byte budget exhausted; retry with a smaller response"));
+            auditOutputRejected(governance, context, frame, e);
+            try {
+                emitCritical(out, McpProtocol.error(frame.get("id"), McpProtocol.INTERNAL_ERROR,
+                        "protocol stdout byte budget exhausted; retry with a smaller response"));
+            } catch (AsyncOutputStream.BudgetRejection fallbackFailure) {
+                McpProtocol.diagWarn("critical stdout budget exhausted; -32603 was not delivered: "
+                        + fallbackFailure.getMessage());
+                throw fallbackFailure;
+            }
+        }
+    }
+
+    /** 追加一条 OUTPUT_REJECTED 控制面审计：不改写工具结果事件，靠 rpcid 与它配对。 */
+    private static void auditOutputRejected(AgentGovernanceHarness governance,
+                                            GovernanceContext context, JsonNode frame,
+                                            IOException cause) {
+        if (governance == null || context == null || frame == null
+                || !frame.has("result")
+                || !frame.path("result").has("structuredContent")) {
+            return;
+        }
+        String rpcId = frame.path("id").asText("");
+        Map<String, String> metadata = new LinkedHashMap<>();
+        metadata.put("auditphase", "output-rejected");
+        metadata.put("outputrejected", "true");
+        if (!rpcId.isBlank()) {
+            metadata.put("rpcid", rpcId);
+        }
+        String resultText;
+        try {
+            resultText = MAPPER.writeValueAsString(frame);
+        } catch (JsonProcessingException e) {
+            resultText = frame.toString();
+        }
+        ToolCallAuditEvent event = new ToolCallAuditEvent(
+                UUID.randomUUID().toString(),
+                System.currentTimeMillis(),
+                context.sessionId(),
+                context.principal(),
+                "protocol",
+                "output",
+                ToolRisk.LOW,
+                GovernanceAction.OUTPUT_REJECTED,
+                cause.getMessage(),
+                "",
+                false,
+                "result frame was rejected by stdout budget",
+                0,
+                resultText.getBytes(StandardCharsets.UTF_8).length,
+                0L,
+                "",
+                "",
+                metadata);
+        try {
+            governance.audit(event);
+        } catch (RuntimeException e) {
+            McpProtocol.diagWarn("output rejection audit failed: " + e);
         }
     }
 
@@ -774,11 +851,11 @@ public final class McpStdioServer {
     }
 
     /**
-     * 出站帧分两类：进度帧可以丢最旧以免拖慢 worker；控制帧是能力契约的一部分，正常不丢。
+     * 出站帧分两类：进度帧可以丢最旧以免拖慢 worker；控制帧是能力契约的一部分，绝不丢。
      *
-     * <p>两类都由分发循环统一写出，仍然保证 stdout 单一写者、一帧一行。仅当输出预算或队列
-     * 拒绝时，无 id 的通知才会被丢弃并计入 {@code outboundDropped}——否则一条通知失败会
-     * 打断整个分发循环，连后续 ping 和取消都处理不了。</p>
+     * <p>控制帧走独立预留配额；即便预留也耗尽，它也只会被放回队首等待下一轮排空，
+     * 并计入 {@code outboundDeferred}，不会像进度帧那样被丢弃。两类都由分发循环统一写出，
+     * 仍然保证 stdout 单一写者、一帧一行。</p>
      */
     private static final class OutboundQueues {
         private final Deque<JsonNode> progress = new ArrayDeque<>();
@@ -802,13 +879,13 @@ public final class McpStdioServer {
 
         void drain(PrintStream out, AtomicInteger handled, McpMetrics metrics,
                    PrintStream err) throws IOException {
-            drainOne(control, out, handled, metrics, err);
-            drainOne(progress, out, handled, metrics, err);
+            drainOne(control, out, handled, metrics, err, true);
+            drainOne(progress, out, handled, metrics, err, false);
         }
 
         private static void drainOne(Deque<JsonNode> queue, PrintStream out,
                                      AtomicInteger handled, McpMetrics metrics,
-                                     PrintStream err) throws IOException {
+                                     PrintStream err, boolean control) throws IOException {
             while (true) {
                 JsonNode frame;
                 synchronized (queue) {
@@ -818,9 +895,24 @@ public final class McpStdioServer {
                     return;
                 }
                 try {
-                    emitGuarded(out, frame);
+                    if (control) {
+                        emitControl(out, frame);
+                    } else {
+                        emitGuarded(out, frame);
+                    }
                     handled.incrementAndGet();
                 } catch (AsyncOutputStream.BudgetRejection e) {
+                    if (control) {
+                        synchronized (queue) {
+                            queue.addFirst(frame);
+                        }
+                        metrics.outboundDeferred();
+                        if (err != null) {
+                            McpProtocol.diagWarn(err,
+                                    "control notification deferred: " + e.getMessage());
+                        }
+                        return;
+                    }
                     metrics.outboundDropped();
                     if (err != null) {
                         McpProtocol.diagWarn(err, "outbound notification dropped: " + e.getMessage());
@@ -1105,7 +1197,7 @@ public final class McpStdioServer {
                     continue;
                 }
                 if (extra.prebuilt()) {
-                    emitGuarded(out, extra.frame());
+                    emitGuarded(out, extra.frame(), governance, context);
                     handled.incrementAndGet();
                     continue;
                 }
@@ -1131,13 +1223,15 @@ public final class McpStdioServer {
                     //  存活探测不参与工具保序：生产恒为 bounded 调用，若也排队，工具卡住时
                     //  客户端会先判定连接失效。ping 无状态，立即回。
                     emitGuarded(out, handleSafely(frame, adapter, browserAdapter, apiAdapter, governance,
-                            context, err, progressSink));
+                                    context, err, progressSink),
+                            governance, context);
                     handled.incrementAndGet();
                 } else if ("pw/inflight/reset".equals(method)) {
                     //  逃生舱属于控制面，与 ping、取消同级：必须就地处理，不能被任何已排队的
                     //  业务帧门控。它只作用于“当前在途调用”，不改变排队帧自身的执行顺序。
                     emitGuarded(out, resetInFlight(frame, inFlight, pool, browserAdapter, governance,
-                            context, resets, metrics, err));
+                                    context, resets, metrics, err),
+                            governance, context);
                     handled.incrementAndGet();
                     resetAbandoned = true;
                     break;
@@ -1149,7 +1243,7 @@ public final class McpStdioServer {
                             Map.of("inboundQueueFull", "true", "method", method));
                     emitGuarded(out, McpProtocol.error(frame.get("id"), McpProtocol.INTERNAL_ERROR,
                             "server is busy with a tool call and the inbound queue is full;"
-                            + " retry after it returns"));
+                            + " retry after it returns"), governance, context);
                     handled.incrementAndGet();
                 } else {
                     //  JSON-RPC 通知没有 id，不得回响应；队列满时只能丢弃并留证。
@@ -1171,7 +1265,7 @@ public final class McpStdioServer {
             while ((pending = liveFrames.poll()) != null) {
                 if (pending.prebuilt()) {
                     //  已组好的错误帧没有 id，不能塞回请求管线；这里按原顺序直接写出。
-                    emitGuarded(out, pending.frame());
+                    emitGuarded(out, pending.frame(), governance, context);
                     handled.incrementAndGet();
                 } else {
                     queuedInbound.addLast(pending.frame());

@@ -107,7 +107,8 @@ public class McpStdioServerTest {
         AsyncOutputStream stream = new AsyncOutputStream(blocked, "budget-test-writer", metrics);
         try {
             int capacity = McpBoundaries.MAX_STDOUT_QUEUE_BYTES
-                    - McpBoundaries.RESERVED_STDOUT_ERROR_BYTES;
+                    - McpBoundaries.RESERVED_STDOUT_ERROR_BYTES
+                    - McpBoundaries.RESERVED_STDOUT_CONTROL_BYTES;
             byte[] chunk = new byte[64 * 1024];
             for (int written = 0; written < capacity; written += chunk.length) {
                 stream.write(chunk, 0, chunk.length);
@@ -117,6 +118,45 @@ public class McpStdioServerTest {
                     AsyncOutputStream.BudgetRejection.class, () -> stream.write(chunk, 0, 1));
             assertTrue(rejection.getMessage().contains("byte budget"));
             assertEquals(1L, metrics.stdoutRejectedValue());
+            stream.writeCritical("-32603\n".getBytes(StandardCharsets.UTF_8));
+        } finally {
+            release.countDown();
+            stream.close();
+        }
+    }
+
+    @Test
+    public void asyncOutputStreamKeepsControlBudgetWhenDataBudgetIsExhausted() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        OutputStream blocked = new OutputStream() {
+            @Override
+            public void write(int b) throws IOException {
+                write(new byte[] {(byte) b}, 0, 1);
+            }
+
+            @Override
+            public void write(byte[] bytes, int offset, int length) throws IOException {
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("blocked writer interrupted", e);
+                }
+            }
+        };
+        McpMetrics metrics = new McpMetrics();
+        AsyncOutputStream stream = new AsyncOutputStream(blocked, "control-budget-writer", metrics);
+        byte[] chunk = new byte[64 * 1024];
+        int dataCapacity = McpBoundaries.MAX_STDOUT_QUEUE_BYTES
+                - McpBoundaries.RESERVED_STDOUT_ERROR_BYTES
+                - McpBoundaries.RESERVED_STDOUT_CONTROL_BYTES;
+        try {
+            for (int written = 0; written < dataCapacity; written += chunk.length) {
+                stream.write(chunk, 0, chunk.length);
+            }
+            stream.writeControl("notifications/tools/list_changed\n".getBytes(StandardCharsets.UTF_8));
+            assertThrows(AsyncOutputStream.BudgetRejection.class,
+                    () -> stream.write(chunk, 0, 1));
             stream.writeCritical("-32603\n".getBytes(StandardCharsets.UTF_8));
         } finally {
             release.countDown();

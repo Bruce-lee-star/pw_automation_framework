@@ -13,8 +13,15 @@ public final class McpBoundaries {
      * 因此背压必须按真实字节计价；超限的调用返回 -32603，而不是无限排队。
      */
     public static final int MAX_STDOUT_QUEUE_BYTES = 16 * 1024 * 1024;
-    /** 为 -32603、控制帧等小型错误回执预留的字节，避免预算耗尽后连拒绝都发不出去。 */
+    /** 为 -32603 错误回执预留的字节，避免预算耗尽后连拒绝都发不出去。 */
     public static final int RESERVED_STDOUT_ERROR_BYTES = 64 * 1024;
+    /**
+     * 为 {@code notifications/tools/list_changed} 等控制通知预留的字节。
+     *
+     * <p>它们由能力声明背书，不能因为数据帧吃满预算就被丢弃；与错误回执分池，
+     * 避免大量控制通知挤占 -32603 的兜底窗口。</p>
+     */
+    public static final int RESERVED_STDOUT_CONTROL_BYTES = 64 * 1024;
     /** 单帧字节硬上限：整帧入队，避免超大响应吃掉全部预算或留下半帧。 */
     public static final int MAX_STDOUT_FRAME_BYTES = 8 * 1024 * 1024;
     public static final int MAX_TEXT_CHARS = 200;

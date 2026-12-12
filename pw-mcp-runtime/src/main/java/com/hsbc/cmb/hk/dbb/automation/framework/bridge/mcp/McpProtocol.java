@@ -622,7 +622,7 @@ public final class McpProtocol {
             return simpleToolResult(id, disabled.toString(), true, disabled);
         }
 
-        ToolCallRequest request = governanceRequest(name, arguments, params, context, browser);
+        ToolCallRequest request = governanceRequest(id, name, arguments, params, context, browser);
         long started = System.nanoTime();
         GovernanceDecision decision = governance.decide(request);
         if (!decision.permitsExecution()) {
@@ -845,12 +845,16 @@ public final class McpProtocol {
         return null;
     }
 
-    private static ToolCallRequest governanceRequest(String tool, JsonNode arguments,
+    private static ToolCallRequest governanceRequest(JsonNode id, String tool, JsonNode arguments,
                                                       JsonNode params, GovernanceContext context,
                                                       BrowserToolAdapter browser) {
         Map<String, String> attributes = new LinkedHashMap<>();
         //  _ 前缀不进请求指纹，但会随审计事件落盘：intent/result 靠它配对，审批绑定不受影响。
         attributes.put("_callId", UUID.randomUUID().toString());
+        String rpcId = id == null ? null : (id.isIntegralNumber() ? id.asText() : text(id));
+        if (rpcId != null && !rpcId.isBlank()) {
+            attributes.put("_rpcId", rpcId);
+        }
         attributes.put("argumentBytes", Integer.toString(arguments.toString().getBytes(StandardCharsets.UTF_8).length));
         attributes.put("toolSource", ToolRiskCatalog.sourceOf(tool));
         //  "_" 前缀不进指纹：人读摘要只用于 pending 展示，不改变审批与请求的绑定关系。
@@ -954,7 +958,7 @@ public final class McpProtocol {
         }
         //  _ 前缀属性不进指纹；这里把明确标成控制面的变化写进审计，便于回答“落在哪个工具实现上”。
         request.attributes().forEach((key, value) -> {
-            if (key.startsWith("_nls") || key.startsWith("_webMcp")) {
+            if (key.startsWith("_nls") || key.startsWith("_webMcp") || "_rpcId".equals(key)) {
                 metadata.put(key.substring(1), value);
             }
         });

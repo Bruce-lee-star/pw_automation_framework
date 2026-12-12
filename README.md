@@ -76,6 +76,18 @@ pw.cmd flow --text-file requirement.txt --module test-automation
 非 Windows 用仓库根的 `./pw`（同一套子命令与退出码，`install.cmd` 换成 `install.sh`；
 桥脚本用 `pw setup --shell sh` 生成 `mcp-server.sh`）。
 
+稳定入口启动前会校验分发清单签名，公钥是安装侧的外部信任锚，必须随发布渠道单独投放。
+默认位置是 `~/.pw/mcp-trust/pw-mcp-dist-public.key`（Base64 X.509）；换机或 CI 首次启动时先放好它：
+
+```bash
+mkdir -p ~/.pw/mcp-trust
+cp <发布包附带的 pw-mcp-dist-public.key> ~/.pw/mcp-trust/pw-mcp-dist-public.key
+```
+
+Windows 对应 `%USERPROFILE%\.pw\mcp-trust\pw-mcp-dist-public.key`。若走集中托管，可用
+`-Dpw.mcp.dist.publicKeyFile=<path>` 或 `PW_MCP_DIST_PUBLIC_KEY_FILE` 指向只读挂载；公钥缺失时启动 fail-closed，
+不会退化为“不验签也能跑”。
+
 `pw flow` 依次执行 `gen → run → audit`，产物与台账在 `tmp/pw-run/<runId>/`（`run.json` 区分 `ok` / `failed` / `skipped`）。完整说明见 [使用指南 §16](docs/usage/index.html#pw-cli)。
 
 ### 需求 → 用例：按功能与版本编排

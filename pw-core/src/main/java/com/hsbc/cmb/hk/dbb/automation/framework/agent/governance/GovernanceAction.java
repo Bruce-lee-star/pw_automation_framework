@@ -37,7 +37,13 @@ public enum GovernanceAction {
      *
      * <p>这是控制面事件，不是工具调用；汇总器单列，不能混进“执行次数”或“未执行次数”。</p>
      */
-    POLICY_CHANGE;
+    POLICY_CHANGE,
+    /**
+     * 工具已执行并产生结果，但结果帧未能交付客户端（例如 stdout 预算拒绝）。
+     *
+     * <p>这是控制面证据，不是一次新的工具决策；汇总单列，供审计解释“执行成功但客户端没收到”。</p>
+     */
+    OUTPUT_REJECTED;
 
     /** 是否允许进入实际工具执行。 */
     public boolean permitsExecution() {
@@ -46,6 +52,6 @@ public enum GovernanceAction {
 
     /** 是否为桥/客户端/服务端治理状态变更，而非一次工具调用决策。 */
     public boolean isControlPlane() {
-        return this == CANCELLED || this == RESET || this == POLICY_CHANGE;
+        return this == CANCELLED || this == RESET || this == POLICY_CHANGE || this == OUTPUT_REJECTED;
     }
 }
