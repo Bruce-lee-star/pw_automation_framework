@@ -118,6 +118,13 @@ final class McpServerRuntime implements AutoCloseable {
             DefaultAgentGovernanceHarness governance = new DefaultAgentGovernanceHarness(
                     governanceConfig, new DefaultGovernancePolicy(governanceConfig, approvals),
                     approvals, auditSink);
+            if (McpConfig.outboundTestAllowLoopback()) {
+                McpProtocol.diagWarn(err, "[mcp][warn] -D"
+                        + McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY
+                        + "=true: loopback targets are allowed for local tests ONLY."
+                        + " Never set this in a production MCP config; non-loopback IPs remain"
+                        + " blocked and file targets still need explicit scheme/roots.");
+            }
             auditPolicyState(governanceConfig, governance, err);
             GovernanceContext context = new GovernanceContext(
                     governanceConfig.sessionId(), governanceConfig.principal());
@@ -166,6 +173,9 @@ final class McpServerRuntime implements AutoCloseable {
         if (config.browserWritePolicy() == McpGovernanceConfig.BrowserWritePolicy.ALLOW) {
             reason.append("; high-risk browser writes now run without per-call approval");
         }
+        if (McpConfig.outboundTestAllowLoopback()) {
+            reason.append("; TEST-ONLY loopback allowance is ENABLED - never use in production");
+        }
         String changes = describeConfigChanges(previousSnapshot, currentSnapshot);
         if (!changes.isEmpty()) {
             reason.append("; governance config changed: ").append(changes);
@@ -177,6 +187,8 @@ final class McpServerRuntime implements AutoCloseable {
         metadata.put("previousConfigSnapshot", previousSnapshot == null ? "<unset>" : previousSnapshot);
         metadata.put("configChanges", changes.isEmpty() ? "<none>" : changes);
         metadata.put("policySource", "server-config");
+        metadata.put("outboundTestAllowLoopback",
+                String.valueOf(McpConfig.outboundTestAllowLoopback()));
         String text = reason.toString();
         governance.audit(new ToolCallAuditEvent(
                 UUID.randomUUID().toString(), System.currentTimeMillis(),

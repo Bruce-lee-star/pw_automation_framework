@@ -54,6 +54,7 @@ record DoctorFacts(
         String auditProblem,
         String auditNote,
         boolean webMcpEnabled,
+        boolean outboundTestAllowLoopback,
         Path mcpScript,
         boolean mcpScriptPresent,
         String bridgeSource,
@@ -173,6 +174,10 @@ record DoctorFacts(
         boolean webMcpEnabled = bridge == null
                 ? WebMcpLaunchOptions.enabled()
                 : "true".equalsIgnoreCase(bridge.get(WebMcpLaunchOptions.ENABLED_PROPERTY));
+        boolean outboundTestAllowLoopback = bridge == null
+                ? McpConfig.outboundTestAllowLoopback()
+                : Boolean.parseBoolean(bridge.getOrDefault(
+                        McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY, "false"));
 
         PageNlsFacts pageNls = inspectPageNls(root, bridge, bridgeSource);
 
@@ -180,7 +185,8 @@ record DoctorFacts(
                 builtAt, channel, channelSource, channelWarning, channelProblem,
                 approvedOrigins, hostConfigured, hostClass == null ? "" : hostClass.trim(),
                 hostProblem, governanceProblem, policy, auditFile, auditProblem, auditNote,
-                webMcpEnabled, mcpScript, Files.isRegularFile(mcpScript), bridgeSource, pageNls);
+                webMcpEnabled, outboundTestAllowLoopback, mcpScript,
+                Files.isRegularFile(mcpScript), bridgeSource, pageNls);
     }
 
     /**
@@ -372,6 +378,7 @@ record DoctorFacts(
         private String auditProblem;
         private String auditNote;
         private boolean webMcpEnabled;
+        private boolean outboundTestAllowLoopback;
         private Path mcpScript = Path.of("mcp-server.cmd").toAbsolutePath();
         private boolean mcpScriptPresent = true;
         private String bridgeSource = "当前进程";
@@ -432,6 +439,11 @@ record DoctorFacts(
             return this;
         }
 
+        Builder outboundTestAllowLoopback(boolean enabled) {
+            this.outboundTestAllowLoopback = enabled;
+            return this;
+        }
+
         Builder mcpScript(Path path, boolean present) {
             this.mcpScript = path;
             this.mcpScriptPresent = present;
@@ -453,7 +465,8 @@ record DoctorFacts(
                     missingModuleJars, libBuiltAt, channel, channelSource, channelWarning, channelProblem,
                     approvedOrigins, browserHostConfigured, browserHostClass, browserHostProblem,
                     governanceProblem, browserWritePolicy, auditFile, auditProblem, auditNote,
-                    webMcpEnabled, mcpScript, mcpScriptPresent, bridgeSource, pageNls);
+                    webMcpEnabled, outboundTestAllowLoopback, mcpScript, mcpScriptPresent,
+                    bridgeSource, pageNls);
         }
     }
 

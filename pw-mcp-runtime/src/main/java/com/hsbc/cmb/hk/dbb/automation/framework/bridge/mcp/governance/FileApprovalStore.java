@@ -138,10 +138,10 @@ public final class FileApprovalStore implements ApprovalStore {
                     }
                     //  同一请求重试：只刷新到期时间，不新增一条待签项（否则模型重试 N 次就堆 N 条）。
                     document.pending().set(i, toJson(pending));
-                    return null;
+                    return MutationResult.changed(null);
                 }
                 document.pending().add(toJson(pending));
-                return null;
+                return MutationResult.changed(null);
             });
         } catch (IOException e) {
             throw new IllegalStateException("failed to persist approval pending", e);
@@ -198,8 +198,8 @@ public final class FileApprovalStore implements ApprovalStore {
         }
         try {
             mutate(document -> {
-                removePending(document, approvalId.trim());
-                return null;
+                boolean removed = removePending(document, approvalId.trim());
+                return removed ? MutationResult.changed(null) : MutationResult.unchanged(null);
             });
         } catch (IOException e) {
             throw new IllegalStateException("failed to remove approval pending", e);
@@ -244,7 +244,7 @@ public final class FileApprovalStore implements ApprovalStore {
                 throw new IllegalStateException("approval id already exists: " + grant.approvalId());
             }
             document.grants().add(toJson(grant, sign(grant)));
-            return null;
+            return MutationResult.changed(null);
         });
     }
 
@@ -308,7 +308,7 @@ public final class FileApprovalStore implements ApprovalStore {
                         pending.requestFingerprint(), expiry, 1, signer);
                 document.grants().add(toJson(grant, sign(grant)));
                 document.pending().remove(i);
-                return grant;
+                return MutationResult.changed(grant);
             }
             throw new IllegalStateException("approval pending not found: " + approvalId);
         });
@@ -369,9 +369,8 @@ public final class FileApprovalStore implements ApprovalStore {
         if (approvalId == null || approvalId.isBlank() || request == null) {
             return false;
         }
-        boolean[] consumed = new boolean[1];
         try {
-            mutate(document -> {
+            return mutate(document -> {
                 for (int i = 0; i < document.grants().size(); i++) {
                     JsonNode node = document.grants().get(i);
                     ApprovalGrant grant = verifiedGrant(node);
@@ -380,16 +379,14 @@ public final class FileApprovalStore implements ApprovalStore {
                     }
                     if (grant.isExpired(nowMillis) || grant.remainingUses() <= 0
                             || !grant.matches(request)) {
-                        return null;
+                        return MutationResult.unchanged(false);
                     }
                     document.grants().remove(i);
                     removePending(document, approvalId.trim());
-                    consumed[0] = true;
-                    break;
+                    return MutationResult.changed(true);
                 }
-                return null;
+                return MutationResult.unchanged(false);
             });
-            return consumed[0];
         } catch (IOException e) {
             return false;
         }
@@ -398,24 +395,29 @@ public final class FileApprovalStore implements ApprovalStore {
     /** 清理过期或签名无效的 pending/grant，避免文件随 ASK 次数无限增长。 */
     public void compact(long nowMillis) throws IOException {
         mutate(document -> {
-            pruneExpired(document, nowMillis);
-            return null;
+            boolean changed = pruneExpired(document, nowMillis);
+            return changed ? MutationResult.changed(null) : MutationResult.unchanged(null);
         });
     }
 
-    private void pruneExpired(Document document, long nowMillis) {
+    /** 压实过期条目并自报是否真的改动，调用方据此决定是否写盘。 */
+    private boolean pruneExpired(Document document, long nowMillis) {
+        boolean changed = false;
         for (int i = document.pending().size() - 1; i >= 0; i--) {
             ApprovalPending pending = fromPending(document.pending().get(i));
             if (pending == null || pending.isExpired(nowMillis)) {
                 document.pending().remove(i);
+                changed = true;
             }
         }
         for (int i = document.grants().size() - 1; i >= 0; i--) {
             ApprovalGrant grant = verifiedGrant(document.grants().get(i));
             if (grant == null || grant.isExpired(nowMillis) || grant.remainingUses() <= 0) {
                 document.grants().remove(i);
+                changed = true;
             }
         }
+        return changed;
     }
 
     private ApprovalGrant verifiedGrant(JsonNode node) {
@@ -482,12 +484,15 @@ public final class FileApprovalStore implements ApprovalStore {
         return false;
     }
 
-    private static void removePending(Document document, String approvalId) {
+    private static boolean removePending(Document document, String approvalId) {
+        boolean changed = false;
         for (int i = document.pending().size() - 1; i >= 0; i--) {
             if (approvalId.equals(document.pending().get(i).path("approvalId").asText())) {
                 document.pending().remove(i);
+                changed = true;
             }
         }
+        return changed;
     }
 
     private Document readDocument() throws IOException {
@@ -642,15 +647,13 @@ public final class FileApprovalStore implements ApprovalStore {
     private <T> T mutate(Mutation<T> mutation) throws IOException {
         return withAccess(() -> {
             Document document = readDocument();
-            String before = MAPPER.writeValueAsString(document);
-            T result = mutation.apply(document);
-            //  伪造/过期 ID 的 consume 不该产生一次全量读改写；文件本来不存在时更不能
-            //  因为“没命中”就创建空审批文件（无文件=无授权是存储语义的一部分）。
-            if (before.equals(MAPPER.writeValueAsString(document))) {
-                return result;
+            MutationResult<T> result = mutation.apply(document);
+            //  变更由 mutation 自报：伪造/过期 ID 的 consume 不写盘，文件不存在时也不创建空文件。
+            //  这样 no-op 从两次全量序列化降到零，变更路径只保留 writeDocument 的一次序列化。
+            if (result.changed()) {
+                writeDocument(document);
             }
-            writeDocument(document);
-            return result;
+            return result.value();
         }, false);
     }
 
@@ -726,9 +729,19 @@ public final class FileApprovalStore implements ApprovalStore {
         T apply(Document document) throws IOException;
     }
 
+    private record MutationResult<T>(T value, boolean changed) {
+        static <T> MutationResult<T> unchanged(T value) {
+            return new MutationResult<>(value, false);
+        }
+
+        static <T> MutationResult<T> changed(T value) {
+            return new MutationResult<>(value, true);
+        }
+    }
+
     @FunctionalInterface
     private interface Mutation<T> {
-        T apply(Document document) throws IOException;
+        MutationResult<T> apply(Document document) throws IOException;
     }
 
     /** 持锁期间执行的动作（可能读改写文件）。 */

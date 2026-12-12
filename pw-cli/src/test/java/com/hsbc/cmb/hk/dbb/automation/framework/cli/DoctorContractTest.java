@@ -52,7 +52,7 @@ public class DoctorContractTest {
         assertTrue(json.get("ready").asBoolean());
         assertEquals(0, json.get("blockers").asInt());
         assertEquals(0, json.get("warnings").asInt());
-        assertEquals(13, json.get("checks").size());
+        assertEquals(14, json.get("checks").size());
         boolean chainKeyChecked = false;
         boolean chainAnchorChecked = false;
         boolean auditGapChecked = false;
@@ -112,6 +112,15 @@ public class DoctorContractTest {
         assertEquals(DoctorCommand.Level.WARN, levelOf(facts, "MCP 来源白名单"));
         assertTrue("提醒要说明影响范围，否则用户会当成噪音",
                 detailOf(facts, "MCP 来源白名单").contains("pw run"));
+    }
+
+    @Test
+    public void testOnlyLoopbackSwitchIsWarningOnly() {
+        DoctorFacts facts = readyFacts().outboundTestAllowLoopback(true).build();
+
+        assertEquals(PwCli.EXIT_OK, report(facts, false).exit);
+        assertEquals(DoctorCommand.Level.WARN, levelOf(facts, "出站回环开关"));
+        assertTrue(detailOf(facts, "出站回环开关").contains("生产 MCP 配置严禁设置"));
     }
 
     @Test

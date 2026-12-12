@@ -60,6 +60,7 @@ superseded_by: null
 
 ### 变更
 
+- 变更（MCP 审计与协议口径）：`pw audit` 的「决策」只统计已结算结果与控制面事件，intent / interrupt 不再让 `ALLOW` 翻倍；校验拒绝审计改为按时间窗限流并汇总被抑制数量，拒绝事件携带参数摘要；schema 标量改为严格十进制 + `BigDecimal`，非法 JSON-RPC id 回 `-32600`；审批补偿写失败计入 `rejectedWrites` 并 fail-closed，审批文件 no-op mutation 不再全量序列化；导航/切页后的最终 URL 二次校验，命中即返回 `blocked` 并收口会话；测试用回环开关启动时告警、进入治理配置快照，`pw doctor` / `pw mcp doctor` 均可提示生产禁用，审计链密钥迁移提示接入 `pw mcp doctor`。
 - 变更（MCP 审计可信度）：一次性授权重放导致的 `consume` 失败现在补写同 `callId` 的 DENY result，不再留下无结论 intent；`pw/inflight/reset` 审计按真实状态记录 `browserPoisoned`，纯文本调用复位不再虚报浏览器置毒；工具名/参数/进度 token/能力缺失等校验拒绝也按类别限量留痕，不再只有策略拒绝可追溯；检测到旧版同目录审计链密钥时，`pw audit` / `pw doctor` 直接提示 `-Dpw.mcp.governance.auditChainKeyFile=<旧路径>`，不把「密钥换位置」误报成「链被篡改」。
 - 变更（MCP 协议与审计口径）：数值/整数/布尔标量统一接受 JSON 原生值与可解析字符串，按 double 校验有限性与 schema 边界，移除整数 9 位魔数；`failureReasons` 只统计 ALLOW 后执行失败，DENY/TIMEOUT 原因单列 `denyReasons`；审计报表不再把拒绝次数混进失败率；同步写入失败改计 `rejectedWrites`、异步写失败才计 `lostEvents`，治理门禁读两者之和；未声明的 resources/prompts 能力统一回 `METHOD_NOT_FOUND` 而不是成功空列表；治理层诊断不再反向依赖协议层。
 - 变更（测试出站策略）：本机测试进程可显式设置 `-Dpw.mcp.outbound.testAllowLoopback=true`，仅放行 `localhost` / `*.localhost` 与回环 IP（如 `127.0.0.1`、`::1`），非回环 IP 仍拦截；生产默认关闭，且不要在生产 MCP 配置中设置该开关。`file://` 仍按既有约定由测试自己声明 `-Dpw.mcp.outbound.schemes` 与 `pw.mcp.outbound.fileRoots`，不放宽生产侧 fixture 根约束。

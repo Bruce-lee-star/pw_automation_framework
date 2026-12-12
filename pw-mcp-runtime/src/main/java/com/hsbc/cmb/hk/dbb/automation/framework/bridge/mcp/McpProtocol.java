@@ -19,6 +19,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.ToolRiskCa
 
 import java.io.IOException;
 import java.io.PrintStream;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -30,7 +31,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 
 /**
@@ -103,9 +105,20 @@ public final class McpProtocol {
             "secretRef", "reference");
     /** 参数摘要长度：与 {@code ApprovalPending.MAX_SUMMARY_CHARS} 对齐，人要在终端一眼看完。 */
     private static final int MAX_SUMMARY_CHARS = 200;
-    /** 参数/工具校验拒绝也要留痕；按类别限流，畸形调用洪泛不能把审计文件刷爆。 */
+    /**
+     * 参数/工具校验拒绝的按类别窗口限流：畸形调用洪泛不能刷爆审计文件，
+     * 但窗口滚动后必须重新留痕，不能一个班次只记 64 条就永久静默。
+     */
     private static final int MAX_VALIDATION_AUDITS_PER_CATEGORY = 64;
-    private static final Map<String, AtomicInteger> VALIDATION_AUDITS = new ConcurrentHashMap<>();
+    private static final long VALIDATION_AUDIT_WINDOW_NANOS = TimeUnit.MINUTES.toNanos(1);
+    /** 整数只接受十进制写法；允许 `.0` 仅是枚举归一化所需，指数/十六进制/后缀一律拒绝。 */
+    private static final Pattern DECIMAL_INTEGER = Pattern.compile("-?(?:0|[1-9]\\d*)(?:\\.0+)?");
+    private static final Pattern DECIMAL_NUMBER =
+            Pattern.compile("-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?");
+    private static final BigDecimal DECIMAL_LONG_MIN = BigDecimal.valueOf(Long.MIN_VALUE);
+    private static final BigDecimal DECIMAL_LONG_MAX = BigDecimal.valueOf(Long.MAX_VALUE);
+    private static final ValidationAuditLimiter VALIDATION_AUDITS =
+            new ValidationAuditLimiter(System::nanoTime, VALIDATION_AUDIT_WINDOW_NANOS);
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -204,11 +217,16 @@ public final class McpProtocol {
         if (request == null || !request.isObject()) {
             return invalidRequest("request must be a JSON object");
         }
+        boolean hasId = request.has("id");
         JsonNode id = request.get("id");
         if (!"2.0".equals(text(request.get("jsonrpc")))) {
-            return invalidRequest(id, "jsonrpc must be the string \"2.0\"");
+            return invalidRequest(usableRequestId(id), "jsonrpc must be the string \"2.0\"");
         }
-        if (id == null || id.isNull()) {
+        if (hasId && !isValidRequestId(id)) {
+            return invalidRequest(usableRequestId(id),
+                    "id must be a string or integer when present");
+        }
+        if (!hasId) {
             return null;
         }
         String method = text(request.get("method"));
@@ -425,9 +443,11 @@ public final class McpProtocol {
         if (governance == null || category == null) {
             return;
         }
-        int seen = VALIDATION_AUDITS.computeIfAbsent(category, key -> new AtomicInteger())
-                .incrementAndGet();
-        if (seen > MAX_VALIDATION_AUDITS_PER_CATEGORY) {
+        ValidationAuditLimiter.Acquisition acquisition = VALIDATION_AUDITS.acquire(category);
+        if (acquisition.summary()) {
+            auditValidationSuppressed(governance, context, tool, category, acquisition.suppressed());
+        }
+        if (!acquisition.audited()) {
             return;
         }
         String safeTool = tool == null || tool.isBlank() ? "pw/bridge/validation" : tool;
@@ -440,15 +460,16 @@ public final class McpProtocol {
         attributes.put("_validationCategory", category);
         ToolCallRequest request = new ToolCallRequest(safeTool, ToolRiskCatalog.sourceOf(safeTool),
                 ToolRiskCatalog.riskOf(safeTool), context.sessionId(), context.principal(),
-                attributes, Map.of());
+                attributes, validationDigests(params));
         GovernanceDecision decision = GovernanceDecision.deny("validation: " + reason);
         Map<String, String> metadata = new LinkedHashMap<>();
         metadata.put("auditphase", "result");
         metadata.put("callid", callId);
         metadata.put("validation", "true");
         metadata.put("validationCategory", category);
-        if (seen == MAX_VALIDATION_AUDITS_PER_CATEGORY) {
+        if (acquisition.summary() || acquisition.truncated()) {
             metadata.put("validationAuditTruncated", "true");
+            metadata.put("validationAuditSuppressed", Long.toString(acquisition.suppressed()));
         }
         ToolCallAuditEvent event = new ToolCallAuditEvent(
                 UUID.randomUUID().toString(), System.currentTimeMillis(),
@@ -456,12 +477,67 @@ public final class McpProtocol {
                 request.risk(), GovernanceAction.DENY, decision.reason(), "", false, reason,
                 Integer.parseInt(request.attribute("argumentBytes")), 0, 0L,
                 request.fingerprint(), "", metadata);
+        writeValidationAuditEvent(governance, event);
+    }
+
+    /** 抑制期间的汇总事件：审计文件仍能回答"这一窗口到底吞了多少同类拒绝"。 */
+    private static void auditValidationSuppressed(AgentGovernanceHarness governance,
+                                                  GovernanceContext context, String tool,
+                                                  String category, long suppressed) {
+        String safeTool = tool == null || tool.isBlank() ? "pw/bridge/validation" : tool;
+        String callId = UUID.randomUUID().toString();
+        Map<String, String> attributes = new LinkedHashMap<>();
+        attributes.put("_callId", callId);
+        attributes.put("argumentBytes", "0");
+        attributes.put("toolSource", ToolRiskCatalog.sourceOf(safeTool));
+        attributes.put("_validationCategory", category);
+        attributes.put("suppressed", Long.toString(suppressed));
+        Map<String, String> digests = Map.of("suppressed", Long.toString(suppressed));
+        ToolCallRequest request = new ToolCallRequest(safeTool, ToolRiskCatalog.sourceOf(safeTool),
+                ToolRiskCatalog.riskOf(safeTool), context.sessionId(), context.principal(),
+                attributes, digests);
+        Map<String, String> metadata = new LinkedHashMap<>();
+        metadata.put("auditphase", "result");
+        metadata.put("callid", callId);
+        metadata.put("validation", "true");
+        metadata.put("validationCategory", category);
+        metadata.put("validationAuditSummary", "true");
+        metadata.put("validationAuditTruncated", "true");
+        metadata.put("validationAuditSuppressed", Long.toString(suppressed));
+        ToolCallAuditEvent event = new ToolCallAuditEvent(
+                UUID.randomUUID().toString(), System.currentTimeMillis(),
+                request.sessionId(), request.principal(), request.tool(), request.source(),
+                request.risk(), GovernanceAction.DENY,
+                "validation: suppressed " + suppressed + " " + category + " rejections",
+                "", false, "validation audit suppressed", 0, 0, 0L,
+                request.fingerprint(), "", metadata);
+        writeValidationAuditEvent(governance, event);
+    }
+
+    /** 校验拒绝与抑制汇总共用同一落盘与告警语义。 */
+    private static void writeValidationAuditEvent(AgentGovernanceHarness governance,
+                                                  ToolCallAuditEvent event) {
         try {
             governance.audit(event);
         } catch (RuntimeException e) {
             //  校验拒绝没有副作用；审计失败只告警，不把 INVALID_PARAMS 变成 INTERNAL_ERROR。
             diagWarn("audit write failed for validation rejection: " + e);
         }
+    }
+
+    /** 畸形载荷也要绑定原始字节摘要，否则同一工具的所有拒绝指纹恒定。 */
+    private static Map<String, String> validationDigests(JsonNode params) {
+        Map<String, String> digests = new LinkedHashMap<>();
+        if (params == null) {
+            return digests;
+        }
+        if (params.isObject()) {
+            params.fieldNames().forEachRemaining(field ->
+                    digests.put(field, sha256(nodeText(params.get(field)))));
+        } else {
+            digests.put("value", sha256(nodeText(params)));
+        }
+        return digests;
     }
 
     private static JsonNode callTool(JsonNode params, JsonNode id, SkeletonToolAdapter adapter,
@@ -573,6 +649,8 @@ public final class McpProtocol {
         String failureReason;
         String imageBase64 = null;
         String nlsBefore = McpToolCatalog.NLS.equals(name) ? PageNls.describe() : null;
+        Integer nlsLimit = McpToolCatalog.NLS.equals(name) && arguments.has("limit")
+                ? integer(arguments.get("limit"), "limit") : null;
         try {
             if (McpToolCatalog.CALL_API.equals(name)) {
                 ApiToolAdapter.Result outcome = api.call(arguments);
@@ -611,7 +689,7 @@ public final class McpProtocol {
                     case McpToolCatalog.NLS -> outcome = NLS_QUERY.query(
                             text(arguments.get("op")), text(arguments.get("key")),
                             text(arguments.get("text")), text(arguments.get("prefix")),
-                            integer(arguments.get("limit")));
+                            nlsLimit);
                     default -> {
                         String message = "tool is exposed but not wired: " + name;
                         auditQuietly(governance, request, decision, message, false, message, started);
@@ -678,7 +756,7 @@ public final class McpProtocol {
                 continue;
             }
             String type = rule.path("type").asText("string");
-            Double number = null;
+            BigDecimal number = null;
             String scalar = value.isValueNode() ? value.asText() : value.toString();
             try {
                 switch (type) {
@@ -701,17 +779,17 @@ public final class McpProtocol {
                         }
                     }
                     case "integer" -> {
-                        double parsed = finiteNumber(value, field, "integer");
-                        if (parsed != Math.rint(parsed)
-                                || parsed < Long.MIN_VALUE || parsed > Long.MAX_VALUE) {
+                        BigDecimal parsed = finiteNumber(value, field, "integer");
+                        if (parsed.compareTo(DECIMAL_LONG_MIN) < 0
+                                || parsed.compareTo(DECIMAL_LONG_MAX) > 0) {
                             return "argument '" + field + "' must be an integer";
                         }
                         number = parsed;
-                        scalar = Long.toString((long) parsed);
+                        scalar = parsed.toBigIntegerExact().toString();
                     }
                     case "number" -> {
                         number = finiteNumber(value, field, "number");
-                        scalar = value.isTextual() ? value.asText().trim() : value.asText();
+                        scalar = normalizedNumber(number);
                     }
                     case "object" -> {
                         if (!value.isObject()) {
@@ -733,7 +811,7 @@ public final class McpProtocol {
             if (rule.has("enum")) {
                 boolean matched = false;
                 for (JsonNode candidate : rule.path("enum")) {
-                    if (candidate.asText().equals(scalar)) {
+                    if (scalar.equals(normalizeEnumCandidate(candidate, type))) {
                         matched = true;
                         break;
                     }
@@ -743,11 +821,11 @@ public final class McpProtocol {
                 }
             }
             if (number != null && rule.has("minimum")
-                    && number < rule.path("minimum").asDouble()) {
+                    && number.compareTo(schemaDecimal(rule.path("minimum"))) < 0) {
                 return "argument '" + field + "' must be >= " + rule.path("minimum").asText();
             }
             if (number != null && rule.has("maximum")
-                    && number > rule.path("maximum").asDouble()) {
+                    && number.compareTo(schemaDecimal(rule.path("maximum"))) > 0) {
                 return "argument '" + field + "' must be <= " + rule.path("maximum").asText();
             }
             if ("string".equals(type) && value.isTextual()) {
@@ -1106,13 +1184,23 @@ public final class McpProtocol {
         return node != null && node.isTextual() ? node.asText() : null;
     }
 
+    /** JSON-RPC id 必须是字符串或整数；显式 null、布尔、小数、对象、数组都是非法请求。 */
+    private static boolean isValidRequestId(JsonNode id) {
+        return id != null && !id.isNull() && (id.isTextual() || id.isIntegralNumber());
+    }
+
+    /** 可读性id才回显：对象/数组 id 不原样塞回错误帧。 */
+    private static JsonNode usableRequestId(JsonNode id) {
+        return id != null && id.isValueNode() ? id : null;
+    }
+
     /**
-     * 标量数值统一解析：JSON 数字与可解析的数字字符串同义；NaN / Infinity 与非有限文本一律拒绝。
+     * 标量数值统一解析：只接受十进制写法，JSON 数字与可解析的数字字符串同义。
      *
-     * <p>只用于 schema 校验与下游取参，不做隐式单位换算；整数是否可接受由调用方按值判定，
-     * 不再用"最多 9 位"这种与 schema 无关的魔数。</p>
+     * <p>整数拒绝指数、十六进制、类型后缀和前导加号；数值用 {@link BigDecimal} 保留精度，
+     * 不再经 double 把超过 2^53 的整数悄悄改写。NaN / Infinity 自然不匹配十进制正则。</p>
      */
-    private static double finiteNumber(JsonNode value, String field, String type) {
+    private static BigDecimal finiteNumber(JsonNode value, String field, String type) {
         String raw;
         String article = "integer".equals(type) ? "an" : "a";
         if (value.isNumber()) {
@@ -1122,33 +1210,141 @@ public final class McpProtocol {
         } else {
             throw new IllegalArgumentException("argument '" + field + "' must be " + article + " " + type);
         }
-        if (raw.isEmpty()) {
+        Pattern pattern = "integer".equals(type) ? DECIMAL_INTEGER : DECIMAL_NUMBER;
+        if (!pattern.matcher(raw).matches()) {
             throw new IllegalArgumentException("argument '" + field + "' must be " + article + " " + type);
         }
         try {
-            double parsed = Double.parseDouble(raw);
-            if (!Double.isFinite(parsed)) {
-                throw new NumberFormatException("non-finite number");
-            }
-            return parsed;
+            return new BigDecimal(raw);
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("argument '" + field + "' must be " + article + " " + type);
         }
     }
 
-    /** 整数参数：schema 已校验过值与边界，这里只把可解析标量收敛下游需要的 int。 */
-    private static Integer integer(JsonNode node) {
-        if (node == null || node.isNull()) {
+    private static BigDecimal schemaDecimal(JsonNode node) {
+        try {
+            return new BigDecimal(nodeText(node));
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("schema bound must be a decimal number", e);
+        }
+    }
+
+    /** 枚举比较按数值归一化：1、1.0、1.00 是同一个整数/数值标量。 */
+    private static String normalizedNumber(BigDecimal value) {
+        return value.stripTrailingZeros().toPlainString();
+    }
+
+    /** 枚举候选与输入按 schema 类型归一，杜绝跨类型 asText 碰撞。 */
+    static String normalizeEnumCandidate(JsonNode candidate, String type) {
+        if (candidate == null || candidate.isNull()) {
             return null;
         }
         try {
-            double parsed = finiteNumber(node, "argument", "integer");
-            if (parsed != Math.rint(parsed) || parsed < Integer.MIN_VALUE || parsed > Integer.MAX_VALUE) {
-                return null;
-            }
-            return (int) parsed;
+            return switch (type) {
+                case "boolean" -> {
+                    if (candidate.isBoolean()) {
+                        yield Boolean.toString(candidate.asBoolean());
+                    }
+                    String raw = candidate.isTextual() ? candidate.asText().trim() : "";
+                    if (!"true".equalsIgnoreCase(raw) && !"false".equalsIgnoreCase(raw)) {
+                        yield null;
+                    }
+                    yield raw.toLowerCase(Locale.ROOT);
+                }
+                case "integer" -> {
+                    BigDecimal parsed = finiteNumber(candidate, "enum", "integer");
+                    if (parsed.compareTo(DECIMAL_LONG_MIN) < 0
+                            || parsed.compareTo(DECIMAL_LONG_MAX) > 0) {
+                        yield null;
+                    }
+                    yield parsed.toBigIntegerExact().toString();
+                }
+                case "number" -> normalizedNumber(finiteNumber(candidate, "enum", "number"));
+                case "string" -> candidate.isTextual() ? candidate.asText() : null;
+                default -> candidate.isValueNode() ? candidate.asText() : candidate.toString();
+            };
         } catch (IllegalArgumentException e) {
             return null;
+        }
+    }
+
+    /** 整数参数：越界或非整数直接报错，绝不静默回退到适配器默认值。 */
+    static int integer(JsonNode node, String field) {
+        if (node == null || node.isNull()) {
+            throw new IllegalArgumentException("argument '" + field + "' must be an integer");
+        }
+        BigDecimal parsed = finiteNumber(node, field, "integer");
+        if (parsed.compareTo(BigDecimal.valueOf(Integer.MIN_VALUE)) < 0
+                || parsed.compareTo(BigDecimal.valueOf(Integer.MAX_VALUE)) > 0) {
+            throw new IllegalArgumentException("argument '" + field + "' must fit in int");
+        }
+        return parsed.intValueExact();
+    }
+
+    /** 校验拒绝限流器的测试入口：注入时钟后会清空窗口状态。 */
+    static void useValidationAuditClock(LongSupplier clock) {
+        VALIDATION_AUDITS.useClock(clock);
+    }
+
+    static void resetValidationAuditLimiter() {
+        VALIDATION_AUDITS.reset();
+    }
+
+    /** 按类别、按时间窗的校验审计限流器；被抑制的数量不丢，汇总后仍能落盘。 */
+    private static final class ValidationAuditLimiter {
+        private volatile LongSupplier clock;
+        private final long windowNanos;
+        private final Map<String, Bucket> buckets = new ConcurrentHashMap<>();
+
+        private ValidationAuditLimiter(LongSupplier clock, long windowNanos) {
+            this.clock = clock;
+            this.windowNanos = windowNanos;
+        }
+
+        private void useClock(LongSupplier newClock) {
+            clock = newClock;
+            buckets.clear();
+        }
+
+        private void reset() {
+            buckets.clear();
+        }
+
+        private Acquisition acquire(String category) {
+            long now = clock.getAsLong();
+            Bucket bucket = buckets.computeIfAbsent(category, key -> new Bucket(now));
+            synchronized (bucket) {
+                long carry = 0L;
+                if (now - bucket.windowStartNanos >= windowNanos) {
+                    carry = bucket.suppressed;
+                    bucket.windowStartNanos = now;
+                    bucket.audited = 0L;
+                    bucket.suppressed = 0L;
+                }
+                if (bucket.audited < MAX_VALIDATION_AUDITS_PER_CATEGORY) {
+                    bucket.audited++;
+                    return new Acquisition(true, carry > 0L, carry, bucket.suppressed > 0L);
+                }
+                bucket.suppressed++;
+                boolean summary = carry > 0L || bucket.suppressed == 1L
+                        || bucket.suppressed % MAX_VALIDATION_AUDITS_PER_CATEGORY == 0L;
+                return new Acquisition(false, summary,
+                        Math.max(carry, bucket.suppressed), true);
+            }
+        }
+
+        private static final class Bucket {
+            private long windowStartNanos;
+            private long audited;
+            private long suppressed;
+
+            private Bucket(long windowStartNanos) {
+                this.windowStartNanos = windowStartNanos;
+            }
+        }
+
+        private record Acquisition(boolean audited, boolean summary, long suppressed,
+                                   boolean truncated) {
         }
     }
 }

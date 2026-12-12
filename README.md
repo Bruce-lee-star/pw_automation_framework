@@ -144,7 +144,7 @@ DEBUG 启动时会打印注册表中的框架配置生效值及其来源；密�
 
 > 说明：框架自身不依赖 Spring；Spring Boot 仅用于 `route-demo-service` 演示后端。
 
-MCP stdio 契约：每行一个 JSON-RPC 对象，**不支持 batch 数组帧**；`initialize` 只声明 `tools.listChanged`，`tools/list` 不分页、不返回 cursor；进度通知只有 start/end（`0/1`）两个节点。收到 `cancelled=true` 后请忽略同一 `requestId` 的迟到结果；浏览器工具置毒时会发 `notifications/tools/list_changed`。出站 URL 默认仅 http/https；桥侧校验首个目标，真实浏览器宿主还在 `BrowserContext` 层逐请求复验重定向、子资源与 WebSocket，并默认以 STRICT 模式 fail-closed，不要改为 WARN。清单签名与 `pw mcp doctor` 验签细节见 [使用指南](docs/usage/index.html)。
+MCP stdio 契约：每行一个 JSON-RPC 对象，**不支持 batch 数组帧**；`initialize` 只声明 `tools.listChanged`，`tools/list` 不分页、不返回 cursor；进度通知只有 start/end（`0/1`）两个节点。收到 `cancelled=true` 后请忽略同一 `requestId` 的迟到结果；浏览器工具置毒时会发 `notifications/tools/list_changed`。出站 URL 默认仅 http/https；桥侧校验入口参数，并在导航/切页后复核 `currentUrl` 最终落点，命中即收口会话。真实浏览器宿主还在 `BrowserContext` 层逐请求复验重定向、子资源与 WebSocket，并默认以 STRICT 模式 fail-closed，不要改为 WARN；WARN 或自定义宿主下桥只能事后发现，不能撤回已发出的跳转请求。清单签名与 `pw mcp doctor` 验签细节见 [使用指南](docs/usage/index.html)。
 
 ## 文档
 

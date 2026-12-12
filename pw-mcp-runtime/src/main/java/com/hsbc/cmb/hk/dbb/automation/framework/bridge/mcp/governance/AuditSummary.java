@@ -569,6 +569,11 @@ public final class AuditSummary {
             return intentCallIds.stream().filter(id -> !resultCallIds.contains(id)).count();
         }
 
+        /** 控制面事件和已结算的调用结果各算一次决策；intent/interrupt 只是过程证据。 */
+        private void countDecision(GovernanceAction action) {
+            decisions.merge(action.name(), 1L, Long::sum);
+        }
+
         void accept(String line, String key, boolean keyPresent, ChainCursor cursor,
                     AuditChain.Anchor anchor) {
             if (line.isBlank()) {
@@ -623,7 +628,6 @@ public final class AuditSummary {
             }
 
             totalEvents++;
-            decisions.merge(action.name(), 1L, Long::sum);
             risks.merge(orUnknown(text(node, AuditJson.RISK), "UNKNOWN"), 1L, Long::sum);
             sources.merge(orUnknown(text(node, AuditJson.SOURCE)), 1L, Long::sum);
             principals.merge(orUnknown(text(node, AuditJson.PRINCIPAL)), 1L, Long::sum);
@@ -652,6 +656,7 @@ public final class AuditSummary {
                 }
             }
             if (action.isControlPlane()) {
+                countDecision(action);
                 controlEvents++;
                 return;
             }
@@ -679,9 +684,10 @@ public final class AuditSummary {
                 resultCallIds.add(callId);
             }
             if (intent) {
-                //  intent 已经进了决策/主体/时间窗，但没有任何执行结论可统计。
+                //  intent 只是执行前承诺；只有配对的 result 才是一次已结算的决策。
                 return;
             }
+            countDecision(action);
 
             int argumentBytes = node.path(AuditJson.ARGUMENT_BYTES).asInt(0);
             int resultBytes = node.path(AuditJson.RESULT_BYTES).asInt(0);

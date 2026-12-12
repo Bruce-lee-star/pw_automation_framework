@@ -263,6 +263,7 @@ public class AgentGovernanceContractTest {
             }
 
             AuditSummary summary = AuditSummary.read(audit);
+            assertEquals("真实配对调用只结算一次 ALLOW 决策", Long.valueOf(1L), summary.decisions().get("ALLOW"));
             assertEquals(1L, summary.executed());
             assertEquals(1L, summary.succeeded());
             assertEquals(0L, summary.failed());
@@ -442,6 +443,66 @@ public class AgentGovernanceContractTest {
     }
 
     @Test
+    public void failedApprovalCompensationFailsClosedAndCountsRejectedWrite() {
+        McpGovernanceConfig config = config(McpGovernanceConfig.BrowserWritePolicy.ASK, "alice");
+        InMemoryApprovalStore store = new InMemoryApprovalStore();
+        int[] writes = {0};
+        int[] rejected = {0};
+        AuditSink sink = new AuditSink() {
+            @Override
+            public void write(ToolCallAuditEvent event) {
+                writes[0]++;
+            }
+
+            @Override
+            public void writeSync(ToolCallAuditEvent event) throws IOException {
+                writes[0]++;
+                if (writes[0] == 3) {
+                    rejected[0]++;
+                    throw new IOException("disk full");
+                }
+            }
+
+            @Override
+            public long rejectedWrites() {
+                return rejected[0];
+            }
+        };
+        AgentGovernanceHarness harness = new DefaultAgentGovernanceHarness(
+                config, new DefaultGovernancePolicy(config, store), store, sink);
+        ToolCallRequest first = writeRequest("approval-compensation");
+        GovernanceDecision asked = harness.decide(first);
+        store.grant(new ApprovalGrant(asked.approvalId(), first.tool(), first.fingerprint(),
+                asked.expiresAtMillis(), 1, "alice"));
+        Map<String, String> retryAttributes = new java.util.LinkedHashMap<>(first.attributes());
+        retryAttributes.put("_approvalId", asked.approvalId());
+        ToolCallRequest retry = new ToolCallRequest(first.tool(), first.source(), first.risk(),
+                first.sessionId(), first.principal(), retryAttributes, first.argumentDigests());
+        GovernanceDecision approved = harness.decide(retry);
+        ((McpProtocol.IntentAuditCapable) harness).auditIntent(retry, approved,
+                intent("intent-first", approved, "approval-compensation"));
+
+        try {
+            ((McpProtocol.IntentAuditCapable) harness).auditIntent(retry, approved,
+                    intent("intent-replay", approved, "approval-compensation"));
+            fail("一次性授权重放必须被拒绝");
+        } catch (IllegalStateException expected) {
+            assertTrue("补偿写失败必须显式可诊断: " + expected.getMessage(),
+                    expected.getMessage().contains("auditCompensationFailed"));
+            assertEquals("补偿写失败计入 rejectedWrites，下一次调用即 fail-closed", 1, rejected[0]);
+        }
+
+        try {
+            ((McpProtocol.IntentAuditCapable) harness).auditIntent(retry, approved,
+                    intent("intent-after-gate", approved, "approval-compensation"));
+            fail("补偿写失败后必须 sticky fail-closed");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains("rejected"));
+        }
+        assertEquals("门禁后的调用不能再写审计", 3, writes[0]);
+    }
+
+    @Test
     public void grantSignerMustMatchTheConfiguredPrincipal() {
         McpGovernanceConfig config = config(McpGovernanceConfig.BrowserWritePolicy.ASK, "alice");
         InMemoryApprovalStore store = new InMemoryApprovalStore();
@@ -537,6 +598,42 @@ public class AgentGovernanceContractTest {
         } finally {
             Files.deleteIfExists(audit);
             Files.deleteIfExists(audit.resolveSibling("audit.chain.key"));
+        }
+    }
+
+    @Test
+    public void loopbackSwitchIsWarnedAndRecordedInConfigSnapshot() throws Exception {
+        Path audit = Files.createTempFile("pw-loopback-audit-", ".jsonl");
+        String property = McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY;
+        String previous = System.getProperty(property);
+        System.setProperty(property, "true");
+        try {
+            McpGovernanceConfig config = new McpGovernanceConfig("s-loop", "alice",
+                    GovernanceBudget.unlimited(), McpGovernanceConfig.BrowserWritePolicy.ASK,
+                    120_000, audit);
+            ByteArrayOutputStream err = new ByteArrayOutputStream();
+            try (PrintStream errStream = new PrintStream(err, true, StandardCharsets.UTF_8)) {
+                McpServerRuntime runtime = McpServerRuntime.bootstrap(config,
+                        ApiToolAdapter.unavailable(), BrowserToolAdapter.unavailable(), errStream);
+                runtime.close();
+            }
+
+            String content = Files.readString(audit, StandardCharsets.UTF_8);
+            assertTrue("快照必须包含测试用回环开关: " + content,
+                    content.contains("outboundTestAllowLoopback=true"));
+            assertTrue("metadata 也要显式留痕: " + content,
+                    content.contains("\"outboundtestallowloopback\":\"true\""));
+            String diagnostics = err.toString(StandardCharsets.UTF_8);
+            assertTrue("启用降级必须在 stderr 告警: " + diagnostics,
+                    diagnostics.contains("[mcp][warn]"));
+            assertTrue(diagnostics.contains(McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY));
+        } finally {
+            if (previous == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, previous);
+            }
+            Files.deleteIfExists(audit);
         }
     }
 
@@ -775,6 +872,15 @@ public class AgentGovernanceContractTest {
                                               String principal) {
         return new McpGovernanceConfig("test-session", principal,
                 GovernanceBudget.unlimited(), policy, 120_000, null);
+    }
+
+    private static ToolCallAuditEvent intent(String eventId, GovernanceDecision decision,
+                                             String callId) {
+        return new ToolCallAuditEvent(eventId, System.currentTimeMillis(),
+                "test-session", "test-user", "perform_action", "browser-host", ToolRisk.HIGH,
+                decision.action(), decision.reason(), decision.approvalId(), false, "",
+                0, 0, 0L, "fp", "",
+                Map.of("auditphase", "intent", "callid", callId));
     }
 
     private static ToolCallRequest writeRequest(String suffix) {

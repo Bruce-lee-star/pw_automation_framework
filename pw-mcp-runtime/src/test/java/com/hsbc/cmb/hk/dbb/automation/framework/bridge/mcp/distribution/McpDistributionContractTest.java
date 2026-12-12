@@ -24,6 +24,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -269,6 +270,47 @@ public class McpDistributionContractTest {
         assertTrue(report.checks().stream()
                 .anyMatch(check -> check.level() == McpDoctor.Level.ERROR
                         && "配置".equals(check.name())));
+    }
+
+    @Test
+    public void doctorWarnsOnLoopbackSwitchAndLegacyAuditKey() throws Exception {
+        Path root = temp.newFolder("doctor-governance").toPath();
+        McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
+        Path configPath = root.resolve(".pw-mcp/config.json");
+        Files.createDirectories(Objects.requireNonNull(configPath.getParent()));
+        Files.writeString(configPath, MAPPER.writeValueAsString(template), StandardCharsets.UTF_8);
+        Path legacyKey = root.resolve(Objects.requireNonNull(template.audit().dir()))
+                .resolve("audit.chain.key");
+        Files.createDirectories(Objects.requireNonNull(legacyKey.getParent()));
+        Files.writeString(legacyKey, "legacy-key", StandardCharsets.UTF_8);
+
+        String loopback = McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY;
+        String keyFile = com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance
+                .McpGovernanceConfig.AUDIT_CHAIN_KEY_FILE_PROPERTY;
+        String previousLoopback = System.getProperty(loopback);
+        String previousKeyFile = System.getProperty(keyFile);
+        System.setProperty(loopback, "true");
+        System.clearProperty(keyFile);
+        try {
+            McpDoctor.Report report = McpDoctor.check(root, configPath, 200);
+            assertTrue("doctor 必须暴露测试用回环放行开关", report.checks().stream()
+                    .anyMatch(check -> "出站回环开关".equals(check.name())
+                            && check.level() == McpDoctor.Level.WARN));
+            assertTrue("doctor 必须提示审计链密钥位置迁移", report.checks().stream()
+                    .anyMatch(check -> "审计链密钥".equals(check.name())
+                            && check.level() == McpDoctor.Level.WARN));
+        } finally {
+            if (previousLoopback == null) {
+                System.clearProperty(loopback);
+            } else {
+                System.setProperty(loopback, previousLoopback);
+            }
+            if (previousKeyFile == null) {
+                System.clearProperty(keyFile);
+            } else {
+                System.setProperty(keyFile, previousKeyFile);
+            }
+        }
     }
 
     @Test

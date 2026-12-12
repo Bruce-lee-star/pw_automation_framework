@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpProtocol;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
 
@@ -93,6 +94,8 @@ public final class McpDoctor {
         checkManifest(builder, paths, config);
         checkLauncher(builder, paths);
         checkRuntime(builder, config, projectRoot, paths);
+        checkAuditChainKeyMigration(builder, projectRoot, config);
+        checkOutboundTestSwitch(builder, projectRoot);
         checkIdeConfig(builder, projectRoot);
         smokeTest(builder, paths, config, configPath, timeoutMs);
         return builder.build();
@@ -254,6 +257,46 @@ public final class McpDoctor {
             builder.error(label, "目录不可写：" + parent);
         } else {
             builder.ok(label, parent.toString());
+        }
+    }
+
+    /** 升级现场更可能先跑 doctor：把审计链密钥位置迁移提示接到同一个入口。 */
+    private static void checkAuditChainKeyMigration(Builder builder, Path projectRoot,
+                                                   McpProjectConfig config) {
+        Path auditFile = projectRoot.resolve(config.audit().dir())
+                .resolve("mcp-audit.jsonl").normalize();
+        String hint = McpGovernanceConfig.auditChainKeyMigrationHint(auditFile);
+        if (hint != null) {
+            builder.warn("审计链密钥", hint);
+        }
+    }
+
+    /** 测试用回环放行开关不能在审计链里隐身；doctor 从 IDE 启动参数与当前进程双重判定。 */
+    private static void checkOutboundTestSwitch(Builder builder, Path projectRoot) {
+        boolean enabled = McpConfig.outboundTestAllowLoopback();
+        Path ide = projectRoot.resolve(IDE_CONFIG);
+        if (Files.isRegularFile(ide)) {
+            try {
+                JsonNode node = MAPPER.readTree(Files.readString(ide, StandardCharsets.UTF_8));
+                JsonNode pw = node == null ? null : node.path("mcpServers").get(McpIdeConfigEditor.SERVER_KEY);
+                if (pw != null) {
+                    for (JsonNode arg : pw.path("args")) {
+                        String text = arg.asText("");
+                        String prefix = "-D" + McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY + "=";
+                        if (text.startsWith(prefix)) {
+                            enabled |= Boolean.parseBoolean(text.substring(prefix.length()).trim());
+                        }
+                    }
+                }
+            } catch (IOException | RuntimeException e) {
+                McpProtocol.diagWarn("IDE config unreadable while checking outbound switch: " + e);
+            }
+        }
+        if (enabled) {
+            builder.warn("出站回环开关", "-D" + McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY
+                    + "=true 仅供本机测试；生产 MCP 配置严禁设置，否则回环目标不再被拦截");
+        } else {
+            builder.ok("出站回环开关", "未开启（生产默认）");
         }
     }
 

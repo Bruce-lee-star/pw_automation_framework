@@ -139,6 +139,11 @@ final class DoctorCommand implements PwCommand {
             checks.add(new Check(Level.OK, "治理配置", "browserWrite=" + facts.browserWritePolicy()));
         }
 
+        checks.add(facts.outboundTestAllowLoopback()
+                ? new Check(Level.WARN, "出站回环开关",
+                        "-Dpw.mcp.outbound.testAllowLoopback=true 仅供本机测试；生产 MCP 配置严禁设置")
+                : new Check(Level.OK, "出站回环开关", "未开启（生产默认）"));
+
         if (facts.auditProblem() != null) {
             checks.add(new Check(Level.BLOCKER, "审计文件", facts.auditProblem()));
         } else if (facts.auditFile() == null) {

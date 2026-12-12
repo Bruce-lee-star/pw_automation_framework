@@ -64,6 +64,22 @@ public class FileApprovalStoreTest {
     }
 
     @Test
+    public void unmatchedConsumeDoesNotRewriteExistingApprovalFile() throws Exception {
+        Path file = file();
+        FileApprovalStore store = store(file);
+        ToolCallRequest request = request("perform_action", "keep");
+        store.grant(new ApprovalGrant("keep-1", request.tool(), request.fingerprint(),
+                NOW + 10_000L, 1));
+        String before = Files.readString(file, StandardCharsets.UTF_8);
+
+        assertFalse("伪造 ID 不得消费成功",
+                store.consume("forged-id", request, NOW));
+        assertEquals("未命中的 consume 不应产生全量读改写",
+                before, Files.readString(file, StandardCharsets.UTF_8));
+        assertTrue("真实授权仍保留", store.find("keep-1", NOW).isPresent());
+    }
+
+    @Test
     public void pendingCannotBeConsumedUntilHumanSigns() throws Exception {
         Path file = file();
         FileApprovalStore bridge = store(file);

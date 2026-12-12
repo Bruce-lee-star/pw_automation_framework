@@ -357,6 +357,59 @@ public class McpStdioServerTest {
     }
 
     @Test
+    public void validationAuditLimiterRollsWindowAndExposesSuppression() throws Exception {
+        long[] now = {0L};
+        McpProtocol.useValidationAuditClock(() -> now[0]);
+        try {
+            GovernanceTestSupport.ListAuditSink sink = GovernanceTestSupport.auditSink();
+            for (int i = 0; i < 64; i++) {
+                runValidationRejection(sink, "__unknown_" + i + "__");
+            }
+            List<ToolCallAuditEvent> events = sink.events();
+            assertEquals("窗口内每个类别最多记 64 条明文事件", 64, events.size());
+            assertFalse("不同畸形载荷必须产生不同指纹",
+                    events.get(0).requestFingerprint().equals(events.get(63).requestFingerprint()));
+
+            runValidationRejection(sink, "__unknown_overflow_1__");
+            runValidationRejection(sink, "__unknown_overflow_2__");
+            events = sink.events();
+            assertEquals("首次抑制必须落一条汇总，之后按批次汇总", 65, events.size());
+            ToolCallAuditEvent summary = events.get(64);
+            assertEquals("true", summary.metadata().get("validationAuditSummary"));
+            assertEquals("true", summary.metadata().get("validationAuditTruncated"));
+            assertEquals("1", summary.metadata().get("validationAuditSuppressed"));
+
+            now[0] = TimeUnit.MINUTES.toNanos(2);
+            runValidationRejection(sink, "__unknown_next_window__");
+            events = sink.events();
+            assertEquals("新窗口首条恢复明文审计，并带走上窗口的抑制数", 67, events.size());
+            assertTrue(events.stream().anyMatch(event ->
+                    "2".equals(event.metadata().get("validationAuditSuppressed"))));
+        } finally {
+            McpProtocol.useValidationAuditClock(System::nanoTime);
+            McpProtocol.resetValidationAuditLimiter();
+        }
+    }
+
+    @Test
+    public void invalidRequestIdsAreRejectedAsInvalidRequest() throws Exception {
+        List<JsonNode> frames = exchange(
+                "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}",
+                "{\"jsonrpc\":\"2.0\",\"id\":{},\"method\":\"ping\"}",
+                "{\"jsonrpc\":\"2.0\",\"id\":1.5,\"method\":\"ping\"}");
+
+        assertEquals(3, frames.size());
+        for (JsonNode frame : frames) {
+            assertEquals("非法 id 必须是 Invalid Request", McpProtocol.INVALID_REQUEST,
+                    frame.at("/error/code").asInt());
+        }
+        assertTrue("显式 null 不能当通知丢弃", frames.get(0).has("id"));
+        assertTrue("对象 id 不原样回显", frames.get(1).path("id").isNull());
+        assertEquals("可读标量 id 仍保留以便对账", 1.5D,
+                frames.get(2).path("id").asDouble(), 0.0D);
+    }
+
+    @Test
     public void timedOutCallSuppressesLateProgressFrames() throws Exception {
         McpStdioServer.Call call = new McpStdioServer.Call("check", "1");
         List<String> emitted = new ArrayList<>();
@@ -1734,6 +1787,18 @@ public class McpStdioServerTest {
     // ------------------------------------------------------------------
     // 夹具
     // ------------------------------------------------------------------
+
+    private static void runValidationRejection(GovernanceTestSupport.ListAuditSink sink,
+                                               String tool) throws Exception {
+        String request = "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"" + tool + "\",\"arguments\":{}}}\n";
+        McpStdioServer.run(
+                new ByteArrayInputStream(request.getBytes(StandardCharsets.UTF_8)),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new SkeletonToolAdapter(), BrowserToolAdapter.unavailable(),
+                GovernanceTestSupport.allowAll(sink), GovernanceTestSupport.context());
+    }
 
     private static JsonNode one(String request) throws Exception {
         List<JsonNode> frames = exchange(request);

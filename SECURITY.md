@@ -43,6 +43,7 @@ superseded_by: null
 | MCP 来源白名单 | `pw-mcp-runtime` 治理层、`pw setup --origin` | 只按白名单校验，不做「转义后放行」 |
 | 写操作人工审批（HITL） | 治理策略引擎 + 一次性令牌 | 令牌只能用一次；审批被消费要进审计 |
 | 浏览器工具治理 | `McpGovernanceConfig`、工具风险目录 | 高风险工具默认拒绝/需审批，不因缺少配置而放开 |
+| 出站 URL 策略（桥 + 宿主双层） | `OutboundUrlPolicy`、`RouteTestBedHarness`、`RedirectValidationPolicy` | 桥校验入口参数与导航后最终落点；宿主 STRICT 逐请求阻断。WARN 模式与可插拔宿主是已知残余风险：桥只能事后发现并收口，不能撤回已发出的跳转请求 |
 | 审计脱敏 | 审计 sink、日志脱敏 | 凭据、Cookie、Authorization 头不落明文 |
 | 配置加解密 | 使用指南 §12 | 密文入库，明文只在运行时内存里出现 |
 | 启动脚本写入 | `pw setup` | 写进 `.cmd` / `.sh` 的值走白名单，不拼接未校验内容 |

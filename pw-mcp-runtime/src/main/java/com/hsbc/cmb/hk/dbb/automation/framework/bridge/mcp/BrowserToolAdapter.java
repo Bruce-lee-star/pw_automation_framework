@@ -381,7 +381,31 @@ public final class BrowserToolAdapter {
         }
     }
 
-    /** 桥级出站目标护栏：任何 URL 入口都必须在触达宿主前通过同一策略。 */
+    /**
+     * 导航/切页后的最终落点复核：与入口参数共用同一策略，命中时补上 action 与 finalUrl。
+     *
+     * <p>这是事后检测，不能撤回已经发出的跳转请求；STRICT 宿主逐请求路由仍是主要阻断控制。</p>
+     */
+    private static Result rejectObservedUrl(String observed, String tool, String action) {
+        Result blocked = rejectOutboundUrl(observed, tool);
+        if (blocked == null) {
+            return null;
+        }
+        try {
+            JsonNode node = MAPPER.readTree(blocked.text());
+            if (node.isObject()) {
+                ObjectNode refusal = (ObjectNode) node;
+                refusal.put("action", action == null ? "" : action);
+                refusal.put("finalUrl", truncate(AuditRedactor.text(observed), MAX_TEXT_CHARS));
+                return Result.failed(refusal.toString());
+            }
+        } catch (IOException | RuntimeException e) {
+            McpProtocol.diagWarn("blocked result could not be enriched; using original refusal: " + e);
+        }
+        return blocked;
+    }
+
+    /** 桥级出站目标护栏：任何作为工具参数进入的 URL 都必须在触达宿主前通过同一策略。 */
     private static Result rejectOutboundUrl(String url, String tool) {
         try {
             OutboundUrlPolicy.validate(url);
@@ -409,7 +433,14 @@ public final class BrowserToolAdapter {
         }
         channel = host.open(url);
         observation = host.observationProvider();
-        currentUrl = url;
+        String landed = channel.currentUrl();
+        Result observedBlocked = landed == null || landed.isBlank()
+                ? null : rejectObservedUrl(landed, McpToolCatalog.OPEN_PAGE, "open_page");
+        if (observedBlocked != null) {
+            cancelCurrentSession();
+            return observedBlocked;
+        }
+        currentUrl = landed == null || landed.isBlank() ? url : landed;
         // 新页面 = 新版本：旧 snapshotId 对应的元素表不得再用于翻页
         snapshotPage = null;
         // 新页面 = 新的 WebMCP 名单：旧页面列出的工具不得在新页面继续可用
@@ -1185,6 +1216,12 @@ public final class BrowserToolAdapter {
                     observation = host.observationProvider();
                     String live = channel.currentUrl();
                     if (live != null && !live.isBlank()) {
+                        Result observedBlocked = rejectObservedUrl(
+                                live, McpToolCatalog.PERFORM_ACTION, action.name());
+                        if (observedBlocked != null) {
+                            cancelCurrentSession();
+                            return observedBlocked;
+                        }
                         currentUrl = live;
                     }
                 } catch (RuntimeException e) {
@@ -1747,6 +1784,18 @@ public final class BrowserToolAdapter {
             return blocked;
         }
         StepVerificationResult result = host.runPlan(plan, url);
+        if (channel != null) {
+            String live = channel.currentUrl();
+            Result observedBlocked = live == null || live.isBlank()
+                    ? null : rejectObservedUrl(live, McpToolCatalog.RUN_PLAN, "run_plan");
+            if (observedBlocked != null) {
+                cancelCurrentSession();
+                return observedBlocked;
+            }
+            if (live != null && !live.isBlank()) {
+                currentUrl = live;
+            }
+        }
         snapshotPage = null;
 
         ArrayNode failedSteps = MAPPER.createArrayNode();

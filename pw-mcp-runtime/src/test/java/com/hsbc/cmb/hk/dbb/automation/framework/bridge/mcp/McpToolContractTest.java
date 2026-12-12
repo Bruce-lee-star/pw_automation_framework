@@ -342,6 +342,37 @@ public class McpToolContractTest {
                 fromNumber.at("/result/content/0/text"), fromString.at("/result/content/0/text"));
     }
 
+    @Test
+    public void numericLiteralsUseStrictDecimalForms() throws Exception {
+        for (String literal : new String[] {"0x1p3", "1d", "+1", "1e2", "1.5"}) {
+            assertInvalid("nls", MAPPER.createObjectNode()
+                    .put("op", "list").put("limit", literal), "must be an integer");
+        }
+        JsonNode integralDecimal = call("nls", "{\"op\":\"list\",\"limit\":1.0}");
+        assertFalse("纯小数为零的十进制写法仍是整数: " + integralDecimal,
+                integralDecimal.has("error"));
+    }
+
+    @Test
+    public void enumCandidatesNormalizeBySchemaType() throws Exception {
+        assertEquals("整数枚举候选 1.0 与 1 归一为同一标量",
+                "1", McpProtocol.normalizeEnumCandidate(MAPPER.readTree("1.0"), "integer"));
+        assertEquals("指数写法按数值归一",
+                "100", McpProtocol.normalizeEnumCandidate(MAPPER.readTree("1e2"), "number"));
+        assertFalse("数字不得冒充字符串枚举",
+                "1".equals(McpProtocol.normalizeEnumCandidate(MAPPER.readTree("1"), "string")));
+    }
+
+    @Test
+    public void integerHelperRejectsOutOfRangeInsteadOfDefaulting() throws Exception {
+        try {
+            McpProtocol.integer(MAPPER.readTree("2147483648"), "limit");
+            fail("越界整数必须报错，不能静默回退到默认值");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("limit"));
+        }
+    }
+
     // ------------------------------------------------------------------
     // 夹具
     // ------------------------------------------------------------------

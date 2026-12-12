@@ -375,6 +375,7 @@ public class AuditSummaryContractTest {
 
         assertEquals(1L, summary.totalEvents());
         assertEquals("intent 不算执行", 0L, summary.executed());
+        assertEquals("intent 也不算一次已结算决策", Long.valueOf(0L), summary.decisions().get("ALLOW"));
         assertEquals("intent 的 pending 提示不算失败原因", 0L, summary.failureReasons().size());
         assertEquals(1L, summary.unknownOutcome());
         assertEquals(1L, summary.auditGaps());
@@ -411,6 +412,10 @@ public class AuditSummaryContractTest {
         assertEquals(3L, summary.totalEvents());
         assertEquals("超时事件只保留独立指标", 1L, summary.timedOut());
         assertEquals("迟到的真实 result 才是唯一一次调用", 1L, summary.executed());
+        assertEquals("intent 与 result 配对只允许结算一次决策",
+                Long.valueOf(1L), summary.decisions().get("ALLOW"));
+        assertEquals("interrupt 只是超时证据，不是一次决策",
+                Long.valueOf(0L), summary.decisions().get("TIMEOUT"));
         assertEquals("配对成功后不留缺口", 0L, summary.auditGaps());
         AuditSummary.ToolCounts counts = summary.tools().get("check");
         assertEquals(1L, counts.calls());

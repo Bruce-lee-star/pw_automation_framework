@@ -642,6 +642,28 @@ public class BrowserMcpContractTest {
         }
     }
 
+    /** 入口 URL 合法不代表重定向落点合法：最终 URL 必须二次校验并收口会话。 */
+    @Test
+    public void finalUrlAfterNavigateIsRecheckedAndSessionIsCancelled() throws Exception {
+        ActionRecordingHost host = new ActionRecordingHost(snapshotOf("A"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        host.nextCurrentUrl("http://169.254.169.254/latest/meta-data");
+        JsonNode frame = call(2, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "NAVIGATE")
+                        .put("url", "file:///fixture.html")), adapter);
+
+        assertTrue("逃逸落点必须让工具调用失败", frame.at("/result/isError").asBoolean());
+        JsonNode result = payload(frame);
+        assertTrue("逃逸落点必须标记 blocked", result.path("blocked").asBoolean());
+        assertEquals("NAVIGATE", result.path("action").asText());
+        assertTrue("回执要写明实际落点: " + result,
+                result.path("finalUrl").asText().contains("169.254.169.254"));
+        assertTrue("命中后必须按会话粒度收口，不能继续在逃逸页面上定位", host.cancelled());
+    }
+
     /** file 根路径只按词法比对时，.. 与 %2e%2e 不能借前缀匹配逃出 fixture 根。 */
     @Test
     public void outboundPolicyRejectsEncodedFileTraversal() throws Exception {
@@ -1640,6 +1662,8 @@ public class BrowserMcpContractTest {
         private volatile RuntimeException nextFailure;
         private volatile Command lastCommand;
         private volatile String lastValidatedUrl;
+        private volatile String nextCurrentUrl;
+        private volatile boolean cancelled;
         private volatile long lastSettledMs = -1;
         /** 命中数探针返回值；-1 = 不支持（默认），与真实通道的缺口语义保持一致。 */
         private volatile int nextHits = -1;
@@ -1659,6 +1683,14 @@ public class BrowserMcpContractTest {
 
         void nextResult(CommandResult result) {
             this.nextResult = result;
+        }
+
+        void nextCurrentUrl(String url) {
+            this.nextCurrentUrl = url;
+        }
+
+        boolean cancelled() {
+            return cancelled;
         }
 
         void nextFailure(RuntimeException failure) {
@@ -1710,6 +1742,11 @@ public class BrowserMcpContractTest {
                 }
 
                 @Override
+                public String currentUrl() {
+                    return nextCurrentUrl == null ? "" : nextCurrentUrl;
+                }
+
+                @Override
                 public int count(com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.LocatorSpec spec) {
                     return nextHits;
                 }
@@ -1753,6 +1790,11 @@ public class BrowserMcpContractTest {
         @Override
         public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
             throw new UnsupportedOperationException("no browser in contract test");
+        }
+
+        @Override
+        public void cancelCurrentSession() {
+            cancelled = true;
         }
 
         @Override

@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceBudget;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpBoundaries;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpToolCatalog;
 
 import java.nio.file.Files;
@@ -282,7 +283,8 @@ public record McpGovernanceConfig(
                 "maxExecutionMillis=" + budget.maxExecutionMillis(),
                 "signingKey=" + (approvalSigningKey == null || approvalSigningKey.isBlank()
                         ? "<unset>" : "configured"),
-                "webMcp=" + McpToolCatalog.webMcpSurface());
+                "webMcp=" + McpToolCatalog.webMcpSurface(),
+                "outboundTestAllowLoopback=" + McpConfig.outboundTestAllowLoopback());
     }
 
     /**
