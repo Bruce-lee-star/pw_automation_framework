@@ -37,18 +37,14 @@ final class AuditCommand implements PwCommand {
 
     @Override
     public String usage() {
-        return """
-                用法：pw audit [options]
-
-                读取宿主侧审计 JSONL，输出工具调用汇总。只读文件，不启动浏览器、不联网。
-
-                  --file <path>    审计 JSONL；缺省取 pw.mcp.governance.auditFile，再缺省 logs/mcp-audit.jsonl
-                  --top <n>        按工具取前 n 项（1–100，默认 10）
-                  --json           输出机器可读汇总
-                  --run-dir <dir>  复用 run 目录：JSON 汇总另存到 <dir>/audit/summary.json
-
-                退出码：0 干净；1 参数非法；2 审计文件不可读；3 报告已生成但含畸形行
-                """;
+        return "用法：pw audit [options]\n\n"
+                + "读取宿主侧审计 JSONL，输出工具调用汇总。只读文件，不启动浏览器、不联网。\n\n"
+                + "  --file <path>    审计 JSONL；缺省取 pw.mcp.governance.auditFile，再缺省 logs/"
+                + McpGovernanceConfig.DEFAULT_AUDIT_FILE_NAME + "\n"
+                + "  --top <n>        按工具取前 n 项（1–100，默认 10）\n"
+                + "  --json           输出机器可读汇总\n"
+                + "  --run-dir <dir>  复用 run 目录：JSON 汇总另存到 <dir>/audit/summary.json\n\n"
+                + "退出码：0 干净；1 参数非法；2 审计文件不可读；3 报告已生成但含畸形行\n";
     }
 
     @Override
@@ -97,11 +93,11 @@ final class AuditCommand implements PwCommand {
             Files.createDirectories(dir);
             Files.writeString(target, asJson.out, StandardCharsets.UTF_8);
         } catch (IOException e) {
-            err.println("无法写入审计汇总 " + target + "：" + e.getMessage());
+            err.println("cannot write audit summary " + target + ": " + e.getMessage());
             return PwCli.EXIT_INPUT;
         }
         if (!json) {
-            err.println("  审计汇总：" + target);
+            err.println("  audit summary: " + target);
         }
         return PwCli.EXIT_OK;
     }
@@ -112,7 +108,8 @@ final class AuditCommand implements PwCommand {
         if (configured != null) {
             return configured.toAbsolutePath().normalize();
         }
-        return root.resolve("logs").resolve("mcp-audit.jsonl").toAbsolutePath().normalize();
+        return root.resolve("logs").resolve(McpGovernanceConfig.DEFAULT_AUDIT_FILE_NAME)
+                .toAbsolutePath().normalize();
     }
 
     private static Path configuredAuditFile() {

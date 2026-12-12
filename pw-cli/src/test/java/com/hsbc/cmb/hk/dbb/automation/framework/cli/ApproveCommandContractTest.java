@@ -99,7 +99,7 @@ public class ApproveCommandContractTest {
                 "--id", "approval-1", "--tool", "perform_action", "--fingerprint", FINGERPRINT);
 
         assertEquals(PwCli.EXIT_USAGE, result.exit);
-        assertTrue(result.err.contains("手工签核默认禁用"));
+        assertTrue(result.err.contains("manual approval is disabled by default"));
         assertTrue(result.err.contains("--allow-manual"));
     }
 
@@ -111,8 +111,8 @@ public class ApproveCommandContractTest {
 
         assertEquals(result.err, PwCli.EXIT_OK, result.exit);
         assertTrue("手工签核必须提示身份不绑定风险",
-                result.err.contains("未绑定服务端 pending 的 principal"));
-        assertTrue(result.err.contains("grant 会被拒绝"));
+                result.err.contains("not bound to a server-side pending principal"));
+        assertTrue(result.err.contains("the grant is rejected"));
         assertTrue("要给出安全替代路径", result.err.contains("--pending"));
     }
 
@@ -131,7 +131,7 @@ public class ApproveCommandContractTest {
 
         assertEquals("未配置审批文件时拒绝签核，不写到桥不读的地方",
                 PwCli.EXIT_INPUT, result.exit);
-        assertTrue(result.err.contains("未指定审批文件"));
+        assertTrue(result.err.contains("no approval file configured"));
     }
 
     @Test
@@ -210,7 +210,7 @@ public class ApproveCommandContractTest {
 
         assertEquals(result.err, PwCli.EXIT_FAILED, result.exit);
         assertTrue("要说明超了多少", result.err.contains("300000"));
-        assertTrue("要说明还剩多少", result.err.contains("剩余"));
+        assertTrue("要说明还剩多少", result.err.contains("remaining"));
         assertTrue("要给出下一步", result.err.contains("--ttl"));
         assertTrue("不得留下可消费授权", store(file).list(System.currentTimeMillis()).isEmpty());
         assertTrue("失败后 pending 仍在，人可以改小 --ttl 再签",

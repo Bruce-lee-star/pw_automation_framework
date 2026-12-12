@@ -36,7 +36,7 @@ public class AuditCommandContractTest {
         Result result = run("audit", "--file", missing.toString());
 
         assertEquals(PwCli.EXIT_INPUT, result.exit);
-        assertTrue(result.err.contains("无法读取审计文件"));
+        assertTrue(result.err.contains("cannot read audit file"));
     }
 
     @Test

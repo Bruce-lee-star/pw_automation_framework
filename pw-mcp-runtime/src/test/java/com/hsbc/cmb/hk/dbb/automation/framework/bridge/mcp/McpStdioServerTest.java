@@ -35,6 +35,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -45,6 +46,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -120,6 +122,106 @@ public class McpStdioServerTest {
             release.countDown();
             stream.close();
         }
+    }
+
+    @Test
+    public void asyncOutputStreamWritesWholeFramesWithoutSlicing() throws Exception {
+        List<byte[]> writes = new CopyOnWriteArrayList<>();
+        OutputStream collector = new OutputStream() {
+            @Override
+            public void write(int b) {
+                writes.add(new byte[] {(byte) b});
+            }
+
+            @Override
+            public void write(byte[] bytes, int offset, int length) {
+                writes.add(Arrays.copyOfRange(bytes, offset, offset + length));
+            }
+        };
+        McpMetrics metrics = new McpMetrics();
+        AsyncOutputStream stream = new AsyncOutputStream(collector, "frame-test-writer", metrics);
+        byte[] shortFrame = "{\"jsonrpc\":\"2.0\",\"id\":1}\n".getBytes(StandardCharsets.UTF_8);
+        byte[] longFrame = ("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":\""
+                + "x".repeat(20_000) + "\"}\n").getBytes(StandardCharsets.UTF_8);
+        try {
+            stream.writeFrame(shortFrame);
+            stream.writeFrame(longFrame);
+        } finally {
+            stream.close();
+        }
+        assertEquals(2, writes.size());
+        assertArrayEquals(shortFrame, writes.get(0));
+        assertArrayEquals(longFrame, writes.get(1));
+    }
+
+    @Test
+    public void asyncOutputStreamRejectsOversizedFrameWithoutEnqueue() throws Exception {
+        List<byte[]> writes = new CopyOnWriteArrayList<>();
+        OutputStream collector = new OutputStream() {
+            @Override
+            public void write(int b) {
+                writes.add(new byte[] {(byte) b});
+            }
+
+            @Override
+            public void write(byte[] bytes, int offset, int length) {
+                writes.add(Arrays.copyOfRange(bytes, offset, offset + length));
+            }
+        };
+        McpMetrics metrics = new McpMetrics();
+        AsyncOutputStream stream = new AsyncOutputStream(collector, "oversize-test-writer", metrics);
+        try {
+            byte[] oversized = new byte[McpBoundaries.MAX_STDOUT_FRAME_BYTES + 1];
+            AsyncOutputStream.BudgetRejection rejection = assertThrows(
+                    AsyncOutputStream.BudgetRejection.class, () -> stream.writeFrame(oversized));
+            assertTrue(rejection.getMessage().contains("frame exceeds"));
+            assertTrue(writes.isEmpty());
+            assertEquals(1L, metrics.stdoutRejectedValue());
+        } finally {
+            stream.close();
+        }
+    }
+
+    @Test
+    public void asyncOutputStreamDistinguishesQueueFullFromByteBudget() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger writes = new AtomicInteger();
+        OutputStream blocked = new OutputStream() {
+            @Override
+            public void write(int b) throws IOException {
+                write(new byte[] {(byte) b}, 0, 1);
+            }
+
+            @Override
+            public void write(byte[] bytes, int offset, int length) throws IOException {
+                writes.incrementAndGet();
+                entered.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("blocked writer interrupted", e);
+                }
+            }
+        };
+        McpMetrics metrics = new McpMetrics();
+        AsyncOutputStream stream = new AsyncOutputStream(blocked, "queue-full-test-writer", metrics);
+        try {
+            stream.writeFrame(new byte[] {1});
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            for (int i = 0; i < AsyncOutputStream.QUEUE_CAPACITY; i++) {
+                stream.writeFrame(new byte[] {2});
+            }
+            AsyncOutputStream.BudgetRejection rejection = assertThrows(
+                    AsyncOutputStream.BudgetRejection.class, () -> stream.writeFrame(new byte[] {3}));
+            assertTrue(rejection.getMessage().contains("queue is full"));
+            assertEquals(1L, metrics.stdoutRejectedValue());
+        } finally {
+            release.countDown();
+            stream.close();
+        }
+        assertEquals(AsyncOutputStream.QUEUE_CAPACITY + 1, writes.get());
     }
 
     @Test

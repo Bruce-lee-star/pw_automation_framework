@@ -37,8 +37,8 @@ public record McpGovernanceConfig(
      */
     public static final int DEFAULT_PENDING_TTL_MILLIS = 1_800_000;
 
-    /** 分发安装器与 doctor 共用的默认文件名；改名只需改这一处。 */
-    public static final String DEFAULT_AUDIT_FILE_NAME = "mcp-audit.jsonl";
+    /** 分发安装器与 doctor 共用的默认文件名；实际字面量由 {@link McpConfig} 统一持有。 */
+    public static final String DEFAULT_AUDIT_FILE_NAME = McpConfig.DEFAULT_AUDIT_FILE_NAME;
     public static final String DEFAULT_APPROVAL_FILE_NAME = "mcp-approvals.json";
 
     /** 旧签名兼容：未配置审批文件时退回进程内存储（仅测试/老调用方使用）。 */
@@ -264,9 +264,10 @@ public record McpGovernanceConfig(
         if (active.equals(legacy)) {
             return null;
         }
-        return "检测到旧版审计链密钥 " + legacy + "；当前验签使用 " + active
-                + "。若该审计文件由旧版本写入，请设置 -D" + AUDIT_CHAIN_KEY_FILE_PROPERTY
-                + "=" + legacy + " 后重新汇总（不要仅复制密钥到审计目录）。";
+        return "legacy audit-chain key detected at " + legacy + "; verification now uses " + active
+                + ". If this audit file was written by an older release, set -D"
+                + AUDIT_CHAIN_KEY_FILE_PROPERTY + "=" + legacy
+                + " and regenerate the summary (do not just copy the key into the audit directory).";
     }
 
     /**

@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpChecksums;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionException;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionPaths;
@@ -24,7 +25,6 @@ import java.nio.file.Path;
 public final class McpInitOperation {
 
     private static final String CONFIG_RELATIVE = ".pw-mcp/config.json";
-    private static final String IDE_RELATIVE = ".vscode/mcp.json";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private McpInitOperation() {
@@ -40,7 +40,7 @@ public final class McpInitOperation {
         String checksum = resolveChecksum(request, paths, version);
         McpProjectConfig desired = McpProjectConfig.template(version, checksum);
         Path configPath = request.repoRoot().resolve(CONFIG_RELATIVE);
-        Path idePath = request.repoRoot().resolve(IDE_RELATIVE);
+        Path idePath = request.repoRoot().resolve(McpConfig.IDE_CONFIG_RELATIVE);
 
         boolean configDrift = Files.isRegularFile(configPath)
                 && !desired.equals(McpProjectConfig.parse(configPath));
@@ -58,7 +58,7 @@ public final class McpInitOperation {
                 McpIdeConfigEditor.merge(idePath, CONFIG_RELATIVE, request.force());
         out.println("MCP 配置已就绪：" + configPath);
         out.println("版本=" + version + ", checksum=" + checksum);
-        out.println("IDE 配置：" + IDE_RELATIVE + " — " + merge.detail());
+        out.println("IDE 配置：" + McpConfig.IDE_CONFIG_RELATIVE + " — " + merge.detail());
         out.println("审批密钥：" + keyFile + "（" + ("created".equals(keyState) ? "已生成" : "已存在") + "，内容不打印）");
         out.println("next: pw mcp doctor");
         return PwCli.EXIT_OK;
@@ -100,7 +100,7 @@ public final class McpInitOperation {
                 || McpIdeConfigEditor.isStable(pw, McpIdeConfigEditor.WORKSPACE_PREFIX + CONFIG_RELATIVE);
         if (!stable && !force) {
             throw McpDistributionException.conflict(
-                    IDE_RELATIVE + " 的 mcpServers.pw 不是稳定入口，需 --force");
+                    McpConfig.IDE_CONFIG_RELATIVE + " 的 mcpServers.pw 不是稳定入口，需 --force");
         }
     }
 }

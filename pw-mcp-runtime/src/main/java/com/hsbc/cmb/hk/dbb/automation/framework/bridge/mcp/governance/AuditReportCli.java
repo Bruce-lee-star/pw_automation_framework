@@ -59,7 +59,7 @@ public final class AuditReportCli {
         try {
             opts = Options.parse(args);
         } catch (IllegalArgumentException e) {
-            err.println("参数错误：" + e.getMessage());
+            err.println("invalid arguments: " + e.getMessage());
             printUsage(err);
             return EXIT_USAGE;
         }
@@ -68,23 +68,23 @@ public final class AuditReportCli {
             return EXIT_OK;
         }
         if (opts.file == null) {
-            err.println("参数错误：缺少 --file（审计 JSONL 文件路径）");
+            err.println("invalid arguments: --file is required (audit JSONL path)");
             printUsage(err);
             return EXIT_USAGE;
         }
 
         String migrationHint = McpGovernanceConfig.auditChainKeyMigrationHint(opts.file);
         if (migrationHint != null) {
-            err.println("提示：" + migrationHint);
+            err.println("note: " + migrationHint);
         }
 
         AuditSummary summary;
         try {
             summary = AuditSummary.read(opts.file);
         } catch (IOException e) {
-            err.println("无法读取审计文件 " + opts.file + "：" + e);
-            err.println("提示：路径由服务端 -Dpw.mcp.governance.auditFile 指定；未配置时审计只写 stderr，"
-                    + "本工具不读 stdin。");
+            err.println("cannot read audit file " + opts.file + ": " + e);
+            err.println("note: the path is configured by server-side -Dpw.mcp.governance.auditFile;"
+                    + " when it is unset, audit events go to stderr only and this tool does not read stdin.");
             return EXIT_INPUT;
         }
 
@@ -95,14 +95,16 @@ public final class AuditReportCli {
         }
 
         if (!summary.clean()) {
-            err.println("警告：有 " + summary.malformedLines() + " 行无法解析的审计记录（已跳过，不猜归类），"
-                    + summary.chainFailures() + " 行哈希链校验失败，"
-                    + summary.auditGaps() + " 个 intent 没有配对 result。");
-            err.println("      汇总可能低估实际调用，请核查文件是否被截断、拼接、删行或手工编辑过。");
+            err.println("warning: " + summary.malformedLines()
+                    + " malformed audit records were skipped without guessing a category; "
+                    + summary.chainFailures() + " hash-chain verification failures; "
+                    + summary.auditGaps() + " intents have no matching result.");
+            err.println("      The summary may undercount calls; check whether the file was truncated,"
+                    + " concatenated, had lines removed, or was manually edited.");
             return EXIT_DIRTY;
         }
         if (summary.totalEvents() == 0L) {
-            err.println("提示：文件中没有任何合法事件（0 次工具调用）。");
+            err.println("note: the file contains no valid events (0 tool calls).");
         }
         return EXIT_OK;
     }

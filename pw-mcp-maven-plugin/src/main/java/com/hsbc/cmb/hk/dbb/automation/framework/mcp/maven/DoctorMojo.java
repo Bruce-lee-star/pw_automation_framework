@@ -18,8 +18,8 @@ public final class DoctorMojo extends AbstractMcpMojo {
             }
         }
         if (report.hasError()) {
-            throw new MojoFailureException("MCP doctor 存在阻塞项，请先修复上述 ERROR");
+            throw new MojoFailureException("MCP doctor found blocking issues; fix the ERROR checks above");
         }
-        getLog().info("MCP doctor 通过");
+        getLog().info("MCP doctor passed");
     }
 }

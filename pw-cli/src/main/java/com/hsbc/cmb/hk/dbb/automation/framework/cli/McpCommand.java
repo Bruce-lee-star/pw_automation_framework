@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.cli;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp.McpOperations;
 import com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp.McpRequest;
 
@@ -23,32 +24,25 @@ final class McpCommand implements PwCommand {
 
     @Override
     public String usage() {
-        return """
-                用法：pw mcp <install|use|init|doctor> [options]
-
-                install <version> --from <zip> [--expected-sha256 <sha>] [--force] [--set-current]
-                  把版本化分发包安装到 ~/.pw/mcp/versions/<version>；校验 SHA256SUMS 后原子落盘。
-                  --expected-sha256 必填，可传裸 hex 或 sha256:<hex>；禁止从待安装 zip 自算。
-                  --set-current 安装后立即切换。
-
-                use <version> [--local-only] [--repo <dir>]
-                  切换当前版本。默认同时更新业务仓 .pw-mcp/config.json 的版本与校验值；
-                  --local-only 只改 ~/.pw/mcp/current.version。
-
-                init --ide vscode [--repo <dir>] [--version <version>] [--checksum <sha>] [--force]
-                  生成 .pw-mcp/config.json，并安全合并 .vscode/mcp.json 的 mcpServers.pw。
-                  其他 server 不动；已有非稳定入口需 --force，并自动备份原文件。
-
-                doctor [--repo <dir>] [--config <file>] [--timeout <ms>]
-                  检查配置、版本、校验值、shim/PATH、Java、浏览器、目录权限与 IDE 配置，
-                  最后做一次 initialize/tools/list stdio 握手；不调用任何 tool。
-
-                通用：
-                  --repo <dir>     业务仓库根目录；缺省为当前项目根目录
-                  --force          覆盖同版本安装 / 覆盖框架模板 drift / 替换旧 IDE 入口
-
-                退出码：0 通过；1 用法错误；2 输入或冲突；3 执行失败；4 环境不就绪
-                """;
+        return "用法：pw mcp <install|use|init|doctor> [options]\n\n"
+                + "install <version> --from <zip> [--expected-sha256 <sha>] [--force] [--set-current]\n"
+                + "  把版本化分发包安装到 ~/.pw/mcp/versions/<version>；校验 SHA256SUMS 后原子落盘。\n"
+                + "  --expected-sha256 必填，可传裸 hex 或 sha256:<hex>；禁止从待安装 zip 自算。\n"
+                + "  --set-current 安装后立即切换。\n\n"
+                + "use <version> [--local-only] [--repo <dir>]\n"
+                + "  切换当前版本。默认同时更新业务仓 .pw-mcp/config.json 的版本与校验值；\n"
+                + "  --local-only 只改 ~/.pw/mcp/current.version。\n\n"
+                + "init --ide vscode [--repo <dir>] [--version <version>] [--checksum <sha>] [--force]\n"
+                + "  生成 .pw-mcp/config.json，并安全合并 " + McpConfig.IDE_CONFIG_RELATIVE
+                + " 的 mcpServers.pw。\n"
+                + "  其他 server 不动；已有非稳定入口需 --force，并自动备份原文件。\n\n"
+                + "doctor [--repo <dir>] [--config <file>] [--timeout <ms>]\n"
+                + "  检查配置、版本、校验值、shim/PATH、Java、浏览器、目录权限与 IDE 配置，\n"
+                + "  最后做一次 initialize/tools/list stdio 握手；不调用任何 tool。\n\n"
+                + "通用：\n"
+                + "  --repo <dir>     业务仓库根目录；缺省为当前项目根目录\n"
+                + "  --force          覆盖同版本安装 / 覆盖框架模板 drift / 替换旧 IDE 入口\n\n"
+                + "退出码：0 通过；1 用法错误；2 输入或冲突；3 执行失败；4 环境不就绪\n";
     }
 
     @Override

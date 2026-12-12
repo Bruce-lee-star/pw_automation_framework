@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.mcp.maven;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpChecksums;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionException;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionPaths;
@@ -19,7 +20,6 @@ import java.nio.file.Path;
 public final class SetupMojo extends AbstractMcpMojo {
 
     private static final String CONFIG_RELATIVE = ".pw-mcp/config.json";
-    private static final String IDE_RELATIVE = ".vscode/mcp.json";
 
     /** 外部信任锚：业务仓显式声明的分发包 SHA-256；禁止从待安装 zip 自算。 */
     protected String expectedSha256;
@@ -41,16 +41,16 @@ public final class SetupMojo extends AbstractMcpMojo {
                     : McpProjectConfig.template(version, checksum);
             config.withVersion(version, checksum).write(configPath);
 
-            McpIdeConfigEditor.merge(root.resolve(IDE_RELATIVE), CONFIG_RELATIVE, true);
+            McpIdeConfigEditor.merge(root.resolve(McpConfig.IDE_CONFIG_RELATIVE), CONFIG_RELATIVE, true);
             String keyState = McpApprovalKeys.ensure(McpGovernanceConfig.defaultSigningKeyFile());
 
-            getLog().info("MCP Server 已就绪：" + version);
-            getLog().info("  配置：" + configPath);
-            getLog().info("  IDE ：" + root.resolve(IDE_RELATIVE));
-            getLog().info("  校验值：" + checksum);
-            getLog().info("  审批密钥：" + keyState);
+            getLog().info("MCP server is ready: " + version);
+            getLog().info("  config: " + configPath);
+            getLog().info("  IDE   : " + root.resolve(McpConfig.IDE_CONFIG_RELATIVE));
+            getLog().info("  checksum: " + checksum);
+            getLog().info("  approval key: " + keyState);
         } catch (IOException | McpDistributionException e) {
-            throw new MojoExecutionException("pw-mcp:setup 失败：" + e.getMessage(), e);
+            throw new MojoExecutionException("pw-mcp:setup failed: " + e.getMessage(), e);
         }
     }
 
@@ -59,8 +59,8 @@ public final class SetupMojo extends AbstractMcpMojo {
         String raw = expectedSha256 == null ? "" : expectedSha256.trim();
         if (raw.isEmpty()) {
             throw new MojoExecutionException(
-                    "必须显式配置 <expectedSha256> 或 -Dpw.mcp.expectedSha256；"
-                            + "禁止使用从分发包自算的校验值");
+                    "configure <expectedSha256> or -Dpw.mcp.expectedSha256 explicitly;"
+                            + " a checksum computed from the distribution itself is not accepted");
         }
         String normalized = raw.startsWith("sha256:") ? raw : "sha256:" + raw;
         return "sha256:" + McpChecksums.parse(normalized);
@@ -73,11 +73,11 @@ public final class SetupMojo extends AbstractMcpMojo {
             McpInstallReceipt receipt = McpInstallReceipt.read(paths.receiptFile(version));
             if (McpChecksums.same(checksum, receipt.archiveSha256())) {
                 McpLocalState.use(paths, version);
-                getLog().info("MCP Server " + version + " 已安装，复用本地缓存");
+                getLog().info("MCP server " + version + " is already installed; reusing local cache");
                 return;
             }
         }
         McpLocalState.install(paths, zip, version, checksum, true, true);
-        getLog().info("MCP Server 已安装：" + version);
+        getLog().info("MCP server installed: " + version);
     }
 }

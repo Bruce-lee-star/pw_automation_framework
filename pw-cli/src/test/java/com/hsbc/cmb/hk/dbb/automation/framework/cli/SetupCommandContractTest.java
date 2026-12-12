@@ -350,7 +350,7 @@ public class SetupCommandContractTest {
             assertEquals(result.err, PwCli.EXIT_OK, result.exit);
             assertTrue("回退到本机账户名必须显式告警，不能让人误以为完成了身份认证",
                     result.err.contains("[warn]"));
-            assertTrue(result.err.contains("本机账户名"));
+            assertTrue(result.err.contains("local account name"));
         } finally {
             if (rootOverride == null) {
                 System.clearProperty("pw.root");

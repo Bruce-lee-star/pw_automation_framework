@@ -90,7 +90,7 @@ public class PwCliContractTest {
         Capture capture = run("nope");
 
         assertEquals(PwCli.EXIT_USAGE, capture.exit);
-        assertTrue(capture.err.contains("未知命令：nope"));
+        assertTrue(capture.err.contains("unknown command: nope"));
         assertTrue(capture.err.contains("用法：pw <command>"));
     }
 
@@ -99,7 +99,7 @@ public class PwCliContractTest {
         Capture capture = run("help", "nope");
 
         assertEquals(PwCli.EXIT_USAGE, capture.exit);
-        assertTrue(capture.err.contains("未知命令：nope"));
+        assertTrue(capture.err.contains("unknown command: nope"));
     }
 
     /**
@@ -110,7 +110,7 @@ public class PwCliContractTest {
      */
     @Test
     public void cliOutputIsWrittenAsUtf8Bytes() throws Exception {
-        String chinese = "未知命令：nope";
+        String chinese = "用法：pw <command>";
         ByteArrayOutputStream errBytes = new ByteArrayOutputStream();
         try (PrintStream errStream = new PrintStream(errBytes, true, StandardCharsets.UTF_8)) {
             PwCli.run(new String[] { "nope" }, errStream, errStream);

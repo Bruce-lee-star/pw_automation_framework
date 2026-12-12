@@ -376,7 +376,7 @@ record DoctorFacts(
         private String browserHostProblem;
         private String governanceProblem;
         private String browserWritePolicy = "ASK";
-        private Path auditFile = Path.of("logs", "mcp-audit.jsonl").toAbsolutePath();
+        private Path auditFile = Path.of("logs", McpConfig.DEFAULT_AUDIT_FILE_NAME).toAbsolutePath();
         private String auditProblem;
         private String auditNote;
         private boolean webMcpEnabled;

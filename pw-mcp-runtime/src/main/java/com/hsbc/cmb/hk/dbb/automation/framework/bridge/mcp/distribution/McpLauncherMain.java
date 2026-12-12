@@ -17,7 +17,7 @@ public final class McpLauncherMain {
             McpProtocol.diagError(e.getMessage());
             System.exit(exitCode(e));
         } catch (IOException e) {
-            McpProtocol.diagError("启动失败：" + e.getMessage());
+            McpProtocol.diagError("startup failed: " + e.getMessage());
             System.exit(3);
         }
     }

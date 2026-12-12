@@ -32,7 +32,6 @@ import java.util.stream.Stream;
 public final class McpDoctor {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final String IDE_CONFIG = ".vscode/mcp.json";
     private static final String DEFAULT_CONFIG = ".pw-mcp/config.json";
     private static final int DEFAULT_TIMEOUT_MS = 10_000;
 
@@ -276,7 +275,7 @@ public final class McpDoctor {
     /** 测试用回环放行开关不能在审计链里隐身；doctor 从 IDE 启动参数与当前进程双重判定。 */
     private static void checkOutboundTestSwitch(Builder builder, Path projectRoot) {
         Map<String, String> properties = new HashMap<>();
-        Path ide = projectRoot.resolve(IDE_CONFIG);
+        Path ide = projectRoot.resolve(McpConfig.IDE_CONFIG_RELATIVE);
         if (Files.isRegularFile(ide)) {
             try {
                 JsonNode node = MAPPER.readTree(Files.readString(ide, StandardCharsets.UTF_8));
@@ -305,9 +304,9 @@ public final class McpDoctor {
     }
 
     private static void checkIdeConfig(Builder builder, Path projectRoot) {
-        Path ide = projectRoot.resolve(IDE_CONFIG);
+        Path ide = projectRoot.resolve(McpConfig.IDE_CONFIG_RELATIVE);
         if (!Files.isRegularFile(ide)) {
-            builder.warn("IDE 配置", "缺少 " + IDE_CONFIG + "，先执行 pw mcp init --ide vscode");
+            builder.warn("IDE 配置", "缺少 " + McpConfig.IDE_CONFIG_RELATIVE + "，先执行 pw mcp init --ide vscode");
             return;
         }
         try {

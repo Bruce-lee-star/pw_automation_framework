@@ -7,7 +7,6 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 协议 stdout 的异步写入面。
@@ -16,21 +15,23 @@ import java.util.concurrent.atomic.AtomicReference;
  * 后续 ping / 取消 / 复位都读不进来，表现为“服务假死”。这里把实际写入移到独立写线程，
  * 分发线程只做有界入队。</p>
  *
- * <p>背压按<b>字节</b>计价，而不是按块数：单帧上限 2,000,000 字符（中文 UTF-8 可达约 6MB），
- * 256 块最坏会常驻约 1.5GB。字节预算耗尽时抛 {@link BudgetRejection}，由上层回 -32603；
- * 预留的小额错误配额仍能写出这条拒绝，不会无限等待，也不会静默丢帧。</p>
+ * <p><b>每帧一次入队</b>：调用方必须把完整 JSON 帧（含换行）交给 {@link #writeFrame(byte[])}，
+ * 不允许把长字符串切块后分多次写；否则预算拒绝会留下半帧，客户端再也无法解析后续帧。
+ * 背压按<b>字节</b>计价，单帧还有独立硬上限；拒绝时抛 {@link BudgetRejection}，由上层回 -32603。</p>
  *
- * <p>帧顺序由单个写线程保证；{@link #flush()} 不阻塞，写线程每段都 flush。</p>
+ * <p>帧顺序由单个写线程保证；{@link #flush()} 不阻塞，写线程每帧都 flush。</p>
  */
 final class AsyncOutputStream extends OutputStream {
 
-    private static final int QUEUE_CAPACITY = 256;
+    static final int QUEUE_CAPACITY = 256;
     private static final long OFFER_TIMEOUT_MILLIS = 100L;
     private static final long CLOSE_QUEUE_TIMEOUT_MILLIS = 2_000L;
     private static final int DATA_BUDGET_BYTES = McpBoundaries.MAX_STDOUT_QUEUE_BYTES
             - McpBoundaries.RESERVED_STDOUT_ERROR_BYTES;
     private static final byte[] END_BYTES = new byte[0];
     private static final QueuedChunk END = new QueuedChunk(END_BYTES, false);
+    private static final String QUEUE_FULL_MESSAGE =
+            "protocol stdout queue is full; retry with fewer in-flight frames";
 
     private final OutputStream delegate;
     private final BlockingQueue<QueuedChunk> queue = new ArrayBlockingQueue<>(QUEUE_CAPACITY);
@@ -38,7 +39,6 @@ final class AsyncOutputStream extends OutputStream {
     private final Semaphore criticalPermits =
             new Semaphore(McpBoundaries.RESERVED_STDOUT_ERROR_BYTES);
     private final AtomicBoolean closed = new AtomicBoolean(false);
-    private final AtomicReference<BudgetRejection> lastRejection = new AtomicReference<>();
     private final McpMetrics metrics;
     private volatile IOException failure;
     private final Thread writer;
@@ -51,11 +51,11 @@ final class AsyncOutputStream extends OutputStream {
         this.writer.start();
     }
 
-    /** 输出预算耗尽；调用方据此回 -32603，不能把帧当作“已写出”。 */
+    /** 输出预算或队列容量拒绝；调用方据此回 -32603，不能把帧当作“已写出”。 */
     static final class BudgetRejection extends IOException {
         private static final long serialVersionUID = 1L;
 
-        private BudgetRejection(String message) {
+        BudgetRejection(String message) {
             super(message);
         }
     }
@@ -89,26 +89,30 @@ final class AsyncOutputStream extends OutputStream {
         write(new byte[] {(byte) b}, 0, 1);
     }
 
+    /**
+     * 兼容 {@link OutputStream} 的写入面；一次调用仍按一整个待写单元入队。
+     *
+     * <p>协议帧不要走这里，请用 {@link #writeFrame(byte[])}，以便单帧上限与拒绝语义显式化。</p>
+     */
     @Override
     public void write(byte[] bytes, int offset, int length) throws IOException {
         byte[] chunk = new byte[length];
         System.arraycopy(bytes, offset, chunk, 0, length);
-        enqueue(chunk, false,
+        writeFrame(chunk);
+    }
+
+    /** 写一个完整协议帧；帧要么整体入队，要么整体拒绝，绝不产生半帧。 */
+    void writeFrame(byte[] frame) throws IOException {
+        enqueueFrame(frame, false,
                 "protocol stdout byte budget exhausted; retry with a smaller response");
     }
 
     /** 小型控制/错误帧使用预留配额，确保预算耗尽时仍能回 -32603。 */
-    void writeCritical(byte[] bytes) throws IOException {
-        byte[] chunk = bytes.clone();
-        enqueue(chunk, true, "protocol stdout reserved error budget exhausted");
+    void writeCritical(byte[] frame) throws IOException {
+        enqueueFrame(frame, true, "protocol stdout reserved error budget exhausted");
     }
 
-    /** 最近一次预算拒绝；{@code null} 表示本次写出没有触发预算拒绝。 */
-    BudgetRejection lastRejection() {
-        return lastRejection.get();
-    }
-
-    private void enqueue(byte[] chunk, boolean critical, String rejectionMessage)
+    private void enqueueFrame(byte[] frame, boolean critical, String budgetMessage)
             throws IOException {
         if (failure != null) {
             throw failure;
@@ -116,25 +120,19 @@ final class AsyncOutputStream extends OutputStream {
         if (closed.get()) {
             throw new IOException("protocol stdout is closed");
         }
-        lastRejection.set(null);
+        if (frame.length == 0) {
+            throw new IOException("protocol stdout frame is empty");
+        }
+        if (frame.length > McpBoundaries.MAX_STDOUT_FRAME_BYTES) {
+            throw rejectBudget("protocol stdout frame exceeds "
+                    + McpBoundaries.MAX_STDOUT_FRAME_BYTES
+                    + " bytes; retry with a smaller response");
+        }
         Semaphore permits = critical ? criticalPermits : dataPermits;
         boolean acquired = false;
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(OFFER_TIMEOUT_MILLIS);
         try {
-            while (!permits.tryAcquire(chunk.length, OFFER_TIMEOUT_MILLIS,
-                    TimeUnit.MILLISECONDS)) {
-                if (failure != null) {
-                    throw failure;
-                }
-                if (closed.get()) {
-                    throw new IOException("protocol stdout is closed");
-                }
-                throw rejectBudget(rejectionMessage);
-            }
-            acquired = true;
-            long deadline = System.nanoTime()
-                    + TimeUnit.MILLISECONDS.toNanos(OFFER_TIMEOUT_MILLIS);
-            while (!queue.offer(new QueuedChunk(chunk, critical), OFFER_TIMEOUT_MILLIS,
-                    TimeUnit.MILLISECONDS)) {
+            while (!permits.tryAcquire(frame.length, remainingNanos(deadline), TimeUnit.NANOSECONDS)) {
                 if (failure != null) {
                     throw failure;
                 }
@@ -142,7 +140,20 @@ final class AsyncOutputStream extends OutputStream {
                     throw new IOException("protocol stdout is closed");
                 }
                 if (System.nanoTime() >= deadline) {
-                    throw rejectBudget(rejectionMessage);
+                    throw rejectBudget(budgetMessage);
+                }
+            }
+            acquired = true;
+            while (!queue.offer(new QueuedChunk(frame, critical), remainingNanos(deadline),
+                    TimeUnit.NANOSECONDS)) {
+                if (failure != null) {
+                    throw failure;
+                }
+                if (closed.get()) {
+                    throw new IOException("protocol stdout is closed");
+                }
+                if (System.nanoTime() >= deadline) {
+                    throw rejectBudget(QUEUE_FULL_MESSAGE);
                 }
             }
             acquired = false;
@@ -154,21 +165,24 @@ final class AsyncOutputStream extends OutputStream {
             throw new IOException("interrupted while queueing protocol output", e);
         } finally {
             if (acquired) {
-                permits.release(chunk.length);
+                permits.release(frame.length);
             }
         }
     }
 
+    private static long remainingNanos(long deadline) {
+        return Math.max(1L, deadline - System.nanoTime());
+    }
+
     private BudgetRejection rejectBudget(String message) {
         BudgetRejection rejection = new BudgetRejection(message);
-        lastRejection.set(rejection);
         metrics.stdoutRejected();
         return rejection;
     }
 
     @Override
     public void flush() {
-        //  写线程每段都 flush；这里不等待，避免把 stdout 背压带回分发线程。
+        //  写线程每帧都 flush；这里不等待，避免把 stdout 背压带回分发线程。
     }
 
     @Override

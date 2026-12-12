@@ -135,7 +135,7 @@ public final class PwCli {
 
         PwCommand target = find(command);
         if (target == null) {
-            err.println("未知命令：" + args[0]);
+            err.println("unknown command: " + args[0]);
             printUsage(err);
             return EXIT_USAGE;
         }
@@ -143,7 +143,7 @@ public final class PwCli {
         try {
             options = CliOptions.parse(args, 1);
         } catch (IllegalArgumentException e) {
-            err.println("参数错误：" + e.getMessage());
+            err.println("invalid arguments: " + e.getMessage());
             err.println(target.usage());
             return EXIT_USAGE;
         }
@@ -154,11 +154,11 @@ public final class PwCli {
         try {
             return target.run(options, out, err);
         } catch (IllegalArgumentException e) {
-            err.println("参数错误：" + e.getMessage());
+            err.println("invalid arguments: " + e.getMessage());
             err.println(target.usage());
             return EXIT_USAGE;
         } catch (RuntimeException e) {
-            err.println("执行失败：" + describe(e));
+            err.println("execution failed: " + describe(e));
             return EXIT_FAILED;
         }
     }
@@ -171,7 +171,7 @@ public final class PwCli {
         }
         PwCommand target = find(args[1].trim().toLowerCase(Locale.ROOT));
         if (target == null) {
-            err.println("未知命令：" + args[1]);
+            err.println("unknown command: " + args[1]);
             printUsage(err);
             return EXIT_USAGE;
         }

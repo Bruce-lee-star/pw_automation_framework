@@ -440,7 +440,7 @@ public final class McpStdioServer {
         try {
             while (true) {
                 announcedToolFace = reconcileToolFace(announcedToolFace, browserAdapter, apiAdapter, outbound);
-                outbound.drain(out, handled);
+                outbound.drain(out, handled, metrics, err);
                 JsonNode request;
                 if (!queuedInbound.isEmpty()) {
                     request = queuedInbound.removeFirst();
@@ -502,7 +502,7 @@ public final class McpStdioServer {
             }
         } finally {
             try {
-                outbound.drain(out, handled);
+                outbound.drain(out, handled, metrics, err);
             } finally {
                 //  先关读线程再关 worker：读线程可能还在向队列投帧，先让它停；
                 //  不能用 shutdownNow 打断 worker：超时后它可能仍在跑，interrupt 会把半开连接
@@ -705,7 +705,7 @@ public final class McpStdioServer {
         return overflow ? OVERSIZED_FRAME : sb.toString();
     }
 
-    /** 单帧输出：stdout 只在这里写，保证一帧一行且及时 flush。 */
+    /** 单帧输出：stdout 只在这里写，整帧一次入队，保证一帧一行且及时 flush。 */
     private static void emit(PrintStream out, JsonNode frame) throws IOException {
         emit(out, frame, false);
     }
@@ -720,19 +720,22 @@ public final class McpStdioServer {
             //  notification 与无 id 的 reset 合法地没有响应；写出字面量 null 会污染协议流。
             return;
         }
-        String line = MAPPER.writeValueAsString(frame);
-        if (critical && out instanceof ProtocolOut protocolOut) {
-            protocolOut.async.writeCritical((line + "\n").getBytes(StandardCharsets.UTF_8));
+        byte[] bytes = (MAPPER.writeValueAsString(frame) + "\n").getBytes(StandardCharsets.UTF_8);
+        if (out instanceof ProtocolOut protocolOut) {
+            if (critical) {
+                protocolOut.async.writeCritical(bytes);
+            } else {
+                protocolOut.async.writeFrame(bytes);
+            }
             return;
         }
-        out.println(line);
+        if (bytes.length > McpBoundaries.MAX_STDOUT_FRAME_BYTES) {
+            throw new AsyncOutputStream.BudgetRejection("protocol stdout frame exceeds "
+                    + McpBoundaries.MAX_STDOUT_FRAME_BYTES + " bytes; retry with a smaller response");
+        }
+        out.write(bytes, 0, bytes.length);
         out.flush();
         if (out.checkError()) {
-            AsyncOutputStream.BudgetRejection rejection = out instanceof ProtocolOut protocolOut
-                    ? protocolOut.async.lastRejection() : null;
-            if (rejection != null) {
-                throw rejection;
-            }
             throw new IOException("protocol stdout write failed");
         }
     }
@@ -745,17 +748,12 @@ public final class McpStdioServer {
             if (frame == null || frame.get("id") == null || frame.get("id").isNull()) {
                 throw e;
             }
-            //  PrintStream 会把底层 IOException 记成 sticky trouble；错误帧改走预留配额，
-            //  必须清掉旧标记，否则后续正常帧会被误判为写失败。
-            if (out instanceof ProtocolOut protocolOut) {
-                protocolOut.clearProtocolError();
-            }
             emitCritical(out, McpProtocol.error(frame.get("id"), McpProtocol.INTERNAL_ERROR,
                     "protocol stdout byte budget exhausted; retry with a smaller response"));
         }
     }
 
-    /** 持有异步写入面的 PrintStream，便于错误帧走预留配额而不经过正常预算。 */
+    /** 持有异步写入面的 PrintStream；协议帧只允许走整帧写入，禁止 PrintStream 切片。 */
     private static final class ProtocolOut extends PrintStream {
         private final AsyncOutputStream async;
 
@@ -764,15 +762,23 @@ public final class McpStdioServer {
             this.async = async;
         }
 
-        void clearProtocolError() {
-            clearError();
+        @Override
+        public void write(int b) {
+            throw new IllegalStateException("protocol stdout requires complete frame writes");
+        }
+
+        @Override
+        public void write(byte[] bytes, int offset, int length) {
+            throw new IllegalStateException("protocol stdout requires complete frame writes");
         }
     }
 
     /**
-     * 出站帧分两类：进度帧可以丢最旧以免拖慢 worker；控制帧是能力契约的一部分，绝不丢。
+     * 出站帧分两类：进度帧可以丢最旧以免拖慢 worker；控制帧是能力契约的一部分，正常不丢。
      *
-     * <p>两类都由分发循环统一写出，仍然保证 stdout 单一写者、一帧一行。</p>
+     * <p>两类都由分发循环统一写出，仍然保证 stdout 单一写者、一帧一行。仅当输出预算或队列
+     * 拒绝时，无 id 的通知才会被丢弃并计入 {@code outboundDropped}——否则一条通知失败会
+     * 打断整个分发循环，连后续 ping 和取消都处理不了。</p>
      */
     private static final class OutboundQueues {
         private final Deque<JsonNode> progress = new ArrayDeque<>();
@@ -794,13 +800,15 @@ public final class McpStdioServer {
             }
         }
 
-        void drain(PrintStream out, AtomicInteger handled) throws IOException {
-            drainOne(control, out, handled);
-            drainOne(progress, out, handled);
+        void drain(PrintStream out, AtomicInteger handled, McpMetrics metrics,
+                   PrintStream err) throws IOException {
+            drainOne(control, out, handled, metrics, err);
+            drainOne(progress, out, handled, metrics, err);
         }
 
         private static void drainOne(Deque<JsonNode> queue, PrintStream out,
-                                     AtomicInteger handled) throws IOException {
+                                     AtomicInteger handled, McpMetrics metrics,
+                                     PrintStream err) throws IOException {
             while (true) {
                 JsonNode frame;
                 synchronized (queue) {
@@ -809,8 +817,15 @@ public final class McpStdioServer {
                 if (frame == null) {
                     return;
                 }
-                emit(out, frame);
-                handled.incrementAndGet();
+                try {
+                    emitGuarded(out, frame);
+                    handled.incrementAndGet();
+                } catch (AsyncOutputStream.BudgetRejection e) {
+                    metrics.outboundDropped();
+                    if (err != null) {
+                        McpProtocol.diagWarn(err, "outbound notification dropped: " + e.getMessage());
+                    }
+                }
             }
         }
     }
@@ -1056,7 +1071,7 @@ public final class McpStdioServer {
         boolean waitingForInput = true;
         try {
             while (!resultFuture.isDone() && !timedOutByFuture && !resetAbandoned) {
-                outbound.drain(out, handled);
+                outbound.drain(out, handled, metrics, err);
                 if (call.cancelRequested.get()) {
                     cancelled.set(true);
                     break;
@@ -1163,7 +1178,7 @@ public final class McpStdioServer {
                 }
             }
         }
-        outbound.drain(out, handled);
+        outbound.drain(out, handled, metrics, err);
         recordWorkerStartLatency(submittedAtNanos, startedAtNanos, metrics, err);
         if (resetAbandoned) {
             //  不 cancel future：复位已把 outcome 置为 ABANDONED。任务若还在队列里，它会很快

@@ -20,6 +20,11 @@ import java.util.Set;
  */
 public final class McpConfig {
 
+    /** IDE 配置相对路径：安装器、doctor 与 Maven 插件共用，避免多处抄写同一文件名。 */
+    public static final String IDE_CONFIG_RELATIVE = ".vscode/mcp.json";
+    /** 仓库侧默认审计文件名：CLI、doctor 与治理配置共用。 */
+    public static final String DEFAULT_AUDIT_FILE_NAME = "mcp-audit.jsonl";
+
     /** 已批准来源（逗号分隔）；优先于环境变量。 */
     public static final String ORIGINS_PROPERTY = "pw.mcp.approved.origins";
     /** 已批准来源的环境变量形态（CI / IDE MCP 配置里更方便）。 */

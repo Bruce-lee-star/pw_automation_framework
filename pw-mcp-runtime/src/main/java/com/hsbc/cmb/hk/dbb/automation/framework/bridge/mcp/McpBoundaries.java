@@ -15,6 +15,8 @@ public final class McpBoundaries {
     public static final int MAX_STDOUT_QUEUE_BYTES = 16 * 1024 * 1024;
     /** 为 -32603、控制帧等小型错误回执预留的字节，避免预算耗尽后连拒绝都发不出去。 */
     public static final int RESERVED_STDOUT_ERROR_BYTES = 64 * 1024;
+    /** 单帧字节硬上限：整帧入队，避免超大响应吃掉全部预算或留下半帧。 */
+    public static final int MAX_STDOUT_FRAME_BYTES = 8 * 1024 * 1024;
     public static final int MAX_TEXT_CHARS = 200;
     /**
      * 单页<b>默认</b>元素数：客户端不传 {@code maxElements} 时得到的窗口大小。

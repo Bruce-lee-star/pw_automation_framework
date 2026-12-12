@@ -388,7 +388,7 @@ public class AuditSummaryContractTest {
         Capture capture = run("--file", file.toString());
         assertEquals(AuditReportCli.EXIT_DIRTY, capture.exit);
         assertTrue(capture.out.contains("缺口    : 1"));
-        assertTrue(capture.err.contains("intent 没有配对 result"));
+        assertTrue(capture.err.contains("intents have no matching result"));
     }
 
     @Test
@@ -449,7 +449,7 @@ public class AuditSummaryContractTest {
 
         assertEquals(AuditReportCli.EXIT_DIRTY, capture.exit);
         assertTrue("报告仍要产出，破损只体现在退出码与 stderr", capture.out.contains("审计汇总"));
-        assertTrue(capture.err.contains("无法解析"));
+        assertTrue(capture.err.contains("malformed"));
     }
 
     @Test
@@ -471,7 +471,7 @@ public class AuditSummaryContractTest {
 
         assertEquals(AuditReportCli.EXIT_DIRTY, capture.exit);
         assertTrue(capture.out.contains("链失败 2"));
-        assertTrue(capture.err.contains("哈希链校验失败"));
+        assertTrue(capture.err.contains("hash-chain verification failures"));
     }
 
     @Test
@@ -491,7 +491,7 @@ public class AuditSummaryContractTest {
 
         assertEquals(AuditReportCli.EXIT_DIRTY, capture.exit);
         assertTrue(capture.out.contains("链失败 2"));
-        assertTrue(capture.err.contains("删行"));
+        assertTrue(capture.err.contains("had lines removed"));
     }
 
     @Test
@@ -506,7 +506,7 @@ public class AuditSummaryContractTest {
 
         assertEquals("缺密钥时不能把带链记录当成干净文件", AuditReportCli.EXIT_DIRTY, capture.exit);
         assertTrue(capture.out.contains("链失败 2"));
-        assertTrue(capture.err.contains("哈希链校验失败"));
+        assertTrue(capture.err.contains("hash-chain verification failures"));
     }
 
     @Test
@@ -524,7 +524,7 @@ public class AuditSummaryContractTest {
         Capture capture = run("--file", folder.getRoot().toPath().resolve("absent.jsonl").toString());
 
         assertEquals(AuditReportCli.EXIT_INPUT, capture.exit);
-        assertTrue(capture.err.contains("无法读取审计文件"));
+        assertTrue(capture.err.contains("cannot read audit file"));
     }
 
     @Test

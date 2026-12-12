@@ -100,38 +100,35 @@ final class SetupCommand implements PwCommand {
 
     @Override
     public String usage() {
-        return """
-                用法：pw setup [options]
-
-                生成根目录下的 mcp-server.cmd（classpath 指向 ~/.pw/lib，由 install 安装），
-                并打印可直接粘贴的 IDE mcpServers 片段。不改写任何 IDE 配置文件。
-
-                  --origin <a,b>        已批准来源白名单，默认 codegen（逗号分隔）
-                  --principal <name>    治理主体（谁批准这次会话）：写入 -Dpw.mcp.governance.principal；
-                                        缺省取 PW_MCP_GOVERNANCE_PRINCIPAL / -Dpw.mcp.governance.principal，
-                                        最后回退到当前系统用户名
-                  --audit-file <path>   审计 JSONL 路径，默认 logs\\mcp-audit.jsonl（相对根目录）
-                  --approval-file <path>
-                                        审批文件路径，默认 logs\\mcp-approvals.json（相对根目录）；
-                                        写进脚本后桥的 ASK 档才有可签核的持久化目的地
-                  --browser-host <cls>  浏览器工具宿主实现类，默认 PlaywrightBrowserToolHost
-                  --module <dir>        用例工程目录；相对路径按框架根解析，用于定位页面文案
-                  --page-nls-dir <a;b>  业务页面文案目录（分号分隔，前者优先），相对路径必须同时
-                                        指定 --module，并按该工程根解析；--module 下默认
-                                        requirements/nls;src/test/resources/nls
-                  --page-nls-filter <x> 只加载文件名含指定片段的文案表（逗号/分号分隔）
-                  --page-nls-locale <l> 写死页面文案语言（如 zh-HK）；缺省跟随桥文案语言
-                  --no-page-nls         不写 pageNls.dir（桥按启动工作目录寻找默认目录）
-                  --shell <cmd|sh>      启动脚本形态，缺省跟随当前操作系统（Windows 用 cmd）
-                  --webmcp              追加 -Dpw.agent.webmcp.enabled=true
-                  --force               目标脚本已存在且内容不同时允许覆盖
-                  --json                输出机器可读结果
-
-                 退出码：0 生成或已是最新；1 参数非法；2 目标冲突（需 --force）
-
-                签名密钥：复用或生成 ~/.pw/approval.key（PW_HOME 可覆盖），只把路径写进脚本，
-                桥与 pw approve 共读同一份；密钥本身不进命令行、不进仓库。
-                """;
+        return "用法：pw setup [options]\n\n"
+                + "生成根目录下的 mcp-server.cmd（classpath 指向 ~/.pw/lib，由 install 安装），\n"
+                + "并打印可直接粘贴的 IDE mcpServers 片段。不改写任何 IDE 配置文件。\n\n"
+                + "  --origin <a,b>        已批准来源白名单，默认 codegen（逗号分隔）\n"
+                + "  --principal <name>    治理主体（谁批准这次会话）：写入 -Dpw.mcp.governance.principal；\n"
+                + "                        缺省取 PW_MCP_GOVERNANCE_PRINCIPAL /"
+                + " -Dpw.mcp.governance.principal，\n"
+                + "                        最后回退到当前系统用户名\n"
+                + "  --audit-file <path>   审计 JSONL 路径，默认 logs\\"
+                + McpGovernanceConfig.DEFAULT_AUDIT_FILE_NAME + "（相对根目录）\n"
+                + "  --approval-file <path>\n"
+                + "                        审批文件路径，默认 logs\\"
+                + McpGovernanceConfig.DEFAULT_APPROVAL_FILE_NAME + "（相对根目录）；\n"
+                + "                        写进脚本后桥的 ASK 档才有可签核的持久化目的地\n"
+                + "  --browser-host <cls>  浏览器工具宿主实现类，默认 PlaywrightBrowserToolHost\n"
+                + "  --module <dir>        用例工程目录；相对路径按框架根解析，用于定位页面文案\n"
+                + "  --page-nls-dir <a;b>  业务页面文案目录（分号分隔，前者优先），相对路径必须同时\n"
+                + "                        指定 --module，并按该工程根解析；--module 下默认\n"
+                + "                        requirements/nls;src/test/resources/nls\n"
+                + "  --page-nls-filter <x> 只加载文件名含指定片段的文案表（逗号/分号分隔）\n"
+                + "  --page-nls-locale <l> 写死页面文案语言（如 zh-HK）；缺省跟随桥文案语言\n"
+                + "  --no-page-nls         不写 pageNls.dir（桥按启动工作目录寻找默认目录）\n"
+                + "  --shell <cmd|sh>      启动脚本形态，缺省跟随当前操作系统（Windows 用 cmd）\n"
+                + "  --webmcp              追加 -Dpw.agent.webmcp.enabled=true\n"
+                + "  --force               目标脚本已存在且内容不同时允许覆盖\n"
+                + "  --json                输出机器可读结果\n\n"
+                + " 退出码：0 生成或已是最新；1 参数非法；2 目标冲突（需 --force）\n\n"
+                + "签名密钥：复用或生成 ~/.pw/approval.key（PW_HOME 可覆盖），只把路径写进脚本，\n"
+                + "桥与 pw approve 共读同一份；密钥本身不进命令行、不进仓库。\n";
     }
 
     @Override
@@ -144,14 +141,15 @@ final class SetupCommand implements PwCommand {
         List<String> origins = parseOrigins(options.getOr("origin", "codegen"));
         String principal = resolvePrincipal(options.get("principal"));
         if (principalFromAccount(options)) {
-            err.println("[warn] 未显式指定 --principal，使用本机账户名：" + principal
-                    + "（审计里它是“本机账户”标注，不是身份认证；企业场景请显式传 --principal）");
+            err.println("[warn] --principal was not set; using the local account name: " + principal
+                    + " (audited as a local-account label, not identity verification;"
+                    + " pass --principal explicitly in enterprise environments)");
         }
         String browserHost = parseClassName(options.getOr("browser-host", DEFAULT_BROWSER_HOST));
         Path auditFile = resolveSafePath(root, "--audit-file",
-                options.getOr("audit-file", "logs/mcp-audit.jsonl"));
+                options.getOr("audit-file", "logs/" + McpGovernanceConfig.DEFAULT_AUDIT_FILE_NAME));
         Path approvalFile = resolveSafePath(root, "--approval-file",
-                options.getOr("approval-file", "logs/mcp-approvals.json"));
+                options.getOr("approval-file", "logs/" + McpGovernanceConfig.DEFAULT_APPROVAL_FILE_NAME));
         Shell shell = parseShell(options.get("shell"));
         boolean webMcp = options.flag("webmcp");
         boolean force = options.flag("force");
@@ -159,7 +157,7 @@ final class SetupCommand implements PwCommand {
         if (options.has("module")) {
             pageNlsRoot = ProjectRoot.resolve(root, options.require("module", "用例工程目录"));
             if (!Files.isDirectory(pageNlsRoot)) {
-                err.println("--module 不是目录：" + pageNlsRoot);
+                err.println("--module is not a directory: " + pageNlsRoot);
                 return PwCli.EXIT_INPUT;
             }
         }
@@ -169,12 +167,12 @@ final class SetupCommand implements PwCommand {
 
         String[] auditVerdict = PathProbe.auditWritability(auditFile);
         if (auditVerdict[0] != null) {
-            err.println("审计路径不可用：" + auditVerdict[0]);
+            err.println("audit path is unusable: " + auditVerdict[0]);
             return PwCli.EXIT_INPUT;
         }
         String[] approvalVerdict = PathProbe.auditWritability(approvalFile);
         if (approvalVerdict[0] != null) {
-            err.println("审批路径不可用：" + approvalVerdict[0]);
+            err.println("approval path is unusable: " + approvalVerdict[0]);
             return PwCli.EXIT_INPUT;
         }
         Path signingKeyFile = McpGovernanceConfig.defaultSigningKeyFile();
@@ -182,7 +180,7 @@ final class SetupCommand implements PwCommand {
         try {
             keyState = ensureSigningKey(signingKeyFile);
         } catch (IOException e) {
-            err.println("签名密钥不可用：" + signingKeyFile + "（" + e.getMessage() + "）");
+            err.println("signing key is unusable: " + signingKeyFile + " (" + e.getMessage() + ")");
             return PwCli.EXIT_INPUT;
         }
 
@@ -192,8 +190,8 @@ final class SetupCommand implements PwCommand {
         boolean existed = Files.isRegularFile(script);
         boolean updates = !existed || !content.equals(readSilently(script));
         if (existed && updates && !force) {
-            err.println("目标脚本已存在且内容不同：" + script);
-            err.println("确认覆盖请加 --force（脚本可能被本地改过，默认不覆盖）。");
+            err.println("target script already exists with different content: " + script);
+            err.println("pass --force to overwrite (local edits are preserved by default).");
             return PwCli.EXIT_INPUT;
         }
         if (updates) {

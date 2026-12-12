@@ -82,8 +82,8 @@ final class ApproveCommand implements PwCommand {
 
         boolean manual = options.has("id") || options.has("tool") || options.has("fingerprint");
         if (manual && (!options.flag("allow-manual") || options.has("pending"))) {
-            err.println("手工签核默认禁用：请使用 --pending <approvalId> 从桥写入的待签核事项签发；"
-                    + "仅本地调试可显式加 --allow-manual");
+            err.println("manual approval is disabled by default: use --pending <approvalId> for"
+                    + " a pending request written by the bridge; add --allow-manual only for local debugging");
             return PwCli.EXIT_USAGE;
         }
 
@@ -95,7 +95,7 @@ final class ApproveCommand implements PwCommand {
         try {
             store = new FileApprovalStore(file, FileApprovalStore.configuredSigningSecret());
         } catch (IllegalArgumentException e) {
-            err.println("签名密钥未配置：" + e.getMessage());
+            err.println("signing key is not configured: " + e.getMessage());
             return PwCli.EXIT_INPUT;
         }
         long now = System.currentTimeMillis();
@@ -130,14 +130,15 @@ final class ApproveCommand implements PwCommand {
                 }
                 return PwCli.EXIT_OK;
             } catch (IOException e) {
-                err.println("审批文件不可读：" + file + "（" + e.getMessage() + "）");
+                err.println("approval file is unreadable: " + file + " (" + e.getMessage() + ")");
                 return PwCli.EXIT_INPUT;
             }
         }
 
         if (manual) {
-            err.println("警告：手工签核未绑定服务端 pending 的 principal；"
-                    + "若签核人与桥配置的 principal 不一致，grant 会被拒绝。生产请使用 --pending。");
+            err.println("warning: manual approval is not bound to a server-side pending principal;"
+                    + " the grant is rejected if the signer differs from the bridge principal."
+                    + " Use --pending in production.");
         }
         int ttl = options.intValue("ttl", DEFAULT_TTL_MILLIS, 1, MAX_TTL_MILLIS);
         options.intValue("uses", 1, 1, 1);
@@ -147,16 +148,16 @@ final class ApproveCommand implements PwCommand {
             grant = options.has("pending") ? approvePending(options, store, ttl, now)
                     : approveManual(options, store, ttl, now, resolveSigner(options, ""));
         } catch (FileApprovalStore.TtlExceedsPendingWindowException e) {
-            err.println("授权有效期超出待签核事项的剩余窗口："
-                    + e.requestedTtlMillis() + " ms > 剩余 " + e.remainingMillis() + " ms");
-            err.println("请改用更小的 --ttl（例如 " + Math.max(1L, e.remainingMillis()) + "），"
-                    + "或让模型重新发起一次调用再签核新的待签核事项。");
+            err.println("grant TTL exceeds the pending window: "
+                    + e.requestedTtlMillis() + " ms > " + e.remainingMillis() + " ms remaining");
+            err.println("use a smaller --ttl (for example " + Math.max(1L, e.remainingMillis())
+                    + "), or ask the model to start a new call and approve its new pending request.");
             return PwCli.EXIT_FAILED;
         } catch (IllegalStateException e) {
-            err.println("授权冲突：" + e.getMessage());
+            err.println("approval conflict: " + e.getMessage());
             return PwCli.EXIT_FAILED;
         } catch (IOException e) {
-            err.println("审批文件不可写：" + file + "（" + e.getMessage() + "）");
+            err.println("approval file is unwritable: " + file + " (" + e.getMessage() + ")");
             return PwCli.EXIT_INPUT;
         }
 
@@ -231,13 +232,13 @@ final class ApproveCommand implements PwCommand {
      */
     private static Path approvalFile(CliOptions options, PrintStream err) {
         String raw = options.has("file")
-                ? options.require("file", "审批文件路径")
+                ? options.require("file", "approval file path")
                 : firstNonBlank(System.getProperty(APPROVAL_FILE_PROPERTY),
                         System.getenv(APPROVAL_FILE_ENV));
         if (raw == null || raw.isBlank()) {
-            err.println("未指定审批文件：请用 --file 或配置 -D" + APPROVAL_FILE_PROPERTY
+            err.println("no approval file configured: use --file or set -D" + APPROVAL_FILE_PROPERTY
                     + " / " + APPROVAL_FILE_ENV
-                    + "；不配置就无法签核（fail-closed，不会写到桥不读的地方）");
+                    + "; approvals stay fail-closed and are never written where the bridge cannot read them");
             return null;
         }
         return McpGovernanceConfig.resolveGovernancePath(raw);

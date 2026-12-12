@@ -20,13 +20,13 @@ public final class McpOperations {
                 case "use" -> McpUseOperation.use(request, out);
                 case "init" -> McpInitOperation.init(request, out);
                 case "doctor" -> McpDoctorOperation.doctor(request, out, err);
-                default -> throw McpDistributionException.usage("不支持的 mcp 操作：" + request.operation());
+                default -> throw McpDistributionException.usage("unsupported mcp operation: " + request.operation());
             };
         } catch (McpDistributionException e) {
             err.println("mcp: " + e.getMessage());
             return McpExitCodes.of(e);
         } catch (IOException e) {
-            err.println("mcp: I/O 失败：" + e.getMessage());
+            err.println("mcp: I/O failed: " + e.getMessage());
             return PwCli.EXIT_INPUT;
         }
     }

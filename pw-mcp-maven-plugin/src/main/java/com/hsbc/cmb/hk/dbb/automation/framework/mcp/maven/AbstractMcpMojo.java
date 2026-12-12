@@ -66,7 +66,7 @@ public abstract class AbstractMcpMojo extends AbstractMojo {
     protected Path resolveDistribution() throws MojoExecutionException {
         String version = resolvedVersion();
         if (version == null || version.isBlank()) {
-            throw new MojoExecutionException("无法解析 MCP 版本：请配置 <mcpVersion> 或 -Dpw.mcp.version");
+            throw new MojoExecutionException("cannot resolve the MCP version; configure <mcpVersion> or -Dpw.mcp.version");
         }
         Artifact artifact = repositorySystem.createArtifactWithClassifier(
                 distGroupId, distArtifactId, version, distType, distClassifier);
@@ -79,12 +79,12 @@ public abstract class AbstractMcpMojo extends AbstractMojo {
                 .setForceUpdate(forceUpdate);
         ArtifactResolutionResult result = repositorySystem.resolve(request);
         if (!result.isSuccess() || artifact.getFile() == null || !artifact.getFile().isFile()) {
-            throw new MojoExecutionException("无法从 Maven 仓库解析 MCP 分发包："
+            throw new MojoExecutionException("cannot resolve the MCP distribution from Maven:"
                     + distGroupId + ":" + distArtifactId + ":" + version
                     + ":" + distClassifier + "@" + distType
-                    + (result.hasMissingArtifacts() ? "，缺失=" + result.getMissingArtifacts() : ""));
+                    + (result.hasMissingArtifacts() ? ", missing=" + result.getMissingArtifacts() : ""));
         }
-        getLog().info("MCP 分发包：" + artifact.getFile());
+        getLog().info("MCP distribution: " + artifact.getFile());
         return artifact.getFile().toPath();
     }
 }
