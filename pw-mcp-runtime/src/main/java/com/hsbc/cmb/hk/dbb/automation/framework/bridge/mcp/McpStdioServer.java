@@ -786,6 +786,8 @@ public final class McpStdioServer {
     /**
      * 追加一条 OUTPUT_REJECTED 控制面审计：以唯一 {@code callId} 配对，
      * 只有拿不到调用票据时才退回客户端可复用的 {@code rpcid} 作为辅助线索。
+     *
+     * <p>与 result 事件同级，走治理器的异步审计通道；同步落盘只保留给 intent 与审批补偿。</p>
      */
     private static void auditOutputRejected(AgentGovernanceHarness governance,
                                             GovernanceContext context, JsonNode frame,

@@ -39,6 +39,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -51,6 +52,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -352,6 +354,53 @@ public class McpStdioServerTest {
         assertTrue(stdout.contains("\"code\":-32603"));
         assertTrue(stdout.contains("byte budget exhausted"));
         assertFalse(stdout.contains("queue is full"));
+    }
+
+    @Test
+    public void validationRejectionFramesAlsoRegisterCallId() throws Exception {
+        GovernanceTestSupport.ListAuditSink audits = GovernanceTestSupport.auditSink();
+        JsonNode request = MAPPER.readTree("{\"jsonrpc\":\"2.0\",\"id\":88,"
+                + "\"method\":\"tools/call\",\"params\":{\"name\":\"unknown-tool\","
+                + "\"arguments\":{}}}");
+        JsonNode frame = McpProtocol.handle(request, new SkeletonToolAdapter(),
+                BrowserToolAdapter.unavailable(), ApiToolAdapter.unavailable(),
+                GovernanceTestSupport.allowAll(audits), GovernanceTestSupport.context());
+        String callId = McpProtocol.takeResultCallId(frame);
+
+        assertNotNull(callId);
+        ToolCallAuditEvent validation = audits.events().stream()
+                .filter(event -> "true".equals(event.metadata().get("validation")))
+                .findFirst().orElseThrow();
+        assertEquals(callId, validation.metadata().get("callid"));
+        assertNull("票据取走后不得留在表里供下一轮误配", McpProtocol.takeResultCallId(frame));
+    }
+
+    @Test
+    public void resultCallIdRegistryEvictsOldestTicketOnOverflow() {
+        PrintStream originalErr = System.err;
+        ByteArrayOutputStream diagnostics = new ByteArrayOutputStream();
+        List<JsonNode> frames = new ArrayList<>();
+        try {
+            System.setErr(new PrintStream(diagnostics, true, StandardCharsets.UTF_8));
+            for (int i = 0; i <= McpProtocol.MAX_RESULT_CALL_IDS; i++) {
+                JsonNode frame = MAPPER.createObjectNode();
+                ToolCallRequest request = new ToolCallRequest("check", "test", ToolRisk.LOW,
+                        "s", "u", Map.of("_callId", "call-" + i), Map.of());
+                McpProtocol.registerResultCallId(frame, request);
+                frames.add(frame);
+            }
+            assertEquals("call-" + McpProtocol.MAX_RESULT_CALL_IDS,
+                    McpProtocol.takeResultCallId(frames.get(frames.size() - 1)));
+            assertEquals("call-" + (McpProtocol.MAX_RESULT_CALL_IDS - 1),
+                    McpProtocol.takeResultCallId(frames.get(frames.size() - 2)));
+        } finally {
+            for (JsonNode frame : frames) {
+                McpProtocol.takeResultCallId(frame);
+            }
+            System.setErr(originalErr);
+        }
+        assertTrue(diagnostics.toString(StandardCharsets.UTF_8)
+                .contains("result call-id registry overflowed"));
     }
 
     @Test
