@@ -19,6 +19,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSummary;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceContext;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.JsonlAuditSink;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
@@ -262,6 +263,95 @@ public class McpStdioServerTest {
             stream.close();
         }
         assertEquals(AsyncOutputStream.QUEUE_CAPACITY + 1, writes.get());
+    }
+
+    /**
+     * 工具结果帧被输出预算拒绝时，必须补一条按 callId 配对的 OUTPUT_REJECTED，
+     * 并让客户端看到带真实拒绝原因的 -32603；JSON-RPC error 帧不应误报为工具交付失败。
+     */
+    @Test
+    public void rejectedToolResultAuditsCallIdWithRealBudgetReason() throws Exception {
+        CountDownLatch writerEntered = new CountDownLatch(1);
+        CountDownLatch releaseWriter = new CountDownLatch(1);
+        ByteArrayOutputStream delivered = new ByteArrayOutputStream();
+        OutputStream blocked = new OutputStream() {
+            @Override
+            public void write(int b) throws IOException {
+                write(new byte[] {(byte) b}, 0, 1);
+            }
+
+            @Override
+            public void write(byte[] bytes, int offset, int length) throws IOException {
+                writerEntered.countDown();
+                try {
+                    if (!releaseWriter.await(5, TimeUnit.SECONDS)) {
+                        throw new IOException("test writer was not released");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("test writer interrupted", e);
+                }
+                //  预算填充块不是协议帧，只保留短的 -32603 回执供断言。
+                if (length < 4096) {
+                    delivered.write(bytes, offset, length);
+                }
+            }
+        };
+        McpMetrics metrics = new McpMetrics();
+        AsyncOutputStream stream = new AsyncOutputStream(blocked, "output-rejection-test-writer", metrics);
+        PrintStream out = new McpStdioServer.ProtocolOut(stream);
+        GovernanceTestSupport.ListAuditSink audits = GovernanceTestSupport.auditSink();
+        AgentGovernanceHarness governance = GovernanceTestSupport.allowAll(audits);
+        GovernanceContext context = GovernanceTestSupport.context();
+        try {
+            int dataCapacity = McpBoundaries.MAX_STDOUT_QUEUE_BYTES
+                    - McpBoundaries.RESERVED_STDOUT_ERROR_BYTES
+                    - McpBoundaries.RESERVED_STDOUT_CONTROL_BYTES;
+            byte[] chunk = new byte[64 * 1024];
+            for (int written = 0; written < dataCapacity; written += chunk.length) {
+                stream.write(chunk, 0, chunk.length);
+            }
+            assertTrue(writerEntered.await(5, TimeUnit.SECONDS));
+
+            JsonNode request = MAPPER.readTree("{\"jsonrpc\":\"2.0\",\"id\":77,"
+                    + "\"method\":\"tools/call\",\"params\":{\"name\":\"nls\","
+                    + "\"arguments\":{\"op\":\"reload\"}}}");
+            JsonNode result = McpProtocol.handle(request, new SkeletonToolAdapter(),
+                    BrowserToolAdapter.unavailable(), ApiToolAdapter.unavailable(),
+                    governance, context);
+            //  emitGuarded 自己吞掉数据预算拒绝，留下审计与 -32603，不向上抛给分发循环。
+            McpStdioServer.emitGuarded(out, result, governance, context);
+
+            ToolCallAuditEvent intent = audits.events().stream()
+                    .filter(event -> "intent".equals(event.metadata().get("auditphase")))
+                    .findFirst().orElseThrow();
+            ToolCallAuditEvent rejected = audits.events().stream()
+                    .filter(event -> "true".equals(event.metadata().get("outputrejected")))
+                    .findFirst().orElseThrow();
+            assertEquals(1L, audits.events().stream()
+                    .filter(event -> "true".equals(event.metadata().get("outputrejected"))).count());
+            assertNotNull(intent.metadata().get("callid"));
+            assertEquals(intent.metadata().get("callid"), rejected.metadata().get("callid"));
+            assertEquals("77", rejected.metadata().get("rpcid"));
+            assertEquals(GovernanceAction.OUTPUT_REJECTED, rejected.decision());
+            assertTrue(rejected.decisionReason().contains("byte budget exhausted"));
+            assertFalse(rejected.decisionReason().contains("queue is full"));
+
+            long beforeErrorFrame = audits.events().stream()
+                    .filter(event -> "true".equals(event.metadata().get("outputrejected"))).count();
+            JsonNode errorFrame = McpProtocol.error(MAPPER.readTree("77"),
+                    McpProtocol.INTERNAL_ERROR, "guard probe");
+            McpStdioServer.emitGuarded(out, errorFrame, governance, context);
+            assertEquals(beforeErrorFrame, audits.events().stream()
+                    .filter(event -> "true".equals(event.metadata().get("outputrejected"))).count());
+        } finally {
+            releaseWriter.countDown();
+            stream.close();
+        }
+        String stdout = delivered.toString(StandardCharsets.UTF_8);
+        assertTrue(stdout.contains("\"code\":-32603"));
+        assertTrue(stdout.contains("byte budget exhausted"));
+        assertFalse(stdout.contains("queue is full"));
     }
 
     @Test

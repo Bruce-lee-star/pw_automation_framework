@@ -122,7 +122,9 @@ public final class AuditReportCli {
         out.println("  决策    : " + flat(summary.decisionsInOrder()));
         out.println("  执行    : " + summary.executed() + "（成功 " + summary.succeeded()
                 + " / 失败 " + summary.failed() + " / 超时结果未知 " + summary.timedOut() + "）");
-        out.println("  口径    : 决策/风险/来源/主体/工具按每次结算调用计数；事件行另含 intent 与控制面证据");
+        out.println("  口径    : 决策/风险/来源/主体/工具按每次结算调用计数；"
+                + "CANCELLED/RESET/POLICY_CHANGE/OUTPUT_REJECTED 仅单列为控制面证据，不计入工具调用；"
+                + "事件行另含 intent");
         out.println("  缺口    : " + summary.auditGaps() + "（有 intent 但没有配对 result，结果无法证明）");
         out.println("  交付    : 结果帧被输出预算拒绝 " + summary.outputRejected()
                 + "（工具可能已成功执行，但客户端收到 -32603）");

@@ -761,19 +761,20 @@ public final class McpStdioServer {
      * <p>工具执行结果与结果交付是两件事：审计里的 succeeded 仍描述工具执行，
      * OUTPUT_REJECTED 则解释客户端为什么只看到 -32603。</p>
      */
-    private static void emitGuarded(PrintStream out, JsonNode frame,
-                                    AgentGovernanceHarness governance,
-                                    GovernanceContext context) throws IOException {
+    static void emitGuarded(PrintStream out, JsonNode frame,
+                            AgentGovernanceHarness governance,
+                            GovernanceContext context) throws IOException {
+        String callId = McpProtocol.takeResultCallId(frame);
         try {
             emit(out, frame);
         } catch (AsyncOutputStream.BudgetRejection e) {
             if (frame == null || frame.get("id") == null || frame.get("id").isNull()) {
                 throw e;
             }
-            auditOutputRejected(governance, context, frame, e);
+            auditOutputRejected(governance, context, frame, callId, e);
             try {
                 emitCritical(out, McpProtocol.error(frame.get("id"), McpProtocol.INTERNAL_ERROR,
-                        "protocol stdout byte budget exhausted; retry with a smaller response"));
+                        e.getMessage()));
             } catch (AsyncOutputStream.BudgetRejection fallbackFailure) {
                 McpProtocol.diagWarn("critical stdout budget exhausted; -32603 was not delivered: "
                         + fallbackFailure.getMessage());
@@ -782,10 +783,13 @@ public final class McpStdioServer {
         }
     }
 
-    /** 追加一条 OUTPUT_REJECTED 控制面审计：不改写工具结果事件，靠 rpcid 与它配对。 */
+    /**
+     * 追加一条 OUTPUT_REJECTED 控制面审计：以唯一 {@code callId} 配对，
+     * 只有拿不到调用票据时才退回客户端可复用的 {@code rpcid} 作为辅助线索。
+     */
     private static void auditOutputRejected(AgentGovernanceHarness governance,
                                             GovernanceContext context, JsonNode frame,
-                                            IOException cause) {
+                                            String callId, IOException cause) {
         if (governance == null || context == null || frame == null
                 || !frame.has("result")
                 || !frame.path("result").has("structuredContent")) {
@@ -795,6 +799,9 @@ public final class McpStdioServer {
         Map<String, String> metadata = new LinkedHashMap<>();
         metadata.put("auditphase", "output-rejected");
         metadata.put("outputrejected", "true");
+        if (callId != null && !callId.isBlank()) {
+            metadata.put("callid", callId);
+        }
         if (!rpcId.isBlank()) {
             metadata.put("rpcid", rpcId);
         }
@@ -831,7 +838,7 @@ public final class McpStdioServer {
     }
 
     /** 持有异步写入面的 PrintStream；协议帧只允许走整帧写入，禁止 PrintStream 切片。 */
-    private static final class ProtocolOut extends PrintStream {
+    static final class ProtocolOut extends PrintStream {
         private final AsyncOutputStream async;
 
         ProtocolOut(AsyncOutputStream async) {

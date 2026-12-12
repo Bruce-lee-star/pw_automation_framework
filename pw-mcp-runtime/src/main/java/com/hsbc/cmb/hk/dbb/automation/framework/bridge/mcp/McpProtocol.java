@@ -24,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -32,6 +33,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 
@@ -121,6 +123,13 @@ public final class McpProtocol {
             new ValidationAuditLimiter(System::nanoTime, VALIDATION_AUDIT_WINDOW_NANOS);
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    /**
+     * 结果帧对象 → 唯一 {@code _callId}。
+     *
+     * <p>只按对象身份关联，不用内容相等：客户端常复用 JSON-RPC id，内容相同的两个结果也不能串。
+     * 写出侧无论成功还是拒绝都会取走，避免跨轮次残留。</p>
+     */
+    private static final Map<JsonNode, String> RESULT_CALL_IDS = new IdentityHashMap<>();
 
     /**
      * stderr 分级出口的兼容别名；实现已拆到 {@link McpDiagnostics}，治理层无需再反向依赖协议层。
@@ -435,20 +444,21 @@ public final class McpProtocol {
      * 参数/工具校验失败发生在治理域之前，不能靠 `governance.decide` 留痕。
      *
      * <p>这里只写 result 级 DENY 事件：没有副作用、不占执行预算、不做意图配对。调用方仍拿到原来的
-     * JSON-RPC 错误；审计侧则能回答"这个工具名/参数被拒过"，不会只剩策略拒绝有记录。</p>
+     * JSON-RPC 错误；审计侧则能回答"这个工具名/参数被拒过"，不会只剩策略拒绝有记录。
+     * 返回带 {@code _callId} 的请求，供带结果体的拒绝帧在输出被预算拒绝时配对。</p>
      */
-    private static void auditValidationRejection(AgentGovernanceHarness governance,
-                                                 GovernanceContext context, JsonNode params,
-                                                 String tool, String category, String reason) {
+    private static ToolCallRequest auditValidationRejection(AgentGovernanceHarness governance,
+                                                             GovernanceContext context, JsonNode params,
+                                                             String tool, String category, String reason) {
         if (governance == null || category == null) {
-            return;
+            return null;
         }
         ValidationAuditLimiter.Acquisition acquisition = VALIDATION_AUDITS.acquire(category);
         if (acquisition.summary()) {
             auditValidationSuppressed(governance, context, tool, category, acquisition.suppressed());
         }
         if (!acquisition.audited()) {
-            return;
+            return null;
         }
         String safeTool = tool == null || tool.isBlank() ? "pw/bridge/validation" : tool;
         Map<String, String> attributes = new LinkedHashMap<>();
@@ -478,6 +488,7 @@ public final class McpProtocol {
                 Integer.parseInt(request.attribute("argumentBytes")), 0, 0L,
                 request.fingerprint(), "", metadata);
         writeValidationAuditEvent(governance, event);
+        return request;
     }
 
     /** 抑制期间的汇总事件：审计文件仍能回答"这一窗口到底吞了多少同类拒绝"。 */
@@ -540,10 +551,23 @@ public final class McpProtocol {
         return digests;
     }
 
+    /** 所有工具帧都在同一出口绑定调用票据，输出被拒时才能按 callId 而不是可复用的 rpcId 配对。 */
     private static JsonNode callTool(JsonNode params, JsonNode id, SkeletonToolAdapter adapter,
                                      BrowserToolAdapter browser, ApiToolAdapter api,
                                      AgentGovernanceHarness governance,
                                      GovernanceContext context, ProgressSink progress) throws IOException {
+        AtomicReference<ToolCallRequest> requestRef = new AtomicReference<>();
+        JsonNode frame = callToolFrame(params, id, adapter, browser, api, governance, context,
+                progress, requestRef);
+        registerResultCallId(frame, requestRef.get());
+        return frame;
+    }
+
+    private static JsonNode callToolFrame(JsonNode params, JsonNode id, SkeletonToolAdapter adapter,
+                                          BrowserToolAdapter browser, ApiToolAdapter api,
+                                          AgentGovernanceHarness governance,
+                                          GovernanceContext context, ProgressSink progress,
+                                          AtomicReference<ToolCallRequest> requestRef) throws IOException {
         if (params == null || !params.isObject()) {
             return rejectedToolCall(id, governance, context, params, null, "params-type",
                     "params must be an object", INVALID_PARAMS);
@@ -610,8 +634,8 @@ public final class McpProtocol {
         }
         //  置毒必须在治理之前短路：审批是稀缺人力，不能花在注定执行失败的请求上。
         if (McpToolCatalog.isHostTool(name) && browser.isPoisoned()) {
-            auditValidationRejection(governance, context, params, name, "browser-poisoned",
-                    browser.poisonReason());
+            requestRef.set(auditValidationRejection(governance, context, params, name,
+                    "browser-poisoned", browser.poisonReason()));
             ObjectNode disabled = MAPPER.createObjectNode();
             disabled.put("browserToolsDisabled", true);
             disabled.put("tool", name);
@@ -623,6 +647,7 @@ public final class McpProtocol {
         }
 
         ToolCallRequest request = governanceRequest(id, name, arguments, params, context, browser);
+        requestRef.set(request);
         long started = System.nanoTime();
         GovernanceDecision decision = governance.decide(request);
         if (!decision.permitsExecution()) {
@@ -902,6 +927,31 @@ public final class McpProtocol {
             node.put("approvalCli", "pw approve --pending " + decision.approvalId());
         }
         return node;
+    }
+
+    /** 结果帧与唯一调用票据绑定；写出侧取走后即失效。 */
+    static void registerResultCallId(JsonNode frame, ToolCallRequest request) {
+        String callId = request == null ? null : request.attribute("_callId");
+        if (frame == null || callId == null || callId.isBlank()) {
+            return;
+        }
+        synchronized (RESULT_CALL_IDS) {
+            // 正常路径每帧都会取走；这里只兜底防止异常路径长期累积。
+            if (RESULT_CALL_IDS.size() >= 1024) {
+                RESULT_CALL_IDS.clear();
+            }
+            RESULT_CALL_IDS.put(frame, callId);
+        }
+    }
+
+    /** 取走结果帧对应的调用票据；同一帧只返回一次。 */
+    static String takeResultCallId(JsonNode frame) {
+        if (frame == null) {
+            return null;
+        }
+        synchronized (RESULT_CALL_IDS) {
+            return RESULT_CALL_IDS.remove(frame);
+        }
     }
 
     /**

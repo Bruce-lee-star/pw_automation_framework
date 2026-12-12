@@ -437,6 +437,8 @@ public class AuditSummaryContractTest {
         assertEquals(AuditReportCli.EXIT_OK, capture.exit);
         assertTrue(capture.out.contains("审计汇总"));
         assertTrue(capture.out.contains("事件    : 1 条"));
+        assertTrue(capture.out.contains("CANCELLED/RESET/POLICY_CHANGE/OUTPUT_REJECTED"));
+        assertTrue(capture.out.contains("不计入工具调用"));
         assertTrue(capture.err.isEmpty());
     }
 
