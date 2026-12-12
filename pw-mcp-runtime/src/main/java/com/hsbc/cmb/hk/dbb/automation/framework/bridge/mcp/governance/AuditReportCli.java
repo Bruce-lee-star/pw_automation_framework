@@ -126,11 +126,24 @@ public final class AuditReportCli {
                 + "CANCELLED/RESET/POLICY_CHANGE/OUTPUT_REJECTED 仅单列为控制面证据，不计入工具调用；"
                 + "事件行另含 intent");
         out.println("  缺口    : " + summary.auditGaps() + "（有 intent 但没有配对 result，结果无法证明）");
-        out.println("  交付    : 响应帧被输出预算拒绝 " + summary.outputRejected()
-                + "（result " + summary.outputRejectedResults()
+        String frameSplit = "result " + summary.outputRejectedResults()
                 + " / error " + summary.outputRejectedErrors()
-                + " / 未标注 " + summary.outputRejectedUnclassified()
-                + "；工具可能已成功执行，但客户端收到 -32603）");
+                + " / 未标注 " + summary.outputRejectedUnclassified();
+        String deliveryConsequence = summary.outputRejected() + summary.outputRejectedSuppressed() > 0L
+                ? "；result 类可能已执行未交付，error 类仅回执丢失"
+                : "";
+        if (summary.outputRejectedSuppressed() > 0L) {
+            //  限流后明细条数小于真实丢失数：先给下界，再把折叠量单独交代，别把下界当精确值读。
+            out.println("  交付    : 响应帧被输出预算拒绝 ≥ "
+                    + (summary.outputRejected() + summary.outputRejectedSuppressed())
+                    + "（明细 " + summary.outputRejected()
+                    + " + 限流折叠至少 " + summary.outputRejectedSuppressed()
+                    + "，汇总行 " + summary.outputRejectedSummaryRows()
+                    + " 条；" + frameSplit + deliveryConsequence + "）");
+        } else {
+            out.println("  交付    : 响应帧被输出预算拒绝 " + summary.outputRejected()
+                    + "（" + frameSplit + deliveryConsequence + "）");
+        }
         out.println("  审批    : 签发 " + summary.approvalRequested() + " / 使用 " + summary.approvalUsed()
                 + approvalGapNote(summary));
         out.println("  风险    : " + flat(summary.risksInOrder()));

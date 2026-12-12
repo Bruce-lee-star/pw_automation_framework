@@ -23,6 +23,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSumma
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceContext;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.JsonlAuditSink;
 import org.junit.AfterClass;
+import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
@@ -47,6 +48,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertArrayEquals;
@@ -78,6 +80,12 @@ public class McpStdioServerTest {
     public static void restoreOutboundTargetPolicy() {
         restoreProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY, previousSchemes);
         restoreProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY, previousFileRoots);
+    }
+
+    /** 交付证据限流器是静态单例：每个用例都从空窗口起步，避免配额被前一条用例吃掉。 */
+    @Before
+    public void resetOutputRejectionAuditLimiter() {
+        McpStdioServer.resetOutputRejectionAuditLimiter();
     }
 
     private static void restoreProperty(String key, String value) {
@@ -306,7 +314,6 @@ public class McpStdioServerTest {
         GovernanceTestSupport.ListAuditSink audits = GovernanceTestSupport.auditSink();
         AgentGovernanceHarness governance = GovernanceTestSupport.allowAll(audits);
         GovernanceContext context = GovernanceTestSupport.context();
-        McpStdioServer.resetOutputRejectionAuditLimiter();
         try {
             int dataCapacity = McpBoundaries.MAX_STDOUT_QUEUE_BYTES
                     - McpBoundaries.RESERVED_STDOUT_ERROR_BYTES
@@ -386,31 +393,65 @@ public class McpStdioServerTest {
         AgentGovernanceHarness governance = GovernanceTestSupport.allowAll(audits);
         GovernanceContext context = GovernanceTestSupport.context();
         IOException cause = new IOException("protocol stdout byte budget exhausted");
-        McpStdioServer.resetOutputRejectionAuditLimiter();
-        try {
-            int attempts = McpProtocol.AuditLimiter.MAX_PER_CATEGORY + 2;
-            for (int i = 0; i < attempts; i++) {
-                JsonNode frame = McpProtocol.error(MAPPER.readTree(Integer.toString(i)),
-                        McpProtocol.INVALID_PARAMS, "rejected");
-                McpStdioServer.auditOutputRejected(governance, context, frame,
-                        "call-" + i, cause);
-            }
-            List<ToolCallAuditEvent> rejections = audits.events().stream()
-                    .filter(event -> "true".equals(event.metadata().get("outputrejected")))
-                    .toList();
-            assertEquals(McpProtocol.AuditLimiter.MAX_PER_CATEGORY + 1L, rejections.size());
-            assertEquals(McpProtocol.AuditLimiter.MAX_PER_CATEGORY, rejections.stream()
-                    .filter(event -> event.metadata().containsKey("callid")).count());
-            ToolCallAuditEvent summary = rejections.get(rejections.size() - 1);
-            assertEquals("true", summary.metadata().get(AuditJson.OUTPUT_REJECTION_SUMMARY));
-            assertEquals("1", summary.metadata().get(AuditJson.SUPPRESSED));
-            assertNull(summary.metadata().get("callid"));
-            assertNull(summary.metadata().get("rpcid"));
-            assertEquals(AuditJson.FRAME_KIND_ERROR,
-                    summary.metadata().get(AuditJson.FRAME_KIND));
-        } finally {
-            McpStdioServer.resetOutputRejectionAuditLimiter();
+
+        int attempts = McpProtocol.AuditLimiter.MAX_PER_CATEGORY + 2;
+        for (int i = 0; i < attempts; i++) {
+            McpStdioServer.auditOutputRejected(governance, context, rejectedFrame(i),
+                    "call-" + i, cause);
         }
+
+        List<ToolCallAuditEvent> rejections = audits.events().stream()
+                .filter(event -> "true".equals(event.metadata().get("outputrejected")))
+                .toList();
+        assertEquals("超额的两条只留一条汇总：首条抑制即落，第二条静默",
+                McpProtocol.AuditLimiter.MAX_PER_CATEGORY + 1L, rejections.size());
+        assertEquals(McpProtocol.AuditLimiter.MAX_PER_CATEGORY, rejections.stream()
+                .filter(event -> event.metadata().containsKey("callid")).count());
+        ToolCallAuditEvent summary = rejections.get(rejections.size() - 1);
+        assertEquals("true", summary.metadata().get(AuditJson.OUTPUT_REJECTION_SUMMARY));
+        assertEquals("1", summary.metadata().get(AuditJson.SUPPRESSED));
+        assertNull(summary.metadata().get("callid"));
+        assertNull(summary.metadata().get("rpcid"));
+        assertEquals(AuditJson.FRAME_KIND_ERROR, summary.metadata().get(AuditJson.FRAME_KIND));
+    }
+
+    @Test
+    public void outputRejectionAuditCarriesPreviousWindowSuppression() throws Exception {
+        GovernanceTestSupport.ListAuditSink audits = GovernanceTestSupport.auditSink();
+        AgentGovernanceHarness governance = GovernanceTestSupport.allowAll(audits);
+        GovernanceContext context = GovernanceTestSupport.context();
+        IOException cause = new IOException("protocol stdout byte budget exhausted");
+        AtomicLong clock = new AtomicLong();
+        McpStdioServer.useOutputRejectionAuditClock(clock::get);
+
+        for (int i = 0; i < McpProtocol.AuditLimiter.MAX_PER_CATEGORY; i++) {
+            McpStdioServer.auditOutputRejected(governance, context, rejectedFrame(i),
+                    "call-" + i, cause);
+        }
+        //  第 N+1 条只留汇总：本窗口从这里开始折叠 1 条。
+        McpStdioServer.auditOutputRejected(governance, context, rejectedFrame(999),
+                "call-999", cause);
+        int beforeRollover = audits.events().size();
+
+        clock.addAndGet(TimeUnit.MINUTES.toNanos(1) + 1L);
+        McpStdioServer.auditOutputRejected(governance, context, rejectedFrame(1000),
+                "call-1000", cause);
+
+        List<ToolCallAuditEvent> rolled = audits.events()
+                .subList(beforeRollover, audits.events().size());
+        assertEquals("窗口翻转：先补结转汇总，再写本窗口第一条明细", 2, rolled.size());
+        ToolCallAuditEvent carry = rolled.get(0);
+        assertEquals("true", carry.metadata().get(AuditJson.OUTPUT_REJECTION_SUMMARY));
+        assertEquals("上一窗口折叠的条数不能被本条明细覆盖", "1", carry.metadata().get(AuditJson.SUPPRESSED));
+        assertNull(carry.metadata().get("callid"));
+        assertEquals("call-1000", rolled.get(1).metadata().get("callid"));
+        assertNull("明细行不得挂汇总标记",
+                rolled.get(1).metadata().get(AuditJson.OUTPUT_REJECTION_SUMMARY));
+    }
+
+    private static JsonNode rejectedFrame(int id) throws Exception {
+        return McpProtocol.error(MAPPER.readTree(Integer.toString(id)),
+                McpProtocol.INVALID_PARAMS, "rejected");
     }
 
     @Test

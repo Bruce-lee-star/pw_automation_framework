@@ -85,6 +85,8 @@ public final class AuditSummary {
     private final long outputRejected;
     private final long outputRejectedResults;
     private final long outputRejectedErrors;
+    private final long outputRejectedSummaryRows;
+    private final long outputRejectedSuppressed;
     private final String lastPolicyChange;
     private final String lastConfigSnapshot;
     private final long firstTimestampMillis;
@@ -118,6 +120,8 @@ public final class AuditSummary {
         this.outputRejected = acc.outputRejected;
         this.outputRejectedResults = acc.outputRejectedResults;
         this.outputRejectedErrors = acc.outputRejectedErrors;
+        this.outputRejectedSummaryRows = acc.outputRejectedSummaryRows;
+        this.outputRejectedSuppressed = acc.outputRejectedSuppressed;
         this.lastPolicyChange = acc.lastPolicyChange;
         this.lastConfigSnapshot = acc.lastConfigSnapshot;
         this.firstTimestampMillis = acc.firstTimestampMillis == Long.MAX_VALUE ? 0L : acc.firstTimestampMillis;
@@ -219,7 +223,12 @@ public final class AuditSummary {
         return controlEvents;
     }
 
-    /** 响应帧被输出预算拒绝、已改写为 -32603 的次数；工具本身仍按执行结果计数。 */
+    /**
+     * 逐条落盘的交付证据条数（不含限流汇总行）；工具本身仍按执行结果计数。
+     *
+     * <p>这是<b>明细</b>数不是总丢失数：限流期一个窗口只留一条汇总，
+     * 真实次数下界是 {@code outputRejected() + outputRejectedSuppressed()}。</p>
+     */
     public long outputRejected() {
         return outputRejected;
     }
@@ -232,6 +241,16 @@ public final class AuditSummary {
     /** 其中 metadata.framekind=error 的条数：客户端没收到拒绝原因，可安全重发。 */
     public long outputRejectedErrors() {
         return outputRejectedErrors;
+    }
+
+    /** 限流汇总行的条数：每行代表一个窗口里被折叠的一批丢失，不计入明细。 */
+    public long outputRejectedSummaryRows() {
+        return outputRejectedSummaryRows;
+    }
+
+    /** 汇总行报出的最大折叠条数：真实丢失 ≥ 明细数 + 该值。 */
+    public long outputRejectedSuppressed() {
+        return outputRejectedSuppressed;
     }
 
     /** 旧事件没有 framekind 标注时的未分类条数。 */
@@ -411,6 +430,8 @@ public final class AuditSummary {
         events.put("outputRejected", outputRejected);
         events.put("outputRejectedResults", outputRejectedResults);
         events.put("outputRejectedErrors", outputRejectedErrors);
+        events.put("outputRejectedSummaryRows", outputRejectedSummaryRows);
+        events.put("outputRejectedSuppressed", outputRejectedSuppressed);
         events.put("sessions", sessionCount);
         events.put("clean", clean());
         events.put("auditGaps", unknownOutcome);
@@ -572,6 +593,8 @@ public final class AuditSummary {
         private long outputRejected;
         private long outputRejectedResults;
         private long outputRejectedErrors;
+        private long outputRejectedSummaryRows;
+        private long outputRejectedSuppressed;
         private String lastPolicyChange;
         private String lastConfigSnapshot;
         private long firstTimestampMillis = Long.MAX_VALUE;
@@ -691,12 +714,19 @@ public final class AuditSummary {
                 countDecision(action);
                 controlEvents++;
                 if (action == GovernanceAction.OUTPUT_REJECTED) {
-                    outputRejected++;
-                    String frameKind = text(metadata, AuditJson.FRAME_KIND);
-                    if (AuditJson.FRAME_KIND_ERROR.equals(frameKind)) {
-                        outputRejectedErrors++;
-                    } else if (AuditJson.FRAME_KIND_RESULT.equals(frameKind)) {
-                        outputRejectedResults++;
+                    if ("true".equals(text(metadata, AuditJson.OUTPUT_REJECTION_SUMMARY))) {
+                        //  汇总行代表一批被折叠的丢失：单独计数，不能当成一次交付失败。
+                        outputRejectedSummaryRows++;
+                        outputRejectedSuppressed = Math.max(outputRejectedSuppressed,
+                                metadataLong(metadata, AuditJson.SUPPRESSED));
+                    } else {
+                        outputRejected++;
+                        String frameKind = text(metadata, AuditJson.FRAME_KIND);
+                        if (AuditJson.FRAME_KIND_ERROR.equals(frameKind)) {
+                            outputRejectedErrors++;
+                        } else if (AuditJson.FRAME_KIND_RESULT.equals(frameKind)) {
+                            outputRejectedResults++;
+                        }
                     }
                 }
                 return;
@@ -841,6 +871,19 @@ public final class AuditSummary {
                 }
             }
             return "";
+        }
+
+        /** metadata 里的计数字段；缺失或畸形按 0 处理，不让一条脏行带偏整份报告。 */
+        private static long metadataLong(JsonNode metadata, String field) {
+            String value = text(metadata, field);
+            if (value.isEmpty()) {
+                return 0L;
+            }
+            try {
+                return Long.parseLong(value);
+            } catch (NumberFormatException e) {
+                return 0L;
+            }
         }
 
         /** 与启动侧同一口径取 browserWrite 策略值；键名兼容脱敏后的小写形式。 */

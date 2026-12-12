@@ -37,12 +37,16 @@ public final class AuditJson {
     static final String RESULT_FINGERPRINT = "resultFingerprint";
     static final String METADATA = "metadata";
     /** 一次工具调用的 intent/result 配对键；写在 metadata 里，eventId 仍只标识单条事件。 */
-    static final String CALL_ID = "callid";
-    static final String AUDIT_PHASE = "auditphase";
+    public static final String CALL_ID = "callid";
+    public static final String AUDIT_PHASE = "auditphase";
     /** 被拒响应帧的种类：工具 result 或 JSON-RPC error。 */
     public static final String FRAME_KIND = "framekind";
     public static final String FRAME_KIND_RESULT = "result";
     public static final String FRAME_KIND_ERROR = "error";
+    /** 交付证据行里的客户端请求 id；与 callid 二选一，可复用于对账。 */
+    public static final String RPC_ID = "rpcid";
+    /** 交付证据行的固定标记，供人工与测试筛选。 */
+    public static final String OUTPUT_REJECTED_FLAG = "outputrejected";
     /** 限流汇总标记与被抑制事件数；键名保持小写，避免 key() 规范化后读写不一致。 */
     public static final String OUTPUT_REJECTION_SUMMARY = "outputrejectionsummary";
     public static final String SUPPRESSED = "suppressed";

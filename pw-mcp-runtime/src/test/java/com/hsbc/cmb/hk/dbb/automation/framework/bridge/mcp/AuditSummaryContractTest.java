@@ -607,21 +607,27 @@ public class AuditSummaryContractTest {
         JsonlAuditSink sink = new JsonlAuditSink(file);
         sink.write(rejectionEvent(AuditJson.FRAME_KIND_RESULT));
         sink.write(rejectionEvent(AuditJson.FRAME_KIND_ERROR));
+        sink.write(rejectionSummaryEvent(AuditJson.FRAME_KIND_ERROR, 5L));
         sink.close();
 
         AuditSummary summary = AuditSummary.read(file);
 
-        assertEquals(2L, summary.totalEvents());
-        assertEquals(2L, summary.controlEvents());
-        assertEquals(2L, summary.outputRejected());
+        assertEquals(3L, summary.totalEvents());
+        assertEquals(3L, summary.controlEvents());
+        assertEquals("明细只算逐条留证的，不把汇总行当成一次丢失", 2L, summary.outputRejected());
         assertEquals(1L, summary.outputRejectedResults());
         assertEquals(1L, summary.outputRejectedErrors());
+        assertEquals(1L, summary.outputRejectedSummaryRows());
+        assertEquals("折叠数是窗口累计量，取峰值而不是求和", 5L, summary.outputRejectedSuppressed());
         assertEquals(0L, summary.outputRejectedUnclassified());
         assertEquals(0L, summary.executed());
-        assertEquals(Long.valueOf(2L), summary.decisions().get("OUTPUT_REJECTED"));
+        assertEquals(Long.valueOf(3L), summary.decisions().get("OUTPUT_REJECTED"));
         assertFalse(summary.tools().containsKey("protocol"));
 
         Capture capture = run("--file", file.toString());
+        assertTrue("限流后必须给下界而不是把明细数当总数",
+                capture.out.contains("≥ 7"));
+        assertTrue(capture.out.contains("明细 2 + 限流折叠至少 5"));
         assertTrue(capture.out.contains("result 1 / error 1 / 未标注 0"));
     }
 
@@ -631,6 +637,17 @@ public class AuditSummaryContractTest {
                 "byte budget exhausted", "", false,
                 "response frame was rejected by stdout budget", 0, 34, 0L, "", "",
                 Map.of(AuditJson.FRAME_KIND, frameKind));
+    }
+
+    private static ToolCallAuditEvent rejectionSummaryEvent(String frameKind, long suppressed) {
+        return new ToolCallAuditEvent(UUID.randomUUID().toString(), 1_000L, "s1", "u1",
+                "protocol", "output", ToolRisk.LOW, GovernanceAction.OUTPUT_REJECTED,
+                "output rejection delivery audit suppressed by limiter", "", false,
+                suppressed + " response frames were rejected by stdout budget; only a summary is audited",
+                0, 0, 0L, "", "",
+                Map.of(AuditJson.FRAME_KIND, frameKind,
+                        AuditJson.OUTPUT_REJECTION_SUMMARY, "true",
+                        AuditJson.SUPPRESSED, Long.toString(suppressed)));
     }
 
     // ------------------------------------------------------------------

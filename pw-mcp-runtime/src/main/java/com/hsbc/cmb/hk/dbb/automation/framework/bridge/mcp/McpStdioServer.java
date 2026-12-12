@@ -12,7 +12,6 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.api.ApiOperationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SecretProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditJson;
-import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditRedactor;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceContext;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.ToolRiskCatalog;
 
@@ -47,6 +46,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 
 /**
  * IDE 入口协议桥（T13）：MCP over <b>stdio</b>，newline-delimited JSON 帧。
@@ -75,8 +75,14 @@ public final class McpStdioServer {
     private static final McpProtocol.AuditLimiter OUTPUT_REJECTION_AUDITS =
             new McpProtocol.AuditLimiter(System::nanoTime);
 
+    /** 回到生产状态：清空窗口并归还系统时钟，避免测试注入的时钟泄漏到下一条用例。 */
     static void resetOutputRejectionAuditLimiter() {
-        OUTPUT_REJECTION_AUDITS.reset();
+        OUTPUT_REJECTION_AUDITS.useClock(System::nanoTime);
+    }
+
+    /** 交付证据限流器的测试入口：注入时钟后会清空窗口状态。 */
+    static void useOutputRejectionAuditClock(LongSupplier clock) {
+        OUTPUT_REJECTION_AUDITS.useClock(clock);
     }
 
     /**
@@ -799,11 +805,12 @@ public final class McpStdioServer {
      *
      * <p>工具结果帧与 JSON-RPC error 帧都可能承载一次调用的响应；两者被输出预算拒绝时，
      * 客户端同样什么都收不到，因此都留交付证据。metadata {@code framekind} 区分两类丢失；
-     * 记录字段 {@code resultBytes} 在此处表示被拒响应帧的序列化字节数，
-     * 不再另写会被 {@link AuditRedactor#key} 小写化的冗余 metadata。</p>
+     * 记录字段 {@code resultBytes} 在此处表示被拒响应帧的序列化字节数。</p>
      *
-     * <p>交付证据与校验拒绝共用按类别窗口限流：正常逐条留证，抑制期只写一条汇总，
-     * 避免客户端用畸形调用洪泛把分发线程拖进同步审计写。与 result 事件同级走治理器异步通道。</p>
+     * <p>交付证据与校验拒绝共用按类别窗口限流：正常逐条留证，抑制期只写一条汇总。
+     * {@code Acquisition.summary()} 的含义是“有被折叠的条数要交代”，不是“本条就是汇总行”，
+     * 窗口翻转时它可能与放行同时成立——此时必须先补一条结转汇总，再写本窗口第一条明细，
+     * 否则上一窗口的折叠量会被这条明细静默覆盖。</p>
      */
     static void auditOutputRejected(AgentGovernanceHarness governance,
                                     GovernanceContext context, JsonNode frame,
@@ -814,35 +821,41 @@ public final class McpStdioServer {
         }
         McpProtocol.AuditLimiter.Acquisition acquisition =
                 OUTPUT_REJECTION_AUDITS.acquire("output-rejected:" + frameKind);
-        boolean summary = !acquisition.audited();
-        if (summary && !acquisition.summary()) {
+        if (acquisition.summary()) {
+            writeOutputRejectionAudit(governance, context, frameKind, "", "",
+                    0, acquisition.suppressed(), cause);
+        }
+        if (!acquisition.audited()) {
             return;
         }
-        String rpcId = frame.path("id").asText("");
+        writeOutputRejectionAudit(governance, context, frameKind, callId,
+                frame.path("id").asText(""), rejectedFrameBytes(frame), 0L, cause);
+    }
+
+    /**
+     * 落一条交付证据。{@code suppressed > 0} 表示这是限流汇总行：不带 callid/rpcid，
+     * 只交代“这个类别在这个窗口里还有多少条没逐条落盘”，避免把 N 次丢失挂到某一个调用上。
+     */
+    private static void writeOutputRejectionAudit(AgentGovernanceHarness governance,
+                                                  GovernanceContext context,
+                                                  String frameKind, String callId, String rpcId,
+                                                  int rejectedBytes, long suppressed,
+                                                  IOException cause) {
+        boolean summary = suppressed > 0L;
         Map<String, String> metadata = new LinkedHashMap<>();
-        metadata.put("auditphase", "output-rejected");
-        metadata.put("outputrejected", "true");
+        metadata.put(AuditJson.AUDIT_PHASE, "output-rejected");
+        metadata.put(AuditJson.OUTPUT_REJECTED_FLAG, "true");
         metadata.put(AuditJson.FRAME_KIND, frameKind);
         if (summary) {
             metadata.put(AuditJson.OUTPUT_REJECTION_SUMMARY, "true");
-            metadata.put(AuditJson.SUPPRESSED, Long.toString(acquisition.suppressed()));
+            metadata.put(AuditJson.SUPPRESSED, Long.toString(suppressed));
         } else {
             if (callId != null && !callId.isBlank()) {
-                metadata.put("callid", callId);
+                metadata.put(AuditJson.CALL_ID, callId);
             }
-            if (!rpcId.isBlank()) {
-                metadata.put("rpcid", rpcId);
+            if (rpcId != null && !rpcId.isBlank()) {
+                metadata.put(AuditJson.RPC_ID, rpcId);
             }
-        }
-        int rejectedBytes = 0;
-        if (!summary) {
-            String frameText;
-            try {
-                frameText = MAPPER.writeValueAsString(frame);
-            } catch (JsonProcessingException e) {
-                frameText = frame.toString();
-            }
-            rejectedBytes = frameText.getBytes(StandardCharsets.UTF_8).length;
         }
         ToolCallAuditEvent event = new ToolCallAuditEvent(
                 UUID.randomUUID().toString(),
@@ -857,8 +870,8 @@ public final class McpStdioServer {
                 "",
                 false,
                 summary
-                        ? acquisition.suppressed()
-                                + " response frames were rejected by stdout budget; only a summary is audited"
+                        ? suppressed + " response frames were rejected by stdout budget;"
+                                + " only a summary is audited"
                         : "response frame was rejected by stdout budget",
                 0,
                 rejectedBytes,
@@ -870,6 +883,15 @@ public final class McpStdioServer {
             governance.audit(event);
         } catch (RuntimeException e) {
             McpProtocol.diagWarn("output rejection audit failed: " + e);
+        }
+    }
+
+    /** 被拒帧本应写出的字节数；序列化失败时退回节点文本，口径保持“这条响应有多长”。 */
+    private static int rejectedFrameBytes(JsonNode frame) {
+        try {
+            return MAPPER.writeValueAsString(frame).getBytes(StandardCharsets.UTF_8).length;
+        } catch (JsonProcessingException e) {
+            return frame.toString().getBytes(StandardCharsets.UTF_8).length;
         }
     }
 

@@ -12,6 +12,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEv
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.intent.cli.SkeletonCli;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.api.ApiOperationProvider;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditJson;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditRedactor;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceContext;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.ToolResultSanitizer;
@@ -470,8 +471,8 @@ public final class McpProtocol {
                 attributes, validationDigests(params));
         GovernanceDecision decision = GovernanceDecision.deny("validation: " + reason);
         Map<String, String> metadata = new LinkedHashMap<>();
-        metadata.put("auditphase", "result");
-        metadata.put("callid", callId);
+        metadata.put(AuditJson.AUDIT_PHASE, "result");
+        metadata.put(AuditJson.CALL_ID, callId);
         metadata.put("validation", "true");
         metadata.put("validationCategory", category);
         if (acquisition.summary() || acquisition.truncated()) {
@@ -505,8 +506,8 @@ public final class McpProtocol {
                 ToolRiskCatalog.riskOf(safeTool), context.sessionId(), context.principal(),
                 attributes, digests);
         Map<String, String> metadata = new LinkedHashMap<>();
-        metadata.put("auditphase", "result");
-        metadata.put("callid", callId);
+        metadata.put(AuditJson.AUDIT_PHASE, "result");
+        metadata.put(AuditJson.CALL_ID, callId);
         metadata.put("validation", "true");
         metadata.put("validationCategory", category);
         metadata.put("validationAuditSummary", "true");
@@ -1022,10 +1023,10 @@ public final class McpProtocol {
         //  签核人写进 metadata：授权文件里已签名绑定，这里让审计也能直接回答"谁批的"。
         Map<String, String> metadata = new LinkedHashMap<>();
         //  键名与 AuditRedactor.key 的落盘形态一致；读侧仍兼容旧的大小写写法。
-        metadata.put("auditphase", phase);
+        metadata.put(AuditJson.AUDIT_PHASE, phase);
         String callId = request.attribute("_callId");
         if (callId != null && !callId.isBlank()) {
-            metadata.put("callid", callId);
+            metadata.put(AuditJson.CALL_ID, callId);
         }
         metadata.put("approvalid", decision.approvalId() == null ? "" : decision.approvalId());
         if (!decision.approver().isEmpty()) {
