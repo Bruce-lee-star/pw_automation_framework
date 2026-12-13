@@ -1301,9 +1301,10 @@ sensitive.data.extra.query.keys   = sign, ts</code></pre>
   <div class="note">四个文件必须是<b>同一次发布</b>。包和公钥不是一对时安装会被直接拒绝，这类失败本地改不了，只能让发布方重发。</div>
 
   <h3>14.2 一条命令装完</h3>
-  <p>业务仓 <code>tools\</code> 下有接入脚本，<code>-Repo</code> 缺省是脚本所在目录的父目录（也就是业务仓根），所以你从哪个目录调用都不会把 <code>tools\</code> 当成仓库：</p>
-  <pre><code>.\tools\pw-mcp-setup.ps1 -Zip D:\pw-dist\pw-mcp-1.0.1-dist.zip `
-                         -LibZip D:\pw-dist\pw-lib-1.0.1.zip</code></pre>
+  <p>业务仓 <code>tools\</code> 下有四个按执行顺序编号的脚本，框架仓和业务仓各一份：<code>1-keygen.ps1</code> 生成签名密钥对、<code>2-build.ps1</code> 构建并打四件、<code>3-install.ps1</code> 接入当前仓、<code>4-doctor.ps1</code> 体检并打印配置。接入只用 <code>3</code> 和 <code>4</code>。</p>
+  <p><code>-Repo</code> 缺省是脚本所在目录的父目录（也就是业务仓根），所以你从哪个目录调用都不会把 <code>tools\</code> 当成仓库：</p>
+  <pre><code>.\tools\3-install.ps1 -Zip D:\pw-dist\pw-mcp-1.0.1-dist.zip `
+                     -LibZip D:\pw-dist\pw-lib-1.0.1.zip</code></pre>
   <p>它依次做：放公钥 → 铺运行时到 <code>~\.pw\lib</code> → 在业务仓生成 <code>tools\pw.cmd</code> → 执行 <code>mcp setup</code> → 打印客户端配置。业务仓里只多这一个 <code>pw.cmd</code>，配置、审计、审批都在 <code>~\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\</code>。已经装过的机器不用再给 <code>-LibZip</code>。默认 <code>-Ide none</code>，不写任何客户端的配置文件；要顺带写 VS Code 的 <code>.vscode\mcp.json</code> 才加 <code>-Ide vscode</code>。</p>
   <p>等价的框架命令（脚本内部就是它）：</p>
   <pre><code>tools\pw.cmd mcp setup 1.0.1 --from D:\pw-dist\pw-mcp-1.0.1-dist.zip --ide none</code></pre>
