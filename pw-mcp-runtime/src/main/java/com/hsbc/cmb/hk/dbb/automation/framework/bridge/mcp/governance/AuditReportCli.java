@@ -114,72 +114,72 @@ public final class AuditReportCli {
     // ------------------------------------------------------------------
 
     static void printReport(AuditSummary summary, Path file, int top, PrintStream out) {
-        out.println("审计汇总  " + file.toAbsolutePath());
-        out.println("  时间窗  : " + window(summary));
-        out.println("  事件    : " + summary.totalEvents() + " 条（畸形 " + summary.malformedLines()
-                + " / 空行 " + summary.blankLines() + " / 链失败 " + summary.chainFailures()
-                + " / 控制面 " + summary.controlEvents() + " / 会话 " + summary.sessionCount() + "）");
-        out.println("  决策    : " + flat(summary.decisionsInOrder()));
-        out.println("  执行    : " + summary.executed() + "（成功 " + summary.succeeded()
-                + " / 失败 " + summary.failed() + " / 超时结果未知 " + summary.timedOut() + "）");
-        out.println("  口径    : 决策/风险/来源/主体/工具按每次结算调用计数；"
-                + "CANCELLED/RESET/POLICY_CHANGE/OUTPUT_REJECTED 仅单列为控制面证据，不计入工具调用；"
-                + "事件行另含 intent");
-        out.println("  缺口    : " + summary.auditGaps() + "（有 intent 但没有配对 result，结果无法证明）");
+        out.println("Audit summary  " + file.toAbsolutePath());
+        out.println("  Window    : " + window(summary));
+        out.println("  Events    : " + summary.totalEvents() + " (malformed " + summary.malformedLines()
+                + " / blank " + summary.blankLines() + " / chain failures " + summary.chainFailures()
+                + " / control " + summary.controlEvents() + " / sessions " + summary.sessionCount() + ")");
+        out.println("  Decisions : " + flat(summary.decisionsInOrder()));
+        out.println("  Execution : " + summary.executed() + " (succeeded " + summary.succeeded()
+                + " / failed " + summary.failed() + " / timed out (unknown result) " + summary.timedOut() + ")");
+        out.println("  Basis     : decisions/risks/sources/principals/tools count once per settled call; "
+                + "CANCELLED/RESET/POLICY_CHANGE/OUTPUT_REJECTED are listed separately as control-plane evidence and not counted as tool calls; "
+                + "event lines also carry intent");
+        out.println("  Gaps      : " + summary.auditGaps() + " (intent without a paired result; outcome unprovable)");
         String frameSplit = "result " + summary.outputRejectedResults()
                 + " / error " + summary.outputRejectedErrors()
-                + " / 未标注 " + summary.outputRejectedUnclassified();
+                + " / unclassified " + summary.outputRejectedUnclassified();
         String deliveryConsequence = summary.outputRejected() + summary.outputRejectedSuppressed() > 0L
-                ? "；result 类可能已执行未交付，error 类仅回执丢失"
+                ? "; result frames may have executed without being delivered, error frames only lost the receipt"
                 : "";
         if (summary.outputRejectedSuppressed() > 0L) {
             //  限流后明细条数小于真实丢失数：先给下界，再把折叠量单独交代，别把下界当精确值读。
-            out.println("  交付    : 响应帧被输出预算拒绝 ≥ "
+            out.println("  Delivery  : response frames rejected by the output budget >= "
                     + (summary.outputRejected() + summary.outputRejectedSuppressed())
-                    + "（明细 " + summary.outputRejected()
-                    + " + 限流折叠至少 " + summary.outputRejectedSuppressed()
-                    + "，汇总行 " + summary.outputRejectedSummaryRows()
-                    + " 条；" + frameSplit + deliveryConsequence + "）");
+                    + " (detail " + summary.outputRejected()
+                    + " + throttle-collapsed at least " + summary.outputRejectedSuppressed()
+                    + ", summary rows " + summary.outputRejectedSummaryRows()
+                    + " ; " + frameSplit + deliveryConsequence + "）");
         } else {
-            out.println("  交付    : 响应帧被输出预算拒绝 " + summary.outputRejected()
-                    + "（" + frameSplit + deliveryConsequence + "）");
+            out.println("  Delivery  : response frames rejected by the output budget " + summary.outputRejected()
+                    + " (" + frameSplit + deliveryConsequence + ")");
         }
-        out.println("  审批    : 签发 " + summary.approvalRequested() + " / 使用 " + summary.approvalUsed()
+        out.println("  Approval  : requested " + summary.approvalRequested() + " / used " + summary.approvalUsed()
                 + approvalGapNote(summary));
-        out.println("  风险    : " + flat(summary.risksInOrder()));
-        out.println("  来源    : " + flat(summary.sourcesInOrder()));
-        out.println("  主体    : " + flat(summary.principalsByCount()));
+        out.println("  Risk      : " + flat(summary.risksInOrder()));
+        out.println("  Source    : " + flat(summary.sourcesInOrder()));
+        out.println("  Principal : " + flat(summary.principalsByCount()));
 
-        out.println("  工具    :");
+        out.println("  Tools     :");
         if (summary.tools().isEmpty()) {
-            out.println("    （没有工具调用）");
+            out.println("    (no tool calls)");
         }
         for (Map.Entry<String, AuditSummary.ToolCounts> entry : summary.toolsByCalls()) {
             AuditSummary.ToolCounts counts = entry.getValue();
-            out.printf("    %-26s 调用 %-5d 成功 %-5d 失败 %-5d 未执行 %-5d 超时 %-5d%n",
+            out.printf("    %-26s calls %-5d ok %-5d fail %-5d skipped %-5d timeout %-5d%n",
                     entry.getKey(), counts.calls(), counts.succeeded(), counts.failed(),
                     counts.notExecuted(), counts.timedOut());
         }
 
-        printReasons(out, "执行失败原因", summary.failureReasonsByCount(),
+        printReasons(out, "failure reasons", summary.failureReasonsByCount(),
                 summary.failureReasons().size(), top);
-        printReasons(out, "未执行拒绝原因", summary.denyReasonsByCount(),
+        printReasons(out, "deny reasons", summary.denyReasonsByCount(),
                 summary.denyReasons().size(), top);
 
-        out.println("  流量    : 参数 " + humanBytes(summary.totalArgumentBytes())
-                + " / 结果 " + humanBytes(summary.totalResultBytes())
-                + " / 执行 " + humanDuration(summary.totalDurationMillis())
-                + "（单次最长 " + humanDuration(summary.maxDurationMillis()) + "）");
-        out.println("  判读    : ALLOW 才算执行；ASK/DENY 的 succeeded=false 不是执行失败；"
-                + "TIMEOUT 是结果未知（可能已生效），不能读成“已拦住”；"
-                + "「签发-使用」差值 = 审批签发后未消费。");
+        out.println("  Traffic   : args " + humanBytes(summary.totalArgumentBytes())
+                + " / results " + humanBytes(summary.totalResultBytes())
+                + " / exec " + humanDuration(summary.totalDurationMillis())
+                + " (max single " + humanDuration(summary.maxDurationMillis()) + "）");
+        out.println("  Reading   : only ALLOW counts as executed; succeeded=false for ASK/DENY is not an execution failure; "
+                + "TIMEOUT means unknown result (may have taken effect), never read it as blocked; "
+                + "requested-used delta = approvals issued but never consumed.");
     }
 
     private static void printReasons(PrintStream out, String label,
                                      List<Map.Entry<String, Long>> ranked, int kinds, int top) {
-        out.println("  " + label + " TOP " + top + "（共 " + kinds + " 类，不含 ASK 的固定提示语）：");
+        out.println("  " + label + " TOP " + top + " (" + kinds + " kinds, excluding the fixed ASK prompt):");
         if (ranked.isEmpty()) {
-            out.println("    （无）");
+            out.println("    (none)");
             return;
         }
         for (Map.Entry<String, Long> entry : ranked.stream().limit(top).toList()) {
@@ -189,21 +189,21 @@ public final class AuditReportCli {
 
     private static String window(AuditSummary summary) {
         if (summary.totalEvents() == 0L || summary.firstTimestampMillis() <= 0L) {
-            return "（无事件，或事件缺少时间戳）";
+            return "(no events, or events carry no timestamp)";
         }
         String first = TS.format(Instant.ofEpochMilli(summary.firstTimestampMillis()));
         String last = TS.format(Instant.ofEpochMilli(summary.lastTimestampMillis()));
         long spanMinutes = Math.max(0L, (summary.lastTimestampMillis() - summary.firstTimestampMillis()) / 60_000L);
-        return first + " → " + last + "（跨度 " + humanDuration(spanMinutes * 60_000L) + "）";
+        return first + " → " + last + "(span " + humanDuration(spanMinutes * 60_000L) + ")";
     }
 
     private static String approvalGapNote(AuditSummary summary) {
         long unused = summary.approvalRequested() - summary.approvalUsed();
         if (unused > 0L) {
-            return "（" + unused + " 个审批签发后未消费）";
+            return "(" + unused + " approvals issued but never consumed)";
         }
         if (unused < 0L) {
-            return "（使用数 > 签发数：审计文件可能是多次运行拼接，需核查边界）";
+            return "(used > requested: the audit file may be concatenated from several runs; check the boundary)";
         }
         return "";
     }
@@ -245,16 +245,16 @@ public final class AuditReportCli {
     }
 
     private static void printUsage(PrintStream out) {
-        out.println("审计汇总 CLI（离线只读）");
+        out.println("Audit summary CLI (offline, read-only)");
         out.println();
-        out.println("用法： audit-summary --file <audit.jsonl> [--json] [--top N]");
+        out.println("usage: audit-summary --file <audit.jsonl> [--json] [--top N]");
         out.println();
-        out.println("  --file <path>  JSONL 审计文件（服务端 -Dpw.mcp.governance.auditFile 写出的文件）");
-        out.println("  --json        输出机器可读 JSON（比文本更稳定，供 CI / 报表消费）");
-        out.println("  --top <N>     失败/拒绝原因保留条数，默认 " + DEFAULT_TOP + "，上限 " + MAX_TOP);
-        out.println("  --help        显示本帮助");
+        out.println("  --file <path>  JSONL audit file (written by the server via -Dpw.mcp.governance.auditFile)");
+        out.println("  --json        emit machine-readable JSON (more stable than text, for CI / reports)");
+        out.println("  --top <N>     how many failure/deny reasons to keep, default " + DEFAULT_TOP + "，上限 " + MAX_TOP);
+        out.println("  --help        show this help");
         out.println();
-        out.println("退出码： 0 成功 / 1 用法错误 / 2 输入不可读 / 3 报告已生成但含畸形行或链失败");
+        out.println("exit codes: 0 ok / 1 usage error / 2 unreadable input / 3 report generated but contains malformed lines or chain failures");
     }
 
     // ------------------------------------------------------------------
@@ -282,7 +282,7 @@ public final class AuditReportCli {
                     continue;
                 }
                 if (!arg.startsWith("--")) {
-                    throw new IllegalArgumentException("无法识别的参数：" + arg + "（选项须以 -- 开头）");
+                    throw new IllegalArgumentException("unrecognized argument: " + arg + " (options must start with --)");
                 }
                 String key;
                 String value;
@@ -294,7 +294,7 @@ public final class AuditReportCli {
                 } else {
                     key = arg.substring(2);
                     if (key.isEmpty()) {
-                        throw new IllegalArgumentException("空选项名：" + arg);
+                        throw new IllegalArgumentException("empty option name: " + arg);
                     }
                     if (i + 1 < args.length && !args[i + 1].startsWith("--")) {
                         value = args[i + 1];
@@ -312,22 +312,22 @@ public final class AuditReportCli {
         private void apply(String key, String value) {
             switch (key) {
                 case "file":
-                    file = Path.of(requireValue(key, value, "审计 JSONL 文件路径"));
+                    file = Path.of(requireValue(key, value, "audit JSONL file path"));
                     break;
                 case "json":
                     json = boolValue(key, value);
                     break;
                 case "top":
-                    top = topValue(requireValue(key, value, "失败原因保留条数"));
+                    top = topValue(requireValue(key, value, "how many failure reasons to keep"));
                     break;
                 default:
-                    throw new IllegalArgumentException("未知选项：--" + key);
+                    throw new IllegalArgumentException("unknown option: --" + key);
             }
         }
 
         private static String requireValue(String key, String value, String description) {
             if (value == null || value.isBlank() || "true".equals(value)) {
-                throw new IllegalArgumentException("--" + key + " 缺少取值：" + description);
+                throw new IllegalArgumentException("--" + key + " requires a value: " + description);
             }
             return value.trim();
         }
@@ -339,7 +339,7 @@ public final class AuditReportCli {
                 case "false", "no", "n", "0":
                     return false;
                 default:
-                    throw new IllegalArgumentException("--" + key + " 需要布尔值（true/false），实际：" + value);
+                    throw new IllegalArgumentException("--" + key + " expects a boolean (true/false), got: " + value);
             }
         }
 
@@ -348,10 +348,10 @@ public final class AuditReportCli {
             try {
                 parsed = Integer.parseInt(raw);
             } catch (NumberFormatException e) {
-                throw new IllegalArgumentException("--top 需要整数，实际：" + raw);
+                throw new IllegalArgumentException("--top expects an integer, got: " + raw);
             }
             if (parsed < 1 || parsed > MAX_TOP) {
-                throw new IllegalArgumentException("--top 取值范围 1–" + MAX_TOP + "，实际：" + parsed);
+                throw new IllegalArgumentException("--top must be between 1 and " + MAX_TOP + ", got: " + parsed);
             }
             return parsed;
         }

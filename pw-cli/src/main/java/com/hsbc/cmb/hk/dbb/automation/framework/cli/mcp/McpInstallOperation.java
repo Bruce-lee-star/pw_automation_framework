@@ -18,18 +18,16 @@ public final class McpInstallOperation {
     /** 安装版本化分发包。 */
     public static int install(McpRequest request, PrintStream out) throws IOException {
         if (request.version() == null || request.version().isBlank()) {
-            throw McpDistributionException.usage("install 需要 <version>");
+            throw McpDistributionException.usage("install requires <version>");
         }
         if (request.from() == null) {
-            throw McpDistributionException.usage("install 需要 --from <zip>");
+            throw McpDistributionException.usage("install requires --from <zip>");
         }
-        if (request.expectedSha256() == null || request.expectedSha256().isBlank()) {
-            throw McpDistributionException.usage("install 需要 --expected-sha256 <sha>；禁止从待安装 zip 自算校验值");
-        }
+        String expected = resolveExpectedSha256(request.expectedSha256(), request.from());
         McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
         McpInstallReceipt receipt = McpLocalState.install(paths, request.from(),
-                request.version(), request.expectedSha256(), request.force(), request.setCurrent());
-        out.println("MCP Server 已安装：" + receipt.version());
+                request.version(), expected, request.force(), request.setCurrent());
+        out.println("MCP server installed: " + receipt.version());
         out.println("  archive=" + receipt.archiveSha256());
         out.println("  source=" + receipt.source());
         out.println("  home=" + paths.home());
@@ -37,5 +35,53 @@ public final class McpInstallOperation {
             out.println("next: pw mcp use " + receipt.version());
         }
         return PwCli.EXIT_OK;
+    }
+
+    /**
+     * 解析外部校验值：显式参数 > {@code @<file>} > zip 同目录的 {@code <zip>.sha256} 旁路文件。
+     *
+     * <p>三种来源都是「包外信息」；唯一被禁止的是从待安装 zip 现算——那等于没校验。
+     * 发布流水线应当把 {@code .sha256} 与 zip 一起分发，使用者就不必手抄 64 位值。</p>
+     */
+    static String resolveExpectedSha256(String raw, java.nio.file.Path archive) throws IOException {
+        String value = raw == null ? "" : raw.trim();
+        if (value.startsWith("@")) {
+            value = readChecksumFile(java.nio.file.Path.of(value.substring(1).trim()));
+        } else if (value.isEmpty()) {
+            value = readChecksumFile(sidecarOf(archive));
+        }
+        if (value.isBlank()) {
+            throw McpDistributionException.usage("install requires --expected-sha256 <sha>; "
+                    + "or put the checksum in the sidecar file " + sidecarOf(archive) + " (computing it from the zip is refused)");
+        }
+        //  旁路文件与 @file 里都是裸十六进制；下游按 sha256:<hex> 约定解析，这里统一补齐前缀。
+        String normalized = value.startsWith("sha256:") ? value : "sha256:" + value.trim();
+        return "sha256:" + com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution
+                .McpChecksums.parse(normalized);
+    }
+
+    private static java.nio.file.Path sidecarOf(java.nio.file.Path archive) {
+        return archive.resolveSibling(archive.getFileName() + ".sha256");
+    }
+
+    private static String readChecksumFile(java.nio.file.Path file)
+            throws IOException {
+        if (!java.nio.file.Files.isRegularFile(file)) {
+            return "";
+        }
+        String content = java.nio.file.Files.readString(file, java.nio.charset.StandardCharsets.UTF_8);
+        java.util.regex.Matcher matcher =
+                java.util.regex.Pattern.compile("[0-9a-fA-F]{64}").matcher(content);
+        String hex = null;
+        while (matcher.find()) {
+            if (hex != null) {
+                throw McpDistributionException.input("checksum file contains more than one SHA-256, cannot pick one: " + file);
+            }
+            hex = matcher.group();
+        }
+        if (hex == null) {
+            throw McpDistributionException.input("checksum file has no 64-hex SHA-256: " + file);
+        }
+        return hex;
     }
 }

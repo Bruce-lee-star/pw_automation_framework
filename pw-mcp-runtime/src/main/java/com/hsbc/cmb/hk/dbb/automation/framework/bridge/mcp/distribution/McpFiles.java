@@ -68,7 +68,7 @@ final class McpFiles {
     private static Path safeResolve(Path root, String name) {
         Path relative = Path.of(name.replace('/', java.io.File.separatorChar)).normalize();
         if (relative.isAbsolute() || relative.startsWith("..")) {
-            throw McpDistributionException.input("归档包含非法路径：" + name);
+            throw McpDistributionException.input("archive contains an illegal path: " + name);
         }
         return root.resolve(relative).normalize();
     }

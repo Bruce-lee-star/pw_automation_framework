@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.cli;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpIdeConfigEditor;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -64,7 +65,7 @@ public class McpCommandContractTest {
         Path repo = temp.newFolder("repo").toPath();
         RunResult result = run("mcp", "doctor", "--repo", repo.toString());
         assertEquals(PwCli.EXIT_ENVIRONMENT, result.exitCode);
-        assertTrue(result.err.contains("缺少"));
+        assertTrue(result.err.contains("missing"));
     }
 
     @Test
@@ -83,8 +84,9 @@ public class McpCommandContractTest {
         assertTrue(configNode.path("aliases").path("envProfiles").isArray());
         assertTrue(configNode.path("aliases").path("usersByEnv").isObject());
         assertTrue(configNode.path("redaction").path("internalHostSuffixes").isArray());
-        JsonNode pw = MAPPER.readTree(Files.readString(ide)).path("mcpServers").get("pw");
-        assertEquals("pw-mcp", pw.path("command").asText());
+        JsonNode pw = MAPPER.readTree(Files.readString(ide)).path("servers").get("pw");
+        assertTrue(McpIdeConfigEditor.isStable(pw, ".pw-mcp/config.json"));
+        assertTrue(pw.path("command").asText().endsWith("pw-mcp.cmd"));
         assertEquals(".pw-mcp/config.json", pw.path("args").get(2).asText());
     }
 

@@ -29,14 +29,14 @@ superseded_by: null
 | 理解一个机制怎么运作、为什么这样设计 | [架构与技术方案](#架构与技术方案) |
 | 了解 Agent 驱动的设计 | [Agent 驱动设计](#agent-驱动设计) |
 | 看历史评审结论与遗留问题 | [历史评审](#历史评审) |
-| 查命令行入口与退出码 | [使用指南 §16 `pw`](usage/index.html#pw-cli) |
+| 查 `pw` 命令行入口与退出码 | `pw.cmd help` / `./pw help`（框架仓与业务仓通用） |
 | 看版本变更 | [CHANGELOG](../CHANGELOG.md) |
 | 参与贡献、报告安全问题 | [CONTRIBUTING](../CONTRIBUTING.md) · [SECURITY](../SECURITY.md) |
 
 ## 快速开始
 
 - **[根 README](../README.md)** —— 技术栈版本、模块拓扑、构建与运行、配置体系、安全基线。
-- **[使用指南（单页 HTML）](usage/index.html)** —— 16 个主题（含 §16 `pw` 编排层），含可复制的代码块。
+- **[使用指南（单页 HTML）](usage/index.html)** —— 14 个主题（写用例、页面对象、Route、配置、报告、安全基线），含可复制的代码块。MCP 桥与业务仓接入不在本篇。
 
 ## 模块文档
 

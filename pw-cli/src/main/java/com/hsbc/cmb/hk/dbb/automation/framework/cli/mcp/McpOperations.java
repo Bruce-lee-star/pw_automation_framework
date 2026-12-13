@@ -19,6 +19,9 @@ public final class McpOperations {
                 case "install" -> McpInstallOperation.install(request, out);
                 case "use" -> McpUseOperation.use(request, out);
                 case "init" -> McpInitOperation.init(request, out);
+                case "setup" -> McpSetupOperation.setup(request, out, err);
+                case "browser" -> McpBrowserOperation.enable(request, out);
+                case "print" -> McpPrintOperation.print(request, out, err);
                 case "doctor" -> McpDoctorOperation.doctor(request, out, err);
                 default -> throw McpDistributionException.usage("unsupported mcp operation: " + request.operation());
             };

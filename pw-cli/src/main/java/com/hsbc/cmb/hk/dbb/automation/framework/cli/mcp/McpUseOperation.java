@@ -23,7 +23,7 @@ public final class McpUseOperation {
     /** 切换版本。 */
     public static int use(McpRequest request, PrintStream out) throws IOException {
         if (request.version() == null || request.version().isBlank()) {
-            throw McpDistributionException.usage("use 需要 <version>");
+            throw McpDistributionException.usage("use requires <version>");
         }
         McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
         McpLocalState.use(paths, request.version());
@@ -35,9 +35,9 @@ public final class McpUseOperation {
                     ? McpProjectConfig.parse(configPath)
                     : McpProjectConfig.template(request.version(), receipt.archiveSha256());
             config.withVersion(request.version(), receipt.archiveSha256()).write(configPath);
-            out.println("业务仓版本已锁定：" + configPath);
+            out.println("Repo version locked: " + configPath);
         }
-        out.println("当前 MCP Server 版本：" + request.version());
+        out.println("Current MCP server version: " + request.version());
         out.println("current=" + paths.currentVersionFile());
         return PwCli.EXIT_OK;
     }

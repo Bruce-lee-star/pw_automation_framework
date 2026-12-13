@@ -38,7 +38,7 @@ public record McpArtifactManifest(int schemaVersion,
     public static McpArtifactManifest parse(Path file) throws IOException {
         JsonNode node = MAPPER.readTree(Files.readString(file, StandardCharsets.UTF_8));
         if (!(node instanceof ObjectNode object)) {
-            throw McpDistributionException.input("manifest.json 必须是 JSON 对象：" + file);
+            throw McpDistributionException.input("manifest.json must be a JSON object: " + file);
         }
         McpArtifactManifest manifest = new McpArtifactManifest(
                 requiredInt(object, "schemaVersion"),
@@ -57,27 +57,27 @@ public record McpArtifactManifest(int schemaVersion,
     /** 校验清单字段与 classpath 路径安全性。 */
     public void validate() {
         if (schemaVersion != CURRENT_SCHEMA) {
-            throw McpDistributionException.input("不支持的 manifest schemaVersion：" + schemaVersion);
+            throw McpDistributionException.input("unsupported manifest schemaVersion: " + schemaVersion);
         }
         if (configSchemaVersion != McpProjectConfig.CURRENT_SCHEMA) {
-            throw McpDistributionException.input("不支持的 configSchemaVersion：" + configSchemaVersion);
+            throw McpDistributionException.input("unsupported configSchemaVersion: " + configSchemaVersion);
         }
         McpVersion.validate(version);
         if (!"stdio".equals(transport)) {
-            throw McpDistributionException.input("仅支持 stdio transport，实际：" + transport);
+            throw McpDistributionException.input("only the stdio transport is supported, got: " + transport);
         }
         requireText(mainClass, "mainClass");
         requireText(bridgeMainClass, "bridgeMainClass");
         requireText(launchers.get("posix"), "launchers.posix");
         requireText(launchers.get("windows"), "launchers.windows");
         if (classpath.isEmpty()) {
-            throw McpDistributionException.input("manifest.classpath 不能为空");
+            throw McpDistributionException.input("manifest.classpath must not be empty");
         }
         for (String entry : classpath) {
             String normalized = entry.replace('\\', '/');
             if (normalized.startsWith("/") || normalized.contains("..")
                     || !normalized.startsWith("lib/") || !normalized.endsWith(".jar")) {
-                throw McpDistributionException.input("manifest.classpath 条目非法：" + entry);
+                throw McpDistributionException.input("invalid manifest.classpath entry: " + entry);
             }
         }
     }
@@ -85,7 +85,7 @@ public record McpArtifactManifest(int schemaVersion,
     private static Map<String, String> readLaunchers(ObjectNode object) {
         JsonNode node = object.get("launchers");
         if (node == null || !node.isObject()) {
-            throw McpDistributionException.input("manifest.launchers 必须是 JSON 对象");
+            throw McpDistributionException.input("manifest.launchers must be a JSON object");
         }
         Map<String, String> result = new LinkedHashMap<>();
         node.fields().forEachRemaining(entry -> result.put(entry.getKey(), entry.getValue().asText()));
@@ -95,7 +95,7 @@ public record McpArtifactManifest(int schemaVersion,
     private static List<String> readClasspath(ObjectNode object) {
         JsonNode node = object.get("classpath");
         if (node == null || !node.isArray()) {
-            throw McpDistributionException.input("manifest.classpath 必须是数组");
+            throw McpDistributionException.input("manifest.classpath must be an array");
         }
         List<String> result = new ArrayList<>();
         node.forEach(item -> result.add(item.asText()));
@@ -105,7 +105,7 @@ public record McpArtifactManifest(int schemaVersion,
     private static int requiredInt(ObjectNode object, String field) {
         JsonNode node = object.get(field);
         if (node == null || !node.canConvertToInt()) {
-            throw McpDistributionException.input("manifest." + field + " 必须是整数");
+            throw McpDistributionException.input("manifest." + field + " must be an integer");
         }
         return node.intValue();
     }
@@ -126,7 +126,7 @@ public record McpArtifactManifest(int schemaVersion,
 
     private static void requireText(String value, String field) {
         if (value == null || value.isBlank()) {
-            throw McpDistributionException.input(field + " 不能为空");
+            throw McpDistributionException.input(field + " must not be empty");
         }
     }
 }

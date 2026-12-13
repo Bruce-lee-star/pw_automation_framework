@@ -12,7 +12,10 @@ public record McpRequest(String operation,
                          boolean force,
                          boolean setCurrent,
                          boolean localOnly,
+                         boolean portable,
                          String ide,
                          Path config,
-                         int timeoutMs) {
+                         String origin,
+                         int timeoutMs,
+                         String format) {
 }

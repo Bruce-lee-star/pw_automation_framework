@@ -30,10 +30,12 @@ public final class McpInitOperation {
     private McpInitOperation() {
     }
 
-    /** 初始化配置。 */
+    /** 初始化配置；{@code --ide none} 只生成配置，不碰任何客户端的配置文件。 */
     public static int init(McpRequest request, PrintStream out) throws IOException {
-        if (!"vscode".equalsIgnoreCase(request.ide())) {
-            throw McpDistributionException.usage("当前只支持 --ide vscode，实际：" + request.ide());
+        String ide = request.ide() == null ? "vscode" : request.ide().trim().toLowerCase(java.util.Locale.ROOT);
+        boolean noIde = "none".equals(ide);
+        if (!"vscode".equals(ide) && !noIde) {
+            throw McpDistributionException.usage("--ide accepts vscode or none, got: " + request.ide());
         }
         McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
         String version = resolveVersion(request, paths);
@@ -45,21 +47,30 @@ public final class McpInitOperation {
         boolean configDrift = Files.isRegularFile(configPath)
                 && !desired.equals(McpProjectConfig.parse(configPath));
         if (configDrift && !request.force()) {
-            throw McpDistributionException.conflict(CONFIG_RELATIVE + " 与框架模板不同，需 --force 恢复");
+            throw McpDistributionException.conflict(CONFIG_RELATIVE + " differs from the framework template; rerun with --force to reset");
         }
-        rejectLegacyIdeEntry(idePath, request.force());
+        if (!noIde) {
+            rejectLegacyIdeEntry(idePath, request.force());
+        }
         Path keyFile = McpGovernanceConfig.defaultSigningKeyFile();
         String keyState = McpApprovalKeys.ensure(keyFile);
 
         if (configDrift || Files.notExists(configPath)) {
             desired.write(configPath);
         }
-        McpIdeConfigEditor.MergeResult merge =
-                McpIdeConfigEditor.merge(idePath, CONFIG_RELATIVE, request.force());
-        out.println("MCP 配置已就绪：" + configPath);
-        out.println("版本=" + version + ", checksum=" + checksum);
-        out.println("IDE 配置：" + McpConfig.IDE_CONFIG_RELATIVE + " — " + merge.detail());
-        out.println("审批密钥：" + keyFile + "（" + ("created".equals(keyState) ? "已生成" : "已存在") + "，内容不打印）");
+        out.println("MCP config ready: " + configPath);
+        out.println("version=" + version + ", checksum=" + checksum);
+        if (noIde) {
+            out.println("Client config skipped (--ide none); run 'pw mcp print' and paste the JSON into your MCP client.");
+        } else {
+            McpIdeConfigEditor.MergeResult merge =
+                    McpIdeConfigEditor.merge(idePath, CONFIG_RELATIVE, request.force(), request.portable());
+            out.println("IDE config: " + McpConfig.IDE_CONFIG_RELATIVE + " - " + merge.detail()
+                    + " (entry: " + (request.portable()
+                            ? McpIdeConfigEditor.PORTABLE_COMMAND + ", must be on PATH"
+                            : McpIdeConfigEditor.defaultShimCommand() + ")"));
+        }
+        out.println("Approval key: " + keyFile + " (" + ("created".equals(keyState) ? "created" : "already present") + ", contents not printed)");
         out.println("next: pw mcp doctor");
         return PwCli.EXIT_OK;
     }
@@ -95,12 +106,12 @@ public final class McpInitOperation {
             return;
         }
         JsonNode node = MAPPER.readTree(Files.readString(idePath, StandardCharsets.UTF_8));
-        JsonNode pw = node == null ? null : node.path("mcpServers").get(McpIdeConfigEditor.SERVER_KEY);
+        JsonNode pw = McpIdeConfigEditor.serverOf(node, McpIdeConfigEditor.SERVER_KEY);
         boolean stable = McpIdeConfigEditor.isStable(pw, CONFIG_RELATIVE)
                 || McpIdeConfigEditor.isStable(pw, McpIdeConfigEditor.WORKSPACE_PREFIX + CONFIG_RELATIVE);
         if (!stable && !force) {
             throw McpDistributionException.conflict(
-                    McpConfig.IDE_CONFIG_RELATIVE + " 的 mcpServers.pw 不是稳定入口，需 --force");
+                    McpConfig.IDE_CONFIG_RELATIVE + " servers.pw is not the stable entry; rerun with --force");
         }
     }
 }

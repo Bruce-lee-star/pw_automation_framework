@@ -29,9 +29,13 @@ public final class McpManifestSignatures {
     /** 发布机私钥文件（Base64 PKCS#8），只用于构建期。 */
     public static final String PRIVATE_KEY_PROPERTY = "pw.mcp.dist.signingKeyFile";
     public static final String PRIVATE_KEY_ENV = "PW_MCP_DIST_SIGNING_KEY_FILE";
-    /** 运行机公钥文件（Base64 X.509），不是秘密，可随发布渠道分发。 */
+    /** 发布机公钥文件（Base64 X.509），不是秘密，可随发布渠道分发。 */
     public static final String PUBLIC_KEY_PROPERTY = "pw.mcp.dist.publicKeyFile";
     public static final String PUBLIC_KEY_ENV = "PW_MCP_DIST_PUBLIC_KEY_FILE";
+    /** 私钥在用户目录下的默认相对位置（{@code ~/.pw/signing/...}）。 */
+    public static final String PRIVATE_KEY_RELATIVE = "signing/pw-mcp-dist-private.key";
+    /** 公钥在用户目录下的默认相对位置（{@code ~/.pw/mcp-trust/...}）。 */
+    public static final String PUBLIC_KEY_RELATIVE = "mcp-trust/pw-mcp-dist-public.key";
 
     private static final String ALGORITHM = "SHA256withRSA";
     private static final String KEY_ALGORITHM = "RSA";
@@ -43,11 +47,11 @@ public final class McpManifestSignatures {
     public static void sign(Path root, Path privateKeyFile) throws IOException {
         Path manifest = root.resolve("manifest.json");
         if (!Files.isRegularFile(manifest)) {
-            throw McpDistributionException.input("缺少 " + manifest + "，无法签名");
+            throw McpDistributionException.input("missing " + manifest + ", cannot sign");
         }
         if (privateKeyFile == null || !Files.isRegularFile(privateKeyFile)) {
-            throw McpDistributionException.environment("manifest 签名私钥不存在：" + privateKeyFile
-                    + "；设置 " + PRIVATE_KEY_PROPERTY + " 或 " + PRIVATE_KEY_ENV);
+            throw McpDistributionException.environment("manifest signing key not found: " + privateKeyFile
+                    + "; set " + PRIVATE_KEY_PROPERTY + " or " + PRIVATE_KEY_ENV);
         }
         try {
             Signature signer = Signature.getInstance(ALGORITHM);
@@ -66,11 +70,11 @@ public final class McpManifestSignatures {
         Path signatureFile = root.resolve(SIGNATURE_FILE);
         Path publicKeyFile = configuredPublicKeyFile();
         if (!Files.isRegularFile(manifest) || !Files.isRegularFile(signatureFile)) {
-            throw McpDistributionException.input("manifest 或 " + SIGNATURE_FILE + " 缺失，拒绝安装/启动");
+            throw McpDistributionException.input("manifest or " + SIGNATURE_FILE + " is missing; install and start are refused");
         }
         if (!Files.isRegularFile(publicKeyFile)) {
-            throw McpDistributionException.environment("MCP 分发公钥不存在：" + publicKeyFile
-                    + "；设置 " + PUBLIC_KEY_PROPERTY + " 或 " + PUBLIC_KEY_ENV);
+            throw McpDistributionException.environment("MCP distribution public key not found: " + publicKeyFile
+                    + "; set " + PUBLIC_KEY_PROPERTY + " or " + PUBLIC_KEY_ENV);
         }
         try {
             Signature verifier = Signature.getInstance(ALGORITHM);
@@ -79,20 +83,28 @@ public final class McpManifestSignatures {
             byte[] signature = Base64.getMimeDecoder()
                     .decode(Files.readString(signatureFile, StandardCharsets.UTF_8).trim());
             if (!verifier.verify(signature)) {
-                throw McpDistributionException.input("manifest 签名与公钥不匹配，分发包可能被篡改");
+                throw McpDistributionException.input("manifest signature does not match the public key; the distribution may be tampered with");
             }
         } catch (GeneralSecurityException | IllegalArgumentException e) {
-            throw McpDistributionException.input("manifest 签名无效：" + e.getMessage());
+            throw McpDistributionException.input("invalid manifest signature: " + e.getMessage());
         }
     }
 
-    /** 构建期私钥路径：不提供默认值，避免误把开发机临时钥匙当发布信任根。 */
+    /**
+     * 构建期私钥路径：默认放在用户目录的 {@code .pw/signing} 下，与运行期公钥的
+     * {@code .pw/mcp-trust} 对称——都不绑死某台机器的盘符。
+     *
+     * <p>仍然 fail-closed：默认文件不存在时 {@link #sign} 直接报错，不会因为"没配路径"就跳过签名。</p>
+     */
     public static Path configuredPrivateKeyFile() {
         String raw = System.getProperty(PRIVATE_KEY_PROPERTY);
         if (raw == null || raw.isBlank()) {
             raw = System.getenv(PRIVATE_KEY_ENV);
         }
-        return raw == null || raw.isBlank() ? null : Path.of(raw.trim());
+        if (raw == null || raw.isBlank()) {
+            return McpGovernanceConfig.runtimeHome().resolve(PRIVATE_KEY_RELATIVE);
+        }
+        return Path.of(raw.trim());
     }
 
     /** 运行期公钥路径：用户级信任目录兜底，不落在业务仓库内。 */
@@ -102,7 +114,7 @@ public final class McpManifestSignatures {
             raw = System.getenv(PUBLIC_KEY_ENV);
         }
         return raw == null || raw.isBlank()
-                ? McpGovernanceConfig.runtimeHome().resolve("mcp-trust/pw-mcp-dist-public.key")
+                ? McpGovernanceConfig.runtimeHome().resolve(PUBLIC_KEY_RELATIVE)
                 : Path.of(raw.trim());
     }
 

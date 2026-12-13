@@ -28,7 +28,7 @@ public final class McpLocalState {
                                                      String expectedArchiveSha, boolean force,
                                                      boolean setCurrent) throws IOException {
         if (archive == null || !Files.isRegularFile(archive)) {
-            throw McpDistributionException.input("分发包不存在：" + archive);
+            throw McpDistributionException.input("distribution does not exist: " + archive);
         }
         String archiveSha = McpChecksums.sha256(archive);
         if (expectedArchiveSha != null && !expectedArchiveSha.isBlank()) {
@@ -48,12 +48,12 @@ public final class McpLocalState {
         String version = McpVersion.validate(manifest.version());
         if (requestedVersion != null && !requestedVersion.isBlank()
                 && !requestedVersion.equals(version)) {
-            throw McpDistributionException.input("请求版本与分发包版本不一致：requested="
+            throw McpDistributionException.input("requested version does not match the distribution: requested="
                     + requestedVersion + ", manifest=" + version);
         }
         Path target = paths.versionDir(version);
         if (Files.exists(target) && !force) {
-            throw McpDistributionException.conflict("版本已安装，需 --force 覆盖：" + version);
+            throw McpDistributionException.conflict("version already installed; use --force to overwrite: " + version);
         }
         if (Files.exists(target)) {
             deleteRecursively(target);
@@ -86,7 +86,7 @@ public final class McpLocalState {
     /** 读取当前版本；未设置时给出明确指引。 */
     public static String currentVersion(McpDistributionPaths paths) throws IOException {
         if (!Files.isRegularFile(paths.currentVersionFile())) {
-            throw McpDistributionException.environment("尚未设置当前版本，请先执行 pw mcp use <version>");
+            throw McpDistributionException.environment("no current version set; run pw mcp use <version> first");
         }
         String raw = Files.readString(paths.currentVersionFile(), java.nio.charset.StandardCharsets.UTF_8).trim();
         return McpVersion.validate(raw);
@@ -118,7 +118,7 @@ public final class McpLocalState {
         String validated = McpVersion.validate(version);
         if (!Files.isDirectory(paths.versionDir(validated))
                 || !Files.isRegularFile(paths.receiptFile(validated))) {
-            throw McpDistributionException.environment("版本未安装或回执缺失：" + validated);
+            throw McpDistributionException.environment("version not installed or receipt missing: " + validated);
         }
     }
 
@@ -131,7 +131,7 @@ public final class McpLocalState {
 
     private static void copyShim(Path source, Path target) throws IOException {
         if (!Files.isRegularFile(source)) {
-            throw McpDistributionException.input("分发包缺少 launcher：" + source);
+            throw McpDistributionException.input("distribution is missing a launcher: " + source);
         }
         Files.copy(source, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         target.toFile().setExecutable(true, false);

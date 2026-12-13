@@ -15,8 +15,8 @@ public final class McpVersion {
     public static String validate(String raw) {
         String version = raw == null ? "" : raw.trim();
         if (!VERSION.matcher(version).matches()) {
-            throw McpDistributionException.usage("版本号必须是 x.y.z（可带 -/+ 限定符），实际："
-                    + (version.isEmpty() ? "<空>" : version));
+            throw McpDistributionException.usage("version must be x.y.z (optional -/+ qualifier), got: "
+                    + (version.isEmpty() ? "<empty>" : version));
         }
         return version;
     }

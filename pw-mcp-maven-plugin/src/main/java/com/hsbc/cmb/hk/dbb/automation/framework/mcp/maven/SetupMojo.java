@@ -24,6 +24,9 @@ public final class SetupMojo extends AbstractMcpMojo {
     /** 外部信任锚：业务仓显式声明的分发包 SHA-256；禁止从待安装 zip 自算。 */
     protected String expectedSha256;
 
+    /** 写 {@code pw-mcp}（依赖 PATH）而不是本机 shim 绝对路径；默认关，以便免配环境变量。 */
+    protected boolean portable;
+
     @Override
     public void execute() throws MojoExecutionException {
         try {
@@ -41,7 +44,8 @@ public final class SetupMojo extends AbstractMcpMojo {
                     : McpProjectConfig.template(version, checksum);
             config.withVersion(version, checksum).write(configPath);
 
-            McpIdeConfigEditor.merge(root.resolve(McpConfig.IDE_CONFIG_RELATIVE), CONFIG_RELATIVE, true);
+            McpIdeConfigEditor.merge(root.resolve(McpConfig.IDE_CONFIG_RELATIVE), CONFIG_RELATIVE,
+                    true, portable);
             String keyState = McpApprovalKeys.ensure(McpGovernanceConfig.defaultSigningKeyFile());
 
             getLog().info("MCP server is ready: " + version);

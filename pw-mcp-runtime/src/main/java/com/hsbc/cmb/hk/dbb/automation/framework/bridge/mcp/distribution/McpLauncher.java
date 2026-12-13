@@ -42,12 +42,13 @@ public final class McpLauncher {
             configPath = Path.of(System.getProperty("user.dir", ".")).resolve(configPath);
         }
         configPath = configPath.toAbsolutePath().normalize();
-        if (!Files.isRegularFile(configPath)) {
-            throw McpDistributionException.input("MCP 配置不存在：" + configPath);
-        }
-
-        McpProjectConfig config = McpProjectConfig.parse(configPath);
         McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
+        McpProjectConfig config;
+        if (Files.isRegularFile(configPath)) {
+            config = McpProjectConfig.parse(configPath);
+        } else {
+            config = bootstrapConfig(configPath, paths);
+        }
         verifyDistribution(paths, config);
 
         Path projectRoot = projectRootOf(configPath);
@@ -56,24 +57,104 @@ public final class McpLauncher {
         McpStdioServer.main(new String[0]);
     }
 
+    /**
+     * 首次启动时按「已安装版本 + 安装回执」生成安全默认配置，让人不必先跑 init。
+     *
+     * <p>默认值刻意收紧：浏览器关闭、来源白名单只有 {@code codegen}、审计与审批落在默认目录。
+     * 需要真实页面时由 {@code pw mcp browser on --origin ...} 显式打开，不允许靠改默认值"顺手"开。</p>
+     */
+    private static McpProjectConfig bootstrapConfig(Path configPath, McpDistributionPaths paths)
+            throws IOException {
+        String version;
+        McpInstallReceipt receipt;
+        try {
+            version = McpLocalState.currentVersion(paths);
+            receipt = McpInstallReceipt.read(paths.receiptFile(version));
+        } catch (IOException | RuntimeException e) {
+            throw McpDistributionException.input("MCP config is missing and no version is installed: "
+                    + configPath + "; run pw mcp install <version> --from <zip> first");
+        }
+        McpProjectConfig generated = new McpProjectConfig(McpProjectConfig.CURRENT_SCHEMA,
+                version, receipt.archiveSha256(), new McpProjectConfig.Browser(false),
+                List.of("codegen"), new McpProjectConfig.Governance(defaultPrincipal()),
+                new McpProjectConfig.Audit(".pw/audit"),
+                new McpProjectConfig.Approval(".pw/approvals", List.of("write"), "ide-runtime"),
+                new McpProjectConfig.Aliases(List.of(), Map.of()),
+                new McpProjectConfig.Redaction(List.of()));
+        generated.write(configPath);
+        McpProtocol.diagWarn("generated default MCP config: " + configPath
+                + " (browser=off, origins=codegen, principal=" + generated.governance().principal()
+                + "); for a real page run pw mcp browser on --origin https://<host>[:port]");
+        return generated;
+    }
+
+    /** 主体优先级：git 提交人 → 系统用户名 → 固定占位；绝不写空，审计要能指到人。 */
+    static String defaultPrincipal() {
+        String fromGit = runGitUserName();
+        if (!fromGit.isBlank()) {
+            return fromGit;
+        }
+        String user = System.getProperty("user.name", "").trim();
+        return user.isEmpty() ? "unknown" : user;
+    }
+
+    private static String runGitUserName() {
+        try {
+            Process process = new ProcessBuilder("git", "config", "user.name")
+                    .redirectErrorStream(true)
+                    .start();
+            boolean finished = process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                return "";
+            }
+            if (process.exitValue() != 0) {
+                return "";
+            }
+            String value = new String(process.getInputStream().readAllBytes(),
+                    java.nio.charset.StandardCharsets.UTF_8).trim();
+            return sanitizePrincipal(value);
+        } catch (IOException | InterruptedException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            return "";
+        }
+    }
+
+    /** 主体只保留可安全写进审计的字符，避免把带引号/换行的名字塞进配置。 */
+    static String sanitizePrincipal(String raw) {
+        String trimmed = raw == null ? "" : raw.trim();
+        StringBuilder builder = new StringBuilder();
+        for (int i = 0; i < trimmed.length() && builder.length() < 64; i++) {
+            char c = trimmed.charAt(i);
+            if (Character.isLetterOrDigit(c) || c == '.' || c == '_' || c == '-' || c == '@') {
+                builder.append(c);
+            } else if (c == ' ' && builder.length() > 0 && builder.charAt(builder.length() - 1) != '.') {
+                builder.append('.');
+            }
+        }
+        return builder.toString();
+    }
+
     /** 解析并校验 launcher 参数。 */
     static String parseConfigArgument(String[] args) {
         if (args == null || args.length == 0 || !"serve".equals(args[0])) {
-            throw McpDistributionException.usage("用法：pw-mcp serve --config <path>");
+            throw McpDistributionException.usage("usage: pw-mcp serve --config <path>");
         }
         String config = null;
         for (int i = 1; i < args.length; i++) {
             if ("--config".equals(args[i])) {
                 if (i + 1 >= args.length || args[i + 1].startsWith("--")) {
-                    throw McpDistributionException.usage("--config 缺少路径");
+                    throw McpDistributionException.usage("--config requires a path");
                 }
                 config = args[++i];
                 continue;
             }
-            throw McpDistributionException.usage("未知参数：" + args[i]);
+            throw McpDistributionException.usage("unknown argument: " + args[i]);
         }
         if (config == null || config.isBlank()) {
-            throw McpDistributionException.usage("缺少 --config <path>");
+            throw McpDistributionException.usage("missing --config <path>");
         }
         return config;
     }
@@ -138,18 +219,18 @@ public final class McpLauncher {
         try {
             McpManifestSignatures.verify(paths.versionDir(config.version()));
         } catch (IOException | RuntimeException e) {
-            throw McpDistributionException.input("分发包签名校验失败，拒绝启动：" + e.getMessage());
+            throw McpDistributionException.input("distribution signature check failed, refusing to start: " + e.getMessage());
         }
     }
 
     private static void verifyChecksum(McpDistributionPaths paths, McpProjectConfig config)
             throws IOException {
         if (!config.hasChecksum()) {
-            throw McpDistributionException.input("config.checksum 缺失或仍是模板占位符；拒绝启动");
+            throw McpDistributionException.input("config.checksum is missing or still the template placeholder; refusing to start");
         }
         McpInstallReceipt receipt = McpInstallReceipt.read(paths.receiptFile(config.version()));
         if (!McpChecksums.same(config.checksum(), receipt.archiveSha256())) {
-            throw McpDistributionException.input("配置 checksum 与安装回执不一致：version=" + config.version());
+            throw McpDistributionException.input("config checksum does not match the install receipt: version=" + config.version());
         }
     }
 
@@ -161,7 +242,7 @@ public final class McpLauncher {
 
     private static Path resolveUnder(Path root, String dir, String fileName) throws IOException {
         if (dir == null || dir.isBlank() || Path.of(dir).isAbsolute() || dir.contains("..")) {
-            throw McpDistributionException.usage("审计/审批目录必须是相对业务仓库的安全路径：" + dir);
+            throw McpDistributionException.usage("audit/approval directories must be safe paths relative to the repo: " + dir);
         }
         Path file = root.resolve(dir).resolve(fileName).normalize();
         Path parent = file.getParent();

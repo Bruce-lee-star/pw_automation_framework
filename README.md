@@ -156,14 +156,14 @@ DEBUG 启动时会打印注册表中的框架配置生效值及其来源；密�
 
 > 说明：框架自身不依赖 Spring；Spring Boot 仅用于 `route-demo-service` 演示后端。
 
-MCP stdio 契约：每行一个 JSON-RPC 对象，**不支持 batch 数组帧**；`initialize` 只声明 `tools.listChanged`，`tools/list` 不分页、不返回 cursor；进度通知只有 start/end（`0/1`）两个节点。收到 `cancelled=true` 后请忽略同一 `requestId` 的迟到结果；浏览器工具置毒时会发 `notifications/tools/list_changed`。出站 URL 默认仅 http/https；桥侧校验入口参数，并在导航/切页后复核 `currentUrl` 最终落点，命中即收口会话。真实浏览器宿主还在 `BrowserContext` 层逐请求复验重定向、子资源与 WebSocket，并默认以 STRICT 模式 fail-closed，不要改为 WARN；WARN 或自定义宿主下桥只能事后发现，不能撤回已发出的跳转请求。清单签名与 `pw mcp doctor` 验签细节见 [使用指南](docs/usage/index.html)。
+MCP stdio 契约：每行一个 JSON-RPC 对象，**不支持 batch 数组帧**；`initialize` 只声明 `tools.listChanged`，`tools/list` 不分页、不返回 cursor；进度通知只有 start/end（`0/1`）两个节点。收到 `cancelled=true` 后请忽略同一 `requestId` 的迟到结果；浏览器工具置毒时会发 `notifications/tools/list_changed`。出站 URL 默认仅 http/https；桥侧校验入口参数，并在导航/切页后复核 `currentUrl` 最终落点，命中即收口会话。真实浏览器宿主还在 `BrowserContext` 层逐请求复验重定向、子资源与 WebSocket，并默认以 STRICT 模式 fail-closed，不要改为 WARN；WARN 或自定义宿主下桥只能事后发现，不能撤回已发出的跳转请求。清单签名、版本化分发与 `pw mcp doctor` 验签实现见 `pw-mcp-runtime` 的 `bridge.mcp.distribution` 包；业务仓如何接入与使用见业务仓的 MCP 使用指南。
 
 ## 文档
 
 | 位置 | 内容 |
 |---|---|
 | [文档总索引](docs/README.md) | **文档总索引** —— 全仓库文档的唯一入口 |
-| [使用指南](docs/usage/index.html) | 目录约定、写用例、页面对象、Route 配方、配置、报告、安全基线、MCP 桥与 `pw` 子命令 |
+| [使用指南](docs/usage/index.html) | 目录约定、写用例、页面对象、Route 配方、配置、报告、安全基线 |
 | [架构与设计](docs/architecture/Java-Playwright-1.62-网络API分层指南.md) | 总体分层与依赖治理、各模块评审、并发与会话隔离、报告方案。**注**：编号 01~13 的完整评审集不在本仓库（自 CT2-22 起未随代码落盘），如需追溯请查 git 历史 |
 
 > **文档门禁**：`pw check` 的文档阶段只做一件事——`docs` 与根 README 里的相对链接是否可达。

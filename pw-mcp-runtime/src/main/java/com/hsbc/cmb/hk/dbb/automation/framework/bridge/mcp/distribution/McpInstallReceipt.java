@@ -43,7 +43,7 @@ public record McpInstallReceipt(String version,
     public static McpInstallReceipt read(Path file) throws IOException {
         JsonNode node = MAPPER.readTree(Files.readString(file, StandardCharsets.UTF_8));
         if (node == null || !node.isObject()) {
-            throw McpDistributionException.input("回执必须是 JSON 对象：" + file);
+            throw McpDistributionException.input("receipt must be a JSON object: " + file);
         }
         return new McpInstallReceipt(
                 McpVersion.validate(node.path("version").asText()),

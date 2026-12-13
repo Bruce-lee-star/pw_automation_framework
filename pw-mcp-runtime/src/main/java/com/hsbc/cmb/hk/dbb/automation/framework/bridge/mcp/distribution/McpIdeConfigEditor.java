@@ -13,15 +13,23 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 只托管 VS Code {@code mcpServers.pw}，不碰其他 MCP server。 */
+/** 只托管 VS Code {@code servers}（兼容旧 {@code mcpServers}）里的 pw 段，不碰其他 server。 */
 public final class McpIdeConfigEditor {
 
     /** 托管的 server key。 */
     public static final String SERVER_KEY = "pw";
-    /** 稳定入口命令。 */
-    public static final String COMMAND = "pw-mcp";
+    /** VS Code {@code .vscode/mcp.json} 的容器键。 */
+    public static final String SERVERS_KEY = "servers";
+    /** Cursor / Claude Desktop 等使用的容器键，读到就沿用，避免同一文件出现两套容器。 */
+    public static final String LEGACY_SERVERS_KEY = "mcpServers";
+    /** 便携入口命令：依赖 PATH 上有 pw-mcp；仅在 --portable 时使用。 */
+    public static final String PORTABLE_COMMAND = "pw-mcp";
+    /** 历史常量，等价于 {@link #PORTABLE_COMMAND}。 */
+    public static final String COMMAND = PORTABLE_COMMAND;
     /** VS Code 工作区变量形态，同样视为稳定入口。 */
     public static final String WORKSPACE_PREFIX = "${workspaceFolder}/";
+    /** VS Code 预定义变量 {@code ${userHome}}：换人、换机器都不用改配置。 */
+    public static final String USER_HOME_PREFIX = "${userHome}/";
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String BACKUP_SUFFIX = ".pw-mcp.bak";
@@ -33,17 +41,47 @@ public final class McpIdeConfigEditor {
     public record MergeResult(boolean changed, String detail) {
     }
 
-    /** 合并或新增 pw 段；configRelative 必须是相对业务仓库的路径。 */
-    public static MergeResult merge(Path mcpJson, String configRelative, boolean force) throws IOException {
-        return McpLocks.withLock(McpDistributionPaths.defaultPaths().lockFile(),
-                () -> mergeInternal(mcpJson, configRelative, force));
+    /**
+     * IDE 入口命令：shim 落在用户目录时写 {@code ${userHome}/.pw/mcp/bin/pw-mcp.cmd}。
+     *
+     * <p>VS Code 会展开 {@code ${userHome}}，所以这份配置不再绑死某个盘符或用户名——
+     * 同一条配置换人、换机器都能用，也不要求 {@code pw-mcp} 出现在 PATH 上。
+     * 只有把 {@code PW_HOME} 指到用户目录之外时才退回绝对路径，那种情况没有变量可用。</p>
+     */
+    public static String defaultShimCommand() {
+        McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
+        Path shim = (java.io.File.separatorChar == '\\' ? paths.shimWindows() : paths.shimPosix())
+                .toAbsolutePath().normalize();
+        Path home = Path.of(System.getProperty("user.home")).toAbsolutePath().normalize();
+        if (shim.startsWith(home)) {
+            return USER_HOME_PREFIX + home.relativize(shim).toString().replace('\\', '/');
+        }
+        return shim.toString();
     }
 
-    private static MergeResult mergeInternal(Path mcpJson, String configRelative, boolean force)
+    /** 合并或新增 pw 段；configRelative 必须是相对业务仓库的路径。 */
+    public static MergeResult merge(Path mcpJson, String configRelative, boolean force) throws IOException {
+        return merge(mcpJson, configRelative, force, false);
+    }
+
+    /** 合并或新增 pw 段；portable=true 时写 {@code pw-mcp}，否则写本机 shim 绝对路径。 */
+    public static MergeResult merge(Path mcpJson, String configRelative, boolean force, boolean portable)
             throws IOException {
+        return mergeServer(mcpJson, SERVER_KEY, configRelative, force, portable);
+    }
+
+    /** 合并或新增任意托管的 server 段（如 {@code pw-browser}）；其它 server 一律不动。 */
+    public static MergeResult mergeServer(Path mcpJson, String serverKey, String configRelative,
+                                          boolean force, boolean portable) throws IOException {
+        return McpLocks.withLock(McpDistributionPaths.defaultPaths().lockFile(),
+                () -> mergeInternal(mcpJson, serverKey, configRelative, force, portable));
+    }
+
+    private static MergeResult mergeInternal(Path mcpJson, String serverKey, String configRelative,
+                                             boolean force, boolean portable) throws IOException {
         if (configRelative == null || configRelative.isBlank()
                 || Path.of(configRelative).isAbsolute() || configRelative.contains("..")) {
-            throw McpDistributionException.usage("--config 必须是相对业务仓库的安全路径：" + configRelative);
+            throw McpDistributionException.usage("--config must be a safe path relative to the repo: " + configRelative);
         }
         Path target = mcpJson.toAbsolutePath().normalize();
         ObjectNode root;
@@ -52,40 +90,44 @@ public final class McpIdeConfigEditor {
         } else {
             JsonNode parsed = MAPPER.readTree(Files.readString(target, StandardCharsets.UTF_8));
             if (parsed == null || !parsed.isObject()) {
-                throw McpDistributionException.input("mcp.json 顶层必须是 JSON 对象：" + target);
+                throw McpDistributionException.input("mcp.json top level must be a JSON object: " + target);
             }
             root = (ObjectNode) parsed;
         }
 
         ObjectNode servers = servers(root);
-        JsonNode existing = servers.get(SERVER_KEY);
-        if (existing != null && isStable(existing, configRelative)) {
-            return new MergeResult(false, "已使用稳定入口，无需修改");
+        String key = serversKey(root);
+        JsonNode existing = servers.get(serverKey);
+        if (existing != null && isStable(existing, configRelative)
+                && !needsPortableUpgrade(existing, portable)) {
+            return new MergeResult(false, "stable entry already in use, nothing to change");
         }
-        if (existing != null && !force) {
+        if (existing != null && !isStable(existing, configRelative) && !force) {
             throw McpDistributionException.conflict(
-                    "mcpServers.pw 不是稳定入口，需 --force 才替换：" + target);
+                    key + "." + serverKey + " is not the stable entry; --force is required to replace it: " + target);
         }
         if (Files.exists(target)) {
             Path backup = target.resolveSibling(target.getFileName() + BACKUP_SUFFIX);
             Files.copy(target, backup, StandardCopyOption.REPLACE_EXISTING);
         }
         ObjectNode entry = MAPPER.createObjectNode();
-        entry.put("command", COMMAND);
+        entry.put("command", portable ? PORTABLE_COMMAND : defaultShimCommand());
         ArrayNode args = entry.putArray("args");
         args.add("serve");
         args.add("--config");
         args.add(configRelative);
-        servers.set(SERVER_KEY, entry);
+        servers.set(serverKey, entry);
         McpFiles.atomicWrite(target, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n");
-        return new MergeResult(true, existing == null ? "已新增 mcpServers.pw"
-                : "已替换 mcpServers.pw 并备份原配置");
+        return new MergeResult(true, existing == null ? "added " + key + "." + serverKey
+                : "replaced " + key + "." + serverKey + " and backed up the previous file");
     }
 
-    /** 判断现有 server 是否已经指向稳定入口。 */
+    /** 判断现有 server 是否已经指向稳定入口（变量形态、便携形态、本机 shim 路径都算）。 */
     public static boolean isStable(JsonNode server, String configRelative) {
-        if (server == null || !server.isObject()
-                || !COMMAND.equals(server.path("command").asText())) {
+        if (server == null || !server.isObject()) {
+            return false;
+        }
+        if (!isShimCommand(server.path("command").asText())) {
             return false;
         }
         List<String> args = new ArrayList<>();
@@ -97,13 +139,63 @@ public final class McpIdeConfigEditor {
                 || List.of("serve", "--config", WORKSPACE_PREFIX + configRelative).equals(args);
     }
 
+    /**
+     * 是否需要把入口升级成当前期望形态：旧版本写入的绝对路径（能启动但不可移植）
+     * 属于这一类，直接重写并备份，不必让使用者再加 {@code --force}。
+     * 非框架启动器（用户自定义包装）不会被自动替换。
+     */
+    private static boolean needsPortableUpgrade(JsonNode existing, boolean portable) {
+        String command = existing.path("command").asText("").trim();
+        if (!isShimCommand(command)) {
+            return false;
+        }
+        return portable
+                ? !PORTABLE_COMMAND.equals(command)
+                : !command.startsWith(USER_HOME_PREFIX);
+    }
+
+    /**
+     * 是否指向框架的启动器：{@code pw-mcp}、{@code ${userHome}/.../pw-mcp[.cmd]}、
+     * 以及历史生成的绝对路径都算——这样升级时旧配置不会因为形态变化被判成"非稳定入口"
+     * 而要求 {@code --force}。
+     */
+    private static boolean isShimCommand(String command) {
+        if (command == null || command.isBlank()) {
+            return false;
+        }
+        String normalized = command.trim().replace('\\', '/');
+        return normalized.equals(PORTABLE_COMMAND)
+                || normalized.endsWith("/pw-mcp")
+                || normalized.endsWith("/pw-mcp.cmd");
+    }
+
+    /** 选出要读写的 server 容器键：已有 {@code servers}（VS Code）优先，其次 {@code mcpServers}。 */
+    public static String serversKey(ObjectNode root) {
+        if (root.hasNonNull("servers")) {
+            return SERVERS_KEY;
+        }
+        return root.hasNonNull("mcpServers") ? LEGACY_SERVERS_KEY : SERVERS_KEY;
+    }
+
+    /** 读取某个 server 段；两种容器键都能命中，供 doctor / init 复用。 */
+    public static JsonNode serverOf(JsonNode root, String serverKey) {
+        if (root == null || !root.isObject()) {
+            return null;
+        }
+        String key = serversKey((ObjectNode) root);
+        JsonNode servers = root.get(key);
+        return servers == null || !servers.isObject() ? null : servers.get(serverKey);
+    }
+
+    /** 取（必要时创建）server 容器；新文件默认写 VS Code 的 {@code servers}。 */
     private static ObjectNode servers(ObjectNode root) {
-        JsonNode node = root.get("mcpServers");
+        String key = serversKey(root);
+        JsonNode node = root.get(key);
         if (node == null || node.isNull()) {
-            return root.putObject("mcpServers");
+            return root.putObject(key);
         }
         if (!node.isObject()) {
-            throw McpDistributionException.input("mcpServers 必须是 JSON 对象");
+            throw McpDistributionException.input(key + " must be a JSON object");
         }
         return (ObjectNode) node;
     }

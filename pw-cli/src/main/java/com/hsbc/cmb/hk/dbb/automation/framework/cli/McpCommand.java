@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.cli;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp.McpOperations;
+import com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp.McpPrintOperation;
 import com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp.McpRequest;
 
 import java.io.PrintStream;
@@ -19,58 +20,76 @@ final class McpCommand implements PwCommand {
 
     @Override
     public String summary() {
-        return "安装、切换、接入与诊断版本化 MCP Server";
+        return "Install, switch, wire up and diagnose a versioned MCP server";
     }
 
     @Override
     public String usage() {
-        return "用法：pw mcp <install|use|init|doctor> [options]\n\n"
+        return "Usage: pw mcp <setup|install|use|init|browser|doctor|print> [options]\n\n"
+                + "setup [<version>] [--from <zip>] [--repo <dir>] [--portable] [--ide none]\n"
+                + "  One-shot onboarding: install (when --from is given) -> switch version -> config and client entry -> doctor.\n"
+                + "  --ide none installs the package and writes the repo config only, no client files.\n"
+                + "  Stops at the first failure and propagates its exit code.\n\n"
+                + "print [--repo <dir>] [--format shim|java]\n"
+                + "  Print a client-neutral stdio definition (command/args) to paste into Cursor, Claude Desktop,\n"
+                + "  VS Code, IntelliJ IDEA or any other MCP client. stdout carries JSON only; notes go to stderr.\n"
+                + "  Default shim form points at ~/.pw/mcp/bin/pw-mcp.cmd and follows version switches.\n"
+                + "  --format java emits an absolute java path plus @launcher.args: use it when the client runs on\n"
+                + "  the JVM and cannot spawn a .cmd; it needs no PATH and tolerates spaces in paths.\n\n"
+                + "init --ide vscode|none [--repo <dir>] [--version <version>] [--checksum <sha>] [--force] [--portable]\n"
+                + "  Write .pw-mcp/config.json. With --ide vscode it also merges servers.pw into " + McpConfig.IDE_CONFIG_RELATIVE
+                + "  (an existing mcpServers container is reused); --ide none writes the config only.\n"
+                + "  The IDE entry defaults to the ${userHome} form (no PATH dependency, no hard-coded drive); --portable writes pw-mcp.\n"
+                + "  Other servers are left untouched; a non-stable existing entry requires --force and is backed up first.\n"
+                + "  If the config is missing, the first server start inside an IDE generates the same safe defaults.\n\n"
+                + "browser on --origin <https://host[:port]> [--repo <dir>] [--ide none]\n"
+                + "  Create the browser profile .pw-mcp/config.browser.json with its own origins/audit/approval dirs.\n"
+                + "  By default it also adds servers.pw-browser to the IDE config; --ide none writes the profile only\n"
+                + "  and lets pw mcp print emit both servers.\n"
+                + "  origin must not carry a path, wildcard or query string.\n\n"
                 + "install <version> --from <zip> [--expected-sha256 <sha>] [--force] [--set-current]\n"
-                + "  把版本化分发包安装到 ~/.pw/mcp/versions/<version>；校验 SHA256SUMS 后原子落盘。\n"
-                + "  --expected-sha256 必填，可传裸 hex 或 sha256:<hex>；禁止从待安装 zip 自算。\n"
-                + "  --set-current 安装后立即切换。\n\n"
+                + "  Install a versioned distribution into ~/.pw/mcp/versions/<version>; verifies SHA256SUMS, writes atomically.\n"
+                + "  Without --expected-sha256 the <zip>.sha256 sidecar is read; deriving it from the zip is refused.\n"
+                + "  --set-current switches to it right after install.\n\n"
                 + "use <version> [--local-only] [--repo <dir>]\n"
-                + "  切换当前版本。默认同时更新业务仓 .pw-mcp/config.json 的版本与校验值；\n"
-                + "  --local-only 只改 ~/.pw/mcp/current.version。\n\n"
-                + "init --ide vscode [--repo <dir>] [--version <version>] [--checksum <sha>] [--force]\n"
-                + "  生成 .pw-mcp/config.json，并安全合并 " + McpConfig.IDE_CONFIG_RELATIVE
-                + " 的 mcpServers.pw。\n"
-                + "  其他 server 不动；已有非稳定入口需 --force，并自动备份原文件。\n\n"
+                + "  Switch the current version. By default it also updates version and checksum in the repo config;\n"
+                + "  --local-only touches ~/.pw/mcp/current.version only.\n\n"
                 + "doctor [--repo <dir>] [--config <file>] [--timeout <ms>]\n"
-                + "  检查配置、版本、校验值、shim/PATH、Java、浏览器、目录权限与 IDE 配置，\n"
-                + "  最后做一次 initialize/tools/list stdio 握手；不调用任何 tool。\n\n"
-                + "通用：\n"
-                + "  --repo <dir>     业务仓库根目录；缺省为当前项目根目录\n"
-                + "  --force          覆盖同版本安装 / 覆盖框架模板 drift / 替换旧 IDE 入口\n\n"
-                + "退出码：0 通过；1 用法错误；2 输入或冲突；3 执行失败；4 环境不就绪\n";
+                + "  Check config, version, checksum, shim/PATH, Java, browser, directory permissions and the IDE entry,\n"
+                + "  then run one initialize/tools/list stdio handshake. No tool is invoked.\n\n"
+                + "Common:\n"
+                + "  --repo <dir>     repo root; defaults to the current project root\n"
+                + "  --force          overwrite the same-version install / reset template drift / replace a legacy IDE entry\n\n"
+                + "Exit codes: 0 ok; 1 usage error; 2 input or conflict; 3 execution failed; 4 environment not ready\n";
     }
 
     @Override
     public int run(CliOptions options, PrintStream out, PrintStream err) {
         List<String> positionals = options.positionals();
         if (positionals.isEmpty()) {
-            throw new IllegalArgumentException("必须指定 install、use、init 或 doctor");
+            throw new IllegalArgumentException("specify one of: setup, install, use, init, browser, doctor, print");
         }
         String operation = positionals.get(0).trim().toLowerCase(Locale.ROOT);
         requireOptions(options, operation);
-        requirePositionals(operation, positionals.size());
+        requirePositionals(operation, positionals);
 
         Path root = options.has("repo")
-                ? ProjectRoot.resolve(ProjectRoot.locate(), options.require("repo", "业务仓库根目录"))
+                ? ProjectRoot.resolve(ProjectRoot.locate(), options.require("repo", "repo root"))
                 : ProjectRoot.locate();
         String version = positionals.size() > 1 ? positionals.get(1) : options.get("version");
         Path from = options.has("from")
-                ? ProjectRoot.resolve(root, options.require("from", "MCP 分发 zip"))
+                ? ProjectRoot.resolve(root, options.require("from", "MCP distribution zip"))
                 : null;
         Path config = options.has("config")
-                ? ProjectRoot.resolve(root, options.require("config", "MCP 配置文件"))
+                ? ProjectRoot.resolve(root, options.require("config", "MCP config file"))
                 : null;
 
         McpRequest request = new McpRequest(operation, root, version, from,
                 options.get("expected-sha256"), options.get("checksum"), options.flag("force"),
-                options.flag("set-current"), options.flag("local-only"),
-                options.getOr("ide", "vscode"), config,
-                options.intValue("timeout", 10_000, 1_000, 120_000));
+                options.flag("set-current"), options.flag("local-only"), options.flag("portable"),
+                options.getOr("ide", "vscode"), config, options.get("origin"),
+                options.intValue("timeout", 10_000, 1_000, 120_000),
+                McpPrintOperation.normalizeFormat(options.get("format")));
         return McpOperations.run(request, out, err);
     }
 
@@ -80,16 +99,34 @@ final class McpCommand implements PwCommand {
                     "repo", "from", "expected-sha256", "force", "set-current", "help");
             case "use" -> options.requireOnly("repo", "local-only", "help");
             case "init" -> options.requireOnly(
-                    "repo", "ide", "version", "checksum", "force", "help");
+                    "repo", "ide", "version", "checksum", "force", "portable", "help");
+            case "setup" -> options.requireOnly(
+                    "repo", "from", "expected-sha256", "ide", "force", "portable", "timeout", "help");
+            case "browser" -> options.requireOnly(
+                    "repo", "origin", "ide", "force", "portable", "help");
             case "doctor" -> options.requireOnly("repo", "config", "timeout", "help");
-            default -> throw new IllegalArgumentException("不支持的 mcp 操作：" + operation);
+            case "print" -> options.requireOnly("repo", "format", "help");
+            default -> throw new IllegalArgumentException("unsupported mcp operation: " + operation);
         }
     }
 
-    private static void requirePositionals(String operation, int size) {
+    private static void requirePositionals(String operation, java.util.List<String> positionals) {
+        int size = positionals.size();
+        if ("setup".equals(operation)) {
+            if (size < 1 || size > 2) {
+                throw new IllegalArgumentException("setup accepts at most 1 positional argument (<version>)");
+            }
+            return;
+        }
+        if ("browser".equals(operation)) {
+            if (size != 2 || !"on".equalsIgnoreCase(positionals.get(1))) {
+                throw new IllegalArgumentException("browser supports only: pw mcp browser on --origin <https://host[:port]>");
+            }
+            return;
+        }
         int expected = "install".equals(operation) || "use".equals(operation) ? 2 : 1;
         if (size != expected) {
-            throw new IllegalArgumentException(operation + " 需要 " + (expected - 1) + " 个位置参数");
+            throw new IllegalArgumentException(operation + " expects " + (expected - 1) + " positional argument(s)");
         }
     }
 }

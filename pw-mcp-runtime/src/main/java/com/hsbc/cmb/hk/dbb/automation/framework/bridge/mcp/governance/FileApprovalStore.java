@@ -283,7 +283,7 @@ public final class FileApprovalStore implements ApprovalStore {
                 if (pending.isExpired(nowMillis)) {
                     document.pending().remove(i);
                     throw new IllegalStateException("approval pending has expired: " + approvalId
-                            + "（重新发起一次调用，再签核新的 pending）");
+                            + " (start a new call and approve the new pending entry)");
                 }
                 if (hasGrant(document, pending.approvalId())) {
                     throw new IllegalStateException("approval id already exists: " + pending.approvalId());

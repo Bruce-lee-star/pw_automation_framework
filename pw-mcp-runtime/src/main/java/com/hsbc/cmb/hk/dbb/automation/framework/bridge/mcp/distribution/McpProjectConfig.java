@@ -101,12 +101,12 @@ public record McpProjectConfig(int schemaVersion,
     public static McpProjectConfig parse(Path file) throws IOException {
         JsonNode node = MAPPER.readTree(Files.readString(file, StandardCharsets.UTF_8));
         if (node == null || !node.isObject()) {
-            throw McpDistributionException.input("config 必须是 JSON 对象：" + file);
+            throw McpDistributionException.input("config must be a JSON object: " + file);
         }
         ObjectNode object = (ObjectNode) node;
         int schema = object.path("schemaVersion").asInt(CURRENT_SCHEMA);
         if (schema != CURRENT_SCHEMA) {
-            throw McpDistributionException.input("不支持的 config schemaVersion：" + schema);
+            throw McpDistributionException.input("unsupported config schemaVersion: " + schema);
         }
         String version = McpVersion.validate(object.path("version").asText());
         String checksum = object.path("checksum").asText("");
@@ -166,7 +166,7 @@ public record McpProjectConfig(int schemaVersion,
         String trimmed = value == null ? "" : value.trim();
         if (trimmed.isEmpty() || !pattern.matcher(trimmed).matches()
                 || trimmed.contains("://") || SensitiveDataSanitizer.looksSensitiveByValue(trimmed)) {
-            throw McpDistributionException.input("config." + field + " 含非法或非别名值：" + field);
+            throw McpDistributionException.input("config." + field + " contains an invalid or non-alias value: " + field);
         }
         return trimmed;
     }

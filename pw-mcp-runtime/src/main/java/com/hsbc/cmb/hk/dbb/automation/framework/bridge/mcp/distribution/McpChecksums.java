@@ -29,11 +29,11 @@ public final class McpChecksums {
     public static String parse(String raw) {
         String value = raw == null ? "" : raw.trim();
         if (!value.startsWith("sha256:")) {
-            throw McpDistributionException.input("checksum 必须形如 sha256:<64位十六进制>");
+            throw McpDistributionException.input("checksum must look like sha256:<64 hex chars>");
         }
         String hexValue = value.substring("sha256:".length());
         if (!HEX.matcher(hexValue).matches()) {
-            throw McpDistributionException.input("checksum 不是合法 SHA-256：" + raw);
+            throw McpDistributionException.input("checksum is not a valid SHA-256: " + raw);
         }
         return hexValue.toLowerCase(java.util.Locale.ROOT);
     }
@@ -48,7 +48,7 @@ public final class McpChecksums {
         String expectedHex = parse(expected);
         String actual = sha256(archive);
         if (!expectedHex.equals(actual)) {
-            throw McpDistributionException.input("归档 SHA-256 不匹配：expected=" + expectedHex
+            throw McpDistributionException.input("archive SHA-256 mismatch: expected=" + expectedHex
                     + ", actual=" + actual + ", file=" + archive);
         }
     }
@@ -56,7 +56,7 @@ public final class McpChecksums {
     /** 校验安装目录内的 SHA256SUMS；返回已校验文件数。 */
     public static int verifyTree(Path root, Path sumsFile) throws IOException {
         if (!Files.isRegularFile(sumsFile)) {
-            throw McpDistributionException.input("缺少 SHA256SUMS：" + sumsFile);
+            throw McpDistributionException.input("missing SHA256SUMS: " + sumsFile);
         }
         int checked = 0;
         Set<String> listed = new HashSet<>();
@@ -67,16 +67,16 @@ public final class McpChecksums {
             }
             String[] parts = trimmed.split("\\s+", 2);
             if (parts.length != 2) {
-                throw McpDistributionException.input("SHA256SUMS 行格式错误：" + line);
+                throw McpDistributionException.input("malformed SHA256SUMS line: " + line);
             }
             String expected = parse("sha256:" + parts[0]);
             Path target = safeResolve(root, parts[1]);
             if (!Files.isRegularFile(target)) {
-                throw McpDistributionException.input("SHA256SUMS 指向的文件不存在：" + parts[1]);
+                throw McpDistributionException.input("SHA256SUMS references a missing file: " + parts[1]);
             }
             String actual = sha256(target);
             if (!expected.equals(actual)) {
-                throw McpDistributionException.input("文件校验失败：" + parts[1]);
+                throw McpDistributionException.input("file checksum failed: " + parts[1]);
             }
             listed.add(parts[1].replace('\\', '/'));
             checked++;
@@ -90,11 +90,11 @@ public final class McpChecksums {
                 if (listed.contains(relative) || relative.equals(sumsRelative)) {
                     continue;
                 }
-                throw McpDistributionException.input("SHA256SUMS 未覆盖文件：" + relative);
+                throw McpDistributionException.input("SHA256SUMS does not cover file: " + relative);
             }
         }
         if (checked == 0) {
-            throw McpDistributionException.input("SHA256SUMS 没有任何校验条目：" + sumsFile);
+            throw McpDistributionException.input("SHA256SUMS has no entries: " + sumsFile);
         }
         return checked;
     }
@@ -102,7 +102,7 @@ public final class McpChecksums {
     private static Path safeResolve(Path root, String raw) {
         Path relative = Path.of(raw.replace('/', java.io.File.separatorChar)).normalize();
         if (relative.isAbsolute() || relative.startsWith("..")) {
-            throw McpDistributionException.input("SHA256SUMS 路径非法：" + raw);
+            throw McpDistributionException.input("illegal path in SHA256SUMS: " + raw);
         }
         return root.resolve(relative).normalize();
     }

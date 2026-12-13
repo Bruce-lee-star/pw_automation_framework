@@ -77,6 +77,68 @@ public class McpDistributionContractTest {
     }
 
     @Test
+    public void privateKeyPathDefaultsUnderRuntimeHome() {
+        System.clearProperty(McpManifestSignatures.PRIVATE_KEY_PROPERTY);
+        org.junit.Assume.assumeTrue(
+                "环境变量已指定私钥时默认值不生效", System.getenv(McpManifestSignatures.PRIVATE_KEY_ENV) == null);
+        assertEquals(
+                McpGovernanceConfig.runtimeHome().resolve("signing/pw-mcp-dist-private.key"),
+                McpManifestSignatures.configuredPrivateKeyFile());
+    }
+
+    @Test
+    public void privateKeyPathHonoursExplicitOverride() {
+        Path explicit = temp.getRoot().toPath().resolve("custom/priv.key");
+        System.setProperty(McpManifestSignatures.PRIVATE_KEY_PROPERTY, explicit.toString());
+        assertEquals(explicit, McpManifestSignatures.configuredPrivateKeyFile());
+    }
+
+    @Test
+    public void defaultShimCommandUsesUserHomeVariable() {
+        String previous = System.getProperty("pw.home");
+        Path userHome = Path.of(System.getProperty("user.home")).toAbsolutePath().normalize();
+        System.setProperty("pw.home", userHome.resolve(".pw").toString());
+        try {
+            String suffix = java.io.File.separatorChar == '\\' ? "pw-mcp.cmd" : "pw-mcp";
+            assertEquals("${userHome}/.pw/mcp/bin/" + suffix, McpIdeConfigEditor.defaultShimCommand());
+        } finally {
+            if (previous == null) {
+                System.clearProperty("pw.home");
+            } else {
+                System.setProperty("pw.home", previous);
+            }
+        }
+    }
+
+    @Test
+    public void userHomeShimFormCountsAsStable() {
+        ObjectNode server = MAPPER.createObjectNode();
+        server.put("command", "${userHome}/.pw/mcp/bin/pw-mcp.cmd");
+        ArrayNode args = server.putArray("args");
+        args.add("serve").add("--config").add(".pw-mcp/config.json");
+        assertTrue(McpIdeConfigEditor.isStable(server, ".pw-mcp/config.json"));
+    }
+
+    @Test
+    public void legacyAbsoluteShimIsUpgradedWithoutForce() throws Exception {
+        Path ide = temp.newFile("mcp.json").toPath();
+        ObjectNode root = MAPPER.createObjectNode();
+        ObjectNode servers = root.putObject("servers");
+        ObjectNode pw = servers.putObject("pw");
+        pw.put("command", "C:\\Users\\someone\\.pw\\mcp\\bin\\pw-mcp.cmd");
+        ArrayNode args = pw.putArray("args");
+        args.add("serve").add("--config").add(".pw-mcp/config.json");
+        Files.writeString(ide, MAPPER.writeValueAsString(root), StandardCharsets.UTF_8);
+
+        McpIdeConfigEditor.MergeResult result =
+                McpIdeConfigEditor.merge(ide, ".pw-mcp/config.json", false);
+        assertTrue(result.changed());
+        String command = MAPPER.readTree(Files.readString(ide, StandardCharsets.UTF_8))
+                .path("servers").path("pw").path("command").asText();
+        assertTrue(command, command.startsWith("${userHome}/"));
+    }
+
+    @Test
     public void versionRejectsPathTraversal() {
         assertEquals("1.2.3", McpVersion.validate(" 1.2.3 "));
         assertThrows(McpDistributionException.class, () -> McpVersion.validate("../../1.2.3"));
@@ -292,7 +354,7 @@ public class McpDistributionContractTest {
         assertTrue(report.hasError());
         assertTrue(report.checks().stream()
                 .anyMatch(check -> check.level() == McpDoctor.Level.ERROR
-                        && "配置".equals(check.name())));
+                        && "Config".equals(check.name())));
     }
 
     @Test
@@ -316,11 +378,11 @@ public class McpDistributionContractTest {
         System.clearProperty(keyFile);
         try {
             McpDoctor.Report report = McpDoctor.check(root, configPath, 200);
-            assertTrue("doctor 必须暴露测试用回环放行开关", report.checks().stream()
-                    .anyMatch(check -> "出站回环开关".equals(check.name())
+            assertTrue("doctor must surface the test-only loopback switch", report.checks().stream()
+                    .anyMatch(check -> "Outbound loopback".equals(check.name())
                             && check.level() == McpDoctor.Level.WARN));
-            assertTrue("doctor 必须提示审计链密钥位置迁移", report.checks().stream()
-                    .anyMatch(check -> "审计链密钥".equals(check.name())
+            assertTrue("doctor must report the audit chain key relocation", report.checks().stream()
+                    .anyMatch(check -> "Audit chain key".equals(check.name())
                             && check.level() == McpDoctor.Level.WARN));
         } finally {
             if (previousLoopback == null) {

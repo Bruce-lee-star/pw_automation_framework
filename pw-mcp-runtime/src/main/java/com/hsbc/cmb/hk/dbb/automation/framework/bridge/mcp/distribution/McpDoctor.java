@@ -74,15 +74,16 @@ public final class McpDoctor {
     public static Report check(Path projectRoot, Path configPath, int timeoutMs) {
         Builder builder = new Builder();
         if (!Files.isRegularFile(configPath)) {
-            builder.error("配置", "缺少 " + configPath + "，先执行 pw mcp init --ide vscode");
+            builder.error("Config", "missing " + configPath
+                    + ": run pw mcp init --ide vscode, or start the server from your IDE (the first start writes safe defaults)");
             return builder.build();
         }
         McpProjectConfig config;
         try {
             config = McpProjectConfig.parse(configPath);
-            builder.ok("配置", "schema=" + config.schemaVersion() + ", version=" + config.version());
+            builder.ok("Config", "schema=" + config.schemaVersion() + ", version=" + config.version());
         } catch (IOException | RuntimeException e) {
-            builder.error("配置", e.getMessage());
+            builder.error("Config", e.getMessage());
             return builder.build();
         }
 
@@ -105,62 +106,62 @@ public final class McpDoctor {
             McpLocalState.ensureInstalled(paths, config.version());
             String current = McpLocalState.currentVersion(paths);
             if (!config.version().equals(current)) {
-                builder.error("版本", "当前版本 " + current + " 与 config.version " + config.version()
-                        + " 不一致；执行 pw mcp use " + config.version());
+                builder.error("Version", "current version " + current + " does not match config.version " + config.version()
+                        + "; run pw mcp use " + config.version());
                 return;
             }
-            builder.ok("版本", config.version() + " 已安装且为当前版本");
+            builder.ok("Version", config.version() + " is installed and current");
         } catch (IOException | RuntimeException e) {
-            builder.error("版本", e.getMessage());
+            builder.error("Version", e.getMessage());
         }
     }
 
     private static void checkChecksum(Builder builder, McpDistributionPaths paths, McpProjectConfig config) {
         if (!config.hasChecksum()) {
-            builder.error("校验值", "config.checksum 缺失或仍是模板占位符；必须写入外部提供的 sha256");
+            builder.error("Checksum", "config.checksum is missing or still the template placeholder; write the externally supplied sha256");
             return;
         }
         try {
             McpInstallReceipt receipt = McpInstallReceipt.read(paths.receiptFile(config.version()));
             if (!McpChecksums.same(config.checksum(), receipt.archiveSha256())) {
-                builder.error("校验值", "config.checksum 与安装回执不一致");
+                builder.error("Checksum", "config.checksum does not match the install receipt");
             } else {
-                builder.ok("校验值", "sha256 一致");
+                builder.ok("Checksum", "sha256 matches");
             }
         } catch (IOException | RuntimeException e) {
-            builder.error("校验值", e.getMessage());
+            builder.error("Checksum", e.getMessage());
         }
     }
 
     private static void checkSignature(Builder builder, McpDistributionPaths paths, McpProjectConfig config) {
         try {
             McpManifestSignatures.verify(paths.versionDir(config.version()));
-            builder.ok("清单签名", "manifest 签名与配置公钥一致");
+            builder.ok("Manifest signature", "manifest signature matches the configured public key");
         } catch (IOException | RuntimeException e) {
-            builder.error("清单签名", e.getMessage());
+            builder.error("Manifest signature", e.getMessage());
         }
     }
 
     private static void checkManifest(Builder builder, McpDistributionPaths paths, McpProjectConfig config) {
         Path manifest = paths.versionDir(config.version()).resolve("manifest.json");
         if (!Files.isRegularFile(manifest)) {
-            builder.error("清单", "缺少 " + manifest);
+            builder.error("Manifest", "missing " + manifest);
             return;
         }
         try {
             McpArtifactManifest parsed = McpArtifactManifest.parse(manifest);
             McpClasspath.validate(paths.versionDir(config.version()), parsed);
             McpLauncherArgs.validate(paths.versionDir(config.version()));
-            builder.ok("清单", "manifest/classpath/launcher.args 与 "
-                    + parsed.classpath().size() + " 个 jar 就绪");
+            builder.ok("Manifest", "manifest/classpath/launcher.args and "
+                    + parsed.classpath().size() + " jars are in place");
         } catch (IOException | RuntimeException e) {
-            builder.error("清单", e.getMessage());
+            builder.error("Manifest", e.getMessage());
         }
     }
 
     private static void checkLauncher(Builder builder, McpDistributionPaths paths) {
         if (!Files.isRegularFile(paths.shimPosix()) && !Files.isRegularFile(paths.shimWindows())) {
-            builder.error("启动器", "pw-mcp shim 不存在");
+            builder.error("Launcher", "the pw-mcp shim is missing");
             return;
         }
         String path = System.getenv("PATH");
@@ -168,23 +169,23 @@ public final class McpDoctor {
                 && java.util.Arrays.stream(path.split(java.io.File.pathSeparator, -1))
                 .anyMatch(part -> Path.of(part).toAbsolutePath().normalize().equals(paths.bin()));
         if (onPath) {
-            builder.ok("启动器", "pw-mcp 已就绪且在 PATH");
+            builder.ok("Launcher", "pw-mcp is installed and on PATH");
         } else {
-            builder.warn("启动器", "shim 已安装，但 " + paths.bin() + " 不在 PATH");
+            builder.warn("Launcher", "shim installed, but " + paths.bin() + " is not on PATH");
         }
     }
 
     private static void checkRuntime(Builder builder, McpProjectConfig config, Path projectRoot,
                                      McpDistributionPaths paths) {
         if (Runtime.version().feature() < 17) {
-            builder.error("Java", "需要 Java 17+，实际 " + Runtime.version());
+            builder.error("Java", "Java 17+ required, found " + Runtime.version());
         } else {
             builder.ok("Java", Runtime.version().toString());
         }
         if (config.origins().isEmpty()) {
-            builder.warn("来源白名单", "origins 为空，check 工具会 fail-closed 拒绝执行");
+            builder.warn("Origin allowlist", "origins is empty; the check tool fails closed");
         } else {
-            builder.ok("来源白名单", String.join(",", config.origins()));
+            builder.ok("Origin allowlist", String.join(",", config.origins()));
         }
         checkAliases(builder, config);
         if (config.browser().enabled()) {
@@ -193,28 +194,28 @@ public final class McpDoctor {
                 boolean hostJar = jars.anyMatch(path -> path.getFileName().toString()
                         .startsWith("pw-web-ui-") && path.getFileName().toString().endsWith(".jar"));
                 if (hostJar) {
-                    builder.ok("浏览器", "已安装版本包含框架封装的浏览器宿主 jar");
+                    builder.ok("Browser", "the installed version contains the framework browser host jar");
                 } else {
-                    builder.error("浏览器", "已安装版本缺少 pw-web-ui jar：" + libDir);
+                    builder.error("Browser", "installed version is missing the pw-web-ui jar: " + libDir);
                 }
             } catch (IOException e) {
-                builder.error("浏览器", "无法读取已安装版本的 lib 目录：" + libDir);
+                builder.error("Browser", "cannot read the installed lib directory: " + libDir);
             }
         } else {
-            builder.ok("浏览器", "已禁用，MCP 不暴露浏览器工具");
+            builder.ok("Browser", "disabled; browser tools are not exposed");
         }
-        checkDir(builder, projectRoot, config.audit().dir(), "审计目录",
+        checkDir(builder, projectRoot, config.audit().dir(), "Audit dir",
                 McpGovernanceConfig.DEFAULT_AUDIT_FILE_NAME);
-        checkDir(builder, projectRoot, config.approval().dir(), "审批目录",
+        checkDir(builder, projectRoot, config.approval().dir(), "Approval dir",
                 McpGovernanceConfig.DEFAULT_APPROVAL_FILE_NAME);
         Path key = McpGovernanceConfig.defaultSigningKeyFile().toAbsolutePath().normalize();
         Path root = projectRoot.toAbsolutePath().normalize();
         if (key.startsWith(root)) {
-            builder.error("密钥", "签名密钥不得放在业务仓库内：" + key);
+            builder.error("Signing key", "signing key must not live inside the repo: " + key);
         } else if (!Files.isRegularFile(key)) {
-            builder.error("密钥", "签名密钥缺失：" + key + "；先执行 pw mcp init");
+            builder.error("Signing key", "signing key missing: " + key + "; run pw mcp init first");
         } else {
-            builder.ok("密钥", "签名密钥位于业务仓库外：" + key);
+            builder.ok("Signing key", "signing key is outside the repo: " + key);
         }
     }
 
@@ -223,39 +224,39 @@ public final class McpDoctor {
         boolean hasEnv = !aliases.envProfiles().isEmpty();
         boolean hasUsers = !aliases.usersByEnv().isEmpty();
         if (!hasEnv && !hasUsers) {
-            builder.warn("别名白名单", "未配置 aliases；env/user 将按框架既有规则出参，建议补充非秘密别名");
+            builder.warn("Alias allowlist", "aliases not configured; env/user output falls back to framework defaults, consider adding non-secret aliases");
         } else if (!hasEnv && hasUsers) {
-            builder.error("别名白名单", "usersByEnv 已配置但 envProfiles 为空");
+            builder.error("Alias allowlist", "usersByEnv is set but envProfiles is empty");
         } else {
             boolean unknownEnv = aliases.usersByEnv().keySet().stream()
                     .anyMatch(env -> !aliases.envProfiles().contains(env));
             if (unknownEnv) {
-                builder.error("别名白名单", "usersByEnv 含 envProfiles 之外的环境别名");
+                builder.error("Alias allowlist", "usersByEnv contains env aliases outside envProfiles");
             } else {
-                builder.ok("别名白名单", "env=" + aliases.envProfiles().size()
+                builder.ok("Alias allowlist", "env=" + aliases.envProfiles().size()
                         + ", userGroups=" + aliases.usersByEnv().size());
             }
         }
         if (config.redaction().internalHostSuffixes().isEmpty()) {
-            builder.warn("域名遮蔽", "未配置 redaction.internalHostSuffixes；MCP 出参不会遮蔽内部域名 host");
+            builder.warn("Domain redaction", "redaction.internalHostSuffixes not configured; internal host names are not masked in MCP output");
         } else {
-            builder.ok("域名遮蔽", "已配置 " + config.redaction().internalHostSuffixes().size() + " 个内部域名后缀");
+            builder.ok("Domain redaction", config.redaction().internalHostSuffixes().size() + " internal host suffixes configured");
         }
     }
 
     private static void checkDir(Builder builder, Path root, String dir, String label, String fileName) {
         if (dir == null || dir.isBlank() || Path.of(dir).isAbsolute() || dir.contains("..")) {
-            builder.error(label, "必须是相对业务仓库的安全路径：" + dir);
+            builder.error(label, "must be a safe path relative to the repo: " + dir);
             return;
         }
         Path file = root.resolve(dir).resolve(fileName).normalize();
         Path parent = file.getParent();
         if (parent == null || (!Files.isDirectory(parent) && !parent.toFile().mkdirs())) {
-            builder.error(label, "无法创建目录：" + parent);
+            builder.error(label, "cannot create directory: " + parent);
             return;
         }
         if (!Files.isWritable(parent)) {
-            builder.error(label, "目录不可写：" + parent);
+            builder.error(label, "directory is not writable: " + parent);
         } else {
             builder.ok(label, parent.toString());
         }
@@ -268,7 +269,7 @@ public final class McpDoctor {
                 .resolve(McpGovernanceConfig.DEFAULT_AUDIT_FILE_NAME).normalize();
         String hint = McpGovernanceConfig.auditChainKeyMigrationHint(auditFile);
         if (hint != null) {
-            builder.warn("审计链密钥", hint);
+            builder.warn("Audit chain key", hint);
         }
     }
 
@@ -279,7 +280,7 @@ public final class McpDoctor {
         if (Files.isRegularFile(ide)) {
             try {
                 JsonNode node = MAPPER.readTree(Files.readString(ide, StandardCharsets.UTF_8));
-                JsonNode pw = node == null ? null : node.path("mcpServers").get(McpIdeConfigEditor.SERVER_KEY);
+                JsonNode pw = McpIdeConfigEditor.serverOf(node, McpIdeConfigEditor.SERVER_KEY);
                 if (pw != null) {
                     for (JsonNode arg : pw.path("args")) {
                         String text = arg.asText("");
@@ -296,30 +297,30 @@ public final class McpDoctor {
         }
         boolean enabled = McpConfig.outboundTestAllowLoopback(properties);
         if (enabled) {
-            builder.warn("出站回环开关", "-D" + McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY
-                    + "=true 仅供本机测试；生产 MCP 配置严禁设置，否则回环目标不再被拦截");
+            builder.warn("Outbound loopback", "-D" + McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY
+                    + "=true is for local testing only; never set it in production MCP config, otherwise loopback targets are no longer blocked");
         } else {
-            builder.ok("出站回环开关", "未开启（生产默认）");
+            builder.ok("Outbound loopback", "not enabled (production default)");
         }
     }
 
     private static void checkIdeConfig(Builder builder, Path projectRoot) {
         Path ide = projectRoot.resolve(McpConfig.IDE_CONFIG_RELATIVE);
         if (!Files.isRegularFile(ide)) {
-            builder.warn("IDE 配置", "缺少 " + McpConfig.IDE_CONFIG_RELATIVE + "，先执行 pw mcp init --ide vscode");
+            builder.warn("IDE config", "missing " + McpConfig.IDE_CONFIG_RELATIVE + " (expected with --ide none); use pw mcp print when you need a client config");
             return;
         }
         try {
             JsonNode node = MAPPER.readTree(Files.readString(ide, StandardCharsets.UTF_8));
-            JsonNode pw = node == null ? null : node.path("mcpServers").get(McpIdeConfigEditor.SERVER_KEY);
+            JsonNode pw = McpIdeConfigEditor.serverOf(node, McpIdeConfigEditor.SERVER_KEY);
             if (McpIdeConfigEditor.isStable(pw, DEFAULT_CONFIG)
                     || McpIdeConfigEditor.isStable(pw, McpIdeConfigEditor.WORKSPACE_PREFIX + DEFAULT_CONFIG)) {
-                builder.ok("IDE 配置", "mcpServers.pw 使用稳定入口");
+                builder.ok("IDE config", "servers.pw uses the stable entry");
             } else {
-                builder.error("IDE 配置", "mcpServers.pw 不是稳定入口，需 pw mcp init --ide vscode --force");
+                builder.error("IDE config", "servers.pw is not the stable entry; run pw mcp init --ide vscode --force");
             }
         } catch (IOException | RuntimeException e) {
-            builder.error("IDE 配置", e.getMessage());
+            builder.error("IDE config", e.getMessage());
         }
     }
 
@@ -327,7 +328,7 @@ public final class McpDoctor {
                                   Path configPath, int timeoutMs) {
         Path versionDir = paths.versionDir(config.version());
         if (!Files.isDirectory(versionDir)) {
-            builder.warn("stdio 握手", "版本未安装，跳过");
+            builder.warn("stdio handshake", "version not installed, skipped");
             return;
         }
         List<String> command = launcherCommand(paths, configPath);
@@ -345,22 +346,22 @@ public final class McpDoctor {
             JsonNode initialize = responses.get(1);
             JsonNode tools = responses.get(2);
             if (initialize == null || !initialize.path("result").has("protocolVersion")) {
-                builder.error("stdio 握手", "initialize 未返回 protocolVersion");
+                builder.error("stdio handshake", "initialize returned no protocolVersion");
             } else if (tools == null || !tools.path("result").path("tools").isArray()) {
-                builder.error("stdio 握手", "tools/list 未返回工具数组");
+                builder.error("stdio handshake", "tools/list returned no tools array");
             } else {
-                builder.ok("stdio 握手", mappedProtocolVersion(initialize)
+                builder.ok("stdio handshake", mappedProtocolVersion(initialize)
                         + ", tools=" + tools.path("result").path("tools").size());
             }
         } catch (TimeoutException e) {
-            builder.error("stdio 握手", "超时 " + timeoutMs + "ms");
+            builder.error("stdio handshake", "timed out after " + timeoutMs + "ms");
         } catch (ExecutionException e) {
-            builder.error("stdio 握手", "读取响应失败：" + e.getCause());
+            builder.error("stdio handshake", "failed to read the response: " + e.getCause());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            builder.error("stdio 握手", "被中断");
+            builder.error("stdio handshake", "interrupted");
         } catch (IOException | RuntimeException e) {
-            builder.error("stdio 握手", e.getMessage());
+            builder.error("stdio handshake", e.getMessage());
         } finally {
             executor.shutdownNow();
             if (process != null && process.isAlive()) {

@@ -24,7 +24,7 @@ public final class McpClasspath {
     /** 构建期写入清单；调用方负责把它纳入 SHA256SUMS。 */
     public static void write(Path versionDir, List<String> classpath) throws IOException {
         if (classpath == null || classpath.isEmpty()) {
-            throw McpDistributionException.input("classpath 清单不能为空");
+            throw McpDistributionException.input("classpath manifest must not be empty");
         }
         StringBuilder content = new StringBuilder();
         for (String entry : classpath) {
@@ -38,7 +38,7 @@ public final class McpClasspath {
     public static List<String> read(Path versionDir) throws IOException {
         Path file = versionDir.resolve(FILE_NAME);
         if (!Files.isRegularFile(file)) {
-            throw McpDistributionException.input("缺少 classpath 清单：" + file);
+            throw McpDistributionException.input("missing classpath manifest: " + file);
         }
         List<String> entries = new ArrayList<>();
         for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
@@ -50,7 +50,7 @@ public final class McpClasspath {
             entries.add(entry);
         }
         if (entries.isEmpty()) {
-            throw McpDistributionException.input("classpath 清单没有任何条目：" + file);
+            throw McpDistributionException.input("classpath manifest has no entries: " + file);
         }
         return List.copyOf(entries);
     }
@@ -59,13 +59,13 @@ public final class McpClasspath {
     public static void validate(Path versionDir, McpArtifactManifest manifest) throws IOException {
         List<String> entries = read(versionDir);
         if (!entries.equals(manifest.classpath())) {
-            throw McpDistributionException.input("classpath 清单与 manifest.classpath 不一致："
+            throw McpDistributionException.input("classpath manifest does not match manifest.classpath: "
                     + versionDir.resolve(FILE_NAME));
         }
         for (String entry : entries) {
             Path jar = versionDir.resolve(entry.replace('/', java.io.File.separatorChar));
             if (!Files.isRegularFile(jar)) {
-                throw McpDistributionException.input("分发包缺少 classpath jar：" + entry);
+                throw McpDistributionException.input("distribution is missing a classpath jar: " + entry);
             }
         }
     }
@@ -74,7 +74,7 @@ public final class McpClasspath {
         String normalized = entry.replace('\\', '/');
         if (normalized.startsWith("/") || normalized.contains("..")
                 || !normalized.startsWith("lib/") || !normalized.endsWith(".jar")) {
-            throw McpDistributionException.input("classpath 条目非法：" + entry);
+            throw McpDistributionException.input("invalid classpath entry: " + entry);
         }
     }
 }

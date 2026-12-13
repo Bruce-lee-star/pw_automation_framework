@@ -41,19 +41,19 @@ public final class McpLauncherArgs {
     public static void validate(Path versionDir) throws IOException {
         Path file = versionDir.resolve(FILE_NAME);
         if (!Files.isRegularFile(file)) {
-            throw McpDistributionException.input("缺少启动参数文件：" + file);
+            throw McpDistributionException.input("missing launcher args file: " + file);
         }
         String content = Files.readString(file, StandardCharsets.UTF_8);
         McpArtifactManifest manifest = McpArtifactManifest.parse(versionDir.resolve("manifest.json"));
         if (!content.contains(manifest.mainClass())) {
-            throw McpDistributionException.input("启动参数文件主类与 manifest 不一致：" + file);
+            throw McpDistributionException.input("launcher args main class does not match manifest: " + file);
         }
         Path absolute = versionDir.toAbsolutePath().normalize();
         for (String entry : McpClasspath.read(versionDir)) {
             String expected = absolute.resolve(entry.replace('/', File.separatorChar))
                     .toString().replace('\\', '/');
             if (!content.contains(expected)) {
-                throw McpDistributionException.input("启动参数文件 classpath 与清单不一致：" + file);
+                throw McpDistributionException.input("launcher args classpath does not match manifest: " + file);
             }
         }
     }

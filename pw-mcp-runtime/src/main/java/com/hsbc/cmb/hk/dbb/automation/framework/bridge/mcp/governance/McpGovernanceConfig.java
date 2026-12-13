@@ -137,8 +137,8 @@ public record McpGovernanceConfig(
             //  ASK 却没有审批文件：桥只能退回进程内存储，待签事项永远走不出这个进程，
             //  写动作等于永久卡死。这里直接失败，让 pw setup / 运维配置补齐。
             throw new IllegalArgumentException("browserWrite=ASK requires -D"
-                    + "pw.mcp.governance.approvalFile / PW_MCP_GOVERNANCE_APPROVAL_FILE；"
-                    + "运行 pw setup 生成桥脚本（会一并写入审批文件与签名密钥），或显式设为 DENY");
+                    + "pw.mcp.governance.approvalFile / PW_MCP_GOVERNANCE_APPROVAL_FILE; "
+                    + "run pw setup to generate the bridge script (it also writes the approval file and signing key), or set the policy to DENY explicitly");
         }
         String signingKey = null;
         if (approvalPath != null && writePolicy == BrowserWritePolicy.ASK) {
@@ -326,7 +326,7 @@ public record McpGovernanceConfig(
         String principal = properties.get("pw.mcp.governance.principal");
         if (principal == null || principal.isBlank()) {
             throw new IllegalArgumentException("bridge script is missing -Dpw.mcp.governance.principal;"
-                    + " re-run pw setup（或加 --principal）");
+                    + " re-run pw setup (or pass --principal)");
         }
         String rawPolicy = properties.get("pw.mcp.governance.browserWrite");
         BrowserWritePolicy policy = browserWritePolicy(
@@ -352,7 +352,7 @@ public record McpGovernanceConfig(
                 : resolveGovernancePath(keyFile);
         if (!Files.isRegularFile(path)) {
             throw new IllegalArgumentException("approval signing key is missing: " + path
-                    + "（re-run pw setup，或设置 -D" + FileApprovalStore.SIGNING_SECRET_PROPERTY + "）");
+                    + " (re-run pw setup, or set -D" + FileApprovalStore.SIGNING_SECRET_PROPERTY + ")");
         }
     }
 
