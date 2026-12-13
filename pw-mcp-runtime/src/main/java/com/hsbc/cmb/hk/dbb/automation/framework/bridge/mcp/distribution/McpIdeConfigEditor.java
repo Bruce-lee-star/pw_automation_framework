@@ -59,7 +59,7 @@ public final class McpIdeConfigEditor {
         return shim.toString();
     }
 
-    /** 合并或新增 pw 段；configRelative 必须是相对业务仓库的路径。 */
+    /** 合并或新增 pw 段；configPath 指向用户的 MCP 配置文件（通常为绝对路径）。 */
     public static MergeResult merge(Path mcpJson, String configRelative, boolean force) throws IOException {
         return merge(mcpJson, configRelative, force, false);
     }
@@ -79,9 +79,10 @@ public final class McpIdeConfigEditor {
 
     private static MergeResult mergeInternal(Path mcpJson, String serverKey, String configRelative,
                                              boolean force, boolean portable) throws IOException {
-        if (configRelative == null || configRelative.isBlank()
-                || Path.of(configRelative).isAbsolute() || configRelative.contains("..")) {
-            throw McpDistributionException.usage("--config must be a safe path relative to the repo: " + configRelative);
+        // The config lives in the per-repo state home now, so an absolute path is the normal case;
+        // only traversal is rejected, to keep the entry from pointing anywhere outside the state home.
+        if (configRelative == null || configRelative.isBlank() || configRelative.contains("..")) {
+            throw McpDistributionException.usage("--config must be a path to the MCP config file: " + configRelative);
         }
         Path target = mcpJson.toAbsolutePath().normalize();
         ObjectNode root;

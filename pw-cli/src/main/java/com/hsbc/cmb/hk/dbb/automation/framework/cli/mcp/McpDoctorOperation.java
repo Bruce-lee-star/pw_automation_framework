@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDoctor;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
 import com.hsbc.cmb.hk.dbb.automation.framework.cli.PwCli;
 
 import java.io.PrintStream;
@@ -15,7 +16,7 @@ public final class McpDoctorOperation {
     /** 执行诊断。 */
     public static int doctor(McpRequest request, PrintStream out, PrintStream err) {
         Path configPath = request.config() == null
-                ? request.repoRoot().resolve(".pw-mcp/config.json")
+                ? McpProjectHome.configFile(request.repoRoot())
                 : request.config();
         McpDoctor.Report report = McpDoctor.check(request.repoRoot(), configPath, request.timeoutMs());
         report.print(err);

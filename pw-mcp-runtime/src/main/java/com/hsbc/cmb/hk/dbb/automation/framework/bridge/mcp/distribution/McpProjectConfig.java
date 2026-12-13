@@ -93,7 +93,7 @@ public record McpProjectConfig(int schemaVersion,
     public static McpProjectConfig template(String version, String checksum) {
         return new McpProjectConfig(CURRENT_SCHEMA, McpVersion.validate(version), checksum,
                 new Browser(true), List.of("codegen"), new Governance(PRINCIPAL_PLACEHOLDER),
-                new Audit(".pw/audit"), new Approval(".pw/approvals", List.of("write"), "ide-runtime"),
+                new Audit("audit"), new Approval("approvals", List.of("write"), "ide-runtime"),
                 new Aliases(List.of(), Map.of()), new Redaction(List.of()));
     }
 
@@ -145,9 +145,9 @@ public record McpProjectConfig(int schemaVersion,
         return new McpProjectConfig(schema, version, checksum.trim(), new Browser(enabled),
                 List.copyOf(origins),
                 new Governance(governance == null ? "" : governance.path("principal").asText("")),
-                new Audit(audit == null ? ".pw/audit" : audit.path("dir").asText(".pw/audit")),
-                new Approval(approval == null ? ".pw/approvals"
-                                : approval.path("dir").asText(".pw/approvals"),
+                new Audit(audit == null ? "audit" : audit.path("dir").asText("audit")),
+                new Approval(approval == null ? "approvals"
+                                : approval.path("dir").asText("approvals"),
                         List.copyOf(requiredFor),
                         approval == null ? "ide-runtime"
                                 : approval.path("mode").asText("ide-runtime")),

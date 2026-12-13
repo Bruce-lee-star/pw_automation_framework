@@ -10,6 +10,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpIdeCo
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpInstallReceipt;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpLocalState;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpVersion;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpApprovalKeys;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
@@ -24,7 +25,8 @@ import java.nio.file.Path;
 /** {@code pw mcp init}：生成最小配置并安全合并 IDE 配置。 */
 public final class McpInitOperation {
 
-    private static final String CONFIG_RELATIVE = ".pw-mcp/config.json";
+    /** Config location used before state moved to the per-repo home; read only for compatibility. */
+    private static final String LEGACY_CONFIG_RELATIVE = ".pw-mcp/config.json";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private McpInitOperation() {
@@ -41,16 +43,17 @@ public final class McpInitOperation {
         String version = resolveVersion(request, paths);
         String checksum = resolveChecksum(request, paths, version);
         McpProjectConfig desired = McpProjectConfig.template(version, checksum);
-        Path configPath = request.repoRoot().resolve(CONFIG_RELATIVE);
+        Path configPath = McpProjectHome.configFile(request.repoRoot());
+        String configArg = configPath.toAbsolutePath().normalize().toString();
         Path idePath = request.repoRoot().resolve(McpConfig.IDE_CONFIG_RELATIVE);
 
         boolean configDrift = Files.isRegularFile(configPath)
                 && !desired.equals(McpProjectConfig.parse(configPath));
         if (configDrift && !request.force()) {
-            throw McpDistributionException.conflict(CONFIG_RELATIVE + " differs from the framework template; rerun with --force to reset");
+            throw McpDistributionException.conflict(configArg + " differs from the framework template; rerun with --force to reset");
         }
         if (!noIde) {
-            rejectLegacyIdeEntry(idePath, request.force());
+            rejectLegacyIdeEntry(idePath, configArg, request.force());
         }
         Path keyFile = McpGovernanceConfig.defaultSigningKeyFile();
         String keyState = McpApprovalKeys.ensure(keyFile);
@@ -64,7 +67,7 @@ public final class McpInitOperation {
             out.println("Client config skipped (--ide none); run 'pw mcp print' and paste the JSON into your MCP client.");
         } else {
             McpIdeConfigEditor.MergeResult merge =
-                    McpIdeConfigEditor.merge(idePath, CONFIG_RELATIVE, request.force(), request.portable());
+                    McpIdeConfigEditor.merge(idePath, configArg, request.force(), request.portable());
             out.println("IDE config: " + McpConfig.IDE_CONFIG_RELATIVE + " - " + merge.detail()
                     + " (entry: " + (request.portable()
                             ? McpIdeConfigEditor.PORTABLE_COMMAND + ", must be on PATH"
@@ -101,14 +104,15 @@ public final class McpInitOperation {
         return normalized;
     }
 
-    private static void rejectLegacyIdeEntry(Path idePath, boolean force) throws IOException {
+    private static void rejectLegacyIdeEntry(Path idePath, String configArg, boolean force) throws IOException {
         if (!Files.isRegularFile(idePath)) {
             return;
         }
         JsonNode node = MAPPER.readTree(Files.readString(idePath, StandardCharsets.UTF_8));
         JsonNode pw = McpIdeConfigEditor.serverOf(node, McpIdeConfigEditor.SERVER_KEY);
-        boolean stable = McpIdeConfigEditor.isStable(pw, CONFIG_RELATIVE)
-                || McpIdeConfigEditor.isStable(pw, McpIdeConfigEditor.WORKSPACE_PREFIX + CONFIG_RELATIVE);
+        boolean stable = McpIdeConfigEditor.isStable(pw, configArg)
+                || McpIdeConfigEditor.isStable(pw, LEGACY_CONFIG_RELATIVE)
+                || McpIdeConfigEditor.isStable(pw, McpIdeConfigEditor.WORKSPACE_PREFIX + LEGACY_CONFIG_RELATIVE);
         if (!stable && !force) {
             throw McpDistributionException.conflict(
                     McpConfig.IDE_CONFIG_RELATIVE + " servers.pw is not the stable entry; rerun with --force");

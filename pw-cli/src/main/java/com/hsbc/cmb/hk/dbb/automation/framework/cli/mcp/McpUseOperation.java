@@ -5,6 +5,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistr
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpInstallReceipt;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpLocalState;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
 import com.hsbc.cmb.hk.dbb.automation.framework.cli.PwCli;
 
 import java.io.IOException;
@@ -15,7 +16,7 @@ import java.nio.file.Path;
 /** {@code pw mcp use}：切换本地当前版本并可同步业务仓版本锁定。 */
 public final class McpUseOperation {
 
-    private static final String CONFIG_RELATIVE = ".pw-mcp/config.json";
+
 
     private McpUseOperation() {
     }
@@ -30,7 +31,7 @@ public final class McpUseOperation {
         McpInstallReceipt receipt = McpInstallReceipt.read(paths.receiptFile(request.version()));
 
         if (!request.localOnly()) {
-            Path configPath = request.repoRoot().resolve(CONFIG_RELATIVE);
+            Path configPath = McpProjectHome.configFile(request.repoRoot());
             McpProjectConfig config = Files.isRegularFile(configPath)
                     ? McpProjectConfig.parse(configPath)
                     : McpProjectConfig.template(request.version(), receipt.archiveSha256());

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionPaths;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpIdeConfigEditor;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
 import com.hsbc.cmb.hk.dbb.automation.framework.cli.PwCli;
 
 import java.io.IOException;
@@ -35,8 +36,7 @@ import java.util.Locale;
 public final class McpPrintOperation {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final String CONFIG_RELATIVE = ".pw-mcp/config.json";
-    private static final String BROWSER_CONFIG_RELATIVE = ".pw-mcp/config.browser.json";
+
     private static final String FORMAT_SHIM = "shim";
     private static final String FORMAT_JAVA = "java";
 
@@ -46,8 +46,8 @@ public final class McpPrintOperation {
     /** 打印可直接粘贴的 JSON（stdout 只有 JSON，说明走 stderr，便于重定向）。 */
     public static int print(McpRequest request, PrintStream out, PrintStream err) throws IOException {
         McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
-        Path config = request.repoRoot().resolve(CONFIG_RELATIVE).toAbsolutePath().normalize();
-        Path browserConfig = request.repoRoot().resolve(BROWSER_CONFIG_RELATIVE).toAbsolutePath().normalize();
+        Path config = McpProjectHome.configFile(request.repoRoot()).toAbsolutePath().normalize();
+        Path browserConfig = McpProjectHome.browserConfigFile(request.repoRoot()).toAbsolutePath().normalize();
         Path argFile = FORMAT_JAVA.equalsIgnoreCase(request.format()) ? currentArgFile(paths) : null;
 
         ObjectNode root = MAPPER.createObjectNode();

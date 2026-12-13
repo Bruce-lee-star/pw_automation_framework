@@ -51,8 +51,8 @@ public final class McpLauncher {
         }
         verifyDistribution(paths, config);
 
-        Path projectRoot = projectRootOf(configPath);
-        applyProperties(config, projectRoot);
+        Path stateRoot = stateRootOf(configPath);
+        applyProperties(config, stateRoot);
         McpProtocol.diagInfo("version=" + config.version() + " config=" + configPath);
         McpStdioServer.main(new String[0]);
     }
@@ -77,8 +77,8 @@ public final class McpLauncher {
         McpProjectConfig generated = new McpProjectConfig(McpProjectConfig.CURRENT_SCHEMA,
                 version, receipt.archiveSha256(), new McpProjectConfig.Browser(false),
                 List.of("codegen"), new McpProjectConfig.Governance(defaultPrincipal()),
-                new McpProjectConfig.Audit(".pw/audit"),
-                new McpProjectConfig.Approval(".pw/approvals", List.of("write"), "ide-runtime"),
+                new McpProjectConfig.Audit("audit"),
+                new McpProjectConfig.Approval("approvals", List.of("write"), "ide-runtime"),
                 new McpProjectConfig.Aliases(List.of(), Map.of()),
                 new McpProjectConfig.Redaction(List.of()));
         generated.write(configPath);
@@ -234,15 +234,18 @@ public final class McpLauncher {
         }
     }
 
-    private static Path projectRootOf(Path configPath) {
-        Path parent = configPath.getParent();
-        Path root = parent == null ? configPath.toAbsolutePath().getParent() : parent.getParent();
-        return root == null ? Path.of(System.getProperty("user.dir", ".")).toAbsolutePath() : root;
+    /**
+     * State root of the config: the config file and its audit/approval directories sit side by side
+     * under the per-repo state home, so the parent of the config file is the right base.
+     */
+    private static Path stateRootOf(Path configPath) {
+        Path parent = configPath.toAbsolutePath().normalize().getParent();
+        return parent == null ? Path.of(System.getProperty("user.dir", ".")).toAbsolutePath() : parent;
     }
 
     private static Path resolveUnder(Path root, String dir, String fileName) throws IOException {
         if (dir == null || dir.isBlank() || Path.of(dir).isAbsolute() || dir.contains("..")) {
-            throw McpDistributionException.usage("audit/approval directories must be safe paths relative to the repo: " + dir);
+            throw McpDistributionException.usage("audit/approval directories must be relative to the config directory and must not escape it: " + dir);
         }
         Path file = root.resolve(dir).resolve(fileName).normalize();
         Path parent = file.getParent();

@@ -4,6 +4,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionException;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpIdeConfigEditor;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
 import com.hsbc.cmb.hk.dbb.automation.framework.cli.PwCli;
 
 import java.io.IOException;
@@ -22,10 +23,7 @@ import java.util.List;
  */
 public final class McpBrowserOperation {
 
-    /** 骨架链路的配置文件（由 setup/init 生成）。 */
-    private static final String BASE_CONFIG = ".pw-mcp/config.json";
-    /** 浏览器链路的配置文件。 */
-    private static final String BROWSER_CONFIG = ".pw-mcp/config.browser.json";
+
     /** IDE 里浏览器链路的 server key。 */
     public static final String BROWSER_SERVER_KEY = "pw-browser";
 
@@ -34,21 +32,21 @@ public final class McpBrowserOperation {
 
     /** 生成浏览器档配置并挂上第二条 server。 */
     public static int enable(McpRequest request, PrintStream out) throws IOException {
-        Path base = request.repoRoot().resolve(BASE_CONFIG);
+        Path base = McpProjectHome.configFile(request.repoRoot());
         if (!Files.isRegularFile(base)) {
             throw McpDistributionException.environment(
-                    "missing " + BASE_CONFIG + ": run pw mcp setup first, then enable the browser profile");
+                    "missing " + base + ": run pw mcp setup first, then enable the browser profile");
         }
         String origin = normalizeOrigin(request.origin());
         McpProjectConfig baseConfig = McpProjectConfig.parse(base);
         McpProjectConfig browserConfig = new McpProjectConfig(
                 McpProjectConfig.CURRENT_SCHEMA, baseConfig.version(), baseConfig.checksum(),
                 new McpProjectConfig.Browser(true), List.of(origin), baseConfig.governance(),
-                new McpProjectConfig.Audit(".pw/audit-browser"),
-                new McpProjectConfig.Approval(".pw/approvals-browser", List.of("write"), "ide-runtime"),
+                new McpProjectConfig.Audit("audit-browser"),
+                new McpProjectConfig.Approval("approvals-browser", List.of("write"), "ide-runtime"),
                 baseConfig.aliases(), baseConfig.redaction());
 
-        Path browserPath = request.repoRoot().resolve(BROWSER_CONFIG);
+        Path browserPath = McpProjectHome.browserConfigFile(request.repoRoot());
         browserConfig.write(browserPath);
 
         out.println("Browser profile ready: " + browserPath);
@@ -59,7 +57,7 @@ public final class McpBrowserOperation {
         } else {
             McpIdeConfigEditor.MergeResult merge = McpIdeConfigEditor.mergeServer(
                     request.repoRoot().resolve(McpConfig.IDE_CONFIG_RELATIVE), BROWSER_SERVER_KEY,
-                    BROWSER_CONFIG, request.force(), request.portable());
+                    browserPath.toAbsolutePath().normalize().toString(), request.force(), request.portable());
             out.println("IDE config: " + McpConfig.IDE_CONFIG_RELATIVE + " - " + merge.detail());
             out.println("next: restart the " + BROWSER_SERVER_KEY + " server in your client, then let it open the page");
         }

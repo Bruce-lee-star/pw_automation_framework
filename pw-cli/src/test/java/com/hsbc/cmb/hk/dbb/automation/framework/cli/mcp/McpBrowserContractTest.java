@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionException;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpIdeConfigEditor;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -58,8 +59,8 @@ public class McpBrowserContractTest {
     @Test
     public void enableWritesSeparateBrowserConfigAndSecondIdeEntry() throws IOException {
         Path repo = temp.newFolder("repo").toPath();
-        Files.createDirectories(repo.resolve(".pw-mcp"));
-        Path basePath = repo.resolve(".pw-mcp/config.json");
+        Path basePath = McpProjectHome.configFile(repo);
+        Files.createDirectories(basePath.getParent());
         McpProjectConfig.template("1.0.1", CHECKSUM).write(basePath);
         byte[] baseBefore = Files.readAllBytes(basePath);
 
@@ -68,15 +69,16 @@ public class McpBrowserContractTest {
                 new PrintStream(out, true, StandardCharsets.UTF_8));
         assertEquals(0, code);
 
-        McpProjectConfig browser = McpProjectConfig.parse(repo.resolve(".pw-mcp/config.browser.json"));
+        Path browserPath = McpProjectHome.browserConfigFile(repo);
+        McpProjectConfig browser = McpProjectConfig.parse(browserPath);
         assertTrue(browser.browser().enabled());
         assertEquals(java.util.List.of("https://sit.example.com:8443"), browser.origins());
-        assertEquals(".pw/audit-browser", browser.audit().dir());
-        assertEquals(".pw/approvals-browser", browser.approval().dir());
+        assertEquals("audit-browser", browser.audit().dir());
+        assertEquals("approvals-browser", browser.approval().dir());
 
         JsonNode ide = MAPPER.readTree(Files.readString(repo.resolve(".vscode/mcp.json"), StandardCharsets.UTF_8));
         JsonNode pwBrowser = McpIdeConfigEditor.serverOf(ide, "pw-browser");
-        assertTrue(McpIdeConfigEditor.isStable(pwBrowser, ".pw-mcp/config.browser.json"));
+        assertTrue(McpIdeConfigEditor.isStable(pwBrowser, browserPath.toAbsolutePath().normalize().toString()));
 
         McpProjectConfig base = McpProjectConfig.parse(basePath);
         assertEquals(java.util.List.of("codegen"), base.origins());
@@ -90,7 +92,7 @@ public class McpBrowserContractTest {
         assertThrows(McpDistributionException.class,
                 () -> McpBrowserOperation.enable(request(repo, "https://sit.example.com"),
                         new PrintStream(out, true, StandardCharsets.UTF_8)));
-        assertFalse(Files.exists(repo.resolve(".pw-mcp/config.browser.json")));
+        assertFalse(Files.exists(McpProjectHome.browserConfigFile(repo)));
     }
 
     private static McpRequest request(Path repo, String origin) {

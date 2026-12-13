@@ -341,7 +341,7 @@ public class McpDistributionContractTest {
                     .endsWith(McpGovernanceConfig.DEFAULT_AUDIT_FILE_NAME));
             assertTrue(System.getProperty(McpLauncher.APPROVAL_FILE_PROPERTY)
                     .endsWith(McpGovernanceConfig.DEFAULT_APPROVAL_FILE_NAME));
-            assertTrue(Files.isDirectory(root.resolve(".pw/audit")));
+            assertTrue(Files.isDirectory(root.resolve("audit")));
         } finally {
             restoreProperties(saved);
         }
@@ -364,7 +364,9 @@ public class McpDistributionContractTest {
         Path configPath = root.resolve(".pw-mcp/config.json");
         Files.createDirectories(Objects.requireNonNull(configPath.getParent()));
         Files.writeString(configPath, MAPPER.writeValueAsString(template), StandardCharsets.UTF_8);
-        Path legacyKey = root.resolve(Objects.requireNonNull(template.audit().dir()))
+        // The audit dir is resolved against the config directory (the per-repo state home).
+        Path legacyKey = Objects.requireNonNull(configPath.getParent())
+                .resolve(Objects.requireNonNull(template.audit().dir()))
                 .resolve("audit.chain.key");
         Files.createDirectories(Objects.requireNonNull(legacyKey.getParent()));
         Files.writeString(legacyKey, "legacy-key", StandardCharsets.UTF_8);

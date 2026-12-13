@@ -67,7 +67,7 @@ public final class McpDoctor {
 
     /** 使用默认配置路径与超时执行诊断。 */
     public static Report check(Path projectRoot) {
-        return check(projectRoot, projectRoot.resolve(DEFAULT_CONFIG), DEFAULT_TIMEOUT_MS);
+        return check(projectRoot, McpProjectHome.configFile(projectRoot), DEFAULT_TIMEOUT_MS);
     }
 
     /** 执行诊断。 */
@@ -88,13 +88,14 @@ public final class McpDoctor {
         }
 
         McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
+        Path stateRoot = configPath.toAbsolutePath().normalize().getParent();
         checkVersion(builder, paths, config);
         checkChecksum(builder, paths, config);
         checkSignature(builder, paths, config);
         checkManifest(builder, paths, config);
         checkLauncher(builder, paths);
-        checkRuntime(builder, config, projectRoot, paths);
-        checkAuditChainKeyMigration(builder, projectRoot, config);
+        checkRuntime(builder, config, projectRoot, stateRoot, paths);
+        checkAuditChainKeyMigration(builder, stateRoot, config);
         checkOutboundTestSwitch(builder, projectRoot);
         checkIdeConfig(builder, projectRoot);
         smokeTest(builder, paths, config, configPath, timeoutMs);
@@ -176,7 +177,7 @@ public final class McpDoctor {
     }
 
     private static void checkRuntime(Builder builder, McpProjectConfig config, Path projectRoot,
-                                     McpDistributionPaths paths) {
+                                     Path stateRoot, McpDistributionPaths paths) {
         if (Runtime.version().feature() < 17) {
             builder.error("Java", "Java 17+ required, found " + Runtime.version());
         } else {
@@ -204,9 +205,9 @@ public final class McpDoctor {
         } else {
             builder.ok("Browser", "disabled; browser tools are not exposed");
         }
-        checkDir(builder, projectRoot, config.audit().dir(), "Audit dir",
+        checkDir(builder, stateRoot, config.audit().dir(), "Audit dir",
                 McpGovernanceConfig.DEFAULT_AUDIT_FILE_NAME);
-        checkDir(builder, projectRoot, config.approval().dir(), "Approval dir",
+        checkDir(builder, stateRoot, config.approval().dir(), "Approval dir",
                 McpGovernanceConfig.DEFAULT_APPROVAL_FILE_NAME);
         Path key = McpGovernanceConfig.defaultSigningKeyFile().toAbsolutePath().normalize();
         Path root = projectRoot.toAbsolutePath().normalize();
@@ -263,9 +264,9 @@ public final class McpDoctor {
     }
 
     /** 升级现场更可能先跑 doctor：把审计链密钥位置迁移提示接到同一个入口。 */
-    private static void checkAuditChainKeyMigration(Builder builder, Path projectRoot,
+    private static void checkAuditChainKeyMigration(Builder builder, Path stateRoot,
                                                    McpProjectConfig config) {
-        Path auditFile = projectRoot.resolve(config.audit().dir())
+        Path auditFile = stateRoot.resolve(config.audit().dir())
                 .resolve(McpGovernanceConfig.DEFAULT_AUDIT_FILE_NAME).normalize();
         String hint = McpGovernanceConfig.auditChainKeyMigrationHint(auditFile);
         if (hint != null) {

@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.cli;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpIdeConfigEditor;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -75,7 +76,7 @@ public class McpCommandContractTest {
                 "--version", "1.2.3");
         assertEquals(PwCli.EXIT_OK, result.exitCode);
 
-        Path config = repo.resolve(".pw-mcp/config.json");
+        Path config = McpProjectHome.configFile(repo);
         Path ide = repo.resolve(".vscode/mcp.json");
         assertTrue(Files.isRegularFile(config));
         assertTrue(Files.isRegularFile(ide));
@@ -85,9 +86,9 @@ public class McpCommandContractTest {
         assertTrue(configNode.path("aliases").path("usersByEnv").isObject());
         assertTrue(configNode.path("redaction").path("internalHostSuffixes").isArray());
         JsonNode pw = MAPPER.readTree(Files.readString(ide)).path("servers").get("pw");
-        assertTrue(McpIdeConfigEditor.isStable(pw, ".pw-mcp/config.json"));
+        assertTrue(McpIdeConfigEditor.isStable(pw, config.toAbsolutePath().normalize().toString()));
         assertTrue(pw.path("command").asText().endsWith("pw-mcp.cmd"));
-        assertEquals(".pw-mcp/config.json", pw.path("args").get(2).asText());
+        assertEquals(config.toAbsolutePath().normalize().toString(), pw.path("args").get(2).asText());
     }
 
     @Test

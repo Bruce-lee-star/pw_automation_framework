@@ -37,13 +37,13 @@ final class McpCommand implements PwCommand {
                 + "  --format java emits an absolute java path plus @launcher.args: use it when the client runs on\n"
                 + "  the JVM and cannot spawn a .cmd; it needs no PATH and tolerates spaces in paths.\n\n"
                 + "init --ide vscode|none [--repo <dir>] [--version <version>] [--checksum <sha>] [--force] [--portable]\n"
-                + "  Write .pw-mcp/config.json. With --ide vscode it also merges servers.pw into " + McpConfig.IDE_CONFIG_RELATIVE
+                + "  Write config.json under the per-repo state home (~/.pw/projects/<repo>-<hash>/). With --ide vscode it also merges servers.pw into " + McpConfig.IDE_CONFIG_RELATIVE
                 + "  (an existing mcpServers container is reused); --ide none writes the config only.\n"
                 + "  The IDE entry defaults to the ${userHome} form (no PATH dependency, no hard-coded drive); --portable writes pw-mcp.\n"
                 + "  Other servers are left untouched; a non-stable existing entry requires --force and is backed up first.\n"
                 + "  If the config is missing, the first server start inside an IDE generates the same safe defaults.\n\n"
                 + "browser on --origin <https://host[:port]> [--repo <dir>] [--ide none]\n"
-                + "  Create the browser profile .pw-mcp/config.browser.json with its own origins/audit/approval dirs.\n"
+                + "  Create config.browser.json next to it, with its own origins/audit/approval dirs.\n"
                 + "  By default it also adds servers.pw-browser to the IDE config; --ide none writes the profile only\n"
                 + "  and lets pw mcp print emit both servers.\n"
                 + "  origin must not carry a path, wildcard or query string.\n\n"
