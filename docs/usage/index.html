@@ -1305,6 +1305,7 @@ sensitive.data.extra.query.keys   = sign, ts</code></pre>
   <p><code>-Repo</code> 缺省是脚本所在目录的父目录（也就是业务仓根），所以你从哪个目录调用都不会把 <code>tools\</code> 当成仓库：</p>
   <pre><code>.\tools\3-install.ps1 -Zip D:\pw-dist\pw-mcp-1.0.1-dist.zip `
                      -LibZip D:\pw-dist\pw-lib-1.0.1.zip</code></pre>
+  <p>参数都能省：不给 <code>-Zip</code> 时会在 <code>~\.pw\dist</code>、<code>D:\pw-dist</code>、<code>tools\</code> 里找最新的分发包；<code>-LibZip</code> 缺省时自动找分发包旁边的运行时包。换业务仓时把 <code>tools\</code> 整个目录复制过去、跑一次 <code>3-install.ps1</code> 就行，不用改路径。</p>
   <p>它依次做：放公钥 → 铺运行时到 <code>~\.pw\lib</code> → 在业务仓生成 <code>tools\pw.cmd</code> → 执行 <code>mcp setup</code> → 打印客户端配置。业务仓里只多这一个 <code>pw.cmd</code>，配置、审计、审批都在 <code>~\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\</code>。已经装过的机器不用再给 <code>-LibZip</code>。默认 <code>-Ide none</code>，不写任何客户端的配置文件；要顺带写 VS Code 的 <code>.vscode\mcp.json</code> 才加 <code>-Ide vscode</code>。</p>
   <p>等价的框架命令（脚本内部就是它）：</p>
   <pre><code>tools\pw.cmd mcp setup 1.0.1 --from D:\pw-dist\pw-mcp-1.0.1-dist.zip --ide none</code></pre>

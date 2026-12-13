@@ -1,7 +1,6 @@
 [CmdletBinding()]
 param(
-    # Distribution zip handed to you (pw-mcp-<version>-dist.zip)
-    [Parameter(Mandatory = $true)]
+    # Distribution zip handed to you (pw-mcp-<version>-dist.zip); when omitted, the newest one found is used
     [string]$Zip,
 
     # Runtime zip, used only when ~\.pw\lib is still empty
@@ -62,13 +61,35 @@ if (-not (Test-Path -LiteralPath (Join-Path $Repo '.git'))) {
 }
 
 # 1. Distribution package and version
-$resolvedZip = Resolve-Path -LiteralPath $Zip -ErrorAction SilentlyContinue
-if (-not $resolvedZip) { Fail 'distribution not found; point -Zip at pw-mcp-<version>-dist.zip' }
-$Zip = $resolvedZip.ProviderPath
+if ($Zip) {
+    $resolvedZip = Resolve-Path -LiteralPath $Zip -ErrorAction SilentlyContinue
+    if (-not $resolvedZip) { Fail "distribution not found: $Zip" }
+    $Zip = $resolvedZip.ProviderPath
+} else {
+    # Copying tools\ into a new repo must be enough: look where the build writes and where people unzip it
+    $searchDirs = @((Join-Path $PwHome 'dist'), 'D:\pw-dist', $PSScriptRoot)
+    $candidates = @()
+    foreach ($dir in $searchDirs) {
+        if ($dir -and (Test-Path -LiteralPath $dir)) {
+            $candidates += @(Get-ChildItem -Path $dir -Filter 'pw-mcp-*-dist.zip' -File -ErrorAction SilentlyContinue)
+        }
+    }
+    if ($candidates.Count -eq 0) {
+        Fail 'no distribution found; pass -Zip <pw-mcp-<version>-dist.zip> (searched ~\.pw\dist, D:\pw-dist and tools\)'
+    }
+    $Zip = ($candidates | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+    Write-Host "[pw-install] newest distribution found: $Zip"
+}
 $name = Split-Path -Leaf $Zip
 if (-not $Version) {
     if ($name -match '^pw-mcp-(?<v>\d+\.\d+\.\d+)-dist\.zip$') { $Version = $Matches['v'] }
     else { Fail "cannot parse the version from the file name: $name; pass -Version explicitly" }
+}
+
+# The runtime archive normally sits next to the distribution under the same version
+if (-not $LibZip) {
+    $libCandidate = Join-Path (Split-Path -Parent $Zip) "pw-lib-$Version.zip"
+    if (Test-Path -LiteralPath $libCandidate) { $LibZip = $libCandidate }
 }
 
 # 2. Check the signature files up front, so we do not fail halfway through install
