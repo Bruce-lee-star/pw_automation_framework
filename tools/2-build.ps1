@@ -9,6 +9,9 @@ param(
     # Runtime home (defaults to ~\.pw)
     [string]$PwHome = "$env:USERPROFILE\.pw",
 
+    # Remember the framework path in ~\.pw\framework.path so later runs need no argument
+    [switch]$Remember,
+
     # Re-assemble from what is already built
     [switch]$SkipBuild
 )
@@ -20,18 +23,35 @@ function Fail([string]$message) {
     exit 1
 }
 
-# 0. Locate the framework repo: the parameter, the environment, then this repo when it owns pw-cli
+# 0. Locate the framework repo: the parameter, the environment, the remembered path, then this repo
+$rememberFile = Join-Path $PwHome 'framework.path'
 if (-not $FrameworkRoot) { $FrameworkRoot = $env:PW_FRAMEWORK_ROOT }
+if (-not $FrameworkRoot -and (Test-Path -LiteralPath $rememberFile)) {
+    $remembered = (Get-Content -LiteralPath $rememberFile -Raw -ErrorAction SilentlyContinue)
+    if ($remembered) {
+        $remembered = $remembered.Trim()
+        if ($remembered -and (Test-Path -LiteralPath $remembered)) { $FrameworkRoot = $remembered }
+    }
+}
 if (-not $FrameworkRoot) {
     $candidate = Split-Path -Parent $PSScriptRoot
     if (Test-Path -LiteralPath (Join-Path $candidate 'pw-cli\pom.xml')) { $FrameworkRoot = $candidate }
 }
 if (-not $FrameworkRoot) {
-    Fail 'framework repo not found; run this inside the framework repo, or pass -FrameworkRoot / set PW_FRAMEWORK_ROOT'
+    Fail ('framework source not found. This script packages the framework, so it runs where pw-cli lives; ' +
+        'a business repo only needs 3-install.ps1 and 4-doctor.ps1. Point it once, and it sticks: ' +
+        '2-build.ps1 -FrameworkRoot <path-to-framework-repo> -Remember')
 }
 $resolved = Resolve-Path -LiteralPath $FrameworkRoot -ErrorAction SilentlyContinue
 if (-not $resolved) { Fail "framework repo not found: $FrameworkRoot" }
 $FrameworkRoot = $resolved.ProviderPath
+if (-not (Test-Path -LiteralPath (Join-Path $FrameworkRoot 'pw-cli\pom.xml'))) {
+    Fail "$FrameworkRoot does not look like the framework repo (no pw-cli\pom.xml)"
+}
+if ($Remember) {
+    Set-Content -LiteralPath $rememberFile -Value $FrameworkRoot -Encoding ascii -NoNewline
+    Write-Host "[pw-build] remembered the framework repo: $rememberFile"
+}
 
 $signingKey = Join-Path $PwHome 'signing\pw-mcp-dist-private.key'
 if (-not $SkipBuild -and -not (Test-Path -LiteralPath $signingKey)) {
