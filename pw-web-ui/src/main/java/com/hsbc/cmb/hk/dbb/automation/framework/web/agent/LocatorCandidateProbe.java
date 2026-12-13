@@ -197,7 +197,7 @@ final class LocatorCandidateProbe {
     private static Map<String, String> parseAttrs(JsonNode node) {
         Map<String, String> out = new LinkedHashMap<>();
         if (node.isObject()) {
-            node.fields().forEachRemaining(entry -> out.put(entry.getKey(), entry.getValue().asText()));
+            node.properties().forEach(entry -> out.put(entry.getKey(), entry.getValue().asText()));
         }
         return Map.copyOf(out);
     }

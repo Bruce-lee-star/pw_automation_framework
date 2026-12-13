@@ -617,7 +617,7 @@ public class PlaywrightManager {
      */
     public static Path downloadDirectoryForCurrentThread() {
         Path dir = Paths.get(config().getBrowserDownloadsPath())
-                .resolve("thread-" + Thread.currentThread().getId());
+                .resolve("thread-" + Thread.currentThread().threadId());
         try {
             Files.createDirectories(dir);
         } catch (Exception e) {

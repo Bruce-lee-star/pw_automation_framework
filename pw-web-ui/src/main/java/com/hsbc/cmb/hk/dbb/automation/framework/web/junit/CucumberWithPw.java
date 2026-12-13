@@ -70,6 +70,10 @@ import java.nio.file.Path;
  * <p><b>使用约束</b>：只有使用本 Runner（{@code @RunWith(CucumberWithPw.class)}）的
  * 运行器具备该投影能力；仍用 {@code @RunWith(Cucumber.class)} 的自定义 runner 需迁移一行注解。</p>
  */
+// Cucumber 7 已把 JUnit4 runner（io.cucumber.junit.Cucumber / CucumberOptions）标为过时，
+// 但框架执行栈仍是 JUnit4 + Cucumber runner；迁移到 cucumber-junit-platform-engine 需单独排期，
+// 此处只收敛编译噪音，不改执行方式。
+@SuppressWarnings("deprecation")
 public final class CucumberWithPw extends Runner implements Filterable {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(CucumberWithPw.class);
