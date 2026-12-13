@@ -170,6 +170,7 @@
       ├─ steps/                     # Steps 层：业务编排（@Step），调用页面对象
       └─ pages/                     # Page 层：页面对象（extends AbstractManagedPage）</code></pre>
   <div class="tip"><b>约定优于配置</b>：feature 放 <code>src/test/resources/features</code>；Runner 用 <code>@CucumberOptions(glue = {"…tests.glue", "…tests.api.steps"})</code> 指定 Glue 包的扫描范围；用例筛选用标签（<code>tags</code>）。</div>
+  <div class="tip">要产出给业务仓的四个分发文件（运行时、分发包、校验值、公钥），用 <code>tools\2-build.ps1</code>：它先跑 <code>install.cmd</code>，再把四件组装到 <code>D:\pw-dist</code>。拿到文件的人只需 <code>tools\3-install.ps1</code>，见第 14 章。</div>
 </section>
 
 <!-- ============ 3 快速开始 ============ -->
@@ -1295,17 +1296,19 @@ sensitive.data.extra.query.keys   = sign, ts</code></pre>
       <tr><td><code>pw-lib-&lt;版本&gt;.zip</code></td><td>运行时，解到 <code>~\.pw\lib</code>，提供 <code>pw</code> 命令本体</td></tr>
       <tr><td><code>pw-mcp-&lt;版本&gt;-dist.zip</code></td><td>MCP 桥本体</td></tr>
       <tr><td><code>pw-mcp-&lt;版本&gt;-dist.zip.sha256</code></td><td>归档校验值，安装时自动读取，不用手抄</td></tr>
-      <tr><td><code>pw-mcp-dist-public.key</code></td><td>验签公钥，放到 <code>~\.pw\mcp-trust</code>；不是密码，可随仓库分发</td></tr>
+      <tr><td><code>pw-mcp-dist-public.key</code></td><td>验签公钥，随 <code>tools\</code> 一起分发，<code>3-install</code> 自动放进 <code>~\.pw\mcp-trust</code>；不是密码，可以进仓库</td></tr>
     </tbody>
   </table>
   <div class="note">四个文件必须是<b>同一次发布</b>。包和公钥不是一对时安装会被直接拒绝，这类失败本地改不了，只能让发布方重发。</div>
 
   <h3>14.2 一条命令装完</h3>
   <p>业务仓 <code>tools\</code> 下有四个按执行顺序编号的脚本，框架仓和业务仓各一份：<code>1-keygen.ps1</code> 生成签名密钥对、<code>2-build.ps1</code> 构建并打四件、<code>3-install.ps1</code> 接入当前仓、<code>4-doctor.ps1</code> 体检并打印配置。接入只用 <code>3</code> 和 <code>4</code>。</p>
-  <p><code>-Repo</code> 缺省是脚本所在目录的父目录（也就是业务仓根），所以你从哪个目录调用都不会把 <code>tools\</code> 当成仓库：</p>
+  <p><code>-Repo</code> 缺省是脚本所在目录的父目录（也就是业务仓根），所以你从哪个目录调用都不会把 <code>tools\</code> 当成仓库。四件放好之后一条命令就够，参数全部可省：</p>
+  <pre><code>.\tools\3-install.ps1</code></pre>
+  <p>它按 <code>~\.pw\dist</code> → <code>D:\pw-dist</code> → <code>tools\</code> 的顺序找最新的 <code>pw-mcp-*-dist.zip</code>，运行时就取它旁边的 <code>pw-lib-&lt;版本&gt;.zip</code>。要锁版本或指别处时再显式给：</p>
   <pre><code>.\tools\3-install.ps1 -Zip D:\pw-dist\pw-mcp-1.0.1-dist.zip `
                      -LibZip D:\pw-dist\pw-lib-1.0.1.zip</code></pre>
-  <p>参数都能省：不给 <code>-Zip</code> 时会在 <code>~\.pw\dist</code>、<code>D:\pw-dist</code>、<code>tools\</code> 里找最新的分发包；<code>-LibZip</code> 缺省时自动找分发包旁边的运行时包。换业务仓时把 <code>tools\</code> 整个目录复制过去、跑一次 <code>3-install.ps1</code> 就行，不用改路径。</p>
+  <p>换业务仓时把 <code>tools\</code> 整个目录复制过去、跑一次 <code>3-install.ps1</code> 就行，不用改路径、不用记住任何东西。</p>
   <p>它依次做：放公钥 → 铺运行时到 <code>~\.pw\lib</code> → 在业务仓生成 <code>tools\pw.cmd</code> → 执行 <code>mcp setup</code> → 打印客户端配置。业务仓里只多这一个 <code>pw.cmd</code>，配置、审计、审批都在 <code>~\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\</code>。已经装过的机器不用再给 <code>-LibZip</code>。默认 <code>-Ide none</code>，不写任何客户端的配置文件；要顺带写 VS Code 的 <code>.vscode\mcp.json</code> 才加 <code>-Ide vscode</code>。</p>
   <p>等价的框架命令（脚本内部就是它）：</p>
   <pre><code>tools\pw.cmd mcp setup 1.0.1 --from D:\pw-dist\pw-mcp-1.0.1-dist.zip --ide none</code></pre>
@@ -1319,6 +1322,7 @@ WARN  IDE config — missing .vscode\mcp.json (expected with --ide none); use pw
 mcp doctor: errors=0, warnings=4</code></pre>
   <p><code>errors</code> 必须为 0。WARN 都是默认正常态：shim 不在 PATH（客户端配的是绝对路径，本就不依赖 PATH）、未配别名白名单、未配域名遮蔽、没写客户端配置文件（<code>--ide none</code> 的必然结果）。</p>
   <div class="note"><code>doctor</code> 的逐项明细打在 <b>stderr</b>，stdout 只有最后那行汇总，用管道抓输出时别只抓 stdout。首次安装的自检内置 60 秒冷启动超时。</div>
+  <p>其中 <code>Audit dir</code> 与 <code>Approval dir</code> 两行打出的就是本仓的状态根（<code>~\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\</code>），改配置、看审计都按这个路径去，不要去仓库里找。</p>
 
   <h3>14.4 贴进你的 MCP 客户端</h3>
   <p>框架不替任何 IDE 写配置文件——<code>.vscode\mcp.json</code> 只对 VS Code 生效，写它等于把接入方式绑死在一个客户端上。改成打印一份中立配置，自己贴：</p>
@@ -1339,6 +1343,9 @@ mcp doctor: errors=0, warnings=4</code></pre>
     <li><b>其它客户端</b>：只要支持 stdio 的 command + args，原样填。</li>
   </ul>
   <p><code>command</code> 是本机 shim 路径，<code>args</code> 里的 <code>--config</code> 也是<b>绝对路径</b>，所以客户端在哪个目录启动都无所谓。换机器、换仓库、换版本，重跑一次 <code>mcp print</code> 重贴，不要手改路径。</p>
+  <p>IDE 自己跑在 JVM 里、spawn 不了 <code>.cmd</code> 的（IntelliJ IDEA / Junie），换 java 形态，不要手改：</p>
+  <pre><code>.\tools\4-doctor.ps1 -Format java</code></pre>
+  <p>给出的是 <code>java.exe</code> 绝对路径加 <code>@launcher.args</code>，不依赖 PATH；换 JDK 或换版本后重跑一次即可。</p>
   <p>贴完重启客户端，工具列表默认 <b>17 个</b>。数量随业务仓配置变化：配了 API 别名多出 <code>call_api</code>，配了凭据 provider 多出 <code>fill_configured_password</code>，少这两个不是坏了。看不到时先让客户端重连该 server；仍失败就看它记录的 stderr，第一行 <code>[mcp][error] startup failed: ...</code> 是原因，第二行才是栈。</p>
   <h3>14.5 工具怎么分工</h3>
   <table>
@@ -1376,12 +1383,13 @@ tools\pw.cmd run --module &lt;模块名&gt; --tags @portal_logon</code></pre>
   <pre><code>tools\pw.cmd approve --list            :: 看要批什么（工具名 + 参数摘要）
 tools\pw.cmd approve --pending abc123  :: 批这一条，默认 5 分钟有效</code></pre>
   <p>一次一批、只对这套参数有效；待批 30 分钟过期；不想批就让它停，不要把策略改成全放行。收工看审计：</p>
-  <pre><code>tools\pw.cmd audit --file %USERPROFILE%\.pw\projects\test-automation-42111312\audit\mcp-audit.jsonl --top 10</code></pre>
+  <pre><code>tools\pw.cmd audit --file %USERPROFILE%\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\audit\mcp-audit.jsonl --top 10</code></pre>
+  <p>这个路径不用自己拼：<code>4-doctor.ps1</code> 输出里的 <code>Audit dir</code> 一行就是它。</p>
   <div class="note">审计写失败时桥会直接拒绝执行，不会假装成功——这是 fail-closed，不是故障。</div>
 
   <h3>14.9 排错顺序</h3>
   <ol>
-    <li>先跑 <code>tools\pw.cmd mcp doctor --repo .</code>，它说哪项坏就修哪项，别先猜。</li>
+    <li>先跑 <code>.\tools\4-doctor.ps1</code>，它说哪项坏就修哪项，别先猜（内部就是 <code>mcp doctor</code>，顺带打印两份客户端配置）。</li>
     <li>重启客户端里的这个 server，读它的 stderr 第一行 <code>startup failed: ...</code>。</li>
     <li>工具少了：浏览器类看 <code>browser.enabled</code>；<code>call_api</code> 少了是没配 API provider；<code>fill_configured_password</code> 少了是没配凭据 provider。</li>
     <li>写动作反复要审批是正常流程；批了还失败，确认重试时带了 <code>params.approval</code>。</li>
