@@ -47,10 +47,26 @@ public final class McpInitOperation {
         String configArg = configPath.toAbsolutePath().normalize().toString();
         Path idePath = request.repoRoot().resolve(McpConfig.IDE_CONFIG_RELATIVE);
 
-        boolean configDrift = Files.isRegularFile(configPath)
-                && !desired.equals(McpProjectConfig.parse(configPath));
-        if (configDrift && !request.force()) {
-            throw McpDistributionException.conflict(configArg + " differs from the framework template; rerun with --force to reset");
+        // A new package changes version and checksum. That alone is not an edit by the operator, so it
+        // must not require --force; otherwise every repack makes people remember a flag. Only a real
+        // change to the settings (principal, origins, aliases, ...) needs a reset.
+        boolean writeConfig = Files.notExists(configPath);
+        boolean resetRequired = false;
+        if (!writeConfig) {
+            McpProjectConfig existing = McpProjectConfig.parse(configPath);
+            if (!desired.equals(existing)) {
+                McpProjectConfig adopted = existing.withVersion(version, checksum);
+                if (desired.equals(adopted)) {
+                    desired = adopted;
+                    writeConfig = true;
+                } else {
+                    resetRequired = true;
+                }
+            }
+        }
+        if (resetRequired && !request.force()) {
+            throw McpDistributionException.conflict(configArg + " has settings that differ from the framework template; "
+                    + "rerun with --force to reset it, or merge the two by hand");
         }
         if (!noIde) {
             rejectLegacyIdeEntry(idePath, configArg, request.force());
@@ -58,7 +74,7 @@ public final class McpInitOperation {
         Path keyFile = McpGovernanceConfig.defaultSigningKeyFile();
         String keyState = McpApprovalKeys.ensure(keyFile);
 
-        if (configDrift || Files.notExists(configPath)) {
+        if (resetRequired || writeConfig) {
             desired.write(configPath);
         }
         out.println("MCP config ready: " + configPath);

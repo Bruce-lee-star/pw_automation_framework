@@ -2,7 +2,9 @@ package com.hsbc.cmb.hk.dbb.automation.framework.cli;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpIdeConfigEditor;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
 import org.junit.After;
 import org.junit.Before;
@@ -18,6 +20,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 /** {@code pw mcp} 契约：参数校验、退出码、配置生成与 IDE 安全合并。 */
@@ -89,6 +92,37 @@ public class McpCommandContractTest {
         assertTrue(McpIdeConfigEditor.isStable(pw, config.toAbsolutePath().normalize().toString()));
         assertTrue(pw.path("command").asText().endsWith("pw-mcp.cmd"));
         assertEquals(config.toAbsolutePath().normalize().toString(), pw.path("args").get(2).asText());
+    }
+
+    @Test
+    public void initAdoptsANewChecksumWithoutForce() throws IOException {
+        Path repo = temp.newFolder("repo-repackaged").toPath();
+        Path config = McpProjectHome.configFile(repo);
+        Files.createDirectories(config.getParent());
+        String previous = "sha256:" + "a".repeat(64);
+        McpProjectConfig.template("1.2.3", previous).write(config);
+
+        RunResult result = run("mcp", "init", "--ide", "none", "--repo", repo.toString(), "--version", "1.2.3");
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exitCode);
+        assertNotEquals(previous, McpProjectConfig.parse(config).checksum());
+    }
+
+    @Test
+    public void initStillRefusesASettingChangeWithoutForce() throws IOException {
+        Path repo = temp.newFolder("repo-edited").toPath();
+        Path config = McpProjectHome.configFile(repo);
+        Files.createDirectories(config.getParent());
+        McpProjectConfig.template("1.2.3", "sha256:" + "b".repeat(64)).write(config);
+        ObjectNode node = (ObjectNode) MAPPER.readTree(Files.readString(config));
+        ((ObjectNode) node.get("governance")).put("principal", "yongchang.huang");
+        Files.writeString(config, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(node),
+                StandardCharsets.UTF_8);
+
+        RunResult result = run("mcp", "init", "--ide", "none", "--repo", repo.toString(), "--version", "1.2.3");
+
+        assertEquals(PwCli.EXIT_INPUT, result.exitCode);
+        assertTrue(result.err.contains("--force"));
     }
 
     @Test
