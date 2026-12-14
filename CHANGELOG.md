@@ -25,6 +25,8 @@ superseded_by: null
 
 ### 新增
 
+- `pw gen` 支持 `--area <name>` 按**功能分区**组织生成物：产物收进一层目录（`tests\logon\username_validation\...`、`features\logon\...`），类名加分区前缀（`LogonUsernameValidationGlue/Steps/Page`）。分区取 `pre-logon` / `logon` / `homepage` 或任一功能名，写成 `pre-logon` 会规范成 `pre_logon`（连字符进不了包名）；功能名已带分区前缀时不叠加；分区与功能同名、分区不是合法包段都在推导阶段拒绝；不给 `--area` 时落点与之前完全一致，老仓无需迁移。
+
 - `pw gen` 支持把录制出来的**控件动作**抬升成本仓**已有的业务步骤**：`--steps-map <file>`（或 `-Dpw.codegen.steps.map`）指向业务仓自己的 `requirements\steps-map.json`，规则形如「NAVIGATE(url) + FILL + FILL + CLICK → `logon DBB {string} environment as user {string}`」，按**最长序列优先**匹配，未命中的动作仍回落为录制级步骤并留在产物里作为缺口清单。抬升后的句子若声明了 `definedBy`（本仓已有实现），生成器**不再生成该句的 Glue 与 Steps 方法**——重复注册会让 Cucumber 在注册阶段抛 `DuplicateStepDefinition`，整个套件起不来。词表错误一律在**加载期**失败：占位符与实参不齐、动作名拼错、正则编译不过、把 URL 约束写在非 `NAVIGATE` 动作上；实参取不到时**不抬升**而不是生成空参句子。不给 `--steps-map` 时行为与之前完全一致（录制级生成）。
 
 - 工具与框架能力的**用法**改为随包分发的 Skill，不再只写在 HTML 与代码注释里：`mcp-tool-usage`（17 个工具的分工、快照翻页口径、终态标记、审批、刻意不暴露的能力、网页自述工具）、`route-dsl`（匹配口径、四种能力、`register()` 与 `done().start()`、清理与采集）、`api-capture`（按 `BrowserContext` 隔离、只返回已物化记录、序号隔离、失败报告出口）、`requirement-to-bdd`（口语需求 → Given/When/Then：场景里不许出现定位器与 URL、录制稿只当草稿、**本仓自带的仓库级 Skill 先读、以源码为准、生成物不许手改**、先搜后写复用现有 feature 与 step 词汇、一个场景一个 `When`、**不写 `Scenario Outline`**——多行会被折成一个 outcome，`rerunFailingCounts` 数的是场景而非数据行，所以一行数据一条独立 Scenario，同一步要吃一张表才用 `DataTable`、环境造不出的状态用 mock 造、`needs_clarification` 标记、交付前自检）。`pw mcp setup` 自动落到 `<状态根>\skills\<name>\SKILL.md`；新增 `pw skill list|show|install`（`--dir` 指定客户端技能目录，已存在且内容不同需 `--force`）。`pw mcp doctor` 增加 `Skills` 检查：四份是否在包里、frontmatter `name` 是否与目录一致、`description` 是否为空，并用客户端真实 `tools/list` 逐个核对 `mcp-tool-usage` 是否覆盖每个工具——新增工具不更新说明书会直接报 ERROR；状态根副本与包内不一致报 WARN 提示重跑 `mcp setup`。

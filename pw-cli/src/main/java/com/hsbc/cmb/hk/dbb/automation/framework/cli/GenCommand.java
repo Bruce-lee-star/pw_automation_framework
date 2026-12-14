@@ -70,6 +70,8 @@ final class GenCommand implements PwCommand {
                   --function <name>    功能名（小写包段，如 login）；同时决定目录、类名与标签
                   --version <vN>       需求版本，缺省 v1（需求树里的目录名）
                   --module <dir>       用例工程根（需求树与产物都相对它）；缺省是当前工作目录
+                  --area <name>        功能分区（pre-logon / logon / homepage / 任一功能名）：
+                                       产物收进一层目录，类名加前缀（logon + username_validation → LogonUsernameValidationGlue）
                   --draft              只预览：仍按功能取需求，但产物落 tmp/pw-run/<runId>/gen
 
                 草稿模式（不给 --function）：产物落 tmp/pw-run/<runId>/gen，不在编译路径上。
@@ -89,7 +91,7 @@ final class GenCommand implements PwCommand {
     @Override
     public int run(CliOptions options, PrintStream out, PrintStream err) {
         options.requireOnly("text", "text-file", "function", "version", "draft", "module",
-                "package", "run-dir", "json", "steps-map");
+                "package", "run-dir", "json", "steps-map", "area");
         boolean json = options.flag("json");
         Path root = ProjectRoot.locate();
         //  需求树与产物落点属于「用例工程」，而运行目录/台账属于「框架根」：两者可能不是同一个地方
@@ -127,12 +129,16 @@ final class GenCommand implements PwCommand {
         if (function != null) {
             try {
                 layout = ArtifactLayout.fromConfig(projectRoot);
-                targets = layout.targets(function, version);
+                targets = layout.targets(function, version, options.getOr("area", ""));
             } catch (IllegalArgumentException e) {
                 //  配置/落点问题不是用法问题：按"输入不可读 / 目标冲突"处理，避免与参数写错混淆
                 err.println("生成落点不可用：" + e.getMessage());
                 return PwCli.EXIT_INPUT;
             }
+        }
+        else if (options.has("area")) {
+            err.println("参数错误：--area 只对按功能生成有意义（--function）；草稿模式的落点固定，分区无处可加");
+            return PwCli.EXIT_USAGE;
         }
         boolean draft = options.flag("draft") || function == null;
         if (!draft && options.has("package")) {

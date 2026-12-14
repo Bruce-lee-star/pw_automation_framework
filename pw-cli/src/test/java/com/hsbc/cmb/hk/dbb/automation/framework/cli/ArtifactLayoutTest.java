@@ -67,6 +67,57 @@ public class ArtifactLayoutTest {
     }
 
     @Test
+    public void areaGroupsArtifactsAndPrefixesClassNames() throws Exception {
+        Path root = folder.newFolder("project").toPath();
+        writeConf(root, """
+                pw.artifacts.java.root = src/test/java
+                pw.artifacts.feature.base = src/test/resources/features
+                pw.artifacts.glue.base = src/test/java/com/acme/tests
+                pw.artifacts.steps.base = src/test/java/com/acme/tests
+                pw.artifacts.pages.base = src/test/java/com/acme/tests
+                """);
+
+        ArtifactLayout layout = ArtifactLayout.fromConfig(root);
+        ArtifactLayout.Targets targets = layout.targets("username_validation", "v1", "logon");
+
+        assertEquals(root.resolve("src/test/java/com/acme/tests/logon/username_validation/glue/LogonUsernameValidationGlue.java"),
+                targets.glueFile());
+        assertEquals("com.acme.tests.logon.username_validation.glue", targets.gluePackage());
+        assertEquals("LogonUsernameValidationSteps", targets.stepsClassName());
+        assertEquals("LogonUsernameValidationPage", targets.pageClassName());
+        assertEquals("feature 文件名跟着分区进目录，标题仍是功能名",
+                root.resolve("src/test/resources/features/logon/username_validation.v1.feature"),
+                targets.featureFile());
+        assertEquals("username_validation", targets.featureName());
+    }
+
+    @Test
+    public void areaWithHyphenIsNormalisedAndPrefixIsNotDuplicated() throws Exception {
+        Path root = folder.newFolder("project").toPath();
+        writeConf(root, """
+                pw.artifacts.java.root = src/test/java
+                pw.artifacts.glue.base = src/test/java/com/acme/tests
+                """);
+        ArtifactLayout layout = ArtifactLayout.fromConfig(root);
+
+        //  写成 pre-logon 也接受：连字符进不了包名，规范成下划线
+        ArtifactLayout.Targets preLogon = layout.targets("register", "v1", "pre-logon");
+        assertEquals("com.acme.tests.pre_logon.register.glue", preLogon.gluePackage());
+        assertEquals("PreLogonRegisterGlue", preLogon.glueClassName());
+
+        //  功能名已经带分区前缀时不再叠加
+        ArtifactLayout.Targets logon = layout.targets("logon_username_validation", "v1", "logon");
+        assertEquals("LogonUsernameValidationGlue", logon.glueClassName());
+    }
+
+    @Test
+    public void areaEqualToFunctionIsRejected() {
+        assertThrows(IllegalArgumentException.class, () -> ArtifactLayout.validateArea("logon", "logon"));
+        assertThrows(IllegalArgumentException.class, () -> ArtifactLayout.validateArea("Logon X", "login"));
+        assertEquals("pre_logon", ArtifactLayout.validateArea("pre-logon", "register"));
+    }
+
+    @Test
     public void baseOutsideJavaRootIsRejectedInsteadOfWritingUncompilableFiles() throws Exception {
         Path root = folder.newFolder("project").toPath();
         writeConf(root, """

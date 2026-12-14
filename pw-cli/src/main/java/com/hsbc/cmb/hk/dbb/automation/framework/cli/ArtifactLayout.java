@@ -102,20 +102,63 @@ record ArtifactLayout(Path root, String requirementsRoot, Path featureBase, Path
      * @throws IllegalArgumentException function/version 不合法，或某个 base 不在 java.root 之下（包名无法推导）
      */
     Targets targets(String function, String version) {
+        return targets(function, version, null);
+    }
+
+    /**
+     * 推导一次生成的全部落点，可带一个<b>功能分区</b>（{@code pre_logon} / {@code logon} / {@code homepage} / 任一功能名）。
+     *
+     * <p>分区只做两件事：把产物按业务模块收进一层目录，并给类名加前缀。两者都为了让人找得到——
+     * 同样是按功能分目录，多一层分区之后，从包名就能看出这个功能属于登录前、登录还是首页。</p>
+     *
+     * <p>类名不重复叠加：{@code --area logon --function logon_username_validation} 得到
+     * {@code LogonUsernameValidationGlue}，而不是 {@code LogonLogon...}。</p>
+     *
+     * @throws IllegalArgumentException function/version/area 不合法，或某个 base 不在 java.root 之下（包名无法推导）
+     */
+    Targets targets(String function, String version, String area) {
         String name = validateFunction(function);
         String ver = validateVersion(version == null || version.isBlank() ? DEFAULT_VERSION : version);
-        String cls = pascal(name);
+        String group = area == null || area.isBlank() ? null : validateArea(area, name);
+        String cls = className(group, name);
 
-        Path glueDir = glueBase.resolve(name).resolve(GLUE_DIR);
-        Path stepsDir = stepsBase.resolve(name).resolve(STEPS_DIR);
-        Path pageDir = pageBase.resolve(name).resolve(PAGE_DIR);
+        Path glueDir = (group == null ? glueBase : glueBase.resolve(group)).resolve(name).resolve(GLUE_DIR);
+        Path stepsDir = (group == null ? stepsBase : stepsBase.resolve(group)).resolve(name).resolve(STEPS_DIR);
+        Path pageDir = (group == null ? pageBase : pageBase.resolve(group)).resolve(name).resolve(PAGE_DIR);
+        Path featureDir = group == null ? featureBase : featureBase.resolve(group);
         return new Targets(name, ver,
-                featureBase.resolve(name + "." + ver + ".feature"),
+                featureDir.resolve(name + "." + ver + ".feature"),
                 glueDir.resolve(cls + "Glue.java"),
                 stepsDir.resolve(cls + "Steps.java"),
                 pageDir.resolve(cls + "Page.java"),
                 packageOf(glueDir), packageOf(stepsDir), packageOf(pageDir),
                 cls + "Glue", cls + "Steps", cls + "Page");
+    }
+
+    /**
+     * 功能分区：写 {@code pre-logon} 也接受，规范成 {@code pre_logon}——它会进包名，而连字符不是合法包段。
+     */
+    static String validateArea(String raw, String function) {
+        String area = raw == null ? "" : raw.trim().toLowerCase(java.util.Locale.ROOT).replace('-', '_');
+        if (!FUNCTION.matcher(area).matches()) {
+            throw new IllegalArgumentException("area 必须是小写开头的片段（pre-logon / logon / homepage 或某个功能名），实际："
+                    + (area.isEmpty() ? "<空>" : raw)
+                    + "。它会同时进入目录名与 Java 包名（连字符会规范成下划线）");
+        }
+        if (area.equals(function)) {
+            throw new IllegalArgumentException("area 与 function 相同（" + area + "）：目录与类名会重复一层，去掉 --area 即可");
+        }
+        return area;
+    }
+
+    /** {@code area=logon, function=username_validation} → {@code LogonUsernameValidation}；已带前缀则不叠加。 */
+    static String className(String area, String function) {
+        String cls = pascal(function);
+        if (area == null) {
+            return cls;
+        }
+        String prefix = pascal(area);
+        return cls.startsWith(prefix) ? cls : prefix + cls;
     }
 
     /** {@code requirements/<function>/<version>/requirement.md}。 */
