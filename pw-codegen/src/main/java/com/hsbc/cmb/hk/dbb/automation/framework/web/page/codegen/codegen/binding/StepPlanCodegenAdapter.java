@@ -117,13 +117,28 @@ public final class StepPlanCodegenAdapter {
      */
     public static StepPlanCodegenResult toArtifacts(StepPlan plan, Naming naming, List<ApiCaseTable> apiTables,
                                                     StepVocabulary vocabulary) {
+        return toArtifacts(plan, naming, apiTables, vocabulary, StepRegistry.empty());
+    }
+
+    /**
+     * 带业务词表与<b>本仓已注册句式</b>的生成。
+     *
+     * <p>{@code known} 里的句式不再生成 Glue：那句本仓已经有实现，再注册一遍会在 Cucumber
+     * 注册阶段抛 {@code DuplicateStepDefinition}，整个套件起不来。这一条对录制级步骤和抬升后的
+     * 业务步骤同样成立——所以按句型判定，而不是按"是不是抬升来的"。</p>
+     *
+     * @param known 本仓已有句式；{@code null} 等价于空表
+     */
+    public static StepPlanCodegenResult toArtifacts(StepPlan plan, Naming naming, List<ApiCaseTable> apiTables,
+                                                    StepVocabulary vocabulary, StepRegistry known) {
         Objects.requireNonNull(naming, "naming");
         List<Command> cmds = plan.steps();
         if (cmds.isEmpty()) {
             throw new IllegalArgumentException("StepPlan 不含任何步骤，无法生成 BDD 资产");
         }
         StepVocabulary words = vocabulary == null ? StepVocabulary.empty() : vocabulary;
-        List<Planned> planned = planMappings(cmds, words);
+        StepRegistry registry = known == null ? StepRegistry.empty() : known;
+        List<Planned> planned = reuse(planMappings(cmds, words), registry);
         FeatureGluePlan fplan = FeatureGluePlan.named(naming.featureName())
                 .gluePackage(naming.gluePackage())
                 .glueClass(naming.glueClassName())
@@ -186,6 +201,23 @@ public final class StepPlanCodegenAdapter {
 
     /** 规划结果：映射本身 + 是否"本仓已有实现" + 来源规则（缺口为 {@code null}）。 */
     record Planned(StepMapping mapping, boolean external, String ruleId) {
+    }
+
+    /** 本仓已注册的句式改为"已有实现"：只写 feature，不生成 Glue/Steps。 */
+    static List<Planned> reuse(List<Planned> planned, StepRegistry registry) {
+        if (registry.isEmpty()) {
+            return planned;
+        }
+        List<Planned> out = new ArrayList<>(planned.size());
+        for (Planned entry : planned) {
+            if (entry.external()) {
+                out.add(entry);
+                continue;
+            }
+            String definedBy = registry.definedBy(entry.mapping().phrase());
+            out.add(definedBy == null ? entry : new Planned(entry.mapping(), true, definedBy));
+        }
+        return out;
     }
 
     /** 单条命令的录制级映射（API 用例表按行替换命令后走这条路，不参与抬升）。 */

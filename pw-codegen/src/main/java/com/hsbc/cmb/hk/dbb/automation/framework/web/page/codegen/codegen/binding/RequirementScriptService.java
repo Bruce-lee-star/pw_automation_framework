@@ -8,7 +8,10 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.CodegenFileWriter;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +30,76 @@ public final class RequirementScriptService {
     public static final int EXIT_CONFLICT = 2;
 
     private static final String DEFAULT_PACKAGE = "com.hsbc.cmb.hk.dbb.automation.generated.agent";
+
+    private static final java.util.regex.Pattern SCENARIO =
+            java.util.regex.Pattern.compile("(?m)^  (Scenario|Scenario Outline):\\s*(.+)$");
+
+    /**
+     * 手写的 Glue/Steps：只追加缺口成员。
+     *
+     * <p>自己生成的（首行带生成标记）按契约可以覆盖；手写的一份只追加，
+     * 追加内容由 {@link ArtifactAugmenter} 保证不碰已有方法体。</p>
+     */
+    private static String augmentJava(Path file, String desired, boolean glue, String featureName,
+                                      List<String> notes) throws IOException {
+        if (!Files.isRegularFile(file) || CodegenFileWriter.isGenerated(file)) {
+            return desired;
+        }
+        String existing = Files.readString(file, StandardCharsets.UTF_8);
+        String banner = "appended by pw gen: " + featureName;
+        ArtifactAugmenter.Merge merge = glue
+                ? ArtifactAugmenter.mergeGlue(existing, desired, banner)
+                : ArtifactAugmenter.mergeSteps(existing, desired, banner);
+        notes.add(file.getFileName() + ": "
+                + (merge.changed() ? "appended " + merge.added() : "nothing to append")
+                + (merge.skipped().isEmpty() ? "" : "; already present " + merge.skipped()));
+        return merge.changed() ? merge.content() : existing;
+    }
+
+    /**
+     * 手写的 feature：按场景标题追加新场景，已有场景一行不改。
+     *
+     * <p>增强一个已有功能时，最怕的是把别人写的场景覆盖掉——那等于把历史用例删了还没人知道。
+     * 所以这里只做"标题不存在才追加"。</p>
+     */
+    private static String augmentFeature(Path file, String desired, List<String> notes) throws IOException {
+        if (!Files.isRegularFile(file) || CodegenFileWriter.isGenerated(file)) {
+            return desired;
+        }
+        String existing = Files.readString(file, StandardCharsets.UTF_8);
+        List<String> known = new ArrayList<>();
+        var existingMatcher = SCENARIO.matcher(existing);
+        while (existingMatcher.find()) {
+            known.add(existingMatcher.group(2).trim());
+        }
+        List<String> blocks = new ArrayList<>();
+        var desiredMatcher = SCENARIO.matcher(desired);
+        List<int[]> spans = new ArrayList<>();
+        List<String> titles = new ArrayList<>();
+        while (desiredMatcher.find()) {
+            spans.add(new int[] {desiredMatcher.start(), desiredMatcher.end()});
+            titles.add(desiredMatcher.group(2).trim());
+        }
+        for (int i = 0; i < spans.size(); i++) {
+            int from = spans.get(i)[0];
+            int to = i + 1 < spans.size() ? spans.get(i + 1)[0] : desired.length();
+            if (known.contains(titles.get(i))) {
+                notes.add(file.getFileName() + ": scenario exists, skipped: " + titles.get(i));
+                continue;
+            }
+            blocks.add(desired.substring(from, to).stripTrailing());
+            notes.add(file.getFileName() + ": scenario appended: " + titles.get(i));
+        }
+        if (blocks.isEmpty()) {
+            return existing;
+        }
+        StringBuilder out = new StringBuilder(existing.stripTrailing());
+        out.append('\n');
+        for (String block : blocks) {
+            out.append('\n').append(block).append('\n');
+        }
+        return out.toString();
+    }
 
     private RequirementScriptService() {
     }
@@ -85,6 +158,24 @@ public final class RequirementScriptService {
      * @param apiTables 接口案例表；为空时只生成需求正文那一条 Scenario
      */
     public static Result generate(String requirementText, Target target, List<ApiCaseTable> apiTables) {
+        return generate(requirementText, target, apiTables, StepRegistry.empty(), false);
+    }
+
+    /**
+     * 按显式目标生成，可<b>增量更新已存在的产物</b>。
+     *
+     * <p>两种模式的区别只在"目标已存在"时：</p>
+     * <ul>
+     *   <li>默认（{@code augment=false}）：自己生成的可以覆盖，手写的直接拒绝并报冲突——不碰别人的代码。</li>
+     *   <li>{@code augment=true}：手写的 Glue/Steps <b>只追加缺口成员</b>，已有方法一字不改；
+     *       页面对象已存在时不改动（页面提升还没实现，改写页面对象等于替人重写选择器）。</li>
+     * </ul>
+     *
+     * <p>{@code known} 是本仓已注册句式：命中就不生成 Glue，否则重复注册会让整个套件起不来。
+     * 它与 {@code augment} 是两件事——前者防重复注册，后者防冲掉人工修正。</p>
+     */
+    public static Result generate(String requirementText, Target target, List<ApiCaseTable> apiTables,
+                                  StepRegistry known, boolean augment) {
         try {
             Objects.requireNonNull(requirementText, "requirementText");
             Objects.requireNonNull(target, "target");
@@ -101,13 +192,33 @@ public final class RequirementScriptService {
                             target.featureName(), featureName.toString(),
                             target.gluePackage(), target.glueClassName(),
                             target.stepsPackage(), target.stepsClassName(), target.tags()),
-                    apiTables);
+                    apiTables, StepVocabulary.configured(), known);
 
+            List<String> notes = new ArrayList<>();
             Map<Path, String> outputs = new LinkedHashMap<>();
-            outputs.put(target.featureFile(), artifacts.featureContent);
-            outputs.put(target.glueFile(), artifacts.glueContent);
-            outputs.put(target.stepsFile(), artifacts.stepsContent);
-            CodegenFileWriter.writeAllGenerated(outputs);
+            if (augment) {
+                outputs.put(target.featureFile(),
+                        augmentFeature(target.featureFile(), artifacts.featureContent, notes));
+                outputs.put(target.glueFile(),
+                        augmentJava(target.glueFile(), artifacts.glueContent, true, artifacts.featureName, notes));
+                outputs.put(target.stepsFile(),
+                        augmentJava(target.stepsFile(), artifacts.stepsContent, false, artifacts.featureName, notes));
+            } else {
+                outputs.put(target.featureFile(), artifacts.featureContent);
+                outputs.put(target.glueFile(), artifacts.glueContent);
+                outputs.put(target.stepsFile(), artifacts.stepsContent);
+            }
+            if (augment) {
+                for (Map.Entry<Path, String> e : outputs.entrySet()) {
+                    Path parent = e.getKey().getParent();
+                    if (parent != null) {
+                        Files.createDirectories(parent);
+                    }
+                    Files.writeString(e.getKey(), e.getValue(), StandardCharsets.UTF_8);
+                }
+            } else {
+                CodegenFileWriter.writeAllGenerated(outputs);
+            }
 
             List<Path> written = List.of(target.featureFile(), target.glueFile(), target.stepsFile());
             ScriptVerifier.Verification verification = ScriptVerifier.verify(planJson, artifacts, written);
@@ -115,7 +226,9 @@ public final class RequirementScriptService {
             String message = exitCode == EXIT_OK
                     ? "generated " + written.size() + " files; verification=" + verification.status()
                     : "verification failed: " + String.join("; ", verification.issues());
-            return new Result(exitCode, message, planJson, written, verification, artifacts.warnings);
+            List<String> warnings = new ArrayList<>(artifacts.warnings);
+            warnings.addAll(notes);
+            return new Result(exitCode, message, planJson, written, verification, warnings);
         } catch (IllegalArgumentException e) {
             return new Result(EXIT_INPUT_ERROR, e.getMessage(), "", List.of(),
                     new ScriptVerifier.Verification("NOT_RUN", List.of(e.getMessage()), ""), List.of());

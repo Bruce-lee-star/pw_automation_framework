@@ -1425,6 +1425,15 @@ tools\pw.cmd gen --text-file req.txt --steps-map requirements\steps-map.json</co
   </ul>
   <p>业务侧还有一道门禁：<code>tools\5-skill-index.ps1 -Check</code> 会核对每条规则的句式是否真在步骤索引里，对不上直接退出码 1。这样"句式改名了、映射忘了改"在 CI 就断掉，而不是等生成出场景后运行才失败。</p>
 
+  <p>已经有的脚本不新建、也不重写，只补缺口：</p>
+  <pre><code>tools\pw.cmd gen --function username_validation --area logon --augment</code></pre>
+  <ul>
+    <li><b>生成前先扫一遍本仓</b>（<code>pw.artifacts.java.root</code> 下的 <code>@Given/@When/@Then</code>）：某句已经注册过，就不生成它的 Glue，只出场景行。重复注册不是"这条用例失败"，是 <code>DuplicateStepDefinition</code> 让整个套件起不来。</li>
+    <li><b>手写文件只追加</b>：Glue 按句式去重、Steps 按方法签名去重、feature 按场景标题去重；已有方法体一个字不动，人工补的断言和 <code>// TODO</code> 都留着。</li>
+    <li><b>不加 <code>--augment</code> 时行为不变</b>：自己生成的（首行带生成标记）可以覆盖，手写的直接拒绝，错误里提示加 <code>--augment</code>。</li>
+    <li>页面对象不在这一层改动——页面提升还没实现，改写已有页面等于替人重写选择器。</li>
+  </ul>
+
   <p>命名上再加一层<b>功能分区</b>，一个仓几十个功能时才分得清：</p>
   <pre><code>tools\pw.cmd gen --function username_validation --area logon
 :: 产物：...\tests\logon\username_validation\glue\LogonUsernameValidationGlue.java

@@ -74,7 +74,7 @@ public final class CodegenFileWriter {
             Path first = conflicts.get(0);
             throw new CodegenConflictException(first, "拒绝覆盖非生成产物（首行缺少 \""
                     + CodegenMarkers.GENERATED_MARKER + "\"）：" + conflicts
-                    + "；如确需重建，请先删除该文件或把改动合并回生成源（计划 JSON / 录制会话）");
+                    + "；要保留已有方法、只补新增步骤，重跑时加 --augment；确需整份重建，请先删除该文件");
         }
         for (Map.Entry<Path, String> e : ordered.entrySet()) {
             Path file = e.getKey();

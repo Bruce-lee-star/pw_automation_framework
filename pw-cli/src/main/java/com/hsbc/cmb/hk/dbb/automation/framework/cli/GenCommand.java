@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.analysis.apicase.ApiCaseTable;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.analysis.apicase.ApiCaseTableParser;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.RequirementScriptService;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.StepRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.StepVocabulary;
 
 import java.io.IOException;
@@ -72,6 +73,8 @@ final class GenCommand implements PwCommand {
                   --module <dir>       用例工程根（需求树与产物都相对它）；缺省是当前工作目录
                   --area <name>        功能分区（pre-logon / logon / homepage / 任一功能名）：
                                        产物收进一层目录，类名加前缀（logon + username_validation → LogonUsernameValidationGlue）
+                  --augment            目标已存在（手写的 Glue/Steps/feature）时只追加缺口，不覆盖已有方法；
+                                       不给则拒绝覆盖手写文件并报冲突
                   --draft              只预览：仍按功能取需求，但产物落 tmp/pw-run/<runId>/gen
 
                 草稿模式（不给 --function）：产物落 tmp/pw-run/<runId>/gen，不在编译路径上。
@@ -91,7 +94,8 @@ final class GenCommand implements PwCommand {
     @Override
     public int run(CliOptions options, PrintStream out, PrintStream err) {
         options.requireOnly("text", "text-file", "function", "version", "draft", "module",
-                "package", "run-dir", "json", "steps-map", "area");
+                "package", "run-dir", "json", "steps-map", "area", "augment");
+        boolean augment = options.flag("augment");
         boolean json = options.flag("json");
         Path root = ProjectRoot.locate();
         //  需求树与产物落点属于「用例工程」，而运行目录/台账属于「框架根」：两者可能不是同一个地方
@@ -141,6 +145,10 @@ final class GenCommand implements PwCommand {
             return PwCli.EXIT_USAGE;
         }
         boolean draft = options.flag("draft") || function == null;
+        if (draft && augment) {
+            err.println("参数错误：--augment 只对按功能生成有意义（--function）；草稿目录每次是新的，没有可增量的旧文件");
+            return PwCli.EXIT_USAGE;
+        }
         if (!draft && options.has("package")) {
             err.println("参数错误：按功能生成时包名由 pw.artifacts.* 推导（目录与包名必须同构），不接受 --package");
             return PwCli.EXIT_USAGE;
@@ -219,7 +227,13 @@ final class GenCommand implements PwCommand {
                 Files.createDirectories(parentDir(targets.featureFile()));
                 Files.createDirectories(parentDir(targets.glueFile()));
                 Files.createDirectories(parentDir(targets.stepsFile()));
-                result = RequirementScriptService.generate(text, targetOf(targets), apiTables);
+                //  本仓已注册句式：命中就不生成 Glue（重复注册会让整个套件起不来）。
+                //  扫的是源码根，代价是一次目录遍历——比"生成完再撞车"便宜得多。
+                StepRegistry known = StepRegistry.scan(layout.javaRoot());
+                if (!known.isEmpty()) {
+                    out.println("step registry: " + known.size() + " definitions scanned from " + layout.javaRoot());
+                }
+                result = RequirementScriptService.generate(text, targetOf(targets), apiTables, known, augment);
             }
         } catch (IOException e) {
             err.println("无法创建产物目录：" + e.getMessage());
