@@ -1379,7 +1379,7 @@ mcp doctor: errors=0, warnings=4</code></pre>
       <tr><td><code>mcp-tool-usage</code></td><td>要开页面、看元素、做动作、跑计划、查文案或接口、排页面故障</td><td>17 个工具的分工与打开方式、结果里的终态标记、审批、不可信页面工具、以及<b>哪些能力刻意不暴露</b></td></tr>
       <tr><td><code>route-dsl</code></td><td>要给接口造 mock、断言请求/响应、改请求、加延迟</td><td>pattern 匹配口径、四种能力、<code>register()</code> 与 <code>done().start()</code> 的区别、清理与采集语义</td></tr>
       <tr><td><code>api-capture</code></td><td>要读页面真实发出的请求与响应，或在步骤里断言它</td><td>按 <code>BrowserContext</code> 隔离、只返回已物化的记录、用序号消除过期命中、失败报告出口</td></tr>
-      <tr><td><code>requirement-to-bdd</code></td><td>需求是口语、聊天消息或走查记录，要变成 Given-When-Then</td><td>先搜后写的五步转换（原文 → 现有 Feature → 现有 step → 缺口 → 运行资产）、Given/When/Then 的判定与硬规则、<code>Examples</code> 与独立场景的分界、<code>needs_clarification</code> 标记、交付前 10 条自检</td></tr>
+      <tr><td><code>requirement-to-bdd</code></td><td>需求是口语、聊天消息或走查记录，要变成 Given-When-Then</td><td>场景里不许出现定位器/URL（录制稿只当草稿）、先搜后写的五步转换、<code>Examples</code> 与 <code>DataTable</code> 的判据、可 mock 的状态怎么写、<code>needs_clarification</code> 标记、交付前 12 条自检</td></tr>
     </tbody>
   </table>
   <p>位置固定在状态根下，<code>mcp setup</code> 自动落盘，不用手工复制：</p>

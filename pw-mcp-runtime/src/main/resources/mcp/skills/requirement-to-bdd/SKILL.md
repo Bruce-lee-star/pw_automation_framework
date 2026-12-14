@@ -10,6 +10,38 @@ argument-hint: "The prose requirement plus the feature/step area to land it in"
 
 口语需求是**给人听懂的**，BDD 是**给机器执行的**。中间这一步不是"翻译成英文"，而是三件事：把主观描述换成可观察行为、把新场景挂到已有资产上、把步骤落进已有 step 词汇。跳过任何一件，产出的 feature 都会变成第二套平行用例。
 
+## 一个 Scenario 是一个故事，不是一段操作
+
+判据只有一条：**念给业务听，他能不能听懂；交给机器跑，它需不需要知道页面长什么样。** 两条都得成立，于是：
+
+- 场景里**不出现定位器**：`role=textbox;name=User`、`#submit`、`//div[2]` 一律不行。
+- 场景里**不出现地址**：`https://...` 是环境配置，不是需求。
+- 场景里**不出现机械步骤**："填第一个输入框""点第二个按钮"没有业务含义，"登录""提交转账"有。
+
+录制工具吐出来的是这样：
+
+```gherkin
+Given I navigate to "https://www.example.com/logon"
+When I fill "role=textbox;name=User" with "${user}"
+When I fill "role=textbox;name=Password" with "${password}"
+When I click "role=button;name=Submit"
+Then I expect "role=heading;name=Home" to be visible
+```
+
+这不是"写得不够漂亮"，是**层次错了**：它把一次操作录像逐帧念了一遍，任何一个控件改名就全红，而且看不出这条用例在验什么规则。同一件事在业务词汇里是一句话：
+
+```gherkin
+@web @login @regression
+Scenario: 正确凭证登录后进入首页
+  Given logon DBB "O63_SIT1" environment as user "WP7UAT2_2"
+  When switch profile to "HKHBAP001008101838PU0000" and close reminder
+  Then the home heading is shown
+```
+
+定位器没有消失，它被**下沉**进了 `logon DBB ... as user ...` 这个 step 的实现里：改版式只改一处 glue，所有场景跟着好。最后一行若仓库里没有对应 step，按第 4 步新增，别照抄这里的措辞。
+
+录制产物的唯一正确用途是**草稿**：从里面读出"实际点了哪些控件、出现了哪些页面"，再按业务词汇重写一遍。见 `pw gen` 那一行。
+
 ## 为什么不能直接写
 
 口语里有四类东西，feature 里一格都待不下：
@@ -106,12 +138,70 @@ needs_clarification: 这个场景用 O63_SIT1 还是 UAT 账号？现有用例�
 2. **`Then` 不许出现"并且顺便"**。多字段一起验是允许的，但每个字段都要能独立判真伪；口语里的"顺便看看"多半不是断言，是好奇心。
 3. **`Given` 不写动作**。`Given 用户点击登录` 不是前置，是触发；触发进了 Given，失败定位就永远指向错的阶段。
 
-## 复用与去重
+## 数据怎么摆：Examples、DataTable、还是两个场景
 
-- **同意图不同数据 → `Scenario Outline` + `Examples`**，不要复制场景改值。username 三个代表性输入（含空格、中文、`!`）就是一表三行的事。
-- **同意图不同结果 → 两个场景**，因为期望值不同就是不同契约。
-- 已有场景只差一个前置时，优先加 `Background` 或参数化，而不是复制粘贴。
-- 口语需求里"再验一次"的诉求，先查是不是已有场景覆盖；重复场景会让失败信号变成噪音。
+同一个页面、同一套动作，输入不同就会走到不同结局，这是 BDD 里最容易写歪的地方。先判形状，再动笔：
+
+| 情况 | 用什么 | 形状 |
+| --- | --- | --- |
+| 同一流程，多组输入，**期望同类** | `Scenario Outline` + `Examples` | 一行一组值，列名进 step 占位符 |
+| 一条流程里某一步要**吃掉一整张表**（多字段表单、要断言的字段清单、多行期望结果） | `DataTable` | 表挂在那个 step 下面，一行一个键值组 |
+| **期望不同**（成功 vs 报错、登录成功 vs 账号锁定） | 两个独立场景 | 不同契约分开写 |
+| 只有前置不同 | `Background` 或参数化前置 | 不复制场景 |
+
+判据一句话：**数据是"换一组值再走一遍"→ `Examples`；数据是"同一步要吃掉一张表"→ `DataTable`。** 用反了会很难受——`Examples` 表达不了"一次提交六个字段的映射"，`DataTable` 表达不了"三组输入各自跑一遍、各自断言"。
+
+```gherkin
+# 换一组值再走一遍：用 Examples
+Scenario Outline: 非法登录名被拦下
+  Given logon DBB "O63_SIT1" environment as user "WP7UAT2_2"
+  When sign on with user "<user>"
+  Then the page shows the logon failure message
+  Examples:
+    | user          |
+    |  O63 UAT2     |
+    | 欧阳测试      |
+    | wp7uat2!      |
+```
+
+```gherkin
+# 同一步要吃一张表：用 DataTable
+Scenario: 转账表单按字段校验
+  Given logon DBB "O63_SIT1" environment as user "WP7UAT2_2"
+  When submit transfer with:
+    | field     | value      |
+    | amount    | 10000      |
+    | currency  | HKD        |
+    | payee     | 012-345678 |
+  Then the page shows the amount-exceeds-limit message
+```
+
+三条落地注意：
+
+1. **`DataTable` 的每个表头都是契约**，加一列就要改 glue。先 `grep -rn "DataTable" src/test/java` 看有没有现成吃表的 step，别为了摆数据新造三个步骤。
+2. **`Examples` 的值要有代表性**：边界、空、中文、空格、超长、大小写混合，别三组只换个数字。
+3. 表里的值同样不许写死环境相关的（账号、地址、profile），走参数或账号表，否则一换环境整张表失效。
+
+## 接口能 mock 的，就别靠环境碰运气
+
+只要页面表现由后端返回决定（额度不足、账户冻结、超时、500、空列表），而真实环境造不出这些状态、或者造出来会污染别人数据，**就必须 mock**，不要为了凑一条用例去真实环境找账户。
+
+mock 属于运行时编排，**不进 feature**：能力在 `route-dsl`（monitor / mock / modifyRequest / delay），真实流量用 `api-capture` 抓。落到场景里只留业务事实：
+
+```gherkin
+Scenario: 可用额度不足时不允许提交
+  Given logon DBB "O63_SIT1" environment as user "WP7UAT2_2"
+  And the transfer service answers "insufficient limit"
+  When submit transfer with amount "10000"
+  Then the page shows the insufficient-limit message
+```
+
+`And the transfer service answers "..."` 这一行是前置业务事实，它的实现里挂 route 规则（见 `route-dsl`）；如果仓库没有这个 step，就新增一个，**别在 feature 里写状态码或 URL**。四条口径：
+
+1. `Given` 写业务语义（"额度不足"），不写协议细节（`code=E1234`、`return 500`）。
+2. `Then` 断言**页面看到的结果**，不要断言"mock 被调用过"——那是实现细节，改实现就红，也证明不了业务对。
+3. 需要真实契约（字段名、状态码）时，先用 `api-capture` 抓一次真实响应，按它的形状造 mock；接口层断言用现成句式：`Then I should get response status code {int}`、`Then response field {string} should be {string}`。
+4. 一条场景里既能验页面也能验接口：页面验业务结果，接口验契约，两层都写；但接口断言不能替代页面断言。
 
 ## 和工具的分工
 
@@ -121,10 +211,10 @@ needs_clarification: 这个场景用 O63_SIT1 还是 UAT 账号？现有用例�
 | 断言 → 步骤草稿 | `plan_requirement` / `verify_plan` | 草稿要再用第 4 步的 step 词汇对齐 |
 | 门禁 | `check` | 通过才拿它的 `plan`；不通过是改建议，不是改门禁 |
 | 试跑 | `run_plan` | 不落源码先把流程跑通 |
-| 落骨架 | `pw gen` | 产物是**低层词汇**（`I fill role=textbox;name=User`）且**不带接口断言**，必须人工改成业务词汇才算交付 |
-| 接口契约 | `route-dsl` / `api-capture` | 接口的 mock/断言留在运行时编排，不写进 feature |
+| 落骨架 | `pw gen` | 产物是**录制词汇**（`I fill "role=textbox;name=User"`）、带定位器、不带接口断言，**只能当草稿**，逐行改写成业务词汇才算交付 |
+| 接口契约 / 造状态 | `route-dsl` / `api-capture` | mock 与断言留在运行时编排，feature 里只写业务事实 |
 
-录制生成的低层步骤和手写业务步骤是**两套词汇**：`agent-cases/` 下那种 `I navigate to` / `I fill "role=..."` 是录制产物，适合快速复现；业务 feature 用业务词汇。两者可以共存，但不要混进同一个 feature 文件。
+录制生成的低层步骤和手写业务步骤是**两套词汇**：`agent-cases/` 下那种 `I navigate to` / `I fill "role=..."` 是录制产物，适合快速复现某个具体缺陷；业务 feature 用业务词汇。两者可以共存，但**不要混进同一个 feature 文件**——`agent-cases/` 的文件头写着 `GENERATED BY ...`，它不是交付物，也不会被人维护。从录制稿转业务稿的动作固定为三步：删掉地址与定位器 → 把连续动作合成一个业务 step → 补上"业务上看得到的结果"这一行 `Then`。
 
 ## 交付前自检
 
@@ -132,12 +222,14 @@ needs_clarification: 这个场景用 O63_SIT1 还是 UAT 账号？现有用例�
 2. 一个场景只有一个 `When`。
 3. 场景名讲业务结果，不讲点击顺序。
 4. 复用了已有步骤；新增步骤的句式与现有动词风格一致。
-5. 同意图的多组数据用了 `Examples`，没有复制场景。
+5. 同意图的多组数据用了 `Examples`，同一步要吃一张表时用了 `DataTable`，没有复制场景。
 6. 账号 / environment / profile 走了预扫描认得的句式。
 7. tag 两级都有，能整组跑也能单条跑。
 8. 口语里的模糊词（快、正常、成功、大概）都已经换成可判定的表述或标成待确认。
 9. 没有把实现手段（mock 状态码、脚本注入）写进 feature。
 10. 需求的原始表述还在 `requirement.md` 的 `Source` 段，没有被改写覆盖。
+11. 场景里没有定位器、没有 URL、没有"填第几个框"这类操作叙述。
+12. 环境造不出的状态（额度不足、冻结、超时）用 mock 造，`Given` 写业务语义而不是状态码。
 
 ## 常见错误
 
@@ -148,3 +240,6 @@ needs_clarification: 这个场景用 O63_SIT1 还是 UAT 账号？现有用例�
 5. 在 `Given` 里点按钮 → 失败归因错位。
 6. 复制场景只改数据 → 数据一变全要改；该用 `Examples`。
 7. 断言写中文文案，而页面取的是 NLS → 中英环境必红；期望值取业务 NLS，比较用框架的文本工具。
+8. 把录制稿当 feature 交上来 → 定位器进了契约层，控件一改全红，业务上什么也没说清。
+9. `Examples` 与 `DataTable` 用反 → 该参数化的写成了一张表，该吃表的拆成了三个场景。
+10. 为了凑一条"额度不足"去真实环境找账户 → 造不出、造出来还污染别人数据；该 mock。
