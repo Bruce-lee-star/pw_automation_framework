@@ -18,6 +18,7 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Objects;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
@@ -98,7 +99,7 @@ public class McpCommandContractTest {
     public void initAdoptsANewChecksumWithoutForce() throws IOException {
         Path repo = temp.newFolder("repo-repackaged").toPath();
         Path config = McpProjectHome.configFile(repo);
-        Files.createDirectories(config.getParent());
+        Files.createDirectories(Objects.requireNonNull(config.getParent()));
         String previous = "sha256:" + "a".repeat(64);
         McpProjectConfig.template("1.2.3", previous).write(config);
 
@@ -112,7 +113,7 @@ public class McpCommandContractTest {
     public void initStillRefusesASettingChangeWithoutForce() throws IOException {
         Path repo = temp.newFolder("repo-edited").toPath();
         Path config = McpProjectHome.configFile(repo);
-        Files.createDirectories(config.getParent());
+        Files.createDirectories(Objects.requireNonNull(config.getParent()));
         McpProjectConfig.template("1.2.3", "sha256:" + "b".repeat(64)).write(config);
         ObjectNode node = (ObjectNode) MAPPER.readTree(Files.readString(config));
         ((ObjectNode) node.get("governance")).put("principal", "yongchang.huang");

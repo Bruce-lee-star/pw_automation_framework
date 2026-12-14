@@ -16,6 +16,7 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Objects;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -60,7 +61,7 @@ public class McpBrowserContractTest {
     public void enableWritesSeparateBrowserConfigAndSecondIdeEntry() throws IOException {
         Path repo = temp.newFolder("repo").toPath();
         Path basePath = McpProjectHome.configFile(repo);
-        Files.createDirectories(basePath.getParent());
+        Files.createDirectories(Objects.requireNonNull(basePath.getParent()));
         McpProjectConfig.template("1.0.1", CHECKSUM).write(basePath);
         byte[] baseBefore = Files.readAllBytes(basePath);
 
