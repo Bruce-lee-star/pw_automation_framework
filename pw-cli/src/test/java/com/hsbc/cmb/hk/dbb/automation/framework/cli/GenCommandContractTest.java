@@ -258,6 +258,115 @@ public class GenCommandContractTest {
         assertTrue(result.err.contains("status"));
     }
 
+    /** {@code --accept-changes} 单独给等于"悄悄允许改写用例口径"，必须拒绝。 */
+    @Test
+    public void acceptChangesWithoutAugmentIsUsageError() {
+        Result result = run("gen", "--text", REQUIREMENT, "--accept-changes");
+
+        assertEquals(PwCli.EXIT_USAGE, result.exit);
+        assertTrue(result.err.contains("--augment"));
+    }
+
+    /**
+     * 需求变了、脚本还是老的，是最贵的一种错：测试还绿，行为已经不对。
+     *
+     * <p>所以在"人写过的 feature"上，同一场景步骤不同时默认<a>停</a>：文件一字不改、
+     * 以失败退出，并把逐行差异写进 {@code ~/.pw} 下的变更报告。</p>
+     */
+    @Test
+    public void changedStepsInHandwrittenFeatureBlockAndReportTheDiff() throws Exception {
+        Path project = folder.newFolder("biz-change").toPath();
+        Path home = folder.newFolder("pw-home").toPath();
+        writeRequirement(project, "login", "v1", REQUIREMENT);
+        assertEquals(PwCli.EXIT_OK,
+                run("gen", "--function", "login", "--module", project.toString()).exit);
+
+        Path feature = project.resolve("src/test/resources/features/function/login.v1.feature");
+        //  去掉生成标记 = 模拟人写过的 feature；带标记的整份归生成器所有，重跑本就该覆盖
+        Files.writeString(feature, withoutMarker(Files.readString(feature, StandardCharsets.UTF_8)),
+                StandardCharsets.UTF_8);
+        String handwritten = Files.readString(feature, StandardCharsets.UTF_8);
+
+        writeRequirement(project, "login", "v1", REQUIREMENT.replace("username=alice", "username=bob"));
+        Result blocked = withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString(), "--augment"));
+
+        assertEquals(blocked.err, PwCli.EXIT_FAILED, blocked.exit);
+        assertTrue("必须说清是行为变更、而不是笼统失败：" + blocked.err,
+                blocked.err.contains("changed behavior"));
+        assertEquals("默认不确认就不写：人写的场景必须原样", handwritten,
+                Files.readString(feature, StandardCharsets.UTF_8));
+
+        Path report = firstFileEndingWith(home, "change-report.md");
+        String body = Files.readString(report, StandardCharsets.UTF_8);
+        assertTrue(body.contains("## behavior changed"));
+        assertTrue("报告要给出删了哪一行", body.contains("- removed: "));
+        assertTrue("报告要给出加了哪一行", body.contains("+ added: "));
+    }
+
+    /** 确认过就走：{@code --accept-changes} 按新需求重写那一条，退出码回到 0。 */
+    @Test
+    public void acceptChangesRewritesTheScenarioAndPasses() throws Exception {
+        Path project = folder.newFolder("biz-accept").toPath();
+        Path home = folder.newFolder("pw-home-accept").toPath();
+        writeRequirement(project, "login", "v1", REQUIREMENT);
+        assertEquals(PwCli.EXIT_OK,
+                run("gen", "--function", "login", "--module", project.toString()).exit);
+
+        Path feature = project.resolve("src/test/resources/features/function/login.v1.feature");
+        Files.writeString(feature, withoutMarker(Files.readString(feature, StandardCharsets.UTF_8)),
+                StandardCharsets.UTF_8);
+        String handwritten = Files.readString(feature, StandardCharsets.UTF_8);
+
+        writeRequirement(project, "login", "v1", REQUIREMENT.replace("username=alice", "username=bob"));
+        Result accepted = withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString(), "--augment", "--accept-changes"));
+
+        assertEquals(accepted.err, PwCli.EXIT_OK, accepted.exit);
+        String rewritten = Files.readString(feature, StandardCharsets.UTF_8);
+        assertNotEquals("确认过就必须真的落到文件里", handwritten, rewritten);
+        assertTrue("重写后仍是一条正常的 feature", rewritten.contains("Scenario:"));
+        assertFalse("重写不是这份文件的删除重建：Feature 头还在", rewritten.isBlank());
+    }
+
+    /** 去掉首行的生成标记（带标记的文件归生成器所有，增量模式会整份覆盖）。 */
+    private static String withoutMarker(String feature) {
+        String[] lines = feature.split("\n", -1);
+        StringBuilder out = new StringBuilder();
+        boolean skipped = false;
+        for (String line : lines) {
+            if (!skipped && line.contains("GENERATED")) {
+                skipped = true;
+                continue;
+            }
+            out.append(line).append('\n');
+        }
+        return out.toString();
+    }
+
+    private static Path firstFileEndingWith(Path root, String suffix) throws IOException {
+        try (Stream<Path> stream = Files.walk(root)) {
+            return stream.filter(p -> p.toString().endsWith(suffix)).findFirst()
+                    .orElseThrow(() -> new AssertionError("应生成 " + suffix + "，实际目录："
+                            + root));
+        }
+    }
+
+    /** 把 {@code pw.home} 指到临时目录：变更报告属于用户目录，测试不该写进真实 {@code ~/.pw}。 */
+    private static Result withHome(Path home, java.util.function.Supplier<Result> body) {
+        String previous = System.getProperty("pw.home");
+        System.setProperty("pw.home", home.toString());
+        try {
+            return body.get();
+        } finally {
+            if (previous == null) {
+                System.clearProperty("pw.home");
+            } else {
+                System.setProperty("pw.home", previous);
+            }
+        }
+    }
+
     private static void writeRequirement(Path project, String function, String version, String text)
             throws IOException {
         Path file = project.resolve("requirements").resolve(function).resolve(version).resolve("requirement.md");

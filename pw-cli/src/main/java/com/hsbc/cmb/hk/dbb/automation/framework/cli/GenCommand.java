@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.analysis.apicase.ApiCaseTable;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.analysis.apicase.ApiCaseTableParser;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.RequirementScriptService;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.StepRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.StepVocabulary;
@@ -75,6 +76,8 @@ final class GenCommand implements PwCommand {
                                        产物收进一层目录，类名加前缀（logon + username_validation → LogonUsernameValidationGlue）
                   --augment            目标已存在（手写的 Glue/Steps/feature）时只追加缺口，不覆盖已有方法；
                                        不给则拒绝覆盖手写文件并报冲突
+                  --accept-changes     配合 --augment：同一场景步骤变了（需求变更）时按新需求重写该场景；
+                                       不给则保留原场景、写变更报告并以冲突退出，等人确认
                   --draft              只预览：仍按功能取需求，但产物落 tmp/pw-run/<runId>/gen
 
                 草稿模式（不给 --function）：产物落 tmp/pw-run/<runId>/gen，不在编译路径上。
@@ -94,8 +97,9 @@ final class GenCommand implements PwCommand {
     @Override
     public int run(CliOptions options, PrintStream out, PrintStream err) {
         options.requireOnly("text", "text-file", "function", "version", "draft", "module",
-                "package", "run-dir", "json", "steps-map", "area", "augment");
+                "package", "run-dir", "json", "steps-map", "area", "augment", "accept-changes");
         boolean augment = options.flag("augment");
+        boolean acceptChanges = options.flag("accept-changes");
         boolean json = options.flag("json");
         Path root = ProjectRoot.locate();
         //  需求树与产物落点属于「用例工程」，而运行目录/台账属于「框架根」：两者可能不是同一个地方
@@ -147,6 +151,11 @@ final class GenCommand implements PwCommand {
         boolean draft = options.flag("draft") || function == null;
         if (draft && augment) {
             err.println("参数错误：--augment 只对按功能生成有意义（--function）；草稿目录每次是新的，没有可增量的旧文件");
+            return PwCli.EXIT_USAGE;
+        }
+        if (acceptChanges && !augment) {
+            //  单独给 --accept-changes 等于"悄悄允许改写用例口径"：必须和 --augment 一起明确表达
+            err.println("参数错误：--accept-changes 必须配合 --augment（它的意思是「已有文件里那条场景可以按新需求重写」）");
             return PwCli.EXIT_USAGE;
         }
         if (!draft && options.has("package")) {
@@ -233,11 +242,18 @@ final class GenCommand implements PwCommand {
                 if (!known.isEmpty()) {
                     out.println("step registry: " + known.size() + " definitions scanned from " + layout.javaRoot());
                 }
-                result = RequirementScriptService.generate(text, targetOf(targets), apiTables, known, augment);
+                result = RequirementScriptService.generate(text, targetOf(targets), apiTables, known, augment, acceptChanges);
             }
         } catch (IOException e) {
             err.println("无法创建产物目录：" + e.getMessage());
             return PwCli.EXIT_INPUT;
+        }
+
+        //  变更报告落到用户目录：它说的是"这条用例的口径变了"，属于一次性判断材料，
+        //  不该在业务仓里留下一份会过期的 markdown，也不该进 git 历史。
+        Path changeReport = null;
+        if (!result.changeReport().isBlank()) {
+            changeReport = writeChangeReport(projectRoot, function, version, result.changeReport(), err);
         }
 
         int exit = switch (result.exitCode()) {
@@ -248,7 +264,7 @@ final class GenCommand implements PwCommand {
 
         String digest = sha256(text);
         String report = pretty(toJson(layout, context, draft, function, version, packageName,
-                digest, text.length(), textFile, apiTables, apiCaseFiles, result, exit));
+                digest, text.length(), textFile, apiTables, apiCaseFiles, result, changeReport, exit));
         try {
             Files.writeString(context.genReport(), report, StandardCharsets.UTF_8);
         } catch (IOException e) {
@@ -259,9 +275,31 @@ final class GenCommand implements PwCommand {
         if (json) {
             out.println(report);
         } else {
-            printText(layout, context, draft, function, version, digest, apiTables, result, exit, err, out);
+            printText(layout, context, draft, function, version, digest, apiTables, result, changeReport, exit, err, out);
         }
         return exit;
+    }
+
+    /**
+     * 把变更报告写进 {@code ~/.pw/projects/<repo>-<hash>/changes/}。
+     *
+     * <p>同一个功能同一版本只保留最新一份：报告是"这次生成的判断依据"，不是历史档案——
+     * 历史由 run 目录里的 gen.json（需求摘要）串起来，重复留档只会让人分不清哪份作数。</p>
+     *
+     * @return 写成功的路径；写不进去返回 {@code null}（报告写不进去不该让生成本身失败）
+     */
+    private static Path writeChangeReport(Path projectRoot, String function, String version,
+                                          String body, PrintStream err) {
+        Path dir = McpProjectHome.of(projectRoot).resolve("changes");
+        Path file = dir.resolve(function + "." + version + ".change-report.md");
+        try {
+            Files.createDirectories(dir);
+            Files.writeString(file, body, StandardCharsets.UTF_8);
+            return file;
+        } catch (IOException e) {
+            err.println("变更报告写不进 " + file + "：" + e.getMessage());
+            return null;
+        }
     }
 
     /**
@@ -343,7 +381,8 @@ final class GenCommand implements PwCommand {
     private static void printText(ArtifactLayout layout, RunContext context, boolean draft,
                                   String function, String version, String digest,
                                   List<ApiCaseTable> apiTables,
-                                  RequirementScriptService.Result result, int exit,
+                                  RequirementScriptService.Result result, Path changeReport,
+                                  int exit,
                                   PrintStream err, PrintStream out) {
         out.println("pw gen —— 需求 → 用例脚本");
         if (draft) {
@@ -365,6 +404,9 @@ final class GenCommand implements PwCommand {
         //  但必须让人看见——否则会以为案例的输入已经进了页面。
         for (String warning : result.warnings()) {
             err.println("提醒：" + warning);
+        }
+        if (changeReport != null) {
+            out.println("  变更报告：" + changeReport);
         }
         if (exit == PwCli.EXIT_OK) {
             out.println("  台账    ：" + context.genReport());
@@ -389,7 +431,7 @@ final class GenCommand implements PwCommand {
                                      String function, String version, String packageName,
                                      String digest, int chars, Path textFile,
                                      List<ApiCaseTable> apiTables, List<Path> apiCaseFiles,
-                                     RequirementScriptService.Result result, int exit) {
+                                     RequirementScriptService.Result result, Path changeReport, int exit) {
         ObjectNode root = MAPPER.createObjectNode();
         root.put("exitCode", exit);
         root.put("mode", draft ? "draft" : "project");
@@ -415,6 +457,10 @@ final class GenCommand implements PwCommand {
         root.put("apiCases", apiTables.stream().mapToInt(ApiCaseTable::caseCount).sum());
         ArrayNode warnings = root.putArray("warnings");
         result.warnings().forEach(warnings::add);
+        //  变更报告的位置进台账：谁在什么时候生成过、当时判定"这几条场景行为变了"要能回溯
+        if (changeReport != null) {
+            root.put("changeReport", changeReport.toString());
+        }
         ObjectNode verification = root.putObject("verification");
         verification.put("status", result.verification().status());
         ArrayNode issues = verification.putArray("issues");

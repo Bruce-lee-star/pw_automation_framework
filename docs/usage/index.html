@@ -1429,10 +1429,27 @@ tools\pw.cmd gen --text-file req.txt --steps-map requirements\steps-map.json</co
   <pre><code>tools\pw.cmd gen --function username_validation --area logon --augment</code></pre>
   <ul>
     <li><b>生成前先扫一遍本仓</b>（<code>pw.artifacts.java.root</code> 下的 <code>@Given/@When/@Then</code>）：某句已经注册过，就不生成它的 Glue，只出场景行。重复注册不是"这条用例失败"，是 <code>DuplicateStepDefinition</code> 让整个套件起不来。</li>
-    <li><b>手写文件只追加</b>：Glue 按句式去重、Steps 按方法签名去重、feature 按场景标题去重；已有方法体一个字不动，人工补的断言和 <code>// TODO</code> 都留着。</li>
+    <li><b>手写文件只追加</b>：Glue 按句式去重、Steps 按方法签名去重；已有方法体一个字不动，人工补的断言和 <code>// TODO</code> 都留着。feature 不是"按标题跳过"，见下一段。</li>
     <li><b>不加 <code>--augment</code> 时行为不变</b>：自己生成的（首行带生成标记）可以覆盖，手写的直接拒绝，错误里提示加 <code>--augment</code>。</li>
     <li>页面对象不在这一层改动——页面提升还没实现，改写已有页面等于替人重写选择器。</li>
   </ul>
+
+  <p><b>行为变更单独处理</b>。按标题跳过只能处理"需求多了一条"，处理不了"同一条的步骤变了"——那种情况按标题跳过，需求改了脚本还是老的，而且测试还是绿的，这是最贵的一种错。所以 feature 是<b>按场景比对</b>：</p>
+  <pre><code>:: 需求改了同一场景的步骤
+tools\pw.cmd gen --function username_validation --augment
+:: → 退出码 3：N scenario(s) changed behavior; kept as-is ...
+:: → 报告：%USERPROFILE%\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\changes\username_validation.v1.change-report.md
+
+:: 人看过差异、确认按新需求改
+tools\pw.cmd gen --function username_validation --augment --accept-changes</code></pre>
+  <ul>
+    <li><b>新增</b>场景：追加到文件尾，已有场景一行不动。</li>
+    <li><b>步骤变了</b>：默认<b>不写</b>、保留原场景、退出码 3，报告里逐行列 <code>- removed:</code> / <code>+ added:</code>。自动改写会把"人为了绕环境加的临时步骤"和"设计好的边界"一起冲掉，而且冲掉之后没人知道。</li>
+    <li><b>步骤完全相同、只是标题不同</b>：不再追加第二份（两份都绿、都不跑），报告里点名两个标题。</li>
+    <li><b>前提与期望相同、只有操作不同</b>：照常追加，只在报告里提示命名重了。</li>
+    <li><b>需求不再描述、仓里还在</b>的场景：只报告，<b>不删</b>。删用例不可逆。</li>
+  </ul>
+  <p>报告写在用户目录而不是仓里：它是"这次生成的判断依据"，不该在业务仓留下一份会过期的 markdown。带生成标记的文件仍整份归生成器所有（重跑就覆盖），只有人写过的文件才走比对。</p>
 
   <p>命名上再加一层<b>功能分区</b>，一个仓几十个功能时才分得清：</p>
   <pre><code>tools\pw.cmd gen --function username_validation --area logon

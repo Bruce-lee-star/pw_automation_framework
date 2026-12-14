@@ -31,9 +31,6 @@ public final class RequirementScriptService {
 
     private static final String DEFAULT_PACKAGE = "com.hsbc.cmb.hk.dbb.automation.generated.agent";
 
-    private static final java.util.regex.Pattern SCENARIO =
-            java.util.regex.Pattern.compile("(?m)^  (Scenario|Scenario Outline):\\s*(.+)$");
-
     /**
      * 手写的 Glue/Steps：只追加缺口成员。
      *
@@ -57,59 +54,38 @@ public final class RequirementScriptService {
     }
 
     /**
-     * 手写的 feature：按场景标题追加新场景，已有场景一行不改。
+     * 手写的 feature：按场景增量合并，并区分"新增 / 行为变更 / 重复 / 失效"。
      *
      * <p>增强一个已有功能时，最怕的是把别人写的场景覆盖掉——那等于把历史用例删了还没人知道。
-     * 所以这里只做"标题不存在才追加"。</p>
+     * 所以这里交给 {@link FeatureChangeAnalyzer}：新增场景追加、重复场景跳过、已有场景一行不改；
+     * 步骤变了的那种不猜，写进变更报告等人确认。</p>
      */
-    private static String augmentFeature(Path file, String desired, List<String> notes) throws IOException {
+    private static FeatureChangeAnalyzer.Outcome mergeFeature(Path file, String desired, boolean acceptChanges)
+            throws IOException {
         if (!Files.isRegularFile(file) || CodegenFileWriter.isGenerated(file)) {
-            return desired;
+            return new FeatureChangeAnalyzer.Outcome(desired, new FeatureChangeAnalyzer.Analysis(
+                    List.of(), List.of(), 0));
         }
         String existing = Files.readString(file, StandardCharsets.UTF_8);
-        List<String> known = new ArrayList<>();
-        var existingMatcher = SCENARIO.matcher(existing);
-        while (existingMatcher.find()) {
-            known.add(existingMatcher.group(2).trim());
-        }
-        List<String> blocks = new ArrayList<>();
-        var desiredMatcher = SCENARIO.matcher(desired);
-        List<int[]> spans = new ArrayList<>();
-        List<String> titles = new ArrayList<>();
-        while (desiredMatcher.find()) {
-            spans.add(new int[] {desiredMatcher.start(), desiredMatcher.end()});
-            titles.add(desiredMatcher.group(2).trim());
-        }
-        for (int i = 0; i < spans.size(); i++) {
-            int from = spans.get(i)[0];
-            int to = i + 1 < spans.size() ? spans.get(i + 1)[0] : desired.length();
-            if (known.contains(titles.get(i))) {
-                notes.add(file.getFileName() + ": scenario exists, skipped: " + titles.get(i));
-                continue;
-            }
-            blocks.add(desired.substring(from, to).stripTrailing());
-            notes.add(file.getFileName() + ": scenario appended: " + titles.get(i));
-        }
-        if (blocks.isEmpty()) {
-            return existing;
-        }
-        StringBuilder out = new StringBuilder(existing.stripTrailing());
-        out.append('\n');
-        for (String block : blocks) {
-            out.append('\n').append(block).append('\n');
-        }
-        return out.toString();
+        return FeatureChangeAnalyzer.apply(existing, desired, acceptChanges);
     }
 
     private RequirementScriptService() {
     }
 
+    /**
+     * 生成结果。
+     *
+     * @param changeReport 与仓里已有 feature 的比对报告（Markdown）；没有比对过时为空串，
+     *                     由调用方落到用户目录（{@code ~/.pw}），不写进工程
+     */
     public record Result(int exitCode, String message, String planJson,
                          List<Path> writtenFiles, ScriptVerifier.Verification verification,
-                         List<String> warnings) {
+                         List<String> warnings, String changeReport) {
         public Result {
             writtenFiles = List.copyOf(writtenFiles);
             warnings = warnings == null ? List.of() : List.copyOf(warnings);
+            changeReport = changeReport == null ? "" : changeReport;
         }
     }
 
@@ -176,6 +152,18 @@ public final class RequirementScriptService {
      */
     public static Result generate(String requirementText, Target target, List<ApiCaseTable> apiTables,
                                   StepRegistry known, boolean augment) {
+        return generate(requirementText, target, apiTables, known, augment, false);
+    }
+
+    /**
+     * 同上，并决定"行为变更"是否按新需求落地。
+     *
+     * @param acceptChanges 场景标题相同但步骤变了时：{@code false}（默认）保留原场景并阻断，
+     *                      把逐行差异写进变更报告；{@code true} 按新需求重写那一条。
+     *                      只有 {@code augment=true} 时才有意义——非增量模式本来就整份覆盖。
+     */
+    public static Result generate(String requirementText, Target target, List<ApiCaseTable> apiTables,
+                                  StepRegistry known, boolean augment, boolean acceptChanges) {
         try {
             Objects.requireNonNull(requirementText, "requirementText");
             Objects.requireNonNull(target, "target");
@@ -196,9 +184,16 @@ public final class RequirementScriptService {
 
             List<String> notes = new ArrayList<>();
             Map<Path, String> outputs = new LinkedHashMap<>();
+            String changeReport = "";
+            int changedScenarios = 0;
             if (augment) {
-                outputs.put(target.featureFile(),
-                        augmentFeature(target.featureFile(), artifacts.featureContent, notes));
+                FeatureChangeAnalyzer.Outcome feature = mergeFeature(target.featureFile(),
+                        artifacts.featureContent, acceptChanges);
+                outputs.put(target.featureFile(), feature.content());
+                changeReport = FeatureChangeAnalyzer.report(artifacts.featureName,
+                        target.featureFile().toString(), feature.analysis());
+                changedScenarios = feature.analysis().blocking();
+                notes.addAll(featureNotes(feature.analysis()));
                 outputs.put(target.glueFile(),
                         augmentJava(target.glueFile(), artifacts.glueContent, true, artifacts.featureName, notes));
                 outputs.put(target.stepsFile(),
@@ -214,7 +209,10 @@ public final class RequirementScriptService {
                     if (parent != null) {
                         Files.createDirectories(parent);
                     }
-                    Files.writeString(e.getKey(), e.getValue(), StandardCharsets.UTF_8);
+                    //  内容没变就不碰文件：无谓的写入会改 mtime，让 IDE 与增量编译白忙一轮
+                    if (!sameContent(e.getKey(), e.getValue())) {
+                        Files.writeString(e.getKey(), e.getValue(), StandardCharsets.UTF_8);
+                    }
                 }
             } else {
                 CodegenFileWriter.writeAllGenerated(outputs);
@@ -226,16 +224,54 @@ public final class RequirementScriptService {
             String message = exitCode == EXIT_OK
                     ? "generated " + written.size() + " files; verification=" + verification.status()
                     : "verification failed: " + String.join("; ", verification.issues());
+            if (changedScenarios > 0) {
+                //  行为变更默认不落盘：需求改了、脚本还是老的，测试却是绿的——这是最贵的一种错。
+                //  停在"冲突"上，人看过差异再决定是否 --accept-changes。
+                exitCode = EXIT_CONFLICT;
+                message = changedScenarios + " scenario(s) changed behavior; kept as-is, review the change report "
+                        + "or re-run with --accept-changes";
+            }
             List<String> warnings = new ArrayList<>(artifacts.warnings);
             warnings.addAll(notes);
-            return new Result(exitCode, message, planJson, written, verification, warnings);
+            return new Result(exitCode, message, planJson, written, verification, warnings, changeReport);
         } catch (IllegalArgumentException e) {
             return new Result(EXIT_INPUT_ERROR, e.getMessage(), "", List.of(),
-                    new ScriptVerifier.Verification("NOT_RUN", List.of(e.getMessage()), ""), List.of());
+                    new ScriptVerifier.Verification("NOT_RUN", List.of(e.getMessage()), ""), List.of(), "");
         } catch (IOException | RuntimeException e) {
             return new Result(EXIT_CONFLICT, "script generation failed: " + e.getMessage(), "", List.of(),
-                    new ScriptVerifier.Verification("NOT_RUN", List.of(e.getMessage()), ""), List.of());
+                    new ScriptVerifier.Verification("NOT_RUN", List.of(e.getMessage()), ""), List.of(), "");
         }
+    }
+
+    /** 一次生成一句话的变更摘要（写进 warnings，stdout 会逐条打印）。 */
+    private static List<String> featureNotes(FeatureChangeAnalyzer.Analysis analysis) {
+        List<String> notes = new ArrayList<>();
+        for (FeatureChangeAnalyzer.Kind kind : List.of(
+                FeatureChangeAnalyzer.Kind.BEHAVIOR_CHANGED,
+                FeatureChangeAnalyzer.Kind.APPENDED,
+                FeatureChangeAnalyzer.Kind.DUPLICATE,
+                FeatureChangeAnalyzer.Kind.OVERLAP)) {
+            for (FeatureChangeAnalyzer.Change change : analysis.of(kind)) {
+                notes.add(switch (kind) {
+                    case BEHAVIOR_CHANGED -> "scenario " + (change.applied() ? "rewritten" : "kept for review")
+                            + " (behavior changed): " + change.title();
+                    case APPENDED -> "scenario appended: " + change.title();
+                    case DUPLICATE -> "scenario skipped (duplicate of '" + change.otherTitle() + "'): "
+                            + change.title();
+                    default -> "scenario overlaps '" + change.otherTitle() + "' (same given and then): "
+                            + change.title();
+                });
+            }
+        }
+        for (String title : analysis.stale()) {
+            notes.add("scenario in repo not covered by this requirement (kept): " + title);
+        }
+        return notes;
+    }
+
+    /** 写盘前比一下内容：同内容不写，避免无意义的 mtime 变化。 */
+    private static boolean sameContent(Path file, String desired) throws IOException {
+        return Files.isRegularFile(file) && Files.readString(file, StandardCharsets.UTF_8).equals(desired);
     }
 
     public static Result generate(String requirementText, Path featureDir, Path glueDir, String packageName) {
@@ -276,13 +312,13 @@ public final class RequirementScriptService {
             String message = exitCode == EXIT_OK
                     ? "generated " + written.size() + " files; verification=" + verification.status()
                     : "verification failed: " + String.join("; ", verification.issues());
-            return new Result(exitCode, message, planJson, written, verification, artifacts.warnings);
+            return new Result(exitCode, message, planJson, written, verification, artifacts.warnings, "");
         } catch (IllegalArgumentException e) {
             return new Result(EXIT_INPUT_ERROR, e.getMessage(), "", List.of(),
-                    new ScriptVerifier.Verification("NOT_RUN", List.of(e.getMessage()), ""), List.of());
+                    new ScriptVerifier.Verification("NOT_RUN", List.of(e.getMessage()), ""), List.of(), "");
         } catch (IOException | RuntimeException e) {
             return new Result(EXIT_CONFLICT, "script generation failed: " + e.getMessage(), "", List.of(),
-                    new ScriptVerifier.Verification("NOT_RUN", List.of(e.getMessage()), ""), List.of());
+                    new ScriptVerifier.Verification("NOT_RUN", List.of(e.getMessage()), ""), List.of(), "");
         }
     }
 }

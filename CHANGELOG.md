@@ -25,7 +25,8 @@ superseded_by: null
 
 ### 新增
 
-- `pw gen` 支持 `--augment`：目标已存在且是**手写**文件时不再新建、也不整份覆盖，只追加缺口——Glue 按**句式**去重（已注册的句式一条都不再生成，重复注册会在 Cucumber 注册阶段抛 `DuplicateStepDefinition`，整个套件起不来），Steps 按**方法签名**去重，feature 按**场景标题**去重；已有方法体一个字不改。生成前会扫一遍本仓源码根（`pw.artifacts.java.root`）的 `@Given/@When/@Then` 句式，命中即视为"本仓已实现"，只出场景行、不出 Glue。不给 `--augment` 时行为不变：自己生成的可以覆盖，手写的拒绝并提示加 `--augment`。`--augment` 与 `--draft` 互斥（草稿目录每次新建，没有可增量的旧文件）。
+- `pw gen` 支持 `--augment`：目标已存在且是**手写**文件时不再新建、也不整份覆盖，只追加缺口——Glue 按**句式**去重（已注册的句式一条都不再生成，重复注册会在 Cucumber 注册阶段抛 `DuplicateStepDefinition`，整个套件起不来），Steps 按**方法签名**去重，feature 按**场景比对**（见下一条）；已有方法体一个字不改。生成前会扫一遍本仓源码根（`pw.artifacts.java.root`）的 `@Given/@When/@Then` 句式，命中即视为"本仓已实现"，只出场景行、不出 Glue。不给 `--augment` 时行为不变：自己生成的可以覆盖，手写的拒绝并提示加 `--augment`。`--augment` 与 `--draft` 互斥（草稿目录每次新建，没有可增量的旧文件）。
+- `pw gen` 能识别**行为变更与功能变化**：feature 按场景比对，区分新增（追加）、步骤变了（默认不写、退出码 3、写变更报告，`--accept-changes` 才按新需求重写该场景）、步骤相同但标题不同（不追加第二份）、前提与期望相同只有操作不同（追加并提示）、仓里已失效的场景（只报告，不删）。报告落在 `~/.pw/projects/<repo>-<hash>/changes/`，不进业务仓。
 - `pw gen` 支持 `--area <name>` 按**功能分区**组织生成物：产物收进一层目录（`tests\logon\username_validation\...`、`features\logon\...`），类名加分区前缀（`LogonUsernameValidationGlue/Steps/Page`）。分区取 `pre-logon` / `logon` / `homepage` 或任一功能名，写成 `pre-logon` 会规范成 `pre_logon`（连字符进不了包名）；功能名已带分区前缀时不叠加；分区与功能同名、分区不是合法包段都在推导阶段拒绝；不给 `--area` 时落点与之前完全一致，老仓无需迁移。
 
 - `pw gen` 支持把录制出来的**控件动作**抬升成本仓**已有的业务步骤**：`--steps-map <file>`（或 `-Dpw.codegen.steps.map`）指向业务仓自己的 `requirements\steps-map.json`，规则形如「NAVIGATE(url) + FILL + FILL + CLICK → `logon DBB {string} environment as user {string}`」，按**最长序列优先**匹配，未命中的动作仍回落为录制级步骤并留在产物里作为缺口清单。抬升后的句子若声明了 `definedBy`（本仓已有实现），生成器**不再生成该句的 Glue 与 Steps 方法**——重复注册会让 Cucumber 在注册阶段抛 `DuplicateStepDefinition`，整个套件起不来。词表错误一律在**加载期**失败：占位符与实参不齐、动作名拼错、正则编译不过、把 URL 约束写在非 `NAVIGATE` 动作上；实参取不到时**不抬升**而不是生成空参句子。不给 `--steps-map` 时行为与之前完全一致（录制级生成）。
