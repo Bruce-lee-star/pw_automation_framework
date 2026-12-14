@@ -2,7 +2,6 @@ package com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpChecksums;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionException;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionPaths;
@@ -45,7 +44,7 @@ public final class McpInitOperation {
         McpProjectConfig desired = McpProjectConfig.template(version, checksum);
         Path configPath = McpProjectHome.configFile(request.repoRoot());
         String configArg = configPath.toAbsolutePath().normalize().toString();
-        Path idePath = request.repoRoot().resolve(McpConfig.IDE_CONFIG_RELATIVE);
+        Path idePath = McpProjectHome.clientConfigFile(request.repoRoot());
 
         // A new package changes version and checksum. That alone is not an edit by the operator, so it
         // must not require --force; otherwise every repack makes people remember a flag. Only a real
@@ -80,11 +79,14 @@ public final class McpInitOperation {
         out.println("MCP config ready: " + configPath);
         out.println("version=" + version + ", checksum=" + checksum);
         if (noIde) {
-            out.println("Client config skipped (--ide none); run 'pw mcp print' and paste the JSON into your MCP client.");
+            // One command must leave the client importable: the definition lands in the state home,
+            // so the repository stays free of client files and nobody copies output by hand.
+            Path written = McpPrintOperation.writeClientDefinition(request, out);
+            out.println("Client config: " + written.toAbsolutePath().normalize() + " - import it in your MCP client");
         } else {
             McpIdeConfigEditor.MergeResult merge =
                     McpIdeConfigEditor.merge(idePath, configArg, request.force(), request.portable());
-            out.println("IDE config: " + McpConfig.IDE_CONFIG_RELATIVE + " - " + merge.detail()
+            out.println("Client config: " + idePath.toAbsolutePath().normalize() + " - " + merge.detail()
                     + " (entry: " + (request.portable()
                             ? McpIdeConfigEditor.PORTABLE_COMMAND + ", must be on PATH"
                             : McpIdeConfigEditor.defaultShimCommand() + ")"));
@@ -131,7 +133,7 @@ public final class McpInitOperation {
                 || McpIdeConfigEditor.isStable(pw, McpIdeConfigEditor.WORKSPACE_PREFIX + LEGACY_CONFIG_RELATIVE);
         if (!stable && !force) {
             throw McpDistributionException.conflict(
-                    McpConfig.IDE_CONFIG_RELATIVE + " servers.pw is not the stable entry; rerun with --force");
+                    idePath.toAbsolutePath().normalize() + " servers.pw is not the stable entry; rerun with --force");
         }
     }
 }

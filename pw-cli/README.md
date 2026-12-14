@@ -72,7 +72,7 @@ mvn pw-mcp:setup
 mvn pw-mcp:doctor
 ```
 
-插件从 Maven 仓库解析 `pw-cli:zip:dist`，先用业务仓声明的 `expectedSha256` 验证归档，再安装到 `~/.pw/mcp/versions/`，生成 `.pw-mcp/config.json` 并安全合并 `.vscode/mcp.json`。校验值必须由发布流水线/发布单外部提供；插件不会从待安装 zip 自算校验值。业务仓不写框架源码路径、不写版本化 JAR 路径、不写私钥内容。
+插件从 Maven 仓库解析 `pw-cli:zip:dist`，先用业务仓声明的 `expectedSha256` 验证归档，再安装到 `~/.pw/mcp/versions/`，在 `~/.pw/projects/<repo>-<hash>/` 生成 `config.json` 与客户端定义 `mcp.json`。校验值必须由发布流水线/发布单外部提供；插件不会从待安装 zip 自算校验值。业务仓不写框架源码路径、不写版本化 JAR 路径、不写私钥内容，也不写任何客户端配置文件。
 
 框架维护者仍可使用 CLI 做本地调试：
 
@@ -80,12 +80,12 @@ mvn pw-mcp:doctor
 mvn -pl pw-cli -am -DskipTests package
 pw mcp install 1.0.1 --from pw-cli/target/pw-mcp-1.0.1-dist.zip \
   --expected-sha256 sha256:REPLACE_WITH_RELEASE_SHA256 --set-current
-pw mcp init --ide vscode --repo <business-repo>
+pw mcp init --ide none --repo <business-repo>
 pw mcp doctor --repo <business-repo>
 ```
 
-- `.vscode/mcp.json` 只写 `pw-mcp serve --config .pw-mcp/config.json`；
-- `.pw-mcp/config.json` 锁定版本、归档 checksum、来源白名单与审计/审批目录；
+- `~/.pw/projects/<repo>-<hash>/mcp.json` 是客户端定义，内容为 `pw-mcp serve --config <状态目录>/config.json`，直接导入客户端；
+- `~/.pw/projects/<repo>-<hash>/config.json` 锁定版本、归档 checksum、来源白名单与审计/审批目录；
 - 多版本安装在 `~/.pw/mcp/versions/`，`pw mcp use <version>` 可回滚；
 - `pw mcp doctor` 与 `mvn pw-mcp:doctor` 只做 `initialize` / `tools/list` 握手，不调用 tool、不访问 Jira、不执行测试。
 

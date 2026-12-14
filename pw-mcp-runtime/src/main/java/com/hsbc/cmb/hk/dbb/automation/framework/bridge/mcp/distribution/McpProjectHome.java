@@ -22,6 +22,8 @@ public final class McpProjectHome {
     public static final String CONFIG_FILE = "config.json";
     /** Browser profile written by {@code pw mcp browser on}. */
     public static final String BROWSER_CONFIG_FILE = "config.browser.json";
+    /** Client (MCP server) definition, ready to paste or to import into any client. */
+    public static final String CLIENT_CONFIG_FILE = "mcp.json";
 
     private McpProjectHome() {
     }
@@ -61,6 +63,11 @@ public final class McpProjectHome {
     /** {@code <state>/config.browser.json}. */
     public static Path browserConfigFile(Path repoRoot) {
         return of(repoRoot).resolve(BROWSER_CONFIG_FILE);
+    }
+
+    /** {@code <state>/mcp.json}: the client definition, kept out of the repository like every other artifact. */
+    public static Path clientConfigFile(Path repoRoot) {
+        return of(repoRoot).resolve(CLIENT_CONFIG_FILE);
     }
 
     /** Human-readable state root, used by doctor and by the setup script's closing notes. */

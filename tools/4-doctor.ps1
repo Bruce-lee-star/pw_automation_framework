@@ -80,15 +80,30 @@ if ($configPath) {
 }
 
 # 3. Client config, ready to paste
+$shimText = ''
+$javaText = ''
 if ($Format -eq 'both' -or $Format -eq 'shim') {
     Write-Host ''
     Write-Host '--- shim form (Cursor / Claude Desktop / VS Code) ---' -ForegroundColor Green
-    Get-PwOutput -Exe $pw -Arguments @('mcp', 'print', '--repo', $Repo) | ForEach-Object { Write-Host $_ }
+    $shimText = (Get-PwOutput -Exe $pw -Arguments @('mcp', 'print', '--repo', $Repo)) -join "`n"
+    Write-Host $shimText
 }
 if ($Format -eq 'both' -or $Format -eq 'java') {
     Write-Host ''
     Write-Host '--- java form (IntelliJ IDEA / Junie: no .cmd spawning, no PATH lookup) ---' -ForegroundColor Green
-    Get-PwOutput -Exe $pw -Arguments @('mcp', 'print', '--repo', $Repo, '--format', 'java') | ForEach-Object { Write-Host $_ }
+    $javaText = (Get-PwOutput -Exe $pw -Arguments @('mcp', 'print', '--repo', $Repo, '--format', 'java')) -join "`n"
+    Write-Host $javaText
+}
+
+# Copy the definition that fits the common case: java when it is the only form asked for, shim otherwise.
+$clipboardText = if ($Format -eq 'java') { $javaText } else { $shimText }
+$clipboardLabel = if ($Format -eq 'java') { 'java' } else { 'shim' }
+$copied = $false
+try {
+    Set-Clipboard -Value $clipboardText -ErrorAction Stop
+    $copied = $true
+} catch {
+    $copied = $false
 }
 
 Write-Host ''
@@ -96,5 +111,12 @@ if ($doctorCode -ne 0) {
     Write-Host "[pw-doctor] doctor reported errors (exit $doctorCode); fix them before connecting a client" -ForegroundColor Red
     exit $doctorCode
 }
-Write-Host '[pw-doctor] errors=0; paste one of the configs above and restart the client' -ForegroundColor Green
+if ($copied) {
+    Write-Host "[pw-doctor] errors=0; the $clipboardLabel definition is on your clipboard - paste it into your MCP client" -ForegroundColor Green
+} else {
+    Write-Host "[pw-doctor] errors=0; copy the $clipboardLabel definition below into your MCP client" -ForegroundColor Green
+}
+if ($configPath) {
+    Write-Host "[pw-doctor] the same JSON is saved at $(Join-Path (Split-Path -Parent $configPath) 'mcp.json')" -ForegroundColor Cyan
+}
 exit 0

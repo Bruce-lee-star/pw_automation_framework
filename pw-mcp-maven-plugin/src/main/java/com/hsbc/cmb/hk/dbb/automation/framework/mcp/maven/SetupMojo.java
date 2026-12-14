@@ -1,6 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.mcp.maven;
 
-import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpChecksums;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionException;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionPaths;
@@ -8,6 +7,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpIdeCo
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpInstallReceipt;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpLocalState;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpApprovalKeys;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
 import org.apache.maven.plugin.MojoExecutionException;
@@ -19,7 +19,6 @@ import java.nio.file.Path;
 /** {@code pw-mcp:setup}：业务仓只声明插件，即可完成版本安装与 IDE 接入。 */
 public final class SetupMojo extends AbstractMcpMojo {
 
-    private static final String CONFIG_RELATIVE = ".pw-mcp/config.json";
 
     /** 外部信任锚：业务仓显式声明的分发包 SHA-256；禁止从待安装 zip 自算。 */
     protected String expectedSha256;
@@ -38,19 +37,19 @@ public final class SetupMojo extends AbstractMcpMojo {
             installIfNeeded(paths, zip, version, checksum);
 
             Path root = projectRoot();
-            Path configPath = root.resolve(CONFIG_RELATIVE);
+            Path configPath = McpProjectHome.configFile(root);
             McpProjectConfig config = Files.isRegularFile(configPath)
                     ? McpProjectConfig.parse(configPath)
                     : McpProjectConfig.template(version, checksum);
             config.withVersion(version, checksum).write(configPath);
 
-            McpIdeConfigEditor.merge(root.resolve(McpConfig.IDE_CONFIG_RELATIVE), CONFIG_RELATIVE,
-                    true, portable);
+            Path clientConfig = McpProjectHome.clientConfigFile(root);
+            McpIdeConfigEditor.merge(clientConfig, configPath.toString(), true, portable);
             String keyState = McpApprovalKeys.ensure(McpGovernanceConfig.defaultSigningKeyFile());
 
             getLog().info("MCP server is ready: " + version);
             getLog().info("  config: " + configPath);
-            getLog().info("  IDE   : " + root.resolve(McpConfig.IDE_CONFIG_RELATIVE));
+            getLog().info("  client: " + clientConfig);
             getLog().info("  checksum: " + checksum);
             getLog().info("  approval key: " + keyState);
         } catch (IOException | McpDistributionException e) {

@@ -60,6 +60,8 @@ superseded_by: null
 
 ### 变更
 
+- 变更（客户端定义落位）：客户端的 stdio 定义不再写进业务仓 `.vscode/mcp.json`，改为状态目录 `~/.pw/projects/<repo>-<hash>/mcp.json`，由 `pw mcp setup` / `pw mcp init --ide none` / `pw mcp browser on` / `pw mcp print` 统一生成；`pw mcp doctor` 的检查项从「IDE config」改为「Client config」，对比的是同一路径。仓库里除 `tools/pw.cmd` 外不留任何配置或客户端文件，使用者只需把这一份定义导入客户端一次。`McpConfig.IDE_CONFIG_RELATIVE` 随之删除，`3-install.ps1` 去掉 `-Ide` 开关并把定义复制到剪贴板，`4-doctor.ps1` 同样打印并复制（`-Format shim|java|both`）。
+
 - 变更（MCP 输出契约）：stdout 帧改为整帧序列化/整帧入队，单帧上限 8MB，队列与预算按字节计价，超限时回 `-32603` 并区分「字节预算不足」与「队列满」；进度通知被预算拒绝时计数后丢弃，但 `notifications/tools/list_changed` 等控制通知走独立 64KB 预留配额，预留也耗尽时放回队首等待下一轮，不再违背能力声明。结果帧最终被输出拒绝时，审计另写一条 `OUTPUT_REJECTED` 控制面证据（按 `rpcid` 与工具结果配对），`pw audit` 单列「交付」指标；工具执行的 `succeeded` 语义不变。
 - 变更（MCP 诊断语言）：MCP 运行时、审计 CLI、`setup` / `approve` / CLI 顶层与 Maven 插件的诊断输出改为英文，便于日志采集与脚本匹配；`--help`、审计报告正文等面向人的材料继续沿用中文，不属于日志语言切换范围。
 - 变更（分发验签运维）：稳定入口启动前验证清单签名，公钥默认读取 `~/.pw/mcp-trust/pw-mcp-dist-public.key`，可用 `-Dpw.mcp.dist.publicKeyFile` / `PW_MCP_DIST_PUBLIC_KEY_FILE` 指向只读挂载；换机或 CI 首次启动必须先由发布渠道投放公钥，缺失时 fail-closed，安装说明已补充这一步。

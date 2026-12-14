@@ -1,6 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.cli;
 
-import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp.McpOperations;
 import com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp.McpPrintOperation;
 import com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp.McpRequest;
@@ -33,18 +32,19 @@ final class McpCommand implements PwCommand {
                 + "print [--repo <dir>] [--format shim|java]\n"
                 + "  Print a client-neutral stdio definition (command/args) to paste into Cursor, Claude Desktop,\n"
                 + "  VS Code, IntelliJ IDEA or any other MCP client. stdout carries JSON only; notes go to stderr.\n"
+                + "  The same JSON is written to <state>/mcp.json, so the client definition never enters the repo.\n"
                 + "  Default shim form points at ~/.pw/mcp/bin/pw-mcp.cmd and follows version switches.\n"
                 + "  --format java emits an absolute java path plus @launcher.args: use it when the client runs on\n"
                 + "  the JVM and cannot spawn a .cmd; it needs no PATH and tolerates spaces in paths.\n\n"
                 + "init --ide vscode|none [--repo <dir>] [--version <version>] [--checksum <sha>] [--force] [--portable]\n"
-                + "  Write config.json under the per-repo state home (~/.pw/projects/<repo>-<hash>/). With --ide vscode it also merges servers.pw into " + McpConfig.IDE_CONFIG_RELATIVE
-                + "  (an existing mcpServers container is reused); --ide none writes the config only.\n"
+                + "  Write config.json under the per-repo state home (~/.pw/projects/<repo>-<hash>/). With --ide vscode it also merges servers.pw into\n"
+                + "  <state>/mcp.json (the artifact every client imports); --ide none writes the config only.\n"
                 + "  The IDE entry defaults to the ${userHome} form (no PATH dependency, no hard-coded drive); --portable writes pw-mcp.\n"
                 + "  Other servers are left untouched; a non-stable existing entry requires --force and is backed up first.\n"
                 + "  If the config is missing, the first server start inside an IDE generates the same safe defaults.\n\n"
                 + "browser on --origin <https://host[:port]> [--repo <dir>] [--ide none]\n"
                 + "  Create config.browser.json next to it, with its own origins/audit/approval dirs.\n"
-                + "  By default it also adds servers.pw-browser to the IDE config; --ide none writes the profile only\n"
+                + "  By default it also adds servers.pw-browser to <state>/mcp.json; --ide none writes the profile only\n"
                 + "  and lets pw mcp print emit both servers.\n"
                 + "  origin must not carry a path, wildcard or query string.\n\n"
                 + "install <version> --from <zip> [--expected-sha256 <sha>] [--force] [--set-current]\n"
@@ -55,7 +55,7 @@ final class McpCommand implements PwCommand {
                 + "  Switch the current version. By default it also updates version and checksum in the repo config;\n"
                 + "  --local-only touches ~/.pw/mcp/current.version only.\n\n"
                 + "doctor [--repo <dir>] [--config <file>] [--timeout <ms>]\n"
-                + "  Check config, version, checksum, shim/PATH, Java, browser, directory permissions and the IDE entry,\n"
+                + "  Check config, version, checksum, shim/PATH, Java, browser, directory permissions and the client definition,\n"
                 + "  then run one initialize/tools/list stdio handshake. No tool is invoked.\n\n"
                 + "Common:\n"
                 + "  --repo <dir>     repo root; defaults to the current project root\n"

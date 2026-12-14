@@ -1309,25 +1309,25 @@ sensitive.data.extra.query.keys   = sign, ts</code></pre>
   <pre><code>.\tools\3-install.ps1 -Zip %USERPROFILE%\.pw\dist\pw-mcp-1.0.1-dist.zip `
                      -LibZip %USERPROFILE%\.pw\dist\pw-lib-1.0.1.zip</code></pre>
   <p>换业务仓时把 <code>tools\</code> 整个目录复制过去、跑一次 <code>3-install.ps1</code> 就行，不用改路径、不用记住任何东西。</p>
-  <p>它依次做：放公钥 → 铺运行时到 <code>~\.pw\lib</code> → 在业务仓生成 <code>tools\pw.cmd</code> → 执行 <code>mcp setup</code> → 打印客户端配置。业务仓里只多这一个 <code>pw.cmd</code>，配置、审计、审批都在 <code>~\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\</code>。已经装过的机器不用再给 <code>-LibZip</code>。默认 <code>-Ide none</code>，不写任何客户端的配置文件；要顺带写 VS Code 的 <code>.vscode\mcp.json</code> 才加 <code>-Ide vscode</code>。</p>
+  <p>它依次做：放公钥 → 铺运行时到 <code>~\.pw\lib</code> → 在业务仓生成 <code>tools\pw.cmd</code> → 执行 <code>mcp setup</code> → 打印客户端配置并复制到剪贴板。业务仓里只多这一个 <code>pw.cmd</code>，配置、审计、审批、客户端定义（<code>mcp.json</code>）全在 <code>~\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\</code>。已经装过的机器不用再给 <code>-LibZip</code>。</p>
   <p>等价的框架命令（脚本内部就是它）：</p>
   <pre><code>tools\pw.cmd mcp setup 1.0.1 --from %USERPROFILE%\.pw\dist\pw-mcp-1.0.1-dist.zip --ide none</code></pre>
   <p>它依次做完：校验哈希与签名 → 解包到 <code>~\.pw\mcp\versions\&lt;版本&gt;</code> → 设为当前版本 → 在 <code>~\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\</code> 生成 <code>config.json</code> → 生成审批密钥 → 自检。任一步失败立即停止，并透传该步退出码。</p>
-  <p><code>--ide none</code> 是关键：桥只产出配置，<b>不替任何客户端写文件</b>。客户端怎么接由下一节自己决定，Cursor、Claude Desktop、VS Code、Copilot CLI 都能用同一份配置。</p>
+  <p><code>--ide none</code> 表示<b>不往仓库里写客户端文件</b>：客户端定义统一落在状态目录的 <code>mcp.json</code>，Cursor、Claude Desktop、VS Code、Copilot CLI 都从这一份取。</p>
 
   <h3>14.3 看自检结果</h3>
   <pre><code>OK  Manifest signature — manifest signature matches the configured public key
 OK  stdio handshake — 2025-11-25, tools=17
-WARN  IDE config — missing .vscode\mcp.json (expected with --ide none); use pw mcp print when you need a client config
+WARN  Client config — not generated yet; run pw mcp print --repo .
 mcp doctor: errors=0, warnings=4</code></pre>
-  <p><code>errors</code> 必须为 0。WARN 都是默认正常态：shim 不在 PATH（客户端配的是绝对路径，本就不依赖 PATH）、未配别名白名单、未配域名遮蔽、没写客户端配置文件（<code>--ide none</code> 的必然结果）。</p>
+  <p><code>errors</code> 必须为 0。WARN 都是默认正常态：shim 不在 PATH（客户端配的是绝对路径，本就不依赖 PATH）、未配别名白名单、未配域名遮蔽、还没跑过 <code>mcp print</code>（<code>3-install.ps1</code> 跑完就有了）。</p>
   <div class="note"><code>doctor</code> 的逐项明细打在 <b>stderr</b>，stdout 只有最后那行汇总，用管道抓输出时别只抓 stdout。首次安装的自检内置 60 秒冷启动超时。</div>
   <p>其中 <code>Audit dir</code> 与 <code>Approval dir</code> 两行打出的就是本仓的状态根（<code>~\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\</code>），改配置、看审计都按这个路径去，不要去仓库里找。</p>
 
-  <h3>14.4 贴进你的 MCP 客户端</h3>
-  <p>框架不替任何 IDE 写配置文件——<code>.vscode\mcp.json</code> 只对 VS Code 生效，写它等于把接入方式绑死在一个客户端上。改成打印一份中立配置，自己贴：</p>
-  <pre><code>tools\pw.cmd mcp print --repo .</code></pre>
-  <p>stdout 只有 JSON，说明文字走 stderr：</p>
+  <h3>14.4 客户端只配一个 server</h3>
+  <p>客户端定义不用手拼、也不用去仓库里找：<code>3-install.ps1</code> 跑完时已经把它写进状态目录，并复制到剪贴板。</p>
+  <pre><code>%USERPROFILE%\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\mcp.json</code></pre>
+  <p>内容就是一份标准 stdio 定义，<code>command</code> 是本机 shim 绝对路径，<code>args</code> 里的 <code>--config</code> 也是绝对路径，所以客户端在哪个目录启动都无所谓：</p>
   <pre><code>{
   "mcpServers" : {
     "pw" : {
@@ -1337,15 +1337,12 @@ mcp doctor: errors=0, warnings=4</code></pre>
   }
 }</code></pre>
   <ul>
-    <li><b>Cursor</b>：项目内 <code>.cursor\mcp.json</code>，或 Settings → MCP → Add new MCP server（选 stdio）。</li>
-    <li><b>Claude Desktop</b>：<code>%APPDATA%\Claude\claude_desktop_config.json</code>。</li>
-    <li><b>VS Code（Copilot）</b>：把最外层键 <code>mcpServers</code> 换成 <code>servers</code>，放 <code>.vscode\mcp.json</code> 或用户级配置。</li>
-    <li><b>其它客户端</b>：只要支持 stdio 的 command + args，原样填。</li>
+    <li><b>Cursor</b>：Settings → MCP → Add new MCP server（stdio），粘 <code>command</code> 与 <code>args</code>。</li>
+    <li><b>Claude Desktop</b>：<code>%APPDATA%\Claude\claude_desktop_config.json</code>，整个 <code>pw</code> 段贴进 <code>mcpServers</code>。</li>
+    <li><b>VS Code（Copilot）</b>：把外层键 <code>mcpServers</code> 换成 <code>servers</code>。</li>
+    <li><b>IntelliJ IDEA / Junie 等跑在 JVM 里的</b>：spawn 不了 <code>.cmd</code>，用 <code>.\tools\4-doctor.ps1 -Format java</code> 拿 <code>java.exe</code> 绝对路径 + <code>@launcher.args</code> 那一份（同样进剪贴板），不依赖 PATH。</li>
   </ul>
-  <p><code>command</code> 是本机 shim 路径，<code>args</code> 里的 <code>--config</code> 也是<b>绝对路径</b>，所以客户端在哪个目录启动都无所谓。换机器、换仓库、换版本，重跑一次 <code>mcp print</code> 重贴，不要手改路径。</p>
-  <p>IDE 自己跑在 JVM 里、spawn 不了 <code>.cmd</code> 的（IntelliJ IDEA / Junie），换 java 形态，不要手改：</p>
-  <pre><code>.\tools\4-doctor.ps1 -Format java</code></pre>
-  <p>给出的是 <code>java.exe</code> 绝对路径加 <code>@launcher.args</code>，不依赖 PATH；换 JDK 或换版本后重跑一次即可。</p>
+  <p>要重新拿一份（换机器、换仓库、换版本）就跑 <code>.\tools\4-doctor.ps1</code>：体检 + 打印 + 复制，一次到位；<code>-Format shim|java|both</code> 选形态，缺省 <code>both</code>。</p>
   <p>贴完重启客户端，工具列表默认 <b>17 个</b>。数量随业务仓配置变化：配了 API 别名多出 <code>call_api</code>，配了凭据 provider 多出 <code>fill_configured_password</code>，少这两个不是坏了。看不到时先让客户端重连该 server；仍失败就看它记录的 stderr，第一行 <code>[mcp][error] startup failed: ...</code> 是原因，第二行才是栈。</p>
   <h3>14.5 工具怎么分工</h3>
   <table>
@@ -1376,7 +1373,7 @@ tools\pw.cmd run --module &lt;模块名&gt; --tags @portal_logon</code></pre>
   <h3>14.7 需要真实页面时另开一份配置</h3>
   <p>骨架链路与靶场链路对 <code>origins</code> 的要求互斥（一个要 <code>host:port</code>，一个要 <code>https://host[:port]</code>），不要来回改同一份，用命令生成第二份：</p>
   <pre><code>tools\pw.cmd mcp browser on --origin https://&lt;sit-host&gt;:&lt;port&gt; --ide none</code></pre>
-  <p>会在同一个状态目录生成 <code>config.browser.json</code>（独立 origins / 审计 / 审批目录），原来的 <code>pw</code> 配置不动。再跑一次 <code>tools\pw.cmd mcp print --repo .</code>，输出里会自动多出 <code>pw-browser</code> 这一条，重新贴进客户端后让助手用 <code>pw-browser</code>。<code>--origin</code> 只写到端口，<b>带路径的值永远匹配不上</b>。</p>
+  <p>会在同一个状态目录生成 <code>config.browser.json</code>（独立 origins / 审计 / 审批目录），原来的 <code>pw</code> 配置不动。<code>mcp.json</code> 同时被重写成两条 server（<code>pw</code> 与 <code>pw-browser</code>），客户端重新导入这一个文件即可，不需要再跑 <code>mcp print</code>。<code>--origin</code> 只写到端口，<b>带路径的值永远匹配不上</b>。</p>
 
   <h3>14.8 治理：写动作要批，收工看审计</h3>
   <p><code>CLICK</code>、<code>FILL</code>、<code>SELECT</code>、<code>run_plan</code> 默认要人工签核，助手会拿到 <code>approvalRequired</code> 与 <code>approvalCli</code>：</p>

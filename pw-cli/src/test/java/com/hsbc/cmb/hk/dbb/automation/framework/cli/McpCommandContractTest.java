@@ -81,7 +81,7 @@ public class McpCommandContractTest {
         assertEquals(PwCli.EXIT_OK, result.exitCode);
 
         Path config = McpProjectHome.configFile(repo);
-        Path ide = repo.resolve(".vscode/mcp.json");
+        Path ide = McpProjectHome.clientConfigFile(repo);
         assertTrue(Files.isRegularFile(config));
         assertTrue(Files.isRegularFile(ide));
         JsonNode configNode = MAPPER.readTree(Files.readString(config));
@@ -129,8 +129,8 @@ public class McpCommandContractTest {
     @Test
     public void initRejectsLegacyIdeEntryWithoutForce() throws IOException {
         Path repo = temp.newFolder("repo").toPath();
-        Path ide = repo.resolve(".vscode/mcp.json");
-        Files.createDirectories(repo.resolve(".vscode"));
+        Path ide = McpProjectHome.clientConfigFile(repo);
+        Files.createDirectories(Objects.requireNonNull(ide.getParent()));
         Files.writeString(ide, """
                 {"mcpServers":{"pw":{"command":"java","args":["-jar","target/old.jar"]}}}
                 """, StandardCharsets.UTF_8);

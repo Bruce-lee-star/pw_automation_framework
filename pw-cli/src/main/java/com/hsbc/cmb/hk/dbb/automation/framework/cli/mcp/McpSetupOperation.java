@@ -42,12 +42,11 @@ public final class McpSetupOperation {
             }
         }
 
-        out.println("== Generate config and IDE entry ==");
+        out.println("== Generate config and client definition ==");
         int initCode = McpInitOperation.init(request, out);
         if (initCode != PwCli.EXIT_OK) {
             return initCode;
         }
-
         out.println("== Doctor ==");
         return McpDoctorOperation.doctor(doctorRequest(request), out, err);
     }

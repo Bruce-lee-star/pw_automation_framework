@@ -16,12 +16,7 @@ param(
     [string]$PwHome = "$env:USERPROFILE\.pw",
 
     # Overwrite an already installed version of the same number
-    [switch]$Force,
-
-    # Client config policy: none = write no client files, only print the generic config (default)
-    #                       vscode = also write .vscode\mcp.json
-    [ValidateSet('none', 'vscode')]
-    [string]$Ide = 'none'
+    [switch]$Force
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,6 +40,18 @@ function Get-PwOutput {
     } finally {
         $ErrorActionPreference = $previous
         Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# Puts text on the clipboard so nobody has to select output by hand; silent when the session has no clipboard.
+function Set-PwClipboard {
+    param([string]$Text)
+    if (-not $Text) { return $false }
+    try {
+        Set-Clipboard -Value $Text -ErrorAction Stop
+        return $true
+    } catch {
+        return $false
     }
 }
 
@@ -157,7 +164,7 @@ Write-Host "[pw-install] state: $PwHome\projects (config, audit and approvals st
 Write-Host "[pw-install] wiring up version $Version" -ForegroundColor Cyan
 Push-Location -LiteralPath $Repo
 try {
-    $params = @('mcp', 'setup', $Version, '--from', $Zip, '--ide', $Ide)
+    $params = @('mcp', 'setup', $Version, '--from', $Zip, '--ide', 'none')
     if ($Force) { $params += '--force' }
     & $pw @params
     $code = $LASTEXITCODE
@@ -168,16 +175,16 @@ try {
 if ($code -ne 0) { Fail "setup failed with exit code $code (read the first ERROR line above, then run 4-doctor.ps1)" }
 
 Write-Host ''
-if ($Ide -eq 'none') {
-    Write-Host '[pw-install] this is your client config, copy it as is:' -ForegroundColor Cyan
-    Get-PwOutput -Exe $pw -Arguments @('mcp', 'print', '--repo', $Repo) | ForEach-Object { Write-Host $_ }
-    Write-Host ''
-    Write-Host 'Where it goes: Cursor / Claude Desktop use the outer mcpServers key; VS Code renames it to servers.' -ForegroundColor Green
-    Write-Host 'IntelliJ IDEA / Junie cannot spawn .cmd files, run instead: 4-doctor.ps1 -Format java' -ForegroundColor Green
-    Write-Host 'Restart the client after pasting; the tool list should show 17 tools.' -ForegroundColor Green
-} else {
-    Write-Host 'Done. Reopen VS Code and pw shows up in the MCP list.' -ForegroundColor Green
+Write-Host '[pw-install] this is your client config; it is saved as mcp.json next to config.json:' -ForegroundColor Cyan
+$clientConfig = (Get-PwOutput -Exe $pw -Arguments @('mcp', 'print', '--repo', $Repo)) -join "`n"
+$clientConfig -split "`n" | ForEach-Object { Write-Host $_ }
+Write-Host ''
+if (Set-PwClipboard $clientConfig) {
+    Write-Host 'It is already on your clipboard: paste it into the client, no need to select text here.' -ForegroundColor Green
 }
+Write-Host 'Where it goes: Cursor / Claude Desktop use the outer mcpServers key; VS Code renames it to servers.' -ForegroundColor Green
+Write-Host 'IntelliJ IDEA / Junie cannot spawn .cmd files, run instead: 4-doctor.ps1 -Format java (also copied)' -ForegroundColor Green
+Write-Host 'Restart the client after pasting; the tool list should show 17 tools.' -ForegroundColor Green
 
 # 7. Old layout left behind by earlier versions: report, never delete on the user's behalf
 foreach ($legacy in '.pw-mcp', '.pw') {

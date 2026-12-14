@@ -10,9 +10,11 @@ import com.hsbc.cmb.hk.dbb.automation.framework.cli.PwCli;
 
 import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
+import java.util.Objects;
 
 /**
  * {@code pw mcp print}：输出与客户端无关的 stdio 定义，由使用者自己贴进 Cursor /
@@ -48,44 +50,83 @@ public final class McpPrintOperation {
         McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
         Path config = McpProjectHome.configFile(request.repoRoot()).toAbsolutePath().normalize();
         Path browserConfig = McpProjectHome.browserConfigFile(request.repoRoot()).toAbsolutePath().normalize();
-        Path argFile = FORMAT_JAVA.equalsIgnoreCase(request.format()) ? currentArgFile(paths) : null;
+        String format = normalizeFormat(request.format());
+        boolean javaAvailable = !FORMAT_JAVA.equals(format) || currentArgFile(paths) != null;
+        ObjectNode root = definition(config, browserConfig, format);
 
-        ObjectNode root = MAPPER.createObjectNode();
-        ObjectNode servers = root.putObject("mcpServers");
-        if (argFile != null) {
-            putJavaServer(servers, McpIdeConfigEditor.SERVER_KEY, argFile, config);
-        } else {
-            putShimServer(servers, McpIdeConfigEditor.SERVER_KEY, paths, config);
-        }
-
-        boolean hasBrowser = Files.isRegularFile(browserConfig);
-        if (hasBrowser) {
-            if (argFile != null) {
-                putJavaServer(servers, McpBrowserOperation.BROWSER_SERVER_KEY, argFile, browserConfig);
-            } else {
-                putShimServer(servers, McpBrowserOperation.BROWSER_SERVER_KEY, paths, browserConfig);
-            }
-        }
-
-        out.println(MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root));
+        String json = MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root);
+        out.println(json);
         out.flush();
+
+        // The client definition is an artifact like the config and the audit trail: it belongs under
+        // ~/.pw, never in the repository. Writing it here means nobody has to copy output by hand.
+        write(request.repoRoot(), json, err);
 
         err.println("[pw-mcp] This is the transport-neutral stdio definition: Cursor / Claude Desktop / IntelliJ IDEA use mcpServers.");
         err.println("[pw-mcp] --config is an absolute path, so the server starts regardless of the client working directory.");
-        if (argFile != null) {
+        if (!javaAvailable) {
+            err.println("[pw-mcp] cannot read the current launcher.args, fell back to the shim form; select a version with pw mcp use first.");
+        } else if (FORMAT_JAVA.equals(format)) {
             err.println("[pw-mcp] java form: command is an absolute java path, no PATH lookup; re-run this command after a version change.");
-        } else if (FORMAT_JAVA.equalsIgnoreCase(request.format())) {
-            err.println("[pw-mcp] cannot read " + describeArgFile(paths) + ", fell back to the shim form; make sure a version is selected via pw mcp use.");
         } else {
             err.println("[pw-mcp] If the client itself runs on the JVM (IntelliJ IDEA / Junie), use --format java: it cannot spawn a .cmd.");
         }
         if (Files.notExists(config)) {
             err.println("[pw-mcp] note: " + config + " does not exist yet; run pw mcp setup (or init --ide none) first.");
         }
-        if (hasBrowser) {
+        if (Files.isRegularFile(browserConfig)) {
             err.println("[pw-mcp] pw-browser (browser profile) is included; it is an independent chain with its own allowlist.");
         }
         return PwCli.EXIT_OK;
+    }
+
+    /**
+     * 只写文件、不打印：{@code mcp setup} / {@code mcp browser on} 用它把定义落到状态目录，
+     * 这样一条命令之后客户端已经可以直接导入了。
+     */
+    static Path writeClientDefinition(McpRequest request, PrintStream err) throws IOException {
+        Path config = McpProjectHome.configFile(request.repoRoot()).toAbsolutePath().normalize();
+        Path browserConfig = McpProjectHome.browserConfigFile(request.repoRoot()).toAbsolutePath().normalize();
+        String format = normalizeFormat(request.format());
+        ObjectNode root = definition(config, browserConfig, FORMAT_JAVA.equals(format) ? FORMAT_JAVA : FORMAT_SHIM);
+        String json = MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root);
+        return write(request.repoRoot(), json, err);
+    }
+
+    private static ObjectNode definition(Path config, Path browserConfig, String format) {
+        McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
+        boolean javaForm = FORMAT_JAVA.equals(format);
+        Path argFile = javaForm ? currentArgFile(paths) : null;
+        // java 形态拿不到当前版本时退回 shim，不要让调用方拿到半份配置。
+        boolean useJava = argFile != null;
+
+        ObjectNode root = MAPPER.createObjectNode();
+        ObjectNode servers = root.putObject("mcpServers");
+        if (useJava) {
+            putJavaServer(servers, McpIdeConfigEditor.SERVER_KEY, argFile, config);
+        } else {
+            putShimServer(servers, McpIdeConfigEditor.SERVER_KEY, paths, config);
+        }
+        if (Files.isRegularFile(browserConfig)) {
+            if (useJava) {
+                putJavaServer(servers, McpBrowserOperation.BROWSER_SERVER_KEY, argFile, browserConfig);
+            } else {
+                putShimServer(servers, McpBrowserOperation.BROWSER_SERVER_KEY, paths, browserConfig);
+            }
+        }
+        return root;
+    }
+
+    private static Path write(Path repoRoot, String json, PrintStream err) throws IOException {
+        Path clientConfig = McpProjectHome.clientConfigFile(repoRoot).toAbsolutePath().normalize();
+        try {
+            Files.createDirectories(Objects.requireNonNull(clientConfig.getParent()));
+            Files.writeString(clientConfig, json + System.lineSeparator(), StandardCharsets.UTF_8);
+            err.println("[pw-mcp] client definition written to " + clientConfig);
+        } catch (IOException e) {
+            err.println("[pw-mcp] could not write " + clientConfig + ": " + e.getMessage());
+        }
+        return clientConfig;
     }
 
     private static void putShimServer(ObjectNode servers, String key, McpDistributionPaths paths, Path config) {
@@ -132,10 +173,6 @@ public final class McpPrintOperation {
         } catch (IOException | RuntimeException e) {
             return null;
         }
-    }
-
-    private static String describeArgFile(McpDistributionPaths paths) {
-        return paths.currentVersionFile().toAbsolutePath().normalize().toString();
     }
 
     /** 供 usage 文本复用，避免两处写法漂移。 */

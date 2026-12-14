@@ -277,7 +277,7 @@ public final class McpDoctor {
     /** 测试用回环放行开关不能在审计链里隐身；doctor 从 IDE 启动参数与当前进程双重判定。 */
     private static void checkOutboundTestSwitch(Builder builder, Path projectRoot) {
         Map<String, String> properties = new HashMap<>();
-        Path ide = projectRoot.resolve(McpConfig.IDE_CONFIG_RELATIVE);
+        Path ide = McpProjectHome.clientConfigFile(projectRoot).toAbsolutePath().normalize();
         if (Files.isRegularFile(ide)) {
             try {
                 JsonNode node = MAPPER.readTree(Files.readString(ide, StandardCharsets.UTF_8));
@@ -293,7 +293,7 @@ public final class McpDoctor {
                     }
                 }
             } catch (IOException | RuntimeException e) {
-                McpProtocol.diagWarn("IDE config unreadable while checking outbound switch: " + e);
+                McpProtocol.diagWarn("client config unreadable while checking outbound switch: " + e);
             }
         }
         boolean enabled = McpConfig.outboundTestAllowLoopback(properties);
@@ -306,22 +306,26 @@ public final class McpDoctor {
     }
 
     private static void checkIdeConfig(Builder builder, Path projectRoot) {
-        Path ide = projectRoot.resolve(McpConfig.IDE_CONFIG_RELATIVE);
+        Path ide = McpProjectHome.clientConfigFile(projectRoot).toAbsolutePath().normalize();
         if (!Files.isRegularFile(ide)) {
-            builder.warn("IDE config", "missing " + McpConfig.IDE_CONFIG_RELATIVE + " (expected with --ide none); use pw mcp print when you need a client config");
+            builder.warn("Client config", "not generated yet; run pw mcp print --repo . (it stays under "
+                    + McpProjectHome.describe(projectRoot) + ", out of the repo)");
             return;
         }
         try {
             JsonNode node = MAPPER.readTree(Files.readString(ide, StandardCharsets.UTF_8));
             JsonNode pw = McpIdeConfigEditor.serverOf(node, McpIdeConfigEditor.SERVER_KEY);
-            if (McpIdeConfigEditor.isStable(pw, DEFAULT_CONFIG)
+            String expected = McpProjectHome.configFile(projectRoot).toAbsolutePath().normalize().toString();
+            if (McpIdeConfigEditor.isStable(pw, expected)) {
+                builder.ok("Client config", "pw points at this repo: " + ide);
+            } else if (McpIdeConfigEditor.isStable(pw, DEFAULT_CONFIG)
                     || McpIdeConfigEditor.isStable(pw, McpIdeConfigEditor.WORKSPACE_PREFIX + DEFAULT_CONFIG)) {
-                builder.ok("IDE config", "servers.pw uses the stable entry");
+                builder.warn("Client config", "pw still points at the retired in-repo config; re-run pw mcp print --repo .");
             } else {
-                builder.error("IDE config", "servers.pw is not the stable entry; run pw mcp init --ide vscode --force");
+                builder.warn("Client config", ide + " is stale; re-run pw mcp print --repo .");
             }
         } catch (IOException | RuntimeException e) {
-            builder.error("IDE config", e.getMessage());
+            builder.error("Client config", e.getMessage());
         }
     }
 

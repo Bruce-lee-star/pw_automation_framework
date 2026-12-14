@@ -1,6 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp;
 
-import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionException;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpIdeConfigEditor;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectConfig;
@@ -53,12 +52,17 @@ public final class McpBrowserOperation {
         out.println("  origins=" + origin + " (target allowlist, keep only this one)");
         out.println("  audit=" + browserConfig.audit().dir() + ", approval=" + browserConfig.approval().dir());
         if ("none".equalsIgnoreCase(request.ide())) {
-            out.println("Client config skipped (--ide none); pw mcp print will include the " + BROWSER_SERVER_KEY + " server.");
+            // The definition still gets written: the browser profile is only usable once the client
+            // knows about the second server, and the repository must stay free of client files.
+            Path clientConfig = McpPrintOperation.writeClientDefinition(request, out);
+            out.println("Client config: " + clientConfig.toAbsolutePath().normalize()
+                    + " - includes " + BROWSER_SERVER_KEY + "; re-import it in your client");
         } else {
+            Path clientConfig = McpProjectHome.clientConfigFile(request.repoRoot());
             McpIdeConfigEditor.MergeResult merge = McpIdeConfigEditor.mergeServer(
-                    request.repoRoot().resolve(McpConfig.IDE_CONFIG_RELATIVE), BROWSER_SERVER_KEY,
+                    clientConfig, BROWSER_SERVER_KEY,
                     browserPath.toAbsolutePath().normalize().toString(), request.force(), request.portable());
-            out.println("IDE config: " + McpConfig.IDE_CONFIG_RELATIVE + " - " + merge.detail());
+            out.println("Client config: " + clientConfig.toAbsolutePath().normalize() + " - " + merge.detail());
             out.println("next: restart the " + BROWSER_SERVER_KEY + " server in your client, then let it open the page");
         }
         return PwCli.EXIT_OK;

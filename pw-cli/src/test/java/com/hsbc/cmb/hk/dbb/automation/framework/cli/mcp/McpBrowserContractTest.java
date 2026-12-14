@@ -77,7 +77,8 @@ public class McpBrowserContractTest {
         assertEquals("audit-browser", browser.audit().dir());
         assertEquals("approvals-browser", browser.approval().dir());
 
-        JsonNode ide = MAPPER.readTree(Files.readString(repo.resolve(".vscode/mcp.json"), StandardCharsets.UTF_8));
+        JsonNode ide = MAPPER.readTree(Files.readString(
+                McpProjectHome.clientConfigFile(repo), StandardCharsets.UTF_8));
         JsonNode pwBrowser = McpIdeConfigEditor.serverOf(ide, "pw-browser");
         assertTrue(McpIdeConfigEditor.isStable(pwBrowser, browserPath.toAbsolutePath().normalize().toString()));
 
