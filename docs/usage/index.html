@@ -1394,7 +1394,38 @@ tools\pw.cmd skill install --dir .github\skills    :: 复制进客户端能自�
   <pre><code>ERROR  Skills — tools exposed but not documented in mcp-tool-usage: xxx (the model would have to guess them)</code></pre>
   <p>之所以要断言：Skill 坏掉是<b>零症状故障</b>——frontmatter 少一个字段客户端只是不加载，服务端一切正常，没人会发现。状态根里那份副本与包内不一致时另有一行 WARN，提示重跑 <code>mcp setup</code>。</p>
 
-  <h3>14.7 典型链路</h3>
+  <h3>14.7 录制出来的控件动作，怎么变成本仓的业务步骤</h3>
+  <p><code>pw gen</code> 拿到的是<b>控件动作</b>：导航、填两个框、点一下按钮。交付要的是<b>业务步骤</b>："以某人登录某环境"。中间那道翻译不能写在生成器里——"这四步等于一句 <code>logon DBB "O63_SIT1" environment as user "alice"</code>"只对某个仓成立，写进框架就是又一处业务知识外泄。</p>
+  <p>所以词表是<b>业务仓的数据</b>，生成器只负责格式与判定：</p>
+  <pre><code>requirements\steps-map.json          :: 本仓拥有，框架只读
+tools\pw.cmd gen --text-file req.txt --steps-map requirements\steps-map.json</code></pre>
+  <p>一条规则说的是"这一段动作序列，在本仓就是这一句话"：</p>
+  <pre><code>{
+  "id": "logon-dbb-portal",
+  "match": [
+    {"action": "NAVIGATE", "url": "(?i)/logon"},
+    {"action": "FILL",     "target": "(?i)(user|username)"},
+    {"action": "FILL",     "target": "(?i)(pass|pwd)"},
+    {"action": "CLICK",    "target": "(?i)(logon|login|submit|next)"}
+  ],
+  "emit": {
+    "keyword": "Given",
+    "phrase": "logon DBB {string} environment as user {string}",
+    "args": ["const:O63_SIT1", "value:1"],
+    "definedBy": "src/test/java/.../tests/glue/LogonGlue.java#logonDBBEnvironmentAsUserGlue"
+  }
+}</code></pre>
+  <p>几条判定口径，都是踩过才知道要写死的：</p>
+  <ul>
+    <li><b>最长序列优先</b>：先整段吃掉，吃不掉才逐条回落成录制级步骤。缺口会留在产物里，那是"离交付还差什么"的清单，不是噪音。</li>
+    <li><b><code>definedBy</code> 非空就不再生成 Glue</b>：这句本仓已经实现，再写一遍就是 <code>DuplicateStepDefinition</code>，Cucumber 在注册阶段直接抛 —— 整个套件起不来，连无关用例一起报错。</li>
+    <li><b>实参取不到就不抬升</b>：宁可留缺口，也不要生成一句参数为空的业务步骤。</li>
+    <li><b>URL 只能钉在 <code>NAVIGATE</code> 上</b>：填两个框点一下，每个双字段表单都长这样；不钉页面，规则会在任何地方误命中。</li>
+    <li><b>词表写错在加载期失败</b>：占位符与实参不齐、动作名拼错、正则编译不过，都直接报错 —— "静默不生效"会让人以为自己在用业务词汇。</li>
+  </ul>
+  <p>业务侧还有一道门禁：<code>tools\5-skill-index.ps1 -Check</code> 会核对每条规则的句式是否真在步骤索引里，对不上直接退出码 1。这样"句式改名了、映射忘了改"在 CI 就断掉，而不是等生成出场景后运行才失败。</p>
+
+  <h3>14.8 典型链路</h3>
   <ol>
     <li><b>转提示词</b>：把录制骨架 JSON 交给 <code>prompt</code>，拿到该阶段的结构化提示词。</li>
     <li><b>校验</b>：<code>check</code> 返回 <code>ok=true</code> 并带 <code>plan</code> 才算过；不通过时它指出哪一步、哪个值违规——<b>改建议，不要改门禁</b>。</li>
@@ -1405,12 +1436,12 @@ tools\pw.cmd skill install --dir .github\skills    :: 复制进客户端能自�
 tools\pw.cmd run --module &lt;模块名&gt; --tags @portal_logon</code></pre>
   <div class="note">生成的代码只是骨架，<b>必须人工 review 再提交</b>。</div>
 
-  <h3>14.8 需要真实页面时另开一份配置</h3>
+  <h3>14.9 需要真实页面时另开一份配置</h3>
   <p>骨架链路与靶场链路对 <code>origins</code> 的要求互斥（一个要 <code>host:port</code>，一个要 <code>https://host[:port]</code>），不要来回改同一份，用命令生成第二份：</p>
   <pre><code>tools\pw.cmd mcp browser on --origin https://&lt;sit-host&gt;:&lt;port&gt; --ide none</code></pre>
   <p>会在同一个状态目录生成 <code>config.browser.json</code>（独立 origins / 审计 / 审批目录），原来的 <code>pw</code> 配置不动。<code>mcp.json</code> 同时被重写成两条 server（<code>pw</code> 与 <code>pw-browser</code>），客户端重新导入这一个文件即可，不需要再跑 <code>mcp print</code>。<code>--origin</code> 只写到端口，<b>带路径的值永远匹配不上</b>。</p>
 
-  <h3>14.9 治理：写动作要批，收工看审计</h3>
+  <h3>14.10 治理：写动作要批，收工看审计</h3>
   <p><code>CLICK</code>、<code>FILL</code>、<code>SELECT</code>、<code>run_plan</code> 默认要人工签核，助手会拿到 <code>approvalRequired</code> 与 <code>approvalCli</code>：</p>
   <pre><code>tools\pw.cmd approve --list            :: 看要批什么（工具名 + 参数摘要）
 tools\pw.cmd approve --pending abc123  :: 批这一条，默认 5 分钟有效</code></pre>
@@ -1419,7 +1450,7 @@ tools\pw.cmd approve --pending abc123  :: 批这一条，默认 5 分钟有效</
   <p>这个路径不用自己拼：<code>4-doctor.ps1</code> 输出里的 <code>Audit dir</code> 一行就是它。</p>
   <div class="note">审计写失败时桥会直接拒绝执行，不会假装成功——这是 fail-closed，不是故障。</div>
 
-  <h3>14.10 排错顺序</h3>
+  <h3>14.11 排错顺序</h3>
   <ol>
     <li>先跑 <code>.\tools\4-doctor.ps1</code>，它说哪项坏就修哪项，别先猜（内部就是 <code>mcp doctor</code>，顺带打印两份客户端配置）。</li>
     <li>重启客户端里的这个 server，读它的 stderr 第一行 <code>startup failed: ...</code>。</li>

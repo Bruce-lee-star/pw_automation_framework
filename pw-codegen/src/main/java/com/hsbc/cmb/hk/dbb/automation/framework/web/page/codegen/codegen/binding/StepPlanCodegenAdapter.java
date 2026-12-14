@@ -11,6 +11,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.FeatureGlueGenerator.ParamType;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.FeatureGlueGenerator.Scenario;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -102,11 +103,27 @@ public final class StepPlanCodegenAdapter {
      * @param apiTables 接口案例表；为空时只生成需求正文那一条 Scenario（与旧行为一致）
      */
     public static StepPlanCodegenResult toArtifacts(StepPlan plan, Naming naming, List<ApiCaseTable> apiTables) {
+        return toArtifacts(plan, naming, apiTables, StepVocabulary.configured());
+    }
+
+    /**
+     * 带业务词表的生成：命中的动作序列抬升成<b>本仓已有的句式</b>，未命中的回落为录制级步骤。
+     *
+     * <p>抬升过的步骤不再生成 Glue 与 Steps 方法——它们由本仓自己的 step 类实现，
+     * 生成器再写一遍就是重复定义。缺口（没有规则覆盖的动作）仍按低层步骤生成，
+     * 这正是"生成物离交付还差什么"的可读报告。</p>
+     *
+     * @param vocabulary 业务词表；{@code null} 或空表等价于旧的录制级生成
+     */
+    public static StepPlanCodegenResult toArtifacts(StepPlan plan, Naming naming, List<ApiCaseTable> apiTables,
+                                                    StepVocabulary vocabulary) {
         Objects.requireNonNull(naming, "naming");
         List<Command> cmds = plan.steps();
         if (cmds.isEmpty()) {
             throw new IllegalArgumentException("StepPlan 不含任何步骤，无法生成 BDD 资产");
         }
+        StepVocabulary words = vocabulary == null ? StepVocabulary.empty() : vocabulary;
+        List<Planned> planned = planMappings(cmds, words);
         FeatureGluePlan fplan = FeatureGluePlan.named(naming.featureName())
                 .gluePackage(naming.gluePackage())
                 .glueClass(naming.glueClassName())
@@ -118,8 +135,8 @@ public final class StepPlanCodegenAdapter {
             fplan.tags(naming.tags().toArray(new String[0]));
         }
         Scenario scenario = Scenario.named(naming.featureName() + " scenario");
-        for (Command cmd : cmds) {
-            scenario.step(toBindingStep(cmd));
+        for (Planned entry : planned) {
+            scenario.step(toBindingStep(entry));
         }
         fplan.scenario(scenario);
 
@@ -128,8 +145,8 @@ public final class StepPlanCodegenAdapter {
         apiCases.scenarios().forEach(fplan::scenario);
 
         FeatureGlueResult gen = FeatureGlueGenerator.generate(fplan);
-        String stepsSource = generateStepsClass(naming.stepsPackage(), naming.stepsClassName(), cmds,
-                apiCases.expectationsSource());
+        String stepsSource = generateStepsClass(naming.stepsPackage(), naming.stepsClassName(), planned,
+                apiCases.expectationsSource(), naming.featureName());
         return new StepPlanCodegenResult(
                 naming.featureName(),
                 gen.featureFileName, gen.featureContent,
@@ -138,11 +155,51 @@ public final class StepPlanCodegenAdapter {
                 plan.planDigest(), apiCases.warnings());
     }
 
+    /**
+     * 把命令序列规划成步骤：命中规则的一段命令压成一句业务步骤，其余逐条映射为录制级步骤。
+     *
+     * @return 规划结果，顺序与命令顺序一致（抬升会吸收多条命令）
+     */
+    static List<Planned> planMappings(List<Command> cmds, StepVocabulary vocabulary) {
+        List<Planned> planned = new ArrayList<>();
+        int index = 0;
+        while (index < cmds.size()) {
+            var lifted = vocabulary.lift(cmds, index);
+            if (lifted.isPresent()) {
+                StepVocabulary.Lifted step = lifted.get();
+                //  参数名只是占位：Glue 不生成，feature 里的值来自词表实参。
+                //  但 BindingStep 要求「占位符数 = 参数数」，否则在拼 feature 时就报错。
+                List<String> names = new ArrayList<>();
+                for (int i = 0; i < step.args().size(); i++) {
+                    names.add("arg" + i);
+                }
+                planned.add(new Planned(new StepMapping(step.keyword(), step.phrase(), names, step.args(), null),
+                        step.alreadyDefined(), step.ruleId()));
+                index += step.consumed();
+                continue;
+            }
+            planned.add(new Planned(mappingOf(cmds.get(index)), false, null));
+            index++;
+        }
+        return planned;
+    }
+
+    /** 规划结果：映射本身 + 是否"本仓已有实现" + 来源规则（缺口为 {@code null}）。 */
+    record Planned(StepMapping mapping, boolean external, String ruleId) {
+    }
+
+    /** 单条命令的录制级映射（API 用例表按行替换命令后走这条路，不参与抬升）。 */
     static BindingStep toBindingStep(Command cmd) {
-        StepMapping m = mappingOf(cmd);
+        return toBindingStep(new Planned(mappingOf(cmd), false, null));
+    }
+
+    static BindingStep toBindingStep(Planned entry) {
+        StepMapping m = entry.mapping();
         BindingStep bs = switch (m.keyword) {
             case "Given" -> BindingStep.given(m.phrase);
             case "When" -> BindingStep.when(m.phrase);
+            case "And" -> BindingStep.of("And", m.phrase);
+            case "But" -> BindingStep.of("But", m.phrase);
             default -> BindingStep.then(m.phrase);
         };
         for (String p : m.paramNames) {
@@ -150,6 +207,9 @@ public final class StepPlanCodegenAdapter {
         }
         for (String a : m.literalArgs) {
             bs.args(a);
+        }
+        if (entry.external()) {
+            return bs.external();
         }
         if (m.paramNames.isEmpty()) {
             bs.delegate(m.delegate);
@@ -201,13 +261,19 @@ public final class StepPlanCodegenAdapter {
         return t == null ? "page" : t.canonical();
     }
 
-    private static String generateStepsClass(String pkg, String className, List<Command> cmds,
-                                             String expectationsSource) {
+    private static String generateStepsClass(String pkg, String className, List<Planned> planned,
+                                             String expectationsSource, String featureName) {
         Set<String> emitted = new java.util.HashSet<>();
         StringBuilder methods = new StringBuilder();
-        for (Command cmd : cmds) {
-            StepMapping m = mappingOf(cmd);
-            if (!emitted.add(m.delegate)) {
+        StringBuilder gaps = new StringBuilder();
+        for (Planned entry : planned) {
+            StepMapping m = entry.mapping();
+            if (entry.external()) {
+                //  本仓已有实现的句子：不生成方法，只记一笔来源，便于评审时核对"这句话谁实现"
+                gaps.append("//           ").append(m.phrase).append("  ← rule '").append(entry.ruleId()).append("'\n");
+                continue;
+            }
+            if (m.delegate == null || !emitted.add(m.delegate)) {
                 continue;
             }
             String params = joinTyped(m.paramNames);
@@ -229,6 +295,7 @@ public final class StepPlanCodegenAdapter {
                 .append("\n")
                 .append("/**\n")
                 .append(" * 路径 C 生成的 Steps 类：由 agent StepPlan 转换，委托 StepPlanActionSink 执行。\n")
+                .append(" * 服务于 feature ").append(featureName == null ? "(unknown)" : featureName).append("。\n")
                 .append(" * 不含定位器与业务分支；执行由测试运行时经 StepPlanActionSinks 注入的 sink 提供（CI/agent 装配）。\n")
                 .append(" *\n")
                 .append(" * <p><b>sink 是按需取的，不在构造期取</b>：sink 只在语义 Agent 启用时才有\n")
@@ -240,6 +307,7 @@ public final class StepPlanCodegenAdapter {
                 .append("    private StepPlanActionSink sink() {\n")
                 .append("        return StepPlanActionSinks.requireCurrent();\n")
                 .append("    }\n\n")
+                .append(gaps.length() == 0 ? "" : "    // 本仓已有实现的步骤（本类不再生成）：\n" + gaps + "\n")
                 .append(methods)
                 .append(withExpectations ? expectationsSource : "")
                 .append("}\n")

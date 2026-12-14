@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.analysis.apicase.ApiCaseTable;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.analysis.apicase.ApiCaseTableParser;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.RequirementScriptService;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.StepVocabulary;
 
 import java.io.IOException;
 import java.io.PrintStream;
@@ -77,6 +78,8 @@ final class GenCommand implements PwCommand {
                   --text-file <path>   从 UTF-8 文件读取需求文本（相对路径按仓库根目录展开）
                   --package <pkg>      草稿模式的包名，默认 com...generated.agent（按功能生成时包名由配置推导）
                   --run-dir <dir>      复用既有 run 目录（pw flow 用；缺省则新建 runId）
+                  --steps-map <file>   业务步骤词表（本仓 requirements\\steps-map.json）：
+                                       命中规则的录制动作序列压成一句已有业务步骤，且不再生成该句的 Glue
                   --json               输出机器可读结果
 
                 退出码：0 通过；1 参数非法；2 需求不可读 / 落点不可写；3 生成或校验失败
@@ -86,7 +89,7 @@ final class GenCommand implements PwCommand {
     @Override
     public int run(CliOptions options, PrintStream out, PrintStream err) {
         options.requireOnly("text", "text-file", "function", "version", "draft", "module",
-                "package", "run-dir", "json");
+                "package", "run-dir", "json", "steps-map");
         boolean json = options.flag("json");
         Path root = ProjectRoot.locate();
         //  需求树与产物落点属于「用例工程」，而运行目录/台账属于「框架根」：两者可能不是同一个地方
@@ -141,6 +144,17 @@ final class GenCommand implements PwCommand {
         if (!PACKAGE.matcher(packageName).matches()) {
             err.println("参数错误：--package 必须是合法的 Java 包名，实际：" + packageName);
             return PwCli.EXIT_USAGE;
+        }
+
+        //  业务步骤词表：给了就把录制动作抬升成本仓已有的业务句式。
+        //  「文件不存在」按输入错误处理——静默退回录制级生成，会让人以为自己在用业务词汇。
+        if (options.has("steps-map")) {
+            Path mapFile = resolveAgainstCwd(options.getOr("steps-map", ""));
+            if (!Files.isRegularFile(mapFile)) {
+                err.println("参数错误：--steps-map 指向的文件不存在：" + mapFile);
+                return PwCli.EXIT_INPUT;
+            }
+            System.setProperty(StepVocabulary.PROPERTY, mapFile.toAbsolutePath().normalize().toString());
         }
 
         boolean fromTree = !options.has("text") && !options.has("text-file");

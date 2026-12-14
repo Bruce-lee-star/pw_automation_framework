@@ -126,6 +126,12 @@ public final class FeatureGlueGenerator {
                 String featureText = buildFeatureText(step);
                 stepModels.add(model("keyword", keyword, "text", featureText));
 
+                //  业务步骤（本仓已有实现）：feature 里照常写，但对它**不生成 Glue 方法**。
+                //  再写一遍就是 DuplicateStepDefinition，Cucumber 在注册阶段就炸，整个套件起不来。
+                if (step.externalStep) {
+                    continue;
+                }
+
                 //  同一模式只注册一个步骤方法（**不是**给每个出现次数都生成一个）：
                 //  模式相同的两次出现（例如填两个字段：username / password）在 feature 里是两行，
                 //  但它们匹配的是<b>同一个</b>模式 —— 实参在运行时由各自那一行给出。
@@ -505,6 +511,8 @@ public final class FeatureGlueGenerator {
         private final List<String> literalArgs = new ArrayList<>();
         private String delegateMethod;
         private boolean forwardAllParams;
+        /** 本仓已有实现：只写进 feature，不生成 Glue（见 {@link #external()}）。 */
+        private boolean externalStep;
 
         private BindingStep(String keyword, String phrase) {
             this.keyword = keyword;
@@ -551,6 +559,17 @@ public final class FeatureGlueGenerator {
         public BindingStep delegateForwarding(String method) {
             this.delegateMethod = method;
             this.forwardAllParams = true;
+            return this;
+        }
+
+        /**
+         * 标记为「本仓已有实现」：这句话只出现在 feature 里，不生成 Glue 方法。
+         *
+         * <p>业务步骤词表把一段录制动作抬升成已有句式时用它——重复注册同一个模式会让 Cucumber
+         * 在注册阶段抛 {@code DuplicateStepDefinition}，整个套件起不来（不只这一条用例）。</p>
+         */
+        public BindingStep external() {
+            this.externalStep = true;
             return this;
         }
 
