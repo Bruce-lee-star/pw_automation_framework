@@ -36,10 +36,19 @@ public class SkillCatalogTest {
     @Test
     public void requirementSkillCarriesTheBddContract() throws IOException {
         String body = SkillCatalog.load("requirement-to-bdd").body();
-        for (String required : List.of("Given", "When", "Then", "Scenario Outline", "needs_clarification",
-                "requirements/", "features/")) {
+        for (String required : List.of("Given", "When", "Then", "Scenario Outline", "DataTable",
+                "rerunFailingCounts", "needs_clarification", "requirements/", "features/")) {
             assertTrue("missing '" + required + "' in requirement-to-bdd", body.contains(required));
         }
+    }
+
+    @Test
+    public void requirementSkillOffersNoExamplesTable() throws IOException {
+        String body = SkillCatalog.load("requirement-to-bdd").body();
+        assertFalse("requirement-to-bdd must not hand out an Examples block: rerun counts fold the rows"
+                + " into one outcome, so every data row has to stay a Scenario of its own", body.contains("Examples:"));
+        assertTrue("missing 'Examples' mention: the prohibition has to name what is banned",
+                body.contains("Examples"));
     }
 
     @Test

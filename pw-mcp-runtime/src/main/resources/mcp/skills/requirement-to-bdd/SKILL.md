@@ -138,34 +138,39 @@ needs_clarification: 这个场景用 O63_SIT1 还是 UAT 账号？现有用例�
 2. **`Then` 不许出现"并且顺便"**。多字段一起验是允许的，但每个字段都要能独立判真伪；口语里的"顺便看看"多半不是断言，是好奇心。
 3. **`Given` 不写动作**。`Given 用户点击登录` 不是前置，是触发；触发进了 Given，失败定位就永远指向错的阶段。
 
-## 数据怎么摆：Examples、DataTable、还是两个场景
+## 一行数据一条 Scenario，不写 `Scenario Outline`
 
-同一个页面、同一套动作，输入不同就会走到不同结局，这是 BDD 里最容易写歪的地方。先判形状，再动笔：
+同一个页面、同一套动作，输入不同会走到不同结局，这是 BDD 里最容易写歪的地方。但在本仓，**`Scenario Outline` + `Examples` 不是可选项，是不许用**。
 
-| 情况 | 用什么 | 形状 |
+原因是重跑与计数口径。所有 runner 都挂了 `rerun:target/rerun.txt`，surefire 侧 `rerunFailingTestsCount` 由 CI 按需打开（默认 0）。重跑粒度本身没问题——Outline 也只重跑失败的那一行；坏在**报告口径**：Outline 的多行被折叠成**一个**父 outcome、一组尝试计数，`rerunFailingCounts` 数到的是"这一个数据驱动场景"，不是"这一行数据"；哪行红、哪行绿要下钻才看得到，而独立 Scenario 各算各的 outcome，一眼可见、计数也对得上数据行。排查现场时这个差别比少写几行更值钱。
+
+所以多组数据只有两种写法：
+
+| 情况 | 怎么写 | 形状 |
 | --- | --- | --- |
-| 同一流程，多组输入，**期望同类** | `Scenario Outline` + `Examples` | 一行一组值，列名进 step 占位符 |
-| 一条流程里某一步要**吃掉一整张表**（多字段表单、要断言的字段清单、多行期望结果） | `DataTable` | 表挂在那个 step 下面，一行一个键值组 |
-| **期望不同**（成功 vs 报错、登录成功 vs 账号锁定） | 两个独立场景 | 不同契约分开写 |
+| 同一流程，多组输入，**期望同类** | **每组数据一条独立 `Scenario`**，用数据特征命名，同一 tag 分组 | 场景名带数据特征：`非法登录名：含空格` / `：中文` / `：特殊字符` |
+| 一条流程里某一步要**吃掉一整张表**（多字段表单、要断言的字段清单） | 一条 `Scenario` + `DataTable` | 表挂在那个步骤下面，一行一个键值组 |
+| **期望不同**（成功 vs 报错、账号锁定 vs 密码错） | 两个独立场景 | 不同契约分开写 |
 | 只有前置不同 | `Background` 或参数化前置 | 不复制场景 |
 
-判据一句话：**数据是"换一组值再走一遍"→ `Examples`；数据是"同一步要吃掉一张表"→ `DataTable`。** 用反了会很难受——`Examples` 表达不了"一次提交六个字段的映射"，`DataTable` 表达不了"三组输入各自跑一遍、各自断言"。
+判据一句话：**跨场景共享的是一句业务规则，不是一串数据行。** 数据多到手工写不完，就让生成器按"一行一场景"吐（`pw gen` 就是这口径），别回头去用 Outline。
 
 ```gherkin
-# 换一组值再走一遍：用 Examples
-Scenario Outline: 非法登录名被拦下
+# 换一组值：每条一条场景，名字能区分数据
+@regression @web @login
+Scenario: 非法登录名被拦下 - 含空格
   Given logon DBB "O63_SIT1" environment as user "WP7UAT2_2"
-  When sign on with user "<user>"
+  When sign on with user " O63 UAT2 "
   Then the page shows the logon failure message
-  Examples:
-    | user          |
-    |  O63 UAT2     |
-    | 欧阳测试      |
-    | wp7uat2!      |
+
+Scenario: 非法登录名被拦下 - 中文
+  Given logon DBB "O63_SIT1" environment as user "WP7UAT2_2"
+  When sign on with user "欧阳测试"
+  Then the page shows the logon failure message
 ```
 
 ```gherkin
-# 同一步要吃一张表：用 DataTable
+# 同一步要吃一张表：DataTable（需要吃表的 step）
 Scenario: 转账表单按字段校验
   Given logon DBB "O63_SIT1" environment as user "WP7UAT2_2"
   When submit transfer with:
@@ -178,9 +183,9 @@ Scenario: 转账表单按字段校验
 
 三条落地注意：
 
-1. **`DataTable` 的每个表头都是契约**，加一列就要改 glue。先 `grep -rn "DataTable" src/test/java` 看有没有现成吃表的 step，别为了摆数据新造三个步骤。
-2. **`Examples` 的值要有代表性**：边界、空、中文、空格、超长、大小写混合，别三组只换个数字。
-3. 表里的值同样不许写死环境相关的（账号、地址、profile），走参数或账号表，否则一换环境整张表失效。
+1. **`DataTable` 现在没有现成 glue**（`grep -rn "DataTable" src/test/java` 是空的）。第一次用要新增吃表的 step：参数收 `io.cucumber.datatable.DataTable`，自己 `asMaps()` 折成业务对象。表头就是契约，加一列要改 glue——一个吃表的 step 比三张表难维护，只为省几行复制不值得。
+2. **独立 Scenario 的名字必须带数据特征**（含空格 / 中文 / 超长），十条一样的名字等于没有报告。
+3. 表里和场景里的值都不许写死环境相关的（账号、地址、profile），走参数或账号表，否则一换环境整张表失效。
 
 ## 接口能 mock 的，就别靠环境碰运气
 
@@ -222,7 +227,7 @@ Scenario: 可用额度不足时不允许提交
 2. 一个场景只有一个 `When`。
 3. 场景名讲业务结果，不讲点击顺序。
 4. 复用了已有步骤；新增步骤的句式与现有动词风格一致。
-5. 同意图的多组数据用了 `Examples`，同一步要吃一张表时用了 `DataTable`，没有复制场景。
+5. 多组数据写成的是一组**带数据特征的独立 Scenario**，不是 `Scenario Outline`；同一步要吃一张表时才用 `DataTable`。
 6. 账号 / environment / profile 走了预扫描认得的句式。
 7. tag 两级都有，能整组跑也能单条跑。
 8. 口语里的模糊词（快、正常、成功、大概）都已经换成可判定的表述或标成待确认。
@@ -238,8 +243,8 @@ Scenario: 可用额度不足时不允许提交
 3. 自造同义 step → 两套词汇，glue 越写越多。
 4. 把"校验提示文案"写成"提示正确" → 断言不可失败，等于没断言。
 5. 在 `Given` 里点按钮 → 失败归因错位。
-6. 复制场景只改数据 → 数据一变全要改；该用 `Examples`。
+6. 复制场景只改数据、名字还不带数据特征 → 报告里十条一个名，红了也不知道是哪条；名字要能区分。
 7. 断言写中文文案，而页面取的是 NLS → 中英环境必红；期望值取业务 NLS，比较用框架的文本工具。
 8. 把录制稿当 feature 交上来 → 定位器进了契约层，控件一改全红，业务上什么也没说清。
-9. `Examples` 与 `DataTable` 用反 → 该参数化的写成了一张表，该吃表的拆成了三个场景。
+9. 用 `Scenario Outline` 图省事 → 报告把多行折成一个 outcome，`rerunFailingCounts` 数的是场景不是数据行，排查要下钻；多拖一遍数据不值这个代价。
 10. 为了凑一条"额度不足"去真实环境找账户 → 造不出、造出来还污染别人数据；该 mock。
