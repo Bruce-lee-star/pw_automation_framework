@@ -1382,6 +1382,7 @@ mcp doctor: errors=0, warnings=4</code></pre>
       <tr><td><code>requirement-to-bdd</code></td><td>需求是口语、聊天消息或走查记录，要变成 Given-When-Then</td><td>场景里不许出现定位器/URL（录制稿只当草稿）、先搜后写的五步转换、<b>不写 <code>Scenario Outline</code></b>（<code>rerunFailingCounts</code> 的口径：一行数据一条场景，吃表才用 <code>DataTable</code>）、可 mock 的状态怎么写、<code>needs_clarification</code> 标记、交付前 12 条自检</td></tr>
     </tbody>
   </table>
+  <p>这四份是<b>与仓库无关</b>的：它们讲工具怎么用、能力怎么约束，任何一个接进来的仓都成立。反过来，<b>本仓已经有哪些 step、哪个页面有哪些入口</b>（pre-logon 链接、语言切换、profile 切换器、菜单项）属于业务知识，框架底座不碰——那类内容由业务仓自己生成一份仓库级 Skill（例如从 <code>src/test/java</code> 扫出步骤表与页面入口表），放在同一个 <code>skills\</code> 下；<code>requirement-to-bdd</code> 只规定"写第一个 step 之前先找它、以源码为准、索引进是生成物不许手改"这三条纪律。</p>
   <p>位置固定在状态根下，<code>mcp setup</code> 自动落盘，不用手工复制：</p>
   <pre><code>%USERPROFILE%\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\skills\&lt;name&gt;\SKILL.md</code></pre>
   <pre><code>tools\pw.cmd skill list                            :: 四份说明书，一行一句
