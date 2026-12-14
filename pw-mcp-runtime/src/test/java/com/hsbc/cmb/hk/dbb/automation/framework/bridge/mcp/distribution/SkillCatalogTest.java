@@ -24,12 +24,21 @@ public class SkillCatalogTest {
     @Test
     public void shipsThreeSkillsWhoseFrontmatterMatchesTheirDirectory() throws IOException {
         List<SkillCatalog.Skill> skills = SkillCatalog.all();
-        assertEquals(3, skills.size());
+        assertEquals(SkillCatalog.NAMES.size(), skills.size());
         for (SkillCatalog.Skill skill : skills) {
             assertEquals(skill.name(), SkillCatalog.frontmatter(skill.body()).get("name"));
             assertFalse(SkillCatalog.frontmatter(skill.body()).get("description").isBlank());
             SkillCatalog.Verdict verdict = SkillCatalog.verify(skill, List.of());
             assertTrue(verdict.error(), verdict.ok());
+        }
+    }
+
+    @Test
+    public void requirementSkillCarriesTheBddContract() throws IOException {
+        String body = SkillCatalog.load("requirement-to-bdd").body();
+        for (String required : List.of("Given", "When", "Then", "Scenario Outline", "needs_clarification",
+                "requirements/", "features/")) {
+            assertTrue("missing '" + required + "' in requirement-to-bdd", body.contains(required));
         }
     }
 
@@ -87,7 +96,7 @@ public class SkillCatalogTest {
     @Test
     public void materializeWritesEachSkillOnceAndIsIdempotent() throws IOException {
         Path dir = folder.newFolder("skills").toPath();
-        assertEquals(3, SkillCatalog.materialize(dir));
+        assertEquals(SkillCatalog.NAMES.size(), SkillCatalog.materialize(dir));
         for (String name : SkillCatalog.NAMES) {
             Path file = dir.resolve(name).resolve(SkillCatalog.FILE_NAME);
             assertTrue(Files.isRegularFile(file));
@@ -99,7 +108,7 @@ public class SkillCatalogTest {
     @Test
     public void materializeRewritesAStaleCopy() throws IOException {
         Path dir = folder.newFolder("stale").toPath();
-        assertEquals(3, SkillCatalog.materialize(dir));
+        assertEquals(SkillCatalog.NAMES.size(), SkillCatalog.materialize(dir));
         Path file = dir.resolve(SkillCatalog.NAMES.get(0)).resolve(SkillCatalog.FILE_NAME);
         Files.writeString(file, "old body", StandardCharsets.UTF_8);
         assertEquals(1, SkillCatalog.materialize(dir));

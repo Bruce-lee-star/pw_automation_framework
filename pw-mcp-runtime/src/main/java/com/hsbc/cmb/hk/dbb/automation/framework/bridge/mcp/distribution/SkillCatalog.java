@@ -35,7 +35,8 @@ import java.util.Objects;
 public final class SkillCatalog {
 
     /** 随包分发的 Skill，顺序即 {@code pw skill list} 的顺序。 */
-    public static final List<String> NAMES = List.of("mcp-tool-usage", "route-dsl", "api-capture");
+    public static final List<String> NAMES = List.of(
+            "mcp-tool-usage", "route-dsl", "api-capture", "requirement-to-bdd");
 
     /** Skill 资源根（classpath）。 */
     public static final String RESOURCE_ROOT = "/mcp/skills/";

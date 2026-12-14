@@ -1372,22 +1372,23 @@ mcp doctor: errors=0, warnings=4</code></pre>
   </table>
 
   <h3>14.6 用法写在 Skill 里，不写在文档和注释里</h3>
-  <p>上面那张表只回答"哪个工具干什么"。真正决定模型会不会用错的是细节：快照翻页必须回传上一页的 <code>snapshotId</code>、<code>wait_for_download</code> 的 <code>target</code> 填的是<b>触发下载的控件</b>、<code>getLastApiCall</code> 只是即时查询（不是"等到了"）、RouteDSL 的 pattern 是端点会被自动补成通配……这些内容现在是<b>随包分发的 Skill</b>，和工具同版本、同一次安装：</p>
+  <p>上面那张表只回答"哪个工具干什么"。真正决定模型会不会用错的是细节：快照翻页必须回传上一页的 <code>snapshotId</code>、<code>wait_for_download</code> 的 <code>target</code> 填的是<b>触发下载的控件</b>、<code>getLastApiCall</code> 只是即时查询（不是"等到了"）、RouteDSL 的 pattern 是端点会被自动补成通配……这些内容现在是<b>随包分发的 Skill</b>，和工具同版本、同一次安装（四份，第四份管需求怎么变 Gherkin）：</p>
   <table>
     <thead><tr><th style="width:26%">Skill</th><th style="width:34%">什么时候加载</th><th>覆盖什么</th></tr></thead>
     <tbody>
       <tr><td><code>mcp-tool-usage</code></td><td>要开页面、看元素、做动作、跑计划、查文案或接口、排页面故障</td><td>17 个工具的分工与打开方式、结果里的终态标记、审批、不可信页面工具、以及<b>哪些能力刻意不暴露</b></td></tr>
       <tr><td><code>route-dsl</code></td><td>要给接口造 mock、断言请求/响应、改请求、加延迟</td><td>pattern 匹配口径、四种能力、<code>register()</code> 与 <code>done().start()</code> 的区别、清理与采集语义</td></tr>
       <tr><td><code>api-capture</code></td><td>要读页面真实发出的请求与响应，或在步骤里断言它</td><td>按 <code>BrowserContext</code> 隔离、只返回已物化的记录、用序号消除过期命中、失败报告出口</td></tr>
+      <tr><td><code>requirement-to-bdd</code></td><td>需求是口语、聊天消息或走查记录，要变成 Given-When-Then</td><td>先搜后写的五步转换（原文 → 现有 Feature → 现有 step → 缺口 → 运行资产）、Given/When/Then 的判定与硬规则、<code>Examples</code> 与独立场景的分界、<code>needs_clarification</code> 标记、交付前 10 条自检</td></tr>
     </tbody>
   </table>
   <p>位置固定在状态根下，<code>mcp setup</code> 自动落盘，不用手工复制：</p>
   <pre><code>%USERPROFILE%\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\skills\&lt;name&gt;\SKILL.md</code></pre>
-  <pre><code>tools\pw.cmd skill list                            :: 三份说明书，一行一句
+  <pre><code>tools\pw.cmd skill list                            :: 四份说明书，一行一句
 tools\pw.cmd skill show api-capture                :: 正文原样打到 stdout，可直接重定向
 tools\pw.cmd skill install --dir .github\skills    :: 复制进客户端能自动发现的目录</code></pre>
   <p>体检里有一行 <code>Skills</code>，它断言的不只是"文件在"：</p>
-  <pre><code>OK  Skills — 3 shipped (17 tools documented), home=C:\Users\12745\.pw\projects\test-automation-42111312\skills</code></pre>
+  <pre><code>OK  Skills — 4 shipped (17 tools documented), home=C:\Users\12745\.pw\projects\test-automation-42111312\skills</code></pre>
   <p>括号里的 <code>17 tools documented</code> 是拿客户端真实 <code>tools/list</code> 逐个核对出来的：新增工具却没写进 <code>mcp-tool-usage</code>，这行会变成</p>
   <pre><code>ERROR  Skills — tools exposed but not documented in mcp-tool-usage: xxx (the model would have to guess them)</code></pre>
   <p>之所以要断言：Skill 坏掉是<b>零症状故障</b>——frontmatter 少一个字段客户端只是不加载，服务端一切正常，没人会发现。状态根里那份副本与包内不一致时另有一行 WARN，提示重跑 <code>mcp setup</code>。</p>
