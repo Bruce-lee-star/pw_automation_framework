@@ -3,8 +3,8 @@ param(
     # Framework repo root; auto-detected from this script's repo, PW_FRAMEWORK_ROOT or the parameter
     [string]$FrameworkRoot,
 
-    # Output directory for the four deliverables
-    [string]$OutDir = 'D:\pw-dist',
+    # Output directory for the four deliverables; defaults to ~\.pw\dist so nothing lands outside the user home
+    [string]$OutDir,
 
     # Runtime home (defaults to ~\.pw)
     [string]$PwHome = "$env:USERPROFILE\.pw",
@@ -17,6 +17,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Every artifact this script produces lives under ~\.pw: no drive-letter paths, no repo pollution.
+if (-not $OutDir) { $OutDir = Join-Path $PwHome 'dist' }
 
 function Fail([string]$message) {
     Write-Host "[pw-build] failed: $message" -ForegroundColor Red

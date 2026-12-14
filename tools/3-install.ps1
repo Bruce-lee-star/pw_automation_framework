@@ -66,8 +66,8 @@ if ($Zip) {
     if (-not $resolvedZip) { Fail "distribution not found: $Zip" }
     $Zip = $resolvedZip.ProviderPath
 } else {
-    # Copying tools\ into a new repo must be enough: look where the build writes and where people unzip it
-    $searchDirs = @((Join-Path $PwHome 'dist'), 'D:\pw-dist', $PSScriptRoot)
+    # Copying tools\ into a new repo must be enough: look where the build writes and where the scripts sit
+    $searchDirs = @((Join-Path $PwHome 'dist'), $PSScriptRoot)
     $candidates = @()
     foreach ($dir in $searchDirs) {
         if ($dir -and (Test-Path -LiteralPath $dir)) {
@@ -75,7 +75,7 @@ if ($Zip) {
         }
     }
     if ($candidates.Count -eq 0) {
-        Fail 'no distribution found; pass -Zip <pw-mcp-<version>-dist.zip> (searched ~\.pw\dist, D:\pw-dist and tools\)'
+        Fail 'no distribution found; pass -Zip <pw-mcp-<version>-dist.zip> (searched ~\.pw\dist and tools\)'
     }
     $Zip = ($candidates | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
     Write-Host "[pw-install] newest distribution found: $Zip"
