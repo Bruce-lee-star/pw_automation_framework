@@ -136,12 +136,12 @@ public final class StepPlanActionSinks {
                             break;
                         }
                     } catch (Throwable t) {
-                        LOGGER.debug("[StepPlanActionSinks] 跳过不可加载的 SPI provider: {}", t.toString());
+                        LOGGER.debug("[StepPlanActionSinks] skipping SPI provider that failed to load: {}", t.toString());
                     }
                 }
             } catch (Throwable t) {
                 discoveryFailed = true;
-                LOGGER.debug("[StepPlanActionSinks] SPI 发现不可用: {}", t.toString());
+                LOGGER.debug("[StepPlanActionSinks] SPI discovery unavailable: {}", t.toString());
             }
             //  发现过程本身出错时不要缓存“没有 provider”，否则后续永远不再重试。
             providerResolved = !discoveryFailed;

@@ -85,7 +85,7 @@ public final class StepPlanProducer {
             LocatorSpec triggerLoc = rule.trigger().primaryLocator();
             if (triggerLoc == null) {
                 // 无角色优先定位符：确定性校验已 ERROR，跳过派生（与验证入口 LinkageGraphStepPlans 一致）。
-                LOG.debug("跳过无角色优先定位符的联动规则 触发refId={}（与验证入口 LinkageGraphStepPlans 一致）",
+                LOG.debug("skipping linkage rule with no role-first locator, triggerRefId={} (same as the validation entry LinkageGraphStepPlans)",
                         rule.trigger().refId());
                 continue;
             }

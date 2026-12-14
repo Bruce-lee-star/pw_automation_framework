@@ -96,7 +96,7 @@ public final class StepPlanCodegenPipeline {
         } catch (CodegenConflictException e) {
             return Result.fail(EXIT_CONFLICT, "手写文件冲突，拒绝覆盖: " + e.getMessage());
         } catch (IOException e) {
-            return Result.fail(EXIT_CONFLICT, "产物写入失败: " + e.getMessage());
+            return Result.fail(EXIT_CONFLICT, "failed to write artifacts: " + e.getMessage());
         }
 
         List<String> inconsistencies = verifyGlueStepsConsistency(art);

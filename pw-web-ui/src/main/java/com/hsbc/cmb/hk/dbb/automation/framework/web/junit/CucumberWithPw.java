@@ -159,7 +159,7 @@ public final class CucumberWithPw extends Runner implements Filterable {
         }
         Path root = Path.of(featuresRoot.trim());
         if (!Files.isDirectory(root)) {
-            LOGGER.debug("framework.features.root 目录不存在，不注入 {}：{}", FEATURES_PROPERTY, root);
+            LOGGER.debug("framework.features.root directory does not exist; not injecting {}: {}", FEATURES_PROPERTY, root);
             return;
         }
         System.setProperty(FEATURES_PROPERTY, featuresRoot.trim());

@@ -75,13 +75,13 @@ public final class PlaywrightStepPlanActionSinkProvider implements StepPlanActio
             if (host != null) {
                 hosts.add(host);
             } else {
-                LOGGER.warn("[semantic-nav] 环境 [{}] 的 environment.{} 未配置或非合法 URL，忽略该 host",
+                LOGGER.warn("[semantic-nav] environment [{}] has no usable environment.{} entry (missing or not a valid URL); ignoring that host",
                         env, env.trim());
             }
         }
         if (hosts.isEmpty()) {
-            LOGGER.warn("[semantic-nav] 未配置 {} / {}，sink.navigateTo 将 fail-closed；"
-                            + "业务自有登录步骤不受影响",
+            LOGGER.warn("[semantic-nav] neither {} nor {} is configured; sink.navigateTo will fail closed, "
+                            + "business-owned login steps are unaffected",
                     ALLOWED_HOSTS_KEY, ENV_KEY);
             return PlaywrightStepPlanActionSink.denyAll();
         }

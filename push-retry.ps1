@@ -1,5 +1,5 @@
-# Git Push 自动重试脚本
-# 用法: .\push-retry.ps1 [-MaxRetries 10] [-DelaySeconds 30]
+# Git push retry script
+# Usage: .\push-retry.ps1 [-MaxRetries 10] [-DelaySeconds 30]
 
 param(
     [int]$MaxRetries = 10,

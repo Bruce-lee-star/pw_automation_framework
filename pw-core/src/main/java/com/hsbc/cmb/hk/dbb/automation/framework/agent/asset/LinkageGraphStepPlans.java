@@ -55,7 +55,7 @@ public final class LinkageGraphStepPlans {
             if (triggerLoc == null) {
                 // 无角色优先定位符：确定性校验已 ERROR，跳过派生（与产线 StepPlanProducer 一致）。
                 // DEBUG 仅作可观测性：运维可据此定位"某触发元素为何在该路径没有步骤"。
-                LOG.debug("跳过无角色优先定位符的联动规则 requirement={} 触发refId={}（与产线 StepPlanProducer 一致）",
+                LOG.debug("skipping linkage rule with no role-first locator, requirement={} triggerRefId={} (same as the production StepPlanProducer)",
                         graph.requirementId(), rule.trigger().refId());
                 continue;
             }

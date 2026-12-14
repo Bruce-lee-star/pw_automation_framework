@@ -36,13 +36,13 @@ public final class StepPlanCodegenCli {
                 case "--asset-dir" -> assetDir = args[++i];
                 case "--requirement-id" -> requirementId = args[++i];
                 default -> {
-                    System.err.println("未知参数: " + args[i]);
+                    System.err.println("unknown argument: " + args[i]);
                     System.exit(2);
                 }
             }
         }
         if (planFile == null || featureDir == null || glueDir == null) {
-            System.err.println("用法: StepPlanCodegenCli --plan <plan.json> "
+            System.err.println("usage: StepPlanCodegenCli --plan <plan.json> "
                     + "--feature-dir <dir> --glue-dir <dir> [--asset-dir <dir>] [--requirement-id <id>]");
             System.exit(2);
         }
@@ -60,7 +60,7 @@ public final class StepPlanCodegenCli {
             }
             System.exit(r.exitCode);
         } catch (Exception e) {
-            System.err.println("失败: " + e.getMessage());
+            System.err.println("failed: " + e.getMessage());
             System.exit(StepPlanCodegenPipeline.EXIT_PLAN_INVALID);
         }
     }
