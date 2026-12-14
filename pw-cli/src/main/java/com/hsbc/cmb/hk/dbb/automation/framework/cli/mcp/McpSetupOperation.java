@@ -3,10 +3,13 @@ package com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionException;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionPaths;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpLocalState;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.SkillCatalog;
 import com.hsbc.cmb.hk.dbb.automation.framework.cli.PwCli;
 
 import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.file.Path;
 
 /**
  * {@code pw mcp setup}：把「装包 → 切版本 → 写配置 → 写 IDE 入口 → 自检」合成一条命令。
@@ -47,8 +50,35 @@ public final class McpSetupOperation {
         if (initCode != PwCli.EXIT_OK) {
             return initCode;
         }
+        out.println("== Skills ==");
+        writeSkills(request, out);
         out.println("== Doctor ==");
         return McpDoctorOperation.doctor(doctorRequest(request), out, err);
+    }
+
+    /**
+     * 把随包的能力 Skill 落到 {@code <state>\\skills}。
+     *
+     * <p>放进状态根而不是业务仓：接入阶段只该动 {@code ~\\.pw}，仓库里多出一个目录就得有人去 review 它。
+     * 客户端要自动发现就 {@code pw skill install} 复制进自己的技能目录，要现读就 {@code pw skill show}。</p>
+     *
+     * <p>写失败不阻断 setup：Skill 是"让模型少走弯路"的增强，缺了它服务端仍然可用；但必须说出来，
+     * 否则用户拿到的是一份没有说明书的工具面。</p>
+     */
+    private static void writeSkills(McpRequest request, PrintStream out) {
+        try {
+            Path state = McpProjectHome.configFile(request.repoRoot()).getParent();
+            if (state == null) {
+                out.println("skills: not written (the state root could not be resolved)");
+                return;
+            }
+            Path skills = state.resolve("skills");
+            int written = SkillCatalog.materialize(skills);
+            out.println("skills: written=" + written + ", total=" + SkillCatalog.NAMES.size() + ", dir=" + skills);
+            out.println("read one with: pw skill show " + SkillCatalog.NAMES.get(0));
+        } catch (IOException | RuntimeException e) {
+            out.println("skills: not written (" + e.getMessage() + "); server still works, run 'pw skill install --dir <path>' later");
+        }
     }
 
     /**

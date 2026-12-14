@@ -1360,7 +1360,7 @@ mcp doctor: errors=0, warnings=4</code></pre>
   <table>
     <thead><tr><th style="width:24%">环节</th><th style="width:34%">工具</th><th>说明</th></tr></thead>
     <tbody>
-      <tr><td>需求 → 提示词</td><td><code>prompt</code></td><td>把口语化步骤转成结构化提示词</td></tr>
+      <tr><td>需求 → 提示词</td><td><code>prompt</code></td><td>入参是<b>录制骨架 JSON</b>（<code>skeletonJson</code>），不是口语化需求；输出该阶段的提示词文本</td></tr>
       <tr><td>校验</td><td><code>check</code></td><td>校验补全后的计划，幂等，可反复调</td></tr>
       <tr><td>需求分析</td><td><code>analyze_requirement</code> / <code>plan_requirement</code> / <code>verify_plan</code></td><td>从需求文本出计划、再验证计划</td></tr>
       <tr><td>开页面 / 看页面</td><td><code>open_page</code> / <code>snapshot</code> / <code>locate_element</code></td><td>元素清单默认 200 条，翻页要带上一页的 <code>snapshotId</code>；按文本查找比猜 CSS 稳</td></tr>
@@ -1371,9 +1371,30 @@ mcp doctor: errors=0, warnings=4</code></pre>
     </tbody>
   </table>
 
-  <h3>14.6 典型链路</h3>
+  <h3>14.6 用法写在 Skill 里，不写在文档和注释里</h3>
+  <p>上面那张表只回答"哪个工具干什么"。真正决定模型会不会用错的是细节：快照翻页必须回传上一页的 <code>snapshotId</code>、<code>wait_for_download</code> 的 <code>target</code> 填的是<b>触发下载的控件</b>、<code>getLastApiCall</code> 只是即时查询（不是"等到了"）、RouteDSL 的 pattern 是端点会被自动补成通配……这些内容现在是<b>随包分发的 Skill</b>，和工具同版本、同一次安装：</p>
+  <table>
+    <thead><tr><th style="width:26%">Skill</th><th style="width:34%">什么时候加载</th><th>覆盖什么</th></tr></thead>
+    <tbody>
+      <tr><td><code>mcp-tool-usage</code></td><td>要开页面、看元素、做动作、跑计划、查文案或接口、排页面故障</td><td>17 个工具的分工与打开方式、结果里的终态标记、审批、不可信页面工具、以及<b>哪些能力刻意不暴露</b></td></tr>
+      <tr><td><code>route-dsl</code></td><td>要给接口造 mock、断言请求/响应、改请求、加延迟</td><td>pattern 匹配口径、四种能力、<code>register()</code> 与 <code>done().start()</code> 的区别、清理与采集语义</td></tr>
+      <tr><td><code>api-capture</code></td><td>要读页面真实发出的请求与响应，或在步骤里断言它</td><td>按 <code>BrowserContext</code> 隔离、只返回已物化的记录、用序号消除过期命中、失败报告出口</td></tr>
+    </tbody>
+  </table>
+  <p>位置固定在状态根下，<code>mcp setup</code> 自动落盘，不用手工复制：</p>
+  <pre><code>%USERPROFILE%\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\skills\&lt;name&gt;\SKILL.md</code></pre>
+  <pre><code>tools\pw.cmd skill list                            :: 三份说明书，一行一句
+tools\pw.cmd skill show api-capture                :: 正文原样打到 stdout，可直接重定向
+tools\pw.cmd skill install --dir .github\skills    :: 复制进客户端能自动发现的目录</code></pre>
+  <p>体检里有一行 <code>Skills</code>，它断言的不只是"文件在"：</p>
+  <pre><code>OK  Skills — 3 shipped (17 tools documented), home=C:\Users\12745\.pw\projects\test-automation-42111312\skills</code></pre>
+  <p>括号里的 <code>17 tools documented</code> 是拿客户端真实 <code>tools/list</code> 逐个核对出来的：新增工具却没写进 <code>mcp-tool-usage</code>，这行会变成</p>
+  <pre><code>ERROR  Skills — tools exposed but not documented in mcp-tool-usage: xxx (the model would have to guess them)</code></pre>
+  <p>之所以要断言：Skill 坏掉是<b>零症状故障</b>——frontmatter 少一个字段客户端只是不加载，服务端一切正常，没人会发现。状态根里那份副本与包内不一致时另有一行 WARN，提示重跑 <code>mcp setup</code>。</p>
+
+  <h3>14.7 典型链路</h3>
   <ol>
-    <li><b>转提示词</b>：把手工步骤交给 <code>prompt</code>，拿到结构化计划。</li>
+    <li><b>转提示词</b>：把录制骨架 JSON 交给 <code>prompt</code>，拿到该阶段的结构化提示词。</li>
     <li><b>校验</b>：<code>check</code> 返回 <code>ok=true</code> 并带 <code>plan</code> 才算过；不通过时它指出哪一步、哪个值违规——<b>改建议，不要改门禁</b>。</li>
     <li><b>先跑一遍</b>：把 plan 落成 <code>tmp\plan.json</code>，用 <code>run_plan</code> 执行，不产生源码。</li>
     <li><b>落成用例</b>：<code>gen</code> 生成骨架，再人工补业务断言与测试数据。</li>
@@ -1382,12 +1403,12 @@ mcp doctor: errors=0, warnings=4</code></pre>
 tools\pw.cmd run --module &lt;模块名&gt; --tags @portal_logon</code></pre>
   <div class="note">生成的代码只是骨架，<b>必须人工 review 再提交</b>。</div>
 
-  <h3>14.7 需要真实页面时另开一份配置</h3>
+  <h3>14.8 需要真实页面时另开一份配置</h3>
   <p>骨架链路与靶场链路对 <code>origins</code> 的要求互斥（一个要 <code>host:port</code>，一个要 <code>https://host[:port]</code>），不要来回改同一份，用命令生成第二份：</p>
   <pre><code>tools\pw.cmd mcp browser on --origin https://&lt;sit-host&gt;:&lt;port&gt; --ide none</code></pre>
   <p>会在同一个状态目录生成 <code>config.browser.json</code>（独立 origins / 审计 / 审批目录），原来的 <code>pw</code> 配置不动。<code>mcp.json</code> 同时被重写成两条 server（<code>pw</code> 与 <code>pw-browser</code>），客户端重新导入这一个文件即可，不需要再跑 <code>mcp print</code>。<code>--origin</code> 只写到端口，<b>带路径的值永远匹配不上</b>。</p>
 
-  <h3>14.8 治理：写动作要批，收工看审计</h3>
+  <h3>14.9 治理：写动作要批，收工看审计</h3>
   <p><code>CLICK</code>、<code>FILL</code>、<code>SELECT</code>、<code>run_plan</code> 默认要人工签核，助手会拿到 <code>approvalRequired</code> 与 <code>approvalCli</code>：</p>
   <pre><code>tools\pw.cmd approve --list            :: 看要批什么（工具名 + 参数摘要）
 tools\pw.cmd approve --pending abc123  :: 批这一条，默认 5 分钟有效</code></pre>
@@ -1396,12 +1417,13 @@ tools\pw.cmd approve --pending abc123  :: 批这一条，默认 5 分钟有效</
   <p>这个路径不用自己拼：<code>4-doctor.ps1</code> 输出里的 <code>Audit dir</code> 一行就是它。</p>
   <div class="note">审计写失败时桥会直接拒绝执行，不会假装成功——这是 fail-closed，不是故障。</div>
 
-  <h3>14.9 排错顺序</h3>
+  <h3>14.10 排错顺序</h3>
   <ol>
     <li>先跑 <code>.\tools\4-doctor.ps1</code>，它说哪项坏就修哪项，别先猜（内部就是 <code>mcp doctor</code>，顺带打印两份客户端配置）。</li>
     <li>重启客户端里的这个 server，读它的 stderr 第一行 <code>startup failed: ...</code>。</li>
     <li>工具少了：浏览器类看 <code>browser.enabled</code>；<code>call_api</code> 少了是没配 API provider；<code>fill_configured_password</code> 少了是没配凭据 provider。</li>
     <li>写动作反复要审批是正常流程；批了还失败，确认重试时带了 <code>params.approval</code>。</li>
+    <li>客户端"不会用工具"而不是"没有工具"：说明它没读到 Skill。先 <code>tools\pw.cmd skill list</code> 确认包是完整的，再用 <code>skill install --dir &lt;客户端技能目录&gt;</code> 或 <code>skill show</code> 把正文喂给它。</li>
     <li>页面操作超时：不要用任何往 stdout 打日志的包装去起桥，协议流被污染就废了。</li>
     <li>改了配置没效果：配置只在启动时读，必须重启 server。</li>
   </ol>

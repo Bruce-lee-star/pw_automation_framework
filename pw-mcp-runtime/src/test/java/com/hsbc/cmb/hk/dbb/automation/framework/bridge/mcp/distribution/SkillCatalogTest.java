@@ -1,0 +1,124 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution;
+
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/** 随包 Skill 的结构与覆盖度校验：坏掉是零症状故障，只能靠断言发现。 */
+public class SkillCatalogTest {
+
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
+
+    @Test
+    public void shipsThreeSkillsWhoseFrontmatterMatchesTheirDirectory() throws IOException {
+        List<SkillCatalog.Skill> skills = SkillCatalog.all();
+        assertEquals(3, skills.size());
+        for (SkillCatalog.Skill skill : skills) {
+            assertEquals(skill.name(), SkillCatalog.frontmatter(skill.body()).get("name"));
+            assertFalse(SkillCatalog.frontmatter(skill.body()).get("description").isBlank());
+            SkillCatalog.Verdict verdict = SkillCatalog.verify(skill, List.of());
+            assertTrue(verdict.error(), verdict.ok());
+        }
+    }
+
+    @Test
+    public void toolSkillDocumentsEveryExposedTool() throws IOException {
+        SkillCatalog.Skill skill = SkillCatalog.load(SkillCatalog.TOOL_SKILL);
+        List<String> exposed = List.of("prompt", "check", "analyze_requirement", "plan_requirement",
+                "verify_plan", "nls", "call_api", "open_page", "snapshot", "locate_element",
+                "perform_action", "handle_dialog", "wait_for_download", "fill_configured_password",
+                "close_page", "page_diagnostics", "run_plan", "list_webmcp_tools", "call_webmcp_tool");
+        SkillCatalog.Verdict verdict = SkillCatalog.verify(skill, exposed);
+        assertTrue(verdict.error(), verdict.ok());
+    }
+
+    @Test
+    public void reportsToolsThatNoSkillDocuments() throws IOException {
+        SkillCatalog.Skill skill = SkillCatalog.load(SkillCatalog.TOOL_SKILL);
+        SkillCatalog.Verdict verdict = SkillCatalog.verify(skill, List.of("snapshot", "brand_new_tool"));
+        assertFalse(verdict.ok());
+        assertTrue(verdict.error().contains("brand_new_tool"));
+    }
+
+    @Test
+    public void rejectsFrontmatterNameThatDoesNotMatchTheDirectory() {
+        String body = "---\nname: something-else\ndescription: \"x\"\n---\n\n# body\n";
+        SkillCatalog.Verdict verdict = SkillCatalog.verify(new SkillCatalog.Skill("route-dsl", "x", body), List.of());
+        assertFalse(verdict.ok());
+        assertTrue(verdict.error().contains("does not match the directory"));
+    }
+
+    @Test
+    public void rejectsMissingFrontmatter() {
+        SkillCatalog.Verdict verdict = SkillCatalog.verify(
+                new SkillCatalog.Skill("route-dsl", "", "# body only\n"), List.of());
+        assertFalse(verdict.ok());
+        assertTrue(verdict.error().contains("frontmatter"));
+    }
+
+    @Test
+    public void rejectsEmptyDescription() {
+        String body = "---\nname: route-dsl\ndescription: \"\"\n---\n\n# body\n";
+        SkillCatalog.Verdict verdict = SkillCatalog.verify(new SkillCatalog.Skill("route-dsl", "", body), List.of());
+        assertFalse(verdict.ok());
+        assertTrue(verdict.error().contains("description"));
+    }
+
+    @Test
+    public void coverageCheckOnlyAppliesToTheToolSkill() {
+        String body = "---\nname: route-dsl\ndescription: \"x\"\n---\n\n# body\n";
+        SkillCatalog.Verdict verdict = SkillCatalog.verify(
+                new SkillCatalog.Skill("route-dsl", "x", body), List.of("undocumented_tool"));
+        assertTrue(verdict.error(), verdict.ok());
+    }
+
+    @Test
+    public void materializeWritesEachSkillOnceAndIsIdempotent() throws IOException {
+        Path dir = folder.newFolder("skills").toPath();
+        assertEquals(3, SkillCatalog.materialize(dir));
+        for (String name : SkillCatalog.NAMES) {
+            Path file = dir.resolve(name).resolve(SkillCatalog.FILE_NAME);
+            assertTrue(Files.isRegularFile(file));
+            assertEquals(SkillCatalog.load(name).body(), Files.readString(file, StandardCharsets.UTF_8));
+        }
+        assertEquals(0, SkillCatalog.materialize(dir));
+    }
+
+    @Test
+    public void materializeRewritesAStaleCopy() throws IOException {
+        Path dir = folder.newFolder("stale").toPath();
+        assertEquals(3, SkillCatalog.materialize(dir));
+        Path file = dir.resolve(SkillCatalog.NAMES.get(0)).resolve(SkillCatalog.FILE_NAME);
+        Files.writeString(file, "old body", StandardCharsets.UTF_8);
+        assertEquals(1, SkillCatalog.materialize(dir));
+        assertEquals(SkillCatalog.load(SkillCatalog.NAMES.get(0)).body(),
+                Files.readString(file, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void frontmatterStripsQuotesAndIgnoresUnknownKeys() {
+        Map<String, String> front = SkillCatalog.frontmatter(
+                "---\nname: api-capture\ndescription: \"quoted text\"\nargument-hint: \"hint\"\n---\n\n# body\n");
+        assertEquals("api-capture", front.get("name"));
+        assertEquals("quoted text", front.get("description"));
+        assertEquals("hint", front.get("argument-hint"));
+    }
+
+    @Test
+    public void frontmatterWithoutClosingDelimiterIsRejected() {
+        Map<String, String> front = SkillCatalog.frontmatter("---\nname: api-capture\ndescription: x\n");
+        assertTrue(front.isEmpty());
+    }
+}

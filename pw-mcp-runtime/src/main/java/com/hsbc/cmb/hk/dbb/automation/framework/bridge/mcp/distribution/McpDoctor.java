@@ -17,7 +17,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -350,6 +349,7 @@ public final class McpDoctor {
         if (!Files.isDirectory(versionDir)) {
             builder.warn("stdio handshake", "version not installed, skipped");
             builder.warn("Tool exposure", "skipped: no tools/list without an installed version");
+            checkSkills(builder, configPath.getParent(), List.of());
             return;
         }
         List<String> command = launcherCommand(paths, configPath);
@@ -374,6 +374,7 @@ public final class McpDoctor {
                 builder.ok("stdio handshake", mappedProtocolVersion(initialize)
                         + ", tools=" + tools.path("result").path("tools").size());
                 checkExposure(builder, tools.path("result").path("tools"), exposure);
+                checkSkills(builder, configPath.getParent(), toolNames(tools.path("result").path("tools")));
             }
         } catch (TimeoutException e) {
             builder.error("stdio handshake", "timed out after " + timeoutMs + "ms");
@@ -407,6 +408,82 @@ public final class McpDoctor {
         for (McpExposurePolicy.Finding finding : report.findings()) {
             builder.add(finding.level(), "Tool exposure", finding.message());
         }
+    }
+
+    /**
+     * Skill 检查：随包的三份能力说明书在不在、frontmatter 是否成立、是否覆盖了当前工具面。
+     *
+     * <p>为什么值得单列一条：Skill 坏掉是<b>零症状故障</b>——frontmatter 少一个字段客户端就不加载，
+     * 新增工具没写进说明书模型就开始瞎猜入口，而服务端一切正常。这类问题只能靠显式断言发现。</p>
+     *
+     * @param exposedTools 当前 {@code tools/list} 的工具名；空表示没拿到列表，只做结构校验
+     */
+    private static void checkSkills(Builder builder, Path stateRoot, List<String> exposedTools) {
+        List<SkillCatalog.Skill> skills;
+        try {
+            skills = SkillCatalog.all();
+        } catch (IOException e) {
+            builder.error("Skills", e.getMessage());
+            return;
+        }
+        Path installed = stateRoot == null ? null : stateRoot.resolve("skills");
+        List<String> problems = new ArrayList<>();
+        List<String> warnings = new ArrayList<>();
+        for (SkillCatalog.Skill skill : skills) {
+            SkillCatalog.Verdict verdict = SkillCatalog.verify(skill, exposedTools);
+            if (!verdict.ok()) {
+                problems.add(verdict.error());
+            }
+            if (verdict.warning() != null) {
+                warnings.add(verdict.warning());
+            }
+        }
+        if (!problems.isEmpty()) {
+            problems.forEach(problem -> builder.error("Skills", problem));
+        } else {
+            String scope = exposedTools == null || exposedTools.isEmpty()
+                    ? "structure ok"
+                    : exposedTools.size() + " tools documented";
+            builder.ok("Skills", skills.size() + " shipped (" + scope + ")"
+                    + (installed == null ? "" : ", home=" + installed));
+        }
+        warnings.forEach(warning -> builder.warn("Skills", warning));
+        reportStaleCopies(builder, skills, installed);
+    }
+
+    /** 状态根里落过一份副本：内容跟包里不一致时提醒重跑 setup，而不是让客户端读旧说明。 */
+    private static void reportStaleCopies(Builder builder, List<SkillCatalog.Skill> skills, Path installed) {
+        if (installed == null || !Files.isDirectory(installed)) {
+            return;
+        }
+        for (SkillCatalog.Skill skill : skills) {
+            Path copy = installed.resolve(skill.name()).resolve(SkillCatalog.FILE_NAME);
+            if (!Files.isRegularFile(copy)) {
+                continue;
+            }
+            try {
+                if (!Files.readString(copy, StandardCharsets.UTF_8).equals(skill.body())) {
+                    builder.warn("Skills", "stale copy of " + skill.name() + " in " + installed
+                            + "; re-run pw mcp setup to refresh it");
+                }
+            } catch (IOException e) {
+                builder.warn("Skills", "cannot read " + copy + ": " + e.getMessage());
+            }
+        }
+    }
+
+    /** 从 {@code tools/list} 提取工具名，供 Skill 覆盖度校验使用。 */
+    private static List<String> toolNames(JsonNode tools) {
+        List<String> names = new ArrayList<>();
+        if (tools != null && tools.isArray()) {
+            for (JsonNode tool : tools) {
+                String name = tool.path("name").asText("");
+                if (!name.isBlank()) {
+                    names.add(name);
+                }
+            }
+        }
+        return names;
     }
 
     /** 冒烟必须走 IDE 实际使用的稳定 shim，绕过 shim 会漏掉启动入口故障。 */
