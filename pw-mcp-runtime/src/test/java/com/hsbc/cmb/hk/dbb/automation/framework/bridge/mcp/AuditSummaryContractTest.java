@@ -388,7 +388,7 @@ public class AuditSummaryContractTest {
 
         Capture capture = run("--file", file.toString());
         assertEquals(AuditReportCli.EXIT_DIRTY, capture.exit);
-        assertTrue(capture.out.contains("缺口    : 1"));
+        assertTrue(capture.out.contains("Gaps      : 1"));
         assertTrue(capture.err.contains("intents have no matching result"));
     }
 
@@ -436,10 +436,10 @@ public class AuditSummaryContractTest {
         Capture capture = run("--file", file.toString());
 
         assertEquals(AuditReportCli.EXIT_OK, capture.exit);
-        assertTrue(capture.out.contains("审计汇总"));
-        assertTrue(capture.out.contains("事件    : 1 条"));
+        assertTrue(capture.out.contains("Audit summary"));
+        assertTrue(capture.out.contains("Events    : 1 ("));
         assertTrue(capture.out.contains("CANCELLED/RESET/POLICY_CHANGE/OUTPUT_REJECTED"));
-        assertTrue(capture.out.contains("不计入工具调用"));
+        assertTrue(capture.out.contains("not counted as tool calls"));
         assertTrue(capture.err.isEmpty());
     }
 
@@ -451,7 +451,8 @@ public class AuditSummaryContractTest {
         Capture capture = run("--file", file.toString());
 
         assertEquals(AuditReportCli.EXIT_DIRTY, capture.exit);
-        assertTrue("报告仍要产出，破损只体现在退出码与 stderr", capture.out.contains("审计汇总"));
+        assertTrue("the report is still produced; corruption only shows in the exit code and stderr",
+                capture.out.contains("Audit summary"));
         assertTrue(capture.err.contains("malformed"));
     }
 
@@ -473,7 +474,7 @@ public class AuditSummaryContractTest {
         Capture capture = run("--file", file.toString());
 
         assertEquals(AuditReportCli.EXIT_DIRTY, capture.exit);
-        assertTrue(capture.out.contains("链失败 2"));
+        assertTrue(capture.out.contains("chain failures 2"));
         assertTrue(capture.err.contains("hash-chain verification failures"));
     }
 
@@ -493,7 +494,7 @@ public class AuditSummaryContractTest {
         Capture capture = run("--file", file.toString());
 
         assertEquals(AuditReportCli.EXIT_DIRTY, capture.exit);
-        assertTrue(capture.out.contains("链失败 2"));
+        assertTrue(capture.out.contains("chain failures 2"));
         assertTrue(capture.err.contains("had lines removed"));
     }
 
@@ -508,7 +509,7 @@ public class AuditSummaryContractTest {
         Capture capture = run("--file", file.toString());
 
         assertEquals("缺密钥时不能把带链记录当成干净文件", AuditReportCli.EXIT_DIRTY, capture.exit);
-        assertTrue(capture.out.contains("链失败 2"));
+        assertTrue(capture.out.contains("chain failures 2"));
         assertTrue(capture.err.contains("hash-chain verification failures"));
     }
 
@@ -625,10 +626,10 @@ public class AuditSummaryContractTest {
         assertFalse(summary.tools().containsKey("protocol"));
 
         Capture capture = run("--file", file.toString());
-        assertTrue("限流后必须给下界而不是把明细数当总数",
-                capture.out.contains("≥ 7"));
-        assertTrue(capture.out.contains("明细 2 + 限流折叠至少 5"));
-        assertTrue(capture.out.contains("result 1 / error 1 / 未标注 0"));
+        assertTrue("after throttling the report must give a lower bound, not pass the detail count off as the total",
+                capture.out.contains(">= 7"));
+        assertTrue(capture.out.contains("detail 2 + throttle-collapsed at least 5"));
+        assertTrue(capture.out.contains("result 1 / error 1 / unclassified 0"));
     }
 
     private static ToolCallAuditEvent rejectionEvent(String frameKind) {

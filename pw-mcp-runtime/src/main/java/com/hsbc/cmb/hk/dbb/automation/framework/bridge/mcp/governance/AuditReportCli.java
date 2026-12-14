@@ -139,7 +139,7 @@ public final class AuditReportCli {
                     + " (detail " + summary.outputRejected()
                     + " + throttle-collapsed at least " + summary.outputRejectedSuppressed()
                     + ", summary rows " + summary.outputRejectedSummaryRows()
-                    + " ; " + frameSplit + deliveryConsequence + "）");
+                    + " ; " + frameSplit + deliveryConsequence + ")");
         } else {
             out.println("  Delivery  : response frames rejected by the output budget " + summary.outputRejected()
                     + " (" + frameSplit + deliveryConsequence + ")");
@@ -169,7 +169,7 @@ public final class AuditReportCli {
         out.println("  Traffic   : args " + humanBytes(summary.totalArgumentBytes())
                 + " / results " + humanBytes(summary.totalResultBytes())
                 + " / exec " + humanDuration(summary.totalDurationMillis())
-                + " (max single " + humanDuration(summary.maxDurationMillis()) + "）");
+                + " (max single " + humanDuration(summary.maxDurationMillis()) + ")");
         out.println("  Reading   : only ALLOW counts as executed; succeeded=false for ASK/DENY is not an execution failure; "
                 + "TIMEOUT means unknown result (may have taken effect), never read it as blocked; "
                 + "requested-used delta = approvals issued but never consumed.");

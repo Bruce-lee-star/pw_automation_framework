@@ -151,8 +151,8 @@ public class FileApprovalStoreTest {
             store.approvePending("pending-1", 60_000, NOW);
             fail("已过期的 pending 不得签核");
         } catch (IllegalStateException expected) {
-            assertTrue("失败提示要告诉人下一步做什么",
-                    expected.getMessage().contains("重新发起"));
+            assertTrue("the failure must tell the operator what to do next",
+                    expected.getMessage().contains("start a new call and approve the new pending entry"));
         }
         assertTrue("过期 pending 不得留下可消费授权", store.list(NOW).isEmpty());
     }
