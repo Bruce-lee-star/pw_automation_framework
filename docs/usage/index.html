@@ -1323,6 +1323,18 @@ mcp doctor: errors=0, warnings=4</code></pre>
   <p><code>errors</code> 必须为 0。WARN 都是默认正常态：shim 不在 PATH（客户端配的是绝对路径，本就不依赖 PATH）、未配别名白名单、未配域名遮蔽、还没跑过 <code>mcp print</code>（<code>3-install.ps1</code> 跑完就有了）。</p>
   <div class="note"><code>doctor</code> 的逐项明细打在 <b>stderr</b>，stdout 只有最后那行汇总，用管道抓输出时别只抓 stdout。首次安装的自检内置 60 秒冷启动超时。</div>
   <p>其中 <code>Audit dir</code> 与 <code>Approval dir</code> 两行打出的就是本仓的状态根（<code>~\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\</code>），改配置、看审计都按这个路径去，不要去仓库里找。</p>
+  <p>还有一行 <code>Tool exposure</code>，它按客户端实际拿到的 <code>tools/list</code> 做断言，而不是再抄一遍常量：</p>
+  <pre><code>OK  Tool exposure — 8 read-only, 7 write, 2 untrusted; built-in baseline</code></pre>
+  <p>人工执行链（<code>approve</code> / <code>gen</code> / <code>run</code> / <code>flow</code> / <code>cases</code> / <code>init</code> / <code>setup</code> / <code>doctor</code> / <code>version</code>）与源码面（<code>impact</code>）不得出现；参数名里不得含 <code>path</code> / <code>file</code> / <code>dir</code> / <code>folder</code> / <code>sources</code> / <code>features</code>；页面自述的工具只能走 <code>list_webmcp_tools</code> 与 <code>call_webmcp_tool</code> 两个固定身份。出现未分类的新工具只报 WARN，评审过再放行。</p>
+  <p>要加严或扩展，在状态目录放一份 <code>exposure.json</code>（或用 <code>-Dpw.mcp.exposure.file</code> 指到别处），<code>doctor</code> 自动读取：</p>
+  <pre><code>{
+  "schema": 1,
+  "extraTools": ["notes"],
+  "denyTools": ["call_api"],
+  "denyParams": ["endpoint"],
+  "expectTools": ["prompt", "check"]
+}</code></pre>
+  <p><code>extraTools</code> 放行评审过的新工具、<code>denyTools</code> 追加禁止、<code>denyParams</code> 追加入参禁用词、<code>expectTools</code> 要求必须存在（工具被误删立刻报错）。键名写错、名字不是 <code>lower_snake_case</code>、<code>schema</code> 高于本版本都直接失败，不静默忽略。<b>安全底线不可覆盖</b>：<code>impact</code> 与人工执行链永远禁止，<code>extraTools</code> 也洗不白。</p>
 
   <h3>14.4 客户端只配一个 server</h3>
   <p>客户端定义不用手拼、也不用去仓库里找：<code>3-install.ps1</code> 跑完时已经把它写进状态目录，并复制到剪贴板。</p>

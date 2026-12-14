@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -89,6 +90,7 @@ public final class McpDoctor {
 
         McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
         Path stateRoot = configPath.toAbsolutePath().normalize().getParent();
+        McpExposurePolicy.Policy exposure = loadExposurePolicy(builder, stateRoot);
         checkVersion(builder, paths, config);
         checkChecksum(builder, paths, config);
         checkSignature(builder, paths, config);
@@ -98,8 +100,21 @@ public final class McpDoctor {
         checkAuditChainKeyMigration(builder, stateRoot, config);
         checkOutboundTestSwitch(builder, projectRoot);
         checkIdeConfig(builder, projectRoot);
-        smokeTest(builder, paths, config, configPath, timeoutMs);
+        smokeTest(builder, paths, config, configPath, timeoutMs, exposure);
         return builder.build();
+    }
+
+    /**
+     * 载入暴露面策略：文件写错是 ERROR（否则等于没检查），但仍用内置基线继续跑完其余项，
+     * 让用户一次看到全部问题。
+     */
+    private static McpExposurePolicy.Policy loadExposurePolicy(Builder builder, Path stateRoot) {
+        try {
+            return McpExposurePolicy.load(stateRoot);
+        } catch (IOException | RuntimeException e) {
+            builder.error("Exposure policy", e.getMessage());
+            return McpExposurePolicy.builtIn();
+        }
     }
 
     private static void checkVersion(Builder builder, McpDistributionPaths paths, McpProjectConfig config) {
@@ -330,10 +345,11 @@ public final class McpDoctor {
     }
 
     private static void smokeTest(Builder builder, McpDistributionPaths paths, McpProjectConfig config,
-                                  Path configPath, int timeoutMs) {
+                                  Path configPath, int timeoutMs, McpExposurePolicy.Policy exposure) {
         Path versionDir = paths.versionDir(config.version());
         if (!Files.isDirectory(versionDir)) {
             builder.warn("stdio handshake", "version not installed, skipped");
+            builder.warn("Tool exposure", "skipped: no tools/list without an installed version");
             return;
         }
         List<String> command = launcherCommand(paths, configPath);
@@ -357,6 +373,7 @@ public final class McpDoctor {
             } else {
                 builder.ok("stdio handshake", mappedProtocolVersion(initialize)
                         + ", tools=" + tools.path("result").path("tools").size());
+                checkExposure(builder, tools.path("result").path("tools"), exposure);
             }
         } catch (TimeoutException e) {
             builder.error("stdio handshake", "timed out after " + timeoutMs + "ms");
@@ -372,6 +389,23 @@ public final class McpDoctor {
             if (process != null && process.isAlive()) {
                 process.destroyForcibly();
             }
+        }
+    }
+
+    /**
+     * 暴露面检查：以客户端实际拿到的 {@code tools/list} 为依据，而不是再枚举一遍常量。
+     *
+     * <p>断言四件事：人工执行链与源码面（impact/approve/gen/...）没有上桌、没有文件系统形状的入参名、
+     * 不可信输入只走两个固定身份、以及每个工具都能归入内置基线或被外部策略显式放行。摘要行给计数，
+     * 明细行给原因，避免"只报一个总数，出了事还要自己猜是哪个工具"。</p>
+     */
+    private static void checkExposure(Builder builder, JsonNode tools, McpExposurePolicy.Policy policy) {
+        McpExposurePolicy.Report report = McpExposurePolicy.evaluate(tools, policy);
+        //  摘要行只报"清单与来源"，级别固定 OK：真正的问题由下面的逐条 finding 计数，
+        //  否则一次违规会被算成两个 error，CI 上的 errors=N 就不准了。
+        builder.ok("Tool exposure", report.summary(policy));
+        for (McpExposurePolicy.Finding finding : report.findings()) {
+            builder.add(finding.level(), "Tool exposure", finding.message());
         }
     }
 
@@ -442,6 +476,10 @@ public final class McpDoctor {
 
         void ok(String name, String message) {
             checks.add(new Check(Level.OK, name, message));
+        }
+
+        void add(Level level, String name, String message) {
+            checks.add(new Check(level, name, message));
         }
 
         void warn(String name, String message) {
