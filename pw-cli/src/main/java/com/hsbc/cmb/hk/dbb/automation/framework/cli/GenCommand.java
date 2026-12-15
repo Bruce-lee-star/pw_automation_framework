@@ -92,8 +92,8 @@ final class GenCommand implements PwCommand {
                                        新步骤仍由作者补 Steps（不伪造方法体）
                   --brief              只读导出上下文包（本仓已注册 step 句式、该功能已有场景、
                                        页面对象字段、计划模板），落到 ~/.pw/.../briefs，供 LLM 写计划
-                  --inventory          只读盘点仓里已有的 feature：哪些在标准布局、哪些还在旧位置、
-                                       各自建议落到哪个功能、哪些自身有问题；落到 ~/.pw/.../inventory
+                  --inventory          只读盘点仓里已有的测试资产：feature / glue / steps / pageObject
+                                       四类路径各在不在标准落点、哪些自身有问题；报告落到 ~/.pw/.../inventory
                   --package <pkg>      草稿模式的包名，默认 com...generated.agent（按功能生成时包名由配置推导）
                   --run-dir <dir>      复用既有 run 目录（pw flow 用；缺省则新建 runId）
                   --steps-map <file>   业务步骤词表（本仓 requirements\\steps-map.json）：
@@ -144,7 +144,7 @@ final class GenCommand implements PwCommand {
                 return PwCli.EXIT_USAGE;
             }
             try {
-                GenInventory.write(ArtifactLayout.fromConfig(projectRoot).featureBase(), projectRoot, out);
+                GenInventory.write(ArtifactLayout.fromConfig(projectRoot), projectRoot, out);
                 return PwCli.EXIT_OK;
             } catch (IllegalArgumentException e) {
                 err.println("盘点不可用：" + e.getMessage());

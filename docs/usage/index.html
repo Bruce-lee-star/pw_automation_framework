@@ -1482,11 +1482,15 @@ tools\pw.cmd gen --function login --version v1 --plan work\login.plan.json</code
 
   <p><b>先看清仓里已经有什么</b>：老仓的用例常散在 <code>features\web\</code>、<code>features\</code> 根，而生成只认 <code>features\&lt;area&gt;\</code> / <code>features\function\</code>，于是模型看不到已有场景、会写第二套平行的。盘点只读，不动业务仓一行代码：</p>
   <pre><code>tools\pw.cmd gen --module . --inventory
-:: → %USERPROFILE%\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\inventory\features.md</code></pre>
+:: → %USERPROFILE%\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\inventory\features.md
+:: → %USERPROFILE%\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\inventory\assets.md</code></pre>
   <ul>
+    <li><b>四类角色一起盘</b>：<code>feature</code> / <code>glue</code> / <code>steps</code> / <code>pageObject</code>。路径本身就是资产的一部分——同一个类站错目录，生成看不见、索引扫不到、review 找不到，所以 <code>assets.md</code> 按三类 base 判定 <code>in place</code> 还是 <code>legacy location</code>，并列出配置的 base 供核对。</li>
     <li>逐文件给结论：<code>managed</code>（标准落点）/ <code>legacy</code>（旧位置、没进资产）/ <code>draft</code>（录制草稿，本来就不是资产），并给可直接抄的 <code>pw gen --function &lt;name&gt;</code> 建议命令。</li>
     <li>顺带点出文件自身的问题：<code>scenario without Then</code>（无法判定通过）、<code>locator in scenario text</code>（定位符进了故事）、跨文件重复的场景标题。</li>
-    <li><code>--brief</code> 里的 <code>repoFeatures</code> 用同一份扫描结果，所以模型写计划时能看到目标功能之外的既有场景。</li>
+    <li>跨文件才看得出的两条：<b>同一句步骤被注册两次</b>（Cucumber 注册期直接 <code>DuplicateStepDefinition</code>，套件起不来）与 <b>feature 与 steps 对不上</b>。注解一律剥掉注释后再匹配——Javadoc 里的用法示例不是"已注册的步骤"。</li>
+    <li><b>零个资产在 base 内</b>时报告会先讲布局不一致，而不是让你逐行读 48 条 <code>legacy location</code>：那通常是 <code>pw.artifacts.*</code> 跟本仓历史布局不是一回事，先决定改配置还是迁移。</li>
+    <li><code>--brief</code> 里的 <code>repoFeatures</code> / <code>existingAssets</code> / <code>assetPaths</code> 用同一份扫描结果：模型写计划时既看得到目标功能之外的既有场景，也知道四类文件该落在哪。</li>
     <li><b>只盘点，不搬运</b>：旧文件照旧能跑；要纳入资产，就在标准落点重新生成——生成器按场景比对，同名场景不会追加第二份。</li>
   </ul>
 

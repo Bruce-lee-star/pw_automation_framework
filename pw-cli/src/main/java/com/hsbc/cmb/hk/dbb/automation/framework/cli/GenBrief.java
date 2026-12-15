@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.AssetInventory;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.FeatureChangeAnalyzer;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.FeatureInventory;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.StepRegistry;
@@ -78,6 +79,17 @@ final class GenBrief {
         tags.add(targets.function());
         tags.add(targets.version());
 
+        //  资产路径本身就是资产的一部分：模型要知道新代码该放在哪四个位置，而不是自己猜目录。
+        ObjectNode paths = root.putObject("assetPaths");
+        paths.put("feature", relative(projectRoot, targets.featureFile()));
+        paths.put("glue", relative(projectRoot, targets.glueFile()));
+        paths.put("steps", relative(projectRoot, targets.stepsFile()));
+        paths.put("pageObject", relative(projectRoot, targets.pageFile()));
+        paths.put("featureBase", relative(projectRoot, layout.featureBase()));
+        paths.put("glueBase", relative(projectRoot, layout.glueBase()));
+        paths.put("stepsBase", relative(projectRoot, layout.stepsBase()));
+        paths.put("pageBase", relative(projectRoot, layout.pageBase()));
+
         ArrayNode rules = root.putArray("rules");
         rules.add("one scenario is one business story: no locators, no URLs, no \"fill the first box\"");
         rules.add("no Scenario Outline: one data row is one independent Scenario");
@@ -123,6 +135,20 @@ final class GenBrief {
                     Files.readString(entry.file(), StandardCharsets.UTF_8))) {
                 titles.add(scenario.title());
             }
+        }
+
+        //  四类资产的实际落点也要给：路径本身就是资产，模型不该自己猜 glue/steps/page 放哪。
+        ArrayNode existingAssets = root.putArray("existingAssets");
+        for (AssetInventory.Entry asset : AssetInventory.scan(scanRoot, layout.javaRoot(),
+                layout.glueBase(), layout.stepsBase(), layout.pageBase()).entries()) {
+            if (asset.kind() == AssetInventory.Kind.FEATURE) {
+                continue;
+            }
+            ObjectNode node = existingAssets.addObject();
+            node.put("role", asset.kind().label());
+            node.put("path", relative(projectRoot, layout.javaRoot().resolve(asset.relative())));
+            node.put("owner", asset.owner());
+            node.put("inPlace", asset.inPlace());
         }
 
         ArrayNode fields = root.putArray("pageFields");

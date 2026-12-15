@@ -68,7 +68,8 @@ public final class StepRegistry {
     }
 
     private static void collect(String text, String relative, Map<String, String> found) {
-        String[] lines = text.split("\\R", -1);
+        //  注释里的用法示例不是"已注册的步骤"：先剥注释，行号仍对得上
+        String[] lines = JavaSource.stripComments(text).split("\\R", -1);
         for (int i = 0; i < lines.length; i++) {
             Matcher matcher = ANNOTATION.matcher(lines[i]);
             while (matcher.find()) {

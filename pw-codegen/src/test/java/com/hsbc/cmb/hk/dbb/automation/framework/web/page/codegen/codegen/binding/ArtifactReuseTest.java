@@ -162,4 +162,30 @@ public class ArtifactReuseTest {
         assertEquals(0, StepRegistry.scan(root).size());
         assertEquals(0, StepRegistry.scan(root.resolve("does-not-exist")).size());
     }
+
+    /** 注释里的用法示例不是已注册步骤：否则 brief 会给出本仓根本没有的句式。 */
+    @Test
+    public void registry_ignores_phrases_inside_comments() throws Exception {
+        Path root = tmp.newFolder("commented").toPath();
+        Path file = root.resolve("LoginSteps.java");
+        Files.writeString(file, """
+                class LoginSteps {
+                    /**
+                     * 用法示例：
+                     * @Given("logon DBB {string} environment as user {string}")
+                     */
+                    // @When("I comment out a step")
+                    @Then("the home heading is shown")
+                    void home() {
+                        String notAComment = "// not a comment";
+                    }
+                }
+                """, StandardCharsets.UTF_8);
+
+        StepRegistry registry = StepRegistry.scan(root);
+
+        assertEquals(1, registry.size());
+        assertTrue(registry.contains("the home heading is shown"));
+        assertFalse(registry.contains("logon DBB {string} environment as user {string}"));
+    }
 }

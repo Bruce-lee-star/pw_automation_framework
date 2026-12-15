@@ -281,9 +281,12 @@ brief 里有：本仓已注册的 step 句式（`steps`）、该功能已有场�
 ```bash
 pw gen --module . --inventory
 # → <状态根>\projects\<repo>-<hash>\inventory\features.md
+# → <状态根>\projects\<repo>-<hash>\inventory\assets.md
 ```
 
 报告逐文件给 `managed` / `legacy` / `draft`，以及可直接抄的 `pw gen --function <name>` 建议命令；`problems` 列的是文件自身写歪了（没有 `Then`、定位符进了故事）。**旧文件不搬、先别删**：在标准落点重新生成，生成器按场景比对，同名场景不会追加第二份。
+
+一个功能的资产不止 `.feature`：`feature` / `glue` / `steps` / `pageObject` 的**路径本身就是资产**——站错目录就没人看得见。`assets.md` 按三类 base 判定 `in place` / `legacy location`，报重复注册的步骤短语（注册期直接 `DuplicateStepDefinition`）与 feature↔steps 对不上的地方。`--brief` 里的 `assetPaths` 给出四类文件的确切落点，`existingAssets` 列出仓里已有的 glue/steps/page，照着放，不要自己另起一套目录。
 
 `--plan` 只写 **feature + glue**，Steps 与页面对象不动——计划里只允许调用已有步骤，新步骤是你自己（或人）的代码任务，工具不会替你伪造方法体。落点、类名、tag 仍由 `--function` / `--version` / `--area` 决定，计划里的文件名与包名只作参考。
 

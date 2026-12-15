@@ -527,6 +527,42 @@ public class GenCommandContractTest {
                 project.resolve("src/test/resources/features/function")));
     }
 
+    /** 路径本身就是资产：glue / steps / pageObject 站错目录、短语重复注册，都要在盘点里说清。 */
+    @Test
+    public void inventoryCoversGlueStepsAndPageObjectPaths() throws Exception {
+        Path project = folder.newFolder("biz-assets").toPath();
+        Path home = folder.newFolder("pw-home-assets").toPath();
+        Path functionBase = project.resolve(
+                "src/test/java/com/hsbc/cmb/hk/dbb/automation/tests/function");
+        writeFile(functionBase.resolve("login/steps/LoginSteps.java"), """
+                class LoginSteps {
+                    @Then("the home heading is shown")
+                    void home() {}
+                }
+                """);
+        writeFile(functionBase.resolve("login/page/LoginPage.java"), """
+                class LoginPage {
+                    @RoleElement(name = "username") RoleElement usernameInput;
+                }
+                """);
+        writeFile(project.resolve("src/test/java/legacy/OldSteps.java"), """
+                class OldSteps {
+                    @Then("the home heading is shown")
+                    void home() {}
+                }
+                """);
+
+        Result result = withHome(home, () -> run("gen", "--module", project.toString(), "--inventory"));
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exit);
+        String assets = Files.readString(firstFileEndingWith(home, "assets.md"), StandardCharsets.UTF_8);
+        assertTrue("四类角色都要列出来", assets.contains("pageObject") && assets.contains("steps"));
+        assertTrue("站错目录要标 legacy location", assets.contains("legacy location"));
+        assertTrue("重复短语在注册期就炸", assets.contains("the home heading is shown"));
+        assertTrue(assets, assets.contains("DuplicateStepDefinition"));
+        assertTrue("在标准落点的要标 in place", assets.contains("in place"));
+    }
+
     /** 计划要覆盖的业务可能已经在别的 feature 里：brief 必须把它给出来。 */
     @Test
     public void briefListsRepoFeaturesOutsideTheTargetFunction() throws Exception {
@@ -584,6 +620,12 @@ public class GenCommandContractTest {
     private static void writeRequirement(Path project, String function, String version, String text)
             throws IOException {
         Path file = project.resolve("requirements").resolve(function).resolve(version).resolve("requirement.md");
+        Files.createDirectories(Objects.requireNonNull(file.getParent()));
+        Files.writeString(file, text, StandardCharsets.UTF_8);
+    }
+
+    /** 任意落点的源码/资源文件（盘点用例要摆出"站错目录"的资产）。 */
+    private static void writeFile(Path file, String text) throws IOException {
         Files.createDirectories(Objects.requireNonNull(file.getParent()));
         Files.writeString(file, text, StandardCharsets.UTF_8);
     }
