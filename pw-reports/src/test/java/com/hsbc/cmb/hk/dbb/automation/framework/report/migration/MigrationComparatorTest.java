@@ -294,8 +294,8 @@ class MigrationComparatorTest {
     }
 
     @Test
-    @DisplayName("分片目录（只有 snapshot.part-*）也能比对：合并后与 snapshot.json 等价")
-    void partsAreMergedWhenSnapshotMissing() throws IOException {
+    @DisplayName("只有分片、没有 snapshot.json：记录仍合并出来，但判 INCONCLUSIVE + SNAPSHOT_INCOMPLETE")
+    void partsOnlyIsInconclusive() throws IOException {
         Path baseDir = roleDir("baseline");
         ObjectNode baseRecord = record(baseDir, "deposit", LEGACY, 200, "{\"id\":1}", "Mon");
         Files.writeString(baseDir.resolve("snapshot.part-1-1-1.json"),
@@ -307,7 +307,11 @@ class MigrationComparatorTest {
 
         var result = new MigrationComparator().compare(baseDir, candDir, root.resolve("out"));
 
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.EQUAL);
+        // 这一轮没跑完（没合并出 snapshot.json）：合并出的记录仍要能看见，但绝不判绿
         assertThat(result.report().path("summary").path("totalApis").asInt()).isEqualTo(1);
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        assertThat(result.report().path("evidence").path("inconclusiveReasons").toString())
+                .contains("SNAPSHOT_INCOMPLETE");
+        assertThat(result.report().path("evidence").path("captureError").asLong()).isZero();
     }
 }

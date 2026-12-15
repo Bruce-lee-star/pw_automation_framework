@@ -145,6 +145,12 @@ public final class MigrationComparator {
         if (baseline == null || candidate == null) {
             infraReasons.add("SNAPSHOT_UNAVAILABLE");
         }
+        // 只有 part、没有 snapshot.json = 这一轮没跑完（被强杀或还在写）。记录照样合并出来给人看，
+        // 但绝不能因此判 EQUAL：两轮执行纪律是"先基线跑完、再跑候选"，缺一轮终态的比对没有结论价值。
+        if (hasRecordsButNoFinalSnapshot(baselineDir, baseline)
+                || hasRecordsButNoFinalSnapshot(candidateDir, candidate)) {
+            infraReasons.add("SNAPSHOT_INCOMPLETE");
+        }
         long captureErrors = baseMeta.path("captureError").asLong(0)
                 + candMeta.path("captureError").asLong(0);
 
@@ -606,6 +612,16 @@ public final class MigrationComparator {
         out.values().forEach(list -> list.sort((a, b) ->
                 a.path("url").asText("").compareTo(b.path("url").asText(""))));
         return out;
+    }
+
+    /**
+     * 该侧是否"有记录、但没有 {@code snapshot.json}"——即这一轮只留下了分片（未正常结束）。
+     *
+     * <p>目录缺失/无任何记录不在此列：那属于 {@code SNAPSHOT_UNAVAILABLE}，原因不同，不要混在一起报。</p>
+     */
+    private static boolean hasRecordsButNoFinalSnapshot(Path dir, List<JsonNode> records) {
+        return dir != null && records != null && !records.isEmpty()
+                && !Files.isRegularFile(dir.resolve("snapshot.json"));
     }
 
     /** 读快照：优先 {@code snapshot.json}，否则合并 part；都不存在返回 {@code null}。 */

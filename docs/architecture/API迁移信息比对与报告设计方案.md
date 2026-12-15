@@ -167,13 +167,31 @@ v1 把"部分 API 命中旧 Host"写成普遍风险，与 `EntityBuilder` 实际
 
 - `runId` 解析顺序：`api.migration.runId`（系统属性/环境变量/配置文件）→ 缺省 `<yyyyMMdd-HHmmss>-<pid>`（`FrameworkClock` 取时 + 进程号，同秒并发两个 JVM 也不会撞目录）。
 - **`runId` 是"这一轮是谁跑的"的标识，不是配对键**。配对由 CLI 显式给出的两个角色目录决定：`MigrationReportCli --baseline <dir> --candidate <dir> --out <dir>`；报告在 `evidence.runs.{baseline,candidate}` 各记一份 `{runId, role, records, snapshotComplete}`，顶层不再有 `runId`。
-- 两轮之间允许复用：基线快照可作 CI 缓存，用 `--baseline` 指回历史目录即可，不要求两轮同时刻。
+- 基线快照可作 CI 缓存复用（`--baseline` 指回历史目录），但**不改变"先基线、后候选"的串行顺序**。
+
+#### 4.3.1 两轮执行纪律：同一账号、严格串行
+
+两轮用**同一个账号、同一套用例**，一轮跑完再跑下一轮：
+
+| 纪律 | 原因 |
+|---|---|
+| 同一账号 | 换账号会换 `profile` / `role` / 菜单可见项（靶场 `/api/profile/list`、`/api/leftmenu/*` 按账号返回），这些差异是**环境噪音**，会把真正的契约差异埋掉 |
+| 严格串行：第 1 轮**进程退出**后才起第 2 轮 | `single` SSO 语义下同账号再次登录会踢掉旧会话（真实 DBB 同样如此："cannot log in the same profile simultaneously"）。两轮重叠时第 1 轮中途变 401，报告里会出现成片 `STATUS_MISMATCH`，而那是自己造成的 |
+| 不并行、不用 matrix 同时打两个 Host | 同上；并行只在"不同账号 + `env`/`multi` 模式"下成立，不在本期口径内 |
+
+判定"这一轮真的完成了"看三条，缺一条就不要起下一轮：
+
+1. 进程已退出（`ShutdownCoordinator` 已执行，`snapshot.json` 已合并、`part-*` 已删除）；
+2. `<output>/migration/<runId>/<role>/snapshot.json` 存在；
+3. `meta.json` 的 `records` 与预期用例规模一致（至少不为 0，且 `snapshotComplete=true`）。
+
+另外两项会话参数要覆盖单轮时长，否则长套件会在**轮内**掉会话：`/api/sessions/ttl`、`/api/sessions/idle`（靶场默认不超时，真实环境按需放宽）。
 
 ### 4.4 落盘时机与并发（v2 新增）
 
 - **缓冲 + 分片**：sink 在内存积累到 `api.migration.flush.records`（默认 200）条或单条 sidecar 写完立即 flush 一次分片文件；不逐条重写主 JSON。
 - **分片命名**：`snapshot.part-<pid>-<threadHash>-<seq>.json`，天然避免并行写冲突。
-- **合并时机**：`snapshot.json` 在 JVM 结束时由 `ShutdownCoordinator` 钩子合并所有 part 并删除 part；若进程被强杀，比对器可接受"只有 part"的目录并自行合并（`INCONCLUSIVE` 之外不判 PASS）。
+- **合并时机**：`snapshot.json` 在 JVM 结束时由 `ShutdownCoordinator` 钩子合并所有 part 并删除 part；若进程被强杀，目录里只剩 part。比对器把 part 合并出来是为了**让人看见捕到了什么**，但**只有 part = 这一轮没跑完**，一律记 `SNAPSHOT_INCOMPLETE` 并强制 `INCONCLUSIVE` —— 绝不因为合并出的记录恰好相等就判绿。
 - **崩溃语义**：sidecar 先写、记录后写（先文件后引用），保证不会出现"记录指向不存在的正文"；反向残留（孤儿 sidecar）由比对器忽略并计数。
 
 ---
@@ -305,7 +323,8 @@ stableKey = caseId + "|" + normalize(entityName) + "|" + upper(method) + "|"
 
 ### 7.3 不可配对情形
 
-- 任一快照缺失 / 无法解析 / 只有 part 且合并失败 → `SNAPSHOT_UNAVAILABLE`，verdict `INCONCLUSIVE`。
+- 任一快照缺失 / 无法解析 → `SNAPSHOT_UNAVAILABLE`，verdict `INCONCLUSIVE`。
+- 只有 part、没有 `snapshot.json` → `SNAPSHOT_INCOMPLETE`，verdict `INCONCLUSIVE`（记录仍合并展示；"分片合并成功"不等于"这一轮跑完了"）。
 - 两轮 `baseUri` 相同 → `SAME_HOST`，verdict `INCONCLUSIVE`（§5.4）。
 - 证据头部 `captureError > 0` → 整体 `INCONCLUSIVE`（证据不完整，不允许判 PASS）。
 
@@ -371,7 +390,7 @@ stableKey = caseId + "|" + normalize(entityName) + "|" + upper(method) + "|"
 | `API_MISSING` / `API_EXTRA` | 某 API 只在一轮出现 | ERROR（同上） |
 | `SAME_HOST` | 两轮 `baseUri` 相同 | WARN + `INCONCLUSIVE` |
 | `BODY_OVER_LIMIT` / `BODY_COMPARE_BUDGET_EXCEEDED` | 正文超限 / 超预算 | WARN + `INCONCLUSIVE` |
-| `CAPTURE_ERROR` / `SNAPSHOT_UNAVAILABLE` | 证据不完整 | `INCONCLUSIVE`（INFRA） |
+| `CAPTURE_ERROR` / `SNAPSHOT_UNAVAILABLE` / `SNAPSHOT_INCOMPLETE` | 证据不完整 | `INCONCLUSIVE`（INFRA） |
 
 **verdict 枚举唯一口径**：`EQUAL` → `PASS_WITH_WARN` → `FAIL` → `INCONCLUSIVE`（后者优先级最高，任何"证据不完整/不可比"都压过前两者）。`ENFORCE` 只对 `FAIL` 与 `INCONCLUSIVE` 非零退出；`COMPARE` 一律 0。
 
@@ -527,7 +546,7 @@ migration-compare:
 
 ### 11.3 并发与隔离
 
-两轮必须独立进程；同一流水线并跑多个迁移任务用 `runId` 隔离目录；分片文件按 `pid + threadHash + seq` 命名，互不覆盖；比对阶段可重复执行、可重放历史快照。
+两轮必须独立进程、**同账号串行**（§4.3.1：第 1 轮进程退出、`snapshot.json` 合并完成后才起第 2 轮）；同一流水线并跑多个迁移任务用 `runId` 隔离目录；分片文件按 `pid + threadHash + seq` 命名，互不覆盖；比对阶段可重复执行、可重放历史快照。
 
 ---
 
@@ -580,7 +599,7 @@ migration-compare:
 |---|---|---|---|
 | 单元 | `ApiStableKeyTest` | 路径参数归一化、大小写、`caseId` 维度、重复斜杠、版本号段不归一 | 已落地（4 例） |
 | 单元 | `CanonicalizerTest` | Map 排序、JSON 递归排序、数组有序/无序、`1` vs `1.0`、文本规范化、易变 path 命中 | 已落地（7 例） |
-| 单元 | `MigrationComparatorTest` | 全字段差异检出、白名单只 WARN、缺失/新增、同 Host `INCONCLUSIVE`、verdict 优先级、超长正文尾部差异、分片目录合并、两侧 runId 各自记账 | 已落地（11 例） |
+| 单元 | `MigrationComparatorTest` | 全字段差异检出、白名单只 WARN、缺失/新增、同 Host `INCONCLUSIVE`、verdict 优先级、超长正文尾部差异、只有 part 判 `SNAPSHOT_INCOMPLETE`、两侧 runId 各自记账 | 已落地（11 例） |
 | 单元 | `BodySidecarStoreTest` | 百万字符往返不丢字节、sha256 内容寻址、预览 UTF-8 边界安全、缺失文件返回 null | 已落地（5 例） |
 | 单元 | `MigrationEvidenceSinkTest` | 敏感值不落盘、正文走 sidecar、目录形态、合并与 meta 计数、超限只标记 | 已落地（6 例） |
 | 单元 | `ApiHostResolverTest` | `FULL_HOST_URL` 三态、空白串拦截、两条构造路径一致（修 C-1） | 已落地（5 例） |
