@@ -8,6 +8,8 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalGrant;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalPending;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalStore;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -55,6 +57,7 @@ public final class FileApprovalStore implements ApprovalStore {
     private static final String GRANTS_KEY = "grants";
     private static final String SIGNATURE_KEY = "signature";
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final Logger LOG = LoggerFactory.getLogger(FileApprovalStore.class);
     /** JVM 内按审批文件串行：FileLock 是进程级的，同 JVM 双实例再取锁会抛 OverlappingFileLockException。 */
     private static final Map<Path, ReentrantReadWriteLock> JVM_LOCKS = new ConcurrentHashMap<>();
 
@@ -530,14 +533,38 @@ public final class FileApprovalStore implements ApprovalStore {
         ObjectNode root = MAPPER.createObjectNode();
         root.set(PENDING_KEY, document.pending());
         root.set(GRANTS_KEY, document.grants());
-        Path tmp = Files.createTempFile(parent == null ? Path.of(".") : parent,
-                "pw-approvals-", ".json.tmp");
+        byte[] payload = MAPPER.writerWithDefaultPrettyPrinter().writeValueAsBytes(root);
+        Path dir = parent == null ? Path.of(".") : parent;
+        Path tmp = Files.createTempFile(dir, "pw-approvals-", ".json.tmp");
         try {
-            Files.writeString(tmp, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root),
-                    StandardCharsets.UTF_8);
+            //  先刷数据再换名。只做 ATOMIC_MOVE 而不 fsync，掉电后可能"改名已落盘、内容还没落盘"，
+            //  审批记录会静默回退成旧版本甚至空文件——对授权这类控制面数据不能接受。
+            try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.WRITE,
+                    StandardOpenOption.TRUNCATE_EXISTING)) {
+                java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(payload);
+                while (buffer.hasRemaining()) {
+                    channel.write(buffer);
+                }
+                channel.force(true);
+            }
             Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            forceDirectory(dir);
         } finally {
             Files.deleteIfExists(tmp);
+        }
+    }
+
+    /**
+     * 目录项也要落盘：rename 的持久化在部分文件系统上需要单独 fsync 父目录。
+     *
+     * <p>Windows 不允许把目录当文件打开，因此这一步失败只当"该系统不支持"处理——它是加固，
+     * 不是正确性前提（数据本身已经在 move 之前 force 过）。</p>
+     */
+    private static void forceDirectory(Path dir) {
+        try (FileChannel channel = FileChannel.open(dir, StandardOpenOption.READ)) {
+            channel.force(true);
+        } catch (IOException ignored) {
+            LOG.debug("directory fsync unavailable at {}; data file was already forced", dir, ignored);
         }
     }
 

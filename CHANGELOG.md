@@ -86,6 +86,7 @@ superseded_by: null
 - `nls` 的 `assertWith` 与"查不到 key"提示改由 `mcp/mcp.nls.json` 提供（`mcp.nls.assertWith` / `mcp.nls.searchNoMatch`，zh-CN、en-US、zh-Hant 三份齐全），不再硬编码在 Java 里。
 - `pw mcp doctor` 不再为了"检查目录"而 `mkdirs()`：缺目录报 WARN（首次写入时自然创建），只读现场（镜像、审计快照）也能跑完诊断。
 - `McpChecksums.sha256` 改为 64 KiB 流式摘要：`serve` 启动要哈希整条 classpath，`readAllBytes` 在几十兆 jar 上白占一份堆，超大文件直接 OOM。校验口径与逐文件核对逻辑不变。
+- 审批文件写入补上持久化屏障：临时文件先 `force(true)` 再 `ATOMIC_MOVE`，替换后对父目录再 fsync 一次（平台不支持就跳过）。此前只做原子改名，掉电后可能出现"改名已落盘、内容未落盘"，`approvals.json` 会静默回退成旧版本甚至空文件——授权属于控制面数据，不能靠运气。
 - 审计写入不再**每个事件建两次目录**：审计目录进程内只建一次，目录被外部删掉时由重开路径补建一次。这条路径在每次工具调用的同步段上，实测把单事件固定开销从 5.42 ms 降到 4.75 ms（intent 事件，含 HMAC 与链校验）。result 事件的 36 ms 级耗时主要来自 `force(false)` 把脏页刷到盘，属于持久化强度而非框架开销，未改动。
 
 ### 变更

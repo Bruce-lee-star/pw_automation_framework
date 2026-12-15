@@ -380,6 +380,28 @@ public class FileApprovalStoreTest {
         }
     }
 
+    /** 写入走"临时文件 → force → 原子替换"，且不把临时文件留在审批目录里。 */
+    @Test
+    public void writeLeavesNoTemporaryFilesBehind() throws Exception {
+        Path file = file();
+        FileApprovalStore store = store(file);
+        long live = System.currentTimeMillis() + 60_000L;
+        store.putPending(new ApprovalPending("p-1", "perform_action",
+                request("perform_action", "m-1").fingerprint(), live));
+        store.grant(new ApprovalGrant("g-1", "perform_action",
+                request("perform_action", "m-1").fingerprint(), live, 1));
+
+        try (java.util.stream.Stream<Path> listing = Files.list(file.getParent())) {
+            List<String> names = listing.map(path -> path.getFileName().toString())
+                    .filter(name -> name.endsWith(".tmp"))
+                    .toList();
+            assertTrue("写入后不得残留临时文件: " + names, names.isEmpty());
+        }
+        JsonNode root = MAPPER.readTree(Files.readString(file, StandardCharsets.UTF_8));
+        assertEquals(1, root.path("pending").size());
+        assertEquals(1, root.path("grants").size());
+    }
+
     /**
      * 读共享 + 写排他：并发读不阻塞、写不会被读到半截。
      *
