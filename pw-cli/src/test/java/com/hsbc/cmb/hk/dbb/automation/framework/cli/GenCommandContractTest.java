@@ -467,6 +467,61 @@ public class GenCommandContractTest {
         assertTrue(result.err.contains("--plan"));
     }
 
+    /** 需求改了，代码里哪些东西该跟着动：先出影响报告，删不删另说。 */
+    @Test
+    public void impactReportsOrphansButOnlyPruneRemovesThem() throws Exception {
+        Path project = folder.newFolder("biz-impact").toPath();
+        Path home = folder.newFolder("pw-home-impact").toPath();
+        writeRequirement(project, "login", "v1", REQUIREMENT);
+        Path steps = project.resolve(
+                "src/test/java/com/hsbc/cmb/hk/dbb/automation/tests/function/login/steps/LegacySteps.java");
+        //  夹具自带注解桩：校验期的 javac 没有业务仓依赖，缺了它编译不过
+        writeFile(project.resolve("src/test/java/io/cucumber/java/en/Then.java"), """
+                package io.cucumber.java.en;
+
+                public @interface Then {
+                    String value();
+                }
+                """);
+        writeFile(steps, """
+                package com.hsbc.cmb.hk.dbb.automation.tests.function.login.steps;
+
+                import io.cucumber.java.en.Then;
+
+                public class LegacySteps {
+                    @Then("the old dashboard is shown")
+                    public void oldDashboard() {}
+                }
+                """);
+
+        Result generated = withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString()));
+        assertEquals(generated.out + generated.err, PwCli.EXIT_OK, generated.exit);
+        String impact = Files.readString(firstFileEndingWith(home, ".impact.md"), StandardCharsets.UTF_8);
+        assertTrue(impact, impact.contains("delete candidates"));
+        assertTrue("孤儿要指名道姓", impact.contains("the old dashboard is shown"));
+        assertTrue("默认不删代码", Files.readString(steps, StandardCharsets.UTF_8).contains("oldDashboard"));
+
+        Result pruned = withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString(), "--prune-orphans"));
+        assertEquals(pruned.err, PwCli.EXIT_OK, pruned.exit);
+        assertFalse("显式开关才删", Files.readString(steps, StandardCharsets.UTF_8).contains("oldDashboard"));
+        boolean archived;
+        try (Stream<Path> stream = Files.walk(home)) {
+            archived = stream.anyMatch(p -> p.toString().replace('\\', '/')
+                    .endsWith("/previous/login.v1/LegacySteps.java"));
+        }
+        assertTrue("删之前必须归档", archived);
+    }
+
+    /** --check 不写盘，与 --prune-orphans 互斥：预检只该回答"落后没有"。 */
+    @Test
+    public void pruneOrphansIsRejectedWithCheck() {
+        Result result = run("gen", "--function", "login", "--check", "--prune-orphans");
+        assertEquals(PwCli.EXIT_USAGE, result.exit);
+        assertTrue(result.err.contains("--prune-orphans"));
+    }
+
     /** 上下文包：模型写计划前要先知道本仓已有什么，不能靠猜。 */
     @Test
     public void briefExportsContextUnderUserHome() throws Exception {

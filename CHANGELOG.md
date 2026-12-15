@@ -29,6 +29,8 @@ superseded_by: null
 - pw gen 新增 --brief：只读导出上下文包（本仓已注册 step 句式、该功能已有场景、页面 @RoleElement 字段、计划模板与硬规则），落到用户目录 briefs 下，让 LLM 写计划时读同一份事实，不用每轮自己翻目录。
 - `pw gen` 新增 `--inventory`：只读盘点仓里已有的 feature，回答「已有用例没进测试资产怎么办」。扫描范围是 features 根（自动从 `<features>/function` 上退一层，否则旧位置的用例一条都看不见），逐文件判定 `managed`（标准落点）/ `legacy`（旧位置）/ `draft`（录制草稿），给可直接抄的 `pw gen --function <name>` 建议命令，并点出文件自身的问题（`scenario without Then`、`locator in scenario text`）与跨文件重复的场景标题；报告落到 `~/.pw/projects/<repo>-<hash>/inventory/features.md`，不动业务仓。`--brief` 的 `repoFeatures` 用同一份扫描结果，模型写计划时能看到目标功能之外的既有场景。
 - `--inventory` 同时盘**四类资产路径**：`feature` / `glue` / `steps` / `pageObject`，另出 `inventory/assets.md`。路径本身就是资产的一部分——同一个类站错目录，生成看不见、索引扫不到，所以按三类 base 判定 `in place` / `legacy location`，列出配置的 base 供核对；一个 assets 都不在 base 内时先报「配置的标准落点与仓里实际布局不一致」，而不是让人逐行读几十条 legacy。跨文件的两类问题也一并报：同一句步骤被注册两次（`DuplicateStepDefinition` 会让套件起不来）、feature 与 steps 对不上（双向点名）。注解匹配前先剥注释（Javadoc 里的用法示例不是已注册步骤），`--brief` 的 `steps` 因此从注释示例里瘦身，并新增 `assetPaths`（四类文件的确切落点）与 `existingAssets`（仓里已有的 glue/steps/page 清单）。
+- `pw gen` 每次生成后出**资产影响报告**：按引用关系判定本功能的 feature/glue/steps/pageObject 各是新增、保持还是删除，报告落在 `~/.pw/.../changes/`。
+- 新增 `--prune-orphans`：显式要求才删孤儿，删前整份归档到 `changes/previous/`，可随时翻回。
 
 - `pw gen` 新增**页面对象生成**（Role-First 搬运）：录制里的 `role=` / `testid=` 抬成 `@RoleElement` 字段，同名去重、已有字段（含人补的 visible/key）不动；`css=` / `xpath=` / 纯 `id=` 不生成字段，只留 `// TODO locator gap` 并进缺口清单（用户目录 locators 下按功能与版本命名）；缺口用 `--locators` JSON 回灌，只收 role/testid
 

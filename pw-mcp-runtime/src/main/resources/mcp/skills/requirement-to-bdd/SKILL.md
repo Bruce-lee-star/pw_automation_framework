@@ -288,6 +288,15 @@ pw gen --module . --inventory
 
 一个功能的资产不止 `.feature`：`feature` / `glue` / `steps` / `pageObject` 的**路径本身就是资产**——站错目录就没人看得见。`assets.md` 按三类 base 判定 `in place` / `legacy location`，报重复注册的步骤短语（注册期直接 `DuplicateStepDefinition`）与 feature↔steps 对不上的地方。`--brief` 里的 `assetPaths` 给出四类文件的确切落点，`existingAssets` 列出仓里已有的 glue/steps/page，照着放，不要自己另起一套目录。
 
+一个功能在本轮需求里的四类资产，结局可能是新增、保持，也可能是**删除**——判定不看文件新旧，看引用关系。每次 `pw gen` 都会出一份影响报告：
+
+```
+pw gen --function login --module .
+# → <状态根>\projects\<repo>-<hash>\changes\login.v1.impact.md
+```
+
+`new` 是本轮要补的代码，`keep` 不动，`delete` 是没有任何 feature 再引用的定义 / 没人引用的页面字段——判定范围是本功能目录下的全部文件。报告只是报告；删代码要显式 `--prune-orphans`，且原文件先整份归档到 `changes\previous\`。
+
 `--plan` 只写 **feature + glue**，Steps 与页面对象不动——计划里只允许调用已有步骤，新步骤是你自己（或人）的代码任务，工具不会替你伪造方法体。落点、类名、tag 仍由 `--function` / `--version` / `--area` 决定，计划里的文件名与包名只作参考。
 
 工具会先做**故事级校验**，任一条不满足就整份拒绝并一次列出全部问题：

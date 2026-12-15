@@ -7,6 +7,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.analysis.apicase.ApiCaseTable;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.analysis.apicase.ApiCaseTableParser;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.AssetImpact;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.FeatureInventory;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.OrphanPruner;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.RequirementScriptService;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.StepRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.StepVocabulary;
@@ -78,6 +81,8 @@ final class GenCommand implements PwCommand {
                   --check              只比对不写盘：仓里的脚本落后于需求时退出码 3（CI 门禁用）
                   --replace            整份覆盖已存在的产物（包括手写文件）；默认是增量合并
                   --prune-stale        删除已被需求剔除的场景（默认只打 @stale 标签，不删）
+                  --prune-orphans      删除没有任何 feature 再引用的步骤定义与页面字段
+                                       （默认只出 impact.md 报告；删除前整份归档到 ~/.pw/.../previous）
                   --locators <file>    外部补齐的定位 JSON（canonical → role/testid 形式），用于页面对象缺口
                   --augment            （兼容保留，默认已是增量）：目标已存在时合并而不是报冲突
                   --accept-changes     （兼容保留，默认已改写）：步骤变了时按新需求重写该场景
@@ -108,10 +113,12 @@ final class GenCommand implements PwCommand {
     public int run(CliOptions options, PrintStream out, PrintStream err) {
         options.requireOnly("text", "text-file", "function", "version", "draft", "module",
                 "package", "run-dir", "json", "steps-map", "area", "augment", "accept-changes",
-                "check", "replace", "prune-stale", "locators", "plan", "brief", "inventory");
+                "check", "replace", "prune-stale", "locators", "plan", "brief", "inventory",
+                "prune-orphans");
         boolean check = options.flag("check");
         boolean replace = options.flag("replace");
         boolean pruneStale = options.flag("prune-stale");
+        boolean pruneOrphans = options.flag("prune-orphans");
         boolean json = options.flag("json");
         Path root = ProjectRoot.locate();
         //  需求树与产物落点属于「用例工程」，而运行目录/台账属于「框架根」：两者可能不是同一个地方
@@ -205,6 +212,14 @@ final class GenCommand implements PwCommand {
         }
         if (check && replace) {
             err.println("参数错误：--check 不写盘，与 --replace 互斥");
+            return PwCli.EXIT_USAGE;
+        }
+        if (check && pruneOrphans) {
+            err.println("参数错误：--check 不写盘，与 --prune-orphans 互斥（只看影响就够，删不删另跑一次）");
+            return PwCli.EXIT_USAGE;
+        }
+        if (pruneOrphans && (draft || brief || options.has("inventory"))) {
+            err.println("参数错误：--prune-orphans 只作用于按功能生成的产物，不与 --draft / --brief / --inventory 组合");
             return PwCli.EXIT_USAGE;
         }
         //  增量是默认口径：目标已存在就合并（谁写的都合并，只追加/按场景收敛，不整份覆盖）。
@@ -364,6 +379,11 @@ final class GenCommand implements PwCommand {
         Path gapFile = draft ? null
                 : GenArtifacts.writeLocatorGaps(projectRoot, function, version, result.pageGaps(), err);
 
+        //  四类资产各是什么动作：feature 由变更报告给，glue/steps/page 由引用关系判定。
+        //  这一步是"需求改了，代码里哪些东西该跟着动"的答案——只报告，不擅自动代码。
+        Path impactFile = draft ? null
+                : writeImpact(layout, projectRoot, targets, pruneOrphans, json, err, out);
+
         int exit = switch (result.exitCode()) {
             case RequirementScriptService.EXIT_OK -> PwCli.EXIT_OK;
             case RequirementScriptService.EXIT_INPUT_ERROR -> PwCli.EXIT_INPUT;
@@ -384,9 +404,63 @@ final class GenCommand implements PwCommand {
             out.println(report);
         } else {
             printText(layout, context, draft, function, version, digest, apiTables, result, changeReport,
-                    gapFile, previousDir, exit, err, out);
+                    gapFile, previousDir, impactFile, exit, err, out);
         }
         return exit;
+    }
+
+    /**
+     * 写影响报告（四类资产各是什么动作），并在显式要求时删除孤儿。
+     *
+     * <p>报告与删除分两步：报告每次都出（一次需求一次判断），删除只在 {@code --prune-orphans}
+     * 下发生，且原文件先整份归档——"删错了能不能翻回来"决定这条链路敢不敢用。</p>
+     *
+     * @return 报告路径；写不进去返回 {@code null}
+     */
+    private static Path writeImpact(ArtifactLayout layout, Path projectRoot, ArtifactLayout.Targets targets,
+                                    boolean pruneOrphans, boolean json, PrintStream err, PrintStream out) {
+        Path dir = McpProjectHome.of(projectRoot).resolve("changes");
+        Path file = dir.resolve(targets.function() + "." + targets.version() + ".impact.md");
+        try {
+            String featureRole = Files.isRegularFile(targets.featureFile()) ? "UPDATE" : "NEW";
+            AssetImpact.Report impact = AssetImpact.assess(featureRole,
+                    FeatureInventory.rootOf(layout.featureBase()), targets.featureFile(), layout.javaRoot(),
+                    targets.glueFile(), targets.stepsFile(), targets.pageFile());
+            List<OrphanPruner.Pruned> pruned = List.of();
+            if (pruneOrphans) {
+                Path archive = dir.resolve("previous")
+                        .resolve(targets.function() + "." + targets.version());
+                pruned = OrphanPruner.prune(impact.by(AssetImpact.Action.DELETE), archive);
+            }
+            StringBuilder body = new StringBuilder(impact.markdown());
+            if (pruneOrphans) {
+                body.append("\n## Pruned\n\n");
+                if (pruned.isEmpty()) {
+                    body.append("nothing was removed\n");
+                }
+                for (OrphanPruner.Pruned item : pruned) {
+                    body.append("- ").append(item.file()).append(": ")
+                            .append(String.join(", ", item.symbols())).append('\n');
+                }
+            }
+            Files.createDirectories(dir);
+            Files.writeString(file, body.toString(), StandardCharsets.UTF_8);
+            if (!json) {
+                //  --json 的 stdout 只允许有一个 JSON 对象，人读的话一律走文本模式
+                out.println("impact: " + file);
+                out.println("  assets: new " + impact.count(AssetImpact.Action.NEW)
+                        + ", keep " + impact.count(AssetImpact.Action.KEEP)
+                        + ", delete candidates " + impact.count(AssetImpact.Action.DELETE));
+                if (!pruned.isEmpty()) {
+                    out.println("  pruned: " + pruned.size() + " file(s); originals archived under "
+                            + dir.resolve("previous").resolve(targets.function() + "." + targets.version()));
+                }
+            }
+            return file;
+        } catch (IOException e) {
+            err.println("影响报告写不进 " + file + "：" + e.getMessage());
+            return null;
+        }
     }
 
     /**
@@ -492,7 +566,7 @@ final class GenCommand implements PwCommand {
                                   String function, String version, String digest,
                                   List<ApiCaseTable> apiTables,
                                   RequirementScriptService.Result result, Path changeReport, Path gapFile, Path previousDir,
-                                  int exit,
+                                  Path impactFile, int exit,
                                   PrintStream err, PrintStream out) {
         out.println("pw gen —— 需求 → 用例脚本");
         if (draft) {
@@ -524,6 +598,9 @@ final class GenCommand implements PwCommand {
         if (gapFile != null) {
             out.println("  定位缺口：" + gapFile + "（" + result.pageGaps().size()
                     + " 处；补齐后用 --locators 回灌）");
+        }
+        if (impactFile != null) {
+            out.println("  资产影响：" + impactFile + "（new / keep / delete 三类；删代码要 --prune-orphans）");
         }
         if (exit == PwCli.EXIT_OK) {
             out.println("  台账    ：" + context.genReport());
