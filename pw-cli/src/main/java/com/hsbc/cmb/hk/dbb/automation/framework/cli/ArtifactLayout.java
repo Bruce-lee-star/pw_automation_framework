@@ -54,7 +54,7 @@ record ArtifactLayout(Path root, String requirementsRoot, Path featureBase, Path
     private static final Pattern VERSION = Pattern.compile("v[0-9]+");
 
     /** 生成产物的四份文件与三个包名（一次算齐，避免调用方各自拼路径）。 */
-    record Targets(String function, String version,
+    record Targets(String function, String version, String area,
                    Path featureFile, Path glueFile, Path stepsFile, Path pageFile,
                    String gluePackage, String stepsPackage, String pagePackage,
                    String glueClassName, String stepsClassName, String pageClassName) {
@@ -62,6 +62,11 @@ record ArtifactLayout(Path root, String requirementsRoot, Path featureBase, Path
         /** Gherkin 里的 Feature 标题；与文件名（含版本）刻意分开：标题是功能名，版本在文件与标签上。 */
         String featureName() {
             return function;
+        }
+
+        /** impact 报告与归档的根名：同名的功能落在不同分区时必须各有一份，不能互相覆盖。 */
+        String impactKey() {
+            return (area == null || area.isBlank() ? "" : area + ".") + function + "." + version;
         }
     }
 
@@ -126,7 +131,7 @@ record ArtifactLayout(Path root, String requirementsRoot, Path featureBase, Path
         Path stepsDir = (group == null ? stepsBase : stepsBase.resolve(group)).resolve(name).resolve(STEPS_DIR);
         Path pageDir = (group == null ? pageBase : pageBase.resolve(group)).resolve(name).resolve(PAGE_DIR);
         Path featureDir = group == null ? featureBase : featureBase.resolve(group);
-        return new Targets(name, ver,
+        return new Targets(name, ver, group,
                 featureDir.resolve(name + "." + ver + ".feature"),
                 glueDir.resolve(cls + "Glue.java"),
                 stepsDir.resolve(cls + "Steps.java"),

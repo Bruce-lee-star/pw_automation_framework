@@ -47,7 +47,8 @@ final class JavaSource {
                 continue;
             }
             if (string || character) {
-                out.append(' ');
+                //  字面量里的 \r 也必须是等长的一位，否则按行切片后行号与原文错位
+                out.append(c == '\n' || c == '\r' ? c : ' ');
                 if (escaped) {
                     escaped = false;
                 } else if (c == '\\') {

@@ -591,6 +591,126 @@ public class GenCommandContractTest {
         assertEquals("失败时不得有删除明细", 0, ledger.get("pruned").size());
     }
 
+    /** 首次生成时目标 feature 尚不存在：报告必须写 NEW，不能在写盘后一律报 UPDATE。 */
+    @Test
+    public void firstGenerationReportsFeatureAsNew() throws Exception {
+        Path project = folder.newFolder("biz-role").toPath();
+        Path home = folder.newFolder("pw-home-role").toPath();
+        writeRequirement(project, "login", "v1", REQUIREMENT);
+
+        Result result = withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString()));
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exit);
+        String impact = Files.readString(firstFileEndingWith(home, ".impact.md"), StandardCharsets.UTF_8);
+        assertTrue(impact, impact.contains("- feature: NEW"));
+    }
+
+    /** 同名的功能落在不同分区：impact 报告必须各写各的，后跑的不能覆盖先跑的。 */
+    @Test
+    public void impactReportsAreSeparatedByArea() throws Exception {
+        Path project = folder.newFolder("biz-area").toPath();
+        Path home = folder.newFolder("pw-home-area").toPath();
+        writeRequirement(project, "login", "v1", REQUIREMENT);
+
+        Result logon = withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString(), "--area", "logon"));
+        assertEquals(logon.err, PwCli.EXIT_OK, logon.exit);
+        Result homepage = withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString(), "--area", "homepage"));
+        assertEquals(homepage.err, PwCli.EXIT_OK, homepage.exit);
+
+        boolean logonReport = false;
+        boolean homepageReport = false;
+        try (Stream<Path> files = Files.walk(home)) {
+            for (Path file : files.filter(p -> p.toString().endsWith(".impact.md")).toList()) {
+                String name = file.getFileName().toString();
+                logonReport |= name.equals("logon.login.v1.impact.md");
+                homepageReport |= name.equals("homepage.login.v1.impact.md");
+            }
+        }
+        assertTrue("logon 分区报告必须独立", logonReport);
+        assertTrue("homepage 分区报告必须独立", homepageReport);
+    }
+
+    /** 判定要删、实际没删必须抬失败并把原因写进报告与台账。 */
+    @Test
+    public void skippedPruneMakesGenerationFailAndIsRecorded() throws Exception {
+        Path project = folder.newFolder("biz-prune-skip").toPath();
+        Path home = folder.newFolder("pw-home-prune-skip").toPath();
+        writeRequirement(project, "login", "v1", REQUIREMENT);
+        writeFile(project.resolve("src/test/java/io/cucumber/java/en/Then.java"), """
+                package io.cucumber.java.en;
+
+                public @interface Then {
+                    String value();
+                }
+                """);
+        writeFile(project.resolve(
+                "src/test/java/com/hsbc/cmb/hk/dbb/automation/tests/function/login/steps/LegacySteps.java"), """
+                package com.hsbc.cmb.hk.dbb.automation.tests.function.login.steps;
+
+                import io.cucumber.java.en.Then;
+
+                public class LegacySteps {
+                    @Then("dup")
+                    void one() {}
+
+                    @Then("dup")
+                    void two() {}
+                }
+                """);
+        Path runDir = folder.newFolder("biz-prune-skip-run").toPath();
+
+        Result result = withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString(), "--prune-orphans", "--run-dir", runDir.toString()));
+
+        assertEquals(result.err, PwCli.EXIT_FAILED, result.exit);
+        assertTrue(result.err, result.err.contains("孤儿删除未完成"));
+        String impact = Files.readString(firstFileEndingWith(home, ".impact.md"), StandardCharsets.UTF_8);
+        assertTrue("报告要写明跳过原因", impact.contains("(ambiguous)"));
+        String steps = Files.readString(project.resolve(
+                "src/test/java/com/hsbc/cmb/hk/dbb/automation/tests/function/login/steps/LegacySteps.java"),
+                StandardCharsets.UTF_8);
+        assertEquals("没删成就一行都别动", 2, count(steps, "@Then(\"dup\")"));
+
+        JsonNode ledger = MAPPER.readTree(Files.readString(runDir.resolve("gen/gen.json")));
+        assertTrue("台账要标记删除失败", ledger.get("pruneFailed").asBoolean());
+        boolean dupPruned = false;
+        for (JsonNode entry : ledger.get("pruned")) {
+            dupPruned |= entry.get("symbols").toString().contains("dup");
+        }
+        assertFalse("没删成的定义不得计入已删", dupPruned);
+        assertTrue("台账要记录跳过明细", ledger.get("pruneSkipped").size() >= 1);
+        assertEquals("ambiguous", ledger.get("pruneSkipped").get(0).get("reason").asText());
+    }
+
+    /** plan 只写 feature + glue，旧 steps 可能被整批判成孤儿：禁止与删除开关组合。 */
+    @Test
+    public void pruneOrphansIsRejectedWithPlan() {
+        Result result = run("gen", "--function", "login", "--plan", "plan.json", "--prune-orphans");
+
+        assertEquals(PwCli.EXIT_USAGE, result.exit);
+        assertTrue(result.err.contains("--prune-orphans"));
+    }
+
+    /** --check 预检一次盘都不写：连 gen 目录和台账都不该留下。 */
+    @Test
+    public void checkDoesNotWriteLedger() throws Exception {
+        Path project = folder.newFolder("biz-check-ledger").toPath();
+        Path runDir = folder.newFolder("biz-check-ledger-run").toPath();
+        writeRequirement(project, "login", "v1", REQUIREMENT);
+        assertEquals(PwCli.EXIT_OK, run("gen", "--function", "login",
+                "--module", project.toString()).exit);
+
+        Result check = run("gen", "--function", "login", "--module", project.toString(),
+                "--check", "--run-dir", runDir.toString());
+
+        assertEquals(check.err, PwCli.EXIT_OK, check.exit);
+        assertFalse("--check 不得建 gen 目录", Files.exists(runDir.resolve("gen")));
+        assertFalse("--check 不得写 gen.json", Files.exists(runDir.resolve("gen/gen.json")));
+    }
+
     /** 预检不写盘：impact.md 也不能在 --check 时被创建或改写。 */
     @Test
     public void checkDoesNotWriteImpactReport() throws Exception {

@@ -219,8 +219,9 @@ final class GenCommand implements PwCommand {
             err.println("参数错误：--check 不写盘，与 --prune-orphans 互斥（只看影响就够，删不删另跑一次）");
             return PwCli.EXIT_USAGE;
         }
-        if (pruneOrphans && (draft || brief || options.has("inventory"))) {
-            err.println("参数错误：--prune-orphans 只作用于按功能生成的产物，不与 --draft / --brief / --inventory 组合");
+        if (pruneOrphans && (planMode || draft || brief || options.has("inventory"))) {
+            err.println("参数错误：--prune-orphans 只作用于按功能生成的产物，"
+                    + "不与 --plan / --draft / --brief / --inventory 组合");
             return PwCli.EXIT_USAGE;
         }
         //  增量是默认口径：目标已存在就合并（谁写的都合并，只追加/按场景收敛，不整份覆盖）。
@@ -327,13 +328,18 @@ final class GenCommand implements PwCommand {
             }
         }
 
+        //  必须在生成器写盘之前取样：生成完后目标文件一定已存在，再判 NEW/UPDATE 永远是 UPDATE
+        boolean featureExistedBefore = !draft && Files.isRegularFile(targets.featureFile());
         RunContext context;
         RequirementScriptService.Result result;
         try {
             context = options.has("run-dir")
                     ? RunContext.at(ProjectRoot.resolve(root, options.require("run-dir", "run 目录")))
                     : RunContext.create(ProjectRoot.runRoot(root));
-            Files.createDirectories(context.genDir());
+            //  --check 预检一次盘都不写：连 gen 目录都不建（台账更不写）
+            if (!check) {
+                Files.createDirectories(context.genDir());
+            }
             if (draft) {
                 Files.createDirectories(context.featuresDir());
                 Files.createDirectories(context.glueDir());
@@ -389,8 +395,9 @@ final class GenCommand implements PwCommand {
         //  四类资产各是什么动作：feature 由变更报告给，glue/steps/page 由引用关系判定。
         //  生成不可信（校验/编译失败）时只出报告、不删代码；--check 预检一次盘都不写。
         ImpactOutcome impact = draft ? null
-                : writeImpact(layout, projectRoot, targets, check, pruneOrphans, exit, err);
-        if (impact != null && impact.pruneFailed()) {
+                : writeImpact(layout, projectRoot, targets, check, pruneOrphans, exit,
+                        featureExistedBefore ? "UPDATE" : "NEW", err);
+        if (impact != null && (impact.pruneFailed() || impact.reportFailed())) {
             exit = PwCli.EXIT_FAILED;
         }
         Path impactFile = impact == null ? null : impact.file();
@@ -399,18 +406,21 @@ final class GenCommand implements PwCommand {
         String report = pretty(toJson(layout, context, draft, function, version, packageName,
                 digest, text.length(), textFile, apiTables, apiCaseFiles, result, changeReport,
                 impact, exit));
-        try {
-            Files.writeString(context.genReport(), report, StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            err.println("无法写入生成台账 " + context.genReport() + "：" + e.getMessage());
-            return PwCli.EXIT_INPUT;
+        //  台账是写盘产物：--check 预检只给结论，不在磁盘留下任何东西
+        if (!check) {
+            try {
+                Files.writeString(context.genReport(), report, StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                err.println("无法写入生成台账 " + context.genReport() + "：" + e.getMessage());
+                return PwCli.EXIT_INPUT;
+            }
         }
 
         if (json) {
             out.println(report);
         } else {
             printText(layout, context, draft, function, version, digest, apiTables, result, changeReport,
-                    gapFile, previousDir, impact, exit, err, out);
+                    gapFile, previousDir, impact, exit, check, err, out);
         }
         return exit;
     }
@@ -431,9 +441,10 @@ final class GenCommand implements PwCommand {
         }
     }
 
-    /** 影响报告的落点、判定统计与删除结果；{@code pruneFailed} 决定本次生成是否判失败。 */
+    /** 影响报告的落点、判定统计、删除三方对账；任一失败标志都会把本次生成判成失败。 */
     private record ImpactOutcome(Path file, AssetImpact.Report report, String pruneStatus,
-                                 List<OrphanPruner.Pruned> pruned, boolean pruneFailed) {
+                                 List<OrphanPruner.Pruned> pruned, List<OrphanPruner.Skipped> skipped,
+                                 boolean pruneFailed, boolean reportFailed) {
     }
 
     /**
@@ -444,26 +455,35 @@ final class GenCommand implements PwCommand {
      */
     private static ImpactOutcome writeImpact(ArtifactLayout layout, Path projectRoot,
                                              ArtifactLayout.Targets targets, boolean check,
-                                             boolean pruneOrphans, int exit, PrintStream err) {
+                                             boolean pruneOrphans, int exit, String featureRole,
+                                             PrintStream err) {
         if (check) {
-            return new ImpactOutcome(null, null, null, List.of(), false);
+            return new ImpactOutcome(null, null, null, List.of(), List.of(), false, false);
         }
         Path dir = McpProjectHome.of(projectRoot).resolve("changes");
-        Path file = dir.resolve(targets.function() + "." + targets.version() + ".impact.md");
+        Path file = dir.resolve(targets.impactKey() + ".impact.md");
         try {
-            String featureRole = Files.isRegularFile(targets.featureFile()) ? "UPDATE" : "NEW";
             AssetImpact.Report impact = AssetImpact.assess(featureRole,
                     FeatureInventory.rootOf(layout.featureBase()), targets.featureFile(), layout.javaRoot(),
                     targets.glueFile(), targets.stepsFile(), targets.pageFile());
             List<OrphanPruner.Pruned> pruned = List.of();
+            List<OrphanPruner.Skipped> skipped = List.of();
             String pruneStatus = null;
             boolean pruneFailed = false;
             if (pruneOrphans && exit == PwCli.EXIT_OK) {
-                Path archive = dir.resolve("previous")
-                        .resolve(targets.function() + "." + targets.version());
+                Path archive = dir.resolve("previous").resolve(targets.impactKey());
                 try {
-                    pruned = OrphanPruner.prune(impact.by(AssetImpact.Action.DELETE), archive,
-                            layout.javaRoot());
+                    OrphanPruner.PruneOutcome outcome = OrphanPruner.pruneWithOutcome(
+                            impact.by(AssetImpact.Action.DELETE), archive, layout.javaRoot());
+                    pruned = outcome.pruned();
+                    skipped = outcome.skipped();
+                    if (!skipped.isEmpty()) {
+                        pruneFailed = true;
+                        pruneStatus = "prune failed: " + skipped.size() + " of "
+                                + outcome.requested() + " requested removals were skipped";
+                        err.println("孤儿删除未完成（" + skipped.size() + "/" + outcome.requested()
+                                + "）：" + file);
+                    }
                 } catch (IOException e) {
                     pruneFailed = true;
                     pruneStatus = "prune failed: " + e.getMessage();
@@ -477,20 +497,25 @@ final class GenCommand implements PwCommand {
                 body.append("\n## Pruned\n\n");
                 if (pruneStatus != null) {
                     body.append(pruneStatus).append('\n');
-                } else if (pruned.isEmpty()) {
+                }
+                if (pruned.isEmpty() && skipped.isEmpty() && pruneStatus == null) {
                     body.append("nothing was removed\n");
                 }
                 for (OrphanPruner.Pruned item : pruned) {
                     body.append("- ").append(item.file()).append(": ")
                             .append(String.join(", ", item.symbols())).append('\n');
                 }
+                for (OrphanPruner.Skipped item : skipped) {
+                    body.append("- skipped ").append(item.file()).append(": ")
+                            .append(item.symbol()).append(" (").append(item.reason()).append(")\n");
+                }
             }
             Files.createDirectories(dir);
             atomicWrite(file, body.toString());
-            return new ImpactOutcome(file, impact, pruneStatus, pruned, pruneFailed);
+            return new ImpactOutcome(file, impact, pruneStatus, pruned, skipped, pruneFailed, false);
         } catch (IOException e) {
             err.println("影响报告写不进 " + file + "：" + e.getMessage());
-            return new ImpactOutcome(null, null, null, List.of(), false);
+            return new ImpactOutcome(null, null, null, List.of(), List.of(), false, true);
         }
     }
 
@@ -597,7 +622,7 @@ final class GenCommand implements PwCommand {
                                   String function, String version, String digest,
                                   List<ApiCaseTable> apiTables,
                                   RequirementScriptService.Result result, Path changeReport, Path gapFile, Path previousDir,
-                                  ImpactOutcome impact, int exit,
+                                  ImpactOutcome impact, int exit, boolean check,
                                   PrintStream err, PrintStream out) {
         out.println("pw gen —— 需求 → 用例脚本");
         if (draft) {
@@ -643,7 +668,9 @@ final class GenCommand implements PwCommand {
             }
         }
         if (exit == PwCli.EXIT_OK) {
-            out.println("  台账    ：" + context.genReport());
+            if (!check) {
+                out.println("  台账    ：" + context.genReport());
+            }
             if (draft) {
                 out.println("  下一步  ：pw run --run-dir " + context.dir() + "（或 pw flow 一次跑完）");
             } else {
@@ -696,6 +723,9 @@ final class GenCommand implements PwCommand {
         if (changeReport != null) {
             root.put("changeReport", changeReport.toString());
         }
+        //  删除/报告失败机器可读：CI 不能靠 grep markdown 判断这次是否完整执行
+        root.put("pruneFailed", impact != null && impact.pruneFailed());
+        root.put("impactReportFailed", impact != null && impact.reportFailed());
         //  影响报告与删除明细进台账：删过哪些方法必须可回溯，而不是只藏在 markdown 里
         if (impact != null && impact.file() != null) {
             root.put("impactFile", impact.file().toString());
@@ -713,6 +743,13 @@ final class GenCommand implements PwCommand {
                 entry.put("file", item.file());
                 ArrayNode symbols = entry.putArray("symbols");
                 item.symbols().forEach(symbols::add);
+            }
+            ArrayNode skipped = root.putArray("pruneSkipped");
+            for (OrphanPruner.Skipped item : impact.skipped()) {
+                ObjectNode entry = skipped.addObject();
+                entry.put("file", item.file());
+                entry.put("symbol", item.symbol());
+                entry.put("reason", item.reason());
             }
         }
         //  定位缺口进台账：缺了哪些控件、为什么缺，要与这次生成绑定（补完之后还能追溯当时的情况）

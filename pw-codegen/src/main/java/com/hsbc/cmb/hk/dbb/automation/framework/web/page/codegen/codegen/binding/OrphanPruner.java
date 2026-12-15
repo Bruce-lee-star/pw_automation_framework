@@ -2,12 +2,15 @@ package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.bindin
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -30,6 +33,45 @@ public final class OrphanPruner {
         }
     }
 
+    /** 判定要删、实际没删的一项及原因。 */
+    public record Skipped(String file, String symbol, String reason) {
+    }
+
+    /**
+     * 三方对账：请求删了多少、真删了多少、哪些没删以及原因。
+     *
+     * <p>差集必须上报——impact 报告列在 DELETE 里却一行没动，是最容易骗过 review 的失败。</p>
+     */
+    public record PruneOutcome(List<Pruned> pruned, List<Skipped> skipped) {
+        public PruneOutcome {
+            pruned = List.copyOf(pruned);
+            skipped = List.copyOf(skipped);
+        }
+
+        public int removed() {
+            return pruned.stream().mapToInt(p -> p.symbols().size()).sum();
+        }
+
+        public int requested() {
+            return removed() + skipped.size();
+        }
+    }
+
+    /** 一次摘除尝试：成功后的文本；失败时原文与原因。 */
+    private record Removal(String text, String reason) {
+        static Removal done(String text) {
+            return new Removal(text, null);
+        }
+
+        static Removal fail(String text, String reason) {
+            return new Removal(text, reason);
+        }
+    }
+
+    /** 一行原文与它原本的行尾：删块时不能把 CRLF 文件改写成 LF，否则 diff 全是噪音。 */
+    private record Line(String text, String eol) {
+    }
+
     private static final Pattern ANNOTATION_LINE = Pattern.compile(
             "^\\s*@(?:Given|When|Then|And|But)\\s*\\(\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
 
@@ -40,39 +82,58 @@ public final class OrphanPruner {
         return name == null ? "unnamed" : name.toString();
     }
 
+    /** 兼容旧调用：只要删除明细。 */
+    public static List<Pruned> prune(List<AssetImpact.Item> items, Path archiveDir, Path javaRoot)
+            throws IOException {
+        return pruneWithOutcome(items, archiveDir, javaRoot).pruned();
+    }
+
     /**
-     * 执行删除。
+     * 执行删除并给出三方对账。
      *
      * @param items      资产动作清单（只处理 {@code DELETE}）
      * @param archiveDir 归档目录（整份原文件复制到这里，按相对源码根的路径还原层级）
      * @param javaRoot   源码根；用于还原归档目录层级，避免同名文件互相覆盖
-     * @return 每个被改动的文件及删掉的符号
      * @throws IOException 读写失败
      */
-    public static List<Pruned> prune(List<AssetImpact.Item> items, Path archiveDir, Path javaRoot)
-            throws IOException {
+    public static PruneOutcome pruneWithOutcome(List<AssetImpact.Item> items, Path archiveDir,
+                                                Path javaRoot) throws IOException {
         Map<String, List<AssetImpact.Item>> byFile = new LinkedHashMap<>();
         for (AssetImpact.Item item : items) {
-            if (item.action() != AssetImpact.Action.DELETE || item.file().isEmpty()) {
+            if (item.action() != AssetImpact.Action.DELETE) {
                 continue;
             }
             byFile.computeIfAbsent(item.file(), k -> new ArrayList<>()).add(item);
         }
         List<Pruned> pruned = new ArrayList<>();
+        List<Skipped> skipped = new ArrayList<>();
         for (Map.Entry<String, List<AssetImpact.Item>> entry : byFile.entrySet()) {
-            Path file = Path.of(entry.getKey());
+            String path = entry.getKey();
+            if (path.isEmpty()) {
+                for (AssetImpact.Item item : entry.getValue()) {
+                    skipped.add(new Skipped(path, item.symbol(), "no-file-path"));
+                }
+                continue;
+            }
+            Path file = Path.of(path);
             if (!Files.isRegularFile(file)) {
+                for (AssetImpact.Item item : entry.getValue()) {
+                    skipped.add(new Skipped(path, item.symbol(), "not-a-regular-file"));
+                }
                 continue;
             }
             String original = Files.readString(file, StandardCharsets.UTF_8);
             String text = original;
             List<String> removed = new ArrayList<>();
             for (AssetImpact.Item item : entry.getValue()) {
-                String next = item.role().equals("pageObject")
-                        ? removeField(text, item.symbol())
-                        : removeMethod(text, item.symbol());
-                if (!next.equals(text)) {
-                    text = next;
+                Removal next = item.role().equals("pageObject")
+                        ? removeFieldDetailed(text, item.symbol())
+                        : removeMethodDetailed(text, item.symbol());
+                if (next.text().equals(text)) {
+                    skipped.add(new Skipped(path, item.symbol(),
+                            next.reason() == null ? "unchanged" : next.reason()));
+                } else {
+                    text = next.text();
                     removed.add(item.symbol());
                 }
             }
@@ -89,11 +150,28 @@ public final class OrphanPruner {
             } else {
                 Files.createDirectories(archiveDir);
             }
-            Files.writeString(archived, original, StandardCharsets.UTF_8);
-            Files.writeString(file, text, StandardCharsets.UTF_8);
-            pruned.add(new Pruned(entry.getKey(), removed));
+            atomicWrite(archived, original);
+            atomicWrite(file, text);
+            pruned.add(new Pruned(path, removed));
         }
-        return pruned;
+        return new PruneOutcome(pruned, skipped);
+    }
+
+    /** 临时文件 + 原子替换：两个 pw gen 并发删同一文件时不会互相写出半截源码。 */
+    private static void atomicWrite(Path file, String content) throws IOException {
+        Path dir = file.getParent();
+        Path tmp = Files.createTempFile(dir == null ? Path.of(".") : dir, ".prune-", ".tmp");
+        try {
+            Files.writeString(tmp, content, StandardCharsets.UTF_8);
+            try {
+                Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
     }
 
     /**
@@ -101,41 +179,49 @@ public final class OrphanPruner {
      *
      * <p>注解句式里的 {@code {string}} 和方法体字符串里的 {@code "{"} 都是字面量，不是代码块边界；
      * 花括号配平必须在遮罩掉字面量与注释后的文本上做。匹配不唯一或找不到完整方法体时保持原文，
-     * 让上层把"判定要删、实际没删"报成显式失败，而不是静默留下一个没有注解的方法。</p>
+     * 并把原因交给上层报成显式失败，而不是静默留下一个没有注解的方法。</p>
      */
     static String removeMethod(String text, String phrase) {
-        String[] lines = text.split("\\R", -1);
-        String[] structural = JavaSource.maskNonCode(text).split("\\R", -1);
+        return removeMethodDetailed(text, phrase).text();
+    }
+
+    static Removal removeMethodDetailed(String text, String phrase) {
+        List<Line> lines = splitLines(text);
+        List<Line> structural = splitLines(JavaSource.maskNonCode(text));
+        if (structural.size() != lines.size()) {
+            return Removal.fail(text, "line-mask-mismatch");
+        }
         int start = -1;
-        for (int i = 0; i < lines.length; i++) {
-            var matcher = ANNOTATION_LINE.matcher(lines[i]);
+        for (int i = 0; i < lines.size(); i++) {
+            Matcher matcher = ANNOTATION_LINE.matcher(lines.get(i).text());
             if (matcher.find() && unescape(matcher.group(1)).equals(phrase)) {
                 if (start >= 0) {
-                    return text;
+                    return Removal.fail(text, "ambiguous");
                 }
                 start = i;
             }
         }
-        if (start < 0 || start >= structural.length) {
-            return text;
+        if (start < 0) {
+            return Removal.fail(text, "no-matching-annotation");
         }
         int open = -1;
-        for (int i = start; i < structural.length; i++) {
-            if (structural[i].indexOf('{') >= 0) {
+        for (int i = start; i < structural.size(); i++) {
+            String line = structural.get(i).text();
+            if (line.indexOf('{') >= 0) {
                 open = i;
                 break;
             }
-            if (structural[i].trim().endsWith(";")) {
-                return text;
+            if (line.trim().endsWith(";")) {
+                return Removal.fail(text, "declaration-not-found");
             }
         }
         if (open < 0) {
-            return text;
+            return Removal.fail(text, "method-body-not-found");
         }
         int depth = 0;
         int end = -1;
-        for (int i = open; i < structural.length; i++) {
-            for (char c : structural[i].toCharArray()) {
+        for (int i = open; i < structural.size(); i++) {
+            for (char c : structural.get(i).text().toCharArray()) {
                 if (c == '{') {
                     depth++;
                 } else if (c == '}') {
@@ -148,47 +234,75 @@ public final class OrphanPruner {
             }
         }
         if (end < open) {
-            return text;
+            return Removal.fail(text, "method-body-not-found");
         }
         int from = start;
-        while (from > 0 && isJavadocLine(lines[from - 1])) {
+        while (from > 0 && isJavadocLine(lines.get(from - 1).text())) {
             from--;
         }
-        return join(lines, from, end);
+        return Removal.done(join(lines, from, end));
     }
 
     /**
      * 摘掉该字段的注解与声明行。
      *
      * <p>{@code @RoleElement(...)} 允许跨行，修饰符允许 {@code private static final} 这类组合；
-     * 只要注解与声明之间还是注解/空白就继续找，找到字段声明才整块删。找不到就原样返回，
-     * 避免"impact 说删、pruner 没删"的静默不一致。</p>
+     * 只要注解与声明之间还是注解/空白就继续找，找到字段声明才整块删。找不到就原样返回并给出原因。</p>
      */
     static String removeField(String text, String field) {
-        String[] lines = text.split("\\R", -1);
+        return removeFieldDetailed(text, field).text();
+    }
+
+    static Removal removeFieldDetailed(String text, String field) {
+        List<Line> lines = splitLines(text);
         Pattern declaration = Pattern.compile("\\b" + Pattern.quote(field) + "\\s*[;=]");
-        for (int i = 0; i < lines.length; i++) {
-            if (!lines[i].contains("@RoleElement")) {
+        for (int i = 0; i < lines.size(); i++) {
+            if (!lines.get(i).text().contains("@RoleElement")) {
                 continue;
             }
-            //  注解块：从 @RoleElement 起，括号未闭合就继续读参数行；闭合后
-            //  紧接的声明行（可能再叠注解）必须是目标字段，否则放弃这个注解。
-            int parens = count(lines[i], '(') - count(lines[i], ')');
+            int parens = count(lines.get(i).text(), '(') - count(lines.get(i).text(), ')');
             int k = i + 1;
-            while (parens > 0 && k < Math.min(i + 12, lines.length)) {
-                parens += count(lines[k], '(') - count(lines[k], ')');
+            while (parens > 0 && k < Math.min(i + 12, lines.size())) {
+                parens += count(lines.get(k).text(), '(') - count(lines.get(k).text(), ')');
                 k++;
             }
-            for (int m = k; m < Math.min(k + 3, lines.length); m++) {
-                if (declaration.matcher(lines[m]).find()) {
-                    return join(lines, i, m);
+            for (int m = k; m < Math.min(k + 3, lines.size()); m++) {
+                String candidate = lines.get(m).text();
+                if (declaration.matcher(candidate).find()) {
+                    return Removal.done(join(lines, i, m));
                 }
-                if (!lines[m].trim().startsWith("@") && !lines[m].trim().isEmpty()) {
+                if (!candidate.trim().startsWith("@") && !candidate.trim().isEmpty()) {
                     break;
                 }
             }
         }
-        return text;
+        return Removal.fail(text, "declaration-not-found");
+    }
+
+    /** 按行尾切片：每行记住自己的 CRLF / LF / CR，删块时其余行一个字节都不动。 */
+    private static List<Line> splitLines(String text) {
+        List<Line> lines = new ArrayList<>();
+        int i = 0;
+        while (i < text.length()) {
+            int j = i;
+            while (j < text.length() && text.charAt(j) != '\n' && text.charAt(j) != '\r') {
+                j++;
+            }
+            String content = text.substring(i, j);
+            String eol = "";
+            if (j < text.length()) {
+                if (text.charAt(j) == '\r' && j + 1 < text.length() && text.charAt(j + 1) == '\n') {
+                    eol = "\r\n";
+                    j += 2;
+                } else {
+                    eol = String.valueOf(text.charAt(j));
+                    j++;
+                }
+            }
+            lines.add(new Line(content, eol));
+            i = j;
+        }
+        return lines;
     }
 
     private static int count(String text, char c) {
@@ -206,16 +320,21 @@ public final class OrphanPruner {
         return trimmed.startsWith("*") || trimmed.startsWith("/*") || trimmed.startsWith("*/");
     }
 
-    private static String join(String[] lines, int from, int to) {
+    /** 删掉 [from, to]，并消掉因此产生的连续空行；其余行连同原行尾原样拼回。 */
+    private static String join(List<Line> lines, int from, int to) {
+        int extra = -1;
+        if (from > 0 && to + 1 < lines.size()
+                && lines.get(from - 1).text().isBlank()
+                && lines.get(to + 1).text().isBlank()) {
+            extra = to + 1;
+        }
         StringBuilder out = new StringBuilder();
-        for (int i = 0; i < lines.length; i++) {
-            if (i >= from && i <= to) {
+        for (int i = 0; i < lines.size(); i++) {
+            if ((i >= from && i <= to) || i == extra) {
                 continue;
             }
-            out.append(lines[i]);
-            if (i < lines.length - 1) {
-                out.append('\n');
-            }
+            Line line = lines.get(i);
+            out.append(line.text()).append(line.eol());
         }
         return out.toString();
     }

@@ -195,6 +195,68 @@ public class OrphanPrunerTest {
                         StandardCharsets.UTF_8).contains("new dir"));
     }
 
+    /** CRLF 文件删一个方法：其余行的行尾必须原样保留，diff 不能变成整文件重写。 */
+    @Test
+    public void crlfLineEndingsSurviveRemoval() throws Exception {
+        Path root = folder.newFolder("repo-crlf").toPath();
+        Path steps = root.resolve("LoginSteps.java");
+        String source = "class LoginSteps {\r\n"
+                + "    @Then(\"legacy step\")\r\n"
+                + "    void legacy() {\r\n"
+                + "        helper();\r\n"
+                + "    }\r\n"
+                + "\r\n"
+                + "    @Then(\"the home heading is shown\")\r\n"
+                + "    void home() {\r\n"
+                + "        page.heading().assertVisible();\r\n"
+                + "    }\r\n"
+                + "}\r\n";
+        Files.writeString(steps, source, StandardCharsets.UTF_8);
+        int before = count(source, '\r');
+
+        OrphanPruner.prune(List.of(
+                new AssetImpact.Item("steps", steps.toString(), "legacy step",
+                        AssetImpact.Action.DELETE, "orphan")),
+                root.resolve("previous"), root);
+
+        String text = Files.readString(steps, StandardCharsets.UTF_8);
+        assertFalse(text.contains("legacy step"));
+        assertTrue(text.contains("the home heading is shown"));
+        assertEquals("删掉的四行带走四个 CRLF，其余不动", before - 4, count(text, '\r'));
+        assertEquals("不得混入裸 LF", count(text, '\r'), count(text, '\n'));
+        assertTrue("归档里要是原始 CRLF 文本",
+                count(Files.readString(root.resolve("previous/LoginSteps.java"), StandardCharsets.UTF_8),
+                        '\r') == before);
+    }
+
+    /** 重复句式匹配不唯一时必须报 skipped，不能原文一行不动还假装删成功。 */
+    @Test
+    public void ambiguousAnnotationIsReportedAsSkipped() throws Exception {
+        Path root = folder.newFolder("repo-ambiguous").toPath();
+        Path steps = root.resolve("LegacySteps.java");
+        Files.writeString(steps, """
+                class LegacySteps {
+                    @Then("dup")
+                    void one() { helper(); }
+
+                    @Then("dup")
+                    void two() { helper(); }
+                }
+                """, StandardCharsets.UTF_8);
+
+        OrphanPruner.PruneOutcome outcome = OrphanPruner.pruneWithOutcome(List.of(
+                new AssetImpact.Item("steps", steps.toString(), "dup",
+                        AssetImpact.Action.DELETE, "orphan")),
+                root.resolve("previous"), root);
+
+        assertEquals(0, outcome.removed());
+        assertEquals(1, outcome.requested() - outcome.removed());
+        assertEquals(1, outcome.skipped().size());
+        assertEquals("ambiguous", outcome.skipped().get(0).reason());
+        assertEquals("原文必须一行未动", 2,
+                count(Files.readString(steps, StandardCharsets.UTF_8), '@'));
+    }
+
     private static int count(String text, char c) {
         int total = 0;
         for (int i = 0; i < text.length(); i++) {

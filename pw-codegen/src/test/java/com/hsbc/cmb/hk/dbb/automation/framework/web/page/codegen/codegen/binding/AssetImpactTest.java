@@ -406,4 +406,79 @@ public class AssetImpactTest {
         assertEquals(0, report.by(AssetImpact.Action.DELETE).size());
         assertEquals(1, report.by(AssetImpact.Action.NEW).size());
     }
+
+    /** 别的分区只是"声明"了同名字段，不算引用；真孤儿必须照样判 DELETE。 */
+    @Test
+    public void sameNamedFieldDeclarationDoesNotProtectOrphan() throws Exception {
+        Path root = folder.newFolder("repo-field-declaration").toPath();
+        Path features = root.resolve("src/test/resources/features");
+        Path modules = root.resolve("src/test/java/tests/function/logon");
+        Path other = root.resolve("src/test/java/tests/function/homepage");
+        write(features.resolve("login.v1.feature"), """
+                Feature: login
+
+                  Scenario: maker logs on
+                    Given logon DBB "O63_SIT1" environment as user "WP7UAT2_2"
+                """);
+        write(modules.resolve("steps/LoginSteps.java"), """
+                class LoginSteps {
+                    @Given("logon DBB {string} environment as user {string}")
+                    void logon(String env, String user) {}
+                }
+                """);
+        write(modules.resolve("page/LoginPage.java"), """
+                class LoginPage {
+                    @RoleElement(name = "submit")
+                    RoleElement submit;
+                }
+                """);
+        write(other.resolve("page/HomePage.java"), """
+                class HomePage {
+                    @RoleElement(name = "submit")
+                    RoleElement submit;
+                }
+                """);
+
+        AssetImpact.Report report = AssetImpact.assess("UPDATE", features, features,
+                root.resolve("src/test/java"), null, modules.resolve("steps/LoginSteps.java"),
+                modules.resolve("page/LoginPage.java"));
+
+        assertEquals("同名字段声明不得让孤儿假活下来", 1, report.count(AssetImpact.Action.DELETE));
+        assertEquals("submit", report.by(AssetImpact.Action.DELETE).get(0).symbol());
+        assertEquals("pageObject", report.by(AssetImpact.Action.DELETE).get(0).role());
+    }
+
+    /** Gherkin docstring 内的 "Then ..." 是文案不是步骤，不得把旧定义保成 KEEP。 */
+    @Test
+    public void stepLineInsideDocstringIsNotAReference() throws Exception {
+        Path root = folder.newFolder("repo-docstring").toPath();
+        Path features = root.resolve("src/test/resources/features");
+        Path modules = root.resolve("src/test/java/tests/function/logon");
+        write(features.resolve("logon.v1.feature"), """
+                Feature: logon
+
+                  Scenario: maker logs on
+                    \"\"\"
+                    Then the old dashboard is shown
+                    \"\"\"
+                    Then the home heading is shown
+                """);
+        write(modules.resolve("steps/LogonSteps.java"), """
+                class LogonSteps {
+                    @Then("the old dashboard is shown")
+                    void oldDashboard() {}
+
+                    @Then("the home heading is shown")
+                    void home() {}
+                }
+                """);
+
+        AssetImpact.Report report = AssetImpact.assess("UPDATE", features, features,
+                root.resolve("src/test/java"), null, modules.resolve("steps/LogonSteps.java"), null);
+
+        assertEquals(1, report.count(AssetImpact.Action.DELETE));
+        assertEquals("the old dashboard is shown",
+                report.by(AssetImpact.Action.DELETE).get(0).symbol());
+        assertEquals(1, report.count(AssetImpact.Action.KEEP));
+    }
 }

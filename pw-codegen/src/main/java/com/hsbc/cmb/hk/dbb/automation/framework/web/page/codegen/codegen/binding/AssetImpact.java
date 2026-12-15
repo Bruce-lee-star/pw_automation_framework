@@ -58,18 +58,18 @@ public final class AssetImpact {
         public String markdown() {
             StringBuilder out = new StringBuilder();
             out.append("# Asset impact\n\n");
-            out.append("- feature: ").append(featureRole).append('\n');
+            out.append("- feature: ").append(cell(featureRole)).append('\n');
             out.append("- new (needs code): ").append(count(Action.NEW)).append('\n');
             out.append("- keep (untouched): ").append(count(Action.KEEP)).append('\n');
             out.append("- delete candidates: ").append(count(Action.DELETE)).append('\n');
             out.append("\n| role | file | symbol | action | why |\n");
             out.append("| --- | --- | --- | --- | --- |\n");
             for (Item item : items) {
-                out.append("| ").append(item.role())
-                        .append(" | ").append(item.file())
-                        .append(" | ").append(item.symbol())
-                        .append(" | ").append(item.action())
-                        .append(" | ").append(item.reason())
+                out.append("| ").append(cell(item.role()))
+                        .append(" | ").append(cell(item.file()))
+                        .append(" | ").append(cell(item.symbol()))
+                        .append(" | ").append(cell(item.action().name()))
+                        .append(" | ").append(cell(item.reason()))
                         .append(" |\n");
             }
             out.append("\n## What to do\n\n");
@@ -98,12 +98,90 @@ public final class AssetImpact {
     private static final Pattern ROLE_FIELD = Pattern.compile(
             "@RoleElement[^\\n]*\\n\\s*(?:private|protected|public)?\\s*[\\w.<>\\[\\]]+\\s+(\\w+)\\s*[;=]");
 
+    /** 注解之后的方法声明：类型与修饰符允许常见形态，取最后一个标识符作为方法名。 */
+    private static final Pattern METHOD_DECLARATION = Pattern.compile(
+            "\\b(?:[\\w.$<>\\[\\],?]+\\s+)+([A-Za-z_$][\\w$]*)\\s*\\(");
+    /** 调用点：一次扫过全文收集名字，后面按定义查表，不再每条定义 walk 一遍源码根。 */
+    private static final Pattern CALL = Pattern.compile("\\b([A-Za-z_$][\\w$]*)\\s*\\(");
+    /** 字段声明形态：同名声明不能算"被引用"，否则两个分区的 submit 会互相保活。 */
+    private static final Pattern FIELD_DECLARATION = Pattern.compile(
+            "(?:^|\\n)\\s*(?:@[^\\n]*\\n\\s*)*"
+                    + "(?:(?:private|protected|public|static|final|transient|volatile)\\s+)*"
+                    + "[\\w.<>\\[\\],?]+\\s+%s\\s*[;=]");
+
     private AssetImpact() {}
+
+    /**
+     * 一次遍历源码根建好的查询表。
+     *
+     * <p>企业仓的定义数是千级、文件数是百级；原先"每条定义 walk 一次全仓"会放大成百万次读+遮罩，
+     * 单次 gen 就是分钟级。这里把 IO 与词法处理各做一次，后面全是内存查表。</p>
+     */
+    private record CodeIndex(Map<Path, String> strippedByFile,
+                             Map<Path, Set<String>> callsByFile,
+                             Map<Path, Set<String>> declaredByFile) {
+
+        static CodeIndex of(Path javaRoot) throws IOException {
+            Map<Path, String> stripped = new LinkedHashMap<>();
+            Map<Path, Set<String>> calls = new LinkedHashMap<>();
+            Map<Path, Set<String>> declared = new LinkedHashMap<>();
+            if (javaRoot == null || !Files.isDirectory(javaRoot)) {
+                return new CodeIndex(stripped, calls, declared);
+            }
+            try (Stream<Path> files = Files.walk(javaRoot)) {
+                for (Path file : files.filter(Files::isRegularFile)
+                        .filter(p -> p.toString().endsWith(".java"))
+                        .filter(p -> !isBuildOutput(p))
+                        .toList()) {
+                    Path key = file.toAbsolutePath().normalize();
+                    String text = JavaSource.stripComments(
+                            Files.readString(file, StandardCharsets.UTF_8));
+                    stripped.put(key, text);
+                    Set<String> called = new LinkedHashSet<>();
+                    Matcher callMatcher = CALL.matcher(text);
+                    while (callMatcher.find()) {
+                        called.add(callMatcher.group(1));
+                    }
+                    calls.put(key, called);
+                    Set<String> declares = new LinkedHashSet<>();
+                    Matcher declarationMatcher = METHOD_DECLARATION.matcher(text);
+                    while (declarationMatcher.find()) {
+                        declares.add(declarationMatcher.group(1));
+                    }
+                    declared.put(key, declares);
+                }
+            }
+            return new CodeIndex(stripped, calls, declared);
+        }
+
+        String textOf(Path file) throws IOException {
+            String cached = strippedByFile.get(file.toAbsolutePath().normalize());
+            return cached == null
+                    ? JavaSource.stripComments(Files.readString(file, StandardCharsets.UTF_8))
+                    : cached;
+        }
+
+        /** 方法名是否在别的文件里被调用；声明同名方法只算定义，不算跨类引用。 */
+        boolean calledElsewhere(Path self, String method) {
+            Path skip = self.toAbsolutePath().normalize();
+            for (Map.Entry<Path, Set<String>> entry : callsByFile.entrySet()) {
+                Path file = entry.getKey();
+                if (file.equals(skip)) {
+                    continue;
+                }
+                if (entry.getValue().contains(method)
+                        && !declaredByFile.getOrDefault(file, Set.of()).contains(method)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
 
     /**
      * 判定四类资产各自的动作。
      *
-     * @param featureRole  feature 层的动作（NEW / UPDATE），由调用方按"目标文件是否已存在"给出
+     * @param featureRole  feature 层的动作（NEW / UPDATE），由调用方在生成器写盘之前给出
      * @param featureBase  全部 feature 的根目录（引用关系的来源）
      * @param javaRoot     源码根（判断页面字段有没有被代码引用）
      * @param glueFile     本功能的 Glue（可为 {@code null} 或不存在）
@@ -113,6 +191,8 @@ public final class AssetImpact {
      */
     public static Report assess(String featureRole, Path featureBase, Path featureFile, Path javaRoot,
                                 Path glueFile, Path stepsFile, Path pageFile) throws IOException {
+        //  一次 walk 建索引：短语收集、跨类调用、字段引用全部查表
+        CodeIndex index = CodeIndex.of(javaRoot);
         //  two different reference sets, deliberately:
         //  - referenced: every feature in the repo (decides KEEP vs DELETE)
         //  - functionSteps: this requirement's own scenarios (decides NEW)
@@ -131,7 +211,7 @@ public final class AssetImpact {
         }
 
         Set<String> definedAnywhere = new LinkedHashSet<>();
-        collectPhrases(javaRoot, definedAnywhere);
+        collectPhrases(index, definedAnywhere);
         Set<String> missingSteps = new LinkedHashSet<>();
         for (String text : functionSteps) {
             if (!matchesAny(definedAnywhere, text)) {
@@ -145,9 +225,9 @@ public final class AssetImpact {
         }
 
         Set<Path> judgedDirs = new LinkedHashSet<>();
-        addDefinitions(items, definedAnywhere, "glue", scopeOf(glueFile), referenced, javaRoot,
+        addDefinitions(items, definedAnywhere, "glue", scopeOf(glueFile), referenced, index,
                 suppressDeletion, judgedDirs);
-        addDefinitions(items, definedAnywhere, "steps", scopeOf(stepsFile), referenced, javaRoot,
+        addDefinitions(items, definedAnywhere, "steps", scopeOf(stepsFile), referenced, index,
                 suppressDeletion, judgedDirs);
 
         List<Path> pageScopes = javaFilesOf(scopeOf(pageFile));
@@ -155,14 +235,11 @@ public final class AssetImpact {
             notes.add("page object for this function is not under the configured layout; "
                     + "run --inventory to see where it actually lives");
         }
-        //  一次扫描全书：原先每个 page 文件都重读整个源码根，5 个 page 就是 5 次全仓 IO。
-        Map<Path, String> codeByFile = allJavaTextByFile(javaRoot);
         for (Path page : pageScopes) {
-            String pageText = Files.readString(page, StandardCharsets.UTF_8);
-            Matcher matcher = ROLE_FIELD.matcher(JavaSource.stripComments(pageText));
+            Matcher matcher = ROLE_FIELD.matcher(index.textOf(page));
             while (matcher.find()) {
                 String field = matcher.group(1);
-                boolean used = referencedByCode(codeByFile, page, field);
+                boolean used = referencedByCode(index, page, field);
                 items.add(new Item("pageObject", display(page), field,
                         used ? Action.KEEP : Action.DELETE,
                         used ? "referenced by code" : "no code references this field"));
@@ -193,29 +270,24 @@ public final class AssetImpact {
         }
     }
 
-    private static void collectPhrases(Path dir, Set<String> sink) throws IOException {
-        for (Path file : javaFilesOf(dir)) {
-            Matcher matcher = ANNOTATION.matcher(
-                    JavaSource.stripComments(Files.readString(file, StandardCharsets.UTF_8)));
+    private static void collectPhrases(CodeIndex index, Set<String> sink) {
+        for (String source : index.strippedByFile().values()) {
+            Matcher matcher = ANNOTATION.matcher(source);
             while (matcher.find()) {
                 sink.add(unescape(matcher.group(1)));
             }
         }
     }
 
-    /** 注解之后的方法声明：类型与修饰符允许常见形态，取最后一个标识符作为方法名。 */
-    private static final Pattern METHOD_DECLARATION = Pattern.compile(
-            "\\b(?:[\\w.$<>\\[\\],?]+\\s+)+([A-Za-z_$][\\w$]*)\\s*\\(");
-
     private static void addDefinitions(List<Item> items, Set<String> defined, String role, Path dir,
-                                       List<String> stepTexts, Path javaRoot, boolean suppressDeletion,
+                                       List<String> stepTexts, CodeIndex index, boolean suppressDeletion,
                                        Set<Path> judgedDirs)
             throws IOException {
         if (dir == null || !judgedDirs.add(dir.toAbsolutePath().normalize())) {
             return;
         }
         for (Path file : javaFilesOf(dir)) {
-            String source = JavaSource.stripComments(Files.readString(file, StandardCharsets.UTF_8));
+            String source = index.textOf(file);
             Matcher matcher = ANNOTATION.matcher(source);
             while (matcher.find()) {
                 String phrase = unescape(matcher.group(1));
@@ -223,7 +295,7 @@ public final class AssetImpact {
                 String method = methodAfter(source, matcher.end());
                 boolean usedByFeature = stepTexts.stream()
                         .anyMatch(step -> toMatcher(phrase).matcher(step).matches());
-                boolean usedByCode = method != null && referencedInOtherCode(javaRoot, file, method);
+                boolean usedByCode = method != null && index.calledElsewhere(file, method);
                 Action action = (usedByFeature || usedByCode || suppressDeletion)
                         ? Action.KEEP : Action.DELETE;
                 String reason = usedByFeature ? "used by a feature step"
@@ -239,28 +311,6 @@ public final class AssetImpact {
     private static String methodAfter(String source, int from) {
         Matcher matcher = METHOD_DECLARATION.matcher(source.substring(Math.min(from, source.length())));
         return matcher.find() ? matcher.group(1) : null;
-    }
-
-    /** 方法名是否在其它 Java 文件中出现：跨类复用必须阻止把定义判成孤儿。 */
-    private static boolean referencedInOtherCode(Path javaRoot, Path self, String method) throws IOException {
-        if (javaRoot == null || !Files.isDirectory(javaRoot)) {
-            return false;
-        }
-        Pattern call = Pattern.compile("\\b" + Pattern.quote(method) + "\\s*\\(");
-        Path skip = self.toAbsolutePath().normalize();
-        try (Stream<Path> files = Files.walk(javaRoot)) {
-            for (Path file : files.filter(Files::isRegularFile)
-                    .filter(p -> p.toString().endsWith(".java"))
-                    .filter(p -> !isBuildOutput(p))
-                    .filter(p -> !p.toAbsolutePath().normalize().equals(skip))
-                    .toList()) {
-                if (call.matcher(JavaSource.stripComments(
-                        Files.readString(file, StandardCharsets.UTF_8))).find()) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     private static boolean matchesAny(List<String> phrases, String text) {
@@ -309,7 +359,16 @@ public final class AssetImpact {
         }
         List<String> texts = new ArrayList<>();
         for (Path file : files) {
+            //  Gherkin docstring 里的 "Then ..." 是文案，不是步骤；必须与围栏一起跳过
+            boolean docstring = false;
             for (String line : Files.readString(file, StandardCharsets.UTF_8).split("\\R", -1)) {
+                if (line.strip().startsWith("\"\"\"")) {
+                    docstring = !docstring;
+                    continue;
+                }
+                if (docstring) {
+                    continue;
+                }
                 Matcher matcher = STEP_LINE.matcher(line);
                 if (matcher.matches()) {
                     texts.add(matcher.group(1));
@@ -350,37 +409,30 @@ public final class AssetImpact {
         return false;
     }
 
-    /** 一次遍历源码根，缓存每个 Java 文件的去注释文本，供字段引用判定复用。 */
-    private static Map<Path, String> allJavaTextByFile(Path javaRoot) throws IOException {
-        Map<Path, String> texts = new LinkedHashMap<>();
-        if (javaRoot == null || !Files.isDirectory(javaRoot)) {
-            return texts;
-        }
-        try (Stream<Path> files = Files.walk(javaRoot)) {
-            for (Path file : files.filter(Files::isRegularFile)
-                    .filter(p -> p.toString().endsWith(".java"))
-                    .filter(p -> !isBuildOutput(p))
-                    .toList()) {
-                texts.put(file.toAbsolutePath().normalize(),
-                        JavaSource.stripComments(Files.readString(file, StandardCharsets.UTF_8)));
-            }
-        }
-        return texts;
-    }
-
     /**
      * 字段是否在别的代码里被引用：词边界匹配，避免 {@code userInput} 命中
-     * {@code userInputLabel}；声明文件自身不算引用。
+     * {@code userInputLabel}；声明文件自身与"别人的同名字段声明"都不算引用。
      */
-    private static boolean referencedByCode(Map<Path, String> codeByFile, Path declaring, String field) {
+    private static boolean referencedByCode(CodeIndex index, Path declaring, String field) {
+        Pattern declaration = Pattern.compile(String.format(Locale.ROOT,
+                FIELD_DECLARATION.pattern(), Pattern.quote(field)));
         Pattern usage = Pattern.compile("\\b" + Pattern.quote(field) + "\\b");
         Path self = declaring.toAbsolutePath().normalize();
-        for (Map.Entry<Path, String> entry : codeByFile.entrySet()) {
-            if (!entry.getKey().equals(self) && usage.matcher(entry.getValue()).find()) {
+        for (Map.Entry<Path, String> entry : index.strippedByFile().entrySet()) {
+            if (entry.getKey().equals(self)) {
+                continue;
+            }
+            String withoutDeclaration = declaration.matcher(entry.getValue()).replaceAll(" ");
+            if (usage.matcher(withoutDeclaration).find()) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** Markdown 表格单元格：不转义会把符号里的 {@code |} 当成新列，整张表错位。 */
+    private static String cell(String value) {
+        return value == null ? "" : value.replace("|", "\\|").replace('\n', ' ').replace('\r', ' ');
     }
 
     /**
