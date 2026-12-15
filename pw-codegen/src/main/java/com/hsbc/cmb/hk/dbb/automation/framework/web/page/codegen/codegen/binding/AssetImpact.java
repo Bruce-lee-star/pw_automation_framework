@@ -92,8 +92,8 @@ public final class AssetImpact {
      */
     private static final Pattern STEP_LINE = Pattern.compile(
             "^\\s*(?:Given|When|Then|And|But|假如|假设|假定|当|那么|则|并且|而且|同时|但是|但)\\**\\s+(.+?)\\s*$");
-    private static final Pattern ANNOTATION = Pattern.compile(
-            "@(?:Given|When|Then|And|But)\\s*\\(\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+    /** 与删除端同源：inline 注解不算定义，避免出现判得出却删不掉的永久 skip。 */
+    private static final Pattern ANNOTATION = JavaSource.STEP_ANNOTATION;
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\s*([a-zA-Z_][a-zA-Z0-9_]*)\\s*}");
     private static final Pattern ROLE_FIELD = Pattern.compile(
             "@RoleElement[^\\n]*\\n\\s*(?:private|protected|public)?\\s*[\\w.<>\\[\\]]+\\s+(\\w+)\\s*[;=]");

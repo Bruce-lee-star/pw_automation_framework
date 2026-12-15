@@ -567,7 +567,7 @@ public class GenCommandContractTest {
 
         //  归档目录位置放一个普通文件：prune 建归档目录时必然 IOException
         Path impact = firstFileEndingWith(home, ".impact.md");
-        Path previous = impact.getParent().resolve("previous");
+        Path previous = Objects.requireNonNull(impact.getParent()).resolve("previous");
         Files.writeString(previous, "not a directory", StandardCharsets.UTF_8);
 
         String before = Files.readString(steps, StandardCharsets.UTF_8);
@@ -624,13 +624,101 @@ public class GenCommandContractTest {
         boolean homepageReport = false;
         try (Stream<Path> files = Files.walk(home)) {
             for (Path file : files.filter(p -> p.toString().endsWith(".impact.md")).toList()) {
-                String name = file.getFileName().toString();
+                String name = Objects.requireNonNull(file.getFileName()).toString();
                 logonReport |= name.equals("logon.login.v1.impact.md");
                 homepageReport |= name.equals("homepage.login.v1.impact.md");
             }
         }
         assertTrue("logon 分区报告必须独立", logonReport);
         assertTrue("homepage 分区报告必须独立", homepageReport);
+    }
+
+    /** 分区不只隔离 impact：变更报告与被改写场景的归档原文都不能被后跑的分区盖掉。 */
+    @Test
+    public void areaScopedChangeReportsAndArchivesDoNotCollide() throws Exception {
+        Path project = folder.newFolder("biz-area-state").toPath();
+        Path home = folder.newFolder("pw-home-area-state").toPath();
+        writeRequirement(project, "login", "v1", REQUIREMENT);
+
+        assertEquals(PwCli.EXIT_OK, withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString(), "--area", "logon")).exit);
+        Path logonFeature = project.resolve(
+                "src/test/resources/features/function/logon/login.v1.feature");
+        Files.writeString(logonFeature,
+                withoutMarker(Files.readString(logonFeature, StandardCharsets.UTF_8)),
+                StandardCharsets.UTF_8);
+        writeRequirement(project, "login", "v1", REQUIREMENT.replace("username=alice", "username=bob"));
+        assertEquals(PwCli.EXIT_OK, withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString(), "--area", "logon")).exit);
+        assertEquals(PwCli.EXIT_OK, withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString(), "--area", "homepage")).exit);
+
+        Path changes = Objects.requireNonNull(firstFileEndingWith(home, ".impact.md").getParent());
+        assertTrue("logon 的变更报告不能被覆盖",
+                Files.isRegularFile(changes.resolve("logon.login.v1.change-report.md")));
+        assertTrue("logon 归档的旧场景原文不能被覆盖",
+                Files.isDirectory(changes.resolve("previous").resolve("logon.login.v1")));
+        assertTrue("homepage 有独立 impact",
+                Files.isRegularFile(changes.resolve("homepage.login.v1.impact.md")));
+    }
+
+    /** 上下文包同样带分区：两个分区的 brief 不能互相覆盖。 */
+    @Test
+    public void briefReportsAreSeparatedByArea() throws Exception {
+        Path project = folder.newFolder("biz-area-brief").toPath();
+        Path home = folder.newFolder("pw-home-area-brief").toPath();
+        writeRequirement(project, "login", "v1", REQUIREMENT);
+
+        assertEquals(PwCli.EXIT_OK, withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString(), "--area", "logon", "--brief")).exit);
+        assertEquals(PwCli.EXIT_OK, withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString(), "--area", "homepage", "--brief")).exit);
+
+        boolean logon = false;
+        boolean homepage = false;
+        try (Stream<Path> files = Files.walk(home)) {
+            for (Path file : files.filter(p -> p.toString().endsWith(".brief.json")).toList()) {
+                String name = Objects.requireNonNull(file.getFileName()).toString();
+                logon |= name.equals("logon.login.v1.brief.json");
+                homepage |= name.equals("homepage.login.v1.brief.json");
+            }
+        }
+        assertTrue("logon 的 brief 必须独立", logon);
+        assertTrue("homepage 的 brief 必须独立", homepage);
+    }
+
+    /** inline 注解两端同源：不会被判成永远删不掉的孤儿，prune 不该因此变红。 */
+    @Test
+    public void inlineAnnotationDoesNotFailPrune() throws Exception {
+        Path project = folder.newFolder("biz-inline").toPath();
+        Path home = folder.newFolder("pw-home-inline").toPath();
+        Path runDir = folder.newFolder("biz-inline-run").toPath();
+        writeRequirement(project, "login", "v1", REQUIREMENT);
+        writeFile(project.resolve("src/test/java/io/cucumber/java/en/Then.java"), """
+                package io.cucumber.java.en;
+
+                public @interface Then {
+                    String value();
+                }
+                """);
+        writeFile(project.resolve(
+                "src/test/java/com/hsbc/cmb/hk/dbb/automation/tests/function/login/steps/LegacySteps.java"), """
+                package com.hsbc.cmb.hk.dbb.automation.tests.function.login.steps;
+
+                import io.cucumber.java.en.Then;
+
+                public class LegacySteps {
+                    public @Then("inline step") void inline() {}
+                }
+                """);
+
+        Result result = withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString(), "--prune-orphans", "--run-dir", runDir.toString()));
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exit);
+        JsonNode ledger = MAPPER.readTree(Files.readString(runDir.resolve("gen/gen.json")));
+        assertFalse(ledger.get("pruneFailed").asBoolean());
+        assertEquals(0, ledger.get("pruneSkipped").size());
     }
 
     /** 判定要删、实际没删必须抬失败并把原因写进报告与台账。 */
@@ -667,6 +755,8 @@ public class GenCommandContractTest {
 
         assertEquals(result.err, PwCli.EXIT_FAILED, result.exit);
         assertTrue(result.err, result.err.contains("孤儿删除未完成"));
+        assertTrue("不得误报成生成失败", result.err.contains("孤儿删除未完成："));
+        assertFalse("生成本身是成功的，别把人带偏", result.err.contains("生成失败："));
         String impact = Files.readString(firstFileEndingWith(home, ".impact.md"), StandardCharsets.UTF_8);
         assertTrue("报告要写明跳过原因", impact.contains("(ambiguous)"));
         String steps = Files.readString(project.resolve(

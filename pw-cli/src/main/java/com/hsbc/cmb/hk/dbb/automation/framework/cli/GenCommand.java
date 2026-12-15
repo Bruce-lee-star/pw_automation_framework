@@ -372,19 +372,20 @@ final class GenCommand implements PwCommand {
         //  不该在业务仓里留下一份会过期的 markdown，也不该进 git 历史。
         //  被改写/删除的旧场景块也一起归档到同一处：覆盖不等于丢失，要能翻出来对照。
         Path previousDir = draft ? null
-                : GenArtifacts.archivePrevious(projectRoot, function, version, result.changes(), err);
+                : GenArtifacts.archivePrevious(projectRoot, targets.reportKey(), result.changes(), err);
         String reportBody = result.changeReport();
         if (previousDir != null && !reportBody.isBlank()) {
             reportBody = reportBody + "\nprevious blocks archived under: `" + previousDir + "`\n";
         }
         Path changeReport = null;
-        if (!reportBody.isBlank()) {
-            changeReport = writeChangeReport(projectRoot, function, version, reportBody, err);
+        //  草稿没有 targets，也就没有分区概念：绝不能写出 null.v1 这种报告名
+        if (!reportBody.isBlank() && targets != null) {
+            changeReport = writeChangeReport(projectRoot, targets.reportKey(), reportBody, err);
         }
         //  页面对象的定位缺口：生成不了 role/testid 的控件不进字段（伪造选择器比不生成更糟），
         //  只把缺口清单落到用户目录，交给 AI/人按 PageSource 补齐后用 --locators 回灌。
         Path gapFile = draft ? null
-                : GenArtifacts.writeLocatorGaps(projectRoot, function, version, result.pageGaps(), err);
+                : GenArtifacts.writeLocatorGaps(projectRoot, targets.reportKey(), result.pageGaps(), err);
 
         int exit = switch (result.exitCode()) {
             case RequirementScriptService.EXIT_OK -> PwCli.EXIT_OK;
@@ -400,7 +401,6 @@ final class GenCommand implements PwCommand {
         if (impact != null && (impact.pruneFailed() || impact.reportFailed())) {
             exit = PwCli.EXIT_FAILED;
         }
-        Path impactFile = impact == null ? null : impact.file();
 
         String digest = sha256(text);
         String report = pretty(toJson(layout, context, draft, function, version, packageName,
@@ -427,7 +427,9 @@ final class GenCommand implements PwCommand {
 
     /** 临时文件写完后原子替换：并发跑同一功能也不会读到半截 impact.md。 */
     private static void atomicWrite(Path file, String content) throws IOException {
-        Path tmp = Files.createTempFile(file.getParent(), ".impact-", ".tmp");
+        Path tmp = Files.createTempFile(
+                java.util.Objects.requireNonNull(file.getParent(), "impact report has no parent"),
+                ".impact-", ".tmp");
         try {
             Files.writeString(tmp, content, StandardCharsets.UTF_8);
             try {
@@ -461,7 +463,7 @@ final class GenCommand implements PwCommand {
             return new ImpactOutcome(null, null, null, List.of(), List.of(), false, false);
         }
         Path dir = McpProjectHome.of(projectRoot).resolve("changes");
-        Path file = dir.resolve(targets.impactKey() + ".impact.md");
+        Path file = dir.resolve(targets.reportKey() + ".impact.md");
         try {
             AssetImpact.Report impact = AssetImpact.assess(featureRole,
                     FeatureInventory.rootOf(layout.featureBase()), targets.featureFile(), layout.javaRoot(),
@@ -471,7 +473,7 @@ final class GenCommand implements PwCommand {
             String pruneStatus = null;
             boolean pruneFailed = false;
             if (pruneOrphans && exit == PwCli.EXIT_OK) {
-                Path archive = dir.resolve("previous").resolve(targets.impactKey());
+                Path archive = dir.resolve("previous").resolve(targets.reportKey());
                 try {
                     OrphanPruner.PruneOutcome outcome = OrphanPruner.pruneWithOutcome(
                             impact.by(AssetImpact.Action.DELETE), archive, layout.javaRoot());
@@ -527,10 +529,10 @@ final class GenCommand implements PwCommand {
      *
      * @return 写成功的路径；写不进去返回 {@code null}（报告写不进去不该让生成本身失败）
      */
-    private static Path writeChangeReport(Path projectRoot, String function, String version,
+    private static Path writeChangeReport(Path projectRoot, String reportKey,
                                           String body, PrintStream err) {
         Path dir = McpProjectHome.of(projectRoot).resolve("changes");
-        Path file = dir.resolve(function + "." + version + ".change-report.md");
+        Path file = dir.resolve(reportKey + ".change-report.md");
         try {
             Files.createDirectories(dir);
             Files.writeString(file, body, StandardCharsets.UTF_8);
@@ -676,6 +678,19 @@ final class GenCommand implements PwCommand {
             } else {
                 out.println("  下一步  ：pw run --tags \"@" + function + " and @" + version + "\"");
             }
+            return;
+        }
+        //  退出码被删除/报告失败抬高时，result.message() 还是"生成成功"那句，照抄会带偏排查方向
+        if (impact != null && impact.pruneFailed()) {
+            err.println("孤儿删除未完成："
+                    + (impact.pruneStatus() == null ? "见影响报告的 ## Pruned" : impact.pruneStatus()));
+            if (impact.file() != null) {
+                err.println("  详情：" + impact.file() + " 的 ## Pruned");
+            }
+            return;
+        }
+        if (impact != null && impact.reportFailed()) {
+            err.println("生成成功但状态报告未写全：原因见上面的影响报告写入错误");
             return;
         }
         err.println("生成失败：" + result.message());

@@ -1,5 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding;
 
+import java.util.regex.Pattern;
+
 /**
  * 源码文本预处理：<b>把注释剥掉再扫注解</b>。
  *
@@ -9,6 +11,15 @@ package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.bindin
  * 只留下真正的代码行，再交给调用方正则匹配。字符串与字符字面量要保住，否则 {@code "a//b"} 会被腰斩。</p>
  */
 final class JavaSource {
+
+    /**
+     * 真正的步骤注解：必须独占行首。
+     *
+     * <p>判定端与删除端共用同一份正则。若判定端认 inline 写法（{@code public @Then("x") void f(){}}）
+     * 而删除端只认行首，就会判出 DELETE 却永远删不掉——skip 抬失败后变成每次都红。</p>
+     */
+    static final Pattern STEP_ANNOTATION = Pattern.compile(
+            "(?m)^\\s*@(?:Given|When|Then|And|But)\\s*\\(\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
 
     private JavaSource() {}
 

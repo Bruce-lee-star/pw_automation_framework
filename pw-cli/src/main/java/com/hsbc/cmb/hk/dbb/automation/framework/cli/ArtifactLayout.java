@@ -64,8 +64,8 @@ record ArtifactLayout(Path root, String requirementsRoot, Path featureBase, Path
             return function;
         }
 
-        /** impact 报告与归档的根名：同名的功能落在不同分区时必须各有一份，不能互相覆盖。 */
-        String impactKey() {
+        /** 用户目录下所有状态报告的根名：影响报告、变更报告、归档、定位缺口、上下文包共用。 */
+        String reportKey() {
             return (area == null || area.isBlank() ? "" : area + ".") + function + "." + version;
         }
     }

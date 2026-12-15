@@ -49,7 +49,7 @@ final class GenBrief {
             throws IOException {
         Path projectRoot = layout.root();
         Path file = McpProjectHome.of(projectRoot).resolve("briefs")
-                .resolve(targets.function() + "." + targets.version() + ".brief.json");
+                .resolve(targets.reportKey() + ".brief.json");
         Path parent = file.getParent();
         if (parent != null) {
             Files.createDirectories(parent);

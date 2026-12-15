@@ -72,8 +72,8 @@ public final class OrphanPruner {
     private record Line(String text, String eol) {
     }
 
-    private static final Pattern ANNOTATION_LINE = Pattern.compile(
-            "^\\s*@(?:Given|When|Then|And|But)\\s*\\(\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+    /** 与判定端同源，见 {@link JavaSource#STEP_ANNOTATION}。 */
+    private static final Pattern ANNOTATION_LINE = JavaSource.STEP_ANNOTATION;
 
     private OrphanPruner() {}
 
@@ -256,6 +256,9 @@ public final class OrphanPruner {
     static Removal removeFieldDetailed(String text, String field) {
         List<Line> lines = splitLines(text);
         Pattern declaration = Pattern.compile("\\b" + Pattern.quote(field) + "\\s*[;=]");
+        int from = -1;
+        int to = -1;
+        int matches = 0;
         for (int i = 0; i < lines.size(); i++) {
             if (!lines.get(i).text().contains("@RoleElement")) {
                 continue;
@@ -269,14 +272,26 @@ public final class OrphanPruner {
             for (int m = k; m < Math.min(k + 3, lines.size()); m++) {
                 String candidate = lines.get(m).text();
                 if (declaration.matcher(candidate).find()) {
-                    return Removal.done(join(lines, i, m));
+                    matches++;
+                    if (matches == 1) {
+                        from = i;
+                        to = m;
+                    }
+                    break;
                 }
                 if (!candidate.trim().startsWith("@") && !candidate.trim().isEmpty()) {
                     break;
                 }
             }
         }
-        return Removal.fail(text, "declaration-not-found");
+        if (matches == 0) {
+            return Removal.fail(text, "declaration-not-found");
+        }
+        //  同文件同名字段：只删一条会让孤儿继续活着，必须当成 ambiguous 上报
+        if (matches > 1) {
+            return Removal.fail(text, "ambiguous");
+        }
+        return Removal.done(join(lines, from, to));
     }
 
     /** 按行尾切片：每行记住自己的 CRLF / LF / CR，删块时其余行一个字节都不动。 */

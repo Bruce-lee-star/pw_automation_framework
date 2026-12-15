@@ -161,8 +161,8 @@ public class OrphanPrunerTest {
         Path root = folder.newFolder("repo-same-name").toPath();
         Path old = root.resolve("legacy/steps/LoginSteps.java");
         Path current = root.resolve("function/login/steps/LoginSteps.java");
-        Files.createDirectories(old.getParent());
-        Files.createDirectories(current.getParent());
+        Files.createDirectories(java.util.Objects.requireNonNull(old.getParent()));
+        Files.createDirectories(java.util.Objects.requireNonNull(current.getParent()));
         Files.writeString(old, """
                 class LoginSteps {
                     @Then("old dir")
@@ -257,12 +257,47 @@ public class OrphanPrunerTest {
                 count(Files.readString(steps, StandardCharsets.UTF_8), '@'));
     }
 
+    /** 同文件两条同名字段：只删一条等于没删，必须整项报 ambiguous。 */
+    @Test
+    public void duplicateFieldDeclarationIsReportedAmbiguous() throws Exception {
+        Path root = folder.newFolder("repo-duplicate-field").toPath();
+        Path page = root.resolve("LoginPage.java");
+        Files.writeString(page, """
+                class LoginPage {
+                    @RoleElement(name = "submit")
+                    private Locator submit;
+
+                    @RoleElement(name = "submit")
+                    private Locator submit;
+                }
+                """, StandardCharsets.UTF_8);
+
+        OrphanPruner.PruneOutcome outcome = OrphanPruner.pruneWithOutcome(List.of(
+                new AssetImpact.Item("pageObject", page.toString(), "submit",
+                        AssetImpact.Action.DELETE, "no code references this field")),
+                root.resolve("previous"), root);
+
+        assertEquals(0, outcome.removed());
+        assertEquals(1, outcome.skipped().size());
+        assertEquals("ambiguous", outcome.skipped().get(0).reason());
+        assertEquals("一行都不能动", 2,
+                count(Files.readString(page, StandardCharsets.UTF_8), "private Locator submit;"));
+    }
+
     private static int count(String text, char c) {
         int total = 0;
         for (int i = 0; i < text.length(); i++) {
             if (text.charAt(i) == c) {
                 total++;
             }
+        }
+        return total;
+    }
+
+    private static int count(String text, String needle) {
+        int total = 0;
+        for (int i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + needle.length())) {
+            total++;
         }
         return total;
     }

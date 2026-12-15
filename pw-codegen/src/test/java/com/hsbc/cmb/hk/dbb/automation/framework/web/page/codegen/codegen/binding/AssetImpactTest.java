@@ -448,6 +448,31 @@ public class AssetImpactTest {
         assertEquals("pageObject", report.by(AssetImpact.Action.DELETE).get(0).role());
     }
 
+    /** inline 注解不算定义：判定端与删除端同源，避免判得出却删不掉的永久失败。 */
+    @Test
+    public void inlineAnnotationIsNotCountedAsDefinition() throws Exception {
+        Path root = folder.newFolder("repo-inline").toPath();
+        Path features = root.resolve("src/test/resources/features");
+        Path modules = root.resolve("src/test/java/tests/function/logon");
+        write(features.resolve("logon.v1.feature"), """
+                Feature: logon
+
+                  Scenario: maker logs on
+                    Then inline step
+                """);
+        write(modules.resolve("steps/LogonSteps.java"), """
+                class LogonSteps {
+                    public @Then("inline step") void inline() {}
+                }
+                """);
+
+        AssetImpact.Report report = AssetImpact.assess("UPDATE", features, features,
+                root.resolve("src/test/java"), null, modules.resolve("steps/LogonSteps.java"), null);
+
+        assertEquals("inline 写法不登记为定义，因此不是孤儿", 0, report.count(AssetImpact.Action.DELETE));
+        assertEquals("步骤仍按缺定义上报，交给人补代码", 1, report.count(AssetImpact.Action.NEW));
+    }
+
     /** Gherkin docstring 内的 "Then ..." 是文案不是步骤，不得把旧定义保成 KEEP。 */
     @Test
     public void stepLineInsideDocstringIsNotAReference() throws Exception {

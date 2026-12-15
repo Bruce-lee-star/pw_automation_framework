@@ -49,7 +49,7 @@ final class GenArtifacts {
         return lower.startsWith("role=") || lower.startsWith("testid=");
     }
 
-    static Path archivePrevious(Path projectRoot, String function, String version,
+    static Path archivePrevious(Path projectRoot, String reportKey,
                                List<FeatureChangeAnalyzer.Change> changes, PrintStream err) {
         List<FeatureChangeAnalyzer.Change> replaced = changes.stream()
                 .filter(c -> c.applied() && c.previous() != null && !c.previous().isBlank())
@@ -58,13 +58,12 @@ final class GenArtifacts {
             return null;
         }
         Path dir = McpProjectHome.of(projectRoot).resolve("changes").resolve("previous")
-                .resolve(function + "." + version);
+                .resolve(reportKey);
         try {
             Files.createDirectories(dir);
             for (FeatureChangeAnalyzer.Change change : replaced) {
                 Path file = dir.resolve(slug(change.title()) + ".feature");
-                Files.writeString(file, archiveHeader(function, version, change) + change.previous(),
-                        StandardCharsets.UTF_8);
+                atomicWrite(file, archiveHeader(reportKey, change) + change.previous());
             }
             return dir;
         } catch (IOException e) {
@@ -73,9 +72,8 @@ final class GenArtifacts {
         }
     }
 
-    private static String archiveHeader(String function, String version,
-                                        FeatureChangeAnalyzer.Change change) {
-        return "# archived by pw gen: " + function + " / " + version + " / " + change.kind()
+    private static String archiveHeader(String reportKey, FeatureChangeAnalyzer.Change change) {
+        return "# archived by pw gen: " + reportKey + " / " + change.kind()
                 + " / " + change.title() + "\n\n";
     }
 
@@ -85,16 +83,16 @@ final class GenArtifacts {
         return s.isEmpty() ? "scenario" : s;
     }
 
-    static Path writeLocatorGaps(Path projectRoot, String function, String version,
+    static Path writeLocatorGaps(Path projectRoot, String reportKey,
                                  List<PageObjectGenerator.Gap> gaps, PrintStream err) {
         if (gaps == null || gaps.isEmpty()) {
             return null;
         }
         Path dir = McpProjectHome.of(projectRoot).resolve("locators");
-        Path file = dir.resolve(function + "." + version + ".gaps.md");
+        Path file = dir.resolve(reportKey + ".gaps.md");
         try {
             Files.createDirectories(dir);
-            Files.writeString(file, gapsMarkdown(function, version, gaps), StandardCharsets.UTF_8);
+            atomicWrite(file, gapsMarkdown(reportKey, gaps));
             return file;
         } catch (IOException e) {
             err.println("定位缺口清单写不进 " + file + "：" + e.getMessage());
@@ -102,10 +100,26 @@ final class GenArtifacts {
         }
     }
 
-    private static String gapsMarkdown(String function, String version,
-                                       List<PageObjectGenerator.Gap> gaps) {
+    /** 与 impact.md 同口径：临时文件 + 原子替换，并发生成不会读到半截清单。 */
+    private static void atomicWrite(Path file, String content) throws IOException {
+        Path dir = file.getParent();
+        Path tmp = Files.createTempFile(dir == null ? Path.of(".") : dir, ".gaps-", ".tmp");
+        try {
+            Files.writeString(tmp, content, StandardCharsets.UTF_8);
+            try {
+                Files.move(tmp, file, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(tmp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    private static String gapsMarkdown(String reportKey, List<PageObjectGenerator.Gap> gaps) {
         StringBuilder sb = new StringBuilder();
-        sb.append("# locator gaps: ").append(function).append(" / ").append(version).append("\n\n");
+        sb.append("# locator gaps: ").append(reportKey).append("\n\n");
         sb.append("These controls had no role/testid in the recording, so no field was generated.\n");
         sb.append("Fill the right-hand column and pass the file back with --locators.\n\n");
         sb.append("| # | recorded locator | why it is a gap | suggested (role/testid) |\n");
