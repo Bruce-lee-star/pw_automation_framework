@@ -69,6 +69,26 @@ public class JsonlAuditSinkTest {
     }
 
     @Test
+    public void firstWriteCreatesTheMissingAuditDirectoryOnce() throws Exception {
+        //  目录只在首次写入时建一次（每个事件都 mkdir 是工具调用热路径上的纯浪费），
+        //  但"第一次就把全路径建出来"这条不能退：调用方不会替我们建目录。
+        Path deep = tmp.getRoot().toPath().resolve("state").resolve("audit").resolve("audit.jsonl");
+        assertFalse(Files.exists(deep.getParent()));
+
+        JsonlAuditSink sink = new JsonlAuditSink(deep);
+        sink.write(event("evt-1"));
+        sink.write(event("evt-2"));
+        sink.close();
+
+        assertTrue(Files.isDirectory(deep.getParent()));
+        String[] lines = Files.readString(deep, StandardCharsets.UTF_8).split("\n");
+        assertEquals(2, lines.length);
+        ObjectMapper mapper = new ObjectMapper();
+        assertEquals(1L, mapper.readTree(lines[0]).path("seq").asLong());
+        assertEquals(2L, mapper.readTree(lines[1]).path("seq").asLong());
+    }
+
+    @Test
     public void writtenEventsFormAnHmacChain() throws Exception {
         Path file = tmp.getRoot().toPath().resolve("chained.jsonl");
         JsonlAuditSink sink = new JsonlAuditSink(file);

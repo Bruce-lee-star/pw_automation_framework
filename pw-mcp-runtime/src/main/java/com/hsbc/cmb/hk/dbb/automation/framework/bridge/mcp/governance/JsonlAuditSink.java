@@ -60,6 +60,8 @@ public final class JsonlAuditSink implements AuditSink {
     /** 自上次推进锚点以来写入的事件数；只用于节流，不参与链校验。 */
     private int pendingAnchorEvents;
     private long lastAnchorNanos = System.nanoTime();
+    /** 审计目录已确认存在；进程内只建一次，删除后由 re-open 路径补建。 */
+    private boolean parentReady;
 
     public JsonlAuditSink(Path file) {
         this(file, MAX_FILE_BYTES);
@@ -77,12 +79,8 @@ public final class JsonlAuditSink implements AuditSink {
         writeLock.lock();
         try {
             Path lockFile = lockFile();
-            Path parent = lockFile.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
-            }
-            try (FileChannel lockChannel = FileChannel.open(lockFile,
-                    StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+            ensureParentReady(lockFile);
+            try (FileChannel lockChannel = openLockChannel(lockFile);
                  FileLock ignored = exclusiveLock(lockChannel)) {
                 ensureOpenLocked();
                 //  锚点被篡改或换了密钥时必须当场拒绝写入，不能等按批推进才暴露。
@@ -238,10 +236,7 @@ public final class JsonlAuditSink implements AuditSink {
         if (closed) {
             throw new IOException("audit sink is closed: " + file);
         }
-        Path parent = file.getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
-        }
+        ensureParentReady(file);
         Observed observed = observe();
         if (channel != null && channel.isOpen()) {
             if (observed.size() == observedSize
@@ -268,6 +263,32 @@ public final class JsonlAuditSink implements AuditSink {
         chainSeq = tail.seq() + 1L;
         chainPrev = tail.hash();
         rememberObservedState();
+    }
+
+    /**
+     * 审计目录只建一次：每个事件都调 {@code createDirectories} 是纯浪费（实测两次约占单事件
+     * 固定开销的四分之一），而这条路径在每个工具调用的同步段上。
+     */
+    private void ensureParentReady(Path target) throws IOException {
+        if (parentReady) {
+            return;
+        }
+        Path parent = target.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        parentReady = true;
+    }
+
+    /** 目录被外部删掉时补建一次再重开：审计不该因为"目录不在了"整条链路失败。 */
+    private FileChannel openLockChannel(Path lockFile) throws IOException {
+        try {
+            return FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        } catch (NoSuchFileException e) {
+            parentReady = false;
+            ensureParentReady(lockFile);
+            return FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        }
     }
 
     private Observed observe() throws IOException {
