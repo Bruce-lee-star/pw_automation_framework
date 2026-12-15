@@ -44,11 +44,13 @@ public final class OrphanPruner {
      * 执行删除。
      *
      * @param items      资产动作清单（只处理 {@code DELETE}）
-     * @param archiveDir 归档目录（整份原文件复制到这里）
+     * @param archiveDir 归档目录（整份原文件复制到这里，按相对源码根的路径还原层级）
+     * @param javaRoot   源码根；用于还原归档目录层级，避免同名文件互相覆盖
      * @return 每个被改动的文件及删掉的符号
      * @throws IOException 读写失败
      */
-    public static List<Pruned> prune(List<AssetImpact.Item> items, Path archiveDir) throws IOException {
+    public static List<Pruned> prune(List<AssetImpact.Item> items, Path archiveDir, Path javaRoot)
+            throws IOException {
         Map<String, List<AssetImpact.Item>> byFile = new LinkedHashMap<>();
         for (AssetImpact.Item item : items) {
             if (item.action() != AssetImpact.Action.DELETE || item.file().isEmpty()) {
@@ -77,35 +79,53 @@ public final class OrphanPruner {
             if (removed.isEmpty()) {
                 continue;
             }
-            Files.createDirectories(archiveDir);
-            Files.writeString(archiveDir.resolve(fileName(file)), original, StandardCharsets.UTF_8);
+            Path relative = javaRoot == null ? Path.of(fileName(file))
+                    : javaRoot.toAbsolutePath().normalize()
+                            .relativize(file.toAbsolutePath().normalize());
+            Path archived = archiveDir.resolve(relative);
+            Path parent = archived.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            } else {
+                Files.createDirectories(archiveDir);
+            }
+            Files.writeString(archived, original, StandardCharsets.UTF_8);
             Files.writeString(file, text, StandardCharsets.UTF_8);
             pruned.add(new Pruned(entry.getKey(), removed));
         }
         return pruned;
     }
 
-    /** 摘掉标注了该句式的方法（含它前面的 Javadoc）。找不到就原样返回。 */
+    /**
+     * 摘掉标注了该句式的方法（含它前面的 Javadoc）。
+     *
+     * <p>注解句式里的 {@code {string}} 和方法体字符串里的 {@code "{"} 都是字面量，不是代码块边界；
+     * 花括号配平必须在遮罩掉字面量与注释后的文本上做。匹配不唯一或找不到完整方法体时保持原文，
+     * 让上层把"判定要删、实际没删"报成显式失败，而不是静默留下一个没有注解的方法。</p>
+     */
     static String removeMethod(String text, String phrase) {
         String[] lines = text.split("\\R", -1);
+        String[] structural = JavaSource.maskNonCode(text).split("\\R", -1);
         int start = -1;
         for (int i = 0; i < lines.length; i++) {
             var matcher = ANNOTATION_LINE.matcher(lines[i]);
             if (matcher.find() && unescape(matcher.group(1)).equals(phrase)) {
+                if (start >= 0) {
+                    return text;
+                }
                 start = i;
-                break;
             }
         }
-        if (start < 0) {
+        if (start < 0 || start >= structural.length) {
             return text;
         }
         int open = -1;
-        for (int i = start; i < lines.length; i++) {
-            if (lines[i].contains("{")) {
+        for (int i = start; i < structural.length; i++) {
+            if (structural[i].indexOf('{') >= 0) {
                 open = i;
                 break;
             }
-            if (lines[i].trim().endsWith(";")) {
+            if (structural[i].trim().endsWith(";")) {
                 return text;
             }
         }
@@ -114,8 +134,8 @@ public final class OrphanPruner {
         }
         int depth = 0;
         int end = -1;
-        for (int i = open; i < lines.length; i++) {
-            for (char c : lines[i].toCharArray()) {
+        for (int i = open; i < structural.length; i++) {
+            for (char c : structural[i].toCharArray()) {
                 if (c == '{') {
                     depth++;
                 } else if (c == '}') {
@@ -127,7 +147,7 @@ public final class OrphanPruner {
                 break;
             }
         }
-        if (end < 0) {
+        if (end < open) {
             return text;
         }
         int from = start;
@@ -137,25 +157,48 @@ public final class OrphanPruner {
         return join(lines, from, end);
     }
 
-    /** 摘掉该字段的注解与声明行。 */
+    /**
+     * 摘掉该字段的注解与声明行。
+     *
+     * <p>{@code @RoleElement(...)} 允许跨行，修饰符允许 {@code private static final} 这类组合；
+     * 只要注解与声明之间还是注解/空白就继续找，找到字段声明才整块删。找不到就原样返回，
+     * 避免"impact 说删、pruner 没删"的静默不一致。</p>
+     */
     static String removeField(String text, String field) {
         String[] lines = text.split("\\R", -1);
-        Pattern declaration = Pattern.compile("^\\s*(?:private|protected|public)?\\s*[\\w.<>\\[\\]]+\\s+"
-                + Pattern.quote(field) + "\\s*[;=]");
+        Pattern declaration = Pattern.compile("\\b" + Pattern.quote(field) + "\\s*[;=]");
         for (int i = 0; i < lines.length; i++) {
             if (!lines[i].contains("@RoleElement")) {
                 continue;
             }
-            for (int j = i; j < Math.min(i + 4, lines.length); j++) {
-                if (declaration.matcher(lines[j]).find()) {
-                    return join(lines, i, j);
+            //  注解块：从 @RoleElement 起，括号未闭合就继续读参数行；闭合后
+            //  紧接的声明行（可能再叠注解）必须是目标字段，否则放弃这个注解。
+            int parens = count(lines[i], '(') - count(lines[i], ')');
+            int k = i + 1;
+            while (parens > 0 && k < Math.min(i + 12, lines.length)) {
+                parens += count(lines[k], '(') - count(lines[k], ')');
+                k++;
+            }
+            for (int m = k; m < Math.min(k + 3, lines.length); m++) {
+                if (declaration.matcher(lines[m]).find()) {
+                    return join(lines, i, m);
                 }
-                if (lines[j].trim().startsWith("@") && j > i) {
+                if (!lines[m].trim().startsWith("@") && !lines[m].trim().isEmpty()) {
                     break;
                 }
             }
         }
         return text;
+    }
+
+    private static int count(String text, char c) {
+        int total = 0;
+        for (int i = 0; i < text.length(); i++) {
+            if (text.charAt(i) == c) {
+                total++;
+            }
+        }
+        return total;
     }
 
     private static boolean isJavadocLine(String line) {

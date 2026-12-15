@@ -502,16 +502,114 @@ public class GenCommandContractTest {
         assertTrue("孤儿要指名道姓", impact.contains("the old dashboard is shown"));
         assertTrue("默认不删代码", Files.readString(steps, StandardCharsets.UTF_8).contains("oldDashboard"));
 
+        Path runDir = folder.newFolder("biz-impact-run").toPath();
         Result pruned = withHome(home, () -> run("gen", "--function", "login",
-                "--module", project.toString(), "--prune-orphans"));
+                "--module", project.toString(), "--prune-orphans", "--run-dir", runDir.toString()));
         assertEquals(pruned.err, PwCli.EXIT_OK, pruned.exit);
         assertFalse("显式开关才删", Files.readString(steps, StandardCharsets.UTF_8).contains("oldDashboard"));
         boolean archived;
         try (Stream<Path> stream = Files.walk(home)) {
-            archived = stream.anyMatch(p -> p.toString().replace('\\', '/')
-                    .endsWith("/previous/login.v1/LegacySteps.java"));
+            archived = stream.filter(p -> p.toString().replace('\\', '/').contains("/previous/login.v1/"))
+                    .filter(p -> p.toString().endsWith("LegacySteps.java"))
+                    .anyMatch(p -> {
+                        try {
+                            return Files.readString(p, StandardCharsets.UTF_8).contains("oldDashboard");
+                        } catch (java.io.IOException e) {
+                            return false;
+                        }
+                    });
         }
-        assertTrue("删之前必须归档", archived);
+        assertTrue("删之前必须归档，且归档里要是删除前的原文", archived);
+
+        JsonNode ledger = MAPPER.readTree(Files.readString(runDir.resolve("gen/gen.json")));
+        assertTrue("影响报告路径必须进台账", ledger.has("impactFile"));
+        assertTrue("删除明细必须进台账", ledger.has("pruned"));
+        boolean recorded = false;
+        for (JsonNode entry : ledger.get("pruned")) {
+            recorded |= entry.get("symbols").toString().contains("the old dashboard is shown");
+        }
+        assertTrue("删掉的符号要能回溯", recorded);
+    }
+
+    /**
+     * 删除失败（归档写不进）必须抬退出码、单独报"孤儿删除失败"，
+     * 不能吞成"影响报告写不进"，也不能在归档失败后改写源码。
+     */
+    @Test
+    public void pruneFailureRaisesExitAndIsNotMisreportedAsReportWriteFailure() throws Exception {
+        Path project = folder.newFolder("biz-prune-fail").toPath();
+        Path home = folder.newFolder("pw-home-prune-fail").toPath();
+        writeRequirement(project, "login", "v1", REQUIREMENT);
+        writeFile(project.resolve("src/test/java/io/cucumber/java/en/Then.java"), """
+                package io.cucumber.java.en;
+
+                public @interface Then {
+                    String value();
+                }
+                """);
+        Path steps = project.resolve(
+                "src/test/java/com/hsbc/cmb/hk/dbb/automation/tests/function/login/steps/LegacySteps.java");
+        writeFile(steps, """
+                package com.hsbc.cmb.hk.dbb.automation.tests.function.login.steps;
+
+                import io.cucumber.java.en.Then;
+
+                public class LegacySteps {
+                    @Then("the old dashboard is shown")
+                    public void oldDashboard() {}
+                }
+                """);
+
+        //  先生成一次（不删），确认孤儿已被识别、impact.md 已落盘
+        Result generated = withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString()));
+        assertEquals(generated.err, PwCli.EXIT_OK, generated.exit);
+
+        //  归档目录位置放一个普通文件：prune 建归档目录时必然 IOException
+        Path impact = firstFileEndingWith(home, ".impact.md");
+        Path previous = impact.getParent().resolve("previous");
+        Files.writeString(previous, "not a directory", StandardCharsets.UTF_8);
+
+        String before = Files.readString(steps, StandardCharsets.UTF_8);
+        Path runDir = folder.newFolder("biz-prune-fail-run").toPath();
+        Result result = withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString(), "--prune-orphans", "--run-dir", runDir.toString()));
+
+        assertEquals(PwCli.EXIT_FAILED, result.exit);
+        assertTrue("删除失败必须报成孤儿删除失败，实际：" + result.err,
+                result.err.contains("孤儿删除失败"));
+        assertFalse("不能误报成影响报告写不进，实际：" + result.err,
+                result.err.contains("影响报告写不进"));
+        assertEquals("归档失败时源码不能被改写", before,
+                Files.readString(steps, StandardCharsets.UTF_8));
+
+        JsonNode ledger = MAPPER.readTree(Files.readString(runDir.resolve("gen/gen.json")));
+        assertEquals(PwCli.EXIT_FAILED, ledger.get("exitCode").asInt());
+        assertTrue("台账必须记录删除失败状态", ledger.has("pruneStatus"));
+        assertTrue("失败原因要进台账",
+                ledger.get("pruneStatus").asText().contains("prune failed"));
+        assertEquals("失败时不得有删除明细", 0, ledger.get("pruned").size());
+    }
+
+    /** 预检不写盘：impact.md 也不能在 --check 时被创建或改写。 */
+    @Test
+    public void checkDoesNotWriteImpactReport() throws Exception {
+        Path project = folder.newFolder("biz-impact-check").toPath();
+        Path home = folder.newFolder("pw-home-impact-check").toPath();
+        writeRequirement(project, "login", "v1", REQUIREMENT);
+        withHome(home, () -> run("gen", "--function", "login", "--module", project.toString()));
+        Path impact = firstFileEndingWith(home, ".impact.md");
+        String before = Files.readString(impact, StandardCharsets.UTF_8);
+        long mtime = Files.getLastModifiedTime(impact).toMillis();
+
+        Result check = withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString(), "--check"));
+
+        assertEquals(check.err, PwCli.EXIT_OK, check.exit);
+        assertEquals("--check 不得改写 impact.md", before,
+                Files.readString(impact, StandardCharsets.UTF_8));
+        assertEquals("--check 不得触碰 impact.md", mtime,
+                Files.getLastModifiedTime(impact).toMillis());
     }
 
     /** --check 不写盘，与 --prune-orphans 互斥：预检只该回答"落后没有"。 */

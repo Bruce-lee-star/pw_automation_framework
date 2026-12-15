@@ -19,6 +19,7 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -379,20 +380,25 @@ final class GenCommand implements PwCommand {
         Path gapFile = draft ? null
                 : GenArtifacts.writeLocatorGaps(projectRoot, function, version, result.pageGaps(), err);
 
-        //  四类资产各是什么动作：feature 由变更报告给，glue/steps/page 由引用关系判定。
-        //  这一步是"需求改了，代码里哪些东西该跟着动"的答案——只报告，不擅自动代码。
-        Path impactFile = draft ? null
-                : writeImpact(layout, projectRoot, targets, pruneOrphans, json, err, out);
-
         int exit = switch (result.exitCode()) {
             case RequirementScriptService.EXIT_OK -> PwCli.EXIT_OK;
             case RequirementScriptService.EXIT_INPUT_ERROR -> PwCli.EXIT_INPUT;
             default -> PwCli.EXIT_FAILED;
         };
 
+        //  四类资产各是什么动作：feature 由变更报告给，glue/steps/page 由引用关系判定。
+        //  生成不可信（校验/编译失败）时只出报告、不删代码；--check 预检一次盘都不写。
+        ImpactOutcome impact = draft ? null
+                : writeImpact(layout, projectRoot, targets, check, pruneOrphans, exit, err);
+        if (impact != null && impact.pruneFailed()) {
+            exit = PwCli.EXIT_FAILED;
+        }
+        Path impactFile = impact == null ? null : impact.file();
+
         String digest = sha256(text);
         String report = pretty(toJson(layout, context, draft, function, version, packageName,
-                digest, text.length(), textFile, apiTables, apiCaseFiles, result, changeReport, exit));
+                digest, text.length(), textFile, apiTables, apiCaseFiles, result, changeReport,
+                impact, exit));
         try {
             Files.writeString(context.genReport(), report, StandardCharsets.UTF_8);
         } catch (IOException e) {
@@ -404,21 +410,44 @@ final class GenCommand implements PwCommand {
             out.println(report);
         } else {
             printText(layout, context, draft, function, version, digest, apiTables, result, changeReport,
-                    gapFile, previousDir, impactFile, exit, err, out);
+                    gapFile, previousDir, impact, exit, err, out);
         }
         return exit;
     }
 
+    /** 临时文件写完后原子替换：并发跑同一功能也不会读到半截 impact.md。 */
+    private static void atomicWrite(Path file, String content) throws IOException {
+        Path tmp = Files.createTempFile(file.getParent(), ".impact-", ".tmp");
+        try {
+            Files.writeString(tmp, content, StandardCharsets.UTF_8);
+            try {
+                Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    /** 影响报告的落点、判定统计与删除结果；{@code pruneFailed} 决定本次生成是否判失败。 */
+    private record ImpactOutcome(Path file, AssetImpact.Report report, String pruneStatus,
+                                 List<OrphanPruner.Pruned> pruned, boolean pruneFailed) {
+    }
+
     /**
-     * 写影响报告（四类资产各是什么动作），并在显式要求时删除孤儿。
+     * 写影响报告（四类资产各是什么动作），并在显式要求、且本次生成可信时删除孤儿。
      *
-     * <p>报告与删除分两步：报告每次都出（一次需求一次判断），删除只在 {@code --prune-orphans}
-     * 下发生，且原文件先整份归档——"删错了能不能翻回来"决定这条链路敢不敢用。</p>
-     *
-     * @return 报告路径；写不进去返回 {@code null}
+     * <p>生成校验/编译失败时这次判断不可信，报告仍出，但删除必须跳过；{@code --check} 预检
+     * 一次盘都不写。删除失败不能被吞成"报告写不进"，必须通过 {@link #pruneFailed()} 抬退出码。</p>
      */
-    private static Path writeImpact(ArtifactLayout layout, Path projectRoot, ArtifactLayout.Targets targets,
-                                    boolean pruneOrphans, boolean json, PrintStream err, PrintStream out) {
+    private static ImpactOutcome writeImpact(ArtifactLayout layout, Path projectRoot,
+                                             ArtifactLayout.Targets targets, boolean check,
+                                             boolean pruneOrphans, int exit, PrintStream err) {
+        if (check) {
+            return new ImpactOutcome(null, null, null, List.of(), false);
+        }
         Path dir = McpProjectHome.of(projectRoot).resolve("changes");
         Path file = dir.resolve(targets.function() + "." + targets.version() + ".impact.md");
         try {
@@ -427,15 +456,28 @@ final class GenCommand implements PwCommand {
                     FeatureInventory.rootOf(layout.featureBase()), targets.featureFile(), layout.javaRoot(),
                     targets.glueFile(), targets.stepsFile(), targets.pageFile());
             List<OrphanPruner.Pruned> pruned = List.of();
-            if (pruneOrphans) {
+            String pruneStatus = null;
+            boolean pruneFailed = false;
+            if (pruneOrphans && exit == PwCli.EXIT_OK) {
                 Path archive = dir.resolve("previous")
                         .resolve(targets.function() + "." + targets.version());
-                pruned = OrphanPruner.prune(impact.by(AssetImpact.Action.DELETE), archive);
+                try {
+                    pruned = OrphanPruner.prune(impact.by(AssetImpact.Action.DELETE), archive,
+                            layout.javaRoot());
+                } catch (IOException e) {
+                    pruneFailed = true;
+                    pruneStatus = "prune failed: " + e.getMessage();
+                    err.println("孤儿删除失败（" + file + "）：" + e.getMessage());
+                }
+            } else if (pruneOrphans) {
+                pruneStatus = "skipped: generation failed (exit=" + exit + ")";
             }
             StringBuilder body = new StringBuilder(impact.markdown());
             if (pruneOrphans) {
                 body.append("\n## Pruned\n\n");
-                if (pruned.isEmpty()) {
+                if (pruneStatus != null) {
+                    body.append(pruneStatus).append('\n');
+                } else if (pruned.isEmpty()) {
                     body.append("nothing was removed\n");
                 }
                 for (OrphanPruner.Pruned item : pruned) {
@@ -444,22 +486,11 @@ final class GenCommand implements PwCommand {
                 }
             }
             Files.createDirectories(dir);
-            Files.writeString(file, body.toString(), StandardCharsets.UTF_8);
-            if (!json) {
-                //  --json 的 stdout 只允许有一个 JSON 对象，人读的话一律走文本模式
-                out.println("impact: " + file);
-                out.println("  assets: new " + impact.count(AssetImpact.Action.NEW)
-                        + ", keep " + impact.count(AssetImpact.Action.KEEP)
-                        + ", delete candidates " + impact.count(AssetImpact.Action.DELETE));
-                if (!pruned.isEmpty()) {
-                    out.println("  pruned: " + pruned.size() + " file(s); originals archived under "
-                            + dir.resolve("previous").resolve(targets.function() + "." + targets.version()));
-                }
-            }
-            return file;
+            atomicWrite(file, body.toString());
+            return new ImpactOutcome(file, impact, pruneStatus, pruned, pruneFailed);
         } catch (IOException e) {
             err.println("影响报告写不进 " + file + "：" + e.getMessage());
-            return null;
+            return new ImpactOutcome(null, null, null, List.of(), false);
         }
     }
 
@@ -566,7 +597,7 @@ final class GenCommand implements PwCommand {
                                   String function, String version, String digest,
                                   List<ApiCaseTable> apiTables,
                                   RequirementScriptService.Result result, Path changeReport, Path gapFile, Path previousDir,
-                                  Path impactFile, int exit,
+                                  ImpactOutcome impact, int exit,
                                   PrintStream err, PrintStream out) {
         out.println("pw gen —— 需求 → 用例脚本");
         if (draft) {
@@ -599,8 +630,17 @@ final class GenCommand implements PwCommand {
             out.println("  定位缺口：" + gapFile + "（" + result.pageGaps().size()
                     + " 处；补齐后用 --locators 回灌）");
         }
-        if (impactFile != null) {
-            out.println("  资产影响：" + impactFile + "（new / keep / delete 三类；删代码要 --prune-orphans）");
+        if (impact != null && impact.file() != null) {
+            out.println("  资产影响：" + impact.file() + "（new / keep / delete 三类；删代码要 --prune-orphans）");
+            AssetImpact.Report report = impact.report();
+            out.println("    new " + report.count(AssetImpact.Action.NEW)
+                    + " / keep " + report.count(AssetImpact.Action.KEEP)
+                    + " / delete candidates " + report.count(AssetImpact.Action.DELETE));
+            if (impact.pruneStatus() != null) {
+                out.println("    prune: " + impact.pruneStatus());
+            } else if (!impact.pruned().isEmpty()) {
+                out.println("    pruned: " + impact.pruned().size() + " file(s)");
+            }
         }
         if (exit == PwCli.EXIT_OK) {
             out.println("  台账    ：" + context.genReport());
@@ -625,7 +665,8 @@ final class GenCommand implements PwCommand {
                                      String function, String version, String packageName,
                                      String digest, int chars, Path textFile,
                                      List<ApiCaseTable> apiTables, List<Path> apiCaseFiles,
-                                     RequirementScriptService.Result result, Path changeReport, int exit) {
+                                     RequirementScriptService.Result result, Path changeReport,
+                                     ImpactOutcome impact, int exit) {
         ObjectNode root = MAPPER.createObjectNode();
         root.put("exitCode", exit);
         root.put("mode", draft ? "draft" : "project");
@@ -654,6 +695,25 @@ final class GenCommand implements PwCommand {
         //  变更报告的位置进台账：谁在什么时候生成过、当时判定"这几条场景行为变了"要能回溯
         if (changeReport != null) {
             root.put("changeReport", changeReport.toString());
+        }
+        //  影响报告与删除明细进台账：删过哪些方法必须可回溯，而不是只藏在 markdown 里
+        if (impact != null && impact.file() != null) {
+            root.put("impactFile", impact.file().toString());
+            if (impact.report() != null) {
+                root.put("impactNew", impact.report().count(AssetImpact.Action.NEW));
+                root.put("impactKeep", impact.report().count(AssetImpact.Action.KEEP));
+                root.put("impactDeleteCandidates", impact.report().count(AssetImpact.Action.DELETE));
+            }
+            if (impact.pruneStatus() != null) {
+                root.put("pruneStatus", impact.pruneStatus());
+            }
+            ArrayNode pruned = root.putArray("pruned");
+            for (OrphanPruner.Pruned item : impact.pruned()) {
+                ObjectNode entry = pruned.addObject();
+                entry.put("file", item.file());
+                ArrayNode symbols = entry.putArray("symbols");
+                item.symbols().forEach(symbols::add);
+            }
         }
         //  定位缺口进台账：缺了哪些控件、为什么缺，要与这次生成绑定（补完之后还能追溯当时的情况）
         ArrayNode gaps = root.putArray("locatorGaps");

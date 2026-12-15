@@ -45,7 +45,7 @@ public class OrphanPrunerTest {
         List<OrphanPruner.Pruned> pruned = OrphanPruner.prune(List.of(
                 new AssetImpact.Item("steps", steps.toString(), "the old dashboard is shown",
                         AssetImpact.Action.DELETE, "no feature step uses this definition")),
-                root.resolve("previous"));
+                root.resolve("previous"), root);
 
         assertEquals(1, pruned.size());
         String text = Files.readString(steps, StandardCharsets.UTF_8);
@@ -56,6 +56,55 @@ public class OrphanPrunerTest {
         assertTrue(Files.isRegularFile(root.resolve("previous/LoginSteps.java")));
         assertTrue(Files.readString(root.resolve("previous/LoginSteps.java"), StandardCharsets.UTF_8)
                 .contains("old dashboard"));
+    }
+
+    /** 占位符句式含花括号：必须整块删方法，不能只摘注解行。 */
+    @Test
+    public void placeholderPhraseRemovesWholeMethodNotJustAnnotation() {
+        String source = """
+                class S {
+                    @Then("the user {string} logs on")
+                    public void user(String name) {
+                        page.fill(name);
+                    }
+
+                    @Then("the home heading is shown")
+                    void home() {
+                        page.heading().assertVisible();
+                    }
+                }
+                """;
+        String result = OrphanPruner.removeMethod(source, "the user {string} logs on");
+        assertFalse(result.contains("the user {string} logs on"));
+        assertFalse("方法体必须一起消失", result.contains("page.fill(name)"));
+        assertTrue(result.contains("@Then(\"the home heading is shown\")"));
+        assertEquals("结构仍配平", count(result, '{'), count(result, '}'));
+    }
+
+    /** 方法体字符串里的花括号不得扩大删除范围，否则会把后续方法和类收尾一起吃掉。 */
+    @Test
+    public void literalBracesDoNotExtendRemovalPastMethod() {
+        String source = """
+                class S {
+                    @Then("legacy step")
+                    void legacy() {
+                        String open = "{";
+                        String json = "}";
+                    }
+
+                    @Then("the home heading is shown")
+                    void home() {
+                        page.heading().assertVisible();
+                    }
+                }
+                """;
+        String result = OrphanPruner.removeMethod(source, "legacy step");
+        assertFalse(result.contains("legacy step"));
+        assertFalse(result.contains("String open"));
+        assertTrue("下一个方法不能被顺带删掉", result.contains("@Then(\"the home heading is shown\")"));
+        assertTrue("类收尾大括号必须保留", result.trim().endsWith("}"));
+        assertEquals("删除后仍是配平的两个代码块", 2, count(result, '{'));
+        assertEquals(count(result, '{'), count(result, '}'));
     }
 
     /** 删页面字段要连注解一起删：留下悬空的 @RoleElement 编译不过。 */
@@ -76,13 +125,74 @@ public class OrphanPrunerTest {
         OrphanPruner.prune(List.of(
                 new AssetImpact.Item("pageObject", page.toString(), "legacyBanner",
                         AssetImpact.Action.DELETE, "no code references this field")),
-                root.resolve("previous"));
+                root.resolve("previous"), root);
 
         String text = Files.readString(page, StandardCharsets.UTF_8);
         assertFalse(text.contains("legacyBanner"));
         assertFalse("注解不能悬空", count(text, '@') > 1);
         assertTrue(text.contains("usernameInput"));
         assertEquals(count(text, '{'), count(text, '}'));
+    }
+
+    /** 跨行注解 + 多修饰符字段必须能整块删除，不能出现"判定删了、pruner 没动"。 */
+    @Test
+    public void multilineAnnotationAndMultipleModifiersAreRemoved() throws Exception {
+        String source = """
+                class LoginPage {
+                    @RoleElement(
+                        name = "forgotten",
+                        timeout = 5000)
+                    private static final RoleElement legacyBanner = null;
+
+                    @RoleElement(name = "username")
+                    RoleElement usernameInput;
+                }
+                """;
+        String result = OrphanPruner.removeField(source, "legacyBanner");
+        assertFalse(result.contains("legacyBanner"));
+        assertFalse("跨行注解必须一起消失", result.contains("timeout = 5000"));
+        assertTrue(result.contains("usernameInput"));
+        assertEquals(count(result, '{'), count(result, '}'));
+    }
+
+    /** 同名文件在不同目录时归档必须保留层级，否则后一个覆盖前一个就再也翻不回来。 */
+    @Test
+    public void sameNamedFilesArchiveWithoutOverwriting() throws Exception {
+        Path root = folder.newFolder("repo-same-name").toPath();
+        Path old = root.resolve("legacy/steps/LoginSteps.java");
+        Path current = root.resolve("function/login/steps/LoginSteps.java");
+        Files.createDirectories(old.getParent());
+        Files.createDirectories(current.getParent());
+        Files.writeString(old, """
+                class LoginSteps {
+                    @Then("old dir")
+                    void a() {
+                        helper();
+                    }
+                }
+                """, StandardCharsets.UTF_8);
+        Files.writeString(current, """
+                class LoginSteps {
+                    @Then("new dir")
+                    void b() {
+                        helper();
+                    }
+                }
+                """, StandardCharsets.UTF_8);
+
+        OrphanPruner.prune(List.of(
+                new AssetImpact.Item("steps", old.toString(), "old dir",
+                        AssetImpact.Action.DELETE, "orphan"),
+                new AssetImpact.Item("steps", current.toString(), "new dir",
+                        AssetImpact.Action.DELETE, "orphan")),
+                root.resolve("previous"), root);
+
+        assertTrue("旧目录原件仍可找回",
+                Files.readString(root.resolve("previous/legacy/steps/LoginSteps.java"), StandardCharsets.UTF_8)
+                        .contains("old dir"));
+        assertTrue("新目录原件仍可找回",
+                Files.readString(root.resolve("previous/function/login/steps/LoginSteps.java"),
+                        StandardCharsets.UTF_8).contains("new dir"));
     }
 
     private static int count(String text, char c) {

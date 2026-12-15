@@ -5,9 +5,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -84,7 +86,12 @@ public final class AssetImpact {
         }
     }
 
-    private static final Pattern STEP_LINE = Pattern.compile("^\\s*(?:Given|When|Then|And|But)\\**\\s+(.+?)\\s*$");
+    /**
+     * 步骤行关键字：英文与常见本地化写法都认。Gherkin 支持多语言，只认英文时
+     * 中文 feature 的 referenced 会是空的，进而把本功能所有定义误判成孤儿。
+     */
+    private static final Pattern STEP_LINE = Pattern.compile(
+            "^\\s*(?:Given|When|Then|And|But|假如|假设|假定|当|那么|则|并且|而且|同时|但是|但)\\**\\s+(.+?)\\s*$");
     private static final Pattern ANNOTATION = Pattern.compile(
             "@(?:Given|When|Then|And|But)\\s*\\(\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\s*([a-zA-Z_][a-zA-Z0-9_]*)\\s*}");
@@ -114,30 +121,48 @@ public final class AssetImpact {
         List<Item> items = new ArrayList<>();
         List<String> notes = new ArrayList<>();
 
-        Set<String> definedAnywhere = new LinkedHashSet<>();
-        collectPhrases(javaRoot, definedAnywhere);
-        for (String text : functionSteps) {
-            if (!matchesAny(definedAnywhere, text)) {
-                items.add(new Item("steps", "", text, Action.NEW,
-                        "no step definition matches this phrase"));
-            }
+        boolean hasFeatureFiles = hasFeatureFilesUnder(featureBase);
+        boolean suppressDeletion = referenced.isEmpty() && hasFeatureFiles;
+        if (suppressDeletion) {
+            //  有 feature 却一行步骤都读不到：多半是语言/格式没认出来。此时禁出删除候选，
+            //  否则会把本功能所有定义一次性误删。
+            notes.add("feature files exist but no steps could be read (unsupported keywords or format);"
+                    + " deletion candidates are suppressed until the step language is recognized");
         }
 
-        addDefinitions(items, definedAnywhere, "glue", scopeOf(glueFile), referenced);
-        addDefinitions(items, definedAnywhere, "steps", scopeOf(stepsFile), referenced);
+        Set<String> definedAnywhere = new LinkedHashSet<>();
+        collectPhrases(javaRoot, definedAnywhere);
+        Set<String> missingSteps = new LinkedHashSet<>();
+        for (String text : functionSteps) {
+            if (!matchesAny(definedAnywhere, text)) {
+                missingSteps.add(text);
+            }
+        }
+        String stepsLanding = display(stepsFile);
+        for (String text : missingSteps) {
+            items.add(new Item("steps", stepsLanding, text, Action.NEW,
+                    "no step definition matches this phrase"));
+        }
+
+        Set<Path> judgedDirs = new LinkedHashSet<>();
+        addDefinitions(items, definedAnywhere, "glue", scopeOf(glueFile), referenced, javaRoot,
+                suppressDeletion, judgedDirs);
+        addDefinitions(items, definedAnywhere, "steps", scopeOf(stepsFile), referenced, javaRoot,
+                suppressDeletion, judgedDirs);
 
         List<Path> pageScopes = javaFilesOf(scopeOf(pageFile));
         if (pageScopes.isEmpty() && pageFile != null) {
             notes.add("page object for this function is not under the configured layout; "
                     + "run --inventory to see where it actually lives");
         }
+        //  一次扫描全书：原先每个 page 文件都重读整个源码根，5 个 page 就是 5 次全仓 IO。
+        Map<Path, String> codeByFile = allJavaTextByFile(javaRoot);
         for (Path page : pageScopes) {
-            String code = allJavaText(javaRoot, page);
             String pageText = Files.readString(page, StandardCharsets.UTF_8);
             Matcher matcher = ROLE_FIELD.matcher(JavaSource.stripComments(pageText));
             while (matcher.find()) {
                 String field = matcher.group(1);
-                boolean used = code.contains(field);
+                boolean used = referencedByCode(codeByFile, page, field);
                 items.add(new Item("pageObject", display(page), field,
                         used ? Action.KEEP : Action.DELETE,
                         used ? "referenced by code" : "no code references this field"));
@@ -163,7 +188,7 @@ public final class AssetImpact {
         try (Stream<Path> files = Files.walk(dir)) {
             return files.filter(Files::isRegularFile)
                     .filter(p -> p.toString().endsWith(".java"))
-                    .filter(p -> !p.toString().contains("target"))
+                    .filter(p -> !isBuildOutput(p))
                     .toList();
         }
     }
@@ -178,21 +203,64 @@ public final class AssetImpact {
         }
     }
 
-    private static void addDefinitions(List<Item> items, Set<String> defined,
-                                       String role, Path dir, List<String> stepTexts)
+    /** 注解之后的方法声明：类型与修饰符允许常见形态，取最后一个标识符作为方法名。 */
+    private static final Pattern METHOD_DECLARATION = Pattern.compile(
+            "\\b(?:[\\w.$<>\\[\\],?]+\\s+)+([A-Za-z_$][\\w$]*)\\s*\\(");
+
+    private static void addDefinitions(List<Item> items, Set<String> defined, String role, Path dir,
+                                       List<String> stepTexts, Path javaRoot, boolean suppressDeletion,
+                                       Set<Path> judgedDirs)
             throws IOException {
+        if (dir == null || !judgedDirs.add(dir.toAbsolutePath().normalize())) {
+            return;
+        }
         for (Path file : javaFilesOf(dir)) {
-            Matcher matcher = ANNOTATION.matcher(
-                    JavaSource.stripComments(Files.readString(file, StandardCharsets.UTF_8)));
+            String source = JavaSource.stripComments(Files.readString(file, StandardCharsets.UTF_8));
+            Matcher matcher = ANNOTATION.matcher(source);
             while (matcher.find()) {
                 String phrase = unescape(matcher.group(1));
                 defined.add(phrase);
-                boolean used = stepTexts.stream().anyMatch(step -> toMatcher(phrase).matcher(step).matches());
-                items.add(new Item(role, display(file), phrase,
-                        used ? Action.KEEP : Action.DELETE,
-                        used ? "used by a feature step" : "no feature step uses this definition"));
+                String method = methodAfter(source, matcher.end());
+                boolean usedByFeature = stepTexts.stream()
+                        .anyMatch(step -> toMatcher(phrase).matcher(step).matches());
+                boolean usedByCode = method != null && referencedInOtherCode(javaRoot, file, method);
+                Action action = (usedByFeature || usedByCode || suppressDeletion)
+                        ? Action.KEEP : Action.DELETE;
+                String reason = usedByFeature ? "used by a feature step"
+                        : usedByCode ? "called by other java code (" + method + ")"
+                                : suppressDeletion ? "deletion suppressed: step language not recognized"
+                                        : "no feature step uses this definition";
+                items.add(new Item(role, display(file), phrase, action, reason));
             }
         }
+    }
+
+    /** 从注解结束处向后找最近的方法声明名；找不到返回 {@code null}（不据此判 KEEP）。 */
+    private static String methodAfter(String source, int from) {
+        Matcher matcher = METHOD_DECLARATION.matcher(source.substring(Math.min(from, source.length())));
+        return matcher.find() ? matcher.group(1) : null;
+    }
+
+    /** 方法名是否在其它 Java 文件中出现：跨类复用必须阻止把定义判成孤儿。 */
+    private static boolean referencedInOtherCode(Path javaRoot, Path self, String method) throws IOException {
+        if (javaRoot == null || !Files.isDirectory(javaRoot)) {
+            return false;
+        }
+        Pattern call = Pattern.compile("\\b" + Pattern.quote(method) + "\\s*\\(");
+        Path skip = self.toAbsolutePath().normalize();
+        try (Stream<Path> files = Files.walk(javaRoot)) {
+            for (Path file : files.filter(Files::isRegularFile)
+                    .filter(p -> p.toString().endsWith(".java"))
+                    .filter(p -> !isBuildOutput(p))
+                    .filter(p -> !p.toAbsolutePath().normalize().equals(skip))
+                    .toList()) {
+                if (call.matcher(JavaSource.stripComments(
+                        Files.readString(file, StandardCharsets.UTF_8))).find()) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean matchesAny(List<String> phrases, String text) {
@@ -251,6 +319,9 @@ public final class AssetImpact {
         return texts;
     }
 
+    /**
+     * feature 文件集合：草稿（agent-cases）明确不是资产，不能让录制草稿阻止删除。
+     */
     private static List<Path> filesUnder(Path dir, String suffix) throws IOException {
         if (dir == null || !Files.isDirectory(dir)) {
             return List.of();
@@ -258,28 +329,71 @@ public final class AssetImpact {
         try (Stream<Path> files = Files.walk(dir)) {
             return files.filter(Files::isRegularFile)
                     .filter(p -> p.toString().endsWith(suffix))
-                    .filter(p -> !p.toString().contains("target"))
+                    .filter(p -> !isBuildOutput(p))
+                    .filter(p -> !isDraft(p))
                     .toList();
         }
     }
 
-    /** 全部源码文本：{@code exclude} 是"声明这个字段的文件"——它自己当然含有字段名，不能算引用。 */
-    private static String allJavaText(Path javaRoot, Path exclude) throws IOException {
-        if (javaRoot == null || !Files.isDirectory(javaRoot)) {
-            return "";
+    /** 仓里是否存在可识别的 feature 文件（用于决定"读不到步骤"时是否禁删）。 */
+    private static boolean hasFeatureFilesUnder(Path dir) throws IOException {
+        return dir != null && Files.isDirectory(dir) && !filesUnder(dir, ".feature").isEmpty();
+    }
+
+    /** 录制草稿目录名，与资产盘点口径一致：不算正式 feature。 */
+    private static boolean isDraft(Path path) {
+        for (Path segment : path) {
+            if ("agent-cases".equals(segment.toString())) {
+                return true;
+            }
         }
-        Path skip = exclude == null ? null : exclude.toAbsolutePath().normalize();
-        StringBuilder all = new StringBuilder();
+        return false;
+    }
+
+    /** 一次遍历源码根，缓存每个 Java 文件的去注释文本，供字段引用判定复用。 */
+    private static Map<Path, String> allJavaTextByFile(Path javaRoot) throws IOException {
+        Map<Path, String> texts = new LinkedHashMap<>();
+        if (javaRoot == null || !Files.isDirectory(javaRoot)) {
+            return texts;
+        }
         try (Stream<Path> files = Files.walk(javaRoot)) {
             for (Path file : files.filter(Files::isRegularFile)
                     .filter(p -> p.toString().endsWith(".java"))
-                    .filter(p -> !p.toString().contains("target"))
-                    .filter(p -> skip == null || !p.toAbsolutePath().normalize().equals(skip))
+                    .filter(p -> !isBuildOutput(p))
                     .toList()) {
-                all.append(JavaSource.stripComments(Files.readString(file, StandardCharsets.UTF_8)));
+                texts.put(file.toAbsolutePath().normalize(),
+                        JavaSource.stripComments(Files.readString(file, StandardCharsets.UTF_8)));
             }
         }
-        return all.toString();
+        return texts;
+    }
+
+    /**
+     * 字段是否在别的代码里被引用：词边界匹配，避免 {@code userInput} 命中
+     * {@code userInputLabel}；声明文件自身不算引用。
+     */
+    private static boolean referencedByCode(Map<Path, String> codeByFile, Path declaring, String field) {
+        Pattern usage = Pattern.compile("\\b" + Pattern.quote(field) + "\\b");
+        Path self = declaring.toAbsolutePath().normalize();
+        for (Map.Entry<Path, String> entry : codeByFile.entrySet()) {
+            if (!entry.getKey().equals(self) && usage.matcher(entry.getValue()).find()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 构建产物判断：只有路径段恰好等于 {@code target} 才跳过。
+     * 子串匹配会把 {@code targetlocator} / {@code targetmanagement} 这类业务包一起误杀。
+     */
+    private static boolean isBuildOutput(Path path) {
+        for (Path segment : path) {
+            if ("target".equals(segment.toString())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 报告里的路径必须是<b>可直接删的绝对路径</b>：删除那一步不接受"相对哪个根"。 */

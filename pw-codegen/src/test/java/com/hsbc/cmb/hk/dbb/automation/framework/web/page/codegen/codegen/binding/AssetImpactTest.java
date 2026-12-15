@@ -176,6 +176,208 @@ public class AssetImpactTest {
                 deleted.stream().anyMatch(i -> i.symbol().contains("logon DBB")));
     }
 
+    /** 同一句式出现两次只报一条 NEW，并给出该补到哪个 steps 文件。 */
+    @Test
+    public void newStepsAreDeduplicatedAndCarryLandingFile() throws Exception {
+        Path root = folder.newFolder("repo-new-dedup").toPath();
+        Path features = root.resolve("src/test/resources/features");
+        Path modules = root.resolve("src/test/java/tests/function/logon");
+        write(features.resolve("login.v1.feature"), """
+                Feature: login
+
+                  Scenario: maker logs on
+                    Then a missing step
+                    And a missing step
+                """);
+
+        AssetImpact.Report report = AssetImpact.assess("UPDATE", features.resolve("login.v1.feature"),
+                features.resolve("login.v1.feature"), root.resolve("src/test/java"),
+                null, modules.resolve("steps/LogonSteps.java"), null);
+
+        assertEquals(1, report.count(AssetImpact.Action.NEW));
+        AssetImpact.Item missing = report.by(AssetImpact.Action.NEW).get(0);
+        assertEquals("a missing step", missing.symbol());
+        assertTrue("NEW 要带落点", missing.file().endsWith("steps/LogonSteps.java"));
+    }
+
+    /** glue 与 steps 落在同一目录时，同一批定义只报一遍。 */
+    @Test
+    public void glueAndStepsInSameDirectoryAreJudgedOnce() throws Exception {
+        Path root = folder.newFolder("repo-same-dir").toPath();
+        Path features = root.resolve("src/test/resources/features");
+        Path stepsDir = root.resolve("src/test/java/tests/function/logon/steps");
+        write(features.resolve("login.v1.feature"), """
+                Feature: login
+
+                  Scenario: maker logs on
+                    Then the home heading is shown
+                """);
+        write(stepsDir.resolve("LogonSteps.java"), """
+                class LogonSteps {
+                    @Then("the home heading is shown")
+                    void home() {}
+                }
+                """);
+
+        AssetImpact.Report report = AssetImpact.assess("UPDATE", features, features,
+                root.resolve("src/test/java"), stepsDir.resolve("LogonGlue.java"),
+                stepsDir.resolve("LogonSteps.java"), null);
+
+        assertEquals("同目录只判一次", 1, report.count(AssetImpact.Action.KEEP));
+        assertEquals(0, report.count(AssetImpact.Action.DELETE));
+    }
+
+    /** 本地化 Gherkin 关键字必须能读到步骤，否则中文 feature 会把所有定义误判成孤儿。 */
+    @Test
+    public void localizedKeywordsAreRecognized() throws Exception {
+        Path root = folder.newFolder("repo-localized").toPath();
+        Path features = root.resolve("src/test/resources/features");
+        Path modules = root.resolve("src/test/java/tests/function/logon");
+        write(features.resolve("logon.v1.feature"), """
+                Feature: 登录
+
+                  场景: 用户登录
+                    假如 用户已打开首页
+                    那么 首页标题可见
+                """);
+        write(modules.resolve("steps/LogonSteps.java"), """
+                class LogonSteps {
+                    @Given("用户已打开首页")
+                    void open() {}
+
+                    @Then("首页标题可见")
+                    void home() {}
+                }
+                """);
+
+        AssetImpact.Report report = AssetImpact.assess("UPDATE", features, features,
+                root.resolve("src/test/java"), null, modules.resolve("steps/LogonSteps.java"), null);
+
+        assertEquals("中文步骤应命中定义", 0, report.count(AssetImpact.Action.DELETE));
+        assertEquals(2, report.count(AssetImpact.Action.KEEP));
+    }
+
+    /** 录制草稿不算资产，不能阻止正式 feature 已不再引用的定义被判孤儿。 */
+    @Test
+    public void agentCaseDraftsDoNotProtectOrphans() throws Exception {
+        Path root = folder.newFolder("repo-draft").toPath();
+        Path features = root.resolve("src/test/resources/features");
+        Path modules = root.resolve("src/test/java/tests/function/logon");
+        write(features.resolve("logon.v1.feature"), """
+                Feature: logon
+
+                  Scenario: maker logs on
+                    Then the home heading is shown
+                """);
+        write(features.resolveSibling("agent-cases/draft.feature"), """
+                Feature: draft
+                  Scenario: old flow
+                    Then the old dashboard is shown
+                """);
+        write(modules.resolve("steps/LogonSteps.java"), """
+                class LogonSteps {
+                    @Then("the old dashboard is shown")
+                    void oldDashboard() {}
+                }
+                """);
+
+        AssetImpact.Report report = AssetImpact.assess("UPDATE", features, features,
+                root.resolve("src/test/java"), null, modules.resolve("steps/LogonSteps.java"), null);
+
+        assertEquals("草稿引用不算数", 1, report.count(AssetImpact.Action.DELETE));
+    }
+
+    /** feature 存在但一行都读不到时，禁止产出删除候选并写 note。 */
+    @Test
+    public void unreadableFeatureStepsSuppressDeletion() throws Exception {
+        Path root = folder.newFolder("repo-unreadable").toPath();
+        Path features = root.resolve("src/test/resources/features");
+        Path modules = root.resolve("src/test/java/tests/function/logon");
+        write(features.resolve("logon.v1.feature"), "# some unsupported dialect\nFeature: logon\n");
+        write(modules.resolve("steps/LogonSteps.java"), """
+                class LogonSteps {
+                    @Then("the old dashboard is shown")
+                    void oldDashboard() {}
+                }
+                """);
+
+        AssetImpact.Report report = AssetImpact.assess("UPDATE", features, features,
+                root.resolve("src/test/java"), null, modules.resolve("steps/LogonSteps.java"), null);
+
+        assertEquals("读不到步骤时不能删", 0, report.count(AssetImpact.Action.DELETE));
+        assertTrue(report.markdown(), report.markdown().contains("deletion suppressed"));
+    }
+
+    /** 字段名是别的标识符前缀时不得误判成"被引用"（userInput ≠ userInputLabel）。 */
+    @Test
+    public void fieldPrefixIsNotAReference() throws Exception {
+        Path root = folder.newFolder("repo-field-prefix").toPath();
+        Path features = root.resolve("src/test/resources/features");
+        Path modules = root.resolve("src/test/java/tests/function/logon");
+        write(features.resolve("logon.v1.feature"), """
+                Feature: logon
+
+                  Scenario: maker logs on
+                    Then the home heading is shown
+                """);
+        write(modules.resolve("page/LoginPage.java"), """
+                class LoginPage {
+                    @RoleElement(name = "input")
+                    RoleElement userInput;
+                }
+                """);
+        write(modules.resolve("steps/LoginSteps.java"), """
+                class LoginSteps {
+                    @Then("the home heading is shown")
+                    void home() {
+                        page.userInputLabel().click();
+                    }
+                }
+                """);
+
+        AssetImpact.Report report = AssetImpact.assess("UPDATE", features, features,
+                root.resolve("src/test/java"), null, modules.resolve("steps/LoginSteps.java"),
+                modules.resolve("page/LoginPage.java"));
+
+        assertEquals("仅前缀相同不算引用", 1, report.count(AssetImpact.Action.DELETE));
+        assertEquals("userInput", report.by(AssetImpact.Action.DELETE).get(0).symbol());
+    }
+
+    /** 步骤定义即使没有 feature 引用，只要被其它 Java 类调用就不能判孤儿。 */
+    @Test
+    public void definitionCalledByOtherClassIsKept() throws Exception {
+        Path root = folder.newFolder("repo-cross-class").toPath();
+        Path features = root.resolve("src/test/resources/features");
+        Path modules = root.resolve("src/test/java/tests/function/logon");
+        write(features.resolve("logon.v1.feature"), """
+                Feature: logon
+
+                  Scenario: maker logs on
+                    Then the home heading is shown
+                """);
+        write(modules.resolve("steps/LogonSteps.java"), """
+                class LogonSteps {
+                    @Then("the old dashboard is shown")
+                    void oldDashboard() {}
+                }
+                """);
+        write(modules.resolve("hooks/HomeHooks.java"), """
+                class HomeHooks {
+                    void prepare() {
+                        new LogonSteps().oldDashboard();
+                    }
+                }
+                """);
+
+        AssetImpact.Report report = AssetImpact.assess("UPDATE", features, features,
+                root.resolve("src/test/java"), null, modules.resolve("steps/LogonSteps.java"), null);
+
+        assertEquals("跨类调用必须降级为 KEEP", 0, report.count(AssetImpact.Action.DELETE));
+        assertEquals(1, report.count(AssetImpact.Action.KEEP));
+        AssetImpact.Item kept = report.by(AssetImpact.Action.KEEP).get(0);
+        assertTrue(kept.reason(), kept.reason().contains("oldDashboard"));
+    }
+
     /** 复制到步骤定义里的 Javadoc 示例不算定义：剥注释后再判。 */
     @Test
     public void phrasesInsideCommentsAreNotDefinitions() throws Exception {
