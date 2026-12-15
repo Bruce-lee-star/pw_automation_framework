@@ -21,6 +21,7 @@ final class McpThreads {
     static final String STDIN_READER = "pw-mcp-stdin-reader";
     static final String WORKER_PREFIX = "pw-mcp-tool-worker-";
     static final String AUDIT_WRITER = "pw-mcp-audit-writer";
+    static final String AUDIT_LIMITER_FLUSH = "pw-mcp-audit-limiter-flush";
     static final String CANCEL_CLEANUP = "pw-mcp-cancel-cleanup";
 
     private static final InheritableThreadLocal<ThreadGroup> CURRENT_GROUP = new InheritableThreadLocal<>();

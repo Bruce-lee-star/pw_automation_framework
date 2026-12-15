@@ -227,8 +227,8 @@ final class ApproveCommand implements PwCommand {
     /**
      * 审批文件必须来自服务端配置，不接受 client 自声明——否则模型可以自己写一个授权文件。
      *
-     * <p>相对路径的基准与桥完全一致（{@link McpGovernanceConfig#resolveGovernancePath}）：
-     * 这里若另按工程根解析，人会"签核成功"却写进桥不读的文件。</p>
+     * <p>与桥共用 {@link McpGovernanceConfig#resolveGovernancePath}，只接受绝对路径：
+     * 相对路径会让人"签核成功"却写进桥不读的文件，命令返回 0 也没有任何效果。</p>
      */
     private static Path approvalFile(CliOptions options, PrintStream err) {
         String raw = options.has("file")

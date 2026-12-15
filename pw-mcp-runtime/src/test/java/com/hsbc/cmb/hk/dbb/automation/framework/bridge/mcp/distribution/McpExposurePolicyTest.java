@@ -72,6 +72,32 @@ public class McpExposurePolicyTest {
     }
 
     @Test
+    public void profileParametersAreNotFilesystemShaped() {
+        ArrayNode tools = MAPPER.createArrayNode();
+        tools.add(tool(McpToolCatalog.PROMPT, true, "profile", "envProfile"));
+
+        McpExposurePolicy.Report report =
+                McpExposurePolicy.evaluate(tools, McpExposurePolicy.builtIn());
+
+        assertFalse("profile/envProfile 只是配置档名，不应被 file 子串误判", report.hasError());
+        assertTrue("合法参数不应产生任何 findings", report.findings().isEmpty());
+    }
+
+    @Test
+    public void fileRootsMatchCamelCaseAndSnakeCaseForms() {
+        ArrayNode tools = MAPPER.createArrayNode();
+        tools.add(tool(McpToolCatalog.PROMPT, true,
+                "fileName", "configFile", "sourceFiles", "target_dir"));
+
+        McpExposurePolicy.Report report =
+                McpExposurePolicy.evaluate(tools, McpExposurePolicy.builtIn());
+
+        assertEquals(4, report.findings().stream()
+                .filter(finding -> finding.message().contains("filesystem-shaped parameter"))
+                .count());
+    }
+
+    @Test
     public void unknownToolWarnsUntilTheOverrideListsIt() {
         ArrayNode tools = MAPPER.createArrayNode();
         tools.add(tool(McpToolCatalog.PROMPT, true));

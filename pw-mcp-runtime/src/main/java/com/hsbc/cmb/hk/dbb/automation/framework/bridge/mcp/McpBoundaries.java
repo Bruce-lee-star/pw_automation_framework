@@ -45,6 +45,22 @@ public final class McpBoundaries {
      * 也不让模型收到一份读不完、也定位不了的清单。</p>
      */
     public static final int MAX_SNAPSHOT_TOTAL_ELEMENTS = 20_000;
+    /**
+     * 单节点 JSON 结构开销的保守上界（字段名/布尔值/分隔符）。与 {@link #MAX_TEXT_CHARS}、
+     * {@link #MAX_SNAPSHOT_TOTAL_ELEMENTS} 一起守住 {@link #MAX_STDOUT_FRAME_BYTES}：
+     * 默认一页快照最坏也必须装得进一个协议帧，否则模型只会收到大帧拒绝而不是可翻页的现场。
+     */
+    private static final int SNAPSHOT_NODE_JSON_OVERHEAD_BYTES = 128;
+
+    static {
+        long worstSnapshotBytes = (long) MAX_SNAPSHOT_TOTAL_ELEMENTS
+                * (MAX_TEXT_CHARS + SNAPSHOT_NODE_JSON_OVERHEAD_BYTES);
+        if (worstSnapshotBytes >= MAX_STDOUT_FRAME_BYTES) {
+            throw new IllegalStateException("snapshot text/page limits can no longer fit one stdout frame: "
+                    + worstSnapshotBytes + " >= " + MAX_STDOUT_FRAME_BYTES);
+        }
+    }
+
     public static final int MAX_DUPLICATE_GROUPS = 20;
     public static final int MAX_CONTEXT_DEPTH = 4;
     public static final int MAX_CONTEXT_CHARS = 200;

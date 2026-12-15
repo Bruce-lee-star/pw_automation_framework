@@ -55,11 +55,26 @@ final class AsyncOutputStream extends OutputStream {
     }
 
     /** 输出预算或队列容量拒绝；调用方据此回 -32603，不能把帧当作“已写出”。 */
-    static final class BudgetRejection extends IOException {
+    static class BudgetRejection extends IOException {
         private static final long serialVersionUID = 1L;
 
         BudgetRejection(String message) {
             super(message);
+        }
+    }
+
+    /**
+     * 单帧超过协议硬上限：不是队列临时拥塞，调用方可以改成结构化降帧提示。
+     *
+     * <p>仍继承 {@link BudgetRejection}，保留既有的 OUTPUT_REJECTED 审计与失败计数口径。</p>
+     */
+    static final class OversizedFrameRejection extends BudgetRejection {
+        private static final long serialVersionUID = 1L;
+
+        OversizedFrameRejection(int frameBytes) {
+            super("protocol stdout frame exceeds " + McpBoundaries.MAX_STDOUT_FRAME_BYTES
+                    + " bytes (actual " + frameBytes
+                    + "); retry with offset/limit paging or a smaller response");
         }
     }
 
@@ -143,9 +158,9 @@ final class AsyncOutputStream extends OutputStream {
             throw new IOException("protocol stdout frame is empty");
         }
         if (frame.length > McpBoundaries.MAX_STDOUT_FRAME_BYTES) {
-            throw rejectBudget("protocol stdout frame exceeds "
-                    + McpBoundaries.MAX_STDOUT_FRAME_BYTES
-                    + " bytes; retry with a smaller response");
+            OversizedFrameRejection rejection = new OversizedFrameRejection(frame.length);
+            metrics.stdoutRejected();
+            throw rejection;
         }
         Semaphore permits = permits(outputClass);
         boolean acquired = false;

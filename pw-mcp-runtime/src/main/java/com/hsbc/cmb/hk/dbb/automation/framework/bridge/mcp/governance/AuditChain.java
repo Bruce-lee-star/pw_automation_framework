@@ -152,6 +152,25 @@ final class AuditChain {
     }
 
     /**
+     * 写入前的锚点一致性快检：锚点损坏或换了链密钥必须立刻 fail-closed，
+     * 不能等到按批推进锚点时才暴露。
+     */
+    static void assertAnchorConsistent(Path auditFile, String key) throws IOException {
+        Anchor existing = readAnchor(auditFile);
+        if (existing == null) {
+            return;
+        }
+        if (!existing.valid()) {
+            throw new IOException("audit chain anchor is invalid: "
+                    + McpGovernanceConfig.auditChainAnchorFile(auditFile));
+        }
+        if (!keyId(key).equals(existing.keyId())) {
+            throw new IOException("audit chain key changed since anchor was written: "
+                    + McpGovernanceConfig.auditChainAnchorFile(auditFile));
+        }
+    }
+
+    /**
      * 单调推进锚点：只能在写审计成功且拿到文件锁后调用。
      *
      * <p>锚点 seq 只能前进；同 seq 要求 hash 一致。检测到旧锚点来自另一把密钥时直接失败，
@@ -343,7 +362,7 @@ final class AuditChain {
         return value.isEmpty() ? null : value;
     }
 
-    private static void tightenPermissions(Path keyFile) {
+    static void tightenPermissions(Path keyFile) {
         try {
             Files.setPosixFilePermissions(keyFile,
                     java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));

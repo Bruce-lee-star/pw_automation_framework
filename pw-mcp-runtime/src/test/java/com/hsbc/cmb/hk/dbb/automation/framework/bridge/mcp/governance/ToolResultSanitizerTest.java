@@ -5,11 +5,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.OutboundUrlPolicy;
 import org.junit.After;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class ToolResultSanitizerTest {
@@ -123,6 +125,24 @@ public class ToolResultSanitizerTest {
     }
 
     @Test
+    public void keepsProseAfterWindowsPath() {
+        String safe = ToolResultSanitizer.sanitizeText(
+                "screenshot saved at D:/work/out/shot.png then click Submit");
+
+        assertEquals("screenshot saved at <redacted-path> then click Submit", safe);
+    }
+
+    @Test
+    public void keepsTrailingNoteAfterWindowsPath() {
+        String safe = ToolResultSanitizer.sanitizeText(
+                "artifact written to C:\\Users\\x\\.pw\\runs\\a.zip (size 12KB);"
+                        + " reload the page to continue");
+
+        assertEquals("artifact written to <redacted-path> (size 12KB);"
+                + " reload the page to continue", safe);
+    }
+
+    @Test
     public void masksConfiguredInternalHostsWithoutTouchingPublicHosts() throws Exception {
         System.setProperty(McpConfig.INTERNAL_HOST_SUFFIXES_PROPERTY, "internal.example.test");
         ObjectNode frame = MAPPER.createObjectNode();
@@ -142,6 +162,25 @@ public class ToolResultSanitizerTest {
         assertTrue(serialized.contains("public.example.test"));
         assertTrue(frame.at("/result/content/0/text").asText().contains("/logon"));
         assertTrue(frame.at("/result/structuredContent/endpoint").asText().contains(":8443/path"));
+    }
+
+    @Test
+    public void trailingDotInternalHostIsBlockedAndRedacted() {
+        System.setProperty(McpConfig.INTERNAL_HOST_SUFFIXES_PROPERTY, "internal.corp");
+
+        assertTrue("根点不能成为后缀判定的盲区",
+                McpConfig.hostMatchesSuffix("foo.internal.corp.", "internal.corp"));
+        assertFalse("标签边界仍要成立", McpConfig.hostMatchesSuffix("notinternal.corp.", "internal.corp"));
+        assertThrows("出站拦截侧必须拒绝带根点的内部域名",
+                IllegalArgumentException.class,
+                () -> OutboundUrlPolicy.validate("https://foo.internal.corp./"));
+
+        ObjectNode frame = MAPPER.createObjectNode();
+        frame.putObject("error").put("message", "open https://foo.internal.corp./ failed");
+        ToolResultSanitizer.sanitize(frame);
+
+        assertFalse("遮蔽侧也要共用同一份后缀判定",
+                frame.at("/error/message").asText().contains("foo.internal.corp"));
     }
 
     @Test

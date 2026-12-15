@@ -33,6 +33,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -608,7 +609,8 @@ public final class McpStdioServer {
                 browserAdapter.poison("browser tools are disabled after an in-flight reset;"
                         + " the previous worker may still drive this page — restart the bridge");
             }
-            auditReset(governance, context, abandonedTool, count, browserAdapter.isPoisoned(), err);
+            auditReset(governance, context, abandonedTool, claimed.requestId(), count,
+                    browserAdapter.isPoisoned(), err);
             err.println("[mcp][info] in-flight tool call (" + abandonedTool + ") reset on request;"
                     + " the previous worker was abandoned (its late result will still be audited);"
                     + (browserAdapter.isPoisoned() ? " browser tools are now disabled until restart"
@@ -662,8 +664,8 @@ public final class McpStdioServer {
      * 因此这里既记录被放弃的工具，也记录复位本身与置毒结果。</p>
      */
     private static void auditReset(AgentGovernanceHarness governance, GovernanceContext context,
-                                   String abandonedTool, int resets, boolean browserPoisoned,
-                                   PrintStream err) {
+                                   String abandonedTool, String callId, int resets,
+                                   boolean browserPoisoned, PrintStream err) {
         boolean abandoned = abandonedTool != null && !abandonedTool.isBlank();
         String tool = abandoned ? abandonedTool : RESET_TOOL_NAME;
         String disposition = browserPoisoned
@@ -677,9 +679,9 @@ public final class McpStdioServer {
                     GovernanceAction.RESET,
                     "in-flight call abandoned by pw/inflight/reset; " + disposition,
                     "", false, disposition, 0, 0, 0L, "", "",
-                    Map.of("reset", "true", "resets", String.valueOf(resets),
+                    withCallIdentity(Map.of("reset", "true", "resets", String.valueOf(resets),
                             "browserPoisoned", String.valueOf(browserPoisoned),
-                            "abandoned", String.valueOf(abandoned))));
+                            "abandoned", String.valueOf(abandoned)), callId)));
         } catch (RuntimeException e) {
             McpProtocol.diagError("audit write failed for reset event: " + e);
             if (err != null) {
@@ -757,8 +759,7 @@ public final class McpStdioServer {
             return;
         }
         if (bytes.length > McpBoundaries.MAX_STDOUT_FRAME_BYTES) {
-            throw new AsyncOutputStream.BudgetRejection("protocol stdout frame exceeds "
-                    + McpBoundaries.MAX_STDOUT_FRAME_BYTES + " bytes; retry with a smaller response");
+            throw new AsyncOutputStream.OversizedFrameRejection(bytes.length);
         }
         out.write(bytes, 0, bytes.length);
         out.flush();
@@ -784,6 +785,20 @@ public final class McpStdioServer {
         String callId = McpProtocol.takeResultCallId(frame);
         try {
             emit(out, frame);
+        } catch (AsyncOutputStream.OversizedFrameRejection e) {
+            if (frame == null || frame.get("id") == null || frame.get("id").isNull()) {
+                throw e;
+            }
+            auditOutputRejected(governance, context, frame, callId, e);
+            //  单帧过大是内容粒度问题：回可操作的结构化提示，让模型改用 offset 翻页重试。
+            try {
+                emit(out, oversizedResult(frame.get("id"), e.getMessage()));
+            } catch (AsyncOutputStream.BudgetRejection fallbackFailure) {
+                McpProtocol.diagWarn("oversized-frame fallback was rejected; sending -32603: "
+                        + fallbackFailure.getMessage());
+                emitCritical(out, McpProtocol.error(frame.get("id"), McpProtocol.INTERNAL_ERROR,
+                        fallbackFailure.getMessage()));
+            }
         } catch (AsyncOutputStream.BudgetRejection e) {
             if (frame == null || frame.get("id") == null || frame.get("id").isNull()) {
                 throw e;
@@ -802,6 +817,24 @@ public final class McpStdioServer {
             auditOutputDeliveryFailed(governance, context, frame, callId, e);
             throw e;
         }
+    }
+
+    /** 大帧降级结果：仍是 MCP tool result，但明确告诉模型下一次应该怎么缩小响应。 */
+    private static ObjectNode oversizedResult(JsonNode id, String detail) {
+        ObjectNode fallback = MAPPER.createObjectNode();
+        fallback.put("jsonrpc", "2.0");
+        fallback.set("id", id);
+        ObjectNode result = fallback.putObject("result");
+        result.put(McpProtocol.TOOL_RESULT_MARKER, true);
+        result.put("isError", true);
+        ObjectNode text = result.putArray("content").addObject();
+        text.put("type", "text");
+        text.put("text", "Response exceeded the protocol output limit. Retry with offset/limit"
+                + " paging or request fewer fields. " + detail);
+        ObjectNode structured = result.putObject("structuredContent");
+        structured.put("tooLarge", true);
+        structured.put("retryWith", "offset/limit paging");
+        return fallback;
     }
 
     /**
@@ -853,6 +886,44 @@ public final class McpStdioServer {
         }
         writeOutputFailureAudit(governance, context, frameKind, callId,
                 frame.path("id").asText(""), rejectedFrameBytes(frame), 0L, cause, action);
+    }
+
+    /** 窗口已经关闭的交付证据抑制批次：由 runtime 的低频结转线程调用。 */
+    static void drainExpiredOutputFailureAuditSuppressions(AgentGovernanceHarness governance,
+                                                           GovernanceContext context) {
+        drainOutputFailureAuditSuppressions(governance, context, true);
+    }
+
+    /** 进程关闭前的最后结转：尾部窗口未到点也必须留下计数。 */
+    static void drainAllOutputFailureAuditSuppressions(AgentGovernanceHarness governance,
+                                                       GovernanceContext context) {
+        drainOutputFailureAuditSuppressions(governance, context, false);
+    }
+
+    private static void drainOutputFailureAuditSuppressions(AgentGovernanceHarness governance,
+                                                            GovernanceContext context,
+                                                            boolean expiredOnly) {
+        if (governance == null || context == null) {
+            return;
+        }
+        List<McpProtocol.AuditLimiter.Suppression> drained = expiredOnly
+                ? OUTPUT_REJECTION_AUDITS.drainExpired()
+                : OUTPUT_REJECTION_AUDITS.drainAll();
+        for (McpProtocol.AuditLimiter.Suppression suppression : drained) {
+            String category = suppression.category();
+            int separator = category.lastIndexOf(':');
+            if (separator <= 0 || separator == category.length() - 1) {
+                McpProtocol.diagWarn("unrecognized output audit limiter category: " + category);
+                continue;
+            }
+            String actionKind = category.substring(0, separator);
+            String frameKind = category.substring(separator + 1);
+            GovernanceAction action = "output-rejected".equals(actionKind)
+                    ? GovernanceAction.OUTPUT_REJECTED
+                    : GovernanceAction.OUTPUT_DELIVERY_FAILED;
+            writeOutputFailureAudit(governance, context, frameKind, "", "", 0,
+                    suppression.count(), null, action);
+        }
     }
 
     /**
@@ -1136,7 +1207,8 @@ public final class McpStdioServer {
             long retryAfterMillis = Math.min(MAX_BUSY_RETRY_AFTER_MILLIS, Math.max(1L, remaining));
             auditRejected(governance, context, tool,
                     "another tool call is still in flight; busy result returned",
-                    Map.of("busy", "true", "retryAfterMillis", Long.toString(retryAfterMillis)));
+                    Map.of("busy", "true", "retryAfterMillis", Long.toString(retryAfterMillis)),
+                    rpcIdOf(request));
             return McpProtocol.busyToolResult(request.get("id"), tool, retryAfterMillis);
         }
         AtomicBoolean timedOut = new AtomicBoolean(false);
@@ -1307,7 +1379,8 @@ public final class McpStdioServer {
                     //  抢不到（worker 已先认领 COMPLETED）就当作迟到取消忽略，回真实结果。
                     Call cancelledCall = inFlight.abandonCurrent(cancelId, "cancel");
                     if (cancelledCall != null) {
-                        auditCancelled(governance, context, cancelledCall.tool);
+                        auditCancelled(governance, context, cancelledCall.tool,
+                                cancelledCall.requestId());
                         err.println("[mcp][warn] in-flight tool call (" + cancelledCall.tool + ") cancelled by client;"
                                 + " the owning worker closes the page session when it returns"
                                 + " (no other thread touches Playwright)");
@@ -1338,7 +1411,8 @@ public final class McpStdioServer {
                 } else if (frame.hasNonNull("id")) {
                     auditRejected(governance, context, method,
                             "inbound queue is full while a tool call is running",
-                            Map.of("inboundQueueFull", "true", "method", method));
+                            Map.of("inboundQueueFull", "true", "method", method),
+                            rpcIdOf(frame));
                     emitGuarded(out, McpProtocol.error(frame.get("id"), McpProtocol.INTERNAL_ERROR,
                             "server is busy with a tool call and the inbound queue is full;"
                             + " retry after it returns"), governance, context);
@@ -1347,7 +1421,8 @@ public final class McpStdioServer {
                     //  JSON-RPC 通知没有 id，不得回响应；队列满时只能丢弃并留证。
                     auditRejected(governance, context, method,
                             "inbound notification dropped while a tool call is running",
-                            Map.of("inboundQueueFull", "true", "method", method));
+                            Map.of("inboundQueueFull", "true", "method", method),
+                            rpcIdOf(frame));
                     err.println("[mcp][warn] dropped inbound notification while busy: "
                             + frame.path("method").asText(""));
                 }
@@ -1467,6 +1542,24 @@ public final class McpStdioServer {
         }
     }
 
+    /** 从 JSON-RPC 帧取客户端请求 id；中断类审计用它把 intent 与超时/取消/复位对上。 */
+    private static String rpcIdOf(JsonNode frame) {
+        if (frame == null || !frame.hasNonNull("id") || !frame.get("id").isValueNode()) {
+            return "";
+        }
+        return frame.get("id").asText();
+    }
+
+    /** 中断事件同时写 callid 与 rpcid：前者供审计配对，后者对应客户端可见的 id。 */
+    private static Map<String, String> withCallIdentity(Map<String, String> metadata, String callId) {
+        Map<String, String> result = new LinkedHashMap<>(metadata);
+        if (callId != null && !callId.isBlank()) {
+            result.put(AuditJson.CALL_ID, callId);
+            result.put(AuditJson.RPC_ID, callId);
+        }
+        return result;
+    }
+
     /** 超时审计：明确“结果未知”，不冒充 DENY 已阻止副作用；风险等级取该工具的实际等级。 */
     private static void auditTimeout(AgentGovernanceHarness governance, GovernanceContext context,
                                      JsonNode request, long timeoutMillis) {
@@ -1479,8 +1572,8 @@ public final class McpStdioServer {
                     GovernanceAction.TIMEOUT, "execution deadline exceeded; result unknown", "",
                     false, timeoutMillis + " ms deadline exceeded; result unknown",
                     0, 0, timeoutMillis, "", "",
-                    Map.of("auditphase", "interrupt", "resultUnknown", "true",
-                            "timeoutMillis", Long.toString(timeoutMillis))));
+                    withCallIdentity(Map.of("auditphase", "interrupt", "resultUnknown", "true",
+                            "timeoutMillis", Long.toString(timeoutMillis)), rpcIdOf(request))));
         } catch (RuntimeException e) {
             //  审计写失败不能把超时结果变成读循环异常：客户端需要收到“结果未知”这一帧。
             McpProtocol.diagError("audit write failed for timeout event: " + e);
@@ -1504,7 +1597,7 @@ public final class McpStdioServer {
             return false;
         }
         //  这里只记账与打标：真正的关闭动作由 worker 在返回时自己执行（见 callWithDeadline 的 finally）。
-        auditCancelled(governance, context, claimed.tool);
+        auditCancelled(governance, context, claimed.tool, claimed.requestId());
         err.println("[mcp][warn] in-flight tool call (" + claimed.tool + ") cancelled by client;"
                 + " the owning worker closes the page session when it returns"
                 + " (no other thread touches Playwright)");
@@ -1518,7 +1611,8 @@ public final class McpStdioServer {
      * 而不是策略引擎判定的高危工具。</p>
      */
     private static void auditRejected(AgentGovernanceHarness governance, GovernanceContext context,
-                                      String tool, String reason, Map<String, String> metadata) {
+                                      String tool, String reason, Map<String, String> metadata,
+                                      String callId) {
         String safeTool = tool == null || tool.isBlank() ? "pw/bridge/rejected" : tool;
         try {
             governance.audit(new ToolCallAuditEvent(
@@ -1526,7 +1620,7 @@ public final class McpStdioServer {
                     context.sessionId(), context.principal(), safeTool,
                     ToolRiskCatalog.sourceOf(safeTool), ToolRiskCatalog.riskOf(safeTool),
                     GovernanceAction.DENY, reason, "", false, reason,
-                    0, 0, 0L, "", "", metadata));
+                    0, 0, 0L, "", "", withCallIdentity(metadata, callId)));
         } catch (RuntimeException e) {
             McpProtocol.diagError("audit write failed for bridge rejection: " + e);
         }
@@ -1534,7 +1628,7 @@ public final class McpStdioServer {
 
     /** 取消审计：与 TIMEOUT/RESET 分开记账，避免把"客户端主动中止"读成"结果未知"或"能力关闭"。 */
     private static void auditCancelled(AgentGovernanceHarness governance, GovernanceContext context,
-                                       String tool) {
+                                       String tool, String callId) {
         String safeTool = tool == null || tool.isBlank() ? "pw/notifications/cancelled" : tool;
         try {
             governance.audit(new ToolCallAuditEvent(
@@ -1544,8 +1638,8 @@ public final class McpStdioServer {
                     GovernanceAction.CANCELLED, "cancelled by client via notifications/cancelled", "",
                     false, "cancel acknowledged; the owning worker closes the page session when it returns",
                     0, 0, 0L, "", "",
-                    Map.of("cancelled", "true", "sessionClosedByWorker", "true",
-                            "browserPoisoned", "false")));
+                    withCallIdentity(Map.of("cancelled", "true", "sessionClosedByWorker", "true",
+                            "browserPoisoned", "false"), callId)));
         } catch (RuntimeException e) {
             McpProtocol.diagError("audit write failed for cancel event: " + e);
         }
@@ -1779,6 +1873,11 @@ public final class McpStdioServer {
 
         boolean matches(String callId) {
             return callId != null && !callId.isBlank() && callId.equals(requestId);
+        }
+
+        /** 被放弃调用的客户端 id：超时/取消/复位审计靠它和 intent 的 rpcid 对账。 */
+        String requestId() {
+            return requestId;
         }
 
         int outcome() {

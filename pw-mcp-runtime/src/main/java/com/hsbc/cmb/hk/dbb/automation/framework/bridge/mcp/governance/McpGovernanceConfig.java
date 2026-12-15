@@ -156,21 +156,19 @@ public record McpGovernanceConfig(
     }
 
     /**
-     * 治理文件路径的唯一解析规则：绝对路径归一化；相对路径以 {@code -Dpw.root}（未设置时取进程工作目录）为基准。
+     * 治理文件路径的唯一解析规则：只接受绝对路径。
      *
-     * <p>桥与 {@code pw approve} 必须共用这一条——两边各自解析（一边按 CWD、一边按工程根）时，
-     * 人会"签核成功"但写进桥不读的文件，而命令仍返回 0。</p>
+     * <p>旧实现把相对路径按 {@code -Dpw.root} 或 CWD 解析。IDE 启动桥时 CWD 是工程根，而人手工跑
+     * {@code pw approve} 时 CWD 可能在别处：两条路径指向不同文件，命令返回 0 却永远不会被桥读到。
+     * {@code pw setup} 本来就把绝对路径写进桥脚本，所以这里直接拒绝相对路径，不留"看起来能用"的歧义。</p>
      */
     public static Path resolveGovernancePath(String raw) {
         Path path = Path.of(raw.trim());
-        if (path.isAbsolute()) {
-            return path.normalize();
+        if (!path.isAbsolute()) {
+            throw new IllegalArgumentException("governance paths must be absolute: " + raw
+                    + "; re-run pw setup (it writes absolute paths into the bridge script)");
         }
-        String root = System.getProperty("pw.root");
-        Path base = root == null || root.isBlank()
-                ? Path.of(System.getProperty("user.dir", "."))
-                : Path.of(root.trim());
-        return base.toAbsolutePath().normalize().resolve(path).normalize();
+        return path.normalize();
     }
 
     /** 用户级运行时目录：默认 {@code ~/.pw}，可用 {@code PW_HOME} / {@code -Dpw.home} 覆盖。 */

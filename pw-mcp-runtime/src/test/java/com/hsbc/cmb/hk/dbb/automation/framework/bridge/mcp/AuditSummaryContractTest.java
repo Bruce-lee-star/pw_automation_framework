@@ -415,8 +415,8 @@ public class AuditSummaryContractTest {
         assertEquals("迟到的真实 result 才是唯一一次调用", 1L, summary.executed());
         assertEquals("intent 与 result 配对只允许结算一次决策",
                 Long.valueOf(1L), summary.decisions().get("ALLOW"));
-        assertEquals("interrupt 只是超时证据，不是一次决策",
-                Long.valueOf(0L), summary.decisions().get("TIMEOUT"));
+        assertEquals("超时证据也要进决策分布，否则与 timedOut 对不上账",
+                Long.valueOf(1L), summary.decisions().get("TIMEOUT"));
         assertEquals("风险不能按 intent+result 双计", Long.valueOf(1L), summary.risks().get("MEDIUM"));
         assertEquals("来源不能按 intent+result 双计", Long.valueOf(1L), summary.sources().get("local-cli"));
         assertEquals("主体不能按 intent+result 双计", Long.valueOf(1L), summary.principals().get("u1"));
@@ -425,6 +425,51 @@ public class AuditSummaryContractTest {
         assertEquals(1L, counts.calls());
         assertEquals(1L, counts.timedOut());
         assertEquals(1L, counts.succeeded());
+    }
+
+    @Test
+    public void timeoutEvidenceExcludesIntentFromUnknownOutcome() throws Exception {
+        Path file = folder.newFile("timeout-gap.jsonl").toPath();
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        sink.write(new ToolCallAuditEvent("intent-timeout", 1_000L, "s1", "u1", "check",
+                "local-cli", ToolRisk.MEDIUM, GovernanceAction.ALLOW, "allowed", null, false, "",
+                12, 0, 0L, "fp", "", Map.of(AuditJson.AUDIT_PHASE, "intent",
+                        AuditJson.CALL_ID, "audit-call-timeout", AuditJson.RPC_ID, "rpc-timeout")));
+        sink.write(new ToolCallAuditEvent("timeout-event", 2_000L, "s1", "u1", "check",
+                "local-cli", ToolRisk.MEDIUM, GovernanceAction.TIMEOUT, "deadline exceeded", null,
+                false, "result unknown", 0, 0, 120L, "", "",
+                Map.of(AuditJson.AUDIT_PHASE, "interrupt", AuditJson.CALL_ID, "rpc-timeout",
+                        AuditJson.RPC_ID, "rpc-timeout", "resultUnknown", "true")));
+        sink.close();
+
+        AuditSummary summary = AuditSummary.read(file);
+
+        assertEquals(1L, summary.timedOut());
+        assertEquals("超时证据不算未知结果", 0L, summary.unknownOutcome());
+        assertEquals(0L, summary.auditGaps());
+        assertTrue("超时本身不应让报告永久变脏", summary.clean());
+        assertEquals(Long.valueOf(1L), summary.decisions().get("TIMEOUT"));
+    }
+
+    @Test
+    public void cancelEventWithClientIdExcludesIntentFromUnknownOutcome() throws Exception {
+        Path file = folder.newFile("cancel-gap.jsonl").toPath();
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        sink.write(new ToolCallAuditEvent("intent-cancel", 1_000L, "s1", "u1", "perform_action",
+                "browser", ToolRisk.HIGH, GovernanceAction.ALLOW, "allowed", null, false, "",
+                12, 0, 0L, "fp", "", Map.of(AuditJson.AUDIT_PHASE, "intent",
+                        AuditJson.CALL_ID, "audit-call-cancel", AuditJson.RPC_ID, "rpc-cancel")));
+        sink.write(new ToolCallAuditEvent("cancel-event", 2_000L, "s1", "u1", "perform_action",
+                "browser", ToolRisk.HIGH, GovernanceAction.CANCELLED, "cancelled by client", null,
+                false, "no side effect", 0, 0, 0L, "", "",
+                Map.of(AuditJson.CALL_ID, "rpc-cancel", AuditJson.RPC_ID, "rpc-cancel")));
+        sink.close();
+
+        AuditSummary summary = AuditSummary.read(file);
+
+        assertEquals("取消事件用 rpcid 与 intent 对账后不再算缺口", 0L, summary.unknownOutcome());
+        assertTrue(summary.clean());
+        assertEquals(Long.valueOf(1L), summary.decisions().get("CANCELLED"));
     }
 
     @Test
@@ -502,8 +547,10 @@ public class AuditSummaryContractTest {
     @Test
     public void cliExitsDirtyWhenChainKeyIsMissing() throws Exception {
         Path file = folder.newFile("missing-key-cli.jsonl").toPath();
-        new JsonlAuditSink(file).write(event("check", "local-cli", ToolRisk.MEDIUM,
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        sink.write(event("check", "local-cli", ToolRisk.MEDIUM,
                 GovernanceAction.ALLOW, null, true, "", 1_000L, "allowed"));
+        sink.close();
         assertTrue("用例前提：链密钥必须真的存在过",
                 Files.deleteIfExists(McpGovernanceConfig.auditChainKeyFile(file)));
 

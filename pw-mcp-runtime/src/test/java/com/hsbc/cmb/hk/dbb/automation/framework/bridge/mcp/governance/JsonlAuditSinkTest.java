@@ -11,6 +11,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -20,6 +21,7 @@ import java.util.Map;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /** 审计落盘：写完即可读（不依赖 close），轮转保留多代而不是覆盖同一份 .1。 */
 public class JsonlAuditSinkTest {
@@ -94,6 +96,56 @@ public class JsonlAuditSinkTest {
         assertEquals(McpGovernanceConfig.auditFileId(file), anchor.path("auditId").asText());
         assertEquals(2L, anchor.path("seq").asLong());
         assertEquals(second.path(AuditChain.FIELD_HASH).asText(), anchor.path("hash").asText());
+    }
+
+    @Test
+    public void anchorIsBatchedForIntentEventsAndFlushedOnClose() throws Exception {
+        Path file = tmp.getRoot().toPath().resolve("batched-anchor.jsonl");
+        Path anchor = McpGovernanceConfig.auditChainAnchorFile(file);
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        for (int i = 0; i < 5; i++) {
+            sink.write(event("intent-" + i, "intent"));
+        }
+        assertFalse("按批推进锚点：5 条 intent 不应产生 5 次外部锚点写", Files.exists(anchor));
+
+        sink.close();
+        assertTrue("关闭必须补齐最后一批锚点", Files.isRegularFile(anchor));
+        JsonNode node = new ObjectMapper().readTree(Files.readString(anchor, StandardCharsets.UTF_8));
+        assertEquals(5L, node.path("seq").asLong());
+    }
+
+    @Test
+    public void anchorAdvancesAtBatchBoundaryWithoutClose() throws Exception {
+        Path file = tmp.getRoot().toPath().resolve("batch-boundary.jsonl");
+        Path anchor = McpGovernanceConfig.auditChainAnchorFile(file);
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        for (int i = 0; i < 32; i++) {
+            sink.write(event("intent-" + i, "intent"));
+        }
+
+        assertTrue("达到 32 条阈值后应立刻推进锚点", Files.isRegularFile(anchor));
+        JsonNode node = new ObjectMapper().readTree(Files.readString(anchor, StandardCharsets.UTF_8));
+        assertEquals(32L, node.path("seq").asLong());
+        sink.close();
+    }
+
+    @Test
+    public void tamperedAnchorFailsIntentWriteImmediately() throws Exception {
+        Path file = tmp.getRoot().toPath().resolve("tampered-anchor.jsonl");
+        Path anchor = McpGovernanceConfig.auditChainAnchorFile(file);
+        Path parent = anchor.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        Files.writeString(anchor, "{\"auditId\":\"x\",\"keyId\":\"\",\"seq\":-1,\"hash\":\"\"}",
+                StandardCharsets.UTF_8);
+
+        try (JsonlAuditSink ignored = new JsonlAuditSink(file)) {
+            ignored.write(event("intent-evt", "intent"));
+            fail("锚点损坏时必须拒绝写入，而不是等下一次按批推进才失败");
+        } catch (IOException expected) {
+            assertTrue("失败原因应指向锚点", expected.getMessage().contains("anchor"));
+        }
     }
 
     @Test
@@ -221,9 +273,17 @@ public class JsonlAuditSinkTest {
     }
 
     private static ToolCallAuditEvent event(String eventId) {
+        return event(eventId, Map.of("k", "v"));
+    }
+
+    private static ToolCallAuditEvent event(String eventId, String phase) {
+        return event(eventId, Map.of(AuditJson.AUDIT_PHASE, phase));
+    }
+
+    private static ToolCallAuditEvent event(String eventId, Map<String, String> metadata) {
         return new ToolCallAuditEvent(eventId, 1_700_000_000_000L,
                 "test-session", "test-user", "snapshot", "browser", ToolRisk.MEDIUM,
                 GovernanceAction.ALLOW, "allowed-" + "x".repeat(80),
-                "", true, "", 10, 20, 1L, "fp", "rf", Map.of("k", "v"));
+                "", true, "", 10, 20, 1L, "fp", "rf", metadata);
     }
 }

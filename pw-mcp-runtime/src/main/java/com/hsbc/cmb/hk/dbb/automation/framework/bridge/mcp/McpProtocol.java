@@ -24,9 +24,11 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -1024,6 +1026,11 @@ public final class McpProtocol {
         if (callId != null && !callId.isBlank()) {
             metadata.put(AuditJson.CALL_ID, callId);
         }
+        //  客户端 id 与审计 callId 是两套身份；中断事件只有前者，靠 rpcid 也能对上 intent。
+        String rpcId = request.attribute("_rpcId");
+        if (rpcId != null && !rpcId.isBlank()) {
+            metadata.put(AuditJson.RPC_ID, rpcId);
+        }
         metadata.put("approvalid", decision.approvalId() == null ? "" : decision.approvalId());
         if (!decision.approver().isEmpty()) {
             metadata.put("approver", decision.approver());
@@ -1371,6 +1378,33 @@ public final class McpProtocol {
         VALIDATION_AUDITS.reset();
     }
 
+    /** 窗口已经关闭的抑制批次：由 runtime 的低频结转线程调用。 */
+    static void drainExpiredValidationAuditSuppressions(AgentGovernanceHarness governance,
+                                                        GovernanceContext context) {
+        drainValidationAuditSuppressions(governance, context, true);
+    }
+
+    /** 进程关闭前的最后结转：即使窗口还没到点，也不能把尾部计数带进坟墓。 */
+    static void drainAllValidationAuditSuppressions(AgentGovernanceHarness governance,
+                                                    GovernanceContext context) {
+        drainValidationAuditSuppressions(governance, context, false);
+    }
+
+    private static void drainValidationAuditSuppressions(AgentGovernanceHarness governance,
+                                                         GovernanceContext context,
+                                                         boolean expiredOnly) {
+        if (governance == null || context == null) {
+            return;
+        }
+        List<AuditLimiter.Suppression> drained = expiredOnly
+                ? VALIDATION_AUDITS.drainExpired()
+                : VALIDATION_AUDITS.drainAll();
+        for (AuditLimiter.Suppression suppression : drained) {
+            auditValidationSuppressed(governance, context, suppression.category(),
+                    suppression.category(), suppression.count());
+        }
+    }
+
     /**
      * 按类别、按时间窗的审计限流器；被抑制的数量不丢，汇总后仍能落盘。
      *
@@ -1378,6 +1412,7 @@ public final class McpProtocol {
      */
     static final class AuditLimiter {
         static final int MAX_PER_CATEGORY = 64;
+        static final long FLUSH_INTERVAL_MILLIS = TimeUnit.SECONDS.toMillis(15L);
         private static final long WINDOW_NANOS = TimeUnit.MINUTES.toNanos(1);
 
         private volatile LongSupplier clock;
@@ -1419,6 +1454,36 @@ public final class McpProtocol {
             }
         }
 
+        /** 只结转已经关窗的类别；与 {@link #acquire} 共用同一把桶锁，计数不会双写。 */
+        List<Suppression> drainExpired() {
+            return drain(true);
+        }
+
+        /** 关闭前无条件结转所有尾部计数，哪怕窗口尚未到点。 */
+        List<Suppression> drainAll() {
+            return drain(false);
+        }
+
+        private List<Suppression> drain(boolean expiredOnly) {
+            long now = clock.getAsLong();
+            List<Suppression> drained = new ArrayList<>();
+            for (Map.Entry<String, Bucket> entry : buckets.entrySet()) {
+                Bucket bucket = entry.getValue();
+                synchronized (bucket) {
+                    boolean due = !expiredOnly
+                            || now - bucket.windowStartNanos >= WINDOW_NANOS;
+                    if (!due || bucket.suppressed <= 0L) {
+                        continue;
+                    }
+                    drained.add(new Suppression(entry.getKey(), bucket.suppressed));
+                    bucket.windowStartNanos = now;
+                    bucket.audited = 0L;
+                    bucket.suppressed = 0L;
+                }
+            }
+            return drained;
+        }
+
         private static final class Bucket {
             private long windowStartNanos;
             private long audited;
@@ -1427,6 +1492,9 @@ public final class McpProtocol {
             private Bucket(long windowStartNanos) {
                 this.windowStartNanos = windowStartNanos;
             }
+        }
+
+        record Suppression(String category, long count) {
         }
 
         record Acquisition(boolean audited, boolean summary, long suppressed,

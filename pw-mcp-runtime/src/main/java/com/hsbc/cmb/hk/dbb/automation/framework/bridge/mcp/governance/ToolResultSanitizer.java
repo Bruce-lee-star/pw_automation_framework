@@ -11,7 +11,6 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SensitiveDataSan
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -48,11 +47,15 @@ public final class ToolResultSanitizer {
     /**
      * 异常消息常带 Windows 绝对路径；URL 规则不覆盖盘符与 UNC，必须单独遮蔽。
      *
-     * <p>路径段允许空格，但到分号/引号/换行即止：既不会把 {@code C:\Program Files\...} 截成半截，
-     * 也不会把后面的整句提示吞掉。</p>
+     * <p>路径段只在空格后仍是路径分隔符时才吃掉空格（如 {@code C:\Program Files\...}），
+     * 空格后接自然语言立即收束（如 {@code D:/x.png then click Submit}）；括号、分号、引号、
+     * 逗号与换行一律终止，避免把模型下一步指令整句吞掉。</p>
      */
+    private static final String PATH_CHUNK = "[^\\s()\\[\\]{},;\"'<>|]+";
+
     private static final Pattern WINDOWS_PATH = Pattern.compile(
-            "(?i)(?<![A-Za-z0-9_])(?:[a-z]:[\\\\/]|\\\\\\\\)[^\\r\\n\"'<>|;]*");
+            "(?i)(?<![A-Za-z0-9_])(?:[a-z]:[\\\\/]|\\\\\\\\)"
+                    + "(?:" + PATH_CHUNK + "|[ \\t]+(?=[^\\s()\\[\\]{},;\"'<>|]*[\\\\/]))+");
 
     /**
      * 自由文本里的敏感键值遮蔽。刻意不复用 {@code AuditRedactor}：审计侧会截断到 1000 字，
@@ -264,10 +267,7 @@ public final class ToolResultSanitizer {
     }
 
     private static boolean isInternalHost(String host, String suffix) {
-        String normalizedHost = host.toLowerCase(Locale.ROOT);
-        String normalizedSuffix = suffix.toLowerCase(Locale.ROOT);
-        return normalizedHost.equals(normalizedSuffix)
-                || normalizedHost.endsWith("." + normalizedSuffix);
+        return McpConfig.hostMatchesSuffix(host, suffix);
     }
 
     private static String maskAuthScheme(String text) {

@@ -1,5 +1,8 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
@@ -21,6 +24,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -401,5 +405,45 @@ public class McpThreadManagementTest {
         }
         sink.close();
         assertTrue("排空结束后仍要关闭 delegate", delegateClosed[0]);
+    }
+
+    @Test
+    public void oversizedFrameRejectionCarriesPagingHint() throws Exception {
+        AsyncOutputStream out = new AsyncOutputStream(new ByteArrayOutputStream(),
+                "test-oversized-frame", metrics());
+        try {
+            AsyncOutputStream.OversizedFrameRejection rejection = assertThrows(
+                    AsyncOutputStream.OversizedFrameRejection.class,
+                    () -> out.writeFrame(new byte[McpBoundaries.MAX_STDOUT_FRAME_BYTES + 1]));
+            assertTrue("拒绝文案必须告诉模型怎么重试: " + rejection.getMessage(),
+                    rejection.getMessage().contains("offset/limit"));
+        } finally {
+            out.close();
+        }
+    }
+
+    @Test
+    public void oversizedToolResultIsDowngradedToStructuredPagingHint() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        ObjectNode frame = mapper.createObjectNode();
+        frame.put("jsonrpc", "2.0");
+        frame.put("id", 7);
+        ObjectNode result = frame.putObject("result");
+        result.put(McpProtocol.TOOL_RESULT_MARKER, true);
+        result.putArray("content").addObject().put("text",
+                "x".repeat(McpBoundaries.MAX_STDOUT_FRAME_BYTES + 1));
+
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        McpStdioServer.emitGuarded(new PrintStream(buffer, true, StandardCharsets.UTF_8),
+                frame, null, null);
+
+        JsonNode written = mapper.readTree(buffer.toString(StandardCharsets.UTF_8).trim());
+        assertEquals(7, written.path("id").asInt());
+        assertTrue("降级后仍是结构化 tool result，而不是裸 -32603",
+                written.at("/result/toolResult").asBoolean());
+        assertTrue(written.at("/result/isError").asBoolean());
+        assertTrue("提示必须给出可执行的翻页方向",
+                written.at("/result/content/0/text").asText().contains("offset/limit"));
+        assertTrue("结构化字段也要声明原因", written.at("/result/structuredContent/tooLarge").asBoolean());
     }
 }

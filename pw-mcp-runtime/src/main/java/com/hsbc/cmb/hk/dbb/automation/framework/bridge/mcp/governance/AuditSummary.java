@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -613,6 +614,10 @@ public final class AuditSummary {
         private long timedOut;
         private final Set<String> intentCallIds = new HashSet<>();
         private final Set<String> resultCallIds = new HashSet<>();
+        /** intent 的 callId → rpcId；中断事件用 rpcId 也能找到被放弃的意图。 */
+        private final Map<String, String> intentRpcIds = new HashMap<>();
+        private final Set<String> interruptedCallIds = new HashSet<>();
+        private final Set<String> interruptedRpcIds = new HashSet<>();
         private long approvalRequested;
         private long approvalUsed;
         private long totalArgumentBytes;
@@ -620,9 +625,21 @@ public final class AuditSummary {
         private long totalDurationMillis;
         private long maxDurationMillis;
 
-        /** intent 没有对应 result：调用是否发生无法证明，按审计缺口计。 */
+        /**
+         * 既没有 result、也没有中断证据的 intent 才算未知结果。
+         *
+         * <p>超时/取消/复位留下的 TIMEOUT/CANCELLED/RESET 事件已经说明"这次调用没有正常结算"，
+         * 再把它算进 unknownOutcome 会让每次超时永久污染此后所有报告。</p>
+         */
         long unknownOutcome() {
-            return intentCallIds.stream().filter(id -> !resultCallIds.contains(id)).count();
+            return intentCallIds.stream()
+                    .filter(id -> !resultCallIds.contains(id))
+                    .filter(id -> !interruptedCallIds.contains(id))
+                    .filter(id -> {
+                        String rpcId = intentRpcIds.get(id);
+                        return rpcId == null || rpcId.isEmpty() || !interruptedRpcIds.contains(rpcId);
+                    })
+                    .count();
         }
 
         /** 控制面事件和已结算的调用结果各算一次决策；intent/interrupt 只是过程证据。 */
@@ -713,6 +730,17 @@ public final class AuditSummary {
                 principals.merge(orUnknown(text(node, AuditJson.PRINCIPAL)), 1L, Long::sum);
                 countDecision(action);
                 controlEvents++;
+                if (action == GovernanceAction.CANCELLED || action == GovernanceAction.RESET) {
+                    //  取消/复位控制事件必须作为"意图已结算"的证据；否则有 callId 也仍会被
+                    //  当成悬空 intent，报告每次都脏。
+                    String cancelCallId = metadataText(metadata, AuditJson.CALL_ID, "callId");
+                    String cancelRpcId = metadataText(metadata, AuditJson.RPC_ID, "rpcId");
+                    interruptedCallIds.add(cancelCallId.isEmpty()
+                            ? text(node, AuditJson.EVENT_ID) : cancelCallId);
+                    if (!cancelRpcId.isEmpty()) {
+                        interruptedRpcIds.add(cancelRpcId);
+                    }
+                }
                 if (action == GovernanceAction.OUTPUT_REJECTED) {
                     if ("true".equals(text(metadata, AuditJson.OUTPUT_REJECTION_SUMMARY))) {
                         //  汇总行代表一批被折叠的丢失：单独计数，不能当成一次交付失败。
@@ -736,13 +764,22 @@ public final class AuditSummary {
             boolean intent = "intent".equalsIgnoreCase(phase);
             boolean interrupt = "interrupt".equalsIgnoreCase(phase);
             String callId = metadataText(metadata, AuditJson.CALL_ID, "callId");
+            String rpcId = metadataText(metadata, AuditJson.RPC_ID, "rpcId");
             if (callId.isEmpty()) {
                 callId = text(node, AuditJson.EVENT_ID);
             }
+            if (intent && !rpcId.isEmpty()) {
+                intentRpcIds.put(callId, rpcId);
+            }
             if (interrupt) {
                 //  超时/中断证据保留独立指标，但不冒充 result：迟到真实结果才是唯一一次调用。
+                interruptedCallIds.add(callId);
+                if (!rpcId.isEmpty()) {
+                    interruptedRpcIds.add(rpcId);
+                }
                 if (action == GovernanceAction.TIMEOUT) {
                     timedOut++;
+                    countDecision(GovernanceAction.TIMEOUT);
                     tools.computeIfAbsent(tool, toolName -> new ToolAcc()).timedOut++;
                 }
                 return;

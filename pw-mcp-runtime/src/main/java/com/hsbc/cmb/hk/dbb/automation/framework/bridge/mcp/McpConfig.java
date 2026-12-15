@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -136,6 +137,29 @@ public final class McpConfig {
     /** 内部域名后缀列表；未配置返回空列表。 */
     public static List<String> internalHostSuffixes() {
         return csv(property(INTERNAL_HOST_SUFFIXES_PROPERTY, INTERNAL_HOST_SUFFIXES_ENV));
+    }
+
+    /**
+     * host 与内部后缀的唯一匹配口径：大小写无关，忽略根点（{@code foo.internal.corp.}），
+     * 且只认完整标签边界，避免 {@code notinternal.corp} 被误判。
+     */
+    public static boolean hostMatchesSuffix(String host, String suffix) {
+        String normalizedHost = normalizeHost(host);
+        String normalizedSuffix = normalizeHost(suffix);
+        return !normalizedHost.isEmpty() && !normalizedSuffix.isEmpty()
+                && (normalizedHost.equals(normalizedSuffix)
+                    || normalizedHost.endsWith("." + normalizedSuffix));
+    }
+
+    private static String normalizeHost(String value) {
+        if (value == null) {
+            return "";
+        }
+        String host = value.trim().toLowerCase(Locale.ROOT);
+        while (host.endsWith(".")) {
+            host = host.substring(0, host.length() - 1);
+        }
+        return host;
     }
 
     /** 允许的出站 scheme；未配置时 fail-closed 为 http/https。 */

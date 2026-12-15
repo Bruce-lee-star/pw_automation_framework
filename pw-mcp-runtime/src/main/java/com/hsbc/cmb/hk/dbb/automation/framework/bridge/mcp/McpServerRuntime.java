@@ -1,15 +1,16 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalStore;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSink;
-import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSummary;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultAgentGovernanceHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultGovernancePolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.FileApprovalStore;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceContext;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceState;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.InMemoryApprovalStore;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.JsonlAuditSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
@@ -61,6 +62,9 @@ final class McpServerRuntime implements AutoCloseable {
             new java.util.concurrent.locks.ReentrantLock();
     /** 本实例的线程归属：worker/审计/清理都落在这个组里，关闭只收自己的线程。 */
     private final ThreadGroup threadGroup;
+    /** 限流汇总结转线程：窗口到期后把尾部计数写成审计，不等下一次同类事件。 */
+    private final Thread limiterFlushThread;
+    private final AtomicBoolean limiterFlushStopping = new AtomicBoolean();
     private Thread shutdownHook;
 
     private McpServerRuntime(McpGovernanceConfig governanceConfig, ApiToolAdapter api,
@@ -76,6 +80,8 @@ final class McpServerRuntime implements AutoCloseable {
         this.metrics = metrics;
         this.err = err;
         this.threadGroup = threadGroup;
+        this.limiterFlushThread = McpThreads.newDaemon(McpThreads.AUDIT_LIMITER_FLUSH,
+                this::flushExpiredAuditLimiters, err, metrics);
     }
 
     /**
@@ -132,6 +138,7 @@ final class McpServerRuntime implements AutoCloseable {
                     + ", browserWrite=" + governanceConfig.browserWritePolicy());
             McpServerRuntime runtime = new McpServerRuntime(governanceConfig, api, browser, governance,
                     context, auditSink, metrics, err, group);
+            runtime.startAuditLimiterFlusher();
             runtime.installShutdownHook();
             return runtime;
         } catch (RuntimeException | Error e) {
@@ -157,12 +164,12 @@ final class McpServerRuntime implements AutoCloseable {
                                          DefaultAgentGovernanceHarness governance,
                                          PrintStream err) {
         String currentSnapshot = config.governanceSnapshot();
-        AuditSummary previousSummary = config.auditFile() == null
-                ? null : readPreviousSummary(config.auditFile());
-        String previousSnapshot = previousSummary == null ? null : previousSummary.lastConfigSnapshot();
+        //  启动只读小型治理快照：全量审计链重放留给 pw audit，不能让 60 MB 审计拖慢 initialize。
+        GovernanceState.State previous = config.auditFile() == null
+                ? null : readPreviousState(config.auditFile(), err);
+        String previousSnapshot = previous == null ? null : previous.configSnapshot();
         String previousPolicy = previousSnapshot == null
-                ? (previousSummary == null ? null : previousSummary.lastPolicyChange())
-                : snapshotValue(previousSnapshot, "browserWrite");
+                ? null : snapshotValue(previousSnapshot, "browserWrite");
         String current = config.browserWritePolicy().name();
         if (current.equals(previousPolicy) && currentSnapshot.equals(previousSnapshot)) {
             return;
@@ -196,18 +203,27 @@ final class McpServerRuntime implements AutoCloseable {
                 ToolRisk.MEDIUM, GovernanceAction.POLICY_CHANGE, text, null,
                 true, "", 0, text.getBytes(StandardCharsets.UTF_8).length, 0L,
                 sha256(text), "", metadata));
+        //  审计与快照必须成对成功：只写审计会让每次启动重复变更事件，只写快照会丢证据。
+        if (config.auditFile() != null) {
+            try {
+                GovernanceState.write(config.auditFile(), currentSnapshot, text);
+            } catch (IOException e) {
+                throw new IllegalStateException("governance state write failed; fail-closed", e);
+            }
+        }
         err.println("[mcp][info] governance policy audit recorded: " + text);
     }
 
-    /** 从历史审计取可信状态；只接受通过链校验的记录，读不出来就当成未设置。 */
-    private static AuditSummary readPreviousSummary(Path auditFile) {
+    /**
+     * 启动只读 HMAC 保护的小型治理快照。快照存在却读不出/验不过时 fail-closed：
+     * 不能让"删掉或改坏快照"把配置回退伪装成首次启动。
+     */
+    private static GovernanceState.State readPreviousState(Path auditFile, PrintStream err) {
         try {
-            //  AuditSummary.read 已覆盖轮转代、链迁移边界与 HMAC 校验；
-            //  这里不再自己裸读 JSONL，否则伪造的 POLICY_CHANGE 能抑制下一次策略审计。
-            return AuditSummary.read(auditFile);
+            return GovernanceState.read(auditFile);
         } catch (IOException | RuntimeException e) {
-            //  审计文件损坏不能阻止启动诊断；写侧会用一条新事件把当前配置钉下来。
-            return null;
+            err.println("[mcp][error] governance state is unreadable; refusing to start: " + e);
+            throw new IllegalStateException("governance state is unreadable; fail-closed", e);
         }
     }
 
@@ -294,6 +310,59 @@ final class McpServerRuntime implements AutoCloseable {
     /** 仅供测试：验证 SIGTERM 钩子的线程体确实指向本对象的幂等 close（OS 信号本机不可造）。 */
     Thread shutdownHookThread() {
         return shutdownHook;
+    }
+
+    /** 仅供测试：把交付证据审计接到本实例的治理器，验证关闭时的尾部结转。 */
+    AgentGovernanceHarness governance() {
+        return governance;
+    }
+
+    /** 仅供测试：与 {@link #governance()} 配套的会话上下文。 */
+    GovernanceContext context() {
+        return context;
+    }
+
+    private void startAuditLimiterFlusher() {
+        limiterFlushThread.start();
+    }
+
+    /** 窗口到期后结转抑制数：不依赖同类事件再次出现，也不与下一次审计共用写锁。 */
+    private void flushExpiredAuditLimiters() {
+        while (!limiterFlushStopping.get()) {
+            try {
+                McpProtocol.drainExpiredValidationAuditSuppressions(governance, context);
+                McpStdioServer.drainExpiredOutputFailureAuditSuppressions(governance, context);
+            } catch (RuntimeException e) {
+                //  汇总失败不能打断守护线程；工具路径仍按原有 fail-closed 语义处理审计失败。
+                err.println("[mcp][warn] audit limiter flush failed: " + e);
+            }
+            try {
+                Thread.sleep(McpProtocol.AuditLimiter.FLUSH_INTERVAL_MILLIS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    /** 关闭审计 sink 之前必须收口结转线程，否则它会向已关闭的 sink 写汇总。 */
+    private void stopAuditLimiterFlusher() {
+        limiterFlushStopping.set(true);
+        limiterFlushThread.interrupt();
+        try {
+            limiterFlushThread.join(CLOSE_BUDGET_MILLIS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (limiterFlushThread.isAlive()) {
+            err.println("[mcp][warn] audit limiter flusher still alive after "
+                    + CLOSE_BUDGET_MILLIS + "ms; tail suppression counts may be incomplete");
+        }
+    }
+
+    private void flushAllAuditLimiters() {
+        McpProtocol.drainAllValidationAuditSuppressions(governance, context);
+        McpStdioServer.drainAllOutputFailureAuditSuppressions(governance, context);
     }
 
     private void installShutdownHook() {
@@ -385,7 +454,10 @@ final class McpServerRuntime implements AutoCloseable {
             browser.poison("cancel cleanup did not finish within " + CANCEL_CLEANUP_DRAIN_MILLIS
                     + "ms during shutdown; browser tools are disabled");
         }
+        stopAuditLimiterFlusher();
         McpThreads.runBounded("pw-mcp-close-audit", CLOSE_BUDGET_MILLIS, () -> {
+            //  先结转窗口尾部的抑制计数，再关 sink；顺序反了就会把最后一批汇总永久留在内存里。
+            flushAllAuditLimiters();
             if (aliveWorkers > 0) {
                 //  worker 返回时还要写“迟到完成/取消”审计：只停异步写线程，底层文件保持可写。
                 auditSink.quiesce();

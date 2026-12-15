@@ -71,8 +71,7 @@ public final class OutboundUrlPolicy {
                     "IP literals are not allowed (non-loopback, link-local and direct IP targets included)");
         }
         for (String suffix : McpConfig.internalHostSuffixes()) {
-            String value = suffix.toLowerCase(Locale.ROOT);
-            if (normalized.equals(value) || normalized.endsWith("." + value)) {
+            if (McpConfig.hostMatchesSuffix(normalized, suffix)) {
                 throw new IllegalArgumentException("host matches a configured internal suffix");
             }
         }
@@ -165,7 +164,7 @@ public final class OutboundUrlPolicy {
     }
 
     private static boolean isLoopbackHostName(String host) {
-        return "localhost".equals(host) || host.endsWith(".localhost");
+        return McpConfig.hostMatchesSuffix(host, "localhost");
     }
 
     /** 只对已判定为 IP 字面量的 host 做解析，不对普通域名触发 DNS。 */

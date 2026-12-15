@@ -23,6 +23,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSumma
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultAgentGovernanceHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultGovernancePolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceContext;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceState;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.InMemoryApprovalStore;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.JsonlAuditSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
@@ -45,6 +46,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -208,13 +210,17 @@ public class AgentGovernanceContractTest {
     }
 
     @Test
-    public void relativeGovernancePathsResolveAgainstPwRoot() {
+    public void relativeGovernancePathsAreRejected() {
         String original = System.getProperty("pw.root");
         Path base = Path.of("build", "pw-root").toAbsolutePath().normalize();
         try {
             System.setProperty("pw.root", base.toString());
-            assertEquals(base.resolve("logs").resolve("approvals.json"),
-                    McpGovernanceConfig.resolveGovernancePath("logs/approvals.json"));
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> McpGovernanceConfig.resolveGovernancePath("logs/approvals.json"));
+            assertTrue("错误必须指出相对路径不可用", error.getMessage().contains("must be absolute"));
+            assertEquals("绝对路径仍按原样归一化", base.resolve("logs").resolve("approvals.json"),
+                    McpGovernanceConfig.resolveGovernancePath(
+                            base.resolve("logs").resolve("approvals.json").toString()));
         } finally {
             if (original == null) {
                 System.clearProperty("pw.root");
@@ -675,6 +681,7 @@ public class AgentGovernanceContractTest {
                     AuditSummary.read(audit).controlEvents());
         } finally {
             Files.deleteIfExists(audit);
+            Files.deleteIfExists(GovernanceState.stateFile(audit));
             Files.deleteIfExists(audit.resolveSibling("audit.chain.key"));
         }
     }
@@ -714,6 +721,7 @@ public class AgentGovernanceContractTest {
                 System.setProperty(property, previous);
             }
             Files.deleteIfExists(audit);
+            Files.deleteIfExists(GovernanceState.stateFile(audit));
         }
     }
 
@@ -756,6 +764,7 @@ public class AgentGovernanceContractTest {
             assertEquals("配置未变不得重复记审计", 2L, AuditSummary.read(audit).controlEvents());
         } finally {
             Files.deleteIfExists(audit);
+            Files.deleteIfExists(GovernanceState.stateFile(audit));
         }
     }
 
@@ -791,6 +800,43 @@ public class AgentGovernanceContractTest {
                     AuditSummary.read(audit).controlEvents());
         } finally {
             Files.deleteIfExists(audit);
+            Files.deleteIfExists(GovernanceState.stateFile(audit));
+        }
+    }
+
+    @Test
+    public void startupReadsGovernanceStateWithoutReplayingAudit() throws Exception {
+        Path audit = Files.createTempFile("pw-cold-start-audit-", ".jsonl");
+        try {
+            McpGovernanceConfig config = new McpGovernanceConfig("cold", "alice",
+                    GovernanceBudget.unlimited(), McpGovernanceConfig.BrowserWritePolicy.ALLOW,
+                    120_000, audit);
+            try (PrintStream errStream = new PrintStream(new ByteArrayOutputStream(), true,
+                    StandardCharsets.UTF_8)) {
+                McpServerRuntime runtime = McpServerRuntime.bootstrap(config,
+                        ApiToolAdapter.unavailable(), BrowserToolAdapter.unavailable(), errStream);
+                runtime.close();
+            }
+            String firstBoot = Files.readString(audit, StandardCharsets.UTF_8);
+            assertTrue("首次启动应写一条策略变更", firstBoot.contains("POLICY_CHANGE"));
+            assertTrue("首次启动应落一份治理快照",
+                    Files.isRegularFile(GovernanceState.stateFile(audit)));
+
+            //  让审计链无法全量重放；冷启动若仍读审计，这里会重复写策略事件或直接失败。
+            String corrupted = firstBoot
+                    + "{\"eventId\":\"forged\",\"decision\":\"POLICY_CHANGE\"}\n";
+            Files.writeString(audit, corrupted, StandardCharsets.UTF_8);
+            try (PrintStream errStream = new PrintStream(new ByteArrayOutputStream(), true,
+                    StandardCharsets.UTF_8)) {
+                McpServerRuntime runtime = McpServerRuntime.bootstrap(config,
+                        ApiToolAdapter.unavailable(), BrowserToolAdapter.unavailable(), errStream);
+                runtime.close();
+            }
+            assertEquals("启动只读治理快照，不得重放审计或修改其链",
+                    corrupted, Files.readString(audit, StandardCharsets.UTF_8));
+        } finally {
+            Files.deleteIfExists(audit);
+            Files.deleteIfExists(GovernanceState.stateFile(audit));
         }
     }
 

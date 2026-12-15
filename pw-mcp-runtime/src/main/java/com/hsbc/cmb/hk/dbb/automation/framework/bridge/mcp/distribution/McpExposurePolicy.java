@@ -54,7 +54,7 @@ public final class McpExposurePolicy {
     /** 页面自述的工具名属于不可信输入，只允许经由这两个固定身份访问。 */
     static final Set<String> UNTRUSTED_TOOLS = Set.of("list_webmcp_tools", "call_webmcp_tool");
 
-    /** 入参名里出现这些词即视为把文件系统面暴露给了模型。 */
+    /** 入参名分词后命中这些词根即视为把文件系统面暴露给了模型。 */
     static final List<String> PATH_LIKE = List.of(
             "path", "file", "dir", "folder", "sources", "features");
 
@@ -265,7 +265,7 @@ public final class McpExposurePolicy {
             }
 
             for (String parameter : parameters(tool)) {
-                String denied = matchDenied(lower(parameter), effective.denyParams());
+                String denied = matchDenied(parameter, effective.denyParams());
                 if (denied != null) {
                     findings.add(new Finding(McpDoctor.Level.ERROR,
                             "tool " + name + " exposes a filesystem-shaped parameter '" + parameter
@@ -293,19 +293,71 @@ public final class McpExposurePolicy {
         return names;
     }
 
-    /** 命中内置或外部的禁止词就返回命中的那个词，便于报错时指出原因。 */
+    /**
+     * 命中内置或外部的禁止词就返回命中的那个词。
+     *
+     * <p>先按 camelCase / snake_case 分词，再做词根匹配：{@code filePath}、{@code filename}、
+     * {@code sourceFiles} 会命中 {@code file}，但 {@code profile} / {@code envProfile} 不会。
+     * 旧实现直接 {@code contains("file")}，任何带 {@code profile} 的工具都会被误判 ERROR。</p>
+     */
     private static String matchDenied(String parameter, Set<String> extra) {
+        List<String> words = words(parameter);
         for (String token : PATH_LIKE) {
-            if (parameter.contains(token)) {
+            if (matchesWords(words, token)) {
                 return token;
             }
         }
         for (String token : extra) {
-            if (parameter.contains(token)) {
+            if (matchesWords(words, token)) {
                 return token;
             }
         }
         return null;
+    }
+
+    /** 把 camelCase / snake_case / kebab-case 参数名拆成小写词；连续大写保持在一个词里。 */
+    private static List<String> words(String value) {
+        List<String> result = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        String raw = value == null ? "" : value;
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if (ch == '_' || ch == '-' || ch == '.') {
+                flushWord(result, current);
+                continue;
+            }
+            if (Character.isUpperCase(ch) && current.length() > 0
+                    && !Character.isUpperCase(raw.charAt(i - 1))) {
+                flushWord(result, current);
+            }
+            current.append(Character.toLowerCase(ch));
+        }
+        flushWord(result, current);
+        return result;
+    }
+
+    private static void flushWord(List<String> result, StringBuilder current) {
+        if (current.length() > 0) {
+            result.add(current.toString());
+            current.setLength(0);
+        }
+    }
+
+    private static boolean matchesWords(List<String> words, String token) {
+        List<String> tokenWords = words(lower(token));
+        if (tokenWords.isEmpty()) {
+            return false;
+        }
+        for (String word : words) {
+            for (String tokenWord : tokenWords) {
+                if (word.equals(tokenWord)
+                        || word.startsWith(tokenWord)
+                        || (word.length() >= 3 && tokenWord.startsWith(word))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static String lower(String value) {

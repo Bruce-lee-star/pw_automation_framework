@@ -25,9 +25,11 @@ import java.util.concurrent.locks.ReentrantLock;
  * 本地 JSONL 审计 sink；路径由服务端配置，不接受 MCP client 传入。
  *
  * <p>进程内持有常驻 {@link FileChannel}，避免每事件 open/append/close 的系统调用放大。
- * 每个事件写完立即 {@code force}，断电最多丢当前这一条，不会静默丢一整段；
- * 文件超过 {@link #MAX_FILE_BYTES} 时轮转，保留 {@link #MAX_GENERATIONS} 代
- * （{@code .1} 最新，{@code .N} 最旧），读取侧仍按每帧一行解析。</p>
+ * 写入按阶段分级：执行前 intent 只追加、不逐条 {@code force}；result/中断类事件仍逐条
+ * {@code force(false)}（它们本来就走异步写线程）。锚点按「每 {@link #ANCHOR_BATCH_EVENTS} 条
+ * 或每 {@link #ANCHOR_INTERVAL_NANOS} 纳秒」推进一次，轮转与关闭时强制推进；锚点落盘前会
+ * 补齐一次 force，因此不会把未落盘的链位置写进锚点。文件超过 {@link #MAX_FILE_BYTES} 时轮转，
+ * 保留 {@link #MAX_GENERATIONS} 代（{@code .1} 最新，{@code .N} 最旧），读取侧仍按每帧一行解析。</p>
  *
  * <p>同一审计文件在 JVM 内按规范化路径串行化，跨进程再用 {@code .lock} 旁车文件互斥。
  * 锁内刷新链尾再追加，避免两个进程各自缓存旧 {@code chainPrev} 写出分叉链。</p>
@@ -36,6 +38,9 @@ public final class JsonlAuditSink implements AuditSink {
 
     private static final long MAX_FILE_BYTES = 10L * 1024 * 1024;
     private static final long LOCK_TIMEOUT_SECONDS = 30L;
+    /** 锚点推进阈值：单条事件不为外部锚点付一次 temp-file + atomic-move 的磁盘代价。 */
+    private static final int ANCHOR_BATCH_EVENTS = 32;
+    private static final long ANCHOR_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(2L);
     private static final Map<Path, ReentrantLock> FILE_LOCKS = new ConcurrentHashMap<>();
     /** 轮转保留代数：只留一代会在连续轮转时把上一条现场覆盖掉；读侧按同一代数顺序校验链。 */
     static final int MAX_GENERATIONS = 5;
@@ -52,6 +57,9 @@ public final class JsonlAuditSink implements AuditSink {
     private Object observedFileKey;
     /** 关闭后拒绝重开：迟到 worker 的审计不该把服务收尾时关掉的文件再打开一次。 */
     private boolean closed;
+    /** 自上次推进锚点以来写入的事件数；只用于节流，不参与链校验。 */
+    private int pendingAnchorEvents;
+    private long lastAnchorNanos = System.nanoTime();
 
     public JsonlAuditSink(Path file) {
         this(file, MAX_FILE_BYTES);
@@ -77,6 +85,8 @@ public final class JsonlAuditSink implements AuditSink {
                     StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                  FileLock ignored = exclusiveLock(lockChannel)) {
                 ensureOpenLocked();
+                //  锚点被篡改或换了密钥时必须当场拒绝写入，不能等按批推进才暴露。
+                AuditChain.assertAnchorConsistent(file, chainKey);
                 String chained = AuditChain.decorate(
                         AuditJson.toLine(event), chainKey, chainSeq, chainPrev);
                 byte[] line = (chained + "\n").getBytes(StandardCharsets.UTF_8);
@@ -85,14 +95,21 @@ public final class JsonlAuditSink implements AuditSink {
                     //  FileChannel.write 不保证一次写满；短写会让审计行截断且链无法校验。
                     channel.write(buffer);
                 }
-                channel.force(false);
-                long writtenSeq = chainSeq;
+                //  intent 在工具执行前同步写：只追加到 page cache，不为它付 force 的固定延迟。
+                //  result/中断事件本来就由异步写线程落盘，保留逐条 force 的持久化强度。
+                boolean intent = "intent".equals(event.metadata().get(AuditJson.AUDIT_PHASE));
+                boolean forced = false;
+                if (!intent) {
+                    channel.force(false);
+                    forced = true;
+                }
                 chainPrev = AuditChain.hashOf(chained);
                 chainSeq++;
-                //  锚点在同一个文件锁内推进：审计链删回旧状态或回滚到旧 seq 会被读侧发现。
-                AuditChain.updateAnchor(file, chainKey, writtenSeq, chainPrev);
                 rememberObservedState();
+                pendingAnchorEvents++;
                 if (channel.size() > maxFileBytes) {
+                    //  轮转前先把锚点推到当前链尾：旧一代被改名后，锚点仍指向这份审计文件。
+                    flushLocked();
                     try {
                         rotateLocked();
                     } catch (IOException e) {
@@ -100,6 +117,14 @@ public final class JsonlAuditSink implements AuditSink {
                         McpDiagnostics.warn("audit rotation failed (continuing on the same file): " + e);
                         ensureOpenLocked();
                     }
+                } else if (pendingAnchorEvents >= ANCHOR_BATCH_EVENTS
+                        || System.nanoTime() - lastAnchorNanos >= ANCHOR_INTERVAL_NANOS) {
+                    if (!forced) {
+                        channel.force(false);
+                    }
+                    advanceAnchorLocked();
+                    pendingAnchorEvents = 0;
+                    lastAnchorNanos = System.nanoTime();
                 }
             }
         } finally {
@@ -110,10 +135,69 @@ public final class JsonlAuditSink implements AuditSink {
     @Override
     public synchronized void close() throws IOException {
         closed = true;
-        if (channel != null) {
-            channel.close();
-            channel = null;
+        IOException failure = null;
+        writeLock.lock();
+        try {
+            if (channel != null && channel.isOpen()) {
+                //  关闭前把最后一批 intent 的 force 与锚点补齐，不能因为节流而丢掉收尾证据。
+                try (FileChannel lockChannel = FileChannel.open(lockFile(),
+                        StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                     FileLock ignored = exclusiveLock(lockChannel)) {
+                    flushLocked();
+                } catch (IOException e) {
+                    failure = e;
+                }
+            }
+        } finally {
+            //  closeChannel 的 RuntimeException 也不能把 writeLock 留在锁住状态。
+            try {
+                try {
+                    closeChannel();
+                } catch (IOException e) {
+                    if (failure == null) {
+                        failure = e;
+                    } else {
+                        failure.addSuppressed(e);
+                    }
+                }
+            } finally {
+                writeLock.unlock();
+            }
         }
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
+    /** 在持有文件锁的前提下把当前链位置落盘并推进锚点。 */
+    private void flushLocked() throws IOException {
+        if (channel == null || !channel.isOpen()) {
+            return;
+        }
+        channel.force(false);
+        advanceAnchorLocked();
+        pendingAnchorEvents = 0;
+        lastAnchorNanos = System.nanoTime();
+    }
+
+    /**
+     * 只把锚点推进到本 sink 已写出的最后一条；多 sink 交错时若别的 writer 已经推进得更远，
+     * 这里跳过而不是把锚点往回拉，避免正常关闭被 "anchor is ahead" 误判成篡改。
+     */
+    private void advanceAnchorLocked() throws IOException {
+        if (chainKey == null || chainSeq <= 0L) {
+            return;
+        }
+        long targetSeq = chainSeq - 1L;
+        AuditChain.Anchor existing = AuditChain.readAnchor(file);
+        if (existing != null && existing.valid()
+                && AuditChain.keyId(chainKey).equals(existing.keyId())
+                && (existing.seq() > targetSeq
+                    || (existing.seq() == targetSeq && existing.hash().equals(chainPrev)))) {
+            return;
+        }
+        //  损坏、换密钥或同 seq 不同 hash 都交给 updateAnchor 按统一 fail-closed 口径抛错。
+        AuditChain.updateAnchor(file, chainKey, targetSeq, chainPrev);
     }
 
     private Path lockFile() {
