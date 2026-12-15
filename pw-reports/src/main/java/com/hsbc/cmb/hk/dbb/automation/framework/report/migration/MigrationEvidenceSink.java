@@ -225,14 +225,21 @@ public final class MigrationEvidenceSink {
         }
     }
 
+    /**
+     * 轮次标识：默认<b>每个进程各生成一个</b>（{@code yyyyMMdd-HHmmss-<pid>}），两轮天然两个 runId。
+     *
+     * <p>为什么带 pid：两轮由两次 JVM 启动，同一秒内起两次（CI 串得很紧、本地连跑）会撞目录名，
+     * 撞了就是后一轮覆盖前一轮的快照——比"名字难看"严重得多。</p>
+     */
     private String resolveRunId() {
         String configured = ConfigRegistry.API_MIGRATION_RUN_ID.stringValue();
         if (configured != null && !configured.isBlank()) {
             return configured.trim();
         }
-        return java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
+        String stamp = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
                 .withZone(java.time.ZoneId.systemDefault())
                 .format(FrameworkClock.instant());
+        return stamp + "-" + ProcessHandle.current().pid();
     }
 
     /**

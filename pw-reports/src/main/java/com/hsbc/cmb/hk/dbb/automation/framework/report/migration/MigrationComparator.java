@@ -188,7 +188,8 @@ public final class MigrationComparator {
 
         ObjectNode report = MAPPER.createObjectNode();
         report.put("schemaVersion", MigrationEvidenceSink.SCHEMA_VERSION);
-        report.put("runId", baseMeta.path("runId").asText(candMeta.path("runId").asText("")));
+        // 两轮各自一个 runId，报告不假装只有一个：一对快照由两次独立进程跑出来，
+        // 把谁配谁写进 evidence.runs，避免"报告 runId"被误读成唯一一次运行。
         report.put("generatedAt", FrameworkClock.instant().toString());
         report.put("mode", mode().name());
         report.put("configFingerprint", configFingerprint());
@@ -202,6 +203,9 @@ public final class MigrationComparator {
         ObjectNode evidence = report.putObject("evidence");
         evidence.put("captureError", captureErrors);
         evidence.put("snapshotComplete", baseline != null && candidate != null && infraReasons.isEmpty());
+        ObjectNode runs = evidence.putObject("runs");
+        fillRun(runs.putObject("baseline"), baseMeta, baseline);
+        fillRun(runs.putObject("candidate"), candMeta, candidate);
         ObjectNode hosts = evidence.putObject("hosts");
         hosts.put("baseline", baselineHost == null ? "" : baselineHost);
         hosts.put("candidate", candidateHost == null ? "" : candidateHost);
@@ -223,8 +227,7 @@ public final class MigrationComparator {
         Path jsonPath = outDir.resolve("migration-report.json");
         Files.writeString(jsonPath, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(report),
                 StandardCharsets.UTF_8);
-        Path htmlPath = outDir.resolve("migration-report.html");
-        Files.writeString(htmlPath, new MigrationHtmlRenderer().render(report), StandardCharsets.UTF_8);
+        Path htmlPath = new MigrationHtmlRenderer().render(report, outDir);
         return new Result(report, jsonPath, htmlPath);
     }
 
@@ -653,6 +656,15 @@ public final class MigrationComparator {
         } catch (IOException ex) {
             return MAPPER.createObjectNode();
         }
+    }
+
+    /** 单轮元信息：只写 runId / role / records / 完整性标记，<b>不写目录路径</b>（§9.2 禁止本地路径外泄）。 */
+    private static void fillRun(ObjectNode target, ObjectNode meta, List<JsonNode> records) {
+        target.put("runId", meta.path("runId").asText(""));
+        target.put("role", meta.path("role").asText(""));
+        target.put("records", meta.has("records")
+                ? meta.path("records").asLong() : (records == null ? 0 : records.size()));
+        target.put("snapshotComplete", meta.path("snapshotComplete").asBoolean(records != null));
     }
 
     private static String firstBaseUri(List<JsonNode> records) {

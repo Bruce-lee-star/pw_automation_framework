@@ -34,10 +34,15 @@ class MigrationComparatorTest {
     // ---------- 夹具 ----------
 
     private Path roleDir(String name) throws IOException {
+        return roleDir(name, "run-1");
+    }
+
+    private Path roleDir(String name, String runId) throws IOException {
         Path dir = root.resolve(name);
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("meta.json"),
-                "{\"schemaVersion\":\"2.0\",\"runId\":\"run-1\",\"captureError\":0}", StandardCharsets.UTF_8);
+                "{\"schemaVersion\":\"2.0\",\"runId\":\"" + runId + "\",\"captureError\":0}",
+                StandardCharsets.UTF_8);
         return dir;
     }
 
@@ -129,6 +134,26 @@ class MigrationComparatorTest {
         // 报告不得出现 Host 值（§9.2 禁止来源字段）
         assertThat(Files.readString(result.jsonPath(), StandardCharsets.UTF_8))
                 .doesNotContain("fingerprint\":\"http");
+    }
+
+    @Test
+    @DisplayName("两轮各带自己的 runId：报告分别记账，不复用同一个")
+    void bothRunIdsAreKeptApart() throws IOException {
+        Path baseDir = roleDir("baseline", "run-base-111");
+        Path candDir = roleDir("candidate", "run-cand-222");
+        Path base = snapshot(baseDir,
+                List.of(record(baseDir, "deposit", LEGACY, 200, "{\"id\":1}", "Mon")));
+        Path cand = snapshot(candDir,
+                List.of(record(candDir, "deposit", NEW, 200, "{\"id\":1}", "Mon")));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out"));
+        JsonNode runs = result.report().path("evidence").path("runs");
+
+        assertThat(runs.path("baseline").path("runId").asText()).isEqualTo("run-base-111");
+        assertThat(runs.path("candidate").path("runId").asText()).isEqualTo("run-cand-222");
+        assertThat(result.report().has("runId")).isFalse();
+        assertThat(Files.readString(result.htmlPath(), StandardCharsets.UTF_8))
+                .contains("run-base-111").contains("run-cand-222");
     }
 
     @Test

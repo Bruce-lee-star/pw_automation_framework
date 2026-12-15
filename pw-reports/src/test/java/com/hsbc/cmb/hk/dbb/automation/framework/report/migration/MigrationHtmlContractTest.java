@@ -1,0 +1,123 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * HTML 产出契约（设计 §13）：走框架模板栈，样式与 index 同源，动态文本必须转义。
+ */
+class MigrationHtmlContractTest {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @TempDir
+    Path out;
+
+    private ObjectNode report(String baselineBody) {
+        ObjectNode report = MAPPER.createObjectNode();
+        report.put("schemaVersion", "2.0");
+        report.put("generatedAt", "2026-12-16T10:00:00Z");
+        report.put("mode", "COMPARE");
+        report.put("configFingerprint", "0123456789abcdef0123");
+        report.putObject("effective").put("keyMode", "CASE_STEP");
+
+        ObjectNode evidence = report.putObject("evidence");
+        evidence.put("captureError", 0);
+        evidence.put("snapshotComplete", true);
+        ObjectNode runs = evidence.putObject("runs");
+        runs.putObject("baseline").put("runId", "run-base-111").put("role", "baseline")
+                .put("records", 1).put("snapshotComplete", true);
+        runs.putObject("candidate").put("runId", "run-cand-222").put("role", "candidate")
+                .put("records", 1).put("snapshotComplete", true);
+        ObjectNode hosts = evidence.putObject("hosts");
+        hosts.put("baseline", "http://legacy.example.com");
+        hosts.put("candidate", "http://new.example.com");
+        hosts.put("changed", true);
+        evidence.putArray("inconclusiveReasons");
+
+        ObjectNode summary = report.putObject("summary");
+        summary.put("totalApis", 1);
+        summary.put("equal", 0);
+        summary.put("withError", 1);
+        summary.put("withWarnOnly", 0);
+        summary.put("inconclusive", 0);
+        summary.put("verdict", "FAIL");
+
+        ArrayNode apis = report.putArray("apis");
+        ObjectNode api = apis.addObject();
+        api.put("stableKey", "deposit|payment|POST|/api|/orders/1001|0");
+        api.put("caseId", "deposit");
+        api.put("entityName", "payment");
+        api.put("method", "POST");
+        api.put("basePath", "/api");
+        api.put("endpoint", "/orders/1001");
+        api.put("occurrenceIndex", 0);
+        api.put("verdict", "FAIL");
+        ObjectNode diff = api.putArray("diffs").addObject();
+        diff.put("path", "response.body.amount");
+        diff.put("type", "FIELD_MISMATCH");
+        diff.put("level", "ERROR");
+        diff.put("baseline", "100");
+        diff.put("candidate", "120");
+
+        ObjectNode baseline = api.putObject("baseline");
+        baseline.put("caseId", "deposit");
+        baseline.put("method", "POST");
+        baseline.putObject("response").put("body", baselineBody);
+        api.putNull("candidate");
+        return report;
+    }
+
+    @Test
+    @DisplayName("HTML 走框架模板栈：链接 report-v2.css 并拷贝 assets，复用 topbar/kpis/tbl 构件")
+    void rendersThroughFrameworkTemplateStack() throws IOException {
+        Path html = new MigrationHtmlRenderer().render(report("{\"amount\":100}"), out);
+
+        assertThat(html).exists();
+        String content = Files.readString(html, StandardCharsets.UTF_8);
+        assertThat(content)
+                .contains("<link rel=\"stylesheet\" href=\"assets/report-v2.css\"/>")
+                .contains("<div class=\"topbar\">")
+                .contains("<div class=\"kpis\">")
+                .contains("class=\"tbl\"")
+                .contains("id=\"fltVerdict\"");
+        assertThat(out.resolve("assets/report-v2.css")).exists();
+        assertThat(out.resolve("assets/favicon.svg")).exists();
+    }
+
+    @Test
+    @DisplayName("两侧 runId 与 verdict 落在页面上，缺失侧标注为未采集")
+    void showsBothRunsAndVerdict() throws IOException {
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report("{\"amount\":100}"), out), StandardCharsets.UTF_8);
+
+        assertThat(content)
+                .contains("run-base-111")
+                .contains("run-cand-222")
+                .contains("badge v-FAIL")
+                .contains("FIELD_MISMATCH")
+                .contains("not captured in the candidate round")
+                .contains("Host changed between rounds");
+    }
+
+    @Test
+    @DisplayName("证据正文里的标签被转义，不能把注入文本渲染成脚本")
+    void escapesEvidencePayload() throws IOException {
+        String content = Files.readString(new MigrationHtmlRenderer()
+                .render(report("<script>alert(1)</script>"), out), StandardCharsets.UTF_8);
+
+        assertThat(content).doesNotContain("<script>alert(1)</script>");
+        assertThat(content).contains("&lt;script&gt;alert(1)&lt;/script&gt;");
+    }
+}

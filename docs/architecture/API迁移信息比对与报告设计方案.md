@@ -156,9 +156,18 @@ v1 把"部分 API 命中旧 Host"写成普遍风险，与 `EntityBuilder` 实际
 | 基线快照 | `<output>/migration/<runId>/baseline/snapshot.json` + `bodies/` | 比对器、审计归档 |
 | 候选快照 | `<output>/migration/<runId>/candidate/snapshot.json` + `bodies/` | 比对器、审计归档 |
 | 比对报告 | `<output>/migration/<runId>/migration-report.json` | CI 门禁、归档 |
-| 比对视图 | `<output>/migration/<runId>/migration-report.html` | 人工复核、流水线附件 |
+| 比对视图 | `<output>/migration/<runId>/migration-report.html` + `assets/` | 人工复核、流水线附件 |
 
-`runId` 解析顺序：`api.migration.runId`（系统属性/环境变量/配置文件）→ 缺省 `yyyyMMdd-HHmmss`（JVM 启动时刻）。**同一 `runId` 的两份快照才允许配对**；比对器在报告里写入实际 `runId` 与 `configFingerprint`。
+**两轮 = 两个进程、两个 `runId`**（v2 修订，原"两轮共享一个 runId"作废）：
+
+| 轮次 | 进程 | `api.migration.role` | `runId` |
+|---|---|---|---|
+| 基线 | JVM #1（不设 `FULL_HOST_URL`） | `BASELINE`，或 `AUTO` 推断为 baseline | 进程启动时生成 `<yyyyMMdd-HHmmss>-<pid>` |
+| 候选 | JVM #2（设 `FULL_HOST_URL`=新 Host） | `CANDIDATE`，或 `AUTO` 推断为 candidate | 同上，pid 不同 → 必然不同 |
+
+- `runId` 解析顺序：`api.migration.runId`（系统属性/环境变量/配置文件）→ 缺省 `<yyyyMMdd-HHmmss>-<pid>`（`FrameworkClock` 取时 + 进程号，同秒并发两个 JVM 也不会撞目录）。
+- **`runId` 是"这一轮是谁跑的"的标识，不是配对键**。配对由 CLI 显式给出的两个角色目录决定：`MigrationReportCli --baseline <dir> --candidate <dir> --out <dir>`；报告在 `evidence.runs.{baseline,candidate}` 各记一份 `{runId, role, records, snapshotComplete}`，顶层不再有 `runId`。
+- 两轮之间允许复用：基线快照可作 CI 缓存，用 `--baseline` 指回历史目录即可，不要求两轮同时刻。
 
 ### 4.4 落盘时机与并发（v2 新增）
 
@@ -375,19 +384,24 @@ stableKey = caseId + "|" + normalize(entityName) + "|" + upper(method) + "|"
 | 产物 | 格式 | 用途 |
 |---|---|---|
 | `migration-report.json` | UTF-8 JSON | CI 归档、机器消费、门禁输入 |
-| `migration-report.html` | 单文件（内联 CSS/JS） | 人工复核、流水线附件 |
+| `migration-report.html` | FreeMarker 模板 + `assets/report-v2.css` | 人工复核、流水线附件 |
+
+HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/migration-report.ftl`，样式 `assets/report-v2.css`（`StaticAssets.copyAssets(outDir)` 拷贝到输出目录），构件复用 `.topbar / .kpis / .kpi / .card / .tbl / .badge`，因此本地打开时与 `index.html` 同一观感；页面级 `<style>` 只补差异级配色与并排正文面板两处增量。`email-report` 那种"全部样式内联"的做法**不适用**——那份限制来自邮件客户端不加载外部 CSS，迁移报告是本地/CI 产物。
 
 ### 9.2 JSON 结构
 
 ```json
 {
   "schemaVersion": "2.0",
-  "runId": "20261215-103000",
   "generatedAt": "2026-12-15T10:35:00Z",
   "mode": "COMPARE",
   "configFingerprint": "sha256:...",
   "effective": { "enabled": true, "mode": "COMPARE", "role": "AUTO", "keyMode": "CASE_STEP" },
   "evidence": { "captureError": 0, "snapshotComplete": true,
+                "runs": {
+                  "baseline":  { "runId": "20261215-103000-18412", "role": "BASELINE",  "records": 128, "snapshotComplete": true },
+                  "candidate": { "runId": "20261215-111500-20733", "role": "CANDIDATE", "records": 128, "snapshotComplete": true }
+                },
                 "hosts": { "baseline": "https://old-host", "candidate": "https://new-host", "changed": true } },
   "summary": { "totalApis": 128, "equal": 120, "withError": 5, "withWarnOnly": 2, "inconclusive": 1, "verdict": "FAIL" },
   "apis": [
@@ -427,7 +441,11 @@ stableKey = caseId + "|" + normalize(entityName) + "|" + upper(method) + "|"
 
 ### 9.3 HTML 视图
 
-顶部总览（计数 / verdict / mode / runId / fingerprint）；中部 API 列表按 `stableKey` 排序，显示 method、entity、endpoint、verdict、差异条数；展开项并排展示 baseline / candidate 全部字段组，差异字段高亮；正文默认显示 `preview` 与 `bytes`，`sidecar` 存在时提供"查看完整正文"（同目录相对路径，离线可打开）；支持按 `ERROR / WARN / EQUAL / INCONCLUSIVE` 过滤。单文件、无外部依赖。
+信息架构与总览页一致：顶栏（schema / mode / 生成时刻 / **两侧 runId**，三栏布局同 `index.ftl`）→ KPI 一排（比对数 / EQUAL / 差异 / 警告 / INCONCLUSIVE / verdict）→ Evidence 卡（两轮 runId、role、记录数、快照完整性、Host，Host 变更单独提示）→ API 对照表（按 `stableKey` 排序，列：stableKey / case / 请求 / verdict / 差异条数，verdict 用 `.badge` 着色，表头带 verdict 筛选器 + Reset）。
+
+点行展开明细：字段差异表（path / type / level / baseline / candidate，level 用主题色区分 ERROR 与 WARN）+ 左右并排的 baseline / candidate 完整记录（`<pre>` 内 pretty JSON，缺失侧标注"not captured in the … round"）。明细默认收起（CSS `display:none`），无 JS 时也不会铺满页面；所有动态文本走模板 `?html` 转义。
+
+正文字段（`preview` / `bytes` / `sidecar`）按 §7 口径展示，`sidecar` 为同目录相对路径，离线可打开。
 
 ### 9.4 明确不输出
 
@@ -529,7 +547,8 @@ migration-compare:
 | `pw-reports` | `report/migration/ApiStableKey` | 稳定键与归一化 |
 | `pw-reports` | `report/migration/Canonicalizer` | 排序 / JSON 归一化 / 易变分类 |
 | `pw-reports` | `report/migration/MigrationComparator` | 配对、逐字段 diff、verdict |
-| `pw-reports` | `report/migration/MigrationHtmlRenderer` | JSON → 单文件 HTML |
+| `pw-reports` | `report/migration/MigrationHtmlRenderer` | JSON → 模板模型，渲染 `templates/migration-report.ftl` 并拷 `assets/` |
+| `pw-reports` | `resources/templates/migration-report.ftl` | 与 `index.ftl` 同源的主题与构件（`.topbar/.kpis/.card/.tbl/.badge`） |
 | `pw-reports` | `report/migration/MigrationReportCli` | `main`，离线入口 |
 
 ### 12.2 改动点
@@ -561,14 +580,14 @@ migration-compare:
 |---|---|---|---|
 | 单元 | `ApiStableKeyTest` | 路径参数归一化、大小写、`caseId` 维度、重复斜杠、版本号段不归一 | 已落地（4 例） |
 | 单元 | `CanonicalizerTest` | Map 排序、JSON 递归排序、数组有序/无序、`1` vs `1.0`、文本规范化、易变 path 命中 | 已落地（7 例） |
-| 单元 | `MigrationComparatorTest` | 全字段差异检出、白名单只 WARN、缺失/新增、同 Host `INCONCLUSIVE`、verdict 优先级、超长正文尾部差异、分片目录合并 | 已落地（10 例） |
+| 单元 | `MigrationComparatorTest` | 全字段差异检出、白名单只 WARN、缺失/新增、同 Host `INCONCLUSIVE`、verdict 优先级、超长正文尾部差异、分片目录合并、两侧 runId 各自记账 | 已落地（11 例） |
 | 单元 | `BodySidecarStoreTest` | 百万字符往返不丢字节、sha256 内容寻址、预览 UTF-8 边界安全、缺失文件返回 null | 已落地（5 例） |
 | 单元 | `MigrationEvidenceSinkTest` | 敏感值不落盘、正文走 sidecar、目录形态、合并与 meta 计数、超限只标记 | 已落地（6 例） |
 | 单元 | `ApiHostResolverTest` | `FULL_HOST_URL` 三态、空白串拦截、两条构造路径一致（修 C-1） | 已落地（5 例） |
 | 单元 | `MigrationKeysTest` | **`-Dapi.migration.enabled=true` 经 `ConfigReader` 生效**（防 §5.2 回归）、枚举回落、列表切分、数值回落 | 已落地（6 例） |
 | 集成 | `MigrationTwoStageIT` | 两轮快照 → 报告 JSON 全链路；断言报告含全部字段类别 | 待补 |
 | 契约 | `MigrationReportSchemaTest` | schema 2.0 稳定；断言无 `overrideApplied`/`hostSource`/`candidateHost` | 待补（当前由 `MigrationComparatorTest` 覆盖 schemaVersion 与 Host 值不外泄） |
-| 契约 | `MigrationHtmlContractTest` | HTML 含全字段组、差异高亮、无外部资源引用 | 待补（当前只断言 HTML 落盘且含 `caseId`） |
+| 契约 | `MigrationHtmlContractTest` | 走 FreeMarker 模板 + 链接 `assets/report-v2.css`、复制 assets、`.topbar/.kpis/.tbl` 构件在场、两侧 runId 与 verdict 渲染、证据正文 `<script>` 被转义 | 已落地（3 例） |
 | 安全 | `MigrationScrubTest` | token/JWT/Cookie 在快照与报告中均为 `*****` 或结构位 | 待补（当前由 `MigrationEvidenceSinkTest` 覆盖磁盘无明文） |
 | 门禁 | `MigrationExitCodeTest` | COMPARE/ENFORCE × FAIL/EQUAL/INCONCLUSIVE 退出码矩阵、`--key=value` 形式 | 已落地（6 例） |
 
