@@ -776,6 +776,28 @@ public class BrowserMcpContractTest {
         assertTrue("run_plan 的 targetUrl 必须走同一护栏", payload(plan).path("blocked").asBoolean());
     }
 
+    /** 计划里的后续 NAVIGATE 也必须在派发前逐条过护栏，不能靠事后落点复核。 */
+    @Test
+    public void runPlanValidatesEveryNavigateStepBeforeDispatch() throws Exception {
+        String planJson = """
+                {"schemaVersion":1,"planId":"nested-navigate-plan",
+                 "scope":{"url":{"allow":["https://example.test","http://169.254.169.254"]}},
+                 "steps":[
+                  {"action":"NAVIGATE","params":{"url":"https://example.test/start"},"scope":{}},
+                  {"action":"NAVIGATE","params":{"url":"http://169.254.169.254/latest/meta-data"},"scope":{}}
+                 ]}
+                """;
+        StepVerificationResult result = new StepVerificationResult(List.of(
+                SnapshotVerificationResult.pass(0), SnapshotVerificationResult.pass(0)));
+        JsonNode frame = call(1, "tools/call", arguments("run_plan", MAPPER.createObjectNode()
+                .put("planJson", planJson)), new BrowserToolAdapter(new FixedHost(result)));
+
+        assertTrue(frame.at("/result/isError").asBoolean());
+        JsonNode refusal = payload(frame);
+        assertTrue("第二步的内网地址必须在整份计划执行前被拒", refusal.path("blocked").asBoolean());
+        assertEquals("拒绝回执必须指出是哪一步越权", 1, refusal.path("step").asInt());
+    }
+
     /** ASSERT_TEXT 失败必须把实际文本结构化回传，模型才知道该改期望还是改页面。 */
     @Test
     public void assertTextFailureReturnsExpectedAndActual() throws Exception {

@@ -76,6 +76,12 @@ superseded_by: null
 - MCP 支持标准 `notifications/progress`（`tools/call.params._meta.progressToken`）与 `notifications/cancelled`：取消只关闭当前页会话、不置毒浏览器，下一次 `open_page` 重建；`pw/inflight/reset` 仍是会禁用浏览器工具的重量级逃生舱。`initialize` 同时声明 `logging` / `progress` 能力。
 - 定位新增 CSS / XPath 与显式 `nth`：PLACEHOLDER 保持独立策略，选择器值里的分号不再被误当属性分隔符；结构定位的 `nth` 明确选中第 N 个重复元素，XPath 不穿透 shadow DOM / iframe。
 
+### 修复
+
+- `--prune-orphans` 改为**三方对账**：请求删除 / 实际删除 / 跳过（句式重复不唯一、找不到字段声明、文件已不在盘上）。有跳过项时报告逐条列原因，本次生成以退出码 3 失败——不再出现「报告说没事、代码一行没动」。
+- 删除只摘掉目标方法与字段所占的行，其余行原样保留：CRLF 文件删完仍是 CRLF，一次删除的 diff 就是被删块本身，不再把整个文件的行尾统一成 LF。
+- 影响报告与归档目录按**分区**命名：`--area logon --function login` 出 `logon.login.v1.impact.md`（归档同名），两个分区的同名功能不再互相覆盖。
+
 ### 变更
 
 - 变更（客户端定义落位）：客户端的 stdio 定义不再写进业务仓 `.vscode/mcp.json`，改为状态目录 `~/.pw/projects/<repo>-<hash>/mcp.json`，由 `pw mcp setup` / `pw mcp init --ide none` / `pw mcp browser on` / `pw mcp print` 统一生成；`pw mcp doctor` 的检查项从「IDE config」改为「Client config」，对比的是同一路径。仓库里除 `tools/pw.cmd` 外不留任何配置或客户端文件，使用者只需把这一份定义导入客户端一次。`McpConfig.IDE_CONFIG_RELATIVE` 随之删除，`3-install.ps1` 去掉 `-Ide` 开关并把定义复制到剪贴板，`4-doctor.ps1` 同样打印并复制（`-Format shim|java|both`）。

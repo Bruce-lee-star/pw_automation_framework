@@ -1507,12 +1507,14 @@ tools\pw.cmd gen --function login --version v1 --plan work\login.plan.json</code
 
   <p><b>需求变了，代码里哪些东西该跟着动</b>：每次生成都会在 <code>~/.pw/.../changes/</code> 出一份 <code>impact.md</code>，按<b>引用关系</b>给四类资产各自的动作。</p>
   <pre><code>tools\pw.cmd gen --function login --module .
-:: → %USERPROFILE%\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\changes\login.v1.impact.md</code></pre>
+:: → %USERPROFILE%\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\changes\login.v1.impact.md
+:: 带分区时报告名也带分区：--area logon → changes\logon.login.v1.impact.md</code></pre>
   <ul>
     <li><code>new</code>：需求里有、本功能没有定义的句子——补代码是人的任务，工具不伪造方法体。</li>
     <li><code>keep</code>：还在被 feature 引用的定义、还被源码引用的 <code>@RoleElement</code> 字段，一个都不动。</li>
     <li><code>delete</code>：没有任何 feature 再引用的定义、没人引用的页面字段。判定范围是<b>本功能目录下的全部文件</b>，不是"就这一个文件"。</li>
-    <li><b>报告每次都出，删除要显式开</b>：<code>--prune-orphans</code> 才动文件，删前整份归档到 <code>changes\previous\&lt;function&gt;.&lt;version&gt;\</code>；与 <code>--check</code> 互斥（预检只回答"落后没有"）。</li>
+    <li><b>报告每次都出，删除要显式开</b>：<code>--prune-orphans</code> 才动文件，删前整份归档到 <code>changes\previous\&lt;分区&gt;.&lt;function&gt;.&lt;version&gt;\</code>；与 <code>--check</code> 互斥（预检只回答"落后没有"）。</li>
+    <li><b>删了还是没删，报告要说清</b>：句式重复出现、找不到字段声明、文件已不在盘上都会被列为 <code>skipped</code> 并写明原因，本次生成以退出码 3 结束——不会静默"nothing was removed"。删除只摘目标方法与字段所占的行，CRLF 文件删完仍是 CRLF，diff 只落在被删块上。</li>
   </ul>
 
   <h3>14.8 典型链路</h3>

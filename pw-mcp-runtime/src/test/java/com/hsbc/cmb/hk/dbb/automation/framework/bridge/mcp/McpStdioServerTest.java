@@ -404,32 +404,33 @@ public class McpStdioServerTest {
                 throw new IOException("stdout pipe closed");
             }
         };
-        PrintStream out = new PrintStream(broken, true, StandardCharsets.UTF_8);
-        GovernanceTestSupport.ListAuditSink audits = GovernanceTestSupport.auditSink();
-        AgentGovernanceHarness governance = GovernanceTestSupport.allowAll(audits);
-        GovernanceContext context = GovernanceTestSupport.context();
-        JsonNode request = MAPPER.readTree("{\"jsonrpc\":\"2.0\",\"id\":91,\"method\":\"tools/call\","
-                + "\"params\":{\"name\":\"nls\",\"arguments\":{\"op\":\"reload\"}}}");
-        JsonNode result = McpProtocol.handle(request, new SkeletonToolAdapter(),
-                BrowserToolAdapter.unavailable(), ApiToolAdapter.unavailable(), governance, context);
+        try (PrintStream out = new PrintStream(broken, true, StandardCharsets.UTF_8)) {
+            GovernanceTestSupport.ListAuditSink audits = GovernanceTestSupport.auditSink();
+            AgentGovernanceHarness governance = GovernanceTestSupport.allowAll(audits);
+            GovernanceContext context = GovernanceTestSupport.context();
+            JsonNode request = MAPPER.readTree("{\"jsonrpc\":\"2.0\",\"id\":91,\"method\":\"tools/call\","
+                    + "\"params\":{\"name\":\"nls\",\"arguments\":{\"op\":\"reload\"}}}");
+            JsonNode result = McpProtocol.handle(request, new SkeletonToolAdapter(),
+                    BrowserToolAdapter.unavailable(), ApiToolAdapter.unavailable(), governance, context);
 
-        assertThrows(IOException.class,
-                () -> McpStdioServer.emitGuarded(out, result, governance, context));
+            assertThrows(IOException.class,
+                    () -> McpStdioServer.emitGuarded(out, result, governance, context));
 
-        ToolCallAuditEvent intent = audits.events().stream()
-                .filter(event -> "intent".equals(event.metadata().get("auditphase")))
-                .findFirst().orElseThrow();
-        ToolCallAuditEvent failure = audits.events().stream()
-                .filter(event -> event.decision() == GovernanceAction.OUTPUT_DELIVERY_FAILED)
-                .findFirst().orElseThrow();
-        assertNull("普通 I/O 失败不得冒充预算拒绝",
-                failure.metadata().get(AuditJson.OUTPUT_REJECTED_FLAG));
-        assertEquals(intent.metadata().get("callid"), failure.metadata().get("callid"));
-        assertEquals("91", failure.metadata().get("rpcid"));
-        assertTrue(failure.decisionReason().contains("protocol stdout write failed"));
-        assertTrue(failure.failureReason().contains("stdout"));
-        assertEquals(0L, audits.events().stream()
-                .filter(event -> event.decision() == GovernanceAction.OUTPUT_REJECTED).count());
+            ToolCallAuditEvent intent = audits.events().stream()
+                    .filter(event -> "intent".equals(event.metadata().get("auditphase")))
+                    .findFirst().orElseThrow();
+            ToolCallAuditEvent failure = audits.events().stream()
+                    .filter(event -> event.decision() == GovernanceAction.OUTPUT_DELIVERY_FAILED)
+                    .findFirst().orElseThrow();
+            assertNull("普通 I/O 失败不得冒充预算拒绝",
+                    failure.metadata().get(AuditJson.OUTPUT_REJECTED_FLAG));
+            assertEquals(intent.metadata().get("callid"), failure.metadata().get("callid"));
+            assertEquals("91", failure.metadata().get("rpcid"));
+            assertTrue(failure.decisionReason().contains("protocol stdout write failed"));
+            assertTrue(failure.failureReason().contains("stdout"));
+            assertEquals(0L, audits.events().stream()
+                    .filter(event -> event.decision() == GovernanceAction.OUTPUT_REJECTED).count());
+        }
     }
 
     @Test

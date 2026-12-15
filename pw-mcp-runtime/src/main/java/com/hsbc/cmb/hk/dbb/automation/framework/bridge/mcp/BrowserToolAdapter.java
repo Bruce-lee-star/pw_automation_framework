@@ -422,6 +422,28 @@ public final class BrowserToolAdapter {
         }
     }
 
+    /**
+     * 计划内 NAVIGATE 的拒绝要带步骤序号：调用方需要知道是哪一步越权，而不是只收到一份
+     * “整份计划被拒”的结果。与入口目标共用同一条策略，不改变 fail-closed 语义。
+     */
+    private static Result rejectPlanNavigateUrl(String url, int step) {
+        Result blocked = rejectOutboundUrl(url, McpToolCatalog.RUN_PLAN);
+        if (blocked == null) {
+            return null;
+        }
+        try {
+            JsonNode node = MAPPER.readTree(blocked.text());
+            if (node.isObject()) {
+                ObjectNode refusal = (ObjectNode) node;
+                refusal.put("step", step);
+                return Result.failed(refusal.toString());
+            }
+        } catch (IOException | RuntimeException e) {
+            McpProtocol.diagWarn("blocked plan result could not be enriched; using original refusal: " + e);
+        }
+        return blocked;
+    }
+
     private Result openPage(JsonNode args) {
         String url = required(args, "url", MAX_URL_CHARS);
         Result blocked = rejectOutboundUrl(url, McpToolCatalog.OPEN_PAGE);
@@ -1787,6 +1809,18 @@ public final class BrowserToolAdapter {
         Result blocked = rejectOutboundUrl(url, McpToolCatalog.RUN_PLAN);
         if (blocked != null) {
             return blocked;
+        }
+        //  整份计划一次交给宿主执行，所以必须在派发前把每个 NAVIGATE 都过一遍护栏；
+        //  否则第一步合法、第二步内网地址仍会被宿主顺序执行，事后复核已经太晚。
+        for (int i = 0; i < plan.steps().size(); i++) {
+            Command command = plan.steps().get(i);
+            if (command.action() != Command.ActionType.NAVIGATE) {
+                continue;
+            }
+            Result stepBlocked = rejectPlanNavigateUrl(command.params().get("url"), i);
+            if (stepBlocked != null) {
+                return stepBlocked;
+            }
         }
         StepVerificationResult result = host.runPlan(plan, url);
         if (channel != null) {

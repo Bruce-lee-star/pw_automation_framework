@@ -349,7 +349,7 @@ public final class McpToolCatalog {
         for (String name : List.of(PROMPT, CHECK, ANALYZE_REQUIREMENT, PLAN_REQUIREMENT, VERIFY_PLAN,
                 NLS, OPEN_PAGE, SNAPSHOT, LOCATE_ELEMENT, PERFORM_ACTION, HANDLE_DIALOG,
                 WAIT_FOR_DOWNLOAD, CLOSE_PAGE, PAGE_DIAGNOSTICS, RUN_PLAN, FILL_CONFIGURED_PASSWORD,
-                LIST_WEBMCP_TOOLS, CALL_WEBMCP_TOOL)) {
+                LIST_WEBMCP_TOOLS, CALL_WEBMCP_TOOL, CALL_API)) {
             keys.add("mcp.tool." + name + ".desc");
         }
         return keys;
@@ -375,7 +375,9 @@ public final class McpToolCatalog {
                     + System.getProperty(McpNls.FILE_PROPERTY, "mcp/mcp.nls.json"));
         }
         //  渲染一遍全部工具描述：占位符没给值、残留 {name} 都会在这里抛，而不是发给模型。
-        tools(true, true);
+        //  必须与实际 tools/list 的装配面一致——call_api 由 ApiOperationProvider 决定，
+        //  启动期少渲染它就等于把整面工具的文案校验让给客户端第一次请求。
+        tools(true, true, true);
     }
 
     private static ObjectNode tool(String name, Set<String> arguments) {

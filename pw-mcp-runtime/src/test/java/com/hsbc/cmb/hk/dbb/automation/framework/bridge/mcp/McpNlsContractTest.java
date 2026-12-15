@@ -1,6 +1,8 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.After;
 import org.junit.Test;
 
@@ -334,6 +336,22 @@ public class McpNlsContractTest {
                 assertTrue(language + " missing " + key, McpNls.hasKey(key));
             }
         }
+    }
+
+    /** call_api 是整面可选工具：漏一条文案必须在启动期炸，而不是等客户端 tools/list。 */
+    @Test
+    public void missingCallApiDescriptionFailsAtStartup() throws IOException {
+        ObjectMapper mapper = new ObjectMapper();
+        ObjectNode root = (ObjectNode) mapper.readTree(Files.readString(BUNDLE));
+        for (JsonNode language : root) {
+            ((ObjectNode) language).remove("mcp.tool.call_api.desc");
+        }
+        Path bundle = tempBundle(mapper.writeValueAsString(root));
+        McpNls.configure(bundle.toString(), "en-US");
+
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                McpToolCatalog::validateNls);
+        assertTrue(error.getMessage(), error.getMessage().contains("mcp.tool.call_api.desc"));
     }
 
     private static String rendered(String argument) {

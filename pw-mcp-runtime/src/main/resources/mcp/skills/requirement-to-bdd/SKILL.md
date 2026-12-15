@@ -293,9 +293,12 @@ pw gen --module . --inventory
 ```
 pw gen --function login --module .
 # → <状态根>\projects\<repo>-<hash>\changes\login.v1.impact.md
+# 带分区时报告名与归档目录都带分区：logon.login.v1.impact.md
 ```
 
 `new` 是本轮要补的代码，`keep` 不动，`delete` 是没有任何 feature 再引用的定义 / 没人引用的页面字段——判定范围是本功能目录下的全部文件。报告只是报告；删代码要显式 `--prune-orphans`，且原文件先整份归档到 `changes\previous\`。
+
+删除不会"假装成功"：句式重复不唯一、找不到字段声明、文件已不在盘上都会列成 `skipped` 并写原因，本次生成以**退出码 3** 结束——看到 code 3 就去读 `## Pruned` 段，别当成删完了。删除只摘目标方法与字段的行，CRLF 文件仍是 CRLF，diff 只落在被删块上，可以放心在代码评审里展示。
 
 `--plan` 只写 **feature + glue**，Steps 与页面对象不动——计划里只允许调用已有步骤，新步骤是你自己（或人）的代码任务，工具不会替你伪造方法体。落点、类名、tag 仍由 `--function` / `--version` / `--area` 决定，计划里的文件名与包名只作参考。
 
