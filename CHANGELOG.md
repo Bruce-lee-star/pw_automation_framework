@@ -81,6 +81,11 @@ superseded_by: null
 - `--prune-orphans` 改为**三方对账**：请求删除 / 实际删除 / 跳过（句式重复不唯一、找不到字段声明、文件已不在盘上）。有跳过项时报告逐条列原因，本次生成以退出码 3 失败——不再出现「报告说没事、代码一行没动」。
 - 删除只摘掉目标方法与字段所占的行，其余行原样保留：CRLF 文件删完仍是 CRLF，一次删除的 diff 就是被删块本身，不再把整个文件的行尾统一成 LF。
 - 影响报告与归档目录按**分区**命名：`--area logon --function login` 出 `logon.login.v1.impact.md`（归档同名），两个分区的同名功能不再互相覆盖。
+- `perform_action` 动作后回带的快照改用**上一次快照的 `refFormat` 与 `nlsKeys`**，并写回快照缓存：此前固定按 `role-name` 采，要 `index` 的客户端拿到的是它认不了的 `eN`，紧接着的动作还会被提示"改用 refFormat=index"（它本来就是那么要的），回执里的 `snapshotId` 也不可翻页。默认（未要过 `index`）仍是 `role-name`，老调用不受影响。
+- `call_api` 的字段脱敏不再**静默删键**：值替换为 `[redacted]` 并多回一份 `redactedFields`（最多 50 条路径）。此前 `tokenCount` 这类名字命中即整块消失，调用方会以为接口没有该字段。业务 provider 抛异常时补一条 WARN（异常类型 + 已脱敏消息）与 DEBUG 栈，回执仍不给细节但说明去看服务端日志。
+- `nls` 的 `assertWith` 与"查不到 key"提示改由 `mcp/mcp.nls.json` 提供（`mcp.nls.assertWith` / `mcp.nls.searchNoMatch`，zh-CN、en-US、zh-Hant 三份齐全），不再硬编码在 Java 里。
+- `pw mcp doctor` 不再为了"检查目录"而 `mkdirs()`：缺目录报 WARN（首次写入时自然创建），只读现场（镜像、审计快照）也能跑完诊断。
+- `McpChecksums.sha256` 改为 64 KiB 流式摘要：`serve` 启动要哈希整条 classpath，`readAllBytes` 在几十兆 jar 上白占一份堆，超大文件直接 OOM。校验口径与逐文件核对逻辑不变。
 
 ### 变更
 

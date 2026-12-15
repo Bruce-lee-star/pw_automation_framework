@@ -266,14 +266,41 @@ public final class McpDoctor {
     }
 
     private static void checkDir(Builder builder, Path root, String dir, String label, String fileName) {
-        if (dir == null || dir.isBlank() || Path.of(dir).isAbsolute() || dir.contains("..")) {
+        if (dir == null || dir.isBlank() || dir.contains("..")) {
+            builder.error(label, "must be a safe path relative to the repo: " + dir);
+            return;
+        }
+        Path relative;
+        try {
+            relative = Path.of(dir);
+        } catch (RuntimeException e) {
+            builder.error(label, "must be a safe path relative to the repo: " + dir);
+            return;
+        }
+        //  盘符相对路径（Windows 的 "C:pw"）isAbsolute() 为 false 却会落到盘符当前目录，
+        //  与 launch 期的同名校验保持同一口径。
+        if (relative.isAbsolute() || relative.getRoot() != null) {
             builder.error(label, "must be a safe path relative to the repo: " + dir);
             return;
         }
         Path file = root.resolve(dir).resolve(fileName).normalize();
         Path parent = file.getParent();
-        if (parent == null || (!Files.isDirectory(parent) && !parent.toFile().mkdirs())) {
-            builder.error(label, "cannot create directory: " + parent);
+        if (parent == null) {
+            builder.error(label, "cannot resolve directory: " + dir);
+            return;
+        }
+        //  doctor 只做诊断，不建目录：一次"检查"顺手改磁盘，会让排障结果依赖执行顺序，
+        //  也让只读现场（镜像、审计快照）跑不动。缺目录就照实说，首次写入时自然会建。
+        if (!Files.isDirectory(parent)) {
+            Path existing = parent;
+            while (existing != null && !Files.exists(existing)) {
+                existing = existing.getParent();
+            }
+            if (existing == null || !Files.isWritable(existing)) {
+                builder.error(label, "directory does not exist and cannot be created: " + parent);
+            } else {
+                builder.warn(label, "directory does not exist yet, created on first write: " + parent);
+            }
             return;
         }
         if (!Files.isWritable(parent)) {

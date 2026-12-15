@@ -20,9 +20,27 @@ public final class McpChecksums {
     private McpChecksums() {
     }
 
-    /** 计算文件 SHA-256（小写十六进制）。 */
+    /**
+     * 计算文件 SHA-256（小写十六进制）。
+     *
+     * <p>按 64 KiB 流过一遍，不把文件读进内存：{@code serve} 启动时要哈希整条 classpath，
+     * {@code readAllBytes} 在几十兆的 jar 上会白占一份堆，且对超大文件直接 OOM。</p>
+     */
     public static String sha256(Path file) throws IOException {
-        return hex(Files.readAllBytes(file));
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("JDK must provide SHA-256", e);
+        }
+        byte[] buffer = new byte[64 * 1024];
+        try (java.io.InputStream in = Files.newInputStream(file);
+             java.security.DigestInputStream stream = new java.security.DigestInputStream(in, digest)) {
+            while (stream.read(buffer) != -1) {
+                //  摘要由 DigestInputStream 在 read 时更新，这里只需要把流读完。
+            }
+        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 
     /** 解析 {@code sha256:<hex>}；不接受空值或截断值。 */
@@ -105,13 +123,5 @@ public final class McpChecksums {
             throw McpDistributionException.input("illegal path in SHA256SUMS: " + raw);
         }
         return root.resolve(relative).normalize();
-    }
-
-    private static String hex(byte[] bytes) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("JDK must provide SHA-256", e);
-        }
     }
 }

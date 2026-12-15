@@ -146,6 +146,27 @@ public class McpDistributionContractTest {
     }
 
     @Test
+    public void streamingChecksumMatchesTheKnownDigestAcrossBufferBoundaries() throws Exception {
+        Path file = temp.newFolder("sha-stream").toPath().resolve("big.bin");
+        //  跨越 64 KiB 缓冲边界，专门盯循环写错（只算出最后一块）这类回归
+        byte[] content = new byte[200_000];
+        for (int i = 0; i < content.length; i++) {
+            content[i] = (byte) ('a' + (i % 7));
+        }
+        Files.write(file, content);
+
+        java.security.MessageDigest reference = java.security.MessageDigest.getInstance("SHA-256");
+        String expected = java.util.HexFormat.of().formatHex(reference.digest(content));
+
+        assertEquals(expected, McpChecksums.sha256(file));
+
+        Path empty = temp.newFolder("sha-empty").toPath().resolve("empty.bin");
+        Files.write(empty, new byte[0]);
+        assertEquals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                McpChecksums.sha256(empty));
+    }
+
+    @Test
     public void checksumParsingAndTreeVerificationFailClosed() throws IOException {
         assertEquals("a".repeat(64), McpChecksums.parse("sha256:" + "a".repeat(64)));
         assertTrue(McpChecksums.same("sha256:" + "a".repeat(64), " sha256:" + "A".repeat(64) + " "));
@@ -337,7 +358,7 @@ public class McpDistributionContractTest {
         Path root = temp.newFolder("project").toPath();
         McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
         McpProjectConfig config = new McpProjectConfig(template.schemaVersion(), template.version(),
-                template.checksum(), template.browser(), template.origins(), template.governance(),
+                template.checksum(), new McpProjectConfig.Browser(true), template.origins(), template.governance(),
                 template.audit(), template.approval(),
                 new McpProjectConfig.Aliases(List.of("O63_SIT1"),
                         Map.of("O63_SIT1", List.of("user.alias", "fallback.alias"))),
@@ -402,6 +423,25 @@ public class McpDistributionContractTest {
         } finally {
             restoreProperties(saved);
         }
+    }
+
+    @Test
+    public void doctorDoesNotCreateTheDirectoriesItOnlyChecks() throws Exception {
+        Path root = temp.newFolder("doctor-readonly").toPath();
+        McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
+        Path configPath = root.resolve(".pw-mcp/config.json");
+        Files.createDirectories(Objects.requireNonNull(configPath.getParent()));
+        Files.writeString(configPath, MAPPER.writeValueAsString(template), StandardCharsets.UTF_8);
+
+        McpDoctor.Report report = McpDoctor.check(root, configPath, 200);
+
+        //  诊断顺手建目录，会让排障结果依赖执行顺序，也让只读现场（镜像、审计快照）跑不动
+        assertFalse("doctor 不得创建 audit 目录",
+                Files.exists(root.resolve(template.audit().dir())));
+        assertTrue("缺目录必须照实说成警告，而不是报错或静默建出来: " + report.checks(),
+                report.checks().stream()
+                        .anyMatch(check -> check.message() != null
+                                && check.message().contains("created on first write")));
     }
 
     @Test
@@ -576,6 +616,89 @@ public class McpDistributionContractTest {
             }
         }
         return zip;
+    }
+
+    @Test
+    public void configWithoutBrowserSectionKeepsBrowserOff() throws IOException {
+        Path file = temp.newFile("config-no-browser.json").toPath();
+        Files.writeString(file, "{\"schemaVersion\":1,\"version\":\"1.2.3\",\"checksum\":\"sha256:"
+                + "a".repeat(64) + "\",\"origins\":[\"codegen\"]}", StandardCharsets.UTF_8);
+        McpProjectConfig parsed = McpProjectConfig.parse(file);
+        assertFalse("missing browser section must not enable browser tools",
+                parsed.browser().enabled());
+    }
+
+    @Test
+    public void configRejectsWildcardAndBlankOrigins() throws IOException {
+        Path wildcard = temp.newFile("config-wildcard.json").toPath();
+        Files.writeString(wildcard, "{\"schemaVersion\":1,\"version\":\"1.2.3\",\"checksum\":\"sha256:"
+                + "a".repeat(64) + "\",\"origins\":[\"*\"]}", StandardCharsets.UTF_8);
+        assertThrows(McpDistributionException.class, () -> McpProjectConfig.parse(wildcard));
+
+        Path blank = temp.newFile("config-blank-origin.json").toPath();
+        Files.writeString(blank, "{\"schemaVersion\":1,\"version\":\"1.2.3\",\"checksum\":\"sha256:"
+                + "a".repeat(64) + "\",\"origins\":[\" \"]}", StandardCharsets.UTF_8);
+        assertThrows(McpDistributionException.class, () -> McpProjectConfig.parse(blank));
+    }
+
+    @Test
+    public void configRejectsUnknownApprovalClass() throws IOException {
+        Path file = temp.newFile("config-bad-approval.json").toPath();
+        Files.writeString(file, "{\"schemaVersion\":1,\"version\":\"1.2.3\",\"checksum\":\"sha256:"
+                + "a".repeat(64) + "\",\"origins\":[\"codegen\"],"
+                + "\"approval\":{\"dir\":\"approvals\",\"requiredFor\":[\"wirte\"],\"mode\":\"ide-runtime\"}}",
+                StandardCharsets.UTF_8);
+        assertThrows(McpDistributionException.class, () -> McpProjectConfig.parse(file));
+    }
+
+    @Test
+    public void configRejectsUnimplementedApprovalMode() throws IOException {
+        Path file = temp.newFile("config-bad-mode.json").toPath();
+        Files.writeString(file, "{\"schemaVersion\":1,\"version\":\"1.2.3\",\"checksum\":\"sha256:"
+                + "a".repeat(64) + "\",\"origins\":[\"codegen\"],"
+                + "\"approval\":{\"dir\":\"approvals\",\"requiredFor\":[\"write\"],\"mode\":\"out-of-band\"}}",
+                StandardCharsets.UTF_8);
+        assertThrows(McpDistributionException.class, () -> McpProjectConfig.parse(file));
+    }
+
+    @Test
+    public void launcherDerivesBrowserWriteFromRequiredFor() throws IOException {
+        Path root = temp.newFolder("project-write-policy").toPath();
+        McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
+        Map<String, String> saved = saveProperties();
+        try {
+            McpLauncher.applyProperties(new McpProjectConfig(template.schemaVersion(), template.version(),
+                    template.checksum(), new McpProjectConfig.Browser(false), template.origins(),
+                    template.governance(), template.audit(),
+                    new McpProjectConfig.Approval("approvals", List.of("write"), "ide-runtime"),
+                    template.aliases(), template.redaction()), root);
+            assertEquals("ASK", System.getProperty(McpLauncher.BROWSER_WRITE_PROPERTY));
+
+            McpLauncher.applyProperties(new McpProjectConfig(template.schemaVersion(), template.version(),
+                    template.checksum(), new McpProjectConfig.Browser(false), template.origins(),
+                    template.governance(), template.audit(),
+                    new McpProjectConfig.Approval("approvals", List.of("read"), "ide-runtime"),
+                    template.aliases(), template.redaction()), root);
+            assertEquals("DENY", System.getProperty(McpLauncher.BROWSER_WRITE_PROPERTY));
+        } finally {
+            restoreProperties(saved);
+        }
+    }
+
+    @Test
+    public void auditDirCannotEscapeStateRootViaDriveRelativePath() {
+        Path root = temp.getRoot().toPath();
+        McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
+        McpProjectConfig escaping = new McpProjectConfig(template.schemaVersion(), template.version(),
+                template.checksum(), new McpProjectConfig.Browser(false), template.origins(),
+                template.governance(), new McpProjectConfig.Audit("C:pw"),
+                template.approval(), template.aliases(), template.redaction());
+        Map<String, String> saved = saveProperties();
+        try {
+            assertThrows(McpDistributionException.class, () -> McpLauncher.applyProperties(escaping, root));
+        } finally {
+            restoreProperties(saved);
+        }
     }
 
     private static Map<String, String> saveProperties() {

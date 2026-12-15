@@ -34,6 +34,8 @@ public final class McpLauncher {
     public static final String APPROVAL_FILE_PROPERTY = "pw.mcp.governance.approvalFile";
     /** 治理主体。 */
     public static final String PRINCIPAL_PROPERTY = "pw.mcp.governance.principal";
+    /** 浏览器写动作档位：由 {@code approval.requiredFor} 翻译，不允许客户端覆盖。 */
+    public static final String BROWSER_WRITE_PROPERTY = "pw.mcp.governance.browserWrite";
 
     /**
      * 客户端可经 {@code -D} 注入、但只能由启动进程或受信任项目配置决定的属性。
@@ -45,6 +47,7 @@ public final class McpLauncher {
     private static final List<String> CLIENT_INJECTABLE_PROPERTIES = List.of(
             McpConfig.ORIGINS_PROPERTY, McpConfig.ORIGINS_EXPLICIT_PROPERTY,
             TESTBED_ORIGINS_PROPERTY, McpStdioServer.BROWSER_HOST_PROPERTY, PRINCIPAL_PROPERTY,
+            BROWSER_WRITE_PROPERTY,
             McpConfig.ENV_PROFILES_PROPERTY, McpConfig.USER_ALIASES_PROPERTY,
             McpConfig.INTERNAL_HOST_SUFFIXES_PROPERTY, AUDIT_FILE_PROPERTY, APPROVAL_FILE_PROPERTY,
             OUTBOUND_SCHEMES_PROPERTY, OUTBOUND_FILE_ROOTS_PROPERTY,
@@ -203,6 +206,17 @@ public final class McpLauncher {
         if (config.hasPrincipal()) {
             System.setProperty(PRINCIPAL_PROPERTY, config.governance().principal());
         }
+        //  approval.requiredFor 必须落到真实闸门上：此前它只被解析和回写，serve 路径从不读它，
+        //  于是改配置对审批档位没有任何影响。写类不在清单里时取更安全的一侧（DENY），
+        //  而不是默默退回框架默认的 ASK 或悄悄放开成 ALLOW。
+        if (!config.approval().requiredFor().isEmpty()) {
+            boolean writeNeedsApproval = config.approval().requiredFor().contains("write");
+            System.setProperty(BROWSER_WRITE_PROPERTY, writeNeedsApproval ? "ASK" : "DENY");
+            if (!writeNeedsApproval) {
+                McpProtocol.diagWarn("browserWrite=DENY: approval.requiredFor=" + config.approval().requiredFor()
+                        + " does not contain 'write'; add it to require approval instead of blocking writes");
+            }
+        }
         String envProfiles = String.join(",", config.aliases().envProfiles());
         if (!envProfiles.isBlank()) {
             System.setProperty(McpConfig.ENV_PROFILES_PROPERTY, envProfiles);
@@ -282,7 +296,18 @@ public final class McpLauncher {
     }
 
     private static Path resolveUnder(Path root, String dir, String fileName) throws IOException {
-        if (dir == null || dir.isBlank() || Path.of(dir).isAbsolute() || dir.contains("..")) {
+        if (dir == null || dir.isBlank() || dir.contains("..")) {
+            throw McpDistributionException.usage("audit/approval directories must be relative to the config directory and must not escape it: " + dir);
+        }
+        Path relative;
+        try {
+            relative = Path.of(dir);
+        } catch (RuntimeException e) {
+            throw McpDistributionException.usage("audit/approval directory is not a valid path: " + dir);
+        }
+        //  Windows 上 "C:pw" 这类盘符相对路径 isAbsolute() 为 false，却会解析到盘符当前目录，
+        //  从而逃出 state root；凡带根（盘符或 UNC）的写法一律拒绝。
+        if (relative.isAbsolute() || relative.getRoot() != null) {
             throw McpDistributionException.usage("audit/approval directories must be relative to the config directory and must not escape it: " + dir);
         }
         Path file = root.resolve(dir).resolve(fileName).normalize();

@@ -126,6 +126,56 @@ public class SkillCatalogTest {
     }
 
     @Test
+    public void parameterNamesDoNotCountAsDocumentingTheTool() {
+        String body = "---\nname: mcp-tool-usage\ndescription: \"x\"\n---\n\n"
+                + "翻页要带上一页的 `snapshotId`，不要猜 selector。\n";
+        SkillCatalog.Verdict verdict = SkillCatalog.verify(
+                new SkillCatalog.Skill(SkillCatalog.TOOL_SKILL, "x", body), List.of("snapshot"));
+        assertFalse("`snapshotId` must not satisfy the `snapshot` coverage check", verdict.ok());
+        assertTrue(verdict.error().contains("snapshot"));
+    }
+
+    @Test
+    public void sectionHeadingOrBacktickedNameCountsAsDocumented() {
+        String heading = "---\nname: mcp-tool-usage\ndescription: \"x\"\n---\n\n## snapshot\n\n段落\n";
+        assertTrue(SkillCatalog.verify(new SkillCatalog.Skill(SkillCatalog.TOOL_SKILL, "x", heading),
+                List.of("snapshot")).ok());
+
+        String backticked = "---\nname: mcp-tool-usage\ndescription: \"x\"\n---\n\n用 `run_plan` 跑计划。\n";
+        assertTrue(SkillCatalog.verify(new SkillCatalog.Skill(SkillCatalog.TOOL_SKILL, "x", backticked),
+                List.of("run_plan")).ok());
+    }
+
+    @Test
+    public void materializeRemovesRetiredSkillDirectories() throws IOException {
+        Path dir = folder.newFolder("retired").toPath();
+        assertEquals(SkillCatalog.NAMES.size(), SkillCatalog.materialize(dir));
+        Path retired = dir.resolve("retired-skill");
+        Files.createDirectories(retired);
+        Files.writeString(retired.resolve(SkillCatalog.FILE_NAME),
+                "---\nname: retired-skill\ndescription: \"gone\"\n---\n\n# 旧说明\n", StandardCharsets.UTF_8);
+
+        assertEquals(0, SkillCatalog.materialize(dir));
+        assertFalse("a skill no longer shipped must not linger in the state root",
+                Files.exists(retired.resolve(SkillCatalog.FILE_NAME)));
+    }
+
+    @Test
+    public void materializeKeepsForeignDirectories() throws IOException {
+        Path dir = folder.newFolder("foreign").toPath();
+        assertEquals(SkillCatalog.NAMES.size(), SkillCatalog.materialize(dir));
+        Path foreign = dir.resolve("business-common-steps");
+        Files.createDirectories(foreign);
+        Path file = foreign.resolve(SkillCatalog.FILE_NAME);
+        Files.writeString(file, "---\nname: something-else\ndescription: \"业务仓自己的\"\n---\n\n# 步骤\n",
+                StandardCharsets.UTF_8);
+
+        SkillCatalog.materialize(dir);
+        assertTrue("frontmatter name mismatch means the directory is not ours",
+                Files.isRegularFile(file));
+    }
+
+    @Test
     public void frontmatterStripsQuotesAndIgnoresUnknownKeys() {
         Map<String, String> front = SkillCatalog.frontmatter(
                 "---\nname: api-capture\ndescription: \"quoted text\"\nargument-hint: \"hint\"\n---\n\n# body\n");

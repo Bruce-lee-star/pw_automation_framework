@@ -46,6 +46,12 @@ public record McpProjectConfig(int schemaVersion,
 
     private static final Pattern ALIAS_VALUE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}");
     private static final Pattern HOST_SUFFIX = Pattern.compile("[A-Za-z0-9][A-Za-z0-9.-]{0,253}");
+    private static final Pattern ORIGIN_VALUE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:/-]{0,253}");
+
+    /** 审批档位的唯一已实现取值。 */
+    public static final String DEFAULT_APPROVAL_MODE = "ide-runtime";
+    /** 可以要求审批的动作类；拼错必须立即失败，否则等于静默把审批关掉。 */
+    public static final java.util.Set<String> APPROVAL_CLASSES = java.util.Set.of("read", "write");
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -92,7 +98,7 @@ public record McpProjectConfig(int schemaVersion,
     /** 从内置模板默认值构造配置。 */
     public static McpProjectConfig template(String version, String checksum) {
         return new McpProjectConfig(CURRENT_SCHEMA, McpVersion.validate(version), checksum,
-                new Browser(true), List.of("codegen"), new Governance(PRINCIPAL_PLACEHOLDER),
+                new Browser(false), List.of("codegen"), new Governance(PRINCIPAL_PLACEHOLDER),
                 new Audit("audit"), new Approval("approvals", List.of("write"), "ide-runtime"),
                 new Aliases(List.of(), Map.of()), new Redaction(List.of()));
     }
@@ -111,12 +117,12 @@ public record McpProjectConfig(int schemaVersion,
         String version = McpVersion.validate(object.path("version").asText());
         String checksum = object.path("checksum").asText("");
         JsonNode browserNode = object.get("browser");
-        boolean enabled = browserNode == null || !browserNode.isObject()
-                || browserNode.path("enabled").asBoolean(true);
+        boolean enabled = browserNode != null && browserNode.isObject()
+                && browserNode.path("enabled").asBoolean(false);
         List<String> origins = new ArrayList<>();
         JsonNode originsNode = object.get("origins");
         if (originsNode != null && originsNode.isArray()) {
-            originsNode.forEach(item -> origins.add(item.asText()));
+            originsNode.forEach(item -> origins.add(validateOrigin(item.asText())));
         }
         JsonNode governance = object.get("governance");
         JsonNode audit = object.get("audit");
@@ -124,8 +130,10 @@ public record McpProjectConfig(int schemaVersion,
         List<String> requiredFor = new ArrayList<>();
         JsonNode requiredNode = approval == null ? null : approval.get("requiredFor");
         if (requiredNode != null && requiredNode.isArray()) {
-            requiredNode.forEach(item -> requiredFor.add(item.asText()));
+            requiredNode.forEach(item -> requiredFor.add(validateApprovalClass(item.asText())));
         }
+        String approvalMode = approval == null
+                ? DEFAULT_APPROVAL_MODE : validateApprovalMode(approval.path("mode").asText(DEFAULT_APPROVAL_MODE));
         JsonNode aliasesNode = object.get("aliases");
         List<String> envProfiles = readValues(aliasesNode == null ? null : aliasesNode.get("envProfiles"),
                 "aliases.envProfiles", ALIAS_VALUE);
@@ -149,8 +157,7 @@ public record McpProjectConfig(int schemaVersion,
                 new Approval(approval == null ? "approvals"
                                 : approval.path("dir").asText("approvals"),
                         List.copyOf(requiredFor),
-                        approval == null ? "ide-runtime"
-                                : approval.path("mode").asText("ide-runtime")),
+                        approvalMode),
                 new Aliases(envProfiles, usersByEnv), new Redaction(internalHostSuffixes));
     }
 
@@ -167,6 +174,36 @@ public record McpProjectConfig(int schemaVersion,
         if (trimmed.isEmpty() || !pattern.matcher(trimmed).matches()
                 || trimmed.contains("://") || SensitiveDataSanitizer.looksSensitiveByValue(trimmed)) {
             throw McpDistributionException.input("config." + field + " contains an invalid or non-alias value: " + field);
+        }
+        return trimmed;
+    }
+
+    /** 来源白名单只接受显式主机或别名：通配符与空白一律拒绝，避免"看起来配了"其实是全开。 */
+    private static String validateOrigin(String value) {
+        String trimmed = value == null ? "" : value.trim();
+        if (trimmed.isEmpty() || trimmed.contains("*") || !ORIGIN_VALUE.matcher(trimmed).matches()) {
+            throw McpDistributionException.input("config.origins accepts explicit hosts or aliases only, got: '"
+                    + trimmed + "' (wildcards are not allowed)");
+        }
+        return trimmed;
+    }
+
+    /** 审批动作类只接受 read/write；拼错的类名不会被任何代码读到，等于免审批。 */
+    private static String validateApprovalClass(String value) {
+        String trimmed = value == null ? "" : value.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!APPROVAL_CLASSES.contains(trimmed)) {
+            throw McpDistributionException.input("config.approval.requiredFor accepts only "
+                    + APPROVAL_CLASSES + ", got: '" + value + "'");
+        }
+        return trimmed;
+    }
+
+    /** 审批档位只接受已实现的取值；写一个没有实现的名字等于静默退回默认档。 */
+    private static String validateApprovalMode(String value) {
+        String trimmed = value == null ? "" : value.trim();
+        if (!DEFAULT_APPROVAL_MODE.equals(trimmed)) {
+            throw McpDistributionException.input("config.approval.mode accepts only '"
+                    + DEFAULT_APPROVAL_MODE + "' (out-of-band signing is not implemented), got: '" + value + "'");
         }
         return trimmed;
     }

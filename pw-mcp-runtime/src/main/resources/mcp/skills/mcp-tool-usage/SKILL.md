@@ -44,7 +44,7 @@ argument-hint: "Target URL plus the interaction or verification goal"
 
 `locate_element` 按**业务文案**找比猜 CSS 稳得多：`by` 默认 `text`（配 `text`、可选 `roles` 过滤）；确实没有可读文案时才用 `by=css|xpath` + `selector`。返回多个候选是明确信号——**换更具体的文案，不要自己挑第一个**。
 
-定位结果拿到的 ref 由 `refFormat` 决定（默认 `role-name`），直接作为下一步的 `target` 使用。**每次动作之后原 ref 即失效**，必须重新快照。
+定位结果拿到的 ref 由 `refFormat` 决定（默认 `role-name`），直接作为下一步的 `target` 使用。**动作会改变页面，动作之前拿到的 ref 一律失效**；`perform_action` 回执里自带的 `snapshot` 就是动作后的新版本（与上次快照同形、`snapshotId` 可继续翻页），直接用它继续动作即可，不必额外再发一次 `snapshot`。
 
 需要把元素和页面文案对上时加 `nlsKeys:true`，快照里会带 NLS key，省一次 `nls` 调用。
 

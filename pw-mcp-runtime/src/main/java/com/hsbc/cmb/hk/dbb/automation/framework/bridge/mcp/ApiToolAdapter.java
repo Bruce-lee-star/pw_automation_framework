@@ -9,6 +9,8 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.ToolResult
 import com.hsbc.cmb.hk.dbb.automation.framework.common.api.ApiOperationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.api.ApiOperationResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SensitiveDataSanitizer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Iterator;
 import java.util.Map;
@@ -18,9 +20,14 @@ import java.util.regex.Pattern;
 /** MCP adapter for business-owned, explicitly allowlisted API operations. */
 public final class ApiToolAdapter {
 
+    private static final Logger LOG = LoggerFactory.getLogger(ApiToolAdapter.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final int MAX_REFERENCE_CHARS = 256;
     private static final int MAX_RESULT_CHARS = 16_384;
+    /** 最多回报多少个被脱敏的字段名：足够定位，又不至于把回执撑成一份 schema 清单。 */
+    private static final int MAX_REDACTED_NAMES = 50;
+    /** 保留键名时的占位值，让调用方看到"这里被抹过"而不是"这里没有字段"。 */
+    private static final String REDACTED_MARKER = "[redacted]";
     private static final Pattern ALIAS = Pattern.compile("[A-Za-z][A-Za-z0-9._-]{0,63}");
     private static final Pattern REFERENCE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,255}");
     private static final Pattern SENSITIVE_FIELD = Pattern.compile(
@@ -70,7 +77,13 @@ public final class ApiToolAdapter {
         try {
             operationResult = provider.execute(operation, reference);
         } catch (RuntimeException e) {
-            return Result.failed("business API operation failed; details omitted");
+            //  回执里不给细节是对的，但一句"details omitted"连日志都没有就成了不可运维：
+            //  服务端必须留下可检索的失败痕迹（异常类型 + 脱敏后的消息），否则只能靠猜。
+            LOG.warn("business API operation {} failed: {}", operation,
+                    e.getClass().getName() + ": "
+                            + ToolResultSanitizer.sanitizeText(String.valueOf(e.getMessage())));
+            LOG.debug("business API operation {} failure stack", operation, e);
+            return Result.failed("business API operation failed; details omitted (see server log)");
         }
         if (operationResult == null) {
             return Result.failed("business API operation returned no result");
@@ -103,27 +116,43 @@ public final class ApiToolAdapter {
             if (data == null || !data.isObject()) {
                 throw new IllegalArgumentException("business API result must be a JSON object");
             }
-            payload.set("data", redactFields(data));
+            java.util.List<String> redacted = new java.util.ArrayList<>();
+            payload.set("data", redactFields(data, redacted, ""));
+            if (!redacted.isEmpty()) {
+                //  直接把键删掉，调用方会以为接口压根没这个字段；保留键名 + 标记，
+                //  既不泄露值，也不破坏它对齐响应结构的能力，并且明说是哪些字段。
+                var names = MAPPER.createArrayNode();
+                redacted.forEach(names::add);
+                payload.set("redactedFields", names);
+            }
         } catch (java.io.IOException e) {
             throw new IllegalArgumentException("business API result is not valid JSON", e);
         }
     }
 
-    private static JsonNode redactFields(JsonNode input) {
+    private static JsonNode redactFields(JsonNode input, java.util.List<String> redacted, String path) {
         if (input.isObject()) {
             ObjectNode output = MAPPER.createObjectNode();
             Iterator<Map.Entry<String, JsonNode>> fields = input.fields();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> field = fields.next();
-                if (!SENSITIVE_FIELD.matcher(field.getKey()).matches()) {
-                    output.set(field.getKey(), redactFields(field.getValue()));
+                String key = field.getKey();
+                if (SENSITIVE_FIELD.matcher(key).matches()) {
+                    output.put(key, REDACTED_MARKER);
+                    if (redacted.size() < MAX_REDACTED_NAMES) {
+                        redacted.add(path + key);
+                    }
+                } else {
+                    output.set(key, redactFields(field.getValue(), redacted, path + key + "."));
                 }
             }
             return output;
         }
         if (input.isArray()) {
             var output = MAPPER.createArrayNode();
-            input.forEach(value -> output.add(redactFields(value)));
+            for (int i = 0; i < input.size(); i++) {
+                output.add(redactFields(input.get(i), redacted, path));
+            }
             return output;
         }
         //  字段名白名单挡不住把凭据放进普通键名：叶子值复用出域文本脱敏与值级识别。

@@ -110,7 +110,7 @@ public final class NlsToolAdapter {
         if (!entry.raw().equals(entry.visible())) {
             payload.set("raw", toNode(entry.raw()));
         }
-        payload.put("assertWith", "NLSUtils.containsText / matchesText (normalizes full-width and CJK punctuation)");
+        payload.put("assertWith", McpNls.t("mcp.nls.assertWith"));
         return new SkeletonToolAdapter.Outcome(SkeletonCli.EXIT_OK, payload.toString(), "");
     }
 
@@ -137,8 +137,8 @@ public final class NlsToolAdapter {
         }
         payload.set("matches", nodes);
         if (matches.isEmpty()) {
-            payload.put("hint", "no key matches that text; check -D" + PageNls.FILTER_PROPERTY
-                    + " or that the feature's NLS file is in requirements/nls");
+            payload.put("hint", McpNls.t("mcp.nls.searchNoMatch",
+                    Map.of("property", PageNls.FILTER_PROPERTY)));
         } else if (matches.size() == 1) {
             payload.put("uniqueKey", matches.get(0).key());
         }

@@ -115,7 +115,7 @@ public final class SkillCatalog {
         }
         List<String> undocumented = new ArrayList<>();
         for (String tool : exposedTools) {
-            if (tool != null && !tool.isBlank() && !skill.body().contains(tool)) {
+            if (tool != null && !tool.isBlank() && !mentionsTool(skill.body(), tool)) {
                 undocumented.add(tool);
             }
         }
@@ -125,6 +125,39 @@ public final class SkillCatalog {
                     + " (the model would have to guess them; document or stop exposing them)", warning);
         }
         return new Verdict(skill, null, warning);
+    }
+
+    /**
+     * 工具名是否被当成工具提及，而不是恰好作为某个参数名/单词的一部分出现。
+     *
+     * <p>子串匹配会把 {@code snapshotId} 当成 {@code snapshot} 已被文档化：新增工具不写说明，
+     * 覆盖检查仍然通过——而这正是这条断言唯一存在的理由。因此只认两种形态：反引号内的
+     * 独立工具名，或以该工具名开头的小节标题。</p>
+     */
+    static boolean mentionsTool(String body, String tool) {
+        if (body == null || tool == null || tool.isBlank()) {
+            return false;
+        }
+        if (body.contains("`" + tool + "`")) {
+            return true;
+        }
+        for (String line : body.split("\\R")) {
+            String trimmed = line.trim();
+            for (String prefix : new String[]{"## ", "### "}) {
+                if (trimmed.startsWith(prefix + tool) && boundary(trimmed, prefix.length() + tool.length())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean boundary(String text, int index) {
+        if (index >= text.length()) {
+            return true;
+        }
+        char next = text.charAt(index);
+        return !Character.isLetterOrDigit(next) && next != '_';
     }
 
     /**
@@ -146,7 +179,49 @@ public final class SkillCatalog {
             Files.write(target, desired);
             written++;
         }
+        pruneRetired(dir);
         return written;
+    }
+
+    /**
+     * 清掉已经不在 {@link #NAMES} 里的旧 Skill 目录。
+     *
+     * <p>只增不删会让被下线的能力说明书永久留在状态根里，客户端照旧加载它：模型看到的是
+     * 一份已经不存在的能力清单。判定用 frontmatter 的 {@code name} 与目录名一致，
+     * 避免误删用户自己放在同一目录下的技能。</p>
+     */
+    private static void pruneRetired(Path dir) throws IOException {
+        if (!Files.isDirectory(dir)) {
+            return;
+        }
+        List<Path> children;
+        try (var stream = Files.list(dir)) {
+            children = stream.filter(Files::isDirectory).toList();
+        }
+        for (Path child : children) {
+            Path fileName = child.getFileName();
+            if (fileName == null) {
+                continue;
+            }
+            String name = fileName.toString();
+            if (NAMES.contains(name)) {
+                continue;
+            }
+            Path file = child.resolve(FILE_NAME);
+            if (!Files.isRegularFile(file)) {
+                continue;
+            }
+            String body = Files.readString(file, StandardCharsets.UTF_8);
+            if (!name.equals(frontmatter(body).get("name"))) {
+                continue;
+            }
+            Files.deleteIfExists(file);
+            try (var remaining = Files.list(child)) {
+                if (remaining.findAny().isEmpty()) {
+                    Files.deleteIfExists(child);
+                }
+            }
+        }
     }
 
     /** 解析 frontmatter 的 {@code key: value} 行；没有成对分隔符时返回空表。 */

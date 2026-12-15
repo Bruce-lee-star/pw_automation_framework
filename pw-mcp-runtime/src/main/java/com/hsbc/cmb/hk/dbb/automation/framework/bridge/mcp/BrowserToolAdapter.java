@@ -151,6 +151,10 @@ public final class BrowserToolAdapter {
      * 页面导航、关闭或任何动作后失效——宁可让客户端从头翻，也不给上一版本的旧元素。
      */
     private SnapshotPage snapshotPage;
+    /** 客户端最近一次要的 ref 形态；动作后的后态快照必须沿用它，不能固定成 role-name。 */
+    private volatile String lastRefFormat = REF_SCHEMA_ROLE_NAME;
+    /** 客户端最近一次是否要 NLS 标注；同上，保证动作前后的元素描述口径一致。 */
+    private volatile boolean lastNlsKeys;
     /**
      * 最近一次 {@code list_webmcp_tools} 的结果（{@code frame + 名称} → 页面自述元数据）。
      * 调用只认这份名单：换页 / 关闭页面 / 工具注销即失效，杜绝"列一次、此后随便调"。
@@ -548,7 +552,23 @@ public final class BrowserToolAdapter {
                         + "); restart paging at offset=0");
             }
         }
+        rememberRefSchema(page);
         return page(page, offset, maxElements);
+    }
+
+    /**
+     * 记住客户端最近一次要的 ref 形态与 NLS 标注开关。
+     *
+     * <p>{@code perform_action} 会在动作后直接回带一份后态快照，但这份快照此前固定按
+     * {@code role-name} 采：客户端要的是 {@code index} 时，回执里的 {@code eN} 既不是它认识的
+     * 形态，也不会进入缓存，下一次拿它当 {@code target} 只会收到一句"请用 refFormat=index"——
+     * 而它本来就是那么要的。记住最后口径，让动作后的快照与上一个快照同源同形。</p>
+     */
+    private void rememberRefSchema(SnapshotPage page) {
+        if (page != null) {
+            lastRefFormat = page.refSchema();
+            lastNlsKeys = page.nlsKeys();
+        }
     }
 
     /** 布尔参数：只认 JSON 布尔，字符串不猜（避免 "false" 被当成 true）。 */
@@ -1275,8 +1295,13 @@ public final class BrowserToolAdapter {
             }
             //  通道拿不到后态快照时跳过快照载荷：动作已成功，不为了附加诊断把成功改成失败。
             if (after != null) {
-                SnapshotPage page = capture(channel, after, REF_SCHEMA_ROLE_NAME, false, true);
+                //  沿用客户端上一个快照的 ref 形态与 NLS 口径：固定成 role-name 会让要 index 的
+                //  客户端拿到一批它认不了的 eN，还会在下次调用时被要求"改用 index"。
+                SnapshotPage page = capture(channel, after, lastRefFormat, lastNlsKeys, true);
                 payload.set("snapshot", pageNode(page, 0, maxElements));
+                //  后态快照就是这个版本的有效观测：写回缓存，回执里的 ref / snapshotId 才真能用，
+                //  否则客户端必须再发一次 snapshot 才能继续动作，白付一次全量观测。
+                snapshotPage = page;
             }
             payload.put("settleMs", settleMs);
         }

@@ -1566,6 +1566,51 @@ public class BrowserMcpContractTest {
         assertEquals("role=button;name=B", host.lastCommand().targetRef());
     }
 
+    /**
+     * 动作后回带的后态快照必须与客户端上一个快照同形，且这批 ref 立刻可用。
+     *
+     * <p>此前固定按 {@code role-name} 采：要 {@code index} 的客户端拿到的是它认不了的 ref，
+     * 下一动作还会被要求"改用 refFormat=index"（它本来就是那么要的），并且回执里的
+     * {@code snapshotId} 不在缓存里、翻页等于重采。</p>
+     */
+    @Test
+    public void performActionSnapshotKeepsRequestedRefFormatAndStaysUsable() throws Exception {
+        RecordingHost host = new RecordingHost(snapshotOf("A", "B"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+        snapshotPayload(adapter, MAPPER.createObjectNode().put("refFormat", "index"));
+
+        JsonNode acted = payload(call(2, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "CLICK").put("target", "e0")), adapter));
+        JsonNode post = acted.path("snapshot");
+        assertEquals("index-v1", post.path("refSchema").asText());
+        assertEquals("e0", post.at("/elements/0/ref").asText());
+        assertFalse("后态快照必须带 snapshotId，否则翻不了页",
+                post.path("snapshotId").asText().isBlank());
+
+        //  后态快照里的 ref 直接拿来动作：失败就说明它没进缓存或形态没沿用
+        JsonNode second = payload(call(3, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "CLICK").put("target", "e1")), adapter));
+        assertEquals("role=button;name=B", second.path("locator").asText());
+        assertEquals("role=button;name=B", host.lastCommand().targetRef());
+    }
+
+    /** 未显式要过 index 时保持默认口径：后态快照仍是 role-name，不因这次改动改默认行为。 */
+    @Test
+    public void performActionSnapshotDefaultsToRoleName() throws Exception {
+        RecordingHost host = new RecordingHost(snapshotOf("A"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+        snapshotPayload(adapter, MAPPER.createObjectNode());
+
+        JsonNode acted = payload(call(2, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "CLICK").put("target", "role=button;name=A")), adapter));
+        assertEquals("role-name", acted.at("/snapshot/refSchema").asText());
+        assertEquals("role=button;name=A", acted.at("/snapshot/elements/0/ref").asText());
+    }
+
     @Test
     public void snapshotAnnotatesOnlyUniquelyMappedNlsKeys() throws Exception {
         java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("page-nls-snapshot");

@@ -133,6 +133,26 @@ public class ApiToolContractTest {
     }
 
     @Test
+    public void sensitiveFieldsKeepTheirKeyAndAreReportedInsteadOfVanishing() throws Exception {
+        ApiToolAdapter adapter = new ApiToolAdapter((operation, reference) ->
+                ApiOperationResult.success("{\"status\":\"ready\",\"accessToken\":\"hidden\","
+                        + "\"nested\":{\"refreshToken\":\"hidden-2\"}}"), Set.of("lookup_status"));
+
+        JsonNode payload = MAPPER.readTree(adapter.call(MAPPER.readTree(
+                "{\"operation\":\"lookup_status\",\"reference\":\"qa-user\"}")).text());
+
+        //  删键会让调用方以为接口没这个字段；保留键名 + 占位值，结构才对得上
+        assertEquals("[redacted]", payload.at("/data/accessToken").asText());
+        assertEquals("[redacted]", payload.at("/data/nested/refreshToken").asText());
+        assertEquals("ready", payload.at("/data/status").asText());
+        java.util.List<String> names = new java.util.ArrayList<>();
+        payload.path("redactedFields").forEach(node -> names.add(node.asText()));
+        assertTrue(names.toString(), names.contains("accessToken"));
+        assertTrue(names.toString(), names.contains("nested.refreshToken"));
+        assertFalse(payload.toString().contains("hidden"));
+    }
+
+    @Test
     public void protocolExposesAndExecutesApiOnlyWhenProviderIsConfigured() throws Exception {
         JsonNode hiddenList = handle("tools/list", MAPPER.createObjectNode(),
                 ApiToolAdapter.unavailable());
