@@ -19,6 +19,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 
@@ -50,6 +51,8 @@ public final class MigrationEvidenceSink {
     private final AtomicLong partSeq = new AtomicLong();
     private final ObjectMapper mapper = new ObjectMapper();
     private final ThreadLocal<Part> parts = ThreadLocal.withInitial(this::newPart);
+    /** 所有仍打开的分片：分片是 per-thread 的，合并时必须能一次关掉"别人的"分片。 */
+    private final Set<Part> openParts = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private volatile Path roleDir;
     private volatile Path runDir;
@@ -171,6 +174,11 @@ public final class MigrationEvidenceSink {
     private void append(ObjectNode record) throws IOException {
         Part part = parts.get();
         synchronized (lock) {
+            if (part.closed) {
+                // 上一次合并已关掉并删除该分片，重新开一个，避免写进已删除的文件
+                part = newPart();
+                parts.set(part);
+            }
             part.writer.write(mapper.writeValueAsString(record));
             part.writer.newLine();
             part.count++;
@@ -194,7 +202,9 @@ public final class MigrationEvidenceSink {
         try {
             Files.createDirectories(roleDir);
             BufferedWriter writer = Files.newBufferedWriter(path, StandardCharsets.UTF_8);
-            return new Part(path, writer);
+            Part part = new Part(path, writer);
+            openParts.add(part);
+            return part;
         } catch (IOException ex) {
             throw new IllegalStateException("failed to open migration snapshot part: " + path, ex);
         }
@@ -264,7 +274,13 @@ public final class MigrationEvidenceSink {
         synchronized (lock) {
             ensureInitialized();
             ArrayNode array = mapper.createArrayNode();
+            // 先把自己与其它线程打开的分片刷并关掉，否则缓冲区里的记录永远读不到
+            closeAllParts();
             List<Path> partFiles = listParts(roleDir);
+            Path snapshot = roleDir.resolve("snapshot.json");
+            if (partFiles.isEmpty() && Files.exists(snapshot)) {
+                return snapshot;
+            }
             for (Path part : partFiles) {
                 for (String line : Files.readAllLines(part, StandardCharsets.UTF_8)) {
                     if (line.isBlank()) {
@@ -273,7 +289,6 @@ public final class MigrationEvidenceSink {
                     array.add(mapper.readTree(line));
                 }
             }
-            Path snapshot = roleDir.resolve("snapshot.json");
             Path tmp = roleDir.resolve("snapshot.json.tmp");
             Files.writeString(tmp, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(array),
                     StandardCharsets.UTF_8);
@@ -288,21 +303,29 @@ public final class MigrationEvidenceSink {
 
     private void mergeQuietly() {
         try {
-            closeThreadParts();
+            closeAllParts();
             merge();
         } catch (Throwable t) {
             LOGGER.debug("[migration] snapshot merge failed at shutdown: {}", t.toString());
         }
     }
 
-    private void closeThreadParts() {
-        Part part = parts.get();
-        try {
-            part.writer.flush();
-            part.writer.close();
-        } catch (IOException ex) {
-            LOGGER.debug("[migration] failed to close part {}: {}", part.path, ex.toString());
+    /**
+     * 关闭<b>所有</b>仍打开的分片（不限当前线程）：退出钩子跑在自己的线程上，只看
+     * {@code parts.get()} 会漏掉业务线程缓冲的记录，并顺手建出一个空分片。
+     */
+    private void closeAllParts() {
+        for (Part part : openParts) {
+            try {
+                part.writer.flush();
+                part.writer.close();
+            } catch (IOException ex) {
+                LOGGER.debug("[migration] failed to close part {}: {}", part.path, ex.toString());
+            }
+            part.closed = true;
         }
+        openParts.clear();
+        parts.remove();
     }
 
     private void writeMeta(boolean complete) throws IOException {
@@ -339,6 +362,7 @@ public final class MigrationEvidenceSink {
     /** 仅供单测隔离：清空内存计数并允许重新初始化目录。 */
     void resetForTest() {
         synchronized (lock) {
+            closeAllParts();
             recordCount.set(0);
             captureErrors.set(0);
             roleDir = null;
@@ -377,6 +401,7 @@ public final class MigrationEvidenceSink {
         private final Path path;
         private final BufferedWriter writer;
         private int count;
+        private volatile boolean closed;
 
         private Part(Path path, BufferedWriter writer) {
             this.path = path;

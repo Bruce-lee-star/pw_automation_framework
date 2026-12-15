@@ -142,6 +142,40 @@ class MigrationEvidenceSinkTest {
     }
 
     @Test
+    @DisplayName("其它线程缓冲的分片也能被合并（退出钩子线程 ≠ 业务线程）")
+    void mergeSeesRecordsBufferedOnOtherThreads() throws Exception {
+        System.setProperty("api.migration.flush.records", "200");
+
+        Thread worker = new Thread(() -> {
+            sink.record(evidence("{\"id\":1}"));
+            sink.record(evidence("{\"id\":2}"));
+        }, "biz-thread");
+        worker.start();
+        worker.join();
+
+        Path snapshot = sink.merge();
+        JsonNode array = MAPPER.readTree(Files.readString(snapshot, StandardCharsets.UTF_8));
+        assertThat(array.isArray()).isTrue();
+        assertThat(array.size()).isEqualTo(2);
+        assertThat(sink.recordedCount()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("合并可重复调用：第二次合并不把已有快照清空")
+    void mergeIsRepeatable() throws IOException {
+        sink.record(evidence("{\"id\":1}"));
+
+        Path first = sink.merge();
+        Path second = sink.merge();
+
+        JsonNode firstJson = MAPPER.readTree(Files.readString(first, StandardCharsets.UTF_8));
+        JsonNode secondJson = MAPPER.readTree(Files.readString(second, StandardCharsets.UTF_8));
+        assertThat(secondJson.isArray()).isTrue();
+        assertThat(secondJson.size()).isEqualTo(1);
+        assertThat(secondJson).isEqualTo(firstJson);
+    }
+
+    @Test
     @DisplayName("目录形态：<pw.report.output>/migration/<runId>/<role>/")
     void directoryLayout() {
         sink.record(evidence("{\"id\":1}"));
