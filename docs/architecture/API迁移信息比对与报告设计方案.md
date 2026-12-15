@@ -190,7 +190,9 @@ v1 把"部分 API 命中旧 Host"写成普遍风险，与 `EntityBuilder` 实际
 | `api.migration.failure.on.missing` | boolean | `true` | 只在一轮出现的 API 是否记 ERROR。 |
 | `api.migration.key.mode` | enum | `CASE_STEP` | 稳定键是否包含用例/步骤维度，见 §7.2。 |
 
-所有键登记到 `ConfigRegistry`（共 15 个，含 §5.1 表内 13 个与 `body.max.bytes` / `compare.node.budget`），访问器在 `pw-core/common/config/MigrationConfig`（新类，不放 `ApiFrameworkConfig`，避免把迁移语义混进通用配置门面）。
+所有键登记到 `ConfigRegistry`（共 15 个，含 §5.1 表内 13 个与 `body.max.bytes` / `compare.node.budget`），**不另设迁移配置门面类**：读取直接用注册表的类型化入口 `booleanValue() / stringValue() / intValue() / listValue() / enumValue(Class, fallback)`，语义枚举（`Role` 归 sink，`Mode` / `KeyMode` 归 comparator）留在各自消费点。理由：门面类只会把 15 条键镜像一遍，再叠一层与注册表同构的解析逻辑，属于重复定义。
+
+读取必须走 `ConfigReader` 的层序（系统属性 → 环境变量 → 配置文件 → 注册表默认值），不得改用 `ApiFrameworkConfig`——它读 `ConfigFactory.parseFile` 快照，不认 `-D`，会让 §5.2 的假绿回归。
 
 访问器落在 `pw-core` 而非 `pw-api-core`：采集侧（`pw-api-core`）与比对侧（`pw-reports`）必须读到**同一套**开关默认值，而 §12.3 的 I7 禁止 `pw-reports` 依赖 `pw-api-core`。键本来就登记在 `pw-core`，访问器跟着键走，依赖方向才不出现反向边。
 
@@ -249,7 +251,7 @@ v1 把"部分 API 命中旧 Host"写成普遍风险，与 `EntityBuilder` 实际
 
 ```
 AbstractRestJob.reportApiOperation
-  └─ if (MigrationConfig.enabled())                      ← 关闭时零开销
+  └─ if (ConfigRegistry.API_MIGRATION_ENABLED.booleanValue())   ← 关闭时零开销
        ApiEvidenceEmitter.emit(entity, spec, response, method, caseId, stepId)
          └─ ReportingBridge.recordApiEvidence(evidence)   ← pw-core 接口，default no-op
               └─ MigrationEvidenceSink (pw-reports)        ← 唯一实现
@@ -517,10 +519,9 @@ migration-compare:
 
 | 模块 | 类 | 职责 |
 |---|---|---|
-| `pw-core` | `common/config/ConfigRegistry`（新增 15 个键） | 集中登记 |
+| `pw-core` | `common/config/ConfigRegistry`（新增 15 个键 + `stringValue/intValue/listValue/enumValue` 类型化读取） | 键定义与读值解析的唯一出口 |
 | `pw-core` | `common/reporting/ApiCallEvidence` | 证据 DTO（不可变，Jackson 可序列化） |
 | `pw-core` | `common/reporting/ReportingBridge#recordApiEvidence` | 新增 default no-op 方法 |
-| `pw-core` | `common/config/MigrationConfig` | 迁移配置访问器（走 `ConfigReader`；放在 `pw-core` 以满足 I7） |
 | `pw-api-core` | `api/host/ApiHostResolver` | 统一 Host 解析，修 C-1 |
 | `pw-api-core` | `api/migration/ApiEvidenceEmitter` | 在 `reportApiOperation` 旁路组装并投递 |
 | `pw-reports` | `report/migration/MigrationEvidenceSink` | 实现桥方法：脱敏 + sidecar + 分片 |
@@ -533,7 +534,7 @@ migration-compare:
 
 ### 12.2 改动点
 
-1. `ConfigRegistry`：新增 15 个键（§5.1）。
+1. `ConfigRegistry`：新增 15 个键（§5.1），并补齐类型化读取（`stringValue/intValue/listValue/enumValue`），迁移侧不再自建门面。
 2. `Entity`：无参构造改走 `ApiHostResolver.currentBaseUri()`；拷贝构造同步收敛。
 3. `AbstractRestJob`：`reportApiOperation` 内加开关守卫的旁路投递；关闭时零调用。
 4. `ReportingBridge` + `ReportingBridgeImpl`：新增 `recordApiEvidence`；实现侧只转发 sink，开关判断只在 `AbstractRestJob` 一处。
@@ -564,7 +565,7 @@ migration-compare:
 | 单元 | `BodySidecarStoreTest` | 百万字符往返不丢字节、sha256 内容寻址、预览 UTF-8 边界安全、缺失文件返回 null | 已落地（5 例） |
 | 单元 | `MigrationEvidenceSinkTest` | 敏感值不落盘、正文走 sidecar、目录形态、合并与 meta 计数、超限只标记 | 已落地（6 例） |
 | 单元 | `ApiHostResolverTest` | `FULL_HOST_URL` 三态、空白串拦截、两条构造路径一致（修 C-1） | 已落地（5 例） |
-| 单元 | `MigrationConfigTest` | **`-Dapi.migration.enabled=true` 经 `ConfigReader` 生效**（防 §5.2 回归）、枚举回落、列表切分、数值回落 | 已落地（6 例） |
+| 单元 | `MigrationKeysTest` | **`-Dapi.migration.enabled=true` 经 `ConfigReader` 生效**（防 §5.2 回归）、枚举回落、列表切分、数值回落 | 已落地（6 例） |
 | 集成 | `MigrationTwoStageIT` | 两轮快照 → 报告 JSON 全链路；断言报告含全部字段类别 | 待补 |
 | 契约 | `MigrationReportSchemaTest` | schema 2.0 稳定；断言无 `overrideApplied`/`hostSource`/`candidateHost` | 待补（当前由 `MigrationComparatorTest` 覆盖 schemaVersion 与 Host 值不外泄） |
 | 契约 | `MigrationHtmlContractTest` | HTML 含全字段组、差异高亮、无外部资源引用 | 待补（当前只断言 HTML 落盘且含 `caseId`） |

@@ -4,7 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.hsbc.cmb.hk.dbb.automation.framework.common.config.MigrationConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 
 import java.io.IOException;
@@ -47,9 +47,15 @@ public final class MigrationComparator {
     private static final String ERROR = "ERROR";
     private static final String WARN = "WARN";
 
+    /** 比对模式：只出报告（{@code COMPARE}）或在有差异/不可比时拦截流水线（{@code ENFORCE}）。 */
+    public enum Mode { COMPARE, ENFORCE }
+
+    /** 稳定键模式：是否把用例/步骤维度算进键。 */
+    public enum KeyMode { CASE_STEP, API_ONLY }
+
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    private final MigrationConfig.KeyMode keyMode;
+    private final KeyMode keyMode;
     private final Canonicalizer canonicalizer;
     private final boolean failureOnMissing;
     private final boolean cookieStructure;
@@ -57,17 +63,38 @@ public final class MigrationComparator {
     private final int nodeBudget;
 
     public MigrationComparator() {
-        this.keyMode = MigrationConfig.keyMode();
-        this.canonicalizer = new Canonicalizer(MigrationConfig.arrayOrderSensitive(),
-                MigrationConfig.volatileJsonPaths());
-        this.failureOnMissing = MigrationConfig.failureOnMissing();
-        this.cookieStructure = MigrationConfig.cookieCompare() == MigrationConfig.CookieCompare.STRUCTURE;
+        this.keyMode = ConfigRegistry.API_MIGRATION_KEY_MODE.enumValue(KeyMode.class, KeyMode.CASE_STEP);
+        this.canonicalizer = new Canonicalizer(ConfigRegistry.API_MIGRATION_ARRAY_ORDER_SENSITIVE.booleanValue(),
+                ConfigRegistry.API_MIGRATION_VOLATILE_JSON_PATHS.listValue());
+        this.failureOnMissing = ConfigRegistry.API_MIGRATION_FAILURE_ON_MISSING.booleanValue();
+        this.cookieStructure = "STRUCTURE".equalsIgnoreCase(ConfigRegistry.API_MIGRATION_COOKIE_COMPARE.stringValue());
         this.volatileHeaders = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         // 内置项永不删除；配置只能追加（§8.4）。
         this.volatileHeaders.addAll(List.of("Date", "Server", "x-request-id", "X-Request-Id",
                 "traceparent", "X-Trace-Id"));
-        this.volatileHeaders.addAll(MigrationConfig.volatileFields());
-        this.nodeBudget = MigrationConfig.compareNodeBudget();
+        this.volatileHeaders.addAll(ConfigRegistry.API_MIGRATION_VOLATILE_FIELDS.listValue());
+        this.nodeBudget = nodeBudget();
+    }
+
+    /**
+     * 比对模式（{@code COMPARE} / {@code ENFORCE}）；非法值回落 {@code COMPARE}。
+     *
+     * <p>只在读配置处转换一次：CLI 的退出码与报告的 {@code mode} 字段必须来自同一个取值。</p>
+     */
+    public static Mode mode() {
+        return ConfigRegistry.API_MIGRATION_MODE.enumValue(Mode.class, Mode.COMPARE);
+    }
+
+    /** 正文预览长度（字节）；非法值按默认 256 处理。 */
+    private static int previewBytes() {
+        int value = ConfigRegistry.API_MIGRATION_PREVIEW_BYTES.intValue();
+        return value <= 0 ? 256 : value;
+    }
+
+    /** JSON 深比对节点预算；非法值按默认 200000 处理（0 会让所有正文比对直接超预算）。 */
+    private static int nodeBudget() {
+        int value = ConfigRegistry.API_MIGRATION_COMPARE_NODE_BUDGET.intValue();
+        return value <= 0 ? 200_000 : value;
     }
 
     /** 比对结果：报告 JSON + 结论 + 产物路径。 */
@@ -163,13 +190,13 @@ public final class MigrationComparator {
         report.put("schemaVersion", MigrationEvidenceSink.SCHEMA_VERSION);
         report.put("runId", baseMeta.path("runId").asText(candMeta.path("runId").asText("")));
         report.put("generatedAt", FrameworkClock.instant().toString());
-        report.put("mode", MigrationConfig.mode().name());
+        report.put("mode", mode().name());
         report.put("configFingerprint", configFingerprint());
 
         ObjectNode effective = report.putObject("effective");
-        effective.put("enabled", MigrationConfig.enabled());
-        effective.put("mode", MigrationConfig.mode().name());
-        effective.put("role", MigrationConfig.role().name());
+        effective.put("enabled", ConfigRegistry.API_MIGRATION_ENABLED.booleanValue());
+        effective.put("mode", mode().name());
+        effective.put("role", ConfigRegistry.API_MIGRATION_ROLE.stringValue());
         effective.put("keyMode", keyMode.name());
 
         ObjectNode evidence = report.putObject("evidence");
@@ -490,7 +517,7 @@ public final class MigrationComparator {
     private String readBody(Path dir, JsonNode body) {
         String sidecar = body.path("sidecar").asText("");
         if (!sidecar.isEmpty()) {
-            return new BodySidecarStore(dir, MigrationConfig.previewBytes()).read(dir, sidecar);
+            return new BodySidecarStore(dir, previewBytes()).read(dir, sidecar);
         }
         String inline = body.path("text").asText(null);
         return inline;
@@ -569,7 +596,7 @@ public final class MigrationComparator {
     private Map<String, List<JsonNode>> index(List<JsonNode> records) {
         Map<String, List<JsonNode>> out = new LinkedHashMap<>();
         for (JsonNode record : records) {
-            String key = ApiStableKey.of(record, keyMode == MigrationConfig.KeyMode.API_ONLY);
+            String key = ApiStableKey.of(record, keyMode == KeyMode.API_ONLY);
             out.computeIfAbsent(key, k -> new ArrayList<>()).add(record);
         }
         // 同键多条：按 url 排序，保证两轮排序口径一致（无序则配对错乱）。
@@ -646,10 +673,13 @@ public final class MigrationComparator {
      * （设计 §9.2 明确禁止来源字段）。
      */
     private static String configFingerprint() {
-        String seed = MigrationConfig.keyMode() + "|" + MigrationConfig.arrayOrderSensitive()
-                + "|" + MigrationConfig.cookieCompare() + "|" + MigrationConfig.bodyMode()
-                + "|" + String.join(",", MigrationConfig.volatileFields())
-                + "|" + String.join(",", MigrationConfig.volatileJsonPaths());
+        // 取枚举「生效值」而不是原始字符串：api_only 与 API_ONLY 必须算出同一个摘要。
+        String seed = ConfigRegistry.API_MIGRATION_KEY_MODE.enumValue(KeyMode.class, KeyMode.CASE_STEP)
+                + "|" + ConfigRegistry.API_MIGRATION_ARRAY_ORDER_SENSITIVE.booleanValue()
+                + "|" + ConfigRegistry.API_MIGRATION_COOKIE_COMPARE.stringValue()
+                + "|" + ConfigRegistry.API_MIGRATION_BODY_MODE.stringValue()
+                + "|" + String.join(",", ConfigRegistry.API_MIGRATION_VOLATILE_FIELDS.listValue())
+                + "|" + String.join(",", ConfigRegistry.API_MIGRATION_VOLATILE_JSON_PATHS.listValue());
         return "sha256:" + BodySidecarStore.sha256(seed.getBytes(StandardCharsets.UTF_8));
     }
 }

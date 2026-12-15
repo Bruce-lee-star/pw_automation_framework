@@ -1339,6 +1339,84 @@ public enum ConfigRegistry {
     }
 
     /**
+     * 按本条目的声明层序<b>实时</b>解析字符串（去首尾空白）。
+     *
+     * <p>配置源没有值或只有空白时返回 {@link #defaultValue()}，调用方不需要再判空。</p>
+     */
+    public String stringValue() {
+        String raw = ConfigReader.resolve(key, defaultValue);
+        if (raw == null || raw.isBlank()) {
+            return defaultValue;
+        }
+        return raw.trim();
+    }
+
+    /**
+     * 按本条目的声明层序<b>实时</b>解析整数。
+     *
+     * <p>配置值不可解析为整数时回落到本条目默认值；默认值本身也不是整数时返回 {@code 0}。
+     * 非正值语义（例如"0 = 不限"）由调用方决定，注册表不做业务裁剪。</p>
+     */
+    public int intValue() {
+        String raw = ConfigReader.resolve(key, defaultValue);
+        if (raw != null && !raw.isBlank()) {
+            try {
+                return Integer.parseInt(raw.trim());
+            } catch (NumberFormatException ex) {
+                return parseDefaultInt();
+            }
+        }
+        return parseDefaultInt();
+    }
+
+    private int parseDefaultInt() {
+        try {
+            return Integer.parseInt(defaultValue == null ? "" : defaultValue.trim());
+        } catch (NumberFormatException ex) {
+            return 0;
+        }
+    }
+
+    /**
+     * 按本条目的声明层序<b>实时</b>解析逗号分隔列表。
+     *
+     * <p>逐项去空白、丢弃空元素；没有任何配置层提供值时按 {@link #defaultValue()} 切分，
+     * 因此"内置默认项 + 配置追加项"的语义由调用方决定是否合并。</p>
+     */
+    public List<String> listValue() {
+        String raw = ConfigReader.resolve(key, defaultValue);
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        return java.util.Arrays.stream(raw.split(","))
+                .map(String::trim)
+                .filter(item -> !item.isEmpty())
+                .toList();
+    }
+
+    /**
+     * 按本条目的声明层序<b>实时</b>解析枚举名。
+     *
+     * <p>大小写不敏感，连字符归一到下划线（{@code api-only} → {@code API_ONLY}）；
+     * 非法值回落到 {@code fallback}，不抛异常——配置写错不应让采集/比对路径中断。</p>
+     *
+     * @param type     目标枚举类型
+     * @param fallback 非法或缺省时的回落值
+     * @param <E>      枚举类型
+     */
+    public <E extends Enum<E>> E enumValue(Class<E> type, E fallback) {
+        String raw = ConfigReader.resolve(key, defaultValue);
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Enum.valueOf(type, raw.trim().toUpperCase(java.util.Locale.ROOT).replace('-', '_'));
+        } catch (IllegalArgumentException ex) {
+            return fallback;
+        }
+    }
+
+    /**
      * 转为共享 {@link ConfigKey} 元数据三元组（key / 默认 / 描述）。
      * <p>供 API 侧门面（{@code ApiFrameworkConfig}）以 {@code ConfigKey} 形态复用本注册表定义。
      */

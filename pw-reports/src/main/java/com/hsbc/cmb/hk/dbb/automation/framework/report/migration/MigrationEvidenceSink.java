@@ -3,7 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.hsbc.cmb.hk.dbb.automation.framework.common.config.MigrationConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiCallEvidence;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
@@ -54,7 +54,7 @@ public final class MigrationEvidenceSink {
     private volatile Path roleDir;
     private volatile Path runDir;
     private volatile String runId;
-    private volatile MigrationConfig.Role resolvedRole;
+    private volatile Role resolvedRole;
     private volatile boolean hookRegistered;
 
     private MigrationEvidenceSink() {
@@ -86,7 +86,7 @@ public final class MigrationEvidenceSink {
         try {
             ensureInitialized();
             ApiCallEvidence scrubbed = ScrubGate.defaults().scrub(evidence);
-            BodySidecarStore store = new BodySidecarStore(roleDir, MigrationConfig.previewBytes());
+            BodySidecarStore store = new BodySidecarStore(roleDir, previewBytes());
             ObjectNode record = toRecord(scrubbed, store);
             append(record);
         } catch (Throwable t) {
@@ -144,7 +144,7 @@ public final class MigrationEvidenceSink {
 
     /** {@code api.migration.body.max.bytes > 0} 且单侧超限：不截断，只标记（比对器据此降 INCONCLUSIVE）。 */
     private boolean overLimit(BodySidecarStore.BodyRef... refs) {
-        int max = MigrationConfig.bodyMaxBytes();
+        int max = ConfigRegistry.API_MIGRATION_BODY_MAX_BYTES.intValue();
         if (max <= 0) {
             return false;
         }
@@ -162,7 +162,7 @@ public final class MigrationEvidenceSink {
         body.put("bytes", ref.getBytes());
         body.put("preview", ref.getPreview());
         body.put("sidecar", ref.getSidecar());
-        if (MigrationConfig.bodyMode() == MigrationConfig.BodyMode.INLINE) {
+        if (inlineBody()) {
             body.put("text", rawText);
         }
         return body;
@@ -175,7 +175,7 @@ public final class MigrationEvidenceSink {
             part.writer.newLine();
             part.count++;
             long total = recordCount.incrementAndGet();
-            int threshold = MigrationConfig.flushRecords();
+            int threshold = flushRecords();
             if (part.count % threshold == 0) {
                 part.writer.flush();
             }
@@ -226,7 +226,7 @@ public final class MigrationEvidenceSink {
     }
 
     private String resolveRunId() {
-        String configured = MigrationConfig.runId();
+        String configured = ConfigRegistry.API_MIGRATION_RUN_ID.stringValue();
         if (configured != null && !configured.isBlank()) {
             return configured.trim();
         }
@@ -239,9 +239,9 @@ public final class MigrationEvidenceSink {
      * 角色解析：显式 BASELINE / CANDIDATE 直接用；{@code AUTO} 按 {@code FULL_HOST_URL} 是否给出
      * 有效覆盖值推断（有 → candidate，无 → baseline），与两阶段流程（§4.2）一一对应。
      */
-    private MigrationConfig.Role resolveRole() {
-        MigrationConfig.Role configured = MigrationConfig.role();
-        if (configured != MigrationConfig.Role.AUTO) {
+    private Role resolveRole() {
+        Role configured = ConfigRegistry.API_MIGRATION_ROLE.enumValue(Role.class, Role.AUTO);
+        if (configured != Role.AUTO) {
             return configured;
         }
         // 这里只能读 core 的 ConfigReader：pw-reports 不允许依赖 pw-api-core（不变量 I7），
@@ -249,7 +249,7 @@ public final class MigrationEvidenceSink {
         String override = com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader
                 .getProperty("FULL_HOST_URL");
         return override != null && !override.trim().isEmpty()
-                ? MigrationConfig.Role.CANDIDATE : MigrationConfig.Role.BASELINE;
+                ? Role.CANDIDATE : Role.BASELINE;
     }
 
     /** 合并全部分片为 {@code snapshot.json}；幂等，可重复调用（JVM 退出钩子与测试都会用）。 */
@@ -303,9 +303,9 @@ public final class MigrationEvidenceSink {
         meta.put("schemaVersion", SCHEMA_VERSION);
         meta.put("runId", runId);
         meta.put("role", resolvedRole == null ? "AUTO" : resolvedRole.name());
-        meta.put("mode", MigrationConfig.mode().name());
-        meta.put("keyMode", MigrationConfig.keyMode().name());
-        meta.put("enabled", MigrationConfig.enabled());
+        meta.put("mode", ConfigRegistry.API_MIGRATION_MODE.stringValue());
+        meta.put("keyMode", ConfigRegistry.API_MIGRATION_KEY_MODE.stringValue());
+        meta.put("enabled", ConfigRegistry.API_MIGRATION_ENABLED.booleanValue());
         meta.put("records", recordCount.get());
         meta.put("captureError", captureErrors.get());
         meta.put("snapshotComplete", complete);
@@ -344,6 +344,26 @@ public final class MigrationEvidenceSink {
     public Path roleDir() {
         ensureInitialized();
         return roleDir;
+    }
+
+    /** 轮次角色：只影响产物目录名与报告标注。 */
+    public enum Role { AUTO, BASELINE, CANDIDATE }
+
+    /** 正文预览长度（字节）；非法值按默认 256 处理。 */
+    private static int previewBytes() {
+        int value = ConfigRegistry.API_MIGRATION_PREVIEW_BYTES.intValue();
+        return value <= 0 ? 256 : value;
+    }
+
+    /** 分片 flush 阈值（记录数）；非法值按默认 200 处理，避免 0 导致除零/永不落盘。 */
+    private static int flushRecords() {
+        int value = ConfigRegistry.API_MIGRATION_FLUSH_RECORDS.intValue();
+        return value <= 0 ? 200 : value;
+    }
+
+    /** 正文是否内联进记录（{@code INLINE}）；其余一律走 sidecar。 */
+    private static boolean inlineBody() {
+        return "INLINE".equalsIgnoreCase(ConfigRegistry.API_MIGRATION_BODY_MODE.stringValue());
     }
 
     private static final class Part {

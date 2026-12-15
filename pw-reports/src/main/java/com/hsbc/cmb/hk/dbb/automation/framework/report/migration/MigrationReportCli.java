@@ -1,6 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
 
-import com.hsbc.cmb.hk.dbb.automation.framework.common.config.MigrationConfig;
+
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -68,7 +68,7 @@ public final class MigrationReportCli {
                 + " json=" + result.jsonPath()
                 + " html=" + result.htmlPath());
 
-        if (MigrationConfig.mode() != MigrationConfig.Mode.ENFORCE) {
+        if (MigrationComparator.mode() != MigrationComparator.Mode.ENFORCE) {
             return 0;
         }
         return switch (result.verdict()) {

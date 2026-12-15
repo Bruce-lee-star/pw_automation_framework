@@ -3,7 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.api.client.rest;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.config.ConfigProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.config.ApiFrameworkConfig;
-import com.hsbc.cmb.hk.dbb.automation.framework.common.config.MigrationConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.migration.ApiEvidenceEmitter;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.security.SecurityAudit;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.core.entity.Entity;
@@ -262,7 +262,7 @@ public abstract class AbstractRestJob {
                     .build();
             ReportingBridgeRegistry.get().recordApiOperation(record);
             // 迁移证据通道（设计文档 §6.2）：关闭时零开销——不组装 DTO、不进桥。
-            if (MigrationConfig.enabled()) {
+            if (ConfigRegistry.API_MIGRATION_ENABLED.booleanValue()) {
                 ApiEvidenceEmitter.emit(entity, httpMethod(), resolveRequestUrl(entity), elapsedMs,
                         failure != null ? "FAILED"
                                 : String.valueOf(status == null ? entity.getResponseCode() : status),
