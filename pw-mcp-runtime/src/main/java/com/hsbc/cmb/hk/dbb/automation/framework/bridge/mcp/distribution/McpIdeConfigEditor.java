@@ -70,6 +70,38 @@ public final class McpIdeConfigEditor {
         return mergeServer(mcpJson, SERVER_KEY, configRelative, force, portable);
     }
 
+    /** 把一组现成的 server 定义合入客户端配置；保留原文件的其它字段与 server 容器。 */
+    public static void mergeDefinitions(Path mcpJson, ObjectNode definitions) throws IOException {
+        if (definitions == null || !definitions.isObject()) {
+            throw McpDistributionException.input("client definitions must be a JSON object");
+        }
+        McpLocks.withLock(McpDistributionPaths.defaultPaths().lockFile(), () -> {
+            Path target = mcpJson.toAbsolutePath().normalize();
+            ObjectNode root;
+            if (Files.notExists(target)) {
+                root = MAPPER.createObjectNode();
+            } else {
+                JsonNode parsed = MAPPER.readTree(Files.readString(target, StandardCharsets.UTF_8));
+                if (parsed == null || !parsed.isObject()) {
+                    throw McpDistributionException.input("mcp.json top level must be a JSON object: " + target);
+                }
+                root = (ObjectNode) parsed;
+            }
+            String key = serversKey(root);
+            JsonNode container = root.get(key);
+            ObjectNode servers = container != null && container.isObject()
+                    ? (ObjectNode) container : root.putObject(key);
+            definitions.fields().forEachRemaining(entry -> servers.set(entry.getKey(), entry.getValue()));
+            if (Files.exists(target)) {
+                Path backup = target.resolveSibling(target.getFileName() + BACKUP_SUFFIX);
+                Files.copy(target, backup, StandardCopyOption.REPLACE_EXISTING);
+            }
+            McpFiles.atomicWrite(target,
+                    MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n");
+            return null;
+        });
+    }
+
     /** 合并或新增任意托管的 server 段（如 {@code pw-browser}）；其它 server 一律不动。 */
     public static MergeResult mergeServer(Path mcpJson, String serverKey, String configRelative,
                                           boolean force, boolean portable) throws IOException {

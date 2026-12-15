@@ -1,5 +1,8 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,6 +14,8 @@ import java.util.stream.Stream;
 
 /** 用户级版本安装、回执与当前版本指针；不包含 IDE 配置改写。 */
 public final class McpLocalState {
+
+    private static final Logger LOG = LoggerFactory.getLogger(McpLocalState.class);
 
     private McpLocalState() {
     }
@@ -38,39 +43,49 @@ public final class McpLocalState {
         Files.createDirectories(paths.cache());
         Path temp = paths.cache().resolve("install-" + UUID.randomUUID());
         Files.createDirectories(temp);
-        McpFiles.unzip(archive, temp);
-        McpChecksums.verifyTree(temp, temp.resolve("SHA256SUMS"));
-        //  SHA256SUMS 与 manifest 同包，只能证明自洽；签名才是包外信任锚。
-        McpManifestSignatures.verify(temp);
+        try {
+            McpFiles.unzip(archive, temp);
+            McpChecksums.verifyTree(temp, temp.resolve("SHA256SUMS"));
+            //  SHA256SUMS 与 manifest 同包，只能证明自洽；签名才是包外信任锚。
+            McpManifestSignatures.verify(temp);
 
-        McpArtifactManifest manifest = McpArtifactManifest.parse(temp.resolve("manifest.json"));
-        McpClasspath.validate(temp, manifest);
-        String version = McpVersion.validate(manifest.version());
-        if (requestedVersion != null && !requestedVersion.isBlank()
-                && !requestedVersion.equals(version)) {
-            throw McpDistributionException.input("requested version does not match the distribution: requested="
-                    + requestedVersion + ", manifest=" + version);
-        }
-        Path target = paths.versionDir(version);
-        if (Files.exists(target) && !force) {
-            throw McpDistributionException.conflict("version already installed; use --force to overwrite: " + version);
-        }
-        if (Files.exists(target)) {
-            deleteRecursively(target);
-        }
-        McpFiles.move(temp, target);
-        McpLauncherArgs.write(target);
+            McpArtifactManifest manifest = McpArtifactManifest.parse(temp.resolve("manifest.json"));
+            McpClasspath.validate(temp, manifest);
+            String version = McpVersion.validate(manifest.version());
+            if (requestedVersion != null && !requestedVersion.isBlank()
+                    && !requestedVersion.equals(version)) {
+                throw McpDistributionException.input("requested version does not match the distribution: requested="
+                        + requestedVersion + ", manifest=" + version);
+            }
+            Path target = paths.versionDir(version);
+            if (Files.exists(target) && !force) {
+                throw McpDistributionException.conflict("version already installed; use --force to overwrite: " + version);
+            }
+            if (Files.exists(target)) {
+                deleteRecursively(target);
+            }
+            McpFiles.move(temp, target);
+            McpLauncherArgs.write(target);
 
-        String manifestSha = McpChecksums.sha256(target.resolve("manifest.json"));
-        McpInstallReceipt receipt = McpInstallReceipt.create(version, archive.toAbsolutePath().normalize().toString(),
-                "sha256:" + archiveSha, "sha256:" + manifestSha, manifest.configSchemaVersion());
-        McpInstallReceipt.write(paths.receiptFile(version), receipt);
-        installShims(paths, target, manifest);
+            String manifestSha = McpChecksums.sha256(target.resolve("manifest.json"));
+            McpInstallReceipt receipt = McpInstallReceipt.create(version, archive.toAbsolutePath().normalize().toString(),
+                    "sha256:" + archiveSha, "sha256:" + manifestSha, manifest.configSchemaVersion());
+            McpInstallReceipt.write(paths.receiptFile(version), receipt);
+            installShims(paths, target, manifest);
 
-        if (setCurrent) {
-            use(paths, version);
+            if (setCurrent) {
+                use(paths, version);
+            }
+            return receipt;
+        } finally {
+            try {
+                deleteRecursively(temp);
+            } catch (IOException cleanupFailure) {
+                //  清理失败不覆盖安装失败的主因；残留由下次安装继续使用唯一目录名隔离。
+                LOG.warn("Could not clean temporary install directory {}: {}", temp,
+                        cleanupFailure.getMessage());
+            }
         }
-        return receipt;
     }
 
     /** 切换当前版本；只更新跨平台的 current.version 指针。 */

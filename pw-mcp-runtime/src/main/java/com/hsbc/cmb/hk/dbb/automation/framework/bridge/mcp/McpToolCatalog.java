@@ -90,7 +90,8 @@ public final class McpToolCatalog {
      */
     private static final Set<String> MESSAGE_KEYS = Set.of(
             "mcp.err.targetAmbiguous", "mcp.err.locateNoMatch",
-            "mcp.err.locateAmbiguous", "mcp.err.countUnsupported");
+            "mcp.err.locateAmbiguous", "mcp.err.countUnsupported",
+            "mcp.nls.assertWith", "mcp.nls.searchNoMatch");
 
     /** 出现过的参数名：启动期据此逐个校验 NLS 键，缺一个就失败而不是把 {@code !key!} 发给模型。 */
     private static final Set<String> NLS_ARGUMENTS = Set.of(
@@ -485,6 +486,7 @@ public final class McpToolCatalog {
                 ArrayNode values = MAPPER.createArrayNode();
                 values.add("role-name");
                 values.add("index");
+                values.add("index-v1");
                 property.set("enum", values);
                 property.put("default", "role-name");
             }

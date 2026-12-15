@@ -1,7 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.api.assembler.headersImpl; // 可根据项目包结构调整
 
+import com.hsbc.cmb.hk.dbb.automation.framework.api.config.ApiConfigPaths;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.config.ConfigProvider;
-import com.hsbc.cmb.hk.dbb.automation.framework.api.domain.enums.ConfigKeys;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.core.entity.Entity;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.utility.ApiLogSanitizer;
 import com.typesafe.config.Config;
@@ -17,7 +17,7 @@ import java.util.Map;
  */
 public class HeadersAssemblers {
     private static final Logger log = LoggerFactory.getLogger(HeadersAssemblers.class);
-    private static final String HEADERS_KEY = ConfigKeys.HEADERS.toString();
+    private static final String HEADERS_KEY = ApiConfigPaths.HEADERS;
 
     // 私有化构造函数，避免实例化
     private HeadersAssemblers() {}

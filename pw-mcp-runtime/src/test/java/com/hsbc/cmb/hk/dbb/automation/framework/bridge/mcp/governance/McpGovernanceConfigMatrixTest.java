@@ -8,6 +8,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -268,6 +269,34 @@ public class McpGovernanceConfigMatrixTest {
         McpGovernanceConfig config = McpGovernanceConfig.fromEnvironment();
 
         assertEquals(expectedPrincipal, config.principal());
+    }
+
+    @Test
+    public void reusedApprovalKeyIsTightenedAndMalformedKeyIsRegenerated() throws Exception {
+        Path file = folder.newFolder("approval-keys").toPath().resolve("approval.key");
+        Files.writeString(file, "a".repeat(64), StandardCharsets.UTF_8);
+
+        assertEquals("reused", McpApprovalKeys.ensure(file));
+        if (Files.getFileStore(file).supportsFileAttributeView("posix")) {
+            assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(
+                    Files.getPosixFilePermissions(file)));
+        }
+
+        Files.writeString(file, "short-key", StandardCharsets.UTF_8);
+        assertEquals("created", McpApprovalKeys.ensure(file));
+        String generated = Files.readString(file, StandardCharsets.UTF_8).trim();
+        assertEquals(64, generated.length());
+        assertTrue(generated, generated.matches("[0-9a-f]{64}"));
+    }
+
+    @Test
+    public void governanceStateRoundTripsNullPolicyChange() throws Exception {
+        Path audit = folder.newFolder("null-policy-state").toPath().resolve("mcp-audit.jsonl");
+        GovernanceState.write(audit, "snapshot", null);
+
+        GovernanceState.State state = GovernanceState.read(audit);
+        assertNotNull(state);
+        assertEquals("", state.policyChange());
     }
 
     private void apply(String policy, Path file, String signingKey) {

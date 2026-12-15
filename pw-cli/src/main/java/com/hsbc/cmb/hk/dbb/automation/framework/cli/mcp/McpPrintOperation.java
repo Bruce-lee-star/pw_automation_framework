@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -10,11 +11,9 @@ import com.hsbc.cmb.hk.dbb.automation.framework.cli.PwCli;
 
 import java.io.IOException;
 import java.io.PrintStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
-import java.util.Objects;
 
 /**
  * {@code pw mcp print}：输出与客户端无关的 stdio 定义，由使用者自己贴进 Cursor /
@@ -119,13 +118,13 @@ public final class McpPrintOperation {
 
     private static Path write(Path repoRoot, String json, PrintStream err) throws IOException {
         Path clientConfig = McpProjectHome.clientConfigFile(repoRoot).toAbsolutePath().normalize();
-        try {
-            Files.createDirectories(Objects.requireNonNull(clientConfig.getParent()));
-            Files.writeString(clientConfig, json + System.lineSeparator(), StandardCharsets.UTF_8);
-            err.println("[pw-mcp] client definition written to " + clientConfig);
-        } catch (IOException e) {
-            err.println("[pw-mcp] could not write " + clientConfig + ": " + e.getMessage());
+        JsonNode generated = MAPPER.readTree(json);
+        JsonNode servers = generated.path("mcpServers");
+        if (!servers.isObject()) {
+            throw new IOException("generated client definition has no mcpServers object");
         }
+        McpIdeConfigEditor.mergeDefinitions(clientConfig, (ObjectNode) servers);
+        err.println("[pw-mcp] client definition written to " + clientConfig);
         return clientConfig;
     }
 

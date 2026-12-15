@@ -490,6 +490,10 @@ public final class McpStdioServer {
                 }
                 JsonNode frame;
                 String method = request.path("method").asText();
+                if (!request.has("id") && !"notifications/cancelled".equals(method)) {
+                    //  通知不得进入请求管线；带 id 但取值非法的帧仍交给协议层回 Invalid Request。
+                    continue;
+                }
                 if (!initialized && isCapabilityRequest(method)) {
                     //  MCP 生命周期：未完成 initialize 之前不得暴露工具能力面。
                     frame = McpProtocol.error(request.path("id"), -32002,
@@ -1255,8 +1259,9 @@ public final class McpStdioServer {
         CompletableFuture<JsonNode> resultFuture = new CompletableFuture<>();
         long submittedAtNanos = System.nanoTime();
         AtomicLong startedAtNanos = new AtomicLong();
+        ToolWorkerSlot worker = pool.current();
         try {
-            pool.current().submit(() -> {
+            worker.submit(() -> {
                 //  第一件事就是记“我真正开始跑了”：这个时延是“调用还没开始就被 deadline 判超时”的先兆。
                 startedAtNanos.set(System.nanoTime());
                 String toolName = request.path("params").path("name").asText("");
@@ -1277,6 +1282,7 @@ public final class McpStdioServer {
                     }
                 } catch (Throwable t) {
                     failure.set(t);
+                    worker.recordTaskCrash();
                 } finally {
                     //  先解 busy，再发结果，最后做清理：收口可能卡在原生 close 上，
                     //  而“是否 busy”和“客户端能否继续”都不该由它决定。
@@ -1359,6 +1365,9 @@ public final class McpStdioServer {
                         Throwable cause = e.getCause();
                         if (cause instanceof TimeoutException) {
                             timedOutByFuture = true;
+                            //  在线性化点立即标记：worker 若在结果帧构造前完成，迟到审计也必须按超时处理。
+                            timedOut.set(true);
+                            call.settleProgress();
                             break;
                         }
                         err.println("[mcp][error] tool execution error: " + cause);

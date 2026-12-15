@@ -125,7 +125,9 @@
     "mcp.arg.accept.desc": "Required: true accepts the next JavaScript dialog, false dismisses it; the policy applies once.",
     "mcp.arg.timeoutMs.desc": "Optional wait for a download in milliseconds (0 uses the 30s default; hard cap 120s).",
     "mcp.tool.handle_dialog.desc": "Set the disposition for the next JavaScript dialog (accept or dismiss). Dialogs block the page thread, so set the policy before triggering; it applies once and defaults to dismiss.",
-    "mcp.tool.wait_for_download.desc": "Click the required target and wait for its download atomically in one call, so the event cannot be missed after click returns. Returns suggested filename, local path, byte count and URL."
+    "mcp.tool.wait_for_download.desc": "Click the required target and wait for its download atomically in one call, so the event cannot be missed after click returns. Returns suggested filename, local path, byte count and URL.",
+    "mcp.nls.assertWith": "Assert with NLSUtils.containsText / matchesText (full-width and punctuation are normalized); do not compare the echoed text literally",
+    "mcp.nls.searchNoMatch": "No key matched this text; check the table pointed to by -D{property} and whether the feature's NLS file is under requirements/nls"
   },
   "zh-HK": {
     "mcp.arg.skeletonJson.desc": "RecordedSkeleton JSON（錄製骨架本體，UTF-8 文字）",

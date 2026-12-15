@@ -93,6 +93,12 @@ superseded_by: null
 
 ### 变更
 
+- 变更（配置面清理，第三批 · 键定义收敛）：`pw-api-core` 的 `api.domain.enums.ConfigKeys` 已删除，按职责拆成两处——`http.connection.timeout` / `http.socket.timeout` 两个**真键**改为经 `ApiFrameworkConfig`（即 `ConfigRegistry`）读取，其余节点名迁到 `api/config/ApiConfigPaths`。原因：该枚举把「可覆盖配置键」与「HOCON 结构节点」（`end-points`、`headers`、`query-params` 等）混装在一起，导致超时键在枚举和注册表各存一份字面量——注册表改名或改默认值时枚举侧不报错，只能在运行时暴露。新增 `ApiConfigPathsTest` 守卫：节点值必须是合法小写 HOCON 路径、且不得等于任何已注册键，`api.base.uri` 必须仍是 `api.base.uri.default` 的父节点。行为无变化。业务仓 `config-keys-golden.txt` 已同步删除前两批移除的 7 个键（否则 `ConfigKeysGoldenTest` 双向断言会红）。
+
+- 变更（配置面清理，第二批）：移除 `http.connection.pool.max-total` / `max-per-route` 两个**从未生效**的键与配套访问器，以及 `picker.wait.timeout.ms`（拾取器实现已不存在，键无任何读取方）。连接池调优在当前 rest-assured 版本组合下与 Groovy 客户端强转互斥（`InternalHttpClient` 强转 `AbstractHttpClient`，实测整批用例失败），该决策此前只写在代码注释里、键却留着，运维照配置调参不会生效；现在配置面与实现能力对齐，`pw-api-core/README.md` 也补了说明。另把 `pw.report.render.timeout.seconds` 的读取从字面量改为 `ConfigRegistry.REPORT_RENDER_TIMEOUT_SECONDS`，消除同一键的双份定义（该键一直生效，行为不变）。
+
+- 变更（配置面清理）：删除三个全仓零消费的死配置键及其访问器——`framework.output-directory`（`ApiFrameworkConfig.getReportOutputDirectory()` 从无调用方，报告目录早已由 `pw.report.output` 单一决定）、`logging.console.pattern` / `logging.file.enabled` / `logging.file.pattern`（根日志级别由 `LoggingLevelConfig` 直接读 `ConfigRegistry` 生效，这三项无人读取），同时移除重复的 `getLogLevel()`、无人调用的 `getSocketTimeoutDefault()`、`getErrorMessage()` / `getEndpointNullErrorMessage()`。行为无变化：日志格式仍由 `pw-core/src/main/resources/logback.xml` 决定，报告目录仍是 `pw.report.output`。若某仓配置过这些键，它们从来就没生效过，删除后仍是无效配置（不会报错）。
+
 - 变更（客户端定义落位）：客户端的 stdio 定义不再写进业务仓 `.vscode/mcp.json`，改为状态目录 `~/.pw/projects/<repo>-<hash>/mcp.json`，由 `pw mcp setup` / `pw mcp init --ide none` / `pw mcp browser on` / `pw mcp print` 统一生成；`pw mcp doctor` 的检查项从「IDE config」改为「Client config」，对比的是同一路径。仓库里除 `tools/pw.cmd` 外不留任何配置或客户端文件，使用者只需把这一份定义导入客户端一次。`McpConfig.IDE_CONFIG_RELATIVE` 随之删除，`3-install.ps1` 去掉 `-Ide` 开关并把定义复制到剪贴板，`4-doctor.ps1` 同样打印并复制（`-Format shim|java|both`）。
 
 - 变更（MCP 输出契约）：stdout 帧改为整帧序列化/整帧入队，单帧上限 8MB，队列与预算按字节计价，超限时回 `-32603` 并区分「字节预算不足」与「队列满」；进度通知被预算拒绝时计数后丢弃，但 `notifications/tools/list_changed` 等控制通知走独立 64KB 预留配额，预留也耗尽时放回队首等待下一轮，不再违背能力声明。结果帧最终被输出拒绝时，审计另写一条 `OUTPUT_REJECTED` 控制面证据（按 `rpcid` 与工具结果配对），`pw audit` 单列「交付」指标；工具执行的 `succeeded` 语义不变。

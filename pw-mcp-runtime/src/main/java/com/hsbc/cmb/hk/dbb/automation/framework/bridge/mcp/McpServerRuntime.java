@@ -197,14 +197,19 @@ final class McpServerRuntime implements AutoCloseable {
         metadata.put("outboundTestAllowLoopback",
                 String.valueOf(McpConfig.outboundTestAllowLoopback()));
         String text = reason.toString();
-        governance.audit(new ToolCallAuditEvent(
+        ToolCallAuditEvent event = new ToolCallAuditEvent(
                 UUID.randomUUID().toString(), System.currentTimeMillis(),
                 config.sessionId(), config.principal(), POLICY_TOOL, "server-config",
                 ToolRisk.MEDIUM, GovernanceAction.POLICY_CHANGE, text, null,
                 true, "", 0, text.getBytes(StandardCharsets.UTF_8).length, 0L,
-                sha256(text), "", metadata));
+                sha256(text), "", metadata);
+        governance.auditSync(event);
         //  审计与快照必须成对成功：只写审计会让每次启动重复变更事件，只写快照会丢证据。
         if (config.auditFile() != null) {
+            if (governance.lostOrRejectedAudits() > 0L) {
+                throw new IllegalStateException("governance audit has lost or rejected events;"
+                        + " refusing to write the state snapshot");
+            }
             try {
                 GovernanceState.write(config.auditFile(), currentSnapshot, text);
             } catch (IOException e) {

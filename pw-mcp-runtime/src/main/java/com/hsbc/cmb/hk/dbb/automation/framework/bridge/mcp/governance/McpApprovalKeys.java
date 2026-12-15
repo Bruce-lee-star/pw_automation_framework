@@ -17,6 +17,7 @@ public final class McpApprovalKeys {
     private static final Logger LOG = LoggerFactory.getLogger(McpApprovalKeys.class);
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final int MIN_KEY_CHARS = 32;
+    private static final int KEY_CHARS = MIN_KEY_CHARS * 2;
 
     private McpApprovalKeys() {
     }
@@ -29,9 +30,11 @@ public final class McpApprovalKeys {
     public static String ensure(Path keyFile) throws IOException {
         if (Files.isRegularFile(keyFile)) {
             String existing = Files.readString(keyFile, StandardCharsets.UTF_8).trim();
-            if (existing.length() >= MIN_KEY_CHARS) {
+            if (isUsable(existing)) {
+                tightenPermissions(keyFile);
                 return "reused";
             }
+            LOG.warn("Existing approval key at {} is not a {}-char hex value; regenerating", keyFile, KEY_CHARS);
         }
         Path parent = keyFile.toAbsolutePath().normalize().getParent();
         if (parent != null) {
@@ -44,6 +47,20 @@ public final class McpApprovalKeys {
                 StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
         tightenPermissions(keyFile);
         return "created";
+    }
+
+    private static boolean isUsable(String key) {
+        if (key.length() != KEY_CHARS) {
+            return false;
+        }
+        for (int i = 0; i < key.length(); i++) {
+            char c = key.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void tightenPermissions(Path keyFile) {

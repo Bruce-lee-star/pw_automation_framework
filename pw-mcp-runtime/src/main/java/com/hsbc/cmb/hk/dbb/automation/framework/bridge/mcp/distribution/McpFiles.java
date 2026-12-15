@@ -24,8 +24,12 @@ final class McpFiles {
         }
         Path temp = parent == null ? target.resolveSibling(target.getFileName() + ".tmp")
                 : parent.resolve(target.getFileName() + ".tmp-" + java.util.UUID.randomUUID());
-        Files.writeString(temp, content, StandardCharsets.UTF_8);
-        move(temp, target);
+        try {
+            Files.writeString(temp, content, StandardCharsets.UTF_8);
+            move(temp, target);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
     }
 
     static void move(Path source, Path target) throws IOException {

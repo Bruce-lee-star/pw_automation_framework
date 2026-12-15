@@ -250,7 +250,7 @@ public final class McpLauncher {
     }
 
     /** 启动前的完整信任检查：安装状态、配置 checksum 与清单签名缺一不可。 */
-    static void verifyDistribution(McpDistributionPaths paths, McpProjectConfig config)
+    public static void verifyDistribution(McpDistributionPaths paths, McpProjectConfig config)
             throws IOException {
         McpLocalState.ensureInstalled(paths, config.version());
         verifyChecksum(paths, config);

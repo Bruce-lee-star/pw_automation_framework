@@ -282,13 +282,13 @@ public class McpThreadManagementTest {
         ToolWorkerPool pool = new ToolWorkerPool(metrics, errStream(new ByteArrayOutputStream()));
         ToolWorkerSlot orphan = pool.current();
         orphan.abandon();
-        try {
-            orphan.submit(() -> null);
-            throw new AssertionError("被遗弃的代际不得再接收任务");
-        } catch (RuntimeException expected) {
-            //  期望：RejectedExecutionException（或包装），提示 worker 已不可用。
-            assertNotNull(expected);
-        }
+        java.util.concurrent.RejectedExecutionException rejected = assertThrows(
+                java.util.concurrent.RejectedExecutionException.class,
+                () -> orphan.submit(() -> null));
+        assertTrue("拒绝信息必须带代际与状态，便于排障",
+                rejected.getMessage().contains("generation")
+                        && (rejected.getMessage().contains("ORPHANED")
+                        || rejected.getMessage().contains("TERMINATED")));
         pool.close(50L);
         assertEquals(0, pool.abandonedCount());
     }

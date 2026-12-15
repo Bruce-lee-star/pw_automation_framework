@@ -99,6 +99,7 @@ public final class GovernanceState {
      */
     public static void write(Path auditFile, String configSnapshot, String policyChange)
             throws IOException {
+        policyChange = policyChange == null ? "" : policyChange;
         String key = AuditChain.key(auditFile, true);
         long auditSeq = 0L;
         AuditChain.Anchor anchor = AuditChain.readAnchor(auditFile);
@@ -116,7 +117,7 @@ public final class GovernanceState {
         } else {
             node.put(FIELD_CONFIG_SNAPSHOT, configSnapshot);
         }
-        node.put(FIELD_POLICY_CHANGE, policyChange == null ? "" : policyChange);
+        node.put(FIELD_POLICY_CHANGE, policyChange);
         node.put(FIELD_AUDIT_SEQ, auditSeq);
         node.put(FIELD_MAC, mac(key, auditId, configSnapshot, policyChange, auditSeq));
         String text = MAPPER.writeValueAsString(node);

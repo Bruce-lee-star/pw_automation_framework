@@ -908,6 +908,32 @@ public class McpStdioServerTest {
         assertEquals("取消后结束的调用不得再发进度帧", List.of("0:tok-cancel"), emitted);
     }
 
+    @Test
+    public void notificationShapedToolCallDoesNotExecuteOrRespond() throws Exception {
+        String call = "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"plan_requirement\","
+                + "\"arguments\":{\"requirementText\":\"URL: https://example.test/app\"}}}\n";
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        McpStdioServer.run(new ByteArrayInputStream(call.getBytes(StandardCharsets.UTF_8)),
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(err, true, StandardCharsets.UTF_8),
+                new SkeletonToolAdapter(), BrowserToolAdapter.unavailable(),
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
+                GovernanceTestSupport.context());
+
+        List<JsonNode> frames = new ArrayList<>();
+        for (String line : out.toString(StandardCharsets.UTF_8).split("\n")) {
+            if (!line.isBlank()) {
+                frames.add(MAPPER.readTree(line));
+            }
+        }
+        assertTrue("无 id 的 tools/call 不得产生响应帧",
+                frames.stream().noneMatch(frame -> frame.has("id")));
+        assertTrue("无 id 的 tools/call 不得产生进度帧",
+                frames.stream().noneMatch(frame -> frame.has("method")));
+    }
+
     private static void assertProgressTokenPreserved(String tokenJson, JsonNode expectedToken)
             throws Exception {
         String call = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\","

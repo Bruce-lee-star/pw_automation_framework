@@ -6,6 +6,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
@@ -104,12 +105,11 @@ public class McpInFlightTicketTest {
                     try {
                         start.await();
                         for (int round = 0; round < rounds; round++) {
-                            McpStdioServer.Call entered = inFlight.enter("echo", "r" + round);
+                            String callId = Thread.currentThread().getName() + "-" + round;
+                            McpStdioServer.Call entered = inFlight.enter("echo", callId);
                             if (entered != null) {
-                                inFlight.abandonCurrent("r" + round, "cancel");
+                                assertEquals(McpStdioServer.CALL_RUNNING, entered.outcome());
                                 inFlight.leave(entered);
-                            } else {
-                                inFlight.claimReset();
                             }
                         }
                     } catch (Throwable t) {
@@ -125,6 +125,47 @@ public class McpInFlightTicketTest {
         }
         assertNull("并发路径不得抛异常", failure.get());
         assertFalse("所有票据归还后必须空闲", inFlight.busy());
+    }
+
+    @Test
+    public void exactlyOneEnterSucceedsWhenThreadsRace() throws Exception {
+        McpStdioServer.InFlight inFlight = new McpStdioServer.InFlight();
+        int threads = 4;
+        java.util.concurrent.CyclicBarrier start =
+                new java.util.concurrent.CyclicBarrier(threads);
+        java.util.concurrent.CyclicBarrier entered =
+                new java.util.concurrent.CyclicBarrier(threads);
+        CountDownLatch done = new CountDownLatch(threads);
+        ExecutorService workers = Executors.newFixedThreadPool(threads);
+        AtomicInteger successes = new AtomicInteger();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        try {
+            for (int i = 0; i < threads; i++) {
+                workers.submit(() -> {
+                    McpStdioServer.Call call = null;
+                    try {
+                        start.await();
+                        call = inFlight.enter("echo", "race");
+                        if (call != null) {
+                            successes.incrementAndGet();
+                        }
+                        entered.await();
+                    } catch (Throwable t) {
+                        failure.compareAndSet(null, t);
+                    } finally {
+                        if (call != null) {
+                            inFlight.leave(call);
+                        }
+                        done.countDown();
+                    }
+                });
+            }
+            assertTrue("并发进入必须收敛", done.await(10, TimeUnit.SECONDS));
+        } finally {
+            workers.shutdownNow();
+        }
+        assertNull("并发路径不得抛异常", failure.get());
+        assertEquals("同一时刻只允许一张票据", 1, successes.get());
     }
 }
 

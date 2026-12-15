@@ -3,8 +3,6 @@ package com.hsbc.cmb.hk.dbb.automation.framework.api.config;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigKey;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 import com.typesafe.config.Config;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * API/HTTP 侧配置管理（WEB-P1-7 收敛后更名：原名 {@code FrameworkConfig} 与
@@ -23,8 +21,6 @@ import org.slf4j.LoggerFactory;
  */
 public class ApiFrameworkConfig {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(ApiFrameworkConfig.class);
-
     // ========================================
     // 共享 ConfigKey 元数据（key / 默认 / 描述 三元组）
     // ========================================
@@ -37,12 +33,6 @@ public class ApiFrameworkConfig {
 
     /** HTTP socket 超时（毫秒），主键。 */
     public static final ConfigKey HTTP_SOCKET_TIMEOUT = ConfigRegistry.API_HTTP_SOCKET_TIMEOUT.toConfigKey();
-
-    /** HTTP 连接池最大总连接数（P-3：连接池治理，RestAssured 默认每路由仅 2 连接）。 */
-    public static final ConfigKey HTTP_MAX_CONNECTIONS_TOTAL = ConfigRegistry.API_HTTP_MAX_CONNECTIONS_TOTAL.toConfigKey();
-
-    /** HTTP 连接池每路由（目标 host:port）最大连接数（P-3：连接池治理）。 */
-    public static final ConfigKey HTTP_MAX_CONNECTIONS_PER_ROUTE = ConfigRegistry.API_HTTP_MAX_CONNECTIONS_PER_ROUTE.toConfigKey();
 
     /** 是否放宽 SSL 校验（默认 false，安全优先）。 */
     public static final ConfigKey HTTP_SSL_RELAX_VALIDATION = ConfigRegistry.API_HTTP_SSL_RELAX_VALIDATION.toConfigKey();
@@ -62,18 +52,6 @@ public class ApiFrameworkConfig {
     /** JSON 原始类型是否忽略 null。 */
     public static final ConfigKey JSON_IGNORE_NULL_FOR_PRIMITIVES = ConfigRegistry.API_JSON_IGNORE_NULL_FOR_PRIMITIVES.toConfigKey();
 
-    /** 根日志级别。 */
-    public static final ConfigKey LOGGING_ROOT_LEVEL = ConfigRegistry.API_LOGGING_ROOT_LEVEL.toConfigKey();
-
-    /** 控制台日志格式。 */
-    public static final ConfigKey LOGGING_CONSOLE_PATTERN = ConfigRegistry.API_LOGGING_CONSOLE_PATTERN.toConfigKey();
-
-    /** 是否启用文件日志。 */
-    public static final ConfigKey LOGGING_FILE_ENABLED = ConfigRegistry.API_LOGGING_FILE_ENABLED.toConfigKey();
-
-    /** 文件日志格式。 */
-    public static final ConfigKey LOGGING_FILE_PATTERN = ConfigRegistry.API_LOGGING_FILE_PATTERN.toConfigKey();
-
     /** API 默认 base URI。 */
     public static final ConfigKey API_BASE_URI_DEFAULT = ConfigRegistry.API_API_BASE_URI_DEFAULT.toConfigKey();
 
@@ -82,9 +60,6 @@ public class ApiFrameworkConfig {
 
     /** 测试重试延迟（毫秒）。 */
     public static final ConfigKey TEST_RETRY_DELAY = ConfigRegistry.API_TEST_RETRY_DELAY.toConfigKey();
-
-    /** 框架 输出目录。 */
-    public static final ConfigKey FRAMEWORK_OUTPUT_DIRECTORY = ConfigRegistry.API_FRAMEWORK_OUTPUT_DIRECTORY.toConfigKey();
 
     /**
      * API 请求/响应日志是否启用。
@@ -121,16 +96,6 @@ public class ApiFrameworkConfig {
     }
 
     /**
-     * 获取默认 socket 超时（毫秒）。
-     * @return socket 超时（默认：15000ms）
-     */
-    public static int getSocketTimeoutDefault() {
-        return config().hasPath(HTTP_SOCKET_TIMEOUT_FALLBACK.key())
-            ? config().getInt(HTTP_SOCKET_TIMEOUT_FALLBACK.key())
-            : Integer.parseInt(HTTP_SOCKET_TIMEOUT_FALLBACK.defaultValue());
-    }
-
-    /**
      * 获取 socket 超时（毫秒）。
      * <p>优先读取 {@link ConfigKey} {@code http.socket.timeout}，其次 {@code http.socket.timeout.fallback}，
      * 皆无则回退默认值。
@@ -144,26 +109,6 @@ public class ApiFrameworkConfig {
             return config().getInt(HTTP_SOCKET_TIMEOUT_FALLBACK.key());
         }
         return Integer.parseInt(HTTP_SOCKET_TIMEOUT.defaultValue());
-    }
-
-    /**
-     * 获取 HTTP 连接池最大总连接数（P-3）。
-     * @return 最大总连接数（默认：200）
-     */
-    public static int getMaxConnectionsTotal() {
-        return config().hasPath(HTTP_MAX_CONNECTIONS_TOTAL.key())
-                ? config().getInt(HTTP_MAX_CONNECTIONS_TOTAL.key())
-                : Integer.parseInt(HTTP_MAX_CONNECTIONS_TOTAL.defaultValue());
-    }
-
-    /**
-     * 获取 HTTP 连接池每路由最大连接数（P-3）。
-     * @return 每路由最大连接数（默认：20）
-     */
-    public static int getMaxConnectionsPerRoute() {
-        return config().hasPath(HTTP_MAX_CONNECTIONS_PER_ROUTE.key())
-                ? config().getInt(HTTP_MAX_CONNECTIONS_PER_ROUTE.key())
-                : Integer.parseInt(HTTP_MAX_CONNECTIONS_PER_ROUTE.defaultValue());
     }
 
     /**
@@ -236,49 +181,6 @@ public class ApiFrameworkConfig {
     }
 
     // ========================================
-    // Logging Configuration
-    // ========================================
-
-    /**
-     * 获取根日志级别。
-     * @return 日志级别（默认：INFO）
-     */
-    public static String getLogLevel() {
-        return config().hasPath(LOGGING_ROOT_LEVEL.key())
-            ? config().getString(LOGGING_ROOT_LEVEL.key())
-            : LOGGING_ROOT_LEVEL.defaultValue();
-    }
-
-    /**
-     * 获取控制台日志格式。
-     * @return 控制台格式（默认标准格式）
-     */
-    public static String getConsolePattern() {
-        return config().hasPath(LOGGING_CONSOLE_PATTERN.key())
-            ? config().getString(LOGGING_CONSOLE_PATTERN.key())
-            : LOGGING_CONSOLE_PATTERN.defaultValue();
-    }
-
-    /**
-     * 是否启用文件日志。
-     * @return true 表示启用（默认 false）
-     */
-    public static boolean isFileLoggingEnabled() {
-        return config().hasPath(LOGGING_FILE_ENABLED.key())
-            && config().getBoolean(LOGGING_FILE_ENABLED.key());
-    }
-
-    /**
-     * 获取文件日志格式。
-     * @return 文件格式（默认标准格式）
-     */
-    public static String getFilePattern() {
-        return config().hasPath(LOGGING_FILE_PATTERN.key())
-            ? config().getString(LOGGING_FILE_PATTERN.key())
-            : LOGGING_FILE_PATTERN.defaultValue();
-    }
-
-    // ========================================
     // API Configuration
     // ========================================
 
@@ -316,49 +218,6 @@ public class ApiFrameworkConfig {
             ? config().getInt(TEST_RETRY_DELAY.key())
             : Integer.parseInt(TEST_RETRY_DELAY.defaultValue());
     }
-
-    // ========================================
-    // Error Messages
-    // ========================================
-
-    /**
-     * 按 key 获取错误消息。
-     * @param key 消息 key（如 "error.endpoint.null"）
-     * @return 错误消息，未找到则返回 key 本身
-     */
-    public static String getErrorMessage(String key) {
-        String messageKey = "messages." + key;
-        return config().hasPath(messageKey)
-            ? config().getString(messageKey)
-            : key;
-    }
-
-    /**
-     * 获取某 HTTP 方法下 null endpoint 的错误消息。
-     * @param method HTTP 方法名
-     * @return 错误消息
-     */
-    public static String getEndpointNullErrorMessage(String method) {
-        return getErrorMessage("error.endpoint." + method.toLowerCase() + ".null");
-    }
-
-    // ========================================
-    // 框架 Configuration
-    // ========================================
-
-    /**
-     * 获取 框架 输出目录。
-     * @return 输出目录路径
-     */
-    public static String getReportOutputDirectory() {
-        return config().hasPath(FRAMEWORK_OUTPUT_DIRECTORY.key())
-            ? config().getString(FRAMEWORK_OUTPUT_DIRECTORY.key())
-            : FRAMEWORK_OUTPUT_DIRECTORY.defaultValue();
-    }
-
-    // ========================================
-    // WebDriver Configuration
-    // ========================================
 
     // ========================================
     // API Request/Response Logging

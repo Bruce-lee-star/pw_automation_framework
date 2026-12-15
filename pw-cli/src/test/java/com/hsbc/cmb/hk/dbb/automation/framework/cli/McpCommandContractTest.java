@@ -141,6 +141,23 @@ public class McpCommandContractTest {
         assertTrue(result.err.contains("--force"));
     }
 
+    @Test
+    public void printMergesIntoExistingClientConfigWithoutDroppingOtherServers() throws IOException {
+        Path repo = temp.newFolder("repo-print").toPath();
+        Path ide = McpProjectHome.clientConfigFile(repo);
+        Files.createDirectories(Objects.requireNonNull(ide.getParent()));
+        Files.writeString(ide, """
+                {"servers":{"other":{"command":"echo","args":[]}}}
+                """, StandardCharsets.UTF_8);
+
+        RunResult result = run("mcp", "print", "--repo", repo.toString());
+        assertEquals(result.err, PwCli.EXIT_OK, result.exitCode);
+
+        JsonNode node = MAPPER.readTree(Files.readString(ide, StandardCharsets.UTF_8));
+        assertTrue("print 不得抹掉已有 server", node.path("servers").has("other"));
+        assertTrue("print 必须写入 pw 条目", node.path("servers").has("pw"));
+    }
+
     private static RunResult run(String... args) {
         ByteArrayOutputStream outBytes = new ByteArrayOutputStream();
         ByteArrayOutputStream errBytes = new ByteArrayOutputStream();

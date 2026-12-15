@@ -33,6 +33,7 @@
         <parameter><name>distType</name><type>java.lang.String</type><required>false</required><editable>true</editable></parameter>
         <parameter><name>mcpVersion</name><type>java.lang.String</type><required>false</required><editable>true</editable></parameter>
         <parameter><name>expectedSha256</name><type>java.lang.String</type><required>true</required><editable>true</editable></parameter>
+        <parameter><name>force</name><type>boolean</type><required>false</required><editable>true</editable></parameter>
         <parameter><name>pluginVersion</name><type>java.lang.String</type><required>false</required><editable>false</editable></parameter>
       </parameters>
       <configuration>
@@ -47,6 +48,7 @@
         <distType implementation="java.lang.String" default-value="zip"/>
         <mcpVersion implementation="java.lang.String" default-value="${pw.mcp.version}"/>
         <expectedSha256 implementation="java.lang.String" default-value="${pw.mcp.expectedSha256}"/>
+        <force implementation="boolean" default-value="${pw.mcp.force}"/>
         <pluginVersion implementation="java.lang.String" default-value="${plugin.version}" readonly="true"/>
       </configuration>
       <requirements>

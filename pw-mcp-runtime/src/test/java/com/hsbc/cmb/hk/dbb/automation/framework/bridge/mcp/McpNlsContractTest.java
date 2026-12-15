@@ -192,7 +192,8 @@ public class McpNlsContractTest {
                 "max", String.valueOf(McpBoundaries.MAX_SNAPSHOT_PAGE_ELEMENTS),
                 "default", String.valueOf(McpBoundaries.DEFAULT_SNAPSHOT_PAGE_ELEMENTS),
                 "hits", "3",
-                "last", "2");
+                "last", "2",
+                "property", "pw.mcp.pageNls.dir");
         for (String language : List.of("zh-CN", "zh-HK", "en-US")) {
             McpNls.configure(null, language);
             for (String key : McpToolCatalog.nlsKeys()) {

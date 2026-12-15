@@ -115,8 +115,6 @@ TestServices.clear();
 | `http.connection.timeout` | `30000` | 连接超时（毫秒） |
 | `http.socket.timeout` | `30000` | 读取超时（毫秒） |
 | `http.socket.timeout.fallback` | `15000` | 读取超时回退值 |
-| `http.connection.pool.max-total` | `200` | 连接池总上限 |
-| `http.connection.pool.max-per-route` | `20` | 单路由连接上限 |
 | `http.ssl.relax-validation` | `false` | 是否放宽 SSL 校验（**仅限本地调试**） |
 | `json.fail-on-unknown-properties` | `false` | 反序列化时遇到未知字段是否失败 |
 | `json.accept-single-value-as-array` | `true` | 单值是否可当数组处理 |
@@ -124,9 +122,12 @@ TestServices.clear();
 | `test.retry.count` | `3` | 失败重试次数 |
 | `test.retry.delay` | `1000` | 重试间隔（毫秒） |
 | `api.request.response.logging.enabled` | `false` | **默认关闭**的请求/响应日志 |
-| `framework.output-directory` | `target/reports` | 报告输出目录 |
 
-> 另有本模块自有的配置**路径片段**常量（`domain/enums/ConfigKeys`）：`api.base.uri`、`end-points`、`payload`、`schemas`、`query-params`、`path-params`、`headers` 等。
+> 报告产物目录不在本模块配置：由报告模块专用键 `pw.report.output`（环境变量 `PW_REPORT_OUTPUT`）单一控制。
+
+> **连接池没有配置项**（`http.connection.pool.*` 已移除）：经 `httpClientFactory` 注入自建 `HttpClient` 会被 rest-assured 强转为 `AbstractHttpClient`，而 4.3+ 的 `InternalHttpClient` 并非其子类，实测整批用例失败；强行单实例复用又会触发 “connection still allocated”。连接复用交由 rest-assured 默认行为，池大小不可调。
+
+> 另有本模块自有的配置**路径片段**常量 `api/config/ApiConfigPaths`（HOCON 结构节点名，不是可覆盖键）：`api.base.uri`、`api.base.path`、`default`、`end-points`、`query-params`、`path-params`、`form-params`、`headers`、`cookies`。真实配置键一律经 `ConfigRegistry` / `ApiFrameworkConfig` 读取，本模块不再自带键字面量（原 `domain/enums/ConfigKeys` 已删除）。
 
 ## 7. 边界与非目标
 

@@ -9,7 +9,8 @@ public final class AuditRedactor {
     private static final int MAX_CHARS = 1000;
     private static final String SENSITIVE_WORDS =
             "token|password|passwd|secret|authorization|auth|bearer|credential"
-                    + "|api[_-]?key|client[_-]?secret|access[_-]?key|value";
+                    + "|api[_-]?key|client[_-]?secret|access[_-]?key|value"
+                    + "|session[_-]?id|cookie|set-cookie";
     private static final Pattern SECRET_ASSIGNMENT = Pattern.compile(
             "(?i)\\b(" + SENSITIVE_WORDS + ")\\s*[:=]\\s*"
                     + "(?:\"[^\"]*\"|'[^']*'|(?:bearer|basic|digest)\\s+[^\\s,;]+|[^\\s,;]+)");

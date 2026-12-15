@@ -1,8 +1,9 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.api.domain.enums;
 
-import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
+import com.hsbc.cmb.hk.dbb.automation.framework.api.config.ApiConfigPaths;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.config.ConfigProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.utility.Constants;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 
 public enum APIResources {
 
@@ -11,7 +12,7 @@ public enum APIResources {
         public String toString() {
             String baseUri = ConfigReader.getProperty(Constants.FULL_HOST_URL);
             if (baseUri == null || baseUri.isEmpty()) {
-                baseUri = ConfigProvider.getConfig(ConfigKeys.API_BASE_URI.toString()).getString(ConfigKeys.DEFAULT.toString());
+                baseUri = ConfigProvider.getConfig(ApiConfigPaths.API_BASE_URI).getString(ApiConfigPaths.DEFAULT);
             }
             return baseUri;
         }
@@ -20,11 +21,7 @@ public enum APIResources {
     BASE_PATH{
         @Override
         public String toString() {
-            final String entity = ConfigReader.getProperty(Constants.ENTITY.toString());
-            if (entity == null || entity.isEmpty()) {
-                return ConfigProvider.getConfig(ConfigKeys.API_BASE_PATH.toString()).getString(ConfigKeys.DEFAULT.toString());
-            }
-            return ConfigProvider.getConfig(ConfigKeys.API_BASE_PATH.toString()).getString(ConfigKeys.DEFAULT.toString());
+            return ConfigProvider.getConfig(ApiConfigPaths.API_BASE_PATH).getString(ApiConfigPaths.DEFAULT);
         }
     }
 }

@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.sink;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseFinishedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseStartedEvent;
@@ -314,9 +315,10 @@ public final class LocalReportSink implements ReportSink {
         }
     }
 
-    /** 渲染整体有界超时（秒）：默认 300s，可经系统属性 {@code pw.report.render.timeout.seconds} 覆盖。 */
+    /** 渲染整体有界超时（秒）：默认取 {@link ConfigRegistry#REPORT_RENDER_TIMEOUT_SECONDS}，经标准层序覆盖。 */
     private static long renderTimeoutSeconds() {
-        String v = ConfigReader.getProperty("pw.report.render.timeout.seconds");
+        String key = ConfigRegistry.REPORT_RENDER_TIMEOUT_SECONDS.key();
+        String v = ConfigReader.getProperty(key);
         if (v != null) {
             try {
                 long parsed = Long.parseLong(v.trim());
@@ -327,7 +329,7 @@ public final class LocalReportSink implements ReportSink {
                 // 非法值回落默认
             }
         }
-        return 300L;
+        return Long.parseLong(ConfigRegistry.REPORT_RENDER_TIMEOUT_SECONDS.defaultValue());
     }
 
     /**

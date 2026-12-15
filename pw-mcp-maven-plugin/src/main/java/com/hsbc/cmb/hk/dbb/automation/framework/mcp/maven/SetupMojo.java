@@ -5,6 +5,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistr
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionPaths;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpIdeConfigEditor;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpInstallReceipt;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpLauncher;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpLocalState;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
@@ -26,6 +27,9 @@ public final class SetupMojo extends AbstractMcpMojo {
     /** 写 {@code pw-mcp}（依赖 PATH）而不是本机 shim 绝对路径；默认关，以便免配环境变量。 */
     protected boolean portable;
 
+    /** 是否覆盖客户端配置里已有的非托管 pw 条目；默认拒绝，避免悄悄改掉用户入口。 */
+    protected boolean force;
+
     @Override
     public void execute() throws MojoExecutionException {
         try {
@@ -41,10 +45,13 @@ public final class SetupMojo extends AbstractMcpMojo {
             McpProjectConfig config = Files.isRegularFile(configPath)
                     ? McpProjectConfig.parse(configPath)
                     : McpProjectConfig.template(version, checksum);
-            config.withVersion(version, checksum).write(configPath);
+            McpProjectConfig desired = config.withVersion(version, checksum);
+            desired.write(configPath);
+            //  复用本地缓存也必须验签：回执 checksum 相同不代表 versions/<v> 内文件未被改动。
+            McpLauncher.verifyDistribution(paths, desired);
 
             Path clientConfig = McpProjectHome.clientConfigFile(root);
-            McpIdeConfigEditor.merge(clientConfig, configPath.toString(), true, portable);
+            McpIdeConfigEditor.merge(clientConfig, configPath.toString(), force, portable);
             String keyState = McpApprovalKeys.ensure(McpGovernanceConfig.defaultSigningKeyFile());
 
             getLog().info("MCP server is ready: " + version);

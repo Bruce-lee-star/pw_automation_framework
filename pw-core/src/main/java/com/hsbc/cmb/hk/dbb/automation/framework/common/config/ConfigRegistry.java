@@ -828,19 +828,7 @@ public enum ConfigRegistry {
         "Axe-core 报告输出目录"
     ),
 
-    // ==================== codegen（交互式拾取，CT2-25） ====================
-    /**
-     * 交互式拾取 / 代码面板「等待人工操作」的超时（毫秒，默认 30 分钟）。
-     *
-     * <p>CT2-25：原实现用 {@code setTimeout(0)}（永不超时）—— 用户遗忘拾取会话时会<b>永久阻塞</b>
-     * 调用线程（只能杀进程）。现给可配置上界；超时后走既有降级分支（生成「已拾取子集」）。
-     * 传 {@code 0} 或负值表示维持原语义（不超时），仅建议用于受控的本地调试。
-     */
-    PICKER_WAIT_TIMEOUT_MS(
-        "picker.wait.timeout.ms",
-        "1800000",
-        "交互式拾取/代码面板等待人工操作的超时（毫秒，0 或负值=不超时）"
-    ),
+    // ==================== playwright 元素操作 ====================
     WEB_PLAYWRIGHT_ELEMENT_ACTION_POST_DELAY(
         "playwright.element.action.post.delay",
         "200",
@@ -956,16 +944,6 @@ public enum ConfigRegistry {
         "30000",
         "HTTP socket 超时（毫秒）"
     ),
-    API_HTTP_MAX_CONNECTIONS_TOTAL(
-        "http.connection.pool.max-total",
-        "200",
-        "HTTP 连接池最大总连接数"
-    ),
-    API_HTTP_MAX_CONNECTIONS_PER_ROUTE(
-        "http.connection.pool.max-per-route",
-        "20",
-        "HTTP 连接池每路由最大连接数"
-    ),
     API_HTTP_SSL_RELAX_VALIDATION(
         "http.ssl.relax-validation",
         "false",
@@ -991,21 +969,6 @@ public enum ConfigRegistry {
         "INFO",
         "根日志级别"
     ),
-    API_LOGGING_CONSOLE_PATTERN(
-        "logging.console.pattern",
-        "%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n",
-        "控制台日志格式"
-    ),
-    API_LOGGING_FILE_ENABLED(
-        "logging.file.enabled",
-        "false",
-        "是否启用文件日志"
-    ),
-    API_LOGGING_FILE_PATTERN(
-        "logging.file.pattern",
-        "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n",
-        "文件日志格式"
-    ),
     API_API_BASE_URI_DEFAULT(
         "api.base.uri.default",
         "http://localhost",
@@ -1020,11 +983,6 @@ public enum ConfigRegistry {
         "test.retry.delay",
         "1000",
         "测试重试延迟（毫秒）"
-    ),
-    API_FRAMEWORK_OUTPUT_DIRECTORY(
-        "framework.output-directory",
-        "target/reports",
-        "框架 输出目录"
     ),
     API_API_REQUEST_RESPONSE_LOGS_ENABLED(
         "api.request.response.logging.enabled",

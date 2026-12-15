@@ -253,7 +253,11 @@ public final class FileApprovalStore implements ApprovalStore {
 
     /** CLI 从 pending 读取绑定信息并签发一次性 grant；pending 随即失效，不能重复签核。 */
     public ApprovalGrant approvePending(String approvalId, int ttlMillis, long nowMillis) throws IOException {
-        return approvePending(approvalId, ttlMillis, nowMillis, "");
+        String signer = findPendingAnyState(approvalId)
+                .map(ApprovalPending::principal)
+                .filter(value -> value != null && !value.isBlank())
+                .orElse("");
+        return approvePending(approvalId, ttlMillis, nowMillis, signer);
     }
 
     /**
@@ -486,9 +490,13 @@ public final class FileApprovalStore implements ApprovalStore {
         target.append(key).append('=').append(value.length()).append(':').append(value).append('|');
     }
 
-    private static boolean hasGrant(Document document, String approvalId) {
+    private boolean hasGrant(Document document, String approvalId) {
         for (JsonNode node : document.grants()) {
-            if (approvalId.equals(node.path("approvalId").asText())) {
+            if (!approvalId.equals(node.path("approvalId").asText())) {
+                continue;
+            }
+            //  旧格式/未签名的条目不算已签发，否则同一 id 的 pending 永远无法签核。
+            if (verifiedGrant(node) != null) {
                 return true;
             }
         }

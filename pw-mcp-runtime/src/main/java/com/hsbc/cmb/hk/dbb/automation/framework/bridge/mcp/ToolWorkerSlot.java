@@ -93,6 +93,13 @@ final class ToolWorkerSlot implements AutoCloseable {
         }
     }
 
+    /** 任务体自行捕获的 Throwable 不会走 Future/afterExecute，需在此显式计入崩溃指标。 */
+    void recordTaskCrash() {
+        if (metrics != null) {
+            metrics.workerCrashed();
+        }
+    }
+
     long generation() {
         return generation;
     }

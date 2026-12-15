@@ -524,8 +524,9 @@ public final class McpDoctor {
     private static List<String> launcherCommand(McpDistributionPaths paths, Path configPath) {
         String config = configPath.toAbsolutePath().normalize().toString();
         if (java.io.File.separatorChar == '\\') {
-            return List.of("cmd.exe", "/c", paths.shimWindows().toString(),
-                    "serve", "--config", config);
+            //  cmd /c 的首末引号剥离规则：整串再包一层，否则带空格的路径会被拆断。
+            String command = "\"" + paths.shimWindows() + "\" serve --config \"" + config + "\"";
+            return List.of("cmd.exe", "/c", "\"" + command + "\"");
         }
         return List.of(paths.shimPosix().toString(), "serve", "--config", config);
     }

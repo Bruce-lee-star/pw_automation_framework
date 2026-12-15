@@ -174,6 +174,20 @@ public final class DefaultAgentGovernanceHarness
         }
     }
 
+    /** 配置变更等必须与后续状态写入成对成功的事件：等到落盘确认再返回。 */
+    public void auditSync(ToolCallAuditEvent event) {
+        try {
+            auditSink.writeSync(event);
+        } catch (IOException e) {
+            throw new IllegalStateException("governance audit sync write failed; fail-closed", e);
+        }
+    }
+
+    /** 当前审计缺口，供状态写入前确认证据完整。 */
+    public long lostOrRejectedAudits() {
+        return auditSink.lostEvents() + auditSink.rejectedWrites();
+    }
+
     @Override
     public void close() {
         try {

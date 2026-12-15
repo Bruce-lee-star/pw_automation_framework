@@ -2,8 +2,8 @@ package com.hsbc.cmb.hk.dbb.automation.framework.api.client.rest;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.api.client.AbstractApiJobHelper;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.client.rest.impl.*;
+import com.hsbc.cmb.hk.dbb.automation.framework.api.config.ApiConfigPaths;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.config.ConfigProvider;
-import com.hsbc.cmb.hk.dbb.automation.framework.api.domain.enums.ConfigKeys;
 import io.restassured.response.ValidatableResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -174,9 +174,9 @@ public class RestJobProvider extends AbstractApiJobHelper {
      * 排查成本极高。现改为真正写入 Entity，使方法名与行为一致。
      */
     public void switchBasePath(final String key){
-        final String basePath = ConfigProvider.getConfig(ConfigKeys.API_BASE_PATH.toString()).getString(key);
+        final String basePath = ConfigProvider.getConfig(ApiConfigPaths.API_BASE_PATH).getString(key);
         if (basePath == null || basePath.isEmpty()) {
-            LOGGER.warn("switchBasePath({}) - key not found under {}", key, ConfigKeys.API_BASE_PATH);
+            LOGGER.warn("switchBasePath({}) - key not found under {}", key, ApiConfigPaths.API_BASE_PATH);
             return;
         }
         this.getEntity().setBasePath(basePath);
@@ -187,9 +187,9 @@ public class RestJobProvider extends AbstractApiJobHelper {
      *  同 {@link #switchBasePath(String)}，原为 no-op，现真正写入 Entity。
      */
     public void switchBaseUri(final String key){
-        final String baseUri = ConfigProvider.getConfig(ConfigKeys.API_BASE_URI.toString()).getString(key);
+        final String baseUri = ConfigProvider.getConfig(ApiConfigPaths.API_BASE_URI).getString(key);
         if (baseUri == null || baseUri.isEmpty()) {
-            LOGGER.warn("switchBaseUri({}) - key not found under {}", key, ConfigKeys.API_BASE_URI);
+            LOGGER.warn("switchBaseUri({}) - key not found under {}", key, ApiConfigPaths.API_BASE_URI);
             return;
         }
         this.getEntity().setBaseUri(baseUri);

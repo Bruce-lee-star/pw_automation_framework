@@ -70,11 +70,14 @@ public class WebMcpContractTest {
     @Test
     public void callResultTruncationIsFlaggedAndDoesNotSplitSurrogatePair() {
         String emoji = "😀"; // 代理对，长度 2
-        String text = emoji.repeat(WebMcpLimits.MAX_RESULT_CHARS);
+        //  前置一个 ASCII，使截断边界 charAt(end-1) 正好是高位代理，真正触发守卫分支。
+        String text = "x" + emoji.repeat(WebMcpLimits.MAX_RESULT_CHARS);
 
         WebMcpCallResult result = WebMcpCallResult.ok(text);
         assertTrue(result.truncated());
-        assertEquals(WebMcpLimits.MAX_RESULT_CHARS + 1, result.text().length());
+        assertEquals("守卫回退一个 char，结果长度为上限而非上限+1",
+                WebMcpLimits.MAX_RESULT_CHARS, result.text().length());
+        assertEquals('…', result.text().charAt(result.text().length() - 1));
         assertTrue("截断不得留下半个代理对",
                 Character.isLowSurrogate(result.text().charAt(result.text().length() - 2)));
     }

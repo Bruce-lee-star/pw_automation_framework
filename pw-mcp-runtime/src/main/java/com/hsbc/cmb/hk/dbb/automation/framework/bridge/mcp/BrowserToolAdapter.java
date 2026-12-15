@@ -155,6 +155,7 @@ public final class BrowserToolAdapter {
     private volatile String lastRefFormat = REF_SCHEMA_ROLE_NAME;
     /** 客户端最近一次是否要 NLS 标注；同上，保证动作前后的元素描述口径一致。 */
     private volatile boolean lastNlsKeys;
+    private volatile boolean lastIncludeOcclusion = true;
     /**
      * 最近一次 {@code list_webmcp_tools} 的结果（{@code frame + 名称} → 页面自述元数据）。
      * 调用只认这份名单：换页 / 关闭页面 / 工具注销即失效，杜绝"列一次、此后随便调"。
@@ -568,6 +569,7 @@ public final class BrowserToolAdapter {
         if (page != null) {
             lastRefFormat = page.refSchema();
             lastNlsKeys = page.nlsKeys();
+            lastIncludeOcclusion = page.includeOcclusion();
         }
     }
 
@@ -1297,7 +1299,8 @@ public final class BrowserToolAdapter {
             if (after != null) {
                 //  沿用客户端上一个快照的 ref 形态与 NLS 口径：固定成 role-name 会让要 index 的
                 //  客户端拿到一批它认不了的 eN，还会在下次调用时被要求"改用 index"。
-                SnapshotPage page = capture(channel, after, lastRefFormat, lastNlsKeys, true);
+                SnapshotPage page = capture(channel, after, lastRefFormat, lastNlsKeys,
+                        lastIncludeOcclusion);
                 payload.set("snapshot", pageNode(page, 0, maxElements));
                 //  后态快照就是这个版本的有效观测：写回缓存，回执里的 ref / snapshotId 才真能用，
                 //  否则客户端必须再发一次 snapshot 才能继续动作，白付一次全量观测。
@@ -1450,6 +1453,8 @@ public final class BrowserToolAdapter {
             }
             return new Result(payload.toString(), !result.success(), null);
         } catch (RuntimeException e) {
+            McpProtocol.diagWarn("configured password fill failed: " + e.getClass().getName()
+                    + ": " + AuditRedactor.text(String.valueOf(e.getMessage())));
             return Result.failed("configured password fill failed; secret value omitted");
         }
     }
