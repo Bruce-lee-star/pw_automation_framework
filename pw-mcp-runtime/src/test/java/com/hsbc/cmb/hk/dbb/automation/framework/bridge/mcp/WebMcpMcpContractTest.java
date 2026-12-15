@@ -130,6 +130,34 @@ public class WebMcpMcpContractTest {
     }
 
     @Test
+    public void navigationClearsWebMcpListingUntilRelisted() throws Exception {
+        StubChannel channel = StubChannel.supported();
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new WebMcpHost(channel));
+        openPage(adapter);
+        allowAllList(adapter, 2);
+
+        JsonNode navigation = call(3, "tools/call", arguments(McpToolCatalog.PERFORM_ACTION,
+                MAPPER.createObjectNode().put("action", "NAVIGATE")
+                        .put("url", FILE_URL)), adapter,
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()));
+        assertFalse("导航本身必须成功: " + navigation, navigation.at("/result/isError").asBoolean());
+
+        JsonNode stale = call(4, "tools/call", arguments(McpToolCatalog.CALL_WEBMCP_TOOL,
+                MAPPER.createObjectNode().put("tool", PAGE_TOOL)), adapter,
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()));
+        assertTrue("导航后旧名单不得继续授权调用", stale.at("/result/isError").asBoolean());
+        assertFalse(payload(stale).path("listed").asBoolean());
+        assertEquals("过期名单不得触达页面工具", 0, channel.toolCalls);
+
+        allowAllList(adapter, 5);
+        JsonNode fresh = call(6, "tools/call", arguments(McpToolCatalog.CALL_WEBMCP_TOOL,
+                MAPPER.createObjectNode().put("tool", PAGE_TOOL)), adapter,
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()));
+        assertFalse("重新列举后应恢复调用: " + fresh, fresh.at("/result/isError").asBoolean());
+        assertEquals(1, channel.toolCalls);
+    }
+
+    @Test
     public void callWithToolOutsideLatestListingIsRejected() throws Exception {
         StubChannel channel = StubChannel.supported();
         BrowserToolAdapter adapter = new BrowserToolAdapter(new WebMcpHost(channel));
@@ -651,6 +679,7 @@ public class WebMcpMcpContractTest {
         /** 固定返回；{@code null} 表示回显入参 suffix（验证调用确实带上了页面入参）。 */
         private WebMcpCallResult callResult;
         private int toolCalls;
+        private String currentUrl = FILE_URL;
         private String lastName;
         private String lastFrame;
         private Map<String, Object> lastInput = Map.of();
@@ -676,7 +705,20 @@ public class WebMcpMcpContractTest {
 
         @Override
         public CommandResult execute(Command command) {
+            if (command.action() == Command.ActionType.NAVIGATE
+                    || command.action() == Command.ActionType.SWITCH_TO_POPUP) {
+                String target = command.params().get("url");
+                if (target != null && !target.isBlank()) {
+                    currentUrl = target;
+                }
+                return new CommandResult(true, null, "page switched");
+            }
             throw new UnsupportedOperationException("no browser in contract test");
+        }
+
+        @Override
+        public String currentUrl() {
+            return currentUrl;
         }
 
         @Override

@@ -76,19 +76,39 @@ public class BrowserMcpContractTest {
                 MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
         assertTrue(opened.at("/opened").asBoolean());
 
-        JsonNode dialog = payload(call(2, "tools/call", arguments("handle_dialog",
-                MAPPER.createObjectNode().put("accept", true)), adapter));
+        JsonNode dialogFrame = call(2, "tools/call", arguments("handle_dialog",
+                MAPPER.createObjectNode().put("accept", true)), adapter);
+        JsonNode dialog = payload(dialogFrame);
         assertTrue(dialog.toString(), dialog.at("/success").asBoolean());
+        assertFalse("对话框策略设置成功不得标为工具失败", dialogFrame.at("/result/isError").asBoolean());
         assertEquals("accept", dialog.at("/nextDialog").asText());
         assertTrue(host.channel().lastDialogAccept);
 
-        JsonNode download = payload(call(3, "tools/call", arguments("wait_for_download",
-                MAPPER.createObjectNode().put("timeoutMs", 10).put("target", "css=#download")), adapter));
+        JsonNode downloadFrame = call(3, "tools/call", arguments("wait_for_download",
+                MAPPER.createObjectNode().put("timeoutMs", 10).put("target", "css=#download")), adapter);
+        JsonNode download = payload(downloadFrame);
         assertTrue(download.at("/success").asBoolean());
+        assertFalse("下载等待成功不得标为工具失败", downloadFrame.at("/result/isError").asBoolean());
         assertEquals("target/mcp-downloads/file.txt", download.at("/path").asText());
         assertEquals("42", download.at("/bytes").asText());
         assertEquals(10L, host.channel().lastDownloadTimeout);
         assertTrue(host.channel().lastDownloadAtomic);
+
+        host.channel().failDialog = true;
+        JsonNode failedDialogFrame = call(4, "tools/call", arguments("handle_dialog",
+                MAPPER.createObjectNode().put("accept", true)), adapter);
+        assertTrue("对话框策略设置失败必须标为工具失败", failedDialogFrame.at("/result/isError").asBoolean());
+        JsonNode failedDialog = payload(failedDialogFrame);
+        assertFalse(failedDialog.at("/success").asBoolean());
+        assertEquals("dialog rejected", failedDialog.at("/message").asText());
+
+        host.channel().failDownload = true;
+        JsonNode failedDownloadFrame = call(5, "tools/call", arguments("wait_for_download",
+                MAPPER.createObjectNode().put("timeoutMs", 10).put("target", "css=#download")), adapter);
+        assertTrue("下载等待失败必须标为工具失败", failedDownloadFrame.at("/result/isError").asBoolean());
+        JsonNode failedDownload = payload(failedDownloadFrame);
+        assertFalse(failedDownload.at("/success").asBoolean());
+        assertEquals("download rejected", failedDownload.at("/message").asText());
     }
 
     @Test
@@ -133,7 +153,8 @@ public class BrowserMcpContractTest {
         JsonNode diagnostics = tool(frame, "page_diagnostics");
         assertEquals("boolean", diagnostics.at("/inputSchema/properties/fullPage/type").asText());
         assertFalse(diagnostics.at("/inputSchema/properties/fullPage/default").asBoolean());
-        assertTrue(diagnostics.at("/inputSchema/properties/includeScreenshot/default").asBoolean());
+        assertFalse("截图是未脱敏输出，必须显式开启",
+                diagnostics.at("/inputSchema/properties/includeScreenshot/default").asBoolean());
         assertEquals(McpBoundaries.MAX_DIAGNOSTIC_EVENTS,
                 diagnostics.at("/inputSchema/properties/maxConsoleErrors/maximum").asInt());
 
@@ -196,7 +217,7 @@ public class BrowserMcpContractTest {
                 MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
 
         JsonNode frame = call(2, "tools/call", arguments("page_diagnostics",
-                MAPPER.createObjectNode().put("fullPage", false)
+                MAPPER.createObjectNode().put("includeScreenshot", true).put("fullPage", false)
                         .put("maxConsoleErrors", 2).put("maxFailedRequests", 2)), adapter);
         assertFalse("排障失败不应悄悄变成成功", frame.at("/result/isError").asBoolean());
         assertEquals("文本摘要 + 独立图片块: " + frame, 2, frame.at("/result/content").size());
@@ -215,7 +236,31 @@ public class BrowserMcpContractTest {
         assertTrue(summary.contains("<redacted>"));
         assertEquals(2, host.lastConsoleLimit);
         assertEquals(2, host.lastRequestLimit);
+        assertTrue("显式 opt-in 才会请求截图", host.lastIncludeScreenshot);
         assertFalse(host.lastFullPage);
+    }
+
+    @Test
+    public void pageDiagnosticsOmitsScreenshotUnlessExplicitlyRequested() throws Exception {
+        String base64 = "iVBORw0KGgo=";
+        DiagnosticsHost host = new DiagnosticsHost(new PageDiagnostics(
+                "file:///fixture.html", "Fixture", base64, "should not be returned",
+                List.of(), List.of(), false));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode frame = call(2, "tools/call", arguments("page_diagnostics",
+                MAPPER.createObjectNode()), adapter);
+        assertFalse(frame.at("/result/isError").asBoolean());
+        assertEquals("未开启截图时只能有文本摘要块: " + frame, 1, frame.at("/result/content").size());
+        assertEquals("text", frame.at("/result/content/0/type").asText());
+        assertFalse(frame.at("/result/content/1").isObject());
+
+        JsonNode result = payload(frame);
+        assertFalse(result.path("screenshotIncluded").asBoolean());
+        assertFalse("未提供截图原因", result.has("screenshotReason"));
+        assertFalse("通道未请求截图", host.lastIncludeScreenshot);
     }
 
     @Test
@@ -1807,6 +1852,7 @@ public class BrowserMcpContractTest {
         private final PageDiagnostics diagnostics;
         private int lastConsoleLimit = -1;
         private int lastRequestLimit = -1;
+        private boolean lastIncludeScreenshot;
         private boolean lastFullPage = true;
 
         DiagnosticsHost(PageDiagnostics diagnostics) {
@@ -1831,6 +1877,7 @@ public class BrowserMcpContractTest {
                                                    boolean includeScreenshot, boolean fullPage) {
                     lastConsoleLimit = maxConsoleErrors;
                     lastRequestLimit = maxFailedRequests;
+                    lastIncludeScreenshot = includeScreenshot;
                     lastFullPage = fullPage;
                     return diagnostics;
                 }
@@ -2141,6 +2188,8 @@ public class BrowserMcpContractTest {
     private static final class InteractionChannel implements BrowserCommandChannel {
         private boolean lastDialogAccept;
         private boolean lastDownloadAtomic;
+        private boolean failDialog;
+        private boolean failDownload;
         private long lastDownloadTimeout = -1;
 
         @Override
@@ -2155,6 +2204,9 @@ public class BrowserMcpContractTest {
 
         @Override
         public CommandResult setNextDialogPolicy(boolean acceptNext) {
+            if (failDialog) {
+                return CommandResult.fail("dialog rejected");
+            }
             lastDialogAccept = acceptNext;
             return new CommandResult(true, null, "dialog policy recorded", null,
                     Map.of("nextDialog", acceptNext ? "accept" : "dismiss"));
@@ -2162,6 +2214,9 @@ public class BrowserMcpContractTest {
 
         @Override
         public CommandResult clickAndWaitDownload(LocatorSpec locator, long timeoutMillis) {
+            if (failDownload) {
+                return CommandResult.fail("download rejected");
+            }
             lastDownloadAtomic = true;
             lastDownloadTimeout = timeoutMillis;
             return downloadResult();

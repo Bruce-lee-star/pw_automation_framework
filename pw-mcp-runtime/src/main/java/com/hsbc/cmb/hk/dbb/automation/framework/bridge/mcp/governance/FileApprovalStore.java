@@ -381,8 +381,15 @@ public final class FileApprovalStore implements ApprovalStore {
                             || !grant.matches(request)) {
                         return MutationResult.unchanged(false);
                     }
-                    document.grants().remove(i);
-                    removePending(document, approvalId.trim());
+                    if (grant.remainingUses() > 1) {
+                        //  多次授权与 InMemoryApprovalStore 同口径：扣一次并保留，
+                        //  remainingUses 参与签名，必须重签后再写回，否则下次验证会失败。
+                        ApprovalGrant remaining = grant.consumeOnce();
+                        document.grants().set(i, toJson(remaining, sign(remaining)));
+                    } else {
+                        document.grants().remove(i);
+                        removePending(document, approvalId.trim());
+                    }
                     return MutationResult.changed(true);
                 }
                 return MutationResult.unchanged(false);

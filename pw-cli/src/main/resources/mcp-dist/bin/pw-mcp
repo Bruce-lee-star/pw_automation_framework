@@ -18,4 +18,15 @@ if [ ! -f "$ARGS_FILE" ]; then
   echo "pw-mcp: missing $ARGS_FILE; reinstall version $VERSION" >&2
   exit 4
 fi
+# 客户端参数只能描述 serve 调用，不得夹带 JVM 选项（信任锚/出站策略/暴露面
+# 只能由启动进程提供）。@argfile 之后虽已固定主类，这里仍显式拒绝 -D/-X/-XX，
+# 避免参数顺序变化或 IDE 直连 java 时把安全属性重新变为可注入。
+for arg do
+  case "$arg" in
+    -D*|-X*|-XX:*)
+      echo "pw-mcp: JVM options are not allowed in client args: $arg" >&2
+      exit 4
+      ;;
+  esac
+done
 exec java "@$ARGS_FILE" "$@"

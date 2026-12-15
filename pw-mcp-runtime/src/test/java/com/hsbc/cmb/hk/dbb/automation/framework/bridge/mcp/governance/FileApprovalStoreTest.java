@@ -55,6 +55,24 @@ public class FileApprovalStoreTest {
     }
 
     @Test
+    public void multiUseGrantIsDecrementedAndResignedUntilExhausted() throws Exception {
+        Path file = file();
+        FileApprovalStore cli = store(file);
+        ToolCallRequest request = request("perform_action", "marker-multi");
+        cli.grant(new ApprovalGrant("approval-multi", "perform_action", request.fingerprint(),
+                NOW + 10_000L, 2));
+
+        FileApprovalStore bridge = store(file);
+        assertTrue("第一次消费应成功", bridge.consume("approval-multi", request, NOW));
+        assertEquals("扣一次后仍应保留 1 次使用额度", 1,
+                bridge.find("approval-multi", NOW).orElseThrow().remainingUses());
+        assertTrue("递减并重签后第二次仍可消费",
+                bridge.consume("approval-multi", request, NOW));
+        assertFalse("额度用尽后不得再消费", bridge.consume("approval-multi", request, NOW));
+        assertTrue("用尽后文件里不再有活跃授权", bridge.list(NOW).isEmpty());
+    }
+
+    @Test
     public void unmatchedConsumeDoesNotCreateAnEmptyApprovalFile() throws Exception {
         Path file = file();
         FileApprovalStore store = store(file);

@@ -159,7 +159,8 @@ public final class ToolResultSanitizer {
         }
     }
 
-    private static String sanitizeText(String text) {
+    /** 对单段自由文本套用与最终 JSON-RPC 出域闸门相同的脱敏规则。 */
+    public static String sanitizeText(String text) {
         if (text == null || text.isEmpty()) {
             return text;
         }

@@ -71,7 +71,7 @@ public final class AuditSummary {
             GovernanceAction.ALLOW.name(), GovernanceAction.ASK.name(), GovernanceAction.DENY.name(),
             GovernanceAction.TIMEOUT.name(), GovernanceAction.CANCELLED.name(),
             GovernanceAction.RESET.name(), GovernanceAction.POLICY_CHANGE.name(),
-            GovernanceAction.OUTPUT_REJECTED.name());
+            GovernanceAction.OUTPUT_REJECTED.name(), GovernanceAction.OUTPUT_DELIVERY_FAILED.name());
     private static final List<String> RISK_ORDER = List.of(
             ToolRisk.LOW.name(), ToolRisk.MEDIUM.name(), ToolRisk.HIGH.name(), ToolRisk.CRITICAL.name());
     private static final List<String> SOURCE_ORDER = List.of(

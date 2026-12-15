@@ -1090,7 +1090,7 @@ public final class BrowserToolAdapter {
         payload.put("message", truncate(result.message(), MAX_TEXT_CHARS));
         payload.put("nextDialog", raw.booleanValue() ? "accept" : "dismiss");
         result.details().forEach((key, detail) -> payload.put(key, truncate(detail, MAX_TEXT_CHARS)));
-        return new Result(payload.toString(), true, null);
+        return new Result(payload.toString(), !result.success(), null);
     }
 
     /**
@@ -1110,7 +1110,7 @@ public final class BrowserToolAdapter {
         payload.put("success", result.success());
         payload.put("message", truncate(result.message(), MAX_TEXT_CHARS));
         result.details().forEach((key, detail) -> payload.put(key, truncate(detail, MAX_TEXT_CHARS)));
-        return new Result(payload.toString(), true, null);
+        return new Result(payload.toString(), !result.success(), null);
     }
 
     /**
@@ -1210,6 +1210,8 @@ public final class BrowserToolAdapter {
                 McpProtocol.diagWarn("settle unavailable (continuing)");
             }
             if (action == Command.ActionType.NAVIGATE || action == Command.ActionType.SWITCH_TO_POPUP) {
+                //  页面已换，上一页的 WebMCP 名单不能再作为调用白名单；必须重新列举。
+                resetWebMcpListing();
                 //  换页/导航后观测源必须跟着换：否则 locate_element 还在读上一张页面（popup 一关就报
                 //  Target closed），回执里的 URL 也停在切页之前。
                 try {
@@ -1407,7 +1409,7 @@ public final class BrowserToolAdapter {
 
     /** 排障工具：截图走 image content block，文本摘要在这里统一脱敏，避免页面把敏感串带进上下文。 */
     private Result pageDiagnostics(JsonNode args) {
-        boolean includeScreenshot = optionalBoolean(args, "includeScreenshot", true);
+        boolean includeScreenshot = optionalBoolean(args, "includeScreenshot", false);
         boolean fullPage = optionalBoolean(args, "fullPage", false);
         int consoleLimit = optionalBoundedInt(args, "maxConsoleErrors", 0,
                 McpBoundaries.MAX_DIAGNOSTIC_EVENTS, 20);
@@ -1419,14 +1421,17 @@ public final class BrowserToolAdapter {
         payload.put("url", truncate(AuditRedactor.text(diagnostics.url()), MAX_TEXT_CHARS));
         payload.put("title", truncate(AuditRedactor.text(diagnostics.title()), MAX_TEXT_CHARS));
         payload.put("fullPage", fullPage);
-        payload.put("screenshotIncluded", diagnostics.screenshotBase64() != null);
-        if (diagnostics.screenshotReason() != null && !diagnostics.screenshotReason().isBlank()) {
+        //  即使通道误带了图片，也只有显式 opt-in 才允许出域：图片不经过文本脱敏。
+        boolean screenshotIncluded = includeScreenshot && diagnostics.screenshotBase64() != null;
+        payload.put("screenshotIncluded", screenshotIncluded);
+        if (includeScreenshot && diagnostics.screenshotReason() != null
+                && !diagnostics.screenshotReason().isBlank()) {
             payload.put("screenshotReason", truncate(diagnostics.screenshotReason(), MAX_TEXT_CHARS));
         }
         payload.put("truncated", diagnostics.truncated());
         payload.set("consoleErrors", redactedLines(diagnostics.consoleErrors()));
         payload.set("failedRequests", redactedLines(diagnostics.failedRequests()));
-        if (diagnostics.screenshotBase64() != null) {
+        if (screenshotIncluded) {
             return Result.withImage(payload.toString(), diagnostics.screenshotBase64());
         }
         return Result.ok(payload.toString());

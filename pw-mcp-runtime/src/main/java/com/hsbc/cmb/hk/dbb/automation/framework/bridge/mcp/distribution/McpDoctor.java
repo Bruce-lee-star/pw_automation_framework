@@ -98,7 +98,7 @@ public final class McpDoctor {
         checkRuntime(builder, config, projectRoot, stateRoot, paths);
         checkAuditChainKeyMigration(builder, stateRoot, config);
         checkOutboundTestSwitch(builder, projectRoot);
-        checkIdeConfig(builder, projectRoot);
+        checkIdeConfig(builder, projectRoot, configPath);
         smokeTest(builder, paths, config, configPath, timeoutMs, exposure);
         return builder.build();
     }
@@ -198,9 +198,15 @@ public final class McpDoctor {
             builder.ok("Java", Runtime.version().toString());
         }
         if (config.origins().isEmpty()) {
-            builder.warn("Origin allowlist", "origins is empty; the check tool fails closed");
+            String env = System.getenv(McpConfig.ORIGINS_ENV);
+            String detail = env == null || env.isBlank()
+                    ? "origins is empty; effective source=config (none); the check tool fails closed"
+                    : "origins is empty; effective source=config (none); inherited "
+                            + McpConfig.ORIGINS_ENV + " is ignored";
+            builder.warn("Origin allowlist", detail);
         } else {
-            builder.ok("Origin allowlist", String.join(",", config.origins()));
+            builder.ok("Origin allowlist",
+                    "effective source=config; " + String.join(",", config.origins()));
         }
         checkAliases(builder, config);
         if (config.browser().enabled()) {
@@ -319,7 +325,7 @@ public final class McpDoctor {
         }
     }
 
-    private static void checkIdeConfig(Builder builder, Path projectRoot) {
+    private static void checkIdeConfig(Builder builder, Path projectRoot, Path configPath) {
         Path ide = McpProjectHome.clientConfigFile(projectRoot).toAbsolutePath().normalize();
         if (!Files.isRegularFile(ide)) {
             builder.warn("Client config", "not generated yet; run pw mcp print --repo . (it stays under "
@@ -329,7 +335,8 @@ public final class McpDoctor {
         try {
             JsonNode node = MAPPER.readTree(Files.readString(ide, StandardCharsets.UTF_8));
             JsonNode pw = McpIdeConfigEditor.serverOf(node, McpIdeConfigEditor.SERVER_KEY);
-            String expected = McpProjectHome.configFile(projectRoot).toAbsolutePath().normalize().toString();
+            //  诊断的是本次 --config 指向的文件：拿默认路径比较会把正确的自定义入口误报为 stale。
+            String expected = configPath.toAbsolutePath().normalize().toString();
             if (McpIdeConfigEditor.isStable(pw, expected)) {
                 builder.ok("Client config", "pw points at this repo: " + ide);
             } else if (McpIdeConfigEditor.isStable(pw, DEFAULT_CONFIG)

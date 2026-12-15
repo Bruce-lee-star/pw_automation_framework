@@ -44,9 +44,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -385,6 +389,47 @@ public class McpStdioServerTest {
         assertTrue(stdout.contains("\"code\":-32603"));
         assertTrue(stdout.contains("byte budget exhausted"));
         assertFalse(stdout.contains("queue is full"));
+    }
+
+    @Test
+    public void ordinaryStdoutFailureAuditsDeliveryWithoutBudgetRejection() throws Exception {
+        OutputStream broken = new OutputStream() {
+            @Override
+            public void write(int b) throws IOException {
+                throw new IOException("stdout pipe closed");
+            }
+
+            @Override
+            public void write(byte[] bytes, int offset, int length) throws IOException {
+                throw new IOException("stdout pipe closed");
+            }
+        };
+        PrintStream out = new PrintStream(broken, true, StandardCharsets.UTF_8);
+        GovernanceTestSupport.ListAuditSink audits = GovernanceTestSupport.auditSink();
+        AgentGovernanceHarness governance = GovernanceTestSupport.allowAll(audits);
+        GovernanceContext context = GovernanceTestSupport.context();
+        JsonNode request = MAPPER.readTree("{\"jsonrpc\":\"2.0\",\"id\":91,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"nls\",\"arguments\":{\"op\":\"reload\"}}}");
+        JsonNode result = McpProtocol.handle(request, new SkeletonToolAdapter(),
+                BrowserToolAdapter.unavailable(), ApiToolAdapter.unavailable(), governance, context);
+
+        assertThrows(IOException.class,
+                () -> McpStdioServer.emitGuarded(out, result, governance, context));
+
+        ToolCallAuditEvent intent = audits.events().stream()
+                .filter(event -> "intent".equals(event.metadata().get("auditphase")))
+                .findFirst().orElseThrow();
+        ToolCallAuditEvent failure = audits.events().stream()
+                .filter(event -> event.decision() == GovernanceAction.OUTPUT_DELIVERY_FAILED)
+                .findFirst().orElseThrow();
+        assertNull("普通 I/O 失败不得冒充预算拒绝",
+                failure.metadata().get(AuditJson.OUTPUT_REJECTED_FLAG));
+        assertEquals(intent.metadata().get("callid"), failure.metadata().get("callid"));
+        assertEquals("91", failure.metadata().get("rpcid"));
+        assertTrue(failure.decisionReason().contains("protocol stdout write failed"));
+        assertTrue(failure.failureReason().contains("stdout"));
+        assertEquals(0L, audits.events().stream()
+                .filter(event -> event.decision() == GovernanceAction.OUTPUT_REJECTED).count());
     }
 
     @Test
@@ -1387,6 +1432,8 @@ public class McpStdioServerTest {
                 abandonedCall.at("/result/content/0/text").asText());
         assertTrue("复位发生在调用期间：该调用必须被如实回报为放弃，而不是超时",
                 abandonedPayload.path("cancelled").asBoolean());
+        assertTrue("置毒后放弃回执必须如实说明浏览器不可用: " + abandonedPayload,
+                abandonedPayload.path("message").asText().contains("browser tools are disabled"));
         assertTrue("复位要报告放弃了在途调用", resetFrame.at("/result/reset").asBoolean());
         assertTrue("复位后浏览器侧必须置毒", resetFrame.at("/result/browserPoisoned").asBoolean());
         assertTrue("置毒后浏览器工具一律拒绝",
@@ -1432,10 +1479,11 @@ public class McpStdioServerTest {
         String input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
                 + "\"params\":{\"name\":\"nls\",\"arguments\":{\"op\":\"list\"}}}\n"
                 + "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"pw/inflight/reset\"}\n";
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
         try {
             McpStdioServer.run(
                     new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)),
-                    new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                    new PrintStream(out, true, StandardCharsets.UTF_8),
                     new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
                     new SkeletonToolAdapter(), BrowserToolAdapter.unavailable(),
                     new BlockingTextGovernance(), GovernanceTestSupport.context(), 150L);
@@ -1443,6 +1491,23 @@ public class McpStdioServerTest {
         } finally {
             release.countDown();
         }
+
+        List<JsonNode> frames = new ArrayList<>();
+        for (String line : out.toString(StandardCharsets.UTF_8).split("\n")) {
+            if (!line.isBlank()) {
+                frames.add(MAPPER.readTree(line));
+            }
+        }
+        JsonNode abandoned = frames.stream()
+                .filter(frame -> frame.path("id").asInt() == 1).findFirst().orElseThrow();
+        JsonNode reset = frames.stream()
+                .filter(frame -> frame.path("id").asInt() == 2).findFirst().orElseThrow();
+        String abandonedText = abandoned.at("/result/content/0/text").asText();
+        assertTrue("文本调用复位后不得声称浏览器已禁用: " + abandonedText,
+                abandonedText.contains("browser tools remain available"));
+        assertFalse(reset.at("/result/browserPoisoned").asBoolean());
+        assertTrue("复位响应文案必须跟随真实置毒状态: " + reset,
+                reset.at("/result/note").asText().contains("browser tools remain available"));
 
         ToolCallAuditEvent resetEvent = audits.events().stream()
                 .filter(event -> event.decision() == GovernanceAction.RESET)
@@ -1982,6 +2047,31 @@ public class McpStdioServerTest {
      * <p>{@code BufferedReader.ready()} 只保证“有字符”，不保证“有整行”：直接读流会在半行处阻塞，
      * deadline 检查随之中断——表现出来就是“调用了、不超时、也不回帧”。
      */
+    @Test
+    public void pumpHandoffRetainsFrameWhenInterrupted() throws Exception {
+        Inbound frame = Inbound.request(MAPPER.readTree(
+                "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}"));
+        McpStdioServer.InboundSource inbound = () -> {
+            Thread.currentThread().interrupt();
+            return frame;
+        };
+        BlockingQueue<Inbound> liveFrames = new ArrayBlockingQueue<>(1);
+        AtomicReference<CompletableFuture<Inbound>> waiter =
+                new AtomicReference<>(new CompletableFuture<>());
+        AtomicBoolean inputClosed = new AtomicBoolean();
+
+        try {
+            assertFalse("中断中的 pump 不应继续搬运",
+                    McpStdioServer.pumpOne(inbound, liveFrames, waiter, inputClosed));
+            assertEquals("已取出的帧必须由收尾排空接手", frame, liveFrames.poll());
+            assertFalse("中断退场时不能提前通知等待方", waiter.get().isDone());
+            assertFalse("中断不是 EOF", inputClosed.get());
+            assertTrue("退场时必须恢复中断状态", Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
     @Test
     public void halfWrittenFrameDoesNotFreezeTheToolDeadline() throws Exception {
         CountDownLatch release = new CountDownLatch(1);

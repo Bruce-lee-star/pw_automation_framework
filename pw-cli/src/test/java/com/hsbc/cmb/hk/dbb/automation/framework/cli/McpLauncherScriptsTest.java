@@ -57,6 +57,10 @@ public class McpLauncherScriptsTest {
         assertTrue(posix.contains("launcher.args"));
         assertFalse(posix.contains("$ROOT/lib/*"));
         assertTrue(posix.contains("java \"@$ARGS_FILE\""));
+        assertTrue("shim 必须拒绝客户端注入的 JVM 选项",
+                posix.contains("-D*|-X*|-XX:*"));
+        assertTrue("拒绝时必须给出可审计的报错",
+                posix.contains("JVM options are not allowed in client args"));
 
         String windows = Files.readString(Path.of("src/main/resources/mcp-dist/bin/pw-mcp.cmd"),
                 StandardCharsets.UTF_8);
@@ -65,6 +69,11 @@ public class McpLauncherScriptsTest {
         assertTrue(windows.contains("launcher.args"));
         assertFalse(windows.contains("\\lib\\*"));
         assertTrue(windows.contains("java @\"%ARGS_FILE%\""));
+        assertTrue("Windows shim 必须拒绝 -D/-X/-XX 三类 JVM 选项",
+                windows.contains("\"-D\"") && windows.contains("\"-X\"")
+                        && windows.contains("\"-XX:\""));
+        assertTrue("拒绝时必须给出可审计的报错",
+                windows.contains("JVM options are not allowed in client args"));
     }
 
     @Test
@@ -82,6 +91,9 @@ public class McpLauncherScriptsTest {
         assertTrue(sums.contains("  manifest.json\n"));
         assertTrue("签名必须进入 SHA256SUMS，捆包时不能被重算绕过",
                 sums.contains("  manifest.json.sig\n"));
+        String manifest = Files.readString(staging.resolve("manifest.json"), StandardCharsets.UTF_8);
+        assertTrue(manifest.contains("\"artifactSha256\""));
+        assertTrue(manifest.contains("lib/a.jar"));
     }
 
     @Test
@@ -89,6 +101,7 @@ public class McpLauncherScriptsTest {
         Path staging = temp.newFolder("staging-project").toPath();
         Files.createDirectories(staging.resolve("lib"));
         Files.writeString(staging.resolve("lib/a.jar"), "stub", StandardCharsets.UTF_8);
+        Files.writeString(staging.resolve("lib/pw-cli-1.2.3.jar"), "project-jar", StandardCharsets.UTF_8);
 
         McpDistGenerator.main(new String[]{staging.toString(), "1.2.3", "LauncherMain",
                 "BridgeMain", "lib/pw-cli-1.2.3.jar"});

@@ -22,17 +22,19 @@ public record McpArtifactManifest(int schemaVersion,
                                   String mainClass,
                                   String bridgeMainClass,
                                   Map<String, String> launchers,
-                                  List<String> classpath) {
+                                  List<String> classpath,
+                                  Map<String, String> artifactSha256) {
 
     public McpArtifactManifest {
         launchers = launchers == null ? Map.of() : Map.copyOf(launchers);
         classpath = classpath == null ? List.of() : List.copyOf(classpath);
+        artifactSha256 = artifactSha256 == null ? Map.of() : Map.copyOf(artifactSha256);
     }
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    /** 当前清单 schema。 */
-    public static final int CURRENT_SCHEMA = 1;
+    /** 当前清单 schema；2 起把 classpath jar 哈希纳入签名清单。 */
+    public static final int CURRENT_SCHEMA = 2;
 
     /** 从文件读取并校验。 */
     public static McpArtifactManifest parse(Path file) throws IOException {
@@ -49,7 +51,8 @@ public record McpArtifactManifest(int schemaVersion,
                 requiredText(object, "mainClass"),
                 requiredText(object, "bridgeMainClass"),
                 readLaunchers(object),
-                readClasspath(object));
+                readClasspath(object),
+                readArtifactSha256(object));
         manifest.validate();
         return manifest;
     }
@@ -80,6 +83,29 @@ public record McpArtifactManifest(int schemaVersion,
                 throw McpDistributionException.input("invalid manifest.classpath entry: " + entry);
             }
         }
+        if (artifactSha256.size() != classpath.size()
+                || !artifactSha256.keySet().containsAll(classpath)) {
+            throw McpDistributionException.input(
+                    "manifest.artifactSha256 must contain exactly one hash per classpath jar");
+        }
+        for (Map.Entry<String, String> entry : artifactSha256.entrySet()) {
+            McpChecksums.parse("sha256:" + entry.getValue());
+        }
+    }
+
+    /** 校验已安装 jar 内容与签名清单中的哈希一致。 */
+    public void verifyArtifacts(Path root) throws IOException {
+        for (String entry : classpath) {
+            Path jar = root.resolve(entry.replace('/', java.io.File.separatorChar));
+            if (!Files.isRegularFile(jar)) {
+                throw McpDistributionException.input("distribution is missing a classpath jar: " + entry);
+            }
+            String expected = McpChecksums.parse("sha256:" + artifactSha256.get(entry));
+            String actual = McpChecksums.sha256(jar);
+            if (!expected.equals(actual)) {
+                throw McpDistributionException.input("classpath jar checksum failed: " + entry);
+            }
+        }
     }
 
     private static Map<String, String> readLaunchers(ObjectNode object) {
@@ -100,6 +126,16 @@ public record McpArtifactManifest(int schemaVersion,
         List<String> result = new ArrayList<>();
         node.forEach(item -> result.add(item.asText()));
         return List.copyOf(result);
+    }
+
+    private static Map<String, String> readArtifactSha256(ObjectNode object) {
+        JsonNode node = object.get("artifactSha256");
+        if (node == null || !node.isObject()) {
+            throw McpDistributionException.input("manifest.artifactSha256 must be a JSON object");
+        }
+        Map<String, String> result = new LinkedHashMap<>();
+        node.fields().forEachRemaining(entry -> result.put(entry.getKey(), entry.getValue().asText()));
+        return Map.copyOf(result);
     }
 
     private static int requiredInt(ObjectNode object, String field) {

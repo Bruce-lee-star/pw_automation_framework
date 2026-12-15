@@ -25,6 +25,11 @@ public final class McpConfig {
 
     /** 已批准来源（逗号分隔）；优先于环境变量。 */
     public static final String ORIGINS_PROPERTY = "pw.mcp.approved.origins";
+    /**
+     * 启动器已翻译过项目配置的标记：设置后 {@link #ORIGINS_PROPERTY} 为空即代表显式清空，
+     * 不再回退环境变量，避免空 origins 意外继承更宽的进程级白名单。
+     */
+    public static final String ORIGINS_EXPLICIT_PROPERTY = "pw.mcp.origins.explicit";
     /** 已批准来源的环境变量形态（CI / IDE MCP 配置里更方便）。 */
     public static final String ORIGINS_ENV = "PW_MCP_APPROVED_ORIGINS";
     /** 非秘密环境别名（逗号分隔）。 */
@@ -60,10 +65,7 @@ public final class McpConfig {
 
     /** 已批准来源列表（去空白、去重、保序）；未配置返回空列表。 */
     public static List<String> approvedOrigins() {
-        String raw = System.getProperty(ORIGINS_PROPERTY);
-        if (raw == null || raw.isBlank()) {
-            raw = System.getenv(ORIGINS_ENV);
-        }
+        String raw = originsRaw();
         if (raw == null || raw.isBlank()) {
             return List.of();
         }
@@ -75,6 +77,28 @@ public final class McpConfig {
             }
         }
         return List.copyOf(origins);
+    }
+
+    /** 有效来源：{@code config} / {@code property} / {@code environment} / {@code none}。 */
+    public static String originsSource() {
+        if (System.getProperty(ORIGINS_EXPLICIT_PROPERTY) != null) {
+            return "config";
+        }
+        String raw = System.getProperty(ORIGINS_PROPERTY);
+        if (raw != null && !raw.isBlank()) {
+            return "property";
+        }
+        raw = System.getenv(ORIGINS_ENV);
+        return raw == null || raw.isBlank() ? "none" : "environment";
+    }
+
+    private static String originsRaw() {
+        if (System.getProperty(ORIGINS_EXPLICIT_PROPERTY) != null) {
+            //  启动器明确翻译过配置：空串是"清空"语义，不再继承环境变量。
+            return System.getProperty(ORIGINS_PROPERTY);
+        }
+        String raw = System.getProperty(ORIGINS_PROPERTY);
+        return raw == null || raw.isBlank() ? System.getenv(ORIGINS_ENV) : raw;
     }
 
     /** {@code SkeletonCli --origin} 的实参形态；空配置返回空串（调用方须先判空并拒绝）。 */

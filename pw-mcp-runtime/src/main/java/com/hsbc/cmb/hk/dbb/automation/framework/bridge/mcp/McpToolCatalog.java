@@ -503,9 +503,14 @@ public final class McpToolCatalog {
                 property.put("type", "boolean");
                 property.put("default", false);
             }
-            case "includeOcclusion", "includeSnapshot", "includeScreenshot" -> {
+            case "includeOcclusion", "includeSnapshot" -> {
                 property.put("type", "boolean");
                 property.put("default", true);
+            }
+            case "includeScreenshot" -> {
+                //  截图是不经文本脱敏的原始页面像素，必须显式 opt-in。
+                property.put("type", "boolean");
+                property.put("default", false);
             }
             case "fullPage" -> {
                 property.put("type", "boolean");

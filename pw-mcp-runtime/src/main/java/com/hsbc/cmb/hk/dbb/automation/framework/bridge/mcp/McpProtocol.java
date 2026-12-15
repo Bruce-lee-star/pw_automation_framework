@@ -108,7 +108,9 @@ public final class McpProtocol {
     /** 参数摘要长度：与 {@code ApprovalPending.MAX_SUMMARY_CHARS} 对齐，人要在终端一眼看完。 */
     private static final int MAX_SUMMARY_CHARS = 200;
     /** 整数只接受十进制写法；允许 `.0` 仅是枚举归一化所需，指数/十六进制/后缀一律拒绝。 */
-    private static final Pattern DECIMAL_INTEGER = Pattern.compile("-?(?:0|[1-9]\\d*)(?:\\.0+)?");
+    private static final Pattern DECIMAL_INTEGER = Pattern.compile("-?(?:0|[1-9]\\d*)");
+    /** 枚举候选来自服务端 schema，允许 1.0 这类等价十进制写法；客户端实参仍须是 JSON 整数字面量。 */
+    private static final Pattern DECIMAL_INTEGER_ENUM = Pattern.compile("-?(?:0|[1-9]\\d*)(?:\\.0+)?");
     private static final Pattern DECIMAL_NUMBER =
             Pattern.compile("-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?");
     private static final BigDecimal DECIMAL_LONG_MIN = BigDecimal.valueOf(Long.MIN_VALUE);
@@ -789,17 +791,11 @@ public final class McpProtocol {
                         }
                     }
                     case "boolean" -> {
-                        if (value.isBoolean()) {
-                            scalar = Boolean.toString(value.asBoolean());
-                        } else if (value.isTextual()) {
-                            String raw = value.asText().trim();
-                            if (!"true".equalsIgnoreCase(raw) && !"false".equalsIgnoreCase(raw)) {
-                                return "argument '" + field + "' must be a boolean";
-                            }
-                            scalar = raw.toLowerCase(Locale.ROOT);
-                        } else {
+                        //  与适配层 optionalBoolean 同源：只接受 JSON 布尔，不把 "true" 悄悄当 false。
+                        if (!value.isBoolean()) {
                             return "argument '" + field + "' must be a boolean";
                         }
+                        scalar = Boolean.toString(value.asBoolean());
                     }
                     case "integer" -> {
                         BigDecimal parsed = finiteNumber(value, field, "integer");
@@ -1281,6 +1277,12 @@ public final class McpProtocol {
      * 不再经 double 把超过 2^53 的整数悄悄改写。NaN / Infinity 自然不匹配十进制正则。</p>
      */
     private static BigDecimal finiteNumber(JsonNode value, String field, String type) {
+        return finiteNumber(value, field, type,
+                "integer".equals(type) ? DECIMAL_INTEGER : DECIMAL_NUMBER);
+    }
+
+    private static BigDecimal finiteNumber(JsonNode value, String field, String type,
+                                           Pattern pattern) {
         String raw;
         String article = "integer".equals(type) ? "an" : "a";
         if (value.isNumber()) {
@@ -1290,7 +1292,6 @@ public final class McpProtocol {
         } else {
             throw new IllegalArgumentException("argument '" + field + "' must be " + article + " " + type);
         }
-        Pattern pattern = "integer".equals(type) ? DECIMAL_INTEGER : DECIMAL_NUMBER;
         if (!pattern.matcher(raw).matches()) {
             throw new IllegalArgumentException("argument '" + field + "' must be " + article + " " + type);
         }
@@ -1332,7 +1333,7 @@ public final class McpProtocol {
                     yield raw.toLowerCase(Locale.ROOT);
                 }
                 case "integer" -> {
-                    BigDecimal parsed = finiteNumber(candidate, "enum", "integer");
+                    BigDecimal parsed = finiteNumber(candidate, "enum", "integer", DECIMAL_INTEGER_ENUM);
                     if (parsed.compareTo(DECIMAL_LONG_MIN) < 0
                             || parsed.compareTo(DECIMAL_LONG_MAX) > 0) {
                         yield null;

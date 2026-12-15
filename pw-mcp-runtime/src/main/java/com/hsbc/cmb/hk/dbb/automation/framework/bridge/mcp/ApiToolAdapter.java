@@ -4,11 +4,15 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.TextNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.ToolResultSanitizer;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.api.ApiOperationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.api.ApiOperationResult;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SensitiveDataSanitizer;
 
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /** MCP adapter for business-owned, explicitly allowlisted API operations. */
@@ -24,9 +28,15 @@ public final class ApiToolAdapter {
             Pattern.CASE_INSENSITIVE);
 
     private final ApiOperationProvider provider;
+    private final Set<String> allowedOperations;
 
     public ApiToolAdapter(ApiOperationProvider provider) {
+        this(provider, provider == null ? Set.of() : provider.allowedOperations());
+    }
+
+    ApiToolAdapter(ApiOperationProvider provider, Set<String> allowedOperations) {
         this.provider = provider;
+        this.allowedOperations = allowedOperations == null ? Set.of() : Set.copyOf(allowedOperations);
     }
 
     public static ApiToolAdapter unavailable() {
@@ -45,6 +55,11 @@ public final class ApiToolAdapter {
         String reference = required(arguments, "reference");
         if (!ALIAS.matcher(operation).matches()) {
             throw new IllegalArgumentException("operation must be a registered business alias");
+        }
+        if (!allowedOperations.contains(operation)) {
+            //  正则只约束形态，是否可调用由业务 provider 的显式注册表决定；
+            //  未注册的别名不得进入 execute，避免把格式合法当作授权。
+            throw new IllegalArgumentException("operation is not registered by the business provider");
         }
         if (reference.length() > MAX_REFERENCE_CHARS
                 || !REFERENCE.matcher(reference).matches()) {
@@ -110,6 +125,16 @@ public final class ApiToolAdapter {
             var output = MAPPER.createArrayNode();
             input.forEach(value -> output.add(redactFields(value)));
             return output;
+        }
+        //  字段名白名单挡不住把凭据放进普通键名：叶子值复用出域文本脱敏与值级识别。
+        if (input.isTextual()) {
+            String original = input.textValue();
+            String safe = ToolResultSanitizer.sanitizeText(original);
+            if (SensitiveDataSanitizer.looksSensitiveByValue(original)
+                    || SensitiveDataSanitizer.looksSensitiveByValue(safe)) {
+                safe = SensitiveDataSanitizer.maskToken();
+            }
+            return TextNode.valueOf(safe);
         }
         return input.deepCopy();
     }

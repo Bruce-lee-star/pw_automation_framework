@@ -14,6 +14,7 @@ import org.junit.Test;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.Assert.assertEquals;
@@ -46,7 +47,9 @@ public class ApiToolContractTest {
     public void providerResultsFilterSensitiveFieldsAndNeverEchoReference() throws Exception {
         ApiToolAdapter adapter = new ApiToolAdapter((operation, reference) ->
                 ApiOperationResult.success("{\"status\":\"ready\",\"nested\":{\"accessToken\":\"hidden\","
-                        + "\"count\":3}}"));
+                        + "\"count\":3,\"note\":\"4111111111111111\","
+                        + "\"hint\":\"token=abc123\"},"
+                        + "\"contacts\":[\"13800138000\"]}"), Set.of("lookup_status"));
 
         ApiToolAdapter.Result result = adapter.call(MAPPER.readTree(
                 "{\"operation\":\"lookup_status\",\"reference\":\"O63_SIT1:WP7UAT2_2\"}"));
@@ -56,14 +59,20 @@ public class ApiToolContractTest {
         assertEquals("lookup_status", payload.path("operation").asText());
         assertEquals("ready", payload.at("/data/status").asText());
         assertEquals(3, payload.at("/data/nested/count").asInt());
+        assertEquals("***", payload.at("/data/nested/note").asText());
+        assertEquals("***", payload.at("/data/contacts/0").asText());
+        assertEquals("token=<redacted>", payload.at("/data/nested/hint").asText());
         assertFalse(result.text().contains("hidden"));
+        assertFalse(result.text().contains("abc123"));
+        assertFalse(result.text().contains("4111111111111111"));
+        assertFalse(result.text().contains("13800138000"));
         assertFalse(result.text().contains("O63_SIT1:WP7UAT2_2"));
     }
 
     @Test
     public void sensitiveOperationCanSucceedWithoutReturningItsOutput() throws Exception {
         ApiToolAdapter adapter = new ApiToolAdapter((operation, reference) ->
-                ApiOperationResult.sensitiveSuccess());
+                ApiOperationResult.sensitiveSuccess(), Set.of("get_security_code"));
 
         ApiToolAdapter.Result result = adapter.call(MAPPER.readTree(
                 "{\"operation\":\"get_security_code\",\"reference\":\"test-user\"}"));
@@ -81,7 +90,7 @@ public class ApiToolContractTest {
         ApiToolAdapter adapter = new ApiToolAdapter((operation, reference) -> {
             called.set(true);
             return ApiOperationResult.success("{}");
-        });
+        }, Set.of("get_security_code"));
 
         assertThrows(IllegalArgumentException.class, () -> adapter.call(MAPPER.readTree(
                 "{\"operation\":\"get_security_code\",\"reference\":\"https://invalid.example/path\"}")));
@@ -89,13 +98,28 @@ public class ApiToolContractTest {
     }
 
     @Test
+    public void unregisteredOperationIsRejectedBeforeProviderExecution() {
+        AtomicBoolean called = new AtomicBoolean();
+        ApiToolAdapter adapter = new ApiToolAdapter((operation, reference) -> {
+            called.set(true);
+            return ApiOperationResult.success("{}");
+        }, Set.of("lookup_status"));
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> adapter.call(MAPPER.readTree(
+                        "{\"operation\":\"not_registered\",\"reference\":\"qa\"}")));
+        assertTrue(error.getMessage(), error.getMessage().contains("not registered"));
+        assertFalse("未注册的别名不得进入业务 provider", called.get());
+    }
+
+    @Test
     public void providerExceptionsAndInvalidResultsAreRedacted() throws Exception {
         String secret = "sensitive-provider-error";
         ApiToolAdapter throwing = new ApiToolAdapter((operation, reference) -> {
             throw new IllegalStateException(secret);
-        });
+        }, Set.of("get_security_code"));
         ApiToolAdapter invalid = new ApiToolAdapter((operation, reference) ->
-                ApiOperationResult.success("{\"status\":\"ok\"} trailing"));
+                ApiOperationResult.success("{\"status\":\"ok\"} trailing"), Set.of("lookup_status"));
 
         ApiToolAdapter.Result failure = throwing.call(MAPPER.readTree(
                 "{\"operation\":\"get_security_code\",\"reference\":\"test-user\"}"));
@@ -116,7 +140,7 @@ public class ApiToolContractTest {
                 .anyMatch(value -> McpToolCatalog.CALL_API.equals(value.asText())));
 
         ApiToolAdapter api = new ApiToolAdapter((operation, reference) ->
-                ApiOperationResult.success("{\"status\":\"available\"}"));
+                ApiOperationResult.success("{\"status\":\"available\"}"), Set.of("lookup_status"));
         JsonNode visibleList = handle("tools/list", MAPPER.createObjectNode(), api);
         assertTrue(visibleList.at("/result/tools").findValues("name").stream()
                 .anyMatch(value -> McpToolCatalog.CALL_API.equals(value.asText())));
@@ -137,7 +161,7 @@ public class ApiToolContractTest {
     @Test
     public void protocolRejectsArbitraryUrlArgument() {
         ApiToolAdapter api = new ApiToolAdapter((operation, reference) ->
-                ApiOperationResult.success("{}"));
+                ApiOperationResult.success("{}"), Set.of("lookup_status"));
         ObjectNode arguments = MAPPER.createObjectNode()
                 .put("operation", "lookup_status")
                 .put("reference", "qa")
@@ -159,7 +183,7 @@ public class ApiToolContractTest {
             ApiToolAdapter throwing = new ApiToolAdapter((operation, reference) -> {
                 called.set(true);
                 throw new IllegalStateException("Authorization: Bearer token-abc123 otp=654321");
-            });
+            }, Set.of("lookup_status", "get_security_code"));
             for (String reference : List.of("https://evil.test/path", "../local",
                     "\\\\fileserver\\share\\secret.txt", "x".repeat(257), "_leading", "has space")) {
                 JsonNode frame = callApi(throwing, "lookup_status", reference, audit);
@@ -178,7 +202,8 @@ public class ApiToolContractTest {
             assertTrue("合法别名应进入 provider", called.get());
 
             JsonNode safe = callApi(new ApiToolAdapter((operation, reference) ->
-                            ApiOperationResult.success("{\"status\":\"ok\",\"accessToken\":\"hidden\"}")),
+                            ApiOperationResult.success("{\"status\":\"ok\",\"accessToken\":\"hidden\"}"),
+                            Set.of("lookup_status")),
                     "lookup_status", "account.alias_1:wp7", audit);
             assertFalse(safe.has("error"));
             String safeText = safe.at("/result/content/0/text").asText();

@@ -228,6 +228,23 @@ public class McpDistributionContractTest {
     }
 
     @Test
+    public void installedJarTamperIsRejectedByLauncher() throws Exception {
+        Path home = temp.newFolder("tampered-jar-home").toPath();
+        McpDistributionPaths paths = McpDistributionPaths.of(home);
+        Path dist = createDist("1.2.3");
+        String sha = "sha256:" + McpChecksums.sha256(dist);
+        McpLocalState.install(paths, dist, "1.2.3", sha, false, true);
+        McpProjectConfig config = McpProjectConfig.template("1.2.3", sha);
+
+        McpLauncher.verifyDistribution(paths, config);
+
+        Files.writeString(paths.versionDir("1.2.3").resolve("lib/pw-mcp-stub.jar"),
+                "tampered", StandardCharsets.UTF_8);
+        assertThrows(McpDistributionException.class,
+                () -> McpLauncher.verifyDistribution(paths, config));
+    }
+
+    @Test
     public void projectConfigRoundTripAndVersionUpdate() throws IOException {
         Path file = temp.newFolder("config").toPath().resolve("config.json");
         McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
@@ -329,6 +346,7 @@ public class McpDistributionContractTest {
         try {
             McpLauncher.applyProperties(config, root);
             assertEquals("codegen", System.getProperty(McpConfig.ORIGINS_PROPERTY));
+            assertEquals("true", System.getProperty(McpConfig.ORIGINS_EXPLICIT_PROPERTY));
             assertEquals("codegen", System.getProperty(McpLauncher.TESTBED_ORIGINS_PROPERTY));
             assertEquals(McpLauncher.DEFAULT_BROWSER_HOST,
                     System.getProperty(McpStdioServer.BROWSER_HOST_PROPERTY));
@@ -348,6 +366,45 @@ public class McpDistributionContractTest {
     }
 
     @Test
+    public void launcherEmptyOriginsClearsInheritedAllowlist() throws IOException {
+        Path root = temp.newFolder("project-empty-origins").toPath();
+        McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
+        McpProjectConfig config = new McpProjectConfig(template.schemaVersion(), template.version(),
+                template.checksum(), template.browser(), List.of(), template.governance(),
+                template.audit(), template.approval(), template.aliases(), template.redaction());
+        Map<String, String> saved = saveProperties();
+        try {
+            System.setProperty(McpConfig.ORIGINS_PROPERTY, "inherited-origin");
+            System.setProperty(McpLauncher.TESTBED_ORIGINS_PROPERTY, "inherited-origin");
+            McpLauncher.applyProperties(config, root);
+            assertEquals("", System.getProperty(McpConfig.ORIGINS_PROPERTY));
+            assertEquals("", System.getProperty(McpLauncher.TESTBED_ORIGINS_PROPERTY));
+            assertEquals("true", System.getProperty(McpConfig.ORIGINS_EXPLICIT_PROPERTY));
+            assertEquals(List.of(), McpConfig.approvedOrigins());
+            assertEquals("config", McpConfig.originsSource());
+        } finally {
+            restoreProperties(saved);
+        }
+    }
+
+    @Test
+    public void launcherClearsClientInjectableSecurityProperties() {
+        Map<String, String> saved = saveProperties();
+        try {
+            for (String key : McpLauncher.managedProperties()) {
+                System.setProperty(key, "injected-by-client");
+            }
+            McpLauncher.clearClientInjectableProperties();
+            for (String key : McpLauncher.managedProperties()) {
+                assertFalse("客户端注入的 " + key + " 必须在启动前被清除",
+                        "injected-by-client".equals(System.getProperty(key)));
+            }
+        } finally {
+            restoreProperties(saved);
+        }
+    }
+
+    @Test
     public void doctorReportsMissingConfigAsError() throws IOException {
         Path root = temp.newFolder("doctor").toPath();
         McpDoctor.Report report = McpDoctor.check(root, root.resolve(".pw-mcp/config.json"), 1000);
@@ -355,6 +412,53 @@ public class McpDistributionContractTest {
         assertTrue(report.checks().stream()
                 .anyMatch(check -> check.level() == McpDoctor.Level.ERROR
                         && "Config".equals(check.name())));
+    }
+
+    @Test
+    public void doctorReportsExplicitEmptyOriginSource() throws Exception {
+        Path root = temp.newFolder("doctor-empty-origins").toPath();
+        McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
+        McpProjectConfig config = new McpProjectConfig(template.schemaVersion(), template.version(),
+                template.checksum(), template.browser(), List.of(), template.governance(),
+                template.audit(), template.approval(), template.aliases(), template.redaction());
+        Path configPath = root.resolve(".pw-mcp/config.json");
+        Files.createDirectories(Objects.requireNonNull(configPath.getParent()));
+        Files.writeString(configPath, MAPPER.writeValueAsString(config), StandardCharsets.UTF_8);
+
+        McpDoctor.Report report = McpDoctor.check(root, configPath, 200);
+        var origin = report.checks().stream()
+                .filter(check -> "Origin allowlist".equals(check.name()))
+                .findFirst().orElseThrow();
+        assertEquals(McpDoctor.Level.WARN, origin.level());
+        assertTrue(origin.message(), origin.message().contains("effective source=config (none)"));
+    }
+
+    @Test
+    public void doctorUsesExplicitConfigPathForClientConfigCheck() throws Exception {
+        Path root = temp.newFolder("doctor-custom-config").toPath();
+        McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
+        Path custom = root.resolve("custom/pw-mcp.json");
+        Files.createDirectories(Objects.requireNonNull(custom.getParent()));
+        Files.writeString(custom, MAPPER.writeValueAsString(template), StandardCharsets.UTF_8);
+
+        Path ide = McpProjectHome.clientConfigFile(root).toAbsolutePath().normalize();
+        Files.createDirectories(Objects.requireNonNull(ide.getParent()));
+        var config = MAPPER.createObjectNode();
+        var server = config.putObject("servers").putObject(McpIdeConfigEditor.SERVER_KEY);
+        server.put("command", McpIdeConfigEditor.PORTABLE_COMMAND);
+        var args = server.putArray("args");
+        args.add("serve").add("--config").add(custom.toAbsolutePath().normalize().toString());
+        Files.writeString(ide, MAPPER.writeValueAsString(config), StandardCharsets.UTF_8);
+        try {
+            McpDoctor.Report report = McpDoctor.check(root, custom, 200);
+            var client = report.checks().stream()
+                    .filter(check -> "Client config".equals(check.name()))
+                    .findFirst().orElseThrow();
+            assertEquals(McpDoctor.Level.OK, client.level());
+            assertTrue(client.message(), client.message().contains("points at this repo"));
+        } finally {
+            Files.deleteIfExists(ide);
+        }
     }
 
     @Test
@@ -408,6 +512,14 @@ public class McpDistributionContractTest {
                 .contains("<redacted>"));
         assertFalse(AuditRedactor.text("authorization: \"Bearer eyJhbGciOi\"")
                 .contains("eyJhbGciOi"));
+        assertTrue(AuditRedactor.text("Authorization: Bearer token-abc123")
+                .contains("<redacted>"));
+        assertFalse(AuditRedactor.text("Authorization: Bearer token-abc123")
+                .contains("token-abc123"));
+        assertTrue(AuditRedactor.text("retry with Basic dXNlcjpwYXNz now")
+                .contains("<redacted>"));
+        assertFalse(AuditRedactor.text("retry with Basic dXNlcjpwYXNz now")
+                .contains("dXNlcjpwYXNz"));
     }
 
     private Path createDist(String version) throws IOException {
@@ -420,7 +532,7 @@ public class McpDistributionContractTest {
         Files.writeString(stage.resolve("classpath.txt"), "lib/pw-mcp-stub.jar\n", StandardCharsets.UTF_8);
 
         ObjectNode manifest = MAPPER.createObjectNode();
-        manifest.put("schemaVersion", 1);
+        manifest.put("schemaVersion", McpArtifactManifest.CURRENT_SCHEMA);
         manifest.put("version", version);
         manifest.put("configSchemaVersion", 1);
         manifest.put("transport", "stdio");
@@ -432,6 +544,9 @@ public class McpDistributionContractTest {
         launchers.put("windows", "bin/pw-mcp.cmd");
         ArrayNode classpath = manifest.putArray("classpath");
         classpath.add("lib/pw-mcp-stub.jar");
+        ObjectNode artifacts = manifest.putObject("artifactSha256");
+        artifacts.put("lib/pw-mcp-stub.jar",
+                McpChecksums.sha256(stage.resolve("lib/pw-mcp-stub.jar")));
         Files.writeString(stage.resolve("manifest.json"), MAPPER.writeValueAsString(manifest),
                 StandardCharsets.UTF_8);
         McpManifestSignatures.sign(stage, Path.of(System.getProperty(

@@ -438,7 +438,8 @@ public class AuditSummaryContractTest {
         assertEquals(AuditReportCli.EXIT_OK, capture.exit);
         assertTrue(capture.out.contains("Audit summary"));
         assertTrue(capture.out.contains("Events    : 1 ("));
-        assertTrue(capture.out.contains("CANCELLED/RESET/POLICY_CHANGE/OUTPUT_REJECTED"));
+        assertTrue(capture.out.contains(
+                "CANCELLED/RESET/POLICY_CHANGE/OUTPUT_REJECTED/OUTPUT_DELIVERY_FAILED"));
         assertTrue(capture.out.contains("not counted as tool calls"));
         assertTrue(capture.err.isEmpty());
     }

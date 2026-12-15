@@ -8,6 +8,7 @@ import java.io.PrintStream;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -37,6 +38,7 @@ final class AsyncAuditSink implements AuditSink {
     private final PrintStream err;
     private final McpMetrics metrics;
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final CountDownLatch quiesceFinished = new CountDownLatch(1);
     private final AtomicBoolean delegateClosed = new AtomicBoolean();
     private final AtomicLong lostEvents = new AtomicLong();
     private final AtomicLong rejectedWrites = new AtomicLong();
@@ -111,6 +113,11 @@ final class AsyncAuditSink implements AuditSink {
         }
     }
 
+    /** 包内观察点：测试需要确认 quiesce 线程已经取得状态迁移所有权。 */
+    boolean isClosed() {
+        return closed.get();
+    }
+
     @Override
     public long lostEvents() {
         return lostEvents.get();
@@ -128,8 +135,20 @@ final class AsyncAuditSink implements AuditSink {
      */
     @Override
     public void close() throws IOException {
-        //  quiesce 可能为 false（之前已为迟到 worker 调过）：delegate 仍必须在这里关闭一次。
+        //  quiesce 可能为 false（之前已为迟到 worker 调过）：这里要等那次排空真正结束。
         quiesce();
+        try {
+            if (!quiesceFinished.await(CLOSE_JOIN_MILLIS, TimeUnit.MILLISECONDS)) {
+                if (err != null) {
+                    err.println("[mcp][warn] audit sink delegate left open: quiesce has not finished;"
+                            + " avoiding concurrent close with a late audit write");
+                }
+                return;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
         if (delegateClosed.compareAndSet(false, true)) {
             delegate.close();
         }
@@ -147,37 +166,41 @@ final class AsyncAuditSink implements AuditSink {
         if (!closed.compareAndSet(false, true)) {
             return false;
         }
-        boolean poisoned;
         try {
-            //  队列可能正好满：给写线程 200ms 腾一个槽；腾不出来也不能在这里永久阻塞。
-            poisoned = queue.offer(POISON, OFFER_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            poisoned = false;
-        }
-        try {
-            writer.join(CLOSE_JOIN_MILLIS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        if (writer.isAlive() && err != null) {
-            err.println("[mcp][warn] audit writer did not stop within " + CLOSE_JOIN_MILLIS
-                    + "ms (poison=" + poisoned + "); remaining events are written synchronously");
-        }
-        drainSynchronously();
-        if (writer.isAlive()) {
-            //  排空后队列已空：写线程只剩 take() 这一个阻塞点，可以安全打断，避免 close 拖满 join 预算。
-            writer.interrupt();
+            boolean poisoned;
             try {
-                writer.join(200L);
+                //  队列可能正好满：给写线程 200ms 腾一个槽；腾不出来也不能在这里永久阻塞。
+                poisoned = queue.offer(POISON, OFFER_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                poisoned = false;
+            }
+            try {
+                writer.join(CLOSE_JOIN_MILLIS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
+            if (writer.isAlive() && err != null) {
+                err.println("[mcp][warn] audit writer did not stop within " + CLOSE_JOIN_MILLIS
+                        + "ms (poison=" + poisoned + "); remaining events are written synchronously");
+            }
+            drainSynchronously();
+            if (writer.isAlive()) {
+                //  排空后队列已空：写线程只剩 take() 这一个阻塞点，可以安全打断，避免 close 拖满 join 预算。
+                writer.interrupt();
+                try {
+                    writer.join(200L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            if (err != null) {
+                err.println("[mcp][warn] audit sink quiesced; delegate left open for late tool-worker audits");
+            }
+            return true;
+        } finally {
+            quiesceFinished.countDown();
         }
-        if (err != null) {
-            err.println("[mcp][warn] audit sink quiesced; delegate left open for late tool-worker audits");
-        }
-        return true;
     }
 
     /** 关闭后仍留在队列里的事件：逐条同步写，写失败只计数不抛出（关闭路径不能反过来中断收尾）。 */

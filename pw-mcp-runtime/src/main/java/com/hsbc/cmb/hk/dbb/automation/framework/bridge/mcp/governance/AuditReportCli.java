@@ -123,7 +123,7 @@ public final class AuditReportCli {
         out.println("  Execution : " + summary.executed() + " (succeeded " + summary.succeeded()
                 + " / failed " + summary.failed() + " / timed out (unknown result) " + summary.timedOut() + ")");
         out.println("  Basis     : decisions/risks/sources/principals/tools count once per settled call; "
-                + "CANCELLED/RESET/POLICY_CHANGE/OUTPUT_REJECTED are listed separately as control-plane evidence and not counted as tool calls; "
+                + "CANCELLED/RESET/POLICY_CHANGE/OUTPUT_REJECTED/OUTPUT_DELIVERY_FAILED are listed separately as control-plane evidence and not counted as tool calls; "
                 + "event lines also carry intent");
         out.println("  Gaps      : " + summary.auditGaps() + " (intent without a paired result; outcome unprovable)");
         String frameSplit = "result " + summary.outputRejectedResults()

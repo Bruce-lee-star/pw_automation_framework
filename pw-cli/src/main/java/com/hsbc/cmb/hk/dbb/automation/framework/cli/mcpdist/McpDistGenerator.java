@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.cli.mcpdist;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpArtifactManifest;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpClasspath;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpManifestSignatures;
 
@@ -15,7 +16,9 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 /**
@@ -64,7 +67,8 @@ public final class McpDistGenerator {
         }
         classpath.sort(Comparator.naturalOrder());
         McpClasspath.write(staging, classpath);
-        String manifest = manifest(version, launcherMain, bridgeMain, classpath);
+        String manifest = manifest(version, launcherMain, bridgeMain, classpath,
+                artifactHashes(staging, classpath));
         Files.writeString(staging.resolve("manifest.json"), manifest, StandardCharsets.UTF_8);
         //  发布机必须提供私钥；没有签名就不生成可分发的归档。
         McpManifestSignatures.sign(staging, McpManifestSignatures.configuredPrivateKeyFile());
@@ -81,9 +85,10 @@ public final class McpDistGenerator {
     }
 
     private static String manifest(String version, String launcherMain, String bridgeMain,
-                                   List<String> classpath) throws IOException {
+                                   List<String> classpath, Map<String, String> artifactSha256)
+            throws IOException {
         ObjectNode root = MAPPER.createObjectNode();
-        root.put("schemaVersion", 1);
+        root.put("schemaVersion", McpArtifactManifest.CURRENT_SCHEMA);
         root.put("version", version);
         root.put("configSchemaVersion", 1);
         root.put("transport", "stdio");
@@ -97,7 +102,19 @@ public final class McpDistGenerator {
 
         ArrayNode classpathNode = root.putArray("classpath");
         classpath.forEach(classpathNode::add);
+        ObjectNode artifactNode = root.putObject("artifactSha256");
+        artifactSha256.forEach(artifactNode::put);
         return MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n";
+    }
+
+    private static Map<String, String> artifactHashes(Path staging, List<String> classpath)
+            throws IOException {
+        Map<String, String> hashes = new LinkedHashMap<>();
+        for (String entry : classpath) {
+            Path jar = staging.resolve(entry.replace('/', java.io.File.separatorChar));
+            hashes.put(entry, sha256(Files.readAllBytes(jar)));
+        }
+        return Map.copyOf(hashes);
     }
 
     private static List<String> runtimeClasspath(Path staging) throws IOException {

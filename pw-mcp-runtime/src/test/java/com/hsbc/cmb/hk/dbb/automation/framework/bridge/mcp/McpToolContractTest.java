@@ -343,14 +343,20 @@ public class McpToolContractTest {
     }
 
     @Test
-    public void numericLiteralsUseStrictDecimalForms() throws Exception {
-        for (String literal : new String[] {"0x1p3", "1d", "+1", "1e2", "1.5"}) {
+    public void numericLiteralsUseStrictJsonIntegerForms() throws Exception {
+        for (String literal : new String[] {"0x1p3", "1d", "+1", "1e2", "1.5", "1.0"}) {
             assertInvalid("nls", MAPPER.createObjectNode()
                     .put("op", "list").put("limit", literal), "must be an integer");
         }
-        JsonNode integralDecimal = call("nls", "{\"op\":\"list\",\"limit\":1.0}");
-        assertFalse("纯小数为零的十进制写法仍是整数: " + integralDecimal,
-                integralDecimal.has("error"));
+        JsonNode integer = call("nls", "{\"op\":\"list\",\"limit\":1}");
+        assertFalse("JSON 整数字面量必须照常通过: " + integer, integer.has("error"));
+    }
+
+    @Test
+    public void booleanArgumentsRejectStringScalarsAtSchemaGate() throws Exception {
+        ObjectNode arguments = MAPPER.createObjectNode()
+                .put("action", "CLICK").put("includeSnapshot", "true");
+        assertInvalid("perform_action", arguments, "must be a boolean");
     }
 
     @Test

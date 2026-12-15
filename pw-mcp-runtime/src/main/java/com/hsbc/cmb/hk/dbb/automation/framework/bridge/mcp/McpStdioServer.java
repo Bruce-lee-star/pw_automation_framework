@@ -611,7 +611,7 @@ public final class McpStdioServer {
             auditReset(governance, context, abandonedTool, count, browserAdapter.isPoisoned(), err);
             err.println("[mcp][info] in-flight tool call (" + abandonedTool + ") reset on request;"
                     + " the previous worker was abandoned (its late result will still be audited);"
-                    + (browserTool ? " browser tools are now disabled until restart"
+                    + (browserAdapter.isPoisoned() ? " browser tools are now disabled until restart"
                             : " browser tools remain available"));
         } catch (RuntimeException e) {
             //  防御性上限/换代失败不能把分发循环打死；只有浏览器调用才需要保住置毒现场。
@@ -621,9 +621,10 @@ public final class McpStdioServer {
             err.println("[mcp][error] in-flight reset could not rotate the worker: " + e);
         }
         //  list_changed 不在这里逐点发送：分发循环用工具面指纹统一比对，覆盖所有置毒路径。
+        boolean browserPoisoned = browserAdapter.isPoisoned();
         return resetFrame(request, inFlight, browserAdapter, count, true,
                 "previous worker abandoned;"
-                + (browserTool
+                + (browserPoisoned
                         ? " browser tools disabled; reopen the page after restarting the bridge"
                         : " browser tools remain available")
                 + "; late results are still audited");
@@ -796,6 +797,10 @@ public final class McpStdioServer {
                         + fallbackFailure.getMessage());
                 throw fallbackFailure;
             }
+        } catch (IOException e) {
+            //  容量拒绝与普通 I/O 失败是两类交付证据，前者仍只由 OUTPUT_REJECTED 表示。
+            auditOutputDeliveryFailed(governance, context, frame, callId, e);
+            throw e;
         }
     }
 
@@ -803,48 +808,70 @@ public final class McpStdioServer {
      * 追加一条 OUTPUT_REJECTED 控制面审计：以唯一 {@code callId} 配对，
      * 只有拿不到调用票据时才退回客户端可复用的 {@code rpcid} 作为辅助线索。
      *
-     * <p>工具结果帧与 JSON-RPC error 帧都可能承载一次调用的响应；两者被输出预算拒绝时，
-     * 客户端同样什么都收不到，因此都留交付证据。metadata {@code framekind} 区分两类丢失；
-     * 记录字段 {@code resultBytes} 在此处表示被拒响应帧的序列化字节数。</p>
-     *
-     * <p>交付证据与校验拒绝共用按类别窗口限流：正常逐条留证，抑制期只写一条汇总。
-     * {@code Acquisition.summary()} 的含义是“有被折叠的条数要交代”，不是“本条就是汇总行”，
-     * 窗口翻转时它可能与放行同时成立——此时必须先补一条结转汇总，再写本窗口第一条明细，
-     * 否则上一窗口的折叠量会被这条明细静默覆盖。</p>
+     * <p>这里只记录预算拒绝；普通 stdout I/O 失败走 {@link #auditOutputDeliveryFailed}，
+     * 避免把“容量不足”与“管道断了”混成同一个决策。</p>
      */
     static void auditOutputRejected(AgentGovernanceHarness governance,
                                     GovernanceContext context, JsonNode frame,
                                     String callId, IOException cause) {
+        auditOutputFailure(governance, context, frame, callId, cause,
+                GovernanceAction.OUTPUT_REJECTED);
+    }
+
+    /** 普通 stdout I/O 失败同样是可审计的交付证据，但不占用 OUTPUT_REJECTED 口径。 */
+    static void auditOutputDeliveryFailed(AgentGovernanceHarness governance,
+                                          GovernanceContext context, JsonNode frame,
+                                          String callId, IOException cause) {
+        auditOutputFailure(governance, context, frame, callId, cause,
+                GovernanceAction.OUTPUT_DELIVERY_FAILED);
+    }
+
+    /**
+     * 交付证据共用一条按类别窗口限流的通道：正常逐条留证，抑制期只写一条汇总。
+     * {@code Acquisition.summary()} 的含义是“有被折叠的条数要交代”，不是“本条就是汇总行”，
+     * 窗口翻转时它可能与放行同时成立——此时必须先补一条结转汇总，再写本窗口第一条明细，
+     * 否则上一窗口的折叠量会被这条明细静默覆盖。
+     */
+    private static void auditOutputFailure(AgentGovernanceHarness governance,
+                                           GovernanceContext context, JsonNode frame,
+                                           String callId, IOException cause,
+                                           GovernanceAction action) {
         String frameKind = auditableFrameKind(frame);
         if (governance == null || context == null || frameKind.isEmpty()) {
             return;
         }
+        boolean budgetRejection = action == GovernanceAction.OUTPUT_REJECTED;
+        String category = budgetRejection ? "output-rejected" : "output-delivery-failed";
         McpProtocol.AuditLimiter.Acquisition acquisition =
-                OUTPUT_REJECTION_AUDITS.acquire("output-rejected:" + frameKind);
+                OUTPUT_REJECTION_AUDITS.acquire(category + ":" + frameKind);
         if (acquisition.summary()) {
-            writeOutputRejectionAudit(governance, context, frameKind, "", "",
-                    0, acquisition.suppressed(), cause);
+            writeOutputFailureAudit(governance, context, frameKind, "", "",
+                    0, acquisition.suppressed(), cause, action);
         }
         if (!acquisition.audited()) {
             return;
         }
-        writeOutputRejectionAudit(governance, context, frameKind, callId,
-                frame.path("id").asText(""), rejectedFrameBytes(frame), 0L, cause);
+        writeOutputFailureAudit(governance, context, frameKind, callId,
+                frame.path("id").asText(""), rejectedFrameBytes(frame), 0L, cause, action);
     }
 
     /**
      * 落一条交付证据。{@code suppressed > 0} 表示这是限流汇总行：不带 callid/rpcid，
      * 只交代“这个类别在这个窗口里还有多少条没逐条落盘”，避免把 N 次丢失挂到某一个调用上。
      */
-    private static void writeOutputRejectionAudit(AgentGovernanceHarness governance,
-                                                  GovernanceContext context,
-                                                  String frameKind, String callId, String rpcId,
-                                                  int rejectedBytes, long suppressed,
-                                                  IOException cause) {
+    private static void writeOutputFailureAudit(AgentGovernanceHarness governance,
+                                                GovernanceContext context,
+                                                String frameKind, String callId, String rpcId,
+                                                int frameBytes, long suppressed,
+                                                IOException cause, GovernanceAction action) {
         boolean summary = suppressed > 0L;
+        boolean budgetRejection = action == GovernanceAction.OUTPUT_REJECTED;
         Map<String, String> metadata = new LinkedHashMap<>();
-        metadata.put(AuditJson.AUDIT_PHASE, "output-rejected");
-        metadata.put(AuditJson.OUTPUT_REJECTED_FLAG, "true");
+        metadata.put(AuditJson.AUDIT_PHASE,
+                budgetRejection ? "output-rejected" : "output-delivery-failed");
+        if (budgetRejection) {
+            metadata.put(AuditJson.OUTPUT_REJECTED_FLAG, "true");
+        }
         metadata.put(AuditJson.FRAME_KIND, frameKind);
         if (summary) {
             metadata.put(AuditJson.OUTPUT_REJECTION_SUMMARY, "true");
@@ -865,16 +892,24 @@ public final class McpStdioServer {
                 "protocol",
                 "output",
                 ToolRisk.LOW,
-                GovernanceAction.OUTPUT_REJECTED,
-                summary ? "output rejection delivery audit suppressed by limiter" : cause.getMessage(),
+                action,
+                summary
+                        ? (budgetRejection
+                                ? "output rejection delivery audit suppressed by limiter"
+                                : "output delivery failure audit suppressed by limiter")
+                        : cause.getMessage(),
                 "",
                 false,
                 summary
-                        ? suppressed + " response frames were rejected by stdout budget;"
+                        ? suppressed + (budgetRejection
+                                ? " response frames were rejected by stdout budget;"
+                                : " response frames failed stdout delivery;")
                                 + " only a summary is audited"
-                        : "response frame was rejected by stdout budget",
+                        : (budgetRejection
+                                ? "response frame was rejected by stdout budget"
+                                : "response frame could not be delivered through stdout"),
                 0,
-                rejectedBytes,
+                frameBytes,
                 0L,
                 "",
                 "",
@@ -882,7 +917,7 @@ public final class McpStdioServer {
         try {
             governance.audit(event);
         } catch (RuntimeException e) {
-            McpProtocol.diagWarn("output rejection audit failed: " + e);
+            McpProtocol.diagWarn("output delivery audit failed: " + e);
         }
     }
 
@@ -1215,25 +1250,9 @@ public final class McpStdioServer {
                 new AtomicReference<>(new CompletableFuture<>());
         AtomicBoolean inputClosed = new AtomicBoolean();
         Thread pump = McpThreads.newDaemon(INFLIGHT_PUMP_THREAD, () -> {
-            while (!Thread.currentThread().isInterrupted()) {
-                Inbound item = inbound.take();
-                //  take() 把“关闭”和“被中断”都映射成 null；这里只看中断标志区分两者。
-                //  收尾时的 interrupt 不是 EOF，不能置 inputClosed，否则等待方会误判输入已结束。
-                if (Thread.currentThread().isInterrupted()) {
-                    return;
-                }
-                if (item == null) {
-                    inputClosed.set(true);
-                    frameWaiter.get().complete(null);
-                    return;
-                }
-                try {
-                    liveFrames.put(item);
-                    frameWaiter.getAndSet(new CompletableFuture<>()).complete(item);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
+            while (!Thread.currentThread().isInterrupted()
+                    && pumpOne(() -> inbound.take(), liveFrames, frameWaiter, inputClosed)) {
+                //  单步搬运；中断只允许发生在“帧已入 liveFrames”之后，收尾排空才能接手。
             }
         }, err, metrics);
         pump.start();
@@ -1358,8 +1377,11 @@ public final class McpStdioServer {
             //  被 worker 取到、看到 ABANDONED 直接跳过执行并收口会话；cancel 会把队列项删掉，
             //  连这次收口都不会发生。
             return McpProtocol.cancelledToolResult(request.get("id"), tool,
-                    "tool call abandoned by pw/inflight/reset; browser tools are disabled until"
-                            + " the bridge restarts (text tools keep working)");
+                    "tool call abandoned by pw/inflight/reset; "
+                            + (browserAdapter.isPoisoned()
+                                    ? "browser tools are disabled until the bridge restarts"
+                                    : "browser tools remain available")
+                            + " (text tools keep working)");
         }
         if (cancelled.get()) {
             //  取消不打断 Playwright；页面会话由被取消的那个 worker 在返回时自己关闭，
@@ -1575,6 +1597,49 @@ public final class McpStdioServer {
      * 把一行原始字节变成入站项：解析失败在这里就变成“已经组好的响应帧”，
      * 而不是塞回请求管线（那条路径要求有 id，错误帧会因此永远发不出去）。
      */
+    @FunctionalInterface
+    interface InboundSource {
+        Inbound take();
+    }
+
+    /**
+     * 把一帧从 stdin 队列搬到在途等待队列。
+     *
+     * <p>中断必须发生在帧已经进入 {@code liveFrames} 之后：收尾路径会排空 liveFrames，
+     * 但拿不到 pump 手里尚未入队的帧。入队本身被中断时先清标志重试，入队成功后再恢复中断状态退出。</p>
+     */
+    static boolean pumpOne(InboundSource inbound,
+                           BlockingQueue<Inbound> liveFrames,
+                           AtomicReference<CompletableFuture<Inbound>> frameWaiter,
+                           AtomicBoolean inputClosed) {
+        Inbound item = inbound.take();
+        boolean interrupted = Thread.currentThread().isInterrupted();
+        if (item == null) {
+            if (interrupted) {
+                return false;
+            }
+            inputClosed.set(true);
+            frameWaiter.get().complete(null);
+            return false;
+        }
+        boolean queued = false;
+        while (!queued) {
+            try {
+                liveFrames.put(item);
+                queued = true;
+            } catch (InterruptedException e) {
+                interrupted = true;
+                Thread.interrupted();
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        frameWaiter.getAndSet(new CompletableFuture<>()).complete(item);
+        return true;
+    }
+
     private static Inbound toInbound(String line) {
         String frameLine = stripBom(line);
         if (frameLine.isBlank()) {

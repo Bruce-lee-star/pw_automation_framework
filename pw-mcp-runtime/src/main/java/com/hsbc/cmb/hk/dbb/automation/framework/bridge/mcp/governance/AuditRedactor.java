@@ -11,7 +11,10 @@ public final class AuditRedactor {
             "token|password|passwd|secret|authorization|auth|bearer|credential"
                     + "|api[_-]?key|client[_-]?secret|access[_-]?key|value";
     private static final Pattern SECRET_ASSIGNMENT = Pattern.compile(
-            "(?i)\\b(" + SENSITIVE_WORDS + ")\\s*[:=]\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s,;]+)");
+            "(?i)\\b(" + SENSITIVE_WORDS + ")\\s*[:=]\\s*"
+                    + "(?:\"[^\"]*\"|'[^']*'|(?:bearer|basic|digest)\\s+[^\\s,;]+|[^\\s,;]+)");
+    private static final Pattern AUTH_SCHEME_TOKEN =
+            Pattern.compile("(?i)\\b(bearer|basic|digest)\\s+[^\\s,;]+");
     private static final Pattern SECRET_KEY = Pattern.compile("(?i)(" + SENSITIVE_WORDS + ")");
 
     private AuditRedactor() {
@@ -22,6 +25,7 @@ public final class AuditRedactor {
             return "";
         }
         String redacted = SECRET_ASSIGNMENT.matcher(value).replaceAll("$1=<redacted>");
+        redacted = AUTH_SCHEME_TOKEN.matcher(redacted).replaceAll("$1=<redacted>");
         return redacted.length() <= MAX_CHARS ? redacted : redacted.substring(0, MAX_CHARS) + "…";
     }
 

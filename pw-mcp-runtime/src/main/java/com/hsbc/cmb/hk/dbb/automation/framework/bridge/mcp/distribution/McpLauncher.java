@@ -5,6 +5,10 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpProtocol;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
 
+import static com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY;
+import static com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig.OUTBOUND_SCHEMES_PROPERTY;
+import static com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig.OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -31,7 +35,30 @@ public final class McpLauncher {
     /** 治理主体。 */
     public static final String PRINCIPAL_PROPERTY = "pw.mcp.governance.principal";
 
+    /**
+     * 客户端可经 {@code -D} 注入、但只能由启动进程或受信任项目配置决定的属性。
+     *
+     * <p>验签公钥、出站 scheme/根目录、暴露面覆盖文件、回环测试开关都在其中：
+     * 任何来自 IDE args 的残留值都会在这里被清空，随后只由 {@link #applyProperties}
+     * 与系统默认值重新建立信任边界。保持单一清单，doctor/测试共用同一口径。</p>
+     */
+    private static final List<String> CLIENT_INJECTABLE_PROPERTIES = List.of(
+            McpConfig.ORIGINS_PROPERTY, McpConfig.ORIGINS_EXPLICIT_PROPERTY,
+            TESTBED_ORIGINS_PROPERTY, McpStdioServer.BROWSER_HOST_PROPERTY, PRINCIPAL_PROPERTY,
+            McpConfig.ENV_PROFILES_PROPERTY, McpConfig.USER_ALIASES_PROPERTY,
+            McpConfig.INTERNAL_HOST_SUFFIXES_PROPERTY, AUDIT_FILE_PROPERTY, APPROVAL_FILE_PROPERTY,
+            OUTBOUND_SCHEMES_PROPERTY, OUTBOUND_FILE_ROOTS_PROPERTY,
+            OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY,
+            McpManifestSignatures.PUBLIC_KEY_PROPERTY, McpExposurePolicy.FILE_PROPERTY);
+
     private McpLauncher() {
+    }
+
+    /** 清除客户端 args 可能注入的全部安全属性；实际配置随后由 serve 重新翻译。 */
+    static void clearClientInjectableProperties() {
+        for (String key : CLIENT_INJECTABLE_PROPERTIES) {
+            System.clearProperty(key);
+        }
     }
 
     /** CLI 入口；仅接受 {@code serve --config <path>}。 */
@@ -49,6 +76,9 @@ public final class McpLauncher {
         } else {
             config = bootstrapConfig(configPath, paths);
         }
+        //  客户端 args 中残留的 -D 不得参与验签/出站/暴露面判定；先清成空值，
+        //  再让下面的配置翻译与系统默认值决定最终信任边界。
+        clearClientInjectableProperties();
         verifyDistribution(paths, config);
 
         Path stateRoot = stateRootOf(configPath);
@@ -159,13 +189,12 @@ public final class McpLauncher {
         return config;
     }
 
-    /** 把配置翻译为桥系统属性；配置优先于继承环境，占位符则保留环境既有值。 */
+    /** 把配置翻译为桥系统属性；origins 即使是空也显式落盘，避免继承更宽的环境白名单。 */
     static void applyProperties(McpProjectConfig config, Path projectRoot) throws IOException {
         String origins = String.join(",", config.origins());
-        if (!origins.isBlank()) {
-            System.setProperty(McpConfig.ORIGINS_PROPERTY, origins);
-            System.setProperty(TESTBED_ORIGINS_PROPERTY, origins);
-        }
+        System.setProperty(McpConfig.ORIGINS_PROPERTY, origins);
+        System.setProperty(McpConfig.ORIGINS_EXPLICIT_PROPERTY, "true");
+        System.setProperty(TESTBED_ORIGINS_PROPERTY, origins);
         if (config.browser().enabled()) {
             System.setProperty(McpStdioServer.BROWSER_HOST_PROPERTY, DEFAULT_BROWSER_HOST);
         } else {
@@ -212,6 +241,15 @@ public final class McpLauncher {
         McpLocalState.ensureInstalled(paths, config.version());
         verifyChecksum(paths, config);
         verifySignature(paths, config);
+        try {
+            Path versionDir = paths.versionDir(config.version());
+            McpArtifactManifest manifest = McpArtifactManifest.parse(
+                    versionDir.resolve("manifest.json"));
+            McpClasspath.validate(versionDir, manifest);
+        } catch (IOException | RuntimeException e) {
+            throw McpDistributionException.input("distribution artifact check failed,"
+                    + " refusing to start: " + e.getMessage());
+        }
     }
 
     private static void verifySignature(McpDistributionPaths paths, McpProjectConfig config)
@@ -255,12 +293,8 @@ public final class McpLauncher {
         return file;
     }
 
-    /** 供 doctor 复用的固定属性清单，避免把键名抄到诊断命令里。 */
+    /** 供 doctor 与测试复用的固定属性清单，避免把键名抄到诊断命令里。 */
     public static List<String> managedProperties() {
-        return List.of(McpConfig.ORIGINS_PROPERTY, TESTBED_ORIGINS_PROPERTY,
-                McpStdioServer.BROWSER_HOST_PROPERTY, PRINCIPAL_PROPERTY,
-                McpConfig.ENV_PROFILES_PROPERTY, McpConfig.USER_ALIASES_PROPERTY,
-                McpConfig.INTERNAL_HOST_SUFFIXES_PROPERTY,
-                AUDIT_FILE_PROPERTY, APPROVAL_FILE_PROPERTY);
+        return CLIENT_INJECTABLE_PROPERTIES;
     }
 }

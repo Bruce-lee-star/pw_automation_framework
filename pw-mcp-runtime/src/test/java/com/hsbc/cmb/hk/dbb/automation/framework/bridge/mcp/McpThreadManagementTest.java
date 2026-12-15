@@ -353,4 +353,53 @@ public class McpThreadManagementTest {
             worker.join(2_000L);
         }
     }
+
+    @Test
+    public void closeDoesNotRaceWithAnInFlightQuiesce() throws Exception {
+        boolean[] delegateClosed = {false};
+        CountDownLatch writerBusy = new CountDownLatch(1);
+        CountDownLatch releaseWriter = new CountDownLatch(1);
+        AuditSink delegate = new AuditSink() {
+            @Override
+            public void write(ToolCallAuditEvent event) {
+                writerBusy.countDown();
+                while (releaseWriter.getCount() > 0L) {
+                    try {
+                        releaseWriter.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.interrupted();
+                    }
+                }
+            }
+
+            @Override
+            public void close() {
+                delegateClosed[0] = true;
+            }
+        };
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        AsyncAuditSink sink = new AsyncAuditSink(delegate, 8, errStream(err), metrics());
+        Thread quiescer = new Thread(sink::quiesce, "test-audit-quiescer");
+        quiescer.setDaemon(true);
+        try {
+            sink.write(event("blocking"));
+            assertTrue("写线程必须先进入 delegate", writerBusy.await(5, TimeUnit.SECONDS));
+            quiescer.start();
+            long ownerDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!sink.isClosed() && System.nanoTime() < ownerDeadline) {
+                Thread.sleep(1L);
+            }
+            assertTrue("quiesce 线程必须先取得状态迁移所有权", sink.isClosed());
+            long start = System.nanoTime();
+            sink.close();
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            assertFalse("排空仍在写文件时，close 不得关闭 delegate", delegateClosed[0]);
+            assertTrue("关闭等待必须有界，实测 " + elapsedMs + "ms", elapsedMs < 3_000L);
+        } finally {
+            releaseWriter.countDown();
+            quiescer.join(5_000L);
+        }
+        sink.close();
+        assertTrue("排空结束后仍要关闭 delegate", delegateClosed[0]);
+    }
 }

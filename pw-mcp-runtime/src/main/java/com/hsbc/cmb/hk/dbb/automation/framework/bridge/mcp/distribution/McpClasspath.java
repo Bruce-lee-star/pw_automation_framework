@@ -68,6 +68,7 @@ public final class McpClasspath {
                 throw McpDistributionException.input("distribution is missing a classpath jar: " + entry);
             }
         }
+        manifest.verifyArtifacts(versionDir);
     }
 
     private static void requireSafe(String entry) {

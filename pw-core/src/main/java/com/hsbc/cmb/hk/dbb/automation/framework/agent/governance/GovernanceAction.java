@@ -39,11 +39,18 @@ public enum GovernanceAction {
      */
     POLICY_CHANGE,
     /**
-     * 工具已执行并产生结果，但结果帧未能交付客户端（例如 stdout 预算拒绝）。
+     * 结果帧被 stdout 输出预算拒绝，客户端只看到 -32603。
      *
-     * <p>这是控制面证据，不是一次新的工具决策；汇总单列，供审计解释“执行成功但客户端没收到”。</p>
+     * <p>这是控制面证据，不是一次新的工具决策；只表示预算拒绝，普通 I/O 交付失败另有分类。</p>
      */
-    OUTPUT_REJECTED;
+    OUTPUT_REJECTED,
+    /**
+     * 结果帧已通过预算检查，但普通 stdout I/O 交付失败（管道关闭、写入失败、排队中断等）。
+     *
+     * <p>与 {@link #OUTPUT_REJECTED} 分开：前者是容量决策，后者是传输失败；合并会让审计报表
+     * 把“被限流拒绝”误读成“连接断了”。</p>
+     */
+    OUTPUT_DELIVERY_FAILED;
 
     /** 是否允许进入实际工具执行。 */
     public boolean permitsExecution() {
@@ -52,6 +59,7 @@ public enum GovernanceAction {
 
     /** 是否为桥/客户端/服务端治理状态变更，而非一次工具调用决策。 */
     public boolean isControlPlane() {
-        return this == CANCELLED || this == RESET || this == POLICY_CHANGE || this == OUTPUT_REJECTED;
+        return this == CANCELLED || this == RESET || this == POLICY_CHANGE
+                || this == OUTPUT_REJECTED || this == OUTPUT_DELIVERY_FAILED;
     }
 }
