@@ -190,7 +190,9 @@ v1 把"部分 API 命中旧 Host"写成普遍风险，与 `EntityBuilder` 实际
 | `api.migration.failure.on.missing` | boolean | `true` | 只在一轮出现的 API 是否记 ERROR。 |
 | `api.migration.key.mode` | enum | `CASE_STEP` | 稳定键是否包含用例/步骤维度，见 §7.2。 |
 
-所有键登记到 `ConfigRegistry`，访问器在 `pw-api-core/api/config/MigrationConfig`（新类，不放 `ApiFrameworkConfig`，避免把迁移语义混进通用配置门面）。
+所有键登记到 `ConfigRegistry`（共 15 个，含 §5.1 表内 13 个与 `body.max.bytes` / `compare.node.budget`），访问器在 `pw-core/common/config/MigrationConfig`（新类，不放 `ApiFrameworkConfig`，避免把迁移语义混进通用配置门面）。
+
+访问器落在 `pw-core` 而非 `pw-api-core`：采集侧（`pw-api-core`）与比对侧（`pw-reports`）必须读到**同一套**开关默认值，而 §12.3 的 I7 禁止 `pw-reports` 依赖 `pw-api-core`。键本来就登记在 `pw-core`，访问器跟着键走，依赖方向才不出现反向边。
 
 ### 5.2 读取层必须用 `ConfigReader`
 
@@ -227,7 +229,7 @@ v1 把"部分 API 命中旧 Host"写成普遍风险，与 `EntityBuilder` 实际
 |---|---|---|---|---|
 | 标识 | `caseId`, `stepId`, `occurrenceIndex` | 是 | 组成稳定键 | 是 |
 | 标识 | `entityName`, `method`, `basePath`, `endpoint`, `url`, `kind` | 是 | 键 + 元数据 | 是 |
-| Host | `baseUri` | 是 | 是（不同即差异） | 是 |
+| Host | `baseUri` | 是 | 不参与逐条 diff（只在报告顶层 `evidence.hosts` 记一次） | 是 |
 | 请求头 | `requestHeaders` | 是 | 排序后 | 是 |
 | 路径/Query/Form | `pathParams`, `queryParams`, `formParams` | 是 | 排序后 | 是 |
 | Cookie | `cookies`, `responseCookies` | 是 | 按 §8.5 结构比较 | 是 |
@@ -240,6 +242,8 @@ v1 把"部分 API 命中旧 Host"写成普遍风险，与 `EntityBuilder` 实际
 | 采集元数据 | `captureError`, `bodyTruncated`, `bodyOverLimit` | 是 | 影响 verdict | 是 |
 
 明确排除：`Entity.validatableResponse`（不可序列化，且是运行期对象引用）、`Entity.apiRequestResponseLogsEnabled`（布尔开关，不是调用数据）。
+
+`baseUri` 不做逐条比较的理由：两轮 Host 不同正是迁移的**正常状态**，若按 `FIELD_MISMATCH` 记，每条 API 都会 FAIL，真正的契约差异会淹没在噪音里。"覆盖是否生效"由报告顶层 `evidence.hosts.{baseline,candidate,changed}` 一次性给出，"两轮同 Host"由 `SAME_HOST` 单独判定（§8.5）。
 
 ### 6.2 采集分层（v2 核心）
 
@@ -381,7 +385,8 @@ stableKey = caseId + "|" + normalize(entityName) + "|" + upper(method) + "|"
   "mode": "COMPARE",
   "configFingerprint": "sha256:...",
   "effective": { "enabled": true, "mode": "COMPARE", "role": "AUTO", "keyMode": "CASE_STEP" },
-  "evidence": { "captureError": 0, "snapshotComplete": true },
+  "evidence": { "captureError": 0, "snapshotComplete": true,
+                "hosts": { "baseline": "https://old-host", "candidate": "https://new-host", "changed": true } },
   "summary": { "totalApis": 128, "equal": 120, "withError": 5, "withWarnOnly": 2, "inconclusive": 1, "verdict": "FAIL" },
   "apis": [
     {
@@ -512,11 +517,11 @@ migration-compare:
 
 | 模块 | 类 | 职责 |
 |---|---|---|
-| `pw-core` | `common/config/ConfigRegistry`（新增 13 个键） | 集中登记 |
+| `pw-core` | `common/config/ConfigRegistry`（新增 15 个键） | 集中登记 |
 | `pw-core` | `common/reporting/ApiCallEvidence` | 证据 DTO（不可变，Jackson 可序列化） |
 | `pw-core` | `common/reporting/ReportingBridge#recordApiEvidence` | 新增 default no-op 方法 |
+| `pw-core` | `common/config/MigrationConfig` | 迁移配置访问器（走 `ConfigReader`；放在 `pw-core` 以满足 I7） |
 | `pw-api-core` | `api/host/ApiHostResolver` | 统一 Host 解析，修 C-1 |
-| `pw-api-core` | `api/config/MigrationConfig` | 迁移配置访问器（走 `ConfigReader`） |
 | `pw-api-core` | `api/migration/ApiEvidenceEmitter` | 在 `reportApiOperation` 旁路组装并投递 |
 | `pw-reports` | `report/migration/MigrationEvidenceSink` | 实现桥方法：脱敏 + sidecar + 分片 |
 | `pw-reports` | `report/migration/BodySidecarStore` | 正文旁路写读、哈希、预览 |
@@ -528,12 +533,12 @@ migration-compare:
 
 ### 12.2 改动点
 
-1. `ConfigRegistry`：新增 13 个键（§5.1）。
+1. `ConfigRegistry`：新增 15 个键（§5.1）。
 2. `Entity`：无参构造改走 `ApiHostResolver.currentBaseUri()`；拷贝构造同步收敛。
 3. `AbstractRestJob`：`reportApiOperation` 内加开关守卫的旁路投递；关闭时零调用。
-4. `ReportingBridge` + `ReportingBridgeImpl`：新增 `recordApiEvidence`。
-5. `ScrubGate`：新增 `scrub(ApiCallEvidence)` 重载，规则复用。
-6. `ShutdownCoordinator`：注册快照合并钩子。
+4. `ReportingBridge` + `ReportingBridgeImpl`：新增 `recordApiEvidence`；实现侧只转发 sink，开关判断只在 `AbstractRestJob` 一处。
+5. `ScrubGate`：新增 `scrub(ApiCallEvidence)` 重载，规则复用；重载导致既有 `scrub(null)` 调用歧义，测试改为显式转型。
+6. 时间戳（`generatedAt` / `mergedAt` / 默认 `runId`）一律走 `FrameworkClock`：`pw-reports` / `pw-api-core` 均有形态守卫，直接 `Instant.now()` 会被 `FrameworkSourceShapeTest` 拦下。
 7. 无新增第三方依赖：`pw-api-core` 已有 Jackson；`pw-reports` 已有 Jackson + FreeMarker。
 
 ### 12.3 不变量
@@ -551,20 +556,20 @@ migration-compare:
 
 ## 13. 测试方案
 
-| 层级 | 测试类 | 覆盖 |
-|---|---|---|
-| 单元 | `ApiStableKeyTest` | 路径参数归一化、大小写、`caseId` 维度、重复斜杠 |
-| 单元 | `CanonicalizerTest` | Map 排序、JSON 递归排序、数组有序/无序、`1` vs `1.0`、null/空集合 |
-| 单元 | `MigrationComparatorTest` | 全字段差异检出、白名单只 WARN、缺失/新增、同 Host `INCONCLUSIVE`、verdict 优先级 |
-| 单元 | `BodySidecarStoreTest` | 大正文（≥1 MiB）往返不丢字节、sha256 稳定、预览 UTF-8 边界安全 |
-| 单元 | `MigrationEvidenceSinkTest` | 关闭零采集、开启后字段完整、敏感值不落盘、分片 flush 与合并 |
-| 单元 | `ApiHostResolverTest` | `FULL_HOST_URL` 三态（未设/空串/有值）、空白串拦截、两条构造路径一致 |
-| 单元 | `MigrationConfigTest` | **`-Dapi.migration.enabled=true` 经 `ConfigReader` 生效**（防 §5.2 回归） |
-| 集成 | `MigrationTwoStageIT` | 两轮快照 → 报告 JSON 全链路；断言报告含全部字段类别 |
-| 契约 | `MigrationReportSchemaTest` | schema 2.0 稳定；断言无 `overrideApplied`/`hostSource`/`candidateHost` |
-| 契约 | `MigrationHtmlContractTest` | HTML 含全字段组、差异高亮、无外部资源引用 |
-| 安全 | `MigrationScrubTest` | token/JWT/Cookie 在快照与报告中均为 `*****` 或结构位 |
-| 门禁 | `MigrationExitCodeTest` | COMPARE/ENFORCE × 等级 × `INCONCLUSIVE` 退出码矩阵 |
+| 层级 | 测试类 | 覆盖 | 状态 |
+|---|---|---|---|
+| 单元 | `ApiStableKeyTest` | 路径参数归一化、大小写、`caseId` 维度、重复斜杠、版本号段不归一 | 已落地（4 例） |
+| 单元 | `CanonicalizerTest` | Map 排序、JSON 递归排序、数组有序/无序、`1` vs `1.0`、文本规范化、易变 path 命中 | 已落地（7 例） |
+| 单元 | `MigrationComparatorTest` | 全字段差异检出、白名单只 WARN、缺失/新增、同 Host `INCONCLUSIVE`、verdict 优先级、超长正文尾部差异、分片目录合并 | 已落地（10 例） |
+| 单元 | `BodySidecarStoreTest` | 百万字符往返不丢字节、sha256 内容寻址、预览 UTF-8 边界安全、缺失文件返回 null | 已落地（5 例） |
+| 单元 | `MigrationEvidenceSinkTest` | 敏感值不落盘、正文走 sidecar、目录形态、合并与 meta 计数、超限只标记 | 已落地（6 例） |
+| 单元 | `ApiHostResolverTest` | `FULL_HOST_URL` 三态、空白串拦截、两条构造路径一致（修 C-1） | 已落地（5 例） |
+| 单元 | `MigrationConfigTest` | **`-Dapi.migration.enabled=true` 经 `ConfigReader` 生效**（防 §5.2 回归）、枚举回落、列表切分、数值回落 | 已落地（6 例） |
+| 集成 | `MigrationTwoStageIT` | 两轮快照 → 报告 JSON 全链路；断言报告含全部字段类别 | 待补 |
+| 契约 | `MigrationReportSchemaTest` | schema 2.0 稳定；断言无 `overrideApplied`/`hostSource`/`candidateHost` | 待补（当前由 `MigrationComparatorTest` 覆盖 schemaVersion 与 Host 值不外泄） |
+| 契约 | `MigrationHtmlContractTest` | HTML 含全字段组、差异高亮、无外部资源引用 | 待补（当前只断言 HTML 落盘且含 `caseId`） |
+| 安全 | `MigrationScrubTest` | token/JWT/Cookie 在快照与报告中均为 `*****` 或结构位 | 待补（当前由 `MigrationEvidenceSinkTest` 覆盖磁盘无明文） |
+| 门禁 | `MigrationExitCodeTest` | COMPARE/ENFORCE × FAIL/EQUAL/INCONCLUSIVE 退出码矩阵、`--key=value` 形式 | 已落地（6 例） |
 
 覆盖率延续 `pw-api-core` / `pw-reports` 现有 JaCoCo 门槛，新增类纳入统计。
 

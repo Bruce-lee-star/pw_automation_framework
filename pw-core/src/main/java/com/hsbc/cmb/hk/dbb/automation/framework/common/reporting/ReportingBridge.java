@@ -330,6 +330,21 @@ public interface ReportingBridge {
     }
 
     /**
+     * 投递一条<b>迁移比对证据</b>（{@link ApiCallEvidence}，未脱敏、正文完整）。
+     *
+     * <p>通道定位：{@code pw-api-core} 只负责"判断开关 + 组装 DTO + 交给桥"，脱敏与落盘全部由
+     * {@code pw-reports} 侧实现完成（{@code ScrubGate} + sidecar）。因此本方法与
+     * {@link #recordApiOperation(ApiOperationRecord)} 并行存在、互不替代：前者服务"成对 Host 比对"，
+     * 后者服务"单次调用明细展示"。</p>
+     *
+     * <p>默认 no-op：未装配报告实现的纯 API 工程无需改动。</p>
+     *
+     * @param evidence 原始证据；{@code null} 由实现方安全忽略
+     */
+    default void recordApiEvidence(ApiCallEvidence evidence) {
+    }
+
+    /**
      * 冲刷待报告 API 操作队列（须在测试主线程调用）。
      *
      * <p>具体引擎若无独立队列（如 v2 经 {@code NetworkEvidenceBridge} 自治），本方法为 no-op。

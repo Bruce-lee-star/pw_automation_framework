@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.event;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiCallEvidence;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -166,6 +167,45 @@ public final class ScrubGate {
                 .requestHeaders(scrubHeaderMap(record.getRequestHeaders()))
                 .responseHeaders(scrubHeaderMap(record.getResponseHeaders()))
                 .responseCookies(scrubParamMap(record.getResponseCookies(), false, true))
+                .build();
+    }
+
+    /**
+     * 迁移证据脱敏（{@code ApiCallEvidence} 重载）。
+     *
+     * <p>与 {@link #scrub(ApiOperationRecord)} <b>共用同一张规则表</b>：敏感头按名整值掩码、
+     * query/form 按名掩码、cookies / responseCookies 整值掩码、body / error 走文本规则。
+     * 差异只有两点：正文是<b>完整原文</b>（不是 512 字符预览），以及保留
+     * {@code cookieAttributes} 结构位（值已掩码，属性名集合仍在，供结构比较）。</p>
+     *
+     * <p>{@code caseId} / {@code stepId} / {@code occurrenceIndex} / {@code method} /
+     * {@code responseCode} / {@code elapsedMs} 是结构元数据，原样保留。</p>
+     *
+     * @param evidence 原始证据；{@code null} 安全返回 {@code null}
+     * @return 脱敏后的新证据
+     */
+    public ApiCallEvidence scrub(ApiCallEvidence evidence) {
+        if (evidence == null) {
+            return null;
+        }
+        return evidence.toBuilder()
+                .entityName(scrubText(evidence.getEntityName()))
+                .baseUri(scrubText(evidence.getBaseUri()))
+                .basePath(scrubText(evidence.getBasePath()))
+                .endpoint(scrubText(evidence.getEndpoint()))
+                .url(scrubText(evidence.getUrl()))
+                .error(scrubText(evidence.getError()))
+                .proxyHost(scrubText(evidence.getProxyHost()))
+                .proxySchema(scrubText(evidence.getProxySchema()))
+                .requestHeaders(scrubHeaderMap(evidence.getRequestHeaders()))
+                .responseHeaders(scrubHeaderMap(evidence.getResponseHeaders()))
+                .pathParams(scrubParamMap(evidence.getPathParams(), false, false))
+                .queryParams(scrubParamMap(evidence.getQueryParams(), true, false))
+                .formParams(scrubParamMap(evidence.getFormParams(), true, false))
+                .cookies(scrubParamMap(evidence.getCookies(), false, true))
+                .responseCookies(scrubParamMap(evidence.getResponseCookies(), false, true))
+                .requestBody(scrubText(evidence.getRequestBody()))
+                .responseBody(scrubText(evidence.getResponseBody()))
                 .build();
     }
 

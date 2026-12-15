@@ -990,6 +990,113 @@ public enum ConfigRegistry {
         "API 请求/响应日志是否启用（默认关闭，避免明文泄露）"
     ),
 
+    // ===================== API 迁移比对（设计见 docs/architecture/API迁移信息比对与报告设计方案.md） =====================
+
+    /** 迁移采集总开关；关闭时采集路径零开销（不组装 DTO、不落盘）。 */
+    API_MIGRATION_ENABLED(
+        "api.migration.enabled",
+        "false",
+        "API 迁移比对采集总开关（默认关闭）"
+    ),
+
+    /** {@code COMPARE} 只出报告；{@code ENFORCE} 存在 ERROR 级差异时非零退出。 */
+    API_MIGRATION_MODE(
+        "api.migration.mode",
+        "COMPARE",
+        "API 迁移比对模式：COMPARE | ENFORCE"
+    ),
+
+    /** 为空时按 {@code yyyyMMdd-HHmmss}（JVM 启动时刻）生成；同 runId 的两份快照才允许配对。 */
+    API_MIGRATION_RUN_ID(
+        "api.migration.run-id",
+        "",
+        "API 迁移比对轮次标识（空 = 按启动时刻生成）"
+    ),
+
+    /** 仅用于产物目录命名与报告标注，不参与配对判定。 */
+    API_MIGRATION_ROLE(
+        "api.migration.role",
+        "AUTO",
+        "API 迁移比对角色：AUTO | BASELINE | CANDIDATE"
+    ),
+
+    /** false = 数组按多重集（排序后）比较，忽略元素顺序。 */
+    API_MIGRATION_ARRAY_ORDER_SENSITIVE(
+        "api.migration.array.order.sensitive",
+        "true",
+        "迁移比对是否对 JSON 数组保序（false = 多重集比较）"
+    ),
+
+    /** {@code SIDECAR} 正文落旁路文件；{@code INLINE} 正文写进快照 JSON（仅小响应排障用）。 */
+    API_MIGRATION_BODY_MODE(
+        "api.migration.body.mode",
+        "SIDECAR",
+        "迁移证据正文落盘方式：SIDECAR | INLINE"
+    ),
+
+    /** 0 = 不限制；>0 时超限不截断，而是把该 API 判 INCONCLUSIVE 并记 BODY_OVER_LIMIT。 */
+    API_MIGRATION_BODY_MAX_BYTES(
+        "api.migration.body.max.bytes",
+        "0",
+        "迁移证据单侧正文上限（字节，0 = 不限制）"
+    ),
+
+    /** 只影响报告展示，不参与比较判定。 */
+    API_MIGRATION_PREVIEW_BYTES(
+        "api.migration.preview.bytes",
+        "256",
+        "迁移报告正文预览长度（字节，仅展示）"
+    ),
+
+    /** 快照分片 flush 阈值；达到条数即落一个 part 文件，不逐条重写主 JSON。 */
+    API_MIGRATION_FLUSH_RECORDS(
+        "api.migration.flush.records",
+        "200",
+        "迁移快照分片 flush 记录条数阈值"
+    ),
+
+    /** 头部易变字段（逗号分隔）；命中记 WARN，不进 ERROR 计数。只允许追加内置项。 */
+    API_MIGRATION_VOLATILE_FIELDS(
+        "api.migration.volatile.fields",
+        "date,server,x-request-id,x-trace-id,traceparent",
+        "迁移比对易变响应头追加项（逗号分隔）"
+    ),
+
+    /** 正文易变字段 JSON path（逗号分隔）；只允许追加内置项。 */
+    API_MIGRATION_VOLATILE_JSON_PATHS(
+        "api.migration.volatile.json.paths",
+        "$..timestamp,$..time,$..traceId,$..requestId,$..nonce,$..serverTime",
+        "迁移比对易变正文 JSON path 追加项（逗号分隔）"
+    ),
+
+    /** Cookie 整值被 ScrubGate 掩码，故只能按属性名集合比较；NONE = 完全跳过。 */
+    API_MIGRATION_COOKIE_COMPARE(
+        "api.migration.cookie.compare",
+        "STRUCTURE",
+        "迁移比对 Cookie 策略：STRUCTURE（只比属性名） | NONE"
+    ),
+
+    /** 只在一轮出现的 API 是否记 ERROR。 */
+    API_MIGRATION_FAILURE_ON_MISSING(
+        "api.migration.failure.on.missing",
+        "true",
+        "迁移比对：API 仅在一轮出现是否记 ERROR"
+    ),
+
+    /** {@code CASE_STEP} 键含 caseId + occurrenceIndex；{@code API_ONLY} 按 API 级多重集比较。 */
+    API_MIGRATION_KEY_MODE(
+        "api.migration.key.mode",
+        "CASE_STEP",
+        "迁移比对稳定键模式：CASE_STEP | API_ONLY"
+    ),
+
+    /** 单次正文解析节点预算；超预算记 BODY_COMPARE_BUDGET_EXCEEDED 并降 INCONCLUSIVE。 */
+    API_MIGRATION_COMPARE_NODE_BUDGET(
+        "api.migration.compare.node.budget",
+        "200000",
+        "迁移比对单次正文解析节点预算"
+    ),
+
     /** 默认文件编码（原引用 API 模块 {@code Constants.UTF_EIGHT}，收敛后取其字面量值 {@code UTF-8}）。 */
     API_FILE_ENCODING_DEFAULT(
         "file.encoding.default",

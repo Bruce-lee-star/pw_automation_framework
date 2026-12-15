@@ -5,6 +5,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.api.assembler.headersImpl.Header
 import com.hsbc.cmb.hk.dbb.automation.framework.api.config.ConfigProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.config.ApiFrameworkConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.domain.enums.APIResources;
+import com.hsbc.cmb.hk.dbb.automation.framework.api.host.ApiHostResolver;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.utility.ApiLogSanitizer;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.utility.Constants;
 import com.typesafe.config.Config;
@@ -38,8 +39,8 @@ public class Entity {
     private Object validatableResponse;
 
     public Entity() {
-        // Initialize baseUri from configuration
-        this.baseUri = ApiFrameworkConfig.getDefaultBaseUri();
+        // 与拷贝构造共用同一个解析器：FULL_HOST_URL 覆盖对两条构造路径同时生效（修 C-1）。
+        this.baseUri = ApiHostResolver.currentBaseUri();
         // Initialize API request/response logging from configuration
         this.initializeApiRequestResponseLogging();
     }

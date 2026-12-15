@@ -1,8 +1,10 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.integration;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiCallEvidence;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.CapturedScreenshot;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ReportingBridge;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.migration.MigrationEvidenceSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.StepHandle;
 import org.slf4j.Logger;
@@ -227,6 +229,20 @@ public final class ReportingBridgeImpl implements ReportingBridge {
             return;
         }
         bus.recordApiOperation(record);
+    }
+
+    /**
+     * 迁移证据通道：转发给 {@link MigrationEvidenceSink}（脱敏 + sidecar + 分片落盘）。
+     *
+     * <p>与 {@link #recordApiOperation(ApiOperationRecord)} 完全并行——前者进单次调用明细，
+     * 后者进迁移快照。开关判断在 {@code pw-api-core} 侧已完成，这里不再判一次，避免两处口径分叉。</p>
+     */
+    @Override
+    public void recordApiEvidence(ApiCallEvidence evidence) {
+        if (evidence == null) {
+            return;
+        }
+        MigrationEvidenceSink.getDefault().record(evidence);
     }
 
     @Override

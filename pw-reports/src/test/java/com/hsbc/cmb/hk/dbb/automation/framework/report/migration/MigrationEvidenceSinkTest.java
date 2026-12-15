@@ -1,0 +1,181 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiCallEvidence;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.stream.Stream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * 证据落盘契约（设计 §6 / §9.2）：脱敏闸门只有一处、正文走 sidecar、分片合并后可被比对器读取。
+ *
+ * <p>关键断言是"明文密钥不得出现在磁盘上"——脱敏若漏在 sink 这一层，报告就是泄密通道。</p>
+ */
+class MigrationEvidenceSinkTest {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String SECRET = "Bearer super-secret-token-value";
+
+    @TempDir
+    Path outputRoot;
+
+    private MigrationEvidenceSink sink;
+
+    /** 每个用例独占 run 目录：分片文件名按 pid/thread/seq 递增，复用目录会串读上一个用例的残留。 */
+    private String runId;
+
+    @BeforeEach
+    void setUp() {
+        runId = "run-" + java.util.UUID.randomUUID();
+        System.setProperty("pw.report.output", outputRoot.toString());
+        System.setProperty("api.migration.run-id", runId);
+        System.setProperty("api.migration.role", "BASELINE");
+        System.setProperty("api.migration.enabled", "true");
+        System.setProperty("api.migration.flush.records", "1");
+        System.setProperty("api.migration.preview.bytes", "32");
+        sink = MigrationEvidenceSink.getDefault();
+        sink.resetForTest();
+    }
+
+    @AfterEach
+    void tearDown() {
+        for (String key : new String[]{"pw.report.output", "api.migration.run-id", "api.migration.role",
+                "api.migration.enabled", "api.migration.flush.records", "api.migration.preview.bytes",
+                "api.migration.body.max.bytes"}) {
+            System.clearProperty(key);
+        }
+        sink.resetForTest();
+    }
+
+    private ApiCallEvidence evidence(String responseBody) {
+        return ApiCallEvidence.builder()
+                .caseId("deposit-happy-path")
+                .stepId("step-1")
+                .occurrenceIndex(0)
+                .entityName("payment")
+                .method("POST")
+                .basePath("/api")
+                .endpoint("/orders")
+                .url("http://legacy.example.com/api/orders")
+                .kind("REST")
+                .baseUri("http://legacy.example.com")
+                .requestHeaders(Map.of("Authorization", SECRET, "Content-Type", "application/json"))
+                .responseHeaders(Map.of("Set-Cookie", "SESSION=abc123; Path=/; HttpOnly"))
+                .responseCookies(Map.of("SESSION", "abc123"))
+                .requestBody("{\"amount\":100}")
+                .responseBody(responseBody)
+                .responseCode(200)
+                .status("OK")
+                .elapsedMs(42)
+                .build();
+    }
+
+    @Test
+    @DisplayName("落盘记录里不得出现明文密钥；敏感头被整值掩码")
+    void sensitiveValuesNeverReachDisk() throws IOException {
+        sink.record(evidence("{\"id\":1}\""));
+        Path part = firstPart();
+        String content = Files.readString(part, StandardCharsets.UTF_8);
+
+        assertThat(content).doesNotContain("super-secret-token-value");
+        assertThat(content).doesNotContain("SESSION=abc123");
+        assertThat(content).contains("*****");
+    }
+
+    @Test
+    @DisplayName("正文不截断：sidecar 保留全文，记录里只放 sha256/bytes/preview/sidecar")
+    void bodyGoesToSidecarWithHash() throws IOException {
+        // 正文用带空格的自然文本：连续 40+ 个纯字母会被 ScrubGate 的长 base64 规则整段掩码，
+        // 那是脱敏的预期行为，不该拿来验证"是否截断"。
+        String longBody = "lorem ipsum dolor sit amet consectetur adipiscing elit ".repeat(100);
+        sink.record(evidence(longBody));
+
+        JsonNode record = MAPPER.readTree(Files.readString(firstPart(), StandardCharsets.UTF_8).trim());
+        JsonNode body = record.path("response").path("body");
+        assertThat(body.path("bytes").asLong()).isEqualTo(longBody.length());
+        assertThat(body.path("sha256").asText()).hasSize(64);
+        assertThat(body.path("preview").asText()).hasSize(32);
+        assertThat(body.path("sidecar").asText()).startsWith("bodies/");
+        assertThat(body.has("text")).isFalse();
+
+        String sidecarPath = body.path("sidecar").asText();
+        assertThat(Files.readString(sink.roleDir().resolve(sidecarPath), StandardCharsets.UTF_8))
+                .isEqualTo(longBody);
+    }
+
+    @Test
+    @DisplayName("合并：snapshot.json 成数组、分片被删除、meta.json 记全量计数")
+    void mergeProducesSnapshotAndMeta() throws IOException {
+        sink.record(evidence("{\"id\":1}"));
+        sink.record(evidence("{\"id\":2}"));
+
+        Path snapshot = sink.merge();
+        assertThat(snapshot).exists();
+        JsonNode array = MAPPER.readTree(Files.readString(snapshot, StandardCharsets.UTF_8));
+        assertThat(array.isArray()).isTrue();
+        assertThat(array).hasSize(2);
+
+        JsonNode meta = MAPPER.readTree(Files.readString(sink.roleDir().resolve("meta.json"),
+                StandardCharsets.UTF_8));
+        assertThat(meta.path("records").asLong()).isEqualTo(2);
+        assertThat(meta.path("role").asText()).isEqualTo("BASELINE");
+        assertThat(meta.path("runId").asText()).isEqualTo(runId);
+        assertThat(meta.path("snapshotComplete").asBoolean()).isTrue();
+        assertThat(meta.path("schemaVersion").asText()).isEqualTo("2.0");
+
+        try (Stream<Path> stream = Files.list(sink.roleDir())) {
+            assertThat(stream.map(p -> p.getFileName().toString())
+                    .filter(name -> name.startsWith("snapshot.part-"))).isEmpty();
+        }
+    }
+
+    @Test
+    @DisplayName("目录形态：<pw.report.output>/migration/<runId>/<role>/")
+    void directoryLayout() {
+        sink.record(evidence("{\"id\":1}"));
+        Path roleDir = sink.roleDir();
+        Path runDir = outputRoot.resolve("migration").resolve(runId);
+        assertThat(runDir).isDirectory();
+        assertThat(roleDir).isEqualTo(runDir.resolve("baseline"));
+    }
+
+    @Test
+    @DisplayName("正文超限只标记 bodyOverLimit，不做截断")
+    void overLimitIsFlaggedNotTruncated() throws IOException {
+        System.setProperty("api.migration.body.max.bytes", "64");
+        String big = "amount mismatch detected on order detail line ".repeat(20);
+        sink.record(evidence(big));
+
+        JsonNode record = MAPPER.readTree(Files.readString(firstPart(), StandardCharsets.UTF_8).trim());
+        assertThat(record.path("bodyOverLimit").asBoolean()).isTrue();
+        assertThat(record.path("response").path("body").path("bytes").asLong()).isEqualTo(big.length());
+    }
+
+    @Test
+    @DisplayName("null 证据被忽略；采集异常只累加 captureError，不抛出")
+    void nullEvidenceIsIgnored() {
+        sink.record(null);
+        assertThat(sink.recordedCount()).isZero();
+        assertThat(sink.captureErrorCount()).isZero();
+    }
+
+    private Path firstPart() throws IOException {
+        try (Stream<Path> stream = Files.list(sink.roleDir())) {
+            return stream.filter(p -> p.getFileName().toString().startsWith("snapshot.part-"))
+                    .findFirst()
+                    .orElseThrow(() -> new IllegalStateException("no part file written"));
+        }
+    }
+}

@@ -106,7 +106,8 @@ class ScrubGateDtoTest {
     @Test
     @DisplayName("null 安全：null 记录返回 null，空 map/空字段不抛异常")
     void nullSafe() {
-        assertThat(gate.scrub(null)).isNull();
+        // 显式转型：scrub 现在有两个重载（ApiOperationRecord / ApiCallEvidence），裸 null 无法定参
+        assertThat(gate.scrub((ApiOperationRecord) null)).isNull();
 
         ApiOperationRecord empty = gate.scrub(ApiOperationRecord.builder().build());
         assertThat(empty.getUrl()).isEmpty();

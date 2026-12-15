@@ -1,0 +1,655 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.config.MigrationConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+
+/**
+ * 迁移比对引擎：配对 → 规范化 → 逐字段 diff → verdict → 报告。
+ *
+ * <p>纯离线：输入两份快照目录（含 part 与 sidecar），<b>不访问任何 Host</b>，也不依赖
+ * {@code pw-api-core} 的任何类型（不变量 I7）。</p>
+ *
+ * <p>verdict 优先级（唯一口径）：{@code INCONCLUSIVE} 最高，其后 {@code FAIL}、
+ * {@code PASS_WITH_WARN}、{@code EQUAL}。任何"证据不完整 / 不可比"都必须压过差异判定，
+ * 否则会产出假绿。</p>
+ */
+public final class MigrationComparator {
+
+    /** 单 API 与整体的结论枚举；声明顺序即严重度升序。 */
+    public enum Verdict {
+        EQUAL, PASS_WITH_WARN, FAIL, INCONCLUSIVE;
+
+        /** 取更严重的一方。 */
+        public Verdict worse(Verdict other) {
+            return other.ordinal() > this.ordinal() ? other : this;
+        }
+    }
+
+    /** 差异等级。 */
+    private static final String ERROR = "ERROR";
+    private static final String WARN = "WARN";
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private final MigrationConfig.KeyMode keyMode;
+    private final Canonicalizer canonicalizer;
+    private final boolean failureOnMissing;
+    private final boolean cookieStructure;
+    private final Set<String> volatileHeaders;
+    private final int nodeBudget;
+
+    public MigrationComparator() {
+        this.keyMode = MigrationConfig.keyMode();
+        this.canonicalizer = new Canonicalizer(MigrationConfig.arrayOrderSensitive(),
+                MigrationConfig.volatileJsonPaths());
+        this.failureOnMissing = MigrationConfig.failureOnMissing();
+        this.cookieStructure = MigrationConfig.cookieCompare() == MigrationConfig.CookieCompare.STRUCTURE;
+        this.volatileHeaders = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        // 内置项永不删除；配置只能追加（§8.4）。
+        this.volatileHeaders.addAll(List.of("Date", "Server", "x-request-id", "X-Request-Id",
+                "traceparent", "X-Trace-Id"));
+        this.volatileHeaders.addAll(MigrationConfig.volatileFields());
+        this.nodeBudget = MigrationConfig.compareNodeBudget();
+    }
+
+    /** 比对结果：报告 JSON + 结论 + 产物路径。 */
+    public static final class Result {
+        private final ObjectNode report;
+        private final Verdict verdict;
+        private final Path jsonPath;
+        private final Path htmlPath;
+
+        Result(ObjectNode report, Path jsonPath, Path htmlPath) {
+            this.report = report;
+            this.verdict = Verdict.valueOf(report.path("summary").path("verdict").asText("INCONCLUSIVE"));
+            this.jsonPath = jsonPath;
+            this.htmlPath = htmlPath;
+        }
+
+        public ObjectNode report() {
+            return report;
+        }
+
+        public Verdict verdict() {
+            return verdict;
+        }
+
+        public Path jsonPath() {
+            return jsonPath;
+        }
+
+        public Path htmlPath() {
+            return htmlPath;
+        }
+    }
+
+    /**
+     * 执行比对并落报告。
+     *
+     * @param baselineDir  基线轮目录（含 {@code snapshot.json} 或 {@code snapshot.part-*.json}）
+     * @param candidateDir 候选轮目录
+     * @param outDir       报告输出目录
+     */
+    public Result compare(Path baselineDir, Path candidateDir, Path outDir) throws IOException {
+        List<JsonNode> baseline = loadRecords(baselineDir);
+        List<JsonNode> candidate = loadRecords(candidateDir);
+        ObjectNode baseMeta = loadMeta(baselineDir);
+        ObjectNode candMeta = loadMeta(candidateDir);
+
+        Set<String> infraReasons = new LinkedHashSet<>();
+        if (baseline == null || candidate == null) {
+            infraReasons.add("SNAPSHOT_UNAVAILABLE");
+        }
+        long captureErrors = baseMeta.path("captureError").asLong(0)
+                + candMeta.path("captureError").asLong(0);
+
+        Map<String, List<JsonNode>> baseIndex = index(baseline == null ? List.of() : baseline);
+        Map<String, List<JsonNode>> candIndex = index(candidate == null ? List.of() : candidate);
+
+        ArrayNode apis = MAPPER.createArrayNode();
+        int equal = 0;
+        int withError = 0;
+        int withWarnOnly = 0;
+        int inconclusive = 0;
+        Verdict overall = captureErrors > 0 || baseline == null || candidate == null
+                ? Verdict.INCONCLUSIVE : Verdict.EQUAL;
+
+        Set<String> keys = new TreeSet<>(baseIndex.keySet());
+        keys.addAll(candIndex.keySet());
+        for (String key : keys) {
+            ObjectNode api = compareOne(key, baseIndex.get(key), candIndex.get(key), baselineDir, candidateDir);
+            apis.add(api);
+            Verdict verdict = Verdict.valueOf(api.path("verdict").asText("INCONCLUSIVE"));
+            overall = overall.worse(verdict);
+            switch (verdict) {
+                case EQUAL -> equal++;
+                case PASS_WITH_WARN -> withWarnOnly++;
+                case FAIL -> withError++;
+                default -> inconclusive++;
+            }
+        }
+
+        String baselineHost = firstBaseUri(baseline);
+        String candidateHost = firstBaseUri(candidate);
+        if (baselineHost != null && baselineHost.equals(candidateHost)) {
+            infraReasons.add("SAME_HOST");
+        }
+        if (captureErrors > 0) {
+            infraReasons.add("CAPTURE_ERROR");
+        }
+        if (!infraReasons.isEmpty()) {
+            overall = Verdict.INCONCLUSIVE;
+        }
+
+        ObjectNode report = MAPPER.createObjectNode();
+        report.put("schemaVersion", MigrationEvidenceSink.SCHEMA_VERSION);
+        report.put("runId", baseMeta.path("runId").asText(candMeta.path("runId").asText("")));
+        report.put("generatedAt", FrameworkClock.instant().toString());
+        report.put("mode", MigrationConfig.mode().name());
+        report.put("configFingerprint", configFingerprint());
+
+        ObjectNode effective = report.putObject("effective");
+        effective.put("enabled", MigrationConfig.enabled());
+        effective.put("mode", MigrationConfig.mode().name());
+        effective.put("role", MigrationConfig.role().name());
+        effective.put("keyMode", keyMode.name());
+
+        ObjectNode evidence = report.putObject("evidence");
+        evidence.put("captureError", captureErrors);
+        evidence.put("snapshotComplete", baseline != null && candidate != null && infraReasons.isEmpty());
+        ObjectNode hosts = evidence.putObject("hosts");
+        hosts.put("baseline", baselineHost == null ? "" : baselineHost);
+        hosts.put("candidate", candidateHost == null ? "" : candidateHost);
+        hosts.put("changed", baselineHost != null && candidateHost != null && !baselineHost.equals(candidateHost));
+        ArrayNode reasons = evidence.putArray("inconclusiveReasons");
+        infraReasons.forEach(reasons::add);
+
+        ObjectNode summary = report.putObject("summary");
+        summary.put("totalApis", apis.size());
+        summary.put("equal", equal);
+        summary.put("withError", withError);
+        summary.put("withWarnOnly", withWarnOnly);
+        summary.put("inconclusive", inconclusive);
+        summary.put("verdict", overall.name());
+
+        report.set("apis", apis);
+
+        Files.createDirectories(outDir);
+        Path jsonPath = outDir.resolve("migration-report.json");
+        Files.writeString(jsonPath, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(report),
+                StandardCharsets.UTF_8);
+        Path htmlPath = outDir.resolve("migration-report.html");
+        Files.writeString(htmlPath, new MigrationHtmlRenderer().render(report), StandardCharsets.UTF_8);
+        return new Result(report, jsonPath, htmlPath);
+    }
+
+    /** 单 API 比对；返回该 API 的报告节点（含 baseline / candidate 全量字段与 diffs）。 */
+    private ObjectNode compareOne(String key, List<JsonNode> baselineList, List<JsonNode> candidateList, Path baselineDir, Path candidateDir) {
+        ObjectNode api = MAPPER.createObjectNode();
+        api.put("stableKey", key);
+        JsonNode sample = baselineList != null && !baselineList.isEmpty()
+                ? baselineList.get(0)
+                : (candidateList != null && !candidateList.isEmpty() ? candidateList.get(0) : null);
+        if (sample != null) {
+            api.put("caseId", sample.path("caseId").asText(""));
+            api.put("entityName", sample.path("entityName").asText(""));
+            api.put("method", sample.path("method").asText(""));
+            api.put("basePath", sample.path("basePath").asText(""));
+            api.put("endpoint", sample.path("endpoint").asText(""));
+            api.put("occurrenceIndex", sample.path("occurrenceIndex").asInt(0));
+        }
+        ArrayNode diffs = api.putArray("diffs");
+
+        if (baselineList == null || baselineList.isEmpty()) {
+            api.putNull("baseline");
+            api.set("candidate", candidateList.get(0));
+            addDiff(diffs, "api", "API_EXTRA", failureOnMissing ? ERROR : WARN, "absent",
+                    candidateList.get(0).path("url").asText(""));
+            api.put("verdict", (failureOnMissing ? Verdict.FAIL : Verdict.PASS_WITH_WARN).name());
+            return api;
+        }
+        if (candidateList == null || candidateList.isEmpty()) {
+            api.set("baseline", baselineList.get(0));
+            api.putNull("candidate");
+            addDiff(diffs, "api", "API_MISSING", failureOnMissing ? ERROR : WARN,
+                    baselineList.get(0).path("url").asText(""), "absent");
+            api.put("verdict", (failureOnMissing ? Verdict.FAIL : Verdict.PASS_WITH_WARN).name());
+            return api;
+        }
+        if (baselineList.size() != candidateList.size()) {
+            addDiff(diffs, "occurrence", "OCCURRENCE_MISMATCH", failureOnMissing ? ERROR : WARN,
+                    String.valueOf(baselineList.size()), String.valueOf(candidateList.size()));
+        }
+
+        Verdict verdict = Verdict.EQUAL;
+        int pairs = Math.min(baselineList.size(), candidateList.size());
+        for (int i = 0; i < pairs; i++) {
+            JsonNode base = baselineList.get(i);
+            JsonNode cand = candidateList.get(i);
+            if (i == 0) {
+                api.set("baseline", base);
+                api.set("candidate", cand);
+            }
+            verdict = verdict.worse(diffRecord(base, cand, baselineDir, candidateDir, diffs));
+        }
+        api.put("verdict", verdict.name());
+        return api;
+    }
+
+    /** 逐字段比对一条记录；返回本条记录的 verdict。 */
+    private Verdict diffRecord(JsonNode base, JsonNode cand, Path baselineDir, Path candidateDir,
+                               ArrayNode diffs) {
+        Verdict verdict = Verdict.EQUAL;
+        if (base.path("bodyOverLimit").asBoolean(false) || cand.path("bodyOverLimit").asBoolean(false)) {
+            addDiff(diffs, "body", "BODY_OVER_LIMIT", WARN, "within-limit", "over-limit");
+            verdict = verdict.worse(Verdict.INCONCLUSIVE);
+        }
+        if (hasCaptureError(base) || hasCaptureError(cand)) {
+            addDiff(diffs, "capture", "CAPTURE_ERROR", WARN, "ok", "error");
+            verdict = verdict.worse(Verdict.INCONCLUSIVE);
+        }
+
+        // baseUri 刻意不参与逐条比对：两轮 Host 不同正是迁移的常态，逐条记 FIELD_MISMATCH 会把每条 API
+        // 都判 FAIL，真正的契约差异被噪音淹没。Host 身份只在报告顶层记一次（见 compare 的 hosts 节点），
+        // "两轮同 Host"由 SAME_HOST 单独判定。
+        verdict = verdict.worse(diffMap(diffs, "request.headers",
+                base.path("request").path("headers"), cand.path("request").path("headers"), true));
+        verdict = verdict.worse(diffMap(diffs, "request.pathParams",
+                base.path("request").path("pathParams"), cand.path("request").path("pathParams"), false));
+        verdict = verdict.worse(diffMap(diffs, "request.queryParams",
+                base.path("request").path("queryParams"), cand.path("request").path("queryParams"), false));
+        verdict = verdict.worse(diffMap(diffs, "request.formParams",
+                base.path("request").path("formParams"), cand.path("request").path("formParams"), false));
+        verdict = verdict.worse(diffMap(diffs, "request.cookies",
+                base.path("request").path("cookies"), cand.path("request").path("cookies"), false));
+        verdict = verdict.worse(diffBody(diffs, "request.body",
+                base.path("request").path("body"), cand.path("request").path("body"),
+                baselineDir, candidateDir));
+
+        verdict = verdict.worse(diffScalar(diffs, "response.responseCode",
+                base.path("response").path("responseCode"), cand.path("response").path("responseCode"),
+                "STATUS_MISMATCH"));
+        verdict = verdict.worse(diffScalar(diffs, "response.error",
+                base.path("response").path("error"), cand.path("response").path("error"), false));
+        verdict = verdict.worse(diffMap(diffs, "response.headers",
+                base.path("response").path("headers"), cand.path("response").path("headers"), true));
+        verdict = verdict.worse(diffMap(diffs, "response.cookies",
+                base.path("response").path("cookies"), cand.path("response").path("cookies"), false));
+        verdict = verdict.worse(diffCookieStructure(diffs,
+                base.path("cookieAttributes"), cand.path("cookieAttributes")));
+        verdict = verdict.worse(diffBody(diffs, "response.body",
+                base.path("response").path("body"), cand.path("response").path("body"),
+                baselineDir, candidateDir));
+        return verdict;
+    }
+
+    /** 标量比对；两侧都脱敏成 {@code *****} 视为相等。 */
+    private Verdict diffScalar(ArrayNode diffs, String path, JsonNode base, JsonNode cand,
+                               boolean statusMismatch) {
+        return diffScalar(diffs, path, base, cand,
+                statusMismatch ? "STATUS_MISMATCH" : "FIELD_MISMATCH");
+    }
+
+    private Verdict diffScalar(ArrayNode diffs, String path, JsonNode base, JsonNode cand, String type) {
+        String b = scalarText(base);
+        String c = scalarText(cand);
+        if (b.equals(c) || (masked(b) && masked(c))) {
+            return Verdict.EQUAL;
+        }
+        String level = volatileHeaders.contains(leaf(path)) ? WARN : ERROR;
+        addDiff(diffs, path, WARN.equals(level) ? "VOLATILE_DIFFERENT" : type, level, b, c);
+        return WARN.equals(level) ? Verdict.PASS_WITH_WARN : Verdict.FAIL;
+    }
+
+    /** Map 比对：键排序后逐键比；差集记 MISSING/EXTRA。 */
+    private Verdict diffMap(ArrayNode diffs, String prefix, JsonNode base, JsonNode cand, boolean header) {
+        Map<String, String> b = flatMap(base);
+        Map<String, String> c = flatMap(cand);
+        Set<String> keys = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        keys.addAll(b.keySet());
+        keys.addAll(c.keySet());
+        Verdict verdict = Verdict.EQUAL;
+        for (String key : keys) {
+            String path = prefix + "." + key.toLowerCase(Locale.ROOT);
+            boolean inBase = b.containsKey(key);
+            boolean inCand = c.containsKey(key);
+            boolean volatileField = header && volatileHeaders.contains(key);
+            if (inBase && inCand) {
+                String bv = b.get(key);
+                String cv = c.get(key);
+                if (bv.equals(cv) || (masked(bv) && masked(cv))) {
+                    continue;
+                }
+                if (volatileField) {
+                    addDiff(diffs, path, "VOLATILE_DIFFERENT", WARN, bv, cv);
+                    verdict = verdict.worse(Verdict.PASS_WITH_WARN);
+                } else {
+                    addDiff(diffs, path, "FIELD_MISMATCH", ERROR, bv, cv);
+                    verdict = verdict.worse(Verdict.FAIL);
+                }
+                continue;
+            }
+            if (volatileField) {
+                addDiff(diffs, path, "VOLATILE_DIFFERENT", WARN,
+                        inBase ? b.get(key) : "absent", inCand ? c.get(key) : "absent");
+                verdict = verdict.worse(Verdict.PASS_WITH_WARN);
+                continue;
+            }
+            String type = inBase ? "FIELD_MISSING" : "FIELD_EXTRA";
+            addDiff(diffs, path, type, ERROR, inBase ? b.get(key) : "absent",
+                    inCand ? c.get(key) : "absent");
+            verdict = verdict.worse(Verdict.FAIL);
+        }
+        return verdict;
+    }
+
+    /** Cookie 结构位比对：值已被 ScrubGate 整值掩码，只能比属性名集合（§8.3）。 */
+    private Verdict diffCookieStructure(ArrayNode diffs, JsonNode base, JsonNode cand) {
+        if (!cookieStructure) {
+            return Verdict.EQUAL;
+        }
+        return diffMap(diffs, "cookieAttributes", base, cand, false);
+    }
+
+    /**
+     * 正文比对：sha256 相同即相等；否则按类型分流（JSON 深比对 / 文本逐行 / 二进制摘要）。
+     *
+     * <p>全程<b>不截断</b>：读的是 sidecar 完整正文，差异定位到 JSON path 或行号。</p>
+     */
+    private Verdict diffBody(ArrayNode diffs, String prefix, JsonNode base, JsonNode cand,
+                             Path baselineDir, Path candidateDir) {
+        String baseSha = base.path("sha256").asText("");
+        String candSha = cand.path("sha256").asText("");
+        if (baseSha.equals(candSha)) {
+            return Verdict.EQUAL;
+        }
+        String baseText = readBody(baselineDir, base);
+        String candText = readBody(candidateDir, cand);
+        if (baseText == null || candText == null) {
+            addDiff(diffs, prefix, "BODY_MISMATCH", ERROR,
+                    baseSha.isEmpty() ? "absent" : baseSha, candSha.isEmpty() ? "absent" : candSha);
+            return Verdict.FAIL;
+        }
+        JsonNode baseJson = tryParseJson(baseText);
+        JsonNode candJson = tryParseJson(candText);
+        if (baseJson != null && candJson != null) {
+            List<String[]> jsonDiffs = new ArrayList<>();
+            int[] budget = {nodeBudget};
+            collectJsonDiff("", canonicalizer.canonicalize(baseJson),
+                    canonicalizer.canonicalize(candJson), jsonDiffs, budget);
+            if (budget[0] < 0) {
+                addDiff(diffs, prefix, "BODY_COMPARE_BUDGET_EXCEEDED", WARN,
+                        String.valueOf(base.get("bytes").asLong()), String.valueOf(cand.get("bytes").asLong()));
+                return Verdict.INCONCLUSIVE;
+            }
+            if (jsonDiffs.isEmpty()) {
+                return Verdict.EQUAL;
+            }
+            Verdict verdict = Verdict.EQUAL;
+            for (String[] d : jsonDiffs) {
+                String path = prefix + d[0];
+                boolean volatilePath = canonicalizer.isVolatilePath(path);
+                addDiff(diffs, path, volatilePath ? "VOLATILE_DIFFERENT" : "BODY_MISMATCH",
+                        volatilePath ? WARN : ERROR, d[1], d[2]);
+                verdict = verdict.worse(volatilePath ? Verdict.PASS_WITH_WARN : Verdict.FAIL);
+            }
+            return verdict;
+        }
+        // 非 JSON：按规范化文本逐行比较，差异定位到行号与列偏移。
+        String[] baseLines = Canonicalizer.canonicalText(baseText).split("\n", -1);
+        String[] candLines = Canonicalizer.canonicalText(candText).split("\n", -1);
+        int max = Math.max(baseLines.length, candLines.length);
+        Verdict verdict = Verdict.EQUAL;
+        for (int i = 0; i < max && i < 50; i++) {
+            String b = i < baseLines.length ? baseLines[i] : null;
+            String c = i < candLines.length ? candLines[i] : null;
+            if (b != null && b.equals(c)) {
+                continue;
+            }
+            String bv = b == null ? "absent" : b;
+            String cv = c == null ? "absent" : c;
+            if (bv.startsWith("%") || cv.startsWith("%")) {
+                addDiff(diffs, prefix + ".line[" + (i + 1) + "]", "BODY_BINARY_MISMATCH", ERROR, bv, cv);
+            } else {
+                addDiff(diffs, prefix + ".line[" + (i + 1) + "]", "BODY_MISMATCH", ERROR,
+                        bv, cv);
+            }
+            verdict = Verdict.FAIL;
+        }
+        return verdict;
+    }
+
+    /** 递归 JSON diff：把差异写成 {@code [path, baseline, candidate]}；超出预算置负。 */
+    private void collectJsonDiff(String path, JsonNode base, JsonNode cand, List<String[]> out, int[] budget) {
+        if (--budget[0] < 0) {
+            return;
+        }
+        if (base.isObject() && cand.isObject()) {
+            Set<String> fields = new TreeSet<>();
+            base.fieldNames().forEachRemaining(fields::add);
+            cand.fieldNames().forEachRemaining(fields::add);
+            for (String field : fields) {
+                JsonNode b = base.get(field);
+                JsonNode c = cand.get(field);
+                String child = path + "." + field;
+                if (b == null) {
+                    out.add(new String[]{child, Canonicalizer.ABSENT, textOf(c)});
+                } else if (c == null) {
+                    out.add(new String[]{child, textOf(b), Canonicalizer.ABSENT});
+                } else {
+                    collectJsonDiff(child, b, c, out, budget);
+                }
+                if (budget[0] < 0) {
+                    return;
+                }
+            }
+            return;
+        }
+        if (base.isArray() && cand.isArray()) {
+            int max = Math.max(base.size(), cand.size());
+            for (int i = 0; i < max; i++) {
+                JsonNode b = i < base.size() ? base.get(i) : null;
+                JsonNode c = i < cand.size() ? cand.get(i) : null;
+                String child = path + "[" + i + "]";
+                if (b == null) {
+                    out.add(new String[]{child, Canonicalizer.ABSENT, textOf(c)});
+                } else if (c == null) {
+                    out.add(new String[]{child, textOf(b), Canonicalizer.ABSENT});
+                } else {
+                    collectJsonDiff(child, b, c, out, budget);
+                }
+                if (budget[0] < 0) {
+                    return;
+                }
+            }
+            return;
+        }
+        if (!base.equals(cand)) {
+            out.add(new String[]{path, textOf(base), textOf(cand)});
+        }
+    }
+
+    private String readBody(Path dir, JsonNode body) {
+        String sidecar = body.path("sidecar").asText("");
+        if (!sidecar.isEmpty()) {
+            return new BodySidecarStore(dir, MigrationConfig.previewBytes()).read(dir, sidecar);
+        }
+        String inline = body.path("text").asText(null);
+        return inline;
+    }
+
+    private static JsonNode tryParseJson(String text) {
+        String trimmed = text.strip();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        char head = trimmed.charAt(0);
+        if (head != '{' && head != '[') {
+            return null;
+        }
+        try {
+            return MAPPER.readTree(trimmed);
+        } catch (IOException ex) {
+            return null;
+        }
+    }
+
+    /**
+     * 报告里的值文本化。
+     *
+     * <p>数值必须走 {@code toPlainString()}：规范化对数字做了 {@code stripTrailingZeros()}，
+     * 直接 {@code asText()} 会把 100 渲染成 {@code 1E+2}——金额、笔数在报告里变成科学计数法，
+     * 评审人读不出差异。</p>
+     */
+    private static String textOf(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return Canonicalizer.ABSENT;
+        }
+        if (node.isNumber()) {
+            return node.decimalValue().toPlainString();
+        }
+        return node.asText();
+    }
+
+    private static boolean masked(String value) {
+        return value != null && value.contains("*****");
+    }
+
+    /** 采集侧记下的错误标记：非空即视为证据不完整（verdict 必须降 INCONCLUSIVE）。 */
+    private static boolean hasCaptureError(JsonNode record) {
+        JsonNode node = record.path("captureError");
+        return !node.isNull() && !node.isMissingNode() && !node.asText("").isBlank();
+    }
+
+    private static String leaf(String path) {
+        return path.contains(".") ? path.substring(path.lastIndexOf('.') + 1) : path;
+    }
+
+    private static String scalarText(JsonNode node) {
+        return node == null || node.isNull() || node.isMissingNode() ? Canonicalizer.ABSENT : node.asText();
+    }
+
+    private static Map<String, String> flatMap(JsonNode node) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (node == null || !node.isObject()) {
+            return out;
+        }
+        node.properties().forEach(e -> out.put(e.getKey(), e.getValue().asText("")));
+        return out;
+    }
+
+    private static void addDiff(ArrayNode diffs, String path, String type, String level,
+                                String baseline, String candidate) {
+        ObjectNode diff = diffs.addObject();
+        diff.put("path", path);
+        diff.put("type", type);
+        diff.put("level", level);
+        diff.put("baseline", baseline);
+        diff.put("candidate", candidate);
+    }
+
+    private Map<String, List<JsonNode>> index(List<JsonNode> records) {
+        Map<String, List<JsonNode>> out = new LinkedHashMap<>();
+        for (JsonNode record : records) {
+            String key = ApiStableKey.of(record, keyMode == MigrationConfig.KeyMode.API_ONLY);
+            out.computeIfAbsent(key, k -> new ArrayList<>()).add(record);
+        }
+        // 同键多条：按 url 排序，保证两轮排序口径一致（无序则配对错乱）。
+        out.values().forEach(list -> list.sort((a, b) ->
+                a.path("url").asText("").compareTo(b.path("url").asText(""))));
+        return out;
+    }
+
+    /** 读快照：优先 {@code snapshot.json}，否则合并 part；都不存在返回 {@code null}。 */
+    private List<JsonNode> loadRecords(Path dir) throws IOException {
+        if (dir == null || !Files.isDirectory(dir)) {
+            return null;
+        }
+        Path snapshot = dir.resolve("snapshot.json");
+        if (Files.isRegularFile(snapshot)) {
+            JsonNode array = MAPPER.readTree(Files.readString(snapshot, StandardCharsets.UTF_8));
+            return toList(array);
+        }
+        List<JsonNode> merged = new ArrayList<>();
+        boolean any = false;
+        try (var stream = Files.list(dir)) {
+            for (Path part : stream.filter(p -> p.getFileName().toString().startsWith("snapshot.part-"))
+                    .sorted().toList()) {
+                any = true;
+                for (String line : Files.readAllLines(part, StandardCharsets.UTF_8)) {
+                    if (!line.isBlank()) {
+                        merged.add(MAPPER.readTree(line));
+                    }
+                }
+            }
+        }
+        return any ? merged : null;
+    }
+
+    private static List<JsonNode> toList(JsonNode array) {
+        List<JsonNode> out = new ArrayList<>();
+        if (array != null && array.isArray()) {
+            array.forEach(out::add);
+        }
+        return out;
+    }
+
+    private static ObjectNode loadMeta(Path dir) {
+        if (dir == null) {
+            return MAPPER.createObjectNode();
+        }
+        Path meta = dir.resolve("meta.json");
+        if (!Files.isRegularFile(meta)) {
+            return MAPPER.createObjectNode();
+        }
+        try {
+            JsonNode node = MAPPER.readTree(Files.readString(meta, StandardCharsets.UTF_8));
+            return node.isObject() ? (ObjectNode) node : MAPPER.createObjectNode();
+        } catch (IOException ex) {
+            return MAPPER.createObjectNode();
+        }
+    }
+
+    private static String firstBaseUri(List<JsonNode> records) {
+        if (records == null) {
+            return null;
+        }
+        for (JsonNode record : records) {
+            String baseUri = record.path("baseUri").asText("");
+            if (!baseUri.isEmpty()) {
+                return baseUri;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 非敏感生效键摘要：只覆盖比对口径相关的键，且<b>不含</b> {@code FULL_HOST_URL} 或任何 Host 值
+     * （设计 §9.2 明确禁止来源字段）。
+     */
+    private static String configFingerprint() {
+        String seed = MigrationConfig.keyMode() + "|" + MigrationConfig.arrayOrderSensitive()
+                + "|" + MigrationConfig.cookieCompare() + "|" + MigrationConfig.bodyMode()
+                + "|" + String.join(",", MigrationConfig.volatileFields())
+                + "|" + String.join(",", MigrationConfig.volatileJsonPaths());
+        return "sha256:" + BodySidecarStore.sha256(seed.getBytes(StandardCharsets.UTF_8));
+    }
+}
