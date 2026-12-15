@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 /** 业务仓库中的最小 MCP 配置；不放密钥、Token 或机器绝对路径。 */
@@ -260,5 +261,52 @@ public record McpProjectConfig(int schemaVersion,
     /** 主体是否仍是模板占位符。 */
     public boolean hasPrincipal() {
         return !governance.principal.isBlank() && !PRINCIPAL_PLACEHOLDER.equals(governance.principal);
+    }
+
+    /**
+     * 逐字段列出与另一份配置的差异（不含 version / checksum）。
+     *
+     * <p>重置配置是会丢掉运维设置的破坏性动作，调用方必须能把"到底改了什么"说出来，
+     * 而不是只打印一句 "config ready"。</p>
+     */
+    public List<String> differingFields(McpProjectConfig other) {
+        List<String> fields = new ArrayList<>();
+        if (other == null) {
+            return List.of("*");
+        }
+        if (schemaVersion != other.schemaVersion) {
+            fields.add("schemaVersion");
+        }
+        if (browser.enabled != other.browser.enabled) {
+            fields.add("browser.enabled");
+        }
+        if (!origins.equals(other.origins)) {
+            fields.add("origins");
+        }
+        if (!Objects.equals(governance.principal, other.governance.principal)) {
+            fields.add("governance.principal");
+        }
+        if (!Objects.equals(audit.dir, other.audit.dir)) {
+            fields.add("audit.dir");
+        }
+        if (!approval.equals(other.approval)) {
+            fields.add("approval");
+        }
+        if (!aliases.equals(other.aliases)) {
+            fields.add("aliases");
+        }
+        if (!redaction.equals(other.redaction)) {
+            fields.add("redaction");
+        }
+        return fields;
+    }
+
+    /** 保留运维主体，其余字段取模板值：重置不该顺手把签核身份也改回占位符。 */
+    public McpProjectConfig withPrincipalOf(McpProjectConfig existing) {
+        if (existing == null || !existing.hasPrincipal() || governance.principal.equals(existing.governance.principal)) {
+            return this;
+        }
+        return new McpProjectConfig(schemaVersion, version, checksum, browser, origins,
+                existing.governance, audit, approval, aliases, redaction);
     }
 }

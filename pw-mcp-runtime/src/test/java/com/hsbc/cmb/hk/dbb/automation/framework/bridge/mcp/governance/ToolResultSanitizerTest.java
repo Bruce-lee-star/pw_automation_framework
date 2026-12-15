@@ -184,6 +184,25 @@ public class ToolResultSanitizerTest {
     }
 
     @Test
+    public void numericHostNotationsCannotSmuggleLoopbackPastThePolicy() {
+        //  浏览器按 WHATWG 解析 IPv4：这几种写法都会落到 127.0.0.1，但字符串形状不是点分十进制。
+        assertThrows("0x 十六进制写法", IllegalArgumentException.class,
+                () -> OutboundUrlPolicy.validate("http://0x7f000001/"));
+        assertThrows("纯整数写法", IllegalArgumentException.class,
+                () -> OutboundUrlPolicy.validate("http://2130706433/"));
+        assertThrows("前导零八进制写法", IllegalArgumentException.class,
+                () -> OutboundUrlPolicy.validate("http://0177.0.0.1/"));
+        assertThrows("根点回环写法", IllegalArgumentException.class,
+                () -> OutboundUrlPolicy.validate("http://127.0.0.1./"));
+        assertThrows("大写回环写法", IllegalArgumentException.class,
+                () -> OutboundUrlPolicy.validate("http://LOCALHOST/"));
+
+        //  正常域名与端点不能被这条规则误伤。
+        OutboundUrlPolicy.validate("https://sit.example.com:8443/logon");
+        OutboundUrlPolicy.validate("https://20.10.example.com/");
+    }
+
+    @Test
     public void masksOnlyAliasesOutsideConfiguredWhitelist() throws Exception {
         System.setProperty(McpConfig.ENV_PROFILES_PROPERTY, "O63_SIT1");
         System.setProperty(McpConfig.USER_ALIASES_PROPERTY, "O63_SIT1=user.alias");

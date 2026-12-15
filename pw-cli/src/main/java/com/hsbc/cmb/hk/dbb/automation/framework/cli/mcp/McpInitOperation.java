@@ -20,6 +20,8 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.List;
 
 /** {@code pw mcp init}：生成最小配置并安全合并 IDE 配置。 */
 public final class McpInitOperation {
@@ -66,6 +68,18 @@ public final class McpInitOperation {
         if (resetRequired && !request.force()) {
             throw McpDistributionException.conflict(configArg + " has settings that differ from the framework template; "
                     + "rerun with --force to reset it, or merge the two by hand");
+        }
+        if (resetRequired) {
+            // 重置会覆盖运维设置，必须先留一份可回滚的副本，再把改动逐项说出来。
+            McpProjectConfig existing = McpProjectConfig.parse(configPath);
+            Path backup = backupOf(configPath);
+            Files.copy(configPath, backup, StandardCopyOption.REPLACE_EXISTING);
+            McpProjectConfig preserved = desired.withPrincipalOf(existing);
+            List<String> changed = preserved.differingFields(existing);
+            desired = preserved;
+            out.println("WARN  config reset by --force: " + configArg);
+            out.println("      previous copy kept at " + backup.getFileName()
+                    + "; fields reset to template: " + (changed.isEmpty() ? "(none)" : String.join(", ", changed)));
         }
         if (!noIde) {
             rejectLegacyIdeEntry(idePath, configArg, request.force());
@@ -120,6 +134,27 @@ public final class McpInitOperation {
         String normalized = raw.startsWith("sha256:") ? raw : "sha256:" + raw;
         McpChecksums.parse(normalized);
         return normalized;
+    }
+
+    /**
+     * 选一个不会覆盖旧备份的备份名：{@code config.json.bak}，再重置则 {@code config.json.1.bak}。
+     *
+     * <p>固定同名覆盖会出现"第一次重置留住了好配置，第二次重置把好配置换成已重置的版本"，
+     * 备份就此失效。</p>
+     */
+    static Path backupOf(Path configPath) {
+        Path first = configPath.resolveSibling(configPath.getFileName() + ".bak");
+        if (Files.notExists(first)) {
+            return first;
+        }
+        for (int index = 1; index < 1000; index++) {
+            Path candidate = configPath.resolveSibling(configPath.getFileName() + "." + index + ".bak");
+            if (Files.notExists(candidate)) {
+                return candidate;
+            }
+        }
+        throw McpDistributionException.environment("too many config backups next to " + configPath
+                + "; remove the old .bak files before resetting again");
     }
 
     private static void rejectLegacyIdeEntry(Path idePath, String configArg, boolean force) throws IOException {

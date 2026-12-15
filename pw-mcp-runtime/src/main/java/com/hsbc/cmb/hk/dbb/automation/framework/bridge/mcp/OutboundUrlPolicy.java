@@ -29,6 +29,8 @@ public final class OutboundUrlPolicy {
 
     private static final Set<String> SUPPORTED_SCHEMES = Set.of("http", "https", "file");
     private static final Pattern IPV4_CANDIDATE = Pattern.compile("[0-9]+(?:\\.[0-9]+){0,3}");
+    /** WHATWG 认可的 IPv4 单段写法的形状：十进制、0x 十六进制。 */
+    private static final Pattern IPV4_LABEL = Pattern.compile("(?:[0-9]+|0[xX][0-9a-fA-F]+)");
 
     private OutboundUrlPolicy() {
     }
@@ -61,7 +63,7 @@ public final class OutboundUrlPolicy {
         if (host == null || host.isBlank()) {
             throw new IllegalArgumentException("outbound target requires an explicit host");
         }
-        String normalized = stripBrackets(host).toLowerCase(Locale.ROOT);
+        String normalized = normalizeHost(host);
         boolean allowLoopback = McpConfig.outboundTestAllowLoopback();
         if (!allowLoopback && isLoopbackHostName(normalized)) {
             throw new IllegalArgumentException("loopback host names are not allowed");
@@ -69,6 +71,11 @@ public final class OutboundUrlPolicy {
         if (isIpLiteral(normalized) && (!allowLoopback || !isLoopbackIpLiteral(normalized))) {
             throw new IllegalArgumentException(
                     "IP literals are not allowed (non-loopback, link-local and direct IP targets included)");
+        }
+        //  浏览器按 WHATWG 解析 IPv4，0x 十六进制、纯整数、前导零八进制都会被折叠成同一个地址；
+        //  只认十进制点分四段，等于留了一条从 "看起来是域名" 直达回环/内网的路。
+        if (looksLikeIpv4Notation(normalized) && !isCanonicalDottedQuad(normalized)) {
+            throw new IllegalArgumentException("ambiguous numeric host notation is not allowed: " + normalized);
         }
         for (String suffix : McpConfig.internalHostSuffixes()) {
             if (McpConfig.hostMatchesSuffix(normalized, suffix)) {
@@ -183,5 +190,53 @@ public final class OutboundUrlPolicy {
 
     private static String stripBrackets(String host) {
         return host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
+    }
+
+    /** 大小写与根点归一：{@code localhost.} 与 {@code LOCALHOST} 是同一台机器。 */
+    private static String normalizeHost(String host) {
+        String value = stripBrackets(host).toLowerCase(Locale.ROOT);
+        while (value.endsWith(".")) {
+            value = value.substring(0, value.length() - 1);
+        }
+        return value;
+    }
+
+    /** host 是否用 IPv4 的任一记法写的；只判断形状，不做 DNS。 */
+    private static boolean looksLikeIpv4Notation(String host) {
+        String[] labels = host.split("\\.", -1);
+        if (labels.length == 0 || labels.length > 4) {
+            return false;
+        }
+        for (String label : labels) {
+            if (!IPV4_LABEL.matcher(label).matches()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 唯一放行的写法：四段、无前导零、每段 0-255。 */
+    private static boolean isCanonicalDottedQuad(String host) {
+        String[] labels = host.split("\\.", -1);
+        if (labels.length != 4) {
+            return false;
+        }
+        for (String label : labels) {
+            if (label.isEmpty() || label.length() > 3) {
+                return false;
+            }
+            for (int index = 0; index < label.length(); index++) {
+                if (!Character.isDigit(label.charAt(index))) {
+                    return false;
+                }
+            }
+            if (label.length() > 1 && label.charAt(0) == '0') {
+                return false;
+            }
+            if (Integer.parseInt(label) > 255) {
+                return false;
+            }
+        }
+        return true;
     }
 }

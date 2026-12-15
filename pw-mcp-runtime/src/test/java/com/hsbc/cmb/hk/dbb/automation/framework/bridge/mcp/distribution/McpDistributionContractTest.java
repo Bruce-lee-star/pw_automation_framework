@@ -266,6 +266,34 @@ public class McpDistributionContractTest {
     }
 
     @Test
+    public void resetKeepsOperatorPrincipalAndReportsWhatItChanges() {
+        McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
+        McpProjectConfig operator = new McpProjectConfig(template.schemaVersion(), template.version(),
+                template.checksum(), new McpProjectConfig.Browser(true), List.of("codegen"),
+                new McpProjectConfig.Governance("12745"), template.audit(), template.approval(),
+                template.aliases(), template.redaction());
+
+        McpProjectConfig reset = template.withPrincipalOf(operator);
+
+        //  主体是签核身份，不是模板默认值：重置其它开关不该把它改回占位符。
+        assertEquals("12745", reset.governance().principal());
+        assertTrue(reset.hasPrincipal());
+        assertFalse(reset.differingFields(operator).contains("governance.principal"));
+        //  真正被重置的开关必须能逐项说出来，而不是只打印一句 config ready。
+        assertEquals(List.of("browser.enabled"), reset.differingFields(operator));
+        assertEquals(List.of("*"), reset.differingFields(null));
+    }
+
+    @Test
+    public void resetIgnoresAPlaceholderPrincipal() {
+        McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
+        McpProjectConfig placeholder = template.withPrincipalOf(null);
+        assertEquals(McpProjectConfig.PRINCIPAL_PLACEHOLDER, placeholder.governance().principal());
+        assertEquals(McpProjectConfig.PRINCIPAL_PLACEHOLDER,
+                template.withPrincipalOf(template).governance().principal());
+    }
+
+    @Test
     public void projectConfigRoundTripAndVersionUpdate() throws IOException {
         Path file = temp.newFolder("config").toPath().resolve("config.json");
         McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
