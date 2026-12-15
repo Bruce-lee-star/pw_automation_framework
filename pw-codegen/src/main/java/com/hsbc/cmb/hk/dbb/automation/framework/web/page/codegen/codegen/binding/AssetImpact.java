@@ -91,7 +91,8 @@ public final class AssetImpact {
      * 中文 feature 的 referenced 会是空的，进而把本功能所有定义误判成孤儿。
      */
     private static final Pattern STEP_LINE = Pattern.compile(
-            "^\\s*(?:Given|When|Then|And|But|假如|假设|假定|当|那么|则|并且|而且|同时|但是|但)\\**\\s+(.+?)\\s*$");
+            "^\\s*(?:Given|When|Then|And|But|假如|假设|假定|前提|当|那么|则|并且|而且|同时|但是|但|\\*)"
+                    + "\\**\\s+(.+?)\\s*$");
     /** 与删除端同源：inline 注解不算定义，避免出现判得出却删不掉的永久 skip。 */
     private static final Pattern ANNOTATION = JavaSource.STEP_ANNOTATION;
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\s*([a-zA-Z_][a-zA-Z0-9_]*)\\s*}");
@@ -134,17 +135,19 @@ public final class AssetImpact {
                         .filter(p -> !isBuildOutput(p))
                         .toList()) {
                     Path key = file.toAbsolutePath().normalize();
-                    String text = JavaSource.stripComments(
-                            Files.readString(file, StandardCharsets.UTF_8));
+                    String raw = Files.readString(file, StandardCharsets.UTF_8);
+                    String text = JavaSource.stripComments(raw);
                     stripped.put(key, text);
+                    //  调用/声明只认结构文本：文本块里的 "count("、SQL 片段不能算跨类调用
+                    String structural = JavaSource.maskNonCode(raw);
                     Set<String> called = new LinkedHashSet<>();
-                    Matcher callMatcher = CALL.matcher(text);
+                    Matcher callMatcher = CALL.matcher(structural);
                     while (callMatcher.find()) {
                         called.add(callMatcher.group(1));
                     }
                     calls.put(key, called);
                     Set<String> declares = new LinkedHashSet<>();
-                    Matcher declarationMatcher = METHOD_DECLARATION.matcher(text);
+                    Matcher declarationMatcher = METHOD_DECLARATION.matcher(structural);
                     while (declarationMatcher.find()) {
                         declares.add(declarationMatcher.group(1));
                     }
@@ -229,6 +232,12 @@ public final class AssetImpact {
                 suppressDeletion, judgedDirs);
         addDefinitions(items, definedAnywhere, "steps", scopeOf(stepsFile), referenced, index,
                 suppressDeletion, judgedDirs);
+        //  老布局的步骤类不在本功能目录下：不额外扫一遍，报告就是 0/0/0 的"全盲"
+        int legacy = addLegacyDefinitions(items, referenced, index, suppressDeletion, judgedDirs, javaRoot);
+        if (legacy > 0) {
+            notes.add(legacy + " step definition(s) outside the configured function layout"
+                    + " were judged as legacy");
+        }
 
         List<Path> pageScopes = javaFilesOf(scopeOf(pageFile));
         if (pageScopes.isEmpty() && pageFile != null) {
@@ -239,7 +248,7 @@ public final class AssetImpact {
             Matcher matcher = ROLE_FIELD.matcher(index.textOf(page));
             while (matcher.find()) {
                 String field = matcher.group(1);
-                boolean used = referencedByCode(index, page, field);
+                boolean used = referencedByCode(index, field);
                 items.add(new Item("pageObject", display(page), field,
                         used ? Action.KEEP : Action.DELETE,
                         used ? "referenced by code" : "no code references this field"));
@@ -305,6 +314,41 @@ public final class AssetImpact {
                 items.add(new Item(role, display(file), phrase, action, reason));
             }
         }
+    }
+
+    /** 布局外的步骤定义也要进判定，否则 legacy 仓的影响报告永远 0/0/0。 */
+    private static int addLegacyDefinitions(List<Item> items, List<String> stepTexts,
+                                            CodeIndex index, boolean suppressDeletion,
+                                            Set<Path> judgedDirs, Path javaRoot) throws IOException {
+        if (javaRoot == null || !Files.isDirectory(javaRoot)) {
+            return 0;
+        }
+        int added = 0;
+        for (Path file : javaFilesOf(javaRoot)) {
+            Path absolute = file.toAbsolutePath().normalize();
+            boolean alreadyJudged = judgedDirs.stream().anyMatch(absolute::startsWith);
+            if (alreadyJudged) {
+                continue;
+            }
+            String source = index.textOf(file);
+            Matcher matcher = ANNOTATION.matcher(source);
+            while (matcher.find()) {
+                String phrase = unescape(matcher.group(1));
+                String method = methodAfter(source, matcher.end());
+                boolean usedByFeature = stepTexts.stream()
+                        .anyMatch(step -> toMatcher(phrase).matcher(step).matches());
+                boolean usedByCode = method != null && index.calledElsewhere(file, method);
+                Action action = (usedByFeature || usedByCode || suppressDeletion)
+                        ? Action.KEEP : Action.DELETE;
+                String reason = usedByFeature ? "used by a feature step"
+                        : usedByCode ? "called by other java code (" + method + ")"
+                        : suppressDeletion ? "deletion suppressed: step language not recognized"
+                        : "no feature step uses this definition";
+                items.add(new Item("legacy", display(file), phrase, action, reason));
+                added++;
+            }
+        }
+        return added;
     }
 
     /** 从注解结束处向后找最近的方法声明名；找不到返回 {@code null}（不据此判 KEEP）。 */
@@ -410,19 +454,16 @@ public final class AssetImpact {
     }
 
     /**
-     * 字段是否在别的代码里被引用：词边界匹配，避免 {@code userInput} 命中
-     * {@code userInputLabel}；声明文件自身与"别人的同名字段声明"都不算引用。
+     * 字段是否在代码里被引用：词边界匹配，避免 {@code userInput} 命中 {@code userInputLabel}；
+     * 声明形态（含前置注解）不算引用，但<b>声明文件自身的其它代码算</b>——页面对象本类方法
+     * {@code return submit;} 是真实使用，删掉字段会直接编译不过。
      */
-    private static boolean referencedByCode(CodeIndex index, Path declaring, String field) {
+    private static boolean referencedByCode(CodeIndex index, String field) {
         Pattern declaration = Pattern.compile(String.format(Locale.ROOT,
                 FIELD_DECLARATION.pattern(), Pattern.quote(field)));
         Pattern usage = Pattern.compile("\\b" + Pattern.quote(field) + "\\b");
-        Path self = declaring.toAbsolutePath().normalize();
-        for (Map.Entry<Path, String> entry : index.strippedByFile().entrySet()) {
-            if (entry.getKey().equals(self)) {
-                continue;
-            }
-            String withoutDeclaration = declaration.matcher(entry.getValue()).replaceAll(" ");
+        for (String code : index.strippedByFile().values()) {
+            String withoutDeclaration = declaration.matcher(code).replaceAll(" ");
             if (usage.matcher(withoutDeclaration).find()) {
                 return true;
             }

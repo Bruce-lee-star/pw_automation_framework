@@ -448,9 +448,9 @@ public class AssetImpactTest {
         assertEquals("pageObject", report.by(AssetImpact.Action.DELETE).get(0).role());
     }
 
-    /** inline 注解不算定义：判定端与删除端同源，避免判得出却删不掉的永久失败。 */
+    /** inline 注解三端同源：判定端认它是定义，且不再报"缺定义"。 */
     @Test
-    public void inlineAnnotationIsNotCountedAsDefinition() throws Exception {
+    public void inlineAnnotationIsCountedAsDefinition() throws Exception {
         Path root = folder.newFolder("repo-inline").toPath();
         Path features = root.resolve("src/test/resources/features");
         Path modules = root.resolve("src/test/java/tests/function/logon");
@@ -469,8 +469,171 @@ public class AssetImpactTest {
         AssetImpact.Report report = AssetImpact.assess("UPDATE", features, features,
                 root.resolve("src/test/java"), null, modules.resolve("steps/LogonSteps.java"), null);
 
-        assertEquals("inline 写法不登记为定义，因此不是孤儿", 0, report.count(AssetImpact.Action.DELETE));
-        assertEquals("步骤仍按缺定义上报，交给人补代码", 1, report.count(AssetImpact.Action.NEW));
+        assertEquals(0, report.count(AssetImpact.Action.NEW));
+        assertEquals(0, report.count(AssetImpact.Action.DELETE));
+        assertEquals("inline 写法与其它定义同口径，判 KEEP", 1, report.count(AssetImpact.Action.KEEP));
+    }
+
+    /** Gherkin 的 * 是通配符步骤关键字：用它引用的定义不能被判成孤儿。 */
+    @Test
+    public void starStepKeepsItsDefinition() throws Exception {
+        Path root = folder.newFolder("repo-star-step").toPath();
+        Path features = root.resolve("src/test/resources/features");
+        Path modules = root.resolve("src/test/java/tests/function/logon");
+        write(features.resolve("logon.v1.feature"), """
+                Feature: logon
+
+                  Scenario: maker logs on
+                    * the old dashboard is shown
+                """);
+        write(modules.resolve("steps/LogonSteps.java"), """
+                class LogonSteps {
+                    @Then("the old dashboard is shown")
+                    void oldDashboard() {}
+                }
+                """);
+
+        AssetImpact.Report report = AssetImpact.assess("UPDATE", features, features,
+                root.resolve("src/test/java"), null, modules.resolve("steps/LogonSteps.java"), null);
+
+        assertEquals(0, report.count(AssetImpact.Action.DELETE));
+        assertEquals(1, report.count(AssetImpact.Action.KEEP));
+    }
+
+    /** 页面对象本类方法里的字段访问是真引用，删掉会编译不过。 */
+    @Test
+    public void fieldUsedInsideItsOwnClassIsKept() throws Exception {
+        Path root = folder.newFolder("repo-self-use").toPath();
+        Path features = root.resolve("src/test/resources/features");
+        Path modules = root.resolve("src/test/java/tests/function/logon");
+        write(features.resolve("logon.v1.feature"), """
+                Feature: logon
+
+                  Scenario: maker logs on
+                    Then the home heading is shown
+                """);
+        write(modules.resolve("steps/LogonSteps.java"), """
+                class LogonSteps {
+                    @Then("the home heading is shown")
+                    void home() {}
+                }
+                """);
+        write(modules.resolve("page/LoginPage.java"), """
+                class LoginPage {
+                    @RoleElement(name = "submit")
+                    RoleElement submit;
+
+                    RoleElement submit() { return submit; }
+                }
+                """);
+
+        AssetImpact.Report report = AssetImpact.assess("UPDATE", features, features,
+                root.resolve("src/test/java"), null, modules.resolve("steps/LogonSteps.java"),
+                modules.resolve("page/LoginPage.java"));
+
+        assertEquals("本类自用必须保住字段", 0, report.count(AssetImpact.Action.DELETE));
+        assertTrue("字段必须判 KEEP", report.by(AssetImpact.Action.KEEP).stream()
+                .anyMatch(i -> "pageObject".equals(i.role())));
+    }
+
+    /** 文本块里的 /* 与 // 是内容，不能吞掉后面的真实注解。 */
+    @Test
+    public void textBlockDoesNotHideLaterAnnotation() throws Exception {
+        Path root = folder.newFolder("repo-textblock-comment").toPath();
+        Path features = root.resolve("src/test/resources/features");
+        Path modules = root.resolve("src/test/java/tests/function/logon");
+        write(features.resolve("logon.v1.feature"), """
+                Feature: logon
+
+                  Scenario: maker logs on
+                    Then the home heading is shown
+                """);
+        write(modules.resolve("steps/LogonSteps.java"), """
+                class LogonSteps {
+                    void helper() {
+                        String t = \"""
+                            /* unclosed comment
+                            \""";
+                    }
+
+                    @Then("the home heading is shown")
+                    void home() {}
+                }
+                """);
+
+        AssetImpact.Report report = AssetImpact.assess("UPDATE", features, features,
+                root.resolve("src/test/java"), null, modules.resolve("steps/LogonSteps.java"), null);
+
+        assertEquals(0, report.count(AssetImpact.Action.NEW));
+        assertEquals("真实定义不能被文本块里的注释起始符吃掉", 1, report.count(AssetImpact.Action.KEEP));
+    }
+
+    /** 文本块里的 "oldDashboard(" 不是调用，孤儿不能被假保活。 */
+    @Test
+    public void textBlockContentDoesNotCreateFalseCall() throws Exception {
+        Path root = folder.newFolder("repo-textblock-call").toPath();
+        Path features = root.resolve("src/test/resources/features");
+        Path modules = root.resolve("src/test/java/tests/function/logon");
+        write(features.resolve("logon.v1.feature"), """
+                Feature: logon
+
+                  Scenario: maker logs on
+                    Then unrelated step
+                """);
+        write(modules.resolve("steps/LogonSteps.java"), """
+                class LogonSteps {
+                    @Then("the old dashboard is shown")
+                    void oldDashboard() {}
+                }
+                """);
+        write(modules.resolve("notes/Notes.java"), """
+                class Notes {
+                    void note() {
+                        String t = \"""
+                            oldDashboard(
+                            \""";
+                    }
+                }
+                """);
+
+        AssetImpact.Report report = AssetImpact.assess("UPDATE", features, features,
+                root.resolve("src/test/java"), null, modules.resolve("steps/LogonSteps.java"), null);
+
+        assertEquals(1, report.count(AssetImpact.Action.DELETE));
+        assertEquals("the old dashboard is shown",
+                report.by(AssetImpact.Action.DELETE).get(0).symbol());
+    }
+
+    /** 老布局的步骤类不在功能目录下，也必须进判定，否则报告 0/0/0 全盲。 */
+    @Test
+    public void legacyLayoutDefinitionsAreJudged() throws Exception {
+        Path root = folder.newFolder("repo-legacy").toPath();
+        Path features = root.resolve("src/test/resources/features");
+        Path java = root.resolve("src/test/java");
+        write(features.resolve("logon.v1.feature"), """
+                Feature: logon
+
+                  Scenario: maker logs on
+                    Then the home heading is shown
+                """);
+        write(java.resolve("tests/function/logon/steps/LogonSteps.java"), """
+                class LogonSteps {
+                    @Then("the home heading is shown")
+                    void home() {}
+                }
+                """);
+        write(java.resolve("legacy/OldSteps.java"), """
+                class OldSteps {
+                    @Then("the old dashboard is shown")
+                    void oldDashboard() {}
+                }
+                """);
+
+        AssetImpact.Report report = AssetImpact.assess("UPDATE", features, features, java,
+                null, java.resolve("tests/function/logon/steps/LogonSteps.java"), null);
+
+        assertEquals(1, report.count(AssetImpact.Action.DELETE));
+        assertEquals("legacy", report.by(AssetImpact.Action.DELETE).get(0).role());
     }
 
     /** Gherkin docstring 内的 "Then ..." 是文案不是步骤，不得把旧定义保成 KEEP。 */

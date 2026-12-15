@@ -193,13 +193,27 @@ public final class OrphanPruner {
         }
         int start = -1;
         for (int i = 0; i < lines.size(); i++) {
-            Matcher matcher = ANNOTATION_LINE.matcher(lines.get(i).text());
-            if (matcher.find() && unescape(matcher.group(1)).equals(phrase)) {
-                if (start >= 0) {
-                    return Removal.fail(text, "ambiguous");
-                }
-                start = i;
+            String line = lines.get(i).text();
+            Matcher matcher = ANNOTATION_LINE.matcher(line);
+            if (!matcher.find() || !unescape(matcher.group(1)).equals(phrase)) {
+                continue;
             }
+            //  注释/字符串里的 @Then(...) 在遮罩文本里不是 '@'，不能当成定义
+            String structuralLine = structural.get(i).text();
+            int pos = matcher.start();
+            if (pos >= structuralLine.length() || structuralLine.charAt(pos) != '@') {
+                continue;
+            }
+            //  inline 只允许跟在修饰符之后：同一行还有别的代码时整行摘除会误伤，宁可报 skipped
+            String prefix = line.substring(0, pos);
+            if (!prefix.isBlank() && !prefix.matches(
+                    "\\s*(?:(?:public|private|protected|static|final|synchronized|abstract|native|default|strictfp)\\s+)*")) {
+                return Removal.fail(text, "unsupported-inline-form");
+            }
+            if (start >= 0) {
+                return Removal.fail(text, "ambiguous");
+            }
+            start = i;
         }
         if (start < 0) {
             return Removal.fail(text, "no-matching-annotation");
@@ -240,7 +254,11 @@ public final class OrphanPruner {
         while (from > 0 && isJavadocLine(lines.get(from - 1).text())) {
             from--;
         }
-        return Removal.done(join(lines, from, end));
+        String result = join(lines, from, end);
+        if (!structurallySound(text, result)) {
+            return Removal.fail(text, "structure-check-failed");
+        }
+        return Removal.done(result);
     }
 
     /**
@@ -291,7 +309,46 @@ public final class OrphanPruner {
         if (matches > 1) {
             return Removal.fail(text, "ambiguous");
         }
-        return Removal.done(join(lines, from, to));
+        String result = join(lines, from, to);
+        if (!structurallySound(text, result)) {
+            return Removal.fail(text, "structure-check-failed");
+        }
+        return Removal.done(result);
+    }
+
+    /** 删完必须仍是一个结构完整的 Java 文件，否则宁可报 skipped 也不写坏源码。 */
+    private static boolean structurallySound(String original, String result) {
+        String masked = JavaSource.maskNonCode(result);
+        if (!balanced(masked, '{', '}') || !balanced(masked, '(', ')') || !balanced(masked, '[', ']')) {
+            return false;
+        }
+        Pattern type = Pattern.compile("\\b(?:class|interface|enum|record)\\s+[A-Za-z_$][\\w$]*");
+        if (countMatches(type, original) != countMatches(type, result)) {
+            return false;
+        }
+        return masked.stripTrailing().endsWith("}");
+    }
+
+    private static boolean balanced(String text, char open, char close) {
+        int depth = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == open) {
+                depth++;
+            } else if (c == close && --depth < 0) {
+                return false;
+            }
+        }
+        return depth == 0;
+    }
+
+    private static int countMatches(Pattern pattern, String text) {
+        int total = 0;
+        Matcher matcher = pattern.matcher(text);
+        while (matcher.find()) {
+            total++;
+        }
+        return total;
     }
 
     /** 按行尾切片：每行记住自己的 CRLF / LF / CR，删块时其余行一个字节都不动。 */

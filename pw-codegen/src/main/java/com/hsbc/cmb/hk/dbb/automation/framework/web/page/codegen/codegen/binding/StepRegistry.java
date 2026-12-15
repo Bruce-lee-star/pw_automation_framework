@@ -28,9 +28,8 @@ import java.util.stream.Stream;
  */
 public final class StepRegistry {
 
-    /** 带注解的步骤方法：{@code @Given("...")} / {@code @When("...")} … */
-    private static final Pattern ANNOTATION = Pattern.compile(
-            "@(?:Given|When|Then|And|But)\\s*\\(\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+    /** 带注解的步骤方法：与判定端、删除端共用同一份正则。 */
+    private static final Pattern ANNOTATION = JavaSource.STEP_ANNOTATION;
 
     private static final Pattern METHOD = Pattern.compile(
             "\\bpublic\\s+void\\s+(\\w+)\\s*\\(");

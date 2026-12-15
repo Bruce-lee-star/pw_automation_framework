@@ -257,6 +257,50 @@ public class OrphanPrunerTest {
                 count(Files.readString(steps, StandardCharsets.UTF_8), '@'));
     }
 
+    /** 文本块里的引号与 } 只是内容：删除必须按词法结构定位，不能把方法从中间截断。 */
+    @Test
+    public void textBlockContentDoesNotBreakMethodRemoval() {
+        String source = "class TbSteps {\n"
+                + "    @Then(\"legacy json step\")\n"
+                + "    void legacy() {\n"
+                + "        String s = \"\"\"\n"
+                + "        {\"a\": \"oops } here\"}\n"
+                + "        \"\"\";\n"
+                + "        page.x(s);\n"
+                + "    }\n"
+                + "\n"
+                + "    @Then(\"b\")\n"
+                + "    public void b() { }\n"
+                + "}\n";
+
+        String result = OrphanPruner.removeMethod(source, "legacy json step");
+
+        assertFalse(result.contains("legacy json step"));
+        assertFalse("被删方法体不能掉到类体里", result.contains("page.x(s)"));
+        assertTrue(result.contains("@Then(\"b\")"));
+        assertTrue(result.trim().endsWith("}"));
+        assertEquals(count(result, '{'), count(result, '}'));
+    }
+
+    /** inline 注解三端同源：删除端必须能按行内位置整方法摘掉，而不是永久 skipped。 */
+    @Test
+    public void inlineAnnotationMethodIsRemoved() {
+        String source = "class S {\n"
+                + "    public @Then(\"inline step\") void inline() { helper(); }\n"
+                + "\n"
+                + "    @Then(\"home\")\n"
+                + "    void home() {}\n"
+                + "}\n";
+
+        String result = OrphanPruner.removeMethod(source, "inline step");
+
+        assertFalse(result.contains("inline step"));
+        assertFalse(result.contains("helper()"));
+        assertTrue(result.contains("@Then(\"home\")"));
+        assertTrue(result.trim().endsWith("}"));
+        assertEquals(count(result, '{'), count(result, '}'));
+    }
+
     /** 同文件两条同名字段：只删一条等于没删，必须整项报 ambiguous。 */
     @Test
     public void duplicateFieldDeclarationIsReportedAmbiguous() throws Exception {
