@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.FeatureChangeAnalyzer;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.FeatureInventory;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding.StepRegistry;
 
 import java.io.IOException;
@@ -101,6 +102,26 @@ final class GenBrief {
                 ArrayNode lines = node.putArray("steps");
                 scenario.steps().forEach(lines::add);
                 node.put("stale", scenario.stale());
+            }
+        }
+
+        //  仓里已有的用例：目标功能之外的那些也要给，否则模型会为同一业务再写一套平行场景。
+        //  录制草稿不进（generated），它们不是资产。
+        ArrayNode repoFeatures = root.putArray("repoFeatures");
+        Path scanRoot = FeatureInventory.rootOf(layout.featureBase());
+        String featureBaseRelative = relative(projectRoot, scanRoot);
+        for (FeatureInventory.Entry entry : FeatureInventory.scan(scanRoot).entries()) {
+            if (entry.generated()) {
+                continue;
+            }
+            ObjectNode node = repoFeatures.addObject();
+            node.put("featureFile", featureBaseRelative + "/" + entry.relative());
+            node.put("featureName", entry.featureName());
+            node.put("managed", entry.managed());
+            ArrayNode titles = node.putArray("scenarios");
+            for (FeatureChangeAnalyzer.Scenario scenario : FeatureChangeAnalyzer.parse(
+                    Files.readString(entry.file(), StandardCharsets.UTF_8))) {
+                titles.add(scenario.title());
             }
         }
 

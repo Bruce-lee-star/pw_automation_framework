@@ -274,7 +274,16 @@ pw gen --function login --version v1 --brief
 # → <状态根>\projects\<repo>-<hash>\briefs\login.v1.brief.json
 ```
 
-brief 里有：本仓已注册的 step 句式（`steps`）、该功能已有场景（`existingScenarios`，含 `stale` 标记）、页面对象的 `@RoleElement` 字段（`pageFields`）、计划模板（`planTemplate`）与四条硬规则（`rules`）。按它挑句式，再写计划。
+brief 里有：本仓已注册的 step 句式（`steps`）、该功能已有场景（`existingScenarios`，含 `stale` 标记）、页面对象的 `@RoleElement` 字段（`pageFields`）、仓里其它功能的既有场景（`repoFeatures`）、计划模板（`planTemplate`）与硬规则（`rules`）。按它挑句式，再写计划。
+
+仓里已有用例散在旧位置（`features/web/`、`features/` 根、`agent-cases/`）时，先盘点，否则你会为同一业务再写一套平行的：
+
+```bash
+pw gen --module . --inventory
+# → <状态根>\projects\<repo>-<hash>\inventory\features.md
+```
+
+报告逐文件给 `managed` / `legacy` / `draft`，以及可直接抄的 `pw gen --function <name>` 建议命令；`problems` 列的是文件自身写歪了（没有 `Then`、定位符进了故事）。**旧文件不搬、先别删**：在标准落点重新生成，生成器按场景比对，同名场景不会追加第二份。
 
 `--plan` 只写 **feature + glue**，Steps 与页面对象不动——计划里只允许调用已有步骤，新步骤是你自己（或人）的代码任务，工具不会替你伪造方法体。落点、类名、tag 仍由 `--function` / `--version` / `--area` 决定，计划里的文件名与包名只作参考。
 

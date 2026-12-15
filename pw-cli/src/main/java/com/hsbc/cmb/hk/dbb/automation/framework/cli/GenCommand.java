@@ -92,6 +92,8 @@ final class GenCommand implements PwCommand {
                                        新步骤仍由作者补 Steps（不伪造方法体）
                   --brief              只读导出上下文包（本仓已注册 step 句式、该功能已有场景、
                                        页面对象字段、计划模板），落到 ~/.pw/.../briefs，供 LLM 写计划
+                  --inventory          只读盘点仓里已有的 feature：哪些在标准布局、哪些还在旧位置、
+                                       各自建议落到哪个功能、哪些自身有问题；落到 ~/.pw/.../inventory
                   --package <pkg>      草稿模式的包名，默认 com...generated.agent（按功能生成时包名由配置推导）
                   --run-dir <dir>      复用既有 run 目录（pw flow 用；缺省则新建 runId）
                   --steps-map <file>   业务步骤词表（本仓 requirements\\steps-map.json）：
@@ -106,7 +108,7 @@ final class GenCommand implements PwCommand {
     public int run(CliOptions options, PrintStream out, PrintStream err) {
         options.requireOnly("text", "text-file", "function", "version", "draft", "module",
                 "package", "run-dir", "json", "steps-map", "area", "augment", "accept-changes",
-                "check", "replace", "prune-stale", "locators", "plan", "brief");
+                "check", "replace", "prune-stale", "locators", "plan", "brief", "inventory");
         boolean check = options.flag("check");
         boolean replace = options.flag("replace");
         boolean pruneStale = options.flag("prune-stale");
@@ -131,6 +133,26 @@ final class GenCommand implements PwCommand {
         if (planMode && (options.has("text") || options.has("text-file"))) {
             err.println("参数错误：--plan 与 --text / --text-file 只能给一个（计划已含场景语义）");
             return PwCli.EXIT_USAGE;
+        }
+
+        //  盘点只读：看清仓里已有用例落在哪，再决定采用/合并/归档。它不生成、不搬文件，
+        //  因此不需要 --function，也不接受任何写盘类开关。
+        if (options.flag("inventory")) {
+            if (planMode || brief || options.has("text") || options.has("text-file")
+                    || check || replace || pruneStale || options.flag("draft")) {
+                err.println("参数错误：--inventory 只读盘点，不与生成/预检开关组合");
+                return PwCli.EXIT_USAGE;
+            }
+            try {
+                GenInventory.write(ArtifactLayout.fromConfig(projectRoot).featureBase(), projectRoot, out);
+                return PwCli.EXIT_OK;
+            } catch (IllegalArgumentException e) {
+                err.println("盘点不可用：" + e.getMessage());
+                return PwCli.EXIT_INPUT;
+            } catch (IOException e) {
+                err.println("盘点报告写不进用户目录：" + e.getMessage());
+                return PwCli.EXIT_INPUT;
+            }
         }
 
         String function;

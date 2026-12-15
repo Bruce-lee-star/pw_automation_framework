@@ -495,6 +495,67 @@ public class GenCommandContractTest {
                         .contains("planTemplate"));
     }
 
+    /** 盘点：旧位置的用例不进资产索引，这是事实；先列清楚再决定采用还是合并。 */
+    @Test
+    public void inventoryReportsLegacyFeaturesAndProblems() throws Exception {
+        Path project = folder.newFolder("biz-inventory").toPath();
+        Path home = folder.newFolder("pw-home-inventory").toPath();
+        Path legacy = project.resolve("src/test/resources/features/web/login_dbb.feature");
+        Path legacyParent = legacy.getParent();
+        if (legacyParent == null) {
+            throw new IllegalStateException("test path has no parent: " + legacy);
+        }
+        Files.createDirectories(legacyParent);
+        Files.writeString(legacy, """
+                Feature: legacy logon
+
+                  Scenario: legacy logon scenario
+                    Given I navigate to "https://portal.example.test/logon"
+                    When I fill "role=textbox;name=username" with "alice"
+                """, StandardCharsets.UTF_8);
+
+        Result result = withHome(home, () -> run("gen", "--module", project.toString(), "--inventory"));
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exit);
+        Path report = firstFileEndingWith(home, "features.md");
+        String body = Files.readString(report, StandardCharsets.UTF_8);
+        assertTrue("旧位置的用例要被认出来", body.contains("legacy"));
+        assertTrue("建议命令要能直接抄", body.contains("pw gen --function login_dbb"));
+        assertTrue("没有 Then 的场景无法判定通过", body.contains("scenario without Then"));
+        assertTrue("定位符进故事要被点名", body.contains("locator in scenario text"));
+        assertFalse("盘点只读，不搬文件", Files.exists(
+                project.resolve("src/test/resources/features/function")));
+    }
+
+    /** 计划要覆盖的业务可能已经在别的 feature 里：brief 必须把它给出来。 */
+    @Test
+    public void briefListsRepoFeaturesOutsideTheTargetFunction() throws Exception {
+        Path project = folder.newFolder("biz-brief-repo").toPath();
+        Path home = folder.newFolder("pw-home-brief-repo").toPath();
+        writeRequirement(project, "login", "v1", REQUIREMENT);
+        Path legacy = project.resolve("src/test/resources/features/web/login_dbb.feature");
+        Path legacyParent = legacy.getParent();
+        if (legacyParent == null) {
+            throw new IllegalStateException("test path has no parent: " + legacy);
+        }
+        Files.createDirectories(legacyParent);
+        Files.writeString(legacy, """
+                Feature: legacy logon
+
+                  Scenario: legacy logon scenario
+                    Given logon DBB "O63_SIT1" environment as user "WP7UAT2_2"
+                    Then the home heading is shown
+                """, StandardCharsets.UTF_8);
+
+        Result result = withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString(), "--brief"));
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exit);
+        String body = Files.readString(firstFileEndingWith(home, ".brief.json"), StandardCharsets.UTF_8);
+        assertTrue("仓里其它 feature 的场景要出现在上下文包里", body.contains("repoFeatures"));
+        assertTrue(body.contains("legacy logon scenario"));
+    }
+
     @Test
     public void briefWithoutFunctionIsUsageError() {
         Result result = run("gen", "--brief");

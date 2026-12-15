@@ -1480,6 +1480,16 @@ tools\pw.cmd gen --function login --version v1 --plan work\login.plan.json</code
     <li><b>收敛口径与录制链路同一套</b>：改写的旧块照旧归档到 <code>~/.pw</code>，<code>--check</code> / <code>--prune-stale</code> 同样适用。</li>
   </ul>
 
+  <p><b>先看清仓里已经有什么</b>：老仓的用例常散在 <code>features\web\</code>、<code>features\</code> 根，而生成只认 <code>features\&lt;area&gt;\</code> / <code>features\function\</code>，于是模型看不到已有场景、会写第二套平行的。盘点只读，不动业务仓一行代码：</p>
+  <pre><code>tools\pw.cmd gen --module . --inventory
+:: → %USERPROFILE%\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\inventory\features.md</code></pre>
+  <ul>
+    <li>逐文件给结论：<code>managed</code>（标准落点）/ <code>legacy</code>（旧位置、没进资产）/ <code>draft</code>（录制草稿，本来就不是资产），并给可直接抄的 <code>pw gen --function &lt;name&gt;</code> 建议命令。</li>
+    <li>顺带点出文件自身的问题：<code>scenario without Then</code>（无法判定通过）、<code>locator in scenario text</code>（定位符进了故事）、跨文件重复的场景标题。</li>
+    <li><code>--brief</code> 里的 <code>repoFeatures</code> 用同一份扫描结果，所以模型写计划时能看到目标功能之外的既有场景。</li>
+    <li><b>只盘点，不搬运</b>：旧文件照旧能跑；要纳入资产，就在标准落点重新生成——生成器按场景比对，同名场景不会追加第二份。</li>
+  </ul>
+
   <p>命名上再加一层<b>功能分区</b>，一个仓几十个功能时才分得清：</p>
   <pre><code>tools\pw.cmd gen --function username_validation --area logon
 :: 产物：...\tests\logon\username_validation\glue\LogonUsernameValidationGlue.java

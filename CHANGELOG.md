@@ -27,6 +27,7 @@ superseded_by: null
 
 - `pw gen` 新增 `--plan <file>`：需求语义（故事级的 Given/When/Then）由**外部 LLM 或人**写成业务计划 JSON，框架只做确定性的事——故事级校验、按 `--function`/`--version`/`--area` 定命名与落点、按场景收敛。计划里只允许调用已有步骤，工具**只写 feature + glue**，不动 Steps 与页面对象（新步骤是独立代码任务，不伪造方法体）。校验一次报全：短语里出现定位器（`role=`/`testid=`/`css=`/`xpath=`/`#id`/`//`）、出现 `Scenario Outline`、场景缺 `Given` 或 `Then`、标题重复、步骤没有 `delegate`，任一命中即整份拒绝；`--check` / `--prune-stale` 与录制链路同口径。
 - pw gen 新增 --brief：只读导出上下文包（本仓已注册 step 句式、该功能已有场景、页面 @RoleElement 字段、计划模板与硬规则），落到用户目录 briefs 下，让 LLM 写计划时读同一份事实，不用每轮自己翻目录。
+- `pw gen` 新增 `--inventory`：只读盘点仓里已有的 feature，回答「已有用例没进测试资产怎么办」。扫描范围是 features 根（自动从 `<features>/function` 上退一层，否则旧位置的用例一条都看不见），逐文件判定 `managed`（标准落点）/ `legacy`（旧位置）/ `draft`（录制草稿），给可直接抄的 `pw gen --function <name>` 建议命令，并点出文件自身的问题（`scenario without Then`、`locator in scenario text`）与跨文件重复的场景标题；报告落到 `~/.pw/projects/<repo>-<hash>/inventory/features.md`，不动业务仓。`--brief` 的 `repoFeatures` 用同一份扫描结果，模型写计划时能看到目标功能之外的既有场景。
 
 - `pw gen` 新增**页面对象生成**（Role-First 搬运）：录制里的 `role=` / `testid=` 抬成 `@RoleElement` 字段，同名去重、已有字段（含人补的 visible/key）不动；`css=` / `xpath=` / 纯 `id=` 不生成字段，只留 `// TODO locator gap` 并进缺口清单（用户目录 locators 下按功能与版本命名）；缺口用 `--locators` JSON 回灌，只收 role/testid
 
