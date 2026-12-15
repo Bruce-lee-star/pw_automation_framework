@@ -27,6 +27,10 @@ public final class ArtifactAugmenter {
 
     private static final Pattern PLAIN_METHOD = Pattern.compile("\\bpublic\\s+void\\s+(\\w+)\\s*\\(");
 
+    /** 页面对象字段：{@code @RoleElement(...)} + {@code public PageElement <name>;}。 */
+    private static final Pattern ROLE_FIELD = Pattern.compile(
+            "(@RoleElement\\s*\\((?:[^()]|\\([^()]*\\))*\\))[ \\t]*\\R[ \\t]*(?:public|protected)\\s+PageElement\\s+(\\w+)\\s*;");
+
     private ArtifactAugmenter() {
     }
 
@@ -62,6 +66,76 @@ public final class ArtifactAugmenter {
     /** 同 {@link #mergeGlue}，按方法签名去重（Steps 类没有 Cucumber 注解）。 */
     public static Merge mergeSteps(String existing, String desired, String banner) {
         return merge(existing, desired, banner, false);
+    }
+
+    /**
+     * 页面对象按<b>字段名</b>去重（已有 {@code public PageElement userInput;} 就不再追加一份）。
+     *
+     * <p>页面对象是人手改得最多的地方：补过描述、加过 {@code visible = YES}、改过 {@code key}。
+     * 按字段名去重意味着"这个元素已经在页面对象里表达过了"，生成器就不该再插一遍——
+     * 同名静态字段在 Java 里直接编译不过，而换个名字插进去等于把人的修正悄悄旁路掉。</p>
+     */
+    public static Merge mergeFields(String existing, String desired, String banner) {
+        String base = existing == null ? "" : existing;
+        List<Member> members = fields(desired == null ? "" : desired);
+        if (members.isEmpty()) {
+            return new Merge(base, List.of(), List.of());
+        }
+        Set<String> known = fieldNames(base);
+        return append(base, desired == null ? "" : desired, banner, members, known);
+    }
+
+    /** 页面对象里的字段：{@code @RoleElement(...)} 那一行（或多行）加上紧随其后的 {@code public PageElement x;}。 */
+    private static List<Member> fields(String source) {
+        List<Member> out = new ArrayList<>();
+        Matcher matcher = ROLE_FIELD.matcher(source);
+        while (matcher.find()) {
+            out.add(new Member(matcher.group(2), matcher.group(1).stripTrailing()));
+        }
+        return out;
+    }
+
+    private static Set<String> fieldNames(String source) {
+        Set<String> names = new LinkedHashSet<>();
+        Matcher matcher = ROLE_FIELD.matcher(source == null ? "" : source);
+        while (matcher.find()) {
+            names.add(matcher.group(2));
+        }
+        return names;
+    }
+
+    /** 追加逻辑的公共部分：已知键里没有的成员按顺序插到类尾最后一个 {@code }} 之前。 */
+    private static Merge append(String base, String incoming, String banner, List<Member> members, Set<String> known) {
+        Set<String> fixed = new java.util.HashSet<>(known);
+        List<String> added = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
+        List<String> snippets = new ArrayList<>();
+        for (Member member : members) {
+            if (!fixed.add(member.key())) {
+                skipped.add(member.key());
+                continue;
+            }
+            added.add(member.key());
+            snippets.add(member.source());
+        }
+        if (snippets.isEmpty()) {
+            return new Merge(base, added, skipped);
+        }
+        int close = base.lastIndexOf('}');
+        if (close < 0) {
+            return new Merge(incoming, added, skipped);
+        }
+        StringBuilder out = new StringBuilder(base.substring(0, close).stripTrailing());
+        out.append('\n');
+        if (banner != null && !banner.isBlank()) {
+            out.append("    // ").append(banner).append('\n');
+        }
+        out.append('\n');
+        for (String snippet : snippets) {
+            out.append(snippet).append('\n');
+        }
+        out.append(base.substring(close));
+        return new Merge(out.toString(), added, skipped);
     }
 
     private static Merge merge(String existing, String desired, String banner, boolean byPattern) {

@@ -21,6 +21,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -74,16 +75,21 @@ final class GenCommand implements PwCommand {
                   --module <dir>       用例工程根（需求树与产物都相对它）；缺省是当前工作目录
                   --area <name>        功能分区（pre-logon / logon / homepage / 任一功能名）：
                                        产物收进一层目录，类名加前缀（logon + username_validation → LogonUsernameValidationGlue）
-                  --augment            目标已存在（手写的 Glue/Steps/feature）时只追加缺口，不覆盖已有方法；
-                                       不给则拒绝覆盖手写文件并报冲突
-                  --accept-changes     配合 --augment：同一场景步骤变了（需求变更）时按新需求重写该场景；
-                                       不给则保留原场景、写变更报告并以冲突退出，等人确认
+                  --check              只比对不写盘：仓里的脚本落后于需求时退出码 3（CI 门禁用）
+                  --replace            整份覆盖已存在的产物（包括手写文件）；默认是增量合并
+                  --prune-stale        删除已被需求剔除的场景（默认只打 @stale 标签，不删）
+                  --locators <file>    外部补齐的定位 JSON（canonical → role/testid 形式），用于页面对象缺口
+                  --augment            （兼容保留，默认已是增量）：目标已存在时合并而不是报冲突
+                  --accept-changes     （兼容保留，默认已改写）：步骤变了时按新需求重写该场景
                   --draft              只预览：仍按功能取需求，但产物落 tmp/pw-run/<runId>/gen
 
                 草稿模式（不给 --function）：产物落 tmp/pw-run/<runId>/gen，不在编译路径上。
 
                   --text <text>        内联需求文本（中文建议改用 --text-file，避免控制台编码问题）
                   --text-file <path>   从 UTF-8 文件读取需求文本（相对路径按仓库根目录展开）
+                  --plan <path>        业务计划 JSON（需求 → 故事 → 短语）：由外部 LLM / 人产出，
+                                       框架只做故事级校验、命名落点与收敛；只写 feature + glue，
+                                       新步骤仍由作者补 Steps（不伪造方法体）
                   --package <pkg>      草稿模式的包名，默认 com...generated.agent（按功能生成时包名由配置推导）
                   --run-dir <dir>      复用既有 run 目录（pw flow 用；缺省则新建 runId）
                   --steps-map <file>   业务步骤词表（本仓 requirements\\steps-map.json）：
@@ -97,9 +103,11 @@ final class GenCommand implements PwCommand {
     @Override
     public int run(CliOptions options, PrintStream out, PrintStream err) {
         options.requireOnly("text", "text-file", "function", "version", "draft", "module",
-                "package", "run-dir", "json", "steps-map", "area", "augment", "accept-changes");
-        boolean augment = options.flag("augment");
-        boolean acceptChanges = options.flag("accept-changes");
+                "package", "run-dir", "json", "steps-map", "area", "augment", "accept-changes",
+                "check", "replace", "prune-stale", "locators", "plan");
+        boolean check = options.flag("check");
+        boolean replace = options.flag("replace");
+        boolean pruneStale = options.flag("prune-stale");
         boolean json = options.flag("json");
         Path root = ProjectRoot.locate();
         //  需求树与产物落点属于「用例工程」，而运行目录/台账属于「框架根」：两者可能不是同一个地方
@@ -110,6 +118,11 @@ final class GenCommand implements PwCommand {
 
         if (options.has("text") && options.has("text-file")) {
             err.println("参数错误：--text 与 --text-file 只能给一个");
+            return PwCli.EXIT_USAGE;
+        }
+        boolean planMode = options.has("plan");
+        if (planMode && (options.has("text") || options.has("text-file"))) {
+            err.println("参数错误：--plan 与 --text / --text-file 只能给一个（计划已含场景语义）");
             return PwCli.EXIT_USAGE;
         }
 
@@ -149,14 +162,38 @@ final class GenCommand implements PwCommand {
             return PwCli.EXIT_USAGE;
         }
         boolean draft = options.flag("draft") || function == null;
-        if (draft && augment) {
-            err.println("参数错误：--augment 只对按功能生成有意义（--function）；草稿目录每次是新的，没有可增量的旧文件");
+        if (draft && (check || replace || pruneStale)) {
+            err.println("参数错误：--check / --replace / --prune-stale 只对按功能生成有意义（--function）");
             return PwCli.EXIT_USAGE;
         }
-        if (acceptChanges && !augment) {
-            //  单独给 --accept-changes 等于"悄悄允许改写用例口径"：必须和 --augment 一起明确表达
-            err.println("参数错误：--accept-changes 必须配合 --augment（它的意思是「已有文件里那条场景可以按新需求重写」）");
+        if (planMode && draft) {
+            err.println("参数错误：--plan 不支持 --draft（计划的落点由功能分区决定，草稿目录无处安放 Glue 包名）");
             return PwCli.EXIT_USAGE;
+        }
+        if (check && replace) {
+            err.println("参数错误：--check 不写盘，与 --replace 互斥");
+            return PwCli.EXIT_USAGE;
+        }
+        //  增量是默认口径：目标已存在就合并（谁写的都合并，只追加/按场景收敛，不整份覆盖）。
+        //  这是"每次生成后仓里都是最新代码"的前提——靠人记得加开关的做法，迟早会漏一次。
+        boolean augment = !draft && !replace;
+        //  预检（--check）不写盘：把"改写"关掉，提示语才与实际情况一致（kept for review 而不是 rewritten）
+        boolean acceptChanges = augment && !check;
+        //  外部补齐的定位：AI 或人根据 PageSource 给出的 role/testid，写成一个 JSON 表传进来。
+        //  框架里不内嵌模型——补定位是"谁看页面谁负责"，工具只负责把结果吃进来。
+        Map<String, String> locatorOverrides = Map.of();
+        if (options.has("locators")) {
+            Path locFile = resolveAgainstCwd(options.getOr("locators", ""));
+            if (!Files.isRegularFile(locFile)) {
+                err.println("参数错误：--locators 指向的文件不存在：" + locFile);
+                return PwCli.EXIT_INPUT;
+            }
+            try {
+                locatorOverrides = GenArtifacts.readLocatorOverrides(locFile);
+            } catch (IOException | RuntimeException e) {
+                err.println("参数错误：--locators 不可读或不是 canonical → 定位 的 JSON 对象（" + e.getMessage() + "）");
+                return PwCli.EXIT_INPUT;
+            }
         }
         if (!draft && options.has("package")) {
             err.println("参数错误：按功能生成时包名由 pw.artifacts.* 推导（目录与包名必须同构），不接受 --package");
@@ -180,7 +217,11 @@ final class GenCommand implements PwCommand {
             System.setProperty(StepVocabulary.PROPERTY, mapFile.toAbsolutePath().normalize().toString());
         }
 
-        boolean fromTree = !options.has("text") && !options.has("text-file");
+        boolean fromTree = !planMode && !options.has("text") && !options.has("text-file");
+        if (planMode && function == null) {
+            err.println("参数错误：--plan 必须配合 --function（计划只描述故事，落点仍由功能分区决定）");
+            return PwCli.EXIT_USAGE;
+        }
         if (fromTree && function == null) {
             err.println("参数错误：要么用 --function <name> 从需求树取文本，要么用 --text / --text-file 给文本");
             return PwCli.EXIT_USAGE;
@@ -189,7 +230,10 @@ final class GenCommand implements PwCommand {
         String text;
         Path textFile = null;
         try {
-            if (fromTree) {
+            if (planMode) {
+                textFile = resolveAgainstCwd(options.require("plan", "业务计划 JSON 文件路径"));
+                text = Files.readString(textFile, StandardCharsets.UTF_8);
+            } else if (fromTree) {
                 textFile = layout.requirementFile(function, version);
                 text = Files.readString(textFile, StandardCharsets.UTF_8);
             } else if (options.has("text-file")) {
@@ -242,7 +286,13 @@ final class GenCommand implements PwCommand {
                 if (!known.isEmpty()) {
                     out.println("step registry: " + known.size() + " definitions scanned from " + layout.javaRoot());
                 }
-                result = RequirementScriptService.generate(text, targetOf(targets), apiTables, known, augment, acceptChanges);
+                result = planMode
+                        ? RequirementScriptService.generateFromPlan(text, targetOf(targets),
+                                new RequirementScriptService.Options(augment, acceptChanges, pruneStale,
+                                        check, locatorOverrides))
+                        : RequirementScriptService.generate(text, targetOf(targets), apiTables, known,
+                                new RequirementScriptService.Options(augment, acceptChanges, pruneStale,
+                                        check, locatorOverrides));
             }
         } catch (IOException e) {
             err.println("无法创建产物目录：" + e.getMessage());
@@ -251,10 +301,21 @@ final class GenCommand implements PwCommand {
 
         //  变更报告落到用户目录：它说的是"这条用例的口径变了"，属于一次性判断材料，
         //  不该在业务仓里留下一份会过期的 markdown，也不该进 git 历史。
-        Path changeReport = null;
-        if (!result.changeReport().isBlank()) {
-            changeReport = writeChangeReport(projectRoot, function, version, result.changeReport(), err);
+        //  被改写/删除的旧场景块也一起归档到同一处：覆盖不等于丢失，要能翻出来对照。
+        Path previousDir = draft ? null
+                : GenArtifacts.archivePrevious(projectRoot, function, version, result.changes(), err);
+        String reportBody = result.changeReport();
+        if (previousDir != null && !reportBody.isBlank()) {
+            reportBody = reportBody + "\nprevious blocks archived under: `" + previousDir + "`\n";
         }
+        Path changeReport = null;
+        if (!reportBody.isBlank()) {
+            changeReport = writeChangeReport(projectRoot, function, version, reportBody, err);
+        }
+        //  页面对象的定位缺口：生成不了 role/testid 的控件不进字段（伪造选择器比不生成更糟），
+        //  只把缺口清单落到用户目录，交给 AI/人按 PageSource 补齐后用 --locators 回灌。
+        Path gapFile = draft ? null
+                : GenArtifacts.writeLocatorGaps(projectRoot, function, version, result.pageGaps(), err);
 
         int exit = switch (result.exitCode()) {
             case RequirementScriptService.EXIT_OK -> PwCli.EXIT_OK;
@@ -275,7 +336,8 @@ final class GenCommand implements PwCommand {
         if (json) {
             out.println(report);
         } else {
-            printText(layout, context, draft, function, version, digest, apiTables, result, changeReport, exit, err, out);
+            printText(layout, context, draft, function, version, digest, apiTables, result, changeReport,
+                    gapFile, previousDir, exit, err, out);
         }
         return exit;
     }
@@ -371,17 +433,18 @@ final class GenCommand implements PwCommand {
      */
     private static RequirementScriptService.Target targetOf(ArtifactLayout.Targets targets) {
         return new RequirementScriptService.Target(
-                targets.featureFile(), targets.glueFile(), targets.stepsFile(),
+                targets.featureFile(), targets.glueFile(), targets.stepsFile(), targets.pageFile(),
                 targets.featureName(),
                 targets.gluePackage(), targets.glueClassName(),
                 targets.stepsPackage(), targets.stepsClassName(),
+                targets.pagePackage(), targets.pageClassName(),
                 List.of(targets.function(), targets.version()));
     }
 
     private static void printText(ArtifactLayout layout, RunContext context, boolean draft,
                                   String function, String version, String digest,
                                   List<ApiCaseTable> apiTables,
-                                  RequirementScriptService.Result result, Path changeReport,
+                                  RequirementScriptService.Result result, Path changeReport, Path gapFile, Path previousDir,
                                   int exit,
                                   PrintStream err, PrintStream out) {
         out.println("pw gen —— 需求 → 用例脚本");
@@ -407,6 +470,13 @@ final class GenCommand implements PwCommand {
         }
         if (changeReport != null) {
             out.println("  变更报告：" + changeReport);
+        }
+        if (previousDir != null) {
+            out.println("  旧场景块：" + previousDir + "（被改写前的原文，可对照）");
+        }
+        if (gapFile != null) {
+            out.println("  定位缺口：" + gapFile + "（" + result.pageGaps().size()
+                    + " 处；补齐后用 --locators 回灌）");
         }
         if (exit == PwCli.EXIT_OK) {
             out.println("  台账    ：" + context.genReport());
@@ -461,6 +531,20 @@ final class GenCommand implements PwCommand {
         if (changeReport != null) {
             root.put("changeReport", changeReport.toString());
         }
+        //  定位缺口进台账：缺了哪些控件、为什么缺，要与这次生成绑定（补完之后还能追溯当时的情况）
+        ArrayNode gaps = root.putArray("locatorGaps");
+        result.pageGaps().forEach(g -> {
+            ObjectNode gap = gaps.addObject();
+            gap.put("locator", g.canonical());
+            gap.put("reason", g.reason());
+        });
+        ArrayNode changeList = root.putArray("changes");
+        result.changes().forEach(c -> {
+            ObjectNode change = changeList.addObject();
+            change.put("kind", c.kind().name());
+            change.put("title", c.title());
+            change.put("applied", c.applied());
+        });
         ObjectNode verification = root.putObject("verification");
         verification.put("status", result.verification().status());
         ArrayNode issues = verification.putArray("issues");

@@ -45,14 +45,19 @@ public class FeatureChangeTest {
             """;
 
     @Test
-    public void unchanged_scenario_is_left_byte_identical() {
+    public void unchanged_block_is_untouched_and_the_unmentioned_one_is_tagged_stale() {
         FeatureChangeAnalyzer.Outcome outcome = FeatureChangeAnalyzer.apply(EXISTING, SAME, false);
 
-        assertEquals("没变就不要动文件", EXISTING, outcome.content());
+        assertTrue("命中的场景一字不动",
+                outcome.content().contains("  @smoke\n  Scenario: logon happy path"));
+        assertFalse("命中的场景不能被标成失效", outcome.content().contains("@smoke @stale"));
+        assertTrue("需求不再描述的场景打 @stale（不删）",
+                outcome.content().contains("  @stale\n  Scenario: logon wrong password"));
         assertTrue(outcome.analysis().clean());
         assertEquals(1, outcome.analysis().of(FeatureChangeAnalyzer.Kind.UNCHANGED).size());
-        assertEquals("仓里还有一条本次没提到的场景，要报告但不算变更",
+        assertEquals("仓里还有一条本次没提到的场景：报告但不阻断",
                 List.of("logon wrong password"), outcome.analysis().stale());
+        assertEquals("预检口径下仓里落后 1 条", 1, outcome.analysis().outOfSync());
     }
 
     @Test
@@ -72,7 +77,7 @@ public class FeatureChangeTest {
     }
 
     @Test
-    public void changed_steps_block_by_default_and_keep_the_repo_scenario() {
+    public void changed_steps_are_rewritten_by_default_and_the_old_block_is_reported() {
         String desired = """
                 Feature: logon
 
@@ -85,39 +90,57 @@ public class FeatureChangeTest {
                     Then I expect "role=heading;name=Home" to be visible
                 """;
 
-        FeatureChangeAnalyzer.Outcome outcome = FeatureChangeAnalyzer.apply(EXISTING, desired, false);
+        FeatureChangeAnalyzer.Outcome outcome = FeatureChangeAnalyzer.apply(EXISTING, desired, true);
 
-        assertFalse("行为变更默认必须阻断", outcome.analysis().clean());
-        assertEquals(1, outcome.analysis().blocking());
-        assertEquals("不确认就不写：文件保持原样", EXISTING, outcome.content());
+        assertTrue("默认口径是收敛：需求变了就把仓里那条改过来", outcome.analysis().clean());
+        assertTrue(outcome.content().contains("role=button;name=Logon"));
+        assertFalse("旧步骤被替换掉", outcome.content().contains("role=button;name=Submit"));
+        assertTrue("别的场景不动", outcome.content().contains("Scenario: logon wrong password"));
+        assertFalse("改写不能制造多余空行", outcome.content().contains("\n\n\n"));
 
-        FeatureChangeAnalyzer.Change change = outcome.analysis().of(FeatureChangeAnalyzer.Kind.BEHAVIOR_CHANGED).get(0);
-        assertEquals("logon happy path", change.title());
+        FeatureChangeAnalyzer.Change change =
+                outcome.analysis().of(FeatureChangeAnalyzer.Kind.BEHAVIOR_CHANGED).get(0);
+        assertTrue(change.applied());
+        assertTrue("旧块要能拿回来归档", change.previous().contains("name=Submit"));
         assertTrue("要指出删了哪一行", change.removed().contains("When I click \"role=button;name=Submit\""));
         assertTrue("要指出加了哪一行", change.added().contains("When I click \"role=button;name=Logon\""));
-        assertFalse(change.applied());
     }
 
     @Test
-    public void accept_changes_rewrites_only_that_scenario() {
+    public void changed_steps_are_kept_when_rewrite_is_off() {
         String desired = """
                 Feature: logon
 
                   Scenario: logon happy path
                     Given I navigate to "https://portal/logon"
-                    When I fill "role=textbox;name=User" with "alice"
+                    When I click "role=button;name=Logon"
+                    Then I expect "role=heading;name=Home" to be visible
+                """;
+
+        FeatureChangeAnalyzer.Outcome outcome = FeatureChangeAnalyzer.apply(EXISTING, desired, false);
+
+        assertFalse("预检口径：变了就红，等人看", outcome.analysis().clean());
+        assertEquals(1, outcome.analysis().blocking());
+        assertTrue("不确认就不改那一条", outcome.content().contains("role=button;name=Submit"));
+        assertFalse(outcome.analysis().of(FeatureChangeAnalyzer.Kind.BEHAVIOR_CHANGED).get(0).applied());
+    }
+
+    @Test
+    public void rewriting_one_scenario_keeps_a_single_blank_line_between_scenarios() {
+        String desired = """
+                Feature: logon
+
+                  Scenario: logon happy path
+                    Given I navigate to "https://portal/logon"
                     When I click "role=button;name=Next"
                     Then I expect "role=heading;name=Home" to be visible
                 """;
 
         FeatureChangeAnalyzer.Outcome outcome = FeatureChangeAnalyzer.apply(EXISTING, desired, true);
 
-        assertTrue(outcome.analysis().clean());
-        assertTrue(outcome.analysis().of(FeatureChangeAnalyzer.Kind.BEHAVIOR_CHANGED).get(0).applied());
-        assertTrue("新步骤进来", outcome.content().contains("role=button;name=Next"));
-        assertFalse("旧步骤被替换", outcome.content().contains("role=button;name=Submit"));
-        assertTrue("别的场景一个字不动", outcome.content().contains("Scenario: logon wrong password"));
-        assertTrue("场景之间仍有一个空行", outcome.content().contains("to be visible\n\n  Scenario:"));
+        assertFalse("场景之间不能出现两个空行", outcome.content().contains("\n\n\n"));
+        assertTrue("仓里那条的 @smoke 不能在改写时被洗掉",
+                outcome.content().contains("  @smoke\n  Scenario: logon happy path"));
     }
 
     @Test
@@ -134,7 +157,12 @@ public class FeatureChangeTest {
 
         FeatureChangeAnalyzer.Outcome outcome = FeatureChangeAnalyzer.apply(EXISTING, desired, false);
 
-        assertEquals(EXISTING, outcome.content());
+        assertEquals("步骤序列相同就不追加第二份",
+                List.of("logon wrong password"), outcome.analysis().stale());
+        assertFalse("被判定为重复的那条仍在需求里，不能被标成失效",
+                outcome.content().contains("@smoke @stale"));
+        assertTrue("没被需求描述的那条才打 @stale",
+                outcome.content().contains("  @stale\n  Scenario: logon wrong password"));
         FeatureChangeAnalyzer.Change duplicate =
                 outcome.analysis().of(FeatureChangeAnalyzer.Kind.DUPLICATE).get(0);
         assertEquals("logon happy path", duplicate.otherTitle());
@@ -172,14 +200,55 @@ public class FeatureChangeTest {
 
         FeatureChangeAnalyzer.Analysis analysis =
                 FeatureChangeAnalyzer.apply(EXISTING, desired, false).analysis();
-        String first = FeatureChangeAnalyzer.report("logon", "tests/logon/logon.v1.feature", analysis);
-        String second = FeatureChangeAnalyzer.report("logon", "tests/logon/logon.v1.feature", analysis);
+        String first = FeatureChangeAnalyzer.report("logon", "tests/logon/logon.v1.feature", analysis, "");
+        String second = FeatureChangeAnalyzer.report("logon", "tests/logon/logon.v1.feature", analysis, "");
 
         assertEquals("报告不能带时间戳，否则每天都是新文件", first, second);
         assertTrue(first.contains("## behavior changed"));
         assertTrue(first.contains("- removed: When I fill \"role=textbox;name=User\" with \"alice\""));
         assertTrue(first.contains("+ added: When I click \"role=button;name=Logon\""));
         assertTrue(first.contains("## stale scenarios"));
+    }
+
+    @Test
+    public void reordered_steps_are_reported_even_though_the_diff_is_empty() {
+        String desired = """
+                Feature: logon
+
+                  Scenario: logon happy path
+                    Given I navigate to "https://portal/logon"
+                    When I click "role=button;name=Submit"
+                    When I fill "role=textbox;name=User" with "alice"
+                    Then I expect "role=heading;name=Home" to be visible
+                """;
+
+        FeatureChangeAnalyzer.Analysis analysis =
+                FeatureChangeAnalyzer.apply(EXISTING, desired, true).analysis();
+        String report = FeatureChangeAnalyzer.report("logon", "f.feature", analysis, "");
+
+        assertEquals(1, analysis.of(FeatureChangeAnalyzer.Kind.BEHAVIOR_CHANGED).size());
+        assertTrue("顺序变了但差集为空时，报告不能看起来什么都没变",
+                report.contains("steps reordered"));
+    }
+
+    @Test
+    public void crlf_file_matches_by_title_and_keeps_its_line_endings() {
+        String crlf = EXISTING.replace("\n", "\r\n");
+        String desired = """
+                Feature: logon
+
+                  Scenario: logon happy path
+                    Given I navigate to "https://portal/logon"
+                    When I click "role=button;name=Next"
+                    Then I expect "role=heading;name=Home" to be visible
+                """;
+
+        FeatureChangeAnalyzer.Outcome outcome = FeatureChangeAnalyzer.apply(crlf, desired, true);
+
+        assertEquals("CRLF 文件也要按标题命中，不是当成新场景再追加一份",
+                1, outcome.analysis().of(FeatureChangeAnalyzer.Kind.BEHAVIOR_CHANGED).size());
+        assertTrue("写回仍是 CRLF", outcome.content().contains("\r\n"));
+        assertFalse("不能出现混合换行", outcome.content().matches("(?s).*[^\\r]\\n.*"));
     }
 
     @Test

@@ -68,6 +68,7 @@ public final class StepPlanCodegenAdapter {
     public record Naming(String featureName, String featureFileName,
                          String gluePackage, String glueClassName,
                          String stepsPackage, String stepsClassName,
+                         String pagePackage, String pageClassName,
                          java.util.List<String> tags) {
 
         public Naming {
@@ -76,14 +77,25 @@ public final class StepPlanCodegenAdapter {
             Objects.requireNonNull(glueClassName, "glueClassName");
             Objects.requireNonNull(stepsPackage, "stepsPackage");
             Objects.requireNonNull(stepsClassName, "stepsClassName");
+            Objects.requireNonNull(pagePackage, "pagePackage");
+            Objects.requireNonNull(pageClassName, "pageClassName");
             tags = tags == null ? java.util.List.of() : java.util.List.copyOf(tags);
         }
 
-        /** 默认命名：Feature 名 = planId，Glue/Steps 同包。 */
+        /** 不给页面对象命名时的默认：与 Steps 同包，类名 {@code <Feature>Page}。 */
+        public Naming(String featureName, String featureFileName,
+                      String gluePackage, String glueClassName,
+                      String stepsPackage, String stepsClassName,
+                      java.util.List<String> tags) {
+            this(featureName, featureFileName, gluePackage, glueClassName,
+                    stepsPackage, stepsClassName, stepsPackage, pascal(featureName) + "Page", tags);
+        }
+
+        /** 默认命名：Feature 名 = planId，Glue/Steps/Page 同包。 */
         static Naming of(String featureName, String packageName) {
             String cls = pascal(featureName);
             return new Naming(featureName, null, packageName, cls + "Glue",
-                    packageName, cls + "Steps", java.util.List.of());
+                    packageName, cls + "Steps", packageName, cls + "Page", java.util.List.of());
         }
     }
 
@@ -131,6 +143,19 @@ public final class StepPlanCodegenAdapter {
      */
     public static StepPlanCodegenResult toArtifacts(StepPlan plan, Naming naming, List<ApiCaseTable> apiTables,
                                                     StepVocabulary vocabulary, StepRegistry known) {
+        return toArtifacts(plan, naming, apiTables, vocabulary, known, java.util.Map.of());
+    }
+
+    /**
+     * 同上，并接受<b>外部补齐的定位</b>（canonical → role/testid 形式的 canonical）。
+     *
+     * <p>页面对象的定位来自录制；录制里抓不到 role/testid 的（{@code css=}、{@code xpath=}）会进缺口清单。
+     * 当有人（或 AI 看过页面无障碍树之后）把这些缺口补成 role/testid，就通过这里注入——
+     * 生成器不改自己的判定口径，只接受"更稳的那一档"。</p>
+     */
+    public static StepPlanCodegenResult toArtifacts(StepPlan plan, Naming naming, List<ApiCaseTable> apiTables,
+                                                    StepVocabulary vocabulary, StepRegistry known,
+                                                    java.util.Map<String, String> locatorOverrides) {
         Objects.requireNonNull(naming, "naming");
         List<Command> cmds = plan.steps();
         if (cmds.isEmpty()) {
@@ -162,12 +187,17 @@ public final class StepPlanCodegenAdapter {
         FeatureGlueResult gen = FeatureGlueGenerator.generate(fplan);
         String stepsSource = generateStepsClass(naming.stepsPackage(), naming.stepsClassName(), planned,
                 apiCases.expectationsSource(), naming.featureName());
+        PageObjectGenerator.Result page = PageObjectGenerator.generate(
+                naming.pagePackage(), naming.pageClassName(), naming.featureName(), cmds, locatorOverrides);
+        java.util.List<String> warnings = new java.util.ArrayList<>(apiCases.warnings());
+        warnings.addAll(page.warnings());
         return new StepPlanCodegenResult(
                 naming.featureName(),
                 gen.featureFileName, gen.featureContent,
                 gen.glueFileName, gen.glueContent,
                 naming.stepsClassName() + ".java", stepsSource,
-                plan.planDigest(), apiCases.warnings());
+                page.fileName(), page.content(), page.gaps(),
+                plan.planDigest(), warnings);
     }
 
     /**
@@ -381,13 +411,19 @@ public final class StepPlanCodegenAdapter {
         public final String glueContent;
         public final String stepsFileName;
         public final String stepsContent;
+        public final String pageFileName;
+        public final String pageContent;
+        /** 补不上的定位（已写进页面对象的 TODO 注释，同时外传成清单）。 */
+        public final java.util.List<PageObjectGenerator.Gap> pageGaps;
         public final String planDigest;
         /** 生成期提醒（如案例表的字段在需求正文里没有对应输入项）。 */
         public final java.util.List<String> warnings;
 
         StepPlanCodegenResult(String featureName, String featureFileName, String featureContent,
                               String glueFileName, String glueContent, String stepsFileName,
-                              String stepsContent, String planDigest, java.util.List<String> warnings) {
+                              String stepsContent, String pageFileName, String pageContent,
+                              java.util.List<PageObjectGenerator.Gap> pageGaps,
+                              String planDigest, java.util.List<String> warnings) {
             this.featureName = featureName;
             this.featureFileName = featureFileName;
             this.featureContent = featureContent;
@@ -395,6 +431,9 @@ public final class StepPlanCodegenAdapter {
             this.glueContent = glueContent;
             this.stepsFileName = stepsFileName;
             this.stepsContent = stepsContent;
+            this.pageFileName = pageFileName;
+            this.pageContent = pageContent;
+            this.pageGaps = pageGaps == null ? java.util.List.of() : java.util.List.copyOf(pageGaps);
             this.planDigest = planDigest;
             this.warnings = warnings == null ? java.util.List.of() : java.util.List.copyOf(warnings);
         }

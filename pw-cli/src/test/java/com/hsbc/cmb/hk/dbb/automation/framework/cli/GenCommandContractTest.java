@@ -258,23 +258,23 @@ public class GenCommandContractTest {
         assertTrue(result.err.contains("status"));
     }
 
-    /** {@code --accept-changes} 单独给等于"悄悄允许改写用例口径"，必须拒绝。 */
+    /** 预检开关只对"按功能生成"有意义：草稿目录每次都是新的，没有可比对的旧文件。 */
     @Test
-    public void acceptChangesWithoutAugmentIsUsageError() {
-        Result result = run("gen", "--text", REQUIREMENT, "--accept-changes");
+    public void checkWithoutFunctionIsUsageError() {
+        Result result = run("gen", "--text", REQUIREMENT, "--check");
 
         assertEquals(PwCli.EXIT_USAGE, result.exit);
-        assertTrue(result.err.contains("--augment"));
+        assertTrue(result.err.contains("--check"));
     }
 
     /**
      * 需求变了、脚本还是老的，是最贵的一种错：测试还绿，行为已经不对。
      *
-     * <p>所以在"人写过的 feature"上，同一场景步骤不同时默认<a>停</a>：文件一字不改、
-     * 以失败退出，并把逐行差异写进 {@code ~/.pw} 下的变更报告。</p>
+     * <p>默认口径是<b>收敛</b>：把仓里那条场景按新需求改写，旧块归档到 {@code ~/.pw}，
+     * 报告里逐行列出删了什么、加了什么。仓必须一直是最新的，否则"生成完还要人再点一次"很快就会失效。</p>
      */
     @Test
-    public void changedStepsInHandwrittenFeatureBlockAndReportTheDiff() throws Exception {
+    public void changedStepsInHandwrittenFeatureAreRewrittenAndReported() throws Exception {
         Path project = folder.newFolder("biz-change").toPath();
         Path home = folder.newFolder("pw-home").toPath();
         writeRequirement(project, "login", "v1", REQUIREMENT);
@@ -285,23 +285,50 @@ public class GenCommandContractTest {
         //  去掉生成标记 = 模拟人写过的 feature；带标记的整份归生成器所有，重跑本就该覆盖
         Files.writeString(feature, withoutMarker(Files.readString(feature, StandardCharsets.UTF_8)),
                 StandardCharsets.UTF_8);
-        String handwritten = Files.readString(feature, StandardCharsets.UTF_8);
 
         writeRequirement(project, "login", "v1", REQUIREMENT.replace("username=alice", "username=bob"));
-        Result blocked = withHome(home, () -> run("gen", "--function", "login",
-                "--module", project.toString(), "--augment"));
+        Result updated = withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString()));
 
-        assertEquals(blocked.err, PwCli.EXIT_FAILED, blocked.exit);
-        assertTrue("必须说清是行为变更、而不是笼统失败：" + blocked.err,
-                blocked.err.contains("changed behavior"));
-        assertEquals("默认不确认就不写：人写的场景必须原样", handwritten,
-                Files.readString(feature, StandardCharsets.UTF_8));
+        assertEquals(updated.err, PwCli.EXIT_OK, updated.exit);
+        String rewritten = Files.readString(feature, StandardCharsets.UTF_8);
+        assertTrue("需求变了，仓里必须跟着变", rewritten.contains("bob"));
+        assertFalse("旧值被替换掉", rewritten.contains("alice"));
 
         Path report = firstFileEndingWith(home, "change-report.md");
         String body = Files.readString(report, StandardCharsets.UTF_8);
         assertTrue(body.contains("## behavior changed"));
         assertTrue("报告要给出删了哪一行", body.contains("- removed: "));
         assertTrue("报告要给出加了哪一行", body.contains("+ added: "));
+        assertTrue("旧块要归档，覆盖不等于丢失", body.contains("previous blocks archived under"));
+
+        Path archived = firstFileEndingWith(home, ".feature");
+        assertTrue("归档里能查到改写前的原文",
+                Files.readString(archived, StandardCharsets.UTF_8).contains("alice"));
+    }
+
+    /** 预检：只问"仓里追得上需求吗"，不写盘；追不上就退出码 3。 */
+    @Test
+    public void checkReportsDriftWithoutTouchingTheRepo() throws Exception {
+        Path project = folder.newFolder("biz-check").toPath();
+        Path home = folder.newFolder("pw-home-check").toPath();
+        writeRequirement(project, "login", "v1", REQUIREMENT);
+        assertEquals(PwCli.EXIT_OK,
+                run("gen", "--function", "login", "--module", project.toString()).exit);
+
+        Path feature = project.resolve("src/test/resources/features/function/login.v1.feature");
+        Files.writeString(feature, withoutMarker(Files.readString(feature, StandardCharsets.UTF_8)),
+                StandardCharsets.UTF_8);
+        String handwritten = Files.readString(feature, StandardCharsets.UTF_8);
+
+        writeRequirement(project, "login", "v1", REQUIREMENT.replace("username=alice", "username=bob"));
+        Result drift = withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString(), "--check"));
+
+        assertEquals(drift.err, PwCli.EXIT_FAILED, drift.exit);
+        assertTrue(drift.err.contains("behind the requirement"));
+        assertEquals("预检一个字都不写", handwritten, Files.readString(feature, StandardCharsets.UTF_8));
+        Files.deleteIfExists(feature);
     }
 
     /** 确认过就走：{@code --accept-changes} 按新需求重写那一条，退出码回到 0。 */
@@ -366,6 +393,96 @@ public class GenCommandContractTest {
             }
         }
     }
+
+    /**
+     * 需求语义由 LLM / 人写成计划：一个 Scenario 是一个故事，没有定位符。
+     *
+     * <p>框架只负责三件事——故事级校验、按功能落点、收敛；Steps / 页面对象<b>不生成</b>，
+     * 新步骤是独立的代码任务，不能靠模板伪造。</p>
+     */
+    @Test
+    public void businessPlanGeneratesFeatureAndGlueOnly() throws Exception {
+        Path project = folder.newFolder("biz-plan").toPath();
+        Path home = folder.newFolder("pw-home-plan").toPath();
+        Path plan = folder.newFolder("plan-in").toPath().resolve("login.plan.json");
+        Files.writeString(plan, PLAN, StandardCharsets.UTF_8);
+
+        Result result = withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString(), "--plan", plan.toString()));
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exit);
+        Path feature = project.resolve("src/test/resources/features/function/login.v1.feature");
+        String body = Files.readString(feature, StandardCharsets.UTF_8);
+        assertTrue("故事要原样落进 feature", body.contains("Given I am on the logon page"));
+        assertTrue("期望要原样落进 feature", body.contains("Then I expect the home page"));
+
+        Path glue = firstFileEndingWith(project, "Glue.java");
+        assertTrue("Glue 由绑定计划生成", Files.readString(glue, StandardCharsets.UTF_8).contains("steps."));
+        boolean stepsPresent;
+        try (Stream<Path> stream = Files.walk(project)) {
+            stepsPresent = stream.anyMatch(p -> p.toString().endsWith("Steps.java"));
+        }
+        assertFalse("计划不产生 Steps：新步骤是独立的代码任务", stepsPresent);
+    }
+
+    /** 定位符写进故事是最常见的模型错误：能编译，但场景被绑死在选择器上。 */
+    @Test
+    public void businessPlanWithLocatorInStepIsRejected() throws Exception {
+        Path project = folder.newFolder("biz-plan-bad").toPath();
+        Path plan = folder.newFolder("plan-in-bad").toPath().resolve("login.plan.json");
+        Files.writeString(plan, PLAN.replace("I am on the logon page",
+                "I am on role=button;name=Logon"), StandardCharsets.UTF_8);
+
+        Result result = run("gen", "--function", "login", "--module", project.toString(),
+                "--plan", plan.toString());
+
+        assertEquals(PwCli.EXIT_INPUT, result.exit);
+        assertTrue(result.err.contains("business plan rejected"));
+        assertTrue(result.err.contains("locator"));
+    }
+
+    /** 数据给了却不透传：feature 写着 "alice"，Steps 收到空气，用例还是绿的。 */
+    @Test
+    public void businessPlanWithArgsButNoForwardingIsRejected() throws Exception {
+        Path project = folder.newFolder("biz-plan-fwd").toPath();
+        Path plan = folder.newFolder("plan-in-fwd").toPath().resolve("login.plan.json");
+        Files.writeString(plan, PLAN.replace("\"forward\": true,", ""), StandardCharsets.UTF_8);
+
+        Result result = run("gen", "--function", "login", "--module", project.toString(),
+                "--plan", plan.toString());
+
+        assertEquals(PwCli.EXIT_INPUT, result.exit);
+        assertTrue(result.err.contains("does not forward"));
+    }
+
+    /** 计划只描述故事，落点仍由功能分区决定：没有 --function 就无处安放 Glue 包名。 */
+    @Test
+    public void planWithoutFunctionIsUsageError() throws Exception {
+        Path plan = folder.newFolder("plan-in-nofn").toPath().resolve("login.plan.json");
+        Files.writeString(plan, PLAN, StandardCharsets.UTF_8);
+
+        Result result = run("gen", "--plan", plan.toString());
+
+        assertEquals(PwCli.EXIT_USAGE, result.exit);
+        assertTrue(result.err.contains("--plan"));
+    }
+
+    /** 一份最小业务计划：三段故事、无定位、每步声明委托。 */
+    private static final String PLAN = """
+            {
+              "version": 1,
+              "featureName": "Logon",
+              "scenarios": [{
+                "name": "Maker logs on with valid credentials",
+                "steps": [
+                  {"keyword": "Given", "phrase": "I am on the logon page", "delegate": "step1"},
+                  {"keyword": "When", "phrase": "I log on as {string}", "delegate": "logon", "forward": true,
+                   "params": [{"name": "user", "type": "string"}], "args": ["alice"]},
+                  {"keyword": "Then", "phrase": "I expect the home page", "delegate": "step9"}
+                ]
+              }]
+            }
+            """;
 
     private static void writeRequirement(Path project, String function, String version, String text)
             throws IOException {

@@ -1425,31 +1425,54 @@ tools\pw.cmd gen --text-file req.txt --steps-map requirements\steps-map.json</co
   </ul>
   <p>业务侧还有一道门禁：<code>tools\5-skill-index.ps1 -Check</code> 会核对每条规则的句式是否真在步骤索引里，对不上直接退出码 1。这样"句式改名了、映射忘了改"在 CI 就断掉，而不是等生成出场景后运行才失败。</p>
 
-  <p>已经有的脚本不新建、也不重写，只补缺口：</p>
-  <pre><code>tools\pw.cmd gen --function username_validation --area logon --augment</code></pre>
+  <p>已经有的脚本不新建、也不整份重写，默认就在原文件上收敛：</p>
+  <pre><code>tools\pw.cmd gen --function username_validation --area logon</code></pre>
   <ul>
     <li><b>生成前先扫一遍本仓</b>（<code>pw.artifacts.java.root</code> 下的 <code>@Given/@When/@Then</code>）：某句已经注册过，就不生成它的 Glue，只出场景行。重复注册不是"这条用例失败"，是 <code>DuplicateStepDefinition</code> 让整个套件起不来。</li>
-    <li><b>手写文件只追加</b>：Glue 按句式去重、Steps 按方法签名去重；已有方法体一个字不动，人工补的断言和 <code>// TODO</code> 都留着。feature 不是"按标题跳过"，见下一段。</li>
-    <li><b>不加 <code>--augment</code> 时行为不变</b>：自己生成的（首行带生成标记）可以覆盖，手写的直接拒绝，错误里提示加 <code>--augment</code>。</li>
-    <li>页面对象不在这一层改动——页面提升还没实现，改写已有页面等于替人重写选择器。</li>
+    <li><b>增量是默认，不需要开关</b>：目标已存在（谁写的都算）就按场景/按句式合并；只有自己要整份推倒时用 <code>--replace</code>。旧脚本里带 <code>--augment</code> / <code>--accept-changes</code> 仍能吃下，它们已经是默认行为的别名。</li>
+    <li><b>Glue / Steps 只追加</b>：按句式、按方法签名去重；已有方法体一个字不动，人工补的断言和 <code>// TODO</code> 都留着。</li>
+    <li><b>页面对象按字段名增量</b>：把录制里的 <code>role=</code> / <code>testid=</code> 抬成 <code>@RoleElement</code> 字段，同名不重复、已有字段（含人补的 <code>visible</code> / <code>key</code>）不动；<code>css=</code> / <code>xpath=</code> / 纯 <code>id=</code> <b>不生成字段</b>，只留 <code>// TODO locator gap</code> 并进缺口清单——伪造一个脆弱选择器比不生成更糟，会让人以为元素已经定好了。</li>
   </ul>
 
-  <p><b>行为变更单独处理</b>。按标题跳过只能处理"需求多了一条"，处理不了"同一条的步骤变了"——那种情况按标题跳过，需求改了脚本还是老的，而且测试还是绿的，这是最贵的一种错。所以 feature 是<b>按场景比对</b>：</p>
-  <pre><code>:: 需求改了同一场景的步骤
-tools\pw.cmd gen --function username_validation --augment
-:: → 退出码 3：N scenario(s) changed behavior; kept as-is ...
+  <p><b>行为变更按"收敛"处理</b>。按标题跳过只能处理"需求多了一条"，处理不了"同一条的步骤变了"——那种情况需求改了、脚本还是老的，测试却还是绿的，这是最贵的一种错。所以 feature 是<b>按场景比对</b>：</p>
+  <pre><code>:: 默认：按新需求改写那一条，旧块归档，坏的那条当场变红
+tools\pw.cmd gen --function username_validation --area logon
 :: → 报告：%USERPROFILE%\.pw\projects\&lt;repo&gt;-&lt;hash&gt;\changes\username_validation.v1.change-report.md
+:: → 旧块：同目录 changes\previous\username_validation.v1\&lt;scenario-slug&gt;.feature
 
-:: 人看过差异、确认按新需求改
-tools\pw.cmd gen --function username_validation --augment --accept-changes</code></pre>
+:: CI 里只问"仓里还追得上需求吗"，一个字都不写
+tools\pw.cmd gen --function username_validation --area logon --check
+:: → 追不上：退出码 3，artifacts behind the requirement
+
+:: 版本收口时清掉已经没人要的场景（不可逆，必须显式）
+tools\pw.cmd gen --function username_validation --area logon --prune-stale</code></pre>
   <ul>
     <li><b>新增</b>场景：追加到文件尾，已有场景一行不动。</li>
-    <li><b>步骤变了</b>：默认<b>不写</b>、保留原场景、退出码 3，报告里逐行列 <code>- removed:</code> / <code>+ added:</code>。自动改写会把"人为了绕环境加的临时步骤"和"设计好的边界"一起冲掉，而且冲掉之后没人知道。</li>
-    <li><b>步骤完全相同、只是标题不同</b>：不再追加第二份（两份都绿、都不跑），报告里点名两个标题。</li>
+    <li><b>步骤变了</b>：就地按新需求改写那一条，旧块归档到 <code>~/.pw</code>，报告里逐行列 <code>- removed:</code> / <code>+ added:</code>。仓必须一直是新的——"默认停下等人确认"会让每次生成都红，红灯被忽略之后治理就失效了；真需要只看不写时用 <code>--check</code>。</li>
+    <li><b>步骤完全相同、只是标题不同</b>：不再追加第二份（两份都绿、都不跑），报告里点名两个标题；这条不算失效，不会被标 <code>@stale</code>。</li>
     <li><b>前提与期望相同、只有操作不同</b>：照常追加，只在报告里提示命名重了。</li>
-    <li><b>需求不再描述、仓里还在</b>的场景：只报告，<b>不删</b>。删用例不可逆。</li>
+    <li><b>需求不再描述、仓里还在</b>的场景：打 <code>@stale</code> 标签 + 报告，<b>不删</b>；<code>--prune-stale</code> 才删。反过来也成立：原先标了 <code>@stale</code> 的场景重新被需求描述时，标签会被摘掉。</li>
+    <li><b>改写不洗标签</b>：需求文本通常不带 <code>@smoke</code> / <code>@v2</code>，改写步骤时保留仓里那条的标签行——否则"改了实现"会变成"这条用例不再进冒烟集"。</li>
   </ul>
-  <p>报告写在用户目录而不是仓里：它是"这次生成的判断依据"，不该在业务仓留下一份会过期的 markdown。带生成标记的文件仍整份归生成器所有（重跑就覆盖），只有人写过的文件才走比对。</p>
+  <p>报告与归档都写在用户目录而不是仓里：它们是"这次生成的判断依据"，不该在业务仓留下一份会过期的 markdown。带生成标记的 feature 仍整份归生成器所有（重跑就覆盖），只有人写过的文件才走逐场景比对。</p>
+
+  <p><b>AI 补定位是外部输入，不是内置模型</b>：把缺口清单交给 AI 或人按 PageSource 补出 <code>role=</code> / <code>testid=</code>，写成 canonical → 定位 的 JSON 再回灌：</p>
+  <pre><code>:: %USERPROFILE%\.pw\locators\username_validation.v1.gaps.md  列出缺口与建议列
+tools\pw.cmd gen --function username_validation --area logon --locators .\locators.json</code></pre>
+  <ul>
+    <li><code>locators.json</code>：<code>{"css=#submit": "role=button;name=Submit"}</code>，键是录制出来的 canonical 串。</li>
+    <li><b>只收 <code>role=</code> / <code>testid=</code></b>：别的写法被忽略并在 warnings 里点名——否则"补定位"会变成"补一个更脆的 CSS"。</li>
+    <li>补上的定位在 warnings 里留痕（<code>locator supplied externally</code>），review 时能看出哪些不是录制来的。</li>
+  </ul>
+
+  <p><b>需求语义可以让 LLM 写，但落盘必须过校验</b>。模板解析只认得"一行一动作"，真实场景是故事：背景、多组数据、期望。所以把"需求 → 故事 → 短语"这段语义交给外部 LLM 或人，框架只做确定性的事：故事级校验、命名落点、收敛。</p>
+  <pre><code>tools\pw.cmd gen --function login --version v1 --plan work\login.plan.json</code></pre>
+  <ul>
+    <li><b>只写 feature + glue</b>：计划里只允许调用已有步骤；新步骤是独立代码任务，工具不伪造方法体，也不动 Steps / 页面对象。</li>
+    <li><b>落点仍由功能决定</b>：<code>--function</code> / <code>--version</code> / <code>--area</code> 决定文件名、包名、类名、tag；计划里的文件名与包名只作参考，不让模型决定工程布局。</li>
+    <li><b>硬校验，一次报全</b>：短语里出现定位符（<code>role=</code> / <code>testid=</code> / <code>css=</code> / <code>xpath=</code> / <code>#id</code> / <code>//</code>）、出现 <code>Scenario Outline</code>、场景缺 <code>Given</code> 或 <code>Then</code>、标题重复、步骤没有委托方法——整份拒绝，逐条列出。</li>
+    <li><b>收敛口径与录制链路同一套</b>：改写的旧块照旧归档到 <code>~/.pw</code>，<code>--check</code> / <code>--prune-stale</code> 同样适用。</li>
+  </ul>
 
   <p>命名上再加一层<b>功能分区</b>，一个仓几十个功能时才分得清：</p>
   <pre><code>tools\pw.cmd gen --function username_validation --area logon
