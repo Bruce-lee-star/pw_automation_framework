@@ -267,6 +267,15 @@ Scenario: 可用额度不足时不允许提交
 pw gen --function login --version v1 --plan work\login.plan.json
 ```
 
+先导上下文，不要靠猜本仓已有什么：
+
+```bash
+pw gen --function login --version v1 --brief
+# → <状态根>\projects\<repo>-<hash>\briefs\login.v1.brief.json
+```
+
+brief 里有：本仓已注册的 step 句式（`steps`）、该功能已有场景（`existingScenarios`，含 `stale` 标记）、页面对象的 `@RoleElement` 字段（`pageFields`）、计划模板（`planTemplate`）与四条硬规则（`rules`）。按它挑句式，再写计划。
+
 `--plan` 只写 **feature + glue**，Steps 与页面对象不动——计划里只允许调用已有步骤，新步骤是你自己（或人）的代码任务，工具不会替你伪造方法体。落点、类名、tag 仍由 `--function` / `--version` / `--area` 决定，计划里的文件名与包名只作参考。
 
 工具会先做**故事级校验**，任一条不满足就整份拒绝并一次列出全部问题：

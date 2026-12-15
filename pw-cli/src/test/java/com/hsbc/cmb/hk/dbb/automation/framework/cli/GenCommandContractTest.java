@@ -467,6 +467,42 @@ public class GenCommandContractTest {
         assertTrue(result.err.contains("--plan"));
     }
 
+    /** 上下文包：模型写计划前要先知道本仓已有什么，不能靠猜。 */
+    @Test
+    public void briefExportsContextUnderUserHome() throws Exception {
+        Path project = folder.newFolder("biz-brief").toPath();
+        Path home = folder.newFolder("pw-home-brief").toPath();
+        writeRequirement(project, "login", "v1", REQUIREMENT);
+        //  先落一份产物，brief 才有场景与页面字段可导
+        assertEquals(PwCli.EXIT_OK, withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString())).exit);
+
+        Result result = withHome(home, () -> run("gen", "--function", "login",
+                "--module", project.toString(), "--brief"));
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exit);
+        Path brief = firstFileEndingWith(home, ".brief.json");
+        assertTrue("brief 落在用户目录，不进业务仓",
+                brief.toString().contains("briefs"));
+        String body = Files.readString(brief, StandardCharsets.UTF_8);
+        assertTrue(body.contains("\"function\" : \"login\""));
+        assertTrue("要给出本仓已注册的句式", body.contains("\"steps\""));
+        assertTrue("要给出该功能已有场景", body.contains("existingScenarios"));
+        assertTrue("要给出计划模板", body.contains("planTemplate"));
+        assertFalse("brief 只读，不碰业务仓的 feature",
+                Files.readString(project.resolve(
+                        "src/test/resources/features/function/login.v1.feature"), StandardCharsets.UTF_8)
+                        .contains("planTemplate"));
+    }
+
+    @Test
+    public void briefWithoutFunctionIsUsageError() {
+        Result result = run("gen", "--brief");
+
+        assertEquals(PwCli.EXIT_USAGE, result.exit);
+        assertTrue(result.err.contains("--brief"));
+    }
+
     /** 一份最小业务计划：三段故事、无定位、每步声明委托。 */
     private static final String PLAN = """
             {

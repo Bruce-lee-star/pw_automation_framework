@@ -90,6 +90,8 @@ final class GenCommand implements PwCommand {
                   --plan <path>        业务计划 JSON（需求 → 故事 → 短语）：由外部 LLM / 人产出，
                                        框架只做故事级校验、命名落点与收敛；只写 feature + glue，
                                        新步骤仍由作者补 Steps（不伪造方法体）
+                  --brief              只读导出上下文包（本仓已注册 step 句式、该功能已有场景、
+                                       页面对象字段、计划模板），落到 ~/.pw/.../briefs，供 LLM 写计划
                   --package <pkg>      草稿模式的包名，默认 com...generated.agent（按功能生成时包名由配置推导）
                   --run-dir <dir>      复用既有 run 目录（pw flow 用；缺省则新建 runId）
                   --steps-map <file>   业务步骤词表（本仓 requirements\\steps-map.json）：
@@ -104,7 +106,7 @@ final class GenCommand implements PwCommand {
     public int run(CliOptions options, PrintStream out, PrintStream err) {
         options.requireOnly("text", "text-file", "function", "version", "draft", "module",
                 "package", "run-dir", "json", "steps-map", "area", "augment", "accept-changes",
-                "check", "replace", "prune-stale", "locators", "plan");
+                "check", "replace", "prune-stale", "locators", "plan", "brief");
         boolean check = options.flag("check");
         boolean replace = options.flag("replace");
         boolean pruneStale = options.flag("prune-stale");
@@ -121,6 +123,11 @@ final class GenCommand implements PwCommand {
             return PwCli.EXIT_USAGE;
         }
         boolean planMode = options.has("plan");
+        boolean brief = options.flag("brief");
+        if (brief && (planMode || options.has("text") || options.has("text-file"))) {
+            err.println("参数错误：--brief 只导出上下文包，与 --plan / --text / --text-file 互斥");
+            return PwCli.EXIT_USAGE;
+        }
         if (planMode && (options.has("text") || options.has("text-file"))) {
             err.println("参数错误：--plan 与 --text / --text-file 只能给一个（计划已含场景语义）");
             return PwCli.EXIT_USAGE;
@@ -170,6 +177,10 @@ final class GenCommand implements PwCommand {
             err.println("参数错误：--plan 不支持 --draft（计划的落点由功能分区决定，草稿目录无处安放 Glue 包名）");
             return PwCli.EXIT_USAGE;
         }
+        if (brief && (draft || check || replace || pruneStale)) {
+            err.println("参数错误：--brief 只读导出，不与 --draft / --check / --replace / --prune-stale 组合");
+            return PwCli.EXIT_USAGE;
+        }
         if (check && replace) {
             err.println("参数错误：--check 不写盘，与 --replace 互斥");
             return PwCli.EXIT_USAGE;
@@ -215,6 +226,20 @@ final class GenCommand implements PwCommand {
                 return PwCli.EXIT_INPUT;
             }
             System.setProperty(StepVocabulary.PROPERTY, mapFile.toAbsolutePath().normalize().toString());
+        }
+
+        if (brief) {
+            if (function == null) {
+                err.println("参数错误：--brief 必须配合 --function（要导出的是某个功能的上下文）");
+                return PwCli.EXIT_USAGE;
+            }
+            try {
+                GenBrief.write(layout, targets, options.getOr("area", ""), out);
+                return PwCli.EXIT_OK;
+            } catch (IOException e) {
+                err.println("上下文包写不进用户目录：" + e.getMessage());
+                return PwCli.EXIT_INPUT;
+            }
         }
 
         boolean fromTree = !planMode && !options.has("text") && !options.has("text-file");

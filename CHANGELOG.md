@@ -26,6 +26,7 @@ superseded_by: null
 ### 新增
 
 - `pw gen` 新增 `--plan <file>`：需求语义（故事级的 Given/When/Then）由**外部 LLM 或人**写成业务计划 JSON，框架只做确定性的事——故事级校验、按 `--function`/`--version`/`--area` 定命名与落点、按场景收敛。计划里只允许调用已有步骤，工具**只写 feature + glue**，不动 Steps 与页面对象（新步骤是独立代码任务，不伪造方法体）。校验一次报全：短语里出现定位器（`role=`/`testid=`/`css=`/`xpath=`/`#id`/`//`）、出现 `Scenario Outline`、场景缺 `Given` 或 `Then`、标题重复、步骤没有 `delegate`，任一命中即整份拒绝；`--check` / `--prune-stale` 与录制链路同口径。
+- pw gen 新增 --brief：只读导出上下文包（本仓已注册 step 句式、该功能已有场景、页面 @RoleElement 字段、计划模板与硬规则），落到用户目录 briefs 下，让 LLM 写计划时读同一份事实，不用每轮自己翻目录。
 
 - `pw gen` 新增**页面对象生成**（Role-First 搬运）：录制里的 `role=` / `testid=` 抬成 `@RoleElement` 字段，同名去重、已有字段（含人补的 visible/key）不动；`css=` / `xpath=` / 纯 `id=` 不生成字段，只留 `// TODO locator gap` 并进缺口清单（用户目录 locators 下按功能与版本命名）；缺口用 `--locators` JSON 回灌，只收 role/testid
 
