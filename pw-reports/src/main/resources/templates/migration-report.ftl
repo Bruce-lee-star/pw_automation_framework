@@ -100,6 +100,14 @@
         .case-head .name { font-size:12px; font-weight:600; }
         .case-head .id { font:10.5px ui-monospace,Consolas,monospace; color:var(--text-2); }
         .case-head .meta { margin-left:auto; font-size:10.5px; color:var(--text-2); }
+        /* 用例执行状态：只是这一轮测试跑没跑过，与比对 verdict 是两回事，单独配色、单独措辞 */
+        .case-head .cstatus { font-size:10.5px; color:#8b9aad; display:inline-flex; align-items:center; gap:4px; }
+        .case-head .cstatus b { font-weight:700; }
+        .case-head .cstatus b.s-PASSED { color:#1c7a4a; }
+        .case-head .cstatus b.s-FAILED, .case-head .cstatus b.s-BROKEN { color:#a01c1c; }
+        .case-head .cstatus b.s-SKIPPED, .case-head .cstatus b.s-UNKNOWN { color:#5c6b80; }
+        .verdict-note { margin:0 0 10px; font-size:11px; color:#66768c; }
+        .verdict-note .cstatus-demo { font-family:inherit; color:#8b9aad; }
 
         .code { font:10.5px ui-monospace,Consolas,monospace; font-weight:700; padding:1px 6px;
                 border-radius:999px; background:#eef2f7; color:#334155; }
@@ -429,17 +437,17 @@
           <div class="case-block">
             <div class="case-head">
               <#if c.caseId == '-'>
-                <span class="badge s-INFO">NO CASE</span>
                 <span class="name">Uncased API calls</span>
                 <span class="id">no scenario / test case bound to this round</span>
               <#else>
-                <#if c.status?has_content><span class="badge s-${c.status?html}">${c.status?html}</span></#if>
                 <span class="name">${c.caseName?html}</span>
                 <#if c.showCaseId>
                   <span class="id">${c.caseId?html}<#if c.feature?has_content> · ${c.feature?html}</#if></span>
                 <#elseif c.feature?has_content>
                   <span class="id">${c.feature?html}</span>
                 </#if>
+                <#-- 用例自身的执行状态：与比对区的 verdict 无关，明确标成 test 以免混读 -->
+                <#if c.status?has_content><span class="cstatus">test · <b class="s-${c.status?html}">${c.status?html}</b></span></#if>
               </#if>
               <span class="meta">${c.apiCount?c} APIs · ${c.duration?html}<#if c.startedAt?has_content> · ${c.startedAt?html}</#if></span>
             </div>
@@ -483,6 +491,7 @@
   <div class="card">
     <h3><span class="icon"></span>API comparison
       <span class="aside">click a row for the field-by-field breakdown · each field: baseline (left) | candidate (right)</span></h3>
+    <div class="verdict-note">verdict compares the two rounds only — whether the test case itself passed is shown as <span class="cstatus-demo">test · PASSED / FAILED</span> in the run details above. The two are independent.</div>
     <#if ignoredPaths?has_content>
       <div class="caliber">
         <span class="caliber-k">ignored paths</span>
