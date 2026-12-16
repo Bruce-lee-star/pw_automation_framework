@@ -95,7 +95,8 @@ class MigrationHtmlContractTest {
                 .contains("<link rel=\"stylesheet\" href=\"assets/report-v2.css\"/>")
                 .contains("<div class=\"topbar\">")
                 .contains("<div class=\"kpis\">")
-                .contains("class=\"tbl mig-kv\"")
+                .contains("class=\"cmp-tbl\"")
+                .contains("class=\"facts-tbl\"")
                 .contains("id=\"fltVerdict\"");
         assertThat(out.resolve("assets/report-v2.css")).exists();
         assertThat(out.resolve("assets/favicon.svg")).exists();

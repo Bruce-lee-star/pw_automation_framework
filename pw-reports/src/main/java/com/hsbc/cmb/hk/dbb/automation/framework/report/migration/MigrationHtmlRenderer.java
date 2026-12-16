@@ -78,6 +78,7 @@ public final class MigrationHtmlRenderer {
         model.put("title", "API Migration Report");
         model.put("schemaVersion", text(report, "schemaVersion"));
         model.put("generatedAt", text(report, "generatedAt"));
+        model.put("generatedAtShort", shortTimestamp(text(report, "generatedAt")));
         model.put("mode", text(report, "mode"));
         model.put("keyMode", text(report.path("effective"), "keyMode"));
         model.put("configFingerprint", shortFingerprint(text(report, "configFingerprint")));
@@ -268,9 +269,28 @@ public final class MigrationHtmlRenderer {
             // API 语义分块：请求行 / query / path / form / cookie / 请求头 / 请求正文 +
             // 响应状态 / 响应头 / 响应正文。报告只按这些块展示与标记差异，不再整坨 JSON 对贴。
             view.put("sections", sections(api, baseline, candidate, hasBaseline, hasCandidate));
+            List<Map<String, Object>> allSections = castSections(view.get("sections"));
+            view.put("requestSections", pickGroup(allSections, "request"));
+            view.put("responseSections", pickGroup(allSections, "response"));
             views.add(view);
         }
         return views;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> castSections(Object sections) {
+        return sections instanceof List ? (List<Map<String, Object>>) sections : List.of();
+    }
+
+    /** 明细分两栏：请求侧与响应侧，模板一次渲染一栏。 */
+    private static List<Map<String, Object>> pickGroup(List<Map<String, Object>> sections, String group) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> section : sections) {
+            if (group.equals(section.get("group"))) {
+                out.add(section);
+            }
+        }
+        return out;
     }
 
     /**
@@ -382,6 +402,7 @@ public final class MigrationHtmlRenderer {
         section.put("key", key);
         section.put("title", title);
         section.put("kind", kind);
+        section.put("group", key.startsWith("request") ? "request" : "response");
         section.put("hasBaseline", hasBaseline);
         section.put("hasCandidate", hasCandidate);
         section.put("rows", new ArrayList<Map<String, Object>>());
@@ -492,6 +513,17 @@ public final class MigrationHtmlRenderer {
         section.put("changedRows", changed);
         section.put("changed", changed > 0);
         return section;
+    }
+
+    /** 顶栏时间只留到秒：纳秒精度在页面上纯噪音，而且会把右栏挤成三行。 */
+    private static String shortTimestamp(String iso) {
+        if (iso == null || iso.isEmpty()) {
+            return "";
+        }
+        if (iso.length() < 19) {
+            return iso;
+        }
+        return iso.substring(0, 19).replace('T', ' ') + "Z";
     }
 
     private static JsonNode parseJson(String text) {

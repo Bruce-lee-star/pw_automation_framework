@@ -472,9 +472,11 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 
 ### 9.3 HTML 视图
 
-信息架构与总览页一致：顶栏（schema / mode / 生成时刻 / **两侧 runId**）→ KPI 一排（比对数 / Blocking diffs / Warnings / Equal / Inconclusive / verdict）→ **Round overview**（两轮并排：host、role、duration、records / cases、caseSource、UTC 时间窗，Host 变更单独提示）→ **每轮 run detail**（按 case 分组的卡片，卡内 API 表列 `# / Request / Code / Time / Bytes / Started / URL`）→ **API 对照表**（按 `stableKey` 排序，列：Request / Case / baseline / candidate / Δ time / Verdict / Diffs，表头带 verdict 筛选器 + Reset）。
+信息架构与总览页一致：顶栏（schema / mode / 生成时刻 / **两侧 runId**）→ KPI 单卡六格（比对数 / Blocking diffs / Warnings / Equal / Inconclusive / verdict）→ **Round overview**（两轮各一块面板，`<dl>` 横排键值：host、role、duration、records / cases、caseSource、UTC 时间窗，Host 变更单独提示）→ **每轮 run detail**（按 case 分组的卡片，卡内 `facts` 表列 `# / Request / Code / Time / Bytes / Started / URL`）→ **API 对照表**（按 `stableKey` 排序，表头带 verdict 筛选器 + Reset）。
 
-点行展开明细，**按 API 语义分区**而不是整条记录对贴：
+对照表每行两行式：第一行 `METHOD / path`（右侧灰字 case id 或 `no case`），第二行 `base 200 · 48 ms · 81 B → cand 200 · 58 ms · 81 B`，最右列固定 172px 竖排 verdict 徽标 + `Δ time · N diffs`。这样在 640px 窄窗也不会横向溢出，无须横向滚动即可读完整行。
+
+点行展开明细，**按 API 语义分区**而不是整条记录对贴；明细为 `REQUEST` / `RESPONSE` 两张等宽面板（≤1100px 自动上下堆叠），面板内每个分区是 `name / baseline / candidate` 三列键值栅格：
 
 | 分区 | 内容 |
 |---|---|
@@ -487,7 +489,7 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 | Response body | 同 Request payload 口径 |
 | all field differences | 折叠区保留 `path / type / level / baseline / candidate` 全量差异，供审计 |
 
-明细默认收起（CSS `display:none`），无 JS 时也不会铺满页面；所有动态文本走模板 `?html` 转义；表格用 `table-layout:fixed` + `overflow-wrap:anywhere`，长 URL 不撑破卡片。
+明细默认收起（CSS `display:none`），无 JS 时也不会铺满页面；所有动态文本走模板 `?html` 转义。布局约束：`.det-grid` / `.det-col` / `.kv-row` 及其栅格子项统一 `min-width:0`，长 URL、长 header 值在列内换行而不是把面板撑出卡片；对照表不设 `min-width`，靠两行式结构自适应窄窗。
 
 正文字段（`preview` / `bytes` / `sidecar`）按 §7 口径展示，`sidecar` 为同目录相对路径，离线可打开。
 

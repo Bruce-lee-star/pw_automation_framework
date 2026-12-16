@@ -32,6 +32,7 @@ superseded_by: null
 - 迁移报告的 API 明细改为**按 API 语义分区展示**：请求行（两侧 method + path + 完整 URL）、query / path / form 参数、请求头、请求 payload、响应状态、响应头 / cookies、响应体，每行标 `SAME / CHANGED / MISSING / EXTRA`；payload / 响应体可解析成 JSON 时给字段级差异表，另附两侧原文（折叠）。原先"两侧整条记录 pretty JSON 对贴"取消，`order / sha256 / sidecar` 之类执行元数据不再占版面；全量差异仍在折叠区保留供审计。
 - 比对器新增 `baselineRequestBody / candidateRequestBody / baselineResponseBody / candidateResponseBody`：从 sidecar 取正文原文随报告走（单侧上限 16384 字符，超限截断并留 `truncated` 标记），报告不再只有 `preview` 可看。
 - 报告里的请求头 / 响应头分区**即使两侧都为空也展示**并写明"no request headers recorded for this call"，避免读者把"没采到"误读成"没变化"。
+- 迁移报告整页视觉重写：顶栏只显示 `Generated yyyy-MM-dd HH:mm:ssZ` + `baseline → candidate`；六个 KPI 合成**一张卡六格**（发丝线分隔，≤1100px 三列、≤640px 两列）；Round overview 改两块面板 + `<dl>` 横排键值；run detail 改 `facts` 表（sticky 表头、偶数行淡斑马）。对照表由 7 列压成**两行式**：首行 `METHOD / path`（右侧灰字 case id 或 `no case`），次行 `base 200 · 48 ms · 81 B → cand 200 · 58 ms · 81 B`，右列固定 172px 竖排 verdict 徽标 + `Δ time · N diffs`；不再设 `min-width`，640px 窄窗也无横向溢出。明细改成 `REQUEST` / `RESPONSE` 两张等宽面板 + `name / baseline / candidate` 三列键值栅格，变更行琥珀底加左内阴影、缺失/新增红底，正文原文进折叠区双栏 `<pre>`；`.det-grid` / `.det-col` / `.kv-row` 及其栅格子项统一 `min-width:0`，长 URL 与长 header 值换行不再撑出卡片。
 
 ### 修复
 
