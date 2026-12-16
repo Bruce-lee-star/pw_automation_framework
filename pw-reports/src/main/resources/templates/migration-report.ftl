@@ -112,7 +112,7 @@
         /* ── 比对表 ─────────────────────────────────────────────────────────── */
         .cmp-tbl { width:100%; border-collapse:collapse; }
         .cmp-tbl th { position:sticky; top:0; z-index:1; background:#fff; font-size:10.5px;
-                      letter-spacing:.06em; text-transform:uppercase; color:#94a3b8;
+                      letter-spacing:0; color:#94a3b8;
                       padding:7px 10px; border-bottom:1px solid var(--border); white-space:nowrap; }
         .cmp-tbl td { font-size:12px; padding:8px 10px; border-bottom:1px solid #eef2f7; vertical-align:top; }
         .cmp-tbl tr.mig-row { cursor:pointer; }
@@ -122,11 +122,11 @@
         .r1 { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; }
         .r1 .path { font-family:ui-monospace,Consolas,monospace; font-size:11.5px; font-weight:600;
                     color:#0f172a; overflow-wrap:anywhere; }
-        .r1 .r1case { margin-left:auto; font-size:9.5px; letter-spacing:.06em; text-transform:uppercase;
+        .r1 .r1case { margin-left:auto; font-size:10px; letter-spacing:0;
                       color:#b6c2d2; }
         .r2 { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:4px;
               font-size:11px; color:#64748b; font-variant-numeric:tabular-nums; }
-        .r2 .tag { font-size:9.5px; letter-spacing:.06em; text-transform:uppercase; color:#94a3b8; }
+        .r2 .tag { font-size:10px; letter-spacing:0; color:#94a3b8; }
         .r2 .arw { color:#c3ccd8; }
         .cmp-tbl .mth { display:inline-block; min-width:40px; font:10.5px ui-monospace,Consolas,monospace;
                         font-weight:700; color:var(--primary); }
@@ -153,60 +153,62 @@
                     overflow:hidden; min-width:0; }
         .mig-card + .mig-card { margin-top:10px; }
         /* 顶部字段表头：只出现一次，避免每个分区重复三列标签 */
-        .mig-labels { display:grid; grid-template-columns:minmax(104px,132px) minmax(0,1fr) minmax(0,1fr);
-                      gap:0 10px; padding:6px 10px; background:#f8fafc;
+        .mig-labels { display:grid; grid-template-columns:minmax(128px,168px) minmax(0,440px) minmax(0,440px);
+                      gap:0 12px; padding:6px 10px; background:#f8fafc;
                       border-bottom:1px solid var(--border); }
-        .mig-labels span { font-size:9px; letter-spacing:.08em; text-transform:uppercase; color:#a8b4c6; }
-        .mig-labels .rid { font-weight:600; letter-spacing:0; text-transform:none; color:#7c8ba0;
-                           font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:9.5px; }
-        /* 分区标题条：浅底通栏，夹在细行之间形成节奏 */
+        .mig-labels span { font-size:10px; color:#94a3b8; }
+        .mig-labels .rid { font-weight:600; color:#64748b;
+                           font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:10px; }
+        /* 分区标题条：浅底通栏，夹在细行之间形成节奏；小写、无字距，读起来不费劲 */
         .mig-sec { display:flex; align-items:baseline; gap:8px; padding:5px 10px;
-                   background:#f8fafc; border-top:1px solid var(--border);
-                   font-size:9.5px; font-weight:700; letter-spacing:.09em; text-transform:uppercase;
-                   color:#64748b; }
+                   background:#f5f7fb; border-top:1px solid var(--border);
+                   font-size:11px; font-weight:600; color:#4b5c72; }
         .mig-card > .mig-sec:first-of-type { border-top:0; }
         .mig-grp + .mig-grp { border-top:2px solid rgba(15,23,42,.10); }
-        .mig-sec .cnt { font-weight:500; letter-spacing:0; text-transform:none; color:#a8b4c6;
-                        font-size:10px; }
-        .mig-sec .flag { margin-left:auto; font-size:9px; font-weight:700; letter-spacing:.06em;
+        .mig-sec .cnt { font-weight:400; color:#94a3b8; font-size:10.5px; }
+        .mig-sec .flag { margin-left:auto; font-size:9.5px; font-weight:700;
                          padding:0 6px; border-radius:999px; }
         .mig-sec.is-empty .cnt { font-style:italic; }
-        .mig-sec.is-empty { background:#fcfdfe; color:#9aa7b8; }
+        .mig-sec.is-empty { background:#fbfcfe; color:#8b98aa; }
         .flag.warn { background:#fef3c7; color:#92400e; }
         .flag.bad  { background:#fee2e2; color:#991b1b; }
         .flag.ig   { background:#eef2f8; color:#64748b; }
         /* 字段行：label | baseline | candidate，虚线分隔（同 api-row） */
-        .mig-field { display:grid; grid-template-columns:minmax(104px,132px) minmax(0,1fr) minmax(0,1fr);
-                     gap:0 10px; padding:5px 10px; font-size:11.5px; }
-        .mig-field + .mig-field { border-top:1px dashed rgba(15,23,42,.08); }
+        .mig-field { display:grid; grid-template-columns:minmax(128px,168px) minmax(0,440px) minmax(0,440px);
+                     gap:0 12px; padding:6px 10px; font-size:12px; }
+        .mig-field + .mig-field { border-top:1px dashed rgba(15,23,42,.07); }
         .mig-field > * { min-width:0; }
-        .mig-k { color:var(--text-2); font-weight:600;
-                 font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:11px;
+        .mig-field:hover { background:#f7faff; }
+        .mig-field.alt { background:#fafcff; }
+        .mig-field.alt:hover { background:#f5f9ff; }
+        .mig-k { color:#55657a; font-weight:500;
+                 font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:11.5px;
                  overflow-wrap:anywhere; }
-        .mig-v { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; line-height:1.6;
-                 color:#334155; white-space:pre-wrap; overflow-wrap:anywhere; }
-        .mig-v.cand { border-left:1px dashed rgba(15,23,42,.12); padding-left:10px; }
+        .mig-v { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; line-height:1.55;
+                 color:#1f2937; white-space:pre-wrap; overflow-wrap:anywhere; }
+        .mig-v.cand { border-left:1px dashed rgba(15,23,42,.10); padding-left:12px; }
         .mig-v .nil, .nil { color:#cbd5e1; }
-        .mig-field.st-SAME .mig-v { color:#8b98aa; }
+        .mig-field.st-SAME .mig-v { color:#7d8b9d; }
         .mig-field.st-CHANGED { background:#fffdf2; }
+        .mig-field.st-CHANGED:hover { background:#fffbe6; }
         .mig-field.st-CHANGED .mig-v { color:#8a5a00; }
         .mig-field.st-MISSING, .mig-field.st-EXTRA { background:#fffaf9; }
         .mig-field.st-MISSING .mig-v.cand, .mig-field.st-EXTRA .mig-v:not(.cand) { color:#b42318; }
         .mig-field.st-IGNORED, .mig-field.st-INFO { background:#fbfcfe; }
-        .mig-field.st-IGNORED .mig-v, .mig-field.st-INFO .mig-v { color:#9aa7b8; }
-        .igtag { margin-left:5px; font-family:inherit; font-size:8.5px; font-weight:600;
-                 letter-spacing:.05em; text-transform:uppercase; color:#94a3b8; white-space:nowrap;
+        .mig-field.st-IGNORED .mig-v, .mig-field.st-INFO .mig-v { color:#93a1b3; }
+        .igtag { margin-left:5px; font-family:inherit; font-size:9px; font-weight:600;
+                 color:#94a3b8; white-space:nowrap;
                  border:1px solid #e2e8f0; border-radius:4px; padding:0 4px; }
         .empty { font-size:11px; color:#a8b4c6; font-style:italic; padding:5px 10px; }
         .absent { font-size:11px; color:#b42318; background:#fef2f2; border:1px solid #fde2e2;
                   border-radius:7px; padding:5px 9px; margin-bottom:8px; }
 
-        details.raw { border-top:1px dashed rgba(15,23,42,.08); }
+        details.raw { border-top:1px dashed rgba(15,23,42,.07); }
         details.raw > summary { cursor:pointer; font-size:10.5px; color:#94a3b8; padding:5px 10px; }
         details.raw > summary:hover { color:var(--primary); }
         details.raw[open] > summary { border-bottom:1px solid #eef2f7; }
         .raw-cols { display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:8px 10px 10px; }
-        .raw-h { font-size:9px; letter-spacing:.08em; text-transform:uppercase; color:#b6c2d4; margin-bottom:3px; }
+        .raw-h { font-size:9.5px; color:#9aa7b8; margin-bottom:3px; }
         .raw-cols pre { margin:0; padding:8px 10px; max-height:220px; overflow:auto; background:#f8fafc;
                         border:1px solid var(--border); border-radius:6px;
                         font:11px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;
@@ -242,7 +244,7 @@
 <#-- 一行一个字段：左 baseline、右 candidate，值不同才高亮 -->
 <#macro fieldrows rows>
   <#list rows as r>
-    <div class="mig-field st-${r.state?html}">
+    <div class="mig-field st-${r.state?html}<#if r_index % 2 == 1> alt</#if>">
       <span class="mig-k">${r.name?html}<#if r.state == "IGNORED"><span class="igtag">ignored</span></#if></span>
       <span class="mig-v"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></span>
       <span class="mig-v cand"><#if r.cand?has_content>${r.cand?html}<#else><span class="nil">—</span></#if></span>
@@ -251,7 +253,9 @@
 </#macro>
 
 <#macro section s>
-  <#if s.kind == "body">
+  <#if s.kind == "note">
+    <div class="mig-sec is-empty">${s.title?html}<span class="cnt">${s.emptyText?html}</span></div>
+  <#elseif s.kind == "body">
     <#if s.empty>
       <div class="mig-sec is-empty">${s.title}<span class="cnt">no body captured on either side</span></div>
     <#else>
@@ -281,7 +285,7 @@
       </details>
     </#if>
   <#elseif s.rows?has_content>
-    <div class="mig-sec">${s.title}<span class="cnt">${s.rows?size} field<#if (s.rows?size gt 1)>s</#if><#if (s.changedRows gt 0)> · ${s.changedRows?c} changed</#if><#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span>
+    <div class="mig-sec">${s.title}<#if (s.changedRows gt 0)><span class="cnt">${s.changedRows?c} changed<#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span><#elseif (s.ignoredRows gt 0)><span class="cnt">${s.ignoredRows?c} ignored</span></#if>
       <#if s.changed><span class="flag warn">diff</span></#if></div>
     <@fieldrows rows=s.rows/>
   <#elseif s.always>
@@ -427,7 +431,7 @@
     <table class="cmp-tbl" id="apiTbl">
       <thead>
         <tr>
-          <th>Request · baseline → candidate</th>
+          <th>request · baseline → candidate</th>
           <th style="width:172px;text-align:right">Verdict</th>
         </tr>
         <tr class="filter-row">

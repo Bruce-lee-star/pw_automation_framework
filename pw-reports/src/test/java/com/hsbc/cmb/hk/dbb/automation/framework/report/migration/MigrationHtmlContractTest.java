@@ -127,12 +127,12 @@ class MigrationHtmlContractTest {
                 new MigrationHtmlRenderer().render(report("{\"amount\":100}"), out), StandardCharsets.UTF_8);
 
         assertThat(content)
-                .contains("Request line")
-                .contains("Query parameters")
-                .contains("Request headers")
-                .contains("Request payload")
-                .contains("Response status")
-                .contains("Response body")
+                .contains("request line")
+                .contains("query parameters")
+                .contains("request headers")
+                .contains("request payload")
+                .contains("response status")
+                .contains("response body")
                 .contains("Accept")
                 .contains("application/json")
                 .doesNotContain("baseline record")
@@ -159,9 +159,26 @@ class MigrationHtmlContractTest {
 
         assertThat(content)
                 .contains("st-CHANGED")
-                .contains("Response body")
+                .contains("response body")
                 .contains("1 changed")
                 .contains(">host<");
+    }
+
+    @Test
+    @DisplayName("两侧都没采到的分区收成一行 not captured，不各占一条标题带")
+    void collapsesEmptySectionsIntoOneNote() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ObjectNode api = (ObjectNode) report.path("apis").get(0);
+        ((ObjectNode) api.path("baseline").path("request")).remove("headers");
+        ((ObjectNode) api.path("baseline").path("response")).remove("headers");
+
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
+
+        assertThat(content)
+                .contains("not captured")
+                .contains("request headers")
+                .doesNotContain("no request headers recorded for this call");
     }
 
     @Test

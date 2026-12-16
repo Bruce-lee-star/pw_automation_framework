@@ -308,15 +308,46 @@ public final class MigrationHtmlRenderer {
         return sections instanceof List ? (List<Map<String, Object>>) sections : List.of();
     }
 
-    /** 明细分两栏：请求侧与响应侧，模板一次渲染一栏。 */
+    /** 明细分两栏：请求侧与响应侧，模板一次渲染一栏；连续空分区合并成一行 "not captured"。 */
     private static List<Map<String, Object>> pickGroup(List<Map<String, Object>> sections, String group) {
         List<Map<String, Object>> out = new ArrayList<>();
+        List<String> pending = new ArrayList<>();
         for (Map<String, Object> section : sections) {
-            if (group.equals(section.get("group"))) {
-                out.add(section);
+            if (!group.equals(section.get("group"))) {
+                continue;
             }
+            if (isPlainEmpty(section)) {
+                pending.add(String.valueOf(section.get("title")));
+                continue;
+            }
+            flushNote(out, pending);
+            out.add(section);
         }
+        flushNote(out, pending);
         return out;
+    }
+
+    private static void flushNote(List<Map<String, Object>> out, List<String> pending) {
+        if (pending.isEmpty()) {
+            return;
+        }
+        Map<String, Object> note = new LinkedHashMap<>();
+        note.put("kind", "note");
+        note.put("title", "not captured");
+        note.put("emptyText", String.join(", ", pending));
+        out.add(note);
+        pending.clear();
+    }
+
+    /** 空分区：没有任何字段可展示（head 一定非空，正文两侧都没采到也算空）。 */
+    private static boolean isPlainEmpty(Map<String, Object> section) {
+        if (section.get("rows") instanceof List && !((List<?>) section.get("rows")).isEmpty()) {
+            return false;
+        }
+        if ("body".equals(section.get("kind"))) {
+            return Boolean.TRUE.equals(section.get("empty"));
+        }
+        return true;
     }
 
     /**
@@ -336,33 +367,33 @@ public final class MigrationHtmlRenderer {
         JsonNode baseResp = baseline.path("response");
         JsonNode candResp = candidate.path("response");
 
-        out.add(lineSection("request.line", "Request line", baseline, candidate,
+        out.add(lineSection("request.line", "request line", baseline, candidate,
                 hasBaseline, hasCandidate));
-        out.add(mapSection("request.queryParams", "Query parameters",
+        out.add(mapSection("request.queryParams", "query parameters",
                 baseReq.path("queryParams"), candReq.path("queryParams"), levels,
                 hasBaseline, hasCandidate, false));
-        out.add(mapSection("request.pathParams", "Path parameters",
+        out.add(mapSection("request.pathParams", "path parameters",
                 baseReq.path("pathParams"), candReq.path("pathParams"), levels,
                 hasBaseline, hasCandidate, false));
-        out.add(mapSection("request.formParams", "Form parameters",
+        out.add(mapSection("request.formParams", "form parameters",
                 baseReq.path("formParams"), candReq.path("formParams"), levels,
                 hasBaseline, hasCandidate, false));
         // 请求头一定展示：两侧都没采到时要写明"没有"，否则读者无法区分"没变"与"没采"。
-        out.add(mapSection("request.headers", "Request headers",
+        out.add(mapSection("request.headers", "request headers",
                 baseReq.path("headers"), candReq.path("headers"), levels,
                 hasBaseline, hasCandidate, true));
-        out.add(bodySection("request.body", "Request payload",
+        out.add(bodySection("request.body", "request payload",
                 bodyText(api, "baselineRequestBody", baseline, "request"),
                 bodyText(api, "candidateRequestBody", candidate, "request"), levels,
                 hasBaseline, hasCandidate));
         out.add(statusSection(baseResp, candResp, hasBaseline, hasCandidate));
-        out.add(mapSection("response.headers", "Response headers",
+        out.add(mapSection("response.headers", "response headers",
                 baseResp.path("headers"), candResp.path("headers"), levels,
                 hasBaseline, hasCandidate, true));
-        out.add(mapSection("response.cookies", "Response cookies",
+        out.add(mapSection("response.cookies", "response cookies",
                 baseResp.path("cookies"), candResp.path("cookies"), levels,
                 hasBaseline, hasCandidate, false));
-        out.add(bodySection("response.body", "Response body",
+        out.add(bodySection("response.body", "response body",
                 bodyText(api, "baselineResponseBody", baseline, "response"),
                 bodyText(api, "candidateResponseBody", candidate, "response"), levels,
                 hasBaseline, hasCandidate));
@@ -412,7 +443,7 @@ public final class MigrationHtmlRenderer {
 
     private Map<String, Object> statusSection(JsonNode baseResp, JsonNode candResp,
                                               boolean hasBaseline, boolean hasCandidate) {
-        Map<String, Object> section = newSection("response.status", "Response status", "status",
+        Map<String, Object> section = newSection("response.status", "response status", "status",
                 hasBaseline, hasCandidate);
         addRow(section, "code",
                 hasBaseline ? String.valueOf(baseResp.path("responseCode").asInt(0)) : "",
