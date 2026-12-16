@@ -170,9 +170,10 @@
         .api-row.mig-sec { display:grid; grid-template-columns:minmax(112px,150px) minmax(0,1fr) minmax(0,1fr);
                            background:#fff; border-top:1px solid #e3e8ef; padding:0; font-size:11px; }
         .mig-card > .api-row.mig-sec:first-child { border-top:0; }
-        .mig-sec .api-label { background:#eef2f7; border-right:1px solid #e3e8ef; padding:6px 10px;
+        .mig-sec .api-label { background:#eef2f7; border-right:1px solid #cbd5e2; padding:6px 10px;
                               color:#1f2d3d; font-weight:700; letter-spacing:0; }
-        .mig-sec .api-value { background:#fbfcfe; padding:6px 10px; grid-column:2 / 4; }
+        .mig-sec .api-value { background:#fbfcfe; padding:6px 10px; }
+        .mig-sec .api-value.cand { background:#fff; border-left:1px solid #cbd5e2; }
         .mig-sec .cnt { color:#8494a8; font-weight:400; }
         .mig-sec.is-empty .cnt { font-style:italic; }
         .mig-sec .flag { margin-left:6px; font-size:9.5px; font-weight:700; letter-spacing:0;
@@ -184,12 +185,12 @@
         .api-row.mig-f { display:grid; grid-template-columns:minmax(112px,150px) minmax(0,1fr) minmax(0,1fr);
                          gap:0; align-items:stretch; padding:0; border-top:1px solid #eef2f7; }
         .mig-f > * { min-width:0; }
-        .mig-f .api-label { background:#eef2f7; border-right:1px solid #e3e8ef; padding:6px 10px;
+        .mig-f .api-label { background:#eef2f7; border-right:1px solid #cbd5e2; padding:6px 10px;
                             font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
                             font-size:11.5px; font-weight:700; color:#1f2d3d;
                             overflow-wrap:anywhere; }
         .mig-f .api-value { background:#fff; padding:6px 10px; color:#0f172a; }
-        .mig-f .api-value.cand { border-left:1px solid #eef2f7; }
+        .mig-f .api-value.cand { border-left:1px solid #cbd5e2; }
         .mig-f .api-value.same { grid-column:2 / 4; }
         .mig-f:hover .api-label { background:#eaeff6; }
         .mig-f:hover .api-value { background:#fbfdff; }
@@ -257,12 +258,12 @@
 
 <#macro section s>
   <#if s.kind == "note">
-    <div class="api-row mig-sec is-empty"><span class="api-label">${s.title?html}</span><span class="api-value"><span class="cnt">${s.emptyText?html}</span></span></div>
+    <div class="api-row mig-sec is-empty"><span class="api-label">${s.title?html}</span><span class="api-value"><span class="cnt">${s.emptyText?html}</span></span><span class="api-value cand"></span></div>
   <#elseif s.kind == "body">
     <#if s.empty>
-      <div class="api-row mig-sec is-empty"><span class="api-label">${s.title}</span><span class="api-value"><span class="cnt">no body captured on either side</span></span></div>
+      <div class="api-row mig-sec is-empty"><span class="api-label">${s.title}</span><span class="api-value"><span class="cnt">no body captured on either side</span></span><span class="api-value cand"></span></div>
     <#else>
-      <div class="api-row mig-sec"><span class="api-label">${s.title}</span><span class="api-value"><span class="cnt"><#if s.json><#if (s.changedRows gt 0)>${s.changedRows?c} changed<#else>identical</#if><#else><#if s.changed>differs<#else>identical</#if> (raw text)</#if><#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span><#if s.changed><span class="flag${s.json?then(' warn',' bad')}">diff</span></#if></span></div>
+      <div class="api-row mig-sec"><span class="api-label">${s.title}</span><span class="api-value"><span class="cnt"><#if s.json><#if (s.changedRows gt 0)>${s.changedRows?c} changed<#else>identical</#if><#else><#if s.changed>differs<#else>identical</#if> (raw text)</#if><#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span><#if s.changed><span class="flag${s.json?then(' warn',' bad')}">diff</span></#if></span><span class="api-value cand"></span></div>
       <#if s.json>
         <#if (s.changedRows gt 0)>
           <@fieldrows rows=s.rows/>
@@ -287,10 +288,10 @@
       </details>
     </#if>
   <#elseif s.rows?has_content>
-    <div class="api-row mig-sec"><span class="api-label">${s.title}</span><span class="api-value"><#if (s.changedRows gt 0)><span class="cnt">${s.changedRows?c} changed<#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span><#elseif (s.ignoredRows gt 0)><span class="cnt">${s.ignoredRows?c} ignored</span><#else><span class="cnt">identical</span></#if><#if s.changed><span class="flag warn">diff</span></#if></span></div>
+    <div class="api-row mig-sec"><span class="api-label">${s.title}</span><span class="api-value"><#if (s.changedRows gt 0)><span class="cnt">${s.changedRows?c} changed<#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span><#elseif (s.ignoredRows gt 0)><span class="cnt">${s.ignoredRows?c} ignored</span><#else><span class="cnt">identical</span></#if><#if s.changed><span class="flag warn">diff</span></#if></span><span class="api-value cand"></span></div>
     <@fieldrows rows=s.rows/>
   <#elseif s.always>
-    <div class="api-row mig-sec is-empty"><span class="api-label">${s.title}</span><span class="api-value"><span class="cnt">${s.emptyText?html}</span></span></div>
+    <div class="api-row mig-sec is-empty"><span class="api-label">${s.title}</span><span class="api-value"><span class="cnt">${s.emptyText?html}</span></span><span class="api-value cand"></span></div>
   </#if>
 </#macro>
 
