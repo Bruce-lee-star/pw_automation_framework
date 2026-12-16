@@ -59,7 +59,7 @@ public final class McpManifestSignatures {
             signer.initSign(privateKey(privateKeyFile));
             signer.update(Files.readAllBytes(manifest));
             String encoded = Base64.getEncoder().encodeToString(signer.sign());
-            Files.writeString(root.resolve(SIGNATURE_FILE), encoded + "\n", StandardCharsets.UTF_8);
+            McpFiles.atomicWrite(root.resolve(SIGNATURE_FILE), encoded + "\n");
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("manifest signing failed", e);
         }

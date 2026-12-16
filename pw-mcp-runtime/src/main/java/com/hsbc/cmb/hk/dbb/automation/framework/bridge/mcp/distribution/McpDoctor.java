@@ -490,9 +490,8 @@ public final class McpDoctor {
             builder.error("stdio handshake", e.getMessage());
         } finally {
             executor.shutdownNow();
-            if (process != null && process.isAlive()) {
-                process.destroyForcibly();
-            }
+            //  与取提交人同一套有界收尾：强制结束 + 等待确认 + 关管道。
+            McpLauncher.stopProcessQuietly(process);
         }
     }
 

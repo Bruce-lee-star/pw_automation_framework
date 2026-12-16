@@ -166,8 +166,16 @@ public final class McpLocalState {
         if (!Files.isRegularFile(source)) {
             throw McpDistributionException.input("distribution is missing a launcher: " + source);
         }
-        Files.copy(source, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        target.toFile().setExecutable(true, false);
+        //  先落临时文件再改名：崩溃留下的半份 shim 会被 serve 启动校验拦住，但报的是
+        //  "shim 与签名包不一致"，用户得自己猜到是安装中断——原子替换则要么旧要么新。
+        Path tmp = target.resolveSibling(target.getFileName() + ".tmp-" + UUID.randomUUID());
+        try {
+            Files.copy(source, tmp, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            tmp.toFile().setExecutable(true, false);
+            McpFiles.move(tmp, target);
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
     }
 
     private static void deleteRecursively(Path root) throws IOException {

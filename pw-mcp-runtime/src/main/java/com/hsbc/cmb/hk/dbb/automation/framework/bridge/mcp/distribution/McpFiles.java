@@ -47,7 +47,11 @@ final class McpFiles {
                     java.nio.file.StandardOpenOption.CREATE,
                     java.nio.file.StandardOpenOption.TRUNCATE_EXISTING,
                     java.nio.file.StandardOpenOption.WRITE)) {
-                channel.write(java.nio.ByteBuffer.wrap(bytes));
+                java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(bytes);
+                while (buffer.hasRemaining()) {
+                    //  write 不保证一次写完：返回后可能还有剩余，写尽再 force。
+                    channel.write(buffer);
+                }
                 channel.force(true);
             }
             move(temp, target);

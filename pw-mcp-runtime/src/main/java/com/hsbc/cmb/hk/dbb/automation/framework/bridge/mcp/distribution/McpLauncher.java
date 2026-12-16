@@ -132,13 +132,13 @@ public final class McpLauncher {
     }
 
     private static String runGitUserName() {
+        Process process = null;
         try {
-            Process process = new ProcessBuilder("git", "config", "user.name")
+            process = new ProcessBuilder("git", "config", "user.name")
                     .redirectErrorStream(true)
                     .start();
             boolean finished = process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS);
             if (!finished) {
-                process.destroyForcibly();
                 return "";
             }
             if (process.exitValue() != 0) {
@@ -152,6 +152,45 @@ public final class McpLauncher {
                 Thread.currentThread().interrupt();
             }
             return "";
+        } finally {
+            //  正常退出与超时走同一段收尾：强制结束后还要有界等待确认它真的走了，并关掉管道。
+            stopProcessQuietly(process);
+        }
+    }
+
+    /**
+     * 子进程的有界收尾：还活着就强制结束，再最多等 {@code 2s} 确认退出，最后关掉三条管道。
+     *
+     * <p>只 {@code destroyForcibly()} 不等，进程可能在后台滞留并握着句柄；只等不关流，
+     * 管道对象一直留在堆上。所有异常都吞成"收尾失败"——这条路径只做清理，不该顶掉调用方结论。</p>
+     */
+    static void stopProcessQuietly(Process process) {
+        if (process == null) {
+            return;
+        }
+        try {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+                process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            closeQuietly(process.getOutputStream());
+            closeQuietly(process.getErrorStream());
+            closeQuietly(process.getInputStream());
+        }
+    }
+
+    private static void closeQuietly(java.io.Closeable stream) {
+        if (stream == null) {
+            return;
+        }
+        try {
+            stream.close();
+        } catch (IOException ignored) {
+            //  清理阶段关流失败没有可补救的动作：管道已断时 close 抛 IOException 是常态。
+            McpProtocol.diagWarn("failed to close child process stream: ignored");
         }
     }
 
