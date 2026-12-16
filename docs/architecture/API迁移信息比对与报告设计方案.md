@@ -486,9 +486,11 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 
 ### 9.3 HTML 视图
 
-信息架构与总览页一致：顶栏（schema / mode / 生成时刻 / **两侧 runId**）→ KPI 单卡六格（比对数 / Blocking diffs / Warnings / Equal / Inconclusive / verdict）→ **Round overview**（两轮各一块面板，`<dl>` 横排键值：host、role、duration、records / cases、caseSource、UTC 时间窗，Host 变更单独提示）→ **每轮 run detail**（按 case 分组的卡片，卡内 `facts` 表列 `# / Request / Code / Time / Bytes / Started / URL`）→ **API 对照表**（按 `stableKey` 排序，表头带 verdict 筛选器 + Reset）。
+信息架构与总览页一致：顶栏（schema / mode / 生成时刻 / **两侧 runId**）→ KPI 单卡六格（比对数 / Blocking diffs / Warnings / Equal / Inconclusive / verdict）→ **Round overview**（两轮各一块面板，`<dl>` 横排键值：host、role、duration、records / cases、caseSource、UTC 时间窗，Host 变更单独提示）→ **每轮 run detail**（按 case 分组的卡片，卡内 `facts` 表列 `# / Request / Code / Time / Bytes / Started / URL`）→ **API 对照表**（按 case 分组，组内按 `stableKey` 排序，表头带 verdict 筛选器 + Reset）。
 
-对照表每行两行式：第一行 `METHOD / path`（右侧灰字 case id 或 `no case`），第二行 `base 200 · 48 ms · 81 B → cand 200 · 58 ms · 81 B`，最右列固定 172px 竖排 verdict 徽标 + `Δ time · N diffs`。这样在 640px 窄窗也不会横向溢出，无须横向滚动即可读完整行。
+**对照表的第一维度是 case，不是 endpoint**：一张组头行（`.mig-case`，`#f7f9fc` 底 + 上下发丝线）写 case 名与该 case 的接口数（`migration round · 12 APIs`），组内才是接口行。case 名取 `runs.*.cases[].scenario`（Cucumber 场景名），没有场景名时退回 `caseId`（JUnit/TestNG 由用例显式绑定的名字），两者都没有时才显示 `uncased`。为什么不是按接口平铺：一条用例会打多个接口，按接口排会把不同用例的同类调用混在一起，读者无法回答"哪条用例里哪个接口变红了"。筛选后若某个 case 一行不剩，组头一并隐藏，不留空标题带。
+
+接口行仍两行式：第一行 `METHOD / path`（发生序号 > 0 时追加 `#n`），第二行 `base 200 · 48 ms · 81 B → cand 200 · 58 ms · 81 B`，最右列固定 172px 竖排 verdict 徽标 + `Δ time · N diffs`。case 已在组头出现，行内不再重复挂 `case <id>` 标签。这样在 640px 窄窗也不会横向溢出，无须横向滚动即可读完整行。
 
 点行展开明细，**一张 `api-card` 卡片、逐字段对比**——卡片直接复用 per-case 报告里 `API Request` 那一块的 class 与度量（`test-outcome.ftl` 的 `apiCard` + `report-v2.css` 的 `.api-card` / `.api-card-head` / `.api-row` / `.api-label` / `.api-value`），不另造一套视觉：
 
