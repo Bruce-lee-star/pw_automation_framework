@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpApprovalKeys;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
 
 import java.io.IOException;
@@ -119,6 +120,9 @@ public final class McpManifestSignatures {
     }
 
     private static PrivateKey privateKey(Path file) throws IOException, GeneralSecurityException {
+        //  私钥只要能被执行签名的机器上的其它用户读到，整套"清单签名"就不再是信任锚。
+        //  与审批密钥共用同一套收紧实现（POSIX 上 rw-------，不支持 POSIX 的盘靠 ACL）。
+        McpApprovalKeys.tightenPermissions(file);
         byte[] der = Base64.getMimeDecoder().decode(Files.readString(file, StandardCharsets.UTF_8).trim());
         return KeyFactory.getInstance(KEY_ALGORITHM).generatePrivate(new PKCS8EncodedKeySpec(der));
     }

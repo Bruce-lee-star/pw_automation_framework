@@ -14,6 +14,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.HexFormat;
 import java.util.Objects;
 
@@ -52,6 +54,28 @@ public final class GovernanceState {
             throw new IllegalArgumentException("audit file has no file name: " + auditFile);
         }
         return file.resolveSibling(name + ".governance-state.json");
+    }
+
+    /**
+     * 把读不出的快照改名留证，交给 {@link #read(Path)} 下次按"从未写过"重建。
+     *
+     * <p>只在人工显式放行（{@code -Dpw.mcp.governance.acceptNewState=true}）时调用：删除会销毁
+     * "谁改坏过它"的证据，改名保留现场又让服务能起来。</p>
+     *
+     * @return 备份文件路径
+     */
+    public static Path moveAside(Path auditFile) throws IOException {
+        Path file = stateFile(auditFile);
+        if (!Files.isRegularFile(file)) {
+            return file;
+        }
+        Path backup = file.resolveSibling(file.getFileName() + ".corrupt-"
+                + DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").format(LocalDateTime.now()));
+        try {
+            return Files.move(file, backup, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            throw new IOException("cannot move unreadable governance state aside: " + file, e);
+        }
     }
 
     /**

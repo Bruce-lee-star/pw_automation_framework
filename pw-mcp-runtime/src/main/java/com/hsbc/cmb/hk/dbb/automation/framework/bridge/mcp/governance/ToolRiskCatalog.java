@@ -20,7 +20,9 @@ public final class ToolRiskCatalog {
             //  排障快照虽然只读，但会把页面文本/截图带进模型上下文，与 snapshot 同级。
             case McpToolCatalog.CHECK, McpToolCatalog.OPEN_PAGE, McpToolCatalog.SNAPSHOT,
                  McpToolCatalog.LOCATE_ELEMENT, McpToolCatalog.PAGE_DIAGNOSTICS -> ToolRisk.MEDIUM;
-            // 列举本身只读，但会把页面自述的不可信元数据带进模型上下文
+            // 列举本身只读，但会把页面自述的不可信元数据带进模型上下文。
+            // 与 McpToolCatalog 的 readOnlyHint 不矛盾：那个注解只说"不改环境"，这里说"输出不可信"；
+            // 审批与审计一律以本分级为准，注解不能当放行凭据。
             case McpToolCatalog.LIST_WEBMCP_TOOLS -> ToolRisk.MEDIUM;
             // 页面脚本可执行任意页面侧动作，风险按浏览器写动作同等对待（默认 ASK）
             case McpToolCatalog.PERFORM_ACTION, McpToolCatalog.HANDLE_DIALOG,

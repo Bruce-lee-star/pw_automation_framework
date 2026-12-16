@@ -193,6 +193,9 @@ final class McpServerRuntime implements AutoCloseable {
         metadata.put("configSnapshot", currentSnapshot);
         metadata.put("previousConfigSnapshot", previousSnapshot == null ? "<unset>" : previousSnapshot);
         metadata.put("configChanges", changes.isEmpty() ? "<none>" : changes);
+        //  把"上一份治理快照落在链上哪个位置"写进事件：auditSeq 以前只写不读，
+        //  有了这一列，审阅者不必重放整条链就能知道该从哪条事件开始比对治理状态。
+        metadata.put("previousAuditSeq", previous == null ? "0" : Long.toString(previous.auditSeq()));
         metadata.put("policySource", "server-config");
         metadata.put("outboundTestAllowLoopback",
                 String.valueOf(McpConfig.outboundTestAllowLoopback()));
@@ -227,8 +230,24 @@ final class McpServerRuntime implements AutoCloseable {
         try {
             return GovernanceState.read(auditFile);
         } catch (IOException | RuntimeException e) {
-            err.println("[mcp][error] governance state is unreadable; refusing to start: " + e);
-            throw new IllegalStateException("governance state is unreadable; fail-closed", e);
+            if (!McpConfig.governanceAcceptNewState()) {
+                err.println("[mcp][error] governance state is unreadable; refusing to start: " + e);
+                //  没有恢复入口时，现场只能靠"手工删文件"绕过去——那等于把 fail-closed 变成默认可跳。
+                err.println("[mcp][hint] if this file is known-bad, keep it and restart once with -D"
+                        + McpConfig.GOVERNANCE_ACCEPT_NEW_STATE_PROPERTY
+                        + "=true; the bad file is renamed, not deleted");
+                throw new IllegalStateException("governance state is unreadable; fail-closed", e);
+            }
+            //  人工放行：改名留证后按"首次启动"重建，下一次配置变更会重新写出快照。
+            try {
+                Path aside = GovernanceState.moveAside(auditFile);
+                err.println("[mcp][warn] governance state moved aside to " + aside.getFileName()
+                        + "; rebuilding from the current config: " + e);
+            } catch (IOException moveFailure) {
+                err.println("[mcp][error] cannot move the unreadable governance state aside: " + moveFailure);
+                throw new IllegalStateException("governance state is unreadable; fail-closed", e);
+            }
+            return null;
         }
     }
 

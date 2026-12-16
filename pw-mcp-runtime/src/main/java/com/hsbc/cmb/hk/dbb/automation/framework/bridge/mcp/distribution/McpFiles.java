@@ -13,6 +13,21 @@ import java.util.zip.ZipFile;
 /** 安装目录的原子写与 ZIP 安全解压；集中在一处避免各命令各写一套路径判断。 */
 final class McpFiles {
 
+    /**
+     * 解压后允许的最大总字节数。
+     *
+     * <p>解压发生在清单验签之前（验签需要先读到包里的 {@code manifest.json}），所以这一层是
+     * "验签前唯一的体积闸门"：没有它，一个哈希对得上但内容恶意的包可以在被拒绝之前先把磁盘写满。
+     * 256MB 相对真实分发包（十几 MB）留了一个数量级的余量。</p>
+     */
+    static final long MAX_UNZIPPED_BYTES = 256L * 1024 * 1024;
+
+    /** 解压后允许的最大条目数：防"百万个空文件"型的目录炸弹。 */
+    static final int MAX_UNZIPPED_ENTRIES = 4096;
+
+    /** 单个条目上限：再大一定是打包方式出了问题，而不是正常产物。 */
+    static final long MAX_ENTRY_BYTES = 64L * 1024 * 1024;
+
     private McpFiles() {
     }
 
@@ -47,26 +62,61 @@ final class McpFiles {
     static int unzip(Path archive, Path target) throws IOException {
         Files.createDirectories(target);
         int count = 0;
+        int seen = 0;
+        long total = 0;
         try (ZipFile zip = new ZipFile(archive.toFile())) {
             Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement();
+                if (++seen > MAX_UNZIPPED_ENTRIES) {
+                    throw McpDistributionException.input("archive contains more than "
+                            + MAX_UNZIPPED_ENTRIES + " entries");
+                }
                 Path resolved = safeResolve(target, entry.getName());
                 if (entry.isDirectory()) {
                     Files.createDirectories(resolved);
                     continue;
                 }
+                //  声明大小先挡一道：离谱的 size 不必等到真写完才发现。
+                if (entry.getSize() > MAX_ENTRY_BYTES) {
+                    throw McpDistributionException.input("archive entry exceeds "
+                            + (MAX_ENTRY_BYTES / (1024 * 1024)) + " MiB: " + entry.getName());
+                }
                 Path parent = resolved.getParent();
                 if (parent != null) {
                     Files.createDirectories(parent);
                 }
-                try (var input = zip.getInputStream(entry)) {
-                    Files.copy(input, resolved, StandardCopyOption.REPLACE_EXISTING);
+                try (var input = zip.getInputStream(entry);
+                     var output = Files.newOutputStream(resolved)) {
+                    //  按实际字节数记账：ZIP 头里的 size 可以是假的，流里的才是真的。
+                    total += copyBounded(input, output, entry.getName(), MAX_ENTRY_BYTES);
                 }
+                if (total > MAX_UNZIPPED_BYTES) {
+                    throw McpDistributionException.input("archive expands beyond "
+                            + (MAX_UNZIPPED_BYTES / (1024 * 1024)) + " MiB");
+                }
+                //  返回值沿用"落盘的文件数"口径（目录不计数），调用方的日志/回执按它展示。
                 count++;
             }
         }
         return count;
+    }
+
+    /** 边拷边数：既守住单条目上限，也顺手挡住"声明很小、实际很大"的谎言。 */
+    private static long copyBounded(java.io.InputStream input, java.io.OutputStream output,
+                                    String name, long limit) throws IOException {
+        byte[] buffer = new byte[8192];
+        long written = 0;
+        int read;
+        while ((read = input.read(buffer)) >= 0) {
+            written += read;
+            if (written > limit) {
+                throw McpDistributionException.input("archive entry expands beyond "
+                        + (limit / (1024 * 1024)) + " MiB: " + name);
+            }
+            output.write(buffer, 0, read);
+        }
+        return written;
     }
 
     private static Path safeResolve(Path root, String name) {

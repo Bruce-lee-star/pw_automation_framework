@@ -37,7 +37,7 @@ public final class DefaultGovernancePolicy implements GovernancePolicy {
         if (request.risk().atLeast(ToolRisk.CRITICAL)) {
             return GovernanceDecision.deny("tool risk exceeds the MCP boundary: " + request.risk());
         }
-        if (argumentBytes(request) > config.budget().maxInputChars()) {
+        if (argumentChars(request) > config.budget().maxInputChars()) {
             return GovernanceDecision.deny("tool arguments exceed input budget");
         }
         if (request.risk() != ToolRisk.HIGH) {
@@ -84,6 +84,25 @@ public final class DefaultGovernancePolicy implements GovernancePolicy {
             return "ap-" + HexFormat.of().formatHex(hash, 0, 8);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is required by the approval boundary", e);
+        }
+    }
+
+    /**
+     * 入参字符数（不是字节数）。
+     *
+     * <p>预算字段叫 {@code maxInputChars}，就该拿字符去比：用字节比会让同一段中文在 1/3 长度处
+     * 就被拒，而这种"偏严"很难被当成 bug 报出来。老请求没有 {@code argumentChars} 属性时按字节
+     * 兜底——字节数恒 ≥ 字符数，兜底方向仍是保守的。</p>
+     */
+    private static int argumentChars(ToolCallRequest request) {
+        String chars = request.attribute("argumentChars");
+        if (chars == null) {
+            return argumentBytes(request);
+        }
+        try {
+            return Math.max(0, Integer.parseInt(chars));
+        } catch (NumberFormatException e) {
+            return Integer.MAX_VALUE;
         }
     }
 

@@ -57,9 +57,9 @@ public final class NlsToolAdapter {
             ObjectNode payload = MAPPER.createObjectNode();
             payload.put("available", false);
             payload.put("op", operation.isEmpty() ? OP_LIST : operation);
-            payload.put("hint", PageNls.hint());
+            payload.put("hint", localOnly(PageNls.hint()));
             if (bundle.problem() != null) {
-                payload.put("problem", bundle.problem());
+                payload.put("problem", localOnly(bundle.problem()));
             }
             if (OP_RELOAD.equals(operation)) {
                 payload.put("reloaded", true);
@@ -73,6 +73,25 @@ public final class NlsToolAdapter {
             case OP_LIST, "" -> list(bundle, prefix, size, OP_LIST, false);
             default -> throw new IllegalStateException("validated NLS operation was not handled: " + operation);
         };
+    }
+
+    /**
+     * 诊断文案回给模型前先掐掉本机路径。
+     *
+     * <p>tool result 会进第三方模型的上下文，而 {@code problem}/{@code hint}/{@code skippedTables}
+     * 里带的是绝对路径（{@code C:\\Users\\...\\requirements\\nls}）。这些路径对排查有帮助、对
+     * 出域没帮助：保文件名与原因，路径段折成 {@code <local>}。</p>
+     */
+    static String localOnly(String message) {
+        if (message == null || message.isEmpty()) {
+            return message;
+        }
+        //  先掐目录、留文件名：排查要的是"哪个文件出错"，不是"谁的机器"。
+        String masked = message
+                .replaceAll("[A-Za-z]:[\\\\/](?:[^\\\\/\\s;,)]*[\\\\/])+", "<local>/")
+                .replaceAll("/(?:[^/\\s;,)]+/)+", "<local>/");
+        //  剩下不带目录分隔符的裸盘符（{@code C:\Users} 这类）整段折掉。
+        return masked.replaceAll("[A-Za-z]:[\\\\/][^\\s;,)]*", "<local>");
     }
 
     private SkeletonToolAdapter.Outcome lookup(PageNls.Bundle bundle, String key) {
@@ -194,16 +213,16 @@ public final class NlsToolAdapter {
         //  与同键不同值的冲突，都是"查不到 key"的真实原因。
         if (!bundle.skipped().isEmpty()) {
             ArrayNode skipped = MAPPER.createArrayNode();
-            bundle.skipped().forEach(skipped::add);
+            bundle.skipped().forEach(entry -> skipped.add(localOnly(entry)));
             payload.set("skippedTables", skipped);
         }
         if (!bundle.conflicts().isEmpty()) {
             ArrayNode conflicts = MAPPER.createArrayNode();
-            bundle.conflicts().forEach(conflicts::add);
+            bundle.conflicts().forEach(entry -> conflicts.add(localOnly(entry)));
             payload.set("conflicts", conflicts);
         }
         if (bundle.problem() != null) {
-            payload.put("problem", bundle.problem());
+            payload.put("problem", localOnly(bundle.problem()));
         }
         return new SkeletonToolAdapter.Outcome(SkeletonCli.EXIT_OK, payload.toString(), "");
     }

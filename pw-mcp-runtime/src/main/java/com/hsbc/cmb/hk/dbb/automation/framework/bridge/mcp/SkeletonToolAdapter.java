@@ -182,7 +182,14 @@ public final class SkeletonToolAdapter {
             Files.writeString(file, json, StandardCharsets.UTF_8);
             return task.run(file);
         } finally {
-            Files.deleteIfExists(file);
+            //  Windows 上 CLI 若还持有句柄，删除会抛 IOException；那会把真正的结果/异常顶掉，
+            //  让一次成功的调用变成"删除失败"。删不掉就留一条告警，临时目录由系统回收。
+            try {
+                Files.deleteIfExists(file);
+            } catch (IOException e) {
+                McpProtocol.diagWarn("cannot delete temp skeleton file " + file
+                        + " (still held by the CLI?): " + e.getMessage());
+            }
         }
     }
 

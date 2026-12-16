@@ -104,6 +104,9 @@ public final class PageNls {
      * @param file    来源文件（绝对路径），排查"这条是哪个文件定义的"
      * @param raw     原值（含标记与占位符），按语言
      * @param visible 可见形态（去标签/解实体/去占位符/NFKC/折叠空白），按语言
+     *
+     * <p>{@code raw}/{@code visible} 的防御性复制只做在构造器里：访问器直接返回那份不可变视图。
+     * 以前每次调用都复制一遍整张表，{@code search()} 在内层循环里调它，一次查询就能复制上千次。</p>
      */
     public record Entry(String key, String file, Map<String, String> raw, Map<String, String> visible) {
 
@@ -111,16 +114,6 @@ public final class PageNls {
             //  保留插入顺序（visible/raw 的兜底取第一条），但切断外部可变引用。
             raw = raw == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(raw));
             visible = visible == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(visible));
-        }
-
-        @Override
-        public Map<String, String> raw() {
-            return Collections.unmodifiableMap(new LinkedHashMap<>(raw));
-        }
-
-        @Override
-        public Map<String, String> visible() {
-            return Collections.unmodifiableMap(new LinkedHashMap<>(visible));
         }
 
         /** 当前页面语言下的可见文案；该语言缺这条时退回第一条（与 {@code NLSUtils} 的兜底同向）。 */
@@ -480,8 +473,12 @@ public final class PageNls {
                     String slot = key + "@" + language;
                     String previousFile = defined.get(slot);
                     if (previousFile != null) {
-                        String previous = visibles.get(key).get(language);
-                        if (!previous.equals(visible(text))) {
+                        //  同 key 同语言第二次出现：只看可见形态会把"<b>Next</b> 与 Next"当成同值，
+                        //  于是后一份原文被静默丢弃、也不记冲突——改了原值却查不出是谁覆盖了谁。
+                        String previousVisible = visibles.get(key).get(language);
+                        String previousRaw = raws.get(key).get(language);
+                        String currentVisible = visible(text);
+                        if (!previousVisible.equals(currentVisible) || !previousRaw.equals(text)) {
                             conflicts.add(slot + ": " + Path.of(previousFile).getFileName() + " vs "
                                     + file.getFileName());
                         }

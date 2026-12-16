@@ -149,7 +149,14 @@ public final class McpToolCatalog {
     private static final java.util.List<String> ACTION_ENUM = java.util.Arrays.stream(
             Command.ActionType.values()).map(Command.ActionType::name).toList();
 
-    /** 只读工具：客户端可据此自动放行，不必逐个审批。 */
+    /**
+     * 只读工具：客户端可据此自动放行，不必逐个审批。
+     *
+     * <p><b>只描述"会不会改环境"</b>，不描述"输出可不可信"。{@code list_webmcp_tools} 就属于
+     * 只读但不可自动放行的一类：它不写任何东西，却把页面自述的元数据带进模型上下文
+     * （提示注入面）。因此 {@link ToolRiskCatalog} 给它 MEDIUM，审批与审计以风险分级为准，
+     * 这里的 readOnlyHint 只是给客户端的语义提示，不是放行凭据。</p>
+     */
     private static final Set<String> READ_ONLY_TOOLS = Set.of(
             PROMPT, ANALYZE_REQUIREMENT, PLAN_REQUIREMENT, VERIFY_PLAN,
             SNAPSHOT, LOCATE_ELEMENT, PAGE_DIAGNOSTICS, LIST_WEBMCP_TOOLS);

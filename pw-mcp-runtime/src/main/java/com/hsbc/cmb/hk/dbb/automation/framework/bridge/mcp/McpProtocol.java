@@ -120,8 +120,17 @@ public final class McpProtocol {
     private static final AuditLimiter VALIDATION_AUDITS = new AuditLimiter(System::nanoTime);
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    /** 异常路径的票据上限；达到后按登记顺序淘汰最旧一条并告警，不清空仍在途的票据。 */
+    /** 异常路径的票据条数上限；达到后按登记顺序淘汰最旧一条并告警，不清空仍在途的票据。 */
     static final int MAX_RESULT_CALL_IDS = 1024;
+
+    /**
+     * 异常路径的票据<b>字节</b>上限。
+     *
+     * <p>只按条数设限等于没设限：一帧上限 {@code MAX_STDOUT_FRAME_BYTES}=8MB，1024 帧最坏可留 8GB。
+     * 正常路径每帧写出即取走，这里兜底的是"结果生成了但没走到写出"的那些帧（预算拒绝、worker 丢弃、
+     * 进程收尾）。32MB 足够覆盖真实并发（一帧几 KB 到几百 KB），又能在异常路径及早止损。</p>
+     */
+    static final long MAX_RESULT_RETAINED_BYTES = 32L * 1024 * 1024;
 
     /**
      * 结果帧对象 → 唯一 {@code _callId}。
@@ -130,7 +139,19 @@ public final class McpProtocol {
      * 写出侧无论成功还是拒绝都会取走，避免跨轮次残留；用 {@link LinkedHashMap} 保留登记顺序，
      * 溢出时只淘汰最旧一条。</p>
      */
-    private static final Map<IdentityFrameKey, String> RESULT_CALL_IDS = new LinkedHashMap<>();
+    private static final Map<IdentityFrameKey, Ticket> RESULT_CALL_IDS = new LinkedHashMap<>();
+
+    /** 当前登记表占用的估算字节数，与 {@link #RESULT_CALL_IDS} 同锁维护。 */
+    private static long retainedResultBytes;
+
+    /**
+     * 一张票据：调用标识 + 该帧的估算负载字节。
+     *
+     * <p>字节只按 {@code result.content[*].text} 计——文本是结果帧的全部体积来源，避开了为"量大小"
+     * 而把整个节点序列化一遍（那才是真正的浪费）。</p>
+     */
+    private record Ticket(String callId, long bytes) {
+    }
 
     /**
      * stderr 分级出口的兼容别名；实现已拆到 {@link McpDiagnostics}，治理层无需再反向依赖协议层。
@@ -885,7 +906,12 @@ public final class McpProtocol {
         if (rpcId != null && !rpcId.isBlank()) {
             attributes.put("_rpcId", rpcId);
         }
-        attributes.put("argumentBytes", Integer.toString(arguments.toString().getBytes(StandardCharsets.UTF_8).length));
+        //  只序列化一次，两个口径一起算：字节数进审计（体积可读），字符数进预算
+        //  （{@code maxInputChars} 的名字就是字符，拿字节去比会让中文文本提前约 3 倍被拒）。
+        String argumentJson = arguments.toString();
+        attributes.put("argumentBytes",
+                Integer.toString(argumentJson.getBytes(StandardCharsets.UTF_8).length));
+        attributes.put("argumentChars", Integer.toString(argumentJson.length()));
         attributes.put("toolSource", ToolRiskCatalog.sourceOf(tool));
         //  "_" 前缀不进指纹：人读摘要只用于 pending 展示，不改变审批与请求的绑定关系。
         attributes.put("_argumentSummary", summarizeArguments(arguments));
@@ -967,17 +993,22 @@ public final class McpProtocol {
         if (frame == null || callId == null || callId.isBlank()) {
             return;
         }
+        long bytes = framePayloadBytes(frame);
         boolean overflowed = false;
         synchronized (RESULT_CALL_IDS) {
-            // 正常路径每帧都会取走；这里只兜底防止异常路径长期累积。
-            while (RESULT_CALL_IDS.size() >= MAX_RESULT_CALL_IDS) {
-                Iterator<Map.Entry<IdentityFrameKey, String>> oldest =
+            // 正常路径每帧都会取走；这里只兜底防止异常路径长期累积——条数与字节两道闸都要守住。
+            while (!RESULT_CALL_IDS.isEmpty()
+                    && (RESULT_CALL_IDS.size() >= MAX_RESULT_CALL_IDS
+                    || retainedResultBytes + bytes > MAX_RESULT_RETAINED_BYTES)) {
+                Iterator<Map.Entry<IdentityFrameKey, Ticket>> oldest =
                         RESULT_CALL_IDS.entrySet().iterator();
-                oldest.next();
+                Map.Entry<IdentityFrameKey, Ticket> evicted = oldest.next();
+                retainedResultBytes -= evicted.getValue().bytes();
                 oldest.remove();
                 overflowed = true;
             }
-            RESULT_CALL_IDS.put(new IdentityFrameKey(frame), callId);
+            RESULT_CALL_IDS.put(new IdentityFrameKey(frame), new Ticket(callId, bytes));
+            retainedResultBytes += bytes;
         }
         //  stderr 是阻塞式 I/O，不能持注册表锁写，否则会连带卡住其他帧的登记/取用。
         if (overflowed) {
@@ -991,7 +1022,39 @@ public final class McpProtocol {
             return null;
         }
         synchronized (RESULT_CALL_IDS) {
-            return RESULT_CALL_IDS.remove(new IdentityFrameKey(frame));
+            Ticket ticket = RESULT_CALL_IDS.remove(new IdentityFrameKey(frame));
+            if (ticket == null) {
+                return null;
+            }
+            retainedResultBytes -= ticket.bytes();
+            if (retainedResultBytes < 0) {
+                //  账本与表同锁维护；出现负数说明有不配对的释放，归零而不是让后续淘汰算出负预算。
+                retainedResultBytes = 0;
+            }
+            return ticket.callId();
+        }
+    }
+
+    /** 结果帧的估算负载字节：只数 {@code result.content[*].text}，不为量大小而序列化整个节点。 */
+    private static long framePayloadBytes(JsonNode frame) {
+        JsonNode content = frame.path("result").path("content");
+        if (!content.isArray()) {
+            return 0;
+        }
+        long total = 0;
+        for (JsonNode item : content) {
+            JsonNode text = item.get("text");
+            if (text != null && text.isTextual()) {
+                total += text.asText().length();
+            }
+        }
+        return total;
+    }
+
+    /** 当前登记表占用的估算字节；供单测断言"异常路径不会无限留帧"。 */
+    static long retainedResultBytes() {
+        synchronized (RESULT_CALL_IDS) {
+            return retainedResultBytes;
         }
     }
 

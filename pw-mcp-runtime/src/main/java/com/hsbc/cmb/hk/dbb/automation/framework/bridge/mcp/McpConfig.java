@@ -60,6 +60,13 @@ public final class McpConfig {
      * scheme 与 fixture 根。不要把该属性写进生产 MCP 启动配置。</p>
      */
     public static final String OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY = "pw.mcp.outbound.testAllowLoopback";
+    /**
+     * 治理快照读不出时的救急开关：把坏文件改名留证，按首次启动重建。
+     *
+     * <p>默认关闭（fail-closed）：快照读不出就拒绝启动，防止"删掉快照"被当成首次启动。
+     * 只有在人工确认快照是被误改/截断、且审计链本身仍可信时才临时打开。</p>
+     */
+    public static final String GOVERNANCE_ACCEPT_NEW_STATE_PROPERTY = "pw.mcp.governance.acceptNewState";
 
     private McpConfig() {
     }
@@ -187,6 +194,11 @@ public final class McpConfig {
         return outboundTestAllowLoopback() || (configuredProperties != null
                 && Boolean.parseBoolean(configuredProperties.getOrDefault(
                         OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY, "false")));
+    }
+
+    /** 治理快照读不出时是否允许"改名留证 + 重建"；默认关闭，只给人工救急用。 */
+    public static boolean governanceAcceptNewState() {
+        return Boolean.parseBoolean(System.getProperty(GOVERNANCE_ACCEPT_NEW_STATE_PROPERTY, "false"));
     }
 
     private static String property(String systemKey, String envKey) {

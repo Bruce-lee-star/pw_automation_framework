@@ -97,7 +97,7 @@ final class McpThreads {
                 Math.max(0L, millis));
         int alive = 0;
         ThreadGroup group = CURRENT_GROUP.get();
-        for (Thread thread : Thread.getAllStackTraces().keySet()) {
+        for (Thread thread : candidateThreads(group)) {
             if (!thread.getName().startsWith(namePrefix) || thread == Thread.currentThread()) {
                 continue;
             }
@@ -165,7 +165,7 @@ final class McpThreads {
         }
         int matched = 0;
         ThreadGroup group = CURRENT_GROUP.get();
-        for (Thread thread : Thread.getAllStackTraces().keySet()) {
+        for (Thread thread : candidateThreads(group)) {
             if (!thread.getName().startsWith(namePrefix)) {
                 continue;
             }
@@ -180,5 +180,33 @@ final class McpThreads {
             }
         }
         return matched;
+    }
+
+    /**
+     * 收尾时要检查的线程集合。
+     *
+     * <p>生产路径只枚举本实例的 {@link ThreadGroup}：{@code Thread.getAllStackTraces()} 会为全 JVM
+     * 每条线程抓一次栈，一次关闭就要触发一次全量 safepoint，宿主里线程越多越慢，而结果里 99%
+     * 的线程随后会被过滤掉。只有没有 runtime 上下文时（单测直接调静态方法）才回退到全量枚举，
+     * 行为与以前一致。</p>
+     */
+    private static java.util.List<Thread> candidateThreads(ThreadGroup group) {
+        if (group == null) {
+            return new java.util.ArrayList<>(Thread.getAllStackTraces().keySet());
+        }
+        //  enumerate 的语义是"先给数量、再按容量装"：收尾阶段线程集合还在变，重试几轮取稳定快照。
+        java.util.List<Thread> threads = new java.util.ArrayList<>();
+        for (int attempt = 0; attempt < 4; attempt++) {
+            threads.clear();
+            Thread[] buffer = new Thread[Math.max(8, group.activeCount() * 2 + 4)];
+            int count = group.enumerate(buffer, true);
+            for (int index = 0; index < count; index++) {
+                threads.add(buffer[index]);
+            }
+            if (count < buffer.length) {
+                break;
+            }
+        }
+        return threads;
     }
 }

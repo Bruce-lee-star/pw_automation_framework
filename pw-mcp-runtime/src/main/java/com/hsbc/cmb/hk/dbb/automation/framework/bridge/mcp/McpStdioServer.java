@@ -564,6 +564,16 @@ public final class McpStdioServer {
     /** 进度帧队列上限：满了丢最旧，绝不阻塞 worker。 */
     static final int MAX_QUEUED_OUTBOUND = 64;
 
+    /**
+     * 控制帧队列上限。
+     *
+     * <p>控制帧（能力变更通知一类）不该丢，但"绝不丢"不等于"无限攒"：一个每帧几十字节的通知
+     * 队列若没有上限，唯一的结局是被某个生产端 bug 撑到 OOM，那时连诊断信息都发不出去。
+     * 64 条远高于真实上限（一次会话的能力变更是个位数），到顶说明生产端有循环，丢最旧并告警
+     * 比沉默地吃内存更可诊断。</p>
+     */
+    static final int MAX_QUEUED_CONTROL = 64;
+
     /** busy 回执的重试提示上限：瞬态冲突不该提示模型空等一整个 deadline。 */
     static final long MAX_BUSY_RETRY_AFTER_MILLIS = 1_000L;
 
@@ -1072,7 +1082,8 @@ public final class McpStdioServer {
     }
 
     /**
-     * 出站帧分两类：进度帧可以丢最旧以免拖慢 worker；控制帧是能力契约的一部分，绝不丢。
+     * 出站帧分两类：进度帧可以丢最旧以免拖慢 worker；控制帧是能力契约的一部分，正常路径绝不丢，
+     * 只有队列突破 {@link #MAX_QUEUED_CONTROL}（意味着生产端出错）时才丢最旧并告警。
      *
      * <p>控制帧走独立预留配额；即便预留也耗尽，它也只会被放回队首等待下一轮排空，
      * 并计入 {@code outboundDeferred}，不会像进度帧那样被丢弃。两类都由分发循环统一写出，
@@ -1095,8 +1106,22 @@ public final class McpStdioServer {
         }
 
         void enqueueControl(JsonNode frame) {
+            boolean overflowed = false;
             synchronized (control) {
+                //  到顶只可能是生产端出 bug（真实会话的能力变更是个位数）：丢最旧并留痕，
+                //  宁可少一条刷新信号，也不让队列无界增长到把进程撑死。
+                if (control.size() >= MAX_QUEUED_CONTROL) {
+                    JsonNode dropped = control.pollFirst();
+                    if (dropped != null) {
+                        deferredControl.remove(dropped);
+                        overflowed = true;
+                    }
+                }
                 control.addLast(frame);
+            }
+            //  stderr 是阻塞式 I/O，不能持队列锁写，否则会卡住 drain 与其它入队方。
+            if (overflowed) {
+                McpProtocol.diagWarn("control queue overflow: oldest capability notification dropped");
             }
         }
 

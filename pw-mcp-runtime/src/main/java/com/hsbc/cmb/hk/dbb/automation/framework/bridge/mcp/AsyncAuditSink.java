@@ -195,7 +195,10 @@ final class AsyncAuditSink implements AuditSink {
                 }
             }
             if (err != null) {
-                err.println("[mcp][warn] audit sink quiesced; delegate left open for late tool-worker audits");
+                //  正常收尾不该报 warn：每个进程都留一条假告警，warn 级别就没人看了。
+                //  只有 POISON 没能及时入队（说明写线程当时是堵住的）才值得 warn。
+                err.println((poisoned ? "[mcp][warn] " : "[mcp][info] ")
+                        + "audit sink quiesced; delegate left open for late tool-worker audits");
             }
             return true;
         } finally {

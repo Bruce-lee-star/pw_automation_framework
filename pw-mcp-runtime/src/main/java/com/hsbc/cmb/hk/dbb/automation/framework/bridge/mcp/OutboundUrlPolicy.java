@@ -82,6 +82,82 @@ public final class OutboundUrlPolicy {
                 throw new IllegalArgumentException("host matches a configured internal suffix");
             }
         }
+        //  前面的判断都只看字符串：一个攻击者域名可以"名字很无辜、解析到 127.0.0.1"。
+        //  这里补上解析级判断，并解析两次比对——检查与使用之间的地址翻转就是 DNS rebinding。
+        if (!isIpLiteral(normalized) && !allowLoopback) {
+            validateResolvedAddress(normalized);
+        }
+    }
+
+    /**
+     * 解析级校验：域名解析出的每个地址都不得落在内部段，且两次解析必须一致。
+     *
+     * <p>解析不出来时<b>不放行也不拒绝</b>——企业代理/PAC 场景下本地 DNS 常常查不到、
+     * 浏览器却能连上，把"查不到"当攻击会误伤正常用例。这种情况下留给宿主与靶场把关，
+     * 并在 stderr 留一条可追溯的告警。</p>
+     */
+    private static void validateResolvedAddress(String host) {
+        InetAddress[] first;
+        try {
+            first = InetAddress.getAllByName(host);
+        } catch (UnknownHostException e) {
+            McpProtocol.diagWarn("outbound host cannot be resolved locally; the host must verify it: " + host);
+            return;
+        }
+        for (InetAddress address : first) {
+            if (isBlockedAddress(address)) {
+                throw new IllegalArgumentException(
+                        "outbound host resolves to an internal address: " + host + " -> " + address.getHostAddress());
+            }
+        }
+        InetAddress[] second;
+        try {
+            second = InetAddress.getAllByName(host);
+        } catch (UnknownHostException e) {
+            throw new IllegalArgumentException("outbound host resolution became inconsistent: " + host, e);
+        }
+        if (!sameAddresses(first, second)) {
+            throw new IllegalArgumentException(
+                    "outbound host resolution changed during validation (possible DNS rebinding): " + host);
+        }
+    }
+
+    private static boolean sameAddresses(InetAddress[] left, InetAddress[] right) {
+        Set<String> first = new LinkedHashSet<>();
+        for (InetAddress address : left) {
+            first.add(address.getHostAddress());
+        }
+        Set<String> second = new LinkedHashSet<>();
+        for (InetAddress address : right) {
+            second.add(address.getHostAddress());
+        }
+        return first.equals(second);
+    }
+
+    /**
+     * 是否需要拒绝这个解析结果。
+     *
+     * <p>{@code isSiteLocalAddress} 只覆盖 IPv4 的 10/8、172.16/12、192.168/16；IPv6 的
+     * {@code fc00::/7}（唯一本地地址）它不管，所以要单独判。CGNAT 的 100.64/10 与 240/4 保留段
+     * 同样既不是私网也不是回环，靠标准 API 判断会漏。</p>
+     */
+    private static boolean isBlockedAddress(InetAddress address) {
+        if (address.isLoopbackAddress() || address.isAnyLocalAddress()
+                || address.isLinkLocalAddress() || address.isSiteLocalAddress()
+                || address.isMulticastAddress()) {
+            return true;
+        }
+        byte[] raw = address.getAddress();
+        if (raw.length == 4) {
+            int first = raw[0] & 0xFF;
+            int second = raw[1] & 0xFF;
+            return first == 0
+                    || (first == 100 && second >= 64 && second <= 127)
+                    || (first == 192 && second == 0 && (raw[2] & 0xFF) == 0)
+                    || (first == 198 && (second == 18 || second == 19))
+                    || first >= 240;
+        }
+        return (raw[0] & 0xFE) == 0xFC;
     }
 
     private static void validateFileTarget(URI uri) {
