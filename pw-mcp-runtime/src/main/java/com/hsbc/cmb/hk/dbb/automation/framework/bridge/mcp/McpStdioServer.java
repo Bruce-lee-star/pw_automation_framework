@@ -434,6 +434,57 @@ public final class McpStdioServer {
      * <p>每个实例各自计窗口：一个 JVM 里跑两个桥（测试最常这么干）时，第一个实例的拒绝
      * 不该静默吃掉第二个实例的配额。</p>
      */
+    /**
+     * 关停链：顺序与预算都是数据，不靠 nesting 的书写顺序表达。
+     *
+     * <p>顺序有依赖：出站排空 → 读线程 → worker → 会话收口 → stdout。任一阶段超时都不阻断后续，
+     * 但"谁先谁后"必须只有一个地方说了算——所以它从 {@code runWithMetrics} 里搬了出来。</p>
+     */
+    private static void registerShutdownStages(RuntimeLifecycle lifecycle, OutboundQueues outbound,
+                                               PrintStream protocolOut, StdinReader stdin,
+                                               ToolWorkerPool pool, SessionCleanupLane cleanupLane,
+                                               AtomicInteger handled, McpMetrics metrics,
+                                               PrintStream err) {
+        lifecycle.onClose(10, "outbound-drain", SHUTDOWN_STAGE_BUDGET_MILLIS, () -> {
+            try {
+                outbound.drainAtShutdown(protocolOut, handled, metrics, err);
+            } catch (IOException e) {
+                McpProtocol.diagWarn(err, "outbound drain failed at shutdown: " + e);
+            }
+        });
+        lifecycle.onClose(20, "stdin", SHUTDOWN_STAGE_BUDGET_MILLIS,
+                () -> stdin.close(StdinReader.DEFAULT_CLOSE_JOIN_MILLIS));
+        lifecycle.onClose(30, "workers", SHUTDOWN_STAGE_BUDGET_MILLIS,
+                () -> pool.close(WORKER_CLOSE_GRACE_MILLIS));
+        //  order 35：worker 是唯一提交者，必须排在它之后；又必须在 stdout 之前收口，
+        //  否则收口线程可能正在驱动 page 时协议流已关。
+        lifecycle.onClose(35, "session-cleanup", SHUTDOWN_STAGE_BUDGET_MILLIS, cleanupLane::close);
+        lifecycle.onClose(40, "stdout", SHUTDOWN_STAGE_BUDGET_MILLIS, () -> {
+            //  先把排空循环停手，再关流：前一个阶段（outbound-drain）可能已超时被放弃，
+            //  它仍在跑时与 close 并发写同一帧会被记成 [mcp][error]，掩盖真实故障。
+            outbound.stopAccepting();
+            protocolOut.close();
+        });
+    }
+
+    /** 进度通知的出站形状只在这里定义：工具侧只说"到哪了"，怎么出帧由分发循环决定。 */
+    private static McpProtocol.ProgressSink progressSinkFor(OutboundQueues outbound,
+                                                            McpMetrics metrics) {
+        return (token, progress, total, message) -> {
+            ObjectNode frame = MAPPER.createObjectNode();
+            frame.put("jsonrpc", "2.0");
+            frame.put("method", "notifications/progress");
+            ObjectNode params = frame.putObject("params");
+            params.set("progressToken", token);
+            params.put("progress", progress);
+            params.put("total", total);
+            if (message != null && !message.isBlank()) {
+                params.put("message", message);
+            }
+            outbound.enqueueProgress(frame, metrics);
+        };
+    }
+
     static int runWithMetrics(InputStream in, PrintStream out, PrintStream err,
                               SkeletonToolAdapter adapter, BrowserToolAdapter browserAdapter,
                               ApiToolAdapter apiAdapter,
@@ -476,41 +527,9 @@ public final class McpStdioServer {
             return item == null || inbound.put(item);
         }, err, metrics);
         stdin.start();
-        //  关停链：顺序与预算都变成数据。原先靠三层嵌套 try/finally 的书写顺序表达，
-        //  新组件加入时没有任何提示告诉作者"该插在哪一层"。
-        lifecycle.onClose(10, "outbound-drain", SHUTDOWN_STAGE_BUDGET_MILLIS, () -> {
-            try {
-                outbound.drainAtShutdown(protocolOut, handled, metrics, err);
-            } catch (IOException e) {
-                McpProtocol.diagWarn(err, "outbound drain failed at shutdown: " + e);
-            }
-        });
-        lifecycle.onClose(20, "stdin", SHUTDOWN_STAGE_BUDGET_MILLIS,
-                () -> stdin.close(StdinReader.DEFAULT_CLOSE_JOIN_MILLIS));
-        lifecycle.onClose(30, "workers", SHUTDOWN_STAGE_BUDGET_MILLIS,
-                () -> pool.close(WORKER_CLOSE_GRACE_MILLIS));
-        //  order 35：worker 是唯一提交者，必须排在它之后；又必须在 stdout 之前收口，
-        //  否则收口线程可能正在驱动 page 时协议流已关。
-        lifecycle.onClose(35, "session-cleanup", SHUTDOWN_STAGE_BUDGET_MILLIS, cleanupLane::close);
-        lifecycle.onClose(40, "stdout", SHUTDOWN_STAGE_BUDGET_MILLIS, () -> {
-            //  先把排空循环停手，再关流：前一个阶段（outbound-drain）可能已超时被放弃，
-            //  它仍在跑时与 close 并发写同一帧会被记成 [mcp][error]，掩盖真实故障。
-            outbound.stopAccepting();
-            protocolOut.close();
-        });
-        McpProtocol.ProgressSink progressSink = (token, progress, total, message) -> {
-            ObjectNode frame = MAPPER.createObjectNode();
-            frame.put("jsonrpc", "2.0");
-            frame.put("method", "notifications/progress");
-            ObjectNode params = frame.putObject("params");
-            params.set("progressToken", token);
-            params.put("progress", progress);
-            params.put("total", total);
-            if (message != null && !message.isBlank()) {
-                params.put("message", message);
-            }
-            outbound.enqueueProgress(frame, metrics);
-        };
+        registerShutdownStages(lifecycle, outbound, protocolOut, stdin, pool, cleanupLane,
+                handled, metrics, err);
+        McpProtocol.ProgressSink progressSink = progressSinkFor(outbound, metrics);
         try {
             while (true) {
                 announcedToolFace = reconcileToolFace(announcedToolFace, browserAdapter, apiAdapter, outbound);
@@ -1728,24 +1747,48 @@ public final class McpStdioServer {
                             + " (text tools keep working)");
         }
         if (cancelled.get()) {
-            //  取消不打断 Playwright；页面会话由被取消的那个 worker 在返回时自己关闭，
-            //  在那之前后续工具调用会被拒绝（避免两个线程驱动同一个 page）。
-            //  这里刻意不撤销提交：若任务还在池队列里被移除，worker 的 finally 不会执行——
-            //  会话没人收口，inFlight 也会永久 busy。所有权只能交给 worker 自己归还。
-            return McpProtocol.cancelledToolResult(request.get("id"), tool,
-                    "tool call cancelled by client; the page session closes when the abandoned call"
-                            + " returns, and further tool calls are refused until then"
-                            + " (pw/inflight/reset abandons it immediately and disables browser tools)");
+            return cancelledToolFrame(request, tool);
         }
         if (!resultFuture.isDone() || timedOutByFuture) {
-            timedOut.set(true);
-            //  客户端侧已经结束：迟到 worker 仍写真实审计、收口会话，但不得再发进度通知。
-            call.settleProgress();
-            //  同理不撤销提交：迟到完成的 worker 仍要写真实审计、收口自己的会话并释放 inFlight。
-            metrics.callTimeout();
-            auditTimeout(governance, context, request, timeoutMillis);
-            return McpProtocol.timeoutToolResult(request.get("id"), tool, timeoutMillis);
+            return deadlineToolFrame(request, tool, timeoutMillis, call, governance, context,
+                    metrics, timedOut);
         }
+        return awaitToolResult(resultFuture, request, err);
+    }
+
+    /**
+     * 取消后的结果帧：会话所有权还在 worker 手上，所以这里只能解释"为什么现在不能再用"。
+     *
+     * <p>刻意不撤销提交：任务若还在池队列里被移除，worker 的 finally 不会执行——会话没人收口，
+     * inFlight 也会永久 busy。所有权只能交给 worker 自己归还。</p>
+     */
+    private static JsonNode cancelledToolFrame(JsonNode request, String tool) {
+        return McpProtocol.cancelledToolResult(request.get("id"), tool,
+                "tool call cancelled by client; the page session closes when the abandoned call"
+                        + " returns, and further tool calls are refused until then"
+                        + " (pw/inflight/reset abandons it immediately and disables browser tools)");
+    }
+
+    /**
+     * 超过 deadline 的结果帧：客户端侧已经结束，但 worker 还在跑。
+     *
+     * <p>迟到 worker 仍要写真实审计、收口自己的会话并释放 inFlight，所以同样不撤销提交；
+     * 这里只做三件事——标记超时、停掉进度通知、记下"结果未知"。</p>
+     */
+    private static JsonNode deadlineToolFrame(JsonNode request, String tool, long timeoutMillis,
+                                              Call call, AgentGovernanceHarness governance,
+                                              GovernanceContext context, McpMetrics metrics,
+                                              AtomicBoolean timedOut) {
+        timedOut.set(true);
+        call.settleProgress();
+        metrics.callTimeout();
+        auditTimeout(governance, context, request, timeoutMillis);
+        return McpProtocol.timeoutToolResult(request.get("id"), tool, timeoutMillis);
+    }
+
+    /** worker 结果的取值点：中断与异常都不能让读循环退出，只能变成一条错误帧。 */
+    private static JsonNode awaitToolResult(CompletableFuture<JsonNode> resultFuture,
+                                            JsonNode request, PrintStream err) {
         try {
             return resultFuture.get();
         } catch (InterruptedException e) {
