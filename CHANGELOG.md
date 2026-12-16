@@ -39,6 +39,7 @@ superseded_by: null
 ### 变更
 
 - 迁移报告 API 明细改为**三列对照表**：`field / baseline / candidate`，标签格灰底（`#eef2f7`）加粗 + 竖线分隔，两侧值格白底；头部下方补一条列头行（`field | baseline · <runId> | candidate · <runId>`），明确左右各属哪一轮。两侧相同的字段仍只写一次值（跨两列），不同则左右各自成格对齐；变更只在候选格上色（浅琥珀底 + 左侧 2px 琥珀条），`MISSING`/`EXTRA` 值格淡红、`IGNORED`/`INFO` 仅降饱和度。卡片外壳与头部（方法徽标 + 路径 + `状态码 · 耗时 → 状态码 · 耗时`）继续复用 per-case 的 `.api-card` / `.api-card-head`。
+- 迁移报告里的 **4xx / 5xx 状态码不再染红**：`statusClass()` 把 `>= 400` 归入中性档（与 `<= 0` 同组 `api-s-na`），`.code.c-4` / `.code.c-5` 与 `.api-status.api-s-bad` 统一改成中性灰。4xx/5xx 是迁移对照里的期望观测值，是否算回归由 `code` 字段的 `CHANGED` 行与 verdict 表达，不由颜色表达。补 `MigrationHtmlContractTest#treatsErrorStatusAsObservation` 守住。
 
 ### 修复
 

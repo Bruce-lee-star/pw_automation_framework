@@ -182,6 +182,29 @@ class MigrationHtmlContractTest {
     }
 
     @Test
+    @DisplayName("4xx/5xx 只当观测值：状态徽标走中性灰，不按失败染红")
+    void treatsErrorStatusAsObservation() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ObjectNode api = (ObjectNode) report.path("apis").get(0);
+        ((ObjectNode) api.path("baseline").path("response")).put("responseCode", 500);
+        ObjectNode candidate = api.putObject("candidate");
+        candidate.put("caseId", "deposit");
+        candidate.putObject("request").putObject("headers").put("Accept", "application/json");
+        ObjectNode candResponse = candidate.putObject("response");
+        candResponse.put("responseCode", 401);
+        candResponse.putObject("headers").put("Content-Type", "application/json");
+        candResponse.put("body", "{\"amount\":100}");
+
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
+
+        assertThat(content)
+                .contains("api-status api-s-na\">500")
+                .contains("api-status api-s-na\">401")
+                .doesNotContain("class=\"api-status api-s-bad\"");
+    }
+
+    @Test
     @DisplayName("证据正文里的标签被转义，不能把注入文本渲染成脚本")
     void escapesEvidencePayload() throws IOException {
         String content = Files.readString(new MigrationHtmlRenderer()

@@ -105,7 +105,10 @@
                 border-radius:999px; background:#eef2f7; color:#334155; }
         .code.c-1, .code.c-3 { background:#eef3fb; color:#1d4ed8; }
         .code.c-2 { background:#e8f7ee; color:#0f7b3f; }
-        .code.c-4, .code.c-5 { background:#fdeaea; color:#b42318; }
+        /* 4xx / 5xx 只当"观测值"看：迁移场景里 401 / 500 往往就是用例的期望结果，
+           不按失败染色，避免整页红色噪音。真回归由 code 字段的 CHANGED 行与 verdict 表达。 */
+        .code.c-4, .code.c-5 { background:#eef2f7; color:#334155; }
+        .mig-card .api-status.api-s-bad { background:#eef2f7; color:#334155; }
         .mono { font-family:ui-monospace,Consolas,monospace; }
         .dim  { color:var(--text-2); }
 

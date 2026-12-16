@@ -184,13 +184,15 @@ public final class MigrationHtmlRenderer {
         return (diff > 0 ? "+" : "") + diff + " ms";
     }
 
-    /** 状态码 → 徽标配色类：2xx/3xx 绿（ok）、4xx/5xx 红（bad）、缺失灰（na）。 */
+    /** 状态码 → 徽标配色类：2xx/3xx 绿（ok）、4xx/5xx 与缺失一律中性灰（na）。
+     *  迁移场景里 401 / 500 往往正是用例的期望结果，不应按"失败"染红；
+     *  真正的回归由 code 字段的 CHANGED 行与 API verdict 表达。 */
     private static String statusClass(Object code) {
         int value = code instanceof Integer ? (Integer) code : 0;
-        if (value <= 0) {
+        if (value <= 0 || value >= 400) {
             return "na";
         }
-        return value >= 400 ? "bad" : "ok";
+        return "ok";
     }
 
     private static String statusOf(String raw) {
