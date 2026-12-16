@@ -1938,9 +1938,9 @@ public final class McpStdioServer {
      * <p>用 DENY 的“没有副作用”语义，但靠 metadata 区分是被桥的串行约束拒绝，
      * 而不是策略引擎判定的高危工具。</p>
      */
-    private static void auditRejected(AgentGovernanceHarness governance, GovernanceContext context,
-                                      String tool, String reason, Map<String, String> metadata,
-                                      String callId) {
+    static void auditRejected(AgentGovernanceHarness governance, GovernanceContext context,
+                              String tool, String reason, Map<String, String> metadata,
+                              String callId) {
         String safeTool = tool == null || tool.isBlank() ? "pw/bridge/rejected" : tool;
         try {
             governance.audit(new ToolCallAuditEvent(

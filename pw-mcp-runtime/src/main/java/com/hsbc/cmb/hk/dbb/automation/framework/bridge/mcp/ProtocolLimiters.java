@@ -18,6 +18,7 @@ public final class ProtocolLimiters {
 
     private final McpProtocol.AuditLimiter validation;
     private final McpProtocol.AuditLimiter outputFailure;
+    private final McpProtocol.AuditLimiter outbound;
 
     /** 生产用：两只限流器都以 {@link System#nanoTime()} 为时钟，窗口从第一次拒绝起算。 */
     public ProtocolLimiters() {
@@ -28,6 +29,7 @@ public final class ProtocolLimiters {
     ProtocolLimiters(LongSupplier clock) {
         this.validation = new McpProtocol.AuditLimiter(clock);
         this.outputFailure = new McpProtocol.AuditLimiter(clock);
+        this.outbound = new McpProtocol.AuditLimiter(clock);
     }
 
     /** 进程内默认实例：供无组合根的入口（静态 {@code handle} 重载、测试夹具）使用。 */
@@ -45,15 +47,26 @@ public final class ProtocolLimiters {
         return outputFailure;
     }
 
+    /**
+     * 网络层出站拦截（子资源、302、页面内 fetch）的限流窗口。
+     *
+     * <p>它跟实例走：一次被拦的请求属于"这个桥的这次会话"，而不是整台机器。</p>
+     */
+    McpProtocol.AuditLimiter outbound() {
+        return outbound;
+    }
+
     /** 测试钩子：把两个窗口的时钟一起换掉并清空计数。 */
     void useClock(LongSupplier clock) {
         validation.useClock(clock);
         outputFailure.useClock(clock);
+        outbound.useClock(clock);
     }
 
     /** 测试钩子：清空两个窗口，时钟不动。 */
     void reset() {
         validation.reset();
         outputFailure.reset();
+        outbound.reset();
     }
 }

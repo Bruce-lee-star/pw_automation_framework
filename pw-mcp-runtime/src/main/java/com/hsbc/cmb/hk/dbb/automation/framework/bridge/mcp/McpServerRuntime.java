@@ -82,6 +82,9 @@ final class McpServerRuntime implements AutoCloseable {
      * 测试也只能靠 reset 钩子串行跑。现在窗口跟着实例走，由这里下发到协议层与分发循环。</p>
      */
     private final ProtocolLimiters limiters = new ProtocolLimiters();
+    /** 网络层拦截证据的工具名与限流类别：与入口/落点拒绝区分开，便于审计按类聚合。 */
+    static final String OUTBOUND_BLOCKED_TOOL = "pw/bridge/outbound";
+    private static final String OUTBOUND_BLOCKED_CATEGORY = "outbound-blocked";
     private Thread shutdownHook;
 
     private McpServerRuntime(McpGovernanceConfig governanceConfig, ApiToolAdapter api,
@@ -105,6 +108,88 @@ final class McpServerRuntime implements AutoCloseable {
                 this::flushExpiredAuditLimiters, err, metrics);
         this.processLifecycle.own(limiterFlushThread);
         this.processLifecycle.start();
+        //  网络层拦截只有在运行时装上出口之后才会进审计：纯 CLI / 靶场用法保持"只拦不记账"。
+        if (browser != null) {
+            browser.onOutboundBlocked(this::auditOutboundBlocked);
+        }
+    }
+
+    /**
+     * 网络层拦截证据：子资源、302、页面内 fetch 被拒绝时落一条 DENY。
+     *
+     * <p>这类拒绝没有"调用中的工具"，因此工具名固定为 {@code pw/bridge/outbound}，
+     * 靠 {@code blockedOn=network} 与入口拒绝（{@code entry}）和落点拒绝（{@code landing}）区分。
+     * 高频重试走同一只限流窗口，抑制量由结转线程按类汇总，不会丢。</p>
+     */
+    void auditOutboundBlocked(String url, String reason) {
+        if (governance == null || context == null) {
+            return;
+        }
+        McpProtocol.AuditLimiter.Acquisition acquisition = limiters.outbound().acquire(OUTBOUND_BLOCKED_CATEGORY);
+        if (acquisition.summary()) {
+            auditOutboundBlockedSummary(acquisition.suppressed());
+        }
+        if (!acquisition.audited()) {
+            return;
+        }
+        Map<String, String> metadata = new LinkedHashMap<>();
+        metadata.put("outboundBlocked", "true");
+        metadata.put("blockedOn", "network");
+        metadata.put("reason", reason);
+        metadata.put("target", redactUrl(url));
+        if (acquisition.truncated()) {
+            metadata.put("outboundAuditTruncated", "true");
+        }
+        //  这里没有调用票据（拦截发生在工具调用之外），callId 留空，目标地址只走 metadata.target。
+        McpStdioServer.auditRejected(governance, context, OUTBOUND_BLOCKED_TOOL,
+                "outbound request blocked: " + reason, metadata, "");
+    }
+
+    /** 抑制期汇总：审计仍能回答"这个窗口到底拦了多少次"。 */
+    private void auditOutboundBlockedSummary(long suppressed) {
+        Map<String, String> metadata = new LinkedHashMap<>();
+        metadata.put("outboundBlocked", "true");
+        metadata.put("blockedOn", "network");
+        metadata.put("outboundBlockedSummary", "true");
+        metadata.put("suppressed", Long.toString(suppressed));
+        McpStdioServer.auditRejected(governance, context, OUTBOUND_BLOCKED_TOOL,
+                "outbound requests blocked: " + suppressed + " suppressed in this window", metadata, "");
+    }
+
+    /** 结转窗口已关闭或进程关闭前的尾部计数。 */
+    private void drainOutboundBlockedSuppressions(boolean expiredOnly) {
+        if (governance == null || context == null) {
+            return;
+        }
+        List<McpProtocol.AuditLimiter.Suppression> drained = expiredOnly
+                ? limiters.outbound().drainExpired()
+                : limiters.outbound().drainAll();
+        for (McpProtocol.AuditLimiter.Suppression suppression : drained) {
+            auditOutboundBlockedSummary(suppression.count());
+        }
+    }
+
+    /**
+     * 证据里保留"连了哪里"，但去掉 userinfo 与查询串：审计文件是全量留存的，
+     * 不能因为一次被拦的跳转把 token 抄一份进来。
+     */
+    static String redactUrl(String url) {
+        if (url == null || url.isBlank()) {
+            return "";
+        }
+        try {
+            java.net.URI uri = java.net.URI.create(url.trim());
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            String path = uri.getRawPath() == null ? "" : uri.getRawPath();
+            if (scheme == null || host == null) {
+                return scheme == null ? "" : scheme + "://";
+            }
+            int port = uri.getPort();
+            return scheme + "://" + host + (port > 0 ? ":" + port : "") + path;
+        } catch (IllegalArgumentException e) {
+            return "";
+        }
     }
 
     /** 仅供测试：进程级线程的归属断面（关闭后 {@code ownedAlive()} 应为 0）。 */
@@ -384,6 +469,7 @@ final class McpServerRuntime implements AutoCloseable {
         while (!limiterFlushStopping.get()) {
             try {
                 McpProtocol.drainExpiredValidationAuditSuppressions(governance, context, limiters);
+                drainOutboundBlockedSuppressions(true);
                 McpStdioServer.drainExpiredOutputFailureAuditSuppressions(governance, context);
             } catch (RuntimeException e) {
                 //  汇总失败不能打断守护线程；工具路径仍按原有 fail-closed 语义处理审计失败。
@@ -422,6 +508,7 @@ final class McpServerRuntime implements AutoCloseable {
 
     private void flushAllAuditLimiters() {
         McpProtocol.drainAllValidationAuditSuppressions(governance, context, limiters);
+        drainOutboundBlockedSuppressions(false);
         McpStdioServer.drainAllOutputFailureAuditSuppressions(governance, context);
     }
 

@@ -49,6 +49,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 
 /**
@@ -293,10 +294,39 @@ public final class BrowserToolAdapter {
             return;
         }
         try {
-            host.installOutboundGuard(BrowserToolAdapter::outboundRejection);
+            host.installOutboundGuard(this::rejectOutboundRequest);
         } catch (RuntimeException e) {
             McpProtocol.diagWarn("browser host refused the outbound guard; only entry checks apply: " + e);
         }
+    }
+
+    /**
+     * 网络层拦截的证据出口。
+     *
+     * <p>宿主被拦下的请求只写自己的日志，审计里查不到——而"谁在什么时候试图连哪里"是安全证据。
+     * 拒绝时先落证据再返回原因，宿主是否记日志都不影响证据完整性。回调必须允许并发调用
+     * （它跑在浏览器网络线程上），且不得抛异常影响路由。</p>
+     */
+    private volatile BiConsumer<String, String> outboundBlockedSink = (url, reason) -> { };
+
+    /** 装上证据出口；传 {@code null} 表示不需要证据（例如纯 CLI 场景）。 */
+    public void onOutboundBlocked(BiConsumer<String, String> sink) {
+        this.outboundBlockedSink = sink == null ? (url, reason) -> { } : sink;
+    }
+
+    /** 网络层裁决：拒绝时先留证，再把可读原因交回宿主。 */
+    private String rejectOutboundRequest(String url) {
+        String reason = outboundRejection(url);
+        if (reason == null) {
+            return null;
+        }
+        try {
+            outboundBlockedSink.accept(url, reason);
+        } catch (RuntimeException e) {
+            //  证据写失败不能把请求变成"放行"，也不能让路由回调抛异常。
+            McpProtocol.diagWarn("outbound block evidence failed: " + e);
+        }
+        return reason;
     }
 
     /** 网络层裁决：复用入口判据，拒绝时把可读原因交回宿主写日志。 */
