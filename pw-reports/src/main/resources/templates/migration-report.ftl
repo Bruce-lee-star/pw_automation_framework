@@ -148,37 +148,45 @@
         /* ── 明细：直接复用 per-case 报告的 .api-card / .api-row 观感 ────────────
            卡片头部 = 方法徽标 + 路径 + 两侧状态/耗时 + Δ；正文 = 「标签 | 值」两列，
            值只在两侧不同时写成「baseline → candidate」，其余只写一次，避免整页灰字。 */
-        .cmp-tbl tr.mig-det > td { padding:0; background:#f8fbff; border-bottom:1px solid #e3ecf9; }
+        .cmp-tbl tr.mig-det > td { padding:0; background:#fff; border-bottom:1px solid var(--border); }
         .det-box { padding:10px 12px 12px; }
-        .det-box > .mig-card.api-card { margin:0; }
+        .det-box > .mig-card.api-card { margin:0; background:#fff;
+                                       border:1px solid #dbe3ec; box-shadow:0 1px 2px rgba(15,23,42,.04); }
         .mig-card { min-width:0; }
+        /* 卡片头：白底，只留一条下边框，避免整块发灰 */
+        .mig-card > .api-card-head { background:#fff; border-bottom:1px solid #dbe3ec; padding:8px 10px; }
         .mig-arw { flex:none; font:11px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;
-                   color:#9aa7b8; }
+                   color:#94a3b8; }
         .mig-delta { flex:none; font:700 11px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;
                      color:#b45309; }
         .mig-rid { flex:none; margin-left:auto; font:10px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;
-                   color:#9aa7b8; }
-        /* 分区行：与字段行同栅格，只靠底色与标签加粗区分，不再用通栏色条 */
-        .api-row.mig-sec { background:#f8fafc; padding:4px 10px; font-size:11px; }
-        .mig-sec .api-label { color:#334155; font-weight:700; }
-        .mig-sec .cnt { color:#94a3b8; font-weight:400; }
+                   color:#94a3b8; }
+        /* 分区行：白底 + 上边框分段，不再用灰底条 */
+        .api-row.mig-sec { background:#fff; border-top:1px solid var(--border);
+                           padding:7px 10px 4px; font-size:11px; }
+        .mig-card > .api-row.mig-sec:first-child { border-top:0; }
+        .mig-sec .api-label { color:#1f2d3d; font-weight:700; letter-spacing:0; }
+        .mig-sec .cnt { color:#8494a8; font-weight:400; }
         .mig-sec.is-empty .cnt { font-style:italic; }
         .mig-sec .flag { margin-left:6px; font-size:9.5px; font-weight:700; letter-spacing:0;
                          padding:0 6px; border-radius:999px; vertical-align:1px; }
         .flag.warn { background:#fde8b4; color:#7a4a00; }
         .flag.bad  { background:#fbd5d5; color:#8a1c1c; }
         .flag.ig   { background:#e3e9f1; color:#4b5c72; }
-        /* 字段行 */
+        /* 字段行：白底、近黑值，只有真差异才上色 */
         .api-row.mig-f { align-items:baseline; padding:5px 10px; }
-        .mig-f:hover { background:#f2f7ff; }
+        .mig-f:hover { background:#f4f8ff; }
         .mig-f .api-label { font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
-                            font-size:11.5px; font-weight:600; color:#3f5069;
+                            font-size:11.5px; font-weight:600; color:#243247;
                             overflow-wrap:anywhere; }
-        .mv.b { color:#64748b; }
-        .mv.c { color:#b45309; font-weight:600; }
-        .nil { color:#9aa7b8; }
-        .mig-f.st-IGNORED .api-value, .mig-f.st-INFO .api-value { color:#8494a8; }
-        .mig-f.st-MISSING, .mig-f.st-EXTRA { background:#fef7f7; }
+        .mig-f .api-value { color:#0f172a; }
+        .mv.b { color:#475569; }
+        .mv.c { color:#a8480a; font-weight:700; }
+        .nil { color:#94a3b8; }
+        .mig-f.st-IGNORED .api-value, .mig-f.st-INFO .api-value { color:#6b7c94; }
+        .mig-f.st-CHANGED { background:#fffaf0; box-shadow:inset 2px 0 0 #e8a33d; }
+        .mig-f.st-CHANGED:hover { background:#fff5e0; }
+        .mig-f.st-MISSING, .mig-f.st-EXTRA { background:#fff5f5; box-shadow:inset 2px 0 0 #d95656; }
         .igtag { margin-left:5px; font-family:inherit; font-size:9.5px; font-weight:600;
                  color:#66768c; white-space:nowrap;
                  border:1px solid #dbe2ec; border-radius:4px; padding:0 4px; }
