@@ -227,12 +227,15 @@
         .mig-json > * { min-width:0; }
         .mig-json .api-label { background:#f2f5f9; border-right:1px solid #cbd5e2; padding:6px 10px;
                                font-size:11px; font-weight:700; color:#1f2d3d; }
+        .mig-json .api-label .cnt { margin-left:6px; font-size:9.5px; font-weight:600; color:#8494a8; }
         .mig-json .api-value { background:#fff; padding:0; }
         .mig-json .api-value.cand { border-left:1px solid #cbd5e2; }
-        .mig-json pre { margin:0; padding:6px 10px; max-height:220px; overflow:auto;
-                        font:11px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace; color:#0f172a;
-                        white-space:pre-wrap; overflow-wrap:anywhere; }
-        .mig-json.is-changed .api-value.cand pre { background:#fffaf0; box-shadow:inset 2px 0 0 #e8a33d; }
+        .mig-json pre { margin:0; padding:5px 0; max-height:340px; overflow:auto;
+                        font:10.5px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace; color:#0f172a; }
+        .mig-json .jl { padding:0 10px; white-space:pre-wrap; overflow-wrap:anywhere; text-indent:-8px; padding-left:18px; }
+        .mig-json .jl.c { background:#fff1d6; box-shadow:inset 2px 0 0 #e8a33d; }
+        .mig-json .jl.d { background:#fdeeee; box-shadow:inset 2px 0 0 #d98b8b; }
+        .mig-json .jl.i { color:#6b7c94; }
 
         details.raw { border-top:1px dashed #e4e9f1; }
         details.raw > summary { cursor:pointer; font-size:11px; color:#66768c; padding:6px 10px; }
@@ -283,19 +286,36 @@
   </#list>
 </#macro>
 
+<#macro jsonpre lines>
+    <pre><#list lines as ln><div class="jl ${ln.cls}">${ln.text?html}</div></#list></pre>
+  </#macro>
+
 <#macro section s>
-  <#if s.kind == "body">
-      <div class="api-row mig-sec${(!s.changed && (s.ignoredRows == 0))?then(' is-plain','')}"><span class="api-label">${s.title}</span><span class="api-value"><#if (s.changedRows gt 0)><span class="cnt">${s.changedRows?c} changed</span></#if><#if (s.ignoredRows gt 0)> <span class="cnt">${s.ignoredRows?c} ignored</span></#if><#if s.changed><span class="flag${s.json?then(' warn',' bad')}">diff</span></#if></span><span class="api-value cand"></span></div>
-      <#if s.json>
-        <#if (!s.changed && (s.rows?size gt 24))>
-          <@fieldrows rows=s.rows[0..23]/>
-          <div class="api-row mig-f mig-more"><span class="api-label"></span><span class="api-value">+${(s.rows?size - 24)?c} more identical fields — see raw text</span><span class="api-value cand"></span></div>
-        <#else>
-          <@fieldrows rows=s.rows/>
-        </#if>
-      <#else>
-        <div class="empty">non-JSON payload — value compared as raw text</div>
-      </#if>
+  <#if s.kind == "body" && s.json>
+    <#-- JSON 正文与头一样整块左右对看：标签格放分区名与变更计数，两列各一份 JSON -->
+    <div class="api-row mig-json${s.changed?then(' is-changed','')}">
+      <span class="api-label">${s.title}<#if (s.changedRows gt 0)><span class="cnt">${s.changedRows?c} changed</span></#if><#if (s.ignoredRows gt 0)><span class="cnt">${s.ignoredRows?c} ignored</span></#if><#if s.changed><span class="flag warn">diff</span></#if></span>
+      <span class="api-value"><@jsonpre lines=s.baseLines/></span>
+      <span class="api-value cand"><@jsonpre lines=s.candLines/></span>
+    </div>
+    <#if s.baseText?has_content || s.candText?has_content>
+      <details class="raw">
+        <summary>raw text</summary>
+        <div class="raw-cols">
+          <div>
+            <div class="raw-h">baseline</div>
+            <#if s.baseText?has_content><pre>${s.baseText?html}</pre><#else><div class="empty">empty</div></#if>
+          </div>
+          <div>
+            <div class="raw-h">candidate</div>
+            <#if s.candText?has_content><pre>${s.candText?html}</pre><#else><div class="empty">empty</div></#if>
+          </div>
+        </div>
+      </details>
+    </#if>
+  <#elseif s.kind == "body">
+      <div class="api-row mig-sec${(!s.changed && (s.ignoredRows == 0))?then(' is-plain','')}"><span class="api-label">${s.title}</span><span class="api-value"><#if (s.changedRows gt 0)><span class="cnt">${s.changedRows?c} changed</span></#if><#if s.changed><span class="flag bad">diff</span></#if></span><span class="api-value cand"></span></div>
+      <div class="empty">non-JSON payload — value compared as raw text</div>
     <#if s.baseText?has_content || s.candText?has_content>
       <details class="raw">
         <summary>raw text</summary>
@@ -314,9 +334,9 @@
   <#elseif s.kind == "json">
     <#-- 头整块按 JSON 对象左右对看：名字长短不一，拆成逐行两列根本对不齐 -->
     <div class="api-row mig-json${s.changed?then(' is-changed','')}">
-      <span class="api-label">${s.title}<#if s.changed><span class="flag warn">diff</span></#if></span>
-      <span class="api-value"><pre>${s.baseJson?html}</pre></span>
-      <span class="api-value cand"><pre>${s.candJson?html}</pre></span>
+      <span class="api-label">${s.title}<#if (s.changedRows gt 0)><span class="cnt">${s.changedRows?c} changed</span></#if><#if s.changed><span class="flag warn">diff</span></#if></span>
+      <span class="api-value"><@jsonpre lines=s.baseLines/></span>
+      <span class="api-value cand"><@jsonpre lines=s.candLines/></span>
     </div>
   <#elseif s.rows?has_content>
     <div class="api-row mig-sec"><span class="api-label">${s.title}</span><span class="api-value"><#if (s.changedRows gt 0)><span class="cnt">${s.changedRows?c} changed<#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span><#elseif (s.ignoredRows gt 0)><span class="cnt">${s.ignoredRows?c} ignored</span></#if><#if s.changed><span class="flag warn">diff</span></#if></span><span class="api-value cand"></span></div>

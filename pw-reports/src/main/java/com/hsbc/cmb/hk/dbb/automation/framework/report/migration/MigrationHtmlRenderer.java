@@ -3,7 +3,6 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.render.StaticAssets;
 import freemarker.template.Configuration;
 import freemarker.template.Template;
@@ -17,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -583,10 +583,18 @@ public final class MigrationHtmlRenderer {
         Map<String, String> cand = flatMap(candMap);
         if (isHeaderKey(key)) {
             section.put("kind", "json");
-            section.put("baseJson", prettyMap(base));
-            section.put("candJson", prettyMap(cand));
+            Map<String, String> states = statesFor(key, base, cand, levels);
+            section.put("baseLines", jsonLines(baseMap, states));
+            section.put("candLines", jsonLines(candMap, states));
             section.put("empty", base.isEmpty() && cand.isEmpty());
             section.put("changed", !base.equals(cand));
+            int changed = 0;
+            for (String state : states.values()) {
+                if ("CHANGED".equals(state) || "MISSING".equals(state) || "EXTRA".equals(state)) {
+                    changed++;
+                }
+            }
+            section.put("changedRows", changed);
             return section;
         }
         List<String> names = new ArrayList<>();
@@ -612,22 +620,7 @@ public final class MigrationHtmlRenderer {
         return "request.headers".equals(key) || "response.headers".equals(key);
     }
 
-    /** 头 Map → 按名字排序的美化 JSON（值原样，不做额外转义或排序）。 */
-    private static String prettyMap(Map<String, String> map) {
-        ObjectNode node = MAPPER.createObjectNode();
-        List<String> names = new ArrayList<>(map.keySet());
-        names.sort(String.CASE_INSENSITIVE_ORDER);
-        for (String name : names) {
-            node.put(name, map.get(name));
-        }
-        try {
-            return MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(node);
-        } catch (IOException ex) {
-            return "{}";
-        }
-    }
-
-    /** 正文块：能解析成 JSON 就给字段级对贴，否则给两侧原文。 */
+    /** 正文块：能解析成 JSON 就两侧按 JSON 对象对看（变更行标色），否则给两侧原文。 */
     private Map<String, Object> bodySection(String key, String title, String baseText, String candText,
                                             Map<String, String> levels, boolean hasBaseline,
                                             boolean hasCandidate) {
@@ -644,23 +637,118 @@ public final class MigrationHtmlRenderer {
         if (json) {
             Map<String, String> base = flattenJson(baseJson);
             Map<String, String> cand = flattenJson(candJson);
-            List<String> paths = new ArrayList<>(base.keySet());
-            for (String path : cand.keySet()) {
-                if (!paths.contains(path)) {
-                    paths.add(path);
+            Map<String, String> states = statesFor(key, base, cand, levels);
+            section.put("baseLines", jsonLines(baseJson, states));
+            section.put("candLines", jsonLines(candJson, states));
+            int ignored = 0;
+            for (String state : states.values()) {
+                if ("IGNORED".equals(state)) {
+                    ignored++;
+                } else if ("CHANGED".equals(state) || "MISSING".equals(state) || "EXTRA".equals(state)) {
+                    changed++;
                 }
             }
-            for (String path : paths) {
-                String level = levels.getOrDefault(key + "." + path.toLowerCase(Locale.ROOT), "");
-                addRow(section, path, pick(base, path), pick(cand, path), level);
-            }
-            changed = (Integer) section.get("changedRows");
+            section.put("ignoredRows", ignored);
         } else if (hasBaseline && hasCandidate) {
             changed = section.get("baseText").equals(section.get("candText")) ? 0 : 1;
         }
         section.put("changedRows", changed);
         section.put("changed", changed > 0);
         return section;
+    }
+
+    /** 逐路径算状态：两侧都有且相等是 SAME，只在一边是 MISSING / EXTRA，命中忽略配置是 IGNORED。 */
+    private static Map<String, String> statesFor(String key, Map<String, String> base,
+                                                 Map<String, String> cand, Map<String, String> levels) {
+        Map<String, String> states = new LinkedHashMap<>();
+        List<String> paths = new ArrayList<>(base.keySet());
+        for (String path : cand.keySet()) {
+            if (!paths.contains(path)) {
+                paths.add(path);
+            }
+        }
+        for (String path : paths) {
+            String level = levels.getOrDefault(key + "." + path.toLowerCase(Locale.ROOT), "");
+            String b = pick(base, path);
+            String c = pick(cand, path);
+            String state;
+            if ("IGNORE".equals(level)) {
+                state = "IGNORED";
+            } else if (!b.isEmpty() && c.isEmpty()) {
+                state = "MISSING";
+            } else if (b.isEmpty() && !c.isEmpty()) {
+                state = "EXTRA";
+            } else if (b.equals(c)) {
+                state = "SAME";
+            } else {
+                state = "CHANGED";
+            }
+            states.put(path, state);
+        }
+        return states;
+    }
+
+    /**
+     * 按 JSON 原始顺序渲染成带状态的行：一行一处标点，变更行由模板上色。
+     *
+     * <p>按节点自身顺序走（快照里的顺序即上游下发的顺序），字段路径与 {@code flattenJson}
+     * 保持一致（{@code a.b} / {@code a[0].b}），这样才能和差异键对上。</p>
+     */
+    private static List<Map<String, Object>> jsonLines(JsonNode node, Map<String, String> states) {
+        List<Map<String, Object>> lines = new ArrayList<>();
+        if (node != null) {
+            emitJson(lines, node, "", "", "", true, states);
+        }
+        return lines;
+    }
+
+    private static void emitJson(List<Map<String, Object>> lines, JsonNode node, String path,
+                                 String indent, String head, boolean last,
+                                 Map<String, String> states) {
+        boolean container = (node.isObject() || node.isArray()) && node.size() > 0;
+        if (!container) {
+            addJsonLine(lines, indent + head + node.toString() + (last ? "" : ","),
+                    states.getOrDefault(path, ""));
+            return;
+        }
+        addJsonLine(lines, indent + head + (node.isObject() ? "{" : "["), "");
+        String inner = indent + "  ";
+        int index = 0;
+        int size = node.size();
+        if (node.isObject()) {
+            Iterator<Map.Entry<String, JsonNode>> it = node.fields();
+            while (it.hasNext()) {
+                Map.Entry<String, JsonNode> field = it.next();
+                index++;
+                String childPath = path.isEmpty() ? field.getKey() : path + "." + field.getKey();
+                emitJson(lines, field.getValue(), childPath, inner,
+                        quote(field.getKey()) + " : ", index == size, states);
+            }
+        } else {
+            for (JsonNode child : node) {
+                String childPath = path + "[" + index + "]";
+                index++;
+                emitJson(lines, child, childPath, inner, "", index == size, states);
+            }
+        }
+        addJsonLine(lines, indent + (node.isObject() ? "}" : "]") + (last ? "" : ","), "");
+    }
+
+    private static void addJsonLine(List<Map<String, Object>> lines, String text, String state) {
+        Map<String, Object> line = new LinkedHashMap<>();
+        line.put("text", text);
+        line.put("cls", "CHANGED".equals(state) ? "c"
+                : ("MISSING".equals(state) || "EXTRA".equals(state)) ? "d"
+                : "IGNORED".equals(state) ? "i" : "");
+        lines.add(line);
+    }
+
+    private static String quote(String key) {
+        try {
+            return MAPPER.writeValueAsString(key);
+        } catch (JsonProcessingException ex) {
+            return "\"" + key + "\"";
+        }
     }
 
     /** 顶栏时间只留到秒：纳秒精度在页面上纯噪音，而且会把右栏挤成三行。 */

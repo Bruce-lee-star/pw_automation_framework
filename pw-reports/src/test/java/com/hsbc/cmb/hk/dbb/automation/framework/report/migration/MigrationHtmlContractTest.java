@@ -140,7 +140,7 @@ class MigrationHtmlContractTest {
     }
 
     @Test
-    @DisplayName("两侧都有 JSON 正文时按字段逐行对比，不同字段标 CHANGED 并计入 changed 计数")
+    @DisplayName("两侧都有 JSON 正文时按 JSON 对象对看，不同的那一行标色并计入 changed 计数")
     void marksChangedBodyField() throws IOException {
         ObjectNode report = report("{\"amount\":100,\"host\":\"127.0.0.1:8899\"}");
         ObjectNode api = (ObjectNode) report.path("apis").get(0);
@@ -158,10 +158,11 @@ class MigrationHtmlContractTest {
                 new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
 
         assertThat(content)
-                .contains("st-CHANGED")
+                .contains("class=\"jl c\"")
                 .contains("response body")
                 .contains("1 changed")
-                .contains(">host<");
+                .contains("&quot;host&quot; : &quot;localhost:8899&quot;")
+                .doesNotContain("&quot;amount&quot; : &quot;100&quot;,</div>");
     }
 
     @Test
