@@ -5,6 +5,8 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpBoundaries;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpToolCatalog;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -340,17 +342,25 @@ public record McpGovernanceConfig(
             throw new IllegalArgumentException("browserWrite=ASK but the bridge script has no"
                     + " -Dpw.mcp.governance.approvalFile; re-run pw setup");
         }
+        //  与 fromEnvironment 同口径：拒绝相对路径；文件尚未创建属于运行时状态，不由预检假设。
+        resolveGovernancePath(approval);
         String inline = properties.get(FileApprovalStore.SIGNING_SECRET_PROPERTY);
         if (inline != null && !inline.isBlank()) {
+            FileApprovalStore.requireSecret(inline);
             return;
         }
         String keyFile = properties.get(FileApprovalStore.SIGNING_KEY_FILE_PROPERTY);
         Path path = keyFile == null || keyFile.isBlank()
                 ? defaultSigningKeyFile()
                 : resolveGovernancePath(keyFile);
-        if (!Files.isRegularFile(path)) {
-            throw new IllegalArgumentException("approval signing key is missing: " + path
+        if (!Files.isRegularFile(path) || !Files.isReadable(path)) {
+            throw new IllegalArgumentException("approval signing key is missing or unreadable: " + path
                     + " (re-run pw setup, or set -D" + FileApprovalStore.SIGNING_SECRET_PROPERTY + ")");
+        }
+        try {
+            FileApprovalStore.requireSecret(Files.readString(path, StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            throw new IllegalArgumentException("approval signing key is unreadable: " + path, e);
         }
     }
 

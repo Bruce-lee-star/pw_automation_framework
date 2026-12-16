@@ -9,7 +9,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -32,7 +31,7 @@ public final class McpIdeConfigEditor {
     public static final String USER_HOME_PREFIX = "${userHome}/";
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final String BACKUP_SUFFIX = ".pw-mcp.bak";
+    private static final String BACKUP_PREFIX = ".pw-mcp.bak.";
 
     private McpIdeConfigEditor() {
     }
@@ -93,8 +92,7 @@ public final class McpIdeConfigEditor {
                     ? (ObjectNode) container : root.putObject(key);
             definitions.fields().forEachRemaining(entry -> servers.set(entry.getKey(), entry.getValue()));
             if (Files.exists(target)) {
-                Path backup = target.resolveSibling(target.getFileName() + BACKUP_SUFFIX);
-                Files.copy(target, backup, StandardCopyOption.REPLACE_EXISTING);
+                createNumberedBackup(target);
             }
             McpFiles.atomicWrite(target,
                     MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n");
@@ -140,8 +138,7 @@ public final class McpIdeConfigEditor {
                     key + "." + serverKey + " is not the stable entry; --force is required to replace it: " + target);
         }
         if (Files.exists(target)) {
-            Path backup = target.resolveSibling(target.getFileName() + BACKUP_SUFFIX);
-            Files.copy(target, backup, StandardCopyOption.REPLACE_EXISTING);
+            createNumberedBackup(target);
         }
         ObjectNode entry = MAPPER.createObjectNode();
         entry.put("command", portable ? PORTABLE_COMMAND : defaultShimCommand());
@@ -153,6 +150,21 @@ public final class McpIdeConfigEditor {
         McpFiles.atomicWrite(target, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n");
         return new MergeResult(true, existing == null ? "added " + key + "." + serverKey
                 : "replaced " + key + "." + serverKey + " and backed up the previous file");
+    }
+
+    /** 每次改写都留一份递增编号的备份，避免固定备份名被后一次改写覆盖。 */
+    private static void createNumberedBackup(Path target) throws IOException {
+        Path fileNamePath = target.getFileName();
+        if (fileNamePath == null) {
+            throw new IOException("cannot back up a path without a file name: " + target);
+        }
+        String fileName = fileNamePath.toString();
+        int sequence = 1;
+        Path backup = target.resolveSibling(fileName + BACKUP_PREFIX + sequence);
+        while (Files.exists(backup)) {
+            backup = target.resolveSibling(fileName + BACKUP_PREFIX + (++sequence));
+        }
+        Files.copy(target, backup);
     }
 
     /** 判断现有 server 是否已经指向稳定入口（变量形态、便携形态、本机 shim 路径都算）。 */

@@ -19,13 +19,20 @@ if not exist "%ARGS_FILE%" (
   exit /b 4
 )
 rem  客户端参数只能描述 serve 调用，不得夹带 JVM 选项：信任锚、出站策略与
-rem  暴露面只允许由启动进程提供，IDE 配置不得经 shim 变成 -D 系统属性。
+rem  暴露面只允许由启动进程提供。除 serve/--config 外，所有开关和参数文件
+rem  (-D/-X/-XX/-javaagent/@file 等) 都在进入 java @launcher.args 前拒绝。
 set "BAD_ARG="
 for %%a in (%*) do (
   set "ARG=%%~a"
-  if "!ARG:~0,2!"=="-D" set "BAD_ARG=%%~a"
-  if "!ARG:~0,2!"=="-X" set "BAD_ARG=%%~a"
-  if "!ARG:~0,4!"=="-XX:" set "BAD_ARG=%%~a"
+  if /I "!ARG!"=="serve" (
+    rem allowed
+  ) else if "!ARG!"=="--config" (
+    rem allowed
+  ) else if "!ARG:~0,1!"=="-" (
+    set "BAD_ARG=%%~a"
+  ) else if "!ARG:~0,1!"=="@" (
+    set "BAD_ARG=%%~a"
+  )
 )
 if defined BAD_ARG (
   echo pw-mcp: JVM options are not allowed in client args: !BAD_ARG! 1>&2

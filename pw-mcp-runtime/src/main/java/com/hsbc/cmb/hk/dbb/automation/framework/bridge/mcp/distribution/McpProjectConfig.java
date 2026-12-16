@@ -239,12 +239,8 @@ public record McpProjectConfig(int schemaVersion,
         ObjectNode redactionNode = root.putObject("redaction");
         var hostNode = redactionNode.putArray("internalHostSuffixes");
         redaction.internalHostSuffixes().forEach(hostNode::add);
-        Path parent = file.toAbsolutePath().normalize().getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
-        }
-        Files.writeString(file, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n",
-                StandardCharsets.UTF_8);
+        McpFiles.atomicWrite(file,
+                MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n");
     }
 
     /** 返回替换版本与校验值后的副本。 */

@@ -35,7 +35,22 @@ public final class ToolResultSanitizer {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private static final Pattern URL = Pattern.compile(
-            "(?i)\\b(?:https?|jdbc:[a-z]+)://[^\\s\"'<>]+");
+            "(?i)\\b(?:[a-z][a-z0-9+.-]*|jdbc:[a-z]+):(?://)?[^\\s\"'<>]+");
+
+    private static final Pattern POSIX_PATH = Pattern.compile(
+            "(?<![A-Za-z0-9_:/])(?:/[A-Za-z0-9._~+@%:-]+)+/?");
+
+    /** file: URL 无论一个还是三个斜杠都表明本地路径，整段遮蔽，不留路径片段。 */
+    private static final Pattern FILE_URL = Pattern.compile(
+            "(?i)\\bfile:(?:/{1,3})[^\\s\"'<>]+");
+
+    /** 家目录相对路径同样暴露用户名与目录结构。 */
+    private static final Pattern TILDE_PATH = Pattern.compile(
+            "(?<![A-Za-z0-9_/])~/(?:[A-Za-z0-9._~+@%:-]+/?)+");
+
+    /** 与出站拦截口径一致：回环地址即使未配置内部后缀也不得出现在出域文本中。 */
+    private static final List<String> BUILTIN_INTERNAL_HOSTS =
+            List.of("localhost", "127.0.0.1", "0.0.0.0");
 
     private static final Pattern SENSITIVE_CODE = Pattern.compile(
             "(?i)(\\b(?:otp|security\\s*code|verification\\s*code)\\b\\D{0,16}?)(\\d{6,8})");
@@ -62,11 +77,12 @@ public final class ToolResultSanitizer {
      * 工具结果必须逐字保留提示词与 StepPlan；也不把泛化的 {@code value=} 纳入键名，避免误伤合法参数。
      */
     private static final Pattern SECRET_ASSIGNMENT = Pattern.compile(
-            "(?i)\\b(token|password|passwd|secret|authorization|auth|bearer|credential"
+            "(?i)(?<![A-Za-z0-9_])([\"']?)(access[_-]?token|refresh[_-]?token|id[_-]?token|token"
+                    + "|password|passwd|secret|authorization|auth|bearer|credential"
                     + "|api[_-]?key|x[_-]?api[_-]?key|client[_-]?secret|access[_-]?key"
-                    + "|secret[_-]?key|private[_-]?key|otp|security[_-]?code"
-                    + "|verification[_-]?code|session[_-]?id|cookie)"
-                    + "\\s*[:=]\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s,;}+]+)");
+                    + "|secret[_-]?key|private[_-]?key|signing[_-]?key|jwt|pin|otp"
+                    + "|security[_-]?code|verification[_-]?code|session[_-]?id|cookie)"
+                    + "\\1\\s*[:=]\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s,;}+]+)");
 
     private static final Pattern USER_FIELD = Pattern.compile(
             "(?i)^(username|user|userAlias|loginId|userId|account|accountName|profile|customerId)$");
@@ -79,10 +95,10 @@ public final class ToolResultSanitizer {
                     + "|env|environment|site|envProfile)\\b(\\s*[:=]\\s*)(\"[^\"]*\"|'[^']*'|[^\\s,;}]+)");
 
     private static final Pattern URL_HOST = Pattern.compile(
-            "(?i)(://)([A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+)(:\\d+)?");
+            "(?i)(://)([A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*)(:\\d+)?");
 
     private static final Pattern BARE_HOST = Pattern.compile(
-            "(?i)\\b([A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+)\\b");
+            "(?i)\\b([A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*)\\b");
 
     private ToolResultSanitizer() {
     }
@@ -149,7 +165,7 @@ public final class ToolResultSanitizer {
             if (value == null || value.isNull()) {
                 continue;
             }
-            if (SensitiveDataSanitizer.isSensitiveBodyKey(field) && value.isValueNode()) {
+            if (SensitiveDataSanitizer.isSensitiveBodyKey(field)) {
                 object.put(field, REDACTED);
             } else if (value.isTextual() && (USER_FIELD.matcher(field).matches()
                     || ENV_FIELD.matcher(field).matches())) {
@@ -180,7 +196,10 @@ public final class ToolResultSanitizer {
         }
         String safe = maskAuthScheme(text);
         safe = WINDOWS_PATH.matcher(safe).replaceAll("<redacted-path>");
-        safe = SECRET_ASSIGNMENT.matcher(safe).replaceAll("$1=<redacted>");
+        safe = FILE_URL.matcher(safe).replaceAll("<redacted-path>");
+        safe = TILDE_PATH.matcher(safe).replaceAll("<redacted-path>");
+        safe = POSIX_PATH.matcher(safe).replaceAll("<redacted-path>");
+        safe = SECRET_ASSIGNMENT.matcher(safe).replaceAll("$2=<redacted>");
         safe = maskNonAllowedAliases(safe);
         safe = maskSensitiveCodes(sanitizeUrls(safe));
         return maskInternalHosts(safe);
@@ -228,11 +247,12 @@ public final class ToolResultSanitizer {
     }
 
     private static String maskInternalHosts(String text) {
-        List<String> suffixes = McpConfig.internalHostSuffixes();
+        List<String> hosts = new ArrayList<>(McpConfig.internalHostSuffixes());
+        hosts.addAll(BUILTIN_INTERNAL_HOSTS);
         String safe = text;
-        for (String suffix : suffixes) {
-            safe = maskUrlHost(safe, suffix);
-            safe = maskBareHost(safe, suffix);
+        for (String host : hosts) {
+            safe = maskUrlHost(safe, host);
+            safe = maskBareHost(safe, host);
         }
         return safe;
     }

@@ -162,7 +162,10 @@ public class BrowserMcpE2ETest {
 
         JsonNode snapshot = payload(responses.get(3));
         assertNotNull("快照必须包含 Submit 按钮", element(snapshot, "button", "Submit"));
-        assertEquals("fixture 的 role+name 均唯一，不应有歧义元素", 0, snapshot.path("ambiguous").asInt());
+        assertTrue("快照必须显式给出 duplicated 计数，不能靠读不存在字段得到恒真断言",
+                snapshot.has("duplicated"));
+        assertEquals("fixture 的 role+name 均唯一，不应有歧义元素", 0,
+                snapshot.path("duplicated").asInt());
         assertEquals(snapshot.path("total").asInt(), snapshot.path("returned").asInt());
 
         JsonNode located = payload(responses.get(4));

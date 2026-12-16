@@ -12,6 +12,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -31,7 +32,7 @@ import static org.junit.Assert.fail;
 /** 跨进程审批存储：pending 不可消费，grant 必须签名且只能消费一次。 */
 public class FileApprovalStoreTest {
 
-    private static final String SECRET = "test-signing-key";
+    private static final String SECRET = "0123456789abcdef".repeat(4);
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final long NOW = 1_700_000_000_000L;
 
@@ -450,6 +451,44 @@ public class FileApprovalStoreTest {
         assertTrue(store.findPending("p-" + (rounds - 1), System.currentTimeMillis()).isPresent());
         JsonNode root = MAPPER.readTree(Files.readString(file, StandardCharsets.UTF_8));
         assertEquals("最终文档必须能被完整解析", rounds, root.path("pending").size());
+    }
+
+    @Test
+    public void consumeRechecksExpectedSignerInsideTheStore() throws Exception {
+        Path file = file();
+        ToolCallRequest request = request("perform_action", "signer-toctou");
+        store(file).grant(new ApprovalGrant("signer-check", request.tool(), request.fingerprint(),
+                NOW + 10_000L, 1, "alice"));
+        FileApprovalStore bridge = store(file);
+
+        assertFalse("消费时必须重新核对签核人，不能只信决策时的快照",
+                bridge.consume("signer-check", request, "mallory", NOW));
+        assertTrue("错误签核人不得烧掉授权",
+                bridge.find("signer-check", NOW).isPresent());
+        assertTrue(bridge.consume("signer-check", request, "alice", NOW));
+    }
+
+    @Test
+    public void symlinkAliasSharesTheCanonicalLockFile() throws Exception {
+        Path real = file();
+        Path alias = tmp.getRoot().toPath().resolve("alias-approvals.json");
+        try {
+            Files.createSymbolicLink(alias, real);
+        } catch (IOException | UnsupportedOperationException | SecurityException e) {
+            org.junit.Assume.assumeTrue("symbolic links are unavailable: " + e, false);
+            return;
+        }
+
+        FileApprovalStore viaAlias = store(alias);
+        ToolCallRequest request = request("perform_action", "symlink-lock");
+        viaAlias.putPending(new ApprovalPending("symlink-lock", request.tool(),
+                request.fingerprint(), System.currentTimeMillis() + 60_000L));
+
+        assertTrue("别名路径必须落到同一个锁文件",
+                Files.exists(real.resolveSibling("approvals.json.lock")));
+        assertFalse("不得为符号链接另建锁文件",
+                Files.exists(alias.resolveSibling("alias-approvals.json.lock")));
+        assertTrue(viaAlias.findPending("symlink-lock", System.currentTimeMillis()).isPresent());
     }
 
     private Path file() {

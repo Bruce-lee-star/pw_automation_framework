@@ -1,5 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.After;
 import org.junit.Assume;
 import org.junit.Before;
@@ -17,6 +19,7 @@ import java.util.Map;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -30,6 +33,7 @@ import static org.junit.Assert.fail;
 public class McpGovernanceConfigMatrixTest {
 
     private static final String PRINCIPAL = "pw.mcp.governance.principal";
+    private static final String STRONG_KEY = "0123456789abcdef".repeat(4);
     private static final String POLICY = "pw.mcp.governance.browserWrite";
     private static final String APPROVAL_FILE = "pw.mcp.governance.approvalFile";
     private static final String SIGNING_KEY = FileApprovalStore.SIGNING_SECRET_PROPERTY;
@@ -83,19 +87,19 @@ public class McpGovernanceConfigMatrixTest {
 
     @Test
     public void askWithFileAndKeyStarts() throws Exception {
-        apply("ASK", approvalFile, "secret-key");
+        apply("ASK", approvalFile, STRONG_KEY);
 
         McpGovernanceConfig config = McpGovernanceConfig.fromEnvironment();
 
         assertEquals(McpGovernanceConfig.BrowserWritePolicy.ASK, config.browserWritePolicy());
-        assertEquals("secret-key", config.approvalSigningKey());
+        assertEquals(STRONG_KEY, config.approvalSigningKey());
         assertTrue(config.approvalFile() != null);
     }
 
     @Test
     public void askWithoutFileIsRejectedWithAnActionableMessage() throws Exception {
         assumeNoEnvironmentOverride();
-        apply("ASK", null, "secret-key");
+        apply("ASK", null, STRONG_KEY);
 
         try {
             McpGovernanceConfig.fromEnvironment();
@@ -160,7 +164,7 @@ public class McpGovernanceConfigMatrixTest {
         for (String policy : new String[]{"ASK", "DENY", "ALLOW"}) {
             for (boolean withFile : new boolean[]{false, true}) {
                 for (boolean withKey : new boolean[]{false, true}) {
-                    apply(policy, withFile ? approvalFile : null, withKey ? "secret-key" : null);
+                    apply(policy, withFile ? approvalFile : null, withKey ? STRONG_KEY : null);
                     Map<String, String> script = scriptProperties(policy, withFile, withKey);
                     boolean starts = starts();
                     boolean doctorOk = doctorOk(script);
@@ -202,7 +206,7 @@ public class McpGovernanceConfigMatrixTest {
 
     @Test
     public void doctorAcceptsAskScriptWithKeyFile() throws Exception {
-        Files.writeString(keyFile, "secret-key", java.nio.charset.StandardCharsets.UTF_8);
+        Files.writeString(keyFile, STRONG_KEY, java.nio.charset.StandardCharsets.UTF_8);
         Map<String, String> script = new HashMap<>();
         script.put(PRINCIPAL, "probe");
         script.put(POLICY, "ASK");
@@ -230,7 +234,7 @@ public class McpGovernanceConfigMatrixTest {
             script.put(APPROVAL_FILE, approvalFile.toString());
         }
         if (withKey) {
-            script.put(SIGNING_KEY, "secret-key");
+            script.put(SIGNING_KEY, STRONG_KEY);
         }
         return script;
     }
@@ -272,21 +276,74 @@ public class McpGovernanceConfigMatrixTest {
     }
 
     @Test
-    public void reusedApprovalKeyIsTightenedAndMalformedKeyIsRegenerated() throws Exception {
+    public void reusedApprovalKeyIsTightenedAndWeakKeyIsRegenerated() throws Exception {
         Path file = folder.newFolder("approval-keys").toPath().resolve("approval.key");
-        Files.writeString(file, "a".repeat(64), StandardCharsets.UTF_8);
+        assertEquals("created", McpApprovalKeys.ensure(file));
+        String generated = Files.readString(file, StandardCharsets.UTF_8).trim();
+        assertTrue(McpApprovalKeys.isUsable(generated));
 
         assertEquals("reused", McpApprovalKeys.ensure(file));
-        if (Files.getFileStore(file).supportsFileAttributeView("posix")) {
-            assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(
-                    Files.getPosixFilePermissions(file)));
-        }
+
+        Files.writeString(file, "a".repeat(64), StandardCharsets.UTF_8);
+        assertEquals("created", McpApprovalKeys.ensure(file));
+        String regenerated = Files.readString(file, StandardCharsets.UTF_8).trim();
+        assertTrue("单一重复字符不能作为签名密钥", !"a".repeat(64).equals(regenerated));
+        assertTrue(McpApprovalKeys.isUsable(regenerated));
 
         Files.writeString(file, "short-key", StandardCharsets.UTF_8);
         assertEquals("created", McpApprovalKeys.ensure(file));
-        String generated = Files.readString(file, StandardCharsets.UTF_8).trim();
-        assertEquals(64, generated.length());
-        assertTrue(generated, generated.matches("[0-9a-f]{64}"));
+    }
+
+    @Test
+    public void reusedApprovalKeyPermissionsAreTightenedOnPosix() throws Exception {
+        Path dir = folder.newFolder("approval-key-permissions").toPath();
+        Path file = dir.resolve("approval.key");
+        Assume.assumeTrue(Files.getFileStore(dir).supportsFileAttributeView("posix"));
+        assertEquals("created", McpApprovalKeys.ensure(file));
+        assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(
+                Files.getPosixFilePermissions(file)));
+    }
+
+    @Test
+    public void keyPermissionFailureIsNotSwallowedOnPosix() throws Exception {
+        Path dir = folder.newFolder("permission-failure").toPath();
+        Assume.assumeTrue(Files.getFileStore(dir).supportsFileAttributeView("posix"));
+        assertThrows(IOException.class,
+                () -> McpApprovalKeys.tightenPermissions(dir.resolve("missing.key")));
+    }
+
+    @Test
+    public void weakAndRelativeApprovalSettingsAreRejectedByBothSides() throws Exception {
+        assumeNoEnvironmentOverride();
+        apply("ASK", approvalFile, "a");
+        try {
+            McpGovernanceConfig.fromEnvironment();
+            fail("短密钥不能启动桥");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("strong"));
+        }
+
+        Map<String, String> script = new HashMap<>();
+        script.put(PRINCIPAL, "probe");
+        script.put(POLICY, "ASK");
+        script.put(APPROVAL_FILE, "relative/approvals.json");
+        script.put(SIGNING_KEY, STRONG_KEY);
+        try {
+            McpGovernanceConfig.validateBridgeScript(script);
+            fail("doctor 不能把相对审批路径判绿");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("absolute")
+                    || expected.getMessage().contains("approvalFile"));
+        }
+
+        script.put(APPROVAL_FILE, approvalFile.toString());
+        script.put(SIGNING_KEY, "a");
+        try {
+            McpGovernanceConfig.validateBridgeScript(script);
+            fail("doctor 必须与桥一样拒绝弱密钥");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("strong"));
+        }
     }
 
     @Test
@@ -297,6 +354,36 @@ public class McpGovernanceConfigMatrixTest {
         GovernanceState.State state = GovernanceState.read(audit);
         assertNotNull(state);
         assertEquals("", state.policyChange());
+    }
+
+    @Test
+    public void governanceStateHmacDistinguishesNullFromStringNull() throws Exception {
+        Path audit = folder.newFolder("null-vs-string-state").toPath().resolve("mcp-audit.jsonl");
+        GovernanceState.write(audit, null, "policy");
+        Path state = GovernanceState.stateFile(audit);
+        ObjectMapper mapper = new ObjectMapper();
+        ObjectNode node = (ObjectNode) mapper.readTree(Files.readString(state, StandardCharsets.UTF_8));
+        node.put("configSnapshot", "null");
+        Files.writeString(state, mapper.writeValueAsString(node), StandardCharsets.UTF_8);
+
+        IOException rejected = assertThrows(IOException.class, () -> GovernanceState.read(audit));
+        assertTrue(rejected.getMessage().contains("HMAC mismatch"));
+    }
+
+    @Test
+    public void governanceStateHmacDistinguishesFieldBoundaries() throws Exception {
+        Path audit = folder.newFolder("boundary-state").toPath().resolve("mcp-audit.jsonl");
+        GovernanceState.write(audit, "a\n", "b");
+        assertNotNull(GovernanceState.read(audit));
+        Path state = GovernanceState.stateFile(audit);
+        ObjectMapper mapper = new ObjectMapper();
+        ObjectNode node = (ObjectNode) mapper.readTree(Files.readString(state, StandardCharsets.UTF_8));
+        node.put("configSnapshot", "a");
+        node.put("policyChange", "\nb");
+        Files.writeString(state, mapper.writeValueAsString(node), StandardCharsets.UTF_8);
+
+        IOException rejected = assertThrows(IOException.class, () -> GovernanceState.read(audit));
+        assertTrue(rejected.getMessage().contains("HMAC mismatch"));
     }
 
     private void apply(String policy, Path file, String signingKey) {

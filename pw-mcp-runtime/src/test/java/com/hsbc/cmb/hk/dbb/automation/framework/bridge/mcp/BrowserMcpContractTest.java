@@ -180,6 +180,8 @@ public class BrowserMcpContractTest {
         assertTrue(perform.at("/inputSchema/properties/includeSnapshot").isObject());
         assertTrue(perform.at("/inputSchema/properties/maxElements").isObject());
         assertTrue(perform.at("/inputSchema/properties/includeSnapshot/default").asBoolean());
+        assertEquals(0, perform.at("/inputSchema/properties/timeout/minimum").asInt());
+        assertEquals(0, perform.at("/inputSchema/properties/timeout/default").asInt());
 
         JsonNode dialog = tool(frame, "handle_dialog");
         assertEquals("accept 必须显式必填，缺省不能默默 dismiss",
@@ -203,6 +205,24 @@ public class BrowserMcpContractTest {
         assertEquals("role-name",
                 snapshot.at("/inputSchema/properties/refFormat/default").asText());
         assertTrue(snapshot.at("/inputSchema/properties/includeOcclusion/default").asBoolean());
+    }
+
+    @Test
+    public void performActionTreatsZeroTimeoutAsFrameworkDefault() throws Exception {
+        ActionRecordingHost host = new ActionRecordingHost(snapshotOf("Submit"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode frame = call(2, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "CLICK")
+                        .put("target", "role=button;name=Submit").put("timeout", 0)), adapter);
+
+        assertFalse("timeout=0 是“用框架默认值”，不能被协议门禁当成非法值",
+                frame.at("/result/isError").asBoolean());
+        assertNotNull(host.lastCommand());
+        assertNull("0 不得下传成显式 timeoutMs",
+                host.lastCommand().params().get("timeoutMs"));
     }
 
     @Test
@@ -796,6 +816,30 @@ public class BrowserMcpContractTest {
         JsonNode refusal = payload(frame);
         assertTrue("第二步的内网地址必须在整份计划执行前被拒", refusal.path("blocked").asBoolean());
         assertEquals("拒绝回执必须指出是哪一步越权", 1, refusal.path("step").asInt());
+    }
+
+    /** run_plan 的最终落点来自批量执行通道，不能用交互会话的 channel 顶替。 */
+    @Test
+    public void runPlanFinalUrlIsTakenFromThePlanExecutionResult() throws Exception {
+        String planJson = """
+                {"schemaVersion":1,"planId":"final-url-plan",
+                 "scope":{"url":{"allow":["https://example.test"]}},
+                 "steps":[
+                  {"action":"NAVIGATE","params":{"url":"https://example.test/start"},"scope":{}}
+                 ]}
+                """;
+        FixedHost host = new FixedHost(new StepVerificationResult(List.of(),
+                "http://169.254.169.254/latest/meta-data"));
+
+        JsonNode frame = call(1, "tools/call", arguments("run_plan", MAPPER.createObjectNode()
+                .put("planJson", planJson)), new BrowserToolAdapter(host));
+
+        assertTrue(frame.at("/result/isError").asBoolean());
+        JsonNode refusal = payload(frame);
+        assertTrue(refusal.path("blocked").asBoolean());
+        assertTrue("拒绝回执必须给出批量执行通道看到的落点: " + refusal,
+                refusal.path("finalUrl").asText().contains("169.254.169.254"));
+        assertTrue(host.cancelled());
     }
 
     /** ASSERT_TEXT 失败必须把实际文本结构化回传，模型才知道该改期望还是改页面。 */
@@ -1509,6 +1553,45 @@ public class BrowserMcpContractTest {
                 .put("offset", 1).put("maxElements", 1).put("snapshotId", snapshotId));
         assertEquals(snapshotsAfterFirst + 1, host.snapshotCalls());
         assertTrue("过期重采必须显式声明", second.path("recaptured").asBoolean());
+    }
+
+    /** TTL 过期只重采同一份快照，不能借重采机会改分页口径。 */
+    @Test
+    public void cacheExpiryDoesNotAllowChangingSnapshotOptions() throws Exception {
+        CountingSnapshotHost host = new CountingSnapshotHost(snapshotOf("A", "B", "C"));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        long[] now = {1_000_000L};
+        adapter.useClock(() -> now[0], 300_000L);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+        JsonNode first = snapshotPayload(adapter, MAPPER.createObjectNode().put("maxElements", 1));
+        String snapshotId = first.path("snapshotId").asText();
+        int snapshotsAfterFirst = host.snapshotCalls();
+        now[0] += 300_001L;
+
+        JsonNode refFormatSwitch = call(2, "tools/call", arguments("snapshot",
+                MAPPER.createObjectNode().put("offset", 1).put("maxElements", 1)
+                        .put("snapshotId", snapshotId).put("refFormat", "index")), adapter);
+        assertTrue(refFormatSwitch.at("/result/isError").asBoolean());
+        assertTrue(refFormatSwitch.at("/result/content/0/text").asText()
+                .contains("refFormat cannot change"));
+
+        JsonNode nlsSwitch = call(3, "tools/call", arguments("snapshot",
+                MAPPER.createObjectNode().put("offset", 1).put("maxElements", 1)
+                        .put("snapshotId", snapshotId).put("nlsKeys", true)), adapter);
+        assertTrue(nlsSwitch.at("/result/isError").asBoolean());
+        assertTrue(nlsSwitch.at("/result/content/0/text").asText()
+                .contains("nlsKeys cannot change"));
+
+        JsonNode occlusionSwitch = call(4, "tools/call", arguments("snapshot",
+                MAPPER.createObjectNode().put("offset", 1).put("maxElements", 1)
+                        .put("snapshotId", snapshotId).put("includeOcclusion", false)), adapter);
+        assertTrue(occlusionSwitch.at("/result/isError").asBoolean());
+        assertTrue(occlusionSwitch.at("/result/content/0/text").asText()
+                .contains("includeOcclusion cannot change"));
+
+        assertEquals("参数变更在重采前就被拒绝，不得多跑一次全量观测",
+                snapshotsAfterFirst, host.snapshotCalls());
     }
 
     /** 默认 ref 形态不变，且分页口径恒在：客户端不必靠字段在不在判断是否被截断。 */
@@ -2323,9 +2406,14 @@ public class BrowserMcpContractTest {
     /** 返回固定验证结果，用于确定性校验 run_plan 响应构造（不触达浏览器）。 */
     private static final class FixedHost implements BrowserToolHost {
         private final StepVerificationResult result;
+        private boolean cancelled;
 
         FixedHost(StepVerificationResult result) {
             this.result = result;
+        }
+
+        boolean cancelled() {
+            return cancelled;
         }
 
         @Override
@@ -2345,6 +2433,11 @@ public class BrowserMcpContractTest {
         @Override
         public StepVerificationResult runPlan(StepPlan plan, String targetUrl) {
             return result;
+        }
+
+        @Override
+        public void cancelCurrentSession() {
+            cancelled = true;
         }
 
         @Override

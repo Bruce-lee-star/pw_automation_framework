@@ -37,8 +37,16 @@ public interface ApprovalStore {
     Optional<ApprovalGrant> find(String approvalId, long nowMillis);
 
     /**
-     * 原子校验并消费一次授权：ID 存在、未过期、工具与请求指纹匹配、剩余次数大于零。
-     * 任一条件不满足返回 {@code false}，调用方必须按拒绝处理。
+     * 兼容旧调用：不额外约束签核人；治理边界必须走带 {@code expectedSigner} 的重载。
      */
-    boolean consume(String approvalId, ToolCallRequest request, long nowMillis);
+    default boolean consume(String approvalId, ToolCallRequest request, long nowMillis) {
+        return consume(approvalId, request, null, nowMillis);
+    }
+
+    /**
+     * 原子校验并消费一次授权：ID 存在、未过期、工具与请求指纹匹配、剩余次数大于零，
+     * 且签核人与治理边界给出的 principal 一致。任一条件不满足返回 {@code false}。
+     */
+    boolean consume(String approvalId, ToolCallRequest request, String expectedSigner,
+                    long nowMillis);
 }

@@ -18,6 +18,7 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -71,7 +72,8 @@ public final class FileApprovalStore implements ApprovalStore {
     private final String signingSecret;
 
     public FileApprovalStore(Path file, String signingSecret) {
-        this.file = Objects.requireNonNull(file, "approvalFile").toAbsolutePath().normalize();
+        Path configured = Objects.requireNonNull(file, "approvalFile");
+        this.file = canonicalize(configured);
         this.signingSecret = requireSecret(signingSecret);
     }
 
@@ -101,16 +103,18 @@ public final class FileApprovalStore implements ApprovalStore {
                     + " pointing at a key file (pw setup creates " + path + ")");
         }
         try {
+            McpApprovalKeys.tightenPermissions(path);
             return requireSecret(Files.readString(path, StandardCharsets.UTF_8));
         } catch (IOException e) {
-            throw new IllegalArgumentException("approval signing key file is unreadable: " + path, e);
+            throw new IllegalArgumentException("approval signing key file is unusable: " + path, e);
         }
     }
 
     public static String requireSecret(String secret) {
-        if (secret == null || secret.isBlank()) {
-            throw new IllegalArgumentException("approval signing key is required: -D"
-                    + SIGNING_SECRET_PROPERTY + " / " + SIGNING_SECRET_ENV);
+        if (!McpApprovalKeys.isUsable(secret)) {
+            throw new IllegalArgumentException("approval signing key must be a strong 64-character"
+                    + " hex value: -D" + SIGNING_SECRET_PROPERTY + " / " + SIGNING_SECRET_ENV
+                    + " or a key file created by pw setup");
         }
         return secret.trim();
     }
@@ -129,6 +133,15 @@ public final class FileApprovalStore implements ApprovalStore {
             //  也让每次 ASK 多付一遍全量读改写。
             mutate(document -> {
                 pruneExpired(document, System.currentTimeMillis());
+                for (JsonNode node : document.grants()) {
+                    ApprovalGrant grant = verifiedGrant(node);
+                    if (grant != null && grant.approvalId().equals(pending.approvalId())
+                            && (!grant.tool().equals(pending.tool())
+                            || !grant.requestFingerprint().equals(pending.requestFingerprint()))) {
+                        throw new IllegalStateException("pending id bound to a different request: "
+                                + pending.approvalId());
+                    }
+                }
                 for (int i = 0; i < document.pending().size(); i++) {
                     ApprovalPending existing = fromPending(document.pending().get(i));
                     if (existing == null || !pending.approvalId().equals(existing.approvalId())) {
@@ -147,7 +160,7 @@ public final class FileApprovalStore implements ApprovalStore {
                 return MutationResult.changed(null);
             });
         } catch (IOException e) {
-            throw new IllegalStateException("failed to persist approval pending", e);
+            throw new ApprovalStore.UnavailableException("failed to persist approval pending", e);
         }
     }
 
@@ -168,7 +181,7 @@ public final class FileApprovalStore implements ApprovalStore {
                 return Optional.empty();
             });
         } catch (IOException e) {
-            throw new IllegalStateException("failed to read approval pending " + approvalId
+            throw new ApprovalStore.UnavailableException("failed to read approval pending " + approvalId
                     + "; treat storage as unavailable, not as 'not found'", e);
         }
     }
@@ -205,7 +218,7 @@ public final class FileApprovalStore implements ApprovalStore {
                 return removed ? MutationResult.changed(null) : MutationResult.unchanged(null);
             });
         } catch (IOException e) {
-            throw new IllegalStateException("failed to remove approval pending", e);
+            throw new ApprovalStore.UnavailableException("failed to remove approval pending", e);
         }
     }
 
@@ -243,6 +256,15 @@ public final class FileApprovalStore implements ApprovalStore {
     public void grant(ApprovalGrant grant) throws IOException {
         Objects.requireNonNull(grant, "grant");
         mutate(document -> {
+            for (JsonNode node : document.pending()) {
+                ApprovalPending pending = fromPending(node);
+                if (pending != null && pending.approvalId().equals(grant.approvalId())
+                        && (!pending.tool().equals(grant.tool())
+                        || !pending.requestFingerprint().equals(grant.requestFingerprint()))) {
+                    throw new IllegalStateException("pending id bound to a different request: "
+                            + grant.approvalId());
+                }
+            }
             if (hasGrant(document, grant.approvalId())) {
                 throw new IllegalStateException("approval id already exists: " + grant.approvalId());
             }
@@ -373,6 +395,12 @@ public final class FileApprovalStore implements ApprovalStore {
 
     @Override
     public boolean consume(String approvalId, ToolCallRequest request, long nowMillis) {
+        return consume(approvalId, request, null, nowMillis);
+    }
+
+    @Override
+    public boolean consume(String approvalId, ToolCallRequest request, String expectedSigner,
+                           long nowMillis) {
         if (approvalId == null || approvalId.isBlank() || request == null) {
             return false;
         }
@@ -385,7 +413,7 @@ public final class FileApprovalStore implements ApprovalStore {
                         continue;
                     }
                     if (grant.isExpired(nowMillis) || grant.remainingUses() <= 0
-                            || !grant.matches(request)) {
+                            || !grant.matches(request) || !signerMatches(grant, expectedSigner)) {
                         return MutationResult.unchanged(false);
                     }
                     if (grant.remainingUses() > 1) {
@@ -711,6 +739,47 @@ public final class FileApprovalStore implements ApprovalStore {
         }
         String fileName = Objects.requireNonNull(file.getFileName(), "approval file name").toString();
         return file.resolveSibling(fileName + ".lock");
+    }
+
+    private static boolean signerMatches(ApprovalGrant grant, String expectedSigner) {
+        return expectedSigner == null || expectedSigner.isBlank()
+                || grant.signer().equals(expectedSigner.trim());
+    }
+
+    private static Path canonicalize(Path input) {
+        Path path = input.toAbsolutePath().normalize();
+        try {
+            return path.toRealPath();
+        } catch (NoSuchFileException missing) {
+            if (Files.isSymbolicLink(path)) {
+                try {
+                    Path target = Files.readSymbolicLink(path);
+                    Path parent = path.getParent();
+                    if (parent == null) {
+                        throw new IllegalArgumentException(
+                                "approval file symlink has no parent: " + input);
+                    }
+                    Path resolved = target.isAbsolute() ? target : parent.resolve(target);
+                    return canonicalize(resolved);
+                } catch (IOException e) {
+                    throw new IllegalArgumentException("approval file symlink cannot be resolved: "
+                            + input, e);
+                }
+            }
+            Path parent = path.getParent();
+            Path fileName = path.getFileName();
+            if (parent == null || fileName == null) {
+                return path;
+            }
+            try {
+                return canonicalize(parent).resolve(fileName);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("approval file path cannot be resolved: "
+                        + input, e);
+            }
+        } catch (IOException e) {
+            throw new IllegalArgumentException("approval file path cannot be resolved: " + input, e);
+        }
     }
 
     private static ObjectNode toJson(ApprovalPending pending) {

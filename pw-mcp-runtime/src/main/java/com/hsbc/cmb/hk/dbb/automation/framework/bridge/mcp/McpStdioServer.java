@@ -30,11 +30,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
@@ -418,7 +421,7 @@ public final class McpStdioServer {
         //  stdout 写入移到独立线程：客户端不读管道时，分发线程仍能处理 ping / 取消 / 复位。
         PrintStream synchronousOut = out;
         AsyncOutputStream asyncOut = new AsyncOutputStream(
-                synchronousOut, "mcp-stdout-writer", metrics);
+                synchronousOut, McpThreads.STDOUT_WRITER, metrics, err);
         out = new ProtocolOut(asyncOut);
         BlockReader reader = new BlockReader(
                 new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8)));
@@ -482,7 +485,7 @@ public final class McpStdioServer {
                     }
                     if (next.prebuilt()) {
                         //  解析失败等“已组好的响应帧”：直接回给客户端，不进请求管线（否则 id 为空被静默丢弃）。
-                        emitGuarded(out, next.frame(), governance, context);
+                        emitGuarded(out, next.frame(), governance, context, metrics);
                         handled.incrementAndGet();
                         continue;
                     }
@@ -515,7 +518,7 @@ public final class McpStdioServer {
                             err, progressSink);
                 }
                 if (frame != null) {
-                    emitGuarded(out, frame, governance, context);
+                    emitGuarded(out, frame, governance, context, metrics);
                     handled.incrementAndGet();
                     if ("initialize".equals(method) && frame.path("error").isMissingNode()) {
                         initialized = true;
@@ -772,11 +775,6 @@ public final class McpStdioServer {
         }
     }
 
-    /** 预算拒绝时把该次调用换成 -32603；通知类帧没有 id，仍按异常上抛避免伪造响应。 */
-    private static void emitGuarded(PrintStream out, JsonNode frame) throws IOException {
-        emitGuarded(out, frame, null, null);
-    }
-
     /**
      * 带审计上下文的受保护写出：结果帧被预算拒绝时，先补一条控制面证据再回 -32603。
      *
@@ -786,10 +784,20 @@ public final class McpStdioServer {
     static void emitGuarded(PrintStream out, JsonNode frame,
                             AgentGovernanceHarness governance,
                             GovernanceContext context) throws IOException {
+        emitGuarded(out, frame, governance, context, null);
+    }
+
+    static void emitGuarded(PrintStream out, JsonNode frame,
+                            AgentGovernanceHarness governance,
+                            GovernanceContext context, McpMetrics metrics) throws IOException {
         String callId = McpProtocol.takeResultCallId(frame);
         try {
             emit(out, frame);
         } catch (AsyncOutputStream.OversizedFrameRejection e) {
+            //  ProtocolOut 侧的 AsyncOutputStream 已计数；裸 PrintStream 路径必须同口径留证。
+            if (metrics != null && !(out instanceof ProtocolOut)) {
+                metrics.stdoutRejected();
+            }
             if (frame == null || frame.get("id") == null || frame.get("id").isNull()) {
                 throw e;
             }
@@ -1046,9 +1054,11 @@ public final class McpStdioServer {
      * 并计入 {@code outboundDeferred}，不会像进度帧那样被丢弃。两类都由分发循环统一写出，
      * 仍然保证 stdout 单一写者、一帧一行。</p>
      */
-    private static final class OutboundQueues {
+    static final class OutboundQueues {
         private final Deque<JsonNode> progress = new ArrayDeque<>();
         private final Deque<JsonNode> control = new ArrayDeque<>();
+        private final Set<JsonNode> deferredControl =
+                Collections.newSetFromMap(new IdentityHashMap<>());
 
         void enqueueProgress(JsonNode frame, McpMetrics metrics) {
             synchronized (progress) {
@@ -1068,13 +1078,14 @@ public final class McpStdioServer {
 
         void drain(PrintStream out, AtomicInteger handled, McpMetrics metrics,
                    PrintStream err) throws IOException {
-            drainOne(control, out, handled, metrics, err, true);
-            drainOne(progress, out, handled, metrics, err, false);
+            drainOne(control, out, handled, metrics, err, true, deferredControl);
+            drainOne(progress, out, handled, metrics, err, false, null);
         }
 
-        private static void drainOne(Deque<JsonNode> queue, PrintStream out,
-                                     AtomicInteger handled, McpMetrics metrics,
-                                     PrintStream err, boolean control) throws IOException {
+        static void drainOne(Deque<JsonNode> queue, PrintStream out,
+                             AtomicInteger handled, McpMetrics metrics,
+                             PrintStream err, boolean control,
+                             Set<JsonNode> deferred) throws IOException {
             while (true) {
                 JsonNode frame;
                 synchronized (queue) {
@@ -1087,18 +1098,29 @@ public final class McpStdioServer {
                     if (control) {
                         emitControl(out, frame);
                     } else {
-                        emitGuarded(out, frame);
+                        emitGuarded(out, frame, null, null, metrics);
+                    }
+                    if (deferred != null) {
+                        synchronized (queue) {
+                            deferred.remove(frame);
+                        }
                     }
                     handled.incrementAndGet();
                 } catch (AsyncOutputStream.BudgetRejection e) {
                     if (control) {
+                        boolean firstDeferral = true;
                         synchronized (queue) {
+                            if (deferred != null) {
+                                firstDeferral = deferred.add(frame);
+                            }
                             queue.addFirst(frame);
                         }
-                        metrics.outboundDeferred();
-                        if (err != null) {
-                            McpProtocol.diagWarn(err,
-                                    "control notification deferred: " + e.getMessage());
+                        if (firstDeferral) {
+                            metrics.outboundDeferred();
+                            if (err != null) {
+                                McpProtocol.diagWarn(err,
+                                        "control notification deferred: " + e.getMessage());
+                            }
                         }
                         return;
                     }
@@ -1376,7 +1398,7 @@ public final class McpStdioServer {
                     continue;
                 }
                 if (extra.prebuilt()) {
-                    emitGuarded(out, extra.frame(), governance, context);
+                    emitGuarded(out, extra.frame(), governance, context, metrics);
                     handled.incrementAndGet();
                     continue;
                 }
@@ -1404,14 +1426,14 @@ public final class McpStdioServer {
                     //  客户端会先判定连接失效。ping 无状态，立即回。
                     emitGuarded(out, handleSafely(frame, adapter, browserAdapter, apiAdapter, governance,
                                     context, err, progressSink),
-                            governance, context);
+                            governance, context, metrics);
                     handled.incrementAndGet();
                 } else if ("pw/inflight/reset".equals(method)) {
                     //  逃生舱属于控制面，与 ping、取消同级：必须就地处理，不能被任何已排队的
                     //  业务帧门控。它只作用于“当前在途调用”，不改变排队帧自身的执行顺序。
                     emitGuarded(out, resetInFlight(frame, inFlight, pool, browserAdapter, governance,
                                     context, resets, metrics, err),
-                            governance, context);
+                            governance, context, metrics);
                     handled.incrementAndGet();
                     resetAbandoned = true;
                     break;
@@ -1424,7 +1446,7 @@ public final class McpStdioServer {
                             rpcIdOf(frame));
                     emitGuarded(out, McpProtocol.error(frame.get("id"), McpProtocol.INTERNAL_ERROR,
                             "server is busy with a tool call and the inbound queue is full;"
-                            + " retry after it returns"), governance, context);
+                            + " retry after it returns"), governance, context, metrics);
                     handled.incrementAndGet();
                 } else {
                     //  JSON-RPC 通知没有 id，不得回响应；队列满时只能丢弃并留证。
@@ -1437,22 +1459,7 @@ public final class McpStdioServer {
                 }
             }
         } finally {
-            pump.interrupt();
-            try {
-                pump.join(INFLIGHT_PUMP_JOIN_MILLIS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-            Inbound pending;
-            while ((pending = liveFrames.poll()) != null) {
-                if (pending.prebuilt()) {
-                    //  已组好的错误帧没有 id，不能塞回请求管线；这里按原顺序直接写出。
-                    emitGuarded(out, pending.frame(), governance, context);
-                    handled.incrementAndGet();
-                } else {
-                    queuedInbound.addLast(pending.frame());
-                }
-            }
+            finishPump(pump, liveFrames, queuedInbound, out, handled, governance, context, metrics);
         }
         outbound.drain(out, handled, metrics, err);
         recordWorkerStartLatency(submittedAtNanos, startedAtNanos, metrics, err);
@@ -1482,6 +1489,7 @@ public final class McpStdioServer {
             //  客户端侧已经结束：迟到 worker 仍写真实审计、收口会话，但不得再发进度通知。
             call.settleProgress();
             //  同理不撤销提交：迟到完成的 worker 仍要写真实审计、收口自己的会话并释放 inFlight。
+            metrics.callTimeout();
             auditTimeout(governance, context, request, timeoutMillis);
             return McpProtocol.timeoutToolResult(request.get("id"), tool, timeoutMillis);
         }
@@ -1695,6 +1703,54 @@ public final class McpStdioServer {
     /** 入站队列上限：满了就让读线程阻塞（stdin 背压），而不是把帧堆进堆内存。 */
     static final int MAX_QUEUED_INBOUND = 64;
 
+    /**
+     * 中断 pump 后收尾：必须与 pump 的存活状态共同排空，不能在队列暂时为空时先退出。
+     * 满队列下的 put 会在排空让出容量后才完成，早退会把 pump 手里的帧永远留在队列里。
+     */
+    static void finishPump(Thread pump, BlockingQueue<Inbound> liveFrames,
+                           Deque<JsonNode> queuedInbound, PrintStream out,
+                           AtomicInteger handled, AgentGovernanceHarness governance,
+                           GovernanceContext context, McpMetrics metrics) throws IOException {
+        pump.interrupt();
+        long deadline = System.nanoTime()
+                + TimeUnit.MILLISECONDS.toNanos(INFLIGHT_PUMP_JOIN_MILLIS);
+        while (pump.isAlive() && System.nanoTime() < deadline) {
+            Inbound pending;
+            try {
+                pending = liveFrames.poll(10L, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            if (pending != null) {
+                deliverPumpFrame(pending, queuedInbound, out, handled, governance, context, metrics);
+            }
+        }
+        try {
+            long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            pump.join(Math.max(0L, remaining));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        Inbound pending;
+        while ((pending = liveFrames.poll()) != null) {
+            deliverPumpFrame(pending, queuedInbound, out, handled, governance, context, metrics);
+        }
+    }
+
+    private static void deliverPumpFrame(Inbound pending, Deque<JsonNode> queuedInbound,
+                                         PrintStream out, AtomicInteger handled,
+                                         AgentGovernanceHarness governance,
+                                         GovernanceContext context, McpMetrics metrics)
+            throws IOException {
+        if (pending.prebuilt()) {
+            //  已组好的错误帧没有 id，不能塞回请求管线；这里按原顺序直接写出。
+            emitGuarded(out, pending.frame(), governance, context, metrics);
+            handled.incrementAndGet();
+        } else {
+            queuedInbound.addLast(pending.frame());
+        }
+    }
 
     /**
      * 把一行原始字节变成入站项：解析失败在这里就变成“已经组好的响应帧”，

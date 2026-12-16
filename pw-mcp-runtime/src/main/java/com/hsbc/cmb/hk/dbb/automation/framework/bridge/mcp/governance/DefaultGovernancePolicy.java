@@ -43,7 +43,9 @@ public final class DefaultGovernancePolicy implements GovernancePolicy {
         if (request.risk() != ToolRisk.HIGH) {
             return GovernanceDecision.allow("tool risk " + request.risk() + " is within policy");
         }
-        if ("unknown".equalsIgnoreCase(request.principal())) {
+        String principal = request.principal();
+        if (principal == null || principal.isBlank()
+                || "unknown".equalsIgnoreCase(principal)) {
             return GovernanceDecision.deny("high-risk tool requires an identified principal");
         }
         return decideHighRisk(request, nowMillis);

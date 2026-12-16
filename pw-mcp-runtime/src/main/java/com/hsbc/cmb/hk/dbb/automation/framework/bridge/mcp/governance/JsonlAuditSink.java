@@ -53,6 +53,9 @@ public final class JsonlAuditSink implements AuditSink {
     private String chainKey;
     private long chainSeq;
     private String chainPrev = AuditChain.GENESIS;
+    /** 链的起点证据：锚点记录它，读侧据此发现“删掉链首若干条”。 */
+    private long chainStartSeq;
+    private String chainStartHash = "";
     private long observedSize = -1L;
     private Object observedFileKey;
     /** 关闭后拒绝重开：迟到 worker 的审计不该把服务收尾时关掉的文件再打开一次。 */
@@ -87,6 +90,7 @@ public final class JsonlAuditSink implements AuditSink {
                 AuditChain.assertAnchorConsistent(file, chainKey);
                 String chained = AuditChain.decorate(
                         AuditJson.toLine(event), chainKey, chainSeq, chainPrev);
+                ensureChainStartLocked(chained);
                 byte[] line = (chained + "\n").getBytes(StandardCharsets.UTF_8);
                 ByteBuffer buffer = ByteBuffer.wrap(line);
                 while (buffer.hasRemaining()) {
@@ -195,7 +199,29 @@ public final class JsonlAuditSink implements AuditSink {
             return;
         }
         //  损坏、换密钥或同 seq 不同 hash 都交给 updateAnchor 按统一 fail-closed 口径抛错。
-        AuditChain.updateAnchor(file, chainKey, targetSeq, chainPrev);
+        AuditChain.updateAnchor(file, chainKey, targetSeq, chainPrev,
+                chainStartSeq, chainStartHash);
+    }
+
+    /** 在首条事件落盘前固定链起点；已有带起点锚点时优先复用，避免删除后再启动被重新自举。 */
+    private void ensureChainStartLocked(String chained) throws IOException {
+        if (chainStartSeq > 0L) {
+            return;
+        }
+        AuditChain.Anchor anchor = AuditChain.readAnchor(file);
+        if (anchor != null && anchor.hasStart()) {
+            chainStartSeq = anchor.startSeq();
+            chainStartHash = anchor.startHash();
+            return;
+        }
+        AuditChain.Tail first = AuditChain.firstAcrossRotations(file);
+        if (first.chained()) {
+            chainStartSeq = first.seq();
+            chainStartHash = first.hash();
+            return;
+        }
+        chainStartSeq = 1L;
+        chainStartHash = AuditChain.hashOf(chained);
     }
 
     private Path lockFile() {
@@ -237,6 +263,7 @@ public final class JsonlAuditSink implements AuditSink {
             throw new IOException("audit sink is closed: " + file);
         }
         ensureParentReady(file);
+        requireCompleteLastLine();
         Observed observed = observe();
         if (channel != null && channel.isOpen()) {
             if (observed.size() == observedSize
@@ -288,6 +315,25 @@ public final class JsonlAuditSink implements AuditSink {
             parentReady = false;
             ensureParentReady(lockFile);
             return FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        }
+    }
+
+    /** 残行是写中断的证据；APPEND 直接续写会把两条记录粘成一行，必须 fail-closed。 */
+    private void requireCompleteLastLine() throws IOException {
+        if (!Files.isRegularFile(file)) {
+            return;
+        }
+        long size = Files.size(file);
+        if (size == 0L) {
+            return;
+        }
+        try (FileChannel probe = FileChannel.open(file, StandardOpenOption.READ)) {
+            ByteBuffer last = ByteBuffer.allocate(1);
+            int read = probe.read(last, size - 1L);
+            if (read != 1 || last.get(0) != (byte) '\n') {
+                throw new IOException("audit file has an unterminated trailing line; refusing to append: "
+                        + file);
+            }
         }
     }
 

@@ -260,6 +260,9 @@ public final class McpLauncher {
             McpArtifactManifest manifest = McpArtifactManifest.parse(
                     versionDir.resolve("manifest.json"));
             McpClasspath.validate(versionDir, manifest);
+            McpLauncherArgs.validate(versionDir);
+            verifyShim(paths.shimPosix(), versionDir.resolve(manifest.launchers().get("posix")));
+            verifyShim(paths.shimWindows(), versionDir.resolve(manifest.launchers().get("windows")));
         } catch (IOException | RuntimeException e) {
             throw McpDistributionException.input("distribution artifact check failed,"
                     + " refusing to start: " + e.getMessage());
@@ -283,6 +286,23 @@ public final class McpLauncher {
         McpInstallReceipt receipt = McpInstallReceipt.read(paths.receiptFile(config.version()));
         if (!McpChecksums.same(config.checksum(), receipt.archiveSha256())) {
             throw McpDistributionException.input("config checksum does not match the install receipt: version=" + config.version());
+        }
+    }
+
+    /** 已安装的 shim 必须与签名包里的原始启动器逐字节一致，避免安装后被替换。 */
+    private static void verifyShim(Path installed, Path source) throws IOException {
+        if (installed == null || source == null) {
+            throw McpDistributionException.input("distribution launcher path is missing from manifest");
+        }
+        if (!Files.isRegularFile(installed)) {
+            throw McpDistributionException.input("installed launcher shim is missing: " + installed);
+        }
+        if (!Files.isRegularFile(source)) {
+            throw McpDistributionException.input("distribution launcher shim is missing: " + source);
+        }
+        if (Files.mismatch(installed, source) != -1L) {
+            throw McpDistributionException.input("installed launcher shim does not match the signed distribution: "
+                    + installed);
         }
     }
 

@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.PrintStream;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Semaphore;
@@ -47,10 +48,13 @@ final class AsyncOutputStream extends OutputStream {
     private final Thread writer;
 
     AsyncOutputStream(OutputStream delegate, String threadName, McpMetrics metrics) {
+        this(delegate, threadName, metrics, null);
+    }
+
+    AsyncOutputStream(OutputStream delegate, String threadName, McpMetrics metrics, PrintStream err) {
         this.delegate = delegate;
         this.metrics = metrics;
-        this.writer = new Thread(this::drain, threadName);
-        this.writer.setDaemon(true);
+        this.writer = McpThreads.newDaemon(threadName, this::drain, err, metrics);
         this.writer.start();
     }
 
@@ -103,6 +107,9 @@ final class AsyncOutputStream extends OutputStream {
             Thread.currentThread().interrupt();
         } catch (IOException e) {
             failure = e;
+        } catch (RuntimeException | Error e) {
+            failure = new IOException("protocol stdout writer terminated abnormally", e);
+            throw e;
         }
     }
 

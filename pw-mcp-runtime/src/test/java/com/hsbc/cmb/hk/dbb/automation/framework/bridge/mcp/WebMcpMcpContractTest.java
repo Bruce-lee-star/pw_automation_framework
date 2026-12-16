@@ -368,7 +368,7 @@ public class WebMcpMcpContractTest {
         String prefix = "https://example.test/" + "x".repeat(WebMcpLimits.MAX_FRAME_URL_CHARS);
         String firstUrl = prefix + "?tenant=one";
         String secondUrl = prefix + "?tenant=two";
-        String secret = "webmcp-approval-secret";
+        String secret = "0123456789abcdef".repeat(4);
         String previousSecret = System.getProperty(FileApprovalStore.SIGNING_SECRET_PROPERTY);
         Path approvalFile = Files.createTempFile("pw-webmcp-approval-", ".json");
         System.setProperty(FileApprovalStore.SIGNING_SECRET_PROPERTY, secret);

@@ -47,7 +47,7 @@ import static org.junit.Assert.assertTrue;
 /** {@code pw approve} 契约：pending 签核、签名绑定、指纹校验与桥侧消费。 */
 public class ApproveCommandContractTest {
 
-    private static final String SECRET = "e2e-signing-key";
+    private static final String SECRET = "0123456789abcdef".repeat(4);
     private static final String FINGERPRINT = "a".repeat(64);
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -239,7 +239,7 @@ public class ApproveCommandContractTest {
     public void askCanBeSignedByCliAndConsumedByBridge() throws Exception {
         Path file = file();
         String session = "e2e-session";
-        String principal = "e2e-user";
+        String principal = "alice@corp.example";
         McpGovernanceConfig config = new McpGovernanceConfig(session, principal,
                 GovernanceBudget.unlimited(), McpGovernanceConfig.BrowserWritePolicy.ASK,
                 McpGovernanceConfig.DEFAULT_PENDING_TTL_MILLIS, null, file, SECRET);

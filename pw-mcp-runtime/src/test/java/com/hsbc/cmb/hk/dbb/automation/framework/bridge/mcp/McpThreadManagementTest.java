@@ -11,12 +11,14 @@ import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
@@ -445,5 +447,77 @@ public class McpThreadManagementTest {
         assertTrue("提示必须给出可执行的翻页方向",
                 written.at("/result/content/0/text").asText().contains("offset/limit"));
         assertTrue("结构化字段也要声明原因", written.at("/result/structuredContent/tooLarge").asBoolean());
+    }
+
+    @Test
+    public void stdoutWriterStaysInRuntimeThreadGroup() throws Exception {
+        ThreadGroup group = McpThreads.newRuntimeThreadGroup();
+        ThreadGroup previous = McpThreads.enterGroup(group);
+        AsyncOutputStream out = null;
+        try {
+            out = new AsyncOutputStream(new ByteArrayOutputStream(), McpThreads.STDOUT_WRITER,
+                    metrics(), errStream(new ByteArrayOutputStream()));
+            ByteArrayOutputStream dump = new ByteArrayOutputStream();
+            assertEquals("stdout writer 必须由本 runtime 的线程组收尾与转储", 1,
+                    McpThreads.dumpThreads(McpThreads.STDOUT_WRITER, errStream(dump)));
+        } finally {
+            if (out != null) {
+                try {
+                    out.close();
+                } catch (IOException ignored) {
+                    //  测试夹具的 writer 未发生底层写故障。
+                }
+            }
+            McpThreads.exitGroup(previous);
+        }
+    }
+
+    @Test
+    public void stdoutWriterCrashIsCountedAndFailsLaterFrames() throws Exception {
+        McpMetrics local = metrics();
+        ByteArrayOutputStream errBytes = new ByteArrayOutputStream();
+        OutputStream broken = new OutputStream() {
+            @Override
+            public void write(int b) {
+                throw new IllegalStateException("stdout writer boom");
+            }
+        };
+        AsyncOutputStream out = new AsyncOutputStream(broken, "test-crash-writer", local,
+                errStream(errBytes));
+        try {
+            out.writeFrame("{\"id\":1}\n".getBytes(StandardCharsets.UTF_8));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (local.threadUncaughtValue() == 0L && System.nanoTime() < deadline) {
+                Thread.sleep(1L);
+            }
+            assertEquals("写线程异常终止必须计入 uncaught", 1L, local.threadUncaughtValue());
+            assertTrue("写线程异常必须落到 stderr，不能静默消失",
+                    errBytes.toString(StandardCharsets.UTF_8).contains("terminated abnormally"));
+            assertThrows(IOException.class,
+                    () -> out.writeFrame("{\"id\":2}\n".getBytes(StandardCharsets.UTF_8)));
+        } finally {
+            try {
+                out.close();
+            } catch (IOException ignored) {
+                //  writer 已失败，close 只负责回收线程。
+            }
+        }
+    }
+
+    @Test
+    public void workerCrashIsCountedInMetrics() throws Exception {
+        McpMetrics local = metrics();
+        try (ToolWorkerSlot slot = new ToolWorkerSlot(
+                7, local, errStream(new ByteArrayOutputStream()))) {
+            Future<JsonNode> result = slot.submit(() -> {
+                throw new IllegalStateException("worker boom");
+            });
+            assertThrows(ExecutionException.class, () -> result.get(2, TimeUnit.SECONDS));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (local.workerCrashedValue() == 0 && System.nanoTime() < deadline) {
+                Thread.sleep(1L);
+            }
+            assertEquals("worker 崩溃必须与审计可核对", 1, local.workerCrashedValue());
+        }
     }
 }

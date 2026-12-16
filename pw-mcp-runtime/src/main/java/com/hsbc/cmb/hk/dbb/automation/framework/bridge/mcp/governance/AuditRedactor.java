@@ -16,7 +16,11 @@ public final class AuditRedactor {
                     + "(?:\"[^\"]*\"|'[^']*'|(?:bearer|basic|digest)\\s+[^\\s,;]+|[^\\s,;]+)");
     private static final Pattern AUTH_SCHEME_TOKEN =
             Pattern.compile("(?i)\\b(bearer|basic|digest)\\s+[^\\s,;]+");
-    private static final Pattern SECRET_KEY = Pattern.compile("(?i)(" + SENSITIVE_WORDS + ")");
+    /** 键名判定不复用自由文本词表：'value'/'auth' 这类片段会把诊断字段整值遮蔽。 */
+    private static final Pattern SECRET_KEY = Pattern.compile(
+            "(?i)(?:^|[^a-z0-9])(?:token|password|passwd|secret|authorization|bearer|credential"
+                    + "|api[_-]?key|client[_-]?secret|access[_-]?key|session[_-]?id"
+                    + "|cookie|set[_-]?cookie)(?:$|[^a-z0-9])");
 
     private AuditRedactor() {
     }
@@ -32,7 +36,10 @@ public final class AuditRedactor {
 
     /** metadata 的键名本身已表明敏感时，整值替换，不做内容猜测。 */
     public static String value(String key, String value) {
-        if (key != null && SECRET_KEY.matcher(key).find()) {
+        String normalized = key(key);
+        if (SECRET_KEY.matcher(normalized).find()
+                || com.hsbc.cmb.hk.dbb.automation.framework.common.security
+                        .SensitiveDataSanitizer.isSensitiveBodyKey(key)) {
             return "<redacted>";
         }
         return text(value);

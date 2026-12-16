@@ -58,7 +58,9 @@ public class McpLauncherScriptsTest {
         assertFalse(posix.contains("$ROOT/lib/*"));
         assertTrue(posix.contains("java \"@$ARGS_FILE\""));
         assertTrue("shim 必须拒绝客户端注入的 JVM 选项",
-                posix.contains("-D*|-X*|-XX:*"));
+                posix.contains("-D*|-X*|-XX:*|-*|@*"));
+        assertTrue("只放行 serve 调用需要的参数",
+                posix.contains("serve|--config) continue ;;"));
         assertTrue("拒绝时必须给出可审计的报错",
                 posix.contains("JVM options are not allowed in client args"));
 
@@ -69,9 +71,12 @@ public class McpLauncherScriptsTest {
         assertTrue(windows.contains("launcher.args"));
         assertFalse(windows.contains("\\lib\\*"));
         assertTrue(windows.contains("java @\"%ARGS_FILE%\""));
-        assertTrue("Windows shim 必须拒绝 -D/-X/-XX 三类 JVM 选项",
-                windows.contains("\"-D\"") && windows.contains("\"-X\"")
-                        && windows.contains("\"-XX:\""));
+        assertTrue("Windows shim 必须拒绝所有开关和参数文件注入",
+                windows.contains("\"!ARG:~0,1!\"==\"-\"")
+                        && windows.contains("\"!ARG:~0,1!\"==\"@\""));
+        assertTrue("Windows shim 只放行 serve 调用需要的参数",
+                windows.contains("\"!ARG!\"==\"serve\"")
+                        && windows.contains("\"!ARG!\"==\"--config\""));
         assertTrue("拒绝时必须给出可审计的报错",
                 windows.contains("JVM options are not allowed in client args"));
     }

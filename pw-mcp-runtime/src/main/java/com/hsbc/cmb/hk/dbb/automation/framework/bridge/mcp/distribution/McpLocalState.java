@@ -35,14 +35,19 @@ public final class McpLocalState {
         if (archive == null || !Files.isRegularFile(archive)) {
             throw McpDistributionException.input("distribution does not exist: " + archive);
         }
-        String archiveSha = McpChecksums.sha256(archive);
-        if (expectedArchiveSha != null && !expectedArchiveSha.isBlank()) {
-            McpChecksums.verifyArchive(archive, expectedArchiveSha);
+        if (expectedArchiveSha == null || expectedArchiveSha.isBlank()) {
+            throw McpDistributionException.usage("install requires an external archive SHA-256");
         }
+        String archiveSha = McpChecksums.sha256(archive);
+        McpChecksums.verifyArchive(archive, expectedArchiveSha);
 
         Files.createDirectories(paths.cache());
         Path temp = paths.cache().resolve("install-" + UUID.randomUUID());
+        Path backup = paths.cache().resolve("backup-" + UUID.randomUUID());
         Files.createDirectories(temp);
+        boolean backedUp = false;
+        boolean movedToTarget = false;
+        Path target = null;
         try {
             McpFiles.unzip(archive, temp);
             McpChecksums.verifyTree(temp, temp.resolve("SHA256SUMS"));
@@ -57,14 +62,16 @@ public final class McpLocalState {
                 throw McpDistributionException.input("requested version does not match the distribution: requested="
                         + requestedVersion + ", manifest=" + version);
             }
-            Path target = paths.versionDir(version);
+            target = paths.versionDir(version);
             if (Files.exists(target) && !force) {
                 throw McpDistributionException.conflict("version already installed; use --force to overwrite: " + version);
             }
             if (Files.exists(target)) {
-                deleteRecursively(target);
+                McpFiles.move(target, backup);
+                backedUp = true;
             }
             McpFiles.move(temp, target);
+            movedToTarget = true;
             McpLauncherArgs.write(target);
 
             String manifestSha = McpChecksums.sha256(target.resolve("manifest.json"));
@@ -76,15 +83,25 @@ public final class McpLocalState {
             if (setCurrent) {
                 use(paths, version);
             }
+            deleteRecursively(backup);
             return receipt;
-        } finally {
-            try {
-                deleteRecursively(temp);
-            } catch (IOException cleanupFailure) {
-                //  清理失败不覆盖安装失败的主因；残留由下次安装继续使用唯一目录名隔离。
-                LOG.warn("Could not clean temporary install directory {}: {}", temp,
-                        cleanupFailure.getMessage());
+        } catch (IOException | RuntimeException e) {
+            if (backedUp) {
+                try {
+                    if (movedToTarget) {
+                        deleteRecursively(target);
+                    }
+                    if (Files.exists(backup)) {
+                        McpFiles.move(backup, target);
+                    }
+                } catch (IOException | RuntimeException restoreFailure) {
+                    e.addSuppressed(restoreFailure);
+                }
             }
+            throw e;
+        } finally {
+            cleanQuietly(temp);
+            cleanQuietly(backup);
         }
     }
 
@@ -161,6 +178,15 @@ public final class McpLocalState {
             for (Path path : paths) {
                 Files.deleteIfExists(path);
             }
+        }
+    }
+
+    private static void cleanQuietly(Path root) {
+        try {
+            deleteRecursively(root);
+        } catch (IOException cleanupFailure) {
+            LOG.warn("Could not clean temporary install directory {}: {}", root,
+                    cleanupFailure.getMessage());
         }
     }
 }

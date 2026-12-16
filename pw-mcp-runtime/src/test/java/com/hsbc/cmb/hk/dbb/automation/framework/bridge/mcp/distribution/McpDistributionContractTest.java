@@ -266,6 +266,56 @@ public class McpDistributionContractTest {
     }
 
     @Test
+    public void failedForceInstallRestoresPreviousVersionTree() throws Exception {
+        Path home = temp.newFolder("rollback-home").toPath();
+        McpDistributionPaths paths = McpDistributionPaths.of(home);
+        Path first = createDist("1.2.3", "dist-first.zip");
+        Path second = createDist("1.2.3", "dist-second.zip");
+        McpLocalState.install(paths, first, "1.2.3", "sha256:" + McpChecksums.sha256(first), false, false);
+        Path marker = paths.versionDir("1.2.3").resolve("marker.txt");
+        Files.writeString(marker, "old", StandardCharsets.UTF_8);
+
+        //  current.version 被非文件占位后，use() 会在安装后段失败，从而触发 force 覆盖回滚。
+        Path current = paths.currentVersionFile();
+        Files.createDirectories(current);
+        Files.writeString(current.resolve("occupied"), "blocked", StandardCharsets.UTF_8);
+
+        assertThrows(Exception.class, () -> McpLocalState.install(paths, second, "1.2.3",
+                "sha256:" + McpChecksums.sha256(second), true, true));
+
+        assertEquals("old", Files.readString(marker, StandardCharsets.UTF_8));
+        assertTrue(Files.isRegularFile(paths.versionDir("1.2.3").resolve("lib/pw-mcp-stub.jar")));
+        try (var files = Files.list(paths.cache())) {
+            assertFalse(files.anyMatch(path -> path.getFileName().toString().startsWith("backup-")));
+        }
+    }
+
+    @Test
+    public void launcherRejectsTamperedArgsAndInstalledShims() throws Exception {
+        Path home = temp.newFolder("launcher-integrity-home").toPath();
+        McpDistributionPaths paths = McpDistributionPaths.of(home);
+        Path dist = createDist("1.2.3");
+        String sha = "sha256:" + McpChecksums.sha256(dist);
+        McpLocalState.install(paths, dist, "1.2.3", sha, false, true);
+        McpProjectConfig config = McpProjectConfig.template("1.2.3", sha);
+        Path args = paths.versionDir("1.2.3").resolve(McpLauncherArgs.FILE_NAME);
+        byte[] originalArgs = Files.readAllBytes(args);
+        Path shim = paths.shimPosix();
+        byte[] originalShim = Files.readAllBytes(shim);
+
+        McpLauncher.verifyDistribution(paths, config);
+
+        Files.writeString(args, "tampered\n", StandardCharsets.UTF_8);
+        assertThrows(McpDistributionException.class, () -> McpLauncher.verifyDistribution(paths, config));
+        Files.write(args, originalArgs);
+
+        Files.writeString(shim, "tampered\n", StandardCharsets.UTF_8);
+        assertThrows(McpDistributionException.class, () -> McpLauncher.verifyDistribution(paths, config));
+        Files.write(shim, originalShim);
+        McpLauncher.verifyDistribution(paths, config);
+    }
+
+    @Test
     public void resetKeepsOperatorPrincipalAndReportsWhatItChanges() {
         McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
         McpProjectConfig operator = new McpProjectConfig(template.schemaVersion(), template.version(),
@@ -317,6 +367,9 @@ public class McpDistributionContractTest {
         assertEquals(List.of("user.alias"), reread.aliases().usersByEnv().get("O63_SIT1"));
         assertEquals(List.of("internal.example.test"), reread.redaction().internalHostSuffixes());
         assertFalse(McpProjectConfig.template("1.2.3", "").hasChecksum());
+        try (var files = Files.list(file.getParent())) {
+            assertFalse(files.anyMatch(path -> path.getFileName().toString().startsWith("config.json.tmp-")));
+        }
     }
 
     @Test
@@ -360,7 +413,7 @@ public class McpDistributionContractTest {
         JsonNode pw = merged.path("mcpServers").get("pw");
         assertTrue(McpIdeConfigEditor.isStable(pw, ".pw-mcp/config.json"));
         assertEquals("other-server", merged.path("mcpServers").path("other").path("command").asText());
-        assertTrue(Files.isRegularFile(ide.resolveSibling("mcp.json.pw-mcp.bak")));
+        assertTrue(Files.isRegularFile(ide.resolveSibling("mcp.json.pw-mcp.bak.1")));
 
         McpIdeConfigEditor.MergeResult again = McpIdeConfigEditor.merge(ide, ".pw-mcp/config.json", false);
         assertFalse(again.changed());
@@ -375,10 +428,16 @@ public class McpDistributionContractTest {
 
         assertTrue(McpIdeConfigEditor.merge(ide, ".pw-mcp/config.json", false).changed());
 
-        Path backup = ide.resolveSibling("mcp.json.pw-mcp.bak");
+        Path backup = ide.resolveSibling("mcp.json.pw-mcp.bak.1");
         assertTrue(Files.isRegularFile(backup));
         assertTrue(Files.readString(backup, StandardCharsets.UTF_8).contains("other-server"));
         assertFalse(Files.readString(backup, StandardCharsets.UTF_8).contains("\"pw\""));
+
+        assertTrue(McpIdeConfigEditor.merge(ide, ".pw-mcp/config-2.json", true).changed());
+        Path secondBackup = ide.resolveSibling("mcp.json.pw-mcp.bak.2");
+        assertTrue(Files.isRegularFile(secondBackup));
+        assertTrue(Files.readString(secondBackup, StandardCharsets.UTF_8).contains(".pw-mcp/config.json"));
+        assertTrue(Files.readString(backup, StandardCharsets.UTF_8).contains("other-server"));
     }
 
     @Test
@@ -574,7 +633,8 @@ public class McpDistributionContractTest {
 
     @Test
     public void auditRedactorMasksSensitiveKeysAndAssignments() {
-        assertEquals("<redacted>", AuditRedactor.value("value", "MyP@ssw0rd"));
+        assertEquals("泛型 value 键不得被过度遮蔽", "MyP@ssw0rd",
+                AuditRedactor.value("value", "MyP@ssw0rd"));
         assertEquals("<redacted>", AuditRedactor.value("X-API-Key", "abc123"));
         assertTrue(AuditRedactor.text("authorization: \"Bearer eyJhbGciOi\"")
                 .contains("<redacted>"));
@@ -591,7 +651,11 @@ public class McpDistributionContractTest {
     }
 
     private Path createDist(String version) throws IOException {
-        Path stage = temp.newFolder("stage-" + version.replace('.', '-')).toPath();
+        return createDist(version, "dist-" + version + ".zip");
+    }
+
+    private Path createDist(String version, String archiveName) throws IOException {
+        Path stage = temp.newFolder("stage-" + archiveName.replace(".zip", "").replace('-', '_')).toPath();
         Files.createDirectories(stage.resolve("bin"));
         Files.createDirectories(stage.resolve("lib"));
         Files.writeString(stage.resolve("bin/pw-mcp"), "#!/bin/sh\nexit 0\n", StandardCharsets.UTF_8);
@@ -633,7 +697,7 @@ public class McpDistributionContractTest {
         }
         Files.writeString(stage.resolve("SHA256SUMS"), sums.toString(), StandardCharsets.UTF_8);
 
-        Path zip = temp.newFile("dist-" + version + ".zip").toPath();
+        Path zip = temp.newFile(archiveName).toPath();
         try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(zip));
              var walk = Files.walk(stage)) {
             for (Path file : walk.filter(Files::isRegularFile)

@@ -600,18 +600,36 @@ public final class BrowserToolAdapter {
     private SnapshotPage pageFor(BrowserCommandChannel channel, String requestedId, String refFormat,
                                  boolean nlsKeys, boolean includeOcclusion) {
         SnapshotPage cached = snapshotPage;
-        if (cached != null && cached.snapshotId().equals(requestedId)
-                && cached.includeOcclusion() != includeOcclusion) {
-            throw new IllegalStateException("includeOcclusion cannot change within one snapshot "
-                    + "(snapshot was taken with includeOcclusion=" + cached.includeOcclusion()
-                    + "); restart paging at offset=0");
+        if (cached != null && !cached.snapshotId().equals(requestedId)) {
+            throw new IllegalArgumentException("snapshot changed; restart paging at offset=0");
         }
-        if (cached != null && cached.snapshotId().equals(requestedId)
+        if (cached != null) {
+            if (!cached.refSchema().equals(refFormat)) {
+                throw new IllegalStateException("refFormat cannot change within one snapshot "
+                        + "(snapshot is " + cached.refSchema() + ", request was " + refFormat
+                        + "); restart paging at offset=0");
+            }
+            if (cached.nlsKeys() != nlsKeys) {
+                throw new IllegalStateException("nlsKeys cannot change within one snapshot "
+                        + "(snapshot was taken with nlsKeys=" + cached.nlsKeys()
+                        + "); restart paging at offset=0");
+            }
+            if (cached.includeOcclusion() != includeOcclusion) {
+                throw new IllegalStateException("includeOcclusion cannot change within one snapshot "
+                        + "(snapshot was taken with includeOcclusion=" + cached.includeOcclusion()
+                        + "); restart paging at offset=0");
+            }
+        }
+        if (cached != null
                 && clock.getAsLong() - cached.capturedAtMillis() <= snapshotCacheTtlMillis) {
             recaptured = false;
             return cached;
         }
-        SnapshotPage fresh = capture(channel, channel.snapshot(), refFormat, nlsKeys, includeOcclusion);
+        String captureRefFormat = cached == null ? refFormat : cached.refSchema();
+        boolean captureNlsKeys = cached == null ? nlsKeys : cached.nlsKeys();
+        boolean captureOcclusion = cached == null ? includeOcclusion : cached.includeOcclusion();
+        SnapshotPage fresh = capture(channel, channel.snapshot(), captureRefFormat,
+                captureNlsKeys, captureOcclusion);
         if (!fresh.snapshotId().equals(requestedId)) {
             throw new IllegalArgumentException(
                     "snapshot changed; restart paging at offset=0");
@@ -1853,17 +1871,13 @@ public final class BrowserToolAdapter {
             }
         }
         StepVerificationResult result = host.runPlan(plan, url);
-        if (channel != null) {
-            String live = channel.currentUrl();
-            Result observedBlocked = live == null || live.isBlank()
-                    ? null : rejectObservedUrl(live, McpToolCatalog.RUN_PLAN, "run_plan");
-            if (observedBlocked != null) {
-                cancelCurrentSession();
-                return observedBlocked;
-            }
-            if (live != null && !live.isBlank()) {
-                currentUrl = live;
-            }
+        //  批量计划在宿主自己的通道上执行；交互会话的 channel 不是它的最终落点。
+        String live = result.finalUrl();
+        Result observedBlocked = live == null || live.isBlank()
+                ? null : rejectObservedUrl(live, McpToolCatalog.RUN_PLAN, "run_plan");
+        if (observedBlocked != null) {
+            cancelCurrentSession();
+            return observedBlocked;
         }
         snapshotPage = null;
 

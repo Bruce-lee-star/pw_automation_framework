@@ -37,8 +37,12 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -236,6 +240,19 @@ public class McpStdioServerTest {
         } finally {
             stream.close();
         }
+    }
+
+    @Test
+    public void oversizedFrameOnPlainStreamCountsStdoutRejected() throws Exception {
+        McpMetrics metrics = new McpMetrics();
+        PrintStream plain = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+        ObjectNode oversized = MAPPER.createObjectNode();
+        oversized.put("blob", "x".repeat(McpBoundaries.MAX_STDOUT_FRAME_BYTES));
+
+        assertThrows(AsyncOutputStream.OversizedFrameRejection.class,
+                () -> McpStdioServer.emitGuarded(plain, oversized, null, null, metrics));
+        assertEquals("非 ProtocolOut 的大帧拒绝必须同口径计数", 1L,
+                metrics.stdoutRejectedValue());
     }
 
     @Test
@@ -606,12 +623,14 @@ public class McpStdioServerTest {
         JsonNode perform = null;
         JsonNode openPage = null;
         JsonNode webCall = null;
+        JsonNode nls = null;
         for (JsonNode tool : tools) {
             switch (tool.at("/name").asText()) {
                 case "analyze_requirement" -> prompt = tool;
                 case "perform_action" -> perform = tool;
                 case "open_page" -> openPage = tool;
                 case "call_webmcp_tool" -> webCall = tool;
+                case "nls" -> nls = tool;
                 default -> { }
             }
         }
@@ -619,6 +638,7 @@ public class McpStdioServerTest {
         assertNotNull(perform);
         assertNotNull(openPage);
         assertNotNull(webCall);
+        assertNotNull(nls);
         assertTrue("只读工具必须标 readOnlyHint，客户端才能自动放行",
                 prompt.at("/annotations/readOnlyHint").asBoolean(false));
         assertFalse("analyze_requirement 不写任何文件，不得标 destructiveHint",
@@ -633,6 +653,8 @@ public class McpStdioServerTest {
                 webCall.at("/annotations/destructiveHint").asBoolean(false));
         assertFalse("页面工具可能有副作用，不得标幂等",
                 webCall.at("/annotations/idempotentHint").asBoolean(true));
+        assertFalse("nls op=reload 会重读并替换进程内文案表，不得标只读",
+                nls.at("/annotations/readOnlyHint").asBoolean(true));
         JsonNode actionEnum = perform.at("/inputSchema/properties/action/enum");
         assertTrue("action 必须给枚举，模型拼错可在 schema 层拒掉", actionEnum.isArray());
         assertEquals(Command.ActionType.values().length, actionEnum.size());
@@ -2100,6 +2122,99 @@ public class McpStdioServerTest {
     }
 
     @Test
+    public void finishPumpDrainsFrameRacedWithFullQueue() throws Exception {
+        Inbound first = Inbound.request(MAPPER.readTree(
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"));
+        Inbound second = Inbound.request(MAPPER.readTree(
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}"));
+        CountDownLatch putEntered = new CountDownLatch(1);
+        BlockingQueue<Inbound> liveFrames = new ArrayBlockingQueue<>(1) {
+            @Override
+            public void put(Inbound item) throws InterruptedException {
+                putEntered.countDown();
+                super.put(item);
+            }
+        };
+        liveFrames.put(first);
+        AtomicReference<CompletableFuture<Inbound>> waiter =
+                new AtomicReference<>(new CompletableFuture<>());
+        AtomicBoolean inputClosed = new AtomicBoolean();
+        Thread pump = McpThreads.newDaemon("test-full-queue-pump",
+                () -> McpStdioServer.pumpOne(() -> second, liveFrames, waiter, inputClosed),
+                null, new McpMetrics());
+        pump.start();
+        assertTrue("pump 必须已进入满队列 put", putEntered.await(2, TimeUnit.SECONDS));
+
+        Deque<JsonNode> queued = new ArrayDeque<>();
+        McpStdioServer.finishPump(pump, liveFrames, queued,
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new AtomicInteger(), null, null, new McpMetrics());
+
+        assertFalse("收尾返回前 pump 必须已经退出", pump.isAlive());
+        assertEquals("满队列竞争帧不得丢失", 2, queued.size());
+        assertEquals(first.frame(), queued.pollFirst());
+        assertEquals(second.frame(), queued.pollFirst());
+    }
+
+    @Test
+    public void deferredControlFrameIsCountedAndWarnedOnce() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        OutputStream blocked = new OutputStream() {
+            @Override
+            public void write(int b) throws IOException {
+                write(new byte[] {(byte) b}, 0, 1);
+            }
+
+            @Override
+            public void write(byte[] bytes, int offset, int length) throws IOException {
+                entered.countDown();
+                try {
+                    if (!release.await(5, TimeUnit.SECONDS)) {
+                        throw new IOException("test writer was not released");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("test writer interrupted", e);
+                }
+            }
+        };
+        McpMetrics metrics = new McpMetrics();
+        AsyncOutputStream async = new AsyncOutputStream(blocked, "control-defer-writer", metrics);
+        McpStdioServer.ProtocolOut out = new McpStdioServer.ProtocolOut(async);
+        ByteArrayOutputStream errBytes = new ByteArrayOutputStream();
+        PrintStream err = new PrintStream(errBytes, true, StandardCharsets.UTF_8);
+        try {
+            byte[] chunk = new byte[64 * 1024];
+            async.writeControl(chunk);
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            for (int written = chunk.length;
+                 written < McpBoundaries.RESERVED_STDOUT_CONTROL_BYTES;
+                 written += chunk.length) {
+                async.writeControl(chunk);
+            }
+            JsonNode frame = MAPPER.readTree(
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}");
+            Deque<JsonNode> control = new ArrayDeque<>();
+            control.addLast(frame);
+            Set<JsonNode> deferred = Collections.newSetFromMap(new IdentityHashMap<>());
+            for (int attempt = 0; attempt < 3; attempt++) {
+                McpStdioServer.OutboundQueues.drainOne(
+                        control, out, new AtomicInteger(), metrics, err, true, deferred);
+            }
+            assertEquals("同一控制帧的多次重试只计一次 deferred", 1L,
+                    metrics.outboundDeferredValue());
+            String warnings = errBytes.toString(StandardCharsets.UTF_8);
+            assertEquals("deferred 告警不得每轮放大", 1,
+                    warnings.split("control notification deferred", -1).length - 1);
+            assertEquals("控制帧仍留在队首等待下一次排空", frame, control.peekFirst());
+        } finally {
+            release.countDown();
+            async.close();
+        }
+    }
+
+    @Test
     public void halfWrittenFrameDoesNotFreezeTheToolDeadline() throws Exception {
         CountDownLatch release = new CountDownLatch(1);
         AgentGovernanceHarness slow = new AgentGovernanceHarness() {
@@ -2245,6 +2360,7 @@ public class McpStdioServerTest {
                 Thread.sleep(20L);
             }
             assertEquals("stdout 写线程仍阻塞时，分发票必须已经处理复位帧", 1, metrics.resets());
+            assertEquals("超时必须与 TIMEOUT 审计同口径计数", 1L, metrics.callTimeoutValue());
         } finally {
             releaseGovernance.countDown();
             releaseStdout.countDown();

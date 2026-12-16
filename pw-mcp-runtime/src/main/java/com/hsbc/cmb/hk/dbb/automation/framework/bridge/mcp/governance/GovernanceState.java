@@ -142,13 +142,26 @@ public final class GovernanceState {
 
     private static String mac(String key, String auditId, String configSnapshot,
                               String policyChange, long auditSeq) throws IOException {
-        String payload = auditId + "\n" + configSnapshot + "\n" + policyChange + "\n" + auditSeq;
+        StringBuilder payload = new StringBuilder();
+        appendField(payload, auditId);
+        appendField(payload, configSnapshot);
+        appendField(payload, policyChange);
+        payload.append("seq=").append(auditSeq).append('|');
         try {
             Mac hmac = Mac.getInstance("HmacSHA256");
             hmac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            return HexFormat.of().formatHex(hmac.doFinal(payload.getBytes(StandardCharsets.UTF_8)));
+            return HexFormat.of().formatHex(hmac.doFinal(
+                    payload.toString().getBytes(StandardCharsets.UTF_8)));
         } catch (Exception e) {
             throw new IOException("cannot compute governance state HMAC", e);
         }
+    }
+
+    private static void appendField(StringBuilder payload, String value) {
+        if (value == null) {
+            payload.append("-1|");
+            return;
+        }
+        payload.append(value.length()).append(':').append(value).append('|');
     }
 }

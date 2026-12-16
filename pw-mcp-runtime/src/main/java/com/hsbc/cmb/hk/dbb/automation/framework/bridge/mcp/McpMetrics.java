@@ -25,6 +25,7 @@ final class McpMetrics {
     private final AtomicLong outboundDropped = new AtomicLong();
     private final AtomicLong outboundDeferred = new AtomicLong();
     private final AtomicLong stdoutRejected = new AtomicLong();
+    private final AtomicLong callTimeout = new AtomicLong();
     private final AtomicInteger auditDepth = new AtomicInteger();
     private final AtomicLong auditDegraded = new AtomicLong();
     private final AtomicLong auditWriteFailures = new AtomicLong();
@@ -48,6 +49,10 @@ final class McpMetrics {
 
     void workerCrashed() {
         workerCrashed.incrementAndGet();
+    }
+
+    int workerCrashedValue() {
+        return workerCrashed.get();
     }
 
     /**
@@ -110,6 +115,14 @@ final class McpMetrics {
         return stdoutRejected.get();
     }
 
+    void callTimeout() {
+        callTimeout.incrementAndGet();
+    }
+
+    long callTimeoutValue() {
+        return callTimeout.get();
+    }
+
     void auditDepth(int depth) {
         auditDepth.set(depth);
     }
@@ -127,6 +140,10 @@ final class McpMetrics {
         threadUncaught.incrementAndGet();
     }
 
+    long threadUncaughtValue() {
+        return threadUncaught.get();
+    }
+
     /** 关闭时的一行汇总：字段名固定，便于日志采集侧直接解析。 */
     String summary() {
         return "workers=" + workerLive.get() + "(abandoned=" + workerAbandoned.get()
@@ -138,6 +155,7 @@ final class McpMetrics {
                 + " outboundDropped=" + outboundDropped.get()
                 + " outboundDeferred=" + outboundDeferred.get()
                 + " stdoutRejected=" + stdoutRejected.get()
+                + " timeouts=" + callTimeout.get()
                 + " audit=" + auditDepth.get() + "(degraded=" + auditDegraded.get()
                 + ",failures=" + auditWriteFailures.get() + ")"
                 + " uncaught=" + threadUncaught.get();

@@ -40,7 +40,13 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -455,6 +461,7 @@ public class AgentGovernanceContractTest {
     public void approvalStorageFailureIsNotReportedAsInvalidGrant() {
         McpGovernanceConfig config = config(McpGovernanceConfig.BrowserWritePolicy.ASK, "alice");
         InMemoryApprovalStore backing = new InMemoryApprovalStore();
+        AtomicReference<String> observedSigner = new AtomicReference<>();
         ApprovalStore unavailable = new ApprovalStore() {
             @Override
             public void put(ApprovalGrant grant) {
@@ -482,7 +489,9 @@ public class AgentGovernanceContractTest {
             }
 
             @Override
-            public boolean consume(String approvalId, ToolCallRequest request, long nowMillis) {
+            public boolean consume(String approvalId, ToolCallRequest request,
+                                   String expectedSigner, long nowMillis) {
+                observedSigner.set(expectedSigner);
                 throw new ApprovalStore.UnavailableException("approval file is locked",
                         new IOException("disk full"));
             }
@@ -514,6 +523,7 @@ public class AgentGovernanceContractTest {
             assertFalse("不能把磁盘/锁故障说成授权失效: " + expected.getMessage(),
                     expected.getMessage().contains("no longer valid"));
         }
+        assertEquals("alice", observedSigner.get());
 
         List<ToolCallAuditEvent> events = sink.events();
         assertEquals("意图与配对拒绝各一条", 2, events.size());
@@ -523,6 +533,61 @@ public class AgentGovernanceContractTest {
         assertTrue(paired.failureReason().contains("approvalStorageUnavailable"));
         assertTrue("存储故障时授权未被消费，保留可重试语义",
                 backing.find(asked.approvalId(), System.currentTimeMillis()).isPresent());
+    }
+
+    @Test
+    public void approvalPendingStorageFailureIsAuditedAsDeny() throws Exception {
+        McpGovernanceConfig config = config(McpGovernanceConfig.BrowserWritePolicy.ASK, "alice");
+        InMemoryApprovalStore backing = new InMemoryApprovalStore();
+        ApprovalStore unavailable = new ApprovalStore() {
+            @Override
+            public void put(ApprovalGrant grant) {
+                backing.put(grant);
+            }
+
+            @Override
+            public void putPending(ApprovalPending pending) {
+                throw new ApprovalStore.UnavailableException("approval file is locked",
+                        new IOException("disk full"));
+            }
+
+            @Override
+            public Optional<ApprovalPending> findPending(String approvalId, long nowMillis) {
+                return backing.findPending(approvalId, nowMillis);
+            }
+
+            @Override
+            public void removePending(String approvalId) {
+                backing.removePending(approvalId);
+            }
+
+            @Override
+            public Optional<ApprovalGrant> find(String approvalId, long nowMillis) {
+                return backing.find(approvalId, nowMillis);
+            }
+
+            @Override
+            public boolean consume(String approvalId, ToolCallRequest request,
+                                   String expectedSigner, long nowMillis) {
+                return backing.consume(approvalId, request, expectedSigner, nowMillis);
+            }
+        };
+        GovernanceTestSupport.ListAuditSink sink = GovernanceTestSupport.auditSink();
+        AgentGovernanceHarness harness = new DefaultAgentGovernanceHarness(config,
+                new DefaultGovernancePolicy(config, unavailable), unavailable, sink);
+        BrowserToolAdapter browser = new BrowserToolAdapter(new NoopHost());
+
+        JsonNode frame = call(browserCall("perform_action", MAPPER.createObjectNode()
+                        .put("action", "CLICK").put("target", "role=button;name=Submit")),
+                new SkeletonToolAdapter(), browser, harness, GovernanceTestSupport.context());
+
+        JsonNode payload = payload(frame);
+        assertEquals("DENY", payload.path("decision").asText());
+        assertTrue(payload.path("reason").asText().contains("approvalStorageUnavailable"));
+        List<ToolCallAuditEvent> events = sink.events();
+        assertEquals("存储故障也必须留下可复核的拒绝证据", 1, events.size());
+        assertEquals(GovernanceAction.DENY, events.get(0).decision());
+        assertTrue(events.get(0).failureReason().contains("approvalStorageUnavailable"));
     }
 
     @Test
@@ -607,6 +672,85 @@ public class AgentGovernanceContractTest {
         assertTrue(decision.reason().contains("configured principal"));
         assertTrue("签核人错误不能消费掉授权",
                 store.find(asked.approvalId(), System.currentTimeMillis()).isPresent());
+    }
+
+    @Test
+    public void nullPrincipalCannotBypassHighRiskPolicy() {
+        McpGovernanceConfig config = config(McpGovernanceConfig.BrowserWritePolicy.ASK, "alice");
+        InMemoryApprovalStore store = new InMemoryApprovalStore();
+        DefaultGovernancePolicy policy = new DefaultGovernancePolicy(config, store);
+        ToolCallRequest anonymous = new ToolCallRequest("perform_action", "browser-host",
+                ToolRisk.HIGH, "test-session", null, Map.of("suffix", "anonymous"),
+                Map.of("target", "digest-anonymous"));
+
+        GovernanceDecision decision = policy.decide(anonymous, System.currentTimeMillis());
+
+        assertEquals(GovernanceAction.DENY, decision.action());
+        assertTrue(decision.reason().contains("identified principal"));
+    }
+
+    @Test
+    public void inMemoryApprovalStoreSharesTheFileStorePendingInvariants() {
+        InMemoryApprovalStore store = new InMemoryApprovalStore();
+        ToolCallRequest first = writeRequest("in-memory-first");
+        ToolCallRequest second = writeRequest("in-memory-second");
+        long expiry = System.currentTimeMillis() + 60_000L;
+        String id = "pending-in-memory";
+        store.putPending(new ApprovalPending(id, first.tool(), first.fingerprint(), expiry));
+
+        assertThrows(IllegalStateException.class, () -> store.putPending(
+                new ApprovalPending(id, second.tool(), second.fingerprint(), expiry)));
+        assertThrows(IllegalStateException.class, () -> store.grant(
+                new ApprovalGrant(id, second.tool(), second.fingerprint(), expiry, 1, "alice")));
+        store.grant(new ApprovalGrant(id, first.tool(), first.fingerprint(), expiry, 1, "alice"));
+
+        assertTrue(store.consume(id, first, System.currentTimeMillis()));
+        assertTrue("消费后 pending 必须随 grant 一起失效",
+                store.findPending(id, System.currentTimeMillis()).isEmpty());
+    }
+
+    @Test
+    public void concurrentIntentAuditsCannotExceedBudget() throws Exception {
+        GovernanceTestSupport.ListAuditSink sink = GovernanceTestSupport.auditSink();
+        AgentGovernanceHarness harness = GovernanceTestSupport.withBudget(sink,
+                new GovernanceBudget(1, 1_000_000, 60_000L));
+        ToolCallAuditEvent event = new ToolCallAuditEvent("budget-race", System.currentTimeMillis(),
+                "test-session", "test-user", "verify_plan", "local-cli", ToolRisk.LOW,
+                GovernanceAction.ALLOW, "allowed", null, false, "", 0, 0, 0L, "fp", "rf", Map.of());
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<Boolean>> futures = List.of(
+                    pool.submit(() -> {
+                        start.await();
+                        try {
+                            ((McpProtocol.IntentAuditCapable) harness).auditIntent(null, null, event);
+                            return true;
+                        } catch (IllegalStateException denied) {
+                            return false;
+                        }
+                    }),
+                    pool.submit(() -> {
+                        start.await();
+                        try {
+                            ((McpProtocol.IntentAuditCapable) harness).auditIntent(null, null, event);
+                            return true;
+                        } catch (IllegalStateException denied) {
+                            return false;
+                        }
+                    }));
+            start.countDown();
+            int admitted = 0;
+            for (Future<Boolean> future : futures) {
+                if (future.get(10, TimeUnit.SECONDS)) {
+                    admitted++;
+                }
+            }
+            assertEquals("并发审计认领只能放行一个执行额度", 1, admitted);
+            assertEquals("被预算拒绝的线程不得写入意图审计", 1, sink.events().size());
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test
@@ -858,6 +1002,18 @@ public class AgentGovernanceContractTest {
         } finally {
             Files.deleteIfExists(file);
         }
+    }
+
+    @Test
+    public void auditRedactorKeepsDiagnosticMetadataValues() {
+        assertEquals("alice", com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance
+                .AuditRedactor.value("value", "alice"));
+        assertEquals("bob", com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance
+                .AuditRedactor.value("author", "bob"));
+        assertEquals("<redacted>", com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance
+                .AuditRedactor.value("authorization", "Bearer abc123"));
+        assertEquals("<redacted>", com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance
+                .AuditRedactor.value("apiKey", "abc123"));
     }
 
     @Test

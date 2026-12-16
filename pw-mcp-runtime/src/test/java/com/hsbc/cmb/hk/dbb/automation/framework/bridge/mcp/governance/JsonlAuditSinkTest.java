@@ -69,6 +69,24 @@ public class JsonlAuditSinkTest {
     }
 
     @Test
+    public void residualLineIsNotExtendedByAppend() throws Exception {
+        Path file = tmp.getRoot().toPath().resolve("residual.jsonl");
+        String residual = "{\"eventId\":\"partial\"";
+        Files.writeString(file, residual, StandardCharsets.UTF_8);
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        try {
+            sink.write(event("evt-after-residual"));
+            fail("残行必须以 fail-closed 拒绝，不能让 APPEND 把两条记录粘成一行");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("unterminated trailing line"));
+        } finally {
+            sink.close();
+        }
+        assertEquals("拒绝写入后残行必须原样保留", residual,
+                Files.readString(file, StandardCharsets.UTF_8));
+    }
+
+    @Test
     public void firstWriteCreatesTheMissingAuditDirectoryOnce() throws Exception {
         //  目录只在首次写入时建一次（每个事件都 mkdir 是工具调用热路径上的纯浪费），
         //  但"第一次就把全路径建出来"这条不能退：调用方不会替我们建目录。

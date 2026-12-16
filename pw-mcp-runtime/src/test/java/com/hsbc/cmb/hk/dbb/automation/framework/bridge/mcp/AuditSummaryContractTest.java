@@ -245,6 +245,25 @@ public class AuditSummaryContractTest {
     }
 
     @Test
+    public void deletedFirstLineBreaksChain() throws Exception {
+        Path file = folder.newFile("deleted-head.jsonl").toPath();
+        JsonlAuditSink sink = new JsonlAuditSink(file);
+        for (int i = 0; i < 3; i++) {
+            sink.write(event("check", "local-cli", ToolRisk.MEDIUM, GovernanceAction.ALLOW,
+                    null, true, "", 1_000L + i, "allowed"));
+        }
+        sink.close();
+
+        String[] lines = Files.readString(file, StandardCharsets.UTF_8).split("\n");
+        Files.writeString(file, lines[1] + "\n" + lines[2] + "\n", StandardCharsets.UTF_8);
+
+        AuditSummary summary = AuditSummary.read(file);
+
+        assertEquals("删掉链首后剩余记录虽能自洽，锚点起点仍必须报脏", 1L, summary.chainFailures());
+        assertFalse(summary.clean());
+    }
+
+    @Test
     public void anchorDetectsWholeChainDeletion() throws Exception {
         Path file = folder.newFile("anchor-deleted.jsonl").toPath();
         JsonlAuditSink sink = new JsonlAuditSink(file);

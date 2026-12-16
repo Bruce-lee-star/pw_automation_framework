@@ -19,14 +19,20 @@ public final class StepVerificationResult {
     private final int passedSteps;
     private final int checkedExpectations;
     private final int passedExpectations;
+    private final String finalUrl;
 
     public StepVerificationResult(List<SnapshotVerificationResult> perStep) {
+        this(perStep, null);
+    }
+
+    public StepVerificationResult(List<SnapshotVerificationResult> perStep, String finalUrl) {
         this.perStep = Collections.unmodifiableList(new ArrayList<>(perStep));
         this.allPassed = perStep.stream().allMatch(SnapshotVerificationResult::allPassed);
         this.steps = perStep.size();
         this.passedSteps = (int) perStep.stream().filter(SnapshotVerificationResult::allPassed).count();
         this.checkedExpectations = perStep.stream().mapToInt(SnapshotVerificationResult::checked).sum();
         this.passedExpectations = perStep.stream().mapToInt(SnapshotVerificationResult::passed).sum();
+        this.finalUrl = finalUrl == null || finalUrl.isBlank() ? null : finalUrl.trim();
     }
 
     public boolean allPassed() { return allPassed; }
@@ -35,6 +41,9 @@ public final class StepVerificationResult {
     public int passedSteps() { return passedSteps; }
     public int checkedExpectations() { return checkedExpectations; }
     public int passedExpectations() { return passedExpectations; }
+
+    /** 执行通道归还前的最终落点；调用方据此做出站二次校验。 */
+    public String finalUrl() { return finalUrl; }
 
     /** 跨步汇总的全部失败明细。 */
     public List<AssertionFailure> allFailures() {

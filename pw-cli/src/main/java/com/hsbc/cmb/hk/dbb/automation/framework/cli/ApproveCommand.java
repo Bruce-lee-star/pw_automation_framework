@@ -176,21 +176,21 @@ final class ApproveCommand implements PwCommand {
      * 签核人：{@code --signer} &gt; 待签项携带的服务端 principal &gt; 当前系统用户名。
      *
      * <p>它<b>参与 grant 的 HMAC</b>：签完再改文件里的名字，验签直接失败。
-     * 手工签核没有 pending 可绑定，仍回退系统用户名，但生产路径应使用 {@code --pending}。</p>
+     * pending 绑定的 principal 必须原样保留：归一化或截断后无法与桥侧 principal 精确匹配，
+     * 会让 {@code alice@corp.example} 这类合法主体永远签核失败。</p>
      */
     private static String resolveSigner(CliOptions options, String fallback) {
         String explicit = options.has("signer") ? options.require("signer", "签核人").trim() : "";
         String base = fallback == null ? "" : fallback.trim();
         String value = !explicit.isEmpty() ? explicit
                 : (!base.isEmpty() ? base : System.getProperty("user.name", ""));
-        String normalized = value.trim().replaceAll("[^A-Za-z0-9._-]", "-");
-        if (normalized.length() > ApprovalGrant.MAX_SIGNER_CHARS) {
-            normalized = normalized.substring(0, ApprovalGrant.MAX_SIGNER_CHARS);
+        String signer = value == null ? "" : value.trim();
+        if (signer.isEmpty() || signer.length() > ApprovalGrant.MAX_SIGNER_CHARS
+                || signer.chars().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("--signer / pending principal 必须是非空、无控制字符且不超过 "
+                    + ApprovalGrant.MAX_SIGNER_CHARS + " 字符的标识");
         }
-        if (normalized.isEmpty() || normalized.chars().allMatch(ch -> ch == '-')) {
-            throw new IllegalArgumentException("--signer 必须是可打印标识（字母数字与 . _ -）");
-        }
-        return normalized;
+        return signer;
     }
 
     private static String shortFingerprint(String fingerprint) {

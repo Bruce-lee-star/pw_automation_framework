@@ -197,6 +197,7 @@ public final class AgentDriver implements AutoCloseable {
      * <p>通道释放放在内层 finally，保证异常路径也释放；T9 样本上报放在外层 finally，
      * 保证 {@code failure} 已被捕获且并发计数必定配对。执行体异常原样上抛，不被收尾异常掩盖。</p>
      */
+    @SuppressWarnings("unchecked")
     private <T> T withChannel(StepPlan plan, String targetUrl, String sessionKey,
                               Function<BrowserCommandChannel, T> action) {
         Objects.requireNonNull(plan, "plan");
@@ -210,7 +211,12 @@ public final class AgentDriver implements AutoCloseable {
                 BrowserCommandChannel channel = null;
                 try {
                     channel = harness.acquire(targetUrl);
-                    return action.apply(channel);
+                    T result = action.apply(channel);
+                    if (result instanceof StepVerificationResult verification) {
+                        return (T) new StepVerificationResult(verification.perStep(),
+                                channel.currentUrl());
+                    }
+                    return result;
                 } finally {
                     if (channel != null) {
                         harness.release(channel);

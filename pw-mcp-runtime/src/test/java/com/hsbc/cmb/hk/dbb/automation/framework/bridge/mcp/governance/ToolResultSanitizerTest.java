@@ -228,6 +228,80 @@ public class ToolResultSanitizerTest {
         assertTrue(text.contains("user.alias"));
     }
 
+    @Test
+    public void masksSensitiveFieldsWhateverShapeTheValueHas() throws Exception {
+        JsonNode frame = MAPPER.readTree("{\"result\":{\"structuredContent\":{"
+                + "\"password\":[\"hunter2\",\"hunter3\"],"
+                + "\"apiKey\":{\"value\":\"nested-secret\"},"
+                + "\"username\":\"alice\"}}}");
+
+        ToolResultSanitizer.sanitize(frame);
+
+        String serialized = frame.toString();
+        assertFalse(serialized.contains("hunter2"));
+        assertFalse(serialized.contains("hunter3"));
+        assertFalse(serialized.contains("nested-secret"));
+        assertEquals(mask(), frame.at("/result/structuredContent/password").asText());
+        assertEquals(mask(), frame.at("/result/structuredContent/apiKey").asText());
+        assertEquals("alice", frame.at("/result/structuredContent/username").asText());
+    }
+
+    @Test
+    public void masksQuotedAndUnderscoreSensitiveAssignmentsInFreeText() {
+        String safe = ToolResultSanitizer.sanitizeText(
+                "upstream error body: {\"token\":\"abc123\"}; access_token=def456; refresh_token=ghi789");
+
+        assertFalse(safe.contains("abc123"));
+        assertFalse(safe.contains("def456"));
+        assertFalse(safe.contains("ghi789"));
+        assertTrue(safe.contains("<redacted>"));
+    }
+
+    @Test
+    public void masksSingleLabelInternalHosts() {
+        System.setProperty(McpConfig.INTERNAL_HOST_SUFFIXES_PROPERTY, "intranet");
+
+        String safe = ToolResultSanitizer.sanitizeText("open http://intranet/home from intranet host");
+
+        assertFalse("单标签内部主机不得绕过遮蔽: " + safe, safe.contains("intranet"));
+        assertTrue(safe.contains("/home"));
+    }
+
+    @Test
+    public void masksLoopbackHostsWithoutExplicitSuffix() {
+        String safe = ToolResultSanitizer.sanitizeText(
+                "open http://localhost:8080/x from 127.0.0.1 and 0.0.0.0");
+
+        assertFalse("回环主机名不得出域: " + safe, safe.contains("localhost"));
+        assertFalse("回环 IPv4 不得出域: " + safe, safe.contains("127.0.0.1"));
+        assertFalse("通配地址不得出域: " + safe, safe.contains("0.0.0.0"));
+        assertTrue("端口仍须可读", safe.contains(":8080"));
+    }
+
+    @Test
+    public void masksPosixPathsAndCredentialedNonHttpUrls() {
+        String safe = ToolResultSanitizer.sanitizeText(
+                "open /home/alice/.ssh/id_rsa and ftp://alice:secret@example.com/a");
+
+        assertFalse("POSIX 绝对路径不得出域: " + safe, safe.contains("/home/alice/.ssh/id_rsa"));
+        assertFalse("非 HTTP URL 的 userinfo 不得出域: " + safe, safe.contains("secret@example.com"));
+        assertTrue(safe.contains("ftp://"));
+    }
+
+    @Test
+    public void masksFileUrlsJdbcCredentialsAndTildePaths() {
+        String safe = ToolResultSanitizer.sanitizeText(
+                "read file:///home/alice/.ssh/id_rsa or file:/etc/shadow or ~/secret;"
+                + " connect jdbc:h2:mem:test;USER=sa;PASSWORD=hunter2");
+
+        assertFalse("三斜杠 file URL 不得残留路径: " + safe,
+                safe.contains("/home/alice/.ssh/id_rsa"));
+        assertFalse("单斜杠 file URL 不得残留路径: " + safe, safe.contains("/etc/shadow"));
+        assertFalse("家目录相对路径不得出域: " + safe, safe.contains("~/secret"));
+        assertFalse("JDBC 口令不得出域: " + safe, safe.contains("hunter2"));
+        assertTrue("URL 结构仍需可读: " + safe, safe.contains("jdbc:"));
+    }
+
     private static String mask() {
         return "<redacted>";
     }

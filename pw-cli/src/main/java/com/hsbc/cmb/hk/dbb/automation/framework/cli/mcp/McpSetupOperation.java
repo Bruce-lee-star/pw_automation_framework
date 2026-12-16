@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionException;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionPaths;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpInstallReceipt;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpLocalState;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.SkillCatalog;
@@ -27,14 +28,14 @@ public final class McpSetupOperation {
 
     /** 一条命令完成业务仓接入。 */
     public static int setup(McpRequest request, PrintStream out, PrintStream err) throws IOException {
+        McpRequest effective = request;
         if (request.from() != null) {
             out.println("== Install distribution ==");
             McpRequest install = copy(request, "install", request.version(), request.from(),
                     true, true);
-            int code = McpInstallOperation.install(install, out);
-            if (code != PwCli.EXIT_OK) {
-                return code;
-            }
+            McpInstallReceipt receipt = McpInstallOperation.installReceipt(install, out);
+            effective = copy(request, "setup", receipt.version(), request.from(),
+                    request.force(), true);
         } else {
             String version = resolveVersion(request);
             out.println("== Switch to version " + version + " ==");
@@ -43,17 +44,18 @@ public final class McpSetupOperation {
             if (code != PwCli.EXIT_OK) {
                 return code;
             }
+            effective = copy(request, "setup", version, null, request.force(), true);
         }
 
         out.println("== Generate config and client definition ==");
-        int initCode = McpInitOperation.init(request, out);
+        int initCode = McpInitOperation.init(effective, out);
         if (initCode != PwCli.EXIT_OK) {
             return initCode;
         }
         out.println("== Skills ==");
-        writeSkills(request, out);
+        writeSkills(effective, out);
         out.println("== Doctor ==");
-        return McpDoctorOperation.doctor(doctorRequest(request), out, err);
+        return McpDoctorOperation.doctor(doctorRequest(effective), out, err);
     }
 
     /**

@@ -17,9 +17,13 @@ public final class McpInstallOperation {
 
     /** 安装版本化分发包。 */
     public static int install(McpRequest request, PrintStream out) throws IOException {
-        if (request.version() == null || request.version().isBlank()) {
-            throw McpDistributionException.usage("install requires <version>");
-        }
+        installReceipt(request, out);
+        return PwCli.EXIT_OK;
+    }
+
+    /** 安装并返回回执；版本留空时由 manifest 决定，供 setup 后续步骤复用。 */
+    public static McpInstallReceipt installReceipt(McpRequest request, PrintStream out)
+            throws IOException {
         if (request.from() == null) {
             throw McpDistributionException.usage("install requires --from <zip>");
         }
@@ -34,7 +38,7 @@ public final class McpInstallOperation {
         if (!request.setCurrent()) {
             out.println("next: pw mcp use " + receipt.version());
         }
-        return PwCli.EXIT_OK;
+        return receipt;
     }
 
     /**

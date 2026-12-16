@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.util.Objects;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
@@ -63,6 +64,18 @@ public class McpCommandContractTest {
         assertEquals(PwCli.EXIT_USAGE,
                 run("mcp", "install", "1.2.3", "--from", "x.zip").exitCode);
         assertEquals(PwCli.EXIT_USAGE, run("mcp", "use").exitCode);
+    }
+
+    @Test
+    public void setupFromDoesNotRequireAVersionPositional() throws IOException {
+        Path repo = temp.newFolder("repo-setup-no-version").toPath();
+        Path archive = temp.getRoot().toPath().resolve("missing-dist.zip");
+
+        RunResult result = run("mcp", "setup", "--from", archive.toString(), "--repo", repo.toString());
+
+        assertNotEquals(PwCli.EXIT_OK, result.exitCode);
+        assertFalse("版本必须由 manifest 推导，不得提前当成 usage 错误: " + result.err,
+                result.err.contains("install requires <version>"));
     }
 
     @Test

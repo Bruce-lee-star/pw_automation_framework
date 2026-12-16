@@ -35,8 +35,10 @@ public class McpExposurePolicyTest {
                 McpExposurePolicy.evaluate(tools, McpExposurePolicy.builtIn());
 
         assertFalse(report.hasError());
-        //  注解里的 9 个只读工具中，list_webmcp_tools 归入"不可信输入"组，单独计数
-        assertEquals(8, report.readOnly().size());
+        //  注解里的 8 个只读工具中，list_webmcp_tools 归入"不可信输入"组，单独计数；
+        //  nls op=reload 会替换进程内文案表，不得再算只读。
+        assertEquals(7, report.readOnly().size());
+        assertFalse(report.readOnly().contains(McpToolCatalog.NLS));
         assertEquals("不可信输入只允许两个固定身份", 2, report.untrusted().size());
         assertTrue(report.readOnly().contains(McpToolCatalog.PROMPT));
         assertTrue(report.untrusted().contains(McpToolCatalog.LIST_WEBMCP_TOOLS));

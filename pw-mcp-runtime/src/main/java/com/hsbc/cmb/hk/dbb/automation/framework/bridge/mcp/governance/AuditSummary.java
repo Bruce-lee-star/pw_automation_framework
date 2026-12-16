@@ -590,6 +590,7 @@ public final class AuditSummary {
         private long chainFailures;
         private long maxChainSeq;
         private boolean anchorMatched;
+        private AuditChain.Tail firstChainTail;
         private long controlEvents;
         private long outputRejected;
         private long outputRejectedResults;
@@ -682,6 +683,10 @@ public final class AuditSummary {
                 return;
             }
             if (verification.chained()) {
+                if (firstChainTail == null) {
+                    firstChainTail = new AuditChain.Tail(
+                            verification.seq(), verification.prevHash(), verification.hash());
+                }
                 cursor.nextSeq = verification.seq() + 1L;
                 cursor.prev = verification.hash();
                 cursor.seen = true;
@@ -854,6 +859,10 @@ public final class AuditSummary {
                 return;
             }
             boolean ok = anchor.valid() && anchorMatched && maxChainSeq >= anchor.seq();
+            if (chainFailures == 0L && anchor.hasStart()
+                    && !anchor.startMatches(firstChainTail)) {
+                ok = false;
+            }
             if (!ok) {
                 chainFailures++;
             }

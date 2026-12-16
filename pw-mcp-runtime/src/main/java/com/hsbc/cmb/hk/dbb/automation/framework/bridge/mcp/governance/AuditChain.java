@@ -81,14 +81,24 @@ final class AuditChain {
      * <p>锚点落后于审计文件是允许的（写完审计、更新锚点前崩溃），但审计文件不能比锚点短，
      * 也不能在锚点对应序号上给出不同 hash / keyId——那说明整链回滚或换密钥重算过。</p>
      */
-    record Anchor(String auditId, String keyId, long seq, String hash) {
+    record Anchor(String auditId, String keyId, long seq, String hash,
+                  long startSeq, String startHash) {
         static Anchor invalid(String auditId) {
-            return new Anchor(auditId, "", -1L, "");
+            return new Anchor(auditId, "", -1L, "", 0L, "");
         }
 
         boolean valid() {
             return seq > 0L && keyId != null && keyId.matches("[0-9a-f]{32}")
                     && hash != null && hash.matches("[0-9a-f]{64}");
+        }
+
+        boolean hasStart() {
+            return startSeq > 0L && startHash != null && startHash.matches("[0-9a-f]{64}");
+        }
+
+        boolean startMatches(Tail first) {
+            return first != null && hasStart()
+                    && first.seq() == startSeq && first.hash().equals(startHash);
         }
     }
 
@@ -145,7 +155,8 @@ final class AuditChain {
                 return Anchor.invalid(auditId);
             }
             return new Anchor(auditId, object.path("keyId").asText(""),
-                    object.path("seq").asLong(0L), object.path("hash").asText(""));
+                    object.path("seq").asLong(0L), object.path("hash").asText(""),
+                    object.path("startSeq").asLong(0L), object.path("startHash").asText(""));
         } catch (IOException | RuntimeException e) {
             return Anchor.invalid(auditId);
         }
@@ -177,12 +188,28 @@ final class AuditChain {
      * 不允许“换个 key 重算整条链”把历史证据洗掉。</p>
      */
     static void updateAnchor(Path auditFile, String key, long seq, String hash) throws IOException {
+        updateAnchor(auditFile, key, seq, hash, 0L, "");
+    }
+
+    static void updateAnchor(Path auditFile, String key, long seq, String hash,
+                             long startSeq, String startHash) throws IOException {
         String auditId = McpGovernanceConfig.auditFileId(auditFile);
         Path anchorFile = McpGovernanceConfig.auditChainAnchorFile(auditFile);
         String keyId = keyId(key);
         Anchor existing = readAnchor(auditFile);
         if (existing != null && !existing.valid()) {
             throw new IOException("audit chain anchor is invalid: " + anchorFile);
+        }
+        long resolvedStartSeq = startSeq;
+        String resolvedStartHash = startHash == null ? "" : startHash;
+        if (existing != null && existing.hasStart()) {
+            if (resolvedStartSeq <= 0L) {
+                resolvedStartSeq = existing.startSeq();
+                resolvedStartHash = existing.startHash();
+            } else if (existing.startSeq() != resolvedStartSeq
+                    || !existing.startHash().equals(resolvedStartHash)) {
+                throw new IOException("audit chain start changed since anchor was written: " + anchorFile);
+            }
         }
         if (existing != null) {
             if (!keyId.equals(existing.keyId())) {
@@ -195,7 +222,9 @@ final class AuditChain {
                 if (!existing.hash().equals(hash)) {
                     throw new IOException("audit chain anchor hash mismatch: " + anchorFile);
                 }
-                return;
+                if (existing.hasStart() || resolvedStartSeq <= 0L) {
+                    return;
+                }
             }
         }
         ObjectNode node = MAPPER.createObjectNode();
@@ -203,6 +232,10 @@ final class AuditChain {
         node.put("keyId", keyId);
         node.put("seq", seq);
         node.put("hash", hash);
+        if (resolvedStartSeq > 0L && resolvedStartHash.matches("[0-9a-f]{64}")) {
+            node.put("startSeq", resolvedStartSeq);
+            node.put("startHash", resolvedStartHash);
+        }
         String text = MAPPER.writeValueAsString(node);
         Path parent = anchorFile.toAbsolutePath().normalize().getParent();
         if (parent != null) {
@@ -317,6 +350,43 @@ final class AuditChain {
         }
         Tail current = tail(file);
         return current.chained() ? current : last;
+    }
+
+    /** 从单个文件头恢复链起点；用于旧锚点升级时确定第一份可信证据。 */
+    static Tail first(Path file) throws IOException {
+        if (file == null || !Files.isRegularFile(file)) {
+            return Tail.none();
+        }
+        try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                Tail current = tail(line);
+                if (current.chained()) {
+                    return current;
+                }
+            }
+        }
+        return Tail.none();
+    }
+
+    /** 跨轮转恢复链起点：按「最旧一代 → 最新一代 → 当前文件」取第一条链记录。 */
+    static Tail firstAcrossRotations(Path file) throws IOException {
+        if (file == null) {
+            return Tail.none();
+        }
+        Path fileName = file.getFileName();
+        if (fileName == null) {
+            return Tail.none();
+        }
+        String name = fileName.toString();
+        for (int generation = JsonlAuditSink.MAX_GENERATIONS; generation >= 0; generation--) {
+            Path candidate = generation == 0 ? file : file.resolveSibling(name + "." + generation);
+            Tail first = first(candidate);
+            if (first.chained()) {
+                return first;
+            }
+        }
+        return Tail.none();
     }
 
     /**

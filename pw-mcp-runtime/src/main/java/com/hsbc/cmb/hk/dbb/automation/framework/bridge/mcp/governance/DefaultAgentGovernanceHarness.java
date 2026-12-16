@@ -47,35 +47,41 @@ public final class DefaultAgentGovernanceHarness
             return GovernanceDecision.deny("session call budget exhausted: " + used);
         }
         long now = System.currentTimeMillis();
-        GovernanceDecision decision = policy.decide(request, now);
-        if (decision == null) {
-            return GovernanceDecision.deny("policy returned no decision; fail-closed");
-        }
-        if (!decision.requiresApproval()) {
-            return decision;
-        }
         String approvalId = request.attribute("_approvalId");
-        if (approvalId != null) {
-            //  先读 grant 校验签核人与请求绑定；真正消费推迟到意图审计落盘成功之后。
-            //  否则磁盘满会让"没执行的调用"白白烧掉一次性授权。
-            java.util.Optional<ApprovalGrant> grant = approvals.find(approvalId, now);
-            String expectedSigner = config.principal();
-            if (grant.isPresent() && expectedSigner != null && !expectedSigner.isBlank()
-                    && !expectedSigner.equals(grant.get().signer())) {
-                //  签名有效但签核人不是服务端 principal：不消费，也不把这次调用当成已批准。
-                //  这道检查独立于 CLI，防止有人绕过 pw approve 直接用合法 HMAC 写入他人签核的 grant。
-                return new GovernanceDecision(decision.action(),
-                        "approval signer does not match the configured principal " + expectedSigner,
-                        decision.approvalId(), decision.expiresAtMillis(), "");
+        String expectedSigner = config.principal();
+        GovernanceDecision decision;
+        try {
+            decision = policy.decide(request, now);
+            if (decision == null) {
+                return GovernanceDecision.deny("policy returned no decision; fail-closed");
             }
-            if (grant.isPresent() && grant.get().matches(request)) {
-                String signer = grant.get().signer();
-                //  授权 ID 与签核人随决策带出供审计使用；consume 在 auditIntent 成功后进行。
-                return new GovernanceDecision(GovernanceAction.ALLOW,
-                        "approved by one-time grant " + approvalId
-                                + (signer.isEmpty() ? "" : " (signer=" + signer + ")"),
-                        approvalId, 0L, signer);
+            if (!decision.requiresApproval()) {
+                return decision;
             }
+            if (approvalId != null) {
+                //  先读 grant 校验签核人与请求绑定；真正消费推迟到意图审计落盘成功之后。
+                //  否则磁盘满会让"没执行的调用"白白烧掉一次性授权。
+                java.util.Optional<ApprovalGrant> grant = approvals.find(approvalId, now);
+                if (grant.isPresent() && expectedSigner != null && !expectedSigner.isBlank()
+                        && !expectedSigner.equals(grant.get().signer())) {
+                    //  签名有效但签核人不是服务端 principal：不消费，也不把这次调用当成已批准。
+                    return new GovernanceDecision(decision.action(),
+                            "approval signer does not match the configured principal " + expectedSigner,
+                            decision.approvalId(), decision.expiresAtMillis(), "");
+                }
+                if (grant.isPresent() && grant.get().matches(request)) {
+                    String signer = grant.get().signer();
+                    //  授权 ID 与签核人随决策带出供审计使用；consume 在 auditIntent 成功后进行。
+                    return new GovernanceDecision(GovernanceAction.ALLOW,
+                            "approved by one-time grant " + approvalId
+                                    + (signer.isEmpty() ? "" : " (signer=" + signer + ")"),
+                            approvalId, 0L, signer);
+                }
+            }
+        } catch (ApprovalStore.UnavailableException e) {
+            //  让协议层把这次拒绝按普通 DENY 落审计，同时保留“存储不可用”的可诊断归因。
+            return GovernanceDecision.deny("approvalStorageUnavailable; fail-closed ("
+                    + e.getMessage() + ")");
         }
         return decision;
     }
@@ -95,12 +101,11 @@ public final class DefaultAgentGovernanceHarness
             throw new IllegalStateException("audit events were lost or rejected (lost=" + lost
                     + ", rejected=" + rejected + "); fail-closed until the bridge is restarted");
         }
-        int used = calls.incrementAndGet();
-        boolean claimed = false;
+        if (!claimBudget()) {
+            throw new IllegalStateException("session call budget exhausted: " + calls.get());
+        }
+        boolean completed = false;
         try {
-            if (used > config.budget().maxCallsPerSession()) {
-                throw new IllegalStateException("session call budget exhausted: " + used);
-            }
             try {
                 auditSink.writeSync(event);
             } catch (IOException e) {
@@ -109,7 +114,7 @@ public final class DefaultAgentGovernanceHarness
             //  审计已落盘才消费一次性授权：写失败时授权仍可用，且这次调用没占执行额度。
             if (decision != null && decision.approvalId() != null && !decision.approvalId().isBlank()) {
                 try {
-                    if (!approvals.consume(decision.approvalId(), request,
+                    if (!approvals.consume(decision.approvalId(), request, config.principal(),
                             System.currentTimeMillis())) {
                         rejectApproval(event, decision,
                                 "approval grant is no longer valid; fail-closed",
@@ -123,10 +128,23 @@ public final class DefaultAgentGovernanceHarness
                             "approvalStorageUnavailable", e);
                 }
             }
-            claimed = true;
+            completed = true;
         } finally {
-            if (!claimed) {
+            if (!completed) {
                 calls.decrementAndGet();
+            }
+        }
+    }
+
+    private boolean claimBudget() {
+        int max = config.budget().maxCallsPerSession();
+        while (true) {
+            int used = calls.get();
+            if (used >= max) {
+                return false;
+            }
+            if (calls.compareAndSet(used, used + 1)) {
+                return true;
             }
         }
     }

@@ -152,7 +152,7 @@ public final class McpToolCatalog {
     /** 只读工具：客户端可据此自动放行，不必逐个审批。 */
     private static final Set<String> READ_ONLY_TOOLS = Set.of(
             PROMPT, ANALYZE_REQUIREMENT, PLAN_REQUIREMENT, VERIFY_PLAN,
-            SNAPSHOT, LOCATE_ELEMENT, PAGE_DIAGNOSTICS, LIST_WEBMCP_TOOLS, NLS);
+            SNAPSHOT, LOCATE_ELEMENT, PAGE_DIAGNOSTICS, LIST_WEBMCP_TOOLS);
 
     /** 可重复执行且语义稳定的工具；页面工具可能有任意副作用，不得标为幂等。 */
     private static final Set<String> IDEMPOTENT_TOOLS = Set.of(CHECK, CLOSE_PAGE);
@@ -528,8 +528,9 @@ public final class McpToolCatalog {
             }
             case "timeout" -> {
                 property.put("type", "integer");
-                property.put("minimum", 1);
+                property.put("minimum", 0);
                 property.put("maximum", ActionTypePolicy.MAX_TIMEOUT_MS);
+                property.put("default", 0);
             }
             case "settleMs" -> {
                 property.put("type", "integer");
