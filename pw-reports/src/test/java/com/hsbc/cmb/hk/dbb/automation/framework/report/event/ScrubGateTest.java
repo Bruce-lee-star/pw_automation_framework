@@ -65,6 +65,17 @@ class ScrubGateTest {
             assertThat(gate.scrubLine(url)).isEqualTo(url);
         }
 
+        /**
+         * 回归：base64 字母表含 {@code /}，长 host+path 曾整段被当 base64 掩码，URL 变成
+         * {@code http://127.0.0.1:*****}。URL 内部一律不做模式掩码，只按 query 名掩码。
+         */
+        @Test
+        void longUrlPathNotMaskedAsBase64() {
+            String url = "http://127.0.0.1:8899/api/leftmenu/permissionLeftMenuConfig";
+            assertThat(gate.scrubLine(url)).isEqualTo(url);
+            assertThat(gate.scrubLine(url + "?token=abc")).isEqualTo(url + "?token=*****");
+        }
+
         @Test
         void fragmentAndTrailingAmpHandled() {
             assertThat(gate.scrubLine("https://x.test/a?token=abc&")).contains("token=*****");

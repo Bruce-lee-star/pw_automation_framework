@@ -116,7 +116,28 @@ public final class ScrubGate {
         }
         String s = scrubUrls(raw);
         s = scrubHeaders(s);
-        return applyPatterns(s);
+        return applyPatternsOutsideUrls(s);
+    }
+
+    /**
+     * 模式规则只作用于 URL <b>之外</b> 的文本。
+     *
+     * <p>原因：{@link #BASE64_PATTERN} 的字母表含 {@code /}，{@code http://h:8899/api/a/b/...}
+     * 里 "host+path" 一旦够 40 字符就会被当成 base64 整段吃掉，把 URL 变成
+     * {@code http://127.0.0.1:*****}——排障时丢掉真实端点，且 query 掩码还看不出被吃。
+     * URL 本身已由 {@link #scrubUrls(String)} 处理过（query 按名掩码），这里保持原样。</p>
+     */
+    private String applyPatternsOutsideUrls(String s) {
+        Matcher m = URL_PATTERN.matcher(s);
+        StringBuilder out = new StringBuilder(s.length());
+        int last = 0;
+        while (m.find()) {
+            out.append(applyPatterns(s.substring(last, m.start())));
+            out.append(m.group());
+            last = m.end();
+        }
+        out.append(applyPatterns(s.substring(last)));
+        return out.toString();
     }
 
     /** 堆栈脱敏——断言消息里也可能带 token/URL，与 scrubLine 同规则同上限。 */

@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -18,7 +19,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
@@ -41,7 +44,12 @@ public final class MigrationEvidenceSink {
     private static final Logger LOGGER = LoggerFactory.getLogger(MigrationEvidenceSink.class);
 
     /** 快照 schema 版本；1.x（512 字符摘要模型）不兼容。 */
-    public static final String SCHEMA_VERSION = "2.0";
+    public static final String SCHEMA_VERSION = "3.0";
+
+    /**
+     * 运行级 schema 版本：{@code run.json} 的形态（run + cases 两层），与逐条记录的
+     * {@link #SCHEMA_VERSION} 同步演进；报告读取时按它决定走哪套字段。
+     */
 
     private static final MigrationEvidenceSink DEFAULT = new MigrationEvidenceSink();
     
@@ -49,6 +57,7 @@ public final class MigrationEvidenceSink {
     private final AtomicLong captureErrors = new AtomicLong();
     private final AtomicLong recordCount = new AtomicLong();
     private final AtomicLong partSeq = new AtomicLong();
+    private final AtomicLong orderSeq = new AtomicLong();
     private final ObjectMapper mapper = new ObjectMapper();
     private final ThreadLocal<Part> parts = ThreadLocal.withInitial(this::newPart);
     /** 所有仍打开的分片：分片是 per-thread 的，合并时必须能一次关掉"别人的"分片。 */
@@ -59,6 +68,8 @@ public final class MigrationEvidenceSink {
     private volatile String runId;
     private volatile Role resolvedRole;
     private volatile boolean hookRegistered;
+    /** 运行级事件来源（总线存在时装配）；没有它时 case 维度退化为按 caseId 聚合。 */
+    private volatile MigrationRunListener runListener;
 
     private MigrationEvidenceSink() {
     }
@@ -105,6 +116,9 @@ public final class MigrationEvidenceSink {
         record.put("caseId", e.getCaseId());
         record.put("stepId", e.getStepId());
         record.put("occurrenceIndex", e.getOccurrenceIndex());
+        record.put("order", orderSeq.incrementAndGet());
+        record.put("startedAt", blankToEmpty(e.getStartedAt()));
+        record.put("finishedAt", blankToEmpty(e.getFinishedAt()));
         record.put("entityName", e.getEntityName());
         record.put("method", e.getMethod());
         record.put("basePath", e.getBasePath());
@@ -232,6 +246,9 @@ public final class MigrationEvidenceSink {
                 Runtime.getRuntime().addShutdownHook(new Thread(this::mergeQuietly, "migration-snapshot-merge"));
                 hookRegistered = true;
             }
+            if (runListener == null) {
+                runListener = MigrationRunListener.installIfEnabled();
+            }
         }
     }
 
@@ -294,6 +311,7 @@ public final class MigrationEvidenceSink {
                     StandardCharsets.UTF_8);
             Files.move(tmp, snapshot, StandardCopyOption.REPLACE_EXISTING);
             writeMeta(true);
+            writeRun(snapshot, array);
             for (Path part : partFiles) {
                 Files.deleteIfExists(part);
             }
@@ -307,6 +325,161 @@ public final class MigrationEvidenceSink {
             merge();
         } catch (Throwable t) {
             LOGGER.debug("[migration] snapshot merge failed at shutdown: {}", t.toString());
+        }
+    }
+
+    /**
+     * 写 {@code run.json}——本轮<b>运行级</b>文档（schema 3.0）：
+     * <pre>
+     * { schemaVersion, run{runId, role, host, startedAt, finishedAt, durationMs, mode, keyMode,
+     *                      enabled, records, captureError, snapshotComplete},
+     *   cases[ {caseId, feature, scenario, status, startedAt, finishedAt, durationMs, records} ] }
+     * </pre>
+     * 时间优先取总线监听器（真实 case 边界）；没有总线时按证据流首末记录兜底，
+     * {@code caseId} 也只有 {@code "-"} 一个桶——这种情况在报告里如实标注，不假装有场景。
+     */
+    private void writeRun(Path snapshot, ArrayNode records) throws IOException {
+        ObjectNode doc = mapper.createObjectNode();
+        doc.put("schemaVersion", SCHEMA_VERSION);
+
+        String firstStarted = null;
+        String lastFinished = null;
+        Map<String, Agg> byCase = new LinkedHashMap<>();
+        for (JsonNode record : records) {
+            String started = text(record, "startedAt");
+            String finished = text(record, "finishedAt");
+            if (firstStarted == null || (!started.isEmpty() && started.compareTo(firstStarted) < 0)) {
+                firstStarted = started.isEmpty() ? firstStarted : started;
+            }
+            if (finished != null && !finished.isEmpty()
+                    && (lastFinished == null || finished.compareTo(lastFinished) > 0)) {
+                lastFinished = finished;
+            }
+            String caseId = text(record, "caseId");
+            byCase.computeIfAbsent(caseId.isEmpty() ? "-" : caseId, Agg::new).add(record, started, finished);
+        }
+
+        MigrationRunListener listener = runListener;
+        Map<String, MigrationRunListener.CaseMeta> metas = listener == null ? Map.of() : listener.cases();
+        String runStarted = listener == null ? null : listener.runStartedAt();
+        String runFinished = listener == null ? null : listener.runFinishedAt();
+        if (runStarted == null || runStarted.isEmpty()) {
+            runStarted = firstStarted;
+        }
+        if (runFinished == null || runFinished.isEmpty()) {
+            runFinished = lastFinished == null ? FrameworkClock.instant().toString() : lastFinished;
+        }
+
+        ObjectNode run = doc.putObject("run");
+        run.put("runId", runId);
+        run.put("role", resolvedRole == null ? "AUTO" : resolvedRole.name());
+        run.put("host", hostOf(records));
+        run.put("startedAt", nz(runStarted));
+        run.put("finishedAt", nz(runFinished));
+        run.put("durationMs", durationMs(runStarted, runFinished));
+        run.put("mode", ConfigRegistry.API_MIGRATION_MODE.stringValue());
+        run.put("keyMode", ConfigRegistry.API_MIGRATION_KEY_MODE.stringValue());
+        run.put("enabled", ConfigRegistry.API_MIGRATION_ENABLED.booleanValue());
+        run.put("records", recordCount.get());
+        run.put("captureError", captureErrors.get());
+        run.put("snapshotComplete", true);
+        // 只有真拿到总线事件（run 开跑或 case 落定）才算总线来源；纯 API 编程式调用即使
+        // 进程里有总线，也不该在报告里冒充"有场景边界"。
+        boolean fromBus = listener != null
+                && ((listener.runStartedAt() != null && !listener.runStartedAt().isEmpty())
+                || !metas.isEmpty());
+        run.put("caseSource", fromBus ? "REPORT_BUS" : "EVIDENCE");
+
+        ArrayNode cases = doc.putArray("cases");
+        for (Map.Entry<String, Agg> entry : byCase.entrySet()) {
+            Agg agg = entry.getValue();
+            MigrationRunListener.CaseMeta meta = metas.get(entry.getKey());
+            ObjectNode node = cases.addObject();
+            node.put("caseId", entry.getKey());
+            node.put("feature", meta == null ? "" : meta.feature());
+            node.put("scenario", meta == null ? "" : meta.scenario());
+            node.put("status", meta == null ? agg.status() : meta.status());
+            node.put("startedAt", meta != null && !meta.startedAt().isEmpty() ? meta.startedAt() : nz(agg.startedAt));
+            node.put("finishedAt", meta != null && !meta.finishedAt().isEmpty() ? meta.finishedAt() : nz(agg.finishedAt));
+            node.put("durationMs", meta != null && meta.durationMs() > 0
+                    ? meta.durationMs() : durationMs(agg.startedAt, agg.finishedAt));
+            node.put("records", agg.count);
+        }
+
+        Path tmp = roleDir.resolve("run.json.tmp");
+        Files.writeString(tmp, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(doc),
+                StandardCharsets.UTF_8);
+        Files.move(tmp, roleDir.resolve("run.json"), StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /** 按 case 聚合证据：起止时间取首末记录，状态取最坏的那个。 */
+    private static final class Agg {
+        private final String caseId;
+        private int count;
+        private String startedAt;
+        private String finishedAt;
+        private boolean failed;
+
+        private Agg(String caseId) {
+            this.caseId = caseId;
+        }
+
+        private void add(JsonNode record, String started, String finished) {
+            count++;
+            if (started != null && !started.isEmpty()
+                    && (startedAt == null || started.compareTo(startedAt) < 0)) {
+                startedAt = started;
+            }
+            if (finished != null && !finished.isEmpty()
+                    && (finishedAt == null || finished.compareTo(finishedAt) > 0)) {
+                finishedAt = finished;
+            }
+            JsonNode code = record.path("response").path("responseCode");
+            if (record.path("captureError").asBoolean(false)
+                    || "FAILED".equals(text(record.path("response"), "status"))
+                    || code.asInt(0) >= 400) {
+                failed = true;
+            }
+        }
+
+        private String status() {
+            if (caseId.equals("-")) {
+                return "UNKNOWN";
+            }
+            return failed ? "FAILED" : "PASSED";
+        }
+    }
+
+    private String hostOf(ArrayNode records) {
+        if (records.isEmpty()) {
+            return "";
+        }
+        return text(records.get(0), "baseUri");
+    }
+
+    private static String text(JsonNode node, String field) {
+        JsonNode value = node == null ? null : node.get(field);
+        return value == null || value.isNull() ? "" : value.asText("");
+    }
+
+    /** 证据里可为 null 的时间字段，落盘统一成空串，报告侧按"未知"展示。 */
+    private static String blankToEmpty(String value) {
+        return value == null ? "" : value;
+    }
+
+    private static String nz(String value) {
+        return value == null ? "" : value;
+    }
+
+    private static long durationMs(String from, String to) {
+        if (from == null || to == null || from.isEmpty() || to.isEmpty()) {
+            return 0L;
+        }
+        try {
+            return Math.max(0L, java.time.Duration.between(
+                    java.time.Instant.parse(from), java.time.Instant.parse(to)).toMillis());
+        } catch (RuntimeException ex) {
+            return 0L;
         }
     }
 

@@ -25,6 +25,16 @@ superseded_by: null
 
 ### 新增
 
+- 迁移快照升级为**运行级 schema 3.0**：每轮除 `snapshot.json`（逐记录新增 `order` / `startedAt` / `finishedAt`）外，另写 `run.json` = `{schemaVersion, run{runId, role, host, startedAt, finishedAt, durationMs, mode, keyMode, records, captureError, snapshotComplete, caseSource}, cases[{caseId, feature, scenario, status, startedAt, finishedAt, durationMs, records}]}`；`migration-report.json` 同步升到 3.0，新增 `runs.{baseline,candidate}` 明细（每个 case 下每个 API 的 `order/url/startedAt/finishedAt/elapsedMs/responseCode/responseBytes/sha256`）。耗时任取 `AbstractRestJob.execute` 请求前后两个时刻，`ApiCallEvidence` 随之携带 `startedAt` / `finishedAt`。
+- `ReportBus` 开放 `installed()` / `registerSink(ReportSink)`，新增 `MigrationRunListener`（`api.migration.enabled=true` 且有总线时自动装配）把 feature/scenario/case 真实状态与起止时间喂给迁移报告；没有总线时退化为按证据流聚合，`caseSource=EVIDENCE`（`run.json` 里只有真拿到总线事件才写 `REPORT_BUS`，避免"进程里有总线"被误当成"有场景边界"）。
+- 迁移报告页面重构：6 个 KPI（Verdict / APIs compared / Blocking diffs / Warnings / Equal / Inconclusive）、Round overview 两轮并排（role、耗时、records/cases、caseSource、窗口 UTC、host）、每轮 run detail（case 一卡、卡内 API 表：#/Request/Code/Time/Bytes/Started/URL）、比对表新增 baseline/candidate 两列与 Δ time；表格统一横向滚动容器，窄视口不再压字换行。
+
+### 修复
+
+- 迁移快照合并把 URL 整段误脱敏成 `http://127.0.0.1:*****`：`ScrubGate` 的 base64 规则字母表含 `/`，`host:port + path` 够 40 字符就被当成 base64 吃掉。改为**模式规则只作用于 URL 之外**的文本，URL 内部仍按 query 名掩码；补回归用例。
+- 迁移报告比对表复用 `.api-row` 类名，撞上 `report-v2.css` 里同名 `display:grid` 规则，整表被拉成一列；行类改为 `mig-row` / `mig-det`，并去掉与 Request 重复的 Stable key 列（改为单元格 `title`）。
+- 迁移快照合并两处静默丢数据：分片是按线程开的，退出钩子只关"自己线程"那一片（还顺手新建空片），业务线程缓冲的记录全丢（`meta.json` 写 `records=12`、`snapshot.json` 却是 `[]`）；`merge()` 二次调用会把已关分片读成空数组覆盖快照。改为登记所有已开分片、合并前全关，无分片且快照已存在直接返回，合并后新记录重开分片。
+
 - API 迁移信息比对（设计见 `docs/architecture/API迁移信息比对与报告设计方案.md`）：`api.migration.enabled=true` 时，`AbstractRestJob` 在既有结构化日志旁路投递一条 `ApiCallEvidence`，由 `pw-reports` 脱敏后按 `sha256 + sidecar` 落盘为 `snapshot.part-*.json`，进程退出合并成 `snapshot.json`；`MigrationReportCli` 离线比对两轮快照，输出 `migration-report.json` / `.html`（全字段差异、易变字段只 WARN、正文不截断比对）。开关默认关闭，关闭时零开销；`ENFORCE` 模式对 `FAIL` 与 `INCONCLUSIVE`（同 Host、快照缺失、采集异常、正文超限）一律非零退出，避免"两轮都没采到"被当绿。
 - 新增 `ApiHostResolver`：`FULL_HOST_URL` 为唯一 Host 覆盖入口，空白串按未设置处理；`new Entity().baseUri` 与 `APIResources.BASE_URI` 收敛到同一解析路径，修掉裸 `Entity` 静默丢覆盖的问题。
 - 迁移报告改为**走框架既有模板栈**：`migration-report.html` 由 `templates/migration-report.ftl` 渲染，链接 `assets/report-v2.css`（`StaticAssets` 拷到输出目录），复用总览页的 `.topbar/.kpis/.kpi/.card/.tbl/.badge`，本地打开与 `index.html` 同一观感；页面级样式只补差异级配色与并排正文面板。原先的手写内联 CSS 产物体例取消。

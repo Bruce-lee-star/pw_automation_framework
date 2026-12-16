@@ -87,7 +87,121 @@ public final class MigrationHtmlRenderer {
         model.put("reasons", stringList(evidence.path("inconclusiveReasons")));
         model.put("summary", summaryView(report.path("summary")));
         model.put("apis", apiViews(report.path("apis")));
+        // 3.0 报告带 runs（run + cases）；2.x 报告只有 evidence.runs（扁平元信息），
+        // 这里降级渲染跑批事实、case 段留空，保证旧报告也能打开而不是报错。
+        JsonNode runs = report.path("runs");
+        if (runs.isMissingNode() || runs.isEmpty()) {
+            runs = evidence.path("runs");
+        }
+        model.put("detail", detailView(runs));
         return model;
+    }
+
+    /** 3.0 报告正文的两轮明细：每轮 run 头 + case 列表（每个 case 带自己的 API 执行表）。 */
+    private Map<String, Object> detailView(JsonNode runs) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("baseline", roundView(runs.path("baseline")));
+        view.put("candidate", roundView(runs.path("candidate")));
+        return view;
+    }
+
+    private Map<String, Object> roundView(JsonNode side) {
+        JsonNode run = side.has("run") ? side.path("run") : side;
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("runId", run.path("runId").asText("unknown"));
+        view.put("role", run.path("role").asText(""));
+        view.put("host", run.path("host").asText(""));
+        view.put("startedAt", run.path("startedAt").asText(""));
+        view.put("finishedAt", run.path("finishedAt").asText(""));
+        view.put("durationMs", run.path("durationMs").asLong(0));
+        view.put("duration", humanDuration(run.path("durationMs").asLong(0)));
+        view.put("records", run.path("records").asLong(0));
+        view.put("captureError", run.path("captureError").asLong(0));
+        view.put("snapshotComplete", run.path("snapshotComplete").asBoolean(true));
+        view.put("caseSource", run.path("caseSource").asText("EVIDENCE"));
+        List<Map<String, Object>> cases = new ArrayList<>();
+        int apiTotal = 0;
+        int slowest = 0;
+        long wallTotal = 0;
+        for (JsonNode c : side.path("cases")) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("caseId", c.path("caseId").asText("-"));
+            item.put("feature", c.path("feature").asText(""));
+            item.put("scenario", c.path("scenario").asText(""));
+            item.put("status", statusOf(c.path("status").asText("")));
+            item.put("startedAt", c.path("startedAt").asText(""));
+            item.put("finishedAt", c.path("finishedAt").asText(""));
+            item.put("durationMs", c.path("durationMs").asLong(0));
+            item.put("duration", humanDuration(c.path("durationMs").asLong(0)));
+            List<Map<String, Object>> apis = new ArrayList<>();
+            for (JsonNode a : c.path("apis")) {
+                long elapsed = a.path("elapsedMs").asLong(0);
+                slowest = (int) Math.max(slowest, elapsed);
+                wallTotal += elapsed;
+                Map<String, Object> api = new LinkedHashMap<>();
+                api.put("order", a.path("order").asLong(0));
+                api.put("method", a.path("method").asText(""));
+                api.put("basePath", a.path("basePath").asText(""));
+                api.put("endpoint", a.path("endpoint").asText(""));
+                api.put("url", a.path("url").asText(""));
+                api.put("startedAt", a.path("startedAt").asText(""));
+                api.put("finishedAt", a.path("finishedAt").asText(""));
+                api.put("elapsedMs", elapsed);
+                api.put("responseCode", a.path("responseCode").asInt(0));
+                api.put("status", a.path("status").asText(""));
+                api.put("responseBytes", a.path("responseBytes").asLong(0));
+                api.put("requestBytes", a.path("requestBytes").asLong(0));
+                api.put("captureError", a.path("captureError").asText(""));
+                apis.add(api);
+            }
+            apiTotal += apis.size();
+            item.put("apis", apis);
+            item.put("apiCount", apis.size());
+            cases.add(item);
+        }
+        view.put("cases", cases);
+        view.put("caseCount", cases.size());
+        view.put("apiCount", apiTotal);
+        view.put("apiWallMs", wallTotal);
+        view.put("apiWall", humanDuration(wallTotal));
+        view.put("slowestMs", slowest);
+        return view;
+    }
+
+    /** 耗时差：{@code +18 ms} / {@code -4 ms} / {@code =}；两侧缺一侧给 {@code -}。 */
+    private static String delta(long baseMs, long candMs, boolean both) {
+        if (!both) {
+            return "-";
+        }
+        long diff = candMs - baseMs;
+        if (diff == 0) {
+            return "=";
+        }
+        return (diff > 0 ? "+" : "") + diff + " ms";
+    }
+
+    private static String statusOf(String raw) {
+        String value = raw == null ? "" : raw.trim();
+        if (value.isEmpty()) {
+            return "UNKNOWN";
+        }
+        return value.toUpperCase(Locale.ROOT);
+    }
+
+    /** 毫秒 → 人读时长：{@code 1.42 s} / {@code 2 m 05 s} / {@code 320 ms}。 */
+    private static String humanDuration(long millis) {
+        if (millis <= 0) {
+            return "-";
+        }
+        if (millis < 1000) {
+            return millis + " ms";
+        }
+        if (millis < 60_000) {
+            return String.format(Locale.ROOT, "%.2f s", millis / 1000.0);
+        }
+        long minutes = millis / 60_000;
+        long seconds = (millis % 60_000) / 1000;
+        return String.format(Locale.ROOT, "%d m %02d s", minutes, seconds);
     }
 
     private Map<String, Object> summaryView(JsonNode summary) {
@@ -138,6 +252,15 @@ public final class MigrationHtmlRenderer {
             boolean hasCandidate = !candidate.isMissingNode() && !candidate.isNull();
             view.put("hasBaseline", hasBaseline);
             view.put("hasCandidate", hasCandidate);
+            // 并在同一行给出两侧的执行事实：状态码、耗时、返回体积——差异之外，先看"有没有变慢/变坏"
+            view.put("baseCode", hasBaseline ? baseline.path("response").path("responseCode").asInt(0) : 0);
+            view.put("candCode", hasCandidate ? candidate.path("response").path("responseCode").asInt(0) : 0);
+            view.put("baseElapsed", hasBaseline ? humanDuration(baseline.path("elapsedMs").asLong(0)) : "-");
+            view.put("candElapsed", hasCandidate ? humanDuration(candidate.path("elapsedMs").asLong(0)) : "-");
+            view.put("baseBytes", hasBaseline ? baseline.path("response").path("body").path("bytes").asLong(0) : 0);
+            view.put("candBytes", hasCandidate ? candidate.path("response").path("body").path("bytes").asLong(0) : 0);
+            view.put("delta", delta(hasBaseline ? baseline.path("elapsedMs").asLong(0) : 0,
+                    hasCandidate ? candidate.path("elapsedMs").asLong(0) : 0, hasBaseline && hasCandidate));
             view.put("baselineJson", hasBaseline ? pretty(baseline) : "");
             view.put("candidateJson", hasCandidate ? pretty(candidate) : "");
             views.add(view);

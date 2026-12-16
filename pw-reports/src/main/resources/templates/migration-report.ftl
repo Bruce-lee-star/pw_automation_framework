@@ -1,17 +1,18 @@
 <#--
-  API migration comparison report —— 与 index.ftl / feature.ftl 共用同一套模板栈与主题：
-  链接 assets/report-v2.css（StaticAssets 拷到输出目录），复用 .topbar / .kpis / .card / .tbl / .badge 构件，
-  页面级 <style> 只补「差异级配色」与「并排 JSON 面板」两处增量，不另起一套视觉。
+  API migration comparison report —— 与 index.ftl / feature.ftl 共用同一套模板栈：
+  链接 assets/report-v2.css（StaticAssets 拷到输出目录），复用 .topbar / .kpis / .card / .tbl / .badge，
+  页面级 <style> 只补「跑批事实 / case 分组 / 差异级配色 / 并排正文」这四处增量，不另起一套视觉。
 
-  数据模型（见 MigrationHtmlRenderer.model）：
-    title / schemaVersion / generatedAt / mode / keyMode / enabled / configFingerprint
-    baselineRun / candidateRun：{runId, role, records, snapshotComplete}
-    hosts：{baseline, candidate, changed}
-    captureError / snapshotComplete / reasons[]
+  数据模型（见 MigrationHtmlRenderer.model，报告 schema 3.0）：
     summary：{totalApis, equal, withError, withWarnOnly, inconclusive, verdict}
-    apis[]：{stableKey, caseId, entityName, method, basePath, endpoint, occurrenceIndex,
-             verdict, diffCount, diffs[]{path,type,level,baseline,candidate},
-             baselineJson, candidateJson, hasBaseline, hasCandidate}
+    detail.baseline / detail.candidate：
+        run：{runId, role, host, startedAt, finishedAt, duration, records, captureError, caseSource}
+        cases[]：{caseId, feature, scenario, status, startedAt, finishedAt, duration, apiCount,
+                  apis[]{order, method, basePath, endpoint, url, startedAt, finishedAt,
+                         elapsedMs, responseCode, status, responseBytes, requestBytes, captureError}}
+    apis[]（比对结果）：{stableKey, caseId, method, basePath, endpoint, verdict, diffCount,
+                       baseCode, candCode, baseElapsed, candElapsed, delta, baseBytes, candBytes,
+                       diffs[]{path,type,level,baseline,candidate}, baselineJson, candidateJson}
 -->
 <!DOCTYPE html>
 <html lang="en">
@@ -22,19 +23,70 @@
     <link rel="icon" type="image/svg+xml" href="assets/favicon.svg"/>
     <link rel="stylesheet" href="assets/report-v2.css"/>
     <style>
-        /* 差异级配色：沿用主题变量，避免另立一套色板 */
+        /* ── 差异级配色：沿用主题变量，避免另立色板 ───────────────────────── */
         .v-EQUAL            { background:var(--success); }
         .v-PASS_WITH_WARN   { background:var(--pending); }
         .v-FAIL             { background:var(--failure); }
         .v-INCONCLUSIVE     { background:var(--compromised); }
         .lvl-ERROR { color:var(--failure); font-weight:600; }
         .lvl-WARN  { color:var(--pending); font-weight:600; }
-        .api-row > td:first-child { font-family:ui-monospace,Consolas,monospace; font-size:11px;
-                                    color:var(--text-2); overflow-wrap:anywhere; }
+        /* 角色徽标是"这一轮是什么"，不跟 verdict 走，避免把 FAIL 贴到 BASELINE 上 */
+        .badge.role-baseline  { background:#eef2ff; color:#3730a3; }
+        .badge.role-candidate { background:#ecfdf5; color:#065f46; }
+        .badge.s-INFO         { background:#f1f5f9; color:var(--text-2); }
+
+        /* ── 跑批事实条：一行读完这一轮何时开跑、跑在哪、跑了多少 ─────────── */
+        .round-head { display:flex; flex-wrap:wrap; gap:10px; align-items:baseline; margin-bottom:12px; }
+        .round-head .who { font-size:15px; font-weight:600; }
+        .round-head .host { font:12px ui-monospace,Consolas,monospace; color:var(--text-2);
+                            background:#f1f5f9; border:1px solid var(--border); border-radius:6px;
+                            padding:2px 7px; }
+        .facts { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr));
+                 gap:1px; background:var(--border); border:1px solid var(--border);
+                 border-radius:8px; overflow:hidden; margin:0 0 16px; }
+        .fact { background:#fff; padding:10px 12px; }
+        .fact .k { display:block; font-size:10px; letter-spacing:.06em; text-transform:uppercase;
+                   color:var(--text-2); margin-bottom:3px; }
+        .fact .v { font-size:13px; font-weight:600; }
+        .fact .v.mono { font:12px ui-monospace,Consolas,monospace; font-weight:500; }
+
+        /* ── case 分组：每个 case 一张小卡，内含自己的 API 执行表 ───────────── */
+        .case-block { border:1px solid var(--border); border-radius:10px; margin:0 0 14px; overflow:hidden; }
+        .case-head { display:flex; flex-wrap:wrap; gap:8px; align-items:center;
+                     padding:9px 12px; background:#f8fafc; border-bottom:1px solid var(--border); }
+        .case-head .name { font-weight:600; font-size:13px; }
+        .case-head .id { font:11px ui-monospace,Consolas,monospace; color:var(--text-2); }
+        .case-head .meta { margin-left:auto; font-size:11px; color:var(--text-2); }
+        /* 窄视口下 API 表改横向滚动：不要靠压字符换行，否则端点被拆成 /api/a ccount s */
+        .tbl-scroll { overflow-x:auto; }
+        .api-facts { min-width:760px; }
+        .api-facts th, .api-facts td { white-space:nowrap; padding:7px 8px; }
+        .api-facts .req-cell { white-space:nowrap; }
+        .api-facts .req-cell .m { display:inline-block; min-width:34px; }
+        .api-facts td.url { max-width:260px; overflow:hidden; text-overflow:ellipsis; }
+        /* 比对表同理：Stable key 只做定位提示，超长就省略，靠 title 看全 */
+        .cmp-tbl { min-width:920px; }
+        .cmp-tbl th, .cmp-tbl td { white-space:nowrap; }
+        .cmp-tbl td.k { max-width:118px; overflow:hidden; text-overflow:ellipsis; }
+        .s-PASSED  { background:var(--success); }
+        .s-FAILED  { background:var(--failure); }
+        .s-RUNNING { background:var(--pending); }
+        .s-UNKNOWN { background:#94a3b8; }
+        .api-facts td, .api-facts th { font-size:12px; padding:6px 10px; }
+        .api-facts thead th { background:#fff; }
+        .code { font:11px ui-monospace,Consolas,monospace; font-weight:600; padding:1px 6px;
+                border-radius:999px; background:#eef2f7; color:#334155; }
+        .code.c-2 { background:#e8f7ee; color:#0f7b3f; }
+        .code.c-3 { background:#eef3fb; color:#1d4ed8; }
+        .code.c-4, .code.c-5 { background:#fdeaea; color:#b42318; }
+        .mono { font-family:ui-monospace,Consolas,monospace; }
+        .dim  { color:var(--text-2); }
+        .url  { max-width:340px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+        /* ── 比对表 ─────────────────────────────────────────────────────── */
         .req-cell { font-family:ui-monospace,Consolas,monospace; font-size:12px; overflow-wrap:anywhere; }
-        .req-cell .m { display:inline-block; min-width:52px; font-weight:600; color:var(--primary); }
+        .req-cell .m { display:inline-block; min-width:46px; font-weight:600; color:var(--primary); }
         .api-row.is-open > td { background:#f8fafc; }
-        /* 默认收起：无 JS 时也不会把整页拉成一堆明细，且避免首帧展开再收起 */
         .det-row { display:none; }
         .det-row > td { background:#fbfdff; padding:0; }
         .det-box { padding:14px 16px 18px; }
@@ -48,7 +100,6 @@
         .cols .absent { color:var(--text-2); font-style:italic; padding:10px 12px;
                         border:1px dashed var(--border); border-radius:8px; font-size:12px; }
         @media (max-width:1020px) { .cols { grid-template-columns:1fr; } }
-        .runs-tbl td, .runs-tbl th { font-size:12px; }
         .chips { margin-top:6px; }
     </style>
 </head>
@@ -60,87 +111,157 @@
   <div class="topbar-side is-right">
     <div class="topbar-stack">
       <span class="topbar-ver">Generated at ${generatedAt?html}</span>
-      <span class="topbar-ver">baseline run ${baselineRun.runId?html}</span>
-      <span class="topbar-ver">candidate run ${candidateRun.runId?html}</span>
+      <span class="topbar-ver">baseline ${detail.baseline.runId?html}</span>
+      <span class="topbar-ver">candidate ${detail.candidate.runId?html}</span>
     </div>
   </div>
 </div>
 
 <div class="wrap">
 
-  <#-- 一眼结论：与 index 首屏同一套 .kpis/.kpi 构件 -->
+  <#-- 一眼结论 -->
   <div class="kpis">
+    <div class="kpi" style="--c:var(--primary)">
+      <div class="label">Verdict</div>
+      <div class="num" style="font-size:18px">${summary.verdict?html}</div>
+      <div class="pct">capture errors ${captureError?c}</div>
+    </div>
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">APIs compared</div><div class="num">${summary.totalApis?c}</div>
       <div class="pct">stable key · ${keyMode?html}</div>
     </div>
-    <div class="kpi" style="--c:var(--success)">
-      <div class="label">Equal</div><div class="num" style="color:var(--success)">${summary.equal?c}</div>
-      <div class="pct">no field difference</div>
-    </div>
     <div class="kpi" style="--c:var(--failure)">
-      <div class="label">Differences</div><div class="num" style="color:var(--failure)">${summary.withError?c}</div>
-      <div class="pct">blocking</div>
+      <div class="label">Blocking diffs</div>
+      <div class="num" style="color:var(--failure)">${summary.withError?c}</div>
+      <div class="pct">field / status / shape</div>
     </div>
     <div class="kpi" style="--c:var(--pending)">
-      <div class="label">Warnings</div><div class="num" style="color:var(--pending)">${summary.withWarnOnly?c}</div>
+      <div class="label">Warnings</div>
+      <div class="num" style="color:var(--pending)">${summary.withWarnOnly?c}</div>
       <div class="pct">volatile only</div>
     </div>
-    <div class="kpi" style="--c:var(--compromised)">
-      <div class="label">Inconclusive</div><div class="num" style="color:var(--compromised)">${summary.inconclusive?c}</div>
-      <div class="pct">evidence incomplete</div>
+    <div class="kpi" style="--c:var(--success)">
+      <div class="label">Equal</div>
+      <div class="num" style="color:var(--success)">${summary.equal?c}</div>
+      <div class="pct">no field difference</div>
     </div>
-    <div class="kpi" style="--c:var(--primary)">
-      <div class="label">Verdict</div><div class="num">${summary.verdict?html}</div>
-      <div class="pct">capture errors ${captureError?c}</div>
+    <div class="kpi" style="--c:var(--compromised)">
+      <div class="label">Inconclusive</div>
+      <div class="num" style="color:var(--compromised)">${summary.inconclusive?c}</div>
+      <div class="pct">evidence incomplete</div>
     </div>
   </div>
 
+  <#-- 两轮并排：这一轮跑在哪、什么时候、跑了多少 -->
   <div class="card">
-    <h3><span class="icon"></span>Evidence<span class="aside">one snapshot per round · config ${configFingerprint?html}</span></h3>
-    <table class="tbl runs-tbl">
-      <thead>
-        <tr><th>Side</th><th>Run id</th><th>Role</th><th class="num-cell">Records</th>
-            <th>Snapshot complete</th><th>Host</th></tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td>baseline</td><td>${baselineRun.runId?html}</td><td>${baselineRun.role?html}</td>
-          <td class="num-cell">${baselineRun.records?c}</td>
-          <td>${baselineRun.snapshotComplete?string('yes', 'no')}</td>
-          <td>${hosts.baseline?html}</td>
-        </tr>
-        <tr>
-          <td>candidate</td><td>${candidateRun.runId?html}</td><td>${candidateRun.role?html}</td>
-          <td class="num-cell">${candidateRun.records?c}</td>
-          <td>${candidateRun.snapshotComplete?string('yes', 'no')}</td>
-          <td>${hosts.candidate?html}</td>
-        </tr>
-      </tbody>
-    </table>
+    <h3><span class="icon"></span>Round overview
+      <span class="aside">two independent processes · strict serial</span></h3>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+      <#list ['baseline', 'candidate'] as side>
+        <#assign r = detail[side]>
+        <div>
+          <div class="round-head">
+            <span class="badge role-${side}">${side?upper_case}</span>
+            <span class="who">${r.runId?html}</span>
+            <span class="host">${r.host?html}</span>
+          </div>
+          <div class="facts">
+            <div class="fact"><span class="k">Role</span><span class="v">${r.role?html}</span></div>
+            <div class="fact"><span class="k">Duration</span><span class="v">${r.duration?html}</span></div>
+            <div class="fact"><span class="k">Records / cases</span>
+              <span class="v">${r.records?c} / ${r.caseCount?c}</span></div>
+            <div class="fact"><span class="k">Case source</span><span class="v">${r.caseSource?html}</span></div>
+            <div class="fact" style="grid-column:1/-1"><span class="k">Window (UTC)</span>
+              <span class="v mono">${r.startedAt?html} → ${r.finishedAt?html}</span></div>
+          </div>
+        </div>
+      </#list>
+    </div>
     <#if hosts.changed>
-      <p style="margin:12px 0 0;font-size:12px;color:var(--text-2)">
+      <p style="margin:2px 0 0;font-size:12px;color:var(--text-2)">
         Host changed between rounds —— expected on a migration; request URLs are compared by path, not by host.
       </p>
     </#if>
     <#if reasons?has_content>
-      <div class="chips">
-        <#list reasons as r><span class="chip">${r?html}</span></#list>
-      </div>
+      <div class="chips"><#list reasons as r><span class="chip">${r?html}</span></#list></div>
     </#if>
   </div>
 
+  <#-- 每轮明细：case → 该 case 的每个 API 执行事实 -->
+  <#list ['baseline', 'candidate'] as side>
+    <#assign r = detail[side]>
+    <div class="card">
+      <h3><span class="icon"></span>${side?cap_first} run detail
+        <span class="aside">${r.apiCount?c} APIs · ${r.caseCount?c} cases · wall ${r.apiWall?html} · slowest ${r.slowestMs?c} ms</span></h3>
+      <#if r.cases?has_content>
+        <#list r.cases as c>
+          <div class="case-block">
+            <div class="case-head">
+              <#if c.caseId == '-'>
+                <span class="badge s-INFO">NO CASE</span>
+                <span class="name">Uncased API calls</span>
+                <span class="id">no Cucumber scenario bound to this round</span>
+              <#else>
+                <span class="badge s-${c.status?html}">${c.status?html}</span>
+                <span class="name"><#if c.scenario?has_content>${c.scenario?html}<#else>${c.caseId?html}</#if></span>
+                <span class="id">${c.caseId?html}<#if c.feature?has_content> · ${c.feature?html}</#if></span>
+              </#if>
+              <span class="meta">${c.apiCount?c} APIs · ${c.duration?html}<#if c.startedAt?has_content> · ${c.startedAt?html}</#if></span>
+            </div>
+            <div class="tbl-scroll">
+            <table class="tbl api-facts">
+              <thead>
+                <tr>
+                  <th class="num-cell" style="width:44px">#</th>
+                  <th>Request</th>
+                  <th class="num-cell" style="width:56px">Code</th>
+                  <th class="num-cell" style="width:74px">Time</th>
+                  <th class="num-cell" style="width:62px">Bytes</th>
+                  <th class="num-cell" style="width:76px">Started</th>
+                  <th style="width:240px">URL</th>
+                </tr>
+              </thead>
+              <tbody>
+                <#list c.apis as a>
+                  <tr>
+                    <td class="num-cell dim">${a.order?c}</td>
+                    <td class="req-cell"><span class="m">${a.method?html}</span>${a.basePath?html}${a.endpoint?html}</td>
+                    <td class="num-cell"><span class="code c-${(a.responseCode / 100)?floor?c}">${a.responseCode?c}</span></td>
+                    <td class="num-cell">${a.elapsedMs?c} ms</td>
+                    <td class="num-cell">${a.responseBytes?c}</td>
+                    <td class="num-cell mono dim" title="${a.startedAt?html}"><#if (a.startedAt?length > 19)>${a.startedAt[11..18]}<#else>${a.startedAt?html}</#if></td>
+                    <td class="mono dim url" title="${a.url?html}">${a.url?html}</td>
+                  </tr>
+                </#list>
+              </tbody>
+            </table>
+            </div>
+          </div>
+        </#list>
+      <#else>
+        <p style="font-size:12px;color:var(--text-2)">No records captured in this round.</p>
+      </#if>
+    </div>
+  </#list>
+
+  <#-- 比对结果 -->
   <div class="card">
-    <h3><span class="icon"></span>API comparison<span class="aside">sorted by stable key · click a row for field-level diffs</span></h3>
-    <table class="tbl" id="apiTbl">
+    <h3><span class="icon"></span>API comparison
+      <span class="aside">sorted by stable key · click a row for field-level diffs and both raw records</span></h3>
+    <div class="tbl-scroll">
+    <table class="tbl cmp-tbl" id="apiTbl">
       <thead>
         <tr>
-          <th style="width:22%">Stable key</th><th style="width:16%">Case</th>
-          <th>Request</th><th style="width:120px">Verdict</th>
-          <th class="num-cell" style="width:80px">Diffs</th>
+          <th>Request</th>
+          <th style="width:56px">Case</th>
+          <th class="num-cell" style="width:112px">baseline</th>
+          <th class="num-cell" style="width:112px">candidate</th>
+          <th class="num-cell" style="width:72px">Δ time</th>
+          <th style="width:132px">Verdict</th>
+          <th class="num-cell" style="width:56px">Diffs</th>
         </tr>
         <tr class="filter-row">
-          <th colspan="3">
+          <th colspan="2">
             <select id="fltVerdict" aria-label="Filter by verdict">
               <option value="all">All verdicts</option>
               <option value="FAIL">FAIL only</option>
@@ -149,7 +270,7 @@
               <option value="EQUAL">EQUAL</option>
             </select>
           </th>
-          <th colspan="2">
+          <th colspan="5">
             <div class="flt-actions">
               <span class="flt-count" id="fltCount">${summary.totalApis?c} / ${summary.totalApis?c}</span>
               <button type="button" class="flt-reset" id="fltReset">Reset</button>
@@ -159,20 +280,24 @@
       </thead>
       <tbody>
         <#list apis as api>
-        <tr class="api-row" data-verdict="${api.verdict?html}" data-key="${api.stableKey?html}">
-          <td>${api.stableKey?html}</td>
-          <td>${api.caseId?html}<#if api.entityName?has_content><div style="color:var(--text-2);font-size:11px">${api.entityName?html}</div></#if></td>
-          <td class="req-cell"><span class="m">${api.method?html}</span>${api.basePath?html}${api.endpoint?html}<#if (api.occurrenceIndex gt 0)><span style="color:var(--text-2)"> #${api.occurrenceIndex?c}</span></#if></td>
+        <tr class="mig-row" data-verdict="${api.verdict?html}" data-key="${api.stableKey?html}">
+          <td class="req-cell" title="${api.stableKey?html}"><span class="m">${api.method?html}</span>${api.basePath?html}${api.endpoint?html}<#if (api.occurrenceIndex gt 0)><span class="dim"> #${api.occurrenceIndex?c}</span></#if></td>
+          <td class="dim"><#if api.caseId == '-'>—<#else>${api.caseId?html}</#if></td>
+          <td class="num-cell"><span class="code c-${(api.baseCode / 100)?floor?c}">${api.baseCode?c}</span>
+            <div class="dim" style="font-size:11px">${api.baseElapsed?html} · ${api.baseBytes?c} B</div></td>
+          <td class="num-cell"><span class="code c-${(api.candCode / 100)?floor?c}">${api.candCode?c}</span>
+            <div class="dim" style="font-size:11px">${api.candElapsed?html} · ${api.candBytes?c} B</div></td>
+          <td class="num-cell dim">${api.delta?html}</td>
           <td><span class="badge v-${api.verdict?html}">${api.verdict?html}</span></td>
           <td class="num-cell">${api.diffCount?c}</td>
         </tr>
-        <tr class="det-row" data-verdict="${api.verdict?html}" data-key="${api.stableKey?html}">
-          <td colspan="5">
+        <tr class="mig-det" data-verdict="${api.verdict?html}" data-key="${api.stableKey?html}">
+          <td colspan="7">
             <div class="det-box">
               <#if api.diffs?has_content>
                 <h4>Field differences</h4>
                 <table class="tbl">
-                  <thead><tr><th style="width:26%">Path</th><th style="width:24%">Type</th>
+                  <thead><tr><th style="width:26%">Path</th><th style="width:22%">Type</th>
                              <th class="num-cell" style="width:8%">Level</th>
                              <th>baseline</th><th>candidate</th></tr></thead>
                   <tbody>
@@ -204,14 +329,15 @@
         </#list>
       </tbody>
     </table>
+    </div>
   </div>
 
 </div>
 
 <script>
 (function () {
-  var apiRows = Array.prototype.slice.call(document.querySelectorAll('#apiTbl tr.api-row'));
-  var detRows = Array.prototype.slice.call(document.querySelectorAll('#apiTbl tr.det-row'));
+  var apiRows = Array.prototype.slice.call(document.querySelectorAll('#apiTbl tr.mig-row'));
+  var detRows = Array.prototype.slice.call(document.querySelectorAll('#apiTbl tr.mig-det'));
   var sel = document.getElementById('fltVerdict');
   var count = document.getElementById('fltCount');
   var reset = document.getElementById('fltReset');

@@ -192,19 +192,22 @@ public abstract class AbstractRestJob {
                            Function<RequestSpecification, ValidatableResponse> invoker,
                            boolean idempotent) {
         long startedAt = FrameworkClock.nanoTime();
+        String startedAtIso = FrameworkClock.instant().toString();
         ValidatableResponse response;
         try {
             response = executeWithRetry(entity, invoker, idempotent);
         } catch (RuntimeException e) {
             //  失败同样要进报告：业务在报告里看到的“缺少 API 调用”往往正是失败那次（如 getotp 500）。
-            reportApiOperation(entity, elapsedMillis(startedAt), null, e);
+            reportApiOperation(entity, elapsedMillis(startedAt), null, e, startedAtIso,
+                    FrameworkClock.instant().toString());
             throw e;
         }
         if (entity.isApiRequestResponseLogsEnabled()) {
             response.log().all();
         }
         applyResponse(entity, response);
-        reportApiOperation(entity, elapsedMillis(startedAt), entity.getResponseCode(), null);
+        reportApiOperation(entity, elapsedMillis(startedAt), entity.getResponseCode(), null, startedAtIso,
+                FrameworkClock.instant().toString());
     }
 
     /** HTTP 方法名（子类覆写，仅用于报告展示；默认 {@code HTTP} 保证不影响既有实现）。 */
@@ -230,7 +233,8 @@ public abstract class AbstractRestJob {
      * body 仅保留 512 字符预览，避免大文件/二进制灌进 JSON 与页面。失败时
      * {@code status=FAILED}、{@code error=异常类名+消息}，{@code responseCode} 保持 Entity 当前值。
      */
-    private void reportApiOperation(Entity entity, long elapsedMs, Integer status, Throwable failure) {
+    private void reportApiOperation(Entity entity, long elapsedMs, Integer status, Throwable failure,
+                                    String startedAtIso, String finishedAtIso) {
         try {
             String error = failure == null ? null : failure.getClass().getSimpleName()
                     + (StringUtils.isNotBlank(failure.getMessage()) ? ": " + failure.getMessage() : "");
@@ -266,7 +270,7 @@ public abstract class AbstractRestJob {
                 ApiEvidenceEmitter.emit(entity, httpMethod(), resolveRequestUrl(entity), elapsedMs,
                         failure != null ? "FAILED"
                                 : String.valueOf(status == null ? entity.getResponseCode() : status),
-                        failure);
+                        failure, startedAtIso, finishedAtIso);
             }
         } catch (Throwable t) {
             logger.debug("Failed to report API invocation (ignored, no impact on test): {}", t.toString());

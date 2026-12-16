@@ -219,6 +219,12 @@ public final class MigrationComparator {
         ArrayNode reasons = evidence.putArray("inconclusiveReasons");
         infraReasons.forEach(reasons::add);
 
+        // 报告 schema 3.0：两轮各自"运行 → case → API"三层明细，供报告正文逐轮展开；
+        // 上面 evidence 保留为比对裁决的口径（谁和谁配、为什么不可比）。
+        ObjectNode runDetail = report.putObject("runs");
+        runDetail.set("baseline", buildRun(baselineDir, baseline == null ? List.of() : baseline));
+        runDetail.set("candidate", buildRun(candidateDir, candidate == null ? List.of() : candidate));
+
         ObjectNode summary = report.putObject("summary");
         summary.put("totalApis", apis.size());
         summary.put("equal", equal);
@@ -681,6 +687,104 @@ public final class MigrationComparator {
         target.put("records", meta.has("records")
                 ? meta.path("records").asLong() : (records == null ? 0 : records.size()));
         target.put("snapshotComplete", meta.path("snapshotComplete").asBoolean(records != null));
+    }
+
+    /**
+     * 单轮报告节点（schema 3.0）：{@code run} 元信息 + {@code cases[apis[]]} 明细。
+     *
+     * <p>优先读 {@code run.json}（sink 合并时写的运行级文档，含总线监听的 case 边界）；
+     * 只有 v2 的 {@code meta.json} 时退回按证据流聚合，字段该空的就空，不编造。</p>
+     */
+    private static ObjectNode buildRun(Path dir, List<JsonNode> records) {
+        ObjectNode node = MAPPER.createObjectNode();
+        ObjectNode runDoc = loadRunDoc(dir);
+        JsonNode meta = loadMeta(dir);
+
+        ObjectNode run = node.putObject("run");
+        run.put("runId", pick(runDoc.path("run").path("runId"), meta.path("runId")));
+        run.put("role", pick(runDoc.path("run").path("role"), meta.path("role")));
+        run.put("host", runDoc.path("run").path("host").asText(firstBaseUri(records) == null ? "" : firstBaseUri(records)));
+        run.put("startedAt", runDoc.path("run").path("startedAt").asText(""));
+        run.put("finishedAt", runDoc.path("run").path("finishedAt").asText(""));
+        run.put("durationMs", runDoc.path("run").path("durationMs").asLong(0));
+        run.put("records", meta.has("records") ? meta.path("records").asLong() : records.size());
+        run.put("captureError", meta.path("captureError").asLong(0));
+        run.put("snapshotComplete", meta.path("snapshotComplete").asBoolean(true));
+        run.put("caseSource", runDoc.path("run").path("caseSource").asText("EVIDENCE"));
+
+        ArrayNode cases = node.putArray("cases");
+        Map<String, List<JsonNode>> grouped = new LinkedHashMap<>();
+        for (JsonNode record : records) {
+            String caseId = record.path("caseId").asText("");
+            grouped.computeIfAbsent(caseId.isEmpty() ? "-" : caseId, k -> new ArrayList<>()).add(record);
+        }
+        Map<String, JsonNode> caseMeta = new LinkedHashMap<>();
+        for (JsonNode c : runDoc.path("cases")) {
+            caseMeta.put(c.path("caseId").asText(""), c);
+        }
+        for (Map.Entry<String, List<JsonNode>> entry : grouped.entrySet()) {
+            ObjectNode c = cases.addObject();
+            JsonNode metaCase = caseMeta.get(entry.getKey());
+            List<JsonNode> apiRecords = entry.getValue();
+            c.put("caseId", entry.getKey());
+            c.put("feature", metaCase == null ? "" : metaCase.path("feature").asText(""));
+            c.put("scenario", metaCase == null ? "" : metaCase.path("scenario").asText(""));
+            c.put("status", metaCase == null ? "" : metaCase.path("status").asText(""));
+            c.put("startedAt", metaCase == null ? "" : metaCase.path("startedAt").asText(""));
+            c.put("finishedAt", metaCase == null ? "" : metaCase.path("finishedAt").asText(""));
+            c.put("durationMs", metaCase == null ? 0L : metaCase.path("durationMs").asLong(0));
+            c.put("records", apiRecords.size());
+            ArrayNode apis = c.putArray("apis");
+            for (JsonNode record : apiRecords) {
+                apis.add(apiSummary(record));
+            }
+        }
+        return node;
+    }
+
+    /** 报告里一条 API 的"执行事实"：时间、耗时、状态、体积；正文与请求头留在比对明细里。 */
+    private static ObjectNode apiSummary(JsonNode record) {
+        ObjectNode api = MAPPER.createObjectNode();
+        api.put("order", record.path("order").asLong(0));
+        api.put("occurrenceIndex", record.path("occurrenceIndex").asInt(0));
+        api.put("method", record.path("method").asText(""));
+        api.put("basePath", record.path("basePath").asText(""));
+        api.put("endpoint", record.path("endpoint").asText(""));
+        api.put("url", record.path("url").asText(""));
+        api.put("startedAt", record.path("startedAt").asText(""));
+        api.put("finishedAt", record.path("finishedAt").asText(""));
+        api.put("elapsedMs", record.path("elapsedMs").asLong(0));
+        api.put("responseCode", record.path("response").path("responseCode").asInt(0));
+        api.put("status", record.path("response").path("status").asText(""));
+        api.put("responseBytes", record.path("response").path("body").path("bytes").asLong(0));
+        api.put("requestBytes", record.path("request").path("body").path("bytes").asLong(0));
+        api.put("sha256", record.path("response").path("body").path("sha256").asText(""));
+        api.put("captureError", record.path("captureError").asText(""));
+        return api;
+    }
+
+    private static String pick(JsonNode primary, JsonNode fallback) {
+        String value = primary == null || primary.isMissingNode() ? "" : primary.asText("");
+        if (!value.isEmpty()) {
+            return value;
+        }
+        return fallback == null || fallback.isMissingNode() ? "" : fallback.asText("");
+    }
+
+    private static ObjectNode loadRunDoc(Path dir) {
+        if (dir == null) {
+            return MAPPER.createObjectNode();
+        }
+        Path run = dir.resolve("run.json");
+        if (!Files.isRegularFile(run)) {
+            return MAPPER.createObjectNode();
+        }
+        try {
+            JsonNode node = MAPPER.readTree(Files.readString(run, StandardCharsets.UTF_8));
+            return node.isObject() ? (ObjectNode) node : MAPPER.createObjectNode();
+        } catch (IOException ex) {
+            return MAPPER.createObjectNode();
+        }
     }
 
     private static String firstBaseUri(List<JsonNode> records) {

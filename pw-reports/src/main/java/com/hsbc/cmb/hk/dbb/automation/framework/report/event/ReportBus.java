@@ -120,6 +120,21 @@ public final class ReportBus {
         }
     }
 
+    /** 已安装的默认总线；{@code null} 表示当前进程没有报告总线（如纯 API 编程式调用）。 */
+    public static ReportBus installed() {
+        return defaultBus;
+    }
+
+    /**
+     * 追加一个 sink（事件监听）。用于运行期旁路消费 {@link ReportEvent} 的功能模块，
+     * 与构造期内置的本地/日志/推送 sink 同一套隔离语义：抛异常只记 sink error，不影响测试。
+     */
+    public void registerSink(ReportSink sink) {
+        if (sink != null) {
+            sinks.add(sink);
+        }
+    }
+
     /** 关闭所有 sink（推送线程等）。幂等，可重复调用。 */
     public void close() {
         for (ReportSink sink : sinks) {

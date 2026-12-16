@@ -59,6 +59,9 @@ public final class ApiCallEvidence {
     private final String proxySchema;
     private final int proxyPort;
     private final long elapsedMs;
+    /** 请求发出/响应返回的墙上时间（ISO-8601 UTC）；跨进程比对时用来对时间轴，不参与差异判定。 */
+    private final String startedAt;
+    private final String finishedAt;
 
     // 采集元数据
     private final String captureError;
@@ -91,6 +94,8 @@ public final class ApiCallEvidence {
         this.proxySchema = b.proxySchema;
         this.proxyPort = b.proxyPort;
         this.elapsedMs = b.elapsedMs;
+        this.startedAt = b.startedAt;
+        this.finishedAt = b.finishedAt;
         this.captureError = b.captureError;
     }
 
@@ -219,6 +224,14 @@ public final class ApiCallEvidence {
         return elapsedMs;
     }
 
+    public String getStartedAt() {
+        return startedAt;
+    }
+
+    public String getFinishedAt() {
+        return finishedAt;
+    }
+
     public String getCaptureError() {
         return captureError;
     }
@@ -253,6 +266,8 @@ public final class ApiCallEvidence {
         b.proxySchema = proxySchema;
         b.proxyPort = proxyPort;
         b.elapsedMs = elapsedMs;
+        b.startedAt = startedAt;
+        b.finishedAt = finishedAt;
         b.captureError = captureError;
         return b;
     }
@@ -293,6 +308,8 @@ public final class ApiCallEvidence {
         private String proxySchema;
         private int proxyPort;
         private long elapsedMs;
+        private String startedAt;
+        private String finishedAt;
         private String captureError;
 
         public Builder caseId(String v) {
@@ -427,6 +444,16 @@ public final class ApiCallEvidence {
 
         public Builder elapsedMs(long v) {
             this.elapsedMs = v;
+            return this;
+        }
+
+        public Builder startedAt(String v) {
+            this.startedAt = v;
+            return this;
+        }
+
+        public Builder finishedAt(String v) {
+            this.finishedAt = v;
             return this;
         }
 

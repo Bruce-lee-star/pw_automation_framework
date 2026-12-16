@@ -79,6 +79,8 @@ class MigrationEvidenceSinkTest {
                 .responseCode(200)
                 .status("OK")
                 .elapsedMs(42)
+                .startedAt("2026-12-16T10:00:00Z")
+                .finishedAt("2026-12-16T10:00:01Z")
                 .build();
     }
 
@@ -133,7 +135,7 @@ class MigrationEvidenceSinkTest {
         assertThat(meta.path("role").asText()).isEqualTo("BASELINE");
         assertThat(meta.path("runId").asText()).isEqualTo(runId);
         assertThat(meta.path("snapshotComplete").asBoolean()).isTrue();
-        assertThat(meta.path("schemaVersion").asText()).isEqualTo("2.0");
+        assertThat(meta.path("schemaVersion").asText()).isEqualTo("3.0");
 
         try (Stream<Path> stream = Files.list(sink.roleDir())) {
             assertThat(stream.map(p -> p.getFileName().toString())
@@ -173,6 +175,30 @@ class MigrationEvidenceSinkTest {
         assertThat(secondJson.isArray()).isTrue();
         assertThat(secondJson.size()).isEqualTo(1);
         assertThat(secondJson).isEqualTo(firstJson);
+    }
+
+    @Test
+    @DisplayName("run.json（schema 3.0）：run 头 + cases 聚合，记录数与运行级元信息一致")
+    void runDocumentCarriesRunAndCases() throws IOException {
+        sink.record(evidence("{\"id\":1}"));
+        sink.record(evidence("{\"id\":2}"));
+        sink.merge();
+
+        JsonNode doc = MAPPER.readTree(Files.readString(sink.roleDir().resolve("run.json"), StandardCharsets.UTF_8));
+        assertThat(doc.path("schemaVersion").asText()).isEqualTo("3.0");
+        JsonNode run = doc.path("run");
+        assertThat(run.path("runId").asText()).isEqualTo(runId);
+        assertThat(run.path("role").asText()).isEqualTo("BASELINE");
+        assertThat(run.path("host").asText()).isEqualTo("http://legacy.example.com");
+        assertThat(run.path("records").asLong()).isEqualTo(2);
+        assertThat(run.path("captureError").asLong()).isZero();
+        assertThat(run.path("caseSource").asText()).isEqualTo("EVIDENCE");
+
+        JsonNode cases = doc.path("cases");
+        assertThat(cases.isArray()).isTrue();
+        assertThat(cases.size()).isEqualTo(1);
+        assertThat(cases.get(0).path("caseId").asText()).isEqualTo("deposit-happy-path");
+        assertThat(cases.get(0).path("records").asInt()).isEqualTo(2);
     }
 
     @Test

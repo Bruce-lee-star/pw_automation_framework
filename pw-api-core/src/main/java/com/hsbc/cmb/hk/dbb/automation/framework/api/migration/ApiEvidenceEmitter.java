@@ -46,6 +46,15 @@ public final class ApiEvidenceEmitter {
      */
     public static void emit(Entity entity, String method, String url, long elapsedMs,
                             String status, Throwable failure) {
+        emit(entity, method, url, elapsedMs, status, failure, null, null);
+    }
+
+    /**
+     * 带墙上时间的采集入口：{@code startedAt}/{@code finishedAt} 为 ISO-8601（UTC）。
+     * 报告用它们还原"每个 API 何时发出、何时返回"，比对不用它们判差异。
+     */
+    public static void emit(Entity entity, String method, String url, long elapsedMs,
+                            String status, Throwable failure, String startedAt, String finishedAt) {
         try {
             String caseId = caseId();
             String entityName = entity.getEntityName();
@@ -80,6 +89,8 @@ public final class ApiEvidenceEmitter {
                     .proxySchema(entity.getProxySchema())
                     .proxyPort(entity.getProxyPort())
                     .elapsedMs(elapsedMs)
+                    .startedAt(startedAt)
+                    .finishedAt(finishedAt)
                     .build();
             ReportingBridgeRegistry.get().recordApiEvidence(evidence);
         } catch (Throwable t) {
