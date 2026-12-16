@@ -163,12 +163,12 @@
                    color:#94a3b8; }
         /* 列头：标清左右两侧分别是哪一轮 */
         .api-row.mig-cols { display:grid; grid-template-columns:minmax(112px,150px) minmax(0,1fr) minmax(0,1fr);
-                            padding:0; background:#e6ebf2; border-bottom:1px solid #dbe3ec; }
+                            gap:0; padding:0; background:#e6ebf2; border-bottom:1px solid #dbe3ec; }
         .mig-cols > span { padding:5px 10px; font-size:10.5px; font-weight:700; color:#46586e; }
         .mig-cols > span.cand { border-left:1px solid #d3dbe6; }
         /* 分区行：与字段行同栅格；标签格灰底加粗，值格白底 */
         .api-row.mig-sec { display:grid; grid-template-columns:minmax(112px,150px) minmax(0,1fr) minmax(0,1fr);
-                           background:#fff; border-top:1px solid #e3e8ef; padding:0; font-size:11px; }
+                           gap:0; background:#fff; border-top:1px solid #e3e8ef; padding:0; font-size:11px; }
         .mig-card > .api-row.mig-sec:first-child { border-top:0; }
         .mig-sec .api-label { background:#eef2f7; border-right:1px solid #cbd5e2; padding:6px 10px;
                               color:#1f2d3d; font-weight:700; letter-spacing:0; }
