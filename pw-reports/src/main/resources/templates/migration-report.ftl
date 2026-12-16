@@ -293,7 +293,7 @@
   </#macro>
 
 <#macro sechead s>
-    <span class="api-label"><span class="slabel">${s.title}</span><#if (s.changedRows gt 0) || (s.ignoredRows gt 0) || s.changed><span class="sub"><#if (s.changedRows gt 0)><span class="cnt">${s.changedRows?c} changed</span></#if><#if (s.ignoredRows gt 0)><span class="cnt ig">${s.ignoredRows?c} ignored</span></#if><#if s.changed><span class="flag warn">diff</span></#if></span></#if></span>
+    <span class="api-label"><span class="slabel">${s.title}</span><#if (s.changedRows gt 0) || (s.ignoredRows gt 0) || s.changed><span class="sub"><#if (s.changedRows gt 0)><span class="cnt">${s.changedRows?c}</span></#if><#if (s.ignoredRows gt 0)><span class="cnt ig">${s.ignoredRows?c}ig</span></#if><#if s.changed><span class="flag warn">diff</span></#if></span></#if></span>
   </#macro>
 
 <#macro section s>
@@ -345,7 +345,7 @@
       <span class="api-value cand"><@jsonpre lines=s.candLines/></span>
     </div>
   <#elseif s.rows?has_content>
-    <div class="api-row mig-sec"><span class="api-label">${s.title}</span><span class="api-value"><#if (s.changedRows gt 0)><span class="cnt">${s.changedRows?c} changed<#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span><#elseif (s.ignoredRows gt 0)><span class="cnt">${s.ignoredRows?c} ignored</span></#if><#if s.changed><span class="flag warn">diff</span></#if></span><span class="api-value cand"></span></div>
+    <div class="api-row mig-sec"><span class="api-label">${s.title}</span><span class="api-value"><#if (s.changedRows gt 0)><span class="cnt">${s.changedRows?c}</span><#elseif (s.ignoredRows gt 0)><span class="cnt">${s.ignoredRows?c}ig</span></#if><#if s.changed><span class="flag warn">diff</span></#if></span><span class="api-value cand"></span></div>
     <@fieldrows rows=s.rows/>
   <#elseif s.always>
     <div class="api-row mig-sec is-empty"><span class="api-label">${s.title}</span><span class="api-value"><span class="cnt">${s.emptyText?html}</span></span><span class="api-value cand"></span></div>

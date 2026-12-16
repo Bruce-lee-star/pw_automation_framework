@@ -173,7 +173,8 @@ class MigrationHtmlContractTest {
         assertThat(content)
                 .contains("class=\"jl c\"")
                 .contains("response body")
-                .contains("1 changed")
+                .contains("<span class=\"cnt\">1</span>")
+                .doesNotContain("1 changed")
                 .contains("&quot;host&quot; : &quot;localhost:8899&quot;")
                 .doesNotContain("&quot;amount&quot; : &quot;100&quot;,</div>");
     }
