@@ -76,18 +76,23 @@ import java.util.function.LongSupplier;
 public final class McpStdioServer {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    /** 交付证据限流：校验拒绝的 error 帧可由客户端高频制造，不能逐条同步拖住分发线程。 */
-    private static final McpProtocol.AuditLimiter OUTPUT_REJECTION_AUDITS =
-            new McpProtocol.AuditLimiter(System::nanoTime);
+    /**
+     * 交付证据的限流窗口。
+     *
+     * <p>作用域是<b>进程</b>而不是某个桥实例：它守的是 stdout 这条交付通道，而一个 JVM 只有一条
+     * stdout。校验拒绝的窗口（{@link ProtocolLimiters#validation()}）才跟着实例走，
+     * 由 {@link McpServerRuntime} 注入到这里。</p>
+     */
+    private static final ProtocolLimiters PROCESS_LIMITERS = ProtocolLimiters.processWide();
 
     /** 回到生产状态：清空窗口并归还系统时钟，避免测试注入的时钟泄漏到下一条用例。 */
     static void resetOutputRejectionAuditLimiter() {
-        OUTPUT_REJECTION_AUDITS.useClock(System::nanoTime);
+        PROCESS_LIMITERS.outputFailure().useClock(System::nanoTime);
     }
 
     /** 交付证据限流器的测试入口：注入时钟后会清空窗口状态。 */
     static void useOutputRejectionAuditClock(LongSupplier clock) {
-        OUTPUT_REJECTION_AUDITS.useClock(clock);
+        PROCESS_LIMITERS.outputFailure().useClock(clock);
     }
 
     /**
@@ -419,6 +424,23 @@ public final class McpStdioServer {
                               AgentGovernanceHarness governance, GovernanceContext context,
                               long timeoutMillis, McpMetrics metrics,
                               boolean requireInitialize) throws IOException {
+        return runWithMetrics(in, out, err, adapter, browserAdapter, apiAdapter, governance, context,
+                timeoutMillis, metrics, requireInitialize, PROCESS_LIMITERS);
+    }
+
+    /**
+     * 同上，校验拒绝的限流窗口由组合根注入（每个桥实例一份）。
+     *
+     * <p>每个实例各自计窗口：一个 JVM 里跑两个桥（测试最常这么干）时，第一个实例的拒绝
+     * 不该静默吃掉第二个实例的配额。</p>
+     */
+    static int runWithMetrics(InputStream in, PrintStream out, PrintStream err,
+                              SkeletonToolAdapter adapter, BrowserToolAdapter browserAdapter,
+                              ApiToolAdapter apiAdapter,
+                              AgentGovernanceHarness governance, GovernanceContext context,
+                              long timeoutMillis, McpMetrics metrics,
+                              boolean requireInitialize, ProtocolLimiters limiters) throws IOException {
+        ProtocolLimiters windows = limiters == null ? PROCESS_LIMITERS : limiters;
         //  stdout 写入移到独立线程：客户端不读管道时，分发线程仍能处理 ping / 取消 / 复位。
         RuntimeLifecycle lifecycle = new RuntimeLifecycle("pw-mcp-run", err);
         lifecycle.start();
@@ -541,14 +563,15 @@ public final class McpStdioServer {
                 } else if ("tools/call".equals(method)) {
                     frame = callWithDeadline(request, adapter, browserAdapter, apiAdapter, governance, context,
                             pool, timeoutMillis, inFlight, err, out, inbound, queuedInbound,
-                            outbound, handled, resets, metrics, progressSink, lifecycle, cleanupLane);
+                            outbound, handled, resets, metrics, progressSink, lifecycle, cleanupLane,
+                            windows);
                 } else if ("notifications/cancelled".equals(method)) {
                     //  标准取消：只打标记，不置毒；页面会话由持有它的 worker 自己收口。
                     handleCancelNotification(request, inFlight, governance, context, err);
                     frame = null;
                 } else {
                     frame = handleSafely(request, adapter, browserAdapter, apiAdapter, governance, context,
-                            err, progressSink);
+                            err, progressSink, windows);
                 }
                 if (frame != null) {
                     emitGuarded(out, frame, governance, context, metrics);
@@ -981,7 +1004,7 @@ public final class McpStdioServer {
         boolean budgetRejection = action == GovernanceAction.OUTPUT_REJECTED;
         String category = budgetRejection ? "output-rejected" : "output-delivery-failed";
         McpProtocol.AuditLimiter.Acquisition acquisition =
-                OUTPUT_REJECTION_AUDITS.acquire(category + ":" + frameKind);
+                PROCESS_LIMITERS.outputFailure().acquire(category + ":" + frameKind);
         if (acquisition.summary()) {
             writeOutputFailureAudit(governance, context, frameKind, "", "",
                     0, acquisition.suppressed(), cause, action);
@@ -1012,8 +1035,8 @@ public final class McpStdioServer {
             return;
         }
         List<McpProtocol.AuditLimiter.Suppression> drained = expiredOnly
-                ? OUTPUT_REJECTION_AUDITS.drainExpired()
-                : OUTPUT_REJECTION_AUDITS.drainAll();
+                ? PROCESS_LIMITERS.outputFailure().drainExpired()
+                : PROCESS_LIMITERS.outputFailure().drainAll();
         for (McpProtocol.AuditLimiter.Suppression suppression : drained) {
             String category = suppression.category();
             int separator = category.lastIndexOf(':');
@@ -1367,10 +1390,11 @@ public final class McpStdioServer {
                                          BrowserToolAdapter browserAdapter,
                                          ApiToolAdapter apiAdapter,
                                          AgentGovernanceHarness governance, GovernanceContext context,
-                                         PrintStream err, McpProtocol.ProgressSink progressSink) {
+                                         PrintStream err, McpProtocol.ProgressSink progressSink,
+                                         ProtocolLimiters limiters) {
         try {
             return McpProtocol.handle(request, adapter, browserAdapter, apiAdapter, governance, context,
-                    progressSink);
+                    progressSink, limiters);
         } catch (RuntimeException e) {
             McpProtocol.diagError(err, "[mcp][error] internal error: " + e);
             return McpProtocol.internalError(request.get("id"), "request dispatch", e);
@@ -1503,7 +1527,8 @@ public final class McpStdioServer {
                                              AtomicInteger resets, McpMetrics metrics,
                                              McpProtocol.ProgressSink progressSink,
                                              RuntimeLifecycle lifecycle,
-                                             SessionCleanupLane cleanupLane) throws IOException {
+                                             SessionCleanupLane cleanupLane,
+                                             ProtocolLimiters limiters) throws IOException {
         String tool = request.path("params").path("name").asText("");
         String requestId = request.hasNonNull("id") ? request.get("id").asText() : "";
         Call call = inFlight.enter(tool, requestId);
@@ -1532,7 +1557,7 @@ public final class McpStdioServer {
                                 "tool call was abandoned before it started; no side effect was performed");
                     } else {
                         outcome = McpProtocol.handle(request, adapter, browserAdapter, apiAdapter, lateAware,
-                                context, callProgress(call, progressSink));
+                                context, callProgress(call, progressSink), limiters);
                         //  先认领“完成”，再发信号：若分发线程已经抢到 ABANDONED，这里 CAS 失败，
                         //  finally 就按取消契约收口页面。
                         call.complete();
@@ -1653,7 +1678,7 @@ public final class McpStdioServer {
                     //  存活探测不参与工具保序：生产恒为 bounded 调用，若也排队，工具卡住时
                     //  客户端会先判定连接失效。ping 无状态，立即回。
                     emitGuarded(out, handleSafely(frame, adapter, browserAdapter, apiAdapter, governance,
-                                    context, err, progressSink),
+                                    context, err, progressSink, limiters),
                             governance, context, metrics);
                     handled.incrementAndGet();
                 } else if ("pw/inflight/reset".equals(method)) {

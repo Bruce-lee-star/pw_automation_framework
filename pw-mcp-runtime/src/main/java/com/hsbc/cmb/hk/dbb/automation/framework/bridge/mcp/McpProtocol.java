@@ -127,7 +127,7 @@ public final class McpProtocol {
      */
     private static final java.util.concurrent.ConcurrentHashMap<String, Pattern> PATTERN_CACHE =
             new java.util.concurrent.ConcurrentHashMap<>();
-    private static final AuditLimiter VALIDATION_AUDITS = new AuditLimiter(System::nanoTime);
+    private static final ProtocolLimiters PROCESS_LIMITERS = ProtocolLimiters.processWide();
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     /** 异常路径的票据条数上限；达到后按登记顺序淘汰最旧一条并告警，不清空仍在途的票据。 */
@@ -252,11 +252,20 @@ public final class McpProtocol {
                                   BrowserToolAdapter browserAdapter, ApiToolAdapter apiAdapter,
                                   AgentGovernanceHarness governance, GovernanceContext context,
                                   ProgressSink progress) {
+        return handle(request, adapter, browserAdapter, apiAdapter, governance, context, progress,
+                PROCESS_LIMITERS);
+    }
+
+    /** 同上，校验拒绝的限流窗口由组合根持有（每个桥实例一份）。 */
+    public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter,
+                                  BrowserToolAdapter browserAdapter, ApiToolAdapter apiAdapter,
+                                  AgentGovernanceHarness governance, GovernanceContext context,
+                                  ProgressSink progress, ProtocolLimiters limiters) {
         BrowserToolAdapter browser = browserAdapter == null
                 ? BrowserToolAdapter.unavailable() : browserAdapter;
         ApiToolAdapter api = apiAdapter == null ? ApiToolAdapter.unavailable() : apiAdapter;
         return handle(request, AdapterToolInvoker.of(adapter, browser, api), governance, context,
-                progress);
+                progress, limiters);
     }
 
     /**
@@ -268,6 +277,19 @@ public final class McpProtocol {
     public static JsonNode handle(JsonNode request, ToolInvoker invoker,
                                   AgentGovernanceHarness governance, GovernanceContext context,
                                   ProgressSink progress) {
+        return handle(request, invoker, governance, context, progress, PROCESS_LIMITERS);
+    }
+
+    /**
+     * 同上，但由调用方持有审计限流窗口。
+     *
+     * <p>限流器不再是 {@code static}：一个 JVM 里两个桥实例（测试最常这么干）不应共享同一条
+     * "每分钟每类 64 条"的配额，否则第二个实例会莫名静默。{@code null} 表示沿用进程默认窗口。</p>
+     */
+    public static JsonNode handle(JsonNode request, ToolInvoker invoker,
+                                  AgentGovernanceHarness governance, GovernanceContext context,
+                                  ProgressSink progress, ProtocolLimiters limiters) {
+        ProtocolLimiters windows = limiters == null ? PROCESS_LIMITERS : limiters;
         if (invoker == null) {
             throw new IllegalArgumentException("tool invoker must not be null");
         }
@@ -327,7 +349,7 @@ public final class McpProtocol {
                 case "resources/list", "prompts/list" -> error(id, METHOD_NOT_FOUND,
                         method + " is not implemented by this server; only the tools capability is advertised");
                 case "tools/call" -> callTool(request.get("params"), id, invoker,
-                        effectiveGovernance, effectiveContext, effectiveProgress);
+                        effectiveGovernance, effectiveContext, effectiveProgress, windows);
                 case "shutdown", "exit" -> error(id, METHOD_NOT_FOUND,
                         method + " is not implemented by this stdio bridge; close stdin to stop it");
                 case "resources/read", "resources/subscribe", "resources/unsubscribe", "prompts/get" ->
@@ -490,8 +512,10 @@ public final class McpProtocol {
     private static JsonNode rejectedToolCall(JsonNode id, AgentGovernanceHarness governance,
                                              GovernanceContext context, JsonNode params,
                                              AtomicReference<ToolCallRequest> requestRef,
-                                             String tool, String category, String reason, int code) {
-        requestRef.set(auditValidationRejection(governance, context, params, tool, category, reason));
+                                             String tool, String category, String reason, int code,
+                                             ProtocolLimiters limiters) {
+        requestRef.set(auditValidationRejection(governance, context, params, tool, category, reason,
+                limiters));
         return error(id, code, reason);
     }
 
@@ -504,11 +528,12 @@ public final class McpProtocol {
      */
     private static ToolCallRequest auditValidationRejection(AgentGovernanceHarness governance,
                                                              GovernanceContext context, JsonNode params,
-                                                             String tool, String category, String reason) {
+                                                             String tool, String category, String reason,
+                                                             ProtocolLimiters limiters) {
         if (governance == null || category == null) {
             return null;
         }
-        AuditLimiter.Acquisition acquisition = VALIDATION_AUDITS.acquire(category);
+        AuditLimiter.Acquisition acquisition = limiters.validation().acquire(category);
         if (acquisition.summary()) {
             auditValidationSuppressed(governance, context, tool, category, acquisition.suppressed());
         }
@@ -609,9 +634,11 @@ public final class McpProtocol {
     /** 所有工具帧都在同一出口绑定调用票据，输出被拒时才能按 callId 而不是可复用的 rpcId 配对。 */
     private static JsonNode callTool(JsonNode params, JsonNode id, ToolInvoker invoker,
                                      AgentGovernanceHarness governance,
-                                     GovernanceContext context, ProgressSink progress) throws IOException {
+                                     GovernanceContext context, ProgressSink progress,
+                                     ProtocolLimiters limiters) throws IOException {
         AtomicReference<ToolCallRequest> requestRef = new AtomicReference<>();
-        ToolCall call = validateToolCall(params, id, invoker, governance, context, requestRef);
+        ToolCall call = validateToolCall(params, id, invoker, governance, context, requestRef,
+                limiters);
         JsonNode frame = call.rejection() != null
                 ? call.rejection()
                 : executeToolCall(call, invoker, governance, context, progress, requestRef);
@@ -634,24 +661,25 @@ public final class McpProtocol {
     private static ToolCall validateToolCall(JsonNode params, JsonNode id, ToolInvoker invoker,
                                              AgentGovernanceHarness governance,
                                              GovernanceContext context,
-                                             AtomicReference<ToolCallRequest> requestRef) {
+                                             AtomicReference<ToolCallRequest> requestRef,
+                                             ProtocolLimiters limiters) {
         if (params == null || !params.isObject()) {
-            return rejected(id, governance, context, params, requestRef, null, "params-type",
+            return rejected(id, governance, context, params, requestRef, limiters, null, "params-type",
                     "params must be an object", INVALID_PARAMS);
         }
         String name = text(params.get("name"));
         if (name == null || name.isEmpty()) {
-            return rejected(id, governance, context, params, requestRef, null, "tool-name",
+            return rejected(id, governance, context, params, requestRef, limiters, null, "tool-name",
                     "tool name is required", INVALID_PARAMS);
         }
         if (!McpToolCatalog.isExposed(name)) {
             //  tools/call 方法本身存在，缺的是合法工具名：MCP 示例把这一类归为 -32602。
             if (McpToolCatalog.IMPACT.equals(name)) {
-                return rejected(id, governance, context, params, requestRef, name, "unknown-tool",
+                return rejected(id, governance, context, params, requestRef, limiters, name, "unknown-tool",
                         "tool 'impact' is not exposed by this server; use the local CLI instead",
                         INVALID_PARAMS);
             }
-            return rejected(id, governance, context, params, requestRef, name, "unknown-tool",
+            return rejected(id, governance, context, params, requestRef, limiters, name, "unknown-tool",
                     "unknown tool: " + name, INVALID_PARAMS);
         }
         //  进度 token 也是请求参数的一部分：非法类型不进入治理与工具执行，但必须留痕。
@@ -659,7 +687,7 @@ public final class McpProtocol {
         try {
             progressToken = readProgressToken(params);
         } catch (IllegalArgumentException e) {
-            return rejected(id, governance, context, params, requestRef, name, "progress-token",
+            return rejected(id, governance, context, params, requestRef, limiters, name, "progress-token",
                     e.getMessage(), INVALID_PARAMS);
         }
         JsonNode arguments = params.get("arguments");
@@ -667,7 +695,7 @@ public final class McpProtocol {
             arguments = MAPPER.createObjectNode();
         }
         if (!arguments.isObject()) {
-            return rejected(id, governance, context, params, requestRef, name, "arguments-type",
+            return rejected(id, governance, context, params, requestRef, limiters, name, "arguments-type",
                     "arguments must be an object", INVALID_PARAMS);
         }
         Set<String> allowed = McpToolCatalog.allowedArguments(name);
@@ -675,25 +703,25 @@ public final class McpProtocol {
         while (fields.hasNext()) {
             String field = fields.next();
             if (!allowed.contains(field)) {
-                return rejected(id, governance, context, params, requestRef, name, "unsupported-argument",
+                return rejected(id, governance, context, params, requestRef, limiters, name, "unsupported-argument",
                         "unsupported argument: " + field, INVALID_PARAMS);
             }
         }
         String argumentError = validateArguments(name, arguments);
         if (argumentError != null) {
-            return rejected(id, governance, context, params, requestRef, name, "schema",
+            return rejected(id, governance, context, params, requestRef, limiters, name, "schema",
                     argumentError, INVALID_PARAMS);
         }
         ToolInvoker.Rejection unavailable = invoker.rejection(name);
         if (unavailable != null) {
-            return rejected(id, governance, context, params, requestRef, name, "provider-unavailable",
+            return rejected(id, governance, context, params, requestRef, limiters, name, "provider-unavailable",
                     unavailable.reason(), unavailable.code());
         }
         //  置毒必须在治理之前短路：审批是稀缺人力，不能花在注定执行失败的请求上。
         ToolInvoker.Capabilities caps = invoker.capabilities();
         if (McpToolCatalog.isHostTool(name) && caps.browserPoisoned()) {
             requestRef.set(auditValidationRejection(governance, context, params, name,
-                    "browser-poisoned", caps.poisonReason()));
+                    "browser-poisoned", caps.poisonReason(), limiters));
             ObjectNode disabled = MAPPER.createObjectNode();
             disabled.put("browserToolsDisabled", true);
             disabled.put("tool", name);
@@ -710,11 +738,12 @@ public final class McpProtocol {
     /** 一条已留痕的拒绝：把帧装进 {@link ToolCall}，让调用点只有一条返回形状。 */
     private static ToolCall rejected(JsonNode id, AgentGovernanceHarness governance,
                                      GovernanceContext context, JsonNode params,
-                                     AtomicReference<ToolCallRequest> requestRef, String name,
+                                     AtomicReference<ToolCallRequest> requestRef,
+                                     ProtocolLimiters limiters, String name,
                                      String category, String message, int code) {
         return new ToolCall(id, params, name, null, null,
                 rejectedToolCall(id, governance, context, params, requestRef, name, category,
-                        message, code));
+                        message, code, limiters));
     }
 
     /** 执行一段已通过入口校验、且已进入治理域的调用：决策 → 意图审计 → 执行 → 结果审计。 */
@@ -1502,34 +1531,51 @@ public final class McpProtocol {
 
     /** 校验拒绝限流器的测试入口：注入时钟后会清空窗口状态。 */
     static void useValidationAuditClock(LongSupplier clock) {
-        VALIDATION_AUDITS.useClock(clock);
+        PROCESS_LIMITERS.validation().useClock(clock);
     }
 
     static void resetValidationAuditLimiter() {
-        VALIDATION_AUDITS.reset();
+        PROCESS_LIMITERS.validation().reset();
     }
 
     /** 窗口已经关闭的抑制批次：由 runtime 的低频结转线程调用。 */
     static void drainExpiredValidationAuditSuppressions(AgentGovernanceHarness governance,
                                                         GovernanceContext context) {
-        drainValidationAuditSuppressions(governance, context, true);
+        drainExpiredValidationAuditSuppressions(governance, context, PROCESS_LIMITERS);
+    }
+
+    /** 同上，窗口实例由组合根指定。 */
+    static void drainExpiredValidationAuditSuppressions(AgentGovernanceHarness governance,
+                                                        GovernanceContext context,
+                                                        ProtocolLimiters limiters) {
+        drainValidationAuditSuppressions(governance, context, true,
+                limiters == null ? PROCESS_LIMITERS : limiters);
     }
 
     /** 进程关闭前的最后结转：即使窗口还没到点，也不能把尾部计数带进坟墓。 */
     static void drainAllValidationAuditSuppressions(AgentGovernanceHarness governance,
                                                     GovernanceContext context) {
-        drainValidationAuditSuppressions(governance, context, false);
+        drainAllValidationAuditSuppressions(governance, context, PROCESS_LIMITERS);
+    }
+
+    /** 同上，窗口实例由组合根指定。 */
+    static void drainAllValidationAuditSuppressions(AgentGovernanceHarness governance,
+                                                    GovernanceContext context,
+                                                    ProtocolLimiters limiters) {
+        drainValidationAuditSuppressions(governance, context, false,
+                limiters == null ? PROCESS_LIMITERS : limiters);
     }
 
     private static void drainValidationAuditSuppressions(AgentGovernanceHarness governance,
                                                          GovernanceContext context,
-                                                         boolean expiredOnly) {
+                                                         boolean expiredOnly,
+                                                         ProtocolLimiters limiters) {
         if (governance == null || context == null) {
             return;
         }
         List<AuditLimiter.Suppression> drained = expiredOnly
-                ? VALIDATION_AUDITS.drainExpired()
-                : VALIDATION_AUDITS.drainAll();
+                ? limiters.validation().drainExpired()
+                : limiters.validation().drainAll();
         for (AuditLimiter.Suppression suppression : drained) {
             auditValidationSuppressed(governance, context, suppression.category(),
                     suppression.category(), suppression.count());

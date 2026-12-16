@@ -75,6 +75,13 @@ final class McpServerRuntime implements AutoCloseable {
      * 是同一把监视器上的两个状态，{@link #notifyAll()} 一次即可。</p>
      */
     private final Object flushMonitor = new Object();
+    /**
+     * 本实例的审计限流窗口。
+     *
+     * <p>原先这两只限流器是 {@code static final}：同一 JVM 里第二个桥会继承第一个的配额，
+     * 测试也只能靠 reset 钩子串行跑。现在窗口跟着实例走，由这里下发到协议层与分发循环。</p>
+     */
+    private final ProtocolLimiters limiters = new ProtocolLimiters();
     private Thread shutdownHook;
 
     private McpServerRuntime(McpGovernanceConfig governanceConfig, ApiToolAdapter api,
@@ -337,7 +344,8 @@ final class McpServerRuntime implements AutoCloseable {
         ThreadGroup previous = McpThreads.enterGroup(threadGroup);
         try {
             return McpStdioServer.runWithMetrics(in, out, err, new SkeletonToolAdapter(), browser, api,
-                    governance, context, governanceConfig.budget().maxExecutionMillis(), metrics, true);
+                    governance, context, governanceConfig.budget().maxExecutionMillis(), metrics, true,
+                    limiters);
         } finally {
             McpThreads.exitGroup(previous);
         }
@@ -375,7 +383,7 @@ final class McpServerRuntime implements AutoCloseable {
     private void flushExpiredAuditLimiters() {
         while (!limiterFlushStopping.get()) {
             try {
-                McpProtocol.drainExpiredValidationAuditSuppressions(governance, context);
+                McpProtocol.drainExpiredValidationAuditSuppressions(governance, context, limiters);
                 McpStdioServer.drainExpiredOutputFailureAuditSuppressions(governance, context);
             } catch (RuntimeException e) {
                 //  汇总失败不能打断守护线程；工具路径仍按原有 fail-closed 语义处理审计失败。
@@ -413,7 +421,7 @@ final class McpServerRuntime implements AutoCloseable {
     }
 
     private void flushAllAuditLimiters() {
-        McpProtocol.drainAllValidationAuditSuppressions(governance, context);
+        McpProtocol.drainAllValidationAuditSuppressions(governance, context, limiters);
         McpStdioServer.drainAllOutputFailureAuditSuppressions(governance, context);
     }
 
