@@ -291,6 +291,30 @@ public class McpDistributionContractTest {
     }
 
     @Test
+    public void failedFreshInstallRemovesHalfInstalledTarget() throws Exception {
+        Path home = temp.newFolder("fresh-rollback-home").toPath();
+        McpDistributionPaths paths = McpDistributionPaths.of(home);
+        Path dist = createDist("1.2.3", "dist-fresh.zip");
+
+        //  全新安装没有旧版本可备份（backedUp=false）。current.version 被目录占位后，
+        //  use() 会在安装后段失败；此时临时树已经搬到 target，必须被清理掉，
+        //  否则留下无回执的半安装目录，下一次会被 installedVersions/ensureInstalled 误判。
+        Path current = paths.currentVersionFile();
+        Files.createDirectories(current);
+        Files.writeString(current.resolve("occupied"), "blocked", StandardCharsets.UTF_8);
+
+        assertThrows(Exception.class, () -> McpLocalState.install(paths, dist, "1.2.3",
+                "sha256:" + McpChecksums.sha256(dist), false, true));
+
+        assertFalse("全新安装失败后不得留下半安装的 target 目录",
+                Files.exists(paths.versionDir("1.2.3")));
+        try (var files = Files.list(paths.cache())) {
+            assertFalse("失败安装不得残留临时 install- 目录",
+                    files.anyMatch(path -> path.getFileName().toString().startsWith("install-")));
+        }
+    }
+
+    @Test
     public void launcherRejectsTamperedArgsAndInstalledShims() throws Exception {
         Path home = temp.newFolder("launcher-integrity-home").toPath();
         McpDistributionPaths paths = McpDistributionPaths.of(home);
@@ -513,6 +537,29 @@ public class McpDistributionContractTest {
     }
 
     @Test
+    public void doctorLauncherNeverConcatenatesConfigIntoCmdString() throws Exception {
+        Path root = temp.newFolder("doctor-cmd-safe").toPath();
+        McpDistributionPaths paths = McpDistributionPaths.of(root);
+        //  含 & 与 ^ 的路径（Windows 文件名合法）：旧实现拼接进 cmd.exe /c 后会变成命令分隔符。
+        Path config = root.resolve("cfg & injected ^ -c.json");
+
+        List<String> windows = McpDoctor.launcherCommand(paths, config, true);
+        assertEquals("Windows shim 必须是独立首元素", paths.shimWindows().toString(), windows.get(0));
+        assertEquals("--config", windows.get(2));
+        assertEquals("配置路径必须原样作为单独参数，不嵌入 cmd 命令串",
+                config.toAbsolutePath().normalize().toString(), windows.get(3));
+        assertFalse("不得再用 cmd.exe /c 拼接命令串",
+                windows.stream().anyMatch(part -> part.equalsIgnoreCase("cmd.exe")
+                        || "/c".equals(part)));
+        assertFalse("参数中不得残留注入后的拼接命令",
+                windows.stream().anyMatch(part -> part.contains(" serve --config \"")));
+
+        List<String> posix = McpDoctor.launcherCommand(paths, config, false);
+        assertEquals(paths.shimPosix().toString(), posix.get(0));
+        assertEquals(config.toAbsolutePath().normalize().toString(), posix.get(3));
+    }
+
+    @Test
     public void doctorDoesNotCreateTheDirectoriesItOnlyChecks() throws Exception {
         Path root = temp.newFolder("doctor-readonly").toPath();
         McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
@@ -539,6 +586,28 @@ public class McpDistributionContractTest {
         assertTrue(report.checks().stream()
                 .anyMatch(check -> check.level() == McpDoctor.Level.ERROR
                         && "Config".equals(check.name())));
+    }
+
+    @Test
+    public void doctorReportsEffectiveTimeoutAndItsSource() throws IOException {
+        Path root = temp.newFolder("doctor-timeout-source").toPath();
+
+        McpDoctor.Report defaults = McpDoctor.check(root);
+        assertTimeoutCheck(defaults, McpDoctor.DEFAULT_TIMEOUT_MS, "default");
+
+        McpDoctor.Report explicit = McpDoctor.check(root, root.resolve(".pw-mcp/config.json"),
+                15_000, McpDoctor.TimeoutSource.CLI_OPTION);
+        assertTimeoutCheck(explicit, 15_000, "--timeout");
+    }
+
+    private static void assertTimeoutCheck(McpDoctor.Report report, int timeoutMs, String source) {
+        McpDoctor.Check check = report.checks().stream()
+                .filter(candidate -> "Timeout".equals(candidate.name()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("doctor must report the effective timeout: "
+                        + report.checks()));
+        assertEquals(McpDoctor.Level.OK, check.level());
+        assertEquals("effective " + timeoutMs + "ms (source=" + source + ")", check.message());
     }
 
     @Test
@@ -648,6 +717,17 @@ public class McpDistributionContractTest {
                 .contains("<redacted>"));
         assertFalse(AuditRedactor.text("retry with Basic dXNlcjpwYXNz now")
                 .contains("dXNlcjpwYXNz"));
+
+        //  带前缀/后缀的键名不得绕过脱敏：value() 按键名、text() 按赋值键都要命中。
+        assertEquals("<redacted>", AuditRedactor.value("mytoken", "abc123"));
+        assertEquals("<redacted>", AuditRedactor.value("myApiKey", "abc123"));
+        assertTrue(AuditRedactor.text("mytoken=abc123").contains("<redacted>"));
+        assertFalse(AuditRedactor.text("mytoken=abc123").contains("abc123"));
+
+        //  text() 与 value() 同口径：泛型 value/auth 整值不再被遮蔽，诊断现场得以保留。
+        assertEquals("value=42", AuditRedactor.text("value=42"));
+        assertEquals("auth=true", AuditRedactor.text("auth=true"));
+        assertEquals("author=bob", AuditRedactor.text("author=bob"));
     }
 
     private Path createDist(String version) throws IOException {
@@ -791,6 +871,23 @@ public class McpDistributionContractTest {
         } finally {
             restoreProperties(saved);
         }
+    }
+
+    @Test
+    public void driveRelativeArchiveAndChecksumPathsAreRejected() throws Exception {
+        Path zip = temp.newFile("drive-relative.zip").toPath();
+        try (ZipOutputStream zipped = new ZipOutputStream(Files.newOutputStream(zip))) {
+            zipped.putNextEntry(new ZipEntry("C:escape.jar"));
+            zipped.write(new byte[] {1});
+            zipped.closeEntry();
+        }
+        Path dest = temp.newFolder("drive-relative-dest").toPath();
+        assertThrows(McpDistributionException.class, () -> McpFiles.unzip(zip, dest));
+
+        Path sums = temp.newFile("drive-relative.sums").toPath();
+        Files.writeString(sums, "a".repeat(64) + "  C:escape.jar\n", StandardCharsets.UTF_8);
+        assertThrows(McpDistributionException.class,
+                () -> McpChecksums.verifyTree(dest, sums));
     }
 
     private static Map<String, String> saveProperties() {

@@ -111,6 +111,8 @@ public final class AuditSummary {
     private final long totalResultBytes;
     private final long totalDurationMillis;
     private final long maxDurationMillis;
+    private final boolean chainKeyPresent;
+    private final boolean anchorUnverifiable;
 
     private AuditSummary(Accumulator acc) {
         this.totalEvents = acc.totalEvents;
@@ -150,6 +152,8 @@ public final class AuditSummary {
         this.totalResultBytes = acc.totalResultBytes;
         this.totalDurationMillis = acc.totalDurationMillis;
         this.maxDurationMillis = acc.maxDurationMillis;
+        this.chainKeyPresent = acc.chainKeyPresent;
+        this.anchorUnverifiable = acc.anchorUnverifiable;
     }
 
     /**
@@ -162,10 +166,14 @@ public final class AuditSummary {
         Accumulator acc = new Accumulator();
         String key = AuditChain.key(file, false);
         boolean keyPresent = !AuditChain.MISSING_KEY.equals(key);
+        acc.chainKeyPresent = keyPresent;
         AuditChain.Anchor anchor = AuditChain.readAnchor(file);
         ChainCursor cursor = new ChainCursor();
         //  链跨轮转连续：从最旧一代读到现役文件，留档代数与 JsonlAuditSink 共用同一常量。
-        for (Path candidate : auditFiles(file)) {
+        List<Path> candidates = auditFiles(file);
+        //  有没有发生轮转决定了"锚点看不见"该怎么解释：轮转把它淘汰了，还是有人删了记录。
+        acc.rotated = candidates.size() > 1;
+        for (Path candidate : candidates) {
             try (BufferedReader reader = Files.newBufferedReader(candidate, StandardCharsets.UTF_8)) {
                 boolean first = true;
                 String line;
@@ -207,6 +215,26 @@ public final class AuditSummary {
     /** 畸形行条数：报告仍然生成，但调用方必须把它当成"数据面破损"处理。 */
     public long malformedLines() {
         return malformedLines;
+    }
+
+    /**
+     * 读侧是否找到了链密钥。
+     *
+     * <p>{@code chainFailures > 0 && !chainKeyPresent} 几乎总是"密钥文件被删/换了位置"，
+     * 而不是审计被人改过；两者共用同一个指标会让排障方向完全跑偏。</p>
+     */
+    public boolean chainKeyPresent() {
+        return chainKeyPresent;
+    }
+
+    /**
+     * 锚点序号早于留档窗口、无法交叉验证。
+     *
+     * <p>这<b>不是</b>破损：审计写得足够久、锚点推进到被轮转淘汰的那一段就会这样。单独给出，
+     * 免得把它和"锚点对不上"混成同一个告警。</p>
+     */
+    public boolean anchorUnverifiable() {
+        return anchorUnverifiable;
     }
 
     /** 空行条数（不算畸形：没有承载记录，只是排版噪声）。 */
@@ -590,6 +618,13 @@ public final class AuditSummary {
         private long chainFailures;
         private long maxChainSeq;
         private boolean anchorMatched;
+        /** 锚点序号是否真的落在本次留档窗口里：false 表示"无法交叉验证"，不是"被篡改"。 */
+        private boolean anchorSeen;
+        private boolean anchorUnverifiable;
+        /** 本次读取是否跨了轮转世代：决定"锚点看不见"是轮转淘汰还是被人删掉。 */
+        private boolean rotated;
+        /** 读侧是否找到了链密钥；与 chainFailures 一起才能区分"密钥丢了"和"链被改过"。 */
+        private boolean chainKeyPresent;
         private AuditChain.Tail firstChainTail;
         private long controlEvents;
         private long outputRejected;
@@ -692,6 +727,7 @@ public final class AuditSummary {
                 cursor.seen = true;
                 maxChainSeq = Math.max(maxChainSeq, verification.seq());
                 if (anchor != null && anchor.seq() == verification.seq()) {
+                    anchorSeen = true;
                     anchorMatched = anchor.hash().equals(verification.hash())
                             && anchor.keyId().equals(text(node, AuditChain.FIELD_KEY_ID));
                 }
@@ -858,12 +894,27 @@ public final class AuditSummary {
             if (anchor == null) {
                 return;
             }
-            boolean ok = anchor.valid() && anchorMatched && maxChainSeq >= anchor.seq();
+            if (!anchor.valid() || maxChainSeq < anchor.seq()) {
+                //  锚点自身无效，或审计文件比锚点短：这才是"文件被动过"的形状。
+                chainFailures++;
+                return;
+            }
+            if (!anchorSeen) {
+                //  锚点序号落在留档窗口之外。轮转把它淘汰了，就是"无法交叉验证"——
+                //  以前一律判脏，于是"审计写得足够久"这件事本身会变成告警，链明明是好的。
+                anchorUnverifiable = true;
+                if (!rotated) {
+                    //  没轮转却看不到该序号：记录被删或被截断，仍按破损处理。
+                    chainFailures++;
+                }
+                return;
+            }
+            if (!anchorMatched) {
+                chainFailures++;
+                return;
+            }
             if (chainFailures == 0L && anchor.hasStart()
                     && !anchor.startMatches(firstChainTail)) {
-                ok = false;
-            }
-            if (!ok) {
                 chainFailures++;
             }
         }

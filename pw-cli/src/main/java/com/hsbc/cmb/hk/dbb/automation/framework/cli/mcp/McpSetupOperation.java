@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionException;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionPaths;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDoctor;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpInstallReceipt;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpLocalState;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
@@ -20,9 +21,6 @@ import java.nio.file.Path;
  */
 public final class McpSetupOperation {
 
-    /** 冷启动握手超时：首次加载全部 jar 明显慢于常驻进程。 */
-    private static final int COLD_START_TIMEOUT_MS = 60_000;
-
     private McpSetupOperation() {
     }
 
@@ -31,8 +29,7 @@ public final class McpSetupOperation {
         McpRequest effective = request;
         if (request.from() != null) {
             out.println("== Install distribution ==");
-            McpRequest install = copy(request, "install", request.version(), request.from(),
-                    true, true);
+            McpRequest install = installRequest(request);
             McpInstallReceipt receipt = McpInstallOperation.installReceipt(install, out);
             effective = copy(request, "setup", receipt.version(), request.from(),
                     request.force(), true);
@@ -84,15 +81,19 @@ public final class McpSetupOperation {
     }
 
     /**
-     * 自检用更长的握手超时：首次启动要冷加载 65 个 jar，10 秒默认值会把「正常但慢」判成失败。
+     * 自检用统一的冷启动握手超时：默认与 doctor 共用 60 秒，不再维护第二套口径。
      *
-     * <p>用户显式给了更大的 {@code --timeout} 时尊重用户值。</p>
+     * <p>用户显式给了更大的 {@code --timeout} 时尊重用户值，并保留来源供诊断输出。</p>
      */
-    private static McpRequest doctorRequest(McpRequest request) {
-        int timeout = Math.max(request.timeoutMs(), COLD_START_TIMEOUT_MS);
+    static McpRequest doctorRequest(McpRequest request) {
+        int requested = request.timeoutMs();
+        int timeout = Math.max(requested, McpDoctor.DEFAULT_TIMEOUT_MS);
+        McpDoctor.TimeoutSource source = timeout > requested
+                ? McpDoctor.TimeoutSource.SETUP_MINIMUM
+                : request.timeoutSource();
         return new McpRequest("doctor", request.repoRoot(), null, null, null, null,
                 request.force(), false, false, request.portable(), request.ide(),
-                request.config(), null, timeout, request.format());
+                request.config(), null, timeout, source, request.format());
     }
 
     private static String resolveVersion(McpRequest request) throws IOException {
@@ -107,10 +108,19 @@ public final class McpSetupOperation {
         }
     }
 
+    /**
+     * {@code setup --from} 的安装子请求：force 必须沿用用户输入，不能无条件覆盖。
+     * 否则不带 {@code --force} 也会把已安装版本静默替换，违背目标冲突语义。
+     */
+    static McpRequest installRequest(McpRequest request) {
+        return copy(request, "install", request.version(), request.from(), request.force(), true);
+    }
+
     private static McpRequest copy(McpRequest source, String operation, String version, java.nio.file.Path from,
                                    boolean force, boolean setCurrent) {
         return new McpRequest(operation, source.repoRoot(), version, from,
                 source.expectedSha256(), source.checksum(), force, setCurrent, source.localOnly(),
-                source.portable(), source.ide(), source.config(), source.origin(), source.timeoutMs(), source.format());
+                source.portable(), source.ide(), source.config(), source.origin(), source.timeoutMs(),
+                source.timeoutSource(), source.format());
     }
 }

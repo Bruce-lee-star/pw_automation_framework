@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
@@ -37,12 +38,16 @@ public class McpExposurePolicyTest {
         assertFalse(report.hasError());
         //  注解里的 8 个只读工具中，list_webmcp_tools 归入"不可信输入"组，单独计数；
         //  nls op=reload 会替换进程内文案表，不得再算只读。
-        assertEquals(7, report.readOnly().size());
+        assertEquals("只读集合必须逐项匹配目录语义，而不是只比数量",
+                Set.of(McpToolCatalog.PROMPT, McpToolCatalog.ANALYZE_REQUIREMENT,
+                        McpToolCatalog.PLAN_REQUIREMENT, McpToolCatalog.VERIFY_PLAN,
+                        McpToolCatalog.SNAPSHOT, McpToolCatalog.LOCATE_ELEMENT,
+                        McpToolCatalog.PAGE_DIAGNOSTICS),
+                new HashSet<>(report.readOnly()));
         assertFalse(report.readOnly().contains(McpToolCatalog.NLS));
-        assertEquals("不可信输入只允许两个固定身份", 2, report.untrusted().size());
-        assertTrue(report.readOnly().contains(McpToolCatalog.PROMPT));
-        assertTrue(report.untrusted().contains(McpToolCatalog.LIST_WEBMCP_TOOLS));
-        assertTrue(report.untrusted().contains(McpToolCatalog.CALL_WEBMCP_TOOL));
+        assertEquals("不可信输入只允许两个固定身份",
+                Set.of(McpToolCatalog.LIST_WEBMCP_TOOLS, McpToolCatalog.CALL_WEBMCP_TOOL),
+                new HashSet<>(report.untrusted()));
         assertEquals("clean run 不产生问题行", 0, report.findings().size());
         assertEquals(McpDoctor.Level.OK, report.highest());
     }
@@ -243,6 +248,57 @@ public class McpExposurePolicyTest {
 
         assertTrue("空数组不该被当成通过", report.hasError());
         assertTrue(report.findings().get(0).message().contains("tools/list is empty"));
+    }
+
+    @Test
+    public void forbiddenToolVariantsAreCaughtByWordRoot() {
+        ArrayNode tools = MAPPER.createArrayNode();
+        tools.add(tool("impact_v2", true));
+        tools.add(tool("gen_cases", true));
+        tools.add(tool("runFlow", true));
+
+        McpExposurePolicy.Report report =
+                McpExposurePolicy.evaluate(tools, McpExposurePolicy.builtIn());
+
+        long errors = report.findings().stream()
+                .filter(finding -> finding.message().contains("forbidden tool is exposed"))
+                .count();
+        assertEquals("改名绕过与驼峰写法都必须被禁止面挡住", 3, errors);
+
+        McpExposurePolicy.Report allowed = McpExposurePolicy.evaluate(
+                MAPPER.createArrayNode().add(tool("run_plan", false)), McpExposurePolicy.builtIn());
+        assertFalse("run_plan 是已评审例外，不能因为首词是 run 就被判禁止",
+                allowed.findings().stream()
+                        .anyMatch(finding -> finding.message().contains("forbidden tool is exposed")));
+    }
+
+    @Test
+    public void nestedPathParametersAreCaught() {
+        ObjectNode nested = tool("notes", false);
+        //  敏感参数被包一层对象：{"parameters":{"config":{"type":"object","properties":{"path":...}}}}
+        ObjectNode parameters = (ObjectNode) nested.path("inputSchema").path("properties");
+        ObjectNode configProperty = parameters.putObject("config");
+        configProperty.put("type", "object");
+        configProperty.putObject("properties").putObject("path").put("type", "string");
+
+        McpExposurePolicy.Report report =
+                McpExposurePolicy.evaluate(MAPPER.createArrayNode().add(nested), McpExposurePolicy.builtIn());
+
+        assertTrue("嵌套对象里的 path 也必须被看见: " + report.findings(), report.findings().stream()
+                .anyMatch(finding -> finding.message().contains("filesystem-shaped parameter 'config.path'")));
+    }
+
+    @Test
+    public void plainFeatureParameterIsNotFilesystemShaped() {
+        ArrayNode tools = MAPPER.createArrayNode();
+        tools.add(tool(McpToolCatalog.PROMPT, true, "feature", "source"));
+
+        McpExposurePolicy.Report report =
+                McpExposurePolicy.evaluate(tools, McpExposurePolicy.builtIn());
+
+        assertFalse("feature/source 是业务开关，不是文件系统面: " + report.findings(),
+                report.findings().stream()
+                        .anyMatch(finding -> finding.message().contains("filesystem-shaped")));
     }
 
     /** 造一个最小工具定义：annotations.readOnlyHint 决定分组，params 决定参数面。 */

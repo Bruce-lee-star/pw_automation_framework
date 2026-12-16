@@ -432,12 +432,11 @@ final class AuditChain {
         return value.isEmpty() ? null : value;
     }
 
-    static void tightenPermissions(Path keyFile) {
+    static void tightenPermissions(Path keyFile) throws IOException {
         try {
             Files.setPosixFilePermissions(keyFile,
                     java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
-        } catch (UnsupportedOperationException | IOException e) {
-            // Windows / 受限文件系统没有 POSIX 权限；依赖文件系统 ACL，不让审计写入因此失败。
+        } catch (UnsupportedOperationException e) {
             return;
         }
     }

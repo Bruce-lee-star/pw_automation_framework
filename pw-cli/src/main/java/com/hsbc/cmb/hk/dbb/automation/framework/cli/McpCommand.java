@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.cli;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDoctor;
 import com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp.McpOperations;
 import com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp.McpPrintOperation;
 import com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp.McpRequest;
@@ -84,11 +85,15 @@ final class McpCommand implements PwCommand {
                 ? ProjectRoot.resolve(root, options.require("config", "MCP config file"))
                 : null;
 
+        McpDoctor.TimeoutSource timeoutSource = options.has("timeout")
+                ? McpDoctor.TimeoutSource.CLI_OPTION
+                : McpDoctor.TimeoutSource.DEFAULT;
         McpRequest request = new McpRequest(operation, root, version, from,
                 options.get("expected-sha256"), options.get("checksum"), options.flag("force"),
                 options.flag("set-current"), options.flag("local-only"), options.flag("portable"),
                 options.getOr("ide", "vscode"), config, options.get("origin"),
-                options.intValue("timeout", 10_000, 1_000, 120_000),
+                options.intValue("timeout", McpDoctor.DEFAULT_TIMEOUT_MS, 1_000, 120_000),
+                timeoutSource,
                 McpPrintOperation.normalizeFormat(options.get("format")));
         return McpOperations.run(request, out, err);
     }

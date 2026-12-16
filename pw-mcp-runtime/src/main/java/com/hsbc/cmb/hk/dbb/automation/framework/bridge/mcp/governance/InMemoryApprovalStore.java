@@ -94,11 +94,6 @@ public final class InMemoryApprovalStore implements ApprovalStore {
     }
 
     @Override
-    public boolean consume(String approvalId, ToolCallRequest request, long nowMillis) {
-        return consume(approvalId, request, null, nowMillis);
-    }
-
-    @Override
     public boolean consume(String approvalId, ToolCallRequest request, String expectedSigner,
                            long nowMillis) {
         if (approvalId == null || approvalId.isBlank() || request == null) {
@@ -107,7 +102,7 @@ public final class InMemoryApprovalStore implements ApprovalStore {
         String key = approvalId.trim();
         ApprovalGrant[] consumed = new ApprovalGrant[1];
         grants.computeIfPresent(key, (id, grant) -> {
-            if (grant.isExpired(nowMillis) || !signerMatches(grant, expectedSigner)) {
+            if (grant.isExpired(nowMillis) || !grant.signerMatches(expectedSigner)) {
                 return grant;
             }
             if (!grant.matches(request)) {
@@ -122,10 +117,5 @@ public final class InMemoryApprovalStore implements ApprovalStore {
             return consumed[0];
         });
         return consumed[0] != null;
-    }
-
-    private static boolean signerMatches(ApprovalGrant grant, String expectedSigner) {
-        return expectedSigner == null || expectedSigner.isBlank()
-                || grant.signer().equals(expectedSigner.trim());
     }
 }

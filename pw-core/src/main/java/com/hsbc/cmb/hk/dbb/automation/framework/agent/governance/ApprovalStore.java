@@ -37,10 +37,10 @@ public interface ApprovalStore {
     Optional<ApprovalGrant> find(String approvalId, long nowMillis);
 
     /**
-     * 兼容旧调用：不额外约束签核人；治理边界必须走带 {@code expectedSigner} 的重载。
+     * 兼容旧调用：只允许消费未声明签核人的授权；带签核人的授权必须走四参重载。
      */
     default boolean consume(String approvalId, ToolCallRequest request, long nowMillis) {
-        return consume(approvalId, request, null, nowMillis);
+        return consume(approvalId, request, ApprovalGrant.UNSIGNED_SIGNER, nowMillis);
     }
 
     /**

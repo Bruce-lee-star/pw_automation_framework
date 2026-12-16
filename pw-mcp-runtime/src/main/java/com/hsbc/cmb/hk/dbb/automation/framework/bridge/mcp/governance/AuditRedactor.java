@@ -7,20 +7,29 @@ import java.util.regex.Pattern;
 public final class AuditRedactor {
 
     private static final int MAX_CHARS = 1000;
-    private static final String SENSITIVE_WORDS =
-            "token|password|passwd|secret|authorization|auth|bearer|credential"
-                    + "|api[_-]?key|client[_-]?secret|access[_-]?key|value"
-                    + "|session[_-]?id|cookie|set-cookie";
+    /**
+     * 敏感键名词表：不含 {@code value}/{@code auth} 这类通用诊断片段——它们作为键名时
+     * 整值遮蔽会把 {@code value=42}、{@code author=bob} 之类有用现场一起抹掉。
+     * 键名/赋值键的判定都复用这一份词表，保证 text() 与 value() 口径一致。
+     */
+    private static final String SECRET_KEY_WORDS =
+            "token|password|passwd|secret|authorization|bearer|credential"
+                    + "|api[_-]?key|client[_-]?secret|access[_-]?key|session[_-]?id"
+                    + "|cookie|set[_-]?cookie";
+    /**
+     * 自由文本里的敏感赋值：键名可带前后缀（{@code mytoken=…}、{@code x-api-key=…}），
+     * 命中时只遮蔽等号右侧的值，保留键名供诊断。
+     */
     private static final Pattern SECRET_ASSIGNMENT = Pattern.compile(
-            "(?i)\\b(" + SENSITIVE_WORDS + ")\\s*[:=]\\s*"
+            "(?i)\\b([a-z0-9_.-]*(?:" + SECRET_KEY_WORDS + ")[a-z0-9_.-]*)\\s*[:=]\\s*"
                     + "(?:\"[^\"]*\"|'[^']*'|(?:bearer|basic|digest)\\s+[^\\s,;]+|[^\\s,;]+)");
     private static final Pattern AUTH_SCHEME_TOKEN =
             Pattern.compile("(?i)\\b(bearer|basic|digest)\\s+[^\\s,;]+");
-    /** 键名判定不复用自由文本词表：'value'/'auth' 这类片段会把诊断字段整值遮蔽。 */
-    private static final Pattern SECRET_KEY = Pattern.compile(
-            "(?i)(?:^|[^a-z0-9])(?:token|password|passwd|secret|authorization|bearer|credential"
-                    + "|api[_-]?key|client[_-]?secret|access[_-]?key|session[_-]?id"
-                    + "|cookie|set[_-]?cookie)(?:$|[^a-z0-9])");
+    /**
+     * 键名判定：敏感词作为子串命中即可，覆盖 {@code mytoken}/{@code myApiKey} 这类带
+     * 前后缀的键； Keys 不含 value/auth，因此 {@code author} 不会被误判。
+     */
+    private static final Pattern SECRET_KEY = Pattern.compile("(?i)(?:" + SECRET_KEY_WORDS + ")");
 
     private AuditRedactor() {
     }

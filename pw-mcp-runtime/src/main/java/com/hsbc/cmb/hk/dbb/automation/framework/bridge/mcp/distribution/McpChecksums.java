@@ -119,7 +119,7 @@ public final class McpChecksums {
 
     private static Path safeResolve(Path root, String raw) {
         Path relative = Path.of(raw.replace('/', java.io.File.separatorChar)).normalize();
-        if (relative.isAbsolute() || relative.startsWith("..")) {
+        if (relative.getRoot() != null || relative.startsWith("..")) {
             throw McpDistributionException.input("illegal path in SHA256SUMS: " + raw);
         }
         return root.resolve(relative).normalize();

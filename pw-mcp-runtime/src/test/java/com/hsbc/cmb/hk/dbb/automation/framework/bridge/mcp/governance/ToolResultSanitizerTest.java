@@ -302,6 +302,38 @@ public class ToolResultSanitizerTest {
         assertTrue("URL 结构仍需可读: " + safe, safe.contains("jdbc:"));
     }
 
+    @Test
+    public void keepsApiPathsWhileMaskingFilesystemPaths() {
+        String safe = ToolResultSanitizer.sanitizeText(
+                "POST /api/accounts returned 201; Location: /v1/users/1; GET /health;"
+                        + " saved /home/alice/report.json, /Users/alice/Documents/a.txt, /var/log/app.log");
+
+        assertTrue("接口路径必须保留: " + safe, safe.contains("/api/accounts"));
+        assertTrue("版本化接口路径必须保留: " + safe, safe.contains("/v1/users/1"));
+        assertTrue("健康检查路径必须保留: " + safe, safe.contains("/health"));
+        assertFalse("文件名不得出域: " + safe, safe.contains("report.json"));
+        assertFalse("macOS 家目录不得出域: " + safe, safe.contains("/Users/alice"));
+        assertFalse("日志目录不得出域: " + safe, safe.contains("/var/log"));
+        assertTrue("必须真的遮蔽过: " + safe, safe.contains("<redacted-path>"));
+    }
+
+    @Test
+    public void keepsApiPathInsideStructuredEvidence() {
+        String safe = ToolResultSanitizer.sanitizeText("{\"url\":\"/v2/orders/42\",\"next\":\"/api/v2/orders?page=2\"}");
+
+        assertFalse("响应体里的接口路径不得被抹掉: " + safe, safe.contains("<redacted-path>"));
+        assertTrue(safe.contains("/v2/orders/42"));
+        assertTrue(safe.contains("/api/v2/orders"));
+    }
+
+    @Test
+    public void stillMasksTraversalAndHiddenSegments() {
+        String safe = ToolResultSanitizer.sanitizeText("read /api/../../etc/passwd and /.ssh/config");
+
+        assertFalse("遍历段不得出域: " + safe, safe.contains("/api/../../etc/passwd"));
+        assertFalse("隐藏段不得出域: " + safe, safe.contains("/.ssh"));
+    }
+
     private static String mask() {
         return "<redacted>";
     }

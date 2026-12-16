@@ -180,23 +180,40 @@ public final class McpIdeConfigEditor {
         if (node != null && node.isArray()) {
             node.forEach(item -> args.add(item.asText()));
         }
-        return List.of("serve", "--config", configRelative).equals(args)
-                || List.of("serve", "--config", WORKSPACE_PREFIX + configRelative).equals(args);
+        //  前缀契约：{@code serve --config <本仓配置>} 之后允许用户追加自己的参数
+        //  （如 {@code -Dpw.mcp.governance.auditFile=...}）。要求整体相等会把"加了合法参数"判成
+        //  非稳定入口，逼用户用 --force——而 --force 会把手改的其余内容一起覆盖掉。
+        if (args.size() < 3 || !"serve".equals(args.get(0)) || !"--config".equals(args.get(1))) {
+            return false;
+        }
+        String target = args.get(2);
+        return configRelative.equals(target) || (WORKSPACE_PREFIX + configRelative).equals(target);
     }
 
     /**
      * 是否需要把入口升级成当前期望形态：旧版本写入的绝对路径（能启动但不可移植）
      * 属于这一类，直接重写并备份，不必让使用者再加 {@code --force}。
      * 非框架启动器（用户自定义包装）不会被自动替换。
+     *
+     * <p>非便携形态的"期望值"必须取自 {@link #defaultShimCommand()}：shim 落在用户目录下时它是
+     * {@code ${userHome}/...}，{@code PW_HOME} 指到用户目录之外时它就是绝对路径。只判
+     * {@code ${userHome}/} 前缀会把"本来就该是这个绝对路径"的配置判成待升级，于是每跑一次
+     * {@code pw mcp setup} 都重写 mcp.json 并新增一个 {@code .pw-mcp.bak.N}，幂等性彻底失效。</p>
      */
     private static boolean needsPortableUpgrade(JsonNode existing, boolean portable) {
         String command = existing.path("command").asText("").trim();
         if (!isShimCommand(command)) {
             return false;
         }
-        return portable
-                ? !PORTABLE_COMMAND.equals(command)
-                : !command.startsWith(USER_HOME_PREFIX);
+        if (portable) {
+            return !PORTABLE_COMMAND.equals(command);
+        }
+        String normalized = command.replace('\\', '/');
+        if (normalized.startsWith(USER_HOME_PREFIX)
+                || normalized.equals(defaultShimCommand().replace('\\', '/'))) {
+            return false;
+        }
+        return true;
     }
 
     /**

@@ -842,6 +842,24 @@ public class BrowserMcpContractTest {
         assertTrue(host.cancelled());
     }
 
+    /** 宿主未报告 finalUrl 时，护栏仍要按声明目标复核，不得整段跳过。 */
+    @Test
+    public void runPlanWithoutHostFinalUrlStillChecksDeclaredTarget() throws Exception {
+        String planJson = """
+                {"schemaVersion":1,"planId":"no-final-url-plan",
+                 "scope":{"url":{"allow":["https://example.test/start"]}},
+                 "steps":[{"action":"NAVIGATE","params":{"url":"https://example.test/start"},"scope":{}}]}
+                """;
+        //  finalUrl 为空：护栏必须退回声明的 targetUrl，并在回执里如实写出实际复核的落点。
+        FixedHost host = new FixedHost(new StepVerificationResult(List.of()));
+        JsonNode frame = call(1, "tools/call", arguments("run_plan", MAPPER.createObjectNode()
+                .put("planJson", planJson).put("targetUrl", "https://example.test/start")),
+                new BrowserToolAdapter(host));
+        JsonNode result = payload(frame);
+        assertFalse("宿主未给 finalUrl 时不得把结果判成出站拒绝", result.path("blocked").asBoolean());
+        assertEquals("https://example.test/start", result.path("finalUrl").asText());
+    }
+
     /** ASSERT_TEXT 失败必须把实际文本结构化回传，模型才知道该改期望还是改页面。 */
     @Test
     public void assertTextFailureReturnsExpectedAndActual() throws Exception {
@@ -860,6 +878,29 @@ public class BrowserMcpContractTest {
         assertEquals("B", result.path("expected").asText());
         assertEquals("A", result.path("actual").asText());
         assertTrue(result.path("message").asText().contains("actual=[A]"));
+    }
+
+    /** 宿主的 details 不得覆盖结构化保留字段，且文本必须经过审计同款脱敏。 */
+    @Test
+    public void actionDetailsCannotOverwriteReservedFieldsAndAreRedacted() throws Exception {
+        ActionRecordingHost host = new ActionRecordingHost(snapshotOf("A"));
+        host.nextResult(new CommandResult(true, snapshotOf("A"), "ok", null, java.util.Map.of(
+                "success", "hacked",
+                "action", "DANGEROUS",
+                "url", "http://evil",
+                "extra", "token=abc123")));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode frame = call(2, "tools/call", arguments("perform_action",
+                MAPPER.createObjectNode().put("action", "CLICK")
+                        .put("target", "role=button;name=A")), adapter);
+        JsonNode result = payload(frame);
+        assertTrue("success 必须仍是布尔值", result.path("success").isBoolean());
+        assertEquals("CLICK", result.path("action").asText());
+        assertFalse("details 不得注入 url 字段", result.has("url"));
+        assertEquals("extra 明细保留键名", "token=<redacted>", result.path("extra").asText());
     }
 
     @Test
@@ -1466,6 +1507,7 @@ public class BrowserMcpContractTest {
         long elapsed = System.currentTimeMillis() - started;
 
         assertTrue("10 万元素的快照必须在 30 秒内返回（实测 " + elapsed + " ms）", elapsed < 30_000);
+        assertTrue("超限快照必须显式给出 complete 字段", payload.has("complete"));
         assertFalse("超限快照必须声明不完整", payload.path("complete").asBoolean());
         assertEquals(McpBoundaries.MAX_SNAPSHOT_TOTAL_ELEMENTS, payload.path("total").asInt());
         assertEquals(total, payload.path("totalElements").asInt());

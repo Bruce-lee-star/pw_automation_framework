@@ -704,9 +704,29 @@ public class AgentGovernanceContractTest {
                 new ApprovalGrant(id, second.tool(), second.fingerprint(), expiry, 1, "alice")));
         store.grant(new ApprovalGrant(id, first.tool(), first.fingerprint(), expiry, 1, "alice"));
 
-        assertTrue(store.consume(id, first, System.currentTimeMillis()));
+        assertFalse("三参兼容 consume 不得静默跳过签核人校验",
+                store.consume(id, first, System.currentTimeMillis()));
+        assertTrue(store.consume(id, first, "alice", System.currentTimeMillis()));
         assertTrue("消费后 pending 必须随 grant 一起失效",
                 store.findPending(id, System.currentTimeMillis()).isEmpty());
+    }
+
+    @Test
+    public void threeArgumentConsumeOnlySupportsUnsignedLegacyGrants() {
+        InMemoryApprovalStore store = new InMemoryApprovalStore();
+        ToolCallRequest request = writeRequest("legacy-unsigned");
+        long now = System.currentTimeMillis();
+        long expiry = now + 60_000L;
+
+        store.grant(new ApprovalGrant("legacy", request.tool(), request.fingerprint(), expiry, 1));
+        assertTrue("未签核的兼容授权仍可用三参消费", store.consume("legacy", request, now));
+
+        store.grant(new ApprovalGrant("signed", request.tool(), request.fingerprint(), expiry, 1,
+                "alice"));
+        assertFalse("三参 consume 不得消费带签核人的授权", store.consume("signed", request, now));
+        assertTrue("被错误入口拒绝不得烧掉授权", store.find("signed", now).isPresent());
+        assertTrue("显式签核人的四参入口才可消费",
+                store.consume("signed", request, "alice", now));
     }
 
     @Test

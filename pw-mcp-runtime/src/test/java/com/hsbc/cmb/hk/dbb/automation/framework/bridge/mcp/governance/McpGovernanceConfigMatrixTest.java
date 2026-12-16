@@ -166,10 +166,11 @@ public class McpGovernanceConfigMatrixTest {
                 for (boolean withKey : new boolean[]{false, true}) {
                     apply(policy, withFile ? approvalFile : null, withKey ? STRONG_KEY : null);
                     Map<String, String> script = scriptProperties(policy, withFile, withKey);
-                    boolean starts = starts();
-                    boolean doctorOk = doctorOk(script);
+                    boolean expected = !"ASK".equals(policy) || (withFile && withKey);
                     assertEquals("策略 " + policy + " / file=" + withFile + " / key=" + withKey
-                            + "：doctor 与桥的启动结论必须一致", starts, doctorOk);
+                            + "：桥的启动结论必须由矩阵期望独立判定", expected, starts());
+                    assertEquals("策略 " + policy + " / file=" + withFile + " / key=" + withKey
+                            + "：doctor 必须独立得出同一结论", expected, doctorOk(script));
                 }
             }
         }
@@ -302,6 +303,14 @@ public class McpGovernanceConfigMatrixTest {
         assertEquals("created", McpApprovalKeys.ensure(file));
         assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(
                 Files.getPosixFilePermissions(file)));
+    }
+
+    @Test
+    public void auditChainKeyPermissionFailureIsNotSwallowedOnPosix() throws Exception {
+        Path dir = folder.newFolder("audit-chain-permission").toPath();
+        Assume.assumeTrue(Files.getFileStore(dir).supportsFileAttributeView("posix"));
+        assertThrows(IOException.class,
+                () -> AuditChain.tightenPermissions(dir.resolve("missing.key")));
     }
 
     @Test

@@ -20,7 +20,6 @@ import java.nio.file.Path;
 /** {@code pw-mcp:setup}：业务仓只声明插件，即可完成版本安装与 IDE 接入。 */
 public final class SetupMojo extends AbstractMcpMojo {
 
-
     /** 外部信任锚：业务仓显式声明的分发包 SHA-256；禁止从待安装 zip 自算。 */
     protected String expectedSha256;
 
@@ -42,11 +41,16 @@ public final class SetupMojo extends AbstractMcpMojo {
 
             Path root = projectRoot();
             Path configPath = McpProjectHome.configFile(root);
-            McpProjectConfig config = Files.isRegularFile(configPath)
+            boolean configExists = Files.isRegularFile(configPath);
+            McpProjectConfig config = configExists
                     ? McpProjectConfig.parse(configPath)
                     : McpProjectConfig.template(version, checksum);
             McpProjectConfig desired = config.withVersion(version, checksum);
-            desired.write(configPath);
+            if (configExists) {
+                McpProjectConfig.writeVersionAndChecksum(configPath, desired);
+            } else {
+                desired.write(configPath);
+            }
             //  复用本地缓存也必须验签：回执 checksum 相同不代表 versions/<v> 内文件未被改动。
             McpLauncher.verifyDistribution(paths, desired);
 

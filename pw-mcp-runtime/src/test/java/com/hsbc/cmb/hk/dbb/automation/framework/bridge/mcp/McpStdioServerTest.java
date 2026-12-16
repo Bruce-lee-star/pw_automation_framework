@@ -1567,6 +1567,92 @@ public class McpStdioServerTest {
                 resetEvent.decisionReason().contains("remain available"));
     }
 
+    @Test
+    public void resetOfTextCallDoesNotCancelExistingBrowserSession() throws Exception {
+        CountingHost host = new CountingHost();
+        BrowserToolAdapter browser = new BrowserToolAdapter(host);
+        CountDownLatch textEntered = new CountDownLatch(1);
+        CountDownLatch releaseText = new CountDownLatch(1);
+        AgentGovernanceHarness governance = new AgentGovernanceHarness() {
+            @Override
+            public GovernanceDecision decide(ToolCallRequest request) {
+                if ("nls".equals(request.tool())) {
+                    textEntered.countDown();
+                    try {
+                        releaseText.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return GovernanceDecision.allow("test");
+            }
+        };
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        PipedInputStream stdin = new PipedInputStream(8192);
+        PipedOutputStream feed = new PipedOutputStream(stdin);
+        Thread writer = new Thread(() -> {
+            try {
+                feed.write(("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+                        + "\"params\":{\"name\":\"open_page\",\"arguments\":{\"url\":\"file:///fixture.html\"}}}\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                feed.flush();
+                //  等 open_page 的结果帧真的写出去，再发文本调用：否则文本调用会撞上
+                //  "上一条还在在途" 的 busy 拒绝，根本进不了治理器。
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (!out.toString(StandardCharsets.UTF_8).contains("\"id\":1")
+                        && System.nanoTime() < deadline) {
+                    Thread.sleep(5L);
+                }
+                feed.write(("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\","
+                        + "\"params\":{\"name\":\"nls\",\"arguments\":{\"op\":\"list\"}}}\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                feed.flush();
+                //  reset 只在文本调用真正进入在途后才补发：否则它可能抢在 open_page
+                //  归还票据前认领那张宿主票据，测的就不是“复位文本调用”了。
+                if (!textEntered.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("text call never entered governance");
+                }
+                feed.write(("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"pw/inflight/reset\"}\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                feed.flush();
+                feed.close();
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }, "test-text-reset-writer");
+        writer.setDaemon(true);
+        writer.start();
+        try {
+            McpStdioServer.run(
+                    stdin,
+                    new PrintStream(out, true, StandardCharsets.UTF_8),
+                    new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                    new SkeletonToolAdapter(), browser, governance,
+                    GovernanceTestSupport.context(), 2_000L);
+            assertTrue(textEntered.await(2, TimeUnit.SECONDS));
+        } finally {
+            releaseText.countDown();
+            feed.close();
+        }
+        assertEquals("文本调用复位不得关闭无关浏览器会话", 0, host.sessionClosed.get());
+    }
+
+    @Test
+    public void prebuiltErrorFrameBudgetRejectionDoesNotEscape() throws Exception {
+        McpMetrics metrics = new McpMetrics();
+        ByteArrayOutputStream errBytes = new ByteArrayOutputStream();
+        PrintStream plain = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+        ObjectNode oversized = MAPPER.createObjectNode();
+        oversized.putNull("id");
+        oversized.putObject("error").put("message", "x".repeat(McpBoundaries.MAX_STDOUT_FRAME_BYTES));
+        JsonNode frame = oversized;
+
+        assertFalse("无 id 错误帧的预算拒绝只能留诊断",
+                McpStdioServer.emitPrebuiltGuarded(plain, frame, null, null, metrics,
+                        new PrintStream(errBytes, true, StandardCharsets.UTF_8)));
+        assertTrue(errBytes.toString(StandardCharsets.UTF_8).contains("not delivered"));
+    }
+
     /**
      * M1：reset 是控制面，必须越过已排队的业务帧就地处理。
      *
@@ -2154,6 +2240,85 @@ public class McpStdioServerTest {
         assertEquals("满队列竞争帧不得丢失", 2, queued.size());
         assertEquals(first.frame(), queued.pollFirst());
         assertEquals(second.frame(), queued.pollFirst());
+    }
+
+    @Test
+    public void shutdownDrainRetriesDeferredControlUntilDelivered() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ByteArrayOutputStream delivered = new ByteArrayOutputStream();
+        OutputStream blocking = new OutputStream() {
+            @Override
+            public void write(int b) throws IOException {
+                write(new byte[] {(byte) b}, 0, 1);
+            }
+
+            @Override
+            public void write(byte[] bytes, int offset, int length) throws IOException {
+                entered.countDown();
+                try {
+                    if (!release.await(5, TimeUnit.SECONDS)) {
+                        throw new IOException("test writer was not released");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("test writer interrupted", e);
+                }
+                delivered.write(bytes, offset, length);
+            }
+        };
+        McpMetrics metrics = new McpMetrics();
+        AsyncOutputStream async = new AsyncOutputStream(blocking, "shutdown-retry-writer", metrics);
+        McpStdioServer.ProtocolOut out = new McpStdioServer.ProtocolOut(async);
+        ByteArrayOutputStream errBytes = new ByteArrayOutputStream();
+        PrintStream err = new PrintStream(errBytes, true, StandardCharsets.UTF_8);
+        McpStdioServer.OutboundQueues queues = new McpStdioServer.OutboundQueues();
+        AtomicInteger handled = new AtomicInteger();
+        try {
+            //  占满控制预留配额：写线程卡在 delegate 上，控制帧第一次投递会被 deferred。
+            byte[] chunk = new byte[64 * 1024];
+            async.writeControl(chunk);
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            for (int written = chunk.length;
+                 written < McpBoundaries.RESERVED_STDOUT_CONTROL_BYTES;
+                 written += chunk.length) {
+                async.writeControl(chunk);
+            }
+            queues.enqueueControl(MAPPER.readTree(
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}"));
+
+            //  另一线程里做关闭排空：起初配额耗尽会 deferred，放行写线程后应重试送达。
+            AtomicInteger drained = new AtomicInteger(-1);
+            Thread drainer = new Thread(() -> {
+                try {
+                    queues.drainAtShutdown(out, handled, metrics, err);
+                    drained.set(0);
+                } catch (IOException e) {
+                    drained.set(1);
+                }
+            }, "test-shutdown-drainer");
+            drainer.setDaemon(true);
+            drainer.start();
+            //  等第一次 deferred 发生（配额拒绝要等满 100ms 的入队预算），再放行。
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (metrics.outboundDeferredValue() == 0 && System.nanoTime() < deadline) {
+                Thread.sleep(10L);
+            }
+            assertEquals("必须先发生一次 deferred，重试路径才有意义", 1L,
+                    metrics.outboundDeferredValue());
+            release.countDown();
+            drainer.join(TimeUnit.SECONDS.toMillis(5));
+
+            assertEquals("关闭排空不得异常退出", 0, drained.get());
+            assertTrue("关闭阶段必须把 deferred 控制帧送达",
+                    delivered.toString(StandardCharsets.UTF_8).contains("list_changed"));
+            assertEquals(1, handled.get());
+            assertEquals("送达后不得留下未送达诊断", 0,
+                    errBytes.toString(StandardCharsets.UTF_8).split("not delivered", -1).length - 1);
+        } finally {
+            release.countDown();
+            async.close();
+        }
     }
 
     @Test

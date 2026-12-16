@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionException;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDoctor;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -11,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -21,6 +23,41 @@ public class McpInstallChecksumTest {
 
     @Rule
     public TemporaryFolder temp = new TemporaryFolder();
+
+    @Test
+    public void setupFromInstallSubRequestRespectsForce() {
+        Path from = Path.of("dist.zip");
+        McpRequest notForced = new McpRequest("setup", Path.of("repo"), "1.2.3", from,
+                null, null, false, false, false, false, null, null, null, 0,
+                McpDoctor.TimeoutSource.DEFAULT, null);
+        assertFalse("setup --from 未传 --force 时安装子请求不得强制覆盖",
+                McpSetupOperation.installRequest(notForced).force());
+
+        McpRequest forced = new McpRequest("setup", Path.of("repo"), "1.2.3", from,
+                null, null, true, false, false, false, null, null, null, 0,
+                McpDoctor.TimeoutSource.DEFAULT, null);
+        assertTrue("显式 --force 必须透传到安装子请求",
+                McpSetupOperation.installRequest(forced).force());
+    }
+
+    @Test
+    public void setupDoctorRequestUsesTheSharedDefaultAndKeepsLargerExplicitTimeout() {
+        Path repo = Path.of("repo");
+        McpRequest defaults = new McpRequest("setup", repo, null, null, null, null,
+                false, false, false, false, null, null, null, 0,
+                McpDoctor.TimeoutSource.DEFAULT, null);
+        McpRequest doctorDefaults = McpSetupOperation.doctorRequest(defaults);
+        assertEquals("setup 与 doctor 必须共用同一默认超时",
+                McpDoctor.DEFAULT_TIMEOUT_MS, doctorDefaults.timeoutMs());
+        assertEquals(McpDoctor.TimeoutSource.SETUP_MINIMUM, doctorDefaults.timeoutSource());
+
+        McpRequest explicit = new McpRequest("setup", repo, null, null, null, null,
+                false, false, false, false, null, null, null, 90_000,
+                McpDoctor.TimeoutSource.CLI_OPTION, null);
+        McpRequest doctorExplicit = McpSetupOperation.doctorRequest(explicit);
+        assertEquals("用户显式更大的超时不得被默认值覆盖", 90_000, doctorExplicit.timeoutMs());
+        assertEquals(McpDoctor.TimeoutSource.CLI_OPTION, doctorExplicit.timeoutSource());
+    }
 
     @Test
     public void sidecarBareHexIsNormalizedForDownstream() throws IOException {

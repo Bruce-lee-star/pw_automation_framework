@@ -95,6 +95,18 @@ public final class AuditReportCli {
         }
 
         if (!summary.clean()) {
+            if (!summary.chainKeyPresent() && summary.chainFailures() > 0L) {
+                //  密钥缺失与"链被改过"在指标上长得一样，但处置方向相反：
+                //  先让读者排除"密钥文件丢了"这一最常见原因，再谈篡改。
+                err.println("note: the audit chain key was not found; "
+                        + summary.chainFailures() + " chain failures are most likely caused by the"
+                        + " missing key, not by tampering. Restore the key file, then re-run this report"
+                        + " before drawing any conclusion.");
+            }
+            if (summary.anchorUnverifiable()) {
+                err.println("note: the chain anchor points before the retained audit window;"
+                        + " the anchor could not be cross-verified (this is not a failure by itself).");
+            }
             err.println("warning: " + summary.malformedLines()
                     + " malformed audit records were skipped without guessing a category; "
                     + summary.chainFailures() + " hash-chain verification failures; "

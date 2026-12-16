@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionException;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDoctor;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpIdeConfigEditor;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
@@ -99,6 +100,6 @@ public class McpBrowserContractTest {
 
     private static McpRequest request(Path repo, String origin) {
         return new McpRequest("browser", repo, null, null, null, null, false, false, false, false,
-                "vscode", null, origin, 10_000, "shim");
+                "vscode", null, origin, 10_000, McpDoctor.TimeoutSource.CLI_OPTION, "shim");
     }
 }

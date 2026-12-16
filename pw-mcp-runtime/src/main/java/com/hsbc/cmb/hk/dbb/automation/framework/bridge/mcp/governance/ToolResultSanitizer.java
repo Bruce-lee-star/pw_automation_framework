@@ -37,8 +37,29 @@ public final class ToolResultSanitizer {
     private static final Pattern URL = Pattern.compile(
             "(?i)\\b(?:[a-z][a-z0-9+.-]*|jdbc:[a-z]+):(?://)?[^\\s\"'<>]+");
 
+    /**
+     * POSIX 路径与接口路径同形：{@code /api/accounts}、{@code /v1/users/1}、{@code /health} 与
+     * {@code /home/alice/.ssh/id_rsa} 用的是同一套语法，正则本身分不开。
+     *
+     * <p>早先一律遮蔽的后果是：请求行、{@code Location} 头、响应体里的 {@code url} 字段全部变成
+     * {@code <redacted-path>}，接口迁移比对失去全部可比证据，而且没有任何告警。现在改为按"形状"
+     * 判定——遍历段、隐藏段、已知文件系统根目录、带扩展名的末段这四类仍整段遮蔽；其余按接口路径
+     * 原样保留。用户名、家目录、文件名这三类真正敏感的部分依旧被挡住。</p>
+     */
     private static final Pattern POSIX_PATH = Pattern.compile(
             "(?<![A-Za-z0-9_:/])(?:/[A-Za-z0-9._~+@%:-]+)+/?");
+
+    /** 出现在路径首段即说明这是本地文件系统，而不是远端接口路径。大小写敏感：{@code /Users} 是 macOS 根，{@code /users} 是接口。 */
+    private static final Set<String> FILESYSTEM_ROOTS = Set.of(
+            "Users", "home", "root", "var", "etc", "tmp", "temp", "opt", "usr", "bin", "sbin",
+            "lib", "lib64", "private", "Volumes", "Library", "System", "Applications",
+            "mnt", "media", "srv", "proc", "sys", "dev", "boot", "run", "snap", "nix",
+            "data", "logs", "log", "workspace", "workspaces", "repo", "repos", "build",
+            "target", "dist", "node_modules", "Downloads", "Desktop", "Documents", "Pictures",
+            "Videos", "AppData", "ProgramData", "Windows", "cache", "caches", "gradle");
+
+    /** 字母开头的扩展名才算文件名：{@code /api/v1.2} 里的 {@code .2} 不能当成扩展名。 */
+    private static final Pattern FILE_EXTENSION = Pattern.compile("\\.[A-Za-z][A-Za-z0-9]{0,7}$");
 
     /** file: URL 无论一个还是三个斜杠都表明本地路径，整段遮蔽，不留路径片段。 */
     private static final Pattern FILE_URL = Pattern.compile(
@@ -198,11 +219,45 @@ public final class ToolResultSanitizer {
         safe = WINDOWS_PATH.matcher(safe).replaceAll("<redacted-path>");
         safe = FILE_URL.matcher(safe).replaceAll("<redacted-path>");
         safe = TILDE_PATH.matcher(safe).replaceAll("<redacted-path>");
-        safe = POSIX_PATH.matcher(safe).replaceAll("<redacted-path>");
+        safe = maskPosixPaths(safe);
         safe = SECRET_ASSIGNMENT.matcher(safe).replaceAll("$2=<redacted>");
         safe = maskNonAllowedAliases(safe);
         safe = maskSensitiveCodes(sanitizeUrls(safe));
         return maskInternalHosts(safe);
+    }
+
+    /** POSIX 绝对路径按形状分流：文件系统形状遮蔽，接口形状保留。 */
+    private static String maskPosixPaths(String text) {
+        Matcher matcher = POSIX_PATH.matcher(text);
+        StringBuilder out = new StringBuilder(text.length());
+        while (matcher.find()) {
+            String candidate = matcher.group();
+            matcher.appendReplacement(out, Matcher.quoteReplacement(
+                    looksLikeFilesystemPath(candidate) ? "<redacted-path>" : candidate));
+        }
+        matcher.appendTail(out);
+        return out.toString();
+    }
+
+    private static boolean looksLikeFilesystemPath(String path) {
+        String body = path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
+        if (body.length() < 2) {
+            return false;
+        }
+        if (body.contains("..")) {
+            return true;
+        }
+        String[] segments = body.substring(1).split("/", -1);
+        for (String segment : segments) {
+            if (segment.startsWith(".")) {
+                return true;
+            }
+            if (FILESYSTEM_ROOTS.contains(segment)) {
+                return true;
+            }
+        }
+        String last = segments[segments.length - 1];
+        return !last.isEmpty() && FILE_EXTENSION.matcher(last).find();
     }
 
     private static String sanitizeAlias(String field, String value) {

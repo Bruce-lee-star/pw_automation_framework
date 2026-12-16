@@ -462,6 +462,7 @@ public class PageNlsContractTest {
         PageNls.configure(null, null);
 
         JsonNode payload = query("list", null, null, null, null);
+        assertTrue("资源缺失也必须显式声明 available", payload.has("available"));
         assertFalse(payload.path("available").asBoolean());
         assertTrue(payload.path("hint").asText().contains(PageNls.DIR_PROPERTY));
     }

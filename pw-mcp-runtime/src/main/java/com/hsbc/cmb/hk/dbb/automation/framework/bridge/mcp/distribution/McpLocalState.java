@@ -86,17 +86,18 @@ public final class McpLocalState {
             deleteRecursively(backup);
             return receipt;
         } catch (IOException | RuntimeException e) {
-            if (backedUp) {
-                try {
-                    if (movedToTarget) {
-                        deleteRecursively(target);
-                    }
-                    if (Files.exists(backup)) {
-                        McpFiles.move(backup, target);
-                    }
-                } catch (IOException | RuntimeException restoreFailure) {
-                    e.addSuppressed(restoreFailure);
+            try {
+                //  无论是否备份过旧版本，只要本次安装已经把临时树搬到 target，失败时都要
+                //  删掉它：全新安装时 backedUp=false，若在此之后写收据/装 shim/切换失败，
+                //  残留的半安装目录会被 installedVersions() 误判成可用旧版本。
+                if (movedToTarget) {
+                    deleteRecursively(target);
                 }
+                if (backedUp && Files.exists(backup)) {
+                    McpFiles.move(backup, target);
+                }
+            } catch (IOException | RuntimeException restoreFailure) {
+                e.addSuppressed(restoreFailure);
             }
             throw e;
         } finally {

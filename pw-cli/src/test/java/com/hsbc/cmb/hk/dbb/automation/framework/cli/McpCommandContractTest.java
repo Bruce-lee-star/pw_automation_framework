@@ -87,6 +87,18 @@ public class McpCommandContractTest {
     }
 
     @Test
+    public void doctorReportsTimeoutSourceFromCli() throws IOException {
+        Path repo = temp.newFolder("repo-timeout-source").toPath();
+
+        RunResult defaults = run("mcp", "doctor", "--repo", repo.toString());
+        assertTrue(defaults.err, defaults.err.contains("effective 60000ms (source=default)"));
+
+        RunResult explicit = run("mcp", "doctor", "--repo", repo.toString(),
+                "--timeout", "15000");
+        assertTrue(explicit.err, explicit.err.contains("effective 15000ms (source=--timeout)"));
+    }
+
+    @Test
     public void initGeneratesStableConfigAndIdeEntry() throws IOException {
         Path repo = temp.newFolder("repo").toPath();
         RunResult result = run("mcp", "init", "--ide", "vscode", "--repo", repo.toString(),

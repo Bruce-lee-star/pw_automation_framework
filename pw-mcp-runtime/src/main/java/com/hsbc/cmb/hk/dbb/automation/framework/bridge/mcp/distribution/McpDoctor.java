@@ -8,7 +8,9 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpProtocol;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.PrintStream;
@@ -33,7 +35,27 @@ public final class McpDoctor {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String DEFAULT_CONFIG = ".pw-mcp/config.json";
-    private static final int DEFAULT_TIMEOUT_MS = 10_000;
+
+    /** stdio 握手默认超时；setup 冷启动也以此为下限，避免两处口径漂移。 */
+    public static final int DEFAULT_TIMEOUT_MS = 60_000;
+
+    /** 超时来源：诊断结果必须能区分内部默认、命令行显式值和 setup 的最低值。 */
+    public enum TimeoutSource {
+        DEFAULT("default"),
+        CLI_OPTION("--timeout"),
+        SETUP_MINIMUM("setup-minimum"),
+        EXPLICIT("explicit");
+
+        private final String label;
+
+        TimeoutSource(String label) {
+            this.label = label;
+        }
+
+        public String label() {
+            return label;
+        }
+    }
 
     /** 诊断级别。 */
     public enum Level {
@@ -67,16 +89,37 @@ public final class McpDoctor {
 
     /** 使用默认配置路径与超时执行诊断。 */
     public static Report check(Path projectRoot) {
-        return check(projectRoot, McpProjectHome.configFile(projectRoot), DEFAULT_TIMEOUT_MS);
+        return check(projectRoot, McpProjectHome.configFile(projectRoot), DEFAULT_TIMEOUT_MS,
+                TimeoutSource.DEFAULT);
     }
 
-    /** 执行诊断。 */
+    /** 使用显式超时执行诊断。 */
     public static Report check(Path projectRoot, Path configPath, int timeoutMs) {
+        return check(projectRoot, configPath, timeoutMs, TimeoutSource.EXPLICIT);
+    }
+
+    /** 执行诊断，并记录超时值来源。 */
+    public static Report check(Path projectRoot, Path configPath, int timeoutMs,
+                               TimeoutSource timeoutSource) {
         Builder builder = new Builder();
+        TimeoutSource source = timeoutSource == null ? TimeoutSource.EXPLICIT : timeoutSource;
+        builder.ok("Timeout", "effective " + timeoutMs + "ms (source=" + source.label() + ")");
+        //  诊断入口绝不能因为一条检查里的意外异常而整体崩掉：那样前面所有 OK/ERROR 一条都看不到,
+        //  排障现场只剩一段栈。兜底成一条 ERROR 检查，保证"永远能出报告"。
+        try {
+            checkAll(builder, projectRoot, configPath, timeoutMs, source);
+        } catch (RuntimeException e) {
+            builder.error("Doctor", "unexpected failure while diagnosing: " + e);
+        }
+        return builder.build();
+    }
+
+    private static void checkAll(Builder builder, Path projectRoot, Path configPath, int timeoutMs,
+                                 TimeoutSource source) {
         if (!Files.isRegularFile(configPath)) {
             builder.error("Config", "missing " + configPath
                     + ": run pw mcp init --ide vscode, or start the server from your IDE (the first start writes safe defaults)");
-            return builder.build();
+            return;
         }
         McpProjectConfig config;
         try {
@@ -84,7 +127,7 @@ public final class McpDoctor {
             builder.ok("Config", "schema=" + config.schemaVersion() + ", version=" + config.version());
         } catch (IOException | RuntimeException e) {
             builder.error("Config", e.getMessage());
-            return builder.build();
+            return;
         }
 
         McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
@@ -100,7 +143,6 @@ public final class McpDoctor {
         checkOutboundTestSwitch(builder, projectRoot);
         checkIdeConfig(builder, projectRoot, configPath);
         smokeTest(builder, paths, config, configPath, timeoutMs, exposure);
-        return builder.build();
     }
 
     /**
@@ -180,9 +222,29 @@ public final class McpDoctor {
             return;
         }
         String path = System.getenv("PATH");
-        boolean onPath = path != null
-                && java.util.Arrays.stream(path.split(java.io.File.pathSeparator, -1))
-                .anyMatch(part -> Path.of(part).toAbsolutePath().normalize().equals(paths.bin()));
+        Path bin = paths.bin().toAbsolutePath().normalize();
+        boolean onPath = false;
+        if (path != null) {
+            for (String part : path.split(java.io.File.pathSeparator, -1)) {
+                //  Windows 的 PATH 常见带引号的条目（"C:\Program Files\..."）；Path.of 遇到引号会抛
+                //  InvalidPathException，而它是 RuntimeException——一条坏条目就会把整个 doctor 掀翻。
+                String candidate = part.trim();
+                if (candidate.length() >= 2 && candidate.startsWith("\"") && candidate.endsWith("\"")) {
+                    candidate = candidate.substring(1, candidate.length() - 1);
+                }
+                if (candidate.isEmpty()) {
+                    continue;
+                }
+                try {
+                    if (Path.of(candidate).toAbsolutePath().normalize().equals(bin)) {
+                        onPath = true;
+                        break;
+                    }
+                } catch (RuntimeException ignored) {
+                    //  非法路径条目与"不在 PATH 上"等价，继续看下一段。
+                }
+            }
+        }
         if (onPath) {
             builder.ok("Launcher", "pw-mcp is installed and on PATH");
         } else {
@@ -393,8 +455,10 @@ public final class McpDoctor {
             return thread;
         });
         Process process = null;
+        ByteArrayOutputStream childErr = new ByteArrayOutputStream();
         try {
             process = new ProcessBuilder(command).start();
+            startStderrDrain(process, childErr);
             writeHandshake(process.getOutputStream());
             Future<Map<Integer, JsonNode>> future = executor.submit(readResponses(process.getInputStream()));
             Map<Integer, JsonNode> responses = future.get(timeoutMs, TimeUnit.MILLISECONDS);
@@ -411,9 +475,11 @@ public final class McpDoctor {
                 checkSkills(builder, configPath.getParent(), toolNames(tools.path("result").path("tools")));
             }
         } catch (TimeoutException e) {
-            builder.error("stdio handshake", "timed out after " + timeoutMs + "ms");
+            builder.error("stdio handshake", "timed out after " + timeoutMs + "ms"
+                    + stderrTail(childErr));
         } catch (ExecutionException e) {
-            builder.error("stdio handshake", "failed to read the response: " + e.getCause());
+            builder.error("stdio handshake", "failed to read the response: " + e.getCause()
+                    + stderrTail(childErr));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             builder.error("stdio handshake", "interrupted");
@@ -520,15 +586,69 @@ public final class McpDoctor {
         return names;
     }
 
-    /** 冒烟必须走 IDE 实际使用的稳定 shim，绕过 shim 会漏掉启动入口故障。 */
+    /**
+     * 冒烟必须走 IDE 实际使用的稳定 shim，绕过 shim 会漏掉启动入口故障。
+     */
     private static List<String> launcherCommand(McpDistributionPaths paths, Path configPath) {
-        String config = configPath.toAbsolutePath().normalize().toString();
-        if (java.io.File.separatorChar == '\\') {
-            //  cmd /c 的首末引号剥离规则：整串再包一层，否则带空格的路径会被拆断。
-            String command = "\"" + paths.shimWindows() + "\" serve --config \"" + config + "\"";
-            return List.of("cmd.exe", "/c", "\"" + command + "\"");
+        return launcherCommand(paths, configPath, java.io.File.separatorChar == '\\');
+    }
+
+    /** 子进程 stderr 只保留尾部若干字节：够排障，又不把整段日志塞进检查项。 */
+    private static final int MAX_SMOKE_STDERR_BYTES = 8192;
+
+    /**
+     * 必须持续消费子进程的 stderr。
+     *
+     * <p>桥的诊断与审计都写 stderr；父进程只读 stdout 时，子进程一旦写满管道缓冲（Windows 约 4KB）
+     * 就阻塞在 write，而父进程正阻塞在等待 stdout 的 {@code future.get(timeout)} 上。结果是：
+     * 一个"配置有问题、日志特别多"的现场被报成"握手超时"，真实原因反而被吞掉。这里起一条守护线程
+     * 排空 stderr 并留尾部，超时与读失败时一并打印。</p>
+     */
+    private static void startStderrDrain(Process process, ByteArrayOutputStream sink) {
+        Thread thread = new Thread(() -> {
+            byte[] buffer = new byte[4096];
+            try (InputStream stream = process.getErrorStream()) {
+                int read;
+                while ((read = stream.read(buffer)) != -1) {
+                    synchronized (sink) {
+                        int room = MAX_SMOKE_STDERR_BYTES - sink.size();
+                        if (room > 0) {
+                            sink.write(buffer, 0, Math.min(read, room));
+                        }
+                    }
+                }
+            } catch (IOException ignored) {
+                //  进程已退出或管道已关闭：丢诊断信息不影响握手结论。
+            }
+        }, "pw-mcp-doctor-stderr");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private static String stderrTail(ByteArrayOutputStream sink) {
+        String text;
+        synchronized (sink) {
+            text = sink.toString(StandardCharsets.UTF_8).trim();
         }
-        return List.of(paths.shimPosix().toString(), "serve", "--config", config);
+        if (text.isEmpty()) {
+            return "";
+        }
+        String[] lines = text.split("\\R");
+        int from = Math.max(0, lines.length - 5);
+        return "; stderr tail: " + String.join(" | ", List.of(lines).subList(from, lines.length));
+    }
+
+    /**
+     * 冒烟启动命令：shim 与每个参数都作为独立元素交给 {@link ProcessBuilder}。
+     *
+     * <p>Windows 下绝不把配置路径拼进 {@code cmd.exe /c} 的字符串——路径中的 {@code "}、
+     * {@code &} 等字符会变成命令分隔符，从而执行额外命令。Windows 的 {@code .cmd} 由
+     * CreateProcess 自行经 cmd.exe 解析，参数数组由进程层逐元素转义，注入面随之消失。</p>
+     */
+    static List<String> launcherCommand(McpDistributionPaths paths, Path configPath, boolean windows) {
+        String config = configPath.toAbsolutePath().normalize().toString();
+        String shim = windows ? paths.shimWindows().toString() : paths.shimPosix().toString();
+        return List.of(shim, "serve", "--config", config);
     }
 
     private static String mappedProtocolVersion(JsonNode initialize) {

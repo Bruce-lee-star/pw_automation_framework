@@ -19,10 +19,14 @@ public record ApprovalGrant(
     /** 签核人标识上限（与 principal 同一档：写进审计与命令行输出，不接收任意长文本）。 */
     public static final int MAX_SIGNER_CHARS = 64;
 
+    /** 兼容三参 consume 的显式签核人实参：只允许未声明签核人的旧授权。 */
+    public static final String UNSIGNED_SIGNER = "";
+
     /** 兼容旧调用：未声明签核人时留空（消费方据 approvalId 归因）。 */
     public ApprovalGrant(String approvalId, String tool, String requestFingerprint,
                          long expiresAtMillis, int remainingUses) {
-        this(approvalId, tool, requestFingerprint, expiresAtMillis, remainingUses, "");
+        this(approvalId, tool, requestFingerprint, expiresAtMillis, remainingUses,
+                UNSIGNED_SIGNER);
     }
 
     public ApprovalGrant {
@@ -59,6 +63,17 @@ public record ApprovalGrant(
     public boolean matches(ToolCallRequest request) {
         Objects.requireNonNull(request, "request");
         return tool.equals(request.tool()) && requestFingerprint.equals(request.fingerprint());
+    }
+
+    /**
+     * 签核人是否匹配。空或缺失的期望签核人只匹配未签核的兼容授权，
+     * 不能用来跳过带签核人授权的校验。
+     */
+    public boolean signerMatches(String expectedSigner) {
+        if (expectedSigner == null || expectedSigner.isBlank()) {
+            return signer.isEmpty();
+        }
+        return signer.equals(expectedSigner.trim());
     }
 
     /** 扣减一次使用后的授权副本。 */

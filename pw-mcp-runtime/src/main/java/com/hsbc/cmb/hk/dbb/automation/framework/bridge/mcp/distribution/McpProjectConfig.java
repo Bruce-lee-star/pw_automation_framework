@@ -243,6 +243,24 @@ public record McpProjectConfig(int schemaVersion,
                 MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n");
     }
 
+    /**
+     * 只覆盖已校验的版本与校验值，原样保留配置里的扩展字段。
+     *
+     * <p>parse 只识别当前 schema 的字段；直接 write 会把未知字段当成噪声删掉。
+     * 业务仓的扩展键可能仍被其他工具读取，setup 升级版本时无权静默丢弃。</p>
+     */
+    public static void writeVersionAndChecksum(Path file, McpProjectConfig desired) throws IOException {
+        JsonNode parsed = MAPPER.readTree(Files.readString(file, StandardCharsets.UTF_8));
+        if (parsed == null || !parsed.isObject()) {
+            throw McpDistributionException.input("config must be a JSON object: " + file);
+        }
+        ObjectNode root = (ObjectNode) parsed;
+        root.put("version", desired.version());
+        root.put("checksum", desired.checksum());
+        McpFiles.atomicWrite(file,
+                MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n");
+    }
+
     /** 返回替换版本与校验值后的副本。 */
     public McpProjectConfig withVersion(String newVersion, String newChecksum) {
         return new McpProjectConfig(schemaVersion, McpVersion.validate(newVersion), newChecksum,

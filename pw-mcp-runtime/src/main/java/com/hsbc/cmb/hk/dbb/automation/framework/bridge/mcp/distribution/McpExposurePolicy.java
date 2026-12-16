@@ -47,16 +47,35 @@ public final class McpExposurePolicy {
      * 绝不允许出现在 {@code tools/list} 里的名字：{@code impact} 会把源码片段与任意绝对路径交给
      * 第三方模型，其余名字属于人工执行链（approve/gen/run/flow/cases/init/setup/doctor/version）。
      * 让模型能自己批自己、自己改安装态，治理就只剩一层说明文字。
+     *
+     * <p>匹配按<b>首词</b>而不是整体相等：整体相等只能挡住"原样照抄"的名字，加一个
+     * {@code impact_v2}、{@code gen_cases}、{@code run_flow} 就既不在禁止面里，也只换来一条
+     * 可被忽略的 WARN。禁止面的全部意义恰恰是"没人发现它被加进来"，所以必须按词根挡。</p>
      */
     static final Set<String> FORBIDDEN_TOOLS = Set.of(
             "impact", "approve", "gen", "run", "flow", "cases", "init", "setup", "doctor", "version");
 
+    /**
+     * 逐条评审过、确认安全的例外：首词命中禁止面但语义无害的名字。
+     * {@code run_plan} 是"按已审计划逐步执行页面动作"，与 CLI 的 {@code run}（跑任意外部命令）无关。
+     */
+    static final Set<String> FORBIDDEN_ALLOWLIST = Set.of("run_plan");
+
     /** 页面自述的工具名属于不可信输入，只允许经由这两个固定身份访问。 */
     static final Set<String> UNTRUSTED_TOOLS = Set.of("list_webmcp_tools", "call_webmcp_tool");
 
-    /** 入参名分词后命中这些词根即视为把文件系统面暴露给了模型。 */
+    /**
+     * 入参名分词后命中这些词根即视为把文件系统面暴露给了模型。
+     *
+     * <p>刻意只留 {@code path/file/dir/folder} 四个根：{@code sources}、{@code features} 这类词
+     * 会把合法参数 {@code feature}、{@code source} 判成"文件系统面"，而带文件的复合名
+     * （{@code sourceFiles}、{@code featureFiles}）本来就由 {@code file} 词根挡住。</p>
+     */
     static final List<String> PATH_LIKE = List.of(
-            "path", "file", "dir", "folder", "sources", "features");
+            "path", "file", "dir", "folder");
+
+    /** 嵌套 schema 的展开深度上限：挡住恶意/畸形的自引用结构。 */
+    private static final int MAX_SCHEMA_DEPTH = 8;
 
     private static final Set<String> ALLOWED_KEYS = Set.of(
             "schema", "extraTools", "denyTools", "denyParams", "expectTools");
@@ -241,10 +260,11 @@ public final class McpExposurePolicy {
             present.add(name);
             boolean readOnlyHint = tool.path("annotations").path("readOnlyHint").asBoolean(false);
 
-            if (FORBIDDEN_TOOLS.contains(name)) {
+            String forbidden = forbiddenHit(name);
+            if (forbidden != null) {
                 findings.add(new Finding(McpDoctor.Level.ERROR,
-                        "forbidden tool is exposed: " + name
-                                + " (manual-execution chain or source-code surface must stay local)"));
+                        "forbidden tool is exposed: " + name + " (matches '" + forbidden + "';"
+                                + " manual-execution chain or source-code surface must stay local)"));
             } else if (effective.denyTools().contains(name)) {
                 findings.add(new Finding(McpDoctor.Level.ERROR,
                         "tool denied by the exposure policy: " + name));
@@ -283,14 +303,68 @@ public final class McpExposurePolicy {
         return new Report(readOnly, write, untrusted, findings);
     }
 
-    /** 工具的入参名集合，取自 inputSchema.properties。 */
+    /** 工具的入参名集合：递归展开嵌套对象、数组元素与 $defs，键名用点路径表示。 */
     private static Set<String> parameters(JsonNode tool) {
         Set<String> names = new LinkedHashSet<>();
-        JsonNode properties = tool.path("inputSchema").path("properties");
-        if (properties.isObject()) {
-            properties.fieldNames().forEachRemaining(names::add);
-        }
+        collectParameters(tool.path("inputSchema"), "", names, 0);
         return names;
+    }
+
+    /**
+     * 递归收集 schema 里的属性名。
+     *
+     * <p>只扫第一层 {@code properties} 是可以被一句话绕过的：把 {@code path} 包进
+     * {@code {"config": {"type":"object","properties":{"path":...}}}}、放进数组 {@code items}
+     * 或 {@code $defs} 里，门禁就看不见了——而"不暴露文件系统面"正是 doctor 判 ERROR 的依据。</p>
+     */
+    private static void collectParameters(JsonNode schema, String prefix, Set<String> names, int depth) {
+        if (schema == null || !schema.isObject() || depth > MAX_SCHEMA_DEPTH) {
+            return;
+        }
+        JsonNode properties = schema.path("properties");
+        if (properties.isObject()) {
+            properties.fields().forEachRemaining(entry -> {
+                String name = prefix + entry.getKey();
+                names.add(name);
+                collectParameters(entry.getValue(), name + ".", names, depth + 1);
+            });
+        }
+        collectParameters(schema.path("items"), prefix, names, depth + 1);
+        for (String key : List.of("$defs", "definitions")) {
+            JsonNode definitions = schema.path(key);
+            if (definitions.isObject()) {
+                definitions.fields().forEachRemaining(entry ->
+                        collectParameters(entry.getValue(), prefix, names, depth + 1));
+            }
+        }
+        JsonNode additional = schema.path("additionalProperties");
+        if (additional.isObject()) {
+            collectParameters(additional, prefix, names, depth + 1);
+        }
+        for (String key : List.of("anyOf", "oneOf", "allOf")) {
+            JsonNode variants = schema.path(key);
+            if (variants.isArray()) {
+                variants.forEach(variant -> collectParameters(variant, prefix, names, depth + 1));
+            }
+        }
+    }
+
+    /** 首词命中禁止面即返回命中的词根；{@link #FORBIDDEN_ALLOWLIST} 里的名字永不放行给禁止面。 */
+    private static String forbiddenHit(String name) {
+        if (FORBIDDEN_ALLOWLIST.contains(name)) {
+            return null;
+        }
+        List<String> parts = words(name);
+        if (parts.isEmpty()) {
+            return null;
+        }
+        String head = parts.get(0);
+        for (String root : FORBIDDEN_TOOLS) {
+            if (head.equals(root)) {
+                return root;
+            }
+        }
+        return null;
     }
 
     /**
@@ -352,7 +426,10 @@ public final class McpExposurePolicy {
             for (String tokenWord : tokenWords) {
                 if (word.equals(tokenWord)
                         || word.startsWith(tokenWord)
-                        || (word.length() >= 3 && tokenWord.startsWith(word))) {
+                        //  反向前缀只服务于"短词根 vs 完整词"（dir → directory）；
+                        //  放宽到"差一个字也算"会把 feature 判成 features（假阳性，见 PATH_LIKE 注释）。
+                        || (word.length() >= 3 && tokenWord.length() - word.length() >= 2
+                            && tokenWord.startsWith(word))) {
                     return true;
                 }
             }

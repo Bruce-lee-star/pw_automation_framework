@@ -469,6 +469,24 @@ public class FileApprovalStoreTest {
     }
 
     @Test
+    public void compatibilityConsumeOnlySupportsUnsignedLegacyGrants() throws Exception {
+        Path file = file();
+        ToolCallRequest request = request("perform_action", "legacy-signer");
+        long expiry = NOW + 10_000L;
+        FileApprovalStore store = store(file);
+
+        store.grant(new ApprovalGrant("legacy", request.tool(), request.fingerprint(), expiry, 1));
+        assertTrue("未签核的旧授权仍可用三参消费", store.consume("legacy", request, NOW));
+
+        store.grant(new ApprovalGrant("signed", request.tool(), request.fingerprint(), expiry, 1,
+                "alice"));
+        assertFalse("三参 consume 不得静默跳过签核人校验", store.consume("signed", request, NOW));
+        assertTrue("被拒入口不得烧掉已签核授权", store.find("signed", NOW).isPresent());
+        assertTrue("显式签核人的四参入口才可消费",
+                store.consume("signed", request, "alice", NOW));
+    }
+
+    @Test
     public void symlinkAliasSharesTheCanonicalLockFile() throws Exception {
         Path real = file();
         Path alias = tmp.getRoot().toPath().resolve("alias-approvals.json");

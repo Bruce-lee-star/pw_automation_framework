@@ -253,7 +253,21 @@ public final class JsonlAuditSink implements AuditSink {
                     throw new IOException("interrupted waiting for audit file lock: " + file, e);
                 }
             } catch (OverlappingFileLockException e) {
-                throw new IOException("audit file is locked by another writer in this JVM: " + file, e);
+                //  同 JVM 内另一个写者正持有该锁：这是"暂时占用"，不是永久故障。
+                //  直接转成 IOException 会让并发写审计的第二个线程永久丢掉这条事件。
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0L) {
+                    throw new IOException("timed out waiting for audit file lock"
+                            + " (held by another writer in this JVM): " + file, e);
+                }
+                long sleepMillis = Math.max(1L,
+                        Math.min(50L, TimeUnit.NANOSECONDS.toMillis(remaining)));
+                try {
+                    TimeUnit.MILLISECONDS.sleep(sleepMillis);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("interrupted waiting for audit file lock: " + file, interrupted);
+                }
             }
         }
     }
@@ -263,17 +277,20 @@ public final class JsonlAuditSink implements AuditSink {
             throw new IOException("audit sink is closed: " + file);
         }
         ensureParentReady(file);
-        requireCompleteLastLine();
         Observed observed = observe();
         if (channel != null && channel.isOpen()) {
             if (observed.size() == observedSize
                     && Objects.equals(observed.fileKey(), observedFileKey)) {
+                //  快路径：文件没被别人动过，最后一行就是我们自己刚写完的完整行。
+                //  残行探针要回读文件尾，却挂在每次工具调用的同步段上——只该在"文件确实变了"时付这笔钱。
                 return;
             }
             // 别的进程追加或轮转过；旧 channel 可能已指向被改名后的文件，必须重开再续链。
             channel.close();
             channel = null;
         }
+        //  只有真正要重开时才做残行探针：外部截断/半行追加会破坏链，必须当场拒绝继续写。
+        requireCompleteLastLine();
         channel = FileChannel.open(file, StandardOpenOption.CREATE,
                 StandardOpenOption.WRITE, StandardOpenOption.APPEND);
         if (chainKey == null) {

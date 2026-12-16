@@ -27,10 +27,13 @@ import java.util.HexFormat;
  * @param frame               所属 frame 引用：{@value #MAIN_FRAME} 或实现层生成的 {@code frame-N}
  * @param frameUrl            frame 的 URL（仅作上下文展示，已截断）；主 frame 通常为页面 URL
  * @param frameUrlDigest      未截断 frame URL 的 SHA-256，供治理身份绑定；展示截断不得混淆实现身份
+ * @param frameIdentity       frame 实例的稳定标识（实现层按 frame 对象派生）；同 URL 不同 frame 实例
+ *                            借此区分，空白表示调用方未提供（兼容旧名单条目）
  */
 public record WebMcpTool(String name, String description, String inputSchemaJson,
                          boolean inputSchemaTruncated, WebMcpToolHints hints,
-                         String frame, String frameUrl, String frameUrlDigest) {
+                         String frame, String frameUrl, String frameUrlDigest,
+                         String frameIdentity) {
 
     /** 主 frame 的固定引用（唯一稳定、无需解析的 frame 标识）。 */
     public static final String MAIN_FRAME = "main";
@@ -39,7 +42,15 @@ public record WebMcpTool(String name, String description, String inputSchemaJson
     public WebMcpTool(String name, String description, String inputSchemaJson,
                       boolean inputSchemaTruncated, WebMcpToolHints hints,
                       String frame, String frameUrl) {
-        this(name, description, inputSchemaJson, inputSchemaTruncated, hints, frame, frameUrl, "");
+        this(name, description, inputSchemaJson, inputSchemaTruncated, hints, frame, frameUrl, "", "");
+    }
+
+    /** 兼容带 URL 摘要但无 frame 实例标识的调用。 */
+    public WebMcpTool(String name, String description, String inputSchemaJson,
+                      boolean inputSchemaTruncated, WebMcpToolHints hints,
+                      String frame, String frameUrl, String frameUrlDigest) {
+        this(name, description, inputSchemaJson, inputSchemaTruncated, hints, frame, frameUrl,
+                frameUrlDigest, "");
     }
 
     public WebMcpTool {
@@ -67,6 +78,7 @@ public record WebMcpTool(String name, String description, String inputSchemaJson
             throw new IllegalArgumentException("frameUrlDigest does not match frameUrl");
         }
         frameUrl = WebMcpLimits.truncate(rawUrl, WebMcpLimits.MAX_FRAME_URL_CHARS);
+        frameIdentity = frameIdentity == null ? "" : frameIdentity.trim();
     }
 
     private static String sha256Hex(String value) {
@@ -89,6 +101,14 @@ public record WebMcpTool(String name, String description, String inputSchemaJson
     public static WebMcpTool of(String name, String description, String inputSchemaJson,
                                 WebMcpToolHints hints, String frame, String frameUrl) {
         return new WebMcpTool(name, description, inputSchemaJson, false, hints, frame, frameUrl);
+    }
+
+    /** 便捷工厂（指定 frame、frame URL 与 frame 实例标识）。 */
+    public static WebMcpTool of(String name, String description, String inputSchemaJson,
+                                WebMcpToolHints hints, String frame, String frameUrl,
+                                String frameIdentity) {
+        return new WebMcpTool(name, description, inputSchemaJson, false, hints,
+                frame, frameUrl, "", frameIdentity);
     }
 
     /** 是否主 frame 的工具。 */

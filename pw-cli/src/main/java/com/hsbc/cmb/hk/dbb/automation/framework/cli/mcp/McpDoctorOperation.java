@@ -18,7 +18,8 @@ public final class McpDoctorOperation {
         Path configPath = request.config() == null
                 ? McpProjectHome.configFile(request.repoRoot())
                 : request.config();
-        McpDoctor.Report report = McpDoctor.check(request.repoRoot(), configPath, request.timeoutMs());
+        McpDoctor.Report report = McpDoctor.check(request.repoRoot(), configPath,
+                request.timeoutMs(), request.timeoutSource());
         report.print(err);
         long errors = report.checks().stream()
                 .filter(check -> check.level() == McpDoctor.Level.ERROR).count();

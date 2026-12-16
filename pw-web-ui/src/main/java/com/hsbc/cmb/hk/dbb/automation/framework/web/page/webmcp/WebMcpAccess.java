@@ -75,7 +75,8 @@ public final class WebMcpAccess {
         }
 
         List<WebMcpTool> tools = new ArrayList<>();
-        boolean truncated = addFrameTools(tools, mainTools, WebMcpTool.MAIN_FRAME, urlOf(main));
+        boolean truncated = addFrameTools(tools, mainTools, WebMcpTool.MAIN_FRAME,
+                urlOf(main), frameIdentity(main));
         int frames = 1;
         int failed = 0;
 
@@ -98,7 +99,7 @@ public final class WebMcpAccess {
             String ref = "frame-" + i;
             try {
                 List<WebMCPTool> frameTools = tools(frame, remaining);
-                truncated |= addFrameTools(tools, frameTools, ref, urlOf(frame));
+                truncated |= addFrameTools(tools, frameTools, ref, urlOf(frame), frameIdentity(frame));
             } catch (RuntimeException e) {
                 // 跨域 / 已分离 / 该 frame 未启用 WebMCP：如实计数，不当成"没有工具"
                 failed++;
@@ -171,9 +172,20 @@ public final class WebMcpAccess {
         return frame.webmcp().tools(new WebMCP.ToolsOptions().setTimeout((double) timeoutMillis));
     }
 
+    /**
+     * frame 实例的稳定标识：由 frame 对象身份派生，与索引/URL 无关。
+     *
+     * <p>同一 {@code frame-N} 引用在 frame 顺序重排后可指向另一个物理 frame；若身份只由引用与
+     * URL 构成（URL 可能相同），旧审批/白名单会被错误复用到新目标。这里沿用框架内
+     * {@code OriginResolver} 的对象身份口径，让"换实例"必然改变实现身份。</p>
+     */
+    private static String frameIdentity(Frame frame) {
+        return frame == null ? "" : "frame@" + Integer.toHexString(System.identityHashCode(frame));
+    }
+
     /** 追加某 frame 的工具；返回是否因名称过长或总条数上限而有工具未展示。 */
     private static boolean addFrameTools(List<WebMcpTool> target, List<WebMCPTool> raw,
-                                         String frameRef, String frameUrl) {
+                                         String frameRef, String frameUrl, String frameIdentity) {
         if (raw == null || raw.isEmpty()) {
             return false;
         }
@@ -191,7 +203,7 @@ public final class WebMcpAccess {
                 return true;
             }
             target.add(WebMcpTool.of(tool.name, tool.description, schemaText(tool.inputSchema),
-                    hintsOf(tool.annotations), frameRef, frameUrl));
+                    hintsOf(tool.annotations), frameRef, frameUrl, frameIdentity));
         }
         return truncated;
     }

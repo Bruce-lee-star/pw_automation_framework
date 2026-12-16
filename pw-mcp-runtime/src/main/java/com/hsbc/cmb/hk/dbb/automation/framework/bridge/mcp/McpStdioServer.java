@@ -484,9 +484,9 @@ public final class McpStdioServer {
                         continue;
                     }
                     if (next.prebuilt()) {
-                        //  解析失败等“已组好的响应帧”：直接回给客户端，不进请求管线（否则 id 为空被静默丢弃）。
-                        emitGuarded(out, next.frame(), governance, context, metrics);
-                        handled.incrementAndGet();
+                        if (emitPrebuiltGuarded(out, next.frame(), governance, context, metrics, err)) {
+                            handled.incrementAndGet();
+                        }
                         continue;
                     }
                     request = next.frame();
@@ -528,7 +528,7 @@ public final class McpStdioServer {
             }
         } finally {
             try {
-                outbound.drain(out, handled, metrics, err);
+                outbound.drainAtShutdown(out, handled, metrics, err);
             } finally {
                 //  先关读线程再关 worker：读线程可能还在向队列投帧，先让它停；
                 //  不能用 shutdownNow 打断 worker：超时后它可能仍在跑，interrupt 会把半开连接
@@ -557,6 +557,9 @@ public final class McpStdioServer {
      * ~3.2s）。这里只等“马上就要结束”的收尾，剩下的交给 daemon 线程自然完成。</p>
      */
     static final int WORKER_CLOSE_GRACE_MILLIS = 500;
+
+    /** 关闭阶段对 deferred 控制通知的有界重试次数。 */
+    static final int SHUTDOWN_DRAIN_ATTEMPTS = 5;
 
     /** 进度帧队列上限：满了丢最旧，绝不阻塞 worker。 */
     static final int MAX_QUEUED_OUTBOUND = 64;
@@ -831,6 +834,23 @@ public final class McpStdioServer {
         }
     }
 
+    /** 无调用 id 的预建错误帧无法回 -32603；预算拒绝只留诊断，不能让桥退出。 */
+    static boolean emitPrebuiltGuarded(PrintStream out, JsonNode frame,
+                                       AgentGovernanceHarness governance,
+                                       GovernanceContext context, McpMetrics metrics,
+                                       PrintStream err) throws IOException {
+        try {
+            emitGuarded(out, frame, governance, context, metrics);
+            return true;
+        } catch (AsyncOutputStream.BudgetRejection e) {
+            if (err != null) {
+                McpProtocol.diagWarn(err,
+                        "protocol error frame was not delivered: " + e.getMessage());
+            }
+            return false;
+        }
+    }
+
     /** 大帧降级结果：仍是 MCP tool result，但明确告诉模型下一次应该怎么缩小响应。 */
     private static ObjectNode oversizedResult(JsonNode id, String detail) {
         ObjectNode fallback = MAPPER.createObjectNode();
@@ -844,6 +864,10 @@ public final class McpStdioServer {
         text.put("text", "Response exceeded the protocol output limit. Retry with offset/limit"
                 + " paging or request fewer fields. " + detail);
         ObjectNode structured = result.putObject("structuredContent");
+        //  outputSchema 的 anyOf 每个变体都要求结构化载荷自身带一个标记键：
+        //  只在 result 上写 toolResult，structuredContent 就成了"没有任何变体成立"的裸对象，
+        //  严格校验 outputSchema 的客户端会直接判为协议违规。标记必须落在 structuredContent 里。
+        structured.put(McpProtocol.TOOL_RESULT_MARKER, true);
         structured.put("tooLarge", true);
         structured.put("retryWith", "offset/limit paging");
         return fallback;
@@ -1082,6 +1106,34 @@ public final class McpStdioServer {
             drainOne(progress, out, handled, metrics, err, false, null);
         }
 
+        /**
+         * 关闭阶段排空：deferred 的控制通知是能力契约，不能只 drain 一次就关流。
+         *
+         * <p>客户端可能在关闭窗口内恢复读取，异步写线程随之释放预留配额；这里做有界重试给它
+         * 送达机会。每次尝试的入队自带等待预算（见 AsyncOutputStream），retry 不是忙等。
+         * 重试耗尽仍未送达则显式写错误诊断，不让通知静默消失。</p>
+         */
+        void drainAtShutdown(PrintStream out, AtomicInteger handled, McpMetrics metrics,
+                             PrintStream err) throws IOException {
+            for (int attempt = 0; attempt < SHUTDOWN_DRAIN_ATTEMPTS; attempt++) {
+                drainOne(control, out, handled, metrics, err, true, deferredControl);
+                synchronized (control) {
+                    if (control.isEmpty()) {
+                        break;
+                    }
+                }
+            }
+            boolean outstanding;
+            synchronized (control) {
+                outstanding = !control.isEmpty();
+            }
+            if (outstanding && err != null) {
+                McpProtocol.diagError(err, "control notification was not delivered at shutdown after "
+                        + SHUTDOWN_DRAIN_ATTEMPTS + " attempts; clients must refresh tool capabilities");
+            }
+            drainOne(progress, out, handled, metrics, err, false, null);
+        }
+
         static void drainOne(Deque<JsonNode> queue, PrintStream out,
                              AtomicInteger handled, McpMetrics metrics,
                              PrintStream err, boolean control,
@@ -1309,9 +1361,8 @@ public final class McpStdioServer {
                     //  先解 busy，再发结果，最后做清理：收口可能卡在原生 close 上，
                     //  而“是否 busy”和“客户端能否继续”都不该由它决定。
                     boolean abandoned = call.isAbandoned();
-                    if (abandoned) {
-                        //  会话字段必须由 worker 线程在归还票据之前清掉；cleanup daemon 只碰宿主。
-                        //  门闩先置位，新浏览器调用在收口完成前被明确拒绝。
+                    boolean abandonBrowser = abandoned && McpToolCatalog.isHostTool(toolName);
+                    if (abandonBrowser) {
                         browserAdapter.beginSessionCleanup();
                         browserAdapter.forgetCurrentSession();
                     }
@@ -1322,7 +1373,7 @@ public final class McpStdioServer {
                     } else {
                         resultFuture.completeExceptionally(thrown);
                     }
-                    if (abandoned) {
+                    if (abandonBrowser) {
                         try {
                             cleanupAbandonedSession(browserAdapter, err);
                         } finally {

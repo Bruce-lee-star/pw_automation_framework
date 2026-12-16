@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -65,6 +66,10 @@ public final class FileApprovalStore implements ApprovalStore {
     /** 锁等待上限的运维开关：`-Dpw.mcp.approval.lockWaitMillis=...`，用于慢盘/CI 上放宽（有上下界）。 */
     static final String LOCK_WAIT_PROPERTY = "pw.mcp.approval.lockWaitMillis";
     static final long DEFAULT_LOCK_WAIT_MILLIS = 2_000L;
+
+    /** 原子换名的重试次数与退避基数：Windows 上"目标被瞬时占用"是常态，不是故障。 */
+    private static final int MOVE_ATTEMPTS = 8;
+    private static final long MOVE_BACKOFF_MILLIS = 25L;
     static final long MIN_LOCK_WAIT_MILLIS = 100L;
     static final long MAX_LOCK_WAIT_MILLIS = 30_000L;
 
@@ -394,11 +399,6 @@ public final class FileApprovalStore implements ApprovalStore {
     }
 
     @Override
-    public boolean consume(String approvalId, ToolCallRequest request, long nowMillis) {
-        return consume(approvalId, request, null, nowMillis);
-    }
-
-    @Override
     public boolean consume(String approvalId, ToolCallRequest request, String expectedSigner,
                            long nowMillis) {
         if (approvalId == null || approvalId.isBlank() || request == null) {
@@ -413,7 +413,7 @@ public final class FileApprovalStore implements ApprovalStore {
                         continue;
                     }
                     if (grant.isExpired(nowMillis) || grant.remainingUses() <= 0
-                            || !grant.matches(request) || !signerMatches(grant, expectedSigner)) {
+                            || !grant.matches(request) || !grant.signerMatches(expectedSigner)) {
                         return MutationResult.unchanged(false);
                     }
                     if (grant.remainingUses() > 1) {
@@ -583,11 +583,50 @@ public final class FileApprovalStore implements ApprovalStore {
                 }
                 channel.force(true);
             }
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            moveIntoPlace(tmp, file);
             forceDirectory(dir);
         } finally {
             Files.deleteIfExists(tmp);
         }
+    }
+
+    /**
+     * 原子换名 + 退避重试。
+     *
+     * <p>Windows 上"目标正被别的东西打开"是常态（杀毒、索引、另一个读者），而
+     * {@code ATOMIC_MOVE + REPLACE_EXISTING} 一撞上就抛 {@code AccessDeniedException}。
+     * 旧实现没有重试，于是这类瞬时占用会直接变成 {@code fail-closed}——一个本来只是"晚 20ms"的
+     * 写入被当成控制面故障，审批流停在原地。这里按 25ms 起退避，最多 8 次（合计约 0.9s）。</p>
+     *
+     * <p>刻意<b>不</b>退化成非原子替换：读者依赖"永远看到某个完整版本"这个不变量，删了再写会开一个
+     * 读到半截 JSON 的窗口。做不到就明确报错，交给上层按 fail-closed 处理。</p>
+     */
+    private static void moveIntoPlace(Path tmp, Path target) throws IOException {
+        IOException last = null;
+        for (int attempt = 1; attempt <= MOVE_ATTEMPTS; attempt++) {
+            try {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+                return;
+            } catch (AtomicMoveNotSupportedException e) {
+                //  该文件系统不支持原子换名：此时本就没有原子性可选，直接普通替换。
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+                return;
+            } catch (IOException e) {
+                last = e;
+                if (attempt == MOVE_ATTEMPTS) {
+                    break;
+                }
+                try {
+                    TimeUnit.MILLISECONDS.sleep(MOVE_BACKOFF_MILLIS * attempt);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        throw new IOException("cannot replace approval file after " + MOVE_ATTEMPTS
+                + " attempts (target busy?): " + target, last);
     }
 
     /**
@@ -739,11 +778,6 @@ public final class FileApprovalStore implements ApprovalStore {
         }
         String fileName = Objects.requireNonNull(file.getFileName(), "approval file name").toString();
         return file.resolveSibling(fileName + ".lock");
-    }
-
-    private static boolean signerMatches(ApprovalGrant grant, String expectedSigner) {
-        return expectedSigner == null || expectedSigner.isBlank()
-                || grant.signer().equals(expectedSigner.trim());
     }
 
     private static Path canonicalize(Path input) {

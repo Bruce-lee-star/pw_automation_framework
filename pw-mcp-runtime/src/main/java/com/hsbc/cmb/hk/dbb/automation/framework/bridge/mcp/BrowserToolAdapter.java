@@ -1151,7 +1151,7 @@ public final class BrowserToolAdapter {
         payload.put("success", result.success());
         payload.put("message", truncate(result.message(), MAX_TEXT_CHARS));
         payload.put("nextDialog", raw.booleanValue() ? "accept" : "dismiss");
-        result.details().forEach((key, detail) -> payload.put(key, truncate(detail, MAX_TEXT_CHARS)));
+        mergeResultDetails(payload, result);
         return new Result(payload.toString(), !result.success(), null);
     }
 
@@ -1171,7 +1171,7 @@ public final class BrowserToolAdapter {
         ObjectNode payload = MAPPER.createObjectNode();
         payload.put("success", result.success());
         payload.put("message", truncate(result.message(), MAX_TEXT_CHARS));
-        result.details().forEach((key, detail) -> payload.put(key, truncate(detail, MAX_TEXT_CHARS)));
+        mergeResultDetails(payload, result);
         return new Result(payload.toString(), !result.success(), null);
     }
 
@@ -1307,7 +1307,7 @@ public final class BrowserToolAdapter {
             payload.put("snapshotDigest", result.snapshotDigest());
         }
         //  ASSERT_TEXT 等断言失败的结构化明细（expected/actual）直接进载荷，不靠解析文案。
-        result.details().forEach((key, detail) -> payload.put(key, truncate(detail, MAX_TEXT_CHARS)));
+        mergeResultDetails(payload, result);
         if (includeSnapshot) {
             Snapshot after = channel.snapshot();
             if (before != null && after != null) {
@@ -1581,10 +1581,13 @@ public final class BrowserToolAdapter {
         return listed == null ? "" : implementationId(listed);
     }
 
-    /** WebMCP 调用目标的实现身份：页面描述变化不改变它，frame/URL 变化会改变它。 */
+    /** WebMCP 调用目标的实现身份：页面描述变化不改变它，frame 实例/URL 变化会改变它。 */
     static String implementationId(WebMcpTool tool) {
         //  用未截断 URL 的摘要，避免长 URL 尾部差异被展示截断吞掉后仍被当成同一实现。
-        String canonical = tool.callKey() + '\n' + tool.frameUrlDigest();
+        //  frameIdentity 绑定物理 frame 实例：同 URL 的不同 frame（或顺序重排后的旧 ref）
+        //  不得共用同一实现身份，从而无法复用旧审批/白名单。
+        String canonical = tool.callKey() + '\n' + tool.frameUrlDigest()
+                + '\n' + (tool.frameIdentity() == null ? "" : tool.frameIdentity());
         try {
             byte[] hash = MessageDigest.getInstance("SHA-256")
                     .digest(canonical.getBytes(StandardCharsets.UTF_8));
@@ -1872,9 +1875,11 @@ public final class BrowserToolAdapter {
         }
         StepVerificationResult result = host.runPlan(plan, url);
         //  批量计划在宿主自己的通道上执行；交互会话的 channel 不是它的最终落点。
+        //  宿主未给出 finalUrl 时退回本次计划声明的目标 URL（入口已按同一策略校验），
+        //  保证最终落点护栏一定被调用，而不是因为空值被整段跳过。
         String live = result.finalUrl();
-        Result observedBlocked = live == null || live.isBlank()
-                ? null : rejectObservedUrl(live, McpToolCatalog.RUN_PLAN, "run_plan");
+        String observed = live == null || live.isBlank() ? url : live;
+        Result observedBlocked = rejectObservedUrl(observed, McpToolCatalog.RUN_PLAN, "run_plan");
         if (observedBlocked != null) {
             cancelCurrentSession();
             return observedBlocked;
@@ -1910,6 +1915,7 @@ public final class BrowserToolAdapter {
         }
 
         ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("finalUrl", truncate(AuditRedactor.text(observed), MAX_TEXT_CHARS));
         payload.put("allPassed", result.allPassed());
         payload.put("steps", result.steps());
         payload.put("passedSteps", result.passedSteps());
@@ -2211,6 +2217,25 @@ public final class BrowserToolAdapter {
             return Integer.parseInt(node.asText().trim());
         }
         throw new IllegalArgumentException(name + " must be an integer");
+    }
+
+    /**
+     * 结构化载荷的保留字段：CommandResult.details 来自宿主/页面，不能覆盖这些字段的类型与取值。
+     * 一旦允许 details 写入 success/action/url，布尔与枚举字段会被替换成字符串，回执结构自相矛盾。
+     */
+    private static final Set<String> RESERVED_RESULT_KEYS = Set.of(
+            "success", "action", "locator", "url", "message", "snapshotDigest",
+            "delta", "snapshot", "settleMs", "nextDialog");
+
+    /**
+     * 把宿主的 details 并入结构化载荷：跳过保留字段，文本统一走脱敏入口再截断。
+     */
+    private static void mergeResultDetails(ObjectNode payload, CommandResult result) {
+        result.details().forEach((key, detail) -> {
+            if (!RESERVED_RESULT_KEYS.contains(key)) {
+                payload.put(key, truncate(AuditRedactor.text(detail), MAX_TEXT_CHARS));
+            }
+        });
     }
 
     private static String truncate(String value, int max) {

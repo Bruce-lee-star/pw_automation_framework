@@ -57,6 +57,34 @@ public class WebMcpAccessTest {
     }
 
     @Test
+    public void listingBindsFrameInstanceIdentityNotJustRefAndUrl() {
+        Page page = mock(Page.class);
+        Frame main = frame("https://example.test/app");
+        Frame childA = frame("https://example.test/embedded");
+        Frame childB = frame("https://example.test/embedded");
+        when(page.mainFrame()).thenReturn(main);
+        when(page.frames()).thenReturn(List.of(main, childA));
+        when(main.webmcp().tools(any())).thenReturn(List.of());
+        when(childA.webmcp().tools(any())).thenReturn(List.of(raw("embedded_status", "child A")));
+
+        WebMcpListing first = WebMcpAccess.listing(page, WebMcpLimits.DEFAULT_LIST_TIMEOUT_MS);
+        WebMcpTool toolA = first.tools().stream()
+                .filter(tool -> "frame-1".equals(tool.frame())).findFirst().orElseThrow();
+
+        //  frame 顺序重排：同一个 frame-1 引用现在落到另一个物理 frame，URL 与工具名都不变。
+        when(page.frames()).thenReturn(List.of(main, childB));
+        when(childB.webmcp().tools(any())).thenReturn(List.of(raw("embedded_status", "child B")));
+        WebMcpListing second = WebMcpAccess.listing(page, WebMcpLimits.DEFAULT_LIST_TIMEOUT_MS);
+        WebMcpTool toolB = second.tools().stream()
+                .filter(tool -> "frame-1".equals(tool.frame())).findFirst().orElseThrow();
+
+        assertEquals("引用相同", toolA.frame(), toolB.frame());
+        assertEquals("URL 相同", toolA.frameUrl(), toolB.frameUrl());
+        assertFalse("同 URL 不同 frame 实例必须携带不同身份标识",
+                java.util.Objects.equals(toolA.frameIdentity(), toolB.frameIdentity()));
+    }
+
+    @Test
     public void childFrameFailureIsCountedNotSwallowed() {
         Page page = mock(Page.class);
         Frame main = frame("https://example.test/app");

@@ -187,9 +187,11 @@ public class WebMcpMcpContractTest {
         assertTrue(listing.path("supported").asBoolean());
         assertEquals(1, listing.path("count").asInt());
         assertEquals("page", listing.path("source").asText());
+        assertTrue("列表必须显式声明可信度", listing.has("trusted"));
         assertFalse(listing.path("trusted").asBoolean());
         JsonNode tool = listing.at("/tools/0");
         assertEquals(PAGE_TOOL, tool.path("name").asText());
+        assertTrue("页面工具必须显式声明可信度", tool.has("trusted"));
         assertFalse(tool.path("trusted").asBoolean());
         assertTrue("页面自述只读声明必须带 page 前缀", tool.path("pageReadOnlyHint").asBoolean());
         assertFalse("未声明的提示不得伪造", tool.has("pageConsequentialHint"));
@@ -203,6 +205,7 @@ public class WebMcpMcpContractTest {
         JsonNode payload = payload(frame);
         assertEquals(PAGE_TOOL, payload.path("tool").asText());
         assertEquals("page", payload.path("source").asText());
+        assertTrue("页面工具结果必须显式声明可信度", payload.has("trusted"));
         assertFalse(payload.path("trusted").asBoolean());
         assertTrue(payload.path("result").asText().contains("Pending-ok"));
         assertEquals(1, channel.toolCalls);
@@ -555,6 +558,35 @@ public class WebMcpMcpContractTest {
         assertTrue(frame.at("/result/isError").asBoolean());
         assertTrue(payload(frame).path("reason").asText().contains("identity changed"));
         assertEquals(0, channel.toolCalls);
+    }
+
+    @Test
+    public void sameUrlDifferentFrameInstanceDoesNotReuseApproval() throws Exception {
+        //  列举时 frame-1 指向实例 A（URL X、工具 T）。
+        WebMcpTool instanceA = WebMcpTool.of(PAGE_TOOL, "status", "", WebMcpToolHints.unknown(),
+                "frame-1", "https://example.test/embedded", "frame@instanceA");
+        WebMcpTool instanceB = WebMcpTool.of(PAGE_TOOL, "status", "", WebMcpToolHints.unknown(),
+                "frame-1", "https://example.test/embedded", "frame@instanceB");
+
+        //  核心断言：同 URL、同引用、同工具名，只要 frame 实例不同，实现身份就必须不同。
+        assertNotEquals("同 URL 换 frame 实例不得复用同一实现身份",
+                BrowserToolAdapter.implementationId(instanceA),
+                BrowserToolAdapter.implementationId(instanceB));
+
+        //  端到端：旧名单是实例 A，调用前重新列举变成实例 B → 必须拒绝且未触达浏览器。
+        StubChannel channel = new StubChannel(WebMcpListing.of(List.of(instanceA), false, 2, 0));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new WebMcpHost(channel));
+        openPage(adapter);
+        allowAllList(adapter, 2);
+        channel.listing = WebMcpListing.of(List.of(instanceB), false, 2, 0);
+
+        JsonNode frame = call(3, "tools/call", arguments(McpToolCatalog.CALL_WEBMCP_TOOL,
+                MAPPER.createObjectNode().put("tool", PAGE_TOOL).put("frame", "frame-1")), adapter,
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()));
+
+        assertTrue("换 frame 实例后旧身份必须失效", frame.at("/result/isError").asBoolean());
+        assertTrue(payload(frame).path("reason").asText().contains("identity changed"));
+        assertEquals("拒绝必须在触达浏览器之前", 0, channel.toolCalls);
     }
 
     private static WebMcpTool mainTool() {

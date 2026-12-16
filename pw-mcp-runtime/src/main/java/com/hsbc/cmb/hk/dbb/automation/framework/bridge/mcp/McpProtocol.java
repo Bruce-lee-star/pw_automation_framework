@@ -240,6 +240,15 @@ public final class McpProtocol {
             return null;
         }
         String method = text(request.get("method"));
+        if ((method == null || method.isEmpty())
+                && (request.has("result") || request.has("error"))) {
+            //  带 result 或 error 而没有 method，说明这是客户端发来的**响应帧**。本桥不向客户端发请求，
+            //  所以它只可能是误发或探测；而 JSON-RPC 明确禁止对响应再回帧——回 -32600 会凭空多出一个
+            //  无人认领的 id，规范客户端还会判定自己的协议栈错乱。静默丢弃并留诊断即可。
+            diagWarn("dropped inbound JSON-RPC response frame (id=" + id
+                    + "): responses must not be answered");
+            return null;
+        }
         if (method == null || method.isEmpty()) {
             return error(id, INVALID_REQUEST, "method is required");
         }
@@ -914,6 +923,14 @@ public final class McpProtocol {
         node.put("decision", decision.action().name());
         node.put("reason", decision.reason());
         node.put("approved", false);
+        //  拒绝与"等签核"都是**没有执行**，但两者后续动作相反：一个要改调用，一个要等人。
+        //  只靠 isError（恒为 false，因为这不是工具故障）区分不出来，必须显式给出这两个字段，
+        //  否则只看 isError 的客户端会把 DENY 渲染成"调用成功"。
+        node.put("executed", false);
+        node.put("outcome", decision.requiresApproval() ? "APPROVAL_REQUIRED" : "DENIED_NOT_EXECUTED");
+        if (!decision.requiresApproval()) {
+            node.put("remediation", "the tool did not run; adjust the call or ask a human to relax the policy");
+        }
         node.put("requestFingerprint", request.fingerprint());
         if (decision.requiresApproval()) {
             node.put("approvalRequired", true);

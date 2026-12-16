@@ -157,8 +157,12 @@ public class BrowserMcpE2ETest {
         JsonNode opened = payload(responses.get(2));
         assertTrue(opened.path("opened").asBoolean());
         String pageRef = opened.path("pageRef").asText();
-        assertTrue("pageRef 应指向刚打开的 fixture，本地路径按脱敏契约回显: " + pageRef,
-                pageRef.contains("<redacted-path>") || pageRef.equals(fileUrl));
+        assertTrue("本地路径必须按脱敏契约回显: " + pageRef,
+                pageRef.contains("<redacted-path>"));
+        assertFalse("原始本地 file URL 不得出域: " + pageRef, pageRef.contains(fileUrl));
+        assertFalse("本地文件名不得出域: " + pageRef, pageRef.contains("page.html"));
+        assertFalse("本地目录名不得出域: " + pageRef, pageRef.contains("pw-mcp-e2e-"));
+        assertFalse("file scheme 不得出域: " + pageRef, pageRef.contains("file:"));
 
         JsonNode snapshot = payload(responses.get(3));
         assertNotNull("快照必须包含 Submit 按钮", element(snapshot, "button", "Submit"));

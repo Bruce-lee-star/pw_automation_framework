@@ -21,6 +21,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -228,7 +229,7 @@ public class McpThreadManagementTest {
     @Test
     public void asyncAuditSinkDeliversAllEventsAndDrainsOnClose() throws Exception {
         List<ToolCallAuditEvent> received = new ArrayList<>();
-        boolean[] closed = {false};
+        AtomicInteger closeCount = new AtomicInteger();
         AuditSink delegate = new AuditSink() {
             @Override
             public void write(ToolCallAuditEvent event) {
@@ -239,7 +240,7 @@ public class McpThreadManagementTest {
 
             @Override
             public void close() {
-                closed[0] = true;
+                closeCount.incrementAndGet();
             }
         };
         ByteArrayOutputStream err = new ByteArrayOutputStream();
@@ -251,9 +252,12 @@ public class McpThreadManagementTest {
         synchronized (received) {
             assertEquals("关闭必须排空全部事件", 5, received.size());
         }
-        assertTrue("delegate 必须在关闭时被关闭", closed[0]);
+        assertEquals("delegate 必须在关闭时被关闭一次", 1, closeCount.get());
         sink.close();
-        assertTrue("重复关闭必须幂等（不得把 delegate.close 二次调用变成半关闭）", closed[0]);
+        assertEquals("重复关闭不得再次调用 delegate.close", 1, closeCount.get());
+        synchronized (received) {
+            assertEquals("重复关闭不得重复写入事件", 5, received.size());
+        }
     }
 
     @Test
@@ -447,6 +451,8 @@ public class McpThreadManagementTest {
         assertTrue("提示必须给出可执行的翻页方向",
                 written.at("/result/content/0/text").asText().contains("offset/limit"));
         assertTrue("结构化字段也要声明原因", written.at("/result/structuredContent/tooLarge").asBoolean());
+        assertTrue("structuredContent 必须自带 outputSchema 的变体标记，否则严格客户端判协议违规",
+                written.at("/result/structuredContent/" + McpProtocol.TOOL_RESULT_MARKER).asBoolean());
     }
 
     @Test
