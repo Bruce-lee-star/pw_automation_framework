@@ -38,6 +38,12 @@
                 box-shadow:0 1px 2px rgba(15,23,42,.05); }
         .card h3 { font-size:13px; margin-bottom:12px; letter-spacing:.01em; }
         .card h3 .aside { font-size:11px; }
+        .caliber { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:-4px 0 10px;
+                   padding:6px 9px; background:#f8fafd; border:1px solid #e8eef7; border-radius:8px; }
+        .caliber-k { font-size:9.5px; letter-spacing:.07em; text-transform:uppercase; color:#94a3b8; }
+        .caliber code { font:10.5px ui-monospace,Consolas,monospace; color:#475569; background:#fff;
+                        border:1px solid #e3ecf9; border-radius:5px; padding:0 5px; }
+        .caliber-n { margin-left:auto; font-size:10.5px; color:#a8b4c6; }
 
         /* ── 顶栏：一行读完，时间只到秒 ─────────────────────────────────────── */
         .topbar { padding:12px 20px; }
@@ -139,31 +145,15 @@
                      border-radius:6px; cursor:pointer; }
         .flt-reset:hover { color:var(--primary); border-color:var(--primary); background:#eff6ff; }
 
-        /* ── 明细：请求 | 响应 两栏 ─────────────────────────────────────────── */
+        /* ── 明细：逐字段 左(baseline) 右(candidate) 对比 ──────────────────── */
         .cmp-tbl tr.mig-det > td { padding:0; background:#f8fbff; border-bottom:1px solid #e3ecf9; }
-        .det-box { padding:14px 16px 16px; }
-        .det-grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; align-items:start; }
-        .det-col { background:#fff; border:1px solid #e3ecf9; border-radius:9px; padding:10px 12px 12px;
-                   min-width:0; }
-        .det-grid > * { min-width:0; }
-        .det-col-title { font-size:10px; font-weight:700; letter-spacing:.12em; text-transform:uppercase;
-                         color:#94a3b8; margin-bottom:2px; }
-        .kv-head, .kv-row { display:grid; grid-template-columns:minmax(96px,26%) 1fr 1fr;
-                            gap:8px; align-items:baseline; }
-        .kv-head { padding:6px 8px 4px; border-bottom:1px solid #eef2f7; min-width:0; }
-        .kv-head span { font-size:9.5px; letter-spacing:.07em; text-transform:uppercase; color:#b6c2d4; }
-        .kv-row { padding:4px 8px; border-bottom:1px solid #f4f7fb; min-width:0; }
-        .kv-row:last-child { border-bottom:0; }
-        .kv-row .k, .kv-row .v { min-width:0; }
-        .kv-row .k { font:11px ui-monospace,Consolas,monospace; color:#475569; overflow-wrap:anywhere; }
-        .kv-row .v { font:11px ui-monospace,Consolas,monospace; color:#0f172a; white-space:pre-wrap;
-                     overflow-wrap:anywhere; }
-        .kv-row .nil { color:#cbd5e1; }
-        .kv-row.st-CHANGED { background:#fffdf2; box-shadow:inset 3px 0 0 var(--pending); }
-        .kv-row.st-MISSING, .kv-row.st-EXTRA { background:#fff8f8; box-shadow:inset 3px 0 0 var(--failure); }
-        .sec { margin-top:12px; }
-        .det-col > .sec:first-of-type { margin-top:8px; }
-        .sec h4 { display:flex; align-items:center; gap:8px; margin:0 0 4px;
+        .det-box { padding:12px 14px 14px; }
+        .det-group { font-size:9.5px; font-weight:700; letter-spacing:.12em; text-transform:uppercase;
+                     color:#94a3b8; margin:12px 0 0; padding:0 2px 4px; }
+        .det-group:first-child { margin-top:2px; }
+        .sec { background:#fff; border:1px solid #e3ecf9; border-radius:9px; padding:8px 10px 9px;
+               margin-top:8px; min-width:0; }
+        .sec h4 { display:flex; align-items:baseline; gap:8px; margin:0 0 5px;
                   font-size:10px; font-weight:700; letter-spacing:.09em; text-transform:uppercase;
                   color:#64748b; }
         .sec h4 .cnt { font-weight:500; letter-spacing:0; text-transform:none; color:#a8b4c6; }
@@ -171,20 +161,30 @@
                         text-transform:uppercase; padding:1px 6px; border-radius:999px; }
         .flag.warn { background:#fef3c7; color:#92400e; }
         .flag.bad  { background:#fee2e2; color:#991b1b; }
-        .req-line { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
-        .req-line .mth { font:10.5px ui-monospace,Consolas,monospace; font-weight:700; color:var(--primary);
-                         background:#eef3fb; border-radius:5px; padding:1px 6px; }
-        .req-line .mth.alt { color:#0f7b3f; background:#e8f7ee; }
-        .req-line code { font:11.5px ui-monospace,Consolas,monospace; background:#f6f8fb;
-                         border:1px solid #e8eef7; border-radius:5px; padding:1px 6px; }
-        .arrow { color:#cbd5e1; }
-        .url-pair { margin-top:5px; display:grid; gap:2px; }
-        .url-pair div { display:flex; gap:6px; font:10.5px ui-monospace,Consolas,monospace;
-                        color:var(--text-2); overflow-wrap:anywhere; }
-        .url-pair .tag { flex:none; color:#b6c2d4; text-transform:uppercase; letter-spacing:.06em; font-size:9.5px; }
-        .status-line { display:flex; align-items:center; gap:8px; }
-        .status-line .same { font-size:10.5px; color:#94a3b8; }
-        .empty { font-size:11px; color:#a8b4c6; font-style:italic; padding:2px 0; }
+        .fhead, .frow { display:grid; grid-template-columns:minmax(120px,22%) 1fr 1fr;
+                        align-items:baseline; min-width:0; }
+        .fhead span { font-size:9px; letter-spacing:.08em; text-transform:uppercase; color:#bcc7d6;
+                      padding:0 8px 3px; }
+        .frow { border-top:1px solid #f4f7fb; }
+        .frow > * { min-width:0; }
+        .fname { font:10.5px ui-monospace,Consolas,monospace; color:#64748b; padding:4px 8px;
+                 overflow-wrap:anywhere; }
+        .fcell { font:11px ui-monospace,Consolas,monospace; color:#0f172a; padding:4px 8px;
+                 white-space:pre-wrap; overflow-wrap:anywhere; }
+        .fcell.cand { border-left:1px solid #eef2f7; }
+        .fcell .nil, .nil { color:#cbd5e1; }
+        .frow.st-SAME .fcell { color:#8b98aa; }
+        .frow.st-CHANGED { background:#fffdf2; }
+        .frow.st-CHANGED .fcell { color:#8a5a00; }
+        .frow.st-MISSING .fcell.cand, .frow.st-EXTRA .fcell.base { color:#b42318; }
+        .frow.st-MISSING, .frow.st-EXTRA { background:#fffafa; }
+        .frow.st-IGNORED { background:#fafbfd; }
+        .frow.st-IGNORED .fcell { color:#94a3b8; }
+        .frow.st-INFO .fcell { color:#94a3b8; }
+        .igtag { margin-left:6px; font-family:inherit; font-size:8.5px; font-weight:600;
+                 letter-spacing:.05em; text-transform:uppercase; color:#94a3b8; white-space:nowrap;
+                 border:1px solid #e2e8f0; border-radius:4px; padding:0 4px; }
+        .empty { font-size:11px; color:#a8b4c6; font-style:italic; padding:2px 8px 3px; }
         .absent { font-size:11px; color:#b42318; background:#fef2f2; border:1px solid #fde2e2;
                   border-radius:7px; padding:5px 9px; margin-bottom:8px; }
 
@@ -201,7 +201,7 @@
             .kpis { grid-template-columns:repeat(3,minmax(0,1fr)); }
             .kpi:nth-child(4) { border-left:0; }
             .kpi:nth-child(n+4) { border-top:1px solid var(--border); }
-            .rounds, .det-grid, .raw-cols { grid-template-columns:1fr; }
+            .rounds, .raw-cols { grid-template-columns:1fr; }
         }
         @media (max-width:640px) {
             .kpis { grid-template-columns:repeat(2,minmax(0,1fr)); }
@@ -224,65 +224,28 @@
   </div>
 </div>
 
-<#-- 明细里反复出现的一组键值行；compact=true 时只保留有变化的行（正文用） -->
-<#macro kvrows rows compact>
+<#-- 一行一个字段：左 baseline、右 candidate，值不同才高亮 -->
+<#macro fieldrows rows>
   <#list rows as r>
-    <#if !compact || r.state != "SAME">
-      <div class="kv-row st-${r.state?html}">
-        <span class="k">${r.name?html}</span>
-        <span class="v"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></span>
-        <span class="v"><#if r.cand?has_content>${r.cand?html}<#else><span class="nil">—</span></#if></span>
-      </div>
-    </#if>
+    <div class="frow st-${r.state?html}">
+      <span class="fname">${r.name?html}<#if r.state == "IGNORED"><span class="igtag">ignored</span></#if></span>
+      <span class="fcell"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></span>
+      <span class="fcell cand"><#if r.cand?has_content>${r.cand?html}<#else><span class="nil">—</span></#if></span>
+    </div>
   </#list>
 </#macro>
 
 <#macro section s>
-  <#if s.kind == "line">
+  <#if s.kind == "body">
     <div class="sec">
-      <h4>${s.title}<#if s.changed><span class="flag warn">changed</span></#if></h4>
-      <div class="req-line">
-        <span class="mth">${s.baseMethod?html}</span><code>${s.basePath?html}</code>
-        <span class="arrow">→</span>
-        <span class="mth alt">${s.candMethod?html}</span><code>${s.candPath?html}</code>
-      </div>
-      <div class="url-pair">
-        <div><span class="tag">base</span>${s.baseUrl?html}</div>
-        <div><span class="tag">cand</span>${s.candUrl?html}</div>
-      </div>
-    </div>
-  <#elseif s.kind == "status">
-    <div class="sec">
-      <h4>${s.title}<#if s.changed><span class="flag bad">changed</span></#if></h4>
-      <div class="status-line">
-        <span class="code c-${((s.baseCode / 100)?int)?c}">${s.baseCode?c}</span>
-        <span class="arrow">→</span>
-        <span class="code c-${((s.candCode / 100)?int)?c}">${s.candCode?c}</span>
-        <#if !s.changed><span class="same">unchanged</span></#if>
-      </div>
-    </div>
-  <#elseif s.kind == "map">
-    <#if s.rows?has_content || s.always>
-      <div class="sec">
-        <h4>${s.title}<span class="cnt">${s.rows?size} · ${s.changedRows?c} changed</span>
-          <#if s.changed><span class="flag warn">diff</span></#if></h4>
-        <#if s.rows?has_content>
-          <div class="kv-head"><span>name</span><span>baseline</span><span>candidate</span></div>
-          <@kvrows rows=s.rows compact=false/>
-        <#else>
-          <div class="empty">${s.emptyText?html}</div>
-        </#if>
-      </div>
-    </#if>
-  <#else>
-    <div class="sec">
-      <h4>${s.title}<span class="cnt">${s.changedRows?c} changed</span>
+      <h4>${s.title}<span class="cnt">${s.changedRows?c} changed<#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span>
         <#if s.changed><span class="flag${s.json?then(' warn',' bad')}">diff</span></#if></h4>
       <#if s.empty>
         <div class="empty">no body captured on either side</div>
       <#elseif s.json>
-        <#if (s.changedRows > 0)>
-          <@kvrows rows=s.rows compact=true/>
+        <#if (s.changedRows gt 0)>
+          <div class="fhead"><span>field</span><span>baseline</span><span>candidate</span></div>
+          <@fieldrows rows=s.rows/>
         <#else>
           <div class="empty">field-by-field identical</div>
         </#if>
@@ -303,6 +266,17 @@
             </div>
           </div>
         </details>
+      </#if>
+    </div>
+  <#elseif s.rows?has_content || s.always>
+    <div class="sec">
+      <h4>${s.title}<span class="cnt">${s.rows?size} field<#if (s.rows?size gt 1)>s</#if> · ${s.changedRows?c} changed<#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span>
+        <#if s.changed><span class="flag warn">diff</span></#if></h4>
+      <#if s.rows?has_content>
+        <div class="fhead"><span>field</span><span>baseline</span><span>candidate</span></div>
+        <@fieldrows rows=s.rows/>
+      <#else>
+        <div class="empty">${s.emptyText?html}</div>
       </#if>
     </div>
   </#if>
@@ -434,7 +408,14 @@
   <#-- 比对结果 -->
   <div class="card">
     <h3><span class="icon"></span>API comparison
-      <span class="aside">click a row for the request/response breakdown</span></h3>
+      <span class="aside">click a row for the field-by-field breakdown · each field: baseline (left) | candidate (right)</span></h3>
+    <#if ignoredPaths?has_content>
+      <div class="caliber">
+        <span class="caliber-k">ignored paths</span>
+        <#list ignoredPaths as p><code>${p?html}</code></#list>
+        <span class="caliber-n">${summary.ignoredFields?c} field difference(s) excluded from the verdict</span>
+      </div>
+    </#if>
     <div class="tbl-scroll">
     <table class="cmp-tbl" id="apiTbl">
       <thead>
@@ -483,7 +464,7 @@
           <td class="verdict">
             <div class="vblock">
               <span class="badge v-${api.verdict?html}">${api.verdict?html}</span>
-              <span class="vmeta"><span class="<#if api.delta?starts_with('+')>d-pos<#elseif api.delta?starts_with('-')>d-neg<#else>d-zero</#if>">${api.delta?html}</span> · ${api.diffCount?c} diff${(api.diffCount == 1)?then('','s')}</span>
+              <span class="vmeta"><span class="<#if api.delta?starts_with('+')>d-pos<#elseif api.delta?starts_with('-')>d-neg<#else>d-zero</#if>">${api.delta?html}</span> · ${api.diffCount?c} diff${(api.diffCount == 1)?then('','s')}<#if (api.ignoredCount gt 0)> · ${api.ignoredCount?c} ignored</#if></span>
             </div>
           </td>
         </tr>
@@ -496,20 +477,14 @@
               <#if !api.hasCandidate>
                 <div class="absent">not captured in the candidate round</div>
               </#if>
-              <div class="det-grid">
-                <div class="det-col">
-                  <div class="det-col-title">Request</div>
-                  <#list api.requestSections as s><@section s=s/></#list>
-                </div>
-                <div class="det-col">
-                  <div class="det-col-title">Response</div>
-                  <#list api.responseSections as s><@section s=s/></#list>
-                </div>
-              </div>
+              <div class="det-group">Request · baseline vs candidate</div>
+              <#list api.requestSections as s><@section s=s/></#list>
+              <div class="det-group">Response · baseline vs candidate</div>
+              <#list api.responseSections as s><@section s=s/></#list>
 
               <#if api.diffs?has_content>
                 <details class="raw">
-                  <summary>all field differences (${api.diffCount?c})</summary>
+                  <summary>all field differences (${api.diffCount?c}<#if (api.ignoredCount gt 0)>, ${api.ignoredCount?c} ignored</#if>)</summary>
                   <div class="tbl-scroll">
                   <table class="facts-tbl" style="margin-top:6px;min-width:640px">
                     <thead><tr><th>Path</th><th>Type</th><th style="width:64px">Level</th><th>baseline</th><th>candidate</th></tr></thead>
@@ -518,7 +493,7 @@
                       <tr>
                         <td class="mono" style="font-size:11px">${d.path?html}</td>
                         <td class="dim">${d.type?html}</td>
-                        <td><span class="flag <#if d.level == 'ERROR'>bad<#else>warn</#if>">${d.level?html}</span></td>
+                        <td><span class="flag <#if d.level == 'ERROR'>bad<#elseif d.level == 'IGNORE'>ig<#else>warn</#if>">${d.level?html}</span></td>
                         <td class="mono" style="font-size:11px">${d.baseline?html}</td>
                         <td class="mono" style="font-size:11px">${d.candidate?html}</td>
                       </tr>

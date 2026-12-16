@@ -1069,6 +1069,19 @@ public enum ConfigRegistry {
         "迁移比对易变正文 JSON path 追加项（逗号分隔）"
     ),
 
+    /**
+     * 完全不参与裁决的差异路径（逗号分隔，支持 {@code *} 通配）。
+     *
+     * <p>与易变字段的区别：易变字段仍然记录差异、只降为 WARN；忽略路径记 {@code IGNORE}，
+     * 不出现在 blocking / warning 计数里，也不影响 verdict。用于"这个字段业务上就不比"，
+     * 例如 {@code response.headers.content-length} 或 {@code response.body.data.pageToken}。</p>
+     */
+    API_MIGRATION_IGNORE_PATHS(
+        "api.migration.ignore.paths",
+        "",
+        "迁移比对忽略路径（逗号分隔，支持 * 通配），命中即不计差异"
+    ),
+
     /** Cookie 整值被 ScrubGate 掩码，故只能按属性名集合比较；NONE = 完全跳过。 */
     API_MIGRATION_COOKIE_COMPARE(
         "api.migration.cookie.compare",

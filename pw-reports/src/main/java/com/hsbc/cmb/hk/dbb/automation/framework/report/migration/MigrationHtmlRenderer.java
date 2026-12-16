@@ -88,6 +88,7 @@ public final class MigrationHtmlRenderer {
         model.put("captureError", evidence.path("captureError").asLong(0));
         model.put("snapshotComplete", evidence.path("snapshotComplete").asBoolean(false));
         model.put("reasons", stringList(evidence.path("inconclusiveReasons")));
+        model.put("ignoredPaths", stringList(report.path("effective").path("ignoredPaths")));
         model.put("summary", summaryView(report.path("summary")));
         model.put("apis", apiViews(report.path("apis")));
         // 3.0 报告带 runs（run + cases）；2.x 报告只有 evidence.runs（扁平元信息），
@@ -215,6 +216,7 @@ public final class MigrationHtmlRenderer {
         view.put("withWarnOnly", summary.path("withWarnOnly").asInt(0));
         view.put("inconclusive", summary.path("inconclusive").asInt(0));
         view.put("verdict", text(summary, "verdict"));
+        view.put("ignoredFields", summary.path("ignoredFields").asInt(0));
         return view;
     }
 
@@ -250,7 +252,18 @@ public final class MigrationHtmlRenderer {
             view.put("occurrenceIndex", api.path("occurrenceIndex").asInt(0));
             view.put("verdict", api.path("verdict").asText(""));
             view.put("diffs", diffViews(api.path("diffs")));
-            view.put("diffCount", api.path("diffs").size());
+            // diffCount 只数参与裁决的差异：命中 ignore.paths 的记 IGNORE，单列 ignoredCount。
+            int counted = 0;
+            int ignored = 0;
+            for (JsonNode diff : api.path("diffs")) {
+                if ("IGNORE".equals(diff.path("level").asText(""))) {
+                    ignored++;
+                } else {
+                    counted++;
+                }
+            }
+            view.put("diffCount", counted);
+            view.put("ignoredCount", ignored);
             boolean hasBaseline = !baseline.isMissingNode() && !baseline.isNull();
             boolean hasCandidate = !candidate.isMissingNode() && !candidate.isNull();
             view.put("hasBaseline", hasBaseline);
@@ -372,15 +385,15 @@ public final class MigrationHtmlRenderer {
                                             JsonNode candidate, boolean hasBaseline,
                                             boolean hasCandidate) {
         Map<String, Object> section = newSection(key, title, "line", hasBaseline, hasCandidate);
-        section.put("baseMethod", hasBaseline ? baseline.path("method").asText("") : "");
-        section.put("candMethod", hasCandidate ? candidate.path("method").asText("") : "");
-        section.put("basePath", hasBaseline ? text(baseline, "basePath") + text(baseline, "endpoint") : "");
-        section.put("candPath", hasCandidate ? text(candidate, "basePath") + text(candidate, "endpoint") : "");
-        section.put("baseUrl", hasBaseline ? text(baseline, "url") : "");
-        section.put("candUrl", hasCandidate ? text(candidate, "url") : "");
-        boolean changed = !section.get("baseMethod").equals(section.get("candMethod"))
-                || !section.get("basePath").equals(section.get("candPath"));
-        section.put("changed", changed);
+        String baseMethod = hasBaseline ? baseline.path("method").asText("") : "";
+        String candMethod = hasCandidate ? candidate.path("method").asText("") : "";
+        String basePath = hasBaseline ? text(baseline, "basePath") + text(baseline, "endpoint") : "";
+        String candPath = hasCandidate ? text(candidate, "basePath") + text(candidate, "endpoint") : "";
+        addRow(section, "method", baseMethod, candMethod, "");
+        addRow(section, "path", basePath, candPath, "");
+        // 完整 URL 含 host，两轮 host 不同是迁移的预期设定，不是差异——只作上下文展示。
+        addRow(section, "url", hasBaseline ? text(baseline, "url") : "",
+                hasCandidate ? text(candidate, "url") : "", "", true);
         return section;
     }
 
@@ -388,12 +401,55 @@ public final class MigrationHtmlRenderer {
                                               boolean hasBaseline, boolean hasCandidate) {
         Map<String, Object> section = newSection("response.status", "Response status", "status",
                 hasBaseline, hasCandidate);
-        section.put("baseCode", hasBaseline ? baseResp.path("responseCode").asInt(0) : 0);
-        section.put("candCode", hasCandidate ? candResp.path("responseCode").asInt(0) : 0);
-        boolean changed = hasBaseline && hasCandidate
-                && baseResp.path("responseCode").asInt(0) != candResp.path("responseCode").asInt(0);
-        section.put("changed", changed);
+        addRow(section, "code",
+                hasBaseline ? String.valueOf(baseResp.path("responseCode").asInt(0)) : "",
+                hasCandidate ? String.valueOf(candResp.path("responseCode").asInt(0)) : "", "");
         return section;
+    }
+
+    /**
+     * 追加一行"字段 · 基线值 · 候选值"。
+     *
+     * <p>四种状态：{@code SAME} / {@code CHANGED} / {@code MISSING}（只在基线有）/ {@code EXTRA}
+     * （只在候选有）；另有 {@code IGNORED}——命中 {@code api.migration.ignore.paths} 的字段，
+     * 值照实展示但不计入 changed，也不影响裁决。</p>
+     */
+    @SuppressWarnings("unchecked")
+    private static void addRow(Map<String, Object> section, String name, String base, String cand,
+                               String level) {
+        addRow(section, name, base, cand, level, false);
+    }
+
+    private static void addRow(Map<String, Object> section, String name, String base, String cand,
+                               String level, boolean informational) {
+        String state;
+        if (informational) {
+            state = "INFO";
+        } else if ("IGNORE".equals(level)) {
+            state = "IGNORED";
+        } else if (!base.isEmpty() && cand.isEmpty()) {
+            state = "MISSING";
+        } else if (base.isEmpty() && !cand.isEmpty()) {
+            state = "EXTRA";
+        } else if (base.equals(cand)) {
+            state = "SAME";
+        } else {
+            state = "CHANGED";
+        }
+        if (!"SAME".equals(state) && !"IGNORED".equals(state) && !"INFO".equals(state)) {
+            section.put("changedRows", (Integer) section.get("changedRows") + 1);
+            section.put("changed", true);
+        }
+        if ("IGNORED".equals(state)) {
+            section.put("ignoredRows", (Integer) section.get("ignoredRows") + 1);
+        }
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("name", name);
+        row.put("base", base);
+        row.put("cand", cand);
+        row.put("state", state);
+        row.put("level", level.isEmpty() ? ("SAME".equals(state) ? "" : "WARN") : level);
+        ((List<Map<String, Object>>) section.get("rows")).add(row);
     }
 
     private Map<String, Object> newSection(String key, String title, String kind,
@@ -407,6 +463,7 @@ public final class MigrationHtmlRenderer {
         section.put("hasCandidate", hasCandidate);
         section.put("rows", new ArrayList<Map<String, Object>>());
         section.put("changedRows", 0);
+        section.put("ignoredRows", 0);
         section.put("changed", false);
         return section;
     }
@@ -437,29 +494,10 @@ public final class MigrationHtmlRenderer {
             }
         }
         names.sort(String.CASE_INSENSITIVE_ORDER);
-        List<Map<String, Object>> rows = new ArrayList<>();
-        int changed = 0;
         for (String name : names) {
-            String b = pick(base, name);
-            String c = pick(cand, name);
             String level = levels.getOrDefault(key + "." + name.toLowerCase(Locale.ROOT), "");
-            String state = !b.isEmpty() && c.isEmpty() ? "MISSING"
-                    : b.isEmpty() && !c.isEmpty() ? "EXTRA"
-                    : b.equals(c) ? "SAME" : "CHANGED";
-            if (!"SAME".equals(state)) {
-                changed++;
-            }
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("name", name);
-            row.put("base", b);
-            row.put("cand", c);
-            row.put("state", state);
-            row.put("level", level.isEmpty() ? ("SAME".equals(state) ? "" : "WARN") : level);
-            rows.add(row);
+            addRow(section, name, pick(base, name), pick(cand, name), level);
         }
-        section.put("rows", rows);
-        section.put("changedRows", changed);
-        section.put("changed", changed > 0);
         return section;
     }
 
@@ -476,7 +514,6 @@ public final class MigrationHtmlRenderer {
         JsonNode candJson = parseJson(candText);
         boolean json = baseJson != null && candJson != null;
         section.put("json", json);
-        List<Map<String, Object>> rows = new ArrayList<>();
         int changed = 0;
         if (json) {
             Map<String, String> base = flattenJson(baseJson);
@@ -489,27 +526,12 @@ public final class MigrationHtmlRenderer {
             }
             paths.sort(String.CASE_INSENSITIVE_ORDER);
             for (String path : paths) {
-                String b = pick(base, path);
-                String c = pick(cand, path);
                 String level = levels.getOrDefault(key + "." + path, "");
-                String state = b.isEmpty() && !c.isEmpty() ? "EXTRA"
-                        : !b.isEmpty() && c.isEmpty() ? "MISSING"
-                        : b.equals(c) ? "SAME" : "CHANGED";
-                if (!"SAME".equals(state)) {
-                    changed++;
-                }
-                Map<String, Object> row = new LinkedHashMap<>();
-                row.put("name", path);
-                row.put("base", b);
-                row.put("cand", c);
-                row.put("state", state);
-                row.put("level", level.isEmpty() ? ("SAME".equals(state) ? "" : "WARN") : level);
-                rows.add(row);
+                addRow(section, path, pick(base, path), pick(cand, path), level);
             }
         } else if (hasBaseline && hasCandidate) {
             changed = section.get("baseText").equals(section.get("candText")) ? 0 : 1;
         }
-        section.put("rows", rows);
         section.put("changedRows", changed);
         section.put("changed", changed > 0);
         return section;

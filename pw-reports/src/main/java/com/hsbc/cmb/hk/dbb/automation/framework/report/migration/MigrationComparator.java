@@ -46,6 +46,8 @@ public final class MigrationComparator {
     /** 差异等级。 */
     private static final String ERROR = "ERROR";
     private static final String WARN = "WARN";
+    /** 命中 {@code api.migration.ignore.paths}：记录但不参与裁决。 */
+    private static final String IGNORE = "IGNORE";
 
     /** 比对模式：只出报告（{@code COMPARE}）或在有差异/不可比时拦截流水线（{@code ENFORCE}）。 */
     public enum Mode { COMPARE, ENFORCE }
@@ -60,6 +62,7 @@ public final class MigrationComparator {
     private final boolean failureOnMissing;
     private final boolean cookieStructure;
     private final Set<String> volatileHeaders;
+    private final MigrationIgnorePaths ignorePaths;
     private final int nodeBudget;
 
     public MigrationComparator() {
@@ -73,6 +76,7 @@ public final class MigrationComparator {
         this.volatileHeaders.addAll(List.of("Date", "Server", "x-request-id", "X-Request-Id",
                 "traceparent", "X-Trace-Id"));
         this.volatileHeaders.addAll(ConfigRegistry.API_MIGRATION_VOLATILE_FIELDS.listValue());
+        this.ignorePaths = MigrationIgnorePaths.fromConfig();
         this.nodeBudget = nodeBudget();
     }
 
@@ -205,6 +209,8 @@ public final class MigrationComparator {
         effective.put("mode", mode().name());
         effective.put("role", ConfigRegistry.API_MIGRATION_ROLE.stringValue());
         effective.put("keyMode", keyMode.name());
+        ArrayNode ignoredPaths = effective.putArray("ignoredPaths");
+        ignorePaths.patterns().forEach(ignoredPaths::add);
 
         ObjectNode evidence = report.putObject("evidence");
         evidence.put("captureError", captureErrors);
@@ -232,6 +238,15 @@ public final class MigrationComparator {
         summary.put("withWarnOnly", withWarnOnly);
         summary.put("inconclusive", inconclusive);
         summary.put("verdict", overall.name());
+        int ignoredFields = 0;
+        for (JsonNode api : apis) {
+            for (JsonNode diff : api.path("diffs")) {
+                if (IGNORE.equals(diff.path("level").asText(""))) {
+                    ignoredFields++;
+                }
+            }
+        }
+        summary.put("ignoredFields", ignoredFields);
 
         report.set("apis", apis);
 
@@ -363,6 +378,10 @@ public final class MigrationComparator {
         if (b.equals(c) || (masked(b) && masked(c))) {
             return Verdict.EQUAL;
         }
+        if (ignorePaths.matches(path)) {
+            addDiff(diffs, path, "IGNORED", IGNORE, b, c);
+            return Verdict.EQUAL;
+        }
         String level = volatileHeaders.contains(leaf(path)) ? WARN : ERROR;
         addDiff(diffs, path, WARN.equals(level) ? "VOLATILE_DIFFERENT" : type, level, b, c);
         return WARN.equals(level) ? Verdict.PASS_WITH_WARN : Verdict.FAIL;
@@ -387,6 +406,10 @@ public final class MigrationComparator {
                 if (bv.equals(cv) || (masked(bv) && masked(cv))) {
                     continue;
                 }
+                if (ignorePaths.matches(path)) {
+                    addDiff(diffs, path, "IGNORED", IGNORE, bv, cv);
+                    continue;
+                }
                 if (volatileField) {
                     addDiff(diffs, path, "VOLATILE_DIFFERENT", WARN, bv, cv);
                     verdict = verdict.worse(Verdict.PASS_WITH_WARN);
@@ -394,6 +417,11 @@ public final class MigrationComparator {
                     addDiff(diffs, path, "FIELD_MISMATCH", ERROR, bv, cv);
                     verdict = verdict.worse(Verdict.FAIL);
                 }
+                continue;
+            }
+            if (ignorePaths.matches(path)) {
+                addDiff(diffs, path, "IGNORED", IGNORE,
+                        inBase ? b.get(key) : "absent", inCand ? c.get(key) : "absent");
                 continue;
             }
             if (volatileField) {
@@ -433,6 +461,11 @@ public final class MigrationComparator {
         String baseText = readBody(baselineDir, base);
         String candText = readBody(candidateDir, cand);
         if (baseText == null || candText == null) {
+            if (ignorePaths.matches(prefix)) {
+                addDiff(diffs, prefix, "IGNORED", IGNORE,
+                        baseSha.isEmpty() ? "absent" : baseSha, candSha.isEmpty() ? "absent" : candSha);
+                return Verdict.EQUAL;
+            }
             addDiff(diffs, prefix, "BODY_MISMATCH", ERROR,
                     baseSha.isEmpty() ? "absent" : baseSha, candSha.isEmpty() ? "absent" : candSha);
             return Verdict.FAIL;
@@ -455,6 +488,10 @@ public final class MigrationComparator {
             Verdict verdict = Verdict.EQUAL;
             for (String[] d : jsonDiffs) {
                 String path = prefix + d[0];
+                if (ignorePaths.matches(path)) {
+                    addDiff(diffs, path, "IGNORED", IGNORE, d[1], d[2]);
+                    continue;
+                }
                 boolean volatilePath = canonicalizer.isVolatilePath(path);
                 addDiff(diffs, path, volatilePath ? "VOLATILE_DIFFERENT" : "BODY_MISMATCH",
                         volatilePath ? WARN : ERROR, d[1], d[2]);
@@ -475,11 +512,15 @@ public final class MigrationComparator {
             }
             String bv = b == null ? "absent" : b;
             String cv = c == null ? "absent" : c;
+            String linePath = prefix + ".line[" + (i + 1) + "]";
+            if (ignorePaths.matches(linePath)) {
+                addDiff(diffs, linePath, "IGNORED", IGNORE, bv, cv);
+                continue;
+            }
             if (bv.startsWith("%") || cv.startsWith("%")) {
-                addDiff(diffs, prefix + ".line[" + (i + 1) + "]", "BODY_BINARY_MISMATCH", ERROR, bv, cv);
+                addDiff(diffs, linePath, "BODY_BINARY_MISMATCH", ERROR, bv, cv);
             } else {
-                addDiff(diffs, prefix + ".line[" + (i + 1) + "]", "BODY_MISMATCH", ERROR,
-                        bv, cv);
+                addDiff(diffs, linePath, "BODY_MISMATCH", ERROR, bv, cv);
             }
             verdict = Verdict.FAIL;
         }

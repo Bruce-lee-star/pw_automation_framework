@@ -213,11 +213,25 @@ v1 把"部分 API 命中旧 Host"写成普遍风险，与 `EntityBuilder` 实际
 | `api.migration.flush.records` | int | `200` | 分片 flush 阈值。 |
 | `api.migration.volatile.fields` | list | 见 §8.4 | 头部易变字段追加项（不删内置）。 |
 | `api.migration.volatile.json.paths` | list | 见 §8.4 | 正文内易变字段 JSON path 追加项。 |
+| `api.migration.ignore.paths` | list | 空 | **完全不参与裁决的差异路径**（逗号分隔，支持 `*`）。命中记 `IGNORE`：进明细、进"all field differences"，但不进 blocking / warning 计数，也不影响 verdict。 |
 | `api.migration.cookie.compare` | enum | `STRUCTURE` | `STRUCTURE` 只比属性名集合；`NONE` 完全跳过 Cookie 值比较。 |
 | `api.migration.failure.on.missing` | boolean | `true` | 只在一轮出现的 API 是否记 ERROR。 |
 | `api.migration.key.mode` | enum | `CASE_STEP` | 稳定键是否包含用例/步骤维度，见 §7.2。 |
 
-所有键登记到 `ConfigRegistry`（共 15 个，含 §5.1 表内 13 个与 `body.max.bytes` / `compare.node.budget`），**不另设迁移配置门面类**：读取直接用注册表的类型化入口 `booleanValue() / stringValue() / intValue() / listValue() / enumValue(Class, fallback)`，语义枚举（`Role` 归 sink，`Mode` / `KeyMode` 归 comparator）留在各自消费点。理由：门面类只会把 15 条键镜像一遍，再叠一层与注册表同构的解析逻辑，属于重复定义。
+**易变字段与忽略路径是两件事**，不要混用：`volatile.*` 表示"值确实会变、但业务上可接受"，仍然出差异、降为 WARN、影响 verdict（`PASS_WITH_WARN`）；`ignore.paths` 表示"这个字段不参与比对"，连 WARN 都不算。前者用于 `Date` / `X-Request-Id`，后者用于断言无关字段（外部生成的 id、分页游标、金额这类另有独立校验的字段）。
+
+`ignore.paths` 的匹配规则（大小写不敏感，`MigrationIgnorePaths`）：
+
+| 写法 | 含义 |
+|---|---|
+| `response.headers.content-length` | 精确匹配该路径 |
+| `response.body` | 前缀匹配：该方法下所有正文差异都忽略 |
+| `date` | 不带点的模式按叶子名匹配任意层级，等价于 `*.date` |
+| `response.body.items[*].amount` | `*` 通配任意字符，可跨段 |
+
+生效的忽略路径会原样写进 `migration-report.json` 的 `effective.ignoredPaths`、并渲染成报告比对表上方的 `IGNORED PATHS` 条，附"共有 N 处字段差异被排除在裁决之外"，避免"这里为什么没比"无从解释。
+
+所有键登记到 `ConfigRegistry`（共 16 个，含 §5.1 表内 14 个与 `body.max.bytes` / `compare.node.budget`），**不另设迁移配置门面类**：读取直接用注册表的类型化入口 `booleanValue() / stringValue() / intValue() / listValue() / enumValue(Class, fallback)`，语义枚举（`Role` 归 sink，`Mode` / `KeyMode` 归 comparator）留在各自消费点。理由：门面类只会把 16 条键镜像一遍，再叠一层与注册表同构的解析逻辑，属于重复定义。
 
 读取必须走 `ConfigReader` 的层序（系统属性 → 环境变量 → 配置文件 → 注册表默认值），不得改用 `ApiFrameworkConfig`——它读 `ConfigFactory.parseFile` 快照，不认 `-D`，会让 §5.2 的假绿回归。
 
@@ -476,20 +490,22 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 
 对照表每行两行式：第一行 `METHOD / path`（右侧灰字 case id 或 `no case`），第二行 `base 200 · 48 ms · 81 B → cand 200 · 58 ms · 81 B`，最右列固定 172px 竖排 verdict 徽标 + `Δ time · N diffs`。这样在 640px 窄窗也不会横向溢出，无须横向滚动即可读完整行。
 
-点行展开明细，**按 API 语义分区**而不是整条记录对贴；明细为 `REQUEST` / `RESPONSE` 两张等宽面板（≤1100px 自动上下堆叠），面板内每个分区是 `name / baseline / candidate` 三列键值栅格：
+点行展开明细，**按 API 语义分区、逐字段左右对比**：每个分区是一张卡片，卡内先给 `field / baseline / candidate` 表头，再一行一个字段——左侧固定 baseline 值、右侧 candidate 值，中间一条发丝线分隔；两侧值不同才高亮（变更琥珀底、缺失/新增红色值），相同字段值置灰压低噪音。字段在分区内按名字升序，分区本身按固定顺序排列（请求行 → query / path / form → 请求头 → 请求正文 → 响应状态 → 响应头 / cookie → 响应正文），因此同一个 API 每次生成的顺序一致，可直接对照。
 
 | 分区 | 内容 |
 |---|---|
-| Request line | 两侧 method + basePath + endpoint，以及各自完整 URL |
+| Request line | `method` / `path` / `url` 三个字段；`url` 只是上下文（含 host，两轮必然不同），标 `INFO` 不计差异 |
 | Query parameters / Path parameters / Form parameters | 按名合并两侧，逐行标 SAME / CHANGED / MISSING / EXTRA |
-| Request headers | 同上；两侧都没采到时显式写"no request headers recorded for this call"，不省略分区 |
-| Request payload | 可解析成 JSON 时给字段级差异表（只列变更字段），另附两侧原文（`<details>` 展开） |
-| Response status | 两侧状态码并列，变更标 CHANGED |
-| Response headers / cookies | 按名合并逐行比较（`date` 等易变字段落 WARN） |
+| Request headers | 同上；两侧都没采到时显式写 "no request headers recorded for this call"，不省略分区 |
+| Request payload | 可解析 JSON 时逐字段左右对比（只展示变更字段），另附两侧原文（`<details>` 展开） |
+| Response status | `code` 一个字段，左右并列 |
+| Response headers / cookies | 按名合并逐行比较（`date` 等易变字段落 WARN，配了 `ignore.paths` 的落 IGNORED） |
 | Response body | 同 Request payload 口径 |
-| all field differences | 折叠区保留 `path / type / level / baseline / candidate` 全量差异，供审计 |
+| all field differences | 折叠区保留 `path / type / level / baseline / candidate` 全量差异（含 `IGNORED`），供审计 |
 
-明细默认收起（CSS `display:none`），无 JS 时也不会铺满页面；所有动态文本走模板 `?html` 转义。布局约束：`.det-grid` / `.det-col` / `.kv-row` 及其栅格子项统一 `min-width:0`，长 URL、长 header 值在列内换行而不是把面板撑出卡片；对照表不设 `min-width`，靠两行式结构自适应窄窗。
+命中 `api.migration.ignore.paths` 的字段：值照实展示、行标 `IGNORED` 并置灰，不计入分区的 `changed`，行级汇总显示为 `N diffs · M ignored`。
+
+明细默认收起（CSS `display:none`），无 JS 时也不会铺满页面；所有动态文本走模板 `?html` 转义。布局约束：`.fhead` / `.frow` 及其栅格子项统一 `min-width:0`，长 URL、长 header 值在各自列内换行而不是把卡片撑破；对照表不设 `min-width`，靠两行式结构自适应窄窗。
 
 正文字段（`preview` / `bytes` / `sidecar`）按 §7 口径展示，`sidecar` 为同目录相对路径，离线可打开。
 
@@ -583,7 +599,7 @@ migration-compare:
 
 | 模块 | 类 | 职责 |
 |---|---|---|
-| `pw-core` | `common/config/ConfigRegistry`（新增 15 个键 + `stringValue/intValue/listValue/enumValue` 类型化读取） | 键定义与读值解析的唯一出口 |
+| `pw-core` | `common/config/ConfigRegistry`（新增 16 个键 + `stringValue/intValue/listValue/enumValue` 类型化读取） | 键定义与读值解析的唯一出口 |
 | `pw-core` | `common/reporting/ApiCallEvidence` | 证据 DTO（不可变，Jackson 可序列化） |
 | `pw-core` | `common/reporting/ReportingBridge#recordApiEvidence` | 新增 default no-op 方法 |
 | `pw-api-core` | `api/host/ApiHostResolver` | 统一 Host 解析，修 C-1 |
@@ -599,7 +615,7 @@ migration-compare:
 
 ### 12.2 改动点
 
-1. `ConfigRegistry`：新增 15 个键（§5.1），并补齐类型化读取（`stringValue/intValue/listValue/enumValue`），迁移侧不再自建门面。
+1. `ConfigRegistry`：新增 16 个键（§5.1），并补齐类型化读取（`stringValue/intValue/listValue/enumValue`），迁移侧不再自建门面。
 2. `Entity`：无参构造改走 `ApiHostResolver.currentBaseUri()`；拷贝构造同步收敛。
 3. `AbstractRestJob`：`reportApiOperation` 内加开关守卫的旁路投递；关闭时零调用。
 4. `ReportingBridge` + `ReportingBridgeImpl`：新增 `recordApiEvidence`；实现侧只转发 sink，开关判断只在 `AbstractRestJob` 一处。

@@ -191,6 +191,65 @@ class MigrationComparatorTest {
     }
 
     @Test
+    @DisplayName("配了 ignore.paths 的字段：记 IGNORED，不进裁决也不进 diff 计数")
+    void ignoredPathDoesNotAffectVerdict() throws IOException {
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        Path base = snapshot(baseDir, List.of(
+                record(baseDir, "deposit", LEGACY, 200, "{\"id\":1}", "Mon, 01 Jan 2026")));
+        Path cand = snapshot(candDir, List.of(
+                record(candDir, "deposit", NEW, 200, "{\"id\":1}", "Tue, 02 Jan 2026")));
+
+        String previous = System.getProperty("api.migration.ignore.paths");
+        System.setProperty("api.migration.ignore.paths", "response.headers.date");
+        try {
+            var result = new MigrationComparator().compare(base, cand, root.resolve("out"));
+
+            assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.EQUAL);
+            JsonNode diff = diffOf(result.report(), "IGNORED");
+            assertThat(diff).isNotNull();
+            assertThat(diff.path("path").asText()).isEqualTo("response.headers.date");
+            assertThat(diff.path("level").asText()).isEqualTo("IGNORE");
+            assertThat(result.report().path("summary").path("ignoredFields").asInt()).isEqualTo(1);
+            // 生效的忽略路径要写进报告，否则"为什么这里没比"无从解释
+            assertThat(result.report().path("effective").path("ignoredPaths").get(0).asText())
+                    .isEqualTo("response.headers.date");
+        } finally {
+            if (previous == null) {
+                System.clearProperty("api.migration.ignore.paths");
+            } else {
+                System.setProperty("api.migration.ignore.paths", previous);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("ignore.paths 用通配匹配正文深层字段：整条差异被丢弃，verdict 回到 EQUAL")
+    void ignoredBodyPathWithGlob() throws IOException {
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        Path base = snapshot(baseDir, List.of(record(baseDir, "deposit", LEGACY, 200,
+                "{\"items\":[{\"amount\":100}]}", "Mon")));
+        Path cand = snapshot(candDir, List.of(record(candDir, "deposit", NEW, 200,
+                "{\"items\":[{\"amount\":999}]}", "Mon")));
+
+        String previous = System.getProperty("api.migration.ignore.paths");
+        System.setProperty("api.migration.ignore.paths", "response.body.items[*].amount");
+        try {
+            var result = new MigrationComparator().compare(base, cand, root.resolve("out"));
+
+            assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.EQUAL);
+            assertThat(result.report().path("summary").path("withError").asInt()).isZero();
+        } finally {
+            if (previous == null) {
+                System.clearProperty("api.migration.ignore.paths");
+            } else {
+                System.setProperty("api.migration.ignore.paths", previous);
+            }
+        }
+    }
+
+    @Test
     @DisplayName("正文 JSON 差异定位到字段路径：FAIL + BODY_MISMATCH @ response.body.items[0].amount")
     void bodyJsonDiffIsLocated() throws IOException {
         Path base = snapshot(roleDir("baseline"), List.of(record(roleDir("baseline"), "deposit", LEGACY, 200,
