@@ -67,6 +67,14 @@ final class McpServerRuntime implements AutoCloseable {
     /** 进程级线程归属（{@link #limiterFlushThread} 这类不属于单轮 run 的线程）。 */
     private final RuntimeLifecycle processLifecycle;
     private final AtomicBoolean limiterFlushStopping = new AtomicBoolean();
+    /**
+     * 结转线程的等待/唤醒监视器。
+     *
+     * <p>用它替代 {@code Thread.sleep} + {@code interrupt}：睡眠中的线程只能靠打断叫醒，
+     * 于是"停止"与"打断"被绑在一起，任何一次误打断都会让尾部计数悄悄丢掉。这里停与跑
+     * 是同一把监视器上的两个状态，{@link #notifyAll()} 一次即可。</p>
+     */
+    private final Object flushMonitor = new Object();
     private Thread shutdownHook;
 
     private McpServerRuntime(McpGovernanceConfig governanceConfig, ApiToolAdapter api,
@@ -373,11 +381,16 @@ final class McpServerRuntime implements AutoCloseable {
                 //  汇总失败不能打断守护线程；工具路径仍按原有 fail-closed 语义处理审计失败。
                 McpProtocol.diagWarn(err, "[mcp][warn] audit limiter flush failed: " + e);
             }
-            try {
-                Thread.sleep(McpProtocol.AuditLimiter.FLUSH_INTERVAL_MILLIS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
+            synchronized (flushMonitor) {
+                if (limiterFlushStopping.get()) {
+                    return;
+                }
+                try {
+                    flushMonitor.wait(McpProtocol.AuditLimiter.FLUSH_INTERVAL_MILLIS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
             }
         }
     }
@@ -385,7 +398,9 @@ final class McpServerRuntime implements AutoCloseable {
     /** 关闭审计 sink 之前必须收口结转线程，否则它会向已关闭的 sink 写汇总。 */
     private void stopAuditLimiterFlusher() {
         limiterFlushStopping.set(true);
-        limiterFlushThread.interrupt();
+        synchronized (flushMonitor) {
+            flushMonitor.notifyAll();
+        }
         try {
             limiterFlushThread.join(CLOSE_BUDGET_MILLIS);
         } catch (InterruptedException e) {
@@ -426,7 +441,16 @@ final class McpServerRuntime implements AutoCloseable {
      * 关桥时给在途 worker 的收尾预算：必须覆盖一次普通工具调用的尾部（含 Playwright 收口与审计），
      * 又不能让 IDE 重启时无限期等待。可用 {@code -Dpw.mcp.shutdown.drainMillis} 覆盖，硬上限 30s。
      */
-    private static final long WORKER_DRAIN_MILLIS = shutdownDrainMillis();
+    /**
+     * 关桥时给在途 worker 的收尾预算：必须覆盖一次普通工具调用的尾部（含 Playwright 收口与审计），
+     * 又不能让 IDE 重启时无限期等待。可用 {@code -Dpw.mcp.shutdown.drainMillis} 覆盖，硬上限 30s。
+     *
+     * <p>不在类初始化时读取：{@code static final} 会让"进程启动后再设置该属性"静默失效，
+     * 也让按用例调预算变得不可能。关闭是一次性动作，每次现读没有成本。</p>
+     */
+    private static long workerDrainMillis() {
+        return shutdownDrainMillis();
+    }
 
     /** 单个关闭动作（浏览器 / 治理 / 审计 / 类加载器）的上界：整条 hook 必须能返回。 */
     private static final long CLOSE_BUDGET_MILLIS = 5_000L;
@@ -473,10 +497,10 @@ final class McpServerRuntime implements AutoCloseable {
         removeShutdownHook();
         //  先等 worker：runWithMetrics 只等 500ms 宽限，慢调用可能还在跑；它完成时要写审计，
         //  审计 sink 若已关闭，这条“结果未知/迟到完成”的记录就丢了。等待有界，等不到就留证。
-        int aliveWorkers = McpThreads.joinThreadsWithPrefix(McpThreads.WORKER_PREFIX, WORKER_DRAIN_MILLIS);
+        int aliveWorkers = McpThreads.joinThreadsWithPrefix(McpThreads.WORKER_PREFIX, workerDrainMillis());
         if (aliveWorkers > 0) {
             McpProtocol.diagWarn(err, "[mcp][warn] " + aliveWorkers + " tool worker(s) still alive after "
-                    + WORKER_DRAIN_MILLIS + "ms; closing audit sink anyway (their late audit may be lost)");
+                    + workerDrainMillis() + "ms; closing audit sink anyway (their late audit may be lost)");
             McpThreads.dumpThreads(McpThreads.WORKER_PREFIX, err);
         }
         //  收口链的最后一环：worker 可能已经把 cleanup daemon 放飞并返回。此时 aliveWorkers=0，

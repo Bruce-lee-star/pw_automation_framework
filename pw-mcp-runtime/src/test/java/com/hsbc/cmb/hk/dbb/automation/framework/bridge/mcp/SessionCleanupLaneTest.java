@@ -16,10 +16,10 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
- * 取消收口车道的契约：串行、有界等待、关闭后不丢收口、关闭后不留线程。
+ * 取消收口车道的契约：串行、有界等待、关闭后按"车道是否已终止"决定能否接手、关闭后不留线程。
  *
- * <p>这四条各自对应一个曾经的真实缺口：并发驱动同一 page、worker 被无界钉死、
- * 关闭窗口里被放弃的 page 无人关、每次取消都新建线程而无法结算归属。</p>
+ * <p>这四条各自对应一个真实缺口：并发驱动同一 page、worker 被无界钉死、
+ * 关闭窗口里不看线程状态就退回调用线程、每次取消都新建线程而无法结算归属。</p>
  */
 public class SessionCleanupLaneTest {
 
@@ -84,14 +84,16 @@ public class SessionCleanupLaneTest {
     }
 
     @Test
-    public void submittingAfterCloseRunsTheCleanupOnTheCaller() {
+    public void submittingAfterCloseRunsTheCleanupOnTheCallerOnceTheLaneIsGone() {
         SessionCleanupLane lane = newLane();
         lane.close();
+        assertTrue("前提：close 之后车道线程必须已经退出", lane.terminated());
         AtomicReference<String> runner = new AtomicReference<>();
         boolean finished = lane.submitAndWait(
                 () -> runner.set(Thread.currentThread().getName()), 500L);
-        assertTrue("关闭后提交的收口不能丢", finished);
-        assertEquals("车道已停时必须退回调用线程执行，而不是静默跳过",
+        //  终止之后没有第二个线程在碰 page，这里必须接手：否则被放弃的 page 永远关不掉。
+        assertTrue("车道已终止时收口不能丢", finished);
+        assertEquals("车道已终止时由调用线程执行",
                 Thread.currentThread().getName(), runner.get());
     }
 

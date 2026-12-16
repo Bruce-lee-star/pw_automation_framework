@@ -47,10 +47,17 @@ final class RuntimeLifecycle implements AutoCloseable {
     private final Set<Thread> threads = ConcurrentHashMap.newKeySet();
     private final AtomicReference<Status> status = new AtomicReference<>(Status.NEW);
     private final CountDownLatch stopped = new CountDownLatch(1);
+    /** {@link #awaitStopped()} 的上界：并发关停时后到者等前一个关停者的最长时间。 */
+    private final long awaitStopMillis;
 
     RuntimeLifecycle(String name, PrintStream err) {
+        this(name, err, 30_000L);
+    }
+
+    RuntimeLifecycle(String name, PrintStream err, long awaitStopMillis) {
         this.name = name == null || name.isBlank() ? "pw-mcp-runtime" : name;
         this.err = err;
+        this.awaitStopMillis = awaitStopMillis > 0L ? awaitStopMillis : 30_000L;
     }
 
     Status status() {
@@ -65,9 +72,20 @@ final class RuntimeLifecycle implements AutoCloseable {
     /** 登记一条属于本轮 runtime 的线程；返回入参便于链式使用。 */
     <T extends Thread> T own(T thread) {
         if (thread != null) {
+            //  先清掉已经终止的登记：每次工具调用都会建一条 pump 线程，只加不减会让集合
+            //  随调用数线性增长，并把它闭包里的入站队列、结果队列一并钉在堆上。
+            threads.removeIf(dead -> !dead.isAlive());
             threads.add(thread);
         }
         return thread;
+    }
+
+    /**
+     * 终态线程数不该被计入"当前归属"：{@link #own(Thread)} 会在下一次登记时清理，
+     * 但读取断面时也必须先清一遍，否则健康断面报的是"历史登记数"而不是"现有线程数"。
+     */
+    private void pruneTerminated() {
+        threads.removeIf(dead -> !dead.isAlive());
     }
 
     /**
@@ -91,6 +109,7 @@ final class RuntimeLifecycle implements AutoCloseable {
 
     /** 登记过且仍然存活的线程数；关停完成后应为 0。 */
     int ownedAlive() {
+        pruneTerminated();
         int alive = 0;
         for (Thread thread : threads) {
             if (thread.isAlive()) {
@@ -100,8 +119,9 @@ final class RuntimeLifecycle implements AutoCloseable {
         return alive;
     }
 
-    /** 历史上登记过的线程总数（含已结束的）：用来区分"登记 5 条、活着 1 条"。 */
+    /** 当前仍归属本轮的线程数（含尚未启动的）；已终止的登记会被清掉，不随时间增长。 */
     int ownedRegistered() {
+        pruneTerminated();
         return threads.size();
     }
 
@@ -148,7 +168,7 @@ final class RuntimeLifecycle implements AutoCloseable {
 
     private void awaitStopped() {
         try {
-            stopped.await(30L, TimeUnit.SECONDS);
+            stopped.await(awaitStopMillis, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -160,6 +180,7 @@ final class RuntimeLifecycle implements AutoCloseable {
         synchronized (stages) {
             total = stages.size();
         }
+        pruneTerminated();
         return "lifecycle=" + name + " status=" + status.get() + " ownedThreads=" + threads.size()
                 + " aliveThreads=" + ownedAlive() + " stages=" + total;
     }

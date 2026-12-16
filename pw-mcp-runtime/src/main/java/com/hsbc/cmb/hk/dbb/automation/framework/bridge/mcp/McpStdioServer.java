@@ -1394,6 +1394,92 @@ public final class McpStdioServer {
     }
 
     /**
+     * 已有调用在途时的 busy 回帧。
+     *
+     * <p>剩余预算可能接近整个 deadline；把它直接提示给模型会诱导“等 30 秒再试”，
+     * 而这个冲突多半只是一个尚未收口的瞬态。给一个短重试窗口即可。</p>
+     */
+    private static JsonNode busyResult(JsonNode request, String tool, long timeoutMillis,
+                                       InFlight inFlight, AgentGovernanceHarness governance,
+                                       GovernanceContext context) {
+        long remaining = timeoutMillis > 0
+                ? timeoutMillis - TimeUnit.NANOSECONDS.toMillis(
+                        System.nanoTime() - inFlight.currentStartedAtNanos())
+                : MAX_BUSY_RETRY_AFTER_MILLIS;
+        long retryAfterMillis = Math.min(MAX_BUSY_RETRY_AFTER_MILLIS, Math.max(1L, remaining));
+        auditRejected(governance, context, tool,
+                "another tool call is still in flight; busy result returned",
+                Map.of("busy", "true", "retryAfterMillis", Long.toString(retryAfterMillis)),
+                rpcIdOf(request));
+        return McpProtocol.busyToolResult(request.get("id"), tool, retryAfterMillis);
+    }
+
+    /**
+     * 给治理器套一层“迟到结局”改写：超时/取消/复位之后 worker 才完成的调用，
+     * 仍要写真实结果，但必须带上 {@code lateCompletion} 标记，否则审计与副作用互相矛盾。
+     *
+     * <p>结局归属放在 {@link InFlight} 的票据上（而不是调用栈局部）：超时返回主循环后，
+     * 迟到的取消/复位仍需要能认领同一次调用，否则页面直到进程退出都没人关。
+     * 意图审计能力必须原样透传——它是 fail-closed 的执行前闸门，不能在这一层被吞掉。</p>
+     */
+    private static AgentGovernanceHarness lateAwareGovernance(AgentGovernanceHarness governance,
+                                                              Call call,
+                                                              AtomicBoolean timedOut,
+                                                              AtomicBoolean cancelled) {
+        return new LateAwareGovernance(governance, call, timedOut, cancelled);
+    }
+
+    /** {@link #lateAwareGovernance} 的委托实现；单独成型便于在用例里直接驱动。 */
+    private static final class LateAwareGovernance implements AgentGovernanceHarness,
+            McpProtocol.IntentAuditCapable {
+
+        private final AgentGovernanceHarness delegate;
+        private final Call call;
+        private final AtomicBoolean timedOut;
+        private final AtomicBoolean cancelled;
+
+        LateAwareGovernance(AgentGovernanceHarness delegate, Call call, AtomicBoolean timedOut,
+                            AtomicBoolean cancelled) {
+            this.delegate = delegate;
+            this.call = call;
+            this.timedOut = timedOut;
+            this.cancelled = cancelled;
+        }
+
+        @Override
+        public com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceDecision decide(
+                com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest request) {
+            return delegate.decide(request);
+        }
+
+        @Override
+        public void auditIntent(
+                com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest request,
+                com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceDecision decision,
+                ToolCallAuditEvent event) {
+            if (delegate instanceof McpProtocol.IntentAuditCapable capable) {
+                capable.auditIntent(request, decision, event);
+                return;
+            }
+            throw new IllegalStateException("governance harness does not support fail-closed intent audit");
+        }
+
+        @Override
+        public void audit(ToolCallAuditEvent event) {
+            String abandonReason = call.abandonReason();
+            if (abandonReason != null) {
+                delegate.audit(markLateCompletion(event, abandonReason));
+            } else if (timedOut.get()) {
+                delegate.audit(markLateCompletion(event, "timeout"));
+            } else if (cancelled.get()) {
+                delegate.audit(markLateCompletion(event, "cancel"));
+            } else {
+                delegate.audit(event);
+            }
+        }
+    }
+
+    /**
      * 工具调用：在 worker 上执行并限时等待。
      *
      * <p>超时回 <b>tool result</b>（{@code timedOut} / {@code resultUnknown}）并写一条「结果未知」审计，
@@ -1422,60 +1508,11 @@ public final class McpStdioServer {
         String requestId = request.hasNonNull("id") ? request.get("id").asText() : "";
         Call call = inFlight.enter(tool, requestId);
         if (call == null) {
-            //  剩余预算可能接近整个 deadline；把它直接提示给模型会诱导“等 30 秒再试”，
-            //  而这个冲突多半只是一个尚未收口的瞬态。给一个短重试窗口即可。
-            long remaining = timeoutMillis > 0
-                    ? timeoutMillis - TimeUnit.NANOSECONDS.toMillis(
-                            System.nanoTime() - inFlight.currentStartedAtNanos())
-                    : MAX_BUSY_RETRY_AFTER_MILLIS;
-            long retryAfterMillis = Math.min(MAX_BUSY_RETRY_AFTER_MILLIS, Math.max(1L, remaining));
-            auditRejected(governance, context, tool,
-                    "another tool call is still in flight; busy result returned",
-                    Map.of("busy", "true", "retryAfterMillis", Long.toString(retryAfterMillis)),
-                    rpcIdOf(request));
-            return McpProtocol.busyToolResult(request.get("id"), tool, retryAfterMillis);
+            return busyResult(request, tool, timeoutMillis, inFlight, governance, context);
         }
         AtomicBoolean timedOut = new AtomicBoolean(false);
         AtomicBoolean cancelled = new AtomicBoolean(false);
-        //  结局归属放在 InFlight 上（而不是调用栈局部）：超时返回主循环后，迟到的取消/复位
-        //  仍需要能认领同一次调用，否则页面直到进程退出都没人关。
-        //  不吞掉 worker 的审计：超时/取消后完成的调用仍写真实结果，只追加中断标记。
-        //  超时/取消的迟到结果要改写审计，但意图审计能力必须原样透传，不能在这里丢掉。
-        final class LateAwareGovernance implements AgentGovernanceHarness,
-                McpProtocol.IntentAuditCapable {
-            @Override
-            public com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceDecision decide(
-                    com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest request) {
-                return governance.decide(request);
-            }
-
-            @Override
-            public void auditIntent(
-                    com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest request,
-                    com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceDecision decision,
-                    ToolCallAuditEvent event) {
-                if (governance instanceof McpProtocol.IntentAuditCapable capable) {
-                    capable.auditIntent(request, decision, event);
-                    return;
-                }
-                throw new IllegalStateException("governance harness does not support fail-closed intent audit");
-            }
-
-            @Override
-            public void audit(ToolCallAuditEvent event) {
-                String abandonReason = call.abandonReason();
-                if (abandonReason != null) {
-                    governance.audit(markLateCompletion(event, abandonReason));
-                } else if (timedOut.get()) {
-                    governance.audit(markLateCompletion(event, "timeout"));
-                } else if (cancelled.get()) {
-                    governance.audit(markLateCompletion(event, "cancel"));
-                } else {
-                    governance.audit(event);
-                }
-            }
-        }
-        AgentGovernanceHarness lateAware = new LateAwareGovernance();
+        AgentGovernanceHarness lateAware = lateAwareGovernance(governance, call, timedOut, cancelled);
         CompletableFuture<JsonNode> resultFuture = new CompletableFuture<>();
         long submittedAtNanos = System.nanoTime();
         AtomicLong startedAtNanos = new AtomicLong();
@@ -1608,18 +1645,9 @@ public final class McpStdioServer {
                     String cancelId = frame.path("params").path("requestId").asText("");
                     //  只对“确实是当前票据的那一条”认领取消：先比对 requestId，再抢 outcome。
                     //  抢不到（worker 已先认领 COMPLETED）就当作迟到取消忽略，回真实结果。
-                    Call cancelledCall = inFlight.abandonCurrent(cancelId, "cancel");
-                    if (cancelledCall != null) {
-                        auditCancelled(governance, context, cancelledCall.tool,
-                                cancelledCall.requestId());
-                        McpProtocol.diagWarn(err, "[mcp][warn] in-flight tool call (" + cancelledCall.tool + ") cancelled by client;"
-                                + " the owning worker closes the page session when it returns"
-                                + " (no other thread touches Playwright)");
+                    if (claimCancel(cancelId, inFlight, call, governance, context, err)) {
                         cancelled.set(true);
                         break;
-                    } else if (call.matches(cancelId)) {
-                        McpProtocol.diagWarn(err, "[mcp][warn] cancel arrived after the call finished; ignored"
-                                + " (result is already on its way)");
                     }
                 } else if ("ping".equals(method)) {
                     //  存活探测不参与工具保序：生产恒为 bounded 调用，若也排队，工具卡住时
@@ -1803,9 +1831,29 @@ public final class McpStdioServer {
                                                     AgentGovernanceHarness governance,
                                                     GovernanceContext context, PrintStream err) {
         String requestId = notification.path("params").path("requestId").asText("");
-        Call claimed = inFlight.abandonCurrent(requestId, "cancel");
+        return claimCancel(requestId, inFlight, null, governance, context, err);
+    }
+
+    /**
+     * 认领一次客户端取消：两条入口（读循环就地处理、pump 帧分支）共用这一份。
+     *
+     * <p>取消有两处入口是协议决定的（通知可能在任何线程被读到），但处置只能有一种口径：
+     * 比对 requestId → 抢 outcome → 记 CANCELLED 审计 → 打日志，然后由调用方决定怎么回帧。
+     * 此前两处各写一遍，任何一处调整措辞或审计都会被另一处悄悄推翻。</p>
+     *
+     * @param current 正在等结果的调用；只有它才知道"取消是不是迟到"（可为 null）
+     * @return 是否认领成功
+     */
+    private static boolean claimCancel(String cancelId, InFlight inFlight, Call current,
+                                       AgentGovernanceHarness governance, GovernanceContext context,
+                                       PrintStream err) {
+        Call claimed = inFlight.abandonCurrent(cancelId, "cancel");
         if (claimed == null) {
             //  没有在途调用、或 requestId 不是当前这一条、或 worker 已先完成：迟到取消一律忽略。
+            if (current != null && current.matches(cancelId)) {
+                McpProtocol.diagWarn(err, "[mcp][warn] cancel arrived after the call finished; ignored"
+                        + " (result is already on its way)");
+            }
             return false;
         }
         //  这里只记账与打标：真正的关闭动作由 worker 在返回时自己执行（见 callWithDeadline 的 finally）。
@@ -1992,6 +2040,16 @@ public final class McpStdioServer {
         if (pending.prebuilt()) {
             //  已组好的错误帧没有 id，不能塞回请求管线；这里按原顺序直接写出。
             emitGuarded(out, pending.frame(), governance, context, metrics);
+            handled.incrementAndGet();
+        } else if (queuedInbound.size() >= MAX_QUEUED_INBOUND) {
+            //  队列是"交回请求管线"的唯一通道，上界必须在这一处也成立：pump 排空时可能已经有
+            //  MAX_QUEUED_INBOUND 个帧在等，再追加就突破了声明的不变量。拒绝并如实回错误帧，
+            //  好过悄悄堆进堆内存。
+            JsonNode dropped = pending.frame();
+            emitGuarded(out, McpProtocol.error(dropped == null ? null : dropped.get("id"),
+                    McpProtocol.INTERNAL_ERROR,
+                    "inbound queue is full during an in-flight call (" + MAX_QUEUED_INBOUND
+                            + "); this request was not accepted"), governance, context, metrics);
             handled.incrementAndGet();
         } else {
             queuedInbound.addLast(pending.frame());

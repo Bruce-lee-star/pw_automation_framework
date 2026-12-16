@@ -281,27 +281,8 @@ public final class McpToolCatalog {
 
     /** 该工具允许的参数名（用于服务端 fail-closed 拒绝额外字段）。 */
     public static Set<String> allowedArguments(String name) {
-        return switch (name) {
-            case PROMPT -> PROMPT_ARGUMENTS;
-            case CHECK -> CHECK_ARGUMENTS;
-            case ANALYZE_REQUIREMENT, PLAN_REQUIREMENT -> REQUIREMENT_ARGUMENTS;
-            case VERIFY_PLAN -> VERIFY_PLAN_ARGUMENTS;
-            case NLS -> union(NLS_QUERY_REQUIRED, NLS_QUERY_OPTIONAL);
-            case CALL_API -> CALL_API_REQUIRED;
-            case OPEN_PAGE -> union(OPEN_PAGE_REQUIRED, OPEN_PAGE_OPTIONAL);
-            case SNAPSHOT -> union(SNAPSHOT_REQUIRED, SNAPSHOT_OPTIONAL);
-            case LOCATE_ELEMENT -> union(LOCATE_REQUIRED, LOCATE_OPTIONAL);
-            case PERFORM_ACTION -> union(PERFORM_REQUIRED, PERFORM_OPTIONAL);
-            case HANDLE_DIALOG -> HANDLE_DIALOG_REQUIRED;
-            case WAIT_FOR_DOWNLOAD -> union(WAIT_FOR_DOWNLOAD_REQUIRED, WAIT_FOR_DOWNLOAD_OPTIONAL);
-            case FILL_CONFIGURED_PASSWORD -> FILL_PASSWORD_REQUIRED;
-            case CLOSE_PAGE -> Set.of();
-            case PAGE_DIAGNOSTICS -> union(DIAGNOSTICS_REQUIRED, DIAGNOSTICS_OPTIONAL);
-            case RUN_PLAN -> union(RUN_PLAN_REQUIRED, RUN_PLAN_OPTIONAL);
-            case LIST_WEBMCP_TOOLS -> LIST_WEBMCP_ARGUMENTS;
-            case CALL_WEBMCP_TOOL -> union(CALL_WEBMCP_REQUIRED, CALL_WEBMCP_OPTIONAL);
-            default -> Set.of();
-        };
+        ToolSpec spec = SPECS.get(name);
+        return spec == null ? Set.of() : spec.allowed();
     }
 
     /**
@@ -310,27 +291,53 @@ public final class McpToolCatalog {
      * <p>服务端校验与 tools/list 共用它，避免“schema 写了必填、运行时却放过”的分叉。</p>
      */
     public static Set<String> requiredArguments(String name) {
-        return switch (name) {
-            case PROMPT -> PROMPT_ARGUMENTS;
-            case CHECK -> CHECK_ARGUMENTS;
-            case ANALYZE_REQUIREMENT, PLAN_REQUIREMENT -> REQUIREMENT_ARGUMENTS;
-            case VERIFY_PLAN -> VERIFY_PLAN_ARGUMENTS;
-            case NLS -> NLS_QUERY_REQUIRED;
-            case CALL_API -> CALL_API_REQUIRED;
-            case OPEN_PAGE -> OPEN_PAGE_REQUIRED;
-            case SNAPSHOT -> SNAPSHOT_REQUIRED;
-            case LOCATE_ELEMENT -> LOCATE_REQUIRED;
-            case PERFORM_ACTION -> PERFORM_REQUIRED;
-            case HANDLE_DIALOG -> HANDLE_DIALOG_REQUIRED;
-            case WAIT_FOR_DOWNLOAD -> WAIT_FOR_DOWNLOAD_REQUIRED;
-            case FILL_CONFIGURED_PASSWORD -> FILL_PASSWORD_REQUIRED;
-            case CLOSE_PAGE -> Set.of();
-            case PAGE_DIAGNOSTICS -> DIAGNOSTICS_REQUIRED;
-            case RUN_PLAN -> RUN_PLAN_REQUIRED;
-            case LIST_WEBMCP_TOOLS -> LIST_WEBMCP_ARGUMENTS;
-            case CALL_WEBMCP_TOOL -> CALL_WEBMCP_REQUIRED;
-            default -> Set.of();
-        };
+        ToolSpec spec = SPECS.get(name);
+        return spec == null ? Set.of() : spec.required();
+    }
+
+    /**
+     * 参数面的唯一事实表：必填 + 可选。
+     *
+     * <p>此前必填与允许各有一张 {@code switch}，新增工具时只改一张的后果是"参数被拒"或
+     * "必填不生效"，两者都是运行期才暴露。合成一张表后，漏登记就是 {@link #isExposed} 与
+     * {@link #toolSchema} 对不上，由契约用例当场发现。</p>
+     */
+    private record ToolSpec(Set<String> required, Set<String> optional) {
+
+        Set<String> allowed() {
+            if (optional.isEmpty()) {
+                return required;
+            }
+            Set<String> union = new java.util.LinkedHashSet<>(required);
+            union.addAll(optional);
+            return java.util.Collections.unmodifiableSet(union);
+        }
+    }
+
+    private static final Map<String, ToolSpec> SPECS = buildSpecs();
+
+    private static Map<String, ToolSpec> buildSpecs() {
+        Map<String, ToolSpec> specs = new java.util.LinkedHashMap<>();
+        specs.put(PROMPT, new ToolSpec(PROMPT_ARGUMENTS, Set.of()));
+        specs.put(CHECK, new ToolSpec(CHECK_ARGUMENTS, Set.of()));
+        specs.put(ANALYZE_REQUIREMENT, new ToolSpec(REQUIREMENT_ARGUMENTS, Set.of()));
+        specs.put(PLAN_REQUIREMENT, new ToolSpec(REQUIREMENT_ARGUMENTS, Set.of()));
+        specs.put(VERIFY_PLAN, new ToolSpec(VERIFY_PLAN_ARGUMENTS, Set.of()));
+        specs.put(NLS, new ToolSpec(NLS_QUERY_REQUIRED, NLS_QUERY_OPTIONAL));
+        specs.put(CALL_API, new ToolSpec(CALL_API_REQUIRED, Set.of()));
+        specs.put(OPEN_PAGE, new ToolSpec(OPEN_PAGE_REQUIRED, OPEN_PAGE_OPTIONAL));
+        specs.put(SNAPSHOT, new ToolSpec(SNAPSHOT_REQUIRED, SNAPSHOT_OPTIONAL));
+        specs.put(LOCATE_ELEMENT, new ToolSpec(LOCATE_REQUIRED, LOCATE_OPTIONAL));
+        specs.put(PERFORM_ACTION, new ToolSpec(PERFORM_REQUIRED, PERFORM_OPTIONAL));
+        specs.put(HANDLE_DIALOG, new ToolSpec(HANDLE_DIALOG_REQUIRED, Set.of()));
+        specs.put(WAIT_FOR_DOWNLOAD, new ToolSpec(WAIT_FOR_DOWNLOAD_REQUIRED, WAIT_FOR_DOWNLOAD_OPTIONAL));
+        specs.put(FILL_CONFIGURED_PASSWORD, new ToolSpec(FILL_PASSWORD_REQUIRED, Set.of()));
+        specs.put(CLOSE_PAGE, new ToolSpec(Set.of(), Set.of()));
+        specs.put(PAGE_DIAGNOSTICS, new ToolSpec(DIAGNOSTICS_REQUIRED, DIAGNOSTICS_OPTIONAL));
+        specs.put(RUN_PLAN, new ToolSpec(RUN_PLAN_REQUIRED, RUN_PLAN_OPTIONAL));
+        specs.put(LIST_WEBMCP_TOOLS, new ToolSpec(LIST_WEBMCP_ARGUMENTS, Set.of()));
+        specs.put(CALL_WEBMCP_TOOL, new ToolSpec(CALL_WEBMCP_REQUIRED, CALL_WEBMCP_OPTIONAL));
+        return java.util.Collections.unmodifiableMap(specs);
     }
 
     /** 服务端参数校验使用的 inputSchema；与 tools/list 由同一个构造器生成。 */
@@ -339,12 +346,6 @@ public final class McpToolCatalog {
         Set<String> optional = new LinkedHashSet<>(allowedArguments(name));
         optional.removeAll(required);
         return (ObjectNode) tool(name, required, optional).get("inputSchema");
-    }
-
-    private static Set<String> union(Set<String> required, Set<String> optional) {
-        Set<String> all = new LinkedHashSet<>(required);
-        all.addAll(optional);
-        return Set.copyOf(all);
     }
 
     /** 本目录引用的全部 NLS 键（参数 + 工具），供启动期与测试校验。 */

@@ -117,6 +117,16 @@ public final class McpProtocol {
             Pattern.compile("-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?");
     private static final BigDecimal DECIMAL_LONG_MIN = BigDecimal.valueOf(Long.MIN_VALUE);
     private static final BigDecimal DECIMAL_LONG_MAX = BigDecimal.valueOf(Long.MAX_VALUE);
+    /**
+     * schema 里 {@code pattern} 的编译缓存。
+     *
+     * <p>参数校验在每次 tools/call 的同步段上，而 pattern 只来自服务端目录（数量固定）。
+     * 每次调用 {@code Pattern.compile} 是纯粹重复工作；缓存后失效面也只有"目录里的正则写错了"，
+     * 那种情况会在第一次校验时以 {@code PatternSyntaxException}（IllegalArgumentException 的子类）
+     * 变成参数错误，而不会静默放过。</p>
+     */
+    private static final java.util.concurrent.ConcurrentHashMap<String, Pattern> PATTERN_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private static final AuditLimiter VALIDATION_AUDITS = new AuditLimiter(System::nanoTime);
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -207,9 +217,6 @@ public final class McpProtocol {
         void auditIntent(ToolCallRequest request, GovernanceDecision decision, ToolCallAuditEvent event);
     }
 
-    /** 业务文案查询无状态，单例即可；表由 {@link PageNls} 懒加载。 */
-    private static final NlsToolAdapter NLS_QUERY = new NlsToolAdapter();
-
     private McpProtocol() {
     }
 
@@ -245,6 +252,25 @@ public final class McpProtocol {
                                   BrowserToolAdapter browserAdapter, ApiToolAdapter apiAdapter,
                                   AgentGovernanceHarness governance, GovernanceContext context,
                                   ProgressSink progress) {
+        BrowserToolAdapter browser = browserAdapter == null
+                ? BrowserToolAdapter.unavailable() : browserAdapter;
+        ApiToolAdapter api = apiAdapter == null ? ApiToolAdapter.unavailable() : apiAdapter;
+        return handle(request, AdapterToolInvoker.of(adapter, browser, api), governance, context,
+                progress);
+    }
+
+    /**
+     * 处理一条请求，工具执行面由调用方注入。
+     *
+     * <p>协议层只依赖 {@link ToolInvoker}：哪个工具由哪类宿主实现、宿主是否在位，全在装配处决定。
+     * 新增一类工具宿主（WebMCP 独立通道、DB 工具）不需要再改这里。</p>
+     */
+    public static JsonNode handle(JsonNode request, ToolInvoker invoker,
+                                  AgentGovernanceHarness governance, GovernanceContext context,
+                                  ProgressSink progress) {
+        if (invoker == null) {
+            throw new IllegalArgumentException("tool invoker must not be null");
+        }
         if (request == null || !request.isObject()) {
             return invalidRequest("request must be a JSON object");
         }
@@ -283,28 +309,25 @@ public final class McpProtocol {
                     || method.endsWith("/list"))) {
             return error(id, INVALID_PARAMS, method + " params must be a JSON object when present");
         }
-        BrowserToolAdapter browser = browserAdapter == null
-                ? BrowserToolAdapter.unavailable() : browserAdapter;
-        ApiToolAdapter api = apiAdapter == null ? ApiToolAdapter.unavailable() : apiAdapter;
         AgentGovernanceHarness effectiveGovernance = governance == null
                 ? AgentGovernanceHarness.denyAll() : governance;
         GovernanceContext effectiveContext = context == null
                 ? GovernanceContext.unknown() : context;
-        boolean browserAvailable = browser.isAvailable();
-        boolean browserPoisoned = browser.isPoisoned();
-        boolean browserUsable = browserAvailable && !browserPoisoned;
+        ProgressSink effectiveProgress = progress == null ? NO_PROGRESS : progress;
+        ToolInvoker.Capabilities caps = invoker.capabilities();
+        boolean browserUsable = caps.browserAvailable() && !caps.browserPoisoned();
         try {
             return switch (method) {
-                case "initialize" -> response(id, initializeResult(browserAvailable,
-                    browserPoisoned, api.isAvailable(), browser.supportsSecretFilling(),
+                case "initialize" -> response(id, initializeResult(caps.browserAvailable(),
+                    caps.browserPoisoned(), caps.apiAvailable(), caps.secretFilling(),
                     text(request.path("params").get("protocolVersion"))));
                 case "ping" -> response(id, MAPPER.createObjectNode());
                 case "tools/list" -> response(id, toolsListResult(
-                        browserUsable, browser.supportsSecretFilling(), api.isAvailable()));
+                        browserUsable, caps.secretFilling(), caps.apiAvailable()));
                 case "resources/list", "prompts/list" -> error(id, METHOD_NOT_FOUND,
                         method + " is not implemented by this server; only the tools capability is advertised");
-                case "tools/call" -> callTool(request.get("params"), id, adapter, browser, api,
-                        effectiveGovernance, effectiveContext, progress);
+                case "tools/call" -> callTool(request.get("params"), id, invoker,
+                        effectiveGovernance, effectiveContext, effectiveProgress);
                 case "shutdown", "exit" -> error(id, METHOD_NOT_FOUND,
                         method + " is not implemented by this stdio bridge; close stdin to stop it");
                 case "resources/read", "resources/subscribe", "resources/unsubscribe", "prompts/get" ->
@@ -584,39 +607,51 @@ public final class McpProtocol {
     }
 
     /** 所有工具帧都在同一出口绑定调用票据，输出被拒时才能按 callId 而不是可复用的 rpcId 配对。 */
-    private static JsonNode callTool(JsonNode params, JsonNode id, SkeletonToolAdapter adapter,
-                                     BrowserToolAdapter browser, ApiToolAdapter api,
+    private static JsonNode callTool(JsonNode params, JsonNode id, ToolInvoker invoker,
                                      AgentGovernanceHarness governance,
                                      GovernanceContext context, ProgressSink progress) throws IOException {
         AtomicReference<ToolCallRequest> requestRef = new AtomicReference<>();
-        JsonNode frame = callToolFrame(params, id, adapter, browser, api, governance, context,
-                progress, requestRef);
+        ToolCall call = validateToolCall(params, id, invoker, governance, context, requestRef);
+        JsonNode frame = call.rejection() != null
+                ? call.rejection()
+                : executeToolCall(call, invoker, governance, context, progress, requestRef);
         registerResultCallId(frame, requestRef.get());
         return frame;
     }
 
-    private static JsonNode callToolFrame(JsonNode params, JsonNode id, SkeletonToolAdapter adapter,
-                                          BrowserToolAdapter browser, ApiToolAdapter api,
-                                          AgentGovernanceHarness governance,
-                                          GovernanceContext context, ProgressSink progress,
-                                          AtomicReference<ToolCallRequest> requestRef) throws IOException {
+    /** 通过入口校验的一次调用；{@code rejection} 非空表示已被拒并留痕，不必再执行。 */
+    private record ToolCall(JsonNode id, JsonNode params, String name, JsonNode arguments,
+                            JsonNode progressToken, JsonNode rejection) {
+    }
+
+    /**
+     * 入口校验：信封内的工具名、参数面、装配在位、置毒四条都在这里短路。
+     *
+     * <p>与执行分开的理由是这两段的失败语义完全不同：这里全都是"没有进入治理域"的拒绝
+     * （工具名/参数/provider 缺失/能力置毒），执行段才是"进了治理、动了副作用、必须审计"。
+     * 混在一个方法里时，任何新增拒绝条件都要判断自己该写 intent 还是写 validation 事件。</p>
+     */
+    private static ToolCall validateToolCall(JsonNode params, JsonNode id, ToolInvoker invoker,
+                                             AgentGovernanceHarness governance,
+                                             GovernanceContext context,
+                                             AtomicReference<ToolCallRequest> requestRef) {
         if (params == null || !params.isObject()) {
-            return rejectedToolCall(id, governance, context, params, requestRef, null, "params-type",
+            return rejected(id, governance, context, params, requestRef, null, "params-type",
                     "params must be an object", INVALID_PARAMS);
         }
         String name = text(params.get("name"));
         if (name == null || name.isEmpty()) {
-            return rejectedToolCall(id, governance, context, params, requestRef, null, "tool-name",
+            return rejected(id, governance, context, params, requestRef, null, "tool-name",
                     "tool name is required", INVALID_PARAMS);
         }
         if (!McpToolCatalog.isExposed(name)) {
             //  tools/call 方法本身存在，缺的是合法工具名：MCP 示例把这一类归为 -32602。
             if (McpToolCatalog.IMPACT.equals(name)) {
-                return rejectedToolCall(id, governance, context, params, requestRef, name, "unknown-tool",
+                return rejected(id, governance, context, params, requestRef, name, "unknown-tool",
                         "tool 'impact' is not exposed by this server; use the local CLI instead",
                         INVALID_PARAMS);
             }
-            return rejectedToolCall(id, governance, context, params, requestRef, name, "unknown-tool",
+            return rejected(id, governance, context, params, requestRef, name, "unknown-tool",
                     "unknown tool: " + name, INVALID_PARAMS);
         }
         //  进度 token 也是请求参数的一部分：非法类型不进入治理与工具执行，但必须留痕。
@@ -624,7 +659,7 @@ public final class McpProtocol {
         try {
             progressToken = readProgressToken(params);
         } catch (IllegalArgumentException e) {
-            return rejectedToolCall(id, governance, context, params, requestRef, name, "progress-token",
+            return rejected(id, governance, context, params, requestRef, name, "progress-token",
                     e.getMessage(), INVALID_PARAMS);
         }
         JsonNode arguments = params.get("arguments");
@@ -632,7 +667,7 @@ public final class McpProtocol {
             arguments = MAPPER.createObjectNode();
         }
         if (!arguments.isObject()) {
-            return rejectedToolCall(id, governance, context, params, requestRef, name, "arguments-type",
+            return rejected(id, governance, context, params, requestRef, name, "arguments-type",
                     "arguments must be an object", INVALID_PARAMS);
         }
         Set<String> allowed = McpToolCatalog.allowedArguments(name);
@@ -640,45 +675,59 @@ public final class McpProtocol {
         while (fields.hasNext()) {
             String field = fields.next();
             if (!allowed.contains(field)) {
-                return rejectedToolCall(id, governance, context, params, requestRef, name, "unsupported-argument",
+                return rejected(id, governance, context, params, requestRef, name, "unsupported-argument",
                         "unsupported argument: " + field, INVALID_PARAMS);
             }
         }
         String argumentError = validateArguments(name, arguments);
         if (argumentError != null) {
-            return rejectedToolCall(id, governance, context, params, requestRef, name, "schema",
+            return rejected(id, governance, context, params, requestRef, name, "schema",
                     argumentError, INVALID_PARAMS);
         }
-        if (McpToolCatalog.isHostTool(name) && !browser.isAvailable()) {
-            return rejectedToolCall(id, governance, context, params, requestRef, name, "browser-unavailable",
-                    "browser tool is not enabled: start the server with "
-                            + "-Dpw.mcp.browser=<BrowserToolHost implementation class>", INVALID_PARAMS);
-        }
-        if (McpToolCatalog.FILL_CONFIGURED_PASSWORD.equals(name) && !browser.supportsSecretFilling()) {
-            return rejectedToolCall(id, governance, context, params, requestRef, name, "provider-unavailable",
-                    "configured-password tool requires a business SecretProvider on the server classpath",
-                    METHOD_NOT_FOUND);
-        }
-        if (McpToolCatalog.CALL_API.equals(name) && !api.isAvailable()) {
-            return rejectedToolCall(id, governance, context, params, requestRef, name, "provider-unavailable",
-                    "call_api requires a business ApiOperationProvider on the server classpath",
-                    METHOD_NOT_FOUND);
+        ToolInvoker.Rejection unavailable = invoker.rejection(name);
+        if (unavailable != null) {
+            return rejected(id, governance, context, params, requestRef, name, "provider-unavailable",
+                    unavailable.reason(), unavailable.code());
         }
         //  置毒必须在治理之前短路：审批是稀缺人力，不能花在注定执行失败的请求上。
-        if (McpToolCatalog.isHostTool(name) && browser.isPoisoned()) {
+        ToolInvoker.Capabilities caps = invoker.capabilities();
+        if (McpToolCatalog.isHostTool(name) && caps.browserPoisoned()) {
             requestRef.set(auditValidationRejection(governance, context, params, name,
-                    "browser-poisoned", browser.poisonReason()));
+                    "browser-poisoned", caps.poisonReason()));
             ObjectNode disabled = MAPPER.createObjectNode();
             disabled.put("browserToolsDisabled", true);
             disabled.put("tool", name);
-            disabled.put("reason", browser.poisonReason());
+            disabled.put("reason", caps.poisonReason());
             disabled.put("remediation", "restart the bridge to re-enable browser tools;"
                     + " text tools (prompt/check/analyze_requirement/plan_requirement/verify_plan)"
                     + " keep working");
-            return simpleToolResult(id, disabled.toString(), true, disabled);
+            return new ToolCall(id, params, name, arguments, progressToken,
+                    simpleToolResult(id, disabled.toString(), true, disabled));
         }
+        return new ToolCall(id, params, name, arguments, progressToken, null);
+    }
 
-        ToolCallRequest request = governanceRequest(id, name, arguments, params, context, browser);
+    /** 一条已留痕的拒绝：把帧装进 {@link ToolCall}，让调用点只有一条返回形状。 */
+    private static ToolCall rejected(JsonNode id, AgentGovernanceHarness governance,
+                                     GovernanceContext context, JsonNode params,
+                                     AtomicReference<ToolCallRequest> requestRef, String name,
+                                     String category, String message, int code) {
+        return new ToolCall(id, params, name, null, null,
+                rejectedToolCall(id, governance, context, params, requestRef, name, category,
+                        message, code));
+    }
+
+    /** 执行一段已通过入口校验、且已进入治理域的调用：决策 → 意图审计 → 执行 → 结果审计。 */
+    private static JsonNode executeToolCall(ToolCall call, ToolInvoker invoker,
+                                            AgentGovernanceHarness governance,
+                                            GovernanceContext context, ProgressSink progress,
+                                            AtomicReference<ToolCallRequest> requestRef)
+            throws IOException {
+        JsonNode id = call.id();
+        String name = call.name();
+        JsonNode arguments = call.arguments();
+        ToolCallRequest request = governanceRequest(id, name, arguments, call.params(), context,
+                invoker);
         requestRef.set(request);
         long started = System.nanoTime();
         GovernanceDecision decision = governance.decide(request);
@@ -699,84 +748,56 @@ public final class McpProtocol {
         } catch (RuntimeException e) {
             return internalError(id, "intent audit", e);
         }
+        return invokeAndAudit(call, invoker, governance, context, progress, request, decision, started);
+    }
 
+    /**
+     * 执行 + 结果审计：从这里开始每一步都会产生"已经动过手"的证据，必须成对落盘。
+     *
+     * <p>与入口校验分开后，两段的共同点只剩"都要审计"，差别却很清楚：校验段写的是被拒证据，
+     * 这里是 intent 之后的真实执行证据（含 NLS 前后快照）。</p>
+     */
+    private static JsonNode invokeAndAudit(ToolCall call, ToolInvoker invoker,
+                                           AgentGovernanceHarness governance,
+                                           GovernanceContext context, ProgressSink progress,
+                                           ToolCallRequest request, GovernanceDecision decision,
+                                           long started) throws IOException {
+        JsonNode id = call.id();
+        String name = call.name();
+        JsonNode arguments = call.arguments();
+        JsonNode progressToken = call.progressToken();
         boolean progressRequested = progressToken != null;
         ProgressSink sink = progress == null ? NO_PROGRESS : progress;
         if (progressRequested) {
             sink.onProgress(progressToken, 0, 1, "tool call started: " + name);
         }
-        String resultText;
-        boolean isError;
-        String failureReason;
-        String imageBase64 = null;
         String nlsBefore = McpToolCatalog.NLS.equals(name) ? PageNls.describe() : null;
-        Integer nlsLimit = McpToolCatalog.NLS.equals(name) && arguments.has("limit")
-                ? integer(arguments.get("limit"), "limit") : null;
+        ToolInvoker.Result outcome;
         try {
-            if (McpToolCatalog.CALL_API.equals(name)) {
-                ApiToolAdapter.Result outcome = api.call(arguments);
-                if (outcome.argumentError() != null) {
-                    auditQuietly(governance, request, decision, outcome.argumentError(), false,
-                            outcome.argumentError(), started);
-                    return error(id, INVALID_PARAMS, outcome.argumentError());
-                }
-                resultText = outcome.text();
-                isError = outcome.isError();
-                failureReason = isError ? firstLine(resultText) : "";
-            } else if (McpToolCatalog.isHostTool(name)) {
-                BrowserToolAdapter.Result outcome = browser.call(name, arguments);
-                if (outcome.argumentError() != null) {
-                    auditQuietly(governance, request, decision, outcome.argumentError(), false,
-                            outcome.argumentError(), started);
-                    return error(id, INVALID_PARAMS, outcome.argumentError());
-                }
-                resultText = outcome.text();
-                isError = outcome.isError();
-                imageBase64 = outcome.imageBase64();
-                failureReason = isError ? firstLine(resultText) : "";
-            } else {
-                SkeletonToolAdapter.Outcome outcome;
-                switch (name) {
-                    case McpToolCatalog.PROMPT -> outcome =
-                            adapter.prompt(text(arguments.get("skeletonJson")));
-                    case McpToolCatalog.CHECK -> outcome = adapter.check(
-                            text(arguments.get("skeletonJson")), text(arguments.get("suggestionText")));
-                    case McpToolCatalog.ANALYZE_REQUIREMENT -> outcome =
-                            adapter.analyzeRequirement(text(arguments.get("requirementText")));
-                    case McpToolCatalog.PLAN_REQUIREMENT -> outcome =
-                            adapter.planRequirement(text(arguments.get("requirementText")));
-                    case McpToolCatalog.VERIFY_PLAN -> outcome =
-                            adapter.verifyPlan(text(arguments.get("planJson")));
-                    case McpToolCatalog.NLS -> outcome = NLS_QUERY.query(
-                            text(arguments.get("op")), text(arguments.get("key")),
-                            text(arguments.get("text")), text(arguments.get("prefix")),
-                            nlsLimit);
-                    default -> {
-                        String message = "tool is exposed but not wired: " + name;
-                        auditQuietly(governance, request, decision, message, false, message, started);
-                        return error(id, METHOD_NOT_FOUND, message);
-                    }
-                }
-                if (outcome.cliExit() == SkeletonCli.EXIT_INPUT_ERROR) {
-                    String message = "CLI rejected input: " + firstLine(outcome.diagnostics());
-                    auditQuietly(governance, request, decision, message, false, message, started);
-                    return error(id, INVALID_PARAMS, message);
-                }
-                resultText = outcome.text();
-                isError = outcome.cliExit() != SkeletonCli.EXIT_OK;
-                failureReason = isError ? firstLine(outcome.diagnostics()) : "";
-            }
+            outcome = invoker.invoke(name, arguments);
         } catch (IllegalArgumentException e) {
             //  参数错误由 handle 统一映射 -32602，不降级成内部错误。
             throw e;
         } catch (Exception e) {
-            auditQuietly(governance, request, decision, "tool execution threw " + e.getClass().getSimpleName(),
+            auditQuietly(governance, request, decision,
+                    "tool execution threw " + e.getClass().getSimpleName(),
                     false, "exception: " + e.getClass().getSimpleName(), started);
             return internalError(id, "tool execution", e);
         } finally {
             if (progressRequested) {
                 sink.onProgress(progressToken, 1, 1, "tool call finished: " + name);
             }
+        }
+        if (outcome.argumentError() != null) {
+            //  适配器在深层才发现参数不合语义：仍是调用方的问题，回 -32602 而不是工具失败。
+            auditQuietly(governance, request, decision, outcome.argumentError(), false,
+                    outcome.argumentError(), started);
+            return error(id, INVALID_PARAMS, outcome.argumentError());
+        }
+        if (outcome.protocolErrorCode() != 0) {
+            auditQuietly(governance, request, decision, outcome.protocolErrorMessage(), false,
+                    outcome.protocolErrorMessage(), started);
+            return error(id, outcome.protocolErrorCode(), outcome.protocolErrorMessage());
         }
         ToolCallRequest auditedRequest = request;
         if (nlsBefore != null) {
@@ -786,10 +807,11 @@ public final class McpProtocol {
             auditedRequest = new ToolCallRequest(request.tool(), request.source(), request.risk(),
                     request.sessionId(), request.principal(), attributes, request.argumentDigests());
         }
-        auditQuietly(governance, auditedRequest, decision, resultText, !isError, failureReason, started);
-        return imageBase64 != null && !isError
-                ? imageToolResult(id, resultText, imageBase64)
-                : simpleToolResult(id, resultText, isError);
+        auditQuietly(governance, auditedRequest, decision, outcome.text(), !outcome.isError(),
+                outcome.failureReason(), started);
+        return outcome.imageBase64() != null && !outcome.isError()
+                ? imageToolResult(id, outcome.text(), outcome.imageBase64())
+                : simpleToolResult(id, outcome.text(), outcome.isError());
     }
 
     /**
@@ -891,9 +913,12 @@ public final class McpProtocol {
                 if (rule.has("maxLength") && text.length() > rule.path("maxLength").asInt()) {
                     return "argument '" + field + "' is too long";
                 }
-                if (rule.has("pattern")
-                        && !Pattern.compile(rule.path("pattern").asText()).matcher(text).matches()) {
-                    return "argument '" + field + "' has an invalid format";
+                if (rule.has("pattern")) {
+                    String regex = rule.path("pattern").asText();
+                    Pattern compiled = PATTERN_CACHE.computeIfAbsent(regex, Pattern::compile);
+                    if (!compiled.matcher(text).matches()) {
+                        return "argument '" + field + "' has an invalid format";
+                    }
                 }
             }
         }
@@ -902,7 +927,7 @@ public final class McpProtocol {
 
     private static ToolCallRequest governanceRequest(JsonNode id, String tool, JsonNode arguments,
                                                       JsonNode params, GovernanceContext context,
-                                                      BrowserToolAdapter browser) {
+                                                      ToolInvoker invoker) {
         Map<String, String> attributes = new LinkedHashMap<>();
         //  _ 前缀不进请求指纹，但会随审计事件落盘：intent/result 靠它配对，审批绑定不受影响。
         attributes.put("_callId", UUID.randomUUID().toString());
@@ -941,8 +966,8 @@ public final class McpProtocol {
                 digests.put(field, sha256(nodeText(arguments.get(field)))));
         //  WebMCP 审批不能只绑定客户端传来的工具名：同名工具换到另一个 frame/URL 后，
         //  同一个 grant 不能继续生效。身份由服务端从最近一次列举里解析，client 无法伪造。
-        attributes.putAll(browser.governanceAttributes(tool, arguments));
-        digests.putAll(browser.governanceDigests(tool, arguments));
+        attributes.putAll(invoker.governanceAttributes(tool, arguments));
+        digests.putAll(invoker.governanceDigests(tool, arguments));
         return new ToolCallRequest(tool, ToolRiskCatalog.sourceOf(tool), ToolRiskCatalog.riskOf(tool),
                 context.sessionId(), context.principal(), attributes, digests);
     }
@@ -1335,7 +1360,7 @@ public final class McpProtocol {
         return ToolResultSanitizer.sanitize(response(id, result));
     }
 
-    private static String firstLine(String diagnostics) {
+    static String firstLine(String diagnostics) {
         if (diagnostics == null || diagnostics.isBlank()) {
             return "no diagnostics";
         }
@@ -1369,7 +1394,7 @@ public final class McpProtocol {
         throw new IllegalArgumentException("progressToken must be a string or integer");
     }
 
-    private static String text(JsonNode node) {
+    static String text(JsonNode node) {
         return node != null && node.isTextual() ? node.asText() : null;
     }
 

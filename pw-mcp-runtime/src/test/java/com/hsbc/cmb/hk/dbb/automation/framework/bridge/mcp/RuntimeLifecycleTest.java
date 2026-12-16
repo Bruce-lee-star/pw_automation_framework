@@ -106,6 +106,22 @@ public class RuntimeLifecycleTest {
     }
 
     @Test
+    public void terminatedThreadsAreNotRetained() throws Exception {
+        RuntimeLifecycle lifecycle = new RuntimeLifecycle("t", err());
+        lifecycle.start();
+        for (int i = 0; i < 200; i++) {
+            Thread thread = new Thread(() -> { }, "owned-cycle-" + i);
+            thread.start();
+            thread.join(2_000L);
+            lifecycle.own(thread);
+        }
+        //  每次工具调用都会登记一条 pump 线程。若登记只增不减，这个数就等于调用次数，
+        //  并把线程闭包里的入站队列一起钉在堆上——长会话会线性涨。
+        assertTrue("terminated registrations must not accumulate, got " + lifecycle.ownedRegistered(),
+                lifecycle.ownedRegistered() <= 2);
+    }
+
+    @Test
     public void stageCannotBeAddedAfterShutdownStarted() {
         RuntimeLifecycle lifecycle = new RuntimeLifecycle("t", err());
         lifecycle.start();

@@ -59,8 +59,14 @@ public final class JsonlAuditSink implements AuditSink {
     private String chainStartHash = "";
     private long observedSize = -1L;
     private Object observedFileKey;
-    /** 关闭后拒绝重开：迟到 worker 的审计不该把服务收尾时关掉的文件再打开一次。 */
-    private boolean closed;
+    /**
+     * 关闭后拒绝重开：迟到 worker 的审计不该把服务收尾时关掉的文件再打开一次。
+     *
+     * <p>volatile 且不再由 {@code synchronized} 保护：`write`/`close` 若仍是实例同步方法，
+     * 一个线程在等跨进程文件锁时会攥着实例监视器，把本实例所有写入一起堵住，
+     * 锁序调整就白做了。通道与链状态仍由 {@code writeLock} 独占。</p>
+     */
+    private volatile boolean closed;
     /** 自上次推进锚点以来写入的事件数；只用于节流，不参与链校验。 */
     private int pendingAnchorEvents;
     private long lastAnchorNanos = System.nanoTime();
@@ -79,7 +85,7 @@ public final class JsonlAuditSink implements AuditSink {
     }
 
     @Override
-    public synchronized void write(ToolCallAuditEvent event) throws IOException {
+    public void write(ToolCallAuditEvent event) throws IOException {
         try {
             writeOnce(event);
         } catch (ClosedByInterruptException e) {
@@ -117,12 +123,16 @@ public final class JsonlAuditSink implements AuditSink {
     }
 
     private void writeOnce(ToolCallAuditEvent event) throws IOException {
-        writeLock.lock();
-        try {
-            Path lockFile = lockFile();
-            ensureParentReady(lockFile);
-            try (FileChannel lockChannel = openLockChannel(lockFile);
-                 FileLock ignored = exclusiveLock(lockChannel)) {
+        //  锁序：先跨进程文件锁，再 JVM 内 writeLock。
+        //  反过来（先内存锁再睡等文件锁）会让一个外部进程把本 JVM 的所有审计写入——包括
+        //  执行前的 intent 同步路径——一起堵在内存锁上，最长 30s。交换之后，等锁的线程不持有
+        //  任何本地锁，本地其它写者仍能推进自己的事件。
+        Path lockFile = lockFile();
+        ensureParentReady(lockFile);
+        try (FileChannel lockChannel = openLockChannel(lockFile);
+             FileLock ignored = exclusiveLock(lockChannel)) {
+            writeLock.lock();
+            try {
                 ensureOpenLocked();
                 //  锚点被篡改或换了密钥时必须当场拒绝写入，不能等按批推进才暴露。
                 AuditChain.assertAnchorConsistent(file, chainKey);
@@ -166,43 +176,46 @@ public final class JsonlAuditSink implements AuditSink {
                     pendingAnchorEvents = 0;
                     lastAnchorNanos = System.nanoTime();
                 }
+            } finally {
+                writeLock.unlock();
             }
-        } finally {
-            writeLock.unlock();
         }
     }
 
     @Override
-    public synchronized void close() throws IOException {
+    public void close() throws IOException {
         closed = true;
         IOException failure = null;
+        //  与 writeOnce 同一锁序：先文件锁、再 writeLock。关闭路径也不能在等文件锁时持有内存锁，
+        //  否则一个正在写审计的外部进程会让"关桥"卡满 30s。
+        if (channel != null && channel.isOpen()) {
+            //  关闭前把最后一批 intent 的 force 与锚点补齐，不能因为节流而丢掉收尾证据。
+            try (FileChannel lockChannel = openLockChannel(lockFile());
+                 FileLock ignored = exclusiveLock(lockChannel)) {
+                writeLock.lock();
+                try {
+                    flushLocked();
+                } finally {
+                    writeLock.unlock();
+                }
+            } catch (IOException e) {
+                failure = e;
+            }
+        }
         writeLock.lock();
         try {
-            if (channel != null && channel.isOpen()) {
-                //  关闭前把最后一批 intent 的 force 与锚点补齐，不能因为节流而丢掉收尾证据。
-                try (FileChannel lockChannel = FileChannel.open(lockFile(),
-                        StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                     FileLock ignored = exclusiveLock(lockChannel)) {
-                    flushLocked();
-                } catch (IOException e) {
+            //  closeChannel 的 RuntimeException 也不能把 writeLock 留在锁住状态。
+            try {
+                closeChannel();
+            } catch (IOException e) {
+                if (failure == null) {
                     failure = e;
+                } else {
+                    failure.addSuppressed(e);
                 }
             }
         } finally {
-            //  closeChannel 的 RuntimeException 也不能把 writeLock 留在锁住状态。
-            try {
-                try {
-                    closeChannel();
-                } catch (IOException e) {
-                    if (failure == null) {
-                        failure = e;
-                    } else {
-                        failure.addSuppressed(e);
-                    }
-                }
-            } finally {
-                writeLock.unlock();
-            }
+            writeLock.unlock();
         }
         if (failure != null) {
             throw failure;

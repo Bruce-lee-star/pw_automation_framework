@@ -30,7 +30,10 @@ final class SessionCleanupLane implements AutoCloseable {
     private final BlockingQueue<Runnable> tasks = new LinkedBlockingQueue<>();
     private final PrintStream err;
     private final Thread worker;
-    private volatile boolean closed;
+    /** 不再接受新任务（关闭开始）；不代表车道线程已退出。 */
+    private volatile boolean stopAccepting;
+    /** 车道线程已真正结束：此后页面上没有其他线程，才允许调用方自己动手。 */
+    private volatile boolean terminated;
 
     SessionCleanupLane(PrintStream err, McpMetrics metrics) {
         this.err = err;
@@ -43,22 +46,40 @@ final class SessionCleanupLane implements AutoCloseable {
         return worker;
     }
 
+    boolean terminated() {
+        return terminated;
+    }
+
     /**
      * 提交一次收口并在预算内等它完成。
      *
      * @param task         收口动作（可为 null，等价于无事可做）
      * @param budgetMillis 最多等待时间
-     * @return true=在预算内完成（或无事可做）；false=超时或车道已关闭
+     * @return true=在预算内完成（或无事可做）；false=超时，或车道已停止收任务
      */
     boolean submitAndWait(Runnable task, long budgetMillis) {
         if (task == null) {
             return true;
         }
-        if (closed) {
-            //  车道已停（关闭窗口里的迟到 worker 才会走到这里）：收口绝不能因为"车道停了"而丢失，
-            //  否则被放弃的 page 一直挂着。退回调用线程直接执行——此刻没有第二个线程在驱动它，
-            //  而且调用方本来就是那个被放弃的 worker，它自己也带着有界收尾的语义。
-            McpProtocol.diagWarn(err, "[mcp][warn] session cleanup lane is closed;"
+        if (stopAccepting) {
+            //  关闭窗口里的迟到收口。这里只有一个判据：**车道线程是否已经终止**。
+            //  · 已终止（close() 正常 join 完）：此刻没有第二个线程在碰 page，可以在调用线程收口——
+            //    这也是关闭窗口里唯一还能把被放弃的 page 关掉的路径，丢了它页面就一直挂着。
+            //  · 未终止（close() 等超时了）：它可能正卡在一次原生 close 里，此时在调用线程动手就是
+            //    两条线程驱动同一个 page。宁可让 page 随进程退出回收，也不并发。
+            long bounded = Math.max(1L, Math.min(budgetMillis, CLOSE_JOIN_MILLIS));
+            try {
+                worker.join(bounded);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (!terminated) {
+                McpProtocol.diagWarn(err, "[mcp][warn] session cleanup lane is still running after "
+                        + bounded + "ms; refusing to run the abandoned-session cleanup on the caller"
+                        + " (that would drive the same page from two threads)");
+                return false;
+            }
+            McpProtocol.diagWarn(err, "[mcp][warn] session cleanup lane has stopped;"
                     + " running the abandoned-session cleanup on the calling worker instead");
             try {
                 task.run();
@@ -84,23 +105,27 @@ final class SessionCleanupLane implements AutoCloseable {
     }
 
     private void run() {
-        while (true) {
-            Runnable task;
-            try {
-                task = tasks.take();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
+        try {
+            while (true) {
+                Runnable task;
+                try {
+                    task = tasks.take();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                if (task == POISON) {
+                    return;
+                }
+                try {
+                    task.run();
+                } catch (Throwable t) {
+                    //  收口失败不能再抛回线程池：调用方在 finally 里，抛出去会让 leave 之后的现场无人知晓。
+                    McpProtocol.diagError(err, "[mcp][error] cancel cleanup failed: " + t);
+                }
             }
-            if (task == POISON) {
-                return;
-            }
-            try {
-                task.run();
-            } catch (Throwable t) {
-                //  收口失败不能再抛回线程池：调用方在 finally 里，抛出去会让 leave 之后的现场无人知晓。
-                McpProtocol.diagError(err, "[mcp][error] cancel cleanup failed: " + t);
-            }
+        } finally {
+            terminated = true;
         }
     }
 
@@ -112,7 +137,7 @@ final class SessionCleanupLane implements AutoCloseable {
      */
     @Override
     public void close() {
-        closed = true;
+        stopAccepting = true;
         tasks.offer(POISON);
         try {
             worker.join(CLOSE_JOIN_MILLIS);

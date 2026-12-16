@@ -402,6 +402,9 @@ public final class BrowserToolAdapter {
                 ObjectNode refusal = (ObjectNode) node;
                 refusal.put("action", action == null ? "" : action);
                 refusal.put("finalUrl", truncate(AuditRedactor.text(observed), MAX_TEXT_CHARS));
+                //  入口拒绝与落点拒绝是两种控制：前者没发请求，后者请求已经发出去了。
+                //  运维需要能区分"策略挡住了"和"跳转已经发生、只是被终止"，所以显式标注。
+                refusal.put("blockedOn", "landing");
                 return Result.failed(refusal.toString());
             }
         } catch (IOException | RuntimeException e) {
@@ -420,6 +423,9 @@ public final class BrowserToolAdapter {
             refusal.put("success", false);
             refusal.put("tool", tool);
             refusal.put("blocked", true);
+            //  入口拒绝：请求没有发出。与 after-navigation 的 "landing" 拒绝区分开，
+            //  前者说明策略生效，后者说明跳转已经发生、只是被终止（需要复核宿主行为）。
+            refusal.put("blockedOn", "entry");
             refusal.put("reason", truncate(AuditRedactor.text(e.getMessage()), MAX_TEXT_CHARS));
             refusal.put("remediation", "Use a server-approved http(s) origin; file targets require server-side"
                     + " scheme and fixture-root configuration");
