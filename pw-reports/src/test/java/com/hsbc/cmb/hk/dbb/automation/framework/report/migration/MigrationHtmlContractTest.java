@@ -140,6 +140,31 @@ class MigrationHtmlContractTest {
     }
 
     @Test
+    @DisplayName("两侧都有 JSON 正文时按字段逐行对比，不同字段标 CHANGED 并计入 changed 计数")
+    void marksChangedBodyField() throws IOException {
+        ObjectNode report = report("{\"amount\":100,\"host\":\"127.0.0.1:8899\"}");
+        ObjectNode api = (ObjectNode) report.path("apis").get(0);
+        ObjectNode candidate = api.putObject("candidate");
+        candidate.put("caseId", "deposit");
+        candidate.put("method", "POST");
+        ObjectNode candRequest = candidate.putObject("request");
+        candRequest.putObject("headers").put("Accept", "application/json");
+        candRequest.putObject("queryParams").put("page", "1");
+        candRequest.putObject("body").put("text", "{\"amount\":100}");
+        candidate.putObject("response").putObject("headers").put("Content-Type", "application/json");
+        candidate.putObject("response").put("body", "{\"amount\":100,\"host\":\"localhost:8899\"}");
+
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
+
+        assertThat(content)
+                .contains("st-CHANGED")
+                .contains("Response body")
+                .contains("1 changed")
+                .contains(">host<");
+    }
+
+    @Test
     @DisplayName("证据正文里的标签被转义，不能把注入文本渲染成脚本")
     void escapesEvidencePayload() throws IOException {
         String content = Files.readString(new MigrationHtmlRenderer()

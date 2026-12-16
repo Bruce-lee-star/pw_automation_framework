@@ -184,6 +184,15 @@ public final class MigrationHtmlRenderer {
         return (diff > 0 ? "+" : "") + diff + " ms";
     }
 
+    /** 状态码 → 徽标配色类：2xx/3xx 绿（ok）、4xx/5xx 红（bad）、缺失灰（na）。 */
+    private static String statusClass(Object code) {
+        int value = code instanceof Integer ? (Integer) code : 0;
+        if (value <= 0) {
+            return "na";
+        }
+        return value >= 400 ? "bad" : "ok";
+    }
+
     private static String statusOf(String raw) {
         String value = raw == null ? "" : raw.trim();
         if (value.isEmpty()) {
@@ -245,6 +254,8 @@ public final class MigrationHtmlRenderer {
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("stableKey", api.path("stableKey").asText(""));
             view.put("caseId", api.path("caseId").asText(""));
+            view.put("headMethod", api.path("method").asText(""));
+            view.put("headPath", api.path("basePath").asText("") + api.path("endpoint").asText(""));
             view.put("entityName", api.path("entityName").asText(""));
             view.put("method", api.path("method").asText(""));
             view.put("basePath", api.path("basePath").asText(""));
@@ -275,6 +286,8 @@ public final class MigrationHtmlRenderer {
             view.put("candElapsed", hasCandidate ? humanDuration(candidate.path("elapsedMs").asLong(0)) : "-");
             view.put("baseBytes", hasBaseline ? baseline.path("response").path("body").path("bytes").asLong(0) : 0);
             view.put("candBytes", hasCandidate ? candidate.path("response").path("body").path("bytes").asLong(0) : 0);
+            view.put("baseStatusClass", statusClass(view.get("baseCode")));
+            view.put("candStatusClass", statusClass(view.get("candCode")));
             view.put("delta", delta(hasBaseline ? baseline.path("elapsedMs").asLong(0) : 0,
                     hasCandidate ? candidate.path("elapsedMs").asLong(0) : 0, hasBaseline && hasCandidate));
             view.put("baselineJson", hasBaseline ? pretty(baseline) : "");
@@ -526,9 +539,10 @@ public final class MigrationHtmlRenderer {
             }
             paths.sort(String.CASE_INSENSITIVE_ORDER);
             for (String path : paths) {
-                String level = levels.getOrDefault(key + "." + path, "");
+                String level = levels.getOrDefault(key + "." + path.toLowerCase(Locale.ROOT), "");
                 addRow(section, path, pick(base, path), pick(cand, path), level);
             }
+            changed = (Integer) section.get("changedRows");
         } else if (hasBaseline && hasCandidate) {
             changed = section.get("baseText").equals(section.get("candText")) ? 0 : 1;
         }

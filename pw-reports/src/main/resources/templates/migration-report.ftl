@@ -145,56 +145,71 @@
                      border-radius:6px; cursor:pointer; }
         .flt-reset:hover { color:var(--primary); border-color:var(--primary); background:#eff6ff; }
 
-        /* ── 明细：逐字段 左(baseline) 右(candidate) 对比 ──────────────────── */
+        /* ── 明细：一张卡片 + 细行，观感对齐 per-case 报告的 API Request ────────── */
         .cmp-tbl tr.mig-det > td { padding:0; background:#f8fbff; border-bottom:1px solid #e3ecf9; }
-        .det-box { padding:12px 14px 14px; }
-        .det-group { font-size:9.5px; font-weight:700; letter-spacing:.12em; text-transform:uppercase;
-                     color:#94a3b8; margin:12px 0 0; padding:0 2px 4px; }
-        .det-group:first-child { margin-top:2px; }
-        .sec { background:#fff; border:1px solid #e3ecf9; border-radius:9px; padding:8px 10px 9px;
-               margin-top:8px; min-width:0; }
-        .sec h4 { display:flex; align-items:baseline; gap:8px; margin:0 0 5px;
-                  font-size:10px; font-weight:700; letter-spacing:.09em; text-transform:uppercase;
-                  color:#64748b; }
-        .sec h4 .cnt { font-weight:500; letter-spacing:0; text-transform:none; color:#a8b4c6; }
-        .sec h4 .flag { margin-left:auto; font-size:9.5px; font-weight:700; letter-spacing:.06em;
-                        text-transform:uppercase; padding:1px 6px; border-radius:999px; }
+        .det-box { padding:10px 12px 12px; }
+        /* 卡片外壳与 api-card 同参数：细边框 + 8px 圆角 + 内部裁切 */
+        .mig-card { border:1px solid var(--border); border-radius:8px; background:var(--surface);
+                    overflow:hidden; min-width:0; }
+        .mig-card + .mig-card { margin-top:10px; }
+        /* 顶部字段表头：只出现一次，避免每个分区重复三列标签 */
+        .mig-labels { display:grid; grid-template-columns:minmax(104px,132px) minmax(0,1fr) minmax(0,1fr);
+                      gap:0 10px; padding:6px 10px; background:#f8fafc;
+                      border-bottom:1px solid var(--border); }
+        .mig-labels span { font-size:9px; letter-spacing:.08em; text-transform:uppercase; color:#a8b4c6; }
+        .mig-labels .rid { font-weight:600; letter-spacing:0; text-transform:none; color:#7c8ba0;
+                           font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:9.5px; }
+        /* 分区标题条：浅底通栏，夹在细行之间形成节奏 */
+        .mig-sec { display:flex; align-items:baseline; gap:8px; padding:5px 10px;
+                   background:#f8fafc; border-top:1px solid var(--border);
+                   font-size:9.5px; font-weight:700; letter-spacing:.09em; text-transform:uppercase;
+                   color:#64748b; }
+        .mig-card > .mig-sec:first-of-type { border-top:0; }
+        .mig-grp + .mig-grp { border-top:2px solid rgba(15,23,42,.10); }
+        .mig-sec .cnt { font-weight:500; letter-spacing:0; text-transform:none; color:#a8b4c6;
+                        font-size:10px; }
+        .mig-sec .flag { margin-left:auto; font-size:9px; font-weight:700; letter-spacing:.06em;
+                         padding:0 6px; border-radius:999px; }
+        .mig-sec.is-empty .cnt { font-style:italic; }
+        .mig-sec.is-empty { background:#fcfdfe; color:#9aa7b8; }
         .flag.warn { background:#fef3c7; color:#92400e; }
         .flag.bad  { background:#fee2e2; color:#991b1b; }
-        .fhead, .frow { display:grid; grid-template-columns:minmax(120px,22%) 1fr 1fr;
-                        align-items:baseline; min-width:0; }
-        .fhead span { font-size:9px; letter-spacing:.08em; text-transform:uppercase; color:#bcc7d6;
-                      padding:0 8px 3px; }
-        .frow { border-top:1px solid #f4f7fb; }
-        .frow > * { min-width:0; }
-        .fname { font:10.5px ui-monospace,Consolas,monospace; color:#64748b; padding:4px 8px;
+        .flag.ig   { background:#eef2f8; color:#64748b; }
+        /* 字段行：label | baseline | candidate，虚线分隔（同 api-row） */
+        .mig-field { display:grid; grid-template-columns:minmax(104px,132px) minmax(0,1fr) minmax(0,1fr);
+                     gap:0 10px; padding:5px 10px; font-size:11.5px; }
+        .mig-field + .mig-field { border-top:1px dashed rgba(15,23,42,.08); }
+        .mig-field > * { min-width:0; }
+        .mig-k { color:var(--text-2); font-weight:600;
+                 font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:11px;
                  overflow-wrap:anywhere; }
-        .fcell { font:11px ui-monospace,Consolas,monospace; color:#0f172a; padding:4px 8px;
-                 white-space:pre-wrap; overflow-wrap:anywhere; }
-        .fcell.cand { border-left:1px solid #eef2f7; }
-        .fcell .nil, .nil { color:#cbd5e1; }
-        .frow.st-SAME .fcell { color:#8b98aa; }
-        .frow.st-CHANGED { background:#fffdf2; }
-        .frow.st-CHANGED .fcell { color:#8a5a00; }
-        .frow.st-MISSING .fcell.cand, .frow.st-EXTRA .fcell.base { color:#b42318; }
-        .frow.st-MISSING, .frow.st-EXTRA { background:#fffafa; }
-        .frow.st-IGNORED { background:#fafbfd; }
-        .frow.st-IGNORED .fcell { color:#94a3b8; }
-        .frow.st-INFO .fcell { color:#94a3b8; }
-        .igtag { margin-left:6px; font-family:inherit; font-size:8.5px; font-weight:600;
+        .mig-v { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; line-height:1.6;
+                 color:#334155; white-space:pre-wrap; overflow-wrap:anywhere; }
+        .mig-v.cand { border-left:1px dashed rgba(15,23,42,.12); padding-left:10px; }
+        .mig-v .nil, .nil { color:#cbd5e1; }
+        .mig-field.st-SAME .mig-v { color:#8b98aa; }
+        .mig-field.st-CHANGED { background:#fffdf2; }
+        .mig-field.st-CHANGED .mig-v { color:#8a5a00; }
+        .mig-field.st-MISSING, .mig-field.st-EXTRA { background:#fffaf9; }
+        .mig-field.st-MISSING .mig-v.cand, .mig-field.st-EXTRA .mig-v:not(.cand) { color:#b42318; }
+        .mig-field.st-IGNORED, .mig-field.st-INFO { background:#fbfcfe; }
+        .mig-field.st-IGNORED .mig-v, .mig-field.st-INFO .mig-v { color:#9aa7b8; }
+        .igtag { margin-left:5px; font-family:inherit; font-size:8.5px; font-weight:600;
                  letter-spacing:.05em; text-transform:uppercase; color:#94a3b8; white-space:nowrap;
                  border:1px solid #e2e8f0; border-radius:4px; padding:0 4px; }
-        .empty { font-size:11px; color:#a8b4c6; font-style:italic; padding:2px 8px 3px; }
+        .empty { font-size:11px; color:#a8b4c6; font-style:italic; padding:5px 10px; }
         .absent { font-size:11px; color:#b42318; background:#fef2f2; border:1px solid #fde2e2;
                   border-radius:7px; padding:5px 9px; margin-bottom:8px; }
 
-        details.raw { margin-top:6px; }
-        details.raw > summary { cursor:pointer; font-size:10.5px; color:#94a3b8; }
+        details.raw { border-top:1px dashed rgba(15,23,42,.08); }
+        details.raw > summary { cursor:pointer; font-size:10.5px; color:#94a3b8; padding:5px 10px; }
         details.raw > summary:hover { color:var(--primary); }
-        .raw-cols { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:6px; }
-        .raw-h { font-size:9.5px; letter-spacing:.07em; text-transform:uppercase; color:#b6c2d4; margin-bottom:3px; }
-        .raw-cols pre { margin:0; padding:8px 10px; max-height:220px; overflow:auto; background:#fbfcfe;
-                        border:1px solid #e8eef7; border-radius:7px; font:10.5px/1.55 ui-monospace,Consolas,monospace;
+        details.raw[open] > summary { border-bottom:1px solid #eef2f7; }
+        .raw-cols { display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:8px 10px 10px; }
+        .raw-h { font-size:9px; letter-spacing:.08em; text-transform:uppercase; color:#b6c2d4; margin-bottom:3px; }
+        .raw-cols pre { margin:0; padding:8px 10px; max-height:220px; overflow:auto; background:#f8fafc;
+                        border:1px solid var(--border); border-radius:6px;
+                        font:11px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;
                         white-space:pre-wrap; overflow-wrap:anywhere; }
 
         @media (max-width:1100px) {
@@ -227,58 +242,50 @@
 <#-- 一行一个字段：左 baseline、右 candidate，值不同才高亮 -->
 <#macro fieldrows rows>
   <#list rows as r>
-    <div class="frow st-${r.state?html}">
-      <span class="fname">${r.name?html}<#if r.state == "IGNORED"><span class="igtag">ignored</span></#if></span>
-      <span class="fcell"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></span>
-      <span class="fcell cand"><#if r.cand?has_content>${r.cand?html}<#else><span class="nil">—</span></#if></span>
+    <div class="mig-field st-${r.state?html}">
+      <span class="mig-k">${r.name?html}<#if r.state == "IGNORED"><span class="igtag">ignored</span></#if></span>
+      <span class="mig-v"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></span>
+      <span class="mig-v cand"><#if r.cand?has_content>${r.cand?html}<#else><span class="nil">—</span></#if></span>
     </div>
   </#list>
 </#macro>
 
 <#macro section s>
   <#if s.kind == "body">
-    <div class="sec">
-      <h4>${s.title}<span class="cnt">${s.changedRows?c} changed<#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span>
-        <#if s.changed><span class="flag${s.json?then(' warn',' bad')}">diff</span></#if></h4>
-      <#if s.empty>
-        <div class="empty">no body captured on either side</div>
-      <#elseif s.json>
+    <#if s.empty>
+      <div class="mig-sec is-empty">${s.title}<span class="cnt">no body captured on either side</span></div>
+    <#else>
+      <div class="mig-sec">${s.title}<span class="cnt"><#if s.json><#if (s.changedRows gt 0)>${s.changedRows?c} changed<#else>identical</#if><#else><#if s.changed>differs<#else>identical</#if> (raw text)</#if><#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span>
+        <#if s.changed><span class="flag${s.json?then(' warn',' bad')}">diff</span></#if></div>
+      <#if s.json>
         <#if (s.changedRows gt 0)>
-          <div class="fhead"><span>field</span><span>baseline</span><span>candidate</span></div>
           <@fieldrows rows=s.rows/>
-        <#else>
-          <div class="empty">field-by-field identical</div>
         </#if>
       <#else>
-        <div class="empty">non-JSON payload — compared as raw text (<#if s.changed>differs<#else>identical</#if>)</div>
+        <div class="empty">non-JSON payload — value compared as raw text</div>
       </#if>
-      <#if s.baseText?has_content || s.candText?has_content>
-        <details class="raw">
-          <summary>raw text</summary>
-          <div class="raw-cols">
-            <div>
-              <div class="raw-h">baseline</div>
-              <#if s.baseText?has_content><pre>${s.baseText?html}</pre><#else><div class="empty">empty</div></#if>
-            </div>
-            <div>
-              <div class="raw-h">candidate</div>
-              <#if s.candText?has_content><pre>${s.candText?html}</pre><#else><div class="empty">empty</div></#if>
-            </div>
+    </#if>
+    <#if s.baseText?has_content || s.candText?has_content>
+      <details class="raw">
+        <summary>raw text</summary>
+        <div class="raw-cols">
+          <div>
+            <div class="raw-h">baseline</div>
+            <#if s.baseText?has_content><pre>${s.baseText?html}</pre><#else><div class="empty">empty</div></#if>
           </div>
-        </details>
-      </#if>
-    </div>
-  <#elseif s.rows?has_content || s.always>
-    <div class="sec">
-      <h4>${s.title}<span class="cnt">${s.rows?size} field<#if (s.rows?size gt 1)>s</#if> · ${s.changedRows?c} changed<#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span>
-        <#if s.changed><span class="flag warn">diff</span></#if></h4>
-      <#if s.rows?has_content>
-        <div class="fhead"><span>field</span><span>baseline</span><span>candidate</span></div>
-        <@fieldrows rows=s.rows/>
-      <#else>
-        <div class="empty">${s.emptyText?html}</div>
-      </#if>
-    </div>
+          <div>
+            <div class="raw-h">candidate</div>
+            <#if s.candText?has_content><pre>${s.candText?html}</pre><#else><div class="empty">empty</div></#if>
+          </div>
+        </div>
+      </details>
+    </#if>
+  <#elseif s.rows?has_content>
+    <div class="mig-sec">${s.title}<span class="cnt">${s.rows?size} field<#if (s.rows?size gt 1)>s</#if><#if (s.changedRows gt 0)> · ${s.changedRows?c} changed</#if><#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span>
+      <#if s.changed><span class="flag warn">diff</span></#if></div>
+    <@fieldrows rows=s.rows/>
+  <#elseif s.always>
+    <div class="mig-sec is-empty">${s.title}<span class="cnt">${s.emptyText?html}</span></div>
   </#if>
 </#macro>
 
@@ -477,13 +484,18 @@
               <#if !api.hasCandidate>
                 <div class="absent">not captured in the candidate round</div>
               </#if>
-              <div class="det-group">Request · baseline vs candidate</div>
-              <#list api.requestSections as s><@section s=s/></#list>
-              <div class="det-group">Response · baseline vs candidate</div>
-              <#list api.responseSections as s><@section s=s/></#list>
+              <div class="mig-card">
+              <div class="mig-labels">
+                <span>field</span>
+                <span>baseline <b class="rid">${detail.baseline.runId?html}</b></span>
+                <span>candidate <b class="rid">${detail.candidate.runId?html}</b></span>
+              </div>
+              <div class="mig-grp"><#list api.requestSections as s><@section s=s/></#list></div>
+              <div class="mig-grp"><#list api.responseSections as s><@section s=s/></#list></div>
+            </div>
 
-              <#if api.diffs?has_content>
-                <details class="raw">
+            <#if api.diffs?has_content>
+                <details class="raw" style="margin-top:8px;border:1px solid var(--border);border-radius:8px;background:var(--surface)">
                   <summary>all field differences (${api.diffCount?c}<#if (api.ignoredCount gt 0)>, ${api.ignoredCount?c} ignored</#if>)</summary>
                   <div class="tbl-scroll">
                   <table class="facts-tbl" style="margin-top:6px;min-width:640px">

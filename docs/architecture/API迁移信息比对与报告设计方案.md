@@ -490,14 +490,22 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 
 对照表每行两行式：第一行 `METHOD / path`（右侧灰字 case id 或 `no case`），第二行 `base 200 · 48 ms · 81 B → cand 200 · 58 ms · 81 B`，最右列固定 172px 竖排 verdict 徽标 + `Δ time · N diffs`。这样在 640px 窄窗也不会横向溢出，无须横向滚动即可读完整行。
 
-点行展开明细，**按 API 语义分区、逐字段左右对比**：每个分区是一张卡片，卡内先给 `field / baseline / candidate` 表头，再一行一个字段——左侧固定 baseline 值、右侧 candidate 值，中间一条发丝线分隔；两侧值不同才高亮（变更琥珀底、缺失/新增红色值），相同字段值置灰压低噪音。字段在分区内按名字升序，分区本身按固定顺序排列（请求行 → query / path / form → 请求头 → 请求正文 → 响应状态 → 响应头 / cookie → 响应正文），因此同一个 API 每次生成的顺序一致，可直接对照。
+点行展开明细，**一张卡片、逐字段左右对比**，卡片的头部、行距、字号、配色全部对齐 per-case 报告里 `API Request` 那一块（`test-outcome.ftl` 的 `apiCard` + `report-v2.css` 的 `.api-card` 体系），不另造一套视觉：
+
+- 卡片外框 1px 细边 + 8px 圆角 + `overflow:hidden`；卡内**只出现一次** `field / baseline / candidate` 表头，右侧带上两侧 `runId`，分区内不再重复三列标签。
+- 每个语义分区是一条浅底通栏标题（`REQUEST LINE` / `REQUEST HEADERS` …），标题右侧给 `N fields · M changed`，有变更才追加 `diff` 徽标。
+- 字段行三列栅格 `104–132px | 1fr | 1fr`，11.5px 等宽字体、`#334155`，行间虚线分隔（与 `.api-row` 同参数）；左侧列 narrow 到 104px 让长 header 名也能整行读。
+- 两侧值不同才染色：变更琥珀底、缺失/新增加粗红值、`IGNORED` / `INFO` 灰化；相同字段值一并灰化压低噪音。
+- 请求块与响应块之间用 2px 更重的分隔线切开，一眼能分清两边语义。
+- **空分区压成一行**（标题 + 斜体灰字，如 `REQUEST HEADERS  no request headers recorded for this call`），不再占一张卡的体积；正文两侧都没采到同样只占一行。
+- 字段在分区内按名字升序，分区本身按固定顺序排列（请求行 → query / path / form → 请求头 → 请求正文 → 响应状态 → 响应头 / cookie → 响应正文），因此同一个 API 每次生成的顺序一致，可直接对照。
 
 | 分区 | 内容 |
 |---|---|
 | Request line | `method` / `path` / `url` 三个字段；`url` 只是上下文（含 host，两轮必然不同），标 `INFO` 不计差异 |
 | Query parameters / Path parameters / Form parameters | 按名合并两侧，逐行标 SAME / CHANGED / MISSING / EXTRA |
 | Request headers | 同上；两侧都没采到时显式写 "no request headers recorded for this call"，不省略分区 |
-| Request payload | 可解析 JSON 时逐字段左右对比（只展示变更字段），另附两侧原文（`<details>` 展开） |
+| Request payload | 可解析 JSON 时逐字段左右对比（只展示变更字段），另附两侧原文（`<details>` 展开）；只有两侧都采到 JSON 才走字段级，否则退回原文比对 |
 | Response status | `code` 一个字段，左右并列 |
 | Response headers / cookies | 按名合并逐行比较（`date` 等易变字段落 WARN，配了 `ignore.paths` 的落 IGNORED） |
 | Response body | 同 Request payload 口径 |
@@ -505,7 +513,9 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 
 命中 `api.migration.ignore.paths` 的字段：值照实展示、行标 `IGNORED` 并置灰，不计入分区的 `changed`，行级汇总显示为 `N diffs · M ignored`。
 
-明细默认收起（CSS `display:none`），无 JS 时也不会铺满页面；所有动态文本走模板 `?html` 转义。布局约束：`.fhead` / `.frow` 及其栅格子项统一 `min-width:0`，长 URL、长 header 值在各自列内换行而不是把卡片撑破；对照表不设 `min-width`，靠两行式结构自适应窄窗。
+明细默认收起（CSS `display:none`），无 JS 时也不会铺满页面；所有动态文本走模板 `?html` 转义。布局约束：`.mig-field` 及其栅格子项统一 `min-width:0`，长 URL、长 header 值在各自列内换行而不是把卡片撑破；对照表不设 `min-width`，靠两行式结构自适应窄窗。
+
+正文字段的 `changed` 计数取自字段行本身（`addRow` 累加），不再在分区收尾时用局部变量覆盖——否则两侧正文不同也会渲染成 `identical`（`MigrationHtmlContractTest#marksChangedBodyField` 守着这条）。
 
 正文字段（`preview` / `bytes` / `sidecar`）按 §7 口径展示，`sidecar` 为同目录相对路径，离线可打开。
 

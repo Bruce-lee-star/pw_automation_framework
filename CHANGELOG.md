@@ -36,8 +36,13 @@ superseded_by: null
 - 迁移报告的 API 明细改为**逐字段左右对比**：每个语义分区一张卡，卡内 `field / baseline / candidate` 三列栅格，左侧固定基线值、右侧候选值、中间发丝线分隔；字段在分区内按名升序、分区按固定顺序（请求行 → query/path/form → 请求头 → 请求正文 → 响应状态 → 响应头/cookie → 响应正文）。变更行琥珀底、缺失/新增侧红字、相同字段置灰；完整 URL 标 `INFO`（含 host，两轮必然不同）不计差异。正文原文进折叠区双栏 `<pre>`；`.fhead` / `.frow` 栅格子项统一 `min-width:0`，长值换行不再撑破卡片。
 - 新增迁移配置 `api.migration.ignore.paths`：逗号分隔的差异路径列表，命中即记 `IGNORE`——进明细与 "all field differences"，但不进 blocking / warning 计数、不影响 verdict，用于"这个字段业务上就不比"（与 `volatile.*` 的"仍然比、只降级"区分）。支持精确、前缀、叶子（不带点）与 `*` 通配；生效值写进 `effective.ignoredPaths`，报告比对表上方渲染 `IGNORED PATHS` 条并注明有多少处差异被排除在裁决外。
 
+### 变更
+
+- 迁移报告 API 明细的观感与 per-case 报告 `API Request` 对齐：原先"每个分区一张白卡 + 三列 10.5px 灰字"改成**一张卡片**——卡内只出现一次 `field / baseline / candidate` 表头（右侧带两侧 runId），每个语义分区是一条浅底通栏标题（含 `N fields · M changed` 与 `diff` 徽标），字段行 11.5px 等宽字体、虚线分隔、栅格 `104–132px | 1fr | 1fr`。请求块与响应块之间用 2px 分隔线切开；空分区压成一行斜体说明，不再各占一张卡。明细体积明显收敛，单 API 展开高度从近千像素降到约 400px。
+
 ### 修复
 
+- 迁移报告里两侧 JSON 正文不同的 API 被渲染成 `Response body · identical`：`bodySection` 在字段行已经累加过 `changedRows` 之后，又用未赋值的局部变量把它覆盖回 0。改为沿用字段行的计数（diff 分级键同时改为不区分大小写匹配），补 `MigrationHtmlContractTest#marksChangedBodyField` 守住。
 - 迁移快照合并把 URL 整段误脱敏成 `http://127.0.0.1:*****`：`ScrubGate` 的 base64 规则字母表含 `/`，`host:port + path` 够 40 字符就被当成 base64 吃掉。改为**模式规则只作用于 URL 之外**的文本，URL 内部仍按 query 名掩码；补回归用例。
 - 迁移报告比对表复用 `.api-row` 类名，撞上 `report-v2.css` 里同名 `display:grid` 规则，整表被拉成一列；行类改为 `mig-row` / `mig-det`，并去掉与 Request 重复的 Stable key 列（改为单元格 `title`）。
 - 迁移快照合并两处静默丢数据：分片是按线程开的，退出钩子只关"自己线程"那一片（还顺手新建空片），业务线程缓冲的记录全丢（`meta.json` 写 `records=12`、`snapshot.json` 却是 `[]`）；`merge()` 二次调用会把已关分片读成空数组覆盖快照。改为登记所有已开分片、合并前全关，无分片且快照已存在直接返回，合并后新记录重开分片。
