@@ -492,12 +492,12 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 
 点行展开明细，**一张 `api-card` 卡片、逐字段对比**——卡片直接复用 per-case 报告里 `API Request` 那一块的 class 与度量（`test-outcome.ftl` 的 `apiCard` + `report-v2.css` 的 `.api-card` / `.api-card-head` / `.api-row` / `.api-label` / `.api-value`），不另造一套视觉：
 
-- 卡片头 `.api-card-head`：方法徽标（`.api-method.api-m-<verb>`，按动词配色）+ 路径 + `baseline 状态码 · 耗时 → candidate 状态码 · 耗时`，右侧灰字 `baselineRunId → candidateRunId`。Δ time 不再重复进头部（对照表右列已有 `Δ time · N diffs`）。
-- 正文是**两列** `标签 | 值`（`.api-row`，标签列 `minmax(104px,132px)`，值列等宽 11.5px `#334155`），与 per-case 的 `API Request` 完全同构。
-- **两侧相同的字段只写一次值**；不同的字段写成 `baseline → candidate`，在同一行内用箭头分隔（基线灰 `#64748b`、候选琥珀 `#b45309` 加粗）。不再左右各占一列把两个值拉开半屏，窄窗下也不用横向跳读。
-- 每个语义分区是一条浅底行（`background:#f8fafc`，4px 上下内距，11px），标签加粗、值侧写 `identical` / `N changed` / `M ignored`，有差异时追加 `diff` 徽标；**全小写、无字距**，不再用灰底通栏色条。
-- 字段行 5px 上下内距、行间虚线（`.api-row + .api-row`）、悬停浅蓝；字段名 11.5px 等宽 `#3f5069` 半粗。页面正文宽 1160px。
-- 只有变更行才染色：候选值琥珀加粗、`MISSING` / `EXTRA` 行淡红底、`IGNORED` / `INFO` 灰化；相同值保持正文色，避免整页发灰。
+- 卡片头 `.api-card-head`：方法徽标（`.api-method.api-m-<verb>`，按动词配色）+ 路径 + `baseline 状态码 · 耗时 → candidate 状态码 · 耗时`。Δ time 不再重复进头部（对照表右列已有 `Δ time · N diffs`）。
+- 头部之下是一条**列头行**（`.mig-cols`，10.5px 半粗、`#e6ebf2` 底）：`field | baseline · <baselineRunId> | candidate · <candidateRunId>`，一眼看清左右两列分别是哪一轮。
+- 正文是**三列对照表**：`minmax(112px,150px) | 1fr | 1fr`。**标签格灰底（`#eef2f7`）加粗**、右侧一条竖线；**两个值格白底**，候选格左侧一条竖线；行间 1px 实线（`#eef2f7`），悬停时标签格加深、值格转极浅蓝。
+- **两侧相同的字段只写一次值**，从基线列跨到候选列尾；不同的字段左右各自成格，横向位置严格对齐，便于逐字节扫读。
+- 每个语义分区是一条同样的三列行：标签格灰底加粗，值格浅底写 `identical` / `N changed` / `M ignored`，有差异时追加 `diff` 徽标；**全小写、无字距**，不再用灰底通栏色条。
+- 只有变更才染色：候选格浅琥珀底 + 左侧 2px 琥珀条 + 值 `#a8480a` 加粗；`MISSING` / `EXTRA` 行的值格淡红底；`IGNORED` / `INFO` 仅降饱和度。标签格与未变更值格保持白/灰本色，避免整块发灰。
 - **连续的空分区合并成一条 `not captured`**：标签为 `not captured`，值侧列出被合并的分区名（如 `query parameters, path parameters, form parameters, request headers, request payload`），位置上仍留在原顺序处。
 - 字段在分区内按名字升序，分区本身按固定顺序排列（请求行 → query / path / form → 请求头 → 请求正文 → 响应状态 → 响应头 / cookie → 响应正文），因此同一个 API 每次生成的顺序一致，可直接对照。
 

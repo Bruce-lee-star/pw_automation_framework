@@ -38,7 +38,7 @@ superseded_by: null
 
 ### 变更
 
-- 迁移报告 API 明细改为**直接复用 per-case 报告 `API Request` 的组件与度量**：卡片外壳用 `.api-card`，头部用 `.api-card-head`（方法徽标 `api-m-<verb>` + 路径 + `baseline 状态码/耗时 → candidate 状态码/耗时` + 两侧 runId），正文改回**两列** `标签 | 值`（`.api-row` / `.api-label` / `.api-value`，标签 104–132px）。两侧相同只写一次值；不同时写成 `baseline → candidate` 一行内联（基线灰、候选琥珀加粗），不再左右各占一列、把两个值拉开半屏。分区不再是灰底通栏色条，而是同一栅格里的浅底行（`not captured` 也走这一行）；字段行 11.5px 等宽、虚线分隔、行距收紧到 4–5px。原先"三列表头 + 跨列 + 2px 分隔线"的写法取消。
+- 迁移报告 API 明细改为**三列对照表**：`field / baseline / candidate`，标签格灰底（`#eef2f7`）加粗 + 竖线分隔，两侧值格白底；头部下方补一条列头行（`field | baseline · <runId> | candidate · <runId>`），明确左右各属哪一轮。两侧相同的字段仍只写一次值（跨两列），不同则左右各自成格对齐；变更只在候选格上色（浅琥珀底 + 左侧 2px 琥珀条），`MISSING`/`EXTRA` 值格淡红、`IGNORED`/`INFO` 仅降饱和度。卡片外壳与头部（方法徽标 + 路径 + `状态码 · 耗时 → 状态码 · 耗时`）继续复用 per-case 的 `.api-card` / `.api-card-head`。
 
 ### 修复
 

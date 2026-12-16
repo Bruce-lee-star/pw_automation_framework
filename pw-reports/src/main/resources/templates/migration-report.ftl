@@ -161,11 +161,18 @@
                      color:#b45309; }
         .mig-rid { flex:none; margin-left:auto; font:10px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;
                    color:#94a3b8; }
-        /* 分区行：白底 + 上边框分段，不再用灰底条 */
-        .api-row.mig-sec { background:#fff; border-top:1px solid var(--border);
-                           padding:7px 10px 4px; font-size:11px; }
+        /* 列头：标清左右两侧分别是哪一轮 */
+        .api-row.mig-cols { display:grid; grid-template-columns:minmax(112px,150px) minmax(0,1fr) minmax(0,1fr);
+                            padding:0; background:#e6ebf2; border-bottom:1px solid #dbe3ec; }
+        .mig-cols > span { padding:5px 10px; font-size:10.5px; font-weight:700; color:#46586e; }
+        .mig-cols > span.cand { border-left:1px solid #d3dbe6; }
+        /* 分区行：与字段行同栅格；标签格灰底加粗，值格白底 */
+        .api-row.mig-sec { display:grid; grid-template-columns:minmax(112px,150px) minmax(0,1fr) minmax(0,1fr);
+                           background:#fff; border-top:1px solid #e3e8ef; padding:0; font-size:11px; }
         .mig-card > .api-row.mig-sec:first-child { border-top:0; }
-        .mig-sec .api-label { color:#1f2d3d; font-weight:700; letter-spacing:0; }
+        .mig-sec .api-label { background:#eef2f7; border-right:1px solid #e3e8ef; padding:6px 10px;
+                              color:#1f2d3d; font-weight:700; letter-spacing:0; }
+        .mig-sec .api-value { background:#fbfcfe; padding:6px 10px; grid-column:2 / 4; }
         .mig-sec .cnt { color:#8494a8; font-weight:400; }
         .mig-sec.is-empty .cnt { font-style:italic; }
         .mig-sec .flag { margin-left:6px; font-size:9.5px; font-weight:700; letter-spacing:0;
@@ -173,20 +180,25 @@
         .flag.warn { background:#fde8b4; color:#7a4a00; }
         .flag.bad  { background:#fbd5d5; color:#8a1c1c; }
         .flag.ig   { background:#e3e9f1; color:#4b5c72; }
-        /* 字段行：白底、近黑值，只有真差异才上色 */
-        .api-row.mig-f { align-items:baseline; padding:5px 10px; }
-        .mig-f:hover { background:#f4f8ff; }
-        .mig-f .api-label { font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
-                            font-size:11.5px; font-weight:600; color:#243247;
+        /* 字段行：标签格灰底加粗 | 基线值白底 | 候选值白底 */
+        .api-row.mig-f { display:grid; grid-template-columns:minmax(112px,150px) minmax(0,1fr) minmax(0,1fr);
+                         gap:0; align-items:stretch; padding:0; border-top:1px solid #eef2f7; }
+        .mig-f > * { min-width:0; }
+        .mig-f .api-label { background:#eef2f7; border-right:1px solid #e3e8ef; padding:6px 10px;
+                            font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
+                            font-size:11.5px; font-weight:700; color:#1f2d3d;
                             overflow-wrap:anywhere; }
-        .mig-f .api-value { color:#0f172a; }
-        .mv.b { color:#475569; }
+        .mig-f .api-value { background:#fff; padding:6px 10px; color:#0f172a; }
+        .mig-f .api-value.cand { border-left:1px solid #eef2f7; }
+        .mig-f .api-value.same { grid-column:2 / 4; }
+        .mig-f:hover .api-label { background:#eaeff6; }
+        .mig-f:hover .api-value { background:#fbfdff; }
+        .mv.b { color:#5b6b80; }
         .mv.c { color:#a8480a; font-weight:700; }
         .nil { color:#94a3b8; }
         .mig-f.st-IGNORED .api-value, .mig-f.st-INFO .api-value { color:#6b7c94; }
-        .mig-f.st-CHANGED { background:#fffaf0; box-shadow:inset 2px 0 0 #e8a33d; }
-        .mig-f.st-CHANGED:hover { background:#fff5e0; }
-        .mig-f.st-MISSING, .mig-f.st-EXTRA { background:#fff5f5; box-shadow:inset 2px 0 0 #d95656; }
+        .mig-f.st-CHANGED .api-value.cand { background:#fffaf0; box-shadow:inset 2px 0 0 #e8a33d; }
+        .mig-f.st-MISSING .api-value, .mig-f.st-EXTRA .api-value { background:#fff5f5; }
         .igtag { margin-left:5px; font-family:inherit; font-size:9.5px; font-weight:600;
                  color:#66768c; white-space:nowrap;
                  border:1px solid #dbe2ec; border-radius:4px; padding:0 4px; }
@@ -232,12 +244,17 @@
   </div>
 </div>
 
-<#-- 一行一个字段：两侧相同只写一次值；不同时写成 baseline → candidate（同 per-case api-row） -->
+<#-- 一行一个字段：标签格灰底 | 基线值 | 候选值，两侧相同则值跨两列只写一次 -->
 <#macro fieldrows rows>
   <#list rows as r>
     <div class="api-row mig-f st-${r.state?html}">
       <span class="api-label">${r.name?html}<#if r.state == "IGNORED"><span class="igtag">ignored</span></#if></span>
-      <span class="api-value"><#if r.state == "SAME"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if><#else><span class="mv b"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></span><span class="mig-arw"> → </span><span class="mv c"><#if r.cand?has_content>${r.cand?html}<#else><span class="nil">—</span></#if></span></#if></span>
+      <#if r.state == "SAME">
+        <span class="api-value same"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></span>
+      <#else>
+        <span class="api-value"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></span>
+        <span class="api-value cand"><#if r.cand?has_content>${r.cand?html}<#else><span class="nil">—</span></#if></span>
+      </#if>
     </div>
   </#list>
 </#macro>
@@ -485,7 +502,11 @@
                 <span class="mig-arw">→</span>
                 <span class="api-status api-s-${api.candStatusClass}">${api.candCode?c}</span>
                 <span class="api-ms">${api.candElapsed?html}</span>
-                <span class="mig-rid">${detail.baseline.runId?html} → ${detail.candidate.runId?html}</span>
+              </div>
+              <div class="api-row mig-cols">
+                <span>field</span>
+                <span>baseline · ${detail.baseline.runId?html}</span>
+                <span class="cand">candidate · ${detail.candidate.runId?html}</span>
               </div>
               <#list api.requestSections as s><@section s=s/></#list>
               <#list api.responseSections as s><@section s=s/></#list>
