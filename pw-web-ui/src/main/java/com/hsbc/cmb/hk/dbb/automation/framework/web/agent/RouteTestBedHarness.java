@@ -1,7 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.agent;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.OutboundRequestGuard;
-import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.OutboundRequestGuard;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChannel;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.SnapshotBounds;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
