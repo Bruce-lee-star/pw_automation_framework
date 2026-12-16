@@ -47,6 +47,8 @@ superseded_by: null
 - 请求头 / 响应头改成**整块 JSON 对象左右对看**：新增 `.api-row.mig-json` 渲染分支（`MigrationHtmlRenderer#isHeaderKey` / `#prettyMap`），头名按不区分大小写排序后 pretty-print 成对象，两侧各一 `<pre>`（`max-height:220px` 内滚动、长值 `pre-wrap`），不再一个头一行摊开。候选侧有变更时整块标琥珀底 + 左侧琥珀条。补 `MigrationHtmlContractTest#rendersHeadersAsJsonBlocks`。
 - 明细各分区行**不再打印 `identical` / `differs` 字样**：未变更就只留分区名（`.mig-sec.is-plain` 压成一行细条、字重降一档），变更才写 `N changed · N ignored` 与 `diff` 标记。两侧相同的值格依旧留空，不重复写同一份值。
 - 两侧相同的 JSON 正文按字段列出但**限 24 行**，其后一行写 `+N more identical fields — see raw text`；有变更的分区不截断，完整列出。
+- 明细字段**按采集到的原始顺序排列**（不再按名字升序）：`flattenJson` / `flatMap` 走的是快照里的插入顺序，基线先出、候选独有的键追加在后。按名排序会把 `accounts[0].username / password / env / role / profile / displayName` 这类有业务顺序的字段打散，读起来得来回找；分区本身仍按固定顺序（请求行 → query / path / form → 请求头 → 请求正文 → 响应状态 → 响应头 / cookie → 响应正文）。
+- 值不一致时**整行加底色**：`.mig-f.st-CHANGED` 的标签格 `#fbeed4`、两侧值格 `#fff8ec`、候选格 `#fff1d6` + 左侧 2px 琥珀条；`MISSING` / `EXTRA` 整行（含标签格）淡红。此前只染候选值格，扫读时容易漏掉"这行变了"。
 
 ### 修复
 

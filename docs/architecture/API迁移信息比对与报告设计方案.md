@@ -502,9 +502,9 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 - 每个语义分区是一条同样的三列行：标签格灰底加粗，值格只在有变更时写 `N changed` / `M ignored` 并追加 `diff` 徽标；**未变更就不写任何状态字样**（以往会打 `identical` / `differs`，属于同一信息的第二次表述，已去掉），分区行本身压成一条细分隔条。**全小写、无字距**，不再用灰底通栏色条。
 - 请求头 / 响应头**整块按 JSON 对象左右对看**（`renderer#isHeaderKey` + `#prettyMap`）：头名不区分大小写排序后 pretty-print，两侧各一 `<pre>`（限高 220px、内部滚动、长值自动折行），不再一个头一行摊开；这样"两轮头集合是否一致"和"某个头的值变没变"在同一次扫视里完成。
 - 两侧相同的 JSON 正文按字段列出但**限 24 行**，其后一行写 `+N more identical fields — see raw text` 指回折叠区原文；有变更的分区不截断，完整列出。
-- 只有变更才染色：候选格浅琥珀底 + 左侧 2px 琥珀条 + 值 `#a8480a` 加粗；`MISSING` / `EXTRA` 行的值格淡红底；`IGNORED` / `INFO` 仅降饱和度。标签格与未变更值格保持白/灰本色，避免整块发灰。
+- 只有变更才染色，且**整行染色**：`.mig-f.st-CHANGED` 的标签格 `#fbeed4`、两侧值格 `#fff8ec`、候选格 `#fff1d6` + 左侧 2px 琥珀条 + 值 `#a8480a` 加粗；`MISSING` / `EXTRA` 整行（含标签格）淡红底；`IGNORED` / `INFO` 仅降饱和度。未变更行保持白/灰本色。
 - **两侧都没采到的分区整条不渲染**：不出现 `not captured` 名目，也不罗列 `query parameters, path parameters, form parameters, request headers, request payload` 这些分区名——"这条调用本来就没有这些参数"不是差异，列出来只会让读者自己去猜哪些字段真的比了。分区只在至少有一侧采到数据时出现。
-- 字段在分区内按名字升序，分区本身按固定顺序排列（请求行 → query / path / form → 请求头 → 请求正文 → 响应状态 → 响应头 / cookie → 响应正文），因此同一个 API 每次生成的顺序一致，可直接对照。
+- 字段在分区内**按快照里的原始顺序排列**（基线先出、候选独有的键追加在后），不按名字排序：`accounts[0].username / password / env / role / profile / displayName` 这类字段自带业务顺序，排序会把它打散。分区本身按固定顺序（请求行 → query / path / form → 请求头 → 请求正文 → 响应状态 → 响应头 / cookie → 响应正文），同一 API 每次生成的顺序一致，可直接对照。
 
 | 分区 | 内容 |
 |---|---|

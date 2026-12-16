@@ -209,8 +209,11 @@
         .mv.c { color:#a8480a; font-weight:700; }
         .nil { color:#94a3b8; }
         .mig-f.st-IGNORED .api-value, .mig-f.st-INFO .api-value { color:#6b7c94; }
-        .mig-f.st-CHANGED .api-value.cand { background:#fffaf0; box-shadow:inset 2px 0 0 #e8a33d; }
+        .mig-f.st-CHANGED .api-label { background:#fbeed4; }
+        .mig-f.st-CHANGED .api-value { background:#fff8ec; }
+        .mig-f.st-CHANGED .api-value.cand { background:#fff1d6; box-shadow:inset 2px 0 0 #e8a33d; }
         .mig-f.st-MISSING .api-value, .mig-f.st-EXTRA .api-value { background:#fff5f5; }
+        .mig-f.st-MISSING .api-label, .mig-f.st-EXTRA .api-label { background:#fdeeee; }
         .igtag { margin-left:5px; font-family:inherit; font-size:9.5px; font-weight:600;
                  color:#66768c; white-space:nowrap;
                  border:1px solid #dbe2ec; border-radius:4px; padding:0 4px; }

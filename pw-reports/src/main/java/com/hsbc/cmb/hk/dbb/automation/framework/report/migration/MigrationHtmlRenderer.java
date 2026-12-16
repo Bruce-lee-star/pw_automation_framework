@@ -21,7 +21,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.TreeSet;
 
 /**
  * 报告 JSON → {@code migration-report.html}，走框架既有 FreeMarker 模板栈。
@@ -590,7 +589,7 @@ public final class MigrationHtmlRenderer {
             section.put("changed", !base.equals(cand));
             return section;
         }
-        List<String> names = new ArrayList<>(new TreeSet<>(String.CASE_INSENSITIVE_ORDER));
+        List<String> names = new ArrayList<>();
         for (String name : base.keySet()) {
             if (!names.contains(name)) {
                 names.add(name);
@@ -601,7 +600,6 @@ public final class MigrationHtmlRenderer {
                 names.add(name);
             }
         }
-        names.sort(String.CASE_INSENSITIVE_ORDER);
         for (String name : names) {
             String level = levels.getOrDefault(key + "." + name.toLowerCase(Locale.ROOT), "");
             addRow(section, name, pick(base, name), pick(cand, name), level);
@@ -652,7 +650,6 @@ public final class MigrationHtmlRenderer {
                     paths.add(path);
                 }
             }
-            paths.sort(String.CASE_INSENSITIVE_ORDER);
             for (String path : paths) {
                 String level = levels.getOrDefault(key + "." + path.toLowerCase(Locale.ROOT), "");
                 addRow(section, path, pick(base, path), pick(cand, path), level);
