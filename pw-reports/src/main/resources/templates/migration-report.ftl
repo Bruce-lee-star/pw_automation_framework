@@ -33,7 +33,7 @@
     <link rel="stylesheet" href="assets/report-v2.css"/>
     <style>
         /* ── 页面骨架：比总览页窄一档，数据密集页 1680 会把眼睛拉成扫视 ───────── */
-        .wrap { max-width:1240px; margin:20px auto 40px; padding:0 20px; }
+        .wrap { max-width:1160px; margin:20px auto 40px; padding:0 20px; }
         .card { padding:16px 18px; margin-bottom:14px; border-radius:10px;
                 box-shadow:0 1px 2px rgba(15,23,42,.05); }
         .card h3 { font-size:13px; margin-bottom:12px; letter-spacing:.01em; }
@@ -153,58 +153,59 @@
                     overflow:hidden; min-width:0; }
         .mig-card + .mig-card { margin-top:10px; }
         /* 顶部字段表头：只出现一次，避免每个分区重复三列标签 */
-        .mig-labels { display:grid; grid-template-columns:minmax(128px,168px) minmax(0,440px) minmax(0,440px);
-                      gap:0 12px; padding:6px 10px; background:#f8fafc;
-                      border-bottom:1px solid var(--border); }
-        .mig-labels span { font-size:10px; color:#94a3b8; }
-        .mig-labels .rid { font-weight:600; color:#64748b;
-                           font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:10px; }
+        .mig-labels { display:grid; grid-template-columns:minmax(112px,150px) minmax(0,1fr) minmax(0,1fr);
+                      gap:0 10px; padding:7px 10px; background:#eef2f7;
+                      border-bottom:1px solid #dde4ee; }
+        .mig-labels span { font-size:10.5px; color:#66768c; }
+        .mig-labels .rid { font-weight:700; color:#3f5069;
+                           font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:10.5px; }
         /* 分区标题条：浅底通栏，夹在细行之间形成节奏；小写、无字距，读起来不费劲 */
-        .mig-sec { display:flex; align-items:baseline; gap:8px; padding:5px 10px;
-                   background:#f5f7fb; border-top:1px solid var(--border);
-                   font-size:11px; font-weight:600; color:#4b5c72; }
+        .mig-sec { display:flex; align-items:baseline; gap:8px; padding:6px 10px;
+                   background:#eef2f7; border-top:1px solid #dde4ee;
+                   font-size:11.5px; font-weight:600; color:#33415a; }
         .mig-card > .mig-sec:first-of-type { border-top:0; }
-        .mig-grp + .mig-grp { border-top:2px solid rgba(15,23,42,.10); }
-        .mig-sec .cnt { font-weight:400; color:#94a3b8; font-size:10.5px; }
-        .mig-sec .flag { margin-left:auto; font-size:9.5px; font-weight:700;
-                         padding:0 6px; border-radius:999px; }
+        .mig-grp + .mig-grp { border-top:2px solid #cdd7e5; }
+        .mig-sec .cnt { font-weight:500; color:#6b7c94; font-size:11px; }
+        .mig-sec .flag { margin-left:auto; font-size:10px; font-weight:700;
+                         padding:0 7px; border-radius:999px; }
         .mig-sec.is-empty .cnt { font-style:italic; }
-        .mig-sec.is-empty { background:#fbfcfe; color:#8b98aa; }
-        .flag.warn { background:#fef3c7; color:#92400e; }
-        .flag.bad  { background:#fee2e2; color:#991b1b; }
-        .flag.ig   { background:#eef2f8; color:#64748b; }
+        .mig-sec.is-empty { background:#f7f9fc; color:#66768c; }
+        .flag.warn { background:#fde8b4; color:#7a4a00; }
+        .flag.bad  { background:#fbd5d5; color:#8a1c1c; }
+        .flag.ig   { background:#e3e9f1; color:#4b5c72; }
         /* 字段行：label | baseline | candidate，虚线分隔（同 api-row） */
-        .mig-field { display:grid; grid-template-columns:minmax(128px,168px) minmax(0,440px) minmax(0,440px);
-                     gap:0 12px; padding:6px 10px; font-size:12px; }
-        .mig-field + .mig-field { border-top:1px dashed rgba(15,23,42,.07); }
+        .mig-field { display:grid; grid-template-columns:minmax(112px,150px) minmax(0,1fr) minmax(0,1fr);
+                     gap:0 10px; padding:7px 10px; font-size:12.5px; }
+        .mig-field + .mig-field { border-top:1px dashed #e4e9f1; }
         .mig-field > * { min-width:0; }
-        .mig-field:hover { background:#f7faff; }
-        .mig-field.alt { background:#fafcff; }
-        .mig-field.alt:hover { background:#f5f9ff; }
-        .mig-k { color:#55657a; font-weight:500;
-                 font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:11.5px;
+        .mig-field:hover { background:#f2f7ff; }
+        .mig-field.alt { background:#fafbfd; }
+        .mig-field.alt:hover { background:#f2f7ff; }
+        .mig-k { color:#3f5069; font-weight:600;
+                 font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:12px;
                  overflow-wrap:anywhere; }
-        .mig-v { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; line-height:1.55;
-                 color:#1f2937; white-space:pre-wrap; overflow-wrap:anywhere; }
-        .mig-v.cand { border-left:1px dashed rgba(15,23,42,.10); padding-left:12px; }
-        .mig-v .nil, .nil { color:#cbd5e1; }
-        .mig-field.st-SAME .mig-v { color:#7d8b9d; }
-        .mig-field.st-CHANGED { background:#fffdf2; }
-        .mig-field.st-CHANGED:hover { background:#fffbe6; }
-        .mig-field.st-CHANGED .mig-v { color:#8a5a00; }
-        .mig-field.st-MISSING, .mig-field.st-EXTRA { background:#fffaf9; }
-        .mig-field.st-MISSING .mig-v.cand, .mig-field.st-EXTRA .mig-v:not(.cand) { color:#b42318; }
-        .mig-field.st-IGNORED, .mig-field.st-INFO { background:#fbfcfe; }
-        .mig-field.st-IGNORED .mig-v, .mig-field.st-INFO .mig-v { color:#93a1b3; }
-        .igtag { margin-left:5px; font-family:inherit; font-size:9px; font-weight:600;
-                 color:#94a3b8; white-space:nowrap;
-                 border:1px solid #e2e8f0; border-radius:4px; padding:0 4px; }
-        .empty { font-size:11px; color:#a8b4c6; font-style:italic; padding:5px 10px; }
-        .absent { font-size:11px; color:#b42318; background:#fef2f2; border:1px solid #fde2e2;
+        .mig-v { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; line-height:1.5;
+                 color:#1a2436; white-space:pre-wrap; overflow-wrap:anywhere; }
+        .mig-v.cand { border-left:1px dashed #dbe2ec; padding-left:10px; }
+        .mig-v.same { grid-column:2 / 4; }
+        .mig-v .nil, .nil { color:#9aa7b8; }
+        .mig-field.st-SAME .mig-v { color:#42506a; }
+        .mig-field.st-CHANGED { background:#fff6d9; }
+        .mig-field.st-CHANGED:hover { background:#ffefc2; }
+        .mig-field.st-CHANGED .mig-v { color:#7a4a00; font-weight:600; }
+        .mig-field.st-MISSING, .mig-field.st-EXTRA { background:#fdeeee; }
+        .mig-field.st-MISSING .mig-v.cand, .mig-field.st-EXTRA .mig-v:not(.cand) { color:#a01c1c; font-weight:600; }
+        .mig-field.st-IGNORED, .mig-field.st-INFO { background:#f7f9fc; }
+        .mig-field.st-IGNORED .mig-v, .mig-field.st-INFO .mig-v { color:#66768c; }
+        .igtag { margin-left:5px; font-family:inherit; font-size:9.5px; font-weight:600;
+                 color:#66768c; white-space:nowrap;
+                 border:1px solid #dbe2ec; border-radius:4px; padding:0 4px; }
+        .empty { font-size:11.5px; color:#66768c; font-style:italic; padding:6px 10px; }
+        .absent { font-size:11.5px; color:#a01c1c; background:#fdeeee; border:1px solid #f6d8d8;
                   border-radius:7px; padding:5px 9px; margin-bottom:8px; }
 
-        details.raw { border-top:1px dashed rgba(15,23,42,.07); }
-        details.raw > summary { cursor:pointer; font-size:10.5px; color:#94a3b8; padding:5px 10px; }
+        details.raw { border-top:1px dashed #e4e9f1; }
+        details.raw > summary { cursor:pointer; font-size:11px; color:#66768c; padding:6px 10px; }
         details.raw > summary:hover { color:var(--primary); }
         details.raw[open] > summary { border-bottom:1px solid #eef2f7; }
         .raw-cols { display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:8px 10px 10px; }
@@ -241,13 +242,17 @@
   </div>
 </div>
 
-<#-- 一行一个字段：左 baseline、右 candidate，值不同才高亮 -->
+<#-- 一行一个字段：两侧相同只写一次值（跨两列），值不同才左右并排 -->
 <#macro fieldrows rows>
   <#list rows as r>
     <div class="mig-field st-${r.state?html}<#if r_index % 2 == 1> alt</#if>">
       <span class="mig-k">${r.name?html}<#if r.state == "IGNORED"><span class="igtag">ignored</span></#if></span>
-      <span class="mig-v"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></span>
-      <span class="mig-v cand"><#if r.cand?has_content>${r.cand?html}<#else><span class="nil">—</span></#if></span>
+      <#if r.state == "SAME">
+        <span class="mig-v same"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></span>
+      <#else>
+        <span class="mig-v"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></span>
+        <span class="mig-v cand"><#if r.cand?has_content>${r.cand?html}<#else><span class="nil">—</span></#if></span>
+      </#if>
     </div>
   </#list>
 </#macro>

@@ -493,9 +493,10 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 点行展开明细，**一张卡片、逐字段左右对比**，卡片的头部、行距、字号、配色全部对齐 per-case 报告里 `API Request` 那一块（`test-outcome.ftl` 的 `apiCard` + `report-v2.css` 的 `.api-card` 体系），不另造一套视觉：
 
 - 卡片外框 1px 细边 + 8px 圆角 + `overflow:hidden`；卡内**只出现一次** `field / baseline / candidate` 表头，右侧带上两侧 `runId`，分区内不再重复三列标签。
-- 每个语义分区是一条浅底通栏标题（`request line` / `request headers` …），**全小写、无字距**，11px 常规字重；只有真出现差异才在标题右侧追加 `N changed`（命中 ignore 时再加 `M ignored`）与 `diff` 徽标，无变更的分区不带数字，避免整页都是 `0 changed`。
-- 字段行三列栅格 `128–168px | ≤440px | ≤440px`，12px 等宽字体、`#1f2937`，行间虚线分隔（与 `.api-row` 同参数）、隔行 2% 淡底帮助横向跟行；字段名 11.5px `#55657a`。两列取值各限宽 440px，宽屏下不再让左右两个值被拉到半个屏宽之外。
-- 两侧值不同才染色：变更琥珀底、缺失/新增加粗红值、`IGNORED` / `INFO` 灰化；相同字段值一并灰化压低噪音。
+- 每个语义分区是一条灰底通栏标题（`request line` / `request headers` …），**全小写、无字距**，11.5px 半粗；只有真出现差异才在标题右侧追加 `N changed`（命中 ignore 时再加 `M ignored`）与 `diff` 徽标，无变更的分区不带数字，避免整页都是 `0 changed`。
+- **两侧相同的字段只写一次值**，从 baseline 列起跨到候选列尾；只有 SAME 以外的行（CHANGED / MISSING / EXTRA / IGNORED / INFO）才左右并排两列。绝大多数行因此不需要横向跳读，横向对比只留在真正要看的两三行上。
+- 字段行 `150px | 1fr | 1fr` 栅格，12.5px 等宽字体、`#1a2436`，行间虚线、隔行淡底、悬停浅蓝；字段名 12px `#3f5069` 半粗。页面正文宽 1160px，不再让内容摊到 1400px 后每行都要横跨半屏。
+- 两侧值不同才染色：变更行琥珀底 + 深棕加粗值、缺失/新增行红底加粗、`IGNORED` / `INFO` 灰化；相同值保持正文色（不再一律灰掉，避免整页发灰、看着吃力）。
 - 请求块与响应块之间用 2px 更重的分隔线切开，一眼能分清两边语义。
 - **连续的空分区合并成一条 `not captured`**（斜体灰字列标题，如 `query parameters, path parameters, form parameters, request headers, request payload`），位置上仍留在原顺序处；不再每个空分区各占一条标题带。
 - 字段在分区内按名字升序，分区本身按固定顺序排列（请求行 → query / path / form → 请求头 → 请求正文 → 响应状态 → 响应头 / cookie → 响应正文），因此同一个 API 每次生成的顺序一致，可直接对照。
