@@ -15,10 +15,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeSet;
 
 /**
  * 报告 JSON → {@code migration-report.html}，走框架既有 FreeMarker 模板栈。
@@ -263,9 +265,289 @@ public final class MigrationHtmlRenderer {
                     hasCandidate ? candidate.path("elapsedMs").asLong(0) : 0, hasBaseline && hasCandidate));
             view.put("baselineJson", hasBaseline ? pretty(baseline) : "");
             view.put("candidateJson", hasCandidate ? pretty(candidate) : "");
+            // API 语义分块：请求行 / query / path / form / cookie / 请求头 / 请求正文 +
+            // 响应状态 / 响应头 / 响应正文。报告只按这些块展示与标记差异，不再整坨 JSON 对贴。
+            view.put("sections", sections(api, baseline, candidate, hasBaseline, hasCandidate));
             views.add(view);
         }
         return views;
+    }
+
+    /**
+     * 一个 API 的语义分块视图。
+     *
+     * <p>为什么不再整条记录对贴 JSON：迁移要看的是"这条 API 的请求与响应变没变"——请求行、
+     * query / path / form 参数、请求头、请求正文、响应状态、响应头、响应正文。记录里的
+     * order / sha256 / sidecar / 时间戳 / 字节数属于执行元数据，只在头部小字出现一次，
+     * 不参与展示级对贴，也不该占满页面。</p>
+     */
+    private List<Map<String, Object>> sections(JsonNode api, JsonNode baseline, JsonNode candidate,
+                                               boolean hasBaseline, boolean hasCandidate) {
+        Map<String, String> levels = diffLevels(api.path("diffs"));
+        List<Map<String, Object>> out = new ArrayList<>();
+        JsonNode baseReq = baseline.path("request");
+        JsonNode candReq = candidate.path("request");
+        JsonNode baseResp = baseline.path("response");
+        JsonNode candResp = candidate.path("response");
+
+        out.add(lineSection("request.line", "Request line", baseline, candidate,
+                hasBaseline, hasCandidate));
+        out.add(mapSection("request.queryParams", "Query parameters",
+                baseReq.path("queryParams"), candReq.path("queryParams"), levels,
+                hasBaseline, hasCandidate, false));
+        out.add(mapSection("request.pathParams", "Path parameters",
+                baseReq.path("pathParams"), candReq.path("pathParams"), levels,
+                hasBaseline, hasCandidate, false));
+        out.add(mapSection("request.formParams", "Form parameters",
+                baseReq.path("formParams"), candReq.path("formParams"), levels,
+                hasBaseline, hasCandidate, false));
+        // 请求头一定展示：两侧都没采到时要写明"没有"，否则读者无法区分"没变"与"没采"。
+        out.add(mapSection("request.headers", "Request headers",
+                baseReq.path("headers"), candReq.path("headers"), levels,
+                hasBaseline, hasCandidate, true));
+        out.add(bodySection("request.body", "Request payload",
+                bodyText(api, "baselineRequestBody", baseline, "request"),
+                bodyText(api, "candidateRequestBody", candidate, "request"), levels,
+                hasBaseline, hasCandidate));
+        out.add(statusSection(baseResp, candResp, hasBaseline, hasCandidate));
+        out.add(mapSection("response.headers", "Response headers",
+                baseResp.path("headers"), candResp.path("headers"), levels,
+                hasBaseline, hasCandidate, true));
+        out.add(mapSection("response.cookies", "Response cookies",
+                baseResp.path("cookies"), candResp.path("cookies"), levels,
+                hasBaseline, hasCandidate, false));
+        out.add(bodySection("response.body", "Response body",
+                bodyText(api, "baselineResponseBody", baseline, "response"),
+                bodyText(api, "candidateResponseBody", candidate, "response"), levels,
+                hasBaseline, hasCandidate));
+        return out;
+    }
+
+    /**
+     * 取一侧的正文原文：优先用 comparator 摘进报告的那份（副作用是完整的），
+     * 老报告或手工构造的 JSON 里可能只有记录内的 {@code body.text} 甚至直接是字符串，一并兜住。
+     */
+    private static String bodyText(JsonNode api, String embeddedField, JsonNode record, String section) {
+        String embedded = api.path(embeddedField).asText("");
+        if (!embedded.isEmpty()) {
+            return embedded;
+        }
+        JsonNode body = record.path(section).path("body");
+        if (body.isTextual()) {
+            return body.asText();
+        }
+        return body.path("text").asText("");
+    }
+
+    /** 差异路径 → 级别，供各行标 ERROR / WARN。 */
+    private Map<String, String> diffLevels(JsonNode diffs) {
+        Map<String, String> levels = new HashMap<>();
+        for (JsonNode diff : diffs) {
+            levels.put(diff.path("path").asText(""), diff.path("level").asText(""));
+        }
+        return levels;
+    }
+
+    private Map<String, Object> lineSection(String key, String title, JsonNode baseline,
+                                            JsonNode candidate, boolean hasBaseline,
+                                            boolean hasCandidate) {
+        Map<String, Object> section = newSection(key, title, "line", hasBaseline, hasCandidate);
+        section.put("baseMethod", hasBaseline ? baseline.path("method").asText("") : "");
+        section.put("candMethod", hasCandidate ? candidate.path("method").asText("") : "");
+        section.put("basePath", hasBaseline ? text(baseline, "basePath") + text(baseline, "endpoint") : "");
+        section.put("candPath", hasCandidate ? text(candidate, "basePath") + text(candidate, "endpoint") : "");
+        section.put("baseUrl", hasBaseline ? text(baseline, "url") : "");
+        section.put("candUrl", hasCandidate ? text(candidate, "url") : "");
+        boolean changed = !section.get("baseMethod").equals(section.get("candMethod"))
+                || !section.get("basePath").equals(section.get("candPath"));
+        section.put("changed", changed);
+        return section;
+    }
+
+    private Map<String, Object> statusSection(JsonNode baseResp, JsonNode candResp,
+                                              boolean hasBaseline, boolean hasCandidate) {
+        Map<String, Object> section = newSection("response.status", "Response status", "status",
+                hasBaseline, hasCandidate);
+        section.put("baseCode", hasBaseline ? baseResp.path("responseCode").asInt(0) : 0);
+        section.put("candCode", hasCandidate ? candResp.path("responseCode").asInt(0) : 0);
+        boolean changed = hasBaseline && hasCandidate
+                && baseResp.path("responseCode").asInt(0) != candResp.path("responseCode").asInt(0);
+        section.put("changed", changed);
+        return section;
+    }
+
+    private Map<String, Object> newSection(String key, String title, String kind,
+                                           boolean hasBaseline, boolean hasCandidate) {
+        Map<String, Object> section = new LinkedHashMap<>();
+        section.put("key", key);
+        section.put("title", title);
+        section.put("kind", kind);
+        section.put("hasBaseline", hasBaseline);
+        section.put("hasCandidate", hasCandidate);
+        section.put("rows", new ArrayList<Map<String, Object>>());
+        section.put("changedRows", 0);
+        section.put("changed", false);
+        return section;
+    }
+
+    /** 键值块（参数 / 头 / cookie）：按名合并两侧，逐行标 SAME / CHANGED / MISSING / EXTRA。 */
+    private Map<String, Object> mapSection(String key, String title, JsonNode baseMap,
+                                           JsonNode candMap, Map<String, String> levels,
+                                           boolean hasBaseline, boolean hasCandidate,
+                                           boolean alwaysShow) {
+        Map<String, Object> section = newSection(key, title, "map", hasBaseline, hasCandidate);
+        section.put("always", alwaysShow);
+        section.put("emptyText", "request.headers".equals(key)
+                ? "no request headers recorded for this call"
+                : "response.headers".equals(key)
+                ? "no response headers recorded"
+                : "none captured on either side");
+        Map<String, String> base = flatMap(baseMap);
+        Map<String, String> cand = flatMap(candMap);
+        List<String> names = new ArrayList<>(new TreeSet<>(String.CASE_INSENSITIVE_ORDER));
+        for (String name : base.keySet()) {
+            if (!names.contains(name)) {
+                names.add(name);
+            }
+        }
+        for (String name : cand.keySet()) {
+            if (!names.contains(name)) {
+                names.add(name);
+            }
+        }
+        names.sort(String.CASE_INSENSITIVE_ORDER);
+        List<Map<String, Object>> rows = new ArrayList<>();
+        int changed = 0;
+        for (String name : names) {
+            String b = pick(base, name);
+            String c = pick(cand, name);
+            String level = levels.getOrDefault(key + "." + name.toLowerCase(Locale.ROOT), "");
+            String state = !b.isEmpty() && c.isEmpty() ? "MISSING"
+                    : b.isEmpty() && !c.isEmpty() ? "EXTRA"
+                    : b.equals(c) ? "SAME" : "CHANGED";
+            if (!"SAME".equals(state)) {
+                changed++;
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("name", name);
+            row.put("base", b);
+            row.put("cand", c);
+            row.put("state", state);
+            row.put("level", level.isEmpty() ? ("SAME".equals(state) ? "" : "WARN") : level);
+            rows.add(row);
+        }
+        section.put("rows", rows);
+        section.put("changedRows", changed);
+        section.put("changed", changed > 0);
+        return section;
+    }
+
+    /** 正文块：能解析成 JSON 就给字段级对贴，否则给两侧原文。 */
+    private Map<String, Object> bodySection(String key, String title, String baseText, String candText,
+                                            Map<String, String> levels, boolean hasBaseline,
+                                            boolean hasCandidate) {
+        Map<String, Object> section = newSection(key, title, "body", hasBaseline, hasCandidate);
+        section.put("baseText", baseText == null ? "" : baseText);
+        section.put("candText", candText == null ? "" : candText);
+        boolean empty = section.get("baseText").equals("") && section.get("candText").equals("");
+        section.put("empty", empty);
+        JsonNode baseJson = parseJson(baseText);
+        JsonNode candJson = parseJson(candText);
+        boolean json = baseJson != null && candJson != null;
+        section.put("json", json);
+        List<Map<String, Object>> rows = new ArrayList<>();
+        int changed = 0;
+        if (json) {
+            Map<String, String> base = flattenJson(baseJson);
+            Map<String, String> cand = flattenJson(candJson);
+            List<String> paths = new ArrayList<>(base.keySet());
+            for (String path : cand.keySet()) {
+                if (!paths.contains(path)) {
+                    paths.add(path);
+                }
+            }
+            paths.sort(String.CASE_INSENSITIVE_ORDER);
+            for (String path : paths) {
+                String b = pick(base, path);
+                String c = pick(cand, path);
+                String level = levels.getOrDefault(key + "." + path, "");
+                String state = b.isEmpty() && !c.isEmpty() ? "EXTRA"
+                        : !b.isEmpty() && c.isEmpty() ? "MISSING"
+                        : b.equals(c) ? "SAME" : "CHANGED";
+                if (!"SAME".equals(state)) {
+                    changed++;
+                }
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("name", path);
+                row.put("base", b);
+                row.put("cand", c);
+                row.put("state", state);
+                row.put("level", level.isEmpty() ? ("SAME".equals(state) ? "" : "WARN") : level);
+                rows.add(row);
+            }
+        } else if (hasBaseline && hasCandidate) {
+            changed = section.get("baseText").equals(section.get("candText")) ? 0 : 1;
+        }
+        section.put("rows", rows);
+        section.put("changedRows", changed);
+        section.put("changed", changed > 0);
+        return section;
+    }
+
+    private static JsonNode parseJson(String text) {
+        if (text == null) {
+            return null;
+        }
+        String trimmed = text.strip();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        char head = trimmed.charAt(0);
+        if (head != '{' && head != '[') {
+            return null;
+        }
+        try {
+            return MAPPER.readTree(trimmed);
+        } catch (IOException ex) {
+            return null;
+        }
+    }
+
+    /** JSON → 扁平的 {@code a.b[0].c → 值}；数组按下标走。 */
+    private static Map<String, String> flattenJson(JsonNode node) {
+        Map<String, String> out = new LinkedHashMap<>();
+        collectFlatten(node, "", out, 0);
+        return out;
+    }
+
+    private static void collectFlatten(JsonNode node, String prefix, Map<String, String> out, int depth) {
+        if (node == null || node.isMissingNode() || depth > 24) {
+            return;
+        }
+        if (node.isObject()) {
+            node.fields().forEachRemaining(entry -> collectFlatten(entry.getValue(),
+                    prefix.isEmpty() ? entry.getKey() : prefix + "." + entry.getKey(), out, depth + 1));
+        } else if (node.isArray()) {
+            for (int i = 0; i < node.size(); i++) {
+                collectFlatten(node.get(i), prefix + "[" + i + "]", out, depth + 1);
+            }
+        } else {
+            out.put(prefix, node.asText(""));
+        }
+    }
+
+    private static Map<String, String> flatMap(JsonNode node) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (node == null || !node.isObject()) {
+            return out;
+        }
+        node.fields().forEachRemaining(entry -> out.put(entry.getKey(), entry.getValue().asText("")));
+        return out;
+    }
+
+    private static String pick(Map<String, String> map, String name) {
+        String value = map.get(name);
+        return value == null ? "" : value;
     }
 
     private List<Map<String, Object>> diffViews(JsonNode diffs) {

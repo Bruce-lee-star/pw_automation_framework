@@ -101,6 +101,33 @@
                         border:1px dashed var(--border); border-radius:8px; font-size:12px; }
         @media (max-width:1020px) { .cols { grid-template-columns:1fr; } }
         .chips { margin-top:6px; }
+
+        /* ── API 语义分区：请求与响应分开，行级标 SAME / CHANGED / MISSING ───── */
+        .sec { margin:0 0 18px; }
+        .sec:last-child { margin-bottom:0; }
+        .sec h4 { display:flex; flex-wrap:wrap; gap:8px; align-items:baseline; }
+        .sec h4 .cnt { font-weight:500; letter-spacing:0; text-transform:none; }
+        .sec h4 .flag { margin-left:auto; font-size:10px; font-weight:700; letter-spacing:.06em; }
+        .mig-line { display:flex; flex-wrap:wrap; gap:8px; align-items:center;
+                    font-size:12px; margin:0 0 4px; }
+        .mig-line code { font:12px ui-monospace,Consolas,monospace; background:#f1f5f9;
+                         border:1px solid var(--border); border-radius:5px; padding:2px 7px; }
+        .mig-endpoint { display:grid; gap:2px; font:11px ui-monospace,Consolas,monospace;
+                        color:var(--text-2); overflow-wrap:anywhere; }
+        .mig-kv { width:100%; min-width:0; table-layout:fixed; }
+        .mig-kv th, .mig-kv td { font-size:12px; padding:6px 9px; white-space:pre-wrap;
+                                 overflow-wrap:anywhere; vertical-align:top; }
+        .mig-kv thead th { background:#fff; }
+        .mig-kv td.name { width:24%; font-family:ui-monospace,Consolas,monospace; }
+        .mig-kv td.st { width:90px; white-space:nowrap; font-size:10px; font-weight:700;
+                        letter-spacing:.04em; color:var(--text-2); }
+        .mig-kv tr.st-CHANGED > td { background:#fffbeb; }
+        .mig-kv tr.st-MISSING > td, .mig-kv tr.st-EXTRA > td { background:#fef4f4; }
+        details.mig-raw { margin-top:8px; }
+        details.mig-raw > summary { cursor:pointer; font-size:11px; color:var(--text-2); }
+        details.mig-raw > summary:hover { color:var(--primary); }
+        .cols.tight { margin-top:8px; }
+        .cols.tight pre { max-height:240px; }
     </style>
 </head>
 <body>
@@ -247,7 +274,7 @@
   <#-- 比对结果 -->
   <div class="card">
     <h3><span class="icon"></span>API comparison
-      <span class="aside">sorted by stable key · click a row for field-level diffs and both raw records</span></h3>
+      <span class="aside">sorted by stable key · click a row for request line, headers, parameters and payloads per side</span></h3>
     <div class="tbl-scroll">
     <table class="tbl cmp-tbl" id="apiTbl">
       <thead>
@@ -294,35 +321,130 @@
         <tr class="mig-det" data-verdict="${api.verdict?html}" data-key="${api.stableKey?html}">
           <td colspan="7">
             <div class="det-box">
-              <#if api.diffs?has_content>
-                <h4>Field differences</h4>
-                <table class="tbl">
-                  <thead><tr><th style="width:26%">Path</th><th style="width:22%">Type</th>
-                             <th class="num-cell" style="width:8%">Level</th>
-                             <th>baseline</th><th>candidate</th></tr></thead>
-                  <tbody>
-                  <#list api.diffs as d>
-                    <tr>
-                      <td class="req-cell">${d.path?html}</td>
-                      <td>${d.type?html}</td>
-                      <td class="num-cell"><span class="lvl-${d.level?html}">${d.level?html}</span></td>
-                      <td class="req-cell">${d.baseline?html}</td>
-                      <td class="req-cell">${d.candidate?html}</td>
-                    </tr>
-                  </#list>
-                  </tbody>
-                </table>
+              <#if !api.hasBaseline>
+                <div class="absent">not captured in the baseline round</div>
               </#if>
-              <div class="cols">
-                <div>
-                  <h4>baseline record</h4>
-                  <#if api.hasBaseline><pre>${api.baselineJson?html}</pre><#else><div class="absent">not captured in the baseline round</div></#if>
-                </div>
-                <div>
-                  <h4>candidate record</h4>
-                  <#if api.hasCandidate><pre>${api.candidateJson?html}</pre><#else><div class="absent">not captured in the candidate round</div></#if>
-                </div>
-              </div>
+              <#if !api.hasCandidate>
+                <div class="absent">not captured in the candidate round</div>
+              </#if>
+              <#list api.sections as s>
+                <#if (s.hasBaseline || s.hasCandidate)>
+                  <#if s.kind == "line">
+                    <div class="sec">
+                      <h4>${s.title}<#if s.changed><span class="flag lvl-ERROR">CHANGED</span></#if></h4>
+                      <div class="mig-line">
+                        <span class="code">${s.baseMethod?html}</span>
+                        <code>${s.basePath?html}</code>
+                        <span class="dim">→</span>
+                        <span class="code c-2">${s.candMethod?html}</span>
+                        <code>${s.candPath?html}</code>
+                      </div>
+                      <div class="mig-endpoint">
+                        <span>baseline&nbsp;&nbsp;${s.baseUrl?html}</span>
+                        <span>candidate&nbsp;${s.candUrl?html}</span>
+                      </div>
+                    </div>
+                  <#elseif s.kind == "status">
+                    <div class="sec">
+                      <h4>${s.title}<#if s.changed><span class="flag lvl-ERROR">CHANGED</span></#if></h4>
+                      <div class="mig-line">
+                        <span>baseline</span><span class="code c-${((s.baseCode / 100)?int)?c}">${s.baseCode?c}</span>
+                        <span class="dim">→</span>
+                        <span>candidate</span><span class="code c-${((s.candCode / 100)?int)?c}">${s.candCode?c}</span>
+                      </div>
+                    </div>
+                  <#elseif s.kind == "map">
+                    <#if s.rows?has_content || s.always>
+                      <div class="sec">
+                        <h4>${s.title}<span class="cnt">${s.rows?size} item(s) · ${s.changedRows?c} changed</span>
+                          <#if s.changed><span class="flag lvl-WARN">DIFF</span></#if></h4>
+                        <#if s.rows?has_content>
+                        <table class="tbl mig-kv">
+                          <thead><tr><th>Name</th><th>baseline</th><th>candidate</th><th>State</th></tr></thead>
+                          <tbody>
+                          <#list s.rows as r>
+                            <tr class="st-${r.state?html}">
+                              <td class="name">${r.name?html}</td>
+                              <td><#if r.base?has_content>${r.base?html}<#else><span class="dim">—</span></#if></td>
+                              <td><#if r.cand?has_content>${r.cand?html}<#else><span class="dim">—</span></#if></td>
+                              <td class="st"><#if r.level?has_content><span class="lvl-${r.level?html}">${r.state?html}</span><#else>${r.state?html}</#if></td>
+                            </tr>
+                          </#list>
+                          </tbody>
+                        </table>
+                        <#else>
+                          <div class="dim" style="font-size:12px">${s.emptyText?html}</div>
+                        </#if>
+                      </div>
+                    </#if>
+                  <#else>
+                    <div class="sec">
+                      <h4>${s.title}<span class="cnt">${s.changedRows?c} changed</span>
+                        <#if s.changed><span class="flag lvl-ERROR">DIFF</span></#if></h4>
+                      <#if s.empty>
+                        <div class="dim" style="font-size:12px">no body captured on either side</div>
+                      <#elseif s.json>
+                        <#if (s.changedRows > 0)>
+                          <table class="tbl mig-kv">
+                            <thead><tr><th>Field</th><th>baseline</th><th>candidate</th><th>State</th></tr></thead>
+                            <tbody>
+                            <#list s.rows as r>
+                              <#if r.state != "SAME">
+                                <tr class="st-${r.state?html}">
+                                  <td class="name">${r.name?html}</td>
+                                  <td><#if r.base?has_content>${r.base?html}<#else><span class="dim">—</span></#if></td>
+                                  <td><#if r.cand?has_content>${r.cand?html}<#else><span class="dim">—</span></#if></td>
+                                  <td class="st"><#if r.level?has_content><span class="lvl-${r.level?html}">${r.state?html}</span><#else>${r.state?html}</#if></td>
+                                </tr>
+                              </#if>
+                            </#list>
+                            </tbody>
+                          </table>
+                        <#else>
+                          <div class="dim" style="font-size:12px">field-by-field identical</div>
+                        </#if>
+                      <#else>
+                        <div class="dim" style="font-size:12px">non-JSON payload — compared as raw text (<#if s.changed>differs<#else>identical</#if>)</div>
+                      </#if>
+                      <#if s.baseText?has_content || s.candText?has_content>
+                        <details class="mig-raw">
+                          <summary>payload text</summary>
+                          <div class="cols tight">
+                            <div>
+                              <h4>baseline payload</h4>
+                              <#if s.baseText?has_content><pre>${s.baseText?html}</pre><#else><div class="absent">empty</div></#if>
+                            </div>
+                            <div>
+                              <h4>candidate payload</h4>
+                              <#if s.candText?has_content><pre>${s.candText?html}</pre><#else><div class="absent">empty</div></#if>
+                            </div>
+                          </div>
+                        </details>
+                      </#if>
+                    </div>
+                  </#if>
+                </#if>
+              </#list>
+
+              <#if api.diffs?has_content>
+                <details class="mig-raw">
+                  <summary>all field differences (${api.diffCount?c})</summary>
+                  <table class="tbl mig-kv" style="margin-top:8px">
+                    <thead><tr><th>Path</th><th>Type</th><th>Level</th><th>baseline</th><th>candidate</th></tr></thead>
+                    <tbody>
+                    <#list api.diffs as d>
+                      <tr>
+                        <td class="req-cell">${d.path?html}</td>
+                        <td>${d.type?html}</td>
+                        <td class="num-cell"><span class="lvl-${d.level?html}">${d.level?html}</span></td>
+                        <td class="req-cell">${d.baseline?html}</td>
+                        <td class="req-cell">${d.candidate?html}</td>
+                      </tr>
+                    </#list>
+                    </tbody>
+                  </table>
+                </details>
+              </#if>
             </div>
           </td>
         </tr>

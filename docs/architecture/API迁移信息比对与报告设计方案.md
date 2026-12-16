@@ -402,7 +402,9 @@ stableKey = caseId + "|" + normalize(entityName) + "|" + upper(method) + "|"
 
 | 产物 | 格式 | 用途 |
 |---|---|---|
-| `migration-report.json` | UTF-8 JSON | CI 归档、机器消费、门禁输入 |
+| `<runId>/<role>/run.json` | UTF-8 JSON（schema 3.0） | 单轮执行事实：runId / role / host / 时间窗 / 时长 / 记录数 / caseSource / cases[]，报告的两轮概览就取自这里 |
+| `<runId>/<role>/snapshot.json` | UTF-8 JSON | 该轮全部 API 记录（比对输入） |
+| `migration-report.json` | UTF-8 JSON（schema 3.0） | CI 归档、机器消费、门禁输入 |
 | `migration-report.html` | FreeMarker 模板 + `assets/report-v2.css` | 人工复核、流水线附件 |
 
 HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/migration-report.ftl`，样式 `assets/report-v2.css`（`StaticAssets.copyAssets(outDir)` 拷贝到输出目录），构件复用 `.topbar / .kpis / .kpi / .card / .tbl / .badge`，因此本地打开时与 `index.html` 同一观感；页面级 `<style>` 只补差异级配色与并排正文面板两处增量。`email-report` 那种"全部样式内联"的做法**不适用**——那份限制来自邮件客户端不加载外部 CSS，迁移报告是本地/CI 产物。
@@ -411,15 +413,19 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 
 ```json
 {
-  "schemaVersion": "2.0",
+  "schemaVersion": "3.0",
   "generatedAt": "2026-12-15T10:35:00Z",
   "mode": "COMPARE",
   "configFingerprint": "sha256:...",
   "effective": { "enabled": true, "mode": "COMPARE", "role": "AUTO", "keyMode": "CASE_STEP" },
   "evidence": { "captureError": 0, "snapshotComplete": true,
                 "runs": {
-                  "baseline":  { "runId": "20261215-103000-18412", "role": "BASELINE",  "records": 128, "snapshotComplete": true },
-                  "candidate": { "runId": "20261215-111500-20733", "role": "CANDIDATE", "records": 128, "snapshotComplete": true }
+                  "baseline":  { "runId": "20261215-103000-18412", "role": "BASELINE",  "records": 128, "snapshotComplete": true,
+                                 "host": "https://old-host", "startedAt": "...", "finishedAt": "...", "durationMs": 6012,
+                                 "caseSource": "EVIDENCE", "cases": [ { "caseId": "deposit", "status": "PASSED", "apiCount": 12 } ] },
+                  "candidate": { "runId": "20261215-111500-20733", "role": "CANDIDATE", "records": 128, "snapshotComplete": true,
+                                 "host": "https://new-host", "startedAt": "...", "finishedAt": "...", "durationMs": 6270,
+                                 "caseSource": "REPORT_BUS", "cases": [ { "caseId": "deposit", "status": "PASSED", "apiCount": 12 } ] }
                 },
                 "hosts": { "baseline": "https://old-host", "candidate": "https://new-host", "changed": true } },
   "summary": { "totalApis": 128, "equal": 120, "withError": 5, "withWarnOnly": 2, "inconclusive": 1, "verdict": "FAIL" },
@@ -434,17 +440,20 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
       "occurrenceIndex": 0,
       "verdict": "FAIL",
       "baseline": {
-        "url": "https://old-host/api/orders",
-        "baseUri": "https://old-host",
-        "request": { "headers": {}, "pathParams": {}, "queryParams": {}, "formParams": {},
-                     "cookies": {}, "body": { "sha256": "sha256:...", "bytes": 8421, "preview": "{\"amount\":100}", "sidecar": "bodies/ab12.req" } },
+        "method": "POST", "url": "https://old-host/api/orders", "baseUri": "https://old-host",
+        "startedAt": "...", "finishedAt": "...", "elapsedMs": 231,
+        "request": { "headers": { "Content-Type": "application/json" }, "pathParams": {}, "queryParams": {},
+                     "formParams": {}, "cookies": {}, "body": { "sha256": "sha256:...", "bytes": 8421, "preview": "{\"amount\":100}", "sidecar": "bodies/ab12.req" } },
         "response": { "responseCode": 200, "headers": {}, "cookies": {},
-                      "body": { "sha256": "sha256:...", "bytes": 1520, "preview": "{...}", "sidecar": "bodies/cd34.resp" } },
-        "elapsedMs": 231
+                      "body": { "sha256": "sha256:...", "bytes": 1520, "preview": "{...}", "sidecar": "bodies/cd34.resp" } }
       },
       "candidate": { "...": "同结构" },
+      "baselineRequestBody":  "{\"amount\": 100}",
+      "candidateRequestBody": "{\"amount\": 100}",
+      "baselineResponseBody": "{ ... }",
+      "candidateResponseBody": "{ \"amount\": 108 }",
       "diffs": [
-        { "path": "response.body.items[3].amount", "type": "BODY_MISMATCH", "level": "ERROR",
+        { "path": "response.body.amount", "type": "BODY_MISMATCH", "level": "ERROR",
           "baseline": "100", "candidate": "108" },
         { "path": "response.headers.date", "type": "VOLATILE_DIFFERENT", "level": "WARN" }
       ]
@@ -455,14 +464,30 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 
 - `configFingerprint`：非敏感生效键的摘要（**排除** `FULL_HOST_URL` 值本身）。
 - 报告**不存在** `overrideApplied` / `hostSource` / `candidateHost` / `fullHostUrl` 等来源字段。
+- `evidence.runs.{baseline,candidate}`（3.0 新增）：一轮的**执行事实**——`runId / role / host / startedAt / finishedAt / durationMs / records / snapshotComplete / caseSource / cases[]`，用来回答"这一轮何时开跑、跑在哪、跑了多少、case 边界哪来的"。
+- `caseSource` 取值 `REPORT_BUS` / `EVIDENCE`：只有真收到 `ReportBus` 事件（`MigrationRunListener`）才记 `REPORT_BUS`，否则退回快照推断的 `EVIDENCE`，不假装有 case 边界。
 - 每个 API 记录都包含 §6.1 全部字段类别，空值以空对象表示，不省略字段组。
-- `schemaVersion` 2.0：与 v1 的 512 字符摘要模型不兼容，比对器遇到 1.x 快照直接判 `SNAPSHOT_UNAVAILABLE` 并提示重采。
+- `*RequestBody` / `*ResponseBody`（3.0 新增）：从 sidecar 摘出的正文原文，只随**报告**走，供 HTML 直接展示请求 payload 与响应体；单侧上限 16384 字符，超限截断并追加 `… [truncated at N chars]` 标记，不静默丢。
+- `schemaVersion` 3.0：在 2.0 基础上增加 `evidence.runs`、记录级 `startedAt/finishedAt` 与四个正文回填字段；比对依然逐段看 `request.headers / pathParams / queryParams / formParams / cookies / body` 与 `response.responseCode / error / headers / cookies / cookieAttributes / body`，**不做整条记录 JSON 的全量 diff**。
 
 ### 9.3 HTML 视图
 
-信息架构与总览页一致：顶栏（schema / mode / 生成时刻 / **两侧 runId**，三栏布局同 `index.ftl`）→ KPI 一排（比对数 / EQUAL / 差异 / 警告 / INCONCLUSIVE / verdict）→ Evidence 卡（两轮 runId、role、记录数、快照完整性、Host，Host 变更单独提示）→ API 对照表（按 `stableKey` 排序，列：stableKey / case / 请求 / verdict / 差异条数，verdict 用 `.badge` 着色，表头带 verdict 筛选器 + Reset）。
+信息架构与总览页一致：顶栏（schema / mode / 生成时刻 / **两侧 runId**）→ KPI 一排（比对数 / Blocking diffs / Warnings / Equal / Inconclusive / verdict）→ **Round overview**（两轮并排：host、role、duration、records / cases、caseSource、UTC 时间窗，Host 变更单独提示）→ **每轮 run detail**（按 case 分组的卡片，卡内 API 表列 `# / Request / Code / Time / Bytes / Started / URL`）→ **API 对照表**（按 `stableKey` 排序，列：Request / Case / baseline / candidate / Δ time / Verdict / Diffs，表头带 verdict 筛选器 + Reset）。
 
-点行展开明细：字段差异表（path / type / level / baseline / candidate，level 用主题色区分 ERROR 与 WARN）+ 左右并排的 baseline / candidate 完整记录（`<pre>` 内 pretty JSON，缺失侧标注"not captured in the … round"）。明细默认收起（CSS `display:none`），无 JS 时也不会铺满页面；所有动态文本走模板 `?html` 转义。
+点行展开明细，**按 API 语义分区**而不是整条记录对贴：
+
+| 分区 | 内容 |
+|---|---|
+| Request line | 两侧 method + basePath + endpoint，以及各自完整 URL |
+| Query parameters / Path parameters / Form parameters | 按名合并两侧，逐行标 SAME / CHANGED / MISSING / EXTRA |
+| Request headers | 同上；两侧都没采到时显式写"no request headers recorded for this call"，不省略分区 |
+| Request payload | 可解析成 JSON 时给字段级差异表（只列变更字段），另附两侧原文（`<details>` 展开） |
+| Response status | 两侧状态码并列，变更标 CHANGED |
+| Response headers / cookies | 按名合并逐行比较（`date` 等易变字段落 WARN） |
+| Response body | 同 Request payload 口径 |
+| all field differences | 折叠区保留 `path / type / level / baseline / candidate` 全量差异，供审计 |
+
+明细默认收起（CSS `display:none`），无 JS 时也不会铺满页面；所有动态文本走模板 `?html` 转义；表格用 `table-layout:fixed` + `overflow-wrap:anywhere`，长 URL 不撑破卡片。
 
 正文字段（`preview` / `bytes` / `sidecar`）按 §7 口径展示，`sidecar` 为同目录相对路径，离线可打开。
 

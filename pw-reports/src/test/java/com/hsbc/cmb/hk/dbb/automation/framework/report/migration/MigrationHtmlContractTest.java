@@ -74,6 +74,11 @@ class MigrationHtmlContractTest {
         ObjectNode baseline = api.putObject("baseline");
         baseline.put("caseId", "deposit");
         baseline.put("method", "POST");
+        ObjectNode baseRequest = baseline.putObject("request");
+        baseRequest.putObject("headers").put("Accept", "application/json");
+        baseRequest.putObject("queryParams").put("page", "1");
+        baseRequest.putObject("body").put("text", "{\"amount\":100}");
+        baseline.putObject("response").putObject("headers").put("Content-Type", "application/json");
         baseline.putObject("response").put("body", baselineBody);
         api.putNull("candidate");
         return report;
@@ -90,7 +95,7 @@ class MigrationHtmlContractTest {
                 .contains("<link rel=\"stylesheet\" href=\"assets/report-v2.css\"/>")
                 .contains("<div class=\"topbar\">")
                 .contains("<div class=\"kpis\">")
-                .contains("class=\"tbl\"")
+                .contains("class=\"tbl mig-kv\"")
                 .contains("id=\"fltVerdict\"");
         assertThat(out.resolve("assets/report-v2.css")).exists();
         assertThat(out.resolve("assets/favicon.svg")).exists();
@@ -112,6 +117,25 @@ class MigrationHtmlContractTest {
                 .contains("FIELD_MISMATCH")
                 .contains("not captured in the candidate round")
                 .contains("Host changed between rounds");
+    }
+
+    @Test
+    @DisplayName("明细按 API 语义分区：请求行 / query / 请求头 / 请求 payload / 响应状态 / 响应体，不再整条 JSON 对贴")
+    void showsApiSemanticSections() throws IOException {
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report("{\"amount\":100}"), out), StandardCharsets.UTF_8);
+
+        assertThat(content)
+                .contains("Request line")
+                .contains("Query parameters")
+                .contains("Request headers")
+                .contains("Request payload")
+                .contains("Response status")
+                .contains("Response body")
+                .contains("Accept")
+                .contains("application/json")
+                .doesNotContain("baseline record")
+                .doesNotContain("candidate record");
     }
 
     @Test

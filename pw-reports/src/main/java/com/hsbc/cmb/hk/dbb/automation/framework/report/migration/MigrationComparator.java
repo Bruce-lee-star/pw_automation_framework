@@ -289,6 +289,13 @@ public final class MigrationComparator {
             if (i == 0) {
                 api.set("baseline", base);
                 api.set("candidate", cand);
+                // 报告要能直接看"发了什么、回了什么"：请求头/参数/正文、响应状态/头/正文。
+                // 正文原文在 sidecar 里，这里按侧摘出来随报告走（有上限，超限截断并标记），
+                // 报告 JSON 仍然只带比对结论 + 这一份可读快照，不塞整条记录的内部字段。
+                api.put("baselineRequestBody", embed(readBody(baselineDir, base.path("request").path("body"))));
+                api.put("candidateRequestBody", embed(readBody(candidateDir, cand.path("request").path("body"))));
+                api.put("baselineResponseBody", embed(readBody(baselineDir, base.path("response").path("body"))));
+                api.put("candidateResponseBody", embed(readBody(candidateDir, cand.path("response").path("body"))));
             }
             verdict = verdict.worse(diffRecord(base, cand, baselineDir, candidateDir, diffs));
         }
@@ -536,6 +543,20 @@ public final class MigrationComparator {
         }
         String inline = body.path("text").asText(null);
         return inline;
+    }
+
+    /** 报告内嵌正文上限（字符）：超过就截断，报告里标注 truncated，不静默丢。 */
+    private static final int EMBED_BODY_MAX_CHARS = 16_384;
+
+    /** 把 sidecar 正文收进报告节点；空正文给空串，超限截断并补标记。 */
+    private static String embed(String body) {
+        if (body == null) {
+            return "";
+        }
+        if (body.length() <= EMBED_BODY_MAX_CHARS) {
+            return body;
+        }
+        return body.substring(0, EMBED_BODY_MAX_CHARS) + "\n… [truncated at " + EMBED_BODY_MAX_CHARS + " chars]";
     }
 
     private static JsonNode tryParseJson(String text) {

@@ -29,6 +29,10 @@ superseded_by: null
 - `ReportBus` 开放 `installed()` / `registerSink(ReportSink)`，新增 `MigrationRunListener`（`api.migration.enabled=true` 且有总线时自动装配）把 feature/scenario/case 真实状态与起止时间喂给迁移报告；没有总线时退化为按证据流聚合，`caseSource=EVIDENCE`（`run.json` 里只有真拿到总线事件才写 `REPORT_BUS`，避免"进程里有总线"被误当成"有场景边界"）。
 - 迁移报告页面重构：6 个 KPI（Verdict / APIs compared / Blocking diffs / Warnings / Equal / Inconclusive）、Round overview 两轮并排（role、耗时、records/cases、caseSource、窗口 UTC、host）、每轮 run detail（case 一卡、卡内 API 表：#/Request/Code/Time/Bytes/Started/URL）、比对表新增 baseline/candidate 两列与 Δ time；表格统一横向滚动容器，窄视口不再压字换行。
 
+- 迁移报告的 API 明细改为**按 API 语义分区展示**：请求行（两侧 method + path + 完整 URL）、query / path / form 参数、请求头、请求 payload、响应状态、响应头 / cookies、响应体，每行标 `SAME / CHANGED / MISSING / EXTRA`；payload / 响应体可解析成 JSON 时给字段级差异表，另附两侧原文（折叠）。原先"两侧整条记录 pretty JSON 对贴"取消，`order / sha256 / sidecar` 之类执行元数据不再占版面；全量差异仍在折叠区保留供审计。
+- 比对器新增 `baselineRequestBody / candidateRequestBody / baselineResponseBody / candidateResponseBody`：从 sidecar 取正文原文随报告走（单侧上限 16384 字符，超限截断并留 `truncated` 标记），报告不再只有 `preview` 可看。
+- 报告里的请求头 / 响应头分区**即使两侧都为空也展示**并写明"no request headers recorded for this call"，避免读者把"没采到"误读成"没变化"。
+
 ### 修复
 
 - 迁移快照合并把 URL 整段误脱敏成 `http://127.0.0.1:*****`：`ScrubGate` 的 base64 规则字母表含 `/`，`host:port + path` 够 40 字符就被当成 base64 吃掉。改为**模式规则只作用于 URL 之外**的文本，URL 内部仍按 query 名掩码；补回归用例。
