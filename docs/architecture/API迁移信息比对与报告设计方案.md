@@ -495,7 +495,8 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 - 卡片头 `.api-card-head`：方法徽标（`.api-method.api-m-<verb>`，按动词配色）+ 路径 + `baseline 状态码 · 耗时 → candidate 状态码 · 耗时`。Δ time 不再重复进头部（对照表右列已有 `Δ time · N diffs`）。
 - 头部之下是一条**列头行**（`.mig-cols`，10.5px 半粗、`#e6ebf2` 底）：`field | baseline · <baselineRunId> | candidate · <candidateRunId>`，一眼看清左右两列分别是哪一轮。
 - 正文是**三列对照表**：`minmax(112px,150px) | 1fr | 1fr`。**标签格灰底（`#eef2f7`）加粗**、右侧一条竖线；**两个值格白底**，候选格左侧一条竖线；行间 1px 实线（`#eef2f7`），悬停时标签格加深、值格转极浅蓝。
-- **两侧相同的字段只写一次值**，从基线列跨到候选列尾；不同的字段左右各自成格，横向位置严格对齐，便于逐字节扫读。
+- **两列数据之间始终有一条竖线**：每个字段行都渲染三个格子（标签 / 基线 / 候选），候选格左侧 1px `#eef2f7` 竖线，相同值的行候选格留空，因此竖线从列头一直贯到卡片底部，不会只在有差异的行上出现断口。
+- **两侧相同的字段只写一次值**（写在基线格里）；不同的字段左右各自成格，横向位置严格对齐，便于逐行扫读。
 - 每个语义分区是一条同样的三列行：标签格灰底加粗，值格浅底写 `identical` / `N changed` / `M ignored`，有差异时追加 `diff` 徽标；**全小写、无字距**，不再用灰底通栏色条。
 - 只有变更才染色：候选格浅琥珀底 + 左侧 2px 琥珀条 + 值 `#a8480a` 加粗；`MISSING` / `EXTRA` 行的值格淡红底；`IGNORED` / `INFO` 仅降饱和度。标签格与未变更值格保持白/灰本色，避免整块发灰。
 - **连续的空分区合并成一条 `not captured`**：标签为 `not captured`，值侧列出被合并的分区名（如 `query parameters, path parameters, form parameters, request headers, request payload`），位置上仍留在原顺序处。

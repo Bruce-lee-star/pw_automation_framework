@@ -244,17 +244,13 @@
   </div>
 </div>
 
-<#-- 一行一个字段：标签格灰底 | 基线值 | 候选值，两侧相同则值跨两列只写一次 -->
+<#-- 一行一个字段：标签格灰底 | 基线值 | 候选值；两列数据之间始终有竖线 -->
 <#macro fieldrows rows>
   <#list rows as r>
     <div class="api-row mig-f st-${r.state?html}">
       <span class="api-label">${r.name?html}<#if r.state == "IGNORED"><span class="igtag">ignored</span></#if></span>
-      <#if r.state == "SAME">
-        <span class="api-value same"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></span>
-      <#else>
-        <span class="api-value"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></span>
-        <span class="api-value cand"><#if r.cand?has_content>${r.cand?html}<#else><span class="nil">—</span></#if></span>
-      </#if>
+      <span class="api-value"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></span>
+      <span class="api-value cand"><#if r.state != "SAME"><#if r.cand?has_content>${r.cand?html}<#else><span class="nil">—</span></#if></#if></span>
     </div>
   </#list>
 </#macro>
