@@ -97,10 +97,83 @@ public final class MigrationHtmlRenderer {
             runs = evidence.path("runs");
         }
         List<Map<String, Object>> apis = apiViews(report.path("apis"), caseNames(runs));
+        Map<String, Object> detail = detailView(runs);
+        // "有没有可比"看的是**整轮**：只有一轮采到记录时不存在比对，
+        // 报告退化成单轮执行报告（不出现 verdict / diff 数 / 左右对照）。
+        // 单条接口在某一轮缺席不算单轮——那是比对本身就发现的差异，仍按"未采集"标注。
+        boolean compare = recordsOf(detail.get("baseline")) > 0 && recordsOf(detail.get("candidate")) > 0;
+        boolean hasBase = false;
+        boolean hasCand = false;
+        for (Map<String, Object> api : apis) {
+            hasBase |= Boolean.TRUE.equals(api.get("hasBaseline"));
+            hasCand |= Boolean.TRUE.equals(api.get("hasCandidate"));
+        }
+        String onlySide = compare ? "" : (recordsOf(detail.get("baseline")) > 0 ? "baseline"
+                : (recordsOf(detail.get("candidate")) > 0 ? "candidate" : ""));
+        if (!compare) {
+            singleSideMarks(apis);
+        }
+        List<Map<String, Object>> groups = apiGroups(apis, runs);
+        int failedCases = 0;
+        for (Map<String, Object> g : groups) {
+            if ("FAILED".equals(String.valueOf(g.get("baseStatus")))
+                    || "FAILED".equals(String.valueOf(g.get("candStatus")))) {
+                failedCases++;
+            }
+        }
+        model.put("compare", compare);
+        model.put("onlySide", onlySide);
+        model.put("onlySideLabel", onlySide.isEmpty() ? "" : onlySide.toUpperCase(Locale.ROOT));
+        model.put("failedCases", failedCases);
         model.put("apis", apis);
-        model.put("apiGroups", apiGroups(apis, runs));
-        model.put("detail", detailView(runs));
+        model.put("apiGroups", groups);
+        model.put("detail", detail);
         return model;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static long recordsOf(Object round) {
+        if (!(round instanceof Map)) {
+            return 0;
+        }
+        Object records = ((Map<String, Object>) round).get("records");
+        return records instanceof Number ? ((Number) records).longValue() : 0;
+    }
+
+    /**
+     * 单轮模式：抹掉所有差异标记。
+     *
+     * <p>没有候选轮时，比对引擎会把这批调用全判成 {@code API_MISSING}——那是对"缺失一轮"的判断，
+     * 不是字段差异。单轮报告只呈现测试事实，所以分区不标 changed、字段行一律按同值渲染、
+     * JSON 行清空差异底色（{@code c/d/i} 三种 class 全部清掉）。</p>
+     */
+    private static void singleSideMarks(List<Map<String, Object>> apis) {
+        for (Map<String, Object> api : apis) {
+            for (String key : new String[] {"requestSections", "responseSections"}) {
+                for (Map<String, Object> section : castSections(api.get(key))) {
+                    section.put("changed", false);
+                    section.put("changedRows", 0);
+                    section.put("ignoredRows", 0);
+                    for (Map<String, Object> row : rowsOf(section.get("rows"))) {
+                        row.put("state", "SAME");
+                    }
+                    for (String linesKey : new String[] {"baseLines", "candLines"}) {
+                        for (Map<String, Object> line : rowsOf(section.get(linesKey))) {
+                            line.put("cls", "");
+                        }
+                    }
+                }
+            }
+            api.put("verdict", "");
+            api.put("diffCount", 0);
+            api.put("ignoredCount", 0);
+            api.put("diffs", new ArrayList<Map<String, Object>>());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> rowsOf(Object value) {
+        return value instanceof List ? (List<Map<String, Object>>) value : List.of();
     }
 
     /**
@@ -399,6 +472,13 @@ public final class MigrationHtmlRenderer {
             view.put("candStartedAt", hasCandidate ? candidate.path("startedAt").asText("") : "");
             view.put("delta", delta(hasBaseline ? baseline.path("elapsedMs").asLong(0) : 0,
                     hasCandidate ? candidate.path("elapsedMs").asLong(0) : 0, hasBaseline && hasCandidate));
+            // 单轮模式用：只取"存在的那一侧"，模板据此渲染单列执行事实（不摆第二列空壳）。
+            view.put("singleCode", hasBaseline ? view.get("baseCode") : view.get("candCode"));
+            view.put("singleElapsed", hasBaseline ? view.get("baseElapsed") : view.get("candElapsed"));
+            view.put("singleBytes", hasBaseline ? view.get("baseBytes") : view.get("candBytes"));
+            view.put("singleUrl", hasBaseline ? view.get("baseUrl") : view.get("candUrl"));
+            view.put("singleStartedAt", hasBaseline ? view.get("baseStartedAt") : view.get("candStartedAt"));
+            view.put("singleFound", hasBaseline || hasCandidate);
             view.put("baselineJson", hasBaseline ? pretty(baseline) : "");
             view.put("candidateJson", hasCandidate ? pretty(candidate) : "");
             // API 语义分块：请求行 / query / path / form / cookie / 请求头 / 请求正文 +

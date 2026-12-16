@@ -488,15 +488,15 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 
 ### 9.3 HTML 视图
 
-整页沿用框架既有报告的设计体系（共用 `assets/report-v2.css`：三栏 `.topbar`、`.kpis` 白卡 + 左侧 4px `--c` 色条、`.card` + `h3 .icon` 蓝点标题、`.tbl` 灰字表头 + 2px 下边线、`.badge` 胶囊、`.btn.sm`），模板只写自己的排版补充，不另起色板、不改主题变量。信息架构按**一条主线**组织，同一事实只出现一次：顶栏（schema / mode / 生成时刻 / 两侧 runId）→ **六格 KPI**（Verdict / APIs compared / Blocking / Volatile / Equal / Inconclusive，各带色条与副标注）→ **Two rounds 卡**（每轮一行：role 徽标 + runId；Host 独占一行给 `nowrap` 胶囊，Wall / Records / Window 三格并排）→ **Cases 卡**（表格：Case / Blocking / Volatile / Verdict / Open，表头内嵌两个筛选 `select` + `N / M` 计数 + Reset）→ **行内展开**（两轮 `test` 状态与 runId/host + 接口清单）→ **点开接口的逐字段对照**（JSON 整块左右对看）。
+整页沿用框架既有报告的设计体系（共用 `assets/report-v2.css`：三栏 `.topbar`、`.kpis` 白卡 + 左侧 4px `--c` 色条、`.card` + `h3 .icon` 蓝点标题、`.tbl` 灰字表头 + 2px 下边线、`.badge` 胶囊、`.btn.sm`），模板只写自己的排版补充，不另起色板、不改主题变量。信息架构按**一条主线**组织，同一事实只出现一次：顶栏（schema / mode / 生成时刻 / 两侧 runId）→ **六格 KPI**（Verdict / APIs compared / Blocking / Volatile / Equal / Inconclusive，各带色条与副标注）→ **Two rounds 卡**（每轮一行：role 徽标 + runId；Host 独占一行给 `nowrap` 胶囊，Wall / Records / Window 三格并排）→ **Cases 卡**（表格：Case / Test / Blocking / Volatile / Verdict / Open，表头内嵌两个筛选 `select` + `N / M` 计数 + Reset）→ **行内展开**（两轮 `test` 状态与 runId/host + 接口清单）→ **点开接口的逐字段对照**（JSON 整块左右对看）。
 
 上一版把同一批接口画了三处（两轮 `run detail` 表 + 独立 `API comparison` 卡 + 总览），读者要来回拼才能回答"这条接口变了没有"。现在 `run detail`、`Round overview`、`API comparison` 三块全部取消：两轮事实压成一条卡内两条事实行，接口只在这一张表里出现一次。
 
-**第一维度是 case，不是 endpoint**：一条用例一行（`tr.case-row`），第一格写 case 名（`.cname`，11.5px 等宽）与副行 `.csub`（`12 APIs · test FAILED → FAILED`）；后面三格是本 case 的 `Blocking` / `Volatile` 计数与比对结论，末格 `Open →` 展开。case 名取 `runs.*.cases[].scenario`（Cucumber 场景名），没有场景名时退回 `caseId`（JUnit/TestNG 由用例显式绑定的名字），两者都没有时才显示 `uncased`。为什么不是按接口平铺：一条用例会打多个接口，按接口排会把不同用例的同类调用混在一起，读者无法回答"哪条用例里哪个接口变红了"。筛选不匹配的行直接隐藏，其 det 行一并收起。
+**第一维度是 case，不是 endpoint**：一条用例一行（`tr.case-row`），第一格写 case 名（`.cname`，11px 等宽，一行显示）与副行 `.csub`（`12 APIs`）；随后依次是 `Test`（用例自身状态）、`Blocking` / `Volatile` 计数、比对结论、`Open →` 展开。表格用 `table-layout:fixed` + 定宽列（Test 62 / 计数 58 / Verdict 100 / Open 72），case 名才不会被其余列挤到折行；case 行各格 `vertical-align:top`，让控制项与 case 名落在同一视觉行。case 名取 `runs.*.cases[].scenario`（Cucumber 场景名），没有场景名时退回 `caseId`（JUnit/TestNG 由用例显式绑定的名字），两者都没有时才显示 `uncased`。为什么不是按接口平铺：一条用例会打多个接口，按接口排会把不同用例的同类调用混在一起，读者无法回答"哪条用例里哪个接口变红了"。筛选不匹配的行直接隐藏，其 det 行一并收起。
 
-**用例状态与比对结论分成两种表达**，绝不共用一枚徽标：用例自身的 `test PASSED / FAILED / SKIPPED` 只用彩色粗体文字（`.st-*`），出现在 case 行副行与展开后的两轮事实里；两轮比对结论 `EQUAL / PASS_WITH_WARN / FAIL / INCONCLUSIVE` 才用徽标（`.badge.v-*`，淡底 + 细描边）。这样"用例跑挂了"与"接口变了"不会互相冒充——采集用例 `FAILED` 完全可能是它自己的断言口径，与迁移是否存在阻塞差异无关。
+**用例状态与比对结论分成两种表达**，绝不共用一枚徽标、也不共用形状：用例自身的 `test PASSED / FAILED / SKIPPED` 用**方形小签**（`.chip-test`：`border-radius:4px`、1px 描边、9.5px 大写字距、白底微染），独占 `Test` 列，并同样出现在展开后的两轮事实里；两轮比对结论 `EQUAL / PASS_WITH_WARN / FAIL / INCONCLUSIVE` 用**圆角胶囊**（`.badge.v-*`，淡底 + 细描边）留在 `Verdict` 列。方签 vs 胶囊 = 用例跑成什么样 vs 接口变了没有，形状即语义。这样"用例跑挂了"与"接口变了"不会互相冒充——采集用例 `FAILED` 完全可能是它自己的断言口径，与迁移是否存在阻塞差异无关。
 
-接口行**不用固定列宽的表格**，而是两行文本块（`.api`，`grid-template-columns:minmax(0,1fr) auto`）：第一行 `METHOD / path`（发生序号 > 0 时追加 `#n`），第二行 `base 200 · 21 ms · 153 B → cand 200 · 14 ms · 153 B` + `Δ time`；右侧一列竖排 verdict 徽标 + `N diffs`。为什么退掉表格：报告常在 700px 宽的侧栏里看，五列固定宽度会让 `BASELINE · R1-BASELINE` 表头叠字、Δ 列折行；两行块在 640px 下也不溢出、不需要横向滚动。
+接口行**不用固定列宽的表格**，而是两行文本块（`.api`，`grid-template-columns:minmax(0,1fr) 146px`）：第一行 `METHOD / path`（发生序号 > 0 时追加 `#n`）；第二行本身又是一层四列栅格 `minmax(0,1fr) 14px minmax(0,1fr) auto`，`base 200 · 21 ms · 153 B` 与 `cand …` 各占等宽列、中间一个 `→`，`Δ time` 右对齐——整列接口的 base / cand 起跑位置因此纵向对齐；右侧固定 146px 一列跨两行放 verdict 徽标 + `N diffs`。≤780px 时 `.api` 退成单列、verdict 落到第三行横排。为什么退掉表格：报告常在 700px 宽的侧栏里看，五列固定宽度会让 `BASELINE · R1-BASELINE` 表头叠字、Δ 列折行；两行块在 640px 下也不溢出、不需要横向滚动。
 
 **4xx / 5xx 只当观测值**：状态码用中性灰胶囊（`.code`），不按失败染色——迁移场景里 401 / 500 往往正是用例期望的结果，染色会让读者误以为接口坏了。行级状态只体现在左边 3px 内阴影细条（`.r-FAIL` / `.r-INCONCLUSIVE` / `.r-PASS_WITH_WARN`），不整行铺色。
 
@@ -532,6 +532,19 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 
 正文字段（`preview` / `bytes` / `sidecar`）按 §7 口径展示，`sidecar` 为同目录相对路径，离线可打开。
 
+#### 9.3.1 只有一轮采到时退化成执行清单
+
+判据是**整轮** `runs.<side>.records == 0`（即那一轮根本没跑成/没写记录），不是逐接口看两侧是否齐备：单条接口在某一轮缺席仍然是"比对差异"，照旧标 `not captured in the <side> round`。
+
+一旦 `compare == false`，报告不再假装自己在比对：
+
+- KPI 从六格换成四格 `APIs captured / Cases failed / Records / Capture errors`（没有 verdict、没有 blocking/volatile 这些只能由对照产生的计数），顶栏的 `schema 3.0 · COMPARE` 改写成 `· single round`；
+- `Two rounds` 卡换成 `Capture` 卡，副标题直接写 `single round · nothing to compare`，只列采到的那一轮 Host / Wall / Records / Window；
+- `Cases` 表只剩 `Case / APIs / Test / Open` 四列，副标题是 `what the test called, one row per case`；
+- 接口行改 `.api.single` 单列：`METHOD / path` + `code · elapsed · bytes`，没有 base/cand 对照、没有 Δ、没有 verdict 徽标；
+- 明细表换成两列 `Field | value · <runId>`，JSON 块只渲染存在的那一侧，`Facts` 只剩该轮 url/started。
+
+渲染器侧由 `MigrationHtmlRenderer.singleSideMarks()` 统一抹掉差异标记（分区 `changed=false`、字段行 `state=SAME`、JSON 行不加类、`diffCount/ignoredCount=0`、`verdict` 清空），避免单轮页面上出现满屏琥珀/红——那些颜色只在有对照时才有意义。契约由 `MigrationHtmlContractTest#degradesToOneRoundWhenOnlyOneSideCaptured` 守着（含"不得出现 `badge v-` / `PASS_WITH_WARN` / `Blocking`"的反向断言）。
 ### 9.4 明确不输出
 
 覆盖来源、未脱敏的 Header / Cookie / 参数 / 正文、原始 `FULL_HOST_URL` 值（只在已过 `ScrubGate` 的 `baseUri` / `url` 里出现）、堆栈中的系统内部路径。

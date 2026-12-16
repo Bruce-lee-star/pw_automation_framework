@@ -1,29 +1,27 @@
 <#--
-  API migration comparison report —— 与 index.ftl / feature.ftl 同一套视觉体系：
+  API migration report —— 与 index.ftl / feature.ftl 同一套视觉体系：
   共用 assets/report-v2.css（.topbar / .kpis / .card / .tbl / .badge / .btn），
   页面级 <style> 只补迁移报告自己的排版（更紧的表、对照栅格），不另起色板、不改主题变量。
 
-  信息架构（一条主线，同一事实只出现一次）：
+  两种形态，同一份模板：
+    ① 两轮比对（compare=true）：KPI 六格 + Two rounds + Cases 表（Case / Test / Blocking /
+       Volatile / Verdict / Open），点开是 base↔cand 逐字段对照。
+    ② 单轮执行（compare=false，只有一轮采到）：没有"差异"可言，报告退化成执行结果清单——
+       KPI 四格 + One round + Cases 表（Case / APIs / Test / Open），点开只有一列采集事实。
 
-    KPI 行（verdict + 4 个计数 + 比对数）
-      → Two rounds 卡（两轮各一条事实行：runId / host / wall / records / window）
-        → Cases 卡（表：一条用例一行，列 = Case / Blocking / Volatile / Verdict / Open）
-          → 行内展开：该 case 两轮的 test 状态 + 接口清单（两条文本行）
-            → 点接口：Field 表逐字段左右对照（JSON 整块对看、变更行染色）
-
-  排版硬约束：
-    1) 单条接口是两行文本块，不是固定列宽的表格；
-    2) 对照表用 .tbl（180px | 1fr | 1fr），窄视口里 candidate 不会被挤丢；
-    3) verdict 与用例自身的 test 状态各用各的措辞，不共用徽标；
-    4) 4xx / 5xx 只当观测值（中性灰），不按失败染色。
+  两种状态的表达必须分开（这是本页最容易读错的地方）：
+    test PASSED / FAILED  —— 用例本身跑成什么样，方形小签（.chip-test），带 test 字样；
+    EQUAL / PASS_WITH_WARN / FAIL / INCONCLUSIVE —— 两轮比对结论，圆角胶囊（.badge.v-*）。
 
   数据模型（MigrationHtmlRenderer.model，报告 schema 3.0）：
-    summary:{totalApis, equal, withError, withWarnOnly, inconclusive, verdict}
+    compare, onlySide(baseline|candidate|""), onlySideLabel, failedCases,
+    summary:{totalApis, equal, withError, withWarnOnly, inconclusive, verdict},
     apiGroups[]:{caseId, caseName, count, blocking, warn,
         baseFound, baseStatus, baseDuration, baseHost, baseRunId,
         candFound, candStatus, candDuration, candHost, candRunId,
         apis[]{method, basePath, endpoint, occurrenceIndex, verdict, diffCount, ignoredCount,
                baseCode, candCode, baseElapsed, candElapsed, baseBytes, candBytes, delta,
+               singleCode, singleElapsed, singleBytes, singleUrl, singleStartedAt,
                baseUrl, candUrl, baseStartedAt, candStartedAt, hasBaseline, hasCandidate,
                requestSections[], responseSections[], diffs[]}}
     section:{key, title, kind, rows[], changedRows, ignoredRows, changed, always,
@@ -41,6 +39,7 @@
         /* ── 页面容器：报告常在 700px 宽的侧栏里看，不留 1680 那种超宽行 ────────── */
         .wrap { max-width:1180px; margin:20px auto 40px; padding:0 20px; }
         .kpis { gap:12px; margin-bottom:16px; }
+        .kpis.k4 { grid-template-columns:repeat(4,minmax(0,1fr)); }
         .kpi { padding:14px 16px 12px; }
         .kpi .label { font-size:11.5px; letter-spacing:.02em; }
         .kpi .num { font-size:28px; }
@@ -54,7 +53,7 @@
         .card { padding:16px 18px; margin-bottom:14px; }
         .card h3 { margin-bottom:12px; }
 
-        /* ── 两轮事实：左侧轮次标识，右侧一组 k/v；窄了整体上下叠 ───────────────── */
+        /* ── 轮次事实：左侧轮次标识，右侧一组 k/v；窄了整体上下叠 ───────────────── */
         .round { display:grid; grid-template-columns:200px minmax(0,1fr); gap:10px 18px;
                  align-items:start; padding:10px 0; }
         .round + .round { border-top:1px solid var(--border); }
@@ -82,36 +81,46 @@
         .role-tag.base { background:#eef2ff; color:#3730a3; }
         .role-tag.cand { background:#ecfdf5; color:#065f46; }
 
-        /* ── Cases 表：更紧的行距，列宽按内容让位给 case 名 ───────────────────── */
+        /* ── 用例自身的 test 状态：方形小签，与圆角 verdict 胶囊刻意不同形 ─────── */
+        .chip-test { display:inline-block; padding:0 6px; border-radius:4px; border:1px solid #cbd5e1;
+                     background:#fff; font-size:9.5px; font-weight:700; letter-spacing:.06em;
+                     line-height:16px; color:#475569; white-space:nowrap; }
+        .chip-test.t-PASSED { border-color:#b6e0c4; color:#15803d; background:#f4fbf6; }
+        .chip-test.t-FAILED, .chip-test.t-BROKEN { border-color:#f0c4c4; color:#b91c1c; background:#fef6f6; }
+        .chip-test.t-SKIPPED, .chip-test.t-UNKNOWN { border-color:#d8dfe9; color:#64748b; background:#f8fafc; }
+
+        /* ── Cases 表 ─────────────────────────────────────────────────────────── */
         .tbl.compact th, .tbl.compact td { padding:8px 9px; }
         .tbl.compact th { font-size:11.5px; }
         .tbl.compact td { font-size:12.5px; }
-        .tbl.compact th.num-cell, .tbl.compact td.num-cell { text-align:right; width:52px; white-space:nowrap; }
-        .tbl.compact .col-open { width:88px; text-align:right; }
-        .tbl.compact .col-ver { width:108px; }
+        /* 定宽：列宽由 col 声明决定，case 名才不会被其余列挤到折行 */
+        .case-tbl { table-layout:fixed; }
+        .tbl.compact th.num-cell, .tbl.compact td.num-cell { text-align:right; width:58px; white-space:nowrap; }
+        .tbl.compact .col-test { width:62px; white-space:nowrap; }
+        .tbl.compact .col-open { width:72px; text-align:right; padding-right:8px; }
+        .tbl.compact .col-ver { width:100px; }
+        .case-tbl .col-ver .badge { font-size:10.5px; padding:1px 6px; }
+        /* 两行的 case 单元格下有一行 `N APIs`，其余列统一顶对齐，才和控制项在同一视觉行 */
+        .case-tbl > tbody > tr.case-row > td { vertical-align:top; padding-top:9px; }
         .case-tbl .col-open .btn.sm { padding:4px 8px; white-space:nowrap; }
-        .cname { font-family:ui-monospace,Consolas,monospace; font-size:11.5px; font-weight:600;
+        .cname { font-family:ui-monospace,Consolas,monospace; font-size:11px; font-weight:600;
                  color:var(--text); overflow-wrap:anywhere; }
         .csub { display:block; margin-top:2px; font-size:11px; color:var(--text-2);
                 font-variant-numeric:tabular-nums; }
-        .csub .st-PASSED, .st-PASSED { color:#15803d; font-weight:700; }
-        .csub .st-FAILED, .st-FAILED, .st-BROKEN { color:#b91c1c; font-weight:700; }
-        .csub .st-SKIPPED, .st-SKIPPED, .st-UNKNOWN { color:#64748b; font-weight:700; }
         tr.case-row { cursor:pointer; }
-        /* 下拉箭头会压住文字：给右侧留出口袋，长选项省略号收尾 */
-        .case-tbl tr.filter-row select { padding-right:22px; text-overflow:ellipsis; }
-        /* 筛选条整行铺开：两个 select 各自贴合文字宽度，计数与 Reset 靠右 */
-        .case-tbl .flt-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-        .case-tbl tr.filter-row .flt-bar select { width:auto; flex:0 0 auto; }
-        .case-tbl .flt-bar .flt-actions { margin-left:auto; }
         tr.case-row.is-open td { background:#f2f7ff; }
         tr.case-row.has-bad td:first-child { box-shadow:inset 3px 0 0 var(--failure); }
         tr.case-row.has-warn td:first-child { box-shadow:inset 3px 0 0 #e7c07a; }
         .zero { color:#94a3b8; }
         .hot { color:var(--failure); font-weight:700; }
         .warm { color:#b45309; font-weight:700; }
+        /* 筛选条整行铺开：两个 select 各自贴合文字宽度，计数与 Reset 靠右 */
+        .case-tbl .flt-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+        .case-tbl tr.filter-row .flt-bar select { width:auto; flex:0 0 auto; padding-right:22px;
+                                                 text-overflow:ellipsis; }
+        .case-tbl .flt-bar .flt-actions { margin-left:auto; }
 
-        /* 徽标：列表里一屏十几枚，用淡底 + 细描边，不铺实色 */
+        /* 徽标（只表达两轮比对结论）：一屏十几枚，用淡底 + 细描边，不铺实色 */
         .badge.v-EQUAL { background:#eaf7ef; color:#15803d; box-shadow:inset 0 0 0 1px #c2e6d1; }
         .badge.v-PASS_WITH_WARN { background:#fff5e6; color:#a8480a; box-shadow:inset 0 0 0 1px #f0d6a8; }
         .badge.v-FAIL { background:#fdeeee; color:#a01c1c; box-shadow:inset 0 0 0 1px #f0c9c9; }
@@ -124,8 +133,9 @@
                       font-size:11.5px; color:var(--text-2); font-variant-numeric:tabular-nums; }
         .panel-runs > span { display:inline-flex; align-items:center; gap:7px; flex-wrap:wrap; }
 
-        /* 接口块：两行文本（方法+路径 / 两轮事实），右列 verdict + diff 数 */
-        .api { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:1px 12px;
+        /* 接口块：第一行 方法+路径，第二行 base / → / cand 三列定宽对齐，
+           窄屏会自然收成两行；单轮模式只留一列事实，右侧不再挂 verdict 列。 */
+        .api { display:grid; grid-template-columns:minmax(0,1fr) 146px; gap:2px 12px;
                padding:8px 10px; border-radius:8px; cursor:pointer; }
         .api + .api { margin-top:2px; }
         .api:hover { background:#f1f7ff; }
@@ -139,22 +149,28 @@
         .api .path { font-family:ui-monospace,Consolas,monospace; font-size:12.5px; font-weight:600;
                      color:#0f172a; overflow-wrap:anywhere; }
         .api .occ { flex:none; font-size:10.5px; color:#94a3b8; }
-        .api .l2 { grid-column:1; display:flex; align-items:center; gap:6px; flex-wrap:wrap;
-                   font-size:11px; color:var(--text-2); font-variant-numeric:tabular-nums; }
-        .api .t { font-size:9.5px; letter-spacing:.05em; text-transform:uppercase; color:#9aa7b8; }
+        .api .l2 { grid-column:1; display:grid; grid-template-columns:minmax(0,1fr) 14px minmax(0,1fr) auto;
+                   gap:0 8px; align-items:baseline; font-size:11px; color:var(--text-2);
+                   font-variant-numeric:tabular-nums; }
+        .api .side { min-width:0; overflow-wrap:anywhere; }
+        .api .t { font-size:9.5px; letter-spacing:.05em; text-transform:uppercase; color:#9aa7b8;
+                  margin-right:5px; }
         .api .arw, .api .sep { color:#c3ccd8; }
         .api .v { grid-column:2; grid-row:1 / span 2; align-self:center; display:flex;
-                  flex-direction:column; align-items:flex-end; gap:3px; }
+                  flex-direction:column; align-items:flex-end; gap:3px; justify-self:end; }
         .api .v .badge { min-width:104px; justify-content:center; }
         .api .nd { font-size:10.5px; color:#94a3b8; font-variant-numeric:tabular-nums; white-space:nowrap; }
         .api .nd b { color:#a8480a; }
+        /* 单轮：没有左右两列可对，只给一串事实 */
+        .api.single { grid-template-columns:minmax(0,1fr); }
+        .api.single .l2 { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 6px; }
         /* 4xx / 5xx 是观测值：中性灰胶囊，不按失败染色 */
         .code { font-family:ui-monospace,Consolas,monospace; font-size:10.5px; font-weight:700;
                 padding:1px 7px; border-radius:999px; background:#eef2f7; color:#334155; }
         .delta { font-weight:700; }
         .d-pos { color:#b45309; } .d-neg { color:#15803d; } .d-zero { color:#94a3b8; }
 
-        /* 字段对照：直接用 .tbl，三列 180 / 1fr / 1fr */
+        /* 字段对照：直接用 .tbl，三列 180 / 1fr / 1fr（单轮 180 / 1fr） */
         .field-tbl { table-layout:fixed; margin-top:8px; }
         .field-tbl th, .field-tbl td { padding:6px 10px; font-size:11.5px; vertical-align:top; }
         .field-tbl col.f-name { width:180px; }
@@ -193,10 +209,11 @@
         .jsonpair { display:grid; grid-template-columns:1fr 1fr; }
         .jsonpair > .jp { min-width:0; padding:6px 10px 8px; }
         .jsonpair > .jp + .jp { border-left:1px solid #e6ebf2; }
-        /* 两栏各自带滚动条会互相打架：整块交给页面滚，正文一次看全 */
-        .jsonpair pre { max-height:none; overflow:visible; }
         .jp-h { font-size:9px; font-weight:700; letter-spacing:.06em; text-transform:uppercase;
                 color:#9aa7b8; margin-bottom:2px; }
+        /* 两栏各自带滚动条会互相打架：整块交给页面滚，正文一次看全 */
+        .jsonpair pre { max-height:none; overflow:visible; }
+        .jsoncell pre { max-height:none; }
         .field-tbl .jl { padding:0 8px 0 16px; white-space:pre-wrap; overflow-wrap:anywhere;
                          text-indent:-8px; }
         .field-tbl .jl.c { background:#fff4e0; box-shadow:inset 2px 0 0 #e8a33d; }
@@ -207,6 +224,7 @@
         .facts { display:grid; grid-template-columns:76px minmax(0,1fr) minmax(0,1fr);
                  margin-top:8px; border:1px solid var(--border); border-radius:8px;
                  overflow:hidden; background:#fcfdff; }
+        .facts.one { grid-template-columns:76px minmax(0,1fr); }
         .facts > div { padding:6px 10px; font-size:11px; color:var(--text-2); min-width:0;
                        overflow-wrap:anywhere; }
         .facts > div + div { border-left:1px solid var(--border); }
@@ -219,6 +237,7 @@
                                                          font-size:11.5px; color:var(--text-2); }
         details.raw > summary:hover, details.diffs > summary:hover { color:var(--primary); }
         .raw-cols { display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:8px 10px 10px; }
+        .raw-cols.one { grid-template-columns:1fr; }
         .raw-h { font-size:9.5px; color:#9aa7b8; margin-bottom:3px; text-transform:uppercase;
                  letter-spacing:.05em; }
         .raw-cols pre { margin:0; padding:8px 10px; max-height:200px; overflow:auto;
@@ -249,12 +268,16 @@
 
         @media (max-width:980px) {
             .kpis { grid-template-columns:repeat(3,minmax(0,1fr)); }
+            .kpis.k4 { grid-template-columns:repeat(2,minmax(0,1fr)); }
             .round { grid-template-columns:1fr; gap:6px; }
             /* 单列后 host 独占一行，剩下三个事实正好平分，不留空轨 */
             .round-facts { grid-template-columns:repeat(3,minmax(0,1fr)); }
         }
-        @media (max-width:560px) {
-            .round-facts { grid-template-columns:repeat(2,minmax(0,1fr)); }
+        @media (max-width:780px) {
+            .api { grid-template-columns:minmax(0,1fr); }
+            .api .v { grid-column:1; grid-row:3; flex-direction:row; align-items:center;
+                      justify-self:start; gap:8px; }
+            .api .l2 { grid-template-columns:minmax(0,1fr) 14px minmax(0,1fr) auto; }
         }
         @media (max-width:640px) {
             .wrap { padding:0 12px; }
@@ -264,6 +287,9 @@
             .facts { grid-template-columns:1fr; }
             .facts > div + div { border-left:0; border-top:1px solid var(--border); }
             .field-tbl col.f-name { width:110px; }
+        }
+        @media (max-width:560px) {
+            .round-facts { grid-template-columns:repeat(2,minmax(0,1fr)); }
         }
     </style>
 </head>
@@ -276,6 +302,16 @@
       <td class="name">${r.name?html}<#if r.state == "IGNORED"><span class="igtag">ignored</span></#if></td>
       <td class="val"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></td>
       <td class="val cand"><#if r.state != "SAME"><#if r.cand?has_content>${r.cand?html}<#else><span class="nil">—</span></#if></#if></td>
+    </tr>
+  </#list>
+</#macro>
+
+<#-- 单轮：没有左右两列，只给采集到的那一侧 -->
+<#macro fieldrows1 rows>
+  <#list rows as r>
+    <tr class="st-${r.state?html}">
+      <td class="name">${r.name?html}</td>
+      <td class="val"><#if onlySide == "baseline"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if><#else><#if r.cand?has_content>${r.cand?html}<#else><span class="nil">—</span></#if></#if></td>
     </tr>
   </#list>
 </#macro>
@@ -356,61 +392,177 @@
   </#if>
 </#macro>
 
+<#-- 单轮版分区：标签 + 单个值，不摆第二列空壳 -->
+<#macro section1 s>
+  <#if s.kind == "json" || (s.kind == "body" && s.json)>
+    <tr class="sec-row"><td colspan="2">${s.title}</td></tr>
+    <tr>
+      <td colspan="2" class="jsoncell">
+        <div class="jp"><#if onlySide == "baseline"><@jsonpre lines=s.baseLines/><#else><@jsonpre lines=s.candLines/></#if></div>
+      </td>
+    </tr>
+    <#if s.kind == "body">
+      <#if s.baseText?has_content || s.candText?has_content>
+        <tr>
+          <td colspan="2">
+            <details class="raw">
+              <summary>raw text</summary>
+              <div class="raw-cols one">
+                <div>
+                  <#if s.baseText?has_content || s.candText?has_content><pre><#if onlySide == "baseline">${s.baseText?html}<#else>${s.candText?html}</#if></pre></#if>
+                </div>
+              </div>
+            </details>
+          </td>
+        </tr>
+      </#if>
+    </#if>
+  <#elseif s.kind == "body">
+    <tr class="sec-row"><td colspan="2">${s.title}</td></tr>
+    <tr>
+      <td colspan="2"><span class="nil">non-JSON payload — captured as raw text</span>
+        <details class="raw">
+          <summary>raw text</summary>
+          <div class="raw-cols one">
+            <div><pre><#if onlySide == "baseline">${s.baseText?html}<#else>${s.candText?html}</#if></pre></div>
+          </div>
+        </details>
+      </td>
+    </tr>
+  <#elseif s.rows?has_content>
+    <tr class="sec-row"><td colspan="2">${s.title}</td></tr>
+    <@fieldrows1 rows=s.rows/>
+  <#elseif s.always>
+    <tr class="sec-row"><td colspan="2">${s.title}</td></tr>
+  </#if>
+</#macro>
+
+<#-- 用例 test 状态：方形小签，与圆角 verdict 胶囊刻意不同形 -->
+<#macro testchip status>
+  <#if status?has_content><span class="chip-test t-${status}">${status}</span><#else><span class="nil">—</span></#if>
+</#macro>
+
 <div class="topbar">
-  <div class="topbar-side"><span class="topbar-ver">schema ${schemaVersion?html} · ${mode?html}</span></div>
+  <div class="topbar-side"><span class="topbar-ver">schema ${schemaVersion?html} · <#if compare>${mode?html}<#else>single round</#if></span></div>
   <div class="topbar-title">${title?html}</div>
   <div class="topbar-side is-right">
     <div class="topbar-stack">
       <span class="topbar-ver">Generated ${generatedAtShort?html}</span>
-      <span class="topbar-ver">${detail.baseline.runId?html} → ${detail.candidate.runId?html}</span>
+      <#if compare>
+        <span class="topbar-ver">${detail.baseline.runId?html} → ${detail.candidate.runId?html}</span>
+      <#else>
+        <span class="topbar-ver">${onlySideLabel?html} · ${detail[onlySide].runId?html}</span>
+      </#if>
     </div>
   </div>
 </div>
 
 <div class="wrap">
 
-  <#-- KPI：一眼结论。verdict 用词，其余四项是计数 -->
-  <div class="kpis">
-    <div class="kpi kv-${summary.verdict?html}">
-      <div class="label">Verdict</div>
-      <div class="num txt">${summary.verdict?html}</div>
-      <div class="pct">${keyMode?html} · capture errors ${captureError?c}</div>
+  <#if compare>
+    <#-- KPI：一眼结论。verdict 用词，其余四项是计数 -->
+    <div class="kpis">
+      <div class="kpi kv-${summary.verdict?html}">
+        <div class="label">Verdict</div>
+        <div class="num txt">${summary.verdict?html}</div>
+        <div class="pct">${keyMode?html} · capture errors ${captureError?c}</div>
+      </div>
+      <div class="kpi" style="--c:var(--primary)">
+        <div class="label">APIs compared</div>
+        <div class="num">${summary.totalApis?c}</div>
+        <div class="pct">in ${apiGroups?size} case${(apiGroups?size == 1)?then('','s')}</div>
+      </div>
+      <div class="kpi" style="--c:var(--failure)">
+        <div class="label">Blocking</div>
+        <div class="num" style="color:<#if (summary.withError gt 0)>var(--failure)<#else>var(--skipped)</#if>">${summary.withError?c}</div>
+        <div class="pct">field / status / shape</div>
+      </div>
+      <div class="kpi" style="--c:var(--pending)">
+        <div class="label">Volatile</div>
+        <div class="num" style="color:<#if (summary.withWarnOnly gt 0)>var(--pending)<#else>var(--skipped)</#if>">${summary.withWarnOnly?c}</div>
+        <div class="pct">environment fields moved</div>
+      </div>
+      <div class="kpi" style="--c:var(--success)">
+        <div class="label">Equal</div>
+        <div class="num" style="color:var(--success)">${summary.equal?c}</div>
+        <div class="pct">no field difference</div>
+      </div>
+      <div class="kpi" style="--c:var(--compromised)">
+        <div class="label">Inconclusive</div>
+        <div class="num" style="color:<#if (summary.inconclusive gt 0)>var(--compromised)<#else>var(--skipped)</#if>">${summary.inconclusive?c}</div>
+        <div class="pct">evidence incomplete</div>
+      </div>
     </div>
-    <div class="kpi" style="--c:var(--primary)">
-      <div class="label">APIs compared</div>
-      <div class="num">${summary.totalApis?c}</div>
-      <div class="pct">in ${apiGroups?size} case${(apiGroups?size == 1)?then('','s')}</div>
+  <#else>
+    <#-- 单轮：没有比对结论，只交代这轮采到什么 -->
+    <div class="kpis k4">
+      <div class="kpi" style="--c:var(--primary)">
+        <div class="label">APIs captured</div>
+        <div class="num">${summary.totalApis?c}</div>
+        <div class="pct">in ${apiGroups?size} case${(apiGroups?size == 1)?then('','s')}</div>
+      </div>
+      <div class="kpi" style="--c:var(--failure)">
+        <div class="label">Cases failed</div>
+        <div class="num" style="color:<#if (failedCases gt 0)>var(--failure)<#else>var(--success)</#if>">${failedCases?c}</div>
+        <div class="pct">of ${apiGroups?size} case${(apiGroups?size == 1)?then('','s')} · test status</div>
+      </div>
+      <div class="kpi" style="--c:var(--success)">
+        <div class="label">Records</div>
+        <div class="num"><#if onlySide?has_content>${detail[onlySide].records?c}<#else>0</#if></div>
+        <div class="pct">captured this round</div>
+      </div>
+      <div class="kpi" style="--c:var(--pending)">
+        <div class="label">Capture errors</div>
+        <div class="num" style="color:<#if (captureError gt 0)>var(--pending)<#else>var(--skipped)</#if>">${captureError?c}</div>
+        <div class="pct"><#if (captureError gt 0)>some records may be incomplete<#else>no records lost in transit</#if></div>
+      </div>
     </div>
-    <div class="kpi" style="--c:var(--failure)">
-      <div class="label">Blocking</div>
-      <div class="num" style="color:<#if (summary.withError gt 0)>var(--failure)<#else>var(--skipped)</#if>">${summary.withError?c}</div>
-      <div class="pct">field / status / shape</div>
-    </div>
-    <div class="kpi" style="--c:var(--pending)">
-      <div class="label">Volatile</div>
-      <div class="num" style="color:<#if (summary.withWarnOnly gt 0)>var(--pending)<#else>var(--skipped)</#if>">${summary.withWarnOnly?c}</div>
-      <div class="pct">environment fields moved</div>
-    </div>
-    <div class="kpi" style="--c:var(--success)">
-      <div class="label">Equal</div>
-      <div class="num" style="color:var(--success)">${summary.equal?c}</div>
-      <div class="pct">no field difference</div>
-    </div>
-    <div class="kpi" style="--c:var(--compromised)">
-      <div class="label">Inconclusive</div>
-      <div class="num" style="color:<#if (summary.inconclusive gt 0)>var(--compromised)<#else>var(--skipped)</#if>">${summary.inconclusive?c}</div>
-      <div class="pct">evidence incomplete</div>
-    </div>
-  </div>
+  </#if>
 
-  <#-- 两轮事实：这一轮跑在哪、跑多久、采了多少 -->
+  <#-- 轮次事实：这一轮跑在哪、跑多久、采了多少 -->
   <div class="card">
-    <h3><span class="icon"></span>Two rounds<span class="aside">baseline → candidate · same account, sequential</span></h3>
-    <#list ['baseline', 'candidate'] as side>
-      <#assign r = detail[side]>
+    <#if compare>
+      <h3><span class="icon"></span>Two rounds<span class="aside">baseline → candidate · same account, sequential</span></h3>
+      <#list ['baseline', 'candidate'] as side>
+        <#assign r = detail[side]>
+        <div class="round">
+          <div class="round-hd">
+            <span class="role-tag ${(side == 'baseline')?then('base','cand')}">${side?upper_case}</span>
+            <span class="rid">${r.runId?html}</span>
+          </div>
+          <div class="round-facts">
+            <div class="rf host">
+              <span class="k">Host</span>
+              <span class="v"><span class="host-chip">${r.host?html}</span></span>
+            </div>
+            <div class="rf">
+              <span class="k">Wall</span>
+              <span class="v">${r.duration?html}</span>
+            </div>
+            <div class="rf">
+              <span class="k">Records</span>
+              <span class="v">${r.records?c} · ${r.caseCount?c} case${(r.caseCount == 1)?then('','s')}</span>
+            </div>
+            <div class="rf">
+              <span class="k">Window (UTC)</span>
+              <span class="v"><#if (r.startedAt?length > 18)>${r.startedAt[11..18]}<#else>${r.startedAt?html}</#if><#if (r.finishedAt?length > 18)> → ${r.finishedAt[11..18]}<#else> → ${r.finishedAt?html}</#if></span>
+            </div>
+          </div>
+        </div>
+      </#list>
+      <#if hosts.changed>
+        <p class="note">Host changed between rounds — expected on a migration; requests are compared by path, not by host.</p>
+      </#if>
+      <#if reasons?has_content>
+        <p class="note">Inconclusive reasons: <#list reasons as x><span class="reason">${x?html}</span><#if x?has_next> · </#if></#list></p>
+      </#if>
+    <#else>
+      <h3><span class="icon"></span>Capture<span class="aside">single round · nothing to compare</span></h3>
+      <#if onlySide?has_content>
+      <#assign r = detail[onlySide]>
       <div class="round">
         <div class="round-hd">
-          <span class="role-tag ${(side == 'baseline')?then('base','cand')}">${side?upper_case}</span>
+          <span class="role-tag ${(onlySide == 'baseline')?then('base','cand')}">${onlySideLabel?html}</span>
           <span class="rid">${r.runId?html}</span>
         </div>
         <div class="round-facts">
@@ -432,20 +584,21 @@
           </div>
         </div>
       </div>
-    </#list>
-    <#if hosts.changed>
-      <p class="note">Host changed between rounds — expected on a migration; requests are compared by path, not by host.</p>
-    </#if>
-    <#if reasons?has_content>
-      <p class="note">Inconclusive reasons: <#list reasons as x><span class="reason">${x?html}</span><#if x?has_next> · </#if></#list></p>
+      <p class="note">Only the ${onlySide?html} round was captured, so there is no comparison: this page lists what the test actually called, with its status code, duration and size.</p>
+      <#if captureError gt 0>
+        <p class="note">Capture errors: ${captureError?c} — some records may be missing fields.</p>
+      </#if>
+      <#else>
+        <p class="note">Neither round captured any API record — check the run directories.</p>
+      </#if>
     </#if>
   </div>
 
   <#-- 用例：一条用例一行，点开才是接口；接口再点开才是逐字段 -->
   <div class="card">
-    <h3><span class="icon"></span>Cases<span class="aside">Case → API · click a row to open</span></h3>
+    <h3><span class="icon"></span>Cases<span class="aside"><#if compare>Case → API · click a row to open<#else>what the test called, one row per case</#if></span></h3>
 
-    <#if ignoredPaths?has_content>
+    <#if compare && ignoredPaths?has_content>
       <div class="caliber">
         <span class="k">ignored paths</span>
         <#list ignoredPaths as p><code>${p?html}</code></#list>
@@ -453,176 +606,276 @@
       </div>
     </#if>
 
-    <table class="tbl compact case-tbl">
-      <thead>
-        <tr>
-          <th>Case</th>
-          <th class="num-cell">Blocking</th>
-          <th class="num-cell col-vol">Volatile</th>
-          <th class="col-ver">Verdict</th>
-          <th class="col-open"></th>
-        </tr>
-        <tr class="filter-row">
-          <th colspan="5">
-            <div class="flt-bar">
-              <select aria-label="Filter by verdict">
-                <option value="all">All verdicts</option>
-                <option value="FAIL">FAIL only</option>
-                <option value="PASS_WITH_WARN">PASS_WITH_WARN</option>
-                <option value="INCONCLUSIVE">INCONCLUSIVE</option>
-                <option value="EQUAL">EQUAL</option>
-              </select>
-              <select aria-label="Filter by differences">
-                <option value="all">Any differences</option>
-                <option value="blocking">With blocking</option>
-                <option value="volatile">Volatile only</option>
-                <option value="clean">No difference</option>
-              </select>
-              <div class="flt-actions">
-                <span class="sub flt-count"></span>
-                <button type="button" class="flt-reset" disabled>Reset</button>
+    <#if compare>
+      <table class="tbl compact case-tbl">
+        <thead>
+          <tr>
+            <th>Case</th>
+            <th class="col-test">Test</th>
+            <th class="num-cell">Blocking</th>
+            <th class="num-cell col-vol">Volatile</th>
+            <th class="col-ver">Verdict</th>
+            <th class="col-open"></th>
+          </tr>
+          <tr class="filter-row">
+            <th colspan="6">
+              <div class="flt-bar">
+                <select aria-label="Filter by verdict">
+                  <option value="all">All verdicts</option>
+                  <option value="FAIL">FAIL only</option>
+                  <option value="PASS_WITH_WARN">PASS_WITH_WARN</option>
+                  <option value="INCONCLUSIVE">INCONCLUSIVE</option>
+                  <option value="EQUAL">EQUAL</option>
+                </select>
+                <select aria-label="Filter by differences">
+                  <option value="all">Any differences</option>
+                  <option value="blocking">With blocking</option>
+                  <option value="volatile">Volatile only</option>
+                  <option value="clean">No difference</option>
+                </select>
+                <div class="flt-actions">
+                  <span class="sub flt-count"></span>
+                  <button type="button" class="flt-reset" disabled>Reset</button>
+                </div>
               </div>
-            </div>
-          </th>
-        </tr>
-      </thead>
-      <tbody>
-      <#list apiGroups as g>
-        <tr class="case-row<#if (g.blocking gt 0)> has-bad<#elseif (g.warn gt 0)> has-warn</#if>"
-            data-case="${g.caseId?html}" data-verdict="${g.apis[0].verdict?html}"
-            data-blocking="${g.blocking?c}" data-warn="${g.warn?c}" data-count="${g.count?c}">
-          <td>
-            <span class="cname">${g.caseName?html}</span>
-            <span class="csub">${g.count?c} API${(g.count == 1)?then('','s')} ·
-              test
-              <#if g.baseFound><b class="st-${g.baseStatus?html}">${g.baseStatus?html}</b><#else><span class="nil">—</span></#if>
-              →
-              <#if g.candFound><b class="st-${g.candStatus?html}">${g.candStatus?html}</b><#else><span class="nil">—</span></#if>
-            </span>
-          </td>
-          <td class="num-cell"><#if (g.blocking gt 0)><span class="hot">${g.blocking?c}</span><#else><span class="zero">0</span></#if></td>
-          <td class="num-cell col-vol"><#if (g.warn gt 0)><span class="warm">${g.warn?c}</span><#else><span class="zero">0</span></#if></td>
-          <td class="col-ver"><span class="badge v-${g.apis[0].verdict?html}">${g.apis[0].verdict?html}</span></td>
-          <td class="col-open"><button type="button" class="btn sm js-open">Open →</button></td>
-        </tr>
-        <tr class="det-row" hidden>
-          <td colspan="5">
-            <div class="panel">
-              <div class="panel-runs">
-                <span>
-                  <span class="role-tag base">BASE</span>
-                  <span class="cname">${g.baseRunId?html}</span>
-                  <#if g.baseFound>
-                    <span>test <b class="st-${g.baseStatus?html}">${g.baseStatus?html}</b></span>
-                    <span>${g.baseDuration?html}</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+        <#list apiGroups as g>
+          <tr class="case-row<#if (g.blocking gt 0)> has-bad<#elseif (g.warn gt 0)> has-warn</#if>"
+              data-case="${g.caseId?html}" data-verdict="${g.apis[0].verdict?html}"
+              data-blocking="${g.blocking?c}" data-warn="${g.warn?c}" data-count="${g.count?c}">
+            <td>
+              <span class="cname">${g.caseName?html}</span>
+              <span class="csub">${g.count?c} API${(g.count == 1)?then('','s')}</span>
+            </td>
+            <td class="col-test">
+              <#if g.baseFound && g.candFound>
+                <#if g.baseStatus == g.candStatus>
+                  <@testchip status=g.baseStatus/>
+                <#else>
+                  <@testchip status=g.baseStatus/><span class="arw"> → </span><@testchip status=g.candStatus/>
+                </#if>
+              <#elseif g.baseFound>
+                <@testchip status=g.baseStatus/>
+              <#elseif g.candFound>
+                <@testchip status=g.candStatus/>
+              <#else>
+                <span class="nil">—</span>
+              </#if>
+            </td>
+            <td class="num-cell"><#if (g.blocking gt 0)><span class="hot">${g.blocking?c}</span><#else><span class="zero">0</span></#if></td>
+            <td class="num-cell col-vol"><#if (g.warn gt 0)><span class="warm">${g.warn?c}</span><#else><span class="zero">0</span></#if></td>
+            <td class="col-ver"><span class="badge v-${g.apis[0].verdict?html}">${g.apis[0].verdict?html}</span></td>
+            <td class="col-open"><button type="button" class="btn sm js-open">Open →</button></td>
+          </tr>
+          <tr class="det-row" hidden>
+            <td colspan="6">
+              <div class="panel">
+                <div class="panel-runs">
+                  <span>
+                    <span class="role-tag base">BASE</span>
+                    <span class="cname">${g.baseRunId?html}</span>
+                    <#if g.baseFound>
+                      <span>test <@testchip status=g.baseStatus/></span>
+                      <span>${g.baseDuration?html}</span>
+                      <span class="host-chip">${g.baseHost?html}</span>
+                    <#else>
+                      <span class="nil">not captured in this round</span>
+                    </#if>
+                  </span>
+                  <span>
+                    <span class="role-tag cand">CAND</span>
+                    <span class="cname">${g.candRunId?html}</span>
+                    <#if g.candFound>
+                      <span>test <@testchip status=g.candStatus/></span>
+                      <span>${g.candDuration?html}</span>
+                      <span class="host-chip">${g.candHost?html}</span>
+                    <#else>
+                      <span class="nil">not captured in this round</span>
+                    </#if>
+                  </span>
+                </div>
+
+                <#list g.apis as api>
+                  <div class="api r-${api.verdict?html}" data-verdict="${api.verdict?html}">
+                    <div class="l1">
+                      <span class="mth">${api.method?html}</span>
+                      <span class="path">${api.basePath?html}${api.endpoint?html}</span>
+                      <#if (api.occurrenceIndex gt 0)><span class="occ">#${api.occurrenceIndex?c}</span></#if>
+                    </div>
+                    <div class="l2">
+                      <span class="side">
+                        <span class="t">base</span>
+                        <#if api.hasBaseline>
+                          <span class="code">${api.baseCode?c}</span><span class="sep"> · </span>${api.baseElapsed?html}<span class="sep"> · </span>${api.baseBytes?c} B
+                        <#else>
+                          <span class="nil">—</span>
+                        </#if>
+                      </span>
+                      <span class="arw">→</span>
+                      <span class="side">
+                        <span class="t">cand</span>
+                        <#if api.hasCandidate>
+                          <span class="code">${api.candCode?c}</span><span class="sep"> · </span>${api.candElapsed?html}<span class="sep"> · </span>${api.candBytes?c} B
+                        <#else>
+                          <span class="nil">—</span>
+                        </#if>
+                      </span>
+                      <span class="delta <#if api.delta?starts_with('+')>d-pos<#elseif api.delta?starts_with('-')>d-neg<#else>d-zero</#if>">${api.delta?html}</span>
+                    </div>
+                    <div class="v">
+                      <span class="badge v-${api.verdict?html}">${api.verdict?html}</span>
+                      <span class="nd"><#if (api.diffCount gt 0)><b>${api.diffCount?c}</b><#else>0</#if> diff${(api.diffCount == 1)?then('','s')}<#if (api.ignoredCount gt 0)> · ${api.ignoredCount?c} ig</#if></span>
+                    </div>
+                  </div>
+
+                  <div class="api-fields" hidden>
+                    <#if !api.hasBaseline><div class="absent">not captured in the baseline round</div></#if>
+                    <#if !api.hasCandidate><div class="absent">not captured in the candidate round</div></#if>
+                    <table class="tbl field-tbl">
+                      <colgroup><col class="f-name"/><col/><col/></colgroup>
+                      <thead>
+                        <tr>
+                          <th>Field</th>
+                          <th>baseline · ${detail.baseline.runId?html}</th>
+                          <th>candidate · ${detail.candidate.runId?html}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <#list api.requestSections as s><@section s=s/></#list>
+                        <#list api.responseSections as s><@section s=s/></#list>
+                      </tbody>
+                    </table>
+
+                    <#-- 执行事实只在展开时给：接口行只留"变了没有"与"快慢" -->
+                    <div class="facts">
+                      <div class="k">Facts</div>
+                      <div>
+                        <span class="url">${api.baseUrl?html}</span><br/>
+                        started <#if api.baseStartedAt?has_content>${api.baseStartedAt?html}<#else>—</#if>
+                      </div>
+                      <div>
+                        <span class="url">${api.candUrl?html}</span><br/>
+                        started <#if api.candStartedAt?has_content>${api.candStartedAt?html}<#else>—</#if>
+                      </div>
+                    </div>
+
+                    <#if api.diffs?has_content>
+                      <details class="diffs">
+                        <summary>all field differences (${api.diffCount?c}<#if (api.ignoredCount gt 0)>, ${api.ignoredCount?c} ignored</#if>)</summary>
+                        <table>
+                          <thead><tr><th>Path</th><th>Type</th><th>Level</th><th>baseline</th><th>candidate</th></tr></thead>
+                          <tbody>
+                          <#list api.diffs as d>
+                            <tr>
+                              <td>${d.path?html}</td>
+                              <td class="t">${d.type?html}</td>
+                              <td><span class="flag <#if d.level == 'ERROR'>bad<#elseif d.level == 'IGNORE'>ig<#else>warn</#if>">${d.level?html}</span></td>
+                              <td>${d.baseline?html}</td>
+                              <td>${d.candidate?html}</td>
+                            </tr>
+                          </#list>
+                          </tbody>
+                        </table>
+                      </details>
+                    </#if>
+                  </div>
+                </#list>
+              </div>
+            </td>
+          </tr>
+        </#list>
+        </tbody>
+      </table>
+    <#else>
+      <#-- 单轮：只有测试结果，没有比对列 -->
+      <table class="tbl compact case-tbl single">
+        <thead>
+          <tr>
+            <th>Case</th>
+            <th class="num-cell">APIs</th>
+            <th class="col-test">Test</th>
+            <th class="col-open"></th>
+          </tr>
+        </thead>
+        <tbody>
+        <#list apiGroups as g>
+          <tr class="case-row" data-case="${g.caseId?html}" data-count="${g.count?c}">
+            <td>
+              <span class="cname">${g.caseName?html}</span>
+              <span class="csub"><#if g.baseFound>${g.baseDuration?html}<#else>${g.candDuration?html}</#if> · <span class="host-chip"><#if g.baseFound>${g.baseHost?html}<#else>${g.candHost?html}</#if></span></span>
+            </td>
+            <td class="num-cell">${g.count?c}</td>
+            <td class="col-test">
+              <#if g.baseFound><@testchip status=g.baseStatus/><#else><@testchip status=g.candStatus/></#if>
+            </td>
+            <td class="col-open"><button type="button" class="btn sm js-open">Open →</button></td>
+          </tr>
+          <tr class="det-row" hidden>
+            <td colspan="4">
+              <div class="panel">
+                <div class="panel-runs">
+                  <span>
+                    <span class="role-tag ${(onlySide == 'baseline')?then('base','cand')}">${onlySideLabel?html}</span>
+                    <span class="cname">${detail[onlySide].runId?html}</span>
+                    <span>test <@testchip status=(g.baseFound)?then(g.baseStatus,g.candStatus)/></span>
+                    <span><#if g.baseFound>${g.baseDuration?html}<#else>${g.candDuration?html}</#if></span>
                     <span class="host-chip">${g.baseHost?html}</span>
-                  <#else>
-                    <span class="nil">not captured in this round</span>
-                  </#if>
-                </span>
-                <span>
-                  <span class="role-tag cand">CAND</span>
-                  <span class="cname">${g.candRunId?html}</span>
-                  <#if g.candFound>
-                    <span>test <b class="st-${g.candStatus?html}">${g.candStatus?html}</b></span>
-                    <span>${g.candDuration?html}</span>
-                    <span class="host-chip">${g.candHost?html}</span>
-                  <#else>
-                    <span class="nil">not captured in this round</span>
-                  </#if>
-                </span>
+                  </span>
+                </div>
+
+                <#list g.apis as api>
+                  <div class="api single">
+                    <div class="l1">
+                      <span class="mth">${api.method?html}</span>
+                      <span class="path">${api.basePath?html}${api.endpoint?html}</span>
+                      <#if (api.occurrenceIndex gt 0)><span class="occ">#${api.occurrenceIndex?c}</span></#if>
+                    </div>
+                    <div class="l2">
+                      <#if api.singleFound>
+                        <span class="code">${api.singleCode?c}</span><span class="sep"> · </span>${api.singleElapsed?html}<span class="sep"> · </span>${api.singleBytes?c} B
+                      <#else>
+                        <span class="nil">not captured</span>
+                      </#if>
+                    </div>
+                  </div>
+
+                  <div class="api-fields" hidden>
+                    <table class="tbl field-tbl single">
+                      <colgroup><col class="f-name"/><col/></colgroup>
+                      <thead>
+                        <tr>
+                          <th>Field</th>
+                          <th>value · ${detail[onlySide].runId?html}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <#list api.requestSections as s><@section1 s=s/></#list>
+                        <#list api.responseSections as s><@section1 s=s/></#list>
+                      </tbody>
+                    </table>
+
+                    <div class="facts one">
+                      <div class="k">Facts</div>
+                      <div>
+                        <span class="url">${api.singleUrl?html}</span><br/>
+                        started <#if api.singleStartedAt?has_content>${api.singleStartedAt?html}<#else>—</#if>
+                      </div>
+                    </div>
+                  </div>
+                </#list>
               </div>
-
-              <#list g.apis as api>
-                <div class="api r-${api.verdict?html}" data-verdict="${api.verdict?html}">
-                  <div class="l1">
-                    <span class="mth">${api.method?html}</span>
-                    <span class="path">${api.basePath?html}${api.endpoint?html}</span>
-                    <#if (api.occurrenceIndex gt 0)><span class="occ">#${api.occurrenceIndex?c}</span></#if>
-                  </div>
-                  <div class="l2">
-                    <span class="t">base</span>
-                    <#if api.hasBaseline>
-                      <span class="code">${api.baseCode?c}</span><span class="sep">·</span>${api.baseElapsed?html}<span class="sep">·</span>${api.baseBytes?c} B
-                    <#else>
-                      <span class="nil">—</span>
-                    </#if>
-                    <span class="arw">→</span>
-                    <span class="t">cand</span>
-                    <#if api.hasCandidate>
-                      <span class="code">${api.candCode?c}</span><span class="sep">·</span>${api.candElapsed?html}<span class="sep">·</span>${api.candBytes?c} B
-                    <#else>
-                      <span class="nil">—</span>
-                    </#if>
-                    <span class="delta <#if api.delta?starts_with('+')>d-pos<#elseif api.delta?starts_with('-')>d-neg<#else>d-zero</#if>">${api.delta?html}</span>
-                  </div>
-                  <div class="v">
-                    <span class="badge v-${api.verdict?html}">${api.verdict?html}</span>
-                    <span class="nd"><#if (api.diffCount gt 0)><b>${api.diffCount?c}</b><#else>0</#if> diff${(api.diffCount == 1)?then('','s')}<#if (api.ignoredCount gt 0)> · ${api.ignoredCount?c} ig</#if></span>
-                  </div>
-                </div>
-
-                <div class="api-fields" hidden>
-                  <#if !api.hasBaseline><div class="absent">not captured in the baseline round</div></#if>
-                  <#if !api.hasCandidate><div class="absent">not captured in the candidate round</div></#if>
-                  <table class="tbl field-tbl">
-                    <colgroup><col class="f-name"/><col/><col/></colgroup>
-                    <thead>
-                      <tr>
-                        <th>Field</th>
-                        <th>baseline · ${detail.baseline.runId?html}</th>
-                        <th>candidate · ${detail.candidate.runId?html}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <#list api.requestSections as s><@section s=s/></#list>
-                      <#list api.responseSections as s><@section s=s/></#list>
-                    </tbody>
-                  </table>
-
-                  <#-- 执行事实只在展开时给：接口行只留"变了没有"与"快慢" -->
-                  <div class="facts">
-                    <div class="k">Facts</div>
-                    <div>
-                      <span class="url">${api.baseUrl?html}</span><br/>
-                      started <#if api.baseStartedAt?has_content>${api.baseStartedAt?html}<#else>—</#if>
-                    </div>
-                    <div>
-                      <span class="url">${api.candUrl?html}</span><br/>
-                      started <#if api.candStartedAt?has_content>${api.candStartedAt?html}<#else>—</#if>
-                    </div>
-                  </div>
-
-                  <#if api.diffs?has_content>
-                    <details class="diffs">
-                      <summary>all field differences (${api.diffCount?c}<#if (api.ignoredCount gt 0)>, ${api.ignoredCount?c} ignored</#if>)</summary>
-                      <table>
-                        <thead><tr><th>Path</th><th>Type</th><th>Level</th><th>baseline</th><th>candidate</th></tr></thead>
-                        <tbody>
-                        <#list api.diffs as d>
-                          <tr>
-                            <td>${d.path?html}</td>
-                            <td class="t">${d.type?html}</td>
-                            <td><span class="flag <#if d.level == 'ERROR'>bad<#elseif d.level == 'IGNORE'>ig<#else>warn</#if>">${d.level?html}</span></td>
-                            <td>${d.baseline?html}</td>
-                            <td>${d.candidate?html}</td>
-                          </tr>
-                        </#list>
-                        </tbody>
-                      </table>
-                    </details>
-                  </#if>
-                </div>
-              </#list>
-            </div>
-          </td>
-        </tr>
-      </#list>
-      </tbody>
-    </table>
+            </td>
+          </tr>
+        </#list>
+        </tbody>
+      </table>
+    </#if>
 
     <#if !apiGroups?has_content>
-      <p class="note">No API records were compared — check both rounds' snapshots.</p>
+      <p class="note">No API records were captured — check the run directory.</p>
     </#if>
   </div>
 

@@ -306,4 +306,26 @@ class MigrationHtmlContractTest {
         assertThat(content).doesNotContain("<script>alert(1)</script>");
         assertThat(content).contains("&lt;script&gt;alert(1)&lt;/script&gt;");
     }
+
+    @Test
+    @DisplayName("只有一轮采到时退化成执行清单：不摆比对列、不判 verdict，只给测试跑到的接口")
+    void degradesToOneRoundWhenOnlyOneSideCaptured() throws IOException {
+        ObjectNode single = report("{\"amount\":100}");
+        // 候选轮一条记录都没有 = 这轮根本没跑，谈不上比对
+        ((ObjectNode) single.path("evidence").path("runs").path("candidate")).put("records", 0);
+
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(single, out), StandardCharsets.UTF_8);
+
+        assertThat(content)
+                .contains("APIs captured")
+                .contains("Cases failed")
+                .contains("single round · nothing to compare")
+                .contains("class=\"api single\"")
+                .contains("value · run-base-111")
+                .doesNotContain("APIs compared")
+                .doesNotContain("badge v-")
+                .doesNotContain(">PASS_WITH_WARN<")
+                .doesNotContain("Blocking");
+    }
 }
