@@ -175,6 +175,25 @@ class MigrationComparatorTest {
     }
 
     @Test
+    @DisplayName("回显类正文里的 Host：与易变头共用名单，只 WARN，不判 FAIL")
+    void volatileHeaderNameInsideBodyIsWarningOnly() throws IOException {
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        Path base = snapshot(baseDir, List.of(
+                record(baseDir, "echo", LEGACY, 200, "{\"Host\":\"127.0.0.1:8899\"}", null)));
+        Path cand = snapshot(candDir, List.of(
+                record(candDir, "echo", NEW, 200, "{\"Host\":\"localhost:8899\"}", null)));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.PASS_WITH_WARN);
+        JsonNode diff = diffOf(result.report(), "VOLATILE_DIFFERENT");
+        assertThat(diff).isNotNull();
+        assertThat(diff.path("path").asText()).isEqualTo("response.body.Host");
+        assertThat(diff.path("level").asText()).isEqualTo("WARN");
+    }
+
+    @Test
     @DisplayName("易变头（date）变化只 WARN：PASS_WITH_WARN，不阻断流水线")
     void volatileHeaderIsWarningOnly() throws IOException {
         Path base = snapshot(roleDir("baseline"), List.of(

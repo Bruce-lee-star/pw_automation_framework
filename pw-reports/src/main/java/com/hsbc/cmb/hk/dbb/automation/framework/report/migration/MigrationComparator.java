@@ -73,8 +73,10 @@ public final class MigrationComparator {
         this.cookieStructure = "STRUCTURE".equalsIgnoreCase(ConfigRegistry.API_MIGRATION_COOKIE_COMPARE.stringValue());
         this.volatileHeaders = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         // 内置项永不删除；配置只能追加（§8.4）。
+        // Host 与 Date 同属环境差异：两轮 base URL 不同（127.0.0.1 vs localhost），回显类接口的正文里
+        // 必然出现 Host 变化，判 ERROR 会把每条回显接口都打成 FAIL，掩盖真正的迁移回归。
         this.volatileHeaders.addAll(List.of("Date", "Server", "x-request-id", "X-Request-Id",
-                "traceparent", "X-Trace-Id"));
+                "traceparent", "X-Trace-Id", "Host"));
         this.volatileHeaders.addAll(ConfigRegistry.API_MIGRATION_VOLATILE_FIELDS.listValue());
         this.ignorePaths = MigrationIgnorePaths.fromConfig();
         this.nodeBudget = nodeBudget();
@@ -492,7 +494,10 @@ public final class MigrationComparator {
                     addDiff(diffs, path, "IGNORED", IGNORE, d[1], d[2]);
                     continue;
                 }
-                boolean volatilePath = canonicalizer.isVolatilePath(path);
+                // 头与正文共用同一份“环境差异字段名”名单：回显类接口会把 Host、Date 等原样写进正文，
+                // 只按头名单降级会让这类字段在正文里仍判 ERROR。
+                boolean volatilePath = canonicalizer.isVolatilePath(path)
+                        || volatileHeaders.contains(leaf(path));
                 addDiff(diffs, path, volatilePath ? "VOLATILE_DIFFERENT" : "BODY_MISMATCH",
                         volatilePath ? WARN : ERROR, d[1], d[2]);
                 verdict = verdict.worse(volatilePath ? Verdict.PASS_WITH_WARN : Verdict.FAIL);

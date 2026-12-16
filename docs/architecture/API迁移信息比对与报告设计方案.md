@@ -381,9 +381,11 @@ stableKey = caseId + "|" + normalize(entityName) + "|" + upper(method) + "|"
 
 ### 8.4 易变字段白名单
 
-头部内置：`Date`、`Server`、`x-request-id`、`X-Request-Id`、`traceparent`、`X-Trace-Id`、`elapsedMs`、`proxy*`。
+头部内置：`Date`、`Server`、`Host`、`x-request-id`、`X-Request-Id`、`traceparent`、`X-Trace-Id`、`elapsedMs`、`proxy*`。
 
 正文内置 JSON path（v2 新增，缺了它上线即 WARN 洪水）：`$..timestamp`、`$..time`、`$..traceId`、`$..requestId`、`$..nonce`、`$..serverTime`。
+
+头与正文**共用**头部这份名单（`volatile.fields`）：回显类接口（如 `/api/headers`）会把 `Host`、`Date` 原样写进 JSON 正文，两轮 base URL 不同（`127.0.0.1` vs `localhost`）时 `response.body.Host` 若只判 `ERROR`，每条回显接口都会 FAIL，真正的回归被噪音淹没。因此正文叶子名命中头部名单时同样降为 `VOLATILE_DIFFERENT`（WARN）。
 
 - 白名单命中记 `VOLATILE_DIFFERENT`（WARN），展示两侧实际值（已脱敏），不进 ERROR 计数。
 - 只允许追加（`volatile.fields` / `volatile.json.paths`），不允许删除内置项。

@@ -1058,7 +1058,7 @@ public enum ConfigRegistry {
     /** 头部易变字段（逗号分隔）；命中记 WARN，不进 ERROR 计数。只允许追加内置项。 */
     API_MIGRATION_VOLATILE_FIELDS(
         "api.migration.volatile.fields",
-        "date,server,x-request-id,x-trace-id,traceparent",
+        "date,server,x-request-id,x-trace-id,traceparent,host",
         "迁移比对易变响应头追加项（逗号分隔）"
     ),
 
