@@ -50,6 +50,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
 /**
@@ -205,7 +206,7 @@ public final class McpStdioServer {
                 throw new IllegalStateException(className + " does not implement "
                         + ApiOperationProvider.class.getName());
             }
-            err.println("[mcp][info] business API operation provider enabled: " + className.trim());
+            McpProtocol.diagInfo(err, "[mcp][info] business API operation provider enabled: " + className.trim());
             return new ApiToolAdapter(provider);
         } catch (ReflectiveOperationException | RuntimeException e) {
             throw new IllegalStateException("failed to load business API operation provider; check -D"
@@ -232,7 +233,7 @@ public final class McpStdioServer {
                         + BrowserToolHost.class.getName());
             }
             SecretProvider secretProvider = loadSecretProvider(err);
-            err.println("[mcp][info] browser tools enabled: " + className);
+            McpProtocol.diagInfo(err, "[mcp][info] browser tools enabled: " + className);
             return new BrowserToolAdapter(host, secretProvider);
         } catch (ReflectiveOperationException | RuntimeException e) {
             throw new IllegalStateException("failed to load browser host or business secret provider; check -D"
@@ -250,7 +251,7 @@ public final class McpStdioServer {
         if (!(instance instanceof SecretProvider provider)) {
             throw new IllegalStateException(className + " does not implement " + SecretProvider.class.getName());
         }
-        err.println("[mcp][info] business secret provider enabled: " + className);
+        McpProtocol.diagInfo(err, "[mcp][info] business secret provider enabled: " + className);
         return provider;
     }
 
@@ -318,7 +319,7 @@ public final class McpStdioServer {
         try {
             closeable.close();
         } catch (Exception e) {
-            err.println("[mcp][error] " + what + " close failed: " + e);
+            McpProtocol.diagError(err, "[mcp][error] " + what + " close failed: " + e);
         }
     }
 
@@ -331,7 +332,7 @@ public final class McpStdioServer {
         try {
             loader.close();
         } catch (IOException e) {
-            err.println("[mcp][error] business extension classloader close failed: " + e.getClass().getSimpleName());
+            McpProtocol.diagError(err, "[mcp][error] business extension classloader close failed: " + e.getClass().getSimpleName());
         }
     }
 
@@ -433,6 +434,9 @@ public final class McpStdioServer {
         //  单线程 slot 保证同一时刻只有一个工具在跑（浏览器 page 不是线程安全的）。
         //  pw/inflight/reset 通过 pool.nextGeneration() 换新 worker：卡死的旧线程是 daemon，不再占用后续调用。
         ToolWorkerPool pool = new ToolWorkerPool(metrics, err);
+        //  被放弃调用的会话收口走一条常驻车道：不再每次取消都新建线程，也让归属可结算。
+        SessionCleanupLane cleanupLane = new SessionCleanupLane(err, metrics);
+        lifecycle.own(cleanupLane.thread());
         AtomicInteger handled = new AtomicInteger();
         InFlight inFlight = new InFlight();
         AtomicInteger resets = new AtomicInteger();
@@ -463,7 +467,15 @@ public final class McpStdioServer {
                 () -> stdin.close(StdinReader.DEFAULT_CLOSE_JOIN_MILLIS));
         lifecycle.onClose(30, "workers", SHUTDOWN_STAGE_BUDGET_MILLIS,
                 () -> pool.close(WORKER_CLOSE_GRACE_MILLIS));
-        lifecycle.onClose(40, "stdout", SHUTDOWN_STAGE_BUDGET_MILLIS, protocolOut::close);
+        //  order 35：worker 是唯一提交者，必须排在它之后；又必须在 stdout 之前收口，
+        //  否则收口线程可能正在驱动 page 时协议流已关。
+        lifecycle.onClose(35, "session-cleanup", SHUTDOWN_STAGE_BUDGET_MILLIS, cleanupLane::close);
+        lifecycle.onClose(40, "stdout", SHUTDOWN_STAGE_BUDGET_MILLIS, () -> {
+            //  先把排空循环停手，再关流：前一个阶段（outbound-drain）可能已超时被放弃，
+            //  它仍在跑时与 close 并发写同一帧会被记成 [mcp][error]，掩盖真实故障。
+            outbound.stopAccepting();
+            protocolOut.close();
+        });
         McpProtocol.ProgressSink progressSink = (token, progress, total, message) -> {
             ObjectNode frame = MAPPER.createObjectNode();
             frame.put("jsonrpc", "2.0");
@@ -529,7 +541,7 @@ public final class McpStdioServer {
                 } else if ("tools/call".equals(method)) {
                     frame = callWithDeadline(request, adapter, browserAdapter, apiAdapter, governance, context,
                             pool, timeoutMillis, inFlight, err, out, inbound, queuedInbound,
-                            outbound, handled, resets, metrics, progressSink, lifecycle);
+                            outbound, handled, resets, metrics, progressSink, lifecycle, cleanupLane);
                 } else if ("notifications/cancelled".equals(method)) {
                     //  标准取消：只打标记，不置毒；页面会话由持有它的 worker 自己收口。
                     handleCancelNotification(request, inFlight, governance, context, err);
@@ -633,7 +645,7 @@ public final class McpStdioServer {
                     "nothing in flight; no state changed (reset only abandons a running call)");
         }
         if (resets.get() >= MAX_INFLIGHT_RESETS) {
-            err.println("[mcp][warn] in-flight reset refused: the limit of " + MAX_INFLIGHT_RESETS
+            McpProtocol.diagWarn(err, "[mcp][warn] in-flight reset refused: the limit of " + MAX_INFLIGHT_RESETS
                     + " resets per process is reached");
             return resetFrame(request, inFlight, browserAdapter, resets.get(), false,
                     "reset limit reached; restart the bridge instead");
@@ -658,7 +670,7 @@ public final class McpStdioServer {
             }
             auditReset(governance, context, abandonedTool, claimed.requestId(), count,
                     browserAdapter.isPoisoned(), err);
-            err.println("[mcp][info] in-flight tool call (" + abandonedTool + ") reset on request;"
+            McpProtocol.diagInfo(err, "[mcp][info] in-flight tool call (" + abandonedTool + ") reset on request;"
                     + " the previous worker was abandoned (its late result will still be audited);"
                     + (browserAdapter.isPoisoned() ? " browser tools are now disabled until restart"
                             : " browser tools remain available"));
@@ -667,7 +679,7 @@ public final class McpStdioServer {
             if (browserTool) {
                 browserAdapter.poison("in-flight reset claimed the call but worker rotation failed: " + e);
             }
-            err.println("[mcp][error] in-flight reset could not rotate the worker: " + e);
+            McpProtocol.diagError(err, "[mcp][error] in-flight reset could not rotate the worker: " + e);
         }
         //  list_changed 不在这里逐点发送：分发循环用工具面指纹统一比对，覆盖所有置毒路径。
         boolean browserPoisoned = browserAdapter.isPoisoned();
@@ -698,6 +710,10 @@ public final class McpStdioServer {
         result.put("reset", abandoned);
         result.put("inFlight", inFlight.busy());
         result.put("browserPoisoned", browserAdapter.isPoisoned());
+        //  这是一个"能力破坏"入口：复位一旦置毒，浏览器工具直到重启都不可用。
+        //  只报 browserPoisoned 让调用方以为"重开页面即可"；把结论单列出来，
+        //  任何不读 note 的客户端也能一眼看出这次调用永久改变了工具面。
+        result.put("capabilityDowngraded", abandoned && browserAdapter.isPoisoned());
         result.put("resets", resets);
         result.put("resetLimit", MAX_INFLIGHT_RESETS);
         result.put("note", note);
@@ -728,6 +744,7 @@ public final class McpStdioServer {
                     "", false, disposition, 0, 0, 0L, "", "",
                     withCallIdentity(Map.of("reset", "true", "resets", String.valueOf(resets),
                             "browserPoisoned", String.valueOf(browserPoisoned),
+                            "capabilityDowngraded", String.valueOf(browserPoisoned && abandoned),
                             "abandoned", String.valueOf(abandoned)), callId)));
         } catch (RuntimeException e) {
             McpProtocol.diagError("audit write failed for reset event: " + e);
@@ -752,8 +769,14 @@ public final class McpStdioServer {
     /** 复位次数上限：超过就不再复位，要求重启服务。 */
     private static final int MAX_INFLIGHT_RESETS = 3;
 
-    /** 有界读取的超限哨兵（不会与合法 JSON 帧混淆）。 */
-    private static final String OVERSIZED_FRAME = "\u0000OVERSIZED_FRAME";
+    /**
+     * 有界读取的超限哨兵（不会与合法 JSON 帧混淆）。
+     *
+     * <p>带一个进程级随机后缀：原来是一个固定字面量，客户端只要手工发一行
+     * {@code \u0000OVERSIZED_FRAME} 就能让审计里的"真超限"与"伪造超限"无法区分
+     * （只伤自己，但会污染排障）。后缀不入任何文档，客户端无从构造。</p>
+     */
+    private static final String OVERSIZED_FRAME = "\u0000OVERSIZED_FRAME:" + UUID.randomUUID();
 
     /**
      * 有界逐行读取：超过 {@link McpBoundaries#MAX_FRAME_CHARS} 后继续读到行尾再返回，
@@ -1130,8 +1153,21 @@ public final class McpStdioServer {
         private final Deque<JsonNode> control = new ArrayDeque<>();
         private final Set<JsonNode> deferredControl =
                 Collections.newSetFromMap(new IdentityHashMap<>());
+        /**
+         * 关停已进入"关协议输出"阶段。
+         *
+         * <p>有界关停允许某个阶段超时后被放弃，那条排空线程仍在跑；若此时 stdout 阶段关掉
+         * {@code protocolOut}，两者就会并发写同一帧，抛出 "protocol stdout is closed" 并被记成
+         * {@code [mcp][error]}——现场看起来像故障，实际只是关停竞态。置位后排空循环在下一帧前
+         * 自行退出，入队方也不再往一个即将关闭的流里塞帧。</p>
+         */
+        private volatile boolean stopped;
 
         void enqueueProgress(JsonNode frame, McpMetrics metrics) {
+            if (stopped) {
+                metrics.outboundDropped();
+                return;
+            }
             synchronized (progress) {
                 if (progress.size() >= MAX_QUEUED_OUTBOUND) {
                     progress.removeFirst();
@@ -1142,6 +1178,10 @@ public final class McpStdioServer {
         }
 
         void enqueueControl(JsonNode frame) {
+            if (stopped) {
+                McpProtocol.diagWarn("control notification dropped: protocol output is closing");
+                return;
+            }
             boolean overflowed = false;
             synchronized (control) {
                 //  到顶只可能是生产端出 bug（真实会话的能力变更是个位数）：丢最旧并留痕，
@@ -1183,7 +1223,10 @@ public final class McpStdioServer {
 
         void drain(PrintStream out, AtomicInteger handled, McpMetrics metrics,
                    PrintStream err) throws IOException {
-            drainOne(control, out, handled, metrics, err, true, deferredControl);
+            if (stopped) {
+                return;
+            }
+            drainOne(control, out, handled, metrics, err, true, deferredControl, () -> !stopped);
             drainOne(progress, out, handled, metrics, err, false, null);
         }
 
@@ -1197,7 +1240,7 @@ public final class McpStdioServer {
         void drainAtShutdown(PrintStream out, AtomicInteger handled, McpMetrics metrics,
                              PrintStream err) throws IOException {
             for (int attempt = 0; attempt < SHUTDOWN_DRAIN_ATTEMPTS; attempt++) {
-                drainOne(control, out, handled, metrics, err, true, deferredControl);
+                drainOne(control, out, handled, metrics, err, true, deferredControl, () -> !stopped);
                 synchronized (control) {
                     if (control.isEmpty()) {
                         break;
@@ -1215,11 +1258,31 @@ public final class McpStdioServer {
             drainOne(progress, out, handled, metrics, err, false, null);
         }
 
+        /**
+         * 关闭窗口的收口点：先让排空循环停手，再关协议输出。
+         *
+         * <p>由 {@code stdout} 关停阶段在被 close 之前调用。它是幂等的，重复置位无副作用。</p>
+         */
+        void stopAccepting() {
+            stopped = true;
+        }
+
         static void drainOne(Deque<JsonNode> queue, PrintStream out,
                              AtomicInteger handled, McpMetrics metrics,
                              PrintStream err, boolean control,
                              Set<JsonNode> deferred) throws IOException {
+            drainOne(queue, out, handled, metrics, err, control, deferred, null);
+        }
+
+        static void drainOne(Deque<JsonNode> queue, PrintStream out,
+                             AtomicInteger handled, McpMetrics metrics,
+                             PrintStream err, boolean control,
+                             Set<JsonNode> deferred, BooleanSupplier stillRunning) throws IOException {
             while (true) {
+                if (stillRunning != null && !stillRunning.getAsBoolean()) {
+                    //  关闭已越过"放弃等待"这条线：再写一帧就会与 stdout 关闭并发。
+                    return;
+                }
                 JsonNode frame;
                 synchronized (queue) {
                     frame = queue.pollFirst();
@@ -1309,7 +1372,7 @@ public final class McpStdioServer {
             return McpProtocol.handle(request, adapter, browserAdapter, apiAdapter, governance, context,
                     progressSink);
         } catch (RuntimeException e) {
-            err.println("[mcp][error] internal error: " + e);
+            McpProtocol.diagError(err, "[mcp][error] internal error: " + e);
             return McpProtocol.internalError(request.get("id"), "request dispatch", e);
         }
     }
@@ -1353,7 +1416,8 @@ public final class McpStdioServer {
                                              OutboundQueues outbound, AtomicInteger handled,
                                              AtomicInteger resets, McpMetrics metrics,
                                              McpProtocol.ProgressSink progressSink,
-                                             RuntimeLifecycle lifecycle) throws IOException {
+                                             RuntimeLifecycle lifecycle,
+                                             SessionCleanupLane cleanupLane) throws IOException {
         String tool = request.path("params").path("name").asText("");
         String requestId = request.hasNonNull("id") ? request.get("id").asText() : "";
         Call call = inFlight.enter(tool, requestId);
@@ -1457,7 +1521,7 @@ public final class McpStdioServer {
                     }
                     if (abandonBrowser) {
                         try {
-                            cleanupAbandonedSession(browserAdapter, err);
+                            cleanupAbandonedSession(browserAdapter, err, cleanupLane);
                         } finally {
                             browserAdapter.endSessionCleanup();
                         }
@@ -1469,7 +1533,7 @@ public final class McpStdioServer {
         } catch (RejectedExecutionException e) {
             //  executor 已关闭：不释放 inFlight 会让之后每次调用都报“上一次还没回来”。
             inFlight.leave(call);
-            err.println("[mcp][error] tool worker rejected the call: " + e);
+            McpProtocol.diagError(err, "[mcp][error] tool worker rejected the call: " + e);
             return McpProtocol.internalError(request.get("id"), "worker submit", e);
         }
         //  orTimeout 使用 JDK 的延迟任务：没有 10ms 定时器被叫醒，只有结果/输入/截止三个事件源。
@@ -1528,7 +1592,7 @@ public final class McpStdioServer {
                             call.settleProgress();
                             break;
                         }
-                        err.println("[mcp][error] tool execution error: " + cause);
+                        McpProtocol.diagError(err, "[mcp][error] tool execution error: " + cause);
                         return McpProtocol.internalError(request.get("id"), "tool worker", cause);
                     }
                     continue;
@@ -1548,13 +1612,13 @@ public final class McpStdioServer {
                     if (cancelledCall != null) {
                         auditCancelled(governance, context, cancelledCall.tool,
                                 cancelledCall.requestId());
-                        err.println("[mcp][warn] in-flight tool call (" + cancelledCall.tool + ") cancelled by client;"
+                        McpProtocol.diagWarn(err, "[mcp][warn] in-flight tool call (" + cancelledCall.tool + ") cancelled by client;"
                                 + " the owning worker closes the page session when it returns"
                                 + " (no other thread touches Playwright)");
                         cancelled.set(true);
                         break;
                     } else if (call.matches(cancelId)) {
-                        err.println("[mcp][warn] cancel arrived after the call finished; ignored"
+                        McpProtocol.diagWarn(err, "[mcp][warn] cancel arrived after the call finished; ignored"
                                 + " (result is already on its way)");
                     }
                 } else if ("ping".equals(method)) {
@@ -1590,7 +1654,7 @@ public final class McpStdioServer {
                             "inbound notification dropped while a tool call is running",
                             Map.of("inboundQueueFull", "true", "method", method),
                             rpcIdOf(frame));
-                    err.println("[mcp][warn] dropped inbound notification while busy: "
+                    McpProtocol.diagWarn(err, "[mcp][warn] dropped inbound notification while busy: "
                             + frame.path("method").asText(""));
                 }
             }
@@ -1635,7 +1699,7 @@ public final class McpStdioServer {
             Thread.currentThread().interrupt();
             return McpProtocol.internalError(request.get("id"), "read loop interrupt", e);
         } catch (Exception e) {
-            err.println("[mcp][error] tool execution error: " + e);
+            McpProtocol.diagError(err, "[mcp][error] tool execution error: " + e);
             return McpProtocol.internalError(request.get("id"), "tool worker", e);
         }
     }
@@ -1647,26 +1711,21 @@ public final class McpStdioServer {
      * 它后面。2 秒收不住说明原生 close 已挂死——继续驱动这张 page 只会产生更乱的现场，
      * 因此把浏览器面置毒（文本工具不受影响），让下一次调用明确失败而不是假装可用。</p>
      */
-    private static void cleanupAbandonedSession(BrowserToolAdapter browserAdapter, PrintStream err) {
-        Thread cleanup = McpThreads.newDaemon(McpThreads.CANCEL_CLEANUP, () -> {
+    private static void cleanupAbandonedSession(BrowserToolAdapter browserAdapter, PrintStream err,
+                                                SessionCleanupLane lane) {
+        boolean finished = lane.submitAndWait(() -> {
             try {
-                //  只调宿主：适配器字段已由 worker 在归还票据前清空，cleanup 线程不再写字段。
+                //  只调宿主：适配器字段已由 worker 在归还票据前清空，收口线程不再写字段。
                 browserAdapter.cancelHostSessionOnly();
             } catch (Throwable t) {
-                //  包括 Error：finally 里的收口失败不能再抛回线程池，否则 leave 之后的现场无人知晓。
-                err.println("[mcp][error] cancel cleanup failed: " + t);
+                //  包括 Error：收口失败不能再抛回线程池，否则 leave 之后的现场无人知晓。
+                McpProtocol.diagError(err, "[mcp][error] cancel cleanup failed: " + t);
             }
-        }, err, null);
-        cleanup.start();
-        try {
-            cleanup.join(CANCEL_CLEANUP_MILLIS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        if (cleanup.isAlive()) {
+        }, CANCEL_CLEANUP_MILLIS);
+        if (!finished) {
             browserAdapter.poison("cancel cleanup exceeded " + CANCEL_CLEANUP_MILLIS
                     + "ms; browser tools are disabled until restart");
-            err.println("[mcp][warn] cancel cleanup still running after " + CANCEL_CLEANUP_MILLIS
+            McpProtocol.diagWarn(err, "[mcp][warn] cancel cleanup still running after " + CANCEL_CLEANUP_MILLIS
                     + "ms; browser tools are now disabled until restart");
             McpThreads.dumpThreads(McpThreads.CANCEL_CLEANUP, err);
         }
@@ -1690,7 +1749,7 @@ public final class McpStdioServer {
             metrics.workerStartLatency(latencyMillis);
         }
         if (latencyMillis > WORKER_START_WARN_MILLIS && err != null) {
-            err.println("[mcp][info] tool worker started " + latencyMillis
+            McpProtocol.diagInfo(err, "[mcp][info] tool worker started " + latencyMillis
                     + "ms after submit; the call may be judged timed out before it actually runs");
         }
     }
@@ -1751,7 +1810,7 @@ public final class McpStdioServer {
         }
         //  这里只记账与打标：真正的关闭动作由 worker 在返回时自己执行（见 callWithDeadline 的 finally）。
         auditCancelled(governance, context, claimed.tool, claimed.requestId());
-        err.println("[mcp][warn] in-flight tool call (" + claimed.tool + ") cancelled by client;"
+        McpProtocol.diagWarn(err, "[mcp][warn] in-flight tool call (" + claimed.tool + ") cancelled by client;"
                 + " the owning worker closes the page session when it returns"
                 + " (no other thread touches Playwright)");
         return true;

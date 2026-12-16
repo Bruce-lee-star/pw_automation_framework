@@ -73,12 +73,15 @@ final class McpThreads {
         Thread thread = group == null ? new Thread(body, name) : new Thread(group, body, name);
         thread.setDaemon(true);
         thread.setPriority(Thread.NORM_PRIORITY);
+        //  先落日志再计数：计数是"这条告警已经可见"的证据。
+        //  反过来（先计数后打印）会让观察方在 stderr 尚未写出时就判定"已告警"，
+        //  一个真实的线程崩溃现场会被读成"静默消失"。
         thread.setUncaughtExceptionHandler((t, e) -> {
+            if (err != null) {
+                McpProtocol.diagError(err, "[mcp][error] thread '" + t.getName() + "' terminated abnormally: " + e);
+            }
             if (metrics != null) {
                 metrics.threadUncaught();
-            }
-            if (err != null) {
-                err.println("[mcp][error] thread '" + t.getName() + "' terminated abnormally: " + e);
             }
         });
         return thread;
@@ -134,7 +137,7 @@ final class McpThreads {
                 body.run();
             } catch (Throwable t) {
                 if (err != null) {
-                    err.println("[mcp][error] bounded task '" + name + "' failed: " + t);
+                    McpProtocol.diagError(err, "[mcp][error] bounded task '" + name + "' failed: " + t);
                 }
             }
         }, err, null);
@@ -146,7 +149,7 @@ final class McpThreads {
         }
         if (thread.isAlive()) {
             if (err != null) {
-                err.println("[mcp][warn] bounded task '" + name + "' still running after " + millis
+                McpProtocol.diagWarn(err, "[mcp][warn] bounded task '" + name + "' still running after " + millis
                         + "ms; giving up on it so the process can exit");
             }
             dumpThreads(name, err);

@@ -5,6 +5,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpDiagnostics;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
@@ -79,6 +80,43 @@ public final class JsonlAuditSink implements AuditSink {
 
     @Override
     public synchronized void write(ToolCallAuditEvent event) throws IOException {
+        try {
+            writeOnce(event);
+        } catch (ClosedByInterruptException e) {
+            //  FileChannel 是可中断通道：线程在写盘途中被 interrupt 时 JVM 会关闭通道并抛这个异常。
+            //  它是唯一能原地恢复的写失败——清掉中断位、重开通道，把这条事件重写一次；
+            //  其它 IOException（残行、锚点篡改、锁超时）仍按 fail-closed 抛回调用方。
+            if (!reopenAfterInterrupt(e)) {
+                throw e;
+            }
+            writeOnce(event);
+        }
+    }
+
+    /**
+     * 中断恢复：清中断位后重开通道。
+     *
+     * <p>不清中断位就重开是没用的——随后的残行探针要读文件尾，任何阻塞 I/O 都会立刻再失败。</p>
+     *
+     * @return true=通道已重新打开，可以重试一次；false=恢复失败，原异常应按 fail-closed 抛回
+     */
+    private boolean reopenAfterInterrupt(ClosedByInterruptException cause) {
+        Thread.interrupted();
+        writeLock.lock();
+        try {
+            closeChannel();
+            ensureOpenLocked();
+            McpDiagnostics.warn("audit channel was closed by an interrupt; reopened and retried once: " + file);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            cause.addSuppressed(e);
+            return false;
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    private void writeOnce(ToolCallAuditEvent event) throws IOException {
         writeLock.lock();
         try {
             Path lockFile = lockFile();

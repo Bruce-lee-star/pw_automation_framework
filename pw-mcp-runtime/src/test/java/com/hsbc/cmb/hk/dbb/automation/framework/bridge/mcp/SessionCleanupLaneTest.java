@@ -1,0 +1,106 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
+
+import org.junit.Test;
+
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * 取消收口车道的契约：串行、有界等待、关闭后不丢收口、关闭后不留线程。
+ *
+ * <p>这四条各自对应一个曾经的真实缺口：并发驱动同一 page、worker 被无界钉死、
+ * 关闭窗口里被放弃的 page 无人关、每次取消都新建线程而无法结算归属。</p>
+ */
+public class SessionCleanupLaneTest {
+
+    private static PrintStream errStream(ByteArrayOutputStream buffer) {
+        return new PrintStream(buffer, true, StandardCharsets.UTF_8);
+    }
+
+    private static SessionCleanupLane newLane() {
+        return new SessionCleanupLane(errStream(new ByteArrayOutputStream()), new McpMetrics());
+    }
+
+    @Test
+    public void tasksRunOneAtATimeInSubmissionOrder() throws Exception {
+        SessionCleanupLane lane = newLane();
+        List<String> started = new CopyOnWriteArrayList<>();
+        CountDownLatch firstStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        try {
+            lane.submitAndWait(() -> {
+                started.add("first");
+                firstStarted.countDown();
+                try {
+                    releaseFirst.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }, 50L);
+            assertTrue("第一个任务必须已经开始", firstStarted.await(5, TimeUnit.SECONDS));
+            //  第二个任务在第一个跑完前不该开始：车道串行是"同一 page 单线程驱动"的前提。
+            assertFalse("车道不得并行执行收口", lane.submitAndWait(() -> {
+                started.add("second");
+            }, 200L));
+            releaseFirst.countDown();
+            assertTrue("释放后第二个任务必须完成", lane.submitAndWait(() -> {
+                started.add("released");
+            }, 5_000L));
+            assertEquals(List.of("first", "second", "released"), started);
+        } finally {
+            releaseFirst.countDown();
+            lane.close();
+        }
+    }
+
+    @Test
+    public void submitAndWaitReportsTimeoutInsteadOfBlockingForever() {
+        SessionCleanupLane lane = newLane();
+        try {
+            long start = System.nanoTime();
+            boolean finished = lane.submitAndWait(() -> {
+                try {
+                    Thread.sleep(2_000L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }, 100L);
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            assertFalse("超出预算必须返回 false，交给调用方置毒", finished);
+            assertTrue("等待必须有界，实测 " + elapsedMs + "ms", elapsedMs < 1_500L);
+        } finally {
+            lane.close();
+        }
+    }
+
+    @Test
+    public void submittingAfterCloseRunsTheCleanupOnTheCaller() {
+        SessionCleanupLane lane = newLane();
+        lane.close();
+        AtomicReference<String> runner = new AtomicReference<>();
+        boolean finished = lane.submitAndWait(
+                () -> runner.set(Thread.currentThread().getName()), 500L);
+        assertTrue("关闭后提交的收口不能丢", finished);
+        assertEquals("车道已停时必须退回调用线程执行，而不是静默跳过",
+                Thread.currentThread().getName(), runner.get());
+    }
+
+    @Test
+    public void closeLeavesNoLiveThread() {
+        SessionCleanupLane lane = newLane();
+        Thread worker = lane.thread();
+        assertTrue("车道线程必须在构造后运行", worker.isAlive());
+        lane.close();
+        assertFalse("close 之后不得残留车道线程", worker.isAlive());
+    }
+}

@@ -365,6 +365,47 @@ public class McpThreadManagementTest {
     }
 
     @Test
+    public void quiesceDoesNotInterruptAnAuditWriteInProgress() throws Exception {
+        //  回归 P1-1：写线程正在 delegate.write 里时，quiesce 的兜底 interrupt 会命中
+        //  JsonlAuditSink 的常驻 FileChannel（可中断通道），导致这一条审计丢失。
+        CountDownLatch writeEntered = new CountDownLatch(1);
+        CountDownLatch releaseWrite = new CountDownLatch(1);
+        AtomicInteger interruptedWrites = new AtomicInteger();
+        AuditSink delegate = new AuditSink() {
+            @Override
+            public void write(ToolCallAuditEvent event) {
+                writeEntered.countDown();
+                try {
+                    releaseWrite.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    interruptedWrites.incrementAndGet();
+                    Thread.currentThread().interrupt();
+                }
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        AsyncAuditSink sink = new AsyncAuditSink(delegate, 8,
+                errStream(new ByteArrayOutputStream()), metrics());
+        Thread quiescer = new Thread(sink::quiesce, "test-audit-quiescer");
+        quiescer.setDaemon(true);
+        try {
+            sink.write(event("in-progress"));
+            assertTrue("写线程必须先进入 delegate", writeEntered.await(5, TimeUnit.SECONDS));
+            quiescer.start();
+            quiescer.join(5_000L);
+            assertFalse("quiesce 必须在有界时间内返回", quiescer.isAlive());
+            assertEquals("写盘途中不得打断写线程（会关掉审计通道并丢这条事件）",
+                    0, interruptedWrites.get());
+        } finally {
+            releaseWrite.countDown();
+            quiescer.join(5_000L);
+        }
+    }
+
+    @Test
     public void closeDoesNotRaceWithAnInFlightQuiesce() throws Exception {
         boolean[] delegateClosed = {false};
         CountDownLatch writerBusy = new CountDownLatch(1);

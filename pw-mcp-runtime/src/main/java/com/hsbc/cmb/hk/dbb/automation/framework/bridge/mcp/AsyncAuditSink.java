@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -50,6 +51,24 @@ final class AsyncAuditSink implements AuditSink {
     private final AtomicBoolean delegateClosed = new AtomicBoolean();
     private final AtomicLong lostEvents = new AtomicLong();
     private final AtomicLong rejectedWrites = new AtomicLong();
+    /**
+     * 写线程此刻是否正在 {@code delegate.write} 里。
+     *
+     * <p>关闭时只有"它停在 {@code take()} 上"才允许打断。{@code JsonlAuditSink} 持常驻
+     * {@code FileChannel}（可中断通道）：在写盘途中收到 interrupt 会让 JVM 关闭该通道并抛
+     * {@code ClosedByInterruptException}，这条审计连同后续重开都要付代价。这个标志把"能不能打断"
+     * 从猜测变成可判定。</p>
+     */
+    private final AtomicBoolean writingDelegate = new AtomicBoolean();
+    /** 溢出信号在队列里的条数：{@link #publishDepth()} 只报事件数，不把哨兵算成积压。 */
+    private final AtomicInteger queuedSignals = new AtomicInteger();
+    /**
+     * 已请求停写。
+     *
+     * <p>毒丸只能按队列顺序被看到：溢出队列满仓（4096）时它会排在几千次落盘之后，关闭窗口
+     * 因此不可控。这个标志让写线程每处理完一条就检查"两边是否都已排空"，与毒丸位置无关。</p>
+     */
+    private final AtomicBoolean stopRequested = new AtomicBoolean();
     private final Thread writer;
 
     AsyncAuditSink(AuditSink delegate, int capacity, PrintStream err, McpMetrics metrics) {
@@ -115,7 +134,7 @@ final class AsyncAuditSink implements AuditSink {
                 metrics.auditWriteFailure();
             }
             if (err != null) {
-                err.println("[mcp][error] intent audit write failed: " + e);
+                McpProtocol.diagError(err, "[mcp][error] intent audit write failed: " + e);
             }
             throw e;
         }
@@ -148,13 +167,31 @@ final class AsyncAuditSink implements AuditSink {
         try {
             if (!quiesceFinished.await(CLOSE_JOIN_MILLIS, TimeUnit.MILLISECONDS)) {
                 if (err != null) {
-                    err.println("[mcp][warn] audit sink delegate left open: quiesce has not finished;"
+                    McpProtocol.diagWarn(err, "[mcp][warn] audit sink delegate left open: quiesce has not finished;"
                             + " avoiding concurrent close with a late audit write");
                 }
                 return;
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            return;
+        }
+        if (writer.isAlive()) {
+            //  quiesce 可能已经返回，但写线程仍卡在 delegate.write 里（原生/磁盘慢）。
+            //  这时关底层文件就是与它并发：那条审计会以 ClosedChannelException 落地失败，
+            //  而关闭窗口恰恰是最不该丢证据的时刻。给它一次有界等待，仍不结束就留给下一次 close。
+            try {
+                writer.join(CLOSE_JOIN_MILLIS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+        if (writer.isAlive()) {
+            if (err != null) {
+                McpProtocol.diagWarn(err, "[mcp][warn] audit sink delegate left open: the write thread is"
+                        + " still inside the delegate; closing now would race a late audit write");
+            }
             return;
         }
         if (delegateClosed.compareAndSet(false, true)) {
@@ -176,6 +213,9 @@ final class AsyncAuditSink implements AuditSink {
         }
         try {
             boolean poisoned;
+            //  在投毒丸之前就置位：写线程每处理完一条都会检查"两侧是否已排空"，
+            //  不必等毒丸从 4096 条溢出事件后面排到队首。
+            stopRequested.set(true);
             try {
                 //  队列可能正好满：给写线程 200ms 腾一个槽；腾不出来也不能在这里永久阻塞。
                 poisoned = queue.offer(POISON, OFFER_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
@@ -189,17 +229,29 @@ final class AsyncAuditSink implements AuditSink {
                 Thread.currentThread().interrupt();
             }
             if (writer.isAlive() && err != null) {
-                err.println("[mcp][warn] audit writer did not stop within " + CLOSE_JOIN_MILLIS
-                        + "ms (poison=" + poisoned + "); remaining events are written synchronously");
+                McpProtocol.diagWarn(err, "[mcp][warn] audit writer did not stop within " + CLOSE_JOIN_MILLIS
+                        + "ms (poison=" + poisoned + ", overflow=" + overflow.size()
+                        + "); remaining events are written synchronously");
             }
             drainSynchronously();
             if (writer.isAlive()) {
-                //  排空后队列已空：写线程只剩 take() 这一个阻塞点，可以安全打断，避免 close 拖满 join 预算。
-                writer.interrupt();
-                try {
-                    writer.join(200L);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+                //  队列已被本线程排空，再补一枚毒丸：写线程回到 take() 就能取到它。
+                queue.offer(POISON);
+                if (writingDelegate.get()) {
+                    //  它此刻正在 delegate.write 里：FileChannel 是可中断通道，interrupt 会关掉通道
+                    //  并丢掉这一条审计（还会污染随后的重开）。宁可让它自己走完，也不在这里打断写盘。
+                    if (err != null) {
+                        McpProtocol.diagWarn(err, "[mcp][warn] audit writer is inside the audit channel;"
+                                + " leaving it running instead of interrupting a write in progress");
+                    }
+                } else {
+                    //  写线程只剩 take() 这一个阻塞点，可以安全打断，避免 close 拖满 join 预算。
+                    writer.interrupt();
+                    try {
+                        writer.join(200L);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
                 }
             }
             if (err != null) {
@@ -225,6 +277,7 @@ final class AsyncAuditSink implements AuditSink {
                 continue;
             }
             if (item == OVERFLOW_SIGNAL) {
+                queuedSignals.decrementAndGet();
                 continue;
             }
             writeDirect((ToolCallAuditEvent) item);
@@ -238,6 +291,9 @@ final class AsyncAuditSink implements AuditSink {
 
     private void writeLoop() {
         while (true) {
+            if (stopWhenDrained()) {
+                return;
+            }
             //  快队列优先；只在它空闲时才看溢出队列，避免溢出事件长期饥饿。
             ToolCallAuditEvent overflowed = overflow.poll();
             if (overflowed != null) {
@@ -254,9 +310,14 @@ final class AsyncAuditSink implements AuditSink {
                 return;
             }
             if (item == POISON) {
-                return;
+                //  毒丸到队首只代表"它前面的事件处理完了"：溢出队列可能还有剩余，不能直接退出。
+                if (stopWhenDrained()) {
+                    return;
+                }
+                continue;
             }
             if (item == OVERFLOW_SIGNAL) {
+                queuedSignals.decrementAndGet();
                 //  只是提示：下一轮从 loop 顶部先把溢出队列排掉。
                 continue;
             }
@@ -265,11 +326,19 @@ final class AsyncAuditSink implements AuditSink {
         }
     }
 
+    /** 关闭请求已到、且快队列与溢出队列都已排空：此时退出不会丢事件。 */
+    private boolean stopWhenDrained() {
+        return stopRequested.get() && queue.isEmpty() && overflow.isEmpty();
+    }
+
     private void writeDirect(ToolCallAuditEvent event) {
+        writingDelegate.set(true);
         try {
             delegate.write(event);
         } catch (IOException | RuntimeException e) {
             recordLoss(e, "[mcp][error] async audit write failed (event kept only in memory)");
+        } finally {
+            writingDelegate.set(false);
         }
     }
 
@@ -294,7 +363,9 @@ final class AsyncAuditSink implements AuditSink {
         }
         overflow.add(event);
         //  醒来写线程去排溢出队列：主队列满而溢出队列有新事件是常态，不唤醒就只能靠定时轮询。
-        queue.offer(OVERFLOW_SIGNAL);
+        if (queue.offer(OVERFLOW_SIGNAL)) {
+            queuedSignals.incrementAndGet();
+        }
         if (closed.get() && overflow.remove(event)) {
             //  同 write()：quiesce 已经排空 overflow 之后才加入的事件必须由当前线程补写。
             writeDirect(event);
@@ -303,7 +374,10 @@ final class AsyncAuditSink implements AuditSink {
 
     private void publishDepth() {
         if (metrics != null) {
-            metrics.auditDepth(queue.size() + overflow.size());
+            //  哨兵只是唤醒手段，不是积压事件：把它算进深度会让断面在关闭前虚高。
+            int signals = queuedSignals.get();
+            int queued = Math.max(0, queue.size() - signals);
+            metrics.auditDepth(queued + overflow.size());
         }
     }
 }

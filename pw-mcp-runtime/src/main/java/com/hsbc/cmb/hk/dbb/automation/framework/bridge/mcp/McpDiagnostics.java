@@ -19,6 +19,11 @@ public final class McpDiagnostics {
     }
 
     public static void info(PrintStream out, String message) {
+        //  诊断出口必须容忍 out 为 null：可注入入口（run/runWithMetrics/closeQuietly）
+        //  都允许调用方不提供 stderr，而“没地方打日志”绝不该变成一次 NPE。
+        if (out == null) {
+            return;
+        }
         out.println("[mcp][info] " + withoutOwnPrefix(message, "[mcp][info] "));
     }
 
@@ -27,6 +32,9 @@ public final class McpDiagnostics {
     }
 
     public static void warn(PrintStream out, String message) {
+        if (out == null) {
+            return;
+        }
         out.println("[mcp][warn] " + withoutOwnPrefix(message, "[mcp][warn] "));
     }
 
@@ -35,6 +43,9 @@ public final class McpDiagnostics {
     }
 
     public static void error(PrintStream out, String message) {
+        if (out == null) {
+            return;
+        }
         out.println("[mcp][error] " + withoutOwnPrefix(message, "[mcp][error] "));
     }
 

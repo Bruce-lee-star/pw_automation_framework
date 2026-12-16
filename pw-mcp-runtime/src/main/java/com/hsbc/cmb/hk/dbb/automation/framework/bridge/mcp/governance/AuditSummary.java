@@ -728,8 +728,10 @@ public final class AuditSummary {
                 maxChainSeq = Math.max(maxChainSeq, verification.seq());
                 if (anchor != null && anchor.seq() == verification.seq()) {
                     anchorSeen = true;
-                    anchorMatched = anchor.hash().equals(verification.hash())
-                            && anchor.keyId().equals(text(node, AuditChain.FIELD_KEY_ID));
+                    //  锚点来自磁盘：缺字段的旧锚点会给出 null hash/keyId，
+                    //  直接 .equals 会让一次读链变成 NPE，而这里本该只是"对不上"。
+                    anchorMatched = Objects.equals(anchor.hash(), verification.hash())
+                            && Objects.equals(anchor.keyId(), text(node, AuditChain.FIELD_KEY_ID));
                 }
             }
 

@@ -135,7 +135,7 @@ final class RuntimeLifecycle implements AutoCloseable {
                         stage.budgetMillis(), stage.action(), err);
                 if (!done && err != null) {
                     //  runBounded 已经打过超时与线程转储；这里补一句"是哪个阶段超的"。
-                    err.println("[mcp][warn] shutdown stage '" + stage.name() + "' exceeded "
+                    McpProtocol.diagWarn(err, "[mcp][warn] shutdown stage '" + stage.name() + "' exceeded "
                             + stage.budgetMillis() + "ms; continuing with the remaining stages");
                 }
             }

@@ -1,0 +1,128 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
+
+import java.io.PrintStream;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * 被放弃调用的会话收口车道：一条常驻线程，串行执行关闭动作。
+ *
+ * <p><b>为什么不是每次新建一条线程</b>：取消/复位是路径上的常事，每次 {@code new Thread} 都要
+ * 付创建与栈分配；更麻烦的是它无法登记归属——同一类收口散在 N 条同龄线程里，关闭时只能靠
+ * 名字前缀重新捞。一条常驻车道让"谁在做收口"恒定，也让 {@link RuntimeLifecycle#ownedAlive()}
+ * 能真的结算到 0。</p>
+ *
+ * <p><b>串行为什么是必须的</b>：收口动作碰的是 Playwright 会话，而"同一 page 只由一个线程驱动"
+ * 是整条桥的前提。串行车道天然满足它，调用方不必再自己加锁。</p>
+ *
+ * <p><b>等待必须有界</b>：原生 close 可能挂死。{@link #submitAndWait} 只等调用方给的预算，
+ * 超时即返回 {@code false}，由调用方置毒并留证——车道线程本身不打断，避免把原生收尾留在半途。</p>
+ */
+final class SessionCleanupLane implements AutoCloseable {
+
+    /** 车道退出信号；与任务同队列，保证"先跑完已提交的，再退出"。 */
+    private static final Runnable POISON = () -> { };
+
+    private static final long CLOSE_JOIN_MILLIS = 2_000L;
+
+    private final BlockingQueue<Runnable> tasks = new LinkedBlockingQueue<>();
+    private final PrintStream err;
+    private final Thread worker;
+    private volatile boolean closed;
+
+    SessionCleanupLane(PrintStream err, McpMetrics metrics) {
+        this.err = err;
+        this.worker = McpThreads.newDaemon(McpThreads.CANCEL_CLEANUP, this::run, err, metrics);
+        this.worker.start();
+    }
+
+    /** 归属登记用：让 lifecycle 记录这条线程，关闭后 {@code ownedAlive()} 才能结算它。 */
+    Thread thread() {
+        return worker;
+    }
+
+    /**
+     * 提交一次收口并在预算内等它完成。
+     *
+     * @param task         收口动作（可为 null，等价于无事可做）
+     * @param budgetMillis 最多等待时间
+     * @return true=在预算内完成（或无事可做）；false=超时或车道已关闭
+     */
+    boolean submitAndWait(Runnable task, long budgetMillis) {
+        if (task == null) {
+            return true;
+        }
+        if (closed) {
+            //  车道已停（关闭窗口里的迟到 worker 才会走到这里）：收口绝不能因为"车道停了"而丢失，
+            //  否则被放弃的 page 一直挂着。退回调用线程直接执行——此刻没有第二个线程在驱动它，
+            //  而且调用方本来就是那个被放弃的 worker，它自己也带着有界收尾的语义。
+            McpProtocol.diagWarn(err, "[mcp][warn] session cleanup lane is closed;"
+                    + " running the abandoned-session cleanup on the calling worker instead");
+            try {
+                task.run();
+            } catch (Throwable t) {
+                McpProtocol.diagError(err, "[mcp][error] cancel cleanup failed: " + t);
+            }
+            return true;
+        }
+        CountDownLatch done = new CountDownLatch(1);
+        tasks.add(() -> {
+            try {
+                task.run();
+            } finally {
+                done.countDown();
+            }
+        });
+        try {
+            return done.await(budgetMillis, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private void run() {
+        while (true) {
+            Runnable task;
+            try {
+                task = tasks.take();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            if (task == POISON) {
+                return;
+            }
+            try {
+                task.run();
+            } catch (Throwable t) {
+                //  收口失败不能再抛回线程池：调用方在 finally 里，抛出去会让 leave 之后的现场无人知晓。
+                McpProtocol.diagError(err, "[mcp][error] cancel cleanup failed: " + t);
+            }
+        }
+    }
+
+    /**
+     * 停止车道：先拒绝新任务，再让队列里已提交的跑完，最后有界等待线程退出。
+     *
+     * <p>顺序不能反过来：直接打断会让正在做的原生收尾半途而废，而它往往正是"唯一还能把 page
+     * 关掉"的那一次调用。</p>
+     */
+    @Override
+    public void close() {
+        closed = true;
+        tasks.offer(POISON);
+        try {
+            worker.join(CLOSE_JOIN_MILLIS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (worker.isAlive()) {
+            McpProtocol.diagWarn(err, "[mcp][warn] session cleanup lane still running after "
+                    + CLOSE_JOIN_MILLIS + "ms; it is a daemon and will be reaped with the process");
+            McpThreads.dumpThreads(McpThreads.CANCEL_CLEANUP, err);
+        }
+    }
+}
