@@ -418,8 +418,8 @@ public final class MigrationHtmlRenderer {
         JsonNode baseResp = baseline.path("response");
         JsonNode candResp = candidate.path("response");
 
-        out.add(lineSection("request.line", "request line", baseline, candidate,
-                hasBaseline, hasCandidate));
+        // 请求行不再单独成段：method / path 就是上面接口行的主键（stableKey 里带着，变了就配不上对），
+        // url 只差 host，属于两轮环境差异，已在总览的 Host 提示里说清。
         out.add(mapSection("request.queryParams", "query parameters",
                 baseReq.path("queryParams"), candReq.path("queryParams"), levels,
                 hasBaseline, hasCandidate, false));
@@ -474,22 +474,6 @@ public final class MigrationHtmlRenderer {
             levels.put(diff.path("path").asText(""), diff.path("level").asText(""));
         }
         return levels;
-    }
-
-    private Map<String, Object> lineSection(String key, String title, JsonNode baseline,
-                                            JsonNode candidate, boolean hasBaseline,
-                                            boolean hasCandidate) {
-        Map<String, Object> section = newSection(key, title, "line", hasBaseline, hasCandidate);
-        String baseMethod = hasBaseline ? baseline.path("method").asText("") : "";
-        String candMethod = hasCandidate ? candidate.path("method").asText("") : "";
-        String basePath = hasBaseline ? text(baseline, "basePath") + text(baseline, "endpoint") : "";
-        String candPath = hasCandidate ? text(candidate, "basePath") + text(candidate, "endpoint") : "";
-        addRow(section, "method", baseMethod, candMethod, "");
-        addRow(section, "path", basePath, candPath, "");
-        // 完整 URL 含 host，两轮 host 不同是迁移的预期设定，不是差异——只作上下文展示。
-        addRow(section, "url", hasBaseline ? text(baseline, "url") : "",
-                hasCandidate ? text(candidate, "url") : "", "", true);
-        return section;
     }
 
     private Map<String, Object> statusSection(JsonNode baseResp, JsonNode candResp,

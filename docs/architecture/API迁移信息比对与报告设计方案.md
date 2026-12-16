@@ -505,14 +505,14 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 - 两侧相同的 JSON 正文不再截断，整块给全（`max-height` 内滚动）；长行软换行并悬挂缩进，避免横向滚动条。
 - 只有变更才染色，且**整行染色**：`.mig-f.st-CHANGED` 的标签格 `#fbeed4`、两侧值格 `#fff8ec`、候选格 `#fff1d6` + 左侧 2px 琥珀条 + 值 `#a8480a` 加粗；`MISSING` / `EXTRA` 整行（含标签格）淡红底；`IGNORED` / `INFO` 仅降饱和度。未变更行保持白/灰本色。
 - **两侧都没采到的分区整条不渲染**：不出现 `not captured` 名目，也不罗列 `query parameters, path parameters, form parameters, request headers, request payload` 这些分区名——"这条调用本来就没有这些参数"不是差异，列出来只会让读者自己去猜哪些字段真的比了。分区只在至少有一侧采到数据时出现。
-- 字段在分区内**按快照里的原始顺序排列**（基线先出、候选独有的键追加在后），不按名字排序：`accounts[0].username / password / env / role / profile / displayName` 这类字段自带业务顺序，排序会把它打散。分区本身按固定顺序（请求行 → query / path / form → 请求头 → 请求正文 → 响应状态 → 响应头 / cookie → 响应正文），同一 API 每次生成的顺序一致，可直接对照。
+- 字段在分区内**按快照里的原始顺序排列**（基线先出、候选独有的键追加在后），不按名字排序：`accounts[0].username / password / env / role / profile / displayName` 这类字段自带业务顺序，排序会把它打散。分区本身按固定顺序（query / path / form → 请求头 → 请求正文 → 响应状态 → 响应头 / cookie → 响应正文），同一 API 每次生成的顺序一致，可直接对照。
+- **明细不重复接口行已经给出的信息**：`method` + `path` 就是接口行的主键（`stableKey` 里带着，变了就配不上对），完整 `url` 只差 host 且已在总览的 Host 提示里说明，因此不再有 `request line` 分区；明细区也去掉了与接口行同款的卡头（方法徽标 + 路径 + `状态码 耗时 → 状态码 耗时`），点开就是字段对照表本身。
 
 | 分区 | 内容 |
 |---|---|
-| Request line | `method` / `path` / `url` 三个字段；`url` 只是上下文（含 host，两轮必然不同），标 `INFO` 不计差异 |
 | Query parameters / Path parameters / Form parameters | 按名合并两侧，逐行标 SAME / CHANGED / MISSING / EXTRA |
 | Request headers | 同上；两侧都没采到时整条不渲染（框架按 `headers {}` 装配的头为空时不占版面） |
-| Request payload | 可解析 JSON 时逐字段左右对比（只展示变更字段），另附两侧原文（`<details>` 展开）；只有两侧都采到 JSON 才走字段级，否则退回原文比对 |
+| Request payload | 两侧都能解析成 JSON 时整块按 JSON 对象左右对看、变更行标色，另附两侧原文（`<details>` 展开）；只有两侧都采到 JSON 才走块级，否则退回原文比对 |
 | Response status | `code` 一个字段，左右并列 |
 | Response headers / cookies | 按名合并逐行比较（`date` 等易变字段落 WARN，配了 `ignore.paths` 的落 IGNORED） |
 | Response body | 同 Request payload 口径 |

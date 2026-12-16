@@ -121,13 +121,12 @@ class MigrationHtmlContractTest {
     }
 
     @Test
-    @DisplayName("明细按 API 语义分区：请求行 / query / 请求头 / 请求 payload / 响应状态 / 响应体，不再整条 JSON 对贴")
+    @DisplayName("明细按 API 语义分区，且不再重复接口行已有的 method / path / 状态耗时")
     void showsApiSemanticSections() throws IOException {
         String content = Files.readString(
                 new MigrationHtmlRenderer().render(report("{\"amount\":100}"), out), StandardCharsets.UTF_8);
 
         assertThat(content)
-                .contains("request line")
                 .contains("query parameters")
                 .contains("request headers")
                 .contains("request payload")
@@ -135,8 +134,22 @@ class MigrationHtmlContractTest {
                 .contains("response body")
                 .contains("Accept")
                 .contains("application/json")
+                .doesNotContain("request line")
                 .doesNotContain("baseline record")
                 .doesNotContain("candidate record");
+    }
+
+    @Test
+    @DisplayName("明细区不再重复接口行的卡头：方法徽标 / 路径 / 状态码只在上方那一行出现一次")
+    void omitsDuplicateCardHead() throws IOException {
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report("{\"amount\":100}"), out), StandardCharsets.UTF_8);
+
+        assertThat(content)
+                .doesNotContain("class=\"api-card-head\"")
+                .doesNotContain("api-method api-m-")
+                .contains("baseline · run-base-111")
+                .contains("candidate · run-cand-222");
     }
 
     @Test
@@ -207,7 +220,7 @@ class MigrationHtmlContractTest {
         assertThat(content)
                 .doesNotContain(">not captured<")
                 .doesNotContain("no request headers recorded for this call")
-                .contains("request line")
+                .doesNotContain("request line")
                 .contains("response body");
     }
 
@@ -260,9 +273,9 @@ class MigrationHtmlContractTest {
                 new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
 
         assertThat(content)
-                .contains("api-status api-s-na\">500")
-                .contains("api-status api-s-na\">401")
-                .doesNotContain("class=\"api-status api-s-bad\"");
+                .contains("class=\"code c-5\"")
+                .contains("class=\"code c-4\"")
+                .doesNotContain("api-s-bad");
     }
 
     @Test

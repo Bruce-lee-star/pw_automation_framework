@@ -108,8 +108,7 @@
         /* 4xx / 5xx 只当"观测值"看：迁移场景里 401 / 500 往往就是用例的期望结果，
            不按失败染色，避免整页红色噪音。真回归由 code 字段的 CHANGED 行与 verdict 表达。 */
         .code.c-4, .code.c-5 { background:#eef2f7; color:#334155; }
-        .mig-card .api-status.api-s-bad { background:#eef2f7; color:#334155; }
-        .mono { font-family:ui-monospace,Consolas,monospace; }
+                .mono { font-family:ui-monospace,Consolas,monospace; }
         .dim  { color:var(--text-2); }
 
         /* ── 比对表 ─────────────────────────────────────────────────────────── */
@@ -552,15 +551,6 @@
                 <div class="absent">not captured in the candidate round</div>
               </#if>
               <div class="mig-card api-card">
-              <div class="api-card-head">
-                <span class="api-method api-m-${api.method?lower_case}">${api.method?html}</span>
-                <span class="api-url">${api.basePath?html}${api.endpoint?html}</span>
-                <span class="api-status api-s-${api.baseStatusClass}">${api.baseCode?c}</span>
-                <span class="api-ms">${api.baseElapsed?html}</span>
-                <span class="mig-arw">→</span>
-                <span class="api-status api-s-${api.candStatusClass}">${api.candCode?c}</span>
-                <span class="api-ms">${api.candElapsed?html}</span>
-              </div>
               <div class="api-row mig-cols">
                 <span>field</span>
                 <span>baseline · ${detail.baseline.runId?html}</span>
