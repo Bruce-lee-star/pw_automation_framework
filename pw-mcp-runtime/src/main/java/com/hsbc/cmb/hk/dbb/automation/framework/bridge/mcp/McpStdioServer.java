@@ -419,10 +419,14 @@ public final class McpStdioServer {
                               long timeoutMillis, McpMetrics metrics,
                               boolean requireInitialize) throws IOException {
         //  stdout 写入移到独立线程：客户端不读管道时，分发线程仍能处理 ping / 取消 / 复位。
+        RuntimeLifecycle lifecycle = new RuntimeLifecycle("pw-mcp-run", err);
+        lifecycle.start();
         PrintStream synchronousOut = out;
         AsyncOutputStream asyncOut = new AsyncOutputStream(
                 synchronousOut, McpThreads.STDOUT_WRITER, metrics, err);
         out = new ProtocolOut(asyncOut);
+        //  lambda 捕获需要 effectively final：out 参数在上面被重新赋值过。
+        PrintStream protocolOut = out;
         BlockReader reader = new BlockReader(
                 new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8)));
         //  工具调用放到独立 worker：浏览器调用卡住时读循环仍能处理 ping / 下一条帧。
@@ -446,6 +450,20 @@ public final class McpStdioServer {
             return item == null || inbound.put(item);
         }, err, metrics);
         stdin.start();
+        //  关停链：顺序与预算都变成数据。原先靠三层嵌套 try/finally 的书写顺序表达，
+        //  新组件加入时没有任何提示告诉作者"该插在哪一层"。
+        lifecycle.onClose(10, "outbound-drain", SHUTDOWN_STAGE_BUDGET_MILLIS, () -> {
+            try {
+                outbound.drainAtShutdown(protocolOut, handled, metrics, err);
+            } catch (IOException e) {
+                McpProtocol.diagWarn(err, "outbound drain failed at shutdown: " + e);
+            }
+        });
+        lifecycle.onClose(20, "stdin", SHUTDOWN_STAGE_BUDGET_MILLIS,
+                () -> stdin.close(StdinReader.DEFAULT_CLOSE_JOIN_MILLIS));
+        lifecycle.onClose(30, "workers", SHUTDOWN_STAGE_BUDGET_MILLIS,
+                () -> pool.close(WORKER_CLOSE_GRACE_MILLIS));
+        lifecycle.onClose(40, "stdout", SHUTDOWN_STAGE_BUDGET_MILLIS, protocolOut::close);
         McpProtocol.ProgressSink progressSink = (token, progress, total, message) -> {
             ObjectNode frame = MAPPER.createObjectNode();
             frame.put("jsonrpc", "2.0");
@@ -508,7 +526,7 @@ public final class McpStdioServer {
                 } else if ("tools/call".equals(method)) {
                     frame = callWithDeadline(request, adapter, browserAdapter, apiAdapter, governance, context,
                             pool, timeoutMillis, inFlight, err, out, inbound, queuedInbound,
-                            outbound, handled, resets, metrics, progressSink);
+                            outbound, handled, resets, metrics, progressSink, lifecycle);
                 } else if ("notifications/cancelled".equals(method)) {
                     //  标准取消：只打标记，不置毒；页面会话由持有它的 worker 自己收口。
                     handleCancelNotification(request, inFlight, governance, context, err);
@@ -527,18 +545,15 @@ public final class McpStdioServer {
                 announcedToolFace = reconcileToolFace(announcedToolFace, browserAdapter, apiAdapter, outbound);
             }
         } finally {
-            try {
-                outbound.drainAtShutdown(out, handled, metrics, err);
-            } finally {
-                //  先关读线程再关 worker：读线程可能还在向队列投帧，先让它停；
-                //  不能用 shutdownNow 打断 worker：超时后它可能仍在跑，interrupt 会把半开连接
-                //  与迟到审计一起打断。worker 自行结束，关闭宽限期后才 best-effort 中断。
-                stdin.close(StdinReader.DEFAULT_CLOSE_JOIN_MILLIS);
-                pool.close(WORKER_CLOSE_GRACE_MILLIS);
-                out.close();
-            }
+            //  顺序由注册时的 order 决定（排空出站 → 停读线程 → 停 worker → 关输出），
+            //  每段各自有预算：某一段卡住只记一条 warn 并继续，不会把整个关闭挂死。
+            int leftovers = lifecycle.shutdown();
             if (err != null) {
                 McpProtocol.diagInfo(err, "threads: " + metrics.summary());
+                if (leftovers > 0) {
+                    McpProtocol.diagWarn(err, leftovers + " runtime thread(s) still alive after shutdown ("
+                            + lifecycle.summary() + ")");
+                }
             }
         }
         return handled.get();
@@ -560,6 +575,15 @@ public final class McpStdioServer {
 
     /** 关闭阶段对 deferred 控制通知的有界重试次数。 */
     static final int SHUTDOWN_DRAIN_ATTEMPTS = 5;
+
+    /**
+     * 关停链每一阶段的预算。
+     *
+     * <p>取 2s：比任何一个阶段"正常收尾"的实测耗时都高一个数量级（stdin join 1s、worker 宽限
+     * 0.5s），因此正常路径永远不会踩到；只有真卡住（客户端不读管道、浏览器不响应关闭）才会超时，
+     * 超时后记一条 warn 并继续下一段，而不是让整个进程挂在 finally 里。</p>
+     */
+    static final int SHUTDOWN_STAGE_BUDGET_MILLIS = 2_000;
 
     /** 进度帧队列上限：满了丢最旧，绝不阻塞 worker。 */
     static final int MAX_QUEUED_OUTBOUND = 64;
@@ -1296,7 +1320,8 @@ public final class McpStdioServer {
                                              InboundQueue inbound, Deque<JsonNode> queuedInbound,
                                              OutboundQueues outbound, AtomicInteger handled,
                                              AtomicInteger resets, McpMetrics metrics,
-                                             McpProtocol.ProgressSink progressSink) throws IOException {
+                                             McpProtocol.ProgressSink progressSink,
+                                             RuntimeLifecycle lifecycle) throws IOException {
         String tool = request.path("params").path("name").asText("");
         String requestId = request.hasNonNull("id") ? request.get("id").asText() : "";
         Call call = inFlight.enter(tool, requestId);
@@ -1432,6 +1457,9 @@ public final class McpStdioServer {
             }
         }, err, metrics);
         pump.start();
+        //  观察线程只在本调用期间存在一条（InFlight 串行化保证同一时刻只有一个调用），
+        //  登记归属：调用结束没退出就是泄漏，由关闭后的 aliveThreads 断面暴露。
+        lifecycle.own(pump);
         boolean resetAbandoned = false;
         boolean timedOutByFuture = false;
         boolean waitingForInput = true;

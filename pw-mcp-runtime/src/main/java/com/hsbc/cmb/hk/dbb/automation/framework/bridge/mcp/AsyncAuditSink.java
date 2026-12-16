@@ -27,6 +27,14 @@ import java.util.concurrent.atomic.AtomicLong;
 final class AsyncAuditSink implements AuditSink {
 
     private static final Object POISON = new Object();
+    /**
+     * "溢出队列有新事件"的唤醒哨兵。
+     *
+     * <p>没有它时写线程只能靠 {@code poll(50ms)} 空转来发现溢出队列——空闲期 20 次/秒的唤醒，
+     * 常驻进程一整天空转 170 万次。哨兵只投进主队列，容量满时投递失败恰好说明写线程正忙、
+     * 它下一次循环就会看到溢出队列，不会丢唤醒。</p>
+     */
+    private static final Object OVERFLOW_SIGNAL = new Object();
     private static final long OFFER_TIMEOUT_MILLIS = 200L;
     private static final long CLOSE_JOIN_MILLIS = 1_000L;
     /** 溢出队列硬上限：按单窗口最大调用数（默认 200）留足余量；超出才退回同步写。 */
@@ -216,6 +224,9 @@ final class AsyncAuditSink implements AuditSink {
             if (item == POISON) {
                 continue;
             }
+            if (item == OVERFLOW_SIGNAL) {
+                continue;
+            }
             writeDirect((ToolCallAuditEvent) item);
         }
         ToolCallAuditEvent overflowed;
@@ -236,16 +247,18 @@ final class AsyncAuditSink implements AuditSink {
             }
             Object item;
             try {
-                item = queue.poll(50L, TimeUnit.MILLISECONDS);
+                //  阻塞取，而不是 poll(50ms)：唤醒只来自"有新事件""有溢出事件""关闭"三个来源。
+                item = queue.take();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
             }
-            if (item == null) {
-                continue;
-            }
             if (item == POISON) {
                 return;
+            }
+            if (item == OVERFLOW_SIGNAL) {
+                //  只是提示：下一轮从 loop 顶部先把溢出队列排掉。
+                continue;
             }
             writeDirect((ToolCallAuditEvent) item);
             publishDepth();
@@ -280,6 +293,8 @@ final class AsyncAuditSink implements AuditSink {
             return;
         }
         overflow.add(event);
+        //  醒来写线程去排溢出队列：主队列满而溢出队列有新事件是常态，不唤醒就只能靠定时轮询。
+        queue.offer(OVERFLOW_SIGNAL);
         if (closed.get() && overflow.remove(event)) {
             //  同 write()：quiesce 已经排空 overflow 之后才加入的事件必须由当前线程补写。
             writeDirect(event);
