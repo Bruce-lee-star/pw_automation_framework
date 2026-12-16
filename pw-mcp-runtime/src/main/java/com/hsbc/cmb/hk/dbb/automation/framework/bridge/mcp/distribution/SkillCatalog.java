@@ -176,7 +176,8 @@ public final class SkillCatalog {
                 continue;
             }
             Files.createDirectories(skillDir);
-            Files.write(target, desired);
+            //  走原子写：半份 SKILL.md 会被客户端当成"语法错误"静默丢弃，症状是模型忽然不认识入口。
+            McpFiles.atomicWrite(target, skill.body());
             written++;
         }
         pruneRetired(dir);

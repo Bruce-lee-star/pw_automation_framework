@@ -116,8 +116,18 @@ public final class PageNls {
             visible = visible == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(visible));
         }
 
-        /** 当前页面语言下的可见文案；该语言缺这条时退回第一条（与 {@code NLSUtils} 的兜底同向）。 */
-        public String visible(String language) {
+        /** 原值与可见形态只在这个只读包装里交出去：底层已在构造器复制过，这里不再复制一遍。 */
+        @Override
+        public Map<String, String> raw() {
+            return Collections.unmodifiableMap(raw);
+        }
+
+        @Override
+        public Map<String, String> visible() {
+            return Collections.unmodifiableMap(visible);
+        }
+
+        /** 当前页面语言下的可见文案；该语言缺这条时退回第一条（与 {@code NLSUtils} 的兜底同向）。 */        public String visible(String language) {
             String value = visible.get(language);
             if (value != null) {
                 return value;

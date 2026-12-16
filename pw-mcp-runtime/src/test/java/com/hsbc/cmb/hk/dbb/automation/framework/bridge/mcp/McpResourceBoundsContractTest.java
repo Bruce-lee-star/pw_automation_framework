@@ -16,9 +16,11 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -116,12 +118,14 @@ public class McpResourceBoundsContractTest {
         Path state = GovernanceState.stateFile(audit);
         Files.writeString(state, "{not-json", StandardCharsets.UTF_8);
 
-        Path backup = GovernanceState.moveAside(audit);
+        //  requireNonNull 同时也是给静态分析看的"已判空"，只写 JUnit 断言它认不出来。
+        Path backup = Objects.requireNonNull(GovernanceState.moveAside(audit), "坏快照必须给出留证路径");
 
         assertFalse("原快照必须让位，否则重启仍会读失败", Files.exists(state));
         assertTrue("坏快照要改名留证而不是删除", Files.exists(backup));
-        assertTrue("备份名要能看出是坏快照: " + backup.getFileName(),
-                backup.getFileName().toString().contains(".corrupt-"));
+        //  Path.getFileName() 声明可返回 null，先钉住再断言：静态分析认这种情况，人的读法也更直。
+        String backupName = Objects.requireNonNull(backup.getFileName(), "备份路径必须带文件名").toString();
+        assertTrue("备份名要能看出是坏快照: " + backupName, backupName.contains(".corrupt-"));
         assertNull("改名后按首次启动处理", GovernanceState.read(audit));
     }
 }

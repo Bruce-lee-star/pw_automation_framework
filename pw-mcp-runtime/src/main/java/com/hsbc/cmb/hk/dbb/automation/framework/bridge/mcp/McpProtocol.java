@@ -337,7 +337,8 @@ public final class McpProtocol {
                 ? GovernanceContext.unknown() : context;
         ProgressSink effectiveProgress = progress == null ? NO_PROGRESS : progress;
         ToolInvoker.Capabilities caps = invoker.capabilities();
-        boolean browserUsable = caps.browserAvailable() && !caps.browserPoisoned();
+        //  能力面推导只此一处（{@link ToolInvoker#view}）：pw/health 读同一份结论。
+        boolean browserUsable = ToolInvoker.view(caps).browserUsable();
         try {
             return switch (method) {
                 case "initialize" -> response(id, initializeResult(caps.browserAvailable(),

@@ -224,6 +224,7 @@ public final class McpDoctor {
         String path = System.getenv("PATH");
         Path bin = paths.bin().toAbsolutePath().normalize();
         boolean onPath = false;
+        int unresolvable = 0;
         if (path != null) {
             for (String part : path.split(java.io.File.pathSeparator, -1)) {
                 //  Windows 的 PATH 常见带引号的条目（"C:\Program Files\..."）；Path.of 遇到引号会抛
@@ -241,14 +242,16 @@ public final class McpDoctor {
                         break;
                     }
                 } catch (RuntimeException ignored) {
-                    //  非法路径条目与"不在 PATH 上"等价，继续看下一段。
+                    //  非法条目（引号/非法字符）等价于这条没有指向任何目录；但要能解释结论，得留个计数。
+                    unresolvable++;
                 }
             }
         }
         if (onPath) {
             builder.ok("Launcher", "pw-mcp is installed and on PATH");
         } else {
-            builder.warn("Launcher", "shim installed, but " + paths.bin() + " is not on PATH");
+            builder.warn("Launcher", "shim installed, but " + paths.bin() + " is not on PATH"
+                    + (unresolvable > 0 ? " (" + unresolvable + " PATH entries are not valid paths)" : ""));
         }
     }
 
@@ -617,8 +620,14 @@ public final class McpDoctor {
                         }
                     }
                 }
-            } catch (IOException ignored) {
-                //  进程已退出或管道已关闭：丢诊断信息不影响握手结论。
+            } catch (IOException e) {
+                //  管道中途断开：把失败本身留在尾部，否则 doctor 打出来的 stderr 尾部看起来像"一切正常"。
+                synchronized (sink) {
+                    if (sink.size() < MAX_SMOKE_STDERR_BYTES) {
+                        sink.writeBytes(("\n[doctor][warn] stderr drain stopped: " + e + "\n")
+                                .getBytes(StandardCharsets.UTF_8));
+                    }
+                }
             }
         }, "pw-mcp-doctor-stderr");
         thread.setDaemon(true);

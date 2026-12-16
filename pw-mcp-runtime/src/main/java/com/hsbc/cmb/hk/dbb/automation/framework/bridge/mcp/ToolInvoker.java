@@ -2,6 +2,8 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -20,6 +22,47 @@ public interface ToolInvoker {
     /** 工具面能力快照：协议层据此组 {@code initialize}/{@code tools/list}，并决定哪些调用要短路。 */
     record Capabilities(boolean browserAvailable, boolean browserPoisoned, String poisonReason,
                         boolean secretFilling, boolean apiAvailable) {
+    }
+
+    /**
+     * 能力面的<b>派生视图</b>：把"原始开关"折成"能不能用 / 是否降级 / 为什么降级"的唯一算法。
+     *
+     * <p>此前这段推导散在两处：{@code tools/list} 自己算 {@code browserAvailable && !poisoned}，
+     * {@code pw/health} 只读生命周期状态，于是浏览器已置毒、脚本却从健康断面读到 {@code ok=true}，
+     * 运维据此判断"还能继续调"。现在两边都只调 {@link ToolInvoker#view}。</p>
+     *
+     * <p>口径：置毒（运行中坏掉）算降级；工具未启用（装配时就没装）只是配置，不算降级——
+     * 后者不该让健康检查变红，否则没开浏览器的纯 API 部署永远报警。</p>
+     */
+    record CapabilityView(boolean browserUsable, boolean secretFilling, boolean apiAvailable,
+                          boolean degraded, List<String> reasons) {
+
+        public CapabilityView {
+            //  调用方递进来的可能是可变表：在这里钉死，视图就是真正不可变的。
+            reasons = reasons == null ? List.of() : List.copyOf(reasons);
+        }
+
+        /** 理由列表只被健康断面读一次，返回副本换"外部改不动"这句话成立。 */
+        @Override
+        public List<String> reasons() {
+            return List.copyOf(reasons);
+        }
+    }
+
+    /** 能力面的唯一推导入口；{@code caps} 为 {@code null} 时按"什么都不能用且未降级"处理。 */
+    static CapabilityView view(Capabilities caps) {
+        if (caps == null) {
+            return new CapabilityView(false, false, false, false, List.of());
+        }
+        List<String> reasons = new ArrayList<>(1);
+        if (caps.browserPoisoned()) {
+            String reason = caps.poisonReason() == null ? "" : caps.poisonReason().trim();
+            reasons.add(reason.isEmpty()
+                    ? "browser session poisoned; call open_page to rebuild it"
+                    : "browser session poisoned: " + reason);
+        }
+        return new CapabilityView(caps.browserAvailable() && !caps.browserPoisoned(),
+                caps.secretFilling(), caps.apiAvailable(), caps.browserPoisoned(), List.copyOf(reasons));
     }
 
     /** 不可执行原因；{@code code} 是 JSON-RPC 错误码，{@code reason} 原样给客户端。 */

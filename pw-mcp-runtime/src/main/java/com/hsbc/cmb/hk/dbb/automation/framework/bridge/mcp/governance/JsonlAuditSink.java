@@ -70,9 +70,8 @@ public final class JsonlAuditSink implements AuditSink {
     /** 自上次推进锚点以来写入的事件数；只用于节流，不参与链校验。 */
     private int pendingAnchorEvents;
     private long lastAnchorNanos = System.nanoTime();
-    /** 审计目录已确认存在；进程内只建一次，删除后由 re-open 路径补建。 */
-    private boolean parentReady;
-
+    /** 审计目录已确认存在；进程内只建一次，删除后由 re-open 路径补建。写线程与重开路径共享此结论，故 volatile。 */
+    private volatile boolean parentReady;
     public JsonlAuditSink(Path file) {
         this(file, MAX_FILE_BYTES);
     }

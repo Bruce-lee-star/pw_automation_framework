@@ -24,6 +24,30 @@ public final class McpLauncherArgs {
 
     /** 从已校验的 classpath 清单生成参数文件。 */
     public static void write(Path versionDir) throws IOException {
+        McpFiles.atomicWrite(versionDir.resolve(FILE_NAME), render(versionDir));
+    }
+
+    /**
+     * 复核参数文件仍与当前版本清单和主类一致。
+     *
+     * <p>用"重建一份再整体比较"而不是逐段 {@code contains}：后者会让"清单里的条目都在、但另外
+     * 多加了一个 jar"这种情况通过——多进来的那个 jar 直接进了 JVM classpath。</p>
+     */
+    public static void validate(Path versionDir) throws IOException {
+        Path file = versionDir.resolve(FILE_NAME);
+        if (!Files.isRegularFile(file)) {
+            throw McpDistributionException.input("missing launcher args file: " + file);
+        }
+        String actual = Files.readString(file, StandardCharsets.UTF_8).replace("\r\n", "\n");
+        String expected = render(versionDir);
+        if (!expected.equals(actual)) {
+            throw McpDistributionException.input("launcher args does not match manifest/classpath: " + file
+                    + " (run install again to regenerate it)");
+        }
+    }
+
+    /** 参数文件正文：只有读清单这一处来源，写入与复核共用同一段拼装。 */
+    private static String render(Path versionDir) throws IOException {
         McpArtifactManifest manifest = McpArtifactManifest.parse(versionDir.resolve("manifest.json"));
         List<String> entries = McpClasspath.read(versionDir);
         Path absolute = versionDir.toAbsolutePath().normalize();
@@ -33,28 +57,6 @@ public final class McpLauncherArgs {
             classpath.add(absolute.resolve(entry.replace('/', File.separatorChar))
                     .toString().replace('\\', '/'));
         }
-        String content = "-cp\n\"" + classpath + "\"\n" + manifest.mainClass() + "\n";
-        McpFiles.atomicWrite(versionDir.resolve(FILE_NAME), content);
-    }
-
-    /** 复核参数文件仍与当前版本清单和主类一致。 */
-    public static void validate(Path versionDir) throws IOException {
-        Path file = versionDir.resolve(FILE_NAME);
-        if (!Files.isRegularFile(file)) {
-            throw McpDistributionException.input("missing launcher args file: " + file);
-        }
-        String content = Files.readString(file, StandardCharsets.UTF_8);
-        McpArtifactManifest manifest = McpArtifactManifest.parse(versionDir.resolve("manifest.json"));
-        if (!content.contains(manifest.mainClass())) {
-            throw McpDistributionException.input("launcher args main class does not match manifest: " + file);
-        }
-        Path absolute = versionDir.toAbsolutePath().normalize();
-        for (String entry : McpClasspath.read(versionDir)) {
-            String expected = absolute.resolve(entry.replace('/', File.separatorChar))
-                    .toString().replace('\\', '/');
-            if (!content.contains(expected)) {
-                throw McpDistributionException.input("launcher args classpath does not match manifest: " + file);
-            }
-        }
+        return "-cp\n\"" + classpath + "\"\n" + manifest.mainClass() + "\n";
     }
 }

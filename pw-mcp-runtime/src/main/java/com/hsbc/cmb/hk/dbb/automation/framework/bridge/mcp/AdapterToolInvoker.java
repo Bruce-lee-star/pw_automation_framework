@@ -36,8 +36,18 @@ final class AdapterToolInvoker implements ToolInvoker {
 
     @Override
     public Capabilities capabilities() {
-        return new Capabilities(browser.isAvailable(), browser.isPoisoned(), browser.poisonReason(),
-                browser.supportsSecretFilling(), api.isAvailable());
+        return capabilitiesOf(browser, api);
+    }
+
+    /**
+     * 能力快照的唯一装配点：无宿主（{@code null}）按 {@code unavailable()} 归一，
+     * 避免调用方各自写 {@code == null} 判断后得出不同结论。
+     */
+    static Capabilities capabilitiesOf(BrowserToolAdapter browser, ApiToolAdapter api) {
+        BrowserToolAdapter b = browser == null ? BrowserToolAdapter.unavailable() : browser;
+        ApiToolAdapter a = api == null ? ApiToolAdapter.unavailable() : api;
+        return new Capabilities(b.isAvailable(), b.isPoisoned(), b.poisonReason(),
+                b.supportsSecretFilling(), a.isAvailable());
     }
 
     @Override

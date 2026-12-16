@@ -236,8 +236,11 @@ final class AsyncAuditSink implements AuditSink {
             drainSynchronously();
             if (writer.isAlive()) {
                 //  队列已被本线程排空，再补一枚毒丸：写线程回到 take() 就能取到它。
-                queue.offer(POISON);
-                if (writingDelegate.get()) {
+                if (!queue.offer(POISON) && err != null) {
+                    //  刚排空又满了，说明并发又灌了事件：此时只能靠下面的 interrupt 收口。
+                    McpProtocol.diagWarn(err, "[mcp][warn] audit queue accepted new events while quiescing;"
+                            + " falling back to interrupt");
+                }                if (writingDelegate.get()) {
                     //  它此刻正在 delegate.write 里：FileChannel 是可中断通道，interrupt 会关掉通道
                     //  并丢掉这一条审计（还会污染随后的重开）。宁可让它自己走完，也不在这里打断写盘。
                     if (err != null) {

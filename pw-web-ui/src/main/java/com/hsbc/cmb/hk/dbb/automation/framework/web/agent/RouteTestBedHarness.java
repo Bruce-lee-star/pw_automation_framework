@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.agent;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.OutboundEgressProxy;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.OutboundRequestGuard;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChannel;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.SnapshotBounds;
@@ -18,18 +19,22 @@ import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.Route;
 import com.microsoft.playwright.WebSocketRoute;
+import com.microsoft.playwright.options.Proxy;
 import com.microsoft.playwright.options.ServiceWorkerPolicy;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 隔离靶场 SPI 的 Playwright 实现（设计 §3.1.2.1 / R4 / R8）。
@@ -90,6 +95,9 @@ public final class RouteTestBedHarness implements IsolationHarness {
      * <p>守卫必须在 context 建立时安装：{@code route} 只对新请求生效，晚装就漏掉首屏那一批。</p>
      */
     private volatile OutboundRequestGuard outboundGuard;
+
+    /** 每个会话的出站代理实例：与 Context 同生命周期，closeAll 一并回收（端口与在途套接字）。 */
+    private final Set<OutboundEgressProxy> proxies = ConcurrentHashMap.newKeySet();
     /** 启动串行点：创建 Playwright、启动 Browser、开 Context/Page、导航都在这把锁内，避免并发双重启动。 */
     private final Object launchLock = new Object();
     /** 正在启动的会话数（受 {@link #sessionLock} 保护）：存在启动中的会话时，release 不得顺手关掉 Playwright。 */
@@ -194,20 +202,24 @@ public final class RouteTestBedHarness implements IsolationHarness {
                         CloseGuard.closeQuietly("route-testbed-playwright", created);
                     }
                 }
+                Browser.NewContextOptions contextOptions;
                 if (browserPlanMode() == BrowserPlanMode.LEGACY) {
                     LOGGER.warn("MCP browser plan is LEGACY ({}); using pre-LaunchPlan path",
                             BROWSER_PLAN_PROPERTY);
                     browser = owner.chromium().launch(
                             WebMcpLaunchOptions.apply(resolveLegacyLaunchOptions()));
-                    context = browser.newContext(
-                            new Browser.NewContextOptions()
-                                    .setServiceWorkers(ServiceWorkerPolicy.BLOCK)
-                                    .setAcceptDownloads(true));
+                    contextOptions = new Browser.NewContextOptions()
+                            .setServiceWorkers(ServiceWorkerPolicy.BLOCK)
+                            .setAcceptDownloads(true);
                 } else {
                     PlaywrightLaunchPlan.Plan launchPlan = PlaywrightLaunchPlan.resolve(owner, launchOptions);
                     browser = launchPlan.browserType().launch(WebMcpLaunchOptions.apply(launchPlan.options()));
-                    context = browser.newContext(PlaywrightContextSpec.mcpBusinessAligned().toOptions());
+                    contextOptions = PlaywrightContextSpec.mcpBusinessAligned().toOptions();
                 }
+                //  出站闸下沉到网络层：路由层只看得见第一跳，服务端 302 之后的那一跳在浏览器网络栈
+                //  内部完成，守卫一次都不会被调用（靶场实测，见 OutboundEgressProxy 类注释）。
+                attachEgressProxy(contextOptions, proxies);
+                context = browser.newContext(contextOptions);
                 if (RedirectValidationPolicy.guardMode() == RedirectValidationPolicy.RedirectGuardMode.STRICT) {
                     context.route("**", (Route route) -> {
                         if (RedirectValidationPolicy.isSandboxUrl(route.request().url())) {
@@ -391,6 +403,40 @@ public final class RouteTestBedHarness implements IsolationHarness {
         if (idle != null) {
             CloseGuard.closeQuietly("route-testbed-playwright", idle);
         }
+        //  代理与 Context 同生命周期：监听端口和在途套接字都要回收，否则 closeAll 之后
+        //  还会留下"一个没人用的代理端口 + 若干卡住的 relay 线程"。
+        for (OutboundEgressProxy proxy : new ArrayList<>(proxies)) {
+            proxies.remove(proxy);
+            proxy.close();
+        }
+    }
+
+    /**
+     * 给本会话装出站代理闸：代理成为浏览器唯一的出网路径，判定与路由层守卫<b>同一套判据</b>。
+     *
+     * <p>为什么非它不可：{@code context.route("**")} 只拦得住浏览器发起的第一跳，302 之后那一跳
+     * 在浏览器网络栈内部完成；{@code route.fetch(maxRedirects=0)} 也收不回跟随。代理在请求真正
+     * 出网前判定，跳多少次都在它下面。没有守卫可用时（纯离线用例）不装，避免给每个会话白起线程。</p>
+     */
+    private void attachEgressProxy(Browser.NewContextOptions options, Set<OutboundEgressProxy> registry) {
+        OutboundRequestGuard egressGuard;
+        if (RedirectValidationPolicy.guardMode() == RedirectValidationPolicy.RedirectGuardMode.STRICT) {
+            egressGuard = url -> RedirectValidationPolicy.isSandboxUrl(url) ? null : "not a sandbox origin";
+        } else {
+            egressGuard = outboundGuard;
+        }
+        if (egressGuard == null) {
+            return;
+        }
+        try {
+            OutboundEgressProxy proxy = OutboundEgressProxy.start(egressGuard);
+            registry.add(proxy);
+            //  <-loopback> 去掉 Chromium 对 127.0.0.1 的隐式直连：靶场与业务 fixture 全在回环上，
+            //  保留隐式直连等于对本机流量完全不设防。
+            options.setProxy(new Proxy(proxy.url()).setBypass("<-loopback>"));
+        } catch (IOException e) {
+            throw new IllegalStateException("cannot start the outbound egress proxy", e);
+        }
     }
 
     /** 强制关闭所有通道与 Playwright 实例（测试 teardown / 桥收尾兜底）。 */
@@ -420,6 +466,12 @@ public final class RouteTestBedHarness implements IsolationHarness {
         }
         if (idle != null) {
             CloseGuard.closeQuietly("route-testbed-playwright", idle);
+        }
+        //  代理与 Context 同生命周期：监听端口和在途套接字都要回收，否则 closeAll 之后
+        //  还会留下"一个没人用的代理端口 + 若干卡住的 relay 线程"。
+        for (OutboundEgressProxy proxy : new ArrayList<>(proxies)) {
+            proxies.remove(proxy);
+            proxy.close();
         }
     }
 

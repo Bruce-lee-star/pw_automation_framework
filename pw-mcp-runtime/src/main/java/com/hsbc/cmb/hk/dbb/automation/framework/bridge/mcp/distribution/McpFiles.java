@@ -40,7 +40,16 @@ final class McpFiles {
         Path temp = parent == null ? target.resolveSibling(target.getFileName() + ".tmp")
                 : parent.resolve(target.getFileName() + ".tmp-" + java.util.UUID.randomUUID());
         try {
-            Files.writeString(temp, content, StandardCharsets.UTF_8);
+            //  先 force 再 rename：只 rename 不 force，掉电后可能留下"名字有了、内容空了"的文件
+            //  （收据/current 指针都靠这个方法写，空文件比没有文件更难诊断）。
+            byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+            try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(temp,
+                    java.nio.file.StandardOpenOption.CREATE,
+                    java.nio.file.StandardOpenOption.TRUNCATE_EXISTING,
+                    java.nio.file.StandardOpenOption.WRITE)) {
+                channel.write(java.nio.ByteBuffer.wrap(bytes));
+                channel.force(true);
+            }
             move(temp, target);
         } finally {
             Files.deleteIfExists(temp);

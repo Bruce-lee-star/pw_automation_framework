@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness;
@@ -574,16 +575,18 @@ public final class McpStdioServer {
                             "Server not initialized: send initialize before " + method);
                 } else if (HEALTH_METHOD.equals(method)) {
                     //  只读断面：故意不要求 initialize——进程起不来的现场最需要它。
-                    frame = healthSnapshot(request, lifecycle, metrics, pool, inFlight, inbound, outbound);
+                    frame = healthSnapshot(request, lifecycle, metrics, pool, inFlight, inbound, outbound,
+                            ToolInvoker.view(AdapterToolInvoker.capabilitiesOf(browserAdapter, apiAdapter)));
                 } else if ("pw/inflight/reset".equals(method)) {
                     //  显式逃生舱：worker 卡死时 inFlight 永远不会自行释放，读循环必须能复位。
                     frame = resetInFlight(request, inFlight, pool, browserAdapter, governance, context,
                             resets, metrics, err);
                 } else if ("tools/call".equals(method)) {
-                    frame = callWithDeadline(request, adapter, browserAdapter, apiAdapter, governance, context,
-                            pool, timeoutMillis, inFlight, err, out, inbound, queuedInbound,
-                            outbound, handled, resets, metrics, progressSink, lifecycle, cleanupLane,
-                            windows);
+                    //  一次调用的全部协作对象集中传：参数表不再随新增依赖继续膨胀。
+                    frame = callWithDeadline(new CallScope(request, adapter, browserAdapter, apiAdapter,
+                            governance, context, pool, timeoutMillis, inFlight, err, out, inbound,
+                            queuedInbound, outbound, handled, resets, metrics, progressSink, lifecycle,
+                            cleanupLane, windows));
                 } else if ("notifications/cancelled".equals(method)) {
                     //  标准取消：只打标记，不置毒；页面会话由持有它的 worker 自己收口。
                     handleCancelNotification(request, inFlight, governance, context, err);
@@ -1523,6 +1526,27 @@ public final class McpStdioServer {
     }
 
     /**
+     * 一次 {@code tools/call} 需要的全部协作对象。
+     *
+     * <p>这些引用彼此无关（请求帧、适配器、线程池、队列、计量、生命周期），
+     * 但都属于"这一次调用"的上下文，散在 21 个位置上既读不下去、也容易在新增依赖时错位。
+     * 打包成一个值对象后，签名只剩一个参数，新增一项也不影响调用方顺序。</p>
+     */
+    private record CallScope(JsonNode request, SkeletonToolAdapter adapter,
+                             BrowserToolAdapter browserAdapter, ApiToolAdapter apiAdapter,
+                             AgentGovernanceHarness governance, GovernanceContext context,
+                             ToolWorkerPool pool, long timeoutMillis,
+                             InFlight inFlight, PrintStream err, PrintStream out,
+                             InboundQueue inbound, Deque<JsonNode> queuedInbound,
+                             OutboundQueues outbound, AtomicInteger handled,
+                             AtomicInteger resets, McpMetrics metrics,
+                             McpProtocol.ProgressSink progressSink,
+                             RuntimeLifecycle lifecycle,
+                             SessionCleanupLane cleanupLane,
+                             ProtocolLimiters limiters) {
+    }
+
+    /**
      * 工具调用：在 worker 上执行并限时等待。
      *
      * <p>超时回 <b>tool result</b>（{@code timedOut} / {@code resultUnknown}）并写一条「结果未知」审计，
@@ -1535,19 +1559,30 @@ public final class McpStdioServer {
      * <p>超时不回 JSON-RPC 错误：请求本身合法，只是没在 deadline 内回来。做成 tool result，
      * 模型才能读到"超时了、结果未知、调用可能还在跑"，进而先核对页面状态而不是盲目重试。</p>
      */
-    private static JsonNode callWithDeadline(JsonNode request, SkeletonToolAdapter adapter,
-                                             BrowserToolAdapter browserAdapter,
-                                             ApiToolAdapter apiAdapter,
-                                             AgentGovernanceHarness governance, GovernanceContext context,
-                                             ToolWorkerPool pool, long timeoutMillis,
-                                             InFlight inFlight, PrintStream err, PrintStream out,
-                                             InboundQueue inbound, Deque<JsonNode> queuedInbound,
-                                             OutboundQueues outbound, AtomicInteger handled,
-                                             AtomicInteger resets, McpMetrics metrics,
-                                             McpProtocol.ProgressSink progressSink,
-                                             RuntimeLifecycle lifecycle,
-                                             SessionCleanupLane cleanupLane,
-                                             ProtocolLimiters limiters) throws IOException {
+    private static JsonNode callWithDeadline(CallScope scope) throws IOException {
+        //  参数对象只解决"签名读不下去"：方法体 400 行仍然用这些本地终态引用，
+        //  免得每一处都写成 scope.xxx()，也顺手保证它们不可被重写。
+        JsonNode request = scope.request();
+        SkeletonToolAdapter adapter = scope.adapter();
+        BrowserToolAdapter browserAdapter = scope.browserAdapter();
+        ApiToolAdapter apiAdapter = scope.apiAdapter();
+        AgentGovernanceHarness governance = scope.governance();
+        GovernanceContext context = scope.context();
+        ToolWorkerPool pool = scope.pool();
+        long timeoutMillis = scope.timeoutMillis();
+        InFlight inFlight = scope.inFlight();
+        PrintStream err = scope.err();
+        PrintStream out = scope.out();
+        InboundQueue inbound = scope.inbound();
+        Deque<JsonNode> queuedInbound = scope.queuedInbound();
+        OutboundQueues outbound = scope.outbound();
+        AtomicInteger handled = scope.handled();
+        AtomicInteger resets = scope.resets();
+        McpMetrics metrics = scope.metrics();
+        McpProtocol.ProgressSink progressSink = scope.progressSink();
+        RuntimeLifecycle lifecycle = scope.lifecycle();
+        SessionCleanupLane cleanupLane = scope.cleanupLane();
+        ProtocolLimiters limiters = scope.limiters();
         String tool = request.path("params").path("name").asText("");
         String requestId = request.hasNonNull("id") ? request.get("id").asText() : "";
         Call call = inFlight.enter(tool, requestId);
@@ -2001,21 +2036,38 @@ public final class McpStdioServer {
      * <p>设计原则：<b>只读、零副作用、不阻塞</b>。每个字段都来自一次内存读，不做文件 I/O、
      * 不碰浏览器、不加锁——否则"查健康"本身会在故障现场变成新的故障点。</p>
      *
-     * <p>字段分三层：{@code ok} 给脚本一个布尔入口；{@code lifecycle/threads/inflight/queues}
-     * 给运维定位"堵在哪一层"；{@code metrics} 保留既有的单行摘要口径，不重造计数器。</p>
+     * <p>字段分四层：{@code ok/degraded/reasons} 给脚本一个布尔入口与降级原因；{@code capabilities}
+     * 与 {@code tools/list} 同源（都走 {@link ToolInvoker#view}），不再让"浏览器已置毒、健康断面仍报 ok"
+     * 这种事发生；{@code lifecycle/threads/inflight/queues} 给运维定位"堵在哪一层"；
+     * {@code metrics} 保留既有的单行摘要口径，不重造计数器。</p>
      */
     static ObjectNode healthSnapshot(JsonNode request, RuntimeLifecycle lifecycle, McpMetrics metrics,
                                      ToolWorkerPool pool, InFlight inFlight, InboundQueue inbound,
-                                     OutboundQueues outbound) {
+                                     OutboundQueues outbound, ToolInvoker.CapabilityView caps) {
         ObjectNode frame = MAPPER.createObjectNode();
         frame.put("jsonrpc", "2.0");
         frame.set("id", request.get("id"));
         ObjectNode result = frame.putObject("result");
 
         RuntimeLifecycle.Status status = lifecycle == null ? null : lifecycle.status();
-        //  ok 只表示"桥还能继续服务新请求"：NEW/RUNNING 算健康，STOPPING/STOPPED 不算。
-        result.put("ok", status == null || status == RuntimeLifecycle.Status.NEW
-                || status == RuntimeLifecycle.Status.RUNNING);
+        //  ok 是"还能正常干活"的唯一布尔入口：既要桥没在关停，也要没有能力面降级。
+        boolean lifecycleHealthy = status == null || status == RuntimeLifecycle.Status.NEW
+                || status == RuntimeLifecycle.Status.RUNNING;
+        boolean degraded = caps != null && caps.degraded();
+        result.put("ok", lifecycleHealthy && !degraded);
+        result.put("degraded", degraded);
+        ArrayNode reasons = result.putArray("reasons");
+        if (!lifecycleHealthy) {
+            reasons.add("lifecycle " + status.name() + ": the bridge is shutting down and accepts no new calls");
+        }
+        if (degraded) {
+            caps.reasons().forEach(reasons::add);
+        }
+
+        ObjectNode capsNode = result.putObject("capabilities");
+        capsNode.put("browserUsable", caps != null && caps.browserUsable());
+        capsNode.put("secretFilling", caps != null && caps.secretFilling());
+        capsNode.put("apiUsable", caps != null && caps.apiAvailable());
         result.put("protocolVersion", McpProtocol.PROTOCOL_VERSION);
 
         ObjectNode life = result.putObject("lifecycle");

@@ -138,8 +138,13 @@ final class SessionCleanupLane implements AutoCloseable {
     @Override
     public void close() {
         stopAccepting = true;
-        tasks.offer(POISON);
         try {
+            //  队列无界，put 不会阻塞；用它而不是 offer，是为了不让"毒丸没进队"变成静默事实。
+            tasks.put(POISON);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            McpProtocol.diagWarn(err, "[mcp][warn] interrupted while stopping the session cleanup lane");
+        }        try {
             worker.join(CLOSE_JOIN_MILLIS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

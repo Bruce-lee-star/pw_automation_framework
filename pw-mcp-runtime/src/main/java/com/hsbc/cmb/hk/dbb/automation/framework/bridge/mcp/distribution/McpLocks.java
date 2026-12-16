@@ -18,6 +18,15 @@ final class McpLocks {
     /** 轮询间隔：25ms 足够让等待方感知释放，又不至于把 CPU 烧在自旋上。 */
     private static final long LOCK_POLL_MILLIS = 25L;
 
+    /** 轮询退让：被打断就恢复中断位，让外层按超时/中断自行收口。 */
+    private static void pausePoll() {
+        try {
+            Thread.sleep(LOCK_POLL_MILLIS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private static final ThreadLocal<Map<Path, Integer>> DEPTH =
             ThreadLocal.withInitial(HashMap::new);
 
@@ -110,7 +119,9 @@ final class McpLocks {
                     return lock;
                 }
             } catch (OverlappingFileLockException e) {
-                //  本 JVM 的另一条线程已持有：继续等，别把并发写成崩溃。
+                //  本 JVM 的另一条线程已持有：退让一个轮询间隔再试。
+                //  这里原来是空转，30s 超时窗口内会把一个核烧满，还会把"等待"写成"忙等"。
+                pausePoll();
             }
             if (System.nanoTime() > deadline) {
                 throw new IOException("timed out after " + LOCK_TIMEOUT_MILLIS

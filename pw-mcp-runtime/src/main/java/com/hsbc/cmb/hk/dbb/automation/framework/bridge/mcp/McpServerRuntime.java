@@ -491,11 +491,12 @@ final class McpServerRuntime implements AutoCloseable {
 
     /** 关闭审计 sink 之前必须收口结转线程，否则它会向已关闭的 sink 写汇总。 */
     private void stopAuditLimiterFlusher() {
-        limiterFlushStopping.set(true);
         synchronized (flushMonitor) {
+            //  状态位与唤醒必须在同一段同步块里：否则等待方可能"读到旧标志→再进入 wait"，
+            //  这一觉睡满一个 flush 周期，关闭预算就白等了。
+            limiterFlushStopping.set(true);
             flushMonitor.notifyAll();
-        }
-        try {
+        }        try {
             limiterFlushThread.join(CLOSE_BUDGET_MILLIS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

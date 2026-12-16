@@ -6,7 +6,6 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.LocatorSpec;
 import com.microsoft.playwright.BrowserType;
 import com.microsoft.playwright.Page;
 import org.junit.After;
-import org.junit.Ignore;
 import org.junit.Test;
 
 import java.io.IOException;
@@ -87,14 +86,12 @@ public class OutboundInterceptionBrowserTest {
     /**
      * 服务端 302 逃逸：<b>当前未修复，用例先挂起</b>。
      *
-     * <p>靶场实测（STRICT 与守卫分支都试过）：{@code context.route("**")} 只看得见第一跳，302 之后那一跳
-     * 在浏览器网络栈内部完成，路由回调一次都不触发——白名单页面跳到 {@code 169.254.169.254} 时守卫从未被调用，
-     * 导航一直挂到 30s 超时。改用 {@code route.fetch(maxRedirects=0)} 想把跟随收回来，实测仍会跟随并同样挂住。
-     *
-     * <p>结论：逐跳拦截在 Playwright 路由层做不到，必须落到浏览器下层（会话级出站代理，见报告第八节）。
-     * 修好之后把本方法的 {@code @Ignore} 摘掉即可当验收用例。</p>
+     * <p>历史：{@code context.route("**")} 只看得见第一跳，302 之后那一跳在浏览器网络栈内部完成，
+     * 路由回调一次都不触发（白名单页面跳到 {@code 169.254.169.254} 时守卫从未被调用，导航挂到 30s 超时）；
+     * {@code route.fetch(maxRedirects=0)} 也收不回跟随。所以拦截下沉到会话级出站代理
+     * （{@link com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.OutboundEgressProxy}），
+     * 本条用例现在是真的验收：第二跳必须被拦、页面不得落到元数据服务上。</p>
      */
-    @Ignore("Playwright 路由层看不到重定向第二跳；待会话级出站代理落地后启用")
     @Test
     public void serverSideRedirectToMetadataIsAbortedMidChain() throws Exception {
         RecordingGuard guard = new RecordingGuard();
