@@ -25,14 +25,17 @@ superseded_by: null
 
 ### 新增
 
+- 迁移报告页面按「case 名」重组：一条用例一张卡（`case 名 + 接口数 + blocking/volatile 计数`），卡内一条 run 带（两轮 case 状态、runId、耗时、host）与接口清单；同一个接口不再在 run detail 与比对表里各画一遍，整页只有一条主线：结论 → 两轮事实 → case 卡 → 点开的逐字段对照。顶层 `Run detail` / `Round overview` 两张表与独立 `API comparison` 卡随之取消。
+- 接口在清单里是两行文本块（第一行 方法+路径+verdict，第二行 `base 200 · 21 ms · 153 B → cand …` + Δ），不再用固定五列表格；700px 侧栏宽度下不再叠字换行。
+- 明细按「标签 | baseline | candidate」三列栅格：字段按快照原始顺序逐行对照，变更行整行染色；请求头/响应头与 JSON 正文都以 JSON 块左右对看，变更行在两侧同时高亮；`not captured` 改为 `—`，`identical` / `changed` 等冗余字样移除。
+- 4xx/5xx 只作为观测值呈现（中性灰），不再按失败染色——迁移场景里 401 / 500 往往正是用例的期望结果。
+- 用例自身状态（`test PASSED/FAILED`，弱化文字）与两轮比对结论（`EQUAL` / `PASS_WITH_WARN` / `FAIL` / `INCONCLUSIVE` 徽标）分成两种表达，互不借用；`verdict` 只在页首出现一次。
 - 迁移快照升级为**运行级 schema 3.0**：每轮除 `snapshot.json`（逐记录新增 `order` / `startedAt` / `finishedAt`）外，另写 `run.json` = `{schemaVersion, run{runId, role, host, startedAt, finishedAt, durationMs, mode, keyMode, records, captureError, snapshotComplete, caseSource}, cases[{caseId, feature, scenario, status, startedAt, finishedAt, durationMs, records}]}`；`migration-report.json` 同步升到 3.0，新增 `runs.{baseline,candidate}` 明细（每个 case 下每个 API 的 `order/url/startedAt/finishedAt/elapsedMs/responseCode/responseBytes/sha256`）。耗时任取 `AbstractRestJob.execute` 请求前后两个时刻，`ApiCallEvidence` 随之携带 `startedAt` / `finishedAt`。
 - `ReportBus` 开放 `installed()` / `registerSink(ReportSink)`，新增 `MigrationRunListener`（`api.migration.enabled=true` 且有总线时自动装配）把 feature/scenario/case 真实状态与起止时间喂给迁移报告；没有总线时退化为按证据流聚合，`caseSource=EVIDENCE`（`run.json` 里只有真拿到总线事件才写 `REPORT_BUS`，避免"进程里有总线"被误当成"有场景边界"）。
-- 迁移报告页面重构：6 个 KPI（Verdict / APIs compared / Blocking diffs / Warnings / Equal / Inconclusive）、Round overview 两轮并排（role、耗时、records/cases、caseSource、窗口 UTC、host）、每轮 run detail（case 一卡、卡内 API 表：#/Request/Code/Time/Bytes/Started/URL）、比对表新增 baseline/candidate 两列与 Δ time；表格统一横向滚动容器，窄视口不再压字换行。
 
 - 迁移报告的 API 明细改为**按 API 语义分区展示**：请求行（两侧 method + path + 完整 URL）、query / path / form 参数、请求头、请求 payload、响应状态、响应头 / cookies、响应体，每行标 `SAME / CHANGED / MISSING / EXTRA`；payload / 响应体可解析成 JSON 时给字段级差异表，另附两侧原文（折叠）。原先"两侧整条记录 pretty JSON 对贴"取消，`order / sha256 / sidecar` 之类执行元数据不再占版面；全量差异仍在折叠区保留供审计。
 - 比对器新增 `baselineRequestBody / candidateRequestBody / baselineResponseBody / candidateResponseBody`：从 sidecar 取正文原文随报告走（单侧上限 16384 字符，超限截断并留 `truncated` 标记），报告不再只有 `preview` 可看。
 - 报告里的请求头 / 响应头分区**即使两侧都为空也展示**并写明"no request headers recorded for this call"，避免读者把"没采到"误读成"没变化"。
-- 迁移报告整页视觉重写：顶栏只显示 `Generated yyyy-MM-dd HH:mm:ssZ` + `baseline → candidate`；六个 KPI 合成**一张卡六格**（发丝线分隔，≤1100px 三列、≤640px 两列）；Round overview 改两块面板 + `<dl>` 横排键值；run detail 改 `facts` 表（sticky 表头、偶数行淡斑马）。对照表由 7 列压成**两行式**：首行 `METHOD / path`（右侧灰字 case id 或 `no case`），次行 `base 200 · 48 ms · 81 B → cand 200 · 58 ms · 81 B`，右列固定 172px 竖排 verdict 徽标 + `Δ time · N diffs`；不再设 `min-width`，640px 窄窗也无横向溢出。
 - 迁移报告的 API 明细改为**逐字段左右对比**：每个语义分区一张卡，卡内 `field / baseline / candidate` 三列栅格，左侧固定基线值、右侧候选值、中间发丝线分隔；字段在分区内按名升序、分区按固定顺序（请求行 → query/path/form → 请求头 → 请求正文 → 响应状态 → 响应头/cookie → 响应正文）。变更行琥珀底、缺失/新增侧红字、相同字段置灰；完整 URL 标 `INFO`（含 host，两轮必然不同）不计差异。正文原文进折叠区双栏 `<pre>`；`.fhead` / `.frow` 栅格子项统一 `min-width:0`，长值换行不再撑破卡片。
 - 新增迁移配置 `api.migration.ignore.paths`：逗号分隔的差异路径列表，命中即记 `IGNORE`——进明细与 "all field differences"，但不进 blocking / warning 计数、不影响 verdict，用于"这个字段业务上就不比"（与 `volatile.*` 的"仍然比、只降级"区分）。支持精确、前缀、叶子（不带点）与 `*` 通配；生效值写进 `effective.ignoredPaths`，报告比对表上方渲染 `IGNORED PATHS` 条并注明有多少处差异被排除在裁决外。
 

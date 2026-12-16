@@ -85,7 +85,7 @@ class MigrationHtmlContractTest {
     }
 
     @Test
-    @DisplayName("HTML 走框架模板栈：链接 report-v2.css 并拷贝 assets，复用 topbar/kpis/tbl 构件")
+    @DisplayName("HTML 走框架模板栈：链接 report-v2.css 并拷贝 assets，页面只保留 结论带 / 两轮带 / case 卡")
     void rendersThroughFrameworkTemplateStack() throws IOException {
         Path html = new MigrationHtmlRenderer().render(report("{\"amount\":100}"), out);
 
@@ -94,9 +94,10 @@ class MigrationHtmlContractTest {
         assertThat(content)
                 .contains("<link rel=\"stylesheet\" href=\"assets/report-v2.css\"/>")
                 .contains("<div class=\"topbar\">")
-                .contains("<div class=\"kpis\">")
-                .contains("class=\"cmp-tbl\"")
-                .contains("class=\"facts-tbl\"")
+                .contains("class=\"hero\"")
+                .contains("class=\"runs\"")
+                .contains("class=\"api")
+                .contains("class=\"det\"")
                 .contains("id=\"fltVerdict\"");
         assertThat(out.resolve("assets/report-v2.css")).exists();
         assertThat(out.resolve("assets/favicon.svg")).exists();
@@ -111,13 +112,27 @@ class MigrationHtmlContractTest {
         assertThat(content)
                 .contains("run-base-111")
                 .contains("run-cand-222")
-                .contains("Round overview")
-                .contains("Baseline run detail")
-                .contains("Candidate run detail")
+                .contains("BASELINE")
+                .contains("CANDIDATE")
                 .contains("badge v-FAIL")
                 .contains("FIELD_MISMATCH")
                 .contains("not captured in the candidate round")
                 .contains("Host changed between rounds");
+    }
+
+    @Test
+    @DisplayName("同一批接口只画一遍：不再有分隔的 run detail 表，执行事实并进 case 头与明细")
+    void rendersEachApiOnce() throws IOException {
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report("{\"amount\":100}"), out), StandardCharsets.UTF_8);
+
+        assertThat(content)
+                .doesNotContain("Baseline run detail")
+                .doesNotContain("Candidate run detail")
+                .doesNotContain("Round overview")
+                .doesNotContain("facts-tbl")
+                .contains("run facts")
+                .contains("started");
     }
 
     @Test
@@ -226,7 +241,7 @@ class MigrationHtmlContractTest {
     }
 
     @Test
-    @DisplayName("比对区按 case 分组：组头写 case 名 + 该 case 的接口数，接口行不再重复挂 case 标签")
+    @DisplayName("比对区按 case 分组：一条用例一张卡，卡头写 case 名 + 该 case 的接口数")
     void groupsComparisonByCaseName() throws IOException {
         ObjectNode report = report("{\"amount\":100}");
         ObjectNode second = report.withArray("apis").addObject();
@@ -249,10 +264,11 @@ class MigrationHtmlContractTest {
                 .render(report, out), StandardCharsets.UTF_8);
 
         assertThat(content)
-                .contains("tr class=\"mig-case\"")
+                .contains("data-case=\"deposit\"")
+                .contains("data-case=\"withdrawal\"")
                 .contains("<span class=\"cname\">deposit</span>")
                 .contains("<span class=\"cname\">withdrawal</span>")
-                .contains("1 API<")
+                .contains("<span class=\"cmeta\">1 API</span>")
                 .doesNotContain("r1case");
     }
 
@@ -274,8 +290,10 @@ class MigrationHtmlContractTest {
                 new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
 
         assertThat(content)
-                .contains("class=\"code c-5\"")
-                .contains("class=\"code c-4\"")
+                .contains("<span class=\"code\">500</span>")
+                .contains("<span class=\"code\">401</span>")
+                .doesNotContain("code c-5")
+                .doesNotContain("code c-4")
                 .doesNotContain("api-s-bad");
     }
 

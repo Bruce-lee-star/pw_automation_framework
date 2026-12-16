@@ -98,7 +98,7 @@ public final class MigrationHtmlRenderer {
         }
         List<Map<String, Object>> apis = apiViews(report.path("apis"), caseNames(runs));
         model.put("apis", apis);
-        model.put("apiGroups", apiGroups(apis));
+        model.put("apiGroups", apiGroups(apis, runs));
         model.put("detail", detailView(runs));
         return model;
     }
@@ -133,7 +133,7 @@ public final class MigrationHtmlRenderer {
      * 一条用例多个接口时，按接口平铺会让人找不到"哪个用例出问题"。顺序沿用 apis 的顺序
      * （stableKey 已按 caseId → 接口排好），组内保持接口顺序。</p>
      */
-    private static List<Map<String, Object>> apiGroups(List<Map<String, Object>> apis) {
+    private static List<Map<String, Object>> apiGroups(List<Map<String, Object>> apis, JsonNode runs) {
         Map<String, Map<String, Object>> groups = new LinkedHashMap<>();
         for (Map<String, Object> api : apis) {
             String caseId = String.valueOf(api.get("caseId"));
@@ -154,8 +154,47 @@ public final class MigrationHtmlRenderer {
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> bucket = (List<Map<String, Object>>) group.get("apis");
             group.put("count", bucket.size());
+            // 组头要能一句话交代"这条用例在两轮里各自跑成什么样"：状态、时长、起跑时刻。
+            // 这些事实原本在两张 run detail 表里，与比对表重复三遍；现在并到 case 头，只出现一次。
+            String caseId = String.valueOf(group.get("caseId"));
+            group.putAll(caseFacts(runs.path("baseline"), caseId, "base"));
+            group.putAll(caseFacts(runs.path("candidate"), caseId, "cand"));
+            int blocking = 0;
+            int warn = 0;
+            for (Map<String, Object> api : bucket) {
+                String verdict = String.valueOf(api.get("verdict"));
+                if ("FAIL".equals(verdict) || "INCONCLUSIVE".equals(verdict)) {
+                    blocking++;
+                } else if ("PASS_WITH_WARN".equals(verdict)) {
+                    warn++;
+                }
+            }
+            group.put("blocking", blocking);
+            group.put("warn", warn);
         }
         return out;
+    }
+
+    /** 某条用例在某一轮里的执行事实；该轮没有这条用例时给出空串，模板按"未采集"渲染。 */
+    private static Map<String, Object> caseFacts(JsonNode side, String caseId, String prefix) {
+        Map<String, Object> facts = new LinkedHashMap<>();
+        facts.put(prefix + "Found", false);
+        facts.put(prefix + "Status", "");
+        facts.put(prefix + "Duration", "");
+        facts.put(prefix + "StartedAt", "");
+        facts.put(prefix + "Host", side.path("run").path("host").asText(""));
+        facts.put(prefix + "RunId", side.path("run").path("runId").asText(""));
+        for (JsonNode c : side.path("cases")) {
+            if (!caseId.equals(c.path("caseId").asText(""))) {
+                continue;
+            }
+            facts.put(prefix + "Found", true);
+            facts.put(prefix + "Status", statusOf(c.path("status").asText("")));
+            facts.put(prefix + "Duration", humanDuration(c.path("durationMs").asLong(0)));
+            facts.put(prefix + "StartedAt", c.path("startedAt").asText(""));
+            break;
+        }
+        return facts;
     }
 
     /** 3.0 报告正文的两轮明细：每轮 run 头 + case 列表（每个 case 带自己的 API 执行表）。 */
@@ -353,6 +392,11 @@ public final class MigrationHtmlRenderer {
             view.put("candBytes", hasCandidate ? candidate.path("response").path("body").path("bytes").asLong(0) : 0);
             view.put("baseStatusClass", statusClass(view.get("baseCode")));
             view.put("candStatusClass", statusClass(view.get("candCode")));
+            // 明细展开时才需要的执行事实：完整 URL 与起跑时刻。折叠在行里会撑长度量，收进明细最合适。
+            view.put("baseUrl", hasBaseline ? baseline.path("url").asText("") : "");
+            view.put("candUrl", hasCandidate ? candidate.path("url").asText("") : "");
+            view.put("baseStartedAt", hasBaseline ? baseline.path("startedAt").asText("") : "");
+            view.put("candStartedAt", hasCandidate ? candidate.path("startedAt").asText("") : "");
             view.put("delta", delta(hasBaseline ? baseline.path("elapsedMs").asLong(0) : 0,
                     hasCandidate ? candidate.path("elapsedMs").asLong(0) : 0, hasBaseline && hasCandidate));
             view.put("baselineJson", hasBaseline ? pretty(baseline) : "");
