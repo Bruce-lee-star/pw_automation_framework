@@ -501,14 +501,14 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 - **两侧相同的字段只写一次值**（写在基线格里）；不同的字段左右各自成格，横向位置严格对齐，便于逐行扫读。
 - 每个语义分区是一条同样的三列行：标签格灰底加粗，值格浅底写 `identical` / `N changed` / `M ignored`，有差异时追加 `diff` 徽标；**全小写、无字距**，不再用灰底通栏色条。
 - 只有变更才染色：候选格浅琥珀底 + 左侧 2px 琥珀条 + 值 `#a8480a` 加粗；`MISSING` / `EXTRA` 行的值格淡红底；`IGNORED` / `INFO` 仅降饱和度。标签格与未变更值格保持白/灰本色，避免整块发灰。
-- **连续的空分区合并成一条 `not captured`**：标签为 `not captured`，值侧列出被合并的分区名（如 `query parameters, path parameters, form parameters, request headers, request payload`），位置上仍留在原顺序处。
+- **两侧都没采到的分区整条不渲染**：不出现 `not captured` 名目，也不罗列 `query parameters, path parameters, form parameters, request headers, request payload` 这些分区名——"这条调用本来就没有这些参数"不是差异，列出来只会让读者自己去猜哪些字段真的比了。分区只在至少有一侧采到数据时出现。
 - 字段在分区内按名字升序，分区本身按固定顺序排列（请求行 → query / path / form → 请求头 → 请求正文 → 响应状态 → 响应头 / cookie → 响应正文），因此同一个 API 每次生成的顺序一致，可直接对照。
 
 | 分区 | 内容 |
 |---|---|
 | Request line | `method` / `path` / `url` 三个字段；`url` 只是上下文（含 host，两轮必然不同），标 `INFO` 不计差异 |
 | Query parameters / Path parameters / Form parameters | 按名合并两侧，逐行标 SAME / CHANGED / MISSING / EXTRA |
-| Request headers | 同上；两侧都没采到时与其他空分区合并成一条 `not captured`，仍能区分"没采到"与"没变" |
+| Request headers | 同上；两侧都没采到时整条不渲染（框架按 `headers {}` 装配的头为空时不占版面） |
 | Request payload | 可解析 JSON 时逐字段左右对比（只展示变更字段），另附两侧原文（`<details>` 展开）；只有两侧都采到 JSON 才走字段级，否则退回原文比对 |
 | Response status | `code` 一个字段，左右并列 |
 | Response headers / cookies | 按名合并逐行比较（`date` 等易变字段落 WARN，配了 `ignore.paths` 的落 IGNORED） |

@@ -165,8 +165,8 @@ class MigrationHtmlContractTest {
     }
 
     @Test
-    @DisplayName("两侧都没采到的分区收成一行 not captured，不各占一条标题带")
-    void collapsesEmptySectionsIntoOneNote() throws IOException {
+    @DisplayName("两侧都没采到的分区整条不渲染：不留 not captured 名目，也不列这些分区名")
+    void omitsSectionsWithoutData() throws IOException {
         ObjectNode report = report("{\"amount\":100}");
         ObjectNode api = (ObjectNode) report.path("apis").get(0);
         ((ObjectNode) api.path("baseline").path("request")).remove("headers");
@@ -176,9 +176,10 @@ class MigrationHtmlContractTest {
                 new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
 
         assertThat(content)
-                .contains("not captured")
-                .contains("request headers")
-                .doesNotContain("no request headers recorded for this call");
+                .doesNotContain(">not captured<")
+                .doesNotContain("no request headers recorded for this call")
+                .contains("request line")
+                .contains("response body");
     }
 
     @Test

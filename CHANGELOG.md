@@ -41,7 +41,9 @@ superseded_by: null
 - 迁移报告 API 明细改为**三列对照表**：`field / baseline / candidate`，标签格灰底（`#eef2f7`）加粗 + 竖线分隔，两侧值格白底；头部下方补一条列头行（`field | baseline · <runId> | candidate · <runId>`），明确左右各属哪一轮。两侧相同的字段仍只写一次值（跨两列），不同则左右各自成格对齐；变更只在候选格上色（浅琥珀底 + 左侧 2px 琥珀条），`MISSING`/`EXTRA` 值格淡红、`IGNORED`/`INFO` 仅降饱和度。卡片外壳与头部（方法徽标 + 路径 + `状态码 · 耗时 → 状态码 · 耗时`）继续复用 per-case 的 `.api-card` / `.api-card-head`。
 - 迁移报告里的 **4xx / 5xx 状态码不再染红**：`statusClass()` 把 `>= 400` 归入中性档（与 `<= 0` 同组 `api-s-na`），`.code.c-4` / `.code.c-5` 与 `.api-status.api-s-bad` 统一改成中性灰。4xx/5xx 是迁移对照里的期望观测值，是否算回归由 `code` 字段的 `CHANGED` 行与 verdict 表达，不由颜色表达。补 `MigrationHtmlContractTest#treatsErrorStatusAsObservation` 守住。
 - 比对区改为**按 case 分组**：组头写 case 名（`runs.*.cases[].scenario`，缺失时退回 caseId）+ 该 case 的接口数，组内仍是"一行一个接口、点开看逐字段对比"；接口行不再各挂一个 `case <id>` 标签。分组口径从 endpoint 换到 case——迁移要回答的是"哪条用例里哪个接口的哪个字段变了"，按接口平铺会把多条用例的同类调用混在一起。`MigrationHtmlRenderer#apiGroups` 输出 `apiGroups[{caseId, caseName, count, apis[]}]`，补 `MigrationHtmlContractTest#groupsComparisonByCaseName`。同一改动让每轮 run detail 的 case 头在状态未知时不再渲染空白徽标、也不再重复打印与用例名相同的 id。
-- 迁移采集侧要求**绑定用例名**：证据的 `caseId` 取自 `ScenarioContext`（Cucumber 由 `FrameworkHooks` 绑 `Scenario.getId()`，JUnit/TestNG 由用例显式 `begin/end`）。不绑定的话所有调用落进 `caseId="-"`，报告只能按接口平铺并显示 `uncased`；两轮必须用同一个名字，否则 `stableKey` 里带 caseId 的一侧会全变 `MISSING`/`EXTRA`。
+- 迁移采集侧要求**绑定用例名**：证据的 `caseId` 取自 `ScenarioContext`（Cucumber 由 `FrameworkHooks` 绑 `Scenario.getId()`，JUnit/TestNG 由用例显式 `begin/end`，名字取 `类名#方法名`）。不绑定的话所有调用落进 `caseId="-"`，报告只能按接口平铺并显示 `uncased`；两轮必须用同一个名字，否则 `stableKey` 里带 caseId 的一侧会全变 `MISSING`/`EXTRA`。
+- 两侧都没采到的语义分区**整条不渲染**：删掉 "连续空分区合并成一行 `not captured` + 列一串分区名" 的做法。`query parameters, path parameters, form parameters, request headers, request payload` 全空是"这条调用本来就没有这些参数"，不是差异；列出来只会让人以为漏比。`MigrationHtmlContractTest#omitsSectionsWithoutData` 守住。
+- 明细的灰底降一档：列头 `#e6ebf2 → #eef2f6`、标签格 `#eef2f7 → #f2f5f9`、case 组头 `#f7f9fc → #fafbfd`，悬停 `#eaeff6 → #e9eef6`（竖线颜色不变，仍要可见）。
 
 ### 修复
 

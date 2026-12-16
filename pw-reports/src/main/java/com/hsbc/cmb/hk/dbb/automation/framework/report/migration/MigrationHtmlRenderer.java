@@ -373,35 +373,21 @@ public final class MigrationHtmlRenderer {
         return sections instanceof List ? (List<Map<String, Object>>) sections : List.of();
     }
 
-    /** 明细分两栏：请求侧与响应侧，模板一次渲染一栏；连续空分区合并成一行 "not captured"。 */
+    /** 明细分两栏：请求侧与响应侧，模板一次渲染一栏。
+     *  两侧都没采到的分区直接不渲染——"这条调用本来就没有 query / form / 请求头 / payload"不是差异，
+     *  写一行 `not captured` 只是把没采到的分区名列一遍，读者还得自己去猜哪些字段真没比。 */
     private static List<Map<String, Object>> pickGroup(List<Map<String, Object>> sections, String group) {
         List<Map<String, Object>> out = new ArrayList<>();
-        List<String> pending = new ArrayList<>();
         for (Map<String, Object> section : sections) {
             if (!group.equals(section.get("group"))) {
                 continue;
             }
             if (isPlainEmpty(section)) {
-                pending.add(String.valueOf(section.get("title")));
                 continue;
             }
-            flushNote(out, pending);
             out.add(section);
         }
-        flushNote(out, pending);
         return out;
-    }
-
-    private static void flushNote(List<Map<String, Object>> out, List<String> pending) {
-        if (pending.isEmpty()) {
-            return;
-        }
-        Map<String, Object> note = new LinkedHashMap<>();
-        note.put("kind", "note");
-        note.put("title", "not captured");
-        note.put("emptyText", String.join(", ", pending));
-        out.add(note);
-        pending.clear();
     }
 
     /** 空分区：没有任何字段可展示（head 一定非空，正文两侧都没采到也算空）。 */

@@ -133,7 +133,7 @@
                         font-weight:700; color:var(--primary); }
         .cmp-tbl td.verdict { width:172px; text-align:right; }
         /* case 组头：比对区第一维度是"哪条用例"，组头比接口行淡、但比分区间隔明显 */
-        .cmp-tbl tr.mig-case td { padding:7px 10px 6px; background:#f7f9fc; border-bottom:1px solid #e3e8ef;
+        .cmp-tbl tr.mig-case td { padding:7px 10px 6px; background:#fafbfd; border-bottom:1px solid #e3e8ef;
                                   border-top:1px solid #e3e8ef; }
         .cmp-tbl tr.mig-case:first-child td { border-top:0; }
         .cmp-tbl tr.mig-case .cname { font-size:12px; font-weight:700; color:#1f2d3d; }
@@ -171,14 +171,14 @@
                    color:#94a3b8; }
         /* 列头：标清左右两侧分别是哪一轮 */
         .api-row.mig-cols { display:grid; grid-template-columns:minmax(112px,150px) minmax(0,1fr) minmax(0,1fr);
-                            gap:0; padding:0; background:#e6ebf2; border-bottom:1px solid #dbe3ec; }
-        .mig-cols > span { padding:5px 10px; font-size:10.5px; font-weight:700; color:#46586e; }
+                            gap:0; padding:0; background:#eef2f6; border-bottom:1px solid #dbe3ec; }
+        .mig-cols > span { padding:5px 10px; font-size:10.5px; font-weight:700; color:#5c6b80; }
         .mig-cols > span.cand { border-left:1px solid #d3dbe6; }
         /* 分区行：与字段行同栅格；标签格灰底加粗，值格白底 */
         .api-row.mig-sec { display:grid; grid-template-columns:minmax(112px,150px) minmax(0,1fr) minmax(0,1fr);
                            gap:0; background:#fff; border-top:1px solid #e3e8ef; padding:0; font-size:11px; }
         .mig-card > .api-row.mig-sec:first-child { border-top:0; }
-        .mig-sec .api-label { background:#eef2f7; border-right:1px solid #cbd5e2; padding:6px 10px;
+        .mig-sec .api-label { background:#f2f5f9; border-right:1px solid #cbd5e2; padding:6px 10px;
                               color:#1f2d3d; font-weight:700; letter-spacing:0; }
         .mig-sec .api-value { background:#fbfcfe; padding:6px 10px; }
         .mig-sec .api-value.cand { background:#fff; border-left:1px solid #cbd5e2; }
@@ -193,14 +193,14 @@
         .api-row.mig-f { display:grid; grid-template-columns:minmax(112px,150px) minmax(0,1fr) minmax(0,1fr);
                          gap:0; align-items:stretch; padding:0; border-top:1px solid #eef2f7; }
         .mig-f > * { min-width:0; }
-        .mig-f .api-label { background:#eef2f7; border-right:1px solid #cbd5e2; padding:6px 10px;
+        .mig-f .api-label { background:#f2f5f9; border-right:1px solid #cbd5e2; padding:6px 10px;
                             font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
                             font-size:11.5px; font-weight:700; color:#1f2d3d;
                             overflow-wrap:anywhere; }
         .mig-f .api-value { background:#fff; padding:6px 10px; color:#0f172a; }
         .mig-f .api-value.cand { border-left:1px solid #cbd5e2; }
         .mig-f .api-value.same { grid-column:2 / 4; }
-        .mig-f:hover .api-label { background:#eaeff6; }
+        .mig-f:hover .api-label { background:#e9eef6; }
         .mig-f:hover .api-value { background:#fbfdff; }
         .mv.b { color:#5b6b80; }
         .mv.c { color:#a8480a; font-weight:700; }
@@ -265,9 +265,7 @@
 </#macro>
 
 <#macro section s>
-  <#if s.kind == "note">
-    <div class="api-row mig-sec is-empty"><span class="api-label">${s.title?html}</span><span class="api-value"><span class="cnt">${s.emptyText?html}</span></span><span class="api-value cand"></span></div>
-  <#elseif s.kind == "body">
+  <#if s.kind == "body">
     <#if s.empty>
       <div class="api-row mig-sec is-empty"><span class="api-label">${s.title}</span><span class="api-value"><span class="cnt">no body captured on either side</span></span><span class="api-value cand"></span></div>
     <#else>
