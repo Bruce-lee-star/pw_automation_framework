@@ -498,6 +498,7 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 
 接口行**不用固定列宽的表格**，而是两行文本块（`.api`，`grid-template-columns:minmax(0,1fr) 146px`）：第一行 `METHOD / path`（发生序号 > 0 时追加 `#n`）；第二行本身又是一层四列栅格 `minmax(0,1fr) 14px minmax(0,1fr) auto`，`base 200 · 21 ms · 153 B` 与 `cand …` 各占等宽列、中间一个 `→`，`Δ time` 右对齐——整列接口的 base / cand 起跑位置因此纵向对齐；右侧固定 146px 一列跨两行放 verdict 徽标 + `N diffs`。≤780px 时 `.api` 退成单列、verdict 落到第三行横排。为什么退掉表格：报告常在 700px 宽的侧栏里看，五列固定宽度会让 `BASELINE · R1-BASELINE` 表头叠字、Δ 列折行；两行块在 640px 下也不溢出、不需要横向滚动。
 
+**界面上不出现内部枚举**：`EQUAL` / `PASS_WITH_WARN` / `FAIL` / `INCONCLUSIVE` 只活在 CSS 类（`.v-*`、`.r-*`）、`data-verdict` 与筛选值里；给人看的一律是 `MigrationHtmlRenderer.verdictLabel()` 翻出的人话——`No drift` / `Minor drift` / `Blocking drift` / `Not comparable`。首页 KPI 首格标签是 `Overall`（不是 `Verdict`），`Cases` 表头对应列是 `Comparison`（不是 `Verdict`），筛选项也按人话写（`All results` / `Blocking drift` / …）。理由：`PASS_WITH_WARN` 是比对引擎的返回值，不是用户要读的结论；连字符堆在一起既不表意也压不住版面。
 **4xx / 5xx 只当观测值**：状态码用中性灰胶囊（`.code`），不按失败染色——迁移场景里 401 / 500 往往正是用例期望的结果，染色会让读者误以为接口坏了。行级状态只体现在左边 3px 内阴影细条（`.r-FAIL` / `.r-INCONCLUSIVE` / `.r-PASS_WITH_WARN`），不整行铺色。
 
 点接口块展开明细（`.api-fields` 区块），**没有卡片头**——点开就是字段对照表本身：

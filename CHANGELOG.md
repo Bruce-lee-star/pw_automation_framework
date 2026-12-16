@@ -25,12 +25,13 @@ superseded_by: null
 
 ### 新增
 
-- 迁移报告整页**改用框架既有报告的设计体系**（共用 `assets/report-v2.css`）：三栏顶栏 + 六格 KPI（Verdict / APIs compared / Blocking / Volatile / Equal / Inconclusive，各带左侧 4px 色条）+ `Two rounds` 卡 + `Cases` 卡，与 `index` / `feature` 报告视觉一致，不再自成一套卡片样式。
-- `Cases` 卡是一张表：Case / Test / Blocking / Volatile / Verdict / Open，表头内嵌两个筛选 `select`（verdict、差异类型）+ `N / M` 计数 + Reset；case 名副行只写 `12 APIs`。表格 `table-layout:fixed` + 定宽列，case 名一行显示不被挤折；case 行各格顶对齐，控制项与 case 名同一视觉行。行内展开才是接口清单，接口再点开才是逐字段对照——同一条接口全页只出现一次。
+- 迁移报告整页**改用框架既有报告的设计体系**（共用 `assets/report-v2.css`）：三栏顶栏 + 六格 KPI（Overall / APIs compared / Blocking / Volatile / No drift / Not comparable，各带左侧 4px 色条）+ `Two rounds` 卡 + `Cases` 卡，与 `index` / `feature` 报告视觉一致，不再自成一套卡片样式。
+- `Cases` 卡是一张表：Case / Test / Blocking / Volatile / Comparison / Open，表头内嵌两个筛选 `select`（verdict、差异类型）+ `N / M` 计数 + Reset；case 名副行只写 `12 APIs`。表格 `table-layout:fixed` + 定宽列，case 名一行显示不被挤折；case 行各格顶对齐，控制项与 case 名同一视觉行。行内展开才是接口清单，接口再点开才是逐字段对照——同一条接口全页只出现一次。
 - 接口在清单里是两行文本块（第一行 方法+路径；第二行 base 与 cand 各占等宽一列、中间 `→`、Δ 右对齐，整列纵向对齐），右侧固定 146px 一列跨两行放 verdict 徽标 + `N diffs`；不再用固定五列表格，700px 侧栏宽度下不叠字换行。
 - 明细用 `table.tbl.field-tbl`（`colgroup 180px | 1fr | 1fr`）逐字段左右对照，字段按快照原始顺序；请求头 / 响应头 / JSON 正文一律按 JSON 块左右对看（`.jsonpair` 跨三列、内部 50/50，不设 `max-height` 以免两块各自滚动打架），变更行整行染色；`not captured` 改为 `—`，`identical` / `changed` 等冗余字样移除。执行事实压成一条 `Facts` 三格（标签 + 两侧 url/started）。
 - 4xx/5xx 只作为观测值呈现（中性灰胶囊），不再按失败染色——迁移场景里 401 / 500 往往正是用例的期望结果。
-- 用例自身状态与两轮比对结论**分成两种形状**：用例状态用方形小签 `.chip-test`（`PASSED` / `FAILED` / `SKIPPED`）独占 `Test` 列，比对结论才是圆角胶囊 `.badge.v-*` 留在 `Verdict` 列，"用例跑挂了"与"接口变了"不再互相冒充。
+- 用例自身状态与两轮比对结论**分成两种形状**：用例状态用方形小签 `.chip-test`（`PASSED` / `FAILED` / `SKIPPED`）独占 `Test` 列，比对结论才是圆角胶囊 `.badge.v-*` 留在 `Comparison` 列，"用例跑挂了"与"接口变了"不再互相冒充。
+- 界面上**不再出现比对枚举**：`PASS_WITH_WARN` 这类引擎返回值只在 CSS 类与 `data-verdict` 里，标签统一走 `verdictLabel()` 翻成 `No drift` / `Minor drift` / `Blocking drift` / `Not comparable`；KPI 首格标签 `Verdict → Overall`、`Cases` 表头 `Verdict → Comparison`、筛选项同步改人话（`All results` / `Blocking drift` / …）。
 - 只有一轮采到时报告**退化成执行清单**（判据是整轮 `records == 0`）：KPI 四格 `APIs captured / Cases failed / Records / Capture errors`、`Two rounds` 换成 `Capture`（副标题 `single round · nothing to compare`）、`Cases` 表只留 `Case / APIs / Test / Open`、接口行单列只给 `code · elapsed · bytes`、明细两列 `Field | value · <runId>`；`singleSideMarks()` 抹掉全部差异标记，单轮页面不再出现 verdict / diff / 红黄行。
 - 迁移快照升级为**运行级 schema 3.0**：每轮除 `snapshot.json`（逐记录新增 `order` / `startedAt` / `finishedAt`）外，另写 `run.json` = `{schemaVersion, run{runId, role, host, startedAt, finishedAt, durationMs, mode, keyMode, records, captureError, snapshotComplete, caseSource}, cases[{caseId, feature, scenario, status, startedAt, finishedAt, durationMs, records}]}`；`migration-report.json` 同步升到 3.0，新增 `runs.{baseline,candidate}` 明细（每个 case 下每个 API 的 `order/url/startedAt/finishedAt/elapsedMs/responseCode/responseBytes/sha256`）。耗时任取 `AbstractRestJob.execute` 请求前后两个时刻，`ApiCallEvidence` 随之携带 `startedAt` / `finishedAt`。
 - `ReportBus` 开放 `installed()` / `registerSink(ReportSink)`，新增 `MigrationRunListener`（`api.migration.enabled=true` 且有总线时自动装配）把 feature/scenario/case 真实状态与起止时间喂给迁移报告；没有总线时退化为按证据流聚合，`caseSource=EVIDENCE`（`run.json` 里只有真拿到总线事件才写 `REPORT_BUS`，避免"进程里有总线"被误当成"有场景边界"）。

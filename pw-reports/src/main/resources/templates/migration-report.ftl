@@ -463,8 +463,8 @@
     <#-- KPI：一眼结论。verdict 用词，其余四项是计数 -->
     <div class="kpis">
       <div class="kpi kv-${summary.verdict?html}">
-        <div class="label">Verdict</div>
-        <div class="num txt">${summary.verdict?html}</div>
+        <div class="label">Overall</div>
+        <div class="num txt">${summary.verdictLabel?html}</div>
         <div class="pct">${keyMode?html} · capture errors ${captureError?c}</div>
       </div>
       <div class="kpi" style="--c:var(--primary)">
@@ -483,12 +483,12 @@
         <div class="pct">environment fields moved</div>
       </div>
       <div class="kpi" style="--c:var(--success)">
-        <div class="label">Equal</div>
+        <div class="label">No drift</div>
         <div class="num" style="color:var(--success)">${summary.equal?c}</div>
         <div class="pct">no field difference</div>
       </div>
       <div class="kpi" style="--c:var(--compromised)">
-        <div class="label">Inconclusive</div>
+        <div class="label">Not comparable</div>
         <div class="num" style="color:<#if (summary.inconclusive gt 0)>var(--compromised)<#else>var(--skipped)</#if>">${summary.inconclusive?c}</div>
         <div class="pct">evidence incomplete</div>
       </div>
@@ -614,18 +614,18 @@
             <th class="col-test">Test</th>
             <th class="num-cell">Blocking</th>
             <th class="num-cell col-vol">Volatile</th>
-            <th class="col-ver">Verdict</th>
+            <th class="col-ver">Comparison</th>
             <th class="col-open"></th>
           </tr>
           <tr class="filter-row">
             <th colspan="6">
               <div class="flt-bar">
                 <select aria-label="Filter by verdict">
-                  <option value="all">All verdicts</option>
-                  <option value="FAIL">FAIL only</option>
-                  <option value="PASS_WITH_WARN">PASS_WITH_WARN</option>
-                  <option value="INCONCLUSIVE">INCONCLUSIVE</option>
-                  <option value="EQUAL">EQUAL</option>
+                  <option value="all">All results</option>
+                  <option value="FAIL">Blocking drift</option>
+                  <option value="PASS_WITH_WARN">Minor drift</option>
+                  <option value="INCONCLUSIVE">Not comparable</option>
+                  <option value="EQUAL">No drift</option>
                 </select>
                 <select aria-label="Filter by differences">
                   <option value="all">Any differences</option>
@@ -667,7 +667,7 @@
             </td>
             <td class="num-cell"><#if (g.blocking gt 0)><span class="hot">${g.blocking?c}</span><#else><span class="zero">0</span></#if></td>
             <td class="num-cell col-vol"><#if (g.warn gt 0)><span class="warm">${g.warn?c}</span><#else><span class="zero">0</span></#if></td>
-            <td class="col-ver"><span class="badge v-${g.apis[0].verdict?html}">${g.apis[0].verdict?html}</span></td>
+            <td class="col-ver"><span class="badge v-${g.apis[0].verdict?html}">${g.apis[0].verdictLabel?html}</span></td>
             <td class="col-open"><button type="button" class="btn sm js-open">Open →</button></td>
           </tr>
           <tr class="det-row" hidden>
@@ -726,7 +726,7 @@
                       <span class="delta <#if api.delta?starts_with('+')>d-pos<#elseif api.delta?starts_with('-')>d-neg<#else>d-zero</#if>">${api.delta?html}</span>
                     </div>
                     <div class="v">
-                      <span class="badge v-${api.verdict?html}">${api.verdict?html}</span>
+                      <span class="badge v-${api.verdict?html}">${api.verdictLabel?html}</span>
                       <span class="nd"><#if (api.diffCount gt 0)><b>${api.diffCount?c}</b><#else>0</#if> diff${(api.diffCount == 1)?then('','s')}<#if (api.ignoredCount gt 0)> · ${api.ignoredCount?c} ig</#if></span>
                     </div>
                   </div>

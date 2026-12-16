@@ -117,7 +117,10 @@ class MigrationHtmlContractTest {
                 .contains("badge v-FAIL")
                 .contains("FIELD_MISMATCH")
                 .contains("not captured in the candidate round")
-                .contains("Host changed between rounds");
+                .contains("Host changed between rounds")
+                // 页面只出现人话标签，不出现 FAIL / PASS_WITH_WARN 这类内部枚举
+                .contains("Blocking drift")
+                .doesNotContain(">FAIL<");
     }
 
     @Test

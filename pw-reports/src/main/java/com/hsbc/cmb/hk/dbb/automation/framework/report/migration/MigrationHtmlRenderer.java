@@ -398,6 +398,7 @@ public final class MigrationHtmlRenderer {
         view.put("withWarnOnly", summary.path("withWarnOnly").asInt(0));
         view.put("inconclusive", summary.path("inconclusive").asInt(0));
         view.put("verdict", text(summary, "verdict"));
+        view.put("verdictLabel", verdictLabel(text(summary, "verdict")));
         view.put("ignoredFields", summary.path("ignoredFields").asInt(0));
         return view;
     }
@@ -439,6 +440,7 @@ public final class MigrationHtmlRenderer {
             view.put("endpoint", api.path("endpoint").asText(""));
             view.put("occurrenceIndex", api.path("occurrenceIndex").asInt(0));
             view.put("verdict", api.path("verdict").asText(""));
+            view.put("verdictLabel", verdictLabel(view.get("verdict").toString()));
             view.put("diffs", diffViews(api.path("diffs")));
             // diffCount 只数参与裁决的差异：命中 ignore.paths 的记 IGNORE，单列 ignoredCount。
             int counted = 0;
@@ -950,6 +952,26 @@ public final class MigrationHtmlRenderer {
 
     private static String text(JsonNode node, String field) {
         return node.path(field).asText("");
+    }
+
+    /** 界面上不出现 EQUAL / PASS_WITH_WARN 这类内部枚举：一律翻成人话。
+     *  枚举留在 CSS 类（v-EQUAL）和筛选值里，标签只负责给人看。 */
+    private static String verdictLabel(String verdict) {
+        if (verdict == null) {
+            return "";
+        }
+        switch (verdict) {
+            case "EQUAL":
+                return "No drift";
+            case "PASS_WITH_WARN":
+                return "Minor drift";
+            case "FAIL":
+                return "Blocking drift";
+            case "INCONCLUSIVE":
+                return "Not comparable";
+            default:
+                return "";
+        }
     }
 
     private static String pretty(JsonNode node) throws IOException {
