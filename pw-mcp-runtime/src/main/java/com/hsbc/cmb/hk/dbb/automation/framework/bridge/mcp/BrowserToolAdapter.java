@@ -276,6 +276,37 @@ public final class BrowserToolAdapter {
     public BrowserToolAdapter(BrowserToolHost host, SecretProvider secretProvider) {
         this.host = host;
         this.secretProvider = secretProvider;
+        installOutboundGuard();
+    }
+
+    /**
+     * 把入口那套出站判据装进宿主的网络层。
+     *
+     * <p>原先 {@link OutboundUrlPolicy} 只在 {@code open_page} / {@code run_plan} 的入口跑一次，
+     * 页面自己发起的子资源、302 与 {@code fetch} 无人检查；宿主在 WARN 模式下更是完全不装路由。
+     * 装上去之后，"桥允许什么"与"页面能连什么"用的是同一个判据。</p>
+     *
+     * <p>宿主不接受守卫（旧实现 / 纯离线靶场）时只告警不阻断启动：入口校验仍在，能力面不因此丢失。</p>
+     */
+    private void installOutboundGuard() {
+        if (host == null) {
+            return;
+        }
+        try {
+            host.installOutboundGuard(BrowserToolAdapter::outboundRejection);
+        } catch (RuntimeException e) {
+            McpProtocol.diagWarn("browser host refused the outbound guard; only entry checks apply: " + e);
+        }
+    }
+
+    /** 网络层裁决：复用入口判据，拒绝时把可读原因交回宿主写日志。 */
+    static String outboundRejection(String url) {
+        try {
+            OutboundUrlPolicy.validate(url);
+            return null;
+        } catch (IllegalArgumentException e) {
+            return e.getMessage();
+        }
     }
 
     /** 未装配浏览器宿主：浏览器工具不可用（协议层不列出，调用返回 -32601）。 */

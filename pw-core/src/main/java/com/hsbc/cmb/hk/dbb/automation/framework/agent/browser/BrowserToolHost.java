@@ -51,6 +51,15 @@ public interface BrowserToolHost {
         closeAll();
     }
 
+    /**
+     * 安装逐请求出站守卫：入口校验管不到子资源、302 与页面内 fetch，宿主必须把网络层也交出来。
+     *
+     * <p>默认空实现——不关心出站安全（例如纯离线靶场）的宿主可以不作实现；
+     * 装了实现的宿主必须对<b>每一个</b>浏览器发起的请求问一次，并把拒绝原因写进日志。</p>
+     */
+    default void installOutboundGuard(OutboundRequestGuard guard) {
+    }
+
     /** 关闭全部通道与底层浏览器实例（进程收尾兜底）。 */
     void closeAll();
 }

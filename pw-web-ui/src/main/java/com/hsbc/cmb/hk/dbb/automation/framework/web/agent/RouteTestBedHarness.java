@@ -1,5 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.agent;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.OutboundRequestGuard;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.OutboundRequestGuard;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChannel;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.SnapshotBounds;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
@@ -83,6 +85,12 @@ public final class RouteTestBedHarness implements IsolationHarness {
      * 登记/摘除，绝不覆盖任何 Playwright 调用（create/launch/close 都是秒级阻塞）。
      */
     private final Object sessionLock = new Object();
+    /**
+     * 桥侧注入的逐请求守卫；为 null 时 WARN 模式仍然不设防（并如实告警）。
+     *
+     * <p>守卫必须在 context 建立时安装：{@code route} 只对新请求生效，晚装就漏掉首屏那一批。</p>
+     */
+    private volatile OutboundRequestGuard outboundGuard;
     /** 启动串行点：创建 Playwright、启动 Browser、开 Context/Page、导航都在这把锁内，避免并发双重启动。 */
     private final Object launchLock = new Object();
     /** 正在启动的会话数（受 {@link #sessionLock} 保护）：存在启动中的会话时，release 不得顺手关掉 Playwright。 */
@@ -219,8 +227,32 @@ public final class RouteTestBedHarness implements IsolationHarness {
                             route.close();
                         }
                     });
+                } else if (outboundGuard != null) {
+                    //  WARN 模式不再等于"不设防"：桥侧策略仍然逐请求生效，只是拦截方换成了它。
+                    //  这样入口校验与网络层使用的是同一套判据，不会出现"门禁只在第一跳生效"。
+                    OutboundRequestGuard guard = outboundGuard;
+                    context.route("**", (Route route) -> {
+                        String rejection = guard.rejection(route.request().url());
+                        if (rejection == null) {
+                            route.resume();
+                        } else {
+                            LOGGER.warn("Blocked outbound browser request (resourceType={}): {}",
+                                    route.request().resourceType(), rejection);
+                            route.abort();
+                        }
+                    });
+                    context.routeWebSocket("**", (WebSocketRoute route) -> {
+                        String rejection = guard.rejection(route.url());
+                        if (rejection == null) {
+                            route.connectToServer();
+                        } else {
+                            LOGGER.warn("Blocked outbound WebSocket: {}", rejection);
+                            route.close();
+                        }
+                    });
                 } else {
-                    LOGGER.warn("Redirect guard WARN mode is enabled; outbound browser requests are not restricted");
+                    LOGGER.warn("Redirect guard WARN mode is enabled and no outbound guard is installed;"
+                            + " outbound browser requests are not restricted");
                 }
                 Page page = context.newPage();
                 page.navigate(targetUrl);
@@ -326,6 +358,11 @@ public final class RouteTestBedHarness implements IsolationHarness {
      * <p>观察提供方优先读取元素 {@code data-i18n} 作为跨语言稳定的 NLS key（见
      * {@link PlaywrightPageObservationProvider}），比"可访问名反查"更精确。</p>
      */
+    /** 安装逐请求出站守卫；下一次 {@code acquire} 起生效，已建的会话不受影响。 */
+    public void installOutboundGuard(OutboundRequestGuard guard) {
+        this.outboundGuard = guard;
+    }
+
     public PageObservationProvider observationProvider() {
         if (lastPage == null) {
             throw new IllegalStateException("acquire(String) must be called before observationProvider()");

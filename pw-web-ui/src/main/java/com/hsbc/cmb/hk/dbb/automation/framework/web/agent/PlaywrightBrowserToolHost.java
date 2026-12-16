@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.agent;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.OutboundRequestGuard;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChannel;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepIdempotency;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan;
@@ -92,6 +93,12 @@ public final class PlaywrightBrowserToolHost implements BrowserToolHost {
     }
 
     @Override
+    public void installOutboundGuard(OutboundRequestGuard guard) {
+        harness.installOutboundGuard(guard);
+        //  批量执行用的是另一个 harness（同一份 launch 计划、不同会话）：漏装等于给 run_plan 留后门。
+        planHarness.installOutboundGuard(guard);
+    }
+
     public void closeAll() {
         harness.closeAll();
         planHarness.closeAll();
