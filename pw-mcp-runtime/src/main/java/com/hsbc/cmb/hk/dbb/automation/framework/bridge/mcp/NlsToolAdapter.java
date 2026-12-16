@@ -86,11 +86,20 @@ public final class NlsToolAdapter {
         if (message == null || message.isEmpty()) {
             return message;
         }
-        //  先掐目录、留文件名：排查要的是"哪个文件出错"，不是"谁的机器"。
-        String masked = message
+        //  按空白切成 token 再判：URL 里的 /a/b 不是本机路径，折了反而看不出调用的是哪个地址。
+        StringBuilder masked = new StringBuilder(message.length());
+        for (String token : message.split("(?<=\\s)")) {
+            masked.append(token.isBlank() || token.contains("://") ? token : maskPath(token));
+        }
+        return masked.toString();
+    }
+
+    /** 掐目录、留文件名：排查要的是"哪个文件出错"，不是"谁的机器"。 */
+    private static String maskPath(String token) {
+        String masked = token
                 .replaceAll("[A-Za-z]:[\\\\/](?:[^\\\\/\\s;,)]*[\\\\/])+", "<local>/")
                 .replaceAll("/(?:[^/\\s;,)]+/)+", "<local>/");
-        //  剩下不带目录分隔符的裸盘符（{@code C:\Users} 这类）整段折掉。
+        //  剩下不带目录分隔符的裸盘符（C:\Users 这类）整段折掉。
         return masked.replaceAll("[A-Za-z]:[\\\\/][^\\s;,)]*", "<local>");
     }
 

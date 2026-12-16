@@ -21,6 +21,18 @@ final class McpLocks {
     private static final ThreadLocal<Map<Path, Integer>> DEPTH =
             ThreadLocal.withInitial(HashMap::new);
 
+    /**
+     * 同一 JVM 内按目标文件串行化的守卫。
+     *
+     * <p>OS 文件锁对同进程是"重入"语义：第二条线程拿同一个文件会直接抛
+     * {@link OverlappingFileLockException}，它既不能排队也不能表达"前面有人"。所以进程内先过一道
+     * {@link java.util.concurrent.locks.ReentrantLock}，让同 JVM 的并发变成正常排队；跨进程互斥仍交给
+     * 文件锁。表项按锁文件路径累积（安装目标数量有限），不做淘汰。</p>
+     */
+    private static final java.util.concurrent.ConcurrentMap<Path,
+            java.util.concurrent.locks.ReentrantLock> JVM_LOCKS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     @FunctionalInterface
     interface Action<T> {
         T run() throws IOException;
@@ -46,6 +58,20 @@ final class McpLocks {
         if (parent != null) {
             Files.createDirectories(parent);
         }
+        //  进程内先排队：同 JVM 的第二个调用方等前一个走完，而不是在 tryLock 上转 30s 再报超时。
+        java.util.concurrent.locks.ReentrantLock guard =
+                JVM_LOCKS.computeIfAbsent(target, key -> new java.util.concurrent.locks.ReentrantLock());
+        boolean guardHeld;
+        try {
+            guardHeld = guard.tryLock(LOCK_TIMEOUT_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("interrupted while waiting for " + target, e);
+        }
+        if (!guardHeld) {
+            throw new IOException("timed out after " + LOCK_TIMEOUT_MILLIS + " ms waiting for " + target
+                    + " inside this JVM; another pw thread may be stuck");
+        }
         try (FileChannel channel = FileChannel.open(target, StandardOpenOption.CREATE,
                 StandardOpenOption.WRITE)) {
             FileLock lock = acquire(channel, target);
@@ -62,6 +88,8 @@ final class McpLocks {
             } finally {
                 lock.release();
             }
+        } finally {
+            guard.unlock();
         }
     }
 
@@ -70,8 +98,8 @@ final class McpLocks {
      *
      * <p>原来直接用阻塞的 {@code channel.lock()}：另一个进程持锁挂死时调用方会永久挂着，
      * 而且同一 JVM 里跨线程重复加锁会抛 {@link OverlappingFileLockException}（一个没人能处理的
-     * 运行时异常）。改成轮询 {@code tryLock}：同 JVM 的第二次加锁与跨进程竞争走同一条"等待"路径，
-     * 超时后给出可诊断的 IOException。</p>
+     * 运行时异常）。现在同 JVM 的并发已由 {@link #JVM_LOCKS} 排队，这里的轮询只兜底跨进程竞争
+     * （以及同类异常），超时后给出可诊断的 IOException。</p>
      */
     private static FileLock acquire(FileChannel channel, Path target) throws IOException {
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(LOCK_TIMEOUT_MILLIS);

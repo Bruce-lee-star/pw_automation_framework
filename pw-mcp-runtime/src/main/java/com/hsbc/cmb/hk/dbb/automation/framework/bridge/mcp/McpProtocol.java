@@ -1035,20 +1035,41 @@ public final class McpProtocol {
         }
     }
 
-    /** 结果帧的估算负载字节：只数 {@code result.content[*].text}，不为量大小而序列化整个节点。 */
+    /**
+     * 结果帧的估算负载字节：数 {@code result.content[*].text} 与 {@code result.structuredContent}
+     * 里的全部文本，不为量大小而序列化整个节点。
+     *
+     * <p>只数 {@code content} 会低估：快照类结果的主要体积在 {@code structuredContent} 里，
+     * 漏算等于给字节闸留了个后门。</p>
+     */
     private static long framePayloadBytes(JsonNode frame) {
-        JsonNode content = frame.path("result").path("content");
-        if (!content.isArray()) {
-            return 0;
-        }
+        JsonNode result = frame.path("result");
         long total = 0;
-        for (JsonNode item : content) {
-            JsonNode text = item.get("text");
-            if (text != null && text.isTextual()) {
-                total += text.asText().length();
+        JsonNode content = result.path("content");
+        if (content.isArray()) {
+            for (JsonNode item : content) {
+                total += textBytes(item.get("text"));
             }
         }
-        return total;
+        return total + textBytes(result.get("structuredContent"));
+    }
+
+    /** 递归累计节点里的文本长度；不为"量大小"把整棵子树序列化一遍。 */
+    private static long textBytes(JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return 0;
+        }
+        if (node.isTextual()) {
+            return node.asText().length();
+        }
+        if (node.isContainerNode()) {
+            long total = 0;
+            for (JsonNode child : node) {
+                total += textBytes(child);
+            }
+            return total;
+        }
+        return node.asText("").length();
     }
 
     /** 当前登记表占用的估算字节；供单测断言"异常路径不会无限留帧"。 */
