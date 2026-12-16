@@ -165,6 +165,34 @@ class MigrationHtmlContractTest {
     }
 
     @Test
+    @DisplayName("请求头/响应头整块按 JSON 对象左右对看，不再一个头一行；两侧相同也不再打印 identical 字样")
+    void rendersHeadersAsJsonBlocks() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ObjectNode api = (ObjectNode) report.path("apis").get(0);
+        ObjectNode candidate = api.putObject("candidate");
+        candidate.put("caseId", "deposit");
+        candidate.put("method", "POST");
+        ObjectNode candRequest = candidate.putObject("request");
+        candRequest.putObject("headers").put("Accept", "application/json");
+        candRequest.putObject("queryParams").put("page", "1");
+        candRequest.putObject("body").put("text", "{\"amount\":100}");
+        candRequest.putObject("pathParams");
+        candRequest.putObject("formParams");
+        ObjectNode candResponse = candidate.putObject("response");
+        candResponse.putObject("headers").put("Content-Type", "application/json");
+        candResponse.put("body", "{\"amount\":120}");
+
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
+
+        assertThat(content)
+                .contains("api-row mig-json")
+                .contains("&quot;Accept&quot; : &quot;application/json&quot;")
+                .contains("&quot;Content-Type&quot; : &quot;application/json&quot;")
+                .doesNotContain("identical");
+    }
+
+    @Test
     @DisplayName("两侧都没采到的分区整条不渲染：不留 not captured 名目，也不列这些分区名")
     void omitsSectionsWithoutData() throws IOException {
         ObjectNode report = report("{\"amount\":100}");

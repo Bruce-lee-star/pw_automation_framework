@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.render.StaticAssets;
 import freemarker.template.Configuration;
 import freemarker.template.Template;
@@ -395,7 +396,7 @@ public final class MigrationHtmlRenderer {
         if (section.get("rows") instanceof List && !((List<?>) section.get("rows")).isEmpty()) {
             return false;
         }
-        if ("body".equals(section.get("kind"))) {
+        if ("body".equals(section.get("kind")) || "json".equals(section.get("kind"))) {
             return Boolean.TRUE.equals(section.get("empty"));
         }
         return true;
@@ -563,7 +564,11 @@ public final class MigrationHtmlRenderer {
         return section;
     }
 
-    /** 键值块（参数 / 头 / cookie）：按名合并两侧，逐行标 SAME / CHANGED / MISSING / EXTRA。 */
+    /** 键值块（参数 / 头 / cookie）：按名合并两侧，逐行标 SAME / CHANGED / MISSING / EXTRA。
+     *
+     * <p>请求头 / 响应头例外：整块按 <b>JSON 对象</b>渲染（两侧各一份），不再一个头一行。
+     * 头的名字长短不一，拆成逐行后两列根本对不齐，读者还得自己找"基线有没有这个头"；
+     * 一整段 JSON 直接左右对看，缺哪个头一眼就能看出来。</p> */
     private Map<String, Object> mapSection(String key, String title, JsonNode baseMap,
                                            JsonNode candMap, Map<String, String> levels,
                                            boolean hasBaseline, boolean hasCandidate,
@@ -577,6 +582,14 @@ public final class MigrationHtmlRenderer {
                 : "none captured on either side");
         Map<String, String> base = flatMap(baseMap);
         Map<String, String> cand = flatMap(candMap);
+        if (isHeaderKey(key)) {
+            section.put("kind", "json");
+            section.put("baseJson", prettyMap(base));
+            section.put("candJson", prettyMap(cand));
+            section.put("empty", base.isEmpty() && cand.isEmpty());
+            section.put("changed", !base.equals(cand));
+            return section;
+        }
         List<String> names = new ArrayList<>(new TreeSet<>(String.CASE_INSENSITIVE_ORDER));
         for (String name : base.keySet()) {
             if (!names.contains(name)) {
@@ -594,6 +607,26 @@ public final class MigrationHtmlRenderer {
             addRow(section, name, pick(base, name), pick(cand, name), level);
         }
         return section;
+    }
+
+    /** 头分区判定：只有这两块按整段 JSON 渲染。 */
+    private static boolean isHeaderKey(String key) {
+        return "request.headers".equals(key) || "response.headers".equals(key);
+    }
+
+    /** 头 Map → 按名字排序的美化 JSON（值原样，不做额外转义或排序）。 */
+    private static String prettyMap(Map<String, String> map) {
+        ObjectNode node = MAPPER.createObjectNode();
+        List<String> names = new ArrayList<>(map.keySet());
+        names.sort(String.CASE_INSENSITIVE_ORDER);
+        for (String name : names) {
+            node.put(name, map.get(name));
+        }
+        try {
+            return MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(node);
+        } catch (IOException ex) {
+            return "{}";
+        }
     }
 
     /** 正文块：能解析成 JSON 就给字段级对贴，否则给两侧原文。 */

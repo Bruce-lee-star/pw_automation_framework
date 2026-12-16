@@ -44,6 +44,9 @@ superseded_by: null
 - 迁移采集侧要求**绑定用例名**：证据的 `caseId` 取自 `ScenarioContext`（Cucumber 由 `FrameworkHooks` 绑 `Scenario.getId()`，JUnit/TestNG 由用例显式 `begin/end`，名字取 `类名#方法名`）。不绑定的话所有调用落进 `caseId="-"`，报告只能按接口平铺并显示 `uncased`；两轮必须用同一个名字，否则 `stableKey` 里带 caseId 的一侧会全变 `MISSING`/`EXTRA`。
 - 两侧都没采到的语义分区**整条不渲染**：删掉 "连续空分区合并成一行 `not captured` + 列一串分区名" 的做法。`query parameters, path parameters, form parameters, request headers, request payload` 全空是"这条调用本来就没有这些参数"，不是差异；列出来只会让人以为漏比。`MigrationHtmlContractTest#omitsSectionsWithoutData` 守住。
 - 明细的灰底降一档：列头 `#e6ebf2 → #eef2f6`、标签格 `#eef2f7 → #f2f5f9`、case 组头 `#f7f9fc → #fafbfd`，悬停 `#eaeff6 → #e9eef6`（竖线颜色不变，仍要可见）。
+- 请求头 / 响应头改成**整块 JSON 对象左右对看**：新增 `.api-row.mig-json` 渲染分支（`MigrationHtmlRenderer#isHeaderKey` / `#prettyMap`），头名按不区分大小写排序后 pretty-print 成对象，两侧各一 `<pre>`（`max-height:220px` 内滚动、长值 `pre-wrap`），不再一个头一行摊开。候选侧有变更时整块标琥珀底 + 左侧琥珀条。补 `MigrationHtmlContractTest#rendersHeadersAsJsonBlocks`。
+- 明细各分区行**不再打印 `identical` / `differs` 字样**：未变更就只留分区名（`.mig-sec.is-plain` 压成一行细条、字重降一档），变更才写 `N changed · N ignored` 与 `diff` 标记。两侧相同的值格依旧留空，不重复写同一份值。
+- 两侧相同的 JSON 正文按字段列出但**限 24 行**，其后一行写 `+N more identical fields — see raw text`；有变更的分区不截断，完整列出。
 
 ### 修复
 

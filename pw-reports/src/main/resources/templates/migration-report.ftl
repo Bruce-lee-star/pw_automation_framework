@@ -186,6 +186,9 @@
         .mig-sec.is-empty .cnt { font-style:italic; }
         .mig-sec .flag { margin-left:6px; font-size:9.5px; font-weight:700; letter-spacing:0;
                          padding:0 6px; border-radius:999px; vertical-align:1px; }
+        .mig-sec.is-plain .api-label { color:#5c6b80; font-weight:600; padding:4px 10px; }
+        .mig-sec.is-plain .api-value { padding:0; }
+        .mig-json .flag { margin-left:6px; }
         .flag.warn { background:#fde8b4; color:#7a4a00; }
         .flag.bad  { background:#fbd5d5; color:#8a1c1c; }
         .flag.ig   { background:#e3e9f1; color:#4b5c72; }
@@ -214,6 +217,19 @@
         .empty { font-size:11.5px; color:#66768c; font-style:italic; padding:6px 10px; }
         .absent { font-size:11.5px; color:#a01c1c; background:#fdeeee; border:1px solid #f6d8d8;
                   border-radius:7px; padding:5px 9px; margin-bottom:8px; }
+
+        /* 头分区：整块按 JSON 对象左右对看，不再一个头一行 */
+        .api-row.mig-json { display:grid; grid-template-columns:minmax(112px,150px) minmax(0,1fr) minmax(0,1fr);
+                            gap:0; padding:0; border-top:1px solid #eef2f7; align-items:stretch; }
+        .mig-json > * { min-width:0; }
+        .mig-json .api-label { background:#f2f5f9; border-right:1px solid #cbd5e2; padding:6px 10px;
+                               font-size:11px; font-weight:700; color:#1f2d3d; }
+        .mig-json .api-value { background:#fff; padding:0; }
+        .mig-json .api-value.cand { border-left:1px solid #cbd5e2; }
+        .mig-json pre { margin:0; padding:6px 10px; max-height:220px; overflow:auto;
+                        font:11px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace; color:#0f172a;
+                        white-space:pre-wrap; overflow-wrap:anywhere; }
+        .mig-json.is-changed .api-value.cand pre { background:#fffaf0; box-shadow:inset 2px 0 0 #e8a33d; }
 
         details.raw { border-top:1px dashed #e4e9f1; }
         details.raw > summary { cursor:pointer; font-size:11px; color:#66768c; padding:6px 10px; }
@@ -266,18 +282,17 @@
 
 <#macro section s>
   <#if s.kind == "body">
-    <#if s.empty>
-      <div class="api-row mig-sec is-empty"><span class="api-label">${s.title}</span><span class="api-value"><span class="cnt">no body captured on either side</span></span><span class="api-value cand"></span></div>
-    <#else>
-      <div class="api-row mig-sec"><span class="api-label">${s.title}</span><span class="api-value"><span class="cnt"><#if s.json><#if (s.changedRows gt 0)>${s.changedRows?c} changed<#else>identical</#if><#else><#if s.changed>differs<#else>identical</#if> (raw text)</#if><#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span><#if s.changed><span class="flag${s.json?then(' warn',' bad')}">diff</span></#if></span><span class="api-value cand"></span></div>
+      <div class="api-row mig-sec${(!s.changed && (s.ignoredRows == 0))?then(' is-plain','')}"><span class="api-label">${s.title}</span><span class="api-value"><#if (s.changedRows gt 0)><span class="cnt">${s.changedRows?c} changed</span></#if><#if (s.ignoredRows gt 0)> <span class="cnt">${s.ignoredRows?c} ignored</span></#if><#if s.changed><span class="flag${s.json?then(' warn',' bad')}">diff</span></#if></span><span class="api-value cand"></span></div>
       <#if s.json>
-        <#if (s.changedRows gt 0)>
+        <#if (!s.changed && (s.rows?size gt 24))>
+          <@fieldrows rows=s.rows[0..23]/>
+          <div class="api-row mig-f mig-more"><span class="api-label"></span><span class="api-value">+${(s.rows?size - 24)?c} more identical fields — see raw text</span><span class="api-value cand"></span></div>
+        <#else>
           <@fieldrows rows=s.rows/>
         </#if>
       <#else>
         <div class="empty">non-JSON payload — value compared as raw text</div>
       </#if>
-    </#if>
     <#if s.baseText?has_content || s.candText?has_content>
       <details class="raw">
         <summary>raw text</summary>
@@ -293,8 +308,15 @@
         </div>
       </details>
     </#if>
+  <#elseif s.kind == "json">
+    <#-- 头整块按 JSON 对象左右对看：名字长短不一，拆成逐行两列根本对不齐 -->
+    <div class="api-row mig-json${s.changed?then(' is-changed','')}">
+      <span class="api-label">${s.title}<#if s.changed><span class="flag warn">diff</span></#if></span>
+      <span class="api-value"><pre>${s.baseJson?html}</pre></span>
+      <span class="api-value cand"><pre>${s.candJson?html}</pre></span>
+    </div>
   <#elseif s.rows?has_content>
-    <div class="api-row mig-sec"><span class="api-label">${s.title}</span><span class="api-value"><#if (s.changedRows gt 0)><span class="cnt">${s.changedRows?c} changed<#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span><#elseif (s.ignoredRows gt 0)><span class="cnt">${s.ignoredRows?c} ignored</span><#else><span class="cnt">identical</span></#if><#if s.changed><span class="flag warn">diff</span></#if></span><span class="api-value cand"></span></div>
+    <div class="api-row mig-sec"><span class="api-label">${s.title}</span><span class="api-value"><#if (s.changedRows gt 0)><span class="cnt">${s.changedRows?c} changed<#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span><#elseif (s.ignoredRows gt 0)><span class="cnt">${s.ignoredRows?c} ignored</span></#if><#if s.changed><span class="flag warn">diff</span></#if></span><span class="api-value cand"></span></div>
     <@fieldrows rows=s.rows/>
   <#elseif s.always>
     <div class="api-row mig-sec is-empty"><span class="api-label">${s.title}</span><span class="api-value"><span class="cnt">${s.emptyText?html}</span></span><span class="api-value cand"></span></div>
