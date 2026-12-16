@@ -488,39 +488,39 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 
 ### 9.3 HTML 视图
 
-信息架构按**一条主线**组织，同一事实只出现一次：顶栏（schema / mode / 生成时刻 / **两侧 runId**）→ **结论带**（左格 verdict + 比对数 / capture errors / keyMode，右格 Blocking / Volatile / Equal / Inconclusive 四计数，发丝线分隔）→ **两轮事实带**（每轮一行文字：role、runId、host、wall、records、case 数、起跑时刻；Host 变更单独提示）→ **case 卡片**（按 case 分批，卡头写 case 名 + 接口数 + blocking/volatile 计数，卡内一条 run 带写两轮 `test` 状态与 runId/host，随后是接口清单，带 verdict 筛选器 + Reset）→ **点开的逐字段对照**。
+整页沿用框架既有报告的设计体系（共用 `assets/report-v2.css`：三栏 `.topbar`、`.kpis` 白卡 + 左侧 4px `--c` 色条、`.card` + `h3 .icon` 蓝点标题、`.tbl` 灰字表头 + 2px 下边线、`.badge` 胶囊、`.btn.sm`），模板只写自己的排版补充，不另起色板、不改主题变量。信息架构按**一条主线**组织，同一事实只出现一次：顶栏（schema / mode / 生成时刻 / 两侧 runId）→ **六格 KPI**（Verdict / APIs compared / Blocking / Volatile / Equal / Inconclusive，各带色条与副标注）→ **Two rounds 卡**（每轮一行：role 徽标 + runId；Host 独占一行给 `nowrap` 胶囊，Wall / Records / Window 三格并排）→ **Cases 卡**（表格：Case / Blocking / Volatile / Verdict / Open，表头内嵌两个筛选 `select` + `N / M` 计数 + Reset）→ **行内展开**（两轮 `test` 状态与 runId/host + 接口清单）→ **点开接口的逐字段对照**（JSON 整块左右对看）。
 
-上一版把同一批接口画了三处（两轮 `run detail` 表 + 独立 `API comparison` 卡 + 总览），读者要来回拼才能回答"这条接口变了没有"。现在 `run detail`、`Round overview`、`API comparison` 三块全部取消：两轮事实压成一条横带，接口只在 case 卡里出现一次，两轮各自的接口表不再渲染。
+上一版把同一批接口画了三处（两轮 `run detail` 表 + 独立 `API comparison` 卡 + 总览），读者要来回拼才能回答"这条接口变了没有"。现在 `run detail`、`Round overview`、`API comparison` 三块全部取消：两轮事实压成一条卡内两条事实行，接口只在这一张表里出现一次。
 
-**第一维度是 case，不是 endpoint**：一条用例一张卡（`.case`），卡头 `.case-hd` 写 case 名（`.cname`）、接口数（`12 APIs`）与本 case 的 `blocking` / `volatile` 计数；卡内 `.case-runs` 一条带写清这条用例在两轮里各自跑成什么样（`BASE r1-baseline test FAILED 5.09 s host` / `CAND …`）。case 名取 `runs.*.cases[].scenario`（Cucumber 场景名），没有场景名时退回 `caseId`（JUnit/TestNG 由用例显式绑定的名字），两者都没有时才显示 `uncased`。为什么不是按接口平铺：一条用例会打多个接口，按接口排会把不同用例的同类调用混在一起，读者无法回答"哪条用例里哪个接口变红了"。筛选后若某个 case 一行不剩，整卡一并隐藏，不留空标题带。
+**第一维度是 case，不是 endpoint**：一条用例一行（`tr.case-row`），第一格写 case 名（`.cname`，11.5px 等宽）与副行 `.csub`（`12 APIs · test FAILED → FAILED`）；后面三格是本 case 的 `Blocking` / `Volatile` 计数与比对结论，末格 `Open →` 展开。case 名取 `runs.*.cases[].scenario`（Cucumber 场景名），没有场景名时退回 `caseId`（JUnit/TestNG 由用例显式绑定的名字），两者都没有时才显示 `uncased`。为什么不是按接口平铺：一条用例会打多个接口，按接口排会把不同用例的同类调用混在一起，读者无法回答"哪条用例里哪个接口变红了"。筛选不匹配的行直接隐藏，其 det 行一并收起。
 
-**用例状态与比对结论分成两种表达**，绝不共用一枚徽标：用例自身的 `test PASSED / FAILED / SKIPPED` 用弱化的 `test` + 彩色粗体文字（`.cstatus`），只出现在 case 卡的 run 带里；两轮比对结论 `EQUAL / PASS_WITH_WARN / FAIL / INCONCLUSIVE` 用徽标（`.badge.v-*`），接口行与页首各一次。这样"用例跑挂了"与"接口变了"不会互相冒充——采集用例 `FAILED` 完全可能是它的断言口径，与迁移是否存在阻塞差异无关。`verdict` 全页只在结论带出现一次，接口行不再重复页首已经给过的整轮结论之外的东西。
+**用例状态与比对结论分成两种表达**，绝不共用一枚徽标：用例自身的 `test PASSED / FAILED / SKIPPED` 只用彩色粗体文字（`.st-*`），出现在 case 行副行与展开后的两轮事实里；两轮比对结论 `EQUAL / PASS_WITH_WARN / FAIL / INCONCLUSIVE` 才用徽标（`.badge.v-*`，淡底 + 细描边）。这样"用例跑挂了"与"接口变了"不会互相冒充——采集用例 `FAILED` 完全可能是它自己的断言口径，与迁移是否存在阻塞差异无关。
 
 接口行**不用固定列宽的表格**，而是两行文本块（`.api`，`grid-template-columns:minmax(0,1fr) auto`）：第一行 `METHOD / path`（发生序号 > 0 时追加 `#n`），第二行 `base 200 · 21 ms · 153 B → cand 200 · 14 ms · 153 B` + `Δ time`；右侧一列竖排 verdict 徽标 + `N diffs`。为什么退掉表格：报告常在 700px 宽的侧栏里看，五列固定宽度会让 `BASELINE · R1-BASELINE` 表头叠字、Δ 列折行；两行块在 640px 下也不溢出、不需要横向滚动。
 
-**4xx / 5xx 只当观测值**：状态码用中性灰胶囊（`.code`），不按失败染色——迁移场景里 401 / 500 往往正是用例期望的结果，染色会让读者误以为接口坏了。行级状态只体现在左边 1px 细条（`.r-FAIL` / `.r-INCONCLUSIVE` / `.r-PASS_WITH_WARN`），不整行铺色。
+**4xx / 5xx 只当观测值**：状态码用中性灰胶囊（`.code`），不按失败染色——迁移场景里 401 / 500 往往正是用例期望的结果，染色会让读者误以为接口坏了。行级状态只体现在左边 3px 内阴影细条（`.r-FAIL` / `.r-INCONCLUSIVE` / `.r-PASS_WITH_WARN`），不整行铺色。
 
-点接口块展开明细（`.det`），**没有卡片头**——点开就是字段对照表本身：
+点接口块展开明细（`.api-fields` 区块），**没有卡片头**——点开就是字段对照表本身：
 
-- 一条**列头行**（`.mig-cols`，10.5px 半粗、`#e6ebf2` 底）：`field | baseline · <baselineRunId> | candidate · <candidateRunId>`，一眼看清左右两列分别是哪一轮。
-- 正文是**三列对照栅格**：`minmax(112px,152px) | 1fr | 1fr`。**标签格灰底加粗**、右侧一条竖线；**两个值格白底**，候选格左侧一条竖线；行间 1px 实线，悬停时标签格加深、值格转极浅蓝。
-- 明细**不重复接口块已经给出的信息**：`method` + `path` 就是接口块的主键（`stableKey` 里带着，变了就配不上对），因此没有 `request line` 分区；完整 `url` 与起跑时刻收进明细底部的 `run facts` 两列（`URL` + `started`），只在展开时才看得到。
-- **两列数据之间始终有一条竖线**：每个字段行都渲染三个格子（标签 / 基线 / 候选），候选格左侧 1px `#eef2f7` 竖线，相同值的行候选格留空，因此竖线从列头一直贯到卡片底部，不会只在有差异的行上出现断口。
+- 表头是 `Field | baseline · <baselineRunId> | candidate · <candidateRunId>`（`.field-tbl thead`，10px 大写灰字），一眼看清左右两列分别是哪一轮。
+- 正文是 `table.tbl.field-tbl` + `colgroup`（`180px | 1fr | 1fr`）：**标签格灰底等宽加粗**，**两个值格白底**，候选格左侧一条竖线；行间 1px 实线，悬停转极浅蓝。
+- 明细**不重复接口块已经给出的信息**：`method` + `path` 就是接口块的主键（`stableKey` 里带着，变了就配不上对），因此没有 `request line` 分区；完整 `url` 与起跑时刻收进明细底部的 `Facts` 三格（标签 / 两侧 `url` + `started`），只在展开时才看得到。
+- **两列数据之间始终有一条竖线**：每个字段行都渲染三格（标签 / 基线 / 候选），候选格左侧 1px 竖线，相同值的行候选格留空，因此竖线从列头贯到卡片底部，不会只在有差异的行上出现断口。
 - **两侧相同的字段只写一次值**（写在基线格里）；不同的字段左右各自成格，横向位置严格对齐，便于逐行扫读。
-- 每个语义分区是一条同样的三列行：标签格灰底加粗，值格只在有变更时写数字计数并追加 `diff` 徽标；**未变更就不写任何状态字样**（以往会打 `identical` / `differs` / `changed`，属于同一信息的第二次表述，已去掉）；**完全没有差异的分区压成一条通栏细带**（`.mig-band`，分区名铺满三列，不留两格空白）。
-- 请求头 / 响应头 / JSON 正文**整块按 JSON 对象左右对看**（`renderer#jsonLines`）：按节点自身顺序输出"一行一处标点"的 JSON 文本，两侧各一列；变更行琥珀底 + 左侧可视线、缺失/新增行淡红、被忽略行降饱和度。正文不再拆成 `accounts[0].username` 这样的扁平行——嵌套结构和字段顺序都保留下来，读者按行逐个比即可。
-- 两侧相同的 JSON 正文不再截断，整块给全（`max-height` 内滚动）；长行软换行并悬挂缩进，避免横向滚动条。
-- 只有变更才染色，且**整行染色**：`.mig-f.st-CHANGED` 的标签格 `#fbeed4`、两侧值格 `#fff8ec`、候选格 `#fff1d6` + 左侧 2px 琥珀条 + 值 `#a8480a` 加粗；`MISSING` / `EXTRA` 整行（含标签格）淡红底；`IGNORED` / `INFO` 仅降饱和度。未变更行保持白/灰本色。
-- **两侧都没采到的分区整条不渲染**：不出现 `not captured` 名目，也不罗列 `query parameters, path parameters, form parameters, request headers, request payload` 这些分区名——"这条调用本来就没有这些参数"不是差异，列出来只会让读者自己去猜哪些字段真的比了。分区只在至少有一侧采到数据时出现。
+- 每个语义分区是一条通栏 `.sec-row`（10px 大写灰字，左侧分区名；有变更时紧跟数字计数与 `diff` 徽标，有忽略时另给 `N ignored`）；**未变更就不写任何状态字样**（不打 `identical` / `differs` / `changed`）。
+- 请求头 / 响应头 / JSON 正文**整块按 JSON 对象左右对看**（`.jsonpair` 跨三列、内部 50/50 两栏）：按节点自身顺序输出"一行一处标点"的 JSON 文本，变更行琥珀底 + 左侧可视线、缺失/新增行淡红、被忽略行降饱和度。正文不再拆成 `accounts[0].username` 这样的扁平行——嵌套结构和字段顺序都保留下来，读者按行逐个比即可。JSON 块不设 `max-height`：两块各自带滚动条会互相打架，整块交给页面滚。
+- 非 JSON 正文退回原文比对，两侧原文收进 `<details class="raw">` 折叠区。
+- 只有变更才染色，且**整行染色**：`tr.st-CHANGED` 的标签格 `#fbeed4`、值格 `#fffaf0`、候选格 `#fff4e0` + 左侧 2px 琥珀条；`MISSING` / `EXTRA` 整行（含标签格）淡红底；`IGNORED` / `INFO` 仅降饱和度并挂 `ignored` 小签。未变更行保持白/灰本色。
+- **两侧都没采到的分区整条不渲染**：不出现 `not captured` 名目，也不罗列 `query parameters, path parameters, form parameters, request headers, request payload` 这些分区名——"这条调用本来就没有这些参数"不是差异，列出来只会让读者自己去猜哪些字段真的比了。分区只在至少有一侧采到数据时出现；某一侧整轮缺席时，明细顶部给一条 `.absent` 提示。
 - 字段在分区内**按快照里的原始顺序排列**（基线先出、候选独有的键追加在后），不按名字排序：`accounts[0].username / password / env / role / profile / displayName` 这类字段自带业务顺序，排序会把它打散。分区本身按固定顺序（query / path / form → 请求头 → 请求正文 → 响应状态 → 响应头 / cookie → 响应正文），同一 API 每次生成的顺序一致，可直接对照。
 
 | 分区 | 内容 |
 |---|---|
 | Query parameters / Path parameters / Form parameters | 按名合并两侧，逐行标 SAME / CHANGED / MISSING / EXTRA |
-| Request headers | 同上；两侧都没采到时整条不渲染（框架按 `headers {}` 装配的头为空时不占版面） |
+| Request headers | 同上；两侧都没采到时整条不渲染；整块按 JSON 对象左右对看 |
 | Request payload | 两侧都能解析成 JSON 时整块按 JSON 对象左右对看、变更行标色，另附两侧原文（`<details>` 展开）；只有两侧都采到 JSON 才走块级，否则退回原文比对 |
 | Response status | `code` 一个字段，左右并列 |
-| Response headers / cookies | 按名合并逐行比较（`date` 等易变字段落 WARN，配了 `ignore.paths` 的落 IGNORED） |
+| Response headers / cookies | 按名合并比较；整块按 JSON 对象左右对看（`date` 等易变字段落 WARN，配了 `ignore.paths` 的落 IGNORED） |
 | Response body | 同 Request payload 口径 |
 | all field differences | 折叠区保留 `path / type / level / baseline / candidate` 全量差异（含 `IGNORED`），供审计 |
 

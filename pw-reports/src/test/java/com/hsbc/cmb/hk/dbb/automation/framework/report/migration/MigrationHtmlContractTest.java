@@ -94,11 +94,11 @@ class MigrationHtmlContractTest {
         assertThat(content)
                 .contains("<link rel=\"stylesheet\" href=\"assets/report-v2.css\"/>")
                 .contains("<div class=\"topbar\">")
-                .contains("class=\"hero\"")
-                .contains("class=\"runs\"")
-                .contains("class=\"api")
-                .contains("class=\"det\"")
-                .contains("id=\"fltVerdict\"");
+                .contains("class=\"kpis\"")
+                .contains("class=\"card\"")
+                .contains("class=\"api r-")
+                .contains("class=\"case-row")
+                .contains("aria-label=\"Filter by verdict\"");
         assertThat(out.resolve("assets/report-v2.css")).exists();
         assertThat(out.resolve("assets/favicon.svg")).exists();
     }
@@ -131,7 +131,7 @@ class MigrationHtmlContractTest {
                 .doesNotContain("Candidate run detail")
                 .doesNotContain("Round overview")
                 .doesNotContain("facts-tbl")
-                .contains("run facts")
+                .contains("<div class=\"k\">Facts</div>")
                 .contains("started");
     }
 
@@ -216,7 +216,7 @@ class MigrationHtmlContractTest {
                 new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
 
         assertThat(content)
-                .contains("api-row mig-json")
+                .contains("class=\"sec-row\"")
                 .contains("&quot;Accept&quot; : &quot;application/json&quot;")
                 .contains("&quot;Content-Type&quot; : &quot;application/json&quot;")
                 .doesNotContain("identical");
@@ -268,7 +268,7 @@ class MigrationHtmlContractTest {
                 .contains("data-case=\"withdrawal\"")
                 .contains("<span class=\"cname\">deposit</span>")
                 .contains("<span class=\"cname\">withdrawal</span>")
-                .contains("<span class=\"cmeta\">1 API</span>")
+                .contains("1 API")
                 .doesNotContain("r1case");
     }
 
