@@ -145,58 +145,40 @@
                      border-radius:6px; cursor:pointer; }
         .flt-reset:hover { color:var(--primary); border-color:var(--primary); background:#eff6ff; }
 
-        /* ── 明细：一张卡片 + 细行，观感对齐 per-case 报告的 API Request ────────── */
+        /* ── 明细：直接复用 per-case 报告的 .api-card / .api-row 观感 ────────────
+           卡片头部 = 方法徽标 + 路径 + 两侧状态/耗时 + Δ；正文 = 「标签 | 值」两列，
+           值只在两侧不同时写成「baseline → candidate」，其余只写一次，避免整页灰字。 */
         .cmp-tbl tr.mig-det > td { padding:0; background:#f8fbff; border-bottom:1px solid #e3ecf9; }
         .det-box { padding:10px 12px 12px; }
-        /* 卡片外壳与 api-card 同参数：细边框 + 8px 圆角 + 内部裁切 */
-        .mig-card { border:1px solid var(--border); border-radius:8px; background:var(--surface);
-                    overflow:hidden; min-width:0; }
-        .mig-card + .mig-card { margin-top:10px; }
-        /* 顶部字段表头：只出现一次，避免每个分区重复三列标签 */
-        .mig-labels { display:grid; grid-template-columns:minmax(112px,150px) minmax(0,1fr) minmax(0,1fr);
-                      gap:0 10px; padding:7px 10px; background:#eef2f7;
-                      border-bottom:1px solid #dde4ee; }
-        .mig-labels span { font-size:10.5px; color:#66768c; }
-        .mig-labels .rid { font-weight:700; color:#3f5069;
-                           font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:10.5px; }
-        /* 分区标题条：浅底通栏，夹在细行之间形成节奏；小写、无字距，读起来不费劲 */
-        .mig-sec { display:flex; align-items:baseline; gap:8px; padding:6px 10px;
-                   background:#eef2f7; border-top:1px solid #dde4ee;
-                   font-size:11.5px; font-weight:600; color:#33415a; }
-        .mig-card > .mig-sec:first-of-type { border-top:0; }
-        .mig-grp + .mig-grp { border-top:2px solid #cdd7e5; }
-        .mig-sec .cnt { font-weight:500; color:#6b7c94; font-size:11px; }
-        .mig-sec .flag { margin-left:auto; font-size:10px; font-weight:700;
-                         padding:0 7px; border-radius:999px; }
+        .det-box > .mig-card.api-card { margin:0; }
+        .mig-card { min-width:0; }
+        .mig-arw { flex:none; font:11px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;
+                   color:#9aa7b8; }
+        .mig-delta { flex:none; font:700 11px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;
+                     color:#b45309; }
+        .mig-rid { flex:none; margin-left:auto; font:10px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;
+                   color:#9aa7b8; }
+        /* 分区行：与字段行同栅格，只靠底色与标签加粗区分，不再用通栏色条 */
+        .api-row.mig-sec { background:#f8fafc; padding:4px 10px; font-size:11px; }
+        .mig-sec .api-label { color:#334155; font-weight:700; }
+        .mig-sec .cnt { color:#94a3b8; font-weight:400; }
         .mig-sec.is-empty .cnt { font-style:italic; }
-        .mig-sec.is-empty { background:#f7f9fc; color:#66768c; }
+        .mig-sec .flag { margin-left:6px; font-size:9.5px; font-weight:700; letter-spacing:0;
+                         padding:0 6px; border-radius:999px; vertical-align:1px; }
         .flag.warn { background:#fde8b4; color:#7a4a00; }
         .flag.bad  { background:#fbd5d5; color:#8a1c1c; }
         .flag.ig   { background:#e3e9f1; color:#4b5c72; }
-        /* 字段行：label | baseline | candidate，虚线分隔（同 api-row） */
-        .mig-field { display:grid; grid-template-columns:minmax(112px,150px) minmax(0,1fr) minmax(0,1fr);
-                     gap:0 10px; padding:7px 10px; font-size:12.5px; }
-        .mig-field + .mig-field { border-top:1px dashed #e4e9f1; }
-        .mig-field > * { min-width:0; }
-        .mig-field:hover { background:#f2f7ff; }
-        .mig-field.alt { background:#fafbfd; }
-        .mig-field.alt:hover { background:#f2f7ff; }
-        .mig-k { color:#3f5069; font-weight:600;
-                 font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:12px;
-                 overflow-wrap:anywhere; }
-        .mig-v { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; line-height:1.5;
-                 color:#1a2436; white-space:pre-wrap; overflow-wrap:anywhere; }
-        .mig-v.cand { border-left:1px dashed #dbe2ec; padding-left:10px; }
-        .mig-v.same { grid-column:2 / 4; }
-        .mig-v .nil, .nil { color:#9aa7b8; }
-        .mig-field.st-SAME .mig-v { color:#42506a; }
-        .mig-field.st-CHANGED { background:#fff6d9; }
-        .mig-field.st-CHANGED:hover { background:#ffefc2; }
-        .mig-field.st-CHANGED .mig-v { color:#7a4a00; font-weight:600; }
-        .mig-field.st-MISSING, .mig-field.st-EXTRA { background:#fdeeee; }
-        .mig-field.st-MISSING .mig-v.cand, .mig-field.st-EXTRA .mig-v:not(.cand) { color:#a01c1c; font-weight:600; }
-        .mig-field.st-IGNORED, .mig-field.st-INFO { background:#f7f9fc; }
-        .mig-field.st-IGNORED .mig-v, .mig-field.st-INFO .mig-v { color:#66768c; }
+        /* 字段行 */
+        .api-row.mig-f { align-items:baseline; padding:5px 10px; }
+        .mig-f:hover { background:#f2f7ff; }
+        .mig-f .api-label { font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
+                            font-size:11.5px; font-weight:600; color:#3f5069;
+                            overflow-wrap:anywhere; }
+        .mv.b { color:#64748b; }
+        .mv.c { color:#b45309; font-weight:600; }
+        .nil { color:#9aa7b8; }
+        .mig-f.st-IGNORED .api-value, .mig-f.st-INFO .api-value { color:#8494a8; }
+        .mig-f.st-MISSING, .mig-f.st-EXTRA { background:#fef7f7; }
         .igtag { margin-left:5px; font-family:inherit; font-size:9.5px; font-weight:600;
                  color:#66768c; white-space:nowrap;
                  border:1px solid #dbe2ec; border-radius:4px; padding:0 4px; }
@@ -242,30 +224,24 @@
   </div>
 </div>
 
-<#-- 一行一个字段：两侧相同只写一次值（跨两列），值不同才左右并排 -->
+<#-- 一行一个字段：两侧相同只写一次值；不同时写成 baseline → candidate（同 per-case api-row） -->
 <#macro fieldrows rows>
   <#list rows as r>
-    <div class="mig-field st-${r.state?html}<#if r_index % 2 == 1> alt</#if>">
-      <span class="mig-k">${r.name?html}<#if r.state == "IGNORED"><span class="igtag">ignored</span></#if></span>
-      <#if r.state == "SAME">
-        <span class="mig-v same"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></span>
-      <#else>
-        <span class="mig-v"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></span>
-        <span class="mig-v cand"><#if r.cand?has_content>${r.cand?html}<#else><span class="nil">—</span></#if></span>
-      </#if>
+    <div class="api-row mig-f st-${r.state?html}">
+      <span class="api-label">${r.name?html}<#if r.state == "IGNORED"><span class="igtag">ignored</span></#if></span>
+      <span class="api-value"><#if r.state == "SAME"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if><#else><span class="mv b"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></span><span class="mig-arw"> → </span><span class="mv c"><#if r.cand?has_content>${r.cand?html}<#else><span class="nil">—</span></#if></span></#if></span>
     </div>
   </#list>
 </#macro>
 
 <#macro section s>
   <#if s.kind == "note">
-    <div class="mig-sec is-empty">${s.title?html}<span class="cnt">${s.emptyText?html}</span></div>
+    <div class="api-row mig-sec is-empty"><span class="api-label">${s.title?html}</span><span class="api-value"><span class="cnt">${s.emptyText?html}</span></span></div>
   <#elseif s.kind == "body">
     <#if s.empty>
-      <div class="mig-sec is-empty">${s.title}<span class="cnt">no body captured on either side</span></div>
+      <div class="api-row mig-sec is-empty"><span class="api-label">${s.title}</span><span class="api-value"><span class="cnt">no body captured on either side</span></span></div>
     <#else>
-      <div class="mig-sec">${s.title}<span class="cnt"><#if s.json><#if (s.changedRows gt 0)>${s.changedRows?c} changed<#else>identical</#if><#else><#if s.changed>differs<#else>identical</#if> (raw text)</#if><#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span>
-        <#if s.changed><span class="flag${s.json?then(' warn',' bad')}">diff</span></#if></div>
+      <div class="api-row mig-sec"><span class="api-label">${s.title}</span><span class="api-value"><span class="cnt"><#if s.json><#if (s.changedRows gt 0)>${s.changedRows?c} changed<#else>identical</#if><#else><#if s.changed>differs<#else>identical</#if> (raw text)</#if><#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span><#if s.changed><span class="flag${s.json?then(' warn',' bad')}">diff</span></#if></span></div>
       <#if s.json>
         <#if (s.changedRows gt 0)>
           <@fieldrows rows=s.rows/>
@@ -290,11 +266,10 @@
       </details>
     </#if>
   <#elseif s.rows?has_content>
-    <div class="mig-sec">${s.title}<#if (s.changedRows gt 0)><span class="cnt">${s.changedRows?c} changed<#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span><#elseif (s.ignoredRows gt 0)><span class="cnt">${s.ignoredRows?c} ignored</span></#if>
-      <#if s.changed><span class="flag warn">diff</span></#if></div>
+    <div class="api-row mig-sec"><span class="api-label">${s.title}</span><span class="api-value"><#if (s.changedRows gt 0)><span class="cnt">${s.changedRows?c} changed<#if (s.ignoredRows gt 0)> · ${s.ignoredRows?c} ignored</#if></span><#elseif (s.ignoredRows gt 0)><span class="cnt">${s.ignoredRows?c} ignored</span><#else><span class="cnt">identical</span></#if><#if s.changed><span class="flag warn">diff</span></#if></span></div>
     <@fieldrows rows=s.rows/>
   <#elseif s.always>
-    <div class="mig-sec is-empty">${s.title}<span class="cnt">${s.emptyText?html}</span></div>
+    <div class="api-row mig-sec is-empty"><span class="api-label">${s.title}</span><span class="api-value"><span class="cnt">${s.emptyText?html}</span></span></div>
   </#if>
 </#macro>
 
@@ -493,14 +468,19 @@
               <#if !api.hasCandidate>
                 <div class="absent">not captured in the candidate round</div>
               </#if>
-              <div class="mig-card">
-              <div class="mig-labels">
-                <span>field</span>
-                <span>baseline <b class="rid">${detail.baseline.runId?html}</b></span>
-                <span>candidate <b class="rid">${detail.candidate.runId?html}</b></span>
+              <div class="mig-card api-card">
+              <div class="api-card-head">
+                <span class="api-method api-m-${api.method?lower_case}">${api.method?html}</span>
+                <span class="api-url">${api.basePath?html}${api.endpoint?html}</span>
+                <span class="api-status api-s-${api.baseStatusClass}">${api.baseCode?c}</span>
+                <span class="api-ms">${api.baseElapsed?html}</span>
+                <span class="mig-arw">→</span>
+                <span class="api-status api-s-${api.candStatusClass}">${api.candCode?c}</span>
+                <span class="api-ms">${api.candElapsed?html}</span>
+                <span class="mig-rid">${detail.baseline.runId?html} → ${detail.candidate.runId?html}</span>
               </div>
-              <div class="mig-grp"><#list api.requestSections as s><@section s=s/></#list></div>
-              <div class="mig-grp"><#list api.responseSections as s><@section s=s/></#list></div>
+              <#list api.requestSections as s><@section s=s/></#list>
+              <#list api.responseSections as s><@section s=s/></#list>
             </div>
 
             <#if api.diffs?has_content>

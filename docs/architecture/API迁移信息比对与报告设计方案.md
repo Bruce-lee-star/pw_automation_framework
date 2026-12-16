@@ -490,15 +490,15 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 
 对照表每行两行式：第一行 `METHOD / path`（右侧灰字 case id 或 `no case`），第二行 `base 200 · 48 ms · 81 B → cand 200 · 58 ms · 81 B`，最右列固定 172px 竖排 verdict 徽标 + `Δ time · N diffs`。这样在 640px 窄窗也不会横向溢出，无须横向滚动即可读完整行。
 
-点行展开明细，**一张卡片、逐字段左右对比**，卡片的头部、行距、字号、配色全部对齐 per-case 报告里 `API Request` 那一块（`test-outcome.ftl` 的 `apiCard` + `report-v2.css` 的 `.api-card` 体系），不另造一套视觉：
+点行展开明细，**一张 `api-card` 卡片、逐字段对比**——卡片直接复用 per-case 报告里 `API Request` 那一块的 class 与度量（`test-outcome.ftl` 的 `apiCard` + `report-v2.css` 的 `.api-card` / `.api-card-head` / `.api-row` / `.api-label` / `.api-value`），不另造一套视觉：
 
-- 卡片外框 1px 细边 + 8px 圆角 + `overflow:hidden`；卡内**只出现一次** `field / baseline / candidate` 表头，右侧带上两侧 `runId`，分区内不再重复三列标签。
-- 每个语义分区是一条灰底通栏标题（`request line` / `request headers` …），**全小写、无字距**，11.5px 半粗；只有真出现差异才在标题右侧追加 `N changed`（命中 ignore 时再加 `M ignored`）与 `diff` 徽标，无变更的分区不带数字，避免整页都是 `0 changed`。
-- **两侧相同的字段只写一次值**，从 baseline 列起跨到候选列尾；只有 SAME 以外的行（CHANGED / MISSING / EXTRA / IGNORED / INFO）才左右并排两列。绝大多数行因此不需要横向跳读，横向对比只留在真正要看的两三行上。
-- 字段行 `150px | 1fr | 1fr` 栅格，12.5px 等宽字体、`#1a2436`，行间虚线、隔行淡底、悬停浅蓝；字段名 12px `#3f5069` 半粗。页面正文宽 1160px，不再让内容摊到 1400px 后每行都要横跨半屏。
-- 两侧值不同才染色：变更行琥珀底 + 深棕加粗值、缺失/新增行红底加粗、`IGNORED` / `INFO` 灰化；相同值保持正文色（不再一律灰掉，避免整页发灰、看着吃力）。
-- 请求块与响应块之间用 2px 更重的分隔线切开，一眼能分清两边语义。
-- **连续的空分区合并成一条 `not captured`**（斜体灰字列标题，如 `query parameters, path parameters, form parameters, request headers, request payload`），位置上仍留在原顺序处；不再每个空分区各占一条标题带。
+- 卡片头 `.api-card-head`：方法徽标（`.api-method.api-m-<verb>`，按动词配色）+ 路径 + `baseline 状态码 · 耗时 → candidate 状态码 · 耗时`，右侧灰字 `baselineRunId → candidateRunId`。Δ time 不再重复进头部（对照表右列已有 `Δ time · N diffs`）。
+- 正文是**两列** `标签 | 值`（`.api-row`，标签列 `minmax(104px,132px)`，值列等宽 11.5px `#334155`），与 per-case 的 `API Request` 完全同构。
+- **两侧相同的字段只写一次值**；不同的字段写成 `baseline → candidate`，在同一行内用箭头分隔（基线灰 `#64748b`、候选琥珀 `#b45309` 加粗）。不再左右各占一列把两个值拉开半屏，窄窗下也不用横向跳读。
+- 每个语义分区是一条浅底行（`background:#f8fafc`，4px 上下内距，11px），标签加粗、值侧写 `identical` / `N changed` / `M ignored`，有差异时追加 `diff` 徽标；**全小写、无字距**，不再用灰底通栏色条。
+- 字段行 5px 上下内距、行间虚线（`.api-row + .api-row`）、悬停浅蓝；字段名 11.5px 等宽 `#3f5069` 半粗。页面正文宽 1160px。
+- 只有变更行才染色：候选值琥珀加粗、`MISSING` / `EXTRA` 行淡红底、`IGNORED` / `INFO` 灰化；相同值保持正文色，避免整页发灰。
+- **连续的空分区合并成一条 `not captured`**：标签为 `not captured`，值侧列出被合并的分区名（如 `query parameters, path parameters, form parameters, request headers, request payload`），位置上仍留在原顺序处。
 - 字段在分区内按名字升序，分区本身按固定顺序排列（请求行 → query / path / form → 请求头 → 请求正文 → 响应状态 → 响应头 / cookie → 响应正文），因此同一个 API 每次生成的顺序一致，可直接对照。
 
 | 分区 | 内容 |
@@ -514,7 +514,7 @@ HTML 与总览页、per-feature 页共用同一套模板栈：模板 `templates/
 
 命中 `api.migration.ignore.paths` 的字段：值照实展示、行标 `IGNORED` 并置灰，不计入分区的 `changed`，行级汇总显示为 `N diffs · M ignored`。
 
-明细默认收起（CSS `display:none`），无 JS 时也不会铺满页面；所有动态文本走模板 `?html` 转义。布局约束：`.mig-field` 及其栅格子项统一 `min-width:0`，长 URL、长 header 值在各自列内换行而不是把卡片撑破；对照表不设 `min-width`，靠两行式结构自适应窄窗。
+明细默认收起（CSS `display:none`），无 JS 时也不会铺满页面；所有动态文本走模板 `?html` 转义。布局约束：字段行栅格子项统一 `min-width:0`，长 URL、长 header 值在值列内换行而不是把卡片撑破；对照表不设 `min-width`，靠两行式结构自适应窄窗。
 
 正文字段的 `changed` 计数取自字段行本身（`addRow` 累加），不再在分区收尾时用局部变量覆盖——否则两侧正文不同也会渲染成 `identical`（`MigrationHtmlContractTest#marksChangedBodyField` 守着这条）。
 
