@@ -125,8 +125,6 @@
         .r1 { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; }
         .r1 .path { font-family:ui-monospace,Consolas,monospace; font-size:11.5px; font-weight:600;
                     color:#0f172a; overflow-wrap:anywhere; }
-        .r1 .r1case { margin-left:auto; font-size:10px; letter-spacing:0;
-                      color:#b6c2d2; }
         .r2 { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:4px;
               font-size:11px; color:#64748b; font-variant-numeric:tabular-nums; }
         .r2 .tag { font-size:10px; letter-spacing:0; color:#94a3b8; }
@@ -134,6 +132,13 @@
         .cmp-tbl .mth { display:inline-block; min-width:40px; font:10.5px ui-monospace,Consolas,monospace;
                         font-weight:700; color:var(--primary); }
         .cmp-tbl td.verdict { width:172px; text-align:right; }
+        /* case 组头：比对区第一维度是"哪条用例"，组头比接口行淡、但比分区间隔明显 */
+        .cmp-tbl tr.mig-case td { padding:7px 10px 6px; background:#f7f9fc; border-bottom:1px solid #e3e8ef;
+                                  border-top:1px solid #e3e8ef; }
+        .cmp-tbl tr.mig-case:first-child td { border-top:0; }
+        .cmp-tbl tr.mig-case .cname { font-size:12px; font-weight:700; color:#1f2d3d; }
+        .cmp-tbl tr.mig-case .cmeta { margin-left:8px; font-size:10.5px; color:#94a3b8;
+                                      font-variant-numeric:tabular-nums; }
         .vblock { display:flex; flex-direction:column; align-items:flex-end; gap:3px; }
         .cmp-tbl td.verdict .badge { min-width:104px; justify-content:center; }
         .vmeta { font-size:10.5px; color:#94a3b8; font-variant-numeric:tabular-nums; white-space:nowrap; }
@@ -377,11 +382,15 @@
               <#if c.caseId == '-'>
                 <span class="badge s-INFO">NO CASE</span>
                 <span class="name">Uncased API calls</span>
-                <span class="id">no Cucumber scenario bound to this round</span>
+                <span class="id">no scenario / test case bound to this round</span>
               <#else>
-                <span class="badge s-${c.status?html}">${c.status?html}</span>
-                <span class="name"><#if c.scenario?has_content>${c.scenario?html}<#else>${c.caseId?html}</#if></span>
-                <span class="id">${c.caseId?html}<#if c.feature?has_content> · ${c.feature?html}</#if></span>
+                <#if c.status?has_content><span class="badge s-${c.status?html}">${c.status?html}</span></#if>
+                <span class="name">${c.caseName?html}</span>
+                <#if c.showCaseId>
+                  <span class="id">${c.caseId?html}<#if c.feature?has_content> · ${c.feature?html}</#if></span>
+                <#elseif c.feature?has_content>
+                  <span class="id">${c.feature?html}</span>
+                </#if>
               </#if>
               <span class="meta">${c.apiCount?c} APIs · ${c.duration?html}<#if c.startedAt?has_content> · ${c.startedAt?html}</#if></span>
             </div>
@@ -458,14 +467,20 @@
         </tr>
       </thead>
       <tbody>
-        <#list apis as api>
+        <#list apiGroups as g>
+        <tr class="mig-case" data-case="${g.caseId?html}">
+          <td colspan="2">
+            <span class="cname">${g.caseName?html}</span>
+            <span class="cmeta">${g.count?c} API${(g.count == 1)?then('','s')}</span>
+          </td>
+        </tr>
+        <#list g.apis as api>
         <tr class="mig-row" data-verdict="${api.verdict?html}" data-key="${api.stableKey?html}">
           <td class="rowmain" title="${api.stableKey?html}">
             <div class="r1">
               <span class="mth">${api.method?html}</span>
               <span class="path">${api.basePath?html}${api.endpoint?html}</span>
               <#if (api.occurrenceIndex gt 0)><span class="dim" style="font-size:10.5px">#${api.occurrenceIndex?c}</span></#if>
-              <#if api.caseId == '-'><span class="r1case">no case</span><#else><span class="r1case">case ${api.caseId?html}</span></#if>
             </div>
             <div class="r2">
               <span class="tag">base</span>
@@ -537,6 +552,7 @@
           </td>
         </tr>
         </#list>
+        </#list>
       </tbody>
     </table>
     </div>
@@ -548,10 +564,35 @@
 (function () {
   var apiRows = Array.prototype.slice.call(document.querySelectorAll('#apiTbl tr.mig-row'));
   var detRows = Array.prototype.slice.call(document.querySelectorAll('#apiTbl tr.mig-det'));
+  var caseRows = Array.prototype.slice.call(document.querySelectorAll('#apiTbl tr.mig-case'));
   var sel = document.getElementById('fltVerdict');
   var count = document.getElementById('fltCount');
   var reset = document.getElementById('fltReset');
   var total = apiRows.length;
+
+  // 每个 case 组头管到下一个组头之前的所有行：过滤后组内一行不剩就先把组头藏掉，
+  // 否则筛选后会出现"空的 case 标题带"。
+  function caseBlocks() {
+    var blocks = caseRows.map(function (h) { return { head: h, rows: [] }; });
+    caseRows.forEach(function (h) {
+      h.style.display = '';
+    });
+    var cursor = -1;
+    // 只用「直接子行」：明细里还嵌着 facts 表（th/td/tr），后代选择器会把它们的行也算进来。
+    Array.prototype.slice.call(document.querySelectorAll('#apiTbl > tbody > tr')).forEach(function (tr) {
+      if (tr === caseRows[cursor + 1]) { cursor++; return; }
+      if (cursor >= 0 && blocks[cursor]) { blocks[cursor].rows.push(tr); }
+    });
+    return blocks;
+  }
+
+  function hideEmptyCases() {
+    caseBlocks().forEach(function (b) {
+      if (!b.rows.length) { return; }
+      var anyShown = b.rows.some(function (tr) { return tr.style.display !== 'none'; });
+      b.head.style.display = anyShown ? '' : 'none';
+    });
+  }
 
   function apply() {
     var v = sel.value, shown = 0;
@@ -562,6 +603,7 @@
       if (d) { d.style.display = (ok && d.classList.contains('is-open')) ? '' : 'none'; }
       if (ok) { shown++; }
     });
+    hideEmptyCases();
     count.textContent = shown + ' / ' + total;
   }
 

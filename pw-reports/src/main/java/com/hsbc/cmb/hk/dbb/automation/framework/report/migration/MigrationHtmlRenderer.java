@@ -90,15 +90,72 @@ public final class MigrationHtmlRenderer {
         model.put("reasons", stringList(evidence.path("inconclusiveReasons")));
         model.put("ignoredPaths", stringList(report.path("effective").path("ignoredPaths")));
         model.put("summary", summaryView(report.path("summary")));
-        model.put("apis", apiViews(report.path("apis")));
         // 3.0 报告带 runs（run + cases）；2.x 报告只有 evidence.runs（扁平元信息），
         // 这里降级渲染跑批事实、case 段留空，保证旧报告也能打开而不是报错。
         JsonNode runs = report.path("runs");
         if (runs.isMissingNode() || runs.isEmpty()) {
             runs = evidence.path("runs");
         }
+        List<Map<String, Object>> apis = apiViews(report.path("apis"), caseNames(runs));
+        model.put("apis", apis);
+        model.put("apiGroups", apiGroups(apis));
         model.put("detail", detailView(runs));
         return model;
+    }
+
+    /**
+     * case 显示名索引：{@code caseId → 场景名}。
+     *
+     * <p>为什么要有它：证据里的 {@code caseId} 在 Cucumber 下是 {@code Scenario.getId()}
+     * （形如 {@code file:line}），在 JUnit/TestNG 下是调用方绑定的用例名——都不是给人看的名字。
+     * 真正的场景名只存在于运行明细的 {@code cases[].scenario}（由报告总线的 case 元信息带下来），
+     * 所以这里先把两侧 run 的 case 名收集起来，比对区按 case 分组时直接用名字，不暴露 id。</p>
+     */
+    private static Map<String, String> caseNames(JsonNode runs) {
+        Map<String, String> names = new LinkedHashMap<>();
+        for (String side : new String[] {"baseline", "candidate"}) {
+            for (JsonNode c : runs.path(side).path("cases")) {
+                String id = c.path("caseId").asText("");
+                if (id.isEmpty() || names.containsKey(id)) {
+                    continue;
+                }
+                String scenario = c.path("scenario").asText("");
+                names.put(id, scenario.isBlank() ? id : scenario);
+            }
+        }
+        return names;
+    }
+
+    /**
+     * 比对区按 case 分组：同一 case 的 API 排在一起，组头写 case 名。
+     *
+     * <p>分组口径是 case 而不是 endpoint——迁移要比的是"这条用例里每个接口的每个字段有没有变"，
+     * 一条用例多个接口时，按接口平铺会让人找不到"哪个用例出问题"。顺序沿用 apis 的顺序
+     * （stableKey 已按 caseId → 接口排好），组内保持接口顺序。</p>
+     */
+    private static List<Map<String, Object>> apiGroups(List<Map<String, Object>> apis) {
+        Map<String, Map<String, Object>> groups = new LinkedHashMap<>();
+        for (Map<String, Object> api : apis) {
+            String caseId = String.valueOf(api.get("caseId"));
+            String name = String.valueOf(api.get("caseName"));
+            Map<String, Object> group = groups.computeIfAbsent(caseId, k -> {
+                Map<String, Object> g = new LinkedHashMap<>();
+                g.put("caseId", caseId);
+                g.put("caseName", name);
+                g.put("apis", new ArrayList<Map<String, Object>>());
+                return g;
+            });
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> bucket = (List<Map<String, Object>>) group.get("apis");
+            bucket.add(api);
+        }
+        List<Map<String, Object>> out = new ArrayList<>(groups.values());
+        for (Map<String, Object> group : out) {
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> bucket = (List<Map<String, Object>>) group.get("apis");
+            group.put("count", bucket.size());
+        }
+        return out;
     }
 
     /** 3.0 报告正文的两轮明细：每轮 run 头 + case 列表（每个 case 带自己的 API 执行表）。 */
@@ -132,6 +189,11 @@ public final class MigrationHtmlRenderer {
             item.put("caseId", c.path("caseId").asText("-"));
             item.put("feature", c.path("feature").asText(""));
             item.put("scenario", c.path("scenario").asText(""));
+            // case 名：有场景名写场景名，否则写绑定的用例名（caseId）；两者相同就不再重复显示 id。
+            String caseId = item.get("caseId").toString();
+            String scenario = item.get("scenario").toString();
+            item.put("caseName", scenario.isBlank() ? caseId : scenario);
+            item.put("showCaseId", !scenario.isBlank() && !scenario.equals(caseId));
             item.put("status", statusOf(c.path("status").asText("")));
             item.put("startedAt", c.path("startedAt").asText(""));
             item.put("finishedAt", c.path("finishedAt").asText(""));
@@ -197,9 +259,6 @@ public final class MigrationHtmlRenderer {
 
     private static String statusOf(String raw) {
         String value = raw == null ? "" : raw.trim();
-        if (value.isEmpty()) {
-            return "UNKNOWN";
-        }
         return value.toUpperCase(Locale.ROOT);
     }
 
@@ -248,14 +307,18 @@ public final class MigrationHtmlRenderer {
         return view;
     }
 
-    private List<Map<String, Object>> apiViews(JsonNode apis) throws IOException {
+    private List<Map<String, Object>> apiViews(JsonNode apis, Map<String, String> caseNames) throws IOException {
         List<Map<String, Object>> views = new ArrayList<>();
         for (JsonNode api : apis) {
             JsonNode baseline = api.path("baseline");
             JsonNode candidate = api.path("candidate");
+            String caseId = api.path("caseId").asText("");
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("stableKey", api.path("stableKey").asText(""));
-            view.put("caseId", api.path("caseId").asText(""));
+            view.put("caseId", caseId);
+            // 比对区以 case 为第一维度：组头写场景名（无名字时退回 id），不写 "case <id>"。
+            view.put("caseName", caseId.isEmpty() || "-".equals(caseId)
+                    ? "uncased" : caseNames.getOrDefault(caseId, caseId));
             view.put("headMethod", api.path("method").asText(""));
             view.put("headPath", api.path("basePath").asText("") + api.path("endpoint").asText(""));
             view.put("entityName", api.path("entityName").asText(""));

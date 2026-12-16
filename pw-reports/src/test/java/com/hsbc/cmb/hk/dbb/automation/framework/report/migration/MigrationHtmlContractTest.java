@@ -182,6 +182,37 @@ class MigrationHtmlContractTest {
     }
 
     @Test
+    @DisplayName("比对区按 case 分组：组头写 case 名 + 该 case 的接口数，接口行不再重复挂 case 标签")
+    void groupsComparisonByCaseName() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ObjectNode second = report.withArray("apis").addObject();
+        second.put("stableKey", "withdrawal|payment|GET|/api|/orders/2002|0");
+        second.put("caseId", "withdrawal");
+        second.put("method", "GET");
+        second.put("basePath", "/api");
+        second.put("endpoint", "/orders/2002");
+        second.put("occurrenceIndex", 0);
+        second.put("verdict", "EQUAL");
+        second.putArray("diffs");
+        ObjectNode base = second.putObject("baseline");
+        base.putObject("request").putObject("headers").put("Accept", "application/json");
+        ObjectNode baseResponse = base.putObject("response");
+        baseResponse.putObject("headers").put("Content-Type", "application/json");
+        baseResponse.put("body", "{\"amount\":100}");
+        second.putNull("candidate");
+
+        String content = Files.readString(new MigrationHtmlRenderer()
+                .render(report, out), StandardCharsets.UTF_8);
+
+        assertThat(content)
+                .contains("tr class=\"mig-case\"")
+                .contains("<span class=\"cname\">deposit</span>")
+                .contains("<span class=\"cname\">withdrawal</span>")
+                .contains("1 API<")
+                .doesNotContain("r1case");
+    }
+
+    @Test
     @DisplayName("4xx/5xx 只当观测值：状态徽标走中性灰，不按失败染红")
     void treatsErrorStatusAsObservation() throws IOException {
         ObjectNode report = report("{\"amount\":100}");
