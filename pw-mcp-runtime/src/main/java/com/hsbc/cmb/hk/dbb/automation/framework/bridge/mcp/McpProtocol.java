@@ -686,7 +686,11 @@ public final class McpProtocol {
             ObjectNode denied = governanceResult(request, decision);
             auditQuietly(governance, request, decision, MAPPER.writeValueAsString(denied),
                     false, decision.reason(), started);
-            return simpleToolResult(id, denied.toString(), false, denied);
+            //  isError 的判据是"这条调用还会不会有结果"，而不是"工具是否故障"：
+            //  DENY 是终态——不改变策略就永远失败，必须让客户端/模型看到失败；
+            //  APPROVAL_REQUIRED 是"停在这里等签核"——带 approvalId 与 CLI 提示，不是失败。
+            //  把两者都报 false 会让 DENY 在只看 isError 的客户端里渲染成"调用成功"。
+            return simpleToolResult(id, denied.toString(), !decision.requiresApproval(), denied);
         }
         //  执行前先同步落盘意图审计：磁盘满/锁超时/链锚点损坏都必须在这里拒绝执行，
         //  不能等动作已发生后再发现“审计写失败只打了 stderr”。
@@ -949,9 +953,10 @@ public final class McpProtocol {
         node.put("decision", decision.action().name());
         node.put("reason", decision.reason());
         node.put("approved", false);
-        //  拒绝与"等签核"都是**没有执行**，但两者后续动作相反：一个要改调用，一个要等人。
-        //  只靠 isError（恒为 false，因为这不是工具故障）区分不出来，必须显式给出这两个字段，
-        //  否则只看 isError 的客户端会把 DENY 渲染成"调用成功"。
+        //  拒绝与"等签核"都是**没有执行**，但两者的 isError 与后续动作都相反：DENY 是终态失败
+        //  （isError=true，改调用或改策略才可能成功），APPROVAL_REQUIRED 是挂起态
+        //  （isError=false，带 approvalId 等人签核）。这两个字段是给人读的解释层，
+        //  isError 是给只看布尔值的客户端用的，三者必须一致，不能互相替代。
         node.put("executed", false);
         node.put("outcome", decision.requiresApproval() ? "APPROVAL_REQUIRED" : "DENIED_NOT_EXECUTED");
         if (!decision.requiresApproval()) {

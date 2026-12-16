@@ -519,6 +519,9 @@ public final class McpStdioServer {
                     //  MCP 生命周期：未完成 initialize 之前不得暴露工具能力面。
                     frame = McpProtocol.error(request.path("id"), -32002,
                             "Server not initialized: send initialize before " + method);
+                } else if (HEALTH_METHOD.equals(method)) {
+                    //  只读断面：故意不要求 initialize——进程起不来的现场最需要它。
+                    frame = healthSnapshot(request, lifecycle, metrics, pool, inFlight, inbound, outbound);
                 } else if ("pw/inflight/reset".equals(method)) {
                     //  显式逃生舱：worker 卡死时 inFlight 永远不会自行释放，读循环必须能复位。
                     frame = resetInFlight(request, inFlight, pool, browserAdapter, governance, context,
@@ -736,6 +739,15 @@ public final class McpStdioServer {
 
     /** 复位入口自身的名字：没有可放弃的调用时，用它作为审计里的 tool 字段。 */
     static final String RESET_TOOL_NAME = "pw/inflight/reset";
+
+    /**
+     * 只读健康断面方法名。
+     *
+     * <p>刻意<b>不</b>做成 {@code tools/list} 里的工具：那样会把运维面暴露给模型、占掉工具选择
+     * 预算、还要两套 NLS 文案与风险分级；而诊断要的是"任何时刻能读一次"，与
+     * {@code pw/inflight/reset} 同层的 internal method 才是合适的位置。</p>
+     */
+    static final String HEALTH_METHOD = "pw/health";
 
     /** 复位次数上限：超过就不再复位，要求重启服务。 */
     private static final int MAX_INFLIGHT_RESETS = 3;
@@ -1146,6 +1158,26 @@ public final class McpStdioServer {
             //  stderr 是阻塞式 I/O，不能持队列锁写，否则会卡住 drain 与其它入队方。
             if (overflowed) {
                 McpProtocol.diagWarn("control queue overflow: oldest capability notification dropped");
+            }
+        }
+
+        /** 三条队列的当前深度（{@code pw/health} 用）：只读内存、不加锁、不影响入队。 */
+        int progressDepth() {
+            synchronized (progress) {
+                return progress.size();
+            }
+        }
+
+        int controlDepth() {
+            synchronized (control) {
+                return control.size();
+            }
+        }
+
+        /** deferred 是"发出去但还没收到响应"的集合：与 control 深度不等时说明客户端在压着不读。 */
+        int deferredDepth() {
+            synchronized (control) {
+                return deferredControl.size();
             }
         }
 
@@ -1786,6 +1818,57 @@ public final class McpStdioServer {
      */
     private static String stripBom(String line) {
         return !line.isEmpty() && line.charAt(0) == '\uFEFF' ? line.substring(1) : line;
+    }
+
+    /**
+     * 组装 {@code pw/health} 的只读断面。
+     *
+     * <p>设计原则：<b>只读、零副作用、不阻塞</b>。每个字段都来自一次内存读，不做文件 I/O、
+     * 不碰浏览器、不加锁——否则"查健康"本身会在故障现场变成新的故障点。</p>
+     *
+     * <p>字段分三层：{@code ok} 给脚本一个布尔入口；{@code lifecycle/threads/inflight/queues}
+     * 给运维定位"堵在哪一层"；{@code metrics} 保留既有的单行摘要口径，不重造计数器。</p>
+     */
+    static ObjectNode healthSnapshot(JsonNode request, RuntimeLifecycle lifecycle, McpMetrics metrics,
+                                     ToolWorkerPool pool, InFlight inFlight, InboundQueue inbound,
+                                     OutboundQueues outbound) {
+        ObjectNode frame = MAPPER.createObjectNode();
+        frame.put("jsonrpc", "2.0");
+        frame.set("id", request.get("id"));
+        ObjectNode result = frame.putObject("result");
+
+        RuntimeLifecycle.Status status = lifecycle == null ? null : lifecycle.status();
+        //  ok 只表示"桥还能继续服务新请求"：NEW/RUNNING 算健康，STOPPING/STOPPED 不算。
+        result.put("ok", status == null || status == RuntimeLifecycle.Status.NEW
+                || status == RuntimeLifecycle.Status.RUNNING);
+        result.put("protocolVersion", McpProtocol.PROTOCOL_VERSION);
+
+        ObjectNode life = result.putObject("lifecycle");
+        life.put("status", status == null ? "unmanaged" : status.name());
+        life.put("ownedThreads", lifecycle == null ? -1 : lifecycle.ownedRegistered());
+        life.put("aliveThreads", lifecycle == null ? -1 : lifecycle.ownedAlive());
+
+        ObjectNode threads = result.putObject("threads");
+        threads.put("workerThreads", pool == null ? -1 : pool.liveThreads());
+
+        ObjectNode call = result.putObject("inflight");
+        boolean busy = inFlight != null && inFlight.busy();
+        call.put("busy", busy);
+        call.put("tool", inFlight == null ? "" : inFlight.currentTool());
+        long startedAt = inFlight == null ? 0L : inFlight.currentStartedAtNanos();
+        call.put("elapsedMillis", busy && startedAt > 0L
+                ? TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt) : 0L);
+
+        ObjectNode queues = result.putObject("queues");
+        queues.put("inbound", inbound == null ? -1 : inbound.depth());
+        if (outbound != null) {
+            queues.put("outboundProgress", outbound.progressDepth());
+            queues.put("outboundControl", outbound.controlDepth());
+            queues.put("outboundDeferred", outbound.deferredDepth());
+        }
+
+        result.put("metrics", metrics == null ? "" : metrics.summary());
+        return frame;
     }
 
     /** 在途调用期间专门阻塞读入站帧的观察线程；空闲时不存在，调用结束即中断。 */

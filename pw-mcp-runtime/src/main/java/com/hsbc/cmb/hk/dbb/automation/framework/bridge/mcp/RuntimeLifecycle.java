@@ -100,6 +100,11 @@ final class RuntimeLifecycle implements AutoCloseable {
         return alive;
     }
 
+    /** 历史上登记过的线程总数（含已结束的）：用来区分"登记 5 条、活着 1 条"。 */
+    int ownedRegistered() {
+        return threads.size();
+    }
+
     /**
      * 执行关停链并按 order 升序逐阶段收尾，每个阶段独立预算。
      *

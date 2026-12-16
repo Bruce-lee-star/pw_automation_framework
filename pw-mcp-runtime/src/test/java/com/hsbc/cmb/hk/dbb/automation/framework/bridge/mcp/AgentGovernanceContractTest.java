@@ -104,7 +104,8 @@ public class AgentGovernanceContractTest {
         JsonNode frame = call(analyzeRequest(), new SkeletonToolAdapter(),
                 AgentGovernanceHarness.denyAll(), GovernanceContext.unknown());
 
-        assertFalse("策略拒绝不是工具故障", frame.at("/result/isError").asBoolean());
+        assertTrue("DENY 是终态失败：不改变策略就不会成功，必须让只看 isError 的客户端看到失败",
+                frame.at("/result/isError").asBoolean());
         JsonNode payload = payload(frame);
         assertEquals("DENY", payload.path("decision").asText());
         assertTrue(payload.path("reason").asText().contains("fail-closed"));

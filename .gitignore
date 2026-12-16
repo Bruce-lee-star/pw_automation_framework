@@ -102,3 +102,9 @@ _clean_diag*.ps1
 # 这些文件由 IDE 的 agent team 在运行时写入（config.json / <member>.json / team-lead.json），
 # 曾因 git add -A 被误提交进仓库一次，故显式忽略；.codebuddy 下的其它项目数据不受影响。
 .codebuddy/teams/
+
+# ---------- 本地提交与派生报告（不随仓库走）----------
+# .commit-msg.txt 是本地多行提交信息暂存（git commit -F 用），属于个人工作副本状态。
+# pw-reports/ 下的 .cp-reports.txt 是类路径转储的派生结果，每次构建都会重写。
+.commit-msg.txt
+pw-reports/.cp-reports.txt
