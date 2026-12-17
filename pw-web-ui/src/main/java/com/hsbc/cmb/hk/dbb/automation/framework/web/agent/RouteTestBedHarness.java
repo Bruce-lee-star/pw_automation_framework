@@ -418,7 +418,7 @@ public final class RouteTestBedHarness implements IsolationHarness {
      * 在浏览器网络栈内部完成；{@code route.fetch(maxRedirects=0)} 也收不回跟随。代理在请求真正
      * 出网前判定，跳多少次都在它下面。没有守卫可用时（纯离线用例）不装，避免给每个会话白起线程。</p>
      */
-    private void attachEgressProxy(Browser.NewContextOptions options, Set<OutboundEgressProxy> registry) {
+    void attachEgressProxy(Browser.NewContextOptions options, Set<OutboundEgressProxy> registry) {
         OutboundRequestGuard egressGuard;
         if (RedirectValidationPolicy.guardMode() == RedirectValidationPolicy.RedirectGuardMode.STRICT) {
             egressGuard = url -> RedirectValidationPolicy.isSandboxUrl(url) ? null : "not a sandbox origin";
