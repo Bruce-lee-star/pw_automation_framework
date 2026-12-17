@@ -142,6 +142,9 @@ public final class McpProtocol {
      */
     static final long MAX_RESULT_RETAINED_BYTES = 32L * 1024 * 1024;
 
+    /** 校验拒绝里"工具名未知"时审计事件使用的固定占位名（明细与抑制汇总共用）。 */
+    static final String VALIDATION_TOOL = "pw/bridge/validation";
+
     /**
      * 结果帧对象 → 唯一 {@code _callId}。
      *
@@ -541,7 +544,7 @@ public final class McpProtocol {
         if (!acquisition.audited()) {
             return null;
         }
-        String safeTool = tool == null || tool.isBlank() ? "pw/bridge/validation" : tool;
+        String safeTool = tool == null || tool.isBlank() ? VALIDATION_TOOL : tool;
         Map<String, String> attributes = new LinkedHashMap<>();
         String callId = UUID.randomUUID().toString();
         attributes.put("_callId", callId);
@@ -576,7 +579,7 @@ public final class McpProtocol {
     private static void auditValidationSuppressed(AgentGovernanceHarness governance,
                                                   GovernanceContext context, String tool,
                                                   String category, long suppressed) {
-        String safeTool = tool == null || tool.isBlank() ? "pw/bridge/validation" : tool;
+        String safeTool = tool == null || tool.isBlank() ? VALIDATION_TOOL : tool;
         String callId = UUID.randomUUID().toString();
         Map<String, String> attributes = new LinkedHashMap<>();
         attributes.put("_callId", callId);
@@ -1114,13 +1117,18 @@ public final class McpProtocol {
         return total + textBytes(result.get("structuredContent"));
     }
 
-    /** 递归累计节点里的文本长度；不为"量大小"把整棵子树序列化一遍。 */
+    /**
+     * 递归累计节点里的文本 <b>UTF-8 字节数</b>；不为"量大小"把整棵子树序列化一遍。
+     *
+     * <p>{@code String.length()} 数的是 UTF-16 码元：中文 1 个码元占 3 字节，emoji 代理对 2 个码元占
+     * 4 字节。按码元累计会让 32MB 字节闸在中文结果下实际放到约 96MB。</p>
+     */
     private static long textBytes(JsonNode node) {
         if (node == null || node.isNull() || node.isMissingNode()) {
             return 0;
         }
         if (node.isTextual()) {
-            return node.asText().length();
+            return node.asText().getBytes(StandardCharsets.UTF_8).length;
         }
         if (node.isContainerNode()) {
             long total = 0;
@@ -1129,7 +1137,7 @@ public final class McpProtocol {
             }
             return total;
         }
-        return node.asText("").length();
+        return node.asText("").getBytes(StandardCharsets.UTF_8).length;
     }
 
     /** 当前登记表占用的估算字节；供单测断言"异常路径不会无限留帧"。 */
@@ -1578,7 +1586,9 @@ public final class McpProtocol {
                 ? limiters.validation().drainExpired()
                 : limiters.validation().drainAll();
         for (AuditLimiter.Suppression suppression : drained) {
-            auditValidationSuppressed(governance, context, suppression.category(),
+            //  汇总行代表一个类别而不是某次调用：tool 用固定占位名（与明细对未知工具的口径一致），
+            //  类别继续走 validationCategory，避免把 "schema" 之类的类别名写成工具名。
+            auditValidationSuppressed(governance, context, VALIDATION_TOOL,
                     suppression.category(), suppression.count());
         }
     }

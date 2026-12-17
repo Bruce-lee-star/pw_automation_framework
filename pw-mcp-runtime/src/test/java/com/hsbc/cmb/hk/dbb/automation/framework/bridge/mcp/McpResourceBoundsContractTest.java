@@ -84,6 +84,22 @@ public class McpResourceBoundsContractTest {
     }
 
     @Test
+    public void retainedBytesCountUtf8BytesRatherThanChars() {
+        ObjectNode frame = MAPPER.createObjectNode();
+        ObjectNode result = frame.putObject("result");
+        //  1024 个中文（UTF-8 3072 字节，length()=1024）+ 256 个 emoji（UTF-8 1024 字节，length()=512）。
+        result.putArray("content").addObject().put("type", "text")
+                .put("text", "中".repeat(1024) + "\uD83D\uDE00".repeat(256));
+        McpProtocol.registerResultCallId(frame, request("call-utf8"));
+        try {
+            assertTrue("结果帧字节必须按 UTF-8 计，实际=" + McpProtocol.retainedResultBytes(),
+                    McpProtocol.retainedResultBytes() >= 4096);
+        } finally {
+            McpProtocol.takeResultCallId(frame);
+        }
+    }
+
+    @Test
     public void ticketIsReleasedOnlyOnce() {
         JsonNode frame = resultFrame(16);
         McpProtocol.registerResultCallId(frame, request("call-once"));

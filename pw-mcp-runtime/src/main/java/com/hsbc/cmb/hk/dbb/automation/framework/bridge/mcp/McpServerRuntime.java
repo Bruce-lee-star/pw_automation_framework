@@ -460,6 +460,11 @@ final class McpServerRuntime implements AutoCloseable {
         return context;
     }
 
+    /** 仅供测试：本实例的审计限流窗口（校验拒绝 / 交付证据 / 网络层拦截各一只）。 */
+    ProtocolLimiters limiters() {
+        return limiters;
+    }
+
     private void startAuditLimiterFlusher() {
         limiterFlushThread.start();
     }
@@ -470,7 +475,8 @@ final class McpServerRuntime implements AutoCloseable {
             try {
                 McpProtocol.drainExpiredValidationAuditSuppressions(governance, context, limiters);
                 drainOutboundBlockedSuppressions(true);
-                McpStdioServer.drainExpiredOutputFailureAuditSuppressions(governance, context);
+                McpStdioServer.drainExpiredOutputFailureAuditSuppressions(governance, context,
+                        limiters);
             } catch (RuntimeException e) {
                 //  汇总失败不能打断守护线程；工具路径仍按原有 fail-closed 语义处理审计失败。
                 McpProtocol.diagWarn(err, "[mcp][warn] audit limiter flush failed: " + e);
@@ -510,7 +516,7 @@ final class McpServerRuntime implements AutoCloseable {
     private void flushAllAuditLimiters() {
         McpProtocol.drainAllValidationAuditSuppressions(governance, context, limiters);
         drainOutboundBlockedSuppressions(false);
-        McpStdioServer.drainAllOutputFailureAuditSuppressions(governance, context);
+        McpStdioServer.drainAllOutputFailureAuditSuppressions(governance, context, limiters);
     }
 
     private void installShutdownHook() {

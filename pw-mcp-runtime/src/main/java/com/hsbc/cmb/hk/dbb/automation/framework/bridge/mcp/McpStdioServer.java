@@ -78,11 +78,11 @@ public final class McpStdioServer {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     /**
-     * 交付证据的限流窗口。
+     * 没有组合根时的默认限流窗口（静态入口、直接喂帧的测试夹具）。
      *
-     * <p>作用域是<b>进程</b>而不是某个桥实例：它守的是 stdout 这条交付通道，而一个 JVM 只有一条
-     * stdout。校验拒绝的窗口（{@link ProtocolLimiters#validation()}）才跟着实例走，
-     * 由 {@link McpServerRuntime} 注入到这里。</p>
+     * <p>正常装配下由 {@link McpServerRuntime} 注入每实例一份 {@link ProtocolLimiters}：校验拒绝、
+     * 交付证据（{@link ProtocolLimiters#outputFailure()}）与网络层拦截三类窗口都跟着桥实例走；
+     * 这里只是 {@code limiters == null} 时的兼容兜底。</p>
      */
     private static final ProtocolLimiters PROCESS_LIMITERS = ProtocolLimiters.processWide();
 
@@ -556,7 +556,7 @@ public final class McpStdioServer {
                         continue;
                     }
                     if (next.prebuilt()) {
-                        if (emitPrebuiltGuarded(out, next.frame(), governance, context, metrics, err)) {
+                        if (emitPrebuiltGuarded(out, next.frame(), governance, context, metrics, err, windows)) {
                             handled.incrementAndGet();
                         }
                         continue;
@@ -596,7 +596,7 @@ public final class McpStdioServer {
                             err, progressSink, windows);
                 }
                 if (frame != null) {
-                    emitGuarded(out, frame, governance, context, metrics);
+                    emitGuarded(out, frame, governance, context, metrics, windows);
                     handled.incrementAndGet();
                     if ("initialize".equals(method) && frame.path("error").isMissingNode()) {
                         initialized = true;
@@ -901,12 +901,19 @@ public final class McpStdioServer {
     static void emitGuarded(PrintStream out, JsonNode frame,
                             AgentGovernanceHarness governance,
                             GovernanceContext context) throws IOException {
-        emitGuarded(out, frame, governance, context, null);
+        emitGuarded(out, frame, governance, context, null, null);
     }
 
     static void emitGuarded(PrintStream out, JsonNode frame,
                             AgentGovernanceHarness governance,
                             GovernanceContext context, McpMetrics metrics) throws IOException {
+        emitGuarded(out, frame, governance, context, metrics, null);
+    }
+
+    static void emitGuarded(PrintStream out, JsonNode frame,
+                            AgentGovernanceHarness governance,
+                            GovernanceContext context, McpMetrics metrics,
+                            ProtocolLimiters limiters) throws IOException {
         String callId = McpProtocol.takeResultCallId(frame);
         try {
             emit(out, frame);
@@ -918,7 +925,7 @@ public final class McpStdioServer {
             if (frame == null || frame.get("id") == null || frame.get("id").isNull()) {
                 throw e;
             }
-            auditOutputRejected(governance, context, frame, callId, e);
+            auditOutputRejected(governance, context, frame, callId, e, limiters);
             //  单帧过大是内容粒度问题：回可操作的结构化提示，让模型改用 offset 翻页重试。
             try {
                 emit(out, oversizedResult(frame.get("id"), e.getMessage()));
@@ -932,7 +939,7 @@ public final class McpStdioServer {
             if (frame == null || frame.get("id") == null || frame.get("id").isNull()) {
                 throw e;
             }
-            auditOutputRejected(governance, context, frame, callId, e);
+            auditOutputRejected(governance, context, frame, callId, e, limiters);
             try {
                 emitCritical(out, McpProtocol.error(frame.get("id"), McpProtocol.INTERNAL_ERROR,
                         e.getMessage()));
@@ -943,7 +950,7 @@ public final class McpStdioServer {
             }
         } catch (IOException e) {
             //  容量拒绝与普通 I/O 失败是两类交付证据，前者仍只由 OUTPUT_REJECTED 表示。
-            auditOutputDeliveryFailed(governance, context, frame, callId, e);
+            auditOutputDeliveryFailed(governance, context, frame, callId, e, limiters);
             throw e;
         }
     }
@@ -953,8 +960,15 @@ public final class McpStdioServer {
                                        AgentGovernanceHarness governance,
                                        GovernanceContext context, McpMetrics metrics,
                                        PrintStream err) throws IOException {
+        return emitPrebuiltGuarded(out, frame, governance, context, metrics, err, null);
+    }
+
+    static boolean emitPrebuiltGuarded(PrintStream out, JsonNode frame,
+                                       AgentGovernanceHarness governance,
+                                       GovernanceContext context, McpMetrics metrics,
+                                       PrintStream err, ProtocolLimiters limiters) throws IOException {
         try {
-            emitGuarded(out, frame, governance, context, metrics);
+            emitGuarded(out, frame, governance, context, metrics, limiters);
             return true;
         } catch (AsyncOutputStream.BudgetRejection e) {
             if (err != null) {
@@ -997,16 +1011,32 @@ public final class McpStdioServer {
     static void auditOutputRejected(AgentGovernanceHarness governance,
                                     GovernanceContext context, JsonNode frame,
                                     String callId, IOException cause) {
+        auditOutputRejected(governance, context, frame, callId, cause, null);
+    }
+
+    /** 同上，限流窗口由组合根注入；{@code null} 退回进程级兜底（仅静态入口与测试夹具使用）。 */
+    static void auditOutputRejected(AgentGovernanceHarness governance,
+                                    GovernanceContext context, JsonNode frame,
+                                    String callId, IOException cause,
+                                    ProtocolLimiters limiters) {
         auditOutputFailure(governance, context, frame, callId, cause,
-                GovernanceAction.OUTPUT_REJECTED);
+                GovernanceAction.OUTPUT_REJECTED, limiters);
     }
 
     /** 普通 stdout I/O 失败同样是可审计的交付证据，但不占用 OUTPUT_REJECTED 口径。 */
     static void auditOutputDeliveryFailed(AgentGovernanceHarness governance,
                                           GovernanceContext context, JsonNode frame,
                                           String callId, IOException cause) {
+        auditOutputDeliveryFailed(governance, context, frame, callId, cause, null);
+    }
+
+    /** 同上，限流窗口由组合根注入。 */
+    static void auditOutputDeliveryFailed(AgentGovernanceHarness governance,
+                                          GovernanceContext context, JsonNode frame,
+                                          String callId, IOException cause,
+                                          ProtocolLimiters limiters) {
         auditOutputFailure(governance, context, frame, callId, cause,
-                GovernanceAction.OUTPUT_DELIVERY_FAILED);
+                GovernanceAction.OUTPUT_DELIVERY_FAILED, limiters);
     }
 
     /**
@@ -1018,7 +1048,8 @@ public final class McpStdioServer {
     private static void auditOutputFailure(AgentGovernanceHarness governance,
                                            GovernanceContext context, JsonNode frame,
                                            String callId, IOException cause,
-                                           GovernanceAction action) {
+                                           GovernanceAction action,
+                                           ProtocolLimiters limiters) {
         String frameKind = auditableFrameKind(frame);
         if (governance == null || context == null || frameKind.isEmpty()) {
             return;
@@ -1026,7 +1057,8 @@ public final class McpStdioServer {
         boolean budgetRejection = action == GovernanceAction.OUTPUT_REJECTED;
         String category = budgetRejection ? "output-rejected" : "output-delivery-failed";
         McpProtocol.AuditLimiter.Acquisition acquisition =
-                PROCESS_LIMITERS.outputFailure().acquire(category + ":" + frameKind);
+                (limiters == null ? PROCESS_LIMITERS : limiters).outputFailure()
+                        .acquire(category + ":" + frameKind);
         if (acquisition.summary()) {
             writeOutputFailureAudit(governance, context, frameKind, "", "",
                     0, acquisition.suppressed(), cause, action);
@@ -1038,27 +1070,44 @@ public final class McpStdioServer {
                 frame.path("id").asText(""), rejectedFrameBytes(frame), 0L, cause, action);
     }
 
-    /** 窗口已经关闭的交付证据抑制批次：由 runtime 的低频结转线程调用。 */
+    /** 窗口已经关闭的交付证据抑制批次：由 runtime 的低频结转线程调用（进程级兜底窗口）。 */
     static void drainExpiredOutputFailureAuditSuppressions(AgentGovernanceHarness governance,
                                                            GovernanceContext context) {
-        drainOutputFailureAuditSuppressions(governance, context, true);
+        drainExpiredOutputFailureAuditSuppressions(governance, context, null);
+    }
+
+    /** 同上，限流窗口由组合根指定（必须与写入明细时传入的是同一实例）。 */
+    static void drainExpiredOutputFailureAuditSuppressions(AgentGovernanceHarness governance,
+                                                           GovernanceContext context,
+                                                           ProtocolLimiters limiters) {
+        drainOutputFailureAuditSuppressions(governance, context, true, limiters);
     }
 
     /** 进程关闭前的最后结转：尾部窗口未到点也必须留下计数。 */
     static void drainAllOutputFailureAuditSuppressions(AgentGovernanceHarness governance,
                                                        GovernanceContext context) {
-        drainOutputFailureAuditSuppressions(governance, context, false);
+        drainAllOutputFailureAuditSuppressions(governance, context, null);
+    }
+
+    /** 同上，限流窗口由组合根指定。 */
+    static void drainAllOutputFailureAuditSuppressions(AgentGovernanceHarness governance,
+                                                       GovernanceContext context,
+                                                       ProtocolLimiters limiters) {
+        drainOutputFailureAuditSuppressions(governance, context, false, limiters);
     }
 
     private static void drainOutputFailureAuditSuppressions(AgentGovernanceHarness governance,
                                                             GovernanceContext context,
-                                                            boolean expiredOnly) {
+                                                            boolean expiredOnly,
+                                                            ProtocolLimiters limiters) {
         if (governance == null || context == null) {
             return;
         }
+        McpProtocol.AuditLimiter outputFailure =
+                (limiters == null ? PROCESS_LIMITERS : limiters).outputFailure();
         List<McpProtocol.AuditLimiter.Suppression> drained = expiredOnly
-                ? PROCESS_LIMITERS.outputFailure().drainExpired()
-                : PROCESS_LIMITERS.outputFailure().drainAll();
+                ? outputFailure.drainExpired()
+                : outputFailure.drainAll();
         for (McpProtocol.AuditLimiter.Suppression suppression : drained) {
             String category = suppression.category();
             int separator = category.lastIndexOf(':');
@@ -1714,7 +1763,7 @@ public final class McpStdioServer {
                     continue;
                 }
                 if (extra.prebuilt()) {
-                    emitGuarded(out, extra.frame(), governance, context, metrics);
+                    emitGuarded(out, extra.frame(), governance, context, metrics, limiters);
                     handled.incrementAndGet();
                     continue;
                 }
@@ -1733,14 +1782,14 @@ public final class McpStdioServer {
                     //  客户端会先判定连接失效。ping 无状态，立即回。
                     emitGuarded(out, handleSafely(frame, adapter, browserAdapter, apiAdapter, governance,
                                     context, err, progressSink, limiters),
-                            governance, context, metrics);
+                            governance, context, metrics, limiters);
                     handled.incrementAndGet();
                 } else if ("pw/inflight/reset".equals(method)) {
                     //  逃生舱属于控制面，与 ping、取消同级：必须就地处理，不能被任何已排队的
                     //  业务帧门控。它只作用于“当前在途调用”，不改变排队帧自身的执行顺序。
                     emitGuarded(out, resetInFlight(frame, inFlight, pool, browserAdapter, governance,
                                     context, resets, metrics, err),
-                            governance, context, metrics);
+                            governance, context, metrics, limiters);
                     handled.incrementAndGet();
                     resetAbandoned = true;
                     break;
@@ -1753,7 +1802,7 @@ public final class McpStdioServer {
                             rpcIdOf(frame));
                     emitGuarded(out, McpProtocol.error(frame.get("id"), McpProtocol.INTERNAL_ERROR,
                             "server is busy with a tool call and the inbound queue is full;"
-                            + " retry after it returns"), governance, context, metrics);
+                            + " retry after it returns"), governance, context, metrics, limiters);
                     handled.incrementAndGet();
                 } else {
                     //  JSON-RPC 通知没有 id，不得回响应；队列满时只能丢弃并留证。
@@ -1766,7 +1815,8 @@ public final class McpStdioServer {
                 }
             }
         } finally {
-            finishPump(pump, liveFrames, queuedInbound, out, handled, governance, context, metrics);
+            finishPump(pump, liveFrames, queuedInbound, out, handled, governance, context, metrics,
+                    limiters);
         }
         outbound.drain(out, handled, metrics, err);
         recordWorkerStartLatency(submittedAtNanos, startedAtNanos, metrics, err);
@@ -2125,6 +2175,14 @@ public final class McpStdioServer {
                            Deque<JsonNode> queuedInbound, PrintStream out,
                            AtomicInteger handled, AgentGovernanceHarness governance,
                            GovernanceContext context, McpMetrics metrics) throws IOException {
+        finishPump(pump, liveFrames, queuedInbound, out, handled, governance, context, metrics, null);
+    }
+
+    static void finishPump(Thread pump, BlockingQueue<Inbound> liveFrames,
+                           Deque<JsonNode> queuedInbound, PrintStream out,
+                           AtomicInteger handled, AgentGovernanceHarness governance,
+                           GovernanceContext context, McpMetrics metrics,
+                           ProtocolLimiters limiters) throws IOException {
         pump.interrupt();
         long deadline = System.nanoTime()
                 + TimeUnit.MILLISECONDS.toNanos(INFLIGHT_PUMP_JOIN_MILLIS);
@@ -2137,7 +2195,8 @@ public final class McpStdioServer {
                 break;
             }
             if (pending != null) {
-                deliverPumpFrame(pending, queuedInbound, out, handled, governance, context, metrics);
+                deliverPumpFrame(pending, queuedInbound, out, handled, governance, context, metrics,
+                    limiters);
             }
         }
         try {
@@ -2148,18 +2207,20 @@ public final class McpStdioServer {
         }
         Inbound pending;
         while ((pending = liveFrames.poll()) != null) {
-            deliverPumpFrame(pending, queuedInbound, out, handled, governance, context, metrics);
+            deliverPumpFrame(pending, queuedInbound, out, handled, governance, context, metrics,
+                    limiters);
         }
     }
 
     private static void deliverPumpFrame(Inbound pending, Deque<JsonNode> queuedInbound,
                                          PrintStream out, AtomicInteger handled,
                                          AgentGovernanceHarness governance,
-                                         GovernanceContext context, McpMetrics metrics)
+                                         GovernanceContext context, McpMetrics metrics,
+                                         ProtocolLimiters limiters)
             throws IOException {
         if (pending.prebuilt()) {
             //  已组好的错误帧没有 id，不能塞回请求管线；这里按原顺序直接写出。
-            emitGuarded(out, pending.frame(), governance, context, metrics);
+            emitGuarded(out, pending.frame(), governance, context, metrics, limiters);
             handled.incrementAndGet();
         } else if (queuedInbound.size() >= MAX_QUEUED_INBOUND) {
             //  队列是"交回请求管线"的唯一通道，上界必须在这一处也成立：pump 排空时可能已经有
@@ -2169,7 +2230,7 @@ public final class McpStdioServer {
             emitGuarded(out, McpProtocol.error(dropped == null ? null : dropped.get("id"),
                     McpProtocol.INTERNAL_ERROR,
                     "inbound queue is full during an in-flight call (" + MAX_QUEUED_INBOUND
-                            + "); this request was not accepted"), governance, context, metrics);
+                            + "); this request was not accepted"), governance, context, metrics, limiters);
             handled.incrementAndGet();
         } else {
             queuedInbound.addLast(pending.frame());

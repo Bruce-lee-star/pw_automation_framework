@@ -67,11 +67,11 @@ public class AuditLimiterTailFlushTest {
     @Test
     public void runtimeCloseFlushesTailSuppressionIntoAudit() throws Exception {
         AtomicLong clock = new AtomicLong();
-        McpStdioServer.useOutputRejectionAuditClock(clock::get);
         ByteArrayOutputStream err = new ByteArrayOutputStream();
         McpServerRuntime runtime = McpServerRuntime.bootstrap(McpGovernanceConfig.testDefaults(),
                 ApiToolAdapter.unavailable(), BrowserToolAdapter.unavailable(),
                 new PrintStream(err, true, StandardCharsets.UTF_8));
+        runtime.limiters().useClock(clock::get);
         try {
             JsonNode frame = MAPPER.readTree("{\"jsonrpc\":\"2.0\",\"id\":1,"
                     + "\"error\":{\"code\":-32602,\"message\":\"rejected\"}}");
@@ -79,11 +79,10 @@ public class AuditLimiterTailFlushTest {
             int attempts = McpProtocol.AuditLimiter.MAX_PER_CATEGORY + 2;
             for (int i = 0; i < attempts; i++) {
                 McpStdioServer.auditOutputRejected(runtime.governance(), runtime.context(),
-                        frame, "call-" + i, cause);
+                        frame, "call-" + i, cause, runtime.limiters());
             }
         } finally {
             runtime.close();
-            McpStdioServer.resetOutputRejectionAuditLimiter();
         }
 
         List<JsonNode> summaries = new ArrayList<>();
@@ -110,5 +109,41 @@ public class AuditLimiterTailFlushTest {
                 summaries.get(1).path("metadata").path(AuditJson.SUPPRESSED).asText());
         assertFalse("结转汇总不能挂到某个具体调用上",
                 summaries.get(1).path("metadata").has(AuditJson.CALL_ID));
+    }
+
+    @Test
+    public void outputFailureLimitersArePerRuntimeInstance() throws Exception {
+        ByteArrayOutputStream errA = new ByteArrayOutputStream();
+        ByteArrayOutputStream errB = new ByteArrayOutputStream();
+        McpServerRuntime a = McpServerRuntime.bootstrap(McpGovernanceConfig.testDefaults(),
+                ApiToolAdapter.unavailable(), BrowserToolAdapter.unavailable(),
+                new PrintStream(errA, true, StandardCharsets.UTF_8));
+        McpServerRuntime b = McpServerRuntime.bootstrap(McpGovernanceConfig.testDefaults(),
+                ApiToolAdapter.unavailable(), BrowserToolAdapter.unavailable(),
+                new PrintStream(errB, true, StandardCharsets.UTF_8));
+        try {
+            JsonNode frame = MAPPER.readTree("{\"jsonrpc\":\"2.0\",\"id\":1,"
+                    + "\"error\":{\"code\":-32602,\"message\":\"rejected\"}}");
+            IOException cause = new IOException("protocol stdout byte budget exhausted");
+            int attempts = McpProtocol.AuditLimiter.MAX_PER_CATEGORY + 2;
+            for (int i = 0; i < attempts; i++) {
+                McpStdioServer.auditOutputRejected(a.governance(), a.context(),
+                        frame, "call-a-" + i, cause, a.limiters());
+            }
+            McpStdioServer.auditOutputRejected(b.governance(), b.context(),
+                    frame, "call-b-1", cause, b.limiters());
+        } finally {
+            a.close();
+            b.close();
+        }
+        String auditsA = errA.toString(StandardCharsets.UTF_8);
+        String auditsB = errB.toString(StandardCharsets.UTF_8);
+        assertTrue("A 关闭时应结转自己窗口里折叠的 2 条",
+                auditsA.contains("\"suppressed\":\"2\""));
+        assertTrue("B 的第一条明细必须照常落审计，不能被 A 的配额抑制",
+                auditsB.contains("call-b-1"));
+        assertFalse("B 的审计里不能出现 A 的调用票据", auditsB.contains("call-a-"));
+        assertFalse("B 没有抑制，关闭时不该凭空冒出汇总行",
+                auditsB.contains("\"" + AuditJson.OUTPUT_REJECTION_SUMMARY + "\":\"true\""));
     }
 }

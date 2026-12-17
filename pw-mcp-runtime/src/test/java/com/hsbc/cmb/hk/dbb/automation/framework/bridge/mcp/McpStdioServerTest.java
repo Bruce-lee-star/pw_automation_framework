@@ -882,6 +882,31 @@ public class McpStdioServerTest {
     }
 
     @Test
+    public void validationSuppressionDrainUsesPlaceholderToolNotCategory() throws Exception {
+        long[] now = {0L};
+        ProtocolLimiters windows = new ProtocolLimiters(() -> now[0]);
+        GovernanceTestSupport.ListAuditSink sink = GovernanceTestSupport.auditSink();
+        AgentGovernanceHarness governance = GovernanceTestSupport.allowAll(sink);
+        GovernanceContext context = GovernanceTestSupport.context();
+        JsonNode node = MAPPER.readTree("{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"__unknown__\",\"arguments\":{}}}");
+        int attempts = McpProtocol.AuditLimiter.MAX_PER_CATEGORY + 2;
+        for (int i = 0; i < attempts; i++) {
+            McpProtocol.handle(node, new SkeletonToolAdapter(), BrowserToolAdapter.unavailable(),
+                    ApiToolAdapter.unavailable(), governance, context, null, windows);
+        }
+        int beforeDrain = sink.events().size();
+        McpProtocol.drainAllValidationAuditSuppressions(governance, context, windows);
+        List<ToolCallAuditEvent> events = sink.events();
+        assertEquals("结转必须补一条汇总", beforeDrain + 1, events.size());
+        ToolCallAuditEvent summary = events.get(events.size() - 1);
+        assertEquals("汇总行的 tool 字段是固定占位名，不是类别名",
+                "pw/bridge/validation", summary.tool());
+        assertEquals("unknown-tool", summary.metadata().get("validationCategory"));
+        assertEquals("2", summary.metadata().get("validationAuditSuppressed"));
+    }
+
+    @Test
     public void invalidRequestIdsAreRejectedAsInvalidRequest() throws Exception {
         List<JsonNode> frames = exchange(
                 "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}",
