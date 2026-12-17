@@ -296,4 +296,36 @@ class EmailReportRendererTest {
             }
         }
     }
+
+    @Test
+    @DisplayName("同目录有迁移产物时 email 内联迁移结论摘要，保持自包含无外部资源")
+    void includesMigrationSummaryWhenArtifactExists(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve(MigrationReportLink.HTML_FILE), "<html>migration</html>",
+                StandardCharsets.UTF_8);
+        Files.writeString(dir.resolve(MigrationReportLink.JSON_FILE),
+                "{\"summary\":{\"verdict\":\"FAIL\",\"withError\":2,\"totalApis\":5}}",
+                StandardCharsets.UTF_8);
+
+        Path target = EmailReportRenderer.writeEmailReport(dir, List.of(OutcomeFixtures.full()));
+        String html = Files.readString(target, StandardCharsets.UTF_8);
+
+        assertThat(html)
+                .contains("data-section=\"migration-summary\"")
+                .contains("API Migration:")
+                .contains("FAIL")
+                .contains("2 blocking")
+                .doesNotContain("<script")
+                .doesNotContain("<link");
+    }
+
+    @Test
+    @DisplayName("同目录无迁移产物时 email 零渲染迁移摘要")
+    void omitsMigrationSummaryWhenArtifactAbsent(@TempDir Path dir) throws Exception {
+        Path target = EmailReportRenderer.writeEmailReport(dir, List.of(OutcomeFixtures.full()));
+        String html = Files.readString(target, StandardCharsets.UTF_8);
+
+        assertThat(html)
+                .doesNotContain("data-section=\"migration-summary\"")
+                .doesNotContain("API Migration:");
+    }
 }

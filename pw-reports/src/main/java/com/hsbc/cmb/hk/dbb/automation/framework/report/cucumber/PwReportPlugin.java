@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.cucumber;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteAssertionVerdict;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseIdentity;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.StepHandle;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
@@ -80,13 +81,18 @@ public final class PwReportPlugin implements ConcurrentEventListener {
     private void onCaseStarted(TestCaseStarted event) {
         TestCase tc = event.getTestCase();
         String uri = tc.getUri() == null ? "" : tc.getUri().toString();
-        String baseId = OutcomeIdFactory.baseId(uri, tc.getLine(), tc.getName());
+        // BDD 身份由 L2 生成并声明 kind/engine；ScenarioContext 仍由业务侧 FrameworkHooks
+        // 在 @Before 中绑定，避免与既有 assertUnbound() 纪律冲突（阶段2零回归边界）。
+        CaseIdentity identity = CaseIdentity.bdd(
+                "CUCUMBER", uri, tc.getLine(), tc.getName(), null, safeTags(tc.getTags()));
         StepHandle handle = bus().startCase(
-                baseId,
-                OutcomeIdFactory.featureBaseName(uri),
-                tc.getName(),
+                identity.caseId(),
+                identity.feature(),
+                identity.scenario(),
                 safeTags(tc.getTags()),
-                uri);
+                uri,
+                identity.kind(),
+                identity.engine());
         caseHandle.set(handle);
         stepStack.get().clear();
 

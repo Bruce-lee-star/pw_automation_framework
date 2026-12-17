@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseKind;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseFinishedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseStartedEvent;
@@ -59,7 +60,9 @@ final class MigrationRunListener implements ReportSink {
     @Override
     public void accept(ReportEvent event) {
         if (event instanceof CaseStartedEvent started) {
-            cases.put(started.outcomeId(), CaseMeta.started(started.outcomeId(), started.feature(), started.scenario()));
+            cases.put(started.outcomeId(), CaseMeta.started(
+                    started.outcomeId(), started.feature(), started.scenario(),
+                    started.kind(), started.engine()));
         } else if (event instanceof CaseFinishedEvent finished) {
             put(finished.outcome());
         } else if (event instanceof RunFinishedEvent run) {
@@ -77,6 +80,8 @@ final class MigrationRunListener implements ReportSink {
         CaseMeta previous = cases.get(outcome.getOutcomeId());
         String feature = previous == null ? "" : previous.feature();
         String scenario = previous == null ? "" : previous.scenario();
+        String kind = previous == null || previous.caseKind() == null ? "" : previous.caseKind();
+        String engine = previous == null || previous.caseEngine() == null ? "" : previous.caseEngine();
         cases.put(outcome.getOutcomeId(), new CaseMeta(
                 outcome.getOutcomeId(),
                 feature,
@@ -84,7 +89,9 @@ final class MigrationRunListener implements ReportSink {
                 outcome.getResult() == null ? "" : outcome.getResult().name(),
                 outcome.getStartTime(),
                 outcome.getEndTime(),
-                outcome.getDuration()));
+                outcome.getDuration(),
+                kind,
+                engine));
     }
 
     Map<String, CaseMeta> cases() {
@@ -101,11 +108,14 @@ final class MigrationRunListener implements ReportSink {
 
     /** 一条 case 的运行级事实；字段缺省为空串，报告侧按"未知"展示。 */
     record CaseMeta(String caseId, String feature, String scenario, String status,
-                    String startedAt, String finishedAt, long durationMs) {
+                    String startedAt, String finishedAt, long durationMs,
+                    String caseKind, String caseEngine) {
 
-        static CaseMeta started(String caseId, String feature, String scenario) {
+        static CaseMeta started(String caseId, String feature, String scenario,
+                                CaseKind kind, String engine) {
             return new CaseMeta(caseId, feature == null ? "" : feature, scenario == null ? "" : scenario,
-                    "RUNNING", FrameworkClock.instant().toString(), "", 0L);
+                    "RUNNING", FrameworkClock.instant().toString(), "", 0L,
+                    kind == null ? "" : kind.name(), engine == null ? "" : engine);
         }
     }
 }

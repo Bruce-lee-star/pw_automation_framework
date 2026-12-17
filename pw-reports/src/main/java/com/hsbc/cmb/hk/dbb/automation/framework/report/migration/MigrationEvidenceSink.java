@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiCallEvidence;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiComparisonPolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ScrubGate;
@@ -156,7 +157,21 @@ public final class MigrationEvidenceSink {
         record.put("elapsedMs", e.getElapsedMs());
         record.put("bodyOverLimit", overLimit(reqBody, respBody));
         record.put("captureError", e.getCaptureError());
+        writeComparisonPolicy(record.putObject("comparisonPolicy"), e.getComparisonPolicy());
         return record;
+    }
+
+    /** 把代码内 per-API 策略写入快照；空策略也写节点，便于区分“显式无策略”和旧快照。 */
+    private void writeComparisonPolicy(ObjectNode node, ApiComparisonPolicy policy) {
+        ApiComparisonPolicy effective = policy == null ? ApiComparisonPolicy.empty() : policy;
+        node.put("source", "CODE");
+        node.set("ignoreFields", mapper.valueToTree(ApiComparisonPolicy.sorted(effective.ignoreFields())));
+        node.set("ignorePaths", mapper.valueToTree(ApiComparisonPolicy.sorted(effective.ignorePaths())));
+        node.set("volatileFields", mapper.valueToTree(ApiComparisonPolicy.sorted(effective.volatileFields())));
+        node.set("ignoredHeaders", mapper.valueToTree(ApiComparisonPolicy.sorted(effective.ignoredHeaders())));
+        ObjectNode patterns = node.putObject("headerValuePatterns");
+        effective.headerValuePatterns().forEach((pattern, headers) ->
+                patterns.set(pattern.token(), mapper.valueToTree(ApiComparisonPolicy.sorted(headers))));
     }
 
     /** {@code api.migration.body.max.bytes > 0} 且单侧超限：不截断，只标记（比对器据此降 INCONCLUSIVE）。 */
@@ -389,6 +404,17 @@ public final class MigrationEvidenceSink {
                 && ((listener.runStartedAt() != null && !listener.runStartedAt().isEmpty())
                 || !metas.isEmpty());
         run.put("caseSource", fromBus ? "REPORT_BUS" : "EVIDENCE");
+        // L2 身份拆分：caseSource 保留既有取值兼容，kind/engine 单独落盘供报告解释来源。
+        String caseKind = metas.values().stream()
+                .map(MigrationRunListener.CaseMeta::caseKind)
+                .filter(value -> value != null && !value.isEmpty())
+                .findFirst().orElse("");
+        String caseEngine = metas.values().stream()
+                .map(MigrationRunListener.CaseMeta::caseEngine)
+                .filter(value -> value != null && !value.isEmpty())
+                .findFirst().orElse("");
+        run.put("caseKind", caseKind);
+        run.put("caseEngine", caseEngine);
 
         ArrayNode cases = doc.putArray("cases");
         for (Map.Entry<String, Agg> entry : byCase.entrySet()) {
@@ -403,6 +429,8 @@ public final class MigrationEvidenceSink {
             node.put("finishedAt", meta != null && !meta.finishedAt().isEmpty() ? meta.finishedAt() : nz(agg.finishedAt));
             node.put("durationMs", meta != null && meta.durationMs() > 0
                     ? meta.durationMs() : durationMs(agg.startedAt, agg.finishedAt));
+            node.put("caseKind", meta == null ? "" : nz(meta.caseKind()));
+            node.put("caseEngine", meta == null ? "" : nz(meta.caseEngine()));
             node.put("records", agg.count);
         }
 

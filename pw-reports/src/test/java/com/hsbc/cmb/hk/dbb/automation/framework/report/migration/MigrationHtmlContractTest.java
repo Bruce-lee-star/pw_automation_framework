@@ -11,6 +11,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -101,6 +105,15 @@ class MigrationHtmlContractTest {
                 .contains("aria-label=\"Filter by verdict\"");
         assertThat(out.resolve("assets/report-v2.css")).exists();
         assertThat(out.resolve("assets/favicon.svg")).exists();
+    }
+
+    @Test
+    @DisplayName("迁移报告 topbar 回链 index.html（与总览页同目录）")
+    void linksBackToIndex() throws IOException {
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report("{\"amount\":100}"), out), StandardCharsets.UTF_8);
+
+        assertThat(content).contains("<a href=\"index.html\" data-back-to-index>");
     }
 
     @Test
@@ -330,5 +343,154 @@ class MigrationHtmlContractTest {
                 .doesNotContain("badge v-")
                 .doesNotContain(">PASS_WITH_WARN<")
                 .doesNotContain("Blocking");
+    }
+
+    @Test
+    @DisplayName("结构化 DOM：结论横幅 / 两轮结果 / 三清单三个视角同时可见")
+    void rendersThreeViewsWithStructuredAnchors() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ((ObjectNode) report.path("evidence")).putArray("inconclusiveReasons").add("SAME_HOST");
+
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
+
+        assertThat(tagsWithAttr(content, "div", "data-section", "conclusion")).hasSize(1);
+        assertThat(tagsWithAttr(content, "div", "data-section", "round-results")).hasSize(1);
+        assertThat(tagsWithAttr(content, "div", "data-section", "diff-inventory")).hasSize(1);
+        assertThat(tagsWithAttr(content, "li", "data-reason", "SAME_HOST")).hasSize(1);
+        assertThat(tagsWithAttr(content, "tr", "data-diff-class", "MISMATCH")).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("三清单按 DiffClass 分组，IGNORED 行保留 CODE 规则来源")
+    void separatesThreeDiffClassesWithPolicySource() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ArrayNode diffs = (ArrayNode) report.path("apis").get(0).path("diffs");
+        diffs.addObject()
+                .put("path", "response.headers.date")
+                .put("type", "VOLATILE_DIFFERENT")
+                .put("level", "WARN")
+                .put("diffClass", "VOLATILE")
+                .put("policySource", "GLOBAL")
+                .put("baseline", "Mon")
+                .put("candidate", "Tue");
+        diffs.addObject()
+                .put("path", "response.body.orderNumber")
+                .put("type", "IGNORED")
+                .put("level", "IGNORE")
+                .put("diffClass", "IGNORED")
+                .put("policySource", "CODE")
+                .put("baseline", "A-1")
+                .put("candidate", "B-2");
+
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
+
+        assertThat(tagsWithAttr(content, "section", "data-diff-class", "MISMATCH")).hasSize(1);
+        assertThat(tagsWithAttr(content, "section", "data-diff-class", "VOLATILE")).hasSize(1);
+        assertThat(tagsWithAttr(content, "section", "data-diff-class", "IGNORED")).hasSize(1);
+        assertThat(tagsWithAttr(content, "tr", "data-diff-class", "VOLATILE")).hasSize(1);
+        List<String> ignored = tagsWithAttr(content, "tr", "data-diff-class", "IGNORED");
+        assertThat(ignored).hasSize(1);
+        assertThat(attribute(ignored.get(0), "data-policy-source")).isEqualTo("CODE");
+        assertThat(sectionBody(content, "IGNORED")).contains("response.body.orderNumber");
+        assertThat(sectionBody(content, "VOLATILE")).doesNotContain("response.body.orderNumber");
+    }
+
+    @Test
+    @DisplayName("case 徽章取组内最严重 verdict，不被组内首个 EQUAL 冲淡")
+    void caseBadgeUsesWorstVerdict() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ObjectNode second = report.withArray("apis").addObject();
+        second.put("stableKey", "deposit|payment|GET|/api|/orders/2002|0");
+        second.put("caseId", "deposit");
+        second.put("caseName", "deposit");
+        second.put("method", "GET");
+        second.put("basePath", "/api");
+        second.put("endpoint", "/orders/2002");
+        second.put("verdict", "EQUAL");
+        second.putArray("diffs");
+        ObjectNode base = second.putObject("baseline");
+        base.putObject("request").putObject("headers").put("Accept", "application/json");
+        ObjectNode baseResponse = base.putObject("response");
+        baseResponse.putObject("headers").put("Content-Type", "application/json");
+        baseResponse.put("body", "{\"amount\":100}");
+        second.putNull("candidate");
+
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
+
+        List<String> rows = tagsWithAttr(content, "tr", "data-case", "deposit");
+        assertThat(rows).hasSize(1);
+        assertThat(attribute(rows.get(0), "data-verdict")).isEqualTo("FAIL");
+        assertThat(content).contains("badge v-FAIL");
+    }
+
+    @Test
+    @DisplayName("FAIL 的字段差异默认展开")
+    void opensDiffDetailsForBlockingVerdict() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
+
+        List<String> details = tagsWithAttr(content, "details", "class", "diffs");
+        assertThat(details).hasSize(1);
+        assertThat(attribute(details.get(0), "data-diff-open")).isEqualTo("true");
+        assertThat(details.get(0)).contains(" open");
+    }
+
+    @Test
+    @DisplayName("failedCases 按响应码统计，不再依赖 case test status")
+    void failedCasesUsesApiExecutionFacts() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ObjectNode runs = report.putObject("runs");
+        addRunSide(runs.putObject("baseline"), 500, "", "run-base-111");
+        addRunSide(runs.putObject("candidate"), 200, "", "run-cand-222");
+
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
+
+        List<String> conclusion = tagsWithAttr(content, "div", "data-section", "conclusion");
+        assertThat(conclusion).hasSize(1);
+        assertThat(attribute(conclusion.get(0), "data-failed-cases")).isEqualTo("1");
+    }
+
+    private static void addRunSide(ObjectNode side, int code, String captureError, String runId) {
+        ObjectNode run = side.putObject("run");
+        run.put("runId", runId).put("role", "baseline").put("records", 1)
+                .put("captureError", 0).put("snapshotComplete", true);
+        ObjectNode item = side.putArray("cases").addObject();
+        item.put("caseId", "deposit").put("scenario", "deposit").put("status", "PASSED");
+        ObjectNode api = item.putArray("apis").addObject();
+        api.put("method", "POST").put("endpoint", "/orders/1001")
+                .put("responseCode", code).put("status", "OK")
+                .put("captureError", captureError).put("elapsedMs", 12);
+    }
+
+    /** 轻量结构化 DOM 读取：按标签 + data 属性取开标签，避免新增解析依赖。 */
+    private static List<String> tagsWithAttr(String html, String tag, String attr, String value) {
+        Pattern pattern = Pattern.compile("<" + Pattern.quote(tag) + "\\b(?=[^>]*"
+                + Pattern.quote(attr) + "=\"" + Pattern.quote(value) + "\")[^>]*>",
+                Pattern.CASE_INSENSITIVE);
+        Matcher matcher = pattern.matcher(html);
+        List<String> found = new ArrayList<>();
+        while (matcher.find()) {
+            found.add(matcher.group());
+        }
+        return found;
+    }
+
+    private static String attribute(String tag, String name) {
+        Matcher matcher = Pattern.compile(Pattern.quote(name) + "=\"([^\"]*)\"").matcher(tag);
+        return matcher.find() ? matcher.group(1) : null;
+    }
+
+    /** 按 data-diff-class 取一个清单 section 的完整内容，用于校验条目归属。 */
+    private static String sectionBody(String html, String diffClass) {
+        Pattern pattern = Pattern.compile(
+                "<section\\b(?=[^>]*data-diff-class=\"" + Pattern.quote(diffClass) + "\")[^>]*>.*?</section>",
+                Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+        Matcher matcher = pattern.matcher(html);
+        return matcher.find() ? matcher.group() : "";
     }
 }

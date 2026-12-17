@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiComparisonPolicy;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ValuePattern;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 
 import java.io.IOException;
@@ -12,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -40,6 +43,15 @@ public final class MigrationComparator {
         /** 取更严重的一方。 */
         public Verdict worse(Verdict other) {
             return other.ordinal() > this.ordinal() ? other : this;
+        }
+    }
+
+    /** 报告主视图只分三类；技术子类型保留在 diff 的 type/detail 里。 */
+    public enum DiffClass {
+        IGNORED, VOLATILE, MISMATCH;
+
+        static DiffClass from(String level) {
+            return IGNORE.equals(level) ? IGNORED : WARN.equals(level) ? VOLATILE : MISMATCH;
         }
     }
 
@@ -80,6 +92,37 @@ public final class MigrationComparator {
         this.volatileHeaders.addAll(ConfigRegistry.API_MIGRATION_VOLATILE_FIELDS.listValue());
         this.ignorePaths = MigrationIgnorePaths.fromConfig();
         this.nodeBudget = nodeBudget();
+    }
+
+    /** 单条调用的有效策略：全局配置 + 该调用携带的代码专项策略。 */
+    private final class EffectivePolicy {
+        private final ApiComparisonPolicy code;
+        private final MigrationIgnorePaths codeIgnorePaths;
+
+        private EffectivePolicy(ApiComparisonPolicy code) {
+            this.code = code == null ? ApiComparisonPolicy.empty() : code;
+            this.codeIgnorePaths = MigrationIgnorePaths.fromPatterns(this.code.ignorePaths());
+        }
+
+        private String ignoreSource(String path) {
+            if (code.ignoresField(path) || codeIgnorePaths.matches(path)) {
+                return "CODE";
+            }
+            return ignorePaths.matches(path) ? "GLOBAL" : "";
+        }
+
+        private String volatileSource(String path) {
+            return code.isVolatileField(path) ? "CODE"
+                    : volatileHeaders.contains(leaf(path)) ? "GLOBAL" : "";
+        }
+
+        private String normalizeHeaderValue(String header, String value) {
+            return code.normalizeHeaderValue(header, value);
+        }
+
+        private boolean ignoresHeader(String header) {
+            return code.ignoresHeader(header);
+        }
     }
 
     /**
@@ -197,6 +240,10 @@ public final class MigrationComparator {
         if (!infraReasons.isEmpty()) {
             overall = Verdict.INCONCLUSIVE;
         }
+        // status mismatch 是契约底线：两侧有效码不同时硬失败，压过 INCONCLUSIVE / ignore。
+        if (hasHardFailInApis(apis)) {
+            overall = Verdict.FAIL;
+        }
 
         ObjectNode report = MAPPER.createObjectNode();
         report.put("schemaVersion", MigrationEvidenceSink.SCHEMA_VERSION);
@@ -298,6 +345,26 @@ public final class MigrationComparator {
                     String.valueOf(baselineList.size()), String.valueOf(candidateList.size()));
         }
 
+        JsonNode basePolicy = baselineList.get(0).path("comparisonPolicy");
+        JsonNode candPolicy = candidateList.get(0).path("comparisonPolicy");
+        boolean policyInconclusive = false;
+        boolean basePolicyMissing = basePolicy.isMissingNode() || basePolicy.isNull();
+        boolean candPolicyMissing = candPolicy.isMissingNode() || candPolicy.isNull();
+        if (basePolicyMissing && candPolicyMissing) {
+            // 老快照两侧都没有策略节点：记一次 WARN 供审计，但不改变 verdict，保证存量报告零回归。
+            addDiff(diffs, "comparisonPolicy", "POLICY_SNAPSHOT_MISSING", WARN, "absent", "absent");
+        } else if (basePolicyMissing || candPolicyMissing) {
+            addDiff(diffs, "comparisonPolicy", "POLICY_SNAPSHOT_MISSING", WARN,
+                    basePolicyMissing ? "absent" : "present",
+                    candPolicyMissing ? "absent" : "present");
+            policyInconclusive = true;
+        } else if (!basePolicy.equals(candPolicy)) {
+            addDiff(diffs, "comparisonPolicy", "COMPARISON_POLICY_MISMATCH", WARN,
+                    basePolicy.toString(), candPolicy.toString());
+            policyInconclusive = true;
+        }
+        EffectivePolicy effective = new EffectivePolicy(policyOf(candPolicy));
+
         Verdict verdict = Verdict.EQUAL;
         int pairs = Math.min(baselineList.size(), candidateList.size());
         for (int i = 0; i < pairs; i++) {
@@ -314,7 +381,13 @@ public final class MigrationComparator {
                 api.put("baselineResponseBody", embed(readBody(baselineDir, base.path("response").path("body"))));
                 api.put("candidateResponseBody", embed(readBody(candidateDir, cand.path("response").path("body"))));
             }
-            verdict = verdict.worse(diffRecord(base, cand, baselineDir, candidateDir, diffs));
+            verdict = verdict.worse(diffRecord(base, cand, baselineDir, candidateDir, diffs, effective));
+        }
+        if (policyInconclusive) {
+            verdict = verdict.worse(Verdict.INCONCLUSIVE);
+        }
+        if (hasHardFail(diffs)) {
+            verdict = Verdict.FAIL;
         }
         api.put("verdict", verdict.name());
         return api;
@@ -322,7 +395,7 @@ public final class MigrationComparator {
 
     /** 逐字段比对一条记录；返回本条记录的 verdict。 */
     private Verdict diffRecord(JsonNode base, JsonNode cand, Path baselineDir, Path candidateDir,
-                               ArrayNode diffs) {
+                               ArrayNode diffs, EffectivePolicy effective) {
         Verdict verdict = Verdict.EQUAL;
         if (base.path("bodyOverLimit").asBoolean(false) || cand.path("bodyOverLimit").asBoolean(false)) {
             addDiff(diffs, "body", "BODY_OVER_LIMIT", WARN, "within-limit", "over-limit");
@@ -337,60 +410,86 @@ public final class MigrationComparator {
         // 都判 FAIL，真正的契约差异被噪音淹没。Host 身份只在报告顶层记一次（见 compare 的 hosts 节点），
         // "两轮同 Host"由 SAME_HOST 单独判定。
         verdict = verdict.worse(diffMap(diffs, "request.headers",
-                base.path("request").path("headers"), cand.path("request").path("headers"), true));
+                base.path("request").path("headers"), cand.path("request").path("headers"), true, effective));
         verdict = verdict.worse(diffMap(diffs, "request.pathParams",
-                base.path("request").path("pathParams"), cand.path("request").path("pathParams"), false));
+                base.path("request").path("pathParams"), cand.path("request").path("pathParams"), false, effective));
         verdict = verdict.worse(diffMap(diffs, "request.queryParams",
-                base.path("request").path("queryParams"), cand.path("request").path("queryParams"), false));
+                base.path("request").path("queryParams"), cand.path("request").path("queryParams"), false, effective));
         verdict = verdict.worse(diffMap(diffs, "request.formParams",
-                base.path("request").path("formParams"), cand.path("request").path("formParams"), false));
+                base.path("request").path("formParams"), cand.path("request").path("formParams"), false, effective));
         verdict = verdict.worse(diffMap(diffs, "request.cookies",
-                base.path("request").path("cookies"), cand.path("request").path("cookies"), false));
+                base.path("request").path("cookies"), cand.path("request").path("cookies"), false, effective));
         verdict = verdict.worse(diffBody(diffs, "request.body",
                 base.path("request").path("body"), cand.path("request").path("body"),
-                baselineDir, candidateDir));
+                baselineDir, candidateDir, effective));
 
-        verdict = verdict.worse(diffScalar(diffs, "response.responseCode",
-                base.path("response").path("responseCode"), cand.path("response").path("responseCode"),
-                "STATUS_MISMATCH"));
+        verdict = verdict.worse(diffStatus(diffs,
+                base.path("response").path("responseCode"), cand.path("response").path("responseCode")));
         verdict = verdict.worse(diffScalar(diffs, "response.error",
-                base.path("response").path("error"), cand.path("response").path("error"), false));
+                base.path("response").path("error"), cand.path("response").path("error"),
+                "FIELD_MISMATCH", effective));
         verdict = verdict.worse(diffMap(diffs, "response.headers",
-                base.path("response").path("headers"), cand.path("response").path("headers"), true));
+                base.path("response").path("headers"), cand.path("response").path("headers"), true, effective));
         verdict = verdict.worse(diffMap(diffs, "response.cookies",
-                base.path("response").path("cookies"), cand.path("response").path("cookies"), false));
+                base.path("response").path("cookies"), cand.path("response").path("cookies"), false, effective));
         verdict = verdict.worse(diffCookieStructure(diffs,
-                base.path("cookieAttributes"), cand.path("cookieAttributes")));
+                base.path("cookieAttributes"), cand.path("cookieAttributes"), effective));
         verdict = verdict.worse(diffBody(diffs, "response.body",
                 base.path("response").path("body"), cand.path("response").path("body"),
-                baselineDir, candidateDir));
+                baselineDir, candidateDir, effective));
         return verdict;
     }
 
-    /** 标量比对；两侧都脱敏成 {@code *****} 视为相等。 */
-    private Verdict diffScalar(ArrayNode diffs, String path, JsonNode base, JsonNode cand,
-                               boolean statusMismatch) {
-        return diffScalar(diffs, path, base, cand,
-                statusMismatch ? "STATUS_MISMATCH" : "FIELD_MISMATCH");
-    }
-
-    private Verdict diffScalar(ArrayNode diffs, String path, JsonNode base, JsonNode cand, String type) {
+    /** status 专用：两侧有效码不同即硬 FAIL，不受 ignore / volatile / 证据降级影响。 */
+    private Verdict diffStatus(ArrayNode diffs, JsonNode base, JsonNode cand) {
         String b = scalarText(base);
         String c = scalarText(cand);
         if (b.equals(c) || (masked(b) && masked(c))) {
             return Verdict.EQUAL;
         }
-        if (ignorePaths.matches(path)) {
-            addDiff(diffs, path, "IGNORED", IGNORE, b, c);
+        int bc = intOf(base);
+        int cc = intOf(cand);
+        if (bc >= 100 && bc <= 599 && cc >= 100 && cc <= 599) {
+            addHardFailDiff(diffs, "response.responseCode", "STATUS_MISMATCH", b, c);
+            return Verdict.FAIL;
+        }
+        addDiff(diffs, "response.responseCode", "STATUS_INCOMPLETE", WARN, b, c);
+        return Verdict.INCONCLUSIVE;
+    }
+
+    private static int intOf(JsonNode node) {
+        if (node == null || !node.canConvertToInt()) {
+            return 0;
+        }
+        return node.asInt();
+    }
+
+    /** 标量比对；两侧都脱敏成 {@code *****} 视为相等。 */
+    private Verdict diffScalar(ArrayNode diffs, String path, JsonNode base, JsonNode cand,
+                               String type, EffectivePolicy effective) {
+        String b = scalarText(base);
+        String c = scalarText(cand);
+        if (b.equals(c) || (masked(b) && masked(c))) {
             return Verdict.EQUAL;
         }
-        String level = volatileHeaders.contains(leaf(path)) ? WARN : ERROR;
-        addDiff(diffs, path, WARN.equals(level) ? "VOLATILE_DIFFERENT" : type, level, b, c);
-        return WARN.equals(level) ? Verdict.PASS_WITH_WARN : Verdict.FAIL;
+        String ignoreSource = effective.ignoreSource(path);
+        if (!ignoreSource.isEmpty()) {
+            addIgnoredDiff(diffs, path, b, c, ignoreSource);
+            return Verdict.EQUAL;
+        }
+        String volatileSource = effective.volatileSource(path);
+        String typeName = volatileSource.isEmpty() ? type : "VOLATILE_DIFFERENT";
+        String level = volatileSource.isEmpty() ? ERROR : WARN;
+        addDiff(diffs, path, typeName, level, b, c);
+        if (!volatileSource.isEmpty()) {
+            ((ObjectNode) diffs.get(diffs.size() - 1)).put("policySource", volatileSource);
+        }
+        return volatileSource.isEmpty() ? Verdict.FAIL : Verdict.PASS_WITH_WARN;
     }
 
     /** Map 比对：键排序后逐键比；差集记 MISSING/EXTRA。 */
-    private Verdict diffMap(ArrayNode diffs, String prefix, JsonNode base, JsonNode cand, boolean header) {
+    private Verdict diffMap(ArrayNode diffs, String prefix, JsonNode base, JsonNode cand,
+                            boolean header, EffectivePolicy effective) {
         Map<String, String> b = flatMap(base);
         Map<String, String> c = flatMap(cand);
         Set<String> keys = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
@@ -401,51 +500,67 @@ public final class MigrationComparator {
             String path = prefix + "." + key.toLowerCase(Locale.ROOT);
             boolean inBase = b.containsKey(key);
             boolean inCand = c.containsKey(key);
-            boolean volatileField = header && volatileHeaders.contains(key);
             if (inBase && inCand) {
                 String bv = b.get(key);
                 String cv = c.get(key);
+                if (header) {
+                    bv = effective.normalizeHeaderValue(key, bv);
+                    cv = effective.normalizeHeaderValue(key, cv);
+                }
                 if (bv.equals(cv) || (masked(bv) && masked(cv))) {
                     continue;
                 }
-                if (ignorePaths.matches(path)) {
-                    addDiff(diffs, path, "IGNORED", IGNORE, bv, cv);
+                String ignoreSource = effective.ignoreSource(path);
+                if (ignoreSource.isEmpty() && header && effective.ignoresHeader(key)) {
+                    ignoreSource = "CODE";
+                }
+                if (!ignoreSource.isEmpty()) {
+                    addIgnoredDiff(diffs, path, bv, cv, ignoreSource);
                     continue;
                 }
-                if (volatileField) {
-                    addDiff(diffs, path, "VOLATILE_DIFFERENT", WARN, bv, cv);
-                    verdict = verdict.worse(Verdict.PASS_WITH_WARN);
-                } else {
+                String volatileSource = effective.volatileSource(path);
+                if (volatileSource.isEmpty()) {
                     addDiff(diffs, path, "FIELD_MISMATCH", ERROR, bv, cv);
                     verdict = verdict.worse(Verdict.FAIL);
+                } else {
+                    addDiff(diffs, path, "VOLATILE_DIFFERENT", WARN, bv, cv);
+                    ((ObjectNode) diffs.get(diffs.size() - 1)).put("policySource", volatileSource);
+                    verdict = verdict.worse(Verdict.PASS_WITH_WARN);
                 }
                 continue;
             }
-            if (ignorePaths.matches(path)) {
-                addDiff(diffs, path, "IGNORED", IGNORE,
-                        inBase ? b.get(key) : "absent", inCand ? c.get(key) : "absent");
+            String ignoreSource = effective.ignoreSource(path);
+            if (ignoreSource.isEmpty() && header && effective.ignoresHeader(key)) {
+                ignoreSource = "CODE";
+            }
+            if (!ignoreSource.isEmpty()) {
+                addIgnoredDiff(diffs, path, inBase ? b.get(key) : "absent",
+                        inCand ? c.get(key) : "absent", ignoreSource);
                 continue;
             }
-            if (volatileField) {
-                addDiff(diffs, path, "VOLATILE_DIFFERENT", WARN,
-                        inBase ? b.get(key) : "absent", inCand ? c.get(key) : "absent");
+            String volatileSource = effective.volatileSource(path);
+            String bv = inBase ? b.get(key) : "absent";
+            String cv = inCand ? c.get(key) : "absent";
+            if (!volatileSource.isEmpty()) {
+                addDiff(diffs, path, "VOLATILE_DIFFERENT", WARN, bv, cv);
+                ((ObjectNode) diffs.get(diffs.size() - 1)).put("policySource", volatileSource);
                 verdict = verdict.worse(Verdict.PASS_WITH_WARN);
                 continue;
             }
             String type = inBase ? "FIELD_MISSING" : "FIELD_EXTRA";
-            addDiff(diffs, path, type, ERROR, inBase ? b.get(key) : "absent",
-                    inCand ? c.get(key) : "absent");
+            addDiff(diffs, path, type, ERROR, bv, cv);
             verdict = verdict.worse(Verdict.FAIL);
         }
         return verdict;
     }
 
     /** Cookie 结构位比对：值已被 ScrubGate 整值掩码，只能比属性名集合（§8.3）。 */
-    private Verdict diffCookieStructure(ArrayNode diffs, JsonNode base, JsonNode cand) {
+    private Verdict diffCookieStructure(ArrayNode diffs, JsonNode base, JsonNode cand,
+                                        EffectivePolicy effective) {
         if (!cookieStructure) {
             return Verdict.EQUAL;
         }
-        return diffMap(diffs, "cookieAttributes", base, cand, false);
+        return diffMap(diffs, "cookieAttributes", base, cand, false, effective);
     }
 
     /**
@@ -454,7 +569,7 @@ public final class MigrationComparator {
      * <p>全程<b>不截断</b>：读的是 sidecar 完整正文，差异定位到 JSON path 或行号。</p>
      */
     private Verdict diffBody(ArrayNode diffs, String prefix, JsonNode base, JsonNode cand,
-                             Path baselineDir, Path candidateDir) {
+                             Path baselineDir, Path candidateDir, EffectivePolicy effective) {
         String baseSha = base.path("sha256").asText("");
         String candSha = cand.path("sha256").asText("");
         if (baseSha.equals(candSha)) {
@@ -463,9 +578,11 @@ public final class MigrationComparator {
         String baseText = readBody(baselineDir, base);
         String candText = readBody(candidateDir, cand);
         if (baseText == null || candText == null) {
-            if (ignorePaths.matches(prefix)) {
-                addDiff(diffs, prefix, "IGNORED", IGNORE,
-                        baseSha.isEmpty() ? "absent" : baseSha, candSha.isEmpty() ? "absent" : candSha);
+            String ignoreSource = effective.ignoreSource(prefix);
+            if (!ignoreSource.isEmpty()) {
+                addIgnoredDiff(diffs, prefix,
+                        baseSha.isEmpty() ? "absent" : baseSha,
+                        candSha.isEmpty() ? "absent" : candSha, ignoreSource);
                 return Verdict.EQUAL;
             }
             addDiff(diffs, prefix, "BODY_MISMATCH", ERROR,
@@ -490,16 +607,23 @@ public final class MigrationComparator {
             Verdict verdict = Verdict.EQUAL;
             for (String[] d : jsonDiffs) {
                 String path = prefix + d[0];
-                if (ignorePaths.matches(path)) {
-                    addDiff(diffs, path, "IGNORED", IGNORE, d[1], d[2]);
+                String ignoreSource = effective.ignoreSource(path);
+                if (!ignoreSource.isEmpty()) {
+                    addIgnoredDiff(diffs, path, d[1], d[2], ignoreSource);
                     continue;
                 }
                 // 头与正文共用同一份“环境差异字段名”名单：回显类接口会把 Host、Date 等原样写进正文，
                 // 只按头名单降级会让这类字段在正文里仍判 ERROR。
-                boolean volatilePath = canonicalizer.isVolatilePath(path)
-                        || volatileHeaders.contains(leaf(path));
+                String volatileSource = effective.volatileSource(path);
+                boolean volatilePath = !volatileSource.isEmpty() || canonicalizer.isVolatilePath(path);
                 addDiff(diffs, path, volatilePath ? "VOLATILE_DIFFERENT" : "BODY_MISMATCH",
                         volatilePath ? WARN : ERROR, d[1], d[2]);
+                if (volatileSource.isEmpty() && canonicalizer.isVolatilePath(path)) {
+                    volatileSource = "GLOBAL";
+                }
+                if (!volatileSource.isEmpty()) {
+                    ((ObjectNode) diffs.get(diffs.size() - 1)).put("policySource", volatileSource);
+                }
                 verdict = verdict.worse(volatilePath ? Verdict.PASS_WITH_WARN : Verdict.FAIL);
             }
             return verdict;
@@ -518,8 +642,9 @@ public final class MigrationComparator {
             String bv = b == null ? "absent" : b;
             String cv = c == null ? "absent" : c;
             String linePath = prefix + ".line[" + (i + 1) + "]";
-            if (ignorePaths.matches(linePath)) {
-                addDiff(diffs, linePath, "IGNORED", IGNORE, bv, cv);
+            String ignoreSource = effective.ignoreSource(linePath);
+            if (!ignoreSource.isEmpty()) {
+                addIgnoredDiff(diffs, linePath, bv, cv, ignoreSource);
                 continue;
             }
             if (bv.startsWith("%") || cv.startsWith("%")) {
@@ -665,14 +790,82 @@ public final class MigrationComparator {
         return out;
     }
 
+    /** 从快照还原代码专项策略；缺字段一律按空策略，旧快照由调用方记 POLICY_SNAPSHOT_MISSING。 */
+    private static ApiComparisonPolicy policyOf(JsonNode node) {
+        if (node == null || node.isMissingNode() || node.isNull()) {
+            return ApiComparisonPolicy.empty();
+        }
+        Map<ValuePattern, Collection<String>> patterns = new LinkedHashMap<>();
+        JsonNode headerPatterns = node.path("headerValuePatterns");
+        if (headerPatterns.isObject()) {
+            headerPatterns.properties().forEach(entry ->
+                    patterns.put(ValuePattern.fromToken(entry.getKey()), stringList(entry.getValue())));
+        }
+        return ApiComparisonPolicy.fromParts(
+                stringList(node.path("ignoreFields")),
+                stringList(node.path("ignorePaths")),
+                stringList(node.path("volatileFields")),
+                stringList(node.path("ignoredHeaders")),
+                patterns);
+    }
+
+    private static List<String> stringList(JsonNode node) {
+        List<String> out = new ArrayList<>();
+        if (node != null && node.isArray()) {
+            node.forEach(item -> {
+                String value = item.asText("").trim();
+                if (!value.isEmpty()) {
+                    out.add(value);
+                }
+            });
+        }
+        return out;
+    }
+
     private static void addDiff(ArrayNode diffs, String path, String type, String level,
                                 String baseline, String candidate) {
         ObjectNode diff = diffs.addObject();
         diff.put("path", path);
         diff.put("type", type);
         diff.put("level", level);
+        diff.put("diffClass", DiffClass.from(level).name());
+        diff.put("policySource", "GLOBAL");
+        diff.put("hardFail", false);
         diff.put("baseline", baseline);
         diff.put("candidate", candidate);
+    }
+
+    private static void addIgnoredDiff(ArrayNode diffs, String path, String baseline, String candidate,
+                                       String source) {
+        addDiff(diffs, path, "IGNORED", IGNORE, baseline, candidate);
+        ObjectNode diff = (ObjectNode) diffs.get(diffs.size() - 1);
+        diff.put("policySource", source);
+    }
+
+    private static void addHardFailDiff(ArrayNode diffs, String path, String type,
+                                        String baseline, String candidate) {
+        addDiff(diffs, path, type, ERROR, baseline, candidate);
+        ObjectNode diff = (ObjectNode) diffs.get(diffs.size() - 1);
+        diff.put("hardFail", true);
+        diff.put("policySource", "STATUS");
+    }
+
+    private static boolean hasHardFail(ArrayNode diffs) {
+        for (JsonNode diff : diffs) {
+            if (diff.path("hardFail").asBoolean(false)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasHardFailInApis(ArrayNode apis) {
+        for (JsonNode api : apis) {
+            if (hasHardFail((ArrayNode) api.path("diffs"))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Map<String, List<JsonNode>> index(List<JsonNode> records) {

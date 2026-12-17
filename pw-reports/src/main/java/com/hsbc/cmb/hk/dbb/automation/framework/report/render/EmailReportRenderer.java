@@ -64,7 +64,9 @@ public final class EmailReportRenderer {
     public static Path writeEmailReport(Path dir, List<TestOutcome> outcomes) {
         Path target = dir.resolve(EMAIL_FILE);
         try {
-            String html = process("email-report.ftl", emailModel(outcomes));
+            Map<String, Object> model = emailModel(outcomes);
+            model.putAll(MigrationReportLink.from(dir));
+            String html = process("email-report.ftl", model);
             Files.createDirectories(dir);
             Files.writeString(target, html, StandardCharsets.UTF_8);
         } catch (Throwable t) {

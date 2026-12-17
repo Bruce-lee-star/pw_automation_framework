@@ -6,7 +6,11 @@ import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -409,6 +413,35 @@ class IndexRenderTest {
                 .contains("<option value=\"Authentication\">Authentication.feature</option>")
                 .contains("data-name=\"Authentication\"")
                 .contains("href=\"feature-authentication.html\"");
+    }
+
+    @Test
+    @DisplayName("同目录有迁移产物时 index 渲染迁移入口卡片，链接与结论来自产物")
+    void rendersMigrationEntryWhenArtifactExists(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve(MigrationReportLink.HTML_FILE), "<html>migration</html>",
+                StandardCharsets.UTF_8);
+        Files.writeString(dir.resolve(MigrationReportLink.JSON_FILE),
+                "{\"summary\":{\"verdict\":\"FAIL\",\"withError\":2,\"totalApis\":5,\"equal\":3}}",
+                StandardCharsets.UTF_8);
+
+        AggregateBuilder.writeIndex(dir, List.of(OutcomeFixtures.full()));
+        String html = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
+
+        assertThat(html)
+                .contains("data-section=\"migration-entry\"")
+                .contains("href=\"migration-report.html\"")
+                .contains("FAIL (2 blocking)");
+    }
+
+    @Test
+    @DisplayName("同目录无迁移产物时 index 零渲染迁移入口（页面结构与旧版一致）")
+    void omitsMigrationEntryWhenArtifactAbsent(@TempDir Path dir) throws Exception {
+        AggregateBuilder.writeIndex(dir, List.of(OutcomeFixtures.full()));
+        String html = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
+
+        assertThat(html)
+                .doesNotContain("data-section=\"migration-entry\"")
+                .doesNotContain("migration-report.html");
     }
 
     private static int countOccurrences(String haystack, String needle) {

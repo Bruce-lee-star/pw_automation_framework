@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.api.core.entity;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiComparisonPolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.assembler.headersImpl.HeadersAssemblers;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.config.ConfigProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.config.ApiFrameworkConfig;
@@ -37,6 +38,7 @@ public class Entity {
     private String proxySchema;
     private boolean apiRequestResponseLogsEnabled;
     private Object validatableResponse;
+    private ApiComparisonPolicy comparisonPolicy = ApiComparisonPolicy.empty();
 
     public Entity() {
         // 与拷贝构造共用同一个解析器：FULL_HOST_URL 覆盖对两条构造路径同时生效（修 C-1）。
@@ -78,6 +80,7 @@ public class Entity {
         }
         // 1. Copy basic properties
         this.entityName = entity.getEntityName();
+        this.comparisonPolicy = entity.getComparisonPolicy();
         this.initializeApiRequestResponseLogging();
 
         // 2. Load configuration (if entity has a name, load specific config; otherwise load default config)
@@ -381,6 +384,15 @@ public class Entity {
     public void setValidatableResponse(Object validatableResponse) {
         this.validatableResponse = validatableResponse;
         log.debug("Set validatable response");
+    }
+
+    public ApiComparisonPolicy getComparisonPolicy() {
+        return comparisonPolicy;
+    }
+
+    public void setComparisonPolicy(ApiComparisonPolicy comparisonPolicy) {
+        this.comparisonPolicy = comparisonPolicy == null ? ApiComparisonPolicy.empty() : comparisonPolicy;
+        log.debug("Set API comparison policy");
     }
 
 }

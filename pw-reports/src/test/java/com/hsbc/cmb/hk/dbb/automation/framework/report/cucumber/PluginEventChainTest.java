@@ -1,12 +1,15 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.cucumber;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteAssertionVerdict;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseKind;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseStartedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestStep;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.render.JsonWriter;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.sink.ReportSink;
 import io.cucumber.plugin.event.Argument;
 import io.cucumber.plugin.event.EventPublisher;
 import io.cucumber.plugin.event.HookTestStep;
@@ -66,10 +69,25 @@ class PluginEventChainTest {
     /** 当前用例：TestStep 事件必须携带与 TestCaseStarted 同一个 TestCase 实例。 */
     private TestCase lastCase;
 
+    private final List<CaseStartedEvent> caseStartedEvents = new ArrayList<>();
+
     @BeforeEach
     void setUp() {
         previousBus = ReportBus.getDefault();
         ReportBus.installDefault(new ReportBus(PwReportsConfig.builder().outputDir(dir).build()));
+        ReportBus.getDefault().registerSink(new ReportSink() {
+            @Override
+            public String name() {
+                return "plugin-event-chain-test";
+            }
+
+            @Override
+            public void accept(com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportEvent event) {
+                if (event instanceof CaseStartedEvent started) {
+                    caseStartedEvents.add(started);
+                }
+            }
+        });
         plugin = new PwReportPlugin();
         plugin.setEventPublisher(new CollectingPublisher());
     }
@@ -368,6 +386,24 @@ class PluginEventChainTest {
         assertThat(steps.get(0).getStepId()).isNotBlank();
         assertThat(steps.get(1).getDescription()).isEqualTo("When he submits the form");
         assertThat(steps.get(1).getLineNumber()).isEqualTo(14);
+    }
+
+    @Test
+    @DisplayName("BDD 事件声明 kind=BDD / engine=CUCUMBER，caseId 生成规则保持不变")
+    void bddCaseDeclaresL2Kind() throws Exception {
+        startRun();
+        startCase("file:features/login.feature", 12, "l2 bdd case", List.of("@smoke"));
+        finishCase(Status.PASSED, null, 1);
+        finishRun();
+
+        assertThat(caseStartedEvents).hasSize(1);
+        CaseStartedEvent event = caseStartedEvents.get(0);
+        assertThat(event.kind()).isEqualTo(CaseKind.BDD);
+        assertThat(event.engine()).isEqualTo("CUCUMBER");
+        assertThat(event.outcomeId()).matches("\\d{8}-\\d{6}-[0-9a-f]{64}");
+        assertThat(event.feature()).isEqualTo("login");
+        assertThat(event.scenario()).isEqualTo("l2 bdd case");
+        assertThat(read("l2 bdd case").getResult()).isEqualTo(TestResult.SUCCESS);
     }
 
     @Test

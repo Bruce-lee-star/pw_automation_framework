@@ -6,6 +6,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.api.core.endpoint.EndpointProvid
 import com.hsbc.cmb.hk.dbb.automation.framework.api.core.entity.Entity;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.core.entity.EntityBuilder;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.core.schema.JsonSchemaValidator;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiComparisonPolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.utility.ApiLogSanitizer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -74,7 +75,13 @@ public class BaseStep extends RestJobProvider {
         this.setEntity(this.apiEntity);
     }
 
-
+    /**
+     * 声明仅对当前 API 调用生效的比对策略（TDD / BDD 均可直接调用）。
+     */
+    public BaseStep withMigrationComparison(ApiComparisonPolicy policy) {
+        this.apiEntity.setComparisonPolicy(policy);
+        return this;
+    }
 
     /**
      * Verify response status code

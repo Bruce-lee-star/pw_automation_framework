@@ -18,9 +18,11 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 报告 JSON → {@code migration-report.html}，走框架既有 FreeMarker 模板栈。
@@ -114,19 +116,14 @@ public final class MigrationHtmlRenderer {
             singleSideMarks(apis);
         }
         List<Map<String, Object>> groups = apiGroups(apis, runs);
-        int failedCases = 0;
-        for (Map<String, Object> g : groups) {
-            if ("FAILED".equals(String.valueOf(g.get("baseStatus")))
-                    || "FAILED".equals(String.valueOf(g.get("candStatus")))) {
-                failedCases++;
-            }
-        }
+        int failedCases = countFailedCases(detail);
         model.put("compare", compare);
         model.put("onlySide", onlySide);
         model.put("onlySideLabel", onlySide.isEmpty() ? "" : onlySide.toUpperCase(Locale.ROOT));
         model.put("failedCases", failedCases);
         model.put("apis", apis);
         model.put("apiGroups", groups);
+        model.put("diffLists", diffLists(apis));
         model.put("detail", detail);
         return model;
     }
@@ -138,6 +135,93 @@ public final class MigrationHtmlRenderer {
         }
         Object records = ((Map<String, Object>) round).get("records");
         return records instanceof Number ? ((Number) records).longValue() : 0;
+    }
+
+    /**
+     * 失败用例按执行事实统计：响应码 >= 400、采集错误或 FAILED 状态任一命中即算失败。
+     *
+     * <p>不再依赖 case 的 test status——纯 API 捕获根本没有测试状态，原口径恒为 0（D3）。</p>
+     */
+    @SuppressWarnings("unchecked")
+    private static int countFailedCases(Map<String, Object> detail) {
+        Set<String> failed = new LinkedHashSet<>();
+        for (String side : new String[] {"baseline", "candidate"}) {
+            Object roundObj = detail.get(side);
+            if (!(roundObj instanceof Map<?, ?> round) || !(round.get("cases") instanceof List<?> cases)) {
+                continue;
+            }
+            for (Object caseObj : cases) {
+                if (!(caseObj instanceof Map<?, ?> caseMap)) {
+                    continue;
+                }
+                boolean bad = false;
+                if (caseMap.get("apis") instanceof List<?> apis) {
+                    for (Object apiObj : apis) {
+                        if (apiObj instanceof Map<?, ?> api) {
+                            int code = api.get("responseCode") instanceof Number n ? n.intValue() : 0;
+                            String capture = api.get("captureError") == null ? "" : String.valueOf(api.get("captureError"));
+                            String status = api.get("status") == null ? "" : String.valueOf(api.get("status"));
+                            if (code >= 400 || !capture.isBlank() || "FAILED".equalsIgnoreCase(status)) {
+                                bad = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (bad) {
+                    failed.add(String.valueOf(caseMap.get("caseId")));
+                }
+            }
+        }
+        return failed.size();
+    }
+
+    /** 按 DiffClass 聚合三清单：忽略 / 易变 / 实质差异，item 带 case 与规则来源。 */
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> diffLists(List<Map<String, Object>> apis) {
+        Map<String, Map<String, Object>> byClass = new LinkedHashMap<>();
+        String[][] definitions = {
+                {"MISMATCH", "Mismatch"},
+                {"VOLATILE", "Volatile"},
+                {"IGNORED", "Ignored"}
+        };
+        for (String[] definition : definitions) {
+            Map<String, Object> list = new LinkedHashMap<>();
+            list.put("diffClass", definition[0]);
+            list.put("title", definition[1]);
+            list.put("items", new ArrayList<Map<String, Object>>());
+            byClass.put(definition[0], list);
+        }
+        for (Map<String, Object> api : apis) {
+            if (!(api.get("diffs") instanceof List<?> diffs)) {
+                continue;
+            }
+            for (Object diffObj : diffs) {
+                if (!(diffObj instanceof Map<?, ?> diff)) {
+                    continue;
+                }
+                String diffClass = String.valueOf(diff.get("diffClass"));
+                Map<String, Object> list = byClass.get(diffClass);
+                if (list == null) {
+                    continue;
+                }
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("caseName", api.get("caseName"));
+                item.put("entityName", api.get("entityName"));
+                item.put("method", api.get("method"));
+                item.put("endpoint", api.get("endpoint"));
+                for (Map.Entry<?, ?> entry : diff.entrySet()) {
+                    item.put(String.valueOf(entry.getKey()), entry.getValue());
+                }
+                ((List<Map<String, Object>>) list.get("items")).add(item);
+            }
+        }
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> list : byClass.values()) {
+            list.put("count", ((List<?>) list.get("items")).size());
+            out.add(list);
+        }
+        return out;
     }
 
     /**
@@ -234,6 +318,7 @@ public final class MigrationHtmlRenderer {
             group.putAll(caseFacts(runs.path("candidate"), caseId, "cand"));
             int blocking = 0;
             int warn = 0;
+            String caseVerdict = "EQUAL";
             for (Map<String, Object> api : bucket) {
                 String verdict = String.valueOf(api.get("verdict"));
                 if ("FAIL".equals(verdict) || "INCONCLUSIVE".equals(verdict)) {
@@ -241,9 +326,14 @@ public final class MigrationHtmlRenderer {
                 } else if ("PASS_WITH_WARN".equals(verdict)) {
                     warn++;
                 }
+                if (verdictRank(verdict) > verdictRank(caseVerdict)) {
+                    caseVerdict = verdict;
+                }
             }
             group.put("blocking", blocking);
             group.put("warn", warn);
+            group.put("caseVerdict", caseVerdict);
+            group.put("caseVerdictLabel", verdictLabel(caseVerdict));
         }
         return out;
     }
@@ -932,11 +1022,26 @@ public final class MigrationHtmlRenderer {
         List<Map<String, Object>> views = new ArrayList<>();
         for (JsonNode diff : diffs) {
             Map<String, Object> view = new LinkedHashMap<>();
+            String level = diff.path("level").asText("");
+            String diffClass = diff.path("diffClass").asText("");
+            if (diffClass.isBlank()) {
+                diffClass = "IGNORE".equals(level) ? "IGNORED"
+                        : "WARN".equals(level) ? "VOLATILE" : "MISMATCH";
+            }
+            String policySource = diff.path("policySource").asText("GLOBAL");
+            if (policySource.isBlank()) {
+                policySource = "GLOBAL";
+            }
             view.put("path", diff.path("path").asText(""));
             view.put("type", diff.path("type").asText(""));
-            view.put("level", diff.path("level").asText(""));
+            view.put("level", level);
             view.put("baseline", diff.path("baseline").asText(""));
             view.put("candidate", diff.path("candidate").asText(""));
+            view.put("diffClass", diffClass);
+            view.put("policySource", policySource);
+            view.put("policyScope", "STATUS".equals(policySource) ? "STATUS"
+                    : "CODE".equals(policySource) ? "CODE" : "GLOBAL");
+            view.put("hardFail", diff.path("hardFail").asBoolean(false));
             views.add(view);
         }
         return views;
@@ -952,6 +1057,23 @@ public final class MigrationHtmlRenderer {
 
     private static String text(JsonNode node, String field) {
         return node.path(field).asText("");
+    }
+
+    /** verdict 严重度：INCONCLUSIVE > FAIL > WARN > EQUAL，与比较器枚举顺序一致。 */
+    private static int verdictRank(String verdict) {
+        if (verdict == null) {
+            return 0;
+        }
+        switch (verdict) {
+            case "PASS_WITH_WARN":
+                return 1;
+            case "FAIL":
+                return 2;
+            case "INCONCLUSIVE":
+                return 3;
+            default:
+                return 0;
+        }
     }
 
     /** 界面上不出现 EQUAL / PASS_WITH_WARN 这类内部枚举：一律翻成人话。

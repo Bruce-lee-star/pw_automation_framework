@@ -1,7 +1,9 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.listener;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseHandle;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseIdentity;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleDispatcher;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
-import com.hsbc.cmb.hk.dbb.automation.framework.report.cucumber.OutcomeIdFactory;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.StepHandle;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
@@ -14,13 +16,13 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 框架内置 {@link FrameworkListener}：把 web / 框架-bus 生命周期桥接进 {@link ReportBus}，
- * 使<b>非 Cucumber</b> 运行也能产出 TestOutcome（对齐 框架「任何测试引擎都产出 outcome」语义）。
+ * 框架内置 {@link FrameworkListener}：把 web / 框架-bus 生命周期交给 L2
+ * {@link LifecycleDispatcher}，使<b>非 Cucumber</b> 运行也绑定 {@code ScenarioContext} 并产出 TestOutcome。
  *
- * <p><b>防重复计数</b>：Cucumber 路由 {@code PwReportPlugin} 驱动 {@link ReportBus} 产出 outcome，
+ * <p><b>防重复计数</b>：Cucumber 路由 {@code PwReportPlugin} 直接驱动 {@link ReportBus} 产出 outcome，
  * 并在运行开始打 {@code ReportBus.ReportSource.CUCUMBER} 标记；本监听器仅在 source 为
  * {@code GENERIC} 时驱动 outcome 生命周期，Cucumber 路下退化为 no-op（证据 enrich 仍由既有
- * {@code ReportingBridge} 路径处理，不受影响）。</p>
+ * {@code ReportingBridge} 路径处理，不受影响）。BDD 迁入 L2 后此处互斥改读 kind/engine。</p>
  *
  * <p><b>显式开启</b>：受系统属性 {@code pw.report.generic.bridge.enabled} 门控（默认 false）。
  * 理由：本框架主用 Cucumber，且 {@code pw.report.enabled} 默认 true，若无条件驱动会在单测 /
@@ -52,7 +54,7 @@ public final class ReportBusLifecycleListener implements FrameworkListener {
         }
     }
 
-    private final ThreadLocal<StepHandle> caseHandle = new ThreadLocal<>();
+    private final ThreadLocal<CaseHandle> caseHandle = new ThreadLocal<>();
     private final ThreadLocal<Deque<StepHandle>> stepStack = ThreadLocal.withInitial(ArrayDeque::new);
     private final ThreadLocal<Long> caseStartNanos = new ThreadLocal<>();
     private final ThreadLocal<AtomicBoolean> scenarioFailed = ThreadLocal.withInitial(AtomicBoolean::new);
@@ -66,9 +68,10 @@ public final class ReportBusLifecycleListener implements FrameworkListener {
         if (!shouldDrive(bus)) {
             return;
         }
-        String baseId = OutcomeIdFactory.timestampedId(stripScenarioSuffix(scenarioName));
-        StepHandle handle = bus.startCase(baseId, "generic", scenarioName, List.of(), null);
-        caseHandle.set(handle);
+        CaseIdentity identity = CaseIdentity.tdd(
+                "JUNIT", "generic", stripScenarioSuffix(scenarioName), null, List.of());
+        // L2 先绑定 ScenarioContext，再由 SPI 适配器驱动 ReportBus；TDD 的 caseId 不再塌缩为 "-"。
+        caseHandle.set(LifecycleDispatcher.begin(identity));
         caseStartNanos.set(FrameworkClock.nanoTime());
         scenarioFailed.get().set(false);
     }
@@ -82,16 +85,18 @@ public final class ReportBusLifecycleListener implements FrameworkListener {
         if (!shouldDrive(bus)) {
             return;
         }
-        StepHandle handle = caseHandle.get();
+        CaseHandle handle = caseHandle.get();
         caseHandle.remove();
-        if (handle == null || handle.isNoop()) {
+        if (handle == null) {
             return;
         }
         long durationMs = caseStartNanos.get() == null ? 0L
                 : (FrameworkClock.nanoTime() - caseStartNanos.get()) / 1_000_000;
         caseStartNanos.remove();
-        TestResult result = failed ? TestResult.FAILURE : TestResult.SUCCESS;
-        bus.finishCase(handle, result, null, durationMs);
+        com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult result =
+                failed ? com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult.FAILURE
+                        : com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult.SUCCESS;
+        LifecycleDispatcher.finish(handle, result, null, durationMs);
     }
 
     @Override

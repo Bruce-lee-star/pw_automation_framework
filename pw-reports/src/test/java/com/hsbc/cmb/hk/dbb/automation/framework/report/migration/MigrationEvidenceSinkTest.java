@@ -3,6 +3,8 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiCallEvidence;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiComparisonPolicy;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ValuePattern;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -60,6 +62,10 @@ class MigrationEvidenceSinkTest {
     }
 
     private ApiCallEvidence evidence(String responseBody) {
+        return evidence(responseBody, ApiComparisonPolicy.empty());
+    }
+
+    private ApiCallEvidence evidence(String responseBody, ApiComparisonPolicy policy) {
         return ApiCallEvidence.builder()
                 .caseId("deposit-happy-path")
                 .stepId("step-1")
@@ -81,6 +87,7 @@ class MigrationEvidenceSinkTest {
                 .elapsedMs(42)
                 .startedAt("2026-12-16T10:00:00Z")
                 .finishedAt("2026-12-16T10:00:01Z")
+                .comparisonPolicy(policy)
                 .build();
     }
 
@@ -94,6 +101,28 @@ class MigrationEvidenceSinkTest {
         assertThat(content).doesNotContain("super-secret-token-value");
         assertThat(content).doesNotContain("SESSION=abc123");
         assertThat(content).contains("*****");
+    }
+
+    @Test
+    @DisplayName("代码专项比对策略随证据落盘：报告可解释哪些字段/头被忽略或归一")
+    void comparisonPolicyIsPersistedInSnapshot() throws IOException {
+        ApiComparisonPolicy policy = ApiComparisonPolicy.empty()
+                .ignoreFields(" OrderNumber ")
+                .ignorePaths("response.body.items[*].amount")
+                .volatileFields(" X-Internal-Time ")
+                .ignoreRequestHeaders(" X-Secret-Internal ")
+                .normalizeRequestHeaderValues(ValuePattern.UUID, " X-Correlation-Uuid ");
+        sink.record(evidence("{\"id\":1}", policy));
+
+        JsonNode record = MAPPER.readTree(Files.readString(firstPart(), StandardCharsets.UTF_8).trim());
+        JsonNode node = record.path("comparisonPolicy");
+        assertThat(node.path("source").asText()).isEqualTo("CODE");
+        assertThat(node.path("ignoreFields").get(0).asText()).isEqualTo("ordernumber");
+        assertThat(node.path("ignorePaths").get(0).asText()).isEqualTo("response.body.items[*].amount");
+        assertThat(node.path("volatileFields").get(0).asText()).isEqualTo("x-internal-time");
+        assertThat(node.path("ignoredHeaders").get(0).asText()).isEqualTo("x-secret-internal");
+        assertThat(node.path("headerValuePatterns").path("UUID").get(0).asText())
+                .isEqualTo("x-correlation-uuid");
     }
 
     @Test

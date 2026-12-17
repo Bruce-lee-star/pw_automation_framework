@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 
@@ -40,6 +41,23 @@ final class MigrationIgnorePaths {
 
     static MigrationIgnorePaths empty() {
         return new MigrationIgnorePaths(List.of());
+    }
+
+    /** 用代码策略里的路径构造匹配器；空项按与配置相同的口径丢弃。 */
+    static MigrationIgnorePaths fromPatterns(Collection<String> patterns) {
+        List<String> cleaned = new ArrayList<>();
+        if (patterns != null) {
+            for (String item : patterns) {
+                if (item == null) {
+                    continue;
+                }
+                String value = item.trim().toLowerCase(Locale.ROOT);
+                if (!value.isEmpty()) {
+                    cleaned.add(value);
+                }
+            }
+        }
+        return cleaned.isEmpty() ? empty() : new MigrationIgnorePaths(cleaned);
     }
 
     /** 读配置；空串 / 非法项一律丢弃，不影响比对。 */

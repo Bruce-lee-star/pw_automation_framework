@@ -66,6 +66,9 @@ public final class ApiCallEvidence {
     // 采集元数据
     private final String captureError;
 
+    /** 代码内声明的 per-API 比对策略；缺省为空，旧调用方零感知。 */
+    private final ApiComparisonPolicy comparisonPolicy;
+
     private ApiCallEvidence(Builder b) {
         this.caseId = b.caseId;
         this.stepId = b.stepId;
@@ -97,6 +100,7 @@ public final class ApiCallEvidence {
         this.startedAt = b.startedAt;
         this.finishedAt = b.finishedAt;
         this.captureError = b.captureError;
+        this.comparisonPolicy = b.comparisonPolicy == null ? ApiComparisonPolicy.empty() : b.comparisonPolicy;
     }
 
     /** Builder 入口的防御性副本：调用方后续改动源 Map 不会影响已构建对象。 */
@@ -236,6 +240,10 @@ public final class ApiCallEvidence {
         return captureError;
     }
 
+    public ApiComparisonPolicy getComparisonPolicy() {
+        return comparisonPolicy;
+    }
+
     /** 可复用构造器：sink 需要补 {@code captureError} 时经 {@link #toBuilder()} 派生新实例。 */
     public Builder toBuilder() {
         Builder b = new Builder();
@@ -269,6 +277,7 @@ public final class ApiCallEvidence {
         b.startedAt = startedAt;
         b.finishedAt = finishedAt;
         b.captureError = captureError;
+        b.comparisonPolicy = comparisonPolicy;
         return b;
     }
 
@@ -311,6 +320,7 @@ public final class ApiCallEvidence {
         private String startedAt;
         private String finishedAt;
         private String captureError;
+        private ApiComparisonPolicy comparisonPolicy = ApiComparisonPolicy.empty();
 
         public Builder caseId(String v) {
             this.caseId = v;
@@ -459,6 +469,11 @@ public final class ApiCallEvidence {
 
         public Builder captureError(String v) {
             this.captureError = v;
+            return this;
+        }
+
+        public Builder comparisonPolicy(ApiComparisonPolicy v) {
+            this.comparisonPolicy = v == null ? ApiComparisonPolicy.empty() : v;
             return this;
         }
 

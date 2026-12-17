@@ -112,6 +112,14 @@
     <@m.featureOverview groups ""/>
   </div>
 
+  <#-- 迁移入口：仅同目录存在 migration-report 产物时渲染；无产物时零渲染，页面结构不变（设计 6.5）。 -->
+  <#if migrationLink?has_content>
+  <div class="card" data-section="migration-entry">
+    <h3><span class="icon"></span>API Migration<span class="aside">双快照比对结论 · click to open</span></h3>
+    <p><a href="${migrationLink?html}" data-migration-link>View migration report<#if migrationSummary?has_content> · ${migrationSummary?html}</#if></a></p>
+  </div>
+  </#if>
+
   </div><#-- /Overview pane -->
 
   <#if rerunRounds?has_content>

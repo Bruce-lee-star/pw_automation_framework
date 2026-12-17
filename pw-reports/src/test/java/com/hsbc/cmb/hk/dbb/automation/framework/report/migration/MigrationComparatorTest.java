@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiComparisonPolicy;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ValuePattern;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -12,6 +14,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -104,14 +107,40 @@ class MigrationComparatorTest {
     }
 
     private JsonNode diffOf(JsonNode report, String type) {
+        List<JsonNode> found = diffsOf(report, type);
+        return found.isEmpty() ? null : found.get(0);
+    }
+
+    private List<JsonNode> diffsOf(JsonNode report, String type) {
+        List<JsonNode> found = new ArrayList<>();
         for (JsonNode api : report.path("apis")) {
             for (JsonNode diff : api.path("diffs")) {
                 if (type.equals(diff.path("type").asText())) {
-                    return diff;
+                    found.add(diff);
                 }
             }
         }
-        return null;
+        return found;
+    }
+
+    private ObjectNode requestHeader(ObjectNode record, String name, String value) {
+        ((ObjectNode) record.path("request").path("headers")).put(name, value);
+        return record;
+    }
+
+    /** 与 sink 的快照节点同形：comparator 只认这份落盘契约，不依赖 pw-api-core。 */
+    private ObjectNode withPolicy(ObjectNode record, ApiComparisonPolicy policy) {
+        ObjectNode node = MAPPER.createObjectNode();
+        node.put("source", "CODE");
+        node.set("ignoreFields", MAPPER.valueToTree(ApiComparisonPolicy.sorted(policy.ignoreFields())));
+        node.set("ignorePaths", MAPPER.valueToTree(ApiComparisonPolicy.sorted(policy.ignorePaths())));
+        node.set("volatileFields", MAPPER.valueToTree(ApiComparisonPolicy.sorted(policy.volatileFields())));
+        node.set("ignoredHeaders", MAPPER.valueToTree(ApiComparisonPolicy.sorted(policy.ignoredHeaders())));
+        ObjectNode patterns = node.putObject("headerValuePatterns");
+        policy.headerValuePatterns().forEach((pattern, headers) ->
+                patterns.set(pattern.token(), MAPPER.valueToTree(ApiComparisonPolicy.sorted(headers))));
+        record.set("comparisonPolicy", node);
+        return record;
     }
 
     // ---------- 用例 ----------
@@ -391,5 +420,217 @@ class MigrationComparatorTest {
         assertThat(result.report().path("evidence").path("inconclusiveReasons").toString())
                 .contains("SNAPSHOT_INCOMPLETE");
         assertThat(result.report().path("evidence").path("captureError").asLong()).isZero();
+    }
+
+    @Test
+    @DisplayName("status mismatch 是硬失败：策略忽略与同 Host 的 INCONCLUSIVE 都不能压过它")
+    void statusMismatchHardFailsOverIgnoreAndInconclusive() throws IOException {
+        ApiComparisonPolicy policy = ApiComparisonPolicy.empty().ignoreFields("responseCode");
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        Path base = snapshot(baseDir, List.of(withPolicy(
+                record(baseDir, "deposit", LEGACY, 200, "{\"id\":1}", "Mon"), policy)));
+        Path cand = snapshot(candDir, List.of(withPolicy(
+                record(candDir, "deposit", LEGACY, 500, "{\"id\":1}", "Mon"), policy)));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out-hard-fail"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
+        assertThat(result.report().path("evidence").path("inconclusiveReasons").toString())
+                .contains("SAME_HOST");
+        JsonNode diff = diffOf(result.report(), "STATUS_MISMATCH");
+        assertThat(diff).isNotNull();
+        assertThat(diff.path("path").asText()).isEqualTo("response.responseCode");
+        assertThat(diff.path("hardFail").asBoolean()).isTrue();
+        assertThat(diff.path("policySource").asText()).isEqualTo("STATUS");
+        assertThat(diff.path("diffClass").asText()).isEqualTo("MISMATCH");
+        assertThat(diffOf(result.report(), "IGNORED")).isNull();
+    }
+
+    @Test
+    @DisplayName("一侧无响应码（0 vs 200）：证据不全，INCONCLUSIVE 而非硬失败")
+    void missingStatusCodeIsInconclusive() throws IOException {
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        Path base = snapshot(baseDir, List.of(
+                record(baseDir, "deposit", LEGACY, 0, "{\"id\":1}", "Mon")));
+        Path cand = snapshot(candDir, List.of(
+                record(candDir, "deposit", NEW, 200, "{\"id\":1}", "Mon")));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out-zero-status"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        JsonNode diff = diffOf(result.report(), "STATUS_INCOMPLETE");
+        assertThat(diff).isNotNull();
+        assertThat(diff.path("path").asText()).isEqualTo("response.responseCode");
+        assertThat(diff.path("hardFail").asBoolean()).isFalse();
+        assertThat(diff.path("baseline").asText()).isEqualTo("0");
+        assertThat(diff.path("candidate").asText()).isEqualTo("200");
+    }
+
+    @Test
+    @DisplayName("代码策略 ignoreFields / ignorePaths：记为 CODE 来源的 IGNORED，不影响 verdict")
+    void codeIgnorePolicySuppressesFieldDiffs() throws IOException {
+        ApiComparisonPolicy policy = ApiComparisonPolicy.empty()
+                .ignoreFields("orderNumber")
+                .ignorePaths("request.headers.x-internal");
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        ObjectNode baseRecord = withPolicy(record(baseDir, "deposit", LEGACY, 200,
+                "{\"id\":1,\"orderNumber\":\"A-1\"}", "Mon"), policy);
+        ObjectNode candRecord = withPolicy(record(candDir, "deposit", NEW, 200,
+                "{\"id\":1,\"orderNumber\":\"B-2\"}", "Mon"), policy);
+        requestHeader(baseRecord, "X-Internal", "old");
+        requestHeader(candRecord, "X-Internal", "new");
+        Path base = snapshot(baseDir, List.of(baseRecord));
+        Path cand = snapshot(candDir, List.of(candRecord));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out-code-ignore"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.EQUAL);
+        assertThat(result.report().path("summary").path("ignoredFields").asInt()).isEqualTo(2);
+        List<JsonNode> ignored = diffsOf(result.report(), "IGNORED");
+        assertThat(ignored).hasSize(2);
+        assertThat(ignored).extracting((JsonNode d) -> d.path("path").asText())
+                .containsExactlyInAnyOrder("response.body.orderNumber", "request.headers.x-internal");
+        assertThat(ignored).allSatisfy(d -> {
+            assertThat(d.path("level").asText()).isEqualTo("IGNORE");
+            assertThat(d.path("diffClass").asText()).isEqualTo("IGNORED");
+            assertThat(d.path("policySource").asText()).isEqualTo("CODE");
+        });
+    }
+
+    @Test
+    @DisplayName("随机请求头按 UUID 值形态归一：标准 UUID 与 32 位无连字符视为相等")
+    void uuidHeaderValuesAreNormalized() throws IOException {
+        ApiComparisonPolicy policy = ApiComparisonPolicy.empty()
+                .normalizeRequestHeaderValues(ValuePattern.UUID, "X-Correlation-Uuid");
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        ObjectNode baseRecord = withPolicy(
+                record(baseDir, "deposit", LEGACY, 200, "{\"id\":1}", "Mon"), policy);
+        ObjectNode candRecord = withPolicy(
+                record(candDir, "deposit", NEW, 200, "{\"id\":1}", "Mon"), policy);
+        requestHeader(baseRecord, "X-Correlation-Uuid", "123e4567-e89b-12d3-a456-426614174000");
+        requestHeader(candRecord, "X-Correlation-Uuid", "123e4567e89b12d3a456426614174000");
+        Path base = snapshot(baseDir, List.of(baseRecord));
+        Path cand = snapshot(candDir, List.of(candRecord));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out-uuid-normalized"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.EQUAL);
+        assertThat(diffOf(result.report(), "FIELD_MISMATCH")).isNull();
+        assertThat(diffOf(result.report(), "IGNORED")).isNull();
+    }
+
+    @Test
+    @DisplayName("UUID 归一不掩盖普通值差异：非 UUID 请求头仍按原值比对")
+    void nonUuidHeaderValueStillFails() throws IOException {
+        ApiComparisonPolicy policy = ApiComparisonPolicy.empty()
+                .normalizeRequestHeaderValues(ValuePattern.UUID, "X-Correlation-Uuid");
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        ObjectNode baseRecord = withPolicy(
+                record(baseDir, "deposit", LEGACY, 200, "{\"id\":1}", "Mon"), policy);
+        ObjectNode candRecord = withPolicy(
+                record(candDir, "deposit", NEW, 200, "{\"id\":1}", "Mon"), policy);
+        requestHeader(baseRecord, "X-Correlation-Uuid", "not-a-uuid");
+        requestHeader(candRecord, "X-Correlation-Uuid", "still-not-a-uuid");
+        Path base = snapshot(baseDir, List.of(baseRecord));
+        Path cand = snapshot(candDir, List.of(candRecord));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out-non-uuid"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
+        JsonNode diff = diffOf(result.report(), "FIELD_MISMATCH");
+        assertThat(diff).isNotNull();
+        assertThat(diff.path("path").asText()).isEqualTo("request.headers.x-correlation-uuid");
+        assertThat(diff.path("baseline").asText()).isEqualTo("not-a-uuid");
+    }
+
+    @Test
+    @DisplayName("UUID 归一不忽略 header 结构：一侧缺失仍 FAIL")
+    void uuidPolicyDoesNotHideMissingHeader() throws IOException {
+        ApiComparisonPolicy policy = ApiComparisonPolicy.empty()
+                .normalizeRequestHeaderValues(ValuePattern.UUID, "X-Correlation-Uuid");
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        ObjectNode baseRecord = withPolicy(
+                record(baseDir, "deposit", LEGACY, 200, "{\"id\":1}", "Mon"), policy);
+        ObjectNode candRecord = withPolicy(
+                record(candDir, "deposit", NEW, 200, "{\"id\":1}", "Mon"), policy);
+        requestHeader(baseRecord, "X-Correlation-Uuid", "123e4567-e89b-12d3-a456-426614174000");
+        Path base = snapshot(baseDir, List.of(baseRecord));
+        Path cand = snapshot(candDir, List.of(candRecord));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out-missing-uuid-header"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
+        JsonNode diff = diffOf(result.report(), "FIELD_MISSING");
+        assertThat(diff).isNotNull();
+        assertThat(diff.path("path").asText()).isEqualTo("request.headers.x-correlation-uuid");
+    }
+
+    @Test
+    @DisplayName("旧快照两侧都缺策略节点：记 POLICY_SNAPSHOT_MISSING WARN，但仍保持 EQUAL")
+    void oldSnapshotsWithoutPolicyRemainEqual() throws IOException {
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        Path base = snapshot(baseDir, List.of(
+                record(baseDir, "deposit", LEGACY, 200, "{\"id\":1}", "Mon")));
+        Path cand = snapshot(candDir, List.of(
+                record(candDir, "deposit", NEW, 200, "{\"id\":1}", "Mon")));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out-old-policy"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.EQUAL);
+        JsonNode diff = diffOf(result.report(), "POLICY_SNAPSHOT_MISSING");
+        assertThat(diff).isNotNull();
+        assertThat(diff.path("level").asText()).isEqualTo("WARN");
+        assertThat(diff.path("diffClass").asText()).isEqualTo("VOLATILE");
+    }
+
+    @Test
+    @DisplayName("单侧缺策略快照：INCONCLUSIVE，不凭空假定两侧策略一致")
+    void singleSideMissingPolicyIsInconclusive() throws IOException {
+        ApiComparisonPolicy policy = ApiComparisonPolicy.empty().ignoreFields("amount");
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        Path base = snapshot(baseDir, List.of(withPolicy(
+                record(baseDir, "deposit", LEGACY, 200, "{\"id\":1}", "Mon"), policy)));
+        Path cand = snapshot(candDir, List.of(
+                record(candDir, "deposit", NEW, 200, "{\"id\":1}", "Mon")));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out-one-sided-policy"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        JsonNode diff = diffOf(result.report(), "POLICY_SNAPSHOT_MISSING");
+        assertThat(diff).isNotNull();
+        assertThat(diff.path("baseline").asText()).isEqualTo("present");
+        assertThat(diff.path("candidate").asText()).isEqualTo("absent");
+        assertThat(result.report().path("summary").path("inconclusive").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("两轮代码策略不一致：COMPARISON_POLICY_MISMATCH + INCONCLUSIVE")
+    void policyDriftIsInconclusive() throws IOException {
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        Path base = snapshot(baseDir, List.of(withPolicy(
+                record(baseDir, "deposit", LEGACY, 200, "{\"id\":1}", "Mon"),
+                ApiComparisonPolicy.empty())));
+        Path cand = snapshot(candDir, List.of(withPolicy(
+                record(candDir, "deposit", NEW, 200, "{\"id\":1}", "Mon"),
+                ApiComparisonPolicy.empty().ignoreFields("amount"))));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out-policy-drift"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        JsonNode diff = diffOf(result.report(), "COMPARISON_POLICY_MISMATCH");
+        assertThat(diff).isNotNull();
+        assertThat(diff.path("path").asText()).isEqualTo("comparisonPolicy");
+        assertThat(diff.path("level").asText()).isEqualTo("WARN");
+        assertThat(diff.path("baseline").asText()).doesNotContain("amount");
+        assertThat(diff.path("candidate").asText()).contains("amount");
     }
 }

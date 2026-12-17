@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.listener;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.context.ScenarioContext;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
@@ -11,6 +12,7 @@ import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -39,15 +41,21 @@ public class ReportBusLifecycleListenerTest {
     public void tearDown() {
         bus.setSource(savedSource);
         System.clearProperty(BRIDGE_FLAG);
+        ScenarioContext.resetAll();
     }
 
     @Test
     public void genericRunProducesOneOutcome() {
         int before = bus.sessionCount();
         listener.beforeScenario("Login as user");
+        String boundCaseId = ScenarioContext.currentScenarioId();
+        assertNotNull("TDD 场景必须绑定 L2 caseId", boundCaseId);
+        assertTrue("caseId 应由 L2 按 yyyyMMdd-HHmmss-<sha256> 生成",
+                boundCaseId.matches("\\d{8}-\\d{6}-[0-9a-f]{64}"));
         listener.beforeStep("open page");
         listener.afterStep("open page");
         listener.afterScenario("Login as user", false);
+        assertNull("场景结束后必须解绑 ScenarioContext", ScenarioContext.currentScenarioId());
 
         assertEquals("GENERIC 路应产出 1 个 outcome", before + 1, bus.sessionCount());
         TestOutcome o = outcomeByName("Login as user");

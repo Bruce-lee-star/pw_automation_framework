@@ -47,7 +47,9 @@ public final class AggregateBuilder {
             Template template = FREEMARKER.getTemplate("index.ftl");
             String html;
             try (StringWriter sw = new StringWriter()) {
-                template.process(indexModel(outcomes), sw);
+                Map<String, Object> model = indexModel(outcomes);
+                model.putAll(MigrationReportLink.from(dir));
+                template.process(model, sw);
                 html = sw.toString();
             }
             Files.createDirectories(dir);

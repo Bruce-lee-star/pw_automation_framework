@@ -91,6 +91,7 @@ public final class ApiEvidenceEmitter {
                     .elapsedMs(elapsedMs)
                     .startedAt(startedAt)
                     .finishedAt(finishedAt)
+                    .comparisonPolicy(entity.getComparisonPolicy())
                     .build();
             ReportingBridgeRegistry.get().recordApiEvidence(evidence);
         } catch (Throwable t) {

@@ -1,5 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.cucumber;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseIdGenerator;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseIdentity;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
 import org.junit.jupiter.api.DisplayName;
@@ -87,5 +89,19 @@ class OutcomeIdTest {
         } finally {
             bus.finishRun();
         }
+    }
+
+    @Test
+    @DisplayName("身份生成唯一来源：报告外观委托 L2 生成器，摘要规则零回归")
+    void l2GeneratorIsSingleSource() {
+        ZonedDateTime timestamp = ZonedDateTime.of(2026, 11, 1, 11, 2, 3, 0,
+                ZoneId.of("Asia/Shanghai"));
+
+        assertThat(OutcomeIdFactory.baseId("file:///features/login.feature", 12,
+                "User logs in with valid creds", timestamp))
+                .isEqualTo(CaseIdentity.bdd("CUCUMBER", "file:///features/login.feature", 12,
+                        "User logs in with valid creds", null, null, timestamp).caseId());
+        assertThat(OutcomeIdFactory.timestampedId("raw-id", timestamp))
+                .isEqualTo(CaseIdGenerator.timestampedId("raw-id", timestamp));
     }
 }

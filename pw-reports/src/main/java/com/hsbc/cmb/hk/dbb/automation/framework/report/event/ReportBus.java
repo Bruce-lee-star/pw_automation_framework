@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.event;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseKind;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
@@ -277,6 +278,14 @@ public final class ReportBus {
     }
 
     public StepHandle startCase(String baseId, String feature, String scenario, List<String> tags, String featurePath) {
+        return startCase(baseId, feature, scenario, tags, featurePath, null, null);
+    }
+
+    /**
+     * L2 入口：除报告身份外，同时携带 {@code kind}/{@code engine}，避免范式与引擎混在一个 source 字段里。
+     */
+    public StepHandle startCase(String baseId, String feature, String scenario, List<String> tags,
+                                String featurePath, CaseKind kind, String engine) {
         if (!enabled) {
             return StepHandle.NOOP;
         }
@@ -287,7 +296,7 @@ public final class ReportBus {
         // 用例级控制台捕获（钩子输出等）：压栈，步骤开始时再压步骤 sink 盖在上层
         ConsoleCapture.clear();
         ConsoleCapture.push((isError, line) -> session.appendConsole(isError, scrub.scrubLine(line)));
-        fanOut(new CaseStartedEvent(session.outcomeId(), feature, scenario));
+        fanOut(new CaseStartedEvent(session.outcomeId(), feature, scenario, kind, engine));
         return handle;
     }
 

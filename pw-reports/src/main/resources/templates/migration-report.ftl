@@ -443,7 +443,7 @@
 </#macro>
 
 <div class="topbar">
-  <div class="topbar-side"><span class="topbar-ver">schema ${schemaVersion?html} · <#if compare>${mode?html}<#else>single round</#if></span></div>
+  <div class="topbar-side"><a href="index.html" data-back-to-index>&larr; Test Report</a><span class="topbar-ver">schema ${schemaVersion?html} · <#if compare>${mode?html}<#else>single round</#if></span></div>
   <div class="topbar-title">${title?html}</div>
   <div class="topbar-side is-right">
     <div class="topbar-stack">
@@ -461,7 +461,7 @@
 
   <#if compare>
     <#-- KPI：一眼结论。verdict 用词，其余四项是计数 -->
-    <div class="kpis">
+    <div class="kpis" data-section="conclusion" data-verdict="${summary.verdict?html}" data-failed-cases="${failedCases?c}">
       <div class="kpi kv-${summary.verdict?html}">
         <div class="label">Overall</div>
         <div class="num txt">${summary.verdictLabel?html}</div>
@@ -495,7 +495,7 @@
     </div>
   <#else>
     <#-- 单轮：没有比对结论，只交代这轮采到什么 -->
-    <div class="kpis k4">
+    <div class="kpis k4" data-section="conclusion-single" data-failed-cases="${failedCases?c}">
       <div class="kpi" style="--c:var(--primary)">
         <div class="label">APIs captured</div>
         <div class="num">${summary.totalApis?c}</div>
@@ -519,8 +519,19 @@
     </div>
   </#if>
 
+  <div class="note conclusion-detail" data-section="conclusion-detail">
+    <span>mode ${mode?html}</span>
+    <span>config ${configFingerprint?html}</span>
+    <span><#if snapshotComplete>snapshot complete<#else>snapshot incomplete</#if></span>
+    <#if reasons?has_content>
+      <ul class="reasons">
+        <#list reasons as reason><li data-reason="${reason?html}">${reason?html}</li></#list>
+      </ul>
+    </#if>
+  </div>
+
   <#-- 轮次事实：这一轮跑在哪、跑多久、采了多少 -->
-  <div class="card">
+  <div class="card" data-section="round-results">
     <#if compare>
       <h3><span class="icon"></span>Two rounds<span class="aside">baseline → candidate · same account, sequential</span></h3>
       <#list ['baseline', 'candidate'] as side>
@@ -644,7 +655,7 @@
         <tbody>
         <#list apiGroups as g>
           <tr class="case-row<#if (g.blocking gt 0)> has-bad<#elseif (g.warn gt 0)> has-warn</#if>"
-              data-case="${g.caseId?html}" data-verdict="${g.apis[0].verdict?html}"
+              data-case="${g.caseId?html}" data-verdict="${g.caseVerdict?html}"
               data-blocking="${g.blocking?c}" data-warn="${g.warn?c}" data-count="${g.count?c}">
             <td>
               <span class="cname">${g.caseName?html}</span>
@@ -667,7 +678,7 @@
             </td>
             <td class="num-cell"><#if (g.blocking gt 0)><span class="hot">${g.blocking?c}</span><#else><span class="zero">0</span></#if></td>
             <td class="num-cell col-vol"><#if (g.warn gt 0)><span class="warm">${g.warn?c}</span><#else><span class="zero">0</span></#if></td>
-            <td class="col-ver"><span class="badge v-${g.apis[0].verdict?html}">${g.apis[0].verdictLabel?html}</span></td>
+            <td class="col-ver"><span class="badge v-${g.caseVerdict?html}">${g.caseVerdictLabel?html}</span></td>
             <td class="col-open"><button type="button" class="btn sm js-open">Open →</button></td>
           </tr>
           <tr class="det-row" hidden>
@@ -763,16 +774,18 @@
                     </div>
 
                     <#if api.diffs?has_content>
-                      <details class="diffs">
+                      <details class="diffs" data-diff-open="<#if api.verdict == 'FAIL' || api.verdict == 'INCONCLUSIVE'>true<#else>false</#if>"<#if api.verdict == 'FAIL' || api.verdict == 'INCONCLUSIVE'> open</#if>>
                         <summary>all field differences (${api.diffCount?c}<#if (api.ignoredCount gt 0)>, ${api.ignoredCount?c} ignored</#if>)</summary>
                         <table>
-                          <thead><tr><th>Path</th><th>Type</th><th>Level</th><th>baseline</th><th>candidate</th></tr></thead>
+                          <thead><tr><th>Path</th><th>Type</th><th>Level</th><th>Class</th><th>Source</th><th>baseline</th><th>candidate</th></tr></thead>
                           <tbody>
                           <#list api.diffs as d>
                             <tr>
                               <td>${d.path?html}</td>
                               <td class="t">${d.type?html}</td>
                               <td><span class="flag <#if d.level == 'ERROR'>bad<#elseif d.level == 'IGNORE'>ig<#else>warn</#if>">${d.level?html}</span></td>
+                              <td>${d.diffClass?html}</td>
+                              <td>${d.policySource?html}</td>
                               <td>${d.baseline?html}</td>
                               <td>${d.candidate?html}</td>
                             </tr>
@@ -878,6 +891,37 @@
       <p class="note">No API records were captured — check the run directory.</p>
     </#if>
   </div>
+
+  <#if compare>
+    <div class="card" data-section="diff-inventory">
+      <h3>Field classification<span class="aside">three lists derived from diffClass · source tells why</span></h3>
+      <#list diffLists as list>
+        <section class="diff-list" data-diff-class="${list.diffClass?html}">
+          <h4>${list.title?html} <span class="cnt">${list.count?c}</span></h4>
+          <#if list.items?has_content>
+            <table class="tbl">
+              <thead><tr><th>Case</th><th>API</th><th>Path</th><th>Type</th><th>Source</th><th>baseline</th><th>candidate</th></tr></thead>
+              <tbody>
+              <#list list.items as item>
+                <tr class="diff-item" data-diff-class="${list.diffClass?html}" data-policy-source="${item.policySource?html}">
+                  <td>${item.caseName?html}</td>
+                  <td>${item.method?html} ${item.endpoint?html}</td>
+                  <td>${item.path?html}</td>
+                  <td>${item.type?html}</td>
+                  <td>${item.policySource?html}</td>
+                  <td>${item.baseline?html}</td>
+                  <td>${item.candidate?html}</td>
+                </tr>
+              </#list>
+              </tbody>
+            </table>
+          <#else>
+            <p class="note">None recorded.</p>
+          </#if>
+        </section>
+      </#list>
+    </div>
+  </#if>
 
   <footer>API migration report · schema ${schemaVersion?html} · offline capable (no server required)</footer>
 </div>
