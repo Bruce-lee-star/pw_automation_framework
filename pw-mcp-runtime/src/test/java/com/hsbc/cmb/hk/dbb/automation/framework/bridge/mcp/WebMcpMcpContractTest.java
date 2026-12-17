@@ -654,7 +654,8 @@ public class WebMcpMcpContractTest {
             request.set("params", params);
         }
         JsonNode frame = McpProtocol.handle(request, new SkeletonToolAdapter(), browser,
-                governance, GovernanceTestSupport.context());
+                ApiToolAdapter.unavailable(), governance, GovernanceTestSupport.context(),
+                null, new ProtocolLimiters());
         assertNotNull(frame);
         return frame;
     }

@@ -2249,7 +2249,8 @@ public class BrowserMcpContractTest {
             request.set("params", params);
         }
         JsonNode frame = McpProtocol.handle(request, new SkeletonToolAdapter(), browser,
-                GovernanceTestSupport.allowAll(sink), GovernanceTestSupport.context());
+                ApiToolAdapter.unavailable(), GovernanceTestSupport.allowAll(sink),
+                GovernanceTestSupport.context(), null, new ProtocolLimiters());
         assertNotNull(frame);
         return frame;
     }

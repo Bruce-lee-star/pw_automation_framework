@@ -1217,7 +1217,8 @@ public class AgentGovernanceContractTest {
     private static JsonNode call(JsonNode request, SkeletonToolAdapter adapter,
                                  BrowserToolAdapter browser,
                                  AgentGovernanceHarness governance, GovernanceContext context) {
-        JsonNode frame = McpProtocol.handle(request, adapter, browser, governance, context);
+        JsonNode frame = McpProtocol.handle(request, adapter, browser, ApiToolAdapter.unavailable(),
+                governance, context, null, new ProtocolLimiters());
         assertNotNull(frame);
         return frame;
     }

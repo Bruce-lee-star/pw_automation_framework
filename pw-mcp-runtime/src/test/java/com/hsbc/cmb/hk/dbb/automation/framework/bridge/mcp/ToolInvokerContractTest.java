@@ -77,7 +77,7 @@ public class ToolInvokerContractTest {
         arguments.put("skeletonJson", "{}");
         JsonNode frame = McpProtocol.handle(call(McpToolCatalog.PROMPT, arguments), invoker,
                 GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
-                GovernanceTestSupport.context(), null);
+                GovernanceTestSupport.context(), null, new ProtocolLimiters());
 
         assertEquals("执行面必须收到工具名", List.of(McpToolCatalog.PROMPT), invoker.calls);
         JsonNode content = frame.path("result").path("content").path(0);
@@ -95,7 +95,7 @@ public class ToolInvokerContractTest {
         arguments.put("reference", "r");
         JsonNode frame = McpProtocol.handle(call(McpToolCatalog.CALL_API, arguments), invoker,
                 GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
-                GovernanceTestSupport.context(), null);
+                GovernanceTestSupport.context(), null, new ProtocolLimiters());
 
         assertEquals("拒绝码必须原样透传", McpProtocol.METHOD_NOT_FOUND, frame.path("error").path("code").asInt());
         assertEquals("no provider on classpath", frame.path("error").path("message").asText());
@@ -119,7 +119,7 @@ public class ToolInvokerContractTest {
         JsonNode frame = McpProtocol.handle(listTools(),
                 new StubInvoker(capabilities, null, null),
                 GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
-                GovernanceTestSupport.context(), null);
+                GovernanceTestSupport.context(), null, new ProtocolLimiters());
         return frame.path("result").path("tools");
     }
 
@@ -131,7 +131,7 @@ public class ToolInvokerContractTest {
         arguments.put("skeletonJson", "{}");
         JsonNode frame = McpProtocol.handle(call(McpToolCatalog.PROMPT, arguments), invoker,
                 GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
-                GovernanceTestSupport.context(), null);
+                GovernanceTestSupport.context(), null, new ProtocolLimiters());
 
         assertEquals(McpProtocol.INVALID_PARAMS, frame.path("error").path("code").asInt());
         assertEquals("argument 'target' must be a ref",

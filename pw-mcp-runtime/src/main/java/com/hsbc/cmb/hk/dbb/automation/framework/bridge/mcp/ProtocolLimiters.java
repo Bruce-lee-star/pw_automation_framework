@@ -9,12 +9,10 @@ import java.util.function.LongSupplier;
  * 第二个桥实例会继承第一个的配额状态，测试也只能靠 reset 钩子串行跑。把它们收进一个持有对象，
  * 由组合根（{@link McpServerRuntime}）创建并注入，窗口就跟着实例走。</p>
  *
- * <p>仍然保留 {@link #processWide()}：它是"没有组合根"的默认实例——直接喂帧的单元测试、
- * 以及老的静态入口都用它，行为与改造前一致（进程一份、可用钩子重置）。</p>
+ * <p>不再提供进程级共享实例：没有组合根的生产入口（{@code McpStdioServer.run}）每次运行
+ * 创建自己的一份，测试需要可控时钟时用包可见的 {@link #ProtocolLimiters(LongSupplier)}。</p>
  */
 public final class ProtocolLimiters {
-
-    private static final ProtocolLimiters PROCESS_WIDE = new ProtocolLimiters(System::nanoTime);
 
     private final McpProtocol.AuditLimiter validation;
     private final McpProtocol.AuditLimiter outputFailure;
@@ -32,10 +30,6 @@ public final class ProtocolLimiters {
         this.outbound = new McpProtocol.AuditLimiter(clock);
     }
 
-    /** 进程内默认实例：供无组合根的入口（静态 {@code handle} 重载、测试夹具）使用。 */
-    static ProtocolLimiters processWide() {
-        return PROCESS_WIDE;
-    }
 
     /** 校验拒绝（工具名/参数/schema/provider 缺失）的限流窗口。 */
     McpProtocol.AuditLimiter validation() {

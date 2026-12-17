@@ -16,9 +16,11 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceBudge
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.ApiToolAdapter;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.BrowserToolAdapter;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpProtocol;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.ProtocolLimiters;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.SkeletonToolAdapter;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultAgentGovernanceHarness;
@@ -329,7 +331,8 @@ public class ApproveCommandContractTest {
         request.put("method", "tools/call");
         request.set("params", params);
         JsonNode frame = McpProtocol.handle(request, new SkeletonToolAdapter(), browser,
-                harness, new GovernanceContext(session, principal));
+                ApiToolAdapter.unavailable(), harness, new GovernanceContext(session, principal),
+                null, new ProtocolLimiters());
         assertTrue("tools/call 必须有响应帧", frame != null);
         return frame;
     }

@@ -30,11 +30,11 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 隔离靶场 SPI 的 Playwright 实现（设计 §3.1.2.1 / R4 / R8）。
@@ -96,8 +96,8 @@ public final class RouteTestBedHarness implements IsolationHarness {
      */
     private volatile OutboundRequestGuard outboundGuard;
 
-    /** 每个会话的出站代理实例：与 Context 同生命周期，closeAll 一并回收（端口与在途套接字）。 */
-    private final Set<OutboundEgressProxy> proxies = ConcurrentHashMap.newKeySet();
+    /** 每个会话通道自己的出站代理：与通道同生命周期，受 {@link #sessionLock} 保护。 */
+    private final Map<PlaywrightChannel, OutboundEgressProxy> sessionProxies = new IdentityHashMap<>();
     /** 启动串行点：创建 Playwright、启动 Browser、开 Context/Page、导航都在这把锁内，避免并发双重启动。 */
     private final Object launchLock = new Object();
     /** 正在启动的会话数（受 {@link #sessionLock} 保护）：存在启动中的会话时，release 不得顺手关掉 Playwright。 */
@@ -175,6 +175,7 @@ public final class RouteTestBedHarness implements IsolationHarness {
             BrowserContext context = null;
             Playwright owner = null;
             boolean ownsPlaywright = false;
+            OutboundEgressProxy sessionProxy = null;
             try {
                 synchronized (sessionLock) {
                     owner = playwright;
@@ -218,7 +219,7 @@ public final class RouteTestBedHarness implements IsolationHarness {
                 }
                 //  出站闸下沉到网络层：路由层只看得见第一跳，服务端 302 之后的那一跳在浏览器网络栈
                 //  内部完成，守卫一次都不会被调用（靶场实测，见 OutboundEgressProxy 类注释）。
-                attachEgressProxy(contextOptions, proxies);
+                sessionProxy = attachEgressProxy(contextOptions);
                 context = browser.newContext(contextOptions);
                 if (RedirectValidationPolicy.guardMode() == RedirectValidationPolicy.RedirectGuardMode.STRICT) {
                     context.route("**", (Route route) -> {
@@ -279,9 +280,17 @@ public final class RouteTestBedHarness implements IsolationHarness {
                     }
                     this.lastPage = page;
                     open.add(channel);
+                    if (sessionProxy != null) {
+                        sessionProxies.put(channel, sessionProxy);
+                        sessionProxy = null;
+                    }
                 }
                 return channel;
             } catch (RuntimeException e) {
+                if (sessionProxy != null) {
+                    CloseGuard.closeQuietly("route-testbed-egress-proxy", sessionProxy);
+                    sessionProxy = null;
+                }
                 CloseGuard.closeQuietly("route-testbed-context", context);
                 CloseGuard.closeQuietly("route-testbed-browser", browser);
                 //  本线程装上的实例若没被任何会话使用，必须在失败路径认领关闭：
@@ -346,10 +355,12 @@ public final class RouteTestBedHarness implements IsolationHarness {
             return;
         }
         PlaywrightChannel target = null;
+        OutboundEgressProxy proxy = null;
         synchronized (sessionLock) {
             for (PlaywrightChannel channel : open) {
                 if (channel.currentPage() == page) {
                     open.remove(channel);
+                    proxy = sessionProxies.remove(channel);
                     lastPage = null;
                     target = channel;
                     break;
@@ -359,6 +370,9 @@ public final class RouteTestBedHarness implements IsolationHarness {
         //  close 是 Playwright 调用，放锁外：取消路径不能因为别人正在启动浏览器而阻塞。
         if (target != null) {
             target.close();
+            if (proxy != null) {
+                proxy.close();
+            }
         }
     }
 
@@ -387,8 +401,10 @@ public final class RouteTestBedHarness implements IsolationHarness {
             return;
         }
         Playwright idle = null;
+        OutboundEgressProxy proxy;
         synchronized (sessionLock) {
             open.remove(pc);
+            proxy = sessionProxies.remove(pc);
             if (lastPage != null && lastPage == pc.currentPage()) {
                 lastPage = null;
             }
@@ -400,14 +416,12 @@ public final class RouteTestBedHarness implements IsolationHarness {
             }
         }
         pc.close();
+        //  代理与通道同生命周期：只关本通道自己的那个，其它会话的代理不受影响。
+        if (proxy != null) {
+            proxy.close();
+        }
         if (idle != null) {
             CloseGuard.closeQuietly("route-testbed-playwright", idle);
-        }
-        //  代理与 Context 同生命周期：监听端口和在途套接字都要回收，否则 closeAll 之后
-        //  还会留下"一个没人用的代理端口 + 若干卡住的 relay 线程"。
-        for (OutboundEgressProxy proxy : new ArrayList<>(proxies)) {
-            proxies.remove(proxy);
-            proxy.close();
         }
     }
 
@@ -418,7 +432,7 @@ public final class RouteTestBedHarness implements IsolationHarness {
      * 在浏览器网络栈内部完成；{@code route.fetch(maxRedirects=0)} 也收不回跟随。代理在请求真正
      * 出网前判定，跳多少次都在它下面。没有守卫可用时（纯离线用例）不装，避免给每个会话白起线程。</p>
      */
-    void attachEgressProxy(Browser.NewContextOptions options, Set<OutboundEgressProxy> registry) {
+    OutboundEgressProxy attachEgressProxy(Browser.NewContextOptions options) {
         OutboundRequestGuard egressGuard;
         if (RedirectValidationPolicy.guardMode() == RedirectValidationPolicy.RedirectGuardMode.STRICT) {
             egressGuard = url -> RedirectValidationPolicy.isSandboxUrl(url) ? null : "not a sandbox origin";
@@ -426,27 +440,36 @@ public final class RouteTestBedHarness implements IsolationHarness {
             egressGuard = outboundGuard;
         }
         if (egressGuard == null) {
-            return;
+            return null;
         }
+        OutboundEgressProxy proxy;
         try {
-            OutboundEgressProxy proxy = OutboundEgressProxy.start(egressGuard);
-            registry.add(proxy);
-            //  <-loopback> 去掉 Chromium 对 127.0.0.1 的隐式直连：靶场与业务 fixture 全在回环上，
-            //  保留隐式直连等于对本机流量完全不设防。
-            options.setProxy(new Proxy(proxy.url()).setBypass("<-loopback>"));
+            proxy = OutboundEgressProxy.start(egressGuard);
         } catch (IOException e) {
             throw new IllegalStateException("cannot start the outbound egress proxy", e);
         }
+        try {
+            //  <-loopback> 去掉 Chromium 对 127.0.0.1 的隐式直连：靶场与业务 fixture 全在回环上，
+            //  保留隐式直连等于对本机流量完全不设防。
+            options.setProxy(new Proxy(proxy.url()).setBypass("<-loopback>"));
+        } catch (RuntimeException e) {
+            proxy.close();
+            throw e;
+        }
+        return proxy;
     }
 
     /** 强制关闭所有通道与 Playwright 实例（测试 teardown / 桥收尾兜底）。 */
     public void closeAll() {
         List<PlaywrightChannel> closing;
+        List<OutboundEgressProxy> closingProxies;
         Playwright idle;
         synchronized (sessionLock) {
             sessionEpoch++;
             closing = new ArrayList<>(open);
             open.clear();
+            closingProxies = new ArrayList<>(sessionProxies.values());
+            sessionProxies.clear();
             lastPage = null;
             //  L4：启动中的 acquire 正在同一 Playwright 实例上 launch/newContext。closeAll
             //  此时置空并在锁外关闭实例，会和启动线程并发驱动它。把关闭交给 acquire 的
@@ -469,9 +492,22 @@ public final class RouteTestBedHarness implements IsolationHarness {
         }
         //  代理与 Context 同生命周期：监听端口和在途套接字都要回收，否则 closeAll 之后
         //  还会留下"一个没人用的代理端口 + 若干卡住的 relay 线程"。
-        for (OutboundEgressProxy proxy : new ArrayList<>(proxies)) {
-            proxies.remove(proxy);
+        for (OutboundEgressProxy proxy : closingProxies) {
             proxy.close();
+        }
+    }
+
+    /** 测试：仍挂着的会话代理数（每个已登记通道对应一个，启动失败或释放后为 0）。 */
+    int egressProxyCount() {
+        synchronized (sessionLock) {
+            return sessionProxies.size();
+        }
+    }
+
+    /** 测试：指定通道是否持有自己的出站代理。 */
+    boolean hasEgressProxy(PlaywrightChannel channel) {
+        synchronized (sessionLock) {
+            return sessionProxies.containsKey(channel);
         }
     }
 

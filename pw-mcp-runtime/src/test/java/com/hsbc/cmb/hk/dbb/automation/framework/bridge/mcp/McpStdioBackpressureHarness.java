@@ -46,7 +46,7 @@ public final class McpStdioBackpressureHarness {
         int code = McpStdioServer.runWithMetrics(System.in, protocolOut, diagnostics,
                 new SkeletonToolAdapter(), BrowserToolAdapter.unavailable(),
                 ApiToolAdapter.unavailable(), slow, GovernanceTestSupport.context(),
-                500L, new McpMetrics(), false);
+                500L, new McpMetrics(), false, new ProtocolLimiters());
         //  父进程可能一直不读 stdout；System.exit 保证夹具不会因为写线程阻塞而挂住。
         System.exit(code >= 0 ? 0 : code);
     }

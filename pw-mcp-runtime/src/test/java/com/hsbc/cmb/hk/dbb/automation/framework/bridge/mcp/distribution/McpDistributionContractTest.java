@@ -231,6 +231,63 @@ public class McpDistributionContractTest {
     }
 
     @Test
+    public void upgradeOverPreviousStateRootKeepsRuntimeStateAndSwitchesCurrent() throws Exception {
+        Path home = temp.newFolder("upgrade-home").toPath();
+        McpDistributionPaths paths = McpDistributionPaths.of(home);
+        Path oldDist = createDist("1.2.3", "upgrade-1.2.3.zip");
+        Path newDist = createDist("1.2.4", "upgrade-1.2.4.zip");
+        String oldSha = "sha256:" + McpChecksums.sha256(oldDist);
+        String newSha = "sha256:" + McpChecksums.sha256(newDist);
+
+        McpLocalState.install(paths, oldDist, "1.2.3", oldSha, false, true);
+        //  旧状态根上运行期积累的现场：审计链密钥、待审批记录、旧版本目录里的运维备注。
+        Path auditDir = home.resolve("audit");
+        Files.createDirectories(auditDir);
+        Path auditKey = auditDir.resolve("chain.key");
+        Files.writeString(auditKey, "old-chain-key", StandardCharsets.UTF_8);
+        Path approvalDir = home.resolve("approvals");
+        Files.createDirectories(approvalDir);
+        Path approval = approvalDir.resolve("pending-1.json");
+        Files.writeString(approval, "{\"id\":\"pending-1\"}", StandardCharsets.UTF_8);
+        Path oldMarker = paths.versionDir("1.2.3").resolve("operator-note.txt");
+        Files.writeString(oldMarker, "keep-across-upgrade", StandardCharsets.UTF_8);
+
+        McpLocalState.install(paths, newDist, "1.2.4", newSha, false, true);
+
+        assertEquals("新版本安装后当前指针必须切到新版本", "1.2.4", McpLocalState.currentVersion(paths));
+        assertEquals(List.of("1.2.3", "1.2.4"), McpLocalState.installedVersions(paths));
+        assertEquals("old-chain-key", Files.readString(auditKey, StandardCharsets.UTF_8));
+        assertEquals("{\"id\":\"pending-1\"}", Files.readString(approval, StandardCharsets.UTF_8));
+        assertEquals("旧版本目录必须原样保留", "keep-across-upgrade",
+                Files.readString(oldMarker, StandardCharsets.UTF_8));
+        assertEquals("stable shim 必须指向新版本安装目录的启动器",
+                Files.readString(paths.versionDir("1.2.4").resolve("bin/pw-mcp"), StandardCharsets.UTF_8),
+                Files.readString(paths.shimPosix(), StandardCharsets.UTF_8));
+        McpLauncher.verifyDistribution(paths, McpProjectConfig.template("1.2.4", newSha));
+
+        //  同版本覆盖安装（force）必须原子替换版本目录，且不能动到旧版本与运行期状态。
+        Path newMarker = paths.versionDir("1.2.4").resolve("operator-note.txt");
+        Files.writeString(newMarker, "replaced-by-force", StandardCharsets.UTF_8);
+        McpLocalState.install(paths, newDist, "1.2.4", newSha, true, true);
+
+        assertFalse("force 覆盖安装后旧文件不得残留", Files.exists(newMarker));
+        assertEquals("force 覆盖安装不得影响旧版本目录", "keep-across-upgrade",
+                Files.readString(oldMarker, StandardCharsets.UTF_8));
+        assertEquals("{\"id\":\"pending-1\"}", Files.readString(approval, StandardCharsets.UTF_8));
+        assertEquals(List.of("1.2.3", "1.2.4"), McpLocalState.installedVersions(paths));
+        McpLauncher.verifyDistribution(paths, McpProjectConfig.template("1.2.4", newSha));
+        try (var files = Files.list(paths.cache())) {
+            assertFalse("成功覆盖安装后不得残留 backup- 目录",
+                    files.anyMatch(path -> path.getFileName().toString().startsWith("backup-")));
+        }
+
+        //  升级后仍可回切旧版本：旧回执与旧版本目录必须完好。
+        McpLocalState.use(paths, "1.2.3");
+        assertEquals("1.2.3", McpLocalState.currentVersion(paths));
+        assertEquals(oldSha, McpLocalState.receipt(paths, "1.2.3").archiveSha256());
+    }
+
+    @Test
     public void launcherVerifiesDistributionSignatureBeforeStartup() throws Exception {
         Path home = temp.newFolder("launcher-home").toPath();
         McpDistributionPaths paths = McpDistributionPaths.of(home);

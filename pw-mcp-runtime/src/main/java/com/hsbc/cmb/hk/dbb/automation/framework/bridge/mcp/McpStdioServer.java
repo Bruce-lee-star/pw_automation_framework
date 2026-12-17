@@ -38,6 +38,7 @@ import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -52,7 +53,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
-import java.util.function.LongSupplier;
 
 /**
  * IDE 入口协议桥（T13）：MCP over <b>stdio</b>，newline-delimited JSON 帧。
@@ -77,24 +77,6 @@ import java.util.function.LongSupplier;
 public final class McpStdioServer {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    /**
-     * 没有组合根时的默认限流窗口（静态入口、直接喂帧的测试夹具）。
-     *
-     * <p>正常装配下由 {@link McpServerRuntime} 注入每实例一份 {@link ProtocolLimiters}：校验拒绝、
-     * 交付证据（{@link ProtocolLimiters#outputFailure()}）与网络层拦截三类窗口都跟着桥实例走；
-     * 这里只是 {@code limiters == null} 时的兼容兜底。</p>
-     */
-    private static final ProtocolLimiters PROCESS_LIMITERS = ProtocolLimiters.processWide();
-
-    /** 回到生产状态：清空窗口并归还系统时钟，避免测试注入的时钟泄漏到下一条用例。 */
-    static void resetOutputRejectionAuditLimiter() {
-        PROCESS_LIMITERS.outputFailure().useClock(System::nanoTime);
-    }
-
-    /** 交付证据限流器的测试入口：注入时钟后会清空窗口状态。 */
-    static void useOutputRejectionAuditClock(LongSupplier clock) {
-        PROCESS_LIMITERS.outputFailure().useClock(clock);
-    }
 
     /**
      * 浏览器工具宿主实现类名；未配置时浏览器工具整体不可用。
@@ -393,7 +375,7 @@ public final class McpStdioServer {
                           AgentGovernanceHarness governance, GovernanceContext context,
                           long timeoutMillis) throws IOException {
         return runWithMetrics(in, out, err, adapter, browserAdapter, apiAdapter, governance, context,
-                timeoutMillis, new McpMetrics());
+                timeoutMillis, new McpMetrics(), false, new ProtocolLimiters());
     }
 
     /**
@@ -401,39 +383,14 @@ public final class McpStdioServer {
      *
      * <p>线程所有权：读线程只碰 stdin 与入站队列；分发线程是唯一 stdout 写点；
      * 工具 worker 是唯一碰 Playwright 的线程；审计写线程只碰审计 sink。任一侧都不得越界。</p>
-     */
-    static int runWithMetrics(InputStream in, PrintStream out, PrintStream err,
-                              SkeletonToolAdapter adapter, BrowserToolAdapter browserAdapter,
-                              ApiToolAdapter apiAdapter,
-                              AgentGovernanceHarness governance, GovernanceContext context,
-                              long timeoutMillis, McpMetrics metrics) throws IOException {
-        return runWithMetrics(in, out, err, adapter, browserAdapter, apiAdapter, governance, context,
-                timeoutMillis, metrics, false);
-    }
-
-    /**
-     * 分发循环主实现（可要求 MCP 生命周期握手）。
      *
      * <p>{@code requireInitialize=true} 时，{@code initialize} 之前的 {@code tools/list}、
      * {@code tools/call} 一律以 JSON-RPC {@code -32002} 拒绝；{@code ping}、取消通知与内部复位
      * 不受限——它们是诊断/逃生通道，不属于业务能力面。生产 runtime 走严格模式，
      * 直接喂帧的单元测试走兼容模式，避免测试夹具集体改写。</p>
-     */
-    static int runWithMetrics(InputStream in, PrintStream out, PrintStream err,
-                              SkeletonToolAdapter adapter, BrowserToolAdapter browserAdapter,
-                              ApiToolAdapter apiAdapter,
-                              AgentGovernanceHarness governance, GovernanceContext context,
-                              long timeoutMillis, McpMetrics metrics,
-                              boolean requireInitialize) throws IOException {
-        return runWithMetrics(in, out, err, adapter, browserAdapter, apiAdapter, governance, context,
-                timeoutMillis, metrics, requireInitialize, PROCESS_LIMITERS);
-    }
-
-    /**
-     * 同上，校验拒绝的限流窗口由组合根注入（每个桥实例一份）。
      *
-     * <p>每个实例各自计窗口：一个 JVM 里跑两个桥（测试最常这么干）时，第一个实例的拒绝
-     * 不该静默吃掉第二个实例的配额。</p>
+     * <p>限流窗口由组合根注入（每个桥实例一份），不接受 {@code null}：新增调用点漏传会编译失败，
+     * 而不是悄悄退回共享窗口。</p>
      */
     /**
      * 关停链：顺序与预算都是数据，不靠 nesting 的书写顺序表达。
@@ -445,10 +402,10 @@ public final class McpStdioServer {
                                                PrintStream protocolOut, StdinReader stdin,
                                                ToolWorkerPool pool, SessionCleanupLane cleanupLane,
                                                AtomicInteger handled, McpMetrics metrics,
-                                               PrintStream err) {
+                                               PrintStream err, ProtocolLimiters limiters) {
         lifecycle.onClose(10, "outbound-drain", SHUTDOWN_STAGE_BUDGET_MILLIS, () -> {
             try {
-                outbound.drainAtShutdown(protocolOut, handled, metrics, err);
+                outbound.drainAtShutdown(protocolOut, handled, metrics, err, limiters);
             } catch (IOException e) {
                 McpProtocol.diagWarn(err, "outbound drain failed at shutdown: " + e);
             }
@@ -492,7 +449,7 @@ public final class McpStdioServer {
                               AgentGovernanceHarness governance, GovernanceContext context,
                               long timeoutMillis, McpMetrics metrics,
                               boolean requireInitialize, ProtocolLimiters limiters) throws IOException {
-        ProtocolLimiters windows = limiters == null ? PROCESS_LIMITERS : limiters;
+        ProtocolLimiters windows = Objects.requireNonNull(limiters, "limiters");
         //  stdout 写入移到独立线程：客户端不读管道时，分发线程仍能处理 ping / 取消 / 复位。
         RuntimeLifecycle lifecycle = new RuntimeLifecycle("pw-mcp-run", err);
         lifecycle.start();
@@ -529,12 +486,12 @@ public final class McpStdioServer {
         }, err, metrics);
         stdin.start();
         registerShutdownStages(lifecycle, outbound, protocolOut, stdin, pool, cleanupLane,
-                handled, metrics, err);
+                handled, metrics, err, windows);
         McpProtocol.ProgressSink progressSink = progressSinkFor(outbound, metrics);
         try {
             while (true) {
                 announcedToolFace = reconcileToolFace(announcedToolFace, browserAdapter, apiAdapter, outbound);
-                outbound.drain(out, handled, metrics, err);
+                outbound.drain(out, handled, metrics, err, windows);
                 JsonNode request;
                 if (!queuedInbound.isEmpty()) {
                     request = queuedInbound.removeFirst();
@@ -900,20 +857,9 @@ public final class McpStdioServer {
      */
     static void emitGuarded(PrintStream out, JsonNode frame,
                             AgentGovernanceHarness governance,
-                            GovernanceContext context) throws IOException {
-        emitGuarded(out, frame, governance, context, null, null);
-    }
-
-    static void emitGuarded(PrintStream out, JsonNode frame,
-                            AgentGovernanceHarness governance,
-                            GovernanceContext context, McpMetrics metrics) throws IOException {
-        emitGuarded(out, frame, governance, context, metrics, null);
-    }
-
-    static void emitGuarded(PrintStream out, JsonNode frame,
-                            AgentGovernanceHarness governance,
                             GovernanceContext context, McpMetrics metrics,
                             ProtocolLimiters limiters) throws IOException {
+        Objects.requireNonNull(limiters, "limiters");
         String callId = McpProtocol.takeResultCallId(frame);
         try {
             emit(out, frame);
@@ -959,13 +905,6 @@ public final class McpStdioServer {
     static boolean emitPrebuiltGuarded(PrintStream out, JsonNode frame,
                                        AgentGovernanceHarness governance,
                                        GovernanceContext context, McpMetrics metrics,
-                                       PrintStream err) throws IOException {
-        return emitPrebuiltGuarded(out, frame, governance, context, metrics, err, null);
-    }
-
-    static boolean emitPrebuiltGuarded(PrintStream out, JsonNode frame,
-                                       AgentGovernanceHarness governance,
-                                       GovernanceContext context, McpMetrics metrics,
                                        PrintStream err, ProtocolLimiters limiters) throws IOException {
         try {
             emitGuarded(out, frame, governance, context, metrics, limiters);
@@ -1008,13 +947,7 @@ public final class McpStdioServer {
      * <p>这里只记录预算拒绝；普通 stdout I/O 失败走 {@link #auditOutputDeliveryFailed}，
      * 避免把“容量不足”与“管道断了”混成同一个决策。</p>
      */
-    static void auditOutputRejected(AgentGovernanceHarness governance,
-                                    GovernanceContext context, JsonNode frame,
-                                    String callId, IOException cause) {
-        auditOutputRejected(governance, context, frame, callId, cause, null);
-    }
-
-    /** 同上，限流窗口由组合根注入；{@code null} 退回进程级兜底（仅静态入口与测试夹具使用）。 */
+    /** 限流窗口由组合根注入（每个桥实例一份），必须与结转时传入的是同一实例。 */
     static void auditOutputRejected(AgentGovernanceHarness governance,
                                     GovernanceContext context, JsonNode frame,
                                     String callId, IOException cause,
@@ -1024,13 +957,6 @@ public final class McpStdioServer {
     }
 
     /** 普通 stdout I/O 失败同样是可审计的交付证据，但不占用 OUTPUT_REJECTED 口径。 */
-    static void auditOutputDeliveryFailed(AgentGovernanceHarness governance,
-                                          GovernanceContext context, JsonNode frame,
-                                          String callId, IOException cause) {
-        auditOutputDeliveryFailed(governance, context, frame, callId, cause, null);
-    }
-
-    /** 同上，限流窗口由组合根注入。 */
     static void auditOutputDeliveryFailed(AgentGovernanceHarness governance,
                                           GovernanceContext context, JsonNode frame,
                                           String callId, IOException cause,
@@ -1057,7 +983,7 @@ public final class McpStdioServer {
         boolean budgetRejection = action == GovernanceAction.OUTPUT_REJECTED;
         String category = budgetRejection ? "output-rejected" : "output-delivery-failed";
         McpProtocol.AuditLimiter.Acquisition acquisition =
-                (limiters == null ? PROCESS_LIMITERS : limiters).outputFailure()
+                Objects.requireNonNull(limiters, "limiters").outputFailure()
                         .acquire(category + ":" + frameKind);
         if (acquisition.summary()) {
             writeOutputFailureAudit(governance, context, frameKind, "", "",
@@ -1070,13 +996,7 @@ public final class McpStdioServer {
                 frame.path("id").asText(""), rejectedFrameBytes(frame), 0L, cause, action);
     }
 
-    /** 窗口已经关闭的交付证据抑制批次：由 runtime 的低频结转线程调用（进程级兜底窗口）。 */
-    static void drainExpiredOutputFailureAuditSuppressions(AgentGovernanceHarness governance,
-                                                           GovernanceContext context) {
-        drainExpiredOutputFailureAuditSuppressions(governance, context, null);
-    }
-
-    /** 同上，限流窗口由组合根指定（必须与写入明细时传入的是同一实例）。 */
+    /** 窗口已经关闭的交付证据抑制批次：由 runtime 的低频结转线程调用。 */
     static void drainExpiredOutputFailureAuditSuppressions(AgentGovernanceHarness governance,
                                                            GovernanceContext context,
                                                            ProtocolLimiters limiters) {
@@ -1084,12 +1004,6 @@ public final class McpStdioServer {
     }
 
     /** 进程关闭前的最后结转：尾部窗口未到点也必须留下计数。 */
-    static void drainAllOutputFailureAuditSuppressions(AgentGovernanceHarness governance,
-                                                       GovernanceContext context) {
-        drainAllOutputFailureAuditSuppressions(governance, context, null);
-    }
-
-    /** 同上，限流窗口由组合根指定。 */
     static void drainAllOutputFailureAuditSuppressions(AgentGovernanceHarness governance,
                                                        GovernanceContext context,
                                                        ProtocolLimiters limiters) {
@@ -1104,7 +1018,7 @@ public final class McpStdioServer {
             return;
         }
         McpProtocol.AuditLimiter outputFailure =
-                (limiters == null ? PROCESS_LIMITERS : limiters).outputFailure();
+                Objects.requireNonNull(limiters, "limiters").outputFailure();
         List<McpProtocol.AuditLimiter.Suppression> drained = expiredOnly
                 ? outputFailure.drainExpired()
                 : outputFailure.drainAll();
@@ -1316,12 +1230,13 @@ public final class McpStdioServer {
         }
 
         void drain(PrintStream out, AtomicInteger handled, McpMetrics metrics,
-                   PrintStream err) throws IOException {
+                   PrintStream err, ProtocolLimiters limiters) throws IOException {
             if (stopped) {
                 return;
             }
-            drainOne(control, out, handled, metrics, err, true, deferredControl, () -> !stopped);
-            drainOne(progress, out, handled, metrics, err, false, null);
+            drainOne(control, out, handled, metrics, err, true, deferredControl,
+                    () -> !stopped, limiters);
+            drainOne(progress, out, handled, metrics, err, false, null, null, limiters);
         }
 
         /**
@@ -1332,9 +1247,10 @@ public final class McpStdioServer {
          * 重试耗尽仍未送达则显式写错误诊断，不让通知静默消失。</p>
          */
         void drainAtShutdown(PrintStream out, AtomicInteger handled, McpMetrics metrics,
-                             PrintStream err) throws IOException {
+                             PrintStream err, ProtocolLimiters limiters) throws IOException {
             for (int attempt = 0; attempt < SHUTDOWN_DRAIN_ATTEMPTS; attempt++) {
-                drainOne(control, out, handled, metrics, err, true, deferredControl, () -> !stopped);
+                drainOne(control, out, handled, metrics, err, true, deferredControl,
+                        () -> !stopped, limiters);
                 synchronized (control) {
                     if (control.isEmpty()) {
                         break;
@@ -1349,7 +1265,7 @@ public final class McpStdioServer {
                 McpProtocol.diagError(err, "control notification was not delivered at shutdown after "
                         + SHUTDOWN_DRAIN_ATTEMPTS + " attempts; clients must refresh tool capabilities");
             }
-            drainOne(progress, out, handled, metrics, err, false, null);
+            drainOne(progress, out, handled, metrics, err, false, null, null, limiters);
         }
 
         /**
@@ -1364,14 +1280,8 @@ public final class McpStdioServer {
         static void drainOne(Deque<JsonNode> queue, PrintStream out,
                              AtomicInteger handled, McpMetrics metrics,
                              PrintStream err, boolean control,
-                             Set<JsonNode> deferred) throws IOException {
-            drainOne(queue, out, handled, metrics, err, control, deferred, null);
-        }
-
-        static void drainOne(Deque<JsonNode> queue, PrintStream out,
-                             AtomicInteger handled, McpMetrics metrics,
-                             PrintStream err, boolean control,
-                             Set<JsonNode> deferred, BooleanSupplier stillRunning) throws IOException {
+                             Set<JsonNode> deferred, BooleanSupplier stillRunning,
+                             ProtocolLimiters limiters) throws IOException {
             while (true) {
                 if (stillRunning != null && !stillRunning.getAsBoolean()) {
                     //  关闭已越过"放弃等待"这条线：再写一帧就会与 stdout 关闭并发。
@@ -1388,7 +1298,7 @@ public final class McpStdioServer {
                     if (control) {
                         emitControl(out, frame);
                     } else {
-                        emitGuarded(out, frame, null, null, metrics);
+                        emitGuarded(out, frame, null, null, metrics, limiters);
                     }
                     if (deferred != null) {
                         synchronized (queue) {
@@ -1726,7 +1636,7 @@ public final class McpStdioServer {
         boolean waitingForInput = true;
         try {
             while (!resultFuture.isDone() && !timedOutByFuture && !resetAbandoned) {
-                outbound.drain(out, handled, metrics, err);
+                outbound.drain(out, handled, metrics, err, limiters);
                 if (call.cancelRequested.get()) {
                     cancelled.set(true);
                     break;
@@ -1818,7 +1728,7 @@ public final class McpStdioServer {
             finishPump(pump, liveFrames, queuedInbound, out, handled, governance, context, metrics,
                     limiters);
         }
-        outbound.drain(out, handled, metrics, err);
+        outbound.drain(out, handled, metrics, err, limiters);
         recordWorkerStartLatency(submittedAtNanos, startedAtNanos, metrics, err);
         if (resetAbandoned) {
             //  不 cancel future：复位已把 outcome 置为 ABANDONED。任务若还在队列里，它会很快
@@ -2171,13 +2081,6 @@ public final class McpStdioServer {
      * 中断 pump 后收尾：必须与 pump 的存活状态共同排空，不能在队列暂时为空时先退出。
      * 满队列下的 put 会在排空让出容量后才完成，早退会把 pump 手里的帧永远留在队列里。
      */
-    static void finishPump(Thread pump, BlockingQueue<Inbound> liveFrames,
-                           Deque<JsonNode> queuedInbound, PrintStream out,
-                           AtomicInteger handled, AgentGovernanceHarness governance,
-                           GovernanceContext context, McpMetrics metrics) throws IOException {
-        finishPump(pump, liveFrames, queuedInbound, out, handled, governance, context, metrics, null);
-    }
-
     static void finishPump(Thread pump, BlockingQueue<Inbound> liveFrames,
                            Deque<JsonNode> queuedInbound, PrintStream out,
                            AtomicInteger handled, AgentGovernanceHarness governance,

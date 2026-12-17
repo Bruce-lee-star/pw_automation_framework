@@ -262,7 +262,8 @@ public class ApiToolContractTest {
         request.set("params", params);
         AgentGovernanceHarness governance = GovernanceTestSupport.allowAll(sink);
         return McpProtocol.handle(request, new SkeletonToolAdapter(),
-                BrowserToolAdapter.unavailable(), api, governance, GovernanceTestSupport.context());
+                BrowserToolAdapter.unavailable(), api, governance, GovernanceTestSupport.context(),
+                null, new ProtocolLimiters());
     }
 
     private static boolean hasTool(JsonNode tools, String name) {

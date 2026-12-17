@@ -15,7 +15,10 @@ public class McpProtocolFrameDisciplineTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private static JsonNode handle(String json) throws Exception {
-        return McpProtocol.handle(MAPPER.readTree(json), new SkeletonToolAdapter(), null);
+        return McpProtocol.handle(MAPPER.readTree(json), new SkeletonToolAdapter(),
+                BrowserToolAdapter.unavailable(), ApiToolAdapter.unavailable(),
+                GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
+                GovernanceTestSupport.context(), null, new ProtocolLimiters());
     }
 
     @Test

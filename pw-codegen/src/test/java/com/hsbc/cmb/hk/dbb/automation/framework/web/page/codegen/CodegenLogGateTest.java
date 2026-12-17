@@ -70,10 +70,20 @@ public class CodegenLogGateTest {
 
     @Test
     public void propertyCanOpenVerboseInfo() {
-        // 默认路径不生效：仅在显式打开（-Dpw.codegen.log=INFO/DEBUG）的 JVM 里执行
-        Assume.assumeTrue(verboseOpened());
-        CodegenLogGate.apply();
-        Level lv = effectiveLevel(CODGEN_LAUNCHER);
-        Assert.assertTrue("打开后级别应 <= INFO，实际 " + lv, lv.levelInt <= Level.INFO_INT);
+        // 在用例内显式写入并还原属性，避免依赖启动 JVM 的 -D 参数而长期跳过。
+        String previous = System.getProperty(CodegenLogGate.PROPERTY);
+        System.setProperty(CodegenLogGate.PROPERTY, "INFO");
+        try {
+            CodegenLogGate.apply();
+            Level lv = effectiveLevel(CODGEN_LAUNCHER);
+            Assert.assertTrue("打开后级别应 <= INFO，实际 " + lv, lv.levelInt <= Level.INFO_INT);
+        } finally {
+            if (previous == null) {
+                System.clearProperty(CodegenLogGate.PROPERTY);
+            } else {
+                System.setProperty(CodegenLogGate.PROPERTY, previous);
+            }
+            CodegenLogGate.apply();
+        }
     }
 }

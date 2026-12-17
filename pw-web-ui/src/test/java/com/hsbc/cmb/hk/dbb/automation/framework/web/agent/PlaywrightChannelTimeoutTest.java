@@ -9,6 +9,7 @@ import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.BrowserType;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
+import com.microsoft.playwright.options.WaitUntilState;
 
 import org.junit.After;
 import org.junit.Test;
@@ -49,7 +50,10 @@ public class PlaywrightChannelTimeoutTest {
                 .launch(new BrowserType.LaunchOptions().setHeadless(true));
         BrowserContext ctx = browser.newContext();
         Page page = ctx.newPage();
-        page.navigate(fixtureUrl);
+        // 本地静态 fixture 只需 DOM 就绪；全量套件并发下浏览器调度繁忙，默认 30s 容易偶发超时。
+        page.navigate(fixtureUrl, new Page.NavigateOptions()
+                .setWaitUntil(WaitUntilState.DOMCONTENTLOADED)
+                .setTimeout(60_000));
         return new PlaywrightChannel(page, browser, ctx, null, SnapshotBounds.DEFAULT,
                 a -> POLICY_TIMEOUT_MS);
     }

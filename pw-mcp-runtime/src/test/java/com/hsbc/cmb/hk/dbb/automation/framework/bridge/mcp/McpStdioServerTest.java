@@ -90,11 +90,6 @@ public class McpStdioServerTest {
         restoreProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY, previousFileRoots);
     }
 
-    /** 交付证据限流器是静态单例：每个用例都从空窗口起步，避免配额被前一条用例吃掉。 */
-    @Before
-    public void resetOutputRejectionAuditLimiter() {
-        McpStdioServer.resetOutputRejectionAuditLimiter();
-    }
 
     private static void restoreProperty(String key, String value) {
         if (value == null) {
@@ -250,7 +245,8 @@ public class McpStdioServerTest {
         oversized.put("blob", "x".repeat(McpBoundaries.MAX_STDOUT_FRAME_BYTES));
 
         assertThrows(AsyncOutputStream.OversizedFrameRejection.class,
-                () -> McpStdioServer.emitGuarded(plain, oversized, null, null, metrics));
+                () -> McpStdioServer.emitGuarded(plain, oversized, null, null, metrics,
+                        new ProtocolLimiters()));
         assertEquals("非 ProtocolOut 的大帧拒绝必须同口径计数", 1L,
                 metrics.stdoutRejectedValue());
     }
@@ -350,9 +346,10 @@ public class McpStdioServerTest {
                     + "\"arguments\":{\"op\":\"reload\"}}}");
             JsonNode result = McpProtocol.handle(request, new SkeletonToolAdapter(),
                     BrowserToolAdapter.unavailable(), ApiToolAdapter.unavailable(),
-                    governance, context);
+                    governance, context, null, new ProtocolLimiters());
             //  emitGuarded 自己吞掉数据预算拒绝，留下审计与 -32603，不向上抛给分发循环。
-            McpStdioServer.emitGuarded(out, result, governance, context);
+            McpStdioServer.emitGuarded(out, result, governance, context, null,
+                    new ProtocolLimiters());
 
             ToolCallAuditEvent intent = audits.events().stream()
                     .filter(event -> "intent".equals(event.metadata().get("auditphase")))
@@ -379,8 +376,9 @@ public class McpStdioServerTest {
                     + "\"arguments\":{}}}");
             JsonNode validationFrame = McpProtocol.handle(validationRequest, new SkeletonToolAdapter(),
                     BrowserToolAdapter.unavailable(), ApiToolAdapter.unavailable(),
-                    governance, context);
-            McpStdioServer.emitGuarded(out, validationFrame, governance, context);
+                    governance, context, null, new ProtocolLimiters());
+            McpStdioServer.emitGuarded(out, validationFrame, governance, context, null,
+                    new ProtocolLimiters());
 
             assertEquals(beforeErrorFrame + 1, audits.events().stream()
                     .filter(event -> "true".equals(event.metadata().get("outputrejected"))).count());
@@ -428,10 +426,12 @@ public class McpStdioServerTest {
             JsonNode request = MAPPER.readTree("{\"jsonrpc\":\"2.0\",\"id\":91,\"method\":\"tools/call\","
                     + "\"params\":{\"name\":\"nls\",\"arguments\":{\"op\":\"reload\"}}}");
             JsonNode result = McpProtocol.handle(request, new SkeletonToolAdapter(),
-                    BrowserToolAdapter.unavailable(), ApiToolAdapter.unavailable(), governance, context);
+                    BrowserToolAdapter.unavailable(), ApiToolAdapter.unavailable(), governance, context,
+                    null, new ProtocolLimiters());
 
             assertThrows(IOException.class,
-                    () -> McpStdioServer.emitGuarded(out, result, governance, context));
+                    () -> McpStdioServer.emitGuarded(out, result, governance, context, null,
+                            new ProtocolLimiters()));
 
             ToolCallAuditEvent intent = audits.events().stream()
                     .filter(event -> "intent".equals(event.metadata().get("auditphase")))
@@ -457,10 +457,11 @@ public class McpStdioServerTest {
         GovernanceContext context = GovernanceTestSupport.context();
         IOException cause = new IOException("protocol stdout byte budget exhausted");
 
+        ProtocolLimiters limiters = new ProtocolLimiters();
         int attempts = McpProtocol.AuditLimiter.MAX_PER_CATEGORY + 2;
         for (int i = 0; i < attempts; i++) {
             McpStdioServer.auditOutputRejected(governance, context, rejectedFrame(i),
-                    "call-" + i, cause);
+                    "call-" + i, cause, limiters);
         }
 
         List<ToolCallAuditEvent> rejections = audits.events().stream()
@@ -485,20 +486,20 @@ public class McpStdioServerTest {
         GovernanceContext context = GovernanceTestSupport.context();
         IOException cause = new IOException("protocol stdout byte budget exhausted");
         AtomicLong clock = new AtomicLong();
-        McpStdioServer.useOutputRejectionAuditClock(clock::get);
+        ProtocolLimiters limiters = new ProtocolLimiters(clock::get);
 
         for (int i = 0; i < McpProtocol.AuditLimiter.MAX_PER_CATEGORY; i++) {
             McpStdioServer.auditOutputRejected(governance, context, rejectedFrame(i),
-                    "call-" + i, cause);
+                    "call-" + i, cause, limiters);
         }
         //  第 N+1 条只留汇总：本窗口从这里开始折叠 1 条。
         McpStdioServer.auditOutputRejected(governance, context, rejectedFrame(999),
-                "call-999", cause);
+                "call-999", cause, limiters);
         int beforeRollover = audits.events().size();
 
         clock.addAndGet(TimeUnit.MINUTES.toNanos(1) + 1L);
         McpStdioServer.auditOutputRejected(governance, context, rejectedFrame(1000),
-                "call-1000", cause);
+                "call-1000", cause, limiters);
 
         List<ToolCallAuditEvent> rolled = audits.events()
                 .subList(beforeRollover, audits.events().size());
@@ -525,7 +526,8 @@ public class McpStdioServerTest {
                 + "\"arguments\":{}}}");
         JsonNode frame = McpProtocol.handle(request, new SkeletonToolAdapter(),
                 BrowserToolAdapter.unavailable(), ApiToolAdapter.unavailable(),
-                GovernanceTestSupport.allowAll(audits), GovernanceTestSupport.context());
+                GovernanceTestSupport.allowAll(audits), GovernanceTestSupport.context(),
+                null, new ProtocolLimiters());
         String callId = McpProtocol.takeResultCallId(frame);
 
         assertNotNull(callId);
@@ -786,7 +788,8 @@ public class McpStdioServerTest {
 
         JsonNode frame = McpProtocol.handle(request, new SkeletonToolAdapter(),
                 BrowserToolAdapter.unavailable(), ApiToolAdapter.unavailable(),
-                GovernanceTestSupport.allowAll(sink), GovernanceTestSupport.context());
+                GovernanceTestSupport.allowAll(sink), GovernanceTestSupport.context(),
+                null, new ProtocolLimiters());
         assertNotNull(frame);
         assertFalse(frame.at("/result/isError").asBoolean());
         List<ToolCallAuditEvent> results = sink.events().stream()
@@ -849,36 +852,31 @@ public class McpStdioServerTest {
     @Test
     public void validationAuditLimiterRollsWindowAndExposesSuppression() throws Exception {
         long[] now = {0L};
-        McpProtocol.useValidationAuditClock(() -> now[0]);
-        try {
-            GovernanceTestSupport.ListAuditSink sink = GovernanceTestSupport.auditSink();
-            for (int i = 0; i < 64; i++) {
-                runValidationRejection(sink, "__unknown_" + i + "__");
-            }
-            List<ToolCallAuditEvent> events = sink.events();
-            assertEquals("窗口内每个类别最多记 64 条明文事件", 64, events.size());
-            assertFalse("不同畸形载荷必须产生不同指纹",
-                    events.get(0).requestFingerprint().equals(events.get(63).requestFingerprint()));
-
-            runValidationRejection(sink, "__unknown_overflow_1__");
-            runValidationRejection(sink, "__unknown_overflow_2__");
-            events = sink.events();
-            assertEquals("首次抑制必须落一条汇总，之后按批次汇总", 65, events.size());
-            ToolCallAuditEvent summary = events.get(64);
-            assertEquals("true", summary.metadata().get("validationAuditSummary"));
-            assertEquals("true", summary.metadata().get("validationAuditTruncated"));
-            assertEquals("1", summary.metadata().get("validationAuditSuppressed"));
-
-            now[0] = TimeUnit.MINUTES.toNanos(2);
-            runValidationRejection(sink, "__unknown_next_window__");
-            events = sink.events();
-            assertEquals("新窗口首条恢复明文审计，并带走上窗口的抑制数", 67, events.size());
-            assertTrue(events.stream().anyMatch(event ->
-                    "2".equals(event.metadata().get("validationAuditSuppressed"))));
-        } finally {
-            McpProtocol.useValidationAuditClock(System::nanoTime);
-            McpProtocol.resetValidationAuditLimiter();
+        ProtocolLimiters windows = new ProtocolLimiters(() -> now[0]);
+        GovernanceTestSupport.ListAuditSink sink = GovernanceTestSupport.auditSink();
+        for (int i = 0; i < 64; i++) {
+            runValidationRejection(sink, "__unknown_" + i + "__", windows);
         }
+        List<ToolCallAuditEvent> events = sink.events();
+        assertEquals("窗口内每个类别最多记 64 条明文事件", 64, events.size());
+        assertFalse("不同畸形载荷必须产生不同指纹",
+                events.get(0).requestFingerprint().equals(events.get(63).requestFingerprint()));
+
+        runValidationRejection(sink, "__unknown_overflow_1__", windows);
+        runValidationRejection(sink, "__unknown_overflow_2__", windows);
+        events = sink.events();
+        assertEquals("首次抑制必须落一条汇总，之后按批次汇总", 65, events.size());
+        ToolCallAuditEvent summary = events.get(64);
+        assertEquals("true", summary.metadata().get("validationAuditSummary"));
+        assertEquals("true", summary.metadata().get("validationAuditTruncated"));
+        assertEquals("1", summary.metadata().get("validationAuditSuppressed"));
+
+        now[0] = TimeUnit.MINUTES.toNanos(2);
+        runValidationRejection(sink, "__unknown_next_window__", windows);
+        events = sink.events();
+        assertEquals("新窗口首条恢复明文审计，并带走上窗口的抑制数", 67, events.size());
+        assertTrue(events.stream().anyMatch(event ->
+                "2".equals(event.metadata().get("validationAuditSuppressed"))));
     }
 
     @Test
@@ -1208,7 +1206,7 @@ public class McpStdioServerTest {
 
         JsonNode frame = McpProtocol.handle(request, new SkeletonToolAdapter(),
                 BrowserToolAdapter.unavailable(), ApiToolAdapter.unavailable(), boom,
-                GovernanceTestSupport.context());
+                GovernanceTestSupport.context(), null, new ProtocolLimiters());
 
         assertEquals(McpProtocol.INTERNAL_ERROR, frame.at("/error/code").asInt());
         assertTrue(frame.at("/error/message").asText().contains("boom while deciding prompt"));
@@ -1674,7 +1672,8 @@ public class McpStdioServerTest {
 
         assertFalse("无 id 错误帧的预算拒绝只能留诊断",
                 McpStdioServer.emitPrebuiltGuarded(plain, frame, null, null, metrics,
-                        new PrintStream(errBytes, true, StandardCharsets.UTF_8)));
+                        new PrintStream(errBytes, true, StandardCharsets.UTF_8),
+                        new ProtocolLimiters()));
         assertTrue(errBytes.toString(StandardCharsets.UTF_8).contains("not delivered"));
     }
 
@@ -2259,7 +2258,7 @@ public class McpStdioServerTest {
         Deque<JsonNode> queued = new ArrayDeque<>();
         McpStdioServer.finishPump(pump, liveFrames, queued,
                 new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
-                new AtomicInteger(), null, null, new McpMetrics());
+                new AtomicInteger(), null, null, new McpMetrics(), new ProtocolLimiters());
 
         assertFalse("收尾返回前 pump 必须已经退出", pump.isAlive());
         assertEquals("满队列竞争帧不得丢失", 2, queued.size());
@@ -2316,7 +2315,7 @@ public class McpStdioServerTest {
             AtomicInteger drained = new AtomicInteger(-1);
             Thread drainer = new Thread(() -> {
                 try {
-                    queues.drainAtShutdown(out, handled, metrics, err);
+                    queues.drainAtShutdown(out, handled, metrics, err, new ProtocolLimiters());
                     drained.set(0);
                 } catch (IOException e) {
                     drained.set(1);
@@ -2390,7 +2389,8 @@ public class McpStdioServerTest {
             Set<JsonNode> deferred = Collections.newSetFromMap(new IdentityHashMap<>());
             for (int attempt = 0; attempt < 3; attempt++) {
                 McpStdioServer.OutboundQueues.drainOne(
-                        control, out, new AtomicInteger(), metrics, err, true, deferred);
+                        control, out, new AtomicInteger(), metrics, err, true, deferred,
+                        null, new ProtocolLimiters());
             }
             assertEquals("同一控制帧的多次重试只计一次 deferred", 1L,
                     metrics.outboundDeferredValue());
@@ -2520,7 +2520,8 @@ public class McpStdioServerTest {
                         new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
                         new SkeletonToolAdapter(), BrowserToolAdapter.unavailable(),
                         ApiToolAdapter.unavailable(),
-                        slow, GovernanceTestSupport.context(), 500L, metrics, false);
+                        slow, GovernanceTestSupport.context(), 500L, metrics, false,
+                        new ProtocolLimiters());
             } catch (Throwable t) {
                 serverFailure[0] = t;
             }
@@ -2634,15 +2635,13 @@ public class McpStdioServerTest {
     // ------------------------------------------------------------------
 
     private static void runValidationRejection(GovernanceTestSupport.ListAuditSink sink,
-                                               String tool) throws Exception {
-        String request = "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"tools/call\","
-                + "\"params\":{\"name\":\"" + tool + "\",\"arguments\":{}}}\n";
-        McpStdioServer.run(
-                new ByteArrayInputStream(request.getBytes(StandardCharsets.UTF_8)),
-                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
-                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
-                new SkeletonToolAdapter(), BrowserToolAdapter.unavailable(),
-                GovernanceTestSupport.allowAll(sink), GovernanceTestSupport.context());
+                                               String tool,
+                                               ProtocolLimiters windows) throws Exception {
+        JsonNode request = MAPPER.readTree("{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"" + tool + "\",\"arguments\":{}}}");
+        McpProtocol.handle(request, new SkeletonToolAdapter(), BrowserToolAdapter.unavailable(),
+                ApiToolAdapter.unavailable(), GovernanceTestSupport.allowAll(sink),
+                GovernanceTestSupport.context(), null, windows);
     }
 
     private static JsonNode one(String request) throws Exception {

@@ -482,7 +482,7 @@ public class McpThreadManagementTest {
 
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         McpStdioServer.emitGuarded(new PrintStream(buffer, true, StandardCharsets.UTF_8),
-                frame, null, null);
+                frame, null, null, null, new ProtocolLimiters());
 
         JsonNode written = mapper.readTree(buffer.toString(StandardCharsets.UTF_8).trim());
         assertEquals(7, written.path("id").asInt());

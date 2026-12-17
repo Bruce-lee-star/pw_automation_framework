@@ -31,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -127,7 +128,6 @@ public final class McpProtocol {
      */
     private static final java.util.concurrent.ConcurrentHashMap<String, Pattern> PATTERN_CACHE =
             new java.util.concurrent.ConcurrentHashMap<>();
-    private static final ProtocolLimiters PROCESS_LIMITERS = ProtocolLimiters.processWide();
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     /** 异常路径的票据条数上限；达到后按登记顺序淘汰最旧一条并告警，不清空仍在途的票据。 */
@@ -223,43 +223,12 @@ public final class McpProtocol {
     private McpProtocol() {
     }
 
-    /** 处理一条请求（浏览器工具不可用、治理 fail-closed）；返回 {@code null} 表示 notification。 */
-    public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter) {
-        return handle(request, adapter, BrowserToolAdapter.unavailable());
-    }
-
-    /** 处理一条请求（未注入治理器时 fail-closed）；返回 {@code null} 表示 notification。 */
-    public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter,
-                                  BrowserToolAdapter browserAdapter) {
-        return handle(request, adapter, browserAdapter, ApiToolAdapter.unavailable(),
-                AgentGovernanceHarness.denyAll(), GovernanceContext.unknown());
-    }
-
-    /** 处理一条请求（可注入治理器与服务端上下文）；返回 {@code null} 表示 notification。 */
-    public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter,
-                                  BrowserToolAdapter browserAdapter,
-                                  AgentGovernanceHarness governance,
-                                  GovernanceContext context) {
-        return handle(request, adapter, browserAdapter, ApiToolAdapter.unavailable(), governance, context);
-    }
-
-    /** 处理一条请求；API 工具只能调用业务 provider 明确注册的操作。 */
-    public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter,
-                                  BrowserToolAdapter browserAdapter, ApiToolAdapter apiAdapter,
-                                  AgentGovernanceHarness governance, GovernanceContext context) {
-        return handle(request, adapter, browserAdapter, apiAdapter, governance, context, NO_PROGRESS);
-    }
-
-    /** 处理一条请求，并在客户端请求 progressToken 时发出进度通知。 */
-    public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter,
-                                  BrowserToolAdapter browserAdapter, ApiToolAdapter apiAdapter,
-                                  AgentGovernanceHarness governance, GovernanceContext context,
-                                  ProgressSink progress) {
-        return handle(request, adapter, browserAdapter, apiAdapter, governance, context, progress,
-                PROCESS_LIMITERS);
-    }
-
-    /** 同上，校验拒绝的限流窗口由组合根持有（每个桥实例一份）。 */
+    /**
+     * 处理一条请求，并在客户端请求 progressToken 时发出进度通知；返回 {@code null} 表示 notification。
+     *
+     * <p>API 工具只能调用业务 provider 明确注册的操作；{@code progress} 为 {@code null} 表示不发进度；
+     * 校验拒绝的限流窗口由组合根持有（每个桥实例一份），不接受 {@code null}。</p>
+     */
     public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter,
                                   BrowserToolAdapter browserAdapter, ApiToolAdapter apiAdapter,
                                   AgentGovernanceHarness governance, GovernanceContext context,
@@ -276,23 +245,14 @@ public final class McpProtocol {
      *
      * <p>协议层只依赖 {@link ToolInvoker}：哪个工具由哪类宿主实现、宿主是否在位，全在装配处决定。
      * 新增一类工具宿主（WebMCP 独立通道、DB 工具）不需要再改这里。</p>
-     */
-    public static JsonNode handle(JsonNode request, ToolInvoker invoker,
-                                  AgentGovernanceHarness governance, GovernanceContext context,
-                                  ProgressSink progress) {
-        return handle(request, invoker, governance, context, progress, PROCESS_LIMITERS);
-    }
-
-    /**
-     * 同上，但由调用方持有审计限流窗口。
      *
-     * <p>限流器不再是 {@code static}：一个 JVM 里两个桥实例（测试最常这么干）不应共享同一条
-     * "每分钟每类 64 条"的配额，否则第二个实例会莫名静默。{@code null} 表示沿用进程默认窗口。</p>
+     * <p>审计限流窗口由调用方持有（每个桥实例一份）：一个 JVM 里两个桥实例不应共享同一条
+     * "每分钟每类 64 条"的配额，否则第二个实例会莫名静默；{@code null} 不接受。</p>
      */
     public static JsonNode handle(JsonNode request, ToolInvoker invoker,
                                   AgentGovernanceHarness governance, GovernanceContext context,
                                   ProgressSink progress, ProtocolLimiters limiters) {
-        ProtocolLimiters windows = limiters == null ? PROCESS_LIMITERS : limiters;
+        ProtocolLimiters windows = Objects.requireNonNull(limiters, "limiters");
         if (invoker == null) {
             throw new IllegalArgumentException("tool invoker must not be null");
         }
@@ -1538,41 +1498,20 @@ public final class McpProtocol {
         return parsed.intValueExact();
     }
 
-    /** 校验拒绝限流器的测试入口：注入时钟后会清空窗口状态。 */
-    static void useValidationAuditClock(LongSupplier clock) {
-        PROCESS_LIMITERS.validation().useClock(clock);
-    }
-
-    static void resetValidationAuditLimiter() {
-        PROCESS_LIMITERS.validation().reset();
-    }
-
-    /** 窗口已经关闭的抑制批次：由 runtime 的低频结转线程调用。 */
-    static void drainExpiredValidationAuditSuppressions(AgentGovernanceHarness governance,
-                                                        GovernanceContext context) {
-        drainExpiredValidationAuditSuppressions(governance, context, PROCESS_LIMITERS);
-    }
-
-    /** 同上，窗口实例由组合根指定。 */
+    /** 窗口已经关闭的抑制批次：由 runtime 的低频结转线程调用，窗口实例由组合根指定。 */
     static void drainExpiredValidationAuditSuppressions(AgentGovernanceHarness governance,
                                                         GovernanceContext context,
                                                         ProtocolLimiters limiters) {
         drainValidationAuditSuppressions(governance, context, true,
-                limiters == null ? PROCESS_LIMITERS : limiters);
+                Objects.requireNonNull(limiters, "limiters"));
     }
 
     /** 进程关闭前的最后结转：即使窗口还没到点，也不能把尾部计数带进坟墓。 */
     static void drainAllValidationAuditSuppressions(AgentGovernanceHarness governance,
-                                                    GovernanceContext context) {
-        drainAllValidationAuditSuppressions(governance, context, PROCESS_LIMITERS);
-    }
-
-    /** 同上，窗口实例由组合根指定。 */
-    static void drainAllValidationAuditSuppressions(AgentGovernanceHarness governance,
                                                     GovernanceContext context,
                                                     ProtocolLimiters limiters) {
         drainValidationAuditSuppressions(governance, context, false,
-                limiters == null ? PROCESS_LIMITERS : limiters);
+                Objects.requireNonNull(limiters, "limiters"));
     }
 
     private static void drainValidationAuditSuppressions(AgentGovernanceHarness governance,
