@@ -28,6 +28,8 @@ final class SessionCleanupLane implements AutoCloseable {
     private static final long CLOSE_JOIN_MILLIS = 2_000L;
 
     private final BlockingQueue<Runnable> tasks = new LinkedBlockingQueue<>();
+    /** 停收、毒丸入队与任务入队必须同一临界区，避免任务排到 POISON 之后。 */
+    private final Object lifecycleLock = new Object();
     private final PrintStream err;
     private final Thread worker;
     /** 不再接受新任务（关闭开始）；不代表车道线程已退出。 */
@@ -61,7 +63,21 @@ final class SessionCleanupLane implements AutoCloseable {
         if (task == null) {
             return true;
         }
-        if (stopAccepting) {
+        CountDownLatch done = new CountDownLatch(1);
+        boolean accepted;
+        synchronized (lifecycleLock) {
+            accepted = !stopAccepting;
+            if (accepted) {
+                tasks.add(() -> {
+                    try {
+                        task.run();
+                    } finally {
+                        done.countDown();
+                    }
+                });
+            }
+        }
+        if (!accepted) {
             //  关闭窗口里的迟到收口。这里只有一个判据：**车道线程是否已经终止**。
             //  · 已终止（close() 正常 join 完）：此刻没有第二个线程在碰 page，可以在调用线程收口——
             //    这也是关闭窗口里唯一还能把被放弃的 page 关掉的路径，丢了它页面就一直挂着。
@@ -88,14 +104,6 @@ final class SessionCleanupLane implements AutoCloseable {
             }
             return true;
         }
-        CountDownLatch done = new CountDownLatch(1);
-        tasks.add(() -> {
-            try {
-                task.run();
-            } finally {
-                done.countDown();
-            }
-        });
         try {
             return done.await(budgetMillis, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
@@ -137,14 +145,17 @@ final class SessionCleanupLane implements AutoCloseable {
      */
     @Override
     public void close() {
-        stopAccepting = true;
+        synchronized (lifecycleLock) {
+            stopAccepting = true;
+            try {
+                //  队列无界，put 不会阻塞；用它而不是 offer，是为了不让"毒丸没进队"变成静默事实。
+                tasks.put(POISON);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                McpProtocol.diagWarn(err, "[mcp][warn] interrupted while stopping the session cleanup lane");
+            }
+        }
         try {
-            //  队列无界，put 不会阻塞；用它而不是 offer，是为了不让"毒丸没进队"变成静默事实。
-            tasks.put(POISON);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            McpProtocol.diagWarn(err, "[mcp][warn] interrupted while stopping the session cleanup lane");
-        }        try {
             worker.join(CLOSE_JOIN_MILLIS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

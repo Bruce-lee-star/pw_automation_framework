@@ -9,6 +9,8 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
@@ -104,5 +106,42 @@ public class SessionCleanupLaneTest {
         assertTrue("车道线程必须在构造后运行", worker.isAlive());
         lane.close();
         assertFalse("close 之后不得残留车道线程", worker.isAlive());
+    }
+
+    @Test
+    public void closeNeverStrandsAConcurrentSubmission() throws Exception {
+        for (int i = 0; i < 200; i++) {
+            SessionCleanupLane lane = newLane();
+            AtomicInteger ran = new AtomicInteger();
+            AtomicBoolean finished = new AtomicBoolean(false);
+            CountDownLatch start = new CountDownLatch(1);
+            Thread closer = new Thread(() -> {
+                try {
+                    start.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                lane.close();
+            });
+            Thread submitter = new Thread(() -> {
+                try {
+                    start.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                finished.set(lane.submitAndWait(ran::incrementAndGet, 1_500L));
+            });
+
+            closer.start();
+            submitter.start();
+            start.countDown();
+            closer.join(3_000L);
+            submitter.join(3_000L);
+
+            assertFalse("第 " + i + " 轮：closer 必须结束", closer.isAlive());
+            assertFalse("第 " + i + " 轮：submitter 必须结束", submitter.isAlive());
+            assertTrue("第 " + i + " 轮：关闭竞态不得让提交方超时", finished.get());
+            assertEquals("第 " + i + " 轮：收口任务必须恰好执行一次", 1, ran.get());
+        }
     }
 }
