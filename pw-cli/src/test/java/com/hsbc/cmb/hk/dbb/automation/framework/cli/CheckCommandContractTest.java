@@ -55,6 +55,43 @@ public class CheckCommandContractTest {
     }
 
     @Test
+    public void coverageFloorFailureIsReportedAndDetailed() throws Exception {
+        Path root = cleanRoot();
+
+        Result result = withRoot(root, "check", "--skip-build", "--skip-docs", "--min-line", "90");
+
+        assertEquals(result.err, PwCli.EXIT_FAILED, result.exit);
+        assertTrue(result.out.contains("低于下限 90%"));
+        Path runDir;
+        try (Stream<Path> stream = Files.list(root.resolve("tmp").resolve("pw-check"))) {
+            runDir = stream.findFirst().orElseThrow(() -> new AssertionError("未创建 pw-check 目录"));
+        }
+        JsonNode detail = MAPPER.readTree(runDir.resolve("coverage.json").toFile());
+        assertEquals(90, detail.get("minLinePercent").asInt());
+        assertEquals(1, detail.get("violations").size());
+        assertEquals("pw-core", detail.get("modules").get(0).get("name").asText());
+        assertEquals(80, detail.get("modules").get(0).get("lineCovered").asInt());
+    }
+
+    @Test
+    public void customFloorIsShownInTheStageDetail() throws Exception {
+        Path root = cleanRoot();
+
+        Result result = withRoot(root, "check", "--skip-build", "--skip-docs", "--min-line", "70");
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exit);
+        assertTrue(result.out.contains("行>=70%，分支>=50%"));
+    }
+
+    @Test
+    public void invalidCoverageFloorIsAUsageError() {
+        Result result = run("check", "--min-branch", "101");
+
+        assertEquals(PwCli.EXIT_USAGE, result.exit);
+        assertTrue(result.err.contains("0–100"));
+    }
+
+    @Test
     public void missingCoverageReportsFailWithFailureExit() throws Exception {
         Path root = folder.newFolder("bare").toPath();
         Files.writeString(root.resolve("README.md"), "# 空仓库\n", StandardCharsets.UTF_8);

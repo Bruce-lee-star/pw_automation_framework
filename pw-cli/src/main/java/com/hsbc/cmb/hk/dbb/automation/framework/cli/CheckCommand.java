@@ -58,21 +58,26 @@ final class CheckCommand implements PwCommand {
                   --skip-build      只做覆盖率与文档（读的是既有报告，可能是上一轮的）
                   --skip-coverage   跳过覆盖率汇总
                   --skip-docs       跳过文档死链检查
+                  --min-line <n>    行覆盖率下限（0–100，默认 60）
+                  --min-branch <n>  分支覆盖率下限（0–100，默认 50）
                   --offline         给 Maven 追加 -o（离线构建）
                   --mvn <path>      指定 mvn 可执行文件
                   --json            输出机器可读结果
 
+                覆盖率按各模块报告总计判门禁；逐模块明细写入 tmp/pw-check/coverage.json。
                 退出码：0 通过；1 参数非法；3 有检查失败；4 找不到 mvn
                 """;
     }
 
     @Override
     public int run(CliOptions options, PrintStream out, PrintStream err) {
-        options.requireOnly("skip-build", "skip-coverage", "skip-docs", "offline", "mvn", "json");
+        options.requireOnly("skip-build", "skip-coverage", "skip-docs", "min-line", "min-branch",
+                "offline", "mvn", "json");
         boolean skipBuild = options.flag("skip-build");
         boolean skipCoverage = options.flag("skip-coverage");
         boolean skipDocs = options.flag("skip-docs");
         boolean json = options.flag("json");
+        CoverageGate gate = CoverageGate.from(options);
         if (skipBuild && skipCoverage && skipDocs) {
             err.println("参数错误：三项检查全被跳过，这条命令就没有意义了");
             err.println(usage());
@@ -103,7 +108,7 @@ final class CheckCommand implements PwCommand {
         } else if (!skipBuild && !buildOk) {
             coverage = Stage.skipped("覆盖率", "构建未通过：此时读到的报告来自上一轮，不能当本轮结论");
         } else {
-            coverage = coverage(root);
+            coverage = coverage(root, gate, context, err);
         }
         stages.add(coverage);
 
@@ -151,7 +156,7 @@ final class CheckCommand implements PwCommand {
         return new Stage("构建", outcome.exitCode() == 0 ? "ok" : "failed", detail);
     }
 
-    private static Stage coverage(Path root) {
+    private static Stage coverage(Path root, CoverageGate gate, RunContext context, PrintStream err) {
         CoverageReport report;
         try {
             report = CoverageReport.read(root);
@@ -162,11 +167,48 @@ final class CheckCommand implements PwCommand {
             return new Stage("覆盖率", "failed",
                     "未找到任何 target/site/jacoco/jacoco.xml：报告未生成（检查根 pom 的 jacoco report 执行）");
         }
+        List<String> violations = gate.violations(report);
+        writeCoverageReport(context, report, gate, violations, err);
         String detail = report.modules().size() + " 个模块，行 "
                 + CoverageReport.formatPercent(report.linePercent())
                 + "（覆盖 " + report.lineCovered() + " / " + (report.lineCovered() + report.lineMissed()) + "），分支 "
-                + CoverageReport.formatPercent(report.branchPercent());
+                + CoverageReport.formatPercent(report.branchPercent())
+                + "；门禁 " + gate.describe();
+        if (!violations.isEmpty()) {
+            return new Stage("覆盖率", "failed", detail + "；未达标：" + String.join("；", violations));
+        }
         return new Stage("覆盖率", "ok", detail);
+    }
+
+    /** 逐模块明细与门禁结论落盘；报告写失败只告警，不掩盖门禁本身的结论。 */
+    private static void writeCoverageReport(RunContext context, CoverageReport report, CoverageGate gate,
+                                            List<String> violations, PrintStream err) {
+        ObjectNode node = MAPPER.createObjectNode();
+        node.put("minLinePercent", gate.minLinePercent());
+        node.put("minBranchPercent", gate.minBranchPercent());
+        node.put("linePercent", report.linePercent());
+        node.put("branchPercent", report.branchPercent());
+        ArrayNode modules = node.putArray("modules");
+        for (CoverageReport.Module module : report.modules()) {
+            ObjectNode item = modules.addObject();
+            item.put("name", module.name());
+            item.put("lineCovered", module.lineCovered());
+            item.put("lineMissed", module.lineMissed());
+            item.put("linePercent", module.linePercent());
+            item.put("branchCovered", module.branchCovered());
+            item.put("branchMissed", module.branchMissed());
+            item.put("branchPercent", module.branchPercent());
+            item.put("methodCovered", module.methodCovered());
+            item.put("methodMissed", module.methodMissed());
+        }
+        ArrayNode failed = node.putArray("violations");
+        violations.forEach(failed::add);
+        try {
+            Files.writeString(context.dir().resolve("coverage.json"), GenCommand.pretty(node),
+                    StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            err.println("无法写入覆盖率明细：" + e.getMessage());
+        }
     }
 
     private static Stage docs(Path root, PrintStream err) {
@@ -201,7 +243,8 @@ final class CheckCommand implements PwCommand {
         boolean coverageRan = stages.stream()
                 .anyMatch(stage -> stage.name().equals("覆盖率") && stage.status().equals("ok"));
         if (coverageRan) {
-            out.println("  覆盖率：各模块 target/site/jacoco/index.html");
+            out.println("  覆盖率：逐模块明细 " + context.dir().resolve("coverage.json")
+                    + "（HTML 报告在各模块 target/site/jacoco/index.html）");
         }
         out.println("  报告  ：" + context.dir().resolve("check.json"));
     }
