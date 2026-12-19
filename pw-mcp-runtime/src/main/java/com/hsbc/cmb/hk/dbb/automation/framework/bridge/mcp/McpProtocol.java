@@ -130,41 +130,9 @@ public final class McpProtocol {
             new java.util.concurrent.ConcurrentHashMap<>();
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    /** 异常路径的票据条数上限；达到后按登记顺序淘汰最旧一条并告警，不清空仍在途的票据。 */
-    static final int MAX_RESULT_CALL_IDS = 1024;
-
-    /**
-     * 异常路径的票据<b>字节</b>上限。
-     *
-     * <p>只按条数设限等于没设限：一帧上限 {@code MAX_STDOUT_FRAME_BYTES}=8MB，1024 帧最坏可留 8GB。
-     * 正常路径每帧写出即取走，这里兜底的是"结果生成了但没走到写出"的那些帧（预算拒绝、worker 丢弃、
-     * 进程收尾）。32MB 足够覆盖真实并发（一帧几 KB 到几百 KB），又能在异常路径及早止损。</p>
-     */
-    static final long MAX_RESULT_RETAINED_BYTES = 32L * 1024 * 1024;
 
     /** 校验拒绝里"工具名未知"时审计事件使用的固定占位名（明细与抑制汇总共用）。 */
     static final String VALIDATION_TOOL = "pw/bridge/validation";
-
-    /**
-     * 结果帧对象 → 唯一 {@code _callId}。
-     *
-     * <p>只按对象身份关联，不用内容相等：客户端常复用 JSON-RPC id，内容相同的两个结果也不能串。
-     * 写出侧无论成功还是拒绝都会取走，避免跨轮次残留；用 {@link LinkedHashMap} 保留登记顺序，
-     * 溢出时只淘汰最旧一条。</p>
-     */
-    private static final Map<IdentityFrameKey, Ticket> RESULT_CALL_IDS = new LinkedHashMap<>();
-
-    /** 当前登记表占用的估算字节数，与 {@link #RESULT_CALL_IDS} 同锁维护。 */
-    private static long retainedResultBytes;
-
-    /**
-     * 一张票据：调用标识 + 该帧的估算负载字节。
-     *
-     * <p>字节只按 {@code result.content[*].text} 计——文本是结果帧的全部体积来源，避开了为"量大小"
-     * 而把整个节点序列化一遍（那才是真正的浪费）。</p>
-     */
-    private record Ticket(String callId, long bytes) {
-    }
 
     /**
      * stderr 分级出口的兼容别名；实现已拆到 {@link McpDiagnostics}，治理层无需再反向依赖协议层。
@@ -606,7 +574,7 @@ public final class McpProtocol {
         JsonNode frame = call.rejection() != null
                 ? call.rejection()
                 : executeToolCall(call, invoker, governance, context, progress, requestRef);
-        registerResultCallId(frame, requestRef.get());
+        McpResultCallIds.register(frame, requestRef.get());
         return frame;
     }
 
@@ -989,122 +957,6 @@ public final class McpProtocol {
             node.put("approvalCli", "pw approve --pending " + decision.approvalId());
         }
         return node;
-    }
-
-    /** 只按对象身份比较的键；{@link LinkedHashMap} 仅负责保留登记顺序。 */
-    private static final class IdentityFrameKey {
-        private final JsonNode frame;
-
-        private IdentityFrameKey(JsonNode frame) {
-            this.frame = frame;
-        }
-
-        @Override
-        public boolean equals(Object other) {
-            return other instanceof IdentityFrameKey key && key.frame == frame;
-        }
-
-        @Override
-        public int hashCode() {
-            return System.identityHashCode(frame);
-        }
-    }
-
-    /** 结果帧与唯一调用票据绑定；写出侧取走后即失效。 */
-    static void registerResultCallId(JsonNode frame, ToolCallRequest request) {
-        String callId = request == null ? null : request.attribute("_callId");
-        if (frame == null || callId == null || callId.isBlank()) {
-            return;
-        }
-        long bytes = framePayloadBytes(frame);
-        boolean overflowed = false;
-        synchronized (RESULT_CALL_IDS) {
-            // 正常路径每帧都会取走；这里只兜底防止异常路径长期累积——条数与字节两道闸都要守住。
-            while (!RESULT_CALL_IDS.isEmpty()
-                    && (RESULT_CALL_IDS.size() >= MAX_RESULT_CALL_IDS
-                    || retainedResultBytes + bytes > MAX_RESULT_RETAINED_BYTES)) {
-                Iterator<Map.Entry<IdentityFrameKey, Ticket>> oldest =
-                        RESULT_CALL_IDS.entrySet().iterator();
-                Map.Entry<IdentityFrameKey, Ticket> evicted = oldest.next();
-                retainedResultBytes -= evicted.getValue().bytes();
-                oldest.remove();
-                overflowed = true;
-            }
-            RESULT_CALL_IDS.put(new IdentityFrameKey(frame), new Ticket(callId, bytes));
-            retainedResultBytes += bytes;
-        }
-        //  stderr 是阻塞式 I/O，不能持注册表锁写，否则会连带卡住其他帧的登记/取用。
-        if (overflowed) {
-            diagWarn("result call-id registry overflowed; evicted the oldest ticket");
-        }
-    }
-
-    /** 取走结果帧对应的调用票据；同一帧只返回一次。 */
-    static String takeResultCallId(JsonNode frame) {
-        if (frame == null) {
-            return null;
-        }
-        synchronized (RESULT_CALL_IDS) {
-            Ticket ticket = RESULT_CALL_IDS.remove(new IdentityFrameKey(frame));
-            if (ticket == null) {
-                return null;
-            }
-            retainedResultBytes -= ticket.bytes();
-            if (retainedResultBytes < 0) {
-                //  账本与表同锁维护；出现负数说明有不配对的释放，归零而不是让后续淘汰算出负预算。
-                retainedResultBytes = 0;
-            }
-            return ticket.callId();
-        }
-    }
-
-    /**
-     * 结果帧的估算负载字节：数 {@code result.content[*].text} 与 {@code result.structuredContent}
-     * 里的全部文本，不为量大小而序列化整个节点。
-     *
-     * <p>只数 {@code content} 会低估：快照类结果的主要体积在 {@code structuredContent} 里，
-     * 漏算等于给字节闸留了个后门。</p>
-     */
-    private static long framePayloadBytes(JsonNode frame) {
-        JsonNode result = frame.path("result");
-        long total = 0;
-        JsonNode content = result.path("content");
-        if (content.isArray()) {
-            for (JsonNode item : content) {
-                total += textBytes(item.get("text"));
-            }
-        }
-        return total + textBytes(result.get("structuredContent"));
-    }
-
-    /**
-     * 递归累计节点里的文本 <b>UTF-8 字节数</b>；不为"量大小"把整棵子树序列化一遍。
-     *
-     * <p>{@code String.length()} 数的是 UTF-16 码元：中文 1 个码元占 3 字节，emoji 代理对 2 个码元占
-     * 4 字节。按码元累计会让 32MB 字节闸在中文结果下实际放到约 96MB。</p>
-     */
-    private static long textBytes(JsonNode node) {
-        if (node == null || node.isNull() || node.isMissingNode()) {
-            return 0;
-        }
-        if (node.isTextual()) {
-            return node.asText().getBytes(StandardCharsets.UTF_8).length;
-        }
-        if (node.isContainerNode()) {
-            long total = 0;
-            for (JsonNode child : node) {
-                total += textBytes(child);
-            }
-            return total;
-        }
-        return node.asText("").getBytes(StandardCharsets.UTF_8).length;
-    }
-
-    /** 当前登记表占用的估算字节；供单测断言"异常路径不会无限留帧"。 */
-    static long retainedResultBytes() {
-        synchronized (RESULT_CALL_IDS) {
-            return retainedResultBytes;
-        }
     }
 
     /**

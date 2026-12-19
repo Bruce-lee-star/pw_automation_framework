@@ -460,7 +460,7 @@ public class McpStdioServerTest {
         ProtocolLimiters limiters = new ProtocolLimiters();
         int attempts = McpProtocol.AuditLimiter.MAX_PER_CATEGORY + 2;
         for (int i = 0; i < attempts; i++) {
-            McpStdioServer.auditOutputRejected(governance, context, rejectedFrame(i),
+            McpOutputAudit.auditOutputRejected(governance, context, rejectedFrame(i),
                     "call-" + i, cause, limiters);
         }
 
@@ -489,16 +489,16 @@ public class McpStdioServerTest {
         ProtocolLimiters limiters = new ProtocolLimiters(clock::get);
 
         for (int i = 0; i < McpProtocol.AuditLimiter.MAX_PER_CATEGORY; i++) {
-            McpStdioServer.auditOutputRejected(governance, context, rejectedFrame(i),
+            McpOutputAudit.auditOutputRejected(governance, context, rejectedFrame(i),
                     "call-" + i, cause, limiters);
         }
         //  第 N+1 条只留汇总：本窗口从这里开始折叠 1 条。
-        McpStdioServer.auditOutputRejected(governance, context, rejectedFrame(999),
+        McpOutputAudit.auditOutputRejected(governance, context, rejectedFrame(999),
                 "call-999", cause, limiters);
         int beforeRollover = audits.events().size();
 
         clock.addAndGet(TimeUnit.MINUTES.toNanos(1) + 1L);
-        McpStdioServer.auditOutputRejected(governance, context, rejectedFrame(1000),
+        McpOutputAudit.auditOutputRejected(governance, context, rejectedFrame(1000),
                 "call-1000", cause, limiters);
 
         List<ToolCallAuditEvent> rolled = audits.events()
@@ -528,14 +528,14 @@ public class McpStdioServerTest {
                 BrowserToolAdapter.unavailable(), ApiToolAdapter.unavailable(),
                 GovernanceTestSupport.allowAll(audits), GovernanceTestSupport.context(),
                 null, new ProtocolLimiters());
-        String callId = McpProtocol.takeResultCallId(frame);
+        String callId = McpResultCallIds.take(frame);
 
         assertNotNull(callId);
         ToolCallAuditEvent validation = audits.events().stream()
                 .filter(event -> "true".equals(event.metadata().get("validation")))
                 .findFirst().orElseThrow();
         assertEquals(callId, validation.metadata().get("callid"));
-        assertNull("票据取走后不得留在表里供下一轮误配", McpProtocol.takeResultCallId(frame));
+        assertNull("票据取走后不得留在表里供下一轮误配", McpResultCallIds.take(frame));
     }
 
     @Test
@@ -545,22 +545,22 @@ public class McpStdioServerTest {
         List<JsonNode> frames = new ArrayList<>();
         try {
             System.setErr(new PrintStream(diagnostics, true, StandardCharsets.UTF_8));
-            for (int i = 0; i <= McpProtocol.MAX_RESULT_CALL_IDS; i++) {
+            for (int i = 0; i <= McpResultCallIds.MAX_RESULT_CALL_IDS; i++) {
                 JsonNode frame = MAPPER.createObjectNode();
                 ToolCallRequest request = new ToolCallRequest("check", "test", ToolRisk.LOW,
                         "s", "u", Map.of("_callId", "call-" + i), Map.of());
-                McpProtocol.registerResultCallId(frame, request);
+                McpResultCallIds.register(frame, request);
                 frames.add(frame);
             }
             assertNull("有序淘汰必须淘汰最早登记的票据",
-                    McpProtocol.takeResultCallId(frames.get(0)));
-            assertEquals("call-" + McpProtocol.MAX_RESULT_CALL_IDS,
-                    McpProtocol.takeResultCallId(frames.get(frames.size() - 1)));
-            assertEquals("call-" + (McpProtocol.MAX_RESULT_CALL_IDS - 1),
-                    McpProtocol.takeResultCallId(frames.get(frames.size() - 2)));
+                    McpResultCallIds.take(frames.get(0)));
+            assertEquals("call-" + McpResultCallIds.MAX_RESULT_CALL_IDS,
+                    McpResultCallIds.take(frames.get(frames.size() - 1)));
+            assertEquals("call-" + (McpResultCallIds.MAX_RESULT_CALL_IDS - 1),
+                    McpResultCallIds.take(frames.get(frames.size() - 2)));
         } finally {
             for (JsonNode frame : frames) {
-                McpProtocol.takeResultCallId(frame);
+                McpResultCallIds.take(frame);
             }
             System.setErr(originalErr);
         }

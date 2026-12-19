@@ -475,7 +475,7 @@ final class McpServerRuntime implements AutoCloseable {
             try {
                 McpProtocol.drainExpiredValidationAuditSuppressions(governance, context, limiters);
                 drainOutboundBlockedSuppressions(true);
-                McpStdioServer.drainExpiredOutputFailureAuditSuppressions(governance, context,
+                McpOutputAudit.drainExpiredSuppressions(governance, context,
                         limiters);
             } catch (RuntimeException e) {
                 //  汇总失败不能打断守护线程；工具路径仍按原有 fail-closed 语义处理审计失败。
@@ -516,7 +516,7 @@ final class McpServerRuntime implements AutoCloseable {
     private void flushAllAuditLimiters() {
         McpProtocol.drainAllValidationAuditSuppressions(governance, context, limiters);
         drainOutboundBlockedSuppressions(false);
-        McpStdioServer.drainAllOutputFailureAuditSuppressions(governance, context, limiters);
+        McpOutputAudit.drainAllSuppressions(governance, context, limiters);
     }
 
     private void installShutdownHook() {

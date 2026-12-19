@@ -50,19 +50,19 @@ public class McpResourceBoundsContractTest {
             for (int index = 0; index < 2; index++) {
                 JsonNode frame = resultFrame(17 * 1024 * 1024);
                 frames.add(frame);
-                McpProtocol.registerResultCallId(frame, request("call-" + index));
+                McpResultCallIds.register(frame, request("call-" + index));
             }
 
-            assertTrue("字节闸必须把滞留量压在 32MB 以内，实际=" + McpProtocol.retainedResultBytes(),
-                    McpProtocol.retainedResultBytes() <= RETAINED_CAP);
-            assertNull("超字节时先淘汰最旧票据", McpProtocol.takeResultCallId(frames.get(0)));
-            assertEquals("最新票据必须仍在", "call-1", McpProtocol.takeResultCallId(frames.get(1)));
+            assertTrue("字节闸必须把滞留量压在 32MB 以内，实际=" + McpResultCallIds.retainedBytes(),
+                    McpResultCallIds.retainedBytes() <= RETAINED_CAP);
+            assertNull("超字节时先淘汰最旧票据", McpResultCallIds.take(frames.get(0)));
+            assertEquals("最新票据必须仍在", "call-1", McpResultCallIds.take(frames.get(1)));
         } finally {
             for (JsonNode frame : frames) {
-                McpProtocol.takeResultCallId(frame);
+                McpResultCallIds.take(frame);
             }
         }
-        assertEquals("全部取走后账本必须归零", 0L, McpProtocol.retainedResultBytes());
+        assertEquals("全部取走后账本必须归零", 0L, McpResultCallIds.retainedBytes());
     }
 
     @Test
@@ -74,12 +74,12 @@ public class McpResourceBoundsContractTest {
         result.putObject("structuredContent").putObject("snapshot")
                 .put("markdown", "y".repeat(1024 * 1024));
 
-        McpProtocol.registerResultCallId(frame, request("call-structured"));
+        McpResultCallIds.register(frame, request("call-structured"));
         try {
-            assertTrue("structuredContent 的文本必须计入滞留量，实际=" + McpProtocol.retainedResultBytes(),
-                    McpProtocol.retainedResultBytes() >= 1024 * 1024);
+            assertTrue("structuredContent 的文本必须计入滞留量，实际=" + McpResultCallIds.retainedBytes(),
+                    McpResultCallIds.retainedBytes() >= 1024 * 1024);
         } finally {
-            McpProtocol.takeResultCallId(frame);
+            McpResultCallIds.take(frame);
         }
     }
 
@@ -90,23 +90,23 @@ public class McpResourceBoundsContractTest {
         //  1024 个中文（UTF-8 3072 字节，length()=1024）+ 256 个 emoji（UTF-8 1024 字节，length()=512）。
         result.putArray("content").addObject().put("type", "text")
                 .put("text", "中".repeat(1024) + "\uD83D\uDE00".repeat(256));
-        McpProtocol.registerResultCallId(frame, request("call-utf8"));
+        McpResultCallIds.register(frame, request("call-utf8"));
         try {
-            assertTrue("结果帧字节必须按 UTF-8 计，实际=" + McpProtocol.retainedResultBytes(),
-                    McpProtocol.retainedResultBytes() >= 4096);
+            assertTrue("结果帧字节必须按 UTF-8 计，实际=" + McpResultCallIds.retainedBytes(),
+                    McpResultCallIds.retainedBytes() >= 4096);
         } finally {
-            McpProtocol.takeResultCallId(frame);
+            McpResultCallIds.take(frame);
         }
     }
 
     @Test
     public void ticketIsReleasedOnlyOnce() {
         JsonNode frame = resultFrame(16);
-        McpProtocol.registerResultCallId(frame, request("call-once"));
+        McpResultCallIds.register(frame, request("call-once"));
 
-        assertEquals("call-once", McpProtocol.takeResultCallId(frame));
-        assertNull("同一帧不能重复取走票据", McpProtocol.takeResultCallId(frame));
-        assertEquals(0L, McpProtocol.retainedResultBytes());
+        assertEquals("call-once", McpResultCallIds.take(frame));
+        assertNull("同一帧不能重复取走票据", McpResultCallIds.take(frame));
+        assertEquals(0L, McpResultCallIds.retainedBytes());
     }
 
     @Test

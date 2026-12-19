@@ -36,7 +36,6 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -536,7 +535,7 @@ public final class McpStdioServer {
                             ToolInvoker.view(AdapterToolInvoker.capabilitiesOf(browserAdapter, apiAdapter)));
                 } else if ("pw/inflight/reset".equals(method)) {
                     //  显式逃生舱：worker 卡死时 inFlight 永远不会自行释放，读循环必须能复位。
-                    frame = resetInFlight(request, inFlight, pool, browserAdapter, governance, context,
+                    frame = McpReset.resetInFlight(request, inFlight, pool, browserAdapter, governance, context,
                             resets, metrics, err);
                 } else if ("tools/call".equals(method)) {
                     //  一次调用的全部协作对象集中传：参数表不再随新增依赖继续膨胀。
@@ -622,144 +621,6 @@ public final class McpStdioServer {
     static final int AUDIT_QUEUE_CAPACITY = 1_024;
 
     /**
-     * 显式复位在途状态：放弃卡死的 worker、换一个新的单线程执行器，并把浏览器侧置毒。
-     *
-     * <p>没有这个入口时，worker 若永不返回，{@code inFlight} 会让之后每次调用都立即失败，
-     * 只能重启桥。复位后旧线程仍是 daemon，它的迟到结果照常写审计（标 {@code lateCompletion}），
-     * 但不再占用后续调用的执行位。</p>
-     *
-     * <p><b>置毒的原因</b>：被放弃的 worker 仍可能握着同一个 Playwright page，而新 worker 拿到的是
-     * 同一个 {@link BrowserToolAdapter}。两个线程同时驱动一个页面会让快照缓存与 ref 索引失效——
-     * 这正是"单线程串行"这个前提要防的事。因此复位后浏览器工具一律拒绝，直到服务重启；
-     * 文本类工具（prompt / check / analyze / verify）不受影响，仍可继续用。</p>
-     *
-     * <p>复位次数有上限：每次复位都会遗弃一个仍握着浏览器会话的 daemon 线程，
-     * 反复复位等于一边泄漏会话一边让状态更乱。</p>
-     */
-    private static JsonNode resetInFlight(JsonNode request, InFlight inFlight,
-                                          ToolWorkerPool pool,
-                                          BrowserToolAdapter browserAdapter,
-                                          AgentGovernanceHarness governance, GovernanceContext context,
-                                          AtomicInteger resets, McpMetrics metrics, PrintStream err) {
-        //  空转复位必须是纯查询：没有在途调用就没有“被放弃的 worker”，置毒只会让浏览器侧白白报废。
-        if (!inFlight.busy()) {
-            return resetFrame(request, inFlight, browserAdapter, resets.get(), false,
-                    "nothing in flight; no state changed (reset only abandons a running call)");
-        }
-        if (resets.get() >= MAX_INFLIGHT_RESETS) {
-            McpProtocol.diagWarn(err, "[mcp][warn] in-flight reset refused: the limit of " + MAX_INFLIGHT_RESETS
-                    + " resets per process is reached");
-            return resetFrame(request, inFlight, browserAdapter, resets.get(), false,
-                    "reset limit reached; restart the bridge instead");
-        }
-        //  认领结局是复位的唯一线性化点：抢不到说明 worker 已先完成，页面有效，这次复位什么都没放弃。
-        Call claimed = inFlight.claimReset();
-        if (claimed == null) {
-            return resetFrame(request, inFlight, browserAdapter, resets.get(), false,
-                    "the in-flight call already completed; no state changed");
-        }
-        int count = resets.incrementAndGet();
-        String abandonedTool = claimed.tool;
-        //  只有被放弃的调用可能正握着 page 时才需要置毒：prompt/check 这类纯文本调用
-        //  没有浏览器会话，误置毒会让整个桥只剩重启一条路。
-        boolean browserTool = McpToolCatalog.isHostTool(abandonedTool);
-        try {
-            pool.nextGeneration();
-            metrics.reset();
-            if (browserTool) {
-                browserAdapter.poison("browser tools are disabled after an in-flight reset;"
-                        + " the previous worker may still drive this page — restart the bridge");
-            }
-            auditReset(governance, context, abandonedTool, claimed.requestId(), count,
-                    browserAdapter.isPoisoned(), err);
-            McpProtocol.diagInfo(err, "[mcp][info] in-flight tool call (" + abandonedTool + ") reset on request;"
-                    + " the previous worker was abandoned (its late result will still be audited);"
-                    + (browserAdapter.isPoisoned() ? " browser tools are now disabled until restart"
-                            : " browser tools remain available"));
-        } catch (RuntimeException e) {
-            //  防御性上限/换代失败不能把分发循环打死；只有浏览器调用才需要保住置毒现场。
-            if (browserTool) {
-                browserAdapter.poison("in-flight reset claimed the call but worker rotation failed: " + e);
-            }
-            McpProtocol.diagError(err, "[mcp][error] in-flight reset could not rotate the worker: " + e);
-        }
-        //  list_changed 不在这里逐点发送：分发循环用工具面指纹统一比对，覆盖所有置毒路径。
-        boolean browserPoisoned = browserAdapter.isPoisoned();
-        return resetFrame(request, inFlight, browserAdapter, count, true,
-                "previous worker abandoned;"
-                + (browserPoisoned
-                        ? " browser tools disabled; reopen the page after restarting the bridge"
-                        : " browser tools remain available")
-                + "; late results are still audited");
-    }
-
-    /**
-     * 复位响应帧：字段含义必须一致。
-     *
-     * <p>{@code reset} 表示“确实放弃了一个在途调用”，不是“当前没有在途调用”——两者在空闲复位时
-     * 会给出互相矛盾的结论（reset=true 但什么都没做）。</p>
-     */
-    private static JsonNode resetFrame(JsonNode request, InFlight inFlight,
-                                       BrowserToolAdapter browserAdapter, int resets,
-                                       boolean abandoned, String note) {
-        if (!request.hasNonNull("id")) {
-            return null;
-        }
-        ObjectNode frame = MAPPER.createObjectNode();
-        frame.put("jsonrpc", "2.0");
-        frame.set("id", request.get("id"));
-        ObjectNode result = frame.putObject("result");
-        result.put("reset", abandoned);
-        result.put("inFlight", inFlight.busy());
-        result.put("browserPoisoned", browserAdapter.isPoisoned());
-        //  这是一个"能力破坏"入口：复位一旦置毒，浏览器工具直到重启都不可用。
-        //  只报 browserPoisoned 让调用方以为"重开页面即可"；把结论单列出来，
-        //  任何不读 note 的客户端也能一眼看出这次调用永久改变了工具面。
-        result.put("capabilityDowngraded", abandoned && browserAdapter.isPoisoned());
-        result.put("resets", resets);
-        result.put("resetLimit", MAX_INFLIGHT_RESETS);
-        result.put("note", note);
-        return frame;
-    }
-
-    /**
-     * 复位审计：一次复位改变的是“桥的能力集”（浏览器工具被永久禁用），必须留痕。
-     *
-     * <p>只记“被放弃的调用”不够：事后排查看到一堆工具失败，却找不到是哪一次复位造成的。
-     * 因此这里既记录被放弃的工具，也记录复位本身与置毒结果。</p>
-     */
-    private static void auditReset(AgentGovernanceHarness governance, GovernanceContext context,
-                                   String abandonedTool, String callId, int resets,
-                                   boolean browserPoisoned, PrintStream err) {
-        boolean abandoned = abandonedTool != null && !abandonedTool.isBlank();
-        String tool = abandoned ? abandonedTool : RESET_TOOL_NAME;
-        String disposition = browserPoisoned
-                ? "browser tools disabled by reset until restart"
-                : "browser tools remain available; text tools unaffected";
-        try {
-            governance.audit(new ToolCallAuditEvent(
-                    UUID.randomUUID().toString(), System.currentTimeMillis(),
-                    context.sessionId(), context.principal(), tool,
-                    "mcp-server", ToolRiskCatalog.riskOf(tool),
-                    GovernanceAction.RESET,
-                    "in-flight call abandoned by pw/inflight/reset; " + disposition,
-                    "", false, disposition, 0, 0, 0L, "", "",
-                    withCallIdentity(Map.of("reset", "true", "resets", String.valueOf(resets),
-                            "browserPoisoned", String.valueOf(browserPoisoned),
-                            "capabilityDowngraded", String.valueOf(browserPoisoned && abandoned),
-                            "abandoned", String.valueOf(abandoned)), callId)));
-        } catch (RuntimeException e) {
-            McpProtocol.diagError("audit write failed for reset event: " + e);
-            if (err != null) {
-                McpProtocol.diagError(err, "audit write failed for reset event: " + e);
-            }
-        }
-    }
-
-    /** 复位入口自身的名字：没有可放弃的调用时，用它作为审计里的 tool 字段。 */
-    static final String RESET_TOOL_NAME = "pw/inflight/reset";
-
-    /**
      * 只读健康断面方法名。
      *
      * <p>刻意<b>不</b>做成 {@code tools/list} 里的工具：那样会把运维面暴露给模型、占掉工具选择
@@ -767,9 +628,6 @@ public final class McpStdioServer {
      * {@code pw/inflight/reset} 同层的 internal method 才是合适的位置。</p>
      */
     static final String HEALTH_METHOD = "pw/health";
-
-    /** 复位次数上限：超过就不再复位，要求重启服务。 */
-    private static final int MAX_INFLIGHT_RESETS = 3;
 
     /**
      * 有界读取的超限哨兵（不会与合法 JSON 帧混淆）。
@@ -860,7 +718,7 @@ public final class McpStdioServer {
                             GovernanceContext context, McpMetrics metrics,
                             ProtocolLimiters limiters) throws IOException {
         Objects.requireNonNull(limiters, "limiters");
-        String callId = McpProtocol.takeResultCallId(frame);
+        String callId = McpResultCallIds.take(frame);
         try {
             emit(out, frame);
         } catch (AsyncOutputStream.OversizedFrameRejection e) {
@@ -871,7 +729,7 @@ public final class McpStdioServer {
             if (frame == null || frame.get("id") == null || frame.get("id").isNull()) {
                 throw e;
             }
-            auditOutputRejected(governance, context, frame, callId, e, limiters);
+            McpOutputAudit.auditOutputRejected(governance, context, frame, callId, e, limiters);
             //  单帧过大是内容粒度问题：回可操作的结构化提示，让模型改用 offset 翻页重试。
             try {
                 emit(out, oversizedResult(frame.get("id"), e.getMessage()));
@@ -885,7 +743,7 @@ public final class McpStdioServer {
             if (frame == null || frame.get("id") == null || frame.get("id").isNull()) {
                 throw e;
             }
-            auditOutputRejected(governance, context, frame, callId, e, limiters);
+            McpOutputAudit.auditOutputRejected(governance, context, frame, callId, e, limiters);
             try {
                 emitCritical(out, McpProtocol.error(frame.get("id"), McpProtocol.INTERNAL_ERROR,
                         e.getMessage()));
@@ -896,7 +754,7 @@ public final class McpStdioServer {
             }
         } catch (IOException e) {
             //  容量拒绝与普通 I/O 失败是两类交付证据，前者仍只由 OUTPUT_REJECTED 表示。
-            auditOutputDeliveryFailed(governance, context, frame, callId, e, limiters);
+            McpOutputAudit.auditOutputDeliveryFailed(governance, context, frame, callId, e, limiters);
             throw e;
         }
     }
@@ -938,194 +796,6 @@ public final class McpStdioServer {
         structured.put("tooLarge", true);
         structured.put("retryWith", "offset/limit paging");
         return fallback;
-    }
-
-    /**
-     * 追加一条 OUTPUT_REJECTED 控制面审计：以唯一 {@code callId} 配对，
-     * 只有拿不到调用票据时才退回客户端可复用的 {@code rpcid} 作为辅助线索。
-     *
-     * <p>这里只记录预算拒绝；普通 stdout I/O 失败走 {@link #auditOutputDeliveryFailed}，
-     * 避免把“容量不足”与“管道断了”混成同一个决策。</p>
-     */
-    /** 限流窗口由组合根注入（每个桥实例一份），必须与结转时传入的是同一实例。 */
-    static void auditOutputRejected(AgentGovernanceHarness governance,
-                                    GovernanceContext context, JsonNode frame,
-                                    String callId, IOException cause,
-                                    ProtocolLimiters limiters) {
-        auditOutputFailure(governance, context, frame, callId, cause,
-                GovernanceAction.OUTPUT_REJECTED, limiters);
-    }
-
-    /** 普通 stdout I/O 失败同样是可审计的交付证据，但不占用 OUTPUT_REJECTED 口径。 */
-    static void auditOutputDeliveryFailed(AgentGovernanceHarness governance,
-                                          GovernanceContext context, JsonNode frame,
-                                          String callId, IOException cause,
-                                          ProtocolLimiters limiters) {
-        auditOutputFailure(governance, context, frame, callId, cause,
-                GovernanceAction.OUTPUT_DELIVERY_FAILED, limiters);
-    }
-
-    /**
-     * 交付证据共用一条按类别窗口限流的通道：正常逐条留证，抑制期只写一条汇总。
-     * {@code Acquisition.summary()} 的含义是“有被折叠的条数要交代”，不是“本条就是汇总行”，
-     * 窗口翻转时它可能与放行同时成立——此时必须先补一条结转汇总，再写本窗口第一条明细，
-     * 否则上一窗口的折叠量会被这条明细静默覆盖。
-     */
-    private static void auditOutputFailure(AgentGovernanceHarness governance,
-                                           GovernanceContext context, JsonNode frame,
-                                           String callId, IOException cause,
-                                           GovernanceAction action,
-                                           ProtocolLimiters limiters) {
-        String frameKind = auditableFrameKind(frame);
-        if (governance == null || context == null || frameKind.isEmpty()) {
-            return;
-        }
-        boolean budgetRejection = action == GovernanceAction.OUTPUT_REJECTED;
-        String category = budgetRejection ? "output-rejected" : "output-delivery-failed";
-        McpProtocol.AuditLimiter.Acquisition acquisition =
-                Objects.requireNonNull(limiters, "limiters").outputFailure()
-                        .acquire(category + ":" + frameKind);
-        if (acquisition.summary()) {
-            writeOutputFailureAudit(governance, context, frameKind, "", "",
-                    0, acquisition.suppressed(), cause, action);
-        }
-        if (!acquisition.audited()) {
-            return;
-        }
-        writeOutputFailureAudit(governance, context, frameKind, callId,
-                frame.path("id").asText(""), rejectedFrameBytes(frame), 0L, cause, action);
-    }
-
-    /** 窗口已经关闭的交付证据抑制批次：由 runtime 的低频结转线程调用。 */
-    static void drainExpiredOutputFailureAuditSuppressions(AgentGovernanceHarness governance,
-                                                           GovernanceContext context,
-                                                           ProtocolLimiters limiters) {
-        drainOutputFailureAuditSuppressions(governance, context, true, limiters);
-    }
-
-    /** 进程关闭前的最后结转：尾部窗口未到点也必须留下计数。 */
-    static void drainAllOutputFailureAuditSuppressions(AgentGovernanceHarness governance,
-                                                       GovernanceContext context,
-                                                       ProtocolLimiters limiters) {
-        drainOutputFailureAuditSuppressions(governance, context, false, limiters);
-    }
-
-    private static void drainOutputFailureAuditSuppressions(AgentGovernanceHarness governance,
-                                                            GovernanceContext context,
-                                                            boolean expiredOnly,
-                                                            ProtocolLimiters limiters) {
-        if (governance == null || context == null) {
-            return;
-        }
-        McpProtocol.AuditLimiter outputFailure =
-                Objects.requireNonNull(limiters, "limiters").outputFailure();
-        List<McpProtocol.AuditLimiter.Suppression> drained = expiredOnly
-                ? outputFailure.drainExpired()
-                : outputFailure.drainAll();
-        for (McpProtocol.AuditLimiter.Suppression suppression : drained) {
-            String category = suppression.category();
-            int separator = category.lastIndexOf(':');
-            if (separator <= 0 || separator == category.length() - 1) {
-                McpProtocol.diagWarn("unrecognized output audit limiter category: " + category);
-                continue;
-            }
-            String actionKind = category.substring(0, separator);
-            String frameKind = category.substring(separator + 1);
-            GovernanceAction action = "output-rejected".equals(actionKind)
-                    ? GovernanceAction.OUTPUT_REJECTED
-                    : GovernanceAction.OUTPUT_DELIVERY_FAILED;
-            writeOutputFailureAudit(governance, context, frameKind, "", "", 0,
-                    suppression.count(), null, action);
-        }
-    }
-
-    /**
-     * 落一条交付证据。{@code suppressed > 0} 表示这是限流汇总行：不带 callid/rpcid，
-     * 只交代“这个类别在这个窗口里还有多少条没逐条落盘”，避免把 N 次丢失挂到某一个调用上。
-     */
-    private static void writeOutputFailureAudit(AgentGovernanceHarness governance,
-                                                GovernanceContext context,
-                                                String frameKind, String callId, String rpcId,
-                                                int frameBytes, long suppressed,
-                                                IOException cause, GovernanceAction action) {
-        boolean summary = suppressed > 0L;
-        boolean budgetRejection = action == GovernanceAction.OUTPUT_REJECTED;
-        Map<String, String> metadata = new LinkedHashMap<>();
-        metadata.put(AuditJson.AUDIT_PHASE,
-                budgetRejection ? "output-rejected" : "output-delivery-failed");
-        if (budgetRejection) {
-            metadata.put(AuditJson.OUTPUT_REJECTED_FLAG, "true");
-        }
-        metadata.put(AuditJson.FRAME_KIND, frameKind);
-        if (summary) {
-            metadata.put(AuditJson.OUTPUT_REJECTION_SUMMARY, "true");
-            metadata.put(AuditJson.SUPPRESSED, Long.toString(suppressed));
-        } else {
-            if (callId != null && !callId.isBlank()) {
-                metadata.put(AuditJson.CALL_ID, callId);
-            }
-            if (rpcId != null && !rpcId.isBlank()) {
-                metadata.put(AuditJson.RPC_ID, rpcId);
-            }
-        }
-        ToolCallAuditEvent event = new ToolCallAuditEvent(
-                UUID.randomUUID().toString(),
-                System.currentTimeMillis(),
-                context.sessionId(),
-                context.principal(),
-                "protocol",
-                "output",
-                ToolRisk.LOW,
-                action,
-                summary
-                        ? (budgetRejection
-                                ? "output rejection delivery audit suppressed by limiter"
-                                : "output delivery failure audit suppressed by limiter")
-                        : cause.getMessage(),
-                "",
-                false,
-                summary
-                        ? suppressed + (budgetRejection
-                                ? " response frames were rejected by stdout budget;"
-                                : " response frames failed stdout delivery;")
-                                + " only a summary is audited"
-                        : (budgetRejection
-                                ? "response frame was rejected by stdout budget"
-                                : "response frame could not be delivered through stdout"),
-                0,
-                frameBytes,
-                0L,
-                "",
-                "",
-                metadata);
-        try {
-            governance.audit(event);
-        } catch (RuntimeException e) {
-            McpProtocol.diagWarn("output delivery audit failed: " + e);
-        }
-    }
-
-    /** 被拒帧本应写出的字节数；序列化失败时退回节点文本，口径保持“这条响应有多长”。 */
-    private static int rejectedFrameBytes(JsonNode frame) {
-        try {
-            return MAPPER.writeValueAsString(frame).getBytes(StandardCharsets.UTF_8).length;
-        } catch (JsonProcessingException e) {
-            return frame.toString().getBytes(StandardCharsets.UTF_8).length;
-        }
-    }
-
-    /** 只有能代表一次请求交付结果的帧才留证：工具结果或 JSON-RPC error。 */
-    private static String auditableFrameKind(JsonNode frame) {
-        if (frame == null) {
-            return "";
-        }
-        if (frame.has("error")) {
-            return AuditJson.FRAME_KIND_ERROR;
-        }
-        if (frame.has("result") && frame.path("result").has("structuredContent")) {
-            return AuditJson.FRAME_KIND_RESULT;
-        }
-        return "";
     }
 
     /** 持有异步写入面的 PrintStream；协议帧只允许走整帧写入，禁止 PrintStream 切片。 */
@@ -1697,7 +1367,7 @@ public final class McpStdioServer {
                 } else if ("pw/inflight/reset".equals(method)) {
                     //  逃生舱属于控制面，与 ping、取消同级：必须就地处理，不能被任何已排队的
                     //  业务帧门控。它只作用于“当前在途调用”，不改变排队帧自身的执行顺序。
-                    emitGuarded(out, resetInFlight(frame, inFlight, pool, browserAdapter, governance,
+                    emitGuarded(out, McpReset.resetInFlight(frame, inFlight, pool, browserAdapter, governance,
                                     context, resets, metrics, err),
                             governance, context, metrics, limiters);
                     handled.incrementAndGet();
@@ -1854,7 +1524,7 @@ public final class McpStdioServer {
     }
 
     /** 中断事件同时写 callid 与 rpcid：前者供审计配对，后者对应客户端可见的 id。 */
-    private static Map<String, String> withCallIdentity(Map<String, String> metadata, String callId) {
+    static Map<String, String> withCallIdentity(Map<String, String> metadata, String callId) {
         Map<String, String> result = new LinkedHashMap<>(metadata);
         if (callId != null && !callId.isBlank()) {
             result.put(AuditJson.CALL_ID, callId);
@@ -2331,6 +2001,11 @@ public final class McpStdioServer {
         /** 被放弃调用的客户端 id：超时/取消/复位审计靠它和 intent 的 rpcid 对账。 */
         String requestId() {
             return requestId;
+        }
+
+        /** 工具名：复位审计要据此判断是否需要把浏览器侧置毒。 */
+        String tool() {
+            return tool;
         }
 
         int outcome() {

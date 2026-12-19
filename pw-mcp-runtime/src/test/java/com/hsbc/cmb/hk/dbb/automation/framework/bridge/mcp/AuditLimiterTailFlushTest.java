@@ -78,7 +78,7 @@ public class AuditLimiterTailFlushTest {
             IOException cause = new IOException("protocol stdout byte budget exhausted");
             int attempts = McpProtocol.AuditLimiter.MAX_PER_CATEGORY + 2;
             for (int i = 0; i < attempts; i++) {
-                McpStdioServer.auditOutputRejected(runtime.governance(), runtime.context(),
+                McpOutputAudit.auditOutputRejected(runtime.governance(), runtime.context(),
                         frame, "call-" + i, cause, runtime.limiters());
             }
         } finally {
@@ -127,10 +127,10 @@ public class AuditLimiterTailFlushTest {
             IOException cause = new IOException("protocol stdout byte budget exhausted");
             int attempts = McpProtocol.AuditLimiter.MAX_PER_CATEGORY + 2;
             for (int i = 0; i < attempts; i++) {
-                McpStdioServer.auditOutputRejected(a.governance(), a.context(),
+                McpOutputAudit.auditOutputRejected(a.governance(), a.context(),
                         frame, "call-a-" + i, cause, a.limiters());
             }
-            McpStdioServer.auditOutputRejected(b.governance(), b.context(),
+            McpOutputAudit.auditOutputRejected(b.governance(), b.context(),
                     frame, "call-b-1", cause, b.limiters());
         } finally {
             a.close();
