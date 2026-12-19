@@ -1,11 +1,14 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.Test;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -72,6 +75,37 @@ public class McpInFlightTicketTest {
 
         inFlight.leave(call);
         assertFalse("票据归还后必须空闲", inFlight.busy());
+    }
+
+    @Test
+    public void resetOnlyReportsAbandonmentWhenTheClaimWasActuallyWon() {
+        McpStdioServer.InFlight inFlight = new McpStdioServer.InFlight();
+        McpStdioServer.Call completed = inFlight.enter("open_page", "1");
+        assertTrue("worker 先完成", completed.complete());
+
+        AtomicBoolean claimed = new AtomicBoolean(false);
+        JsonNode lost = McpReset.resetInFlight(
+                new ObjectMapper().createObjectNode().put("id", 2),
+                inFlight, null, new BrowserToolAdapter(null), null, null,
+                new AtomicInteger(), null, null, claimed);
+
+        assertFalse("输掉 CAS 时 reset 响应必须如实为 false", lost.at("/result/reset").asBoolean());
+        assertFalse("调用方不得把未认领的 reset 当成放弃", claimed.get());
+        assertEquals("输掉 CAS 不得改写 worker 的结局",
+                McpStdioServer.CALL_COMPLETED, completed.outcome());
+        inFlight.leave(completed);
+
+        McpStdioServer.Call running = inFlight.enter("echo", "3");
+        AtomicBoolean won = new AtomicBoolean(false);
+        JsonNode granted = McpReset.resetInFlight(
+                new ObjectMapper().createObjectNode().put("id", 4),
+                inFlight, null, new BrowserToolAdapter(null), null, null,
+                new AtomicInteger(), null, null, won);
+
+        assertTrue("认领成功时 reset 响应必须为 true", granted.at("/result/reset").asBoolean());
+        assertTrue("认领成功必须回传调用方", won.get());
+        assertTrue("成功认领后票据必须处于放弃态", running.isAbandoned());
+        inFlight.leave(running);
     }
 
     @Test

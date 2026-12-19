@@ -1302,6 +1302,7 @@ public final class McpStdioServer {
         //  登记归属：调用结束没退出就是泄漏，由关闭后的 aliveThreads 断面暴露。
         lifecycle.own(pump);
         boolean resetAbandoned = false;
+        AtomicBoolean resetClaimed = new AtomicBoolean(false);
         boolean timedOutByFuture = false;
         boolean waitingForInput = true;
         try {
@@ -1367,12 +1368,14 @@ public final class McpStdioServer {
                 } else if ("pw/inflight/reset".equals(method)) {
                     //  逃生舱属于控制面，与 ping、取消同级：必须就地处理，不能被任何已排队的
                     //  业务帧门控。它只作用于“当前在途调用”，不改变排队帧自身的执行顺序。
-                    emitGuarded(out, McpReset.resetInFlight(frame, inFlight, pool, browserAdapter, governance,
-                                    context, resets, metrics, err),
-                            governance, context, metrics, limiters);
+                    JsonNode resetFrame = McpReset.resetInFlight(frame, inFlight, pool, browserAdapter,
+                            governance, context, resets, metrics, err, resetClaimed);
+                    emitGuarded(out, resetFrame, governance, context, metrics, limiters);
                     handled.incrementAndGet();
-                    resetAbandoned = true;
-                    break;
+                    if (resetClaimed.get()) {
+                        resetAbandoned = true;
+                        break;
+                    }
                 } else if (queuedInbound.size() < MAX_QUEUED_INBOUND) {
                     queuedInbound.addLast(frame);
                 } else if (frame.hasNonNull("id")) {

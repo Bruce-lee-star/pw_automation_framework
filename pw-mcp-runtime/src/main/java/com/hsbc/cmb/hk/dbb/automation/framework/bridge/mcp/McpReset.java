@@ -12,6 +12,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.ToolRiskCa
 import java.io.PrintStream;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -54,6 +55,22 @@ final class McpReset {
                                   BrowserToolAdapter browserAdapter,
                                   AgentGovernanceHarness governance, GovernanceContext context,
                                   AtomicInteger resets, McpMetrics metrics, PrintStream err) {
+        return resetInFlight(request, inFlight, pool, browserAdapter, governance, context,
+                resets, metrics, err, new AtomicBoolean());
+    }
+
+    /**
+     * 与上面同义，但把“是否真的认领到在途调用”回传调用方。
+     *
+     * <p>响应帧里的 {@code reset} 只有在请求带 id 时才存在；取消/复位作为通知处理时仍必须
+     * 让调用方知道有没有放弃调用，不能靠解析响应帧猜。</p>
+     */
+    static JsonNode resetInFlight(JsonNode request, McpStdioServer.InFlight inFlight,
+                                  ToolWorkerPool pool,
+                                  BrowserToolAdapter browserAdapter,
+                                  AgentGovernanceHarness governance, GovernanceContext context,
+                                  AtomicInteger resets, McpMetrics metrics, PrintStream err,
+                                  AtomicBoolean claimedOut) {
         //  空转复位必须是纯查询：没有在途调用就没有“被放弃的 worker”，置毒只会让浏览器侧白白报废。
         if (!inFlight.busy()) {
             return resetFrame(request, inFlight, browserAdapter, resets.get(), false,
@@ -71,6 +88,7 @@ final class McpReset {
             return resetFrame(request, inFlight, browserAdapter, resets.get(), false,
                     "the in-flight call already completed; no state changed");
         }
+        claimedOut.set(true);
         int count = resets.incrementAndGet();
         String abandonedTool = claimed.tool();
         //  只有被放弃的调用可能正握着 page 时才需要置毒：prompt/check 这类纯文本调用
