@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>
+        <artifactId>pw_automation_framework</artifactId>
+        <version>1.0.1</version>
+        <relativePath>../pom.xml</relativePath>
+    </parent>
+
+    <artifactId>pw-runner-adapter</artifactId>
+    <name>pw-runner-adapter (optional L1 runner adapters)</name>
+    <description>
+        Optional thin L1 adapters that translate JUnit4 / JUnit5 / TestNG lifecycle callbacks into the
+        engine-agnostic L2 contract in pw-core. Depends only on pw-core plus framework SPIs at provided
+        scope; API core and the web layer stay framework-agnostic. Business tests opt in per runner.
+    </description>
+
+    <properties>
+        <junit-jupiter.version>5.14.1</junit-jupiter.version>
+        <junit-platform.version>1.14.1</junit-platform.version>
+        <testng.version>7.12.0</testng.version>
+    </properties>
+
+    <dependencies>
+        <!-- 唯一编译期框架无关依赖：L2 生命周期契约（身份生成 / 上下文绑定 / 事件分发）。 -->
+        <dependency>
+            <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>
+            <artifactId>pw-core</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <!-- 框架 SPI：均为 provided，只在编译/单测期可见，不向业务传递版本。
+             API 核心不绑定任何测试框架；业务用哪个 runner 就自行引入对应框架。 -->
+        <dependency>
+            <groupId>junit</groupId>
+            <artifactId>junit</artifactId>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-api</artifactId>
+            <version>${junit-jupiter.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testng</groupId>
+            <artifactId>testng</artifactId>
+            <version>${testng.version}</version>
+            <scope>provided</scope>
+            <exclusions>
+                <exclusion><groupId>org.slf4j</groupId><artifactId>slf4j-api</artifactId></exclusion>
+                <exclusion><groupId>org.jcommander</groupId><artifactId>jcommander</artifactId></exclusion>
+                <exclusion><groupId>org.webjars</groupId><artifactId>jquery</artifactId></exclusion>
+                <exclusion><groupId>com.google.inject</groupId><artifactId>guice</artifactId></exclusion>
+                <exclusion><groupId>org.yaml</groupId><artifactId>snakeyaml</artifactId></exclusion>
+            </exclusions>
+        </dependency>
+
+        <!-- 适配器单测：JUnit4 runner + Mockito 伪造框架回调对象。 -->
+        <dependency>
+            <groupId>org.mockito</groupId>
+            <artifactId>mockito-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- 用真实 JUnit Platform 执行器验证 TestTemplate 拦截，不依赖手工 mock 回调。 -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-engine</artifactId>
+            <version>${junit-jupiter.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-params</artifactId>
+            <version>${junit-jupiter.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.platform</groupId>
+            <artifactId>junit-platform-launcher</artifactId>
+            <version>${junit-platform.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <!-- 本模块单测为 JUnit4。classpath 上有 TestNG SPI，Surefire 自动探测会改选
+                 TestNGProvider 跳过 JUnit4 用例；显式钉死 JUnit4 provider。 -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <dependencies>
+                    <dependency>
+                        <groupId>org.apache.maven.surefire</groupId>
+                        <artifactId>surefire-junit4</artifactId>
+                        <version>${maven-surefire-plugin.version}</version>
+                    </dependency>
+                </dependencies>
+            </plugin>
+        </plugins>
+    </build>
+</project>
