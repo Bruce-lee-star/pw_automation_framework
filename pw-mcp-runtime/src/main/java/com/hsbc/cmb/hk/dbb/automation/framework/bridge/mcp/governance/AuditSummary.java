@@ -45,8 +45,10 @@ import java.util.Set;
  *       {@code TIMEOUT}（结果未知）既不计入 {@code failed}，也不计入“未执行”，单列 {@code timedOut}。
  *       带 {@code metadata.auditphase=interrupt} 的超时事件只是中断证据：保留 {@code timedOut}，
  *       但不参与 result 配对与工具调用次数；迟到完成的真实 result 才是唯一一次调用记录。</li>
- *   <li>{@code approvalRequested} 统计需要审批（{@code ASK}）的事件；{@code approvalUsed} 统计
- *       <b>携带 approvalId 的 ALLOW 事件</b>，即一次性授权真正被消费的次数。两者之差 = 签发了但没用上的审批。</li>
+ *   <li>{@code approvalRequested} 统计需要审批（{@code ASK}）的事件；{@code approvalGranted} 统计
+ *       {@code APPROVAL_GRANTED} 控制面事件（谁签发了哪个 grant）；{@code approvalUsed} 统计
+ *       <b>携带 approvalId 的 ALLOW 事件</b>，即一次性授权真正被消费的次数。
+ *       {@code approvalGranted - approvalUsed} 才是签发了但没用上的审批。</li>
  *   <li>畸形行（JSON 解析失败 / 非对象 / 缺 tool / decision 取值未知）不猜、不归入任何桶，只计数：
  *       读侧把未知取值"猜"成 DENY 或 ALLOW 都会让报告撒谎。</li>
  *   <li>失败/拒绝原因<b>不含</b> {@code ASK} 事件：待审批不是失败，其原因是固定提示语，
@@ -72,6 +74,7 @@ public final class AuditSummary {
             GovernanceAction.ALLOW.name(), GovernanceAction.ASK.name(), GovernanceAction.DENY.name(),
             GovernanceAction.TIMEOUT.name(), GovernanceAction.CANCELLED.name(),
             GovernanceAction.RESET.name(), GovernanceAction.POLICY_CHANGE.name(),
+            GovernanceAction.APPROVAL_GRANTED.name(),
             GovernanceAction.OUTPUT_REJECTED.name(), GovernanceAction.OUTPUT_DELIVERY_FAILED.name());
     private static final List<String> RISK_ORDER = List.of(
             ToolRisk.LOW.name(), ToolRisk.MEDIUM.name(), ToolRisk.HIGH.name(), ToolRisk.CRITICAL.name());
@@ -106,6 +109,7 @@ public final class AuditSummary {
     private final long timedOut;
     private final long unknownOutcome;
     private final long approvalRequested;
+    private final long approvalGranted;
     private final long approvalUsed;
     private final long totalArgumentBytes;
     private final long totalResultBytes;
@@ -147,6 +151,7 @@ public final class AuditSummary {
         this.timedOut = acc.timedOut;
         this.unknownOutcome = acc.unknownOutcome();
         this.approvalRequested = acc.approvalRequested;
+        this.approvalGranted = acc.approvalGranted;
         this.approvalUsed = acc.approvalUsed;
         this.totalArgumentBytes = acc.totalArgumentBytes;
         this.totalResultBytes = acc.totalResultBytes;
@@ -409,9 +414,14 @@ public final class AuditSummary {
         return unknownOutcome;
     }
 
-    /** 需要审批（ASK）的次数，即签发的审批数。 */
+    /** 需要审批（ASK）的次数：是请求数，不等于签发数。 */
     public long approvalRequested() {
         return approvalRequested;
+    }
+
+    /** 桥外签发的一次性授权数（APPROVAL_GRANTED 控制面事件）。 */
+    public long approvalGranted() {
+        return approvalGranted;
     }
 
     /** 一次性审批真正被消费的次数（携带 approvalId 的放行）。 */
@@ -472,6 +482,7 @@ public final class AuditSummary {
         outcomes.put("timedOut", timedOut);
         outcomes.put("unknownOutcome", unknownOutcome);
         outcomes.put("approvalRequested", approvalRequested);
+        outcomes.put("approvalGranted", approvalGranted);
         outcomes.put("approvalUsed", approvalUsed);
 
         root.set("decisions", countsNode(decisionsInOrder()));
@@ -655,6 +666,7 @@ public final class AuditSummary {
         private final Set<String> interruptedCallIds = new HashSet<>();
         private final Set<String> interruptedRpcIds = new HashSet<>();
         private long approvalRequested;
+        private long approvalGranted;
         private long approvalUsed;
         private long totalArgumentBytes;
         private long totalResultBytes;
@@ -773,6 +785,10 @@ public final class AuditSummary {
                 principals.merge(orUnknown(text(node, AuditJson.PRINCIPAL)), 1L, Long::sum);
                 countDecision(action);
                 controlEvents++;
+                if (action == GovernanceAction.APPROVAL_GRANTED
+                        && !text(node, AuditJson.APPROVAL_ID).isEmpty()) {
+                    approvalGranted++;
+                }
                 if (action == GovernanceAction.CANCELLED || action == GovernanceAction.RESET) {
                     //  取消/复位控制事件必须作为"意图已结算"的证据；否则有 callId 也仍会被
                     //  当成悬空 intent，报告每次都脏。

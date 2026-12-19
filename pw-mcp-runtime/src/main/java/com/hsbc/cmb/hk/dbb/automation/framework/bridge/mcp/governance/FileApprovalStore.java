@@ -278,6 +278,23 @@ public final class FileApprovalStore implements ApprovalStore {
         });
     }
 
+    /** 审计链写入失败时撤销刚签发的 grant，避免“命令报失败但授权仍可用”。 */
+    public void removeGrant(String approvalId) throws IOException {
+        if (approvalId == null || approvalId.isBlank()) {
+            return;
+        }
+        mutate(document -> {
+            boolean changed = false;
+            for (int i = document.grants().size() - 1; i >= 0; i--) {
+                if (approvalId.equals(document.grants().get(i).path("approvalId").asText())) {
+                    document.grants().remove(i);
+                    changed = true;
+                }
+            }
+            return changed ? MutationResult.changed(null) : MutationResult.unchanged(null);
+        });
+    }
+
     /** CLI 从 pending 读取绑定信息并签发一次性 grant；pending 随即失效，不能重复签核。 */
     public ApprovalGrant approvePending(String approvalId, int ttlMillis, long nowMillis) throws IOException {
         String signer = findPendingAnyState(approvalId)

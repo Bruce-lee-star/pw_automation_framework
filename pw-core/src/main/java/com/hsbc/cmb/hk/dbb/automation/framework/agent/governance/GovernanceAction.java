@@ -39,6 +39,14 @@ public enum GovernanceAction {
      */
     POLICY_CHANGE,
     /**
+     * 人类在桥外签发了一次性审批授权（{@code pw approve}）。
+     *
+     * <p>这是控制面证据，不是工具调用：它记录"谁在什么时间为哪个指纹签发了哪个 approvalId"，
+     * 让审计链同时具备签发与消费（携带 approvalId 的 ALLOW）两端，缺口可判。
+     * 与 {@link #ALLOW} 合并会让"批了但没用"消失在报表里。</p>
+     */
+    APPROVAL_GRANTED,
+    /**
      * 结果帧被 stdout 输出预算拒绝，客户端只看到 -32603。
      *
      * <p>这是控制面证据，不是一次新的工具决策；只表示预算拒绝，普通 I/O 交付失败另有分类。</p>
@@ -60,6 +68,7 @@ public enum GovernanceAction {
     /** 是否为桥/客户端/服务端治理状态变更，而非一次工具调用决策。 */
     public boolean isControlPlane() {
         return this == CANCELLED || this == RESET || this == POLICY_CHANGE
+                || this == APPROVAL_GRANTED
                 || this == OUTPUT_REJECTED || this == OUTPUT_DELIVERY_FAILED;
     }
 }

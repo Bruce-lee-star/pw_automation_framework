@@ -22,6 +22,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpProtocol;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.ProtocolLimiters;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.SkeletonToolAdapter;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultAgentGovernanceHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.DefaultGovernancePolicy;
@@ -37,6 +38,7 @@ import org.junit.rules.TemporaryFolder;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -93,6 +95,101 @@ public class ApproveCommandContractTest {
         assertTrue(result.out.contains("已签核"));
         assertTrue("工具名必须展示，签核人要看清批准了什么", result.out.contains("perform_action"));
         assertEquals(1, store(file).list(System.currentTimeMillis()).size());
+    }
+
+    @Test
+    public void grantIsRecordedInTheAuditChain() throws Exception {
+        Path approval = file();
+        Path auditFile = tmp.newFolder("audit-chain").toPath().resolve("mcp-audit.jsonl");
+        String previousAudit = System.getProperty("pw.mcp.governance.auditFile");
+        String previousApproval = System.getProperty("pw.mcp.governance.approvalFile");
+        String previousPrincipal = System.getProperty("pw.mcp.governance.principal");
+        try {
+            System.setProperty("pw.mcp.governance.auditFile", auditFile.toString());
+            System.setProperty("pw.mcp.governance.approvalFile", approval.toString());
+            System.setProperty("pw.mcp.governance.principal", "e2e-user");
+
+            Result result = run("approve", "--file", approval.toString(), "--allow-manual",
+                    "--id", "approval-audit", "--tool", "perform_action", "--fingerprint", FINGERPRINT,
+                    "--signer", "e2e-user");
+
+            assertEquals(result.err, PwCli.EXIT_OK, result.exit);
+            List<String> lines = Files.readAllLines(auditFile, StandardCharsets.UTF_8);
+            assertEquals(1, lines.size());
+            JsonNode event = MAPPER.readTree(lines.get(0));
+            assertEquals("APPROVAL_GRANTED", event.get("decision").asText());
+            assertEquals("approval-audit", event.get("approvalId").asText());
+            assertEquals("e2e-user", event.get("principal").asText());
+            assertEquals(FINGERPRINT, event.get("requestFingerprint").asText());
+            assertEquals("approval-grant", event.get("metadata").get("auditphase").asText());
+        } finally {
+            restoreProperty("pw.mcp.governance.auditFile", previousAudit);
+            restoreProperty("pw.mcp.governance.approvalFile", previousApproval);
+            restoreProperty("pw.mcp.governance.principal", previousPrincipal);
+        }
+    }
+
+    @Test
+    public void grantAuditUsesBridgeConfiguredAuditDirectory() throws Exception {
+        Path root = tmp.newFolder("project-root").toPath();
+        Path home = tmp.newFolder("pw-home").toPath();
+        Path approval = root.resolve("approvals.json");
+        String previousRoot = System.getProperty("pw.root");
+        String previousHome = System.getProperty("pw.home");
+        String previousAudit = System.getProperty("pw.mcp.governance.auditFile");
+        try {
+            //  先改运行时目录，再解析配置路径，避免测试写到真实 ~/.pw。
+            System.setProperty("pw.root", root.toString());
+            System.setProperty("pw.home", home.toString());
+            System.clearProperty("pw.mcp.governance.auditFile");
+
+            Path configPath = McpProjectHome.configFile(root);
+            Files.createDirectories(configPath.getParent());
+            Files.writeString(configPath, """
+                    {"schemaVersion":1,"version":"1.0.1","checksum":"",
+                     "audit":{"dir":"custom-audit"},
+                     "approval":{"dir":"approvals","requiredFor":["write"],"mode":"ide-runtime"}}
+                    """, StandardCharsets.UTF_8);
+            Path auditFile = configPath.getParent().resolve("custom-audit")
+                    .resolve(McpGovernanceConfig.DEFAULT_AUDIT_FILE_NAME);
+
+            Result result = run("approve", "--file", approval.toString(), "--allow-manual",
+                    "--id", "approval-config-audit", "--tool", "perform_action",
+                    "--fingerprint", FINGERPRINT, "--signer", "e2e-user");
+
+            assertEquals(result.err, PwCli.EXIT_OK, result.exit);
+            assertTrue("签发审计必须写进桥配置指定的目录: " + auditFile, Files.isRegularFile(auditFile));
+            JsonNode event = MAPPER.readTree(Files.readString(auditFile, StandardCharsets.UTF_8)
+                    .lines().filter(line -> !line.isBlank()).findFirst().orElseThrow());
+            assertEquals("approval-config-audit", event.get("approvalId").asText());
+        } finally {
+            restoreProperty("pw.root", previousRoot);
+            restoreProperty("pw.home", previousHome);
+            restoreProperty("pw.mcp.governance.auditFile", previousAudit);
+        }
+    }
+
+    @Test
+    public void auditFailureRevokesTheGrant() throws Exception {
+        Path approval = file();
+        Path auditDirectory = tmp.newFolder("audit-is-a-directory").toPath();
+
+        Result result = run("approve", "--file", approval.toString(), "--allow-manual",
+                "--id", "approval-rollback", "--tool", "perform_action", "--fingerprint", FINGERPRINT,
+                "--audit-file", auditDirectory.toString());
+
+        assertEquals(PwCli.EXIT_FAILED, result.exit);
+        assertTrue("必须说明授权已撤销: " + result.err, result.err.contains("revoked"));
+        assertEquals("审计失败后不得留下可用授权",
+                0, store(approval).list(System.currentTimeMillis()).size());
+    }
+
+    private static void restoreProperty(String key, String value) {
+        if (value == null) {
+            System.clearProperty(key);
+        } else {
+            System.setProperty(key, value);
+        }
     }
 
     @Test

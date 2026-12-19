@@ -276,6 +276,17 @@ public final class McpLauncher {
         System.setProperty(APPROVAL_FILE_PROPERTY, approvalFile.toString());
     }
 
+    /**
+     * 按桥的同口径解析配置对应的审计文件，供桥外签核等 CLI 写入同一条链。
+     *
+     * <p>不能再让调用方自己拼 "logs/xxx"：配置里的 audit.dir 一改，桥与 CLI 就会写两条互不可见的链。</p>
+     */
+    public static Path auditFileFromConfig(Path configPath) throws IOException {
+        McpProjectConfig config = McpProjectConfig.parse(configPath);
+        return resolveUnder(stateRootOf(configPath), config.audit().dir(),
+                McpGovernanceConfig.DEFAULT_AUDIT_FILE_NAME);
+    }
+
     /** 用户别名映射编码为 {@code env=user1|user2,env2=user3}，避免引入嵌套系统属性。 */
     static String encodeUserAliases(Map<String, List<String>> usersByEnv) {
         StringBuilder encoded = new StringBuilder();

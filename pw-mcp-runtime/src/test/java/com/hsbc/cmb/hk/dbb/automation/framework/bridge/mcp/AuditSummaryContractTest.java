@@ -718,6 +718,25 @@ public class AuditSummaryContractTest {
                         AuditJson.SUPPRESSED, Long.toString(suppressed)));
     }
 
+    @Test
+    public void approvalGrantIsIssuanceEvidenceNotAToolCall() throws Exception {
+        Path file = folder.newFile("grant-audit.jsonl").toPath();
+        try (JsonlAuditSink sink = new JsonlAuditSink(file)) {
+            sink.write(event("perform_action", "pw-approve", ToolRisk.CRITICAL,
+                    GovernanceAction.APPROVAL_GRANTED, "grant-1", true, "", 1_000L,
+                    "approval granted out of band by u1"));
+        }
+
+        AuditSummary summary = AuditSummary.read(file);
+
+        assertEquals(1L, summary.approvalGranted());
+        assertEquals("签发不算消费", 0L, summary.approvalUsed());
+        assertEquals("签发不算工具执行", 0L, summary.executed());
+        assertEquals(1L, summary.controlEvents());
+        assertEquals(Long.valueOf(1L), summary.decisions().get("APPROVAL_GRANTED"));
+        assertTrue(summary.clean());
+    }
+
     // ------------------------------------------------------------------
     // 装配
     // ------------------------------------------------------------------

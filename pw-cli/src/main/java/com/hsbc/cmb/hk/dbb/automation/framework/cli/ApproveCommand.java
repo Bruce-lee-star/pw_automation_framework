@@ -2,13 +2,23 @@ package com.hsbc.cmb.hk.dbb.automation.framework.cli;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalGrant;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalPending;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpLauncher;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.FileApprovalStore;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.JsonlAuditSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.ToolRiskCatalog;
 
 import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 /**
  * {@code pw approve}：MCP 写动作的<b>人类签核入口</b>。
@@ -23,6 +33,7 @@ final class ApproveCommand implements PwCommand {
 
     private static final String APPROVAL_FILE_PROPERTY = "pw.mcp.governance.approvalFile";
     private static final String APPROVAL_FILE_ENV = "PW_MCP_GOVERNANCE_APPROVAL_FILE";
+    private static final String AUDIT_FILE_PROPERTY = "pw.mcp.governance.auditFile";
     /**
      * 授权（grant）默认有效期：5 分钟。
      *
@@ -47,8 +58,8 @@ final class ApproveCommand implements PwCommand {
     @Override
     public String usage() {
         return """
-                用法：pw approve --pending <approvalId> [--signer <name>] [--file <path>] [--ttl <millis>]
-                      pw approve --id <id> --tool <tool> --fingerprint <sha256> [--signer <name>] [--file <path>]
+                用法：pw approve --pending <approvalId> [--signer <name>] [--file <path>] [--audit-file <path>] [--ttl <millis>]
+                      pw approve --id <id> --tool <tool> --fingerprint <sha256> [--signer <name>] [--file <path>] [--audit-file <path>]
 
                 审批必须由 humans 在 MCP 桥之外签发：
                   --pending <id>       从桥写入的 pending 读取工具名、参数摘要和指纹后签核（推荐）
@@ -60,6 +71,8 @@ final class ApproveCommand implements PwCommand {
 
                   --file <path>        审批文件；缺省取 pw.mcp.governance.approvalFile /
                                        PW_MCP_GOVERNANCE_APPROVAL_FILE（未配置则拒绝，退出 2）
+                  --audit-file <path>  签发审计文件；缺省复用桥配置 audit.dir 解析出的同一条链，
+                                       其次取 pw.mcp.governance.auditFile / PW_MCP_GOVERNANCE_AUDIT_FILE
                   --ttl <millis>       授权有效期毫秒（默认 300000，上限 1800000）；
                                        不得超过待签核事项的剩余有效期，超出即报错（不静默截断）
                   --uses <n>           仅接受 1；授权始终一次性
@@ -77,8 +90,8 @@ final class ApproveCommand implements PwCommand {
 
     @Override
     public int run(CliOptions options, PrintStream out, PrintStream err) {
-        options.requireOnly("id", "tool", "fingerprint", "file", "ttl", "uses", "list", "pending",
-                "signer", "allow-manual");
+        options.requireOnly("id", "tool", "fingerprint", "file", "audit-file", "ttl", "uses", "list",
+                "pending", "signer", "allow-manual");
 
         boolean manual = options.has("id") || options.has("tool") || options.has("fingerprint");
         if (manual && (!options.flag("allow-manual") || options.has("pending"))) {
@@ -169,7 +182,71 @@ final class ApproveCommand implements PwCommand {
         out.println("  次数    ：" + grant.remainingUses());
         out.println("  到期    ：" + java.time.Instant.ofEpochMilli(grant.expiresAtMillis()));
         out.println("  文件    ：" + file);
+        Path auditFile = resolveAuditFile(options, err);
+        if (auditFile == null) {
+            return PwCli.EXIT_INPUT;
+        }
+        try {
+            writeGrantAudit(auditFile, grant, now);
+        } catch (IOException e) {
+            rollbackGrant(store, grant, err);
+            err.println("approval grant was revoked because audit write failed: " + e.getMessage());
+            return PwCli.EXIT_FAILED;
+        }
+        out.println("  审计    ：" + auditFile);
         return PwCli.EXIT_OK;
+    }
+
+    /**
+     * 把签发动作本身写进 HMAC 审计链：此前链上只有 ASK（请求）与带 approvalId 的 ALLOW（消费），
+     * 没有"谁签发、签给哪个指纹"的证据，签发/消费缺口无从计算。
+     */
+    private static void writeGrantAudit(Path auditFile, ApprovalGrant grant, long now) throws IOException {
+        Map<String, String> metadata = new LinkedHashMap<>();
+        metadata.put("auditphase", "approval-grant");
+        metadata.put("signer", grant.signer());
+        metadata.put("expiresAtMillis", Long.toString(grant.expiresAtMillis()));
+        metadata.put("remainingUses", Integer.toString(grant.remainingUses()));
+        ToolCallAuditEvent event = new ToolCallAuditEvent(
+                UUID.randomUUID().toString(), now, "", grant.signer(), grant.tool(), "pw-approve",
+                ToolRiskCatalog.riskOf(grant.tool()), GovernanceAction.APPROVAL_GRANTED,
+                "approval granted out of band by " + grant.signer(), grant.approvalId(),
+                true, "", 0, 0, 0L, grant.requestFingerprint(), "", metadata);
+        try (JsonlAuditSink sink = new JsonlAuditSink(auditFile)) {
+            sink.writeSync(event);
+        }
+    }
+
+    /** 解析签发审计的目标链：显式参数 &gt; 进程属性 &gt; 桥配置 &gt; 环境变量/约定路径。 */
+    private static Path resolveAuditFile(CliOptions options, PrintStream err) {
+        Path root = ProjectRoot.locate();
+        if (options.has("audit-file")) {
+            return ProjectRoot.resolve(root, options.require("audit-file", "审计文件"));
+        }
+        String explicit = System.getProperty(AUDIT_FILE_PROPERTY);
+        if (explicit != null && !explicit.isBlank()) {
+            return Path.of(explicit.trim()).toAbsolutePath().normalize();
+        }
+        Path configPath = McpProjectHome.configFile(root);
+        if (Files.isRegularFile(configPath)) {
+            try {
+                return McpLauncher.auditFileFromConfig(configPath);
+            } catch (IOException | RuntimeException e) {
+                err.println("cannot resolve bridge audit file from " + configPath + ": " + e.getMessage());
+                return null;
+            }
+        }
+        return AuditCommand.defaultAuditFile(root);
+    }
+
+    /** 审计写失败时撤销刚签发的 grant，不能让“签核失败”的退出码与仍然有效的授权并存。 */
+    private static void rollbackGrant(FileApprovalStore store, ApprovalGrant grant, PrintStream err) {
+        try {
+            store.removeGrant(grant.approvalId());
+        } catch (IOException rollback) {
+            err.println("warning: failed to revoke grant " + grant.approvalId()
+                    + " after audit failure: " + rollback.getMessage());
+        }
     }
 
     /**
