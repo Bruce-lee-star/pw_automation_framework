@@ -24,6 +24,10 @@ import java.util.regex.Pattern;
  * <p>本机测试进程可显式设置 {@link McpConfig#OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY} 放行
  * {@code localhost} / {@code *.localhost} 与回环 IP；这仍只放行回环一类，不放行任意 IP 字面量。
  * 生产默认关闭。</p>
+ *
+ * <p>域名本地解析失败默认拒绝（fail-closed）。只有明确配置
+ * {@link McpConfig#OUTBOUND_ALLOW_UNRESOLVED_HOST_PROPERTY}、由企业代理或受控 DNS 统一解析时，
+ * 才把解析失败交给下游；该开关不接受客户端参数注入。</p>
  */
 public final class OutboundUrlPolicy {
 
@@ -101,8 +105,14 @@ public final class OutboundUrlPolicy {
         try {
             first = InetAddress.getAllByName(host);
         } catch (UnknownHostException e) {
-            McpProtocol.diagWarn("outbound host cannot be resolved locally; the host must verify it: " + host);
-            return;
+            if (McpConfig.outboundAllowUnresolvedHost()) {
+                McpProtocol.diagWarn("outbound host cannot be resolved locally; delegated to a trusted egress proxy: "
+                        + host);
+                return;
+            }
+            throw new IllegalArgumentException("outbound host cannot be resolved: " + host
+                    + "; fail-closed by default; only a trusted egress proxy may resolve it ("
+                    + McpConfig.OUTBOUND_ALLOW_UNRESOLVED_HOST_PROPERTY + ")", e);
         }
         for (InetAddress address : first) {
             if (isBlockedAddress(address)) {

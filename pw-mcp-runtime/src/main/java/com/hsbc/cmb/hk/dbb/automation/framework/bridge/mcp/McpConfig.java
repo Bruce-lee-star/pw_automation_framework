@@ -61,6 +61,15 @@ public final class McpConfig {
      */
     public static final String OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY = "pw.mcp.outbound.testAllowLoopback";
     /**
+     * 是否允许本地解析失败的目标交给企业代理/受控 DNS 继续处理。
+     *
+     * <p>默认关闭（fail-closed）：解析不出来就拒绝，不能把“查不到”等同于“可信任”。只有明确
+     * 由企业代理统一解析并已把该属性纳入受信任启动配置时才允许打开；不接受客户端参数注入。</p>
+     */
+    public static final String OUTBOUND_ALLOW_UNRESOLVED_HOST_PROPERTY = "pw.mcp.outbound.allowUnresolvedHost";
+    /** 解析失败放行的环境变量形态。 */
+    public static final String OUTBOUND_ALLOW_UNRESOLVED_HOST_ENV = "PW_MCP_OUTBOUND_ALLOW_UNRESOLVED_HOST";
+    /**
      * 治理快照读不出时的救急开关：把坏文件改名留证，按首次启动重建。
      *
      * <p>默认关闭（fail-closed）：快照读不出就拒绝启动，防止"删掉快照"被当成首次启动。
@@ -194,6 +203,12 @@ public final class McpConfig {
         return outboundTestAllowLoopback() || (configuredProperties != null
                 && Boolean.parseBoolean(configuredProperties.getOrDefault(
                         OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY, "false")));
+    }
+
+    /** 是否把本地解析失败的目标交给企业代理；默认关闭，fail-closed。 */
+    public static boolean outboundAllowUnresolvedHost() {
+        return Boolean.parseBoolean(property(OUTBOUND_ALLOW_UNRESOLVED_HOST_PROPERTY,
+                OUTBOUND_ALLOW_UNRESOLVED_HOST_ENV));
     }
 
     /** 治理快照读不出时是否允许"改名留证 + 重建"；默认关闭，只给人工救急用。 */

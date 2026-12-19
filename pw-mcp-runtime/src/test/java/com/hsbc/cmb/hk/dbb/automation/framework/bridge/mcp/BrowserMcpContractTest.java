@@ -44,20 +44,25 @@ public class BrowserMcpContractTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static String previousSchemes;
     private static String previousFileRoots;
+    private static String previousAllowUnresolved;
 
     /** 契约测试只访问固定 fixture；生产默认仍只有 http/https。 */
     @BeforeClass
     public static void allowFixtureTargetsForContractTests() {
         previousSchemes = System.getProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY);
         previousFileRoots = System.getProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY);
+        previousAllowUnresolved = System.getProperty(McpConfig.OUTBOUND_ALLOW_UNRESOLVED_HOST_PROPERTY);
         System.setProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY, "http,https,file");
         System.setProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY, "/fixture.html");
+        //  契约测试用 example.test 等保留域名，本地不可解析；显式交给测试假定的受控代理。
+        System.setProperty(McpConfig.OUTBOUND_ALLOW_UNRESOLVED_HOST_PROPERTY, "true");
     }
 
     @AfterClass
     public static void restoreOutboundTargetPolicy() {
         restoreProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY, previousSchemes);
         restoreProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY, previousFileRoots);
+        restoreProperty(McpConfig.OUTBOUND_ALLOW_UNRESOLVED_HOST_PROPERTY, previousAllowUnresolved);
     }
 
     private static void restoreProperty(String key, String value) {
