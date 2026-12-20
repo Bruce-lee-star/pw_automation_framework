@@ -170,6 +170,10 @@ public final class ReportBus {
     /**
      * 带 run scope 的开跑。scope 仅作内部/测试隔离，业务不配置；默认 scope 下同一总线
      * 第二次 startRun 即 Failsafe rerun。
+     *
+     * <p>部署约束：同 JVM 顺序执行多个独立 runner / suite 时，若复用同一条默认总线，
+     * 后一个 runner 也会被当作 rerun 并合并首轮会话（不区分 Failsafe 重跑与新套件）。
+     * 需要隔离时必须换 {@link ReportBus} 实例或由装配层提供显式边界；不得靠业务配置 run scope。
      */
     public void startRun(String scope) {
         if (!enabled) {

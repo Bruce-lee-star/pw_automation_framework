@@ -141,6 +141,34 @@ class ReportBusOrderingTest {
     }
 
     @Test
+    @DisplayName("部署约束：同 JVM 第二个 runner 复用默认总线时按 rerun 合并首轮会话")
+    void sameBusSecondRunnerMergesAsRerun(@TempDir Path dir) {
+        ReportBus previousBus = ReportBus.getDefault();
+        LifecycleRunSink previousSink = LifecycleRunSinkRegistry.get();
+        ReportBus bus = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
+        try {
+            ReportBus.installDefault(bus);
+            LifecycleRunSinkRegistry.install(new ReportBusLifecycleRunSink());
+            LifecycleRunDispatcher.resetForTest();
+
+            LifecycleRunDispatcher.startRun(CaseKind.TDD, "JUNIT5");
+            bus.startCase("c1", "f", "s", List.of(), "f.feature");
+            bus.finishCase(bus.captureHandle(), TestResult.SUCCESS, null, 1);
+            LifecycleRunDispatcher.finishRun();
+
+            LifecycleRunDispatcher.startRun(CaseKind.TDD, "TESTNG");
+            assertThat(bus.outcomeSnapshots()).extracting(TestOutcome::getOutcomeId)
+                    .containsExactly("c1");
+            LifecycleRunDispatcher.finishRun();
+        } finally {
+            LifecycleRunDispatcher.resetForTest();
+            ReportBusLifecycleRunSink.resetForTest();
+            LifecycleRunSinkRegistry.install(previousSink);
+            ReportBus.installDefault(previousBus);
+        }
+    }
+
+    @Test
     @DisplayName("不同 ReportBus 实例互不继承会话")
     void differentBusStartsClean(@TempDir Path dir) {
         ReportBus previousBus = ReportBus.getDefault();
