@@ -1082,6 +1082,48 @@ class MigrationComparatorTest {
     }
 
     @Test
+    @DisplayName("跨秒重试：同一 logicalCaseKey 的多个 caseId 合并为一条 attempt 序列")
+    void crossSecondRetryDoesNotBecomeDuplicate() throws IOException {
+        String logical = "TDD|RetryTest|flaky|";
+        Path baseDir = roleDir("baseline", "run-base-1");
+        Path candDir = roleDir("candidate", "run-cand-2");
+        ObjectNode b1 = record(baseDir, "retry-base-1", LEGACY, 200, "{\"id\":1}", "Mon");
+        ObjectNode b2 = record(baseDir, "retry-base-2", LEGACY, 200, "{\"id\":1}", "Mon");
+        ObjectNode c1 = record(candDir, "retry-cand-1", NEW, 200, "{\"id\":1}", "Mon");
+        ObjectNode c2 = record(candDir, "retry-cand-2", NEW, 200, "{\"id\":1}", "Mon");
+        b1.put("logicalCaseKey", logical);
+        b2.put("logicalCaseKey", logical);
+        c1.put("logicalCaseKey", logical);
+        c2.put("logicalCaseKey", logical);
+        Path base = snapshot(baseDir, List.of(b1, b2));
+        Path cand = snapshot(candDir, List.of(c1, c2));
+        writeRunJsonWithLogicalKeys(baseDir, "run-base-1",
+                "retry-base-1", "FAILURE", logical,
+                "retry-base-2", "SUCCESS", logical);
+        writeRunJsonWithLogicalKeys(candDir, "run-cand-2",
+                "retry-cand-1", "FAILURE", logical,
+                "retry-cand-2", "SUCCESS", logical);
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out-retry-attempts"));
+        JsonNode report = result.report();
+
+        JsonNode cases = report.path("runs").path("baseline").path("cases");
+        assertThat(cases).hasSize(1);
+        JsonNode merged = cases.get(0);
+        assertThat(merged.path("logicalCaseKey").asText()).isEqualTo(logical);
+        assertThat(merged.path("attempts").asInt()).isEqualTo(2);
+        assertThat(merged.path("caseIds")).hasSize(2);
+        assertThat(merged.path("status").asText()).isEqualTo("SUCCESS");
+        assertThat(report.path("runs").path("candidate").path("cases")).hasSize(1);
+        assertThat(report.path("caseResults").path("baseline").path("total").asInt()).isEqualTo(1);
+        assertThat(report.path("caseResults").path("baseline").path("pass").asInt()).isEqualTo(1);
+        assertThat(report.path("caseResults").path("diffs").path("duplicate").asInt()).isZero();
+        assertThat(report.path("caseResultDiffs")).hasSize(1);
+        assertThat(report.path("caseResultDiffs").get(0).path("category").asText())
+                .isEqualTo("MATCH");
+    }
+
+    @Test
     @DisplayName("API 差异新增 category：新增 / 缺失 / 重复配对 / 证据不完整各有明确口径")
     void apiDiffCategoryIsExplicit() throws IOException {
         Path baseDir = roleDir("baseline");

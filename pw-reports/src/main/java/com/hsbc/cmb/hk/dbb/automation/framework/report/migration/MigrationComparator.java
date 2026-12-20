@@ -1204,16 +1204,28 @@ public final class MigrationComparator {
         run.put("caseSource", runDoc.path("run").path("caseSource").asText("EVIDENCE"));
 
         ArrayNode cases = node.putArray("cases");
+        // 跨秒重试会生成不同 caseId，但 logicalCaseKey 相同：按稳定键归并，attempt 保留为元数据，
+        // 避免 caseResults 把同一次重试判成 DUPLICATE。
         Map<String, List<JsonNode>> grouped = new LinkedHashMap<>();
+        Map<String, LinkedHashSet<String>> groupedIds = new LinkedHashMap<>();
         for (JsonNode record : records) {
             String caseId = record.path("caseId").asText("");
-            grouped.computeIfAbsent(caseId.isEmpty() ? "-" : caseId, k -> new ArrayList<>()).add(record);
+            String logical = record.path("logicalCaseKey").asText("");
+            String key = logical.isEmpty() ? caseId : logical;
+            if (key.isEmpty()) {
+                key = "-";
+            }
+            grouped.computeIfAbsent(key, k -> new ArrayList<>()).add(record);
+            groupedIds.computeIfAbsent(key, k -> new LinkedHashSet<>()).add(caseId);
         }
         Map<String, JsonNode> caseMeta = new LinkedHashMap<>();
+        Map<String, JsonNode> logicalMeta = new LinkedHashMap<>();
+        Map<String, List<JsonNode>> runCaseGroups = new LinkedHashMap<>();
         JsonNode runCases = runDoc.path("cases");
         for (JsonNode c : runCases) {
             String canonical = c.path("caseId").asText("");
             String outcomeId = c.path("outcomeId").asText("");
+            String logical = c.path("logicalCaseKey").asText("");
             if (!canonical.isEmpty()) {
                 caseMeta.put(canonical, c);
             }
@@ -1221,11 +1233,24 @@ public final class MigrationComparator {
             if (!outcomeId.isEmpty()) {
                 caseMeta.putIfAbsent(outcomeId, c);
             }
+            if (!logical.isEmpty()) {
+                logicalMeta.putIfAbsent(logical, c);
+            }
+            String runKey = logical.isEmpty() ? canonical : logical;
+            if (runKey.isEmpty()) {
+                runKey = outcomeId;
+            }
+            if (!runKey.isEmpty()) {
+                runCaseGroups.computeIfAbsent(runKey, k -> new ArrayList<>()).add(c);
+            }
         }
-        Set<String> represented = new LinkedHashSet<>(grouped.keySet());
+        Set<String> represented = new LinkedHashSet<>();
         for (Map.Entry<String, List<JsonNode>> entry : grouped.entrySet()) {
-            JsonNode metaCase = caseMeta.get(entry.getKey());
-            appendCase(cases, entry.getKey(), metaCase, entry.getValue());
+            LinkedHashSet<String> ids = groupedIds.get(entry.getKey());
+            JsonNode metaCase = pickCaseMeta(entry.getKey(), ids, caseMeta, logicalMeta);
+            appendCase(cases, entry.getKey(), ids, metaCase, entry.getValue());
+            represented.add(entry.getKey());
+            represented.addAll(ids);
             if (metaCase != null) {
                 represented.add(metaCase.path("caseId").asText(""));
                 represented.add(metaCase.path("outcomeId").asText(""));
@@ -1233,25 +1258,44 @@ public final class MigrationComparator {
         }
         // 前置失败 / 纯断言 / 跳过且没有 API 证据的 case 只在 run.json 里存在，
         // 必须补进报告，否则 caseResults / caseResultDiffs 与 HTML 都会漏报真实用例结果。
-        for (JsonNode c : runCases) {
-            String canonical = c.path("caseId").asText("");
-            String outcomeId = c.path("outcomeId").asText("");
-            if (represented.contains(canonical) || represented.contains(outcomeId)) {
+        for (Map.Entry<String, List<JsonNode>> entry : runCaseGroups.entrySet()) {
+            if (represented.contains(entry.getKey())) {
                 continue;
             }
-            String caseId = canonical.isEmpty() ? outcomeId : canonical;
-            if (caseId.isEmpty()) {
-                continue;
+            LinkedHashSet<String> ids = new LinkedHashSet<>();
+            for (JsonNode c : entry.getValue()) {
+                String canonical = c.path("caseId").asText("");
+                String outcomeId = c.path("outcomeId").asText("");
+                String id = canonical.isEmpty() ? outcomeId : canonical;
+                if (!id.isEmpty()) {
+                    ids.add(id);
+                }
             }
-            appendCase(cases, caseId, c, List.of());
+            represented.addAll(ids);
+            appendCase(cases, entry.getKey(), ids,
+                    entry.getValue().get(entry.getValue().size() - 1), List.of());
         }
         return node;
     }
 
-    private static void appendCase(ArrayNode cases, String caseId, JsonNode metaCase,
-                                   List<JsonNode> apiRecords) {
+    private static JsonNode pickCaseMeta(String key, Set<String> caseIds,
+                                         Map<String, JsonNode> caseMeta,
+                                         Map<String, JsonNode> logicalMeta) {
+        List<String> ids = new ArrayList<>(caseIds);
+        for (int i = ids.size() - 1; i >= 0; i--) {
+            JsonNode meta = caseMeta.get(ids.get(i));
+            if (meta != null) {
+                return meta;
+            }
+        }
+        return logicalMeta.get(key);
+    }
+
+    private static void appendCase(ArrayNode cases, String groupKey, Set<String> caseIds,
+                                   JsonNode metaCase, List<JsonNode> apiRecords) {
         ObjectNode c = cases.addObject();
-        c.put("caseId", caseId);
+        String representative = caseIds.isEmpty() ? groupKey : caseIds.iterator().next();
+        c.put("caseId", representative);
         c.put("outcomeId", metaCase == null ? "" : metaCase.path("outcomeId").asText(""));
         // 有证据时以证据首条为准；无证据时用 run.json 从 L2 身份带下来的稳定键。
         String logical = apiRecords.isEmpty() ? ""
@@ -1259,7 +1303,15 @@ public final class MigrationComparator {
         if (logical.isEmpty() && metaCase != null) {
             logical = metaCase.path("logicalCaseKey").asText("");
         }
+        if (logical.isEmpty()) {
+            logical = groupKey;
+        }
         c.put("logicalCaseKey", logical);
+        ArrayNode ids = c.putArray("caseIds");
+        for (String id : caseIds) {
+            ids.add(id);
+        }
+        c.put("attempts", Math.max(1, caseIds.size()));
         c.put("feature", metaCase == null ? "" : metaCase.path("feature").asText(""));
         c.put("scenario", metaCase == null ? "" : metaCase.path("scenario").asText(""));
         c.put("status", metaCase == null ? "" : metaCase.path("status").asText(""));
