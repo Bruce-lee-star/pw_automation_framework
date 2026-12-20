@@ -774,6 +774,48 @@ class MigrationComparatorTest {
     }
 
     @Test
+    @DisplayName("bodyOverLimit + STATUS_MISMATCH：单 API verdict 仍是 INCONCLUSIVE")
+    void bodyOverLimitKeepsApiInconclusiveDespiteStatusMismatch() throws IOException {
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        ObjectNode baseRecord = record(baseDir, "deposit", LEGACY, 200, "{\"id\":1}", "Mon");
+        ObjectNode candRecord = record(candDir, "deposit", NEW, 500, "{\"id\":1}", "Mon");
+        candRecord.put("bodyOverLimit", true);
+        Path base = snapshot(baseDir, List.of(baseRecord));
+        Path cand = snapshot(candDir, List.of(candRecord));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out-overlimit-hardfail"));
+
+        assertThat(result.report().path("apis").get(0).path("verdict").asText())
+                .isEqualTo("INCONCLUSIVE");
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        assertThat(result.report().path("summary").path("hardFailures").asInt()).isEqualTo(1);
+        assertThat(diffOf(result.report(), "BODY_OVER_LIMIT")).isNotNull();
+        assertThat(diffOf(result.report(), "STATUS_MISMATCH")).isNotNull();
+    }
+
+    @Test
+    @DisplayName("单侧缺策略 + STATUS_MISMATCH：单 API verdict 仍是 INCONCLUSIVE")
+    void missingPolicyKeepsApiInconclusiveDespiteStatusMismatch() throws IOException {
+        ApiComparisonPolicy policy = ApiComparisonPolicy.empty().ignoreFields("amount");
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        Path base = snapshot(baseDir, List.of(withPolicy(
+                record(baseDir, "deposit", LEGACY, 200, "{\"id\":1}", "Mon"), policy)));
+        Path cand = snapshot(candDir, List.of(
+                record(candDir, "deposit", NEW, 500, "{\"id\":1}", "Mon")));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out-policy-hardfail"));
+
+        assertThat(result.report().path("apis").get(0).path("verdict").asText())
+                .isEqualTo("INCONCLUSIVE");
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        assertThat(result.report().path("summary").path("hardFailures").asInt()).isEqualTo(1);
+        assertThat(diffOf(result.report(), "POLICY_SNAPSHOT_MISSING")).isNotNull();
+        assertThat(diffOf(result.report(), "STATUS_MISMATCH")).isNotNull();
+    }
+
+    @Test
     @DisplayName("旧快照两侧都缺策略节点：记 POLICY_SNAPSHOT_MISSING WARN，但仍保持 EQUAL")
     void oldSnapshotsWithoutPolicyRemainEqual() throws IOException {
         Path baseDir = roleDir("baseline");

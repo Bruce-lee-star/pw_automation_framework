@@ -459,9 +459,8 @@ public final class MigrationComparator {
         if (policyInconclusive) {
             verdict = verdict.worse(Verdict.INCONCLUSIVE);
         }
-        if (hasHardFail(diffs)) {
-            verdict = Verdict.FAIL;
-        }
+        // hasHardFail 只用于 summary.hardFailures 计数：STATUS_MISMATCH 已经由 diffRecord
+        // 贡献 FAIL，但不得反向覆盖更高优先级的 INCONCLUSIVE（bodyOverLimit / 策略缺失等）。
         api.put("verdict", verdict.name());
         return api;
     }
