@@ -170,6 +170,21 @@ class PluginEventChainTest {
     }
 
     @Test
+    @DisplayName("runFinished 重置开跑时绑定的总线，而非运行期替换后的默认总线")
+    void runFinishedResetsBoundBusSource() {
+        ReportBus started = ReportBus.getDefault();
+        startRun();
+        assertThat(started.getSource()).isEqualTo(ReportBus.ReportSource.CUCUMBER);
+
+        ReportBus replacement = new ReportBus(PwReportsConfig.builder().outputDir(dir).build());
+        ReportBus.installDefault(replacement);
+
+        finishRun();
+
+        assertThat(started.getSource()).isEqualTo(ReportBus.ReportSource.GENERIC);
+    }
+
+    @Test
     @DisplayName("Scenario Outline 行号取 example 稳定行位置，二次 run 不累计")
     void outlineRowNumberUsesStableLineAndResetsOnRunStarted() {
         ReportBus bus = ReportBus.getDefault();

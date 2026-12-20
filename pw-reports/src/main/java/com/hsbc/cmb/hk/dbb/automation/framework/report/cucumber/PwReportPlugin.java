@@ -217,8 +217,11 @@ public final class PwReportPlugin implements ConcurrentEventListener {
     }
 
     private void onRunFinished(TestRunFinished event) {
+        // 先抓住开跑时绑定的总线：finishRun 会清空绑定，之后再取 bus() 会落到默认总线，
+        // 运行期替换默认总线时旧总线的 source 就永远留在 CUCUMBER。
+        ReportBus startedBus = bus();
         LifecycleRunDispatcher.finishRun();
-        bus().setSource(ReportBus.ReportSource.GENERIC); // 兼容旧读者
+        startedBus.setSource(ReportBus.ReportSource.GENERIC); // 兼容旧读者
     }
 
     // ---------------------------------------------------------------- internals
