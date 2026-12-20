@@ -1,7 +1,9 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.common.assertion.SoftAssertions;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.cleanstate.CleanStateRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.cleanstate.StateResolver;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.context.LanguageState;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.ScenarioContext;
 import org.junit.After;
@@ -421,6 +423,47 @@ public class LifecycleDispatcherContractTest {
         resolver.value = "second-case";
         LifecycleDispatcher.finish(second, TestResult.SUCCESS, null, 1L);
         assertEquals("baseline", resolver.value);
+    }
+
+    @Test
+    public void frameworkLanguageAndSoftAssertionsAreResetAtCaseBoundary() {
+        CaseHandle first = LifecycleDispatcher.begin(
+                CaseIdentity.tdd("JUNIT5", "FrameworkCleanup", "first", List.of()));
+        LanguageState.setLanguage("en-US");
+        SoftAssertions.assertTrue(false, "unreported soft failure");
+        assertEquals("en-US", LanguageState.getLanguage());
+        assertTrue(SoftAssertions.hasFailures());
+
+        LifecycleDispatcher.finish(first, TestResult.SUCCESS, null, 1L);
+
+        assertNull("语言状态必须由 core 内置 resolver 复位", LanguageState.getLanguage());
+        assertFalse("软断言必须由 core 内置 resolver 复位", SoftAssertions.hasFailures());
+
+        CaseHandle second = LifecycleDispatcher.begin(
+                CaseIdentity.tdd("JUNIT5", "FrameworkCleanup", "second", List.of()));
+        assertNull(LanguageState.getLanguage());
+        assertFalse(SoftAssertions.hasFailures());
+        LifecycleDispatcher.finish(second, TestResult.SUCCESS, null, 1L);
+    }
+
+    @Test
+    public void strictCleanStateFailsOnlyAfterCleanupCompleted() {
+        System.setProperty("framework.cleanstate.strict", "true");
+        try {
+            CaseHandle handle = LifecycleDispatcher.begin(
+                    CaseIdentity.tdd("JUNIT5", "FrameworkCleanup", "strict", List.of()));
+            LanguageState.setLanguage("en-US");
+            SoftAssertions.assertTrue(false, "strict residue");
+
+            assertThrows(IllegalStateException.class,
+                    () -> LifecycleDispatcher.finish(handle, TestResult.SUCCESS, null, 1L));
+
+            assertNull("严格模式也必须完成复位", LanguageState.getLanguage());
+            assertFalse("严格模式也必须完成软断言复位", SoftAssertions.hasFailures());
+            assertFalse("严格模式也必须解绑活跃用例", LifecycleDispatcher.isActive());
+        } finally {
+            System.clearProperty("framework.cleanstate.strict");
+        }
     }
 
     private static final class MutableResolver implements StateResolver {

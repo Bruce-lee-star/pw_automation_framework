@@ -68,6 +68,13 @@ public enum ConfigRegistry {
     SECURITY_SECRET_STRICT(
         "framework.security.secret.strict", "true", "密文解密失败是否失败快（false 仅排障降级）"),
 
+    /**
+     * 用例边界状态残留是否失败快。默认 false（仅 WARN）；显式开启后，finish 阶段检测到残留
+     * 会在完成复位与上下文解绑后抛出，避免把残留归到下一个用例。
+     */
+    CLEAN_STATE_STRICT(
+        "framework.cleanstate.strict", "false", "用例边界状态残留是否失败快（默认仅 WARN）"),
+
 
     // ===================== Web（对应 WebFrameworkConfig）=====================
 

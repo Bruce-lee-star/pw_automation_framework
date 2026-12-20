@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseKind;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseSignalEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseStartedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
 import org.junit.jupiter.api.DisplayName;
@@ -113,6 +114,17 @@ class MigrationRunListenerContractTest {
                 System.setProperty("api.migration.enabled", previousEnabled);
             }
         }
+    }
+
+    @Test
+    @DisplayName("RETRIED 信号写入真实 attempts，不按 canonical caseId 数量推断")
+    void retrySignalSetsAttemptsOnCaseMeta() {
+        MigrationRunListener listener = new MigrationRunListener();
+        listener.onRunStarted();
+        listener.accept(new CaseStartedEvent("case-1", "f", "s", CaseKind.TDD, "JUNIT5", "case-1"));
+        listener.accept(new CaseSignalEvent("case-1", CaseSignalEvent.Signal.RETRIED, 2, "boom"));
+
+        assertThat(listener.lookup("case-1").attempts()).isEqualTo(2);
     }
 
     @Test

@@ -24,6 +24,7 @@ import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -341,6 +342,48 @@ class MigrationEvidenceSinkTest {
                 StandardCharsets.UTF_8));
         assertThat(meta.path("captureError").asLong()).isEqualTo(1);
         assertThat(run.path("run").path("captureError").asLong()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("崩溃半行截在多字节 UTF-8 字符中间：跳过尾行并计入 captureError")
+    void mergeSkipsTruncatedMultibyteUtf8Tail() throws IOException {
+        sink.record(evidence("{\"id\":1}"));
+        Path part = firstPart();
+        String complete = Files.readString(part, StandardCharsets.UTF_8);
+        byte[] truncated = (complete + "{\"runId\":\"" + runId + "\",\"caseId\":\"中文\"")
+                .getBytes(StandardCharsets.UTF_8);
+        // 砍掉“文”的最后一个字节，模拟强杀在 multibyte 字符中间截断
+        Files.write(part, Arrays.copyOf(truncated, truncated.length - 1));
+
+        Path merged = sink.merge();
+        JsonNode array = MAPPER.readTree(Files.readString(merged, StandardCharsets.UTF_8));
+        assertThat(array).hasSize(1);
+        assertThat(sink.captureErrorCount()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("captureError 跨 sink 实例/merge 继承，不被后续 merge 覆盖为 0")
+    void captureErrorIsInheritedAcrossSinkInstances() throws IOException {
+        sink.record(evidence("{\"id\":1}"));
+        Path part = firstPart();
+        String complete = Files.readString(part, StandardCharsets.UTF_8);
+        Files.writeString(part, complete
+                + "{\"runId\":\"" + runId + "\",\"order\":2,\"caseId\":\"deposit\"",
+                StandardCharsets.UTF_8);
+        sink.merge();
+        assertThat(sink.captureErrorCount()).isEqualTo(1);
+
+        // 模拟新 JVM / 新 sink 实例：内存计数从 0 开始，但 meta.json 仍有历史缺口
+        sink.resetForTest();
+        sink.merge();
+
+        JsonNode meta = MAPPER.readTree(Files.readString(sink.roleDir().resolve("meta.json"),
+                StandardCharsets.UTF_8));
+        JsonNode run = MAPPER.readTree(Files.readString(sink.roleDir().resolve("run.json"),
+                StandardCharsets.UTF_8));
+        assertThat(meta.path("captureError").asLong()).isEqualTo(1);
+        assertThat(run.path("run").path("captureError").asLong()).isEqualTo(1);
+        assertThat(sink.captureErrorCount()).isEqualTo(1);
     }
 
     @Test

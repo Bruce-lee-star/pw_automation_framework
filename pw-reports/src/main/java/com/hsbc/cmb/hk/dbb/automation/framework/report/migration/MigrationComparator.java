@@ -1216,11 +1216,15 @@ public final class MigrationComparator {
                 key = "-";
             }
             grouped.computeIfAbsent(key, k -> new ArrayList<>()).add(record);
-            groupedIds.computeIfAbsent(key, k -> new LinkedHashSet<>()).add(caseId);
+            // 空白 caseId 不能当代表 id，也不能参与 attempts 推断。
+            if (!caseId.isBlank()) {
+                groupedIds.computeIfAbsent(key, k -> new LinkedHashSet<>()).add(caseId);
+            }
         }
         Map<String, JsonNode> caseMeta = new LinkedHashMap<>();
         Map<String, JsonNode> logicalMeta = new LinkedHashMap<>();
         Map<String, List<JsonNode>> runCaseGroups = new LinkedHashMap<>();
+        Map<String, Integer> attemptsIndex = new LinkedHashMap<>();
         JsonNode runCases = runDoc.path("cases");
         for (JsonNode c : runCases) {
             String canonical = c.path("caseId").asText("");
@@ -1243,12 +1247,19 @@ public final class MigrationComparator {
             if (!runKey.isEmpty()) {
                 runCaseGroups.computeIfAbsent(runKey, k -> new ArrayList<>()).add(c);
             }
+            // attempts 只认真实元数据：同一逻辑键的多个 run.json case 可能只有其中一条带值。
+            int attempts = c.path("attempts").asInt(0);
+            if (attempts > 0) {
+                accumulateAttempt(attemptsIndex, canonical, attempts);
+                accumulateAttempt(attemptsIndex, outcomeId, attempts);
+                accumulateAttempt(attemptsIndex, logical, attempts);
+            }
         }
         Set<String> represented = new LinkedHashSet<>();
         for (Map.Entry<String, List<JsonNode>> entry : grouped.entrySet()) {
-            LinkedHashSet<String> ids = groupedIds.get(entry.getKey());
+            LinkedHashSet<String> ids = groupedIds.getOrDefault(entry.getKey(), new LinkedHashSet<>());
             JsonNode metaCase = pickCaseMeta(entry.getKey(), ids, caseMeta, logicalMeta);
-            appendCase(cases, entry.getKey(), ids, metaCase, entry.getValue());
+            appendCase(cases, entry.getKey(), ids, metaCase, entry.getValue(), attemptsIndex);
             represented.add(entry.getKey());
             represented.addAll(ids);
             if (metaCase != null) {
@@ -1273,7 +1284,7 @@ public final class MigrationComparator {
             }
             represented.addAll(ids);
             appendCase(cases, entry.getKey(), ids,
-                    entry.getValue().get(entry.getValue().size() - 1), List.of());
+                    entry.getValue().get(entry.getValue().size() - 1), List.of(), attemptsIndex);
         }
         return node;
     }
@@ -1292,9 +1303,24 @@ public final class MigrationComparator {
     }
 
     private static void appendCase(ArrayNode cases, String groupKey, Set<String> caseIds,
-                                   JsonNode metaCase, List<JsonNode> apiRecords) {
+                                   JsonNode metaCase, List<JsonNode> apiRecords,
+                                   Map<String, Integer> attemptsIndex) {
         ObjectNode c = cases.addObject();
-        String representative = caseIds.isEmpty() ? groupKey : caseIds.iterator().next();
+        String representative = metaCase == null ? "" : metaCase.path("caseId").asText("");
+        if (representative.isBlank() && metaCase != null) {
+            representative = metaCase.path("outcomeId").asText("");
+        }
+        if (representative.isBlank()) {
+            for (String id : caseIds) {
+                if (!id.isBlank()) {
+                    representative = id;
+                    break;
+                }
+            }
+        }
+        if (representative.isBlank()) {
+            representative = groupKey;
+        }
         c.put("caseId", representative);
         c.put("outcomeId", metaCase == null ? "" : metaCase.path("outcomeId").asText(""));
         // 有证据时以证据首条为准；无证据时用 run.json 从 L2 身份带下来的稳定键。
@@ -1311,7 +1337,22 @@ public final class MigrationComparator {
         for (String id : caseIds) {
             ids.add(id);
         }
-        c.put("attempts", Math.max(1, caseIds.size()));
+        // 真实 attempt 可能只挂在同组的某一条 run.json case 上，整组取最大值；
+        // 没有真实元数据时按单次尝试兜底，绝不用 caseIds.size() 推断。
+        int attempts = 0;
+        if (metaCase != null) {
+            attempts = Math.max(attempts, metaCase.path("attempts").asInt(0));
+            attempts = Math.max(attempts, lookupAttempts(attemptsIndex, metaCase.path("caseId").asText("")));
+            attempts = Math.max(attempts, lookupAttempts(attemptsIndex, metaCase.path("outcomeId").asText("")));
+        }
+        attempts = Math.max(attempts, lookupAttempts(attemptsIndex, groupKey));
+        for (String id : caseIds) {
+            attempts = Math.max(attempts, lookupAttempts(attemptsIndex, id));
+        }
+        for (JsonNode record : apiRecords) {
+            attempts = Math.max(attempts, record.path("attempt").asInt(0));
+        }
+        c.put("attempts", Math.max(1, attempts));
         c.put("feature", metaCase == null ? "" : metaCase.path("feature").asText(""));
         c.put("scenario", metaCase == null ? "" : metaCase.path("scenario").asText(""));
         c.put("status", metaCase == null ? "" : metaCase.path("status").asText(""));
@@ -1328,6 +1369,20 @@ public final class MigrationComparator {
         for (JsonNode record : apiRecords) {
             apis.add(apiSummary(record));
         }
+    }
+
+    private static void accumulateAttempt(Map<String, Integer> index, String key, int attempts) {
+        if (key == null || key.isBlank() || attempts <= 0) {
+            return;
+        }
+        index.merge(key, attempts, Math::max);
+    }
+
+    private static int lookupAttempts(Map<String, Integer> index, String key) {
+        if (key == null || key.isBlank()) {
+            return 0;
+        }
+        return index.getOrDefault(key, 0);
     }
 
     /** 报告里一条 API 的"执行事实"：时间、耗时、状态、体积；正文与请求头留在比对明细里。 */

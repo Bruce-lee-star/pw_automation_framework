@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.cleanstate.CleanStateRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.ScenarioContext;
 import org.slf4j.Logger;
@@ -8,6 +9,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * L2 生命周期唯一入口：把用例身份一次绑定到上下文、报告和证据三处。
@@ -22,6 +24,8 @@ public final class LifecycleDispatcher {
     private static final Logger LOGGER = LoggerFactory.getLogger(LifecycleDispatcher.class);
     private static final ThreadLocal<ActiveCase> ACTIVE = new ThreadLocal<>();
     private static final ThreadLocal<CaseHandle> LAST_FINISHED = new ThreadLocal<>();
+    /** 可观测的残留计数：WARN 模式下也能被诊断 / 门禁读取。 */
+    private static final AtomicLong RESIDUE_EVENTS = new AtomicLong();
 
     private LifecycleDispatcher() {
     }
@@ -42,6 +46,7 @@ public final class LifecycleDispatcher {
 
         // 与 BDD @Before 钩子同口径：先看见上一用例残留，再复位到基线。
         // 必须在绑定新 case 前做，否则残留会被误认为属于新用例。
+        // begin 阶段不失败快：残留应归因到上一个用例的 finish。
         checkCleanState("before begin");
         resetCleanState();
         ScenarioContext.begin(identity.caseId(), identity.logicalKey());
@@ -87,6 +92,7 @@ public final class LifecycleDispatcher {
         }
         // 上下文以 begin 时绑定的身份 id 登记，收尾必须用同一 id，否则带后缀的 outcomeId 解不开绑定。
         String boundId = active.identity().caseId();
+        List<String> residue = List.of();
         try {
             LifecycleEventSinkRegistry.get().caseFinished(
                     active.handle(), result == null ? TestResult.UNKNOWN : result,
@@ -99,13 +105,17 @@ public final class LifecycleDispatcher {
             } catch (Throwable t) {
                 LOGGER.warn("L2 context cleanup failed for {}: {}", boundId, t.toString());
             }
-            // 与 BDD @After 钩子同口径：收尾后先告警残留，再复位，供下一用例复用线程。
-            checkCleanState("after finish");
+            // 与 BDD @After 钩子同口径：收尾后先观察残留，再无条件复位，供下一用例复用线程。
+            residue = checkCleanState("after finish");
             resetCleanState();
             LAST_FINISHED.set(active.handle());
             // 消费层在 caseFinished 回调内仍可读 currentCaseId()/currentIdentity()；
             // 全部通知与上下文清理完成后才释放线程绑定。
             ACTIVE.remove();
+        }
+        // 严格模式在复位和解绑之后才抛，残留归因到刚结束的用例，且不阻断清理。
+        if (!residue.isEmpty() && ConfigRegistry.CLEAN_STATE_STRICT.booleanValue()) {
+            throw new IllegalStateException("L2 clean state residue after finish: " + residue);
         }
     }
 
@@ -164,17 +174,31 @@ public final class LifecycleDispatcher {
     }
 
     /**
-     * 检查用例边界上的可清理状态残留。只告警，绝不抛错：状态解析器的SPI故障不能改变用例结果。
+     * 检查用例边界上的可清理状态残留。SPI 故障只告警，绝不在此处抛错；
+     * 严格模式的失败由 {@link #finish} 在复位完成后统一抛出。
      */
-    private static void checkCleanState(String phase) {
+    private static List<String> checkCleanState(String phase) {
+        List<String> dirty = List.of();
         try {
-            List<String> dirty = CleanStateRegistry.dirtyNames();
+            dirty = CleanStateRegistry.dirtyNames();
             if (!dirty.isEmpty()) {
+                RESIDUE_EVENTS.incrementAndGet();
                 LOGGER.warn("L2 clean state dirty {}: {}", phase, dirty);
             }
         } catch (Throwable t) {
             LOGGER.debug("L2 clean state check failed ({}): {}", phase, t.toString());
         }
+        return dirty;
+    }
+
+    /** 自启动以来观察到的用例边界残留次数（WARN 模式下同样可观测）。 */
+    public static long cleanStateResidueCount() {
+        return RESIDUE_EVENTS.get();
+    }
+
+    /** 仅供单测隔离：清零残留计数。 */
+    static void resetResidueCountForTest() {
+        RESIDUE_EVENTS.set(0L);
     }
 
     /** 复位全部注册状态；失败降级为日志，不改变测试行为。 */

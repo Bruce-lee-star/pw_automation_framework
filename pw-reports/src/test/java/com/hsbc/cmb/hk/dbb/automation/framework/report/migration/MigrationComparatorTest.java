@@ -892,6 +892,33 @@ class MigrationComparatorTest {
                 .contains("NO_EVIDENCE");
     }
 
+    @Test
+    @DisplayName("attempts 取 run.json 真实值；空白 caseId 不作为代表 id 也不参与推断")
+    void attemptsUseRunJsonAndBlankCaseIdIsNotRepresentative() throws IOException {
+        Path baseDir = roleDir("baseline", "run-base-attempts");
+        Path candDir = roleDir("candidate", "run-cand-attempts");
+        snapshot(baseDir, List.of(record(baseDir, "c1", LEGACY, 200, "{\"id\":1}", "Mon")));
+        snapshot(candDir, List.of(record(candDir, "", NEW, 200, "{\"id\":1}", "Mon")));
+        writeRunJsonWithLogicalKeys(baseDir, "run-base-attempts", "c1", "FAILURE", "TDD|case|");
+        writeRunJsonWithLogicalKeys(candDir, "run-cand-attempts", "", "SUCCESS", "TDD|case|");
+
+        ObjectNode baseDoc = (ObjectNode) MAPPER.readTree(
+                Files.readString(baseDir.resolve("run.json"), StandardCharsets.UTF_8));
+        ((ObjectNode) baseDoc.path("cases").get(0)).put("attempts", 3);
+        Files.writeString(baseDir.resolve("run.json"), MAPPER.writeValueAsString(baseDoc),
+                StandardCharsets.UTF_8);
+
+        JsonNode report = new MigrationComparator().compare(baseDir, candDir,
+                root.resolve("out-attempts")).report();
+
+        JsonNode baseCase = report.path("runs").path("baseline").path("cases").get(0);
+        JsonNode candCase = report.path("runs").path("candidate").path("cases").get(0);
+        assertThat(baseCase.path("attempts").asInt()).isEqualTo(3);
+        assertThat(candCase.path("caseId").asText()).isNotBlank();
+        assertThat(candCase.path("caseIds").size()).isZero();
+        assertThat(candCase.path("attempts").asInt()).isEqualTo(1);
+    }
+
     // ---------- 用例结果分层（评审 #89） ----------
 
     /** 写 run.json 的 cases[].status，供用例结果分类读取。参数成对传 caseId,status。 */
@@ -1082,7 +1109,7 @@ class MigrationComparatorTest {
     }
 
     @Test
-    @DisplayName("跨秒重试：同一 logicalCaseKey 的多个 caseId 合并为一条 attempt 序列")
+    @DisplayName("跨秒重试：按真实 attempts 归并，不按 caseId 数量推断")
     void crossSecondRetryDoesNotBecomeDuplicate() throws IOException {
         String logical = "TDD|RetryTest|flaky|";
         Path baseDir = roleDir("baseline", "run-base-1");
@@ -1103,6 +1130,12 @@ class MigrationComparatorTest {
         writeRunJsonWithLogicalKeys(candDir, "run-cand-2",
                 "retry-cand-1", "FAILURE", logical,
                 "retry-cand-2", "SUCCESS", logical);
+        // 真实 attempt 挂在同组的第一条 case 上，代表 case 仍是最后一条 SUCCESS。
+        ObjectNode baseRun = (ObjectNode) MAPPER.readTree(
+                Files.readString(baseDir.resolve("run.json"), StandardCharsets.UTF_8));
+        ((ObjectNode) baseRun.path("cases").get(0)).put("attempts", 2);
+        Files.writeString(baseDir.resolve("run.json"), MAPPER.writeValueAsString(baseRun),
+                StandardCharsets.UTF_8);
 
         var result = new MigrationComparator().compare(base, cand, root.resolve("out-retry-attempts"));
         JsonNode report = result.report();

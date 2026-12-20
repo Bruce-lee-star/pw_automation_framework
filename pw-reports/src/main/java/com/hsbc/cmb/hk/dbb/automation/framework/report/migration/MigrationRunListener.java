@@ -4,6 +4,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseKind;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseFinishedEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseSignalEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseStartedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.RunFinishedEvent;
@@ -43,6 +44,8 @@ public final class MigrationRunListener implements ReportSink {
     private final Map<String, CaseMeta> cases = new ConcurrentHashMap<>();
     /** canonicalCaseId → 最近一次分配的 outcomeId；同秒冲突时保留最新一次尝试。 */
     private final Map<String, String> canonicalToOutcome = new ConcurrentHashMap<>();
+    /** outcomeId → 真实 RETRIED 信号给出的最大 attempt（从 2 起）。 */
+    private final Map<String, Integer> retryAttempts = new ConcurrentHashMap<>();
     private volatile String runStartedAt;
     private volatile String runFinishedAt;
 
@@ -100,6 +103,7 @@ public final class MigrationRunListener implements ReportSink {
         if (!rerun) {
             cases.clear();
             canonicalToOutcome.clear();
+            retryAttempts.clear();
             runStartedAt = FrameworkClock.instant().toString();
         } else if (runStartedAt == null || runStartedAt.isEmpty()) {
             // rerun 保留首轮起点，报告时间窗才不会被最后一轮覆盖。
@@ -118,8 +122,23 @@ public final class MigrationRunListener implements ReportSink {
             String canonical = started.canonicalCaseId();
             cases.put(outcomeId, CaseMeta.started(
                     outcomeId, canonical, started.feature(), started.scenario(),
-                    started.kind(), started.engine(), started.logicalCaseKey()));
+                    started.kind(), started.engine(), started.logicalCaseKey(),
+                    attemptFor(outcomeId, canonical)));
             canonicalToOutcome.put(canonical, outcomeId);
+        } else if (event instanceof CaseSignalEvent signal
+                && signal.signal() == CaseSignalEvent.Signal.RETRIED) {
+            // attempt 取真实重试信号，而不是按 canonical id 数量推断；信号可能晚于 CaseStarted。
+            String id = signal.outcomeId();
+            if (id != null && !id.isBlank()) {
+                retryAttempts.merge(id, Math.max(1, signal.attempt()), Math::max);
+                cases.computeIfPresent(id,
+                        (key, meta) -> meta.withAttempts(attemptFor(key, meta.canonicalCaseId())));
+                String mapped = canonicalToOutcome.get(id);
+                if (mapped != null) {
+                    cases.computeIfPresent(mapped,
+                            (key, meta) -> meta.withAttempts(attemptFor(key, meta.canonicalCaseId())));
+                }
+            }
         } else if (event instanceof CaseFinishedEvent finished) {
             put(finished.outcome());
         } else if (event instanceof RunFinishedEvent run) {
@@ -128,6 +147,19 @@ public final class MigrationRunListener implements ReportSink {
             }
             runFinishedAt = FrameworkClock.instant().toString();
         }
+    }
+
+    /** 真实重试信号优先；没有信号时按单次尝试计，不用 canonical id 数量推断。 */
+    private int attemptFor(String outcomeId, String canonical) {
+        int attempt = retryAttempts.getOrDefault(outcomeId, 1);
+        if (canonical != null && !canonical.isBlank()) {
+            attempt = Math.max(attempt, retryAttempts.getOrDefault(canonical, 1));
+            String mapped = canonicalToOutcome.get(canonical);
+            if (mapped != null) {
+                attempt = Math.max(attempt, retryAttempts.getOrDefault(mapped, 1));
+            }
+        }
+        return Math.max(1, attempt);
     }
 
     private void put(TestOutcome outcome) {
@@ -155,7 +187,8 @@ public final class MigrationRunListener implements ReportSink {
                 outcome.getDuration(),
                 kind,
                 engine,
-                logicalKey));
+                logicalKey,
+                attemptFor(outcomeId, canonical)));
     }
 
     Map<String, CaseMeta> cases() {
@@ -198,15 +231,23 @@ public final class MigrationRunListener implements ReportSink {
     /** 一条 case 的运行级事实；字段缺省为空串，报告侧按"未知"展示。 */
     record CaseMeta(String outcomeId, String canonicalCaseId, String feature, String scenario,
                     String status, String startedAt, String finishedAt, long durationMs,
-                    String caseKind, String caseEngine, String logicalCaseKey) {
+                    String caseKind, String caseEngine, String logicalCaseKey, int attempts) {
 
         static CaseMeta started(String outcomeId, String canonicalCaseId, String feature, String scenario,
-                                CaseKind kind, String engine, String logicalCaseKey) {
+                                CaseKind kind, String engine, String logicalCaseKey, int attempts) {
             return new CaseMeta(outcomeId, canonicalCaseId,
                     feature == null ? "" : feature, scenario == null ? "" : scenario,
                     "RUNNING", FrameworkClock.instant().toString(), "", 0L,
                     kind == null ? "" : kind.name(), engine == null ? "" : engine,
-                    logicalCaseKey == null ? "" : logicalCaseKey);
+                    logicalCaseKey == null ? "" : logicalCaseKey, Math.max(1, attempts));
+        }
+
+        CaseMeta withAttempts(int attempts) {
+            int normalized = Math.max(1, attempts);
+            return normalized == this.attempts ? this
+                    : new CaseMeta(outcomeId, canonicalCaseId, feature, scenario, status,
+                            startedAt, finishedAt, durationMs, caseKind, caseEngine,
+                            logicalCaseKey, normalized);
         }
     }
 }

@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -58,6 +59,9 @@ public final class MigrationEvidenceSink {
     
     private final Object lock = new Object();
     private final AtomicLong captureErrors = new AtomicLong();
+    /** 从 meta.json 继承的历史采集错误；跨 JVM / 新 sink 实例不再归零。 */
+    private volatile long persistedCaptureErrors;
+    private volatile boolean captureErrorsLoaded;
     private final AtomicLong recordCount = new AtomicLong();
     private final AtomicLong partSeq = new AtomicLong();
     private final AtomicLong orderSeq = new AtomicLong();
@@ -86,9 +90,9 @@ public final class MigrationEvidenceSink {
         return recordCount.get();
     }
 
-    /** 采集失败计数；>0 时比对器必须把 verdict 降为 INCONCLUSIVE。 */
+    /** 采集失败计数（历史持久化 + 本进程增量）；>0 时比对器必须把 verdict 降为 INCONCLUSIVE。 */
     public long captureErrorCount() {
-        return captureErrors.get();
+        return persistedCaptureErrors + captureErrors.get();
     }
 
     /**
@@ -264,6 +268,7 @@ public final class MigrationEvidenceSink {
             } catch (IOException ex) {
                 throw new IllegalStateException("failed to create migration dir: " + roleDir, ex);
             }
+            loadPersistedCaptureErrors();
             if (!hookRegistered) {
                 Runtime.getRuntime().addShutdownHook(new Thread(this::mergeQuietly, "migration-snapshot-merge"));
                 hookRegistered = true;
@@ -277,6 +282,24 @@ public final class MigrationEvidenceSink {
                     runListener = MigrationRunListener.installIfEnabled(bus);
                 }
             }
+        }
+    }
+
+    /** 从已有 meta.json 继承历史 captureError；只在初始化时读一次，避免本进程增量被重复计入。 */
+    private void loadPersistedCaptureErrors() {
+        if (captureErrorsLoaded) {
+            return;
+        }
+        captureErrorsLoaded = true;
+        Path meta = roleDir.resolve("meta.json");
+        if (!Files.exists(meta)) {
+            return;
+        }
+        try {
+            JsonNode node = mapper.readTree(Files.readString(meta, StandardCharsets.UTF_8));
+            persistedCaptureErrors = node == null ? 0L : node.path("captureError").asLong(0L);
+        } catch (Exception e) {
+            LOGGER.debug("[migration] failed to inherit captureError from {}: {}", meta, e.toString());
         }
     }
 
@@ -341,7 +364,10 @@ public final class MigrationEvidenceSink {
             }
             List<Path> partFiles = listParts(roleDir);
             for (Path part : partFiles) {
-                List<String> lines = Files.readAllLines(part, StandardCharsets.UTF_8);
+                // 字节读取后用替换解码：强杀可能把最后一个多字节 UTF-8 字符截成半个，
+                // 严格 readAllLines 会在进入“跳过尾行”分支之前就抛 MalformedInputException。
+                String raw = new String(Files.readAllBytes(part), StandardCharsets.UTF_8);
+                List<String> lines = Arrays.asList(raw.split("\\R", -1));
                 int lastNonBlank = -1;
                 for (int i = lines.size() - 1; i >= 0; i--) {
                     if (!lines.get(i).isBlank()) {
@@ -464,7 +490,7 @@ public final class MigrationEvidenceSink {
         run.put("keyMode", ConfigRegistry.API_MIGRATION_KEY_MODE.stringValue());
         run.put("enabled", ConfigRegistry.API_MIGRATION_ENABLED.booleanValue());
         run.put("records", mergedRecords);
-        run.put("captureError", captureErrors.get());
+        run.put("captureError", captureErrorCount());
         run.put("snapshotComplete", true);
         // caseSource 表示用例维度来源：只有真拿到 case 边界才算总线来源。run 开跑事件
         // 在纯 API 进程里也会由 JUnit launcher 触发，不能仅凭它冒充"有场景边界"。
@@ -527,6 +553,8 @@ public final class MigrationEvidenceSink {
                 ? meta.durationMs() : (agg == null ? 0L : durationMs(agg.startedAt, agg.finishedAt)));
         node.put("caseKind", meta == null ? "" : nz(meta.caseKind()));
         node.put("caseEngine", meta == null ? "" : nz(meta.caseEngine()));
+        // 真实重试次数来自 L2 RETRIED 信号；无信号时按单次尝试计。
+        node.put("attempts", meta == null ? 1 : Math.max(1, meta.attempts()));
         node.put("records", agg == null ? 0 : agg.count);
     }
 
@@ -658,7 +686,7 @@ public final class MigrationEvidenceSink {
         meta.put("keyMode", ConfigRegistry.API_MIGRATION_KEY_MODE.stringValue());
         meta.put("enabled", ConfigRegistry.API_MIGRATION_ENABLED.booleanValue());
         meta.put("records", records);
-        meta.put("captureError", captureErrors.get());
+        meta.put("captureError", captureErrorCount());
         meta.put("snapshotComplete", complete);
         meta.put("mergedAt", FrameworkClock.instant().toString());
         Path tmp = roleDir.resolve("meta.json.tmp");
@@ -686,6 +714,8 @@ public final class MigrationEvidenceSink {
             closeAllParts();
             recordCount.set(0);
             captureErrors.set(0);
+            persistedCaptureErrors = 0L;
+            captureErrorsLoaded = false;
             roleDir = null;
             runDir = null;
             runListener = null;
