@@ -228,13 +228,19 @@ public final class ReportBus {
         return runScope;
     }
 
-    /** 从系统属性 / 环境变量解析 run scope；未配置时返回 {@link #DEFAULT_RUN_SCOPE}。 */
-    public static String configuredRunScope() {
+    /** 显式配置的 run scope；未配置返回 {@code null}（自动 scope 才允许独立 runner 互不继承）。 */
+    public static String explicitRunScope() {
         String scope = System.getProperty(RUN_SCOPE_PROPERTY);
         if (scope == null || scope.isBlank()) {
             scope = System.getenv("PW_REPORT_RUN_SCOPE");
         }
-        return scope == null || scope.isBlank() ? DEFAULT_RUN_SCOPE : scope;
+        return scope == null || scope.isBlank() ? null : scope;
+    }
+
+    /** 从系统属性 / 环境变量解析 run scope；未配置时返回 {@link #DEFAULT_RUN_SCOPE}。 */
+    public static String configuredRunScope() {
+        String scope = explicitRunScope();
+        return scope == null ? DEFAULT_RUN_SCOPE : scope;
     }
 
     /**

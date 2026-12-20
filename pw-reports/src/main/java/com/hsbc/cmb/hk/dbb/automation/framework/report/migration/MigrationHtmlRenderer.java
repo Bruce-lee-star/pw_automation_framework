@@ -327,7 +327,10 @@ public final class MigrationHtmlRenderer {
             String baseId = sideCaseId(api, "baselineCaseId", caseId);
             String candId = sideCaseId(api, "candidateCaseId", caseId);
             String logicalKey = text(api.get("logicalCaseKey"));
-            Map<String, Object> group = groups.computeIfAbsent(caseId, k -> {
+            // 跨轮 caseId 各带时间戳；同一逻辑用例应按 logicalCaseKey 聚成一组，
+            // 没有逻辑键时才退回样本 caseId，避免 baseline-only / candidate-only 被拆卡。
+            String groupKey = logicalKey.isEmpty() ? caseId : logicalKey;
+            Map<String, Object> group = groups.computeIfAbsent(groupKey, k -> {
                 Map<String, Object> g = new LinkedHashMap<>();
                 g.put("caseId", caseId);
                 g.put("caseName", name);

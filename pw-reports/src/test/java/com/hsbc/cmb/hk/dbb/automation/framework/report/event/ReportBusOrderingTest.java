@@ -1,5 +1,9 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.event;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseKind;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleRunDispatcher;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleRunSink;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleRunSinkRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
@@ -76,6 +80,69 @@ class ReportBusOrderingTest {
 
         assertThat(ReportBus.orderForReport(in)).extracting(TestOutcome::getOutcomeId)
                 .containsExactly("y", "x");
+    }
+
+    @Test
+    @DisplayName("run 总线绑定：默认总线运行期替换后 case 与 run 仍写同一总线")
+    void runSinkBindsBusAcrossDefaultReplacement(@TempDir Path dir) {
+        ReportBus previousBus = ReportBus.getDefault();
+        LifecycleRunSink previousSink = LifecycleRunSinkRegistry.get();
+        ReportBus first = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
+        ReportBus second = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
+        try {
+            ReportBus.installDefault(first);
+            LifecycleRunSinkRegistry.install(new ReportBusLifecycleRunSink());
+            LifecycleRunDispatcher.resetForTest();
+
+            LifecycleRunDispatcher.startRun(CaseKind.TDD, "JUNIT5");
+            ReportBus.installDefault(second);
+
+            assertThat(ReportBusLifecycleRunSink.currentRunBus()).isSameAs(first);
+            assertThat(first.currentRunScope()).startsWith("auto:JUNIT5:");
+
+            LifecycleRunDispatcher.finishRun();
+            assertThat(ReportBusLifecycleRunSink.currentRunBus()).isSameAs(second);
+        } finally {
+            LifecycleRunDispatcher.resetForTest();
+            ReportBusLifecycleRunSink.resetForTest();
+            LifecycleRunSinkRegistry.install(previousSink);
+            ReportBus.installDefault(previousBus);
+        }
+    }
+
+    @Test
+    @DisplayName("自动 run scope 包含引擎与实例标识，独立 runner 不继承会话")
+    void automaticRunScopeIsEngineAndInstanceSpecific(@TempDir Path dir) {
+        String savedScope = System.getProperty(ReportBus.RUN_SCOPE_PROPERTY);
+        ReportBus previousBus = ReportBus.getDefault();
+        System.clearProperty(ReportBus.RUN_SCOPE_PROPERTY);
+        ReportBus first = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
+        ReportBus second = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
+        try {
+            ReportBusLifecycleRunSink sink = new ReportBusLifecycleRunSink();
+
+            ReportBus.installDefault(first);
+            sink.runStarted(CaseKind.TDD, "JUNIT5");
+            String firstScope = first.currentRunScope();
+            sink.runFinished();
+
+            ReportBus.installDefault(second);
+            sink.runStarted(CaseKind.BDD, "CUCUMBER");
+            String secondScope = second.currentRunScope();
+            sink.runFinished();
+
+            assertThat(firstScope).startsWith("auto:JUNIT5:");
+            assertThat(secondScope).startsWith("auto:CUCUMBER:");
+            assertThat(firstScope).isNotEqualTo(secondScope);
+        } finally {
+            ReportBusLifecycleRunSink.resetForTest();
+            ReportBus.installDefault(previousBus);
+            if (savedScope == null) {
+                System.clearProperty(ReportBus.RUN_SCOPE_PROPERTY);
+            } else {
+                System.setProperty(ReportBus.RUN_SCOPE_PROPERTY, savedScope);
+            }
+        }
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiCallEvidence;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiComparisonPolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ValuePattern;
@@ -110,6 +111,20 @@ class MigrationEvidenceSinkTest {
         assertThat(content).doesNotContain("super-secret-token-value");
         assertThat(content).doesNotContain("SESSION=abc123");
         assertThat(content).contains("*****");
+    }
+
+    @Test
+    @DisplayName("自定义脱敏规则同样作用于迁移证据，snapshot/sidecar 不留旁路")
+    void customScrubPatternsApplyToMigrationEvidence() throws IOException {
+        System.setProperty("pw.report.scrub.extra-patterns", "CUSTOM-[0-9]+");
+        try {
+            sink.record(evidence("{\"id\":\"CUSTOM-12345\"}"));
+            String content = Files.readString(firstPart(), StandardCharsets.UTF_8);
+            assertThat(content).doesNotContain("CUSTOM-12345");
+            assertThat(content).contains("*****");
+        } finally {
+            System.clearProperty("pw.report.scrub.extra-patterns");
+        }
     }
 
     @Test
@@ -240,6 +255,33 @@ class MigrationEvidenceSinkTest {
     }
 
     @Test
+    @DisplayName("崩溃窗口：snapshot 已覆盖但 part 未删时再次 merge 不重复追加")
+    void mergeWithResidualPartsIsIdempotent() throws IOException {
+        sink.record(evidence("{\"id\":1}"));
+        sink.record(evidence("{\"id\":2}"));
+        ArrayNode staged = MAPPER.createArrayNode();
+        try (Stream<Path> stream = Files.list(sink.roleDir())) {
+            for (Path part : stream.filter(p -> p.getFileName().toString().startsWith("snapshot.part-"))
+                    .toList()) {
+                for (String line : Files.readAllLines(part, StandardCharsets.UTF_8)) {
+                    if (!line.isBlank()) {
+                        staged.add(MAPPER.readTree(line));
+                    }
+                }
+            }
+        }
+        Files.writeString(sink.roleDir().resolve("snapshot.json"), staged.toString(), StandardCharsets.UTF_8);
+
+        Path merged = sink.merge();
+        JsonNode array = MAPPER.readTree(Files.readString(merged, StandardCharsets.UTF_8));
+        assertThat(array).hasSize(2);
+        assertThat(sink.recordedCount()).isEqualTo(2);
+        JsonNode meta = MAPPER.readTree(Files.readString(sink.roleDir().resolve("meta.json"),
+                StandardCharsets.UTF_8));
+        assertThat(meta.path("records").asLong()).isEqualTo(2);
+    }
+
+    @Test
     @DisplayName("写入线程 + shutdown 合并并发：所有记录最终进入快照，不因锁外关闭丢失")
     void concurrentWriterAndShutdownMergeKeepsAllRecords() throws Exception {
         System.setProperty("api.migration.flush.records", "200");
@@ -305,6 +347,31 @@ class MigrationEvidenceSinkTest {
         assertThat(c.path("outcomeId").asText()).isEqualTo("deposit-happy-path-2");
         assertThat(c.path("feature").asText()).isEqualTo("deposit");
         assertThat(c.path("scenario").asText()).isEqualTo("happy path");
+    }
+
+    @Test
+    @DisplayName("无 API 证据的真实用例也要进 run.json，避免漏报失败 / 跳过")
+    void runDocumentIncludesCasesWithoutApiEvidence() throws Exception {
+        MigrationRunListener listener = new MigrationRunListener();
+        listener.onRunStarted();
+        listener.accept(new CaseStartedEvent("assert-only", "deposit", "assert only",
+                CaseKind.TDD, "JUNIT5"));
+        TestOutcome outcome = new TestOutcome();
+        outcome.setOutcomeId("assert-only");
+        outcome.setName("assert only");
+        outcome.setResult(TestResult.FAILURE);
+        listener.accept(new CaseFinishedEvent(outcome));
+        installRunListener(listener);
+
+        sink.merge();
+
+        JsonNode cases = MAPPER.readTree(Files.readString(sink.roleDir().resolve("run.json"),
+                StandardCharsets.UTF_8)).path("cases");
+        assertThat(cases).hasSize(1);
+        assertThat(cases.get(0).path("caseId").asText()).isEqualTo("assert-only");
+        assertThat(cases.get(0).path("status").asText()).isEqualTo("FAILURE");
+        assertThat(cases.get(0).path("records").asInt()).isZero();
+        assertThat(cases.get(0).path("statusSource").asText()).isEqualTo("REPORT_BUS");
     }
 
     @Test

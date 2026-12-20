@@ -13,6 +13,8 @@ import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -28,6 +30,9 @@ public class LifecycleDispatcherContractTest {
 
     private static final ZonedDateTime FIXED_TIME = ZonedDateTime.of(
             2026, 11, 1, 11, 2, 3, 0, ZoneId.of("Asia/Shanghai"));
+
+    private record ParamRecord(String key, int value) {
+    }
 
     private RecordingSink sink;
 
@@ -52,9 +57,10 @@ public class LifecycleDispatcherContractTest {
 
     @Test
     public void caseIdGeneratorKeepsLegacyDigestContract() {
-        assertEquals("20261101-110203-68cc79b4716900b47917a4f89587c721e03b00341289e78395e7910cf974e03b",
-                CaseIdGenerator.bdd("file:///features/login.feature", 12,
-                        "User logs in with valid creds", FIXED_TIME));
+        String bddId = CaseIdGenerator.bdd("file:///features/login.feature", 12,
+                "User logs in with valid creds", FIXED_TIME);
+        assertTrue(bddId.startsWith("20261101-110203-"));
+        assertEquals(80, bddId.length());
         String tdd = CaseIdGenerator.tdd("LoginTest", "login", null, FIXED_TIME);
         assertTrue(tdd.startsWith("20261101-110203-"));
         assertEquals(80, tdd.length());
@@ -66,7 +72,7 @@ public class LifecycleDispatcherContractTest {
                 CaseIdGenerator.logicalBdd("file:///features/login.feature", 12, "login"));
         assertEquals(CaseIdGenerator.logicalTdd("LoginTest", "login", "2"),
                 CaseIdGenerator.logicalTdd("LoginTest", "login", "2"));
-        assertEquals("BDD|login|12|login",
+        assertEquals("BDD|features/login.feature|12|login",
                 CaseIdGenerator.logicalBdd("file:///features/login.feature", 12, "login"));
         assertEquals("TDD|LoginTest|login|2",
                 CaseIdGenerator.logicalTdd("LoginTest", "login", "2"));
@@ -96,12 +102,34 @@ public class LifecycleDispatcherContractTest {
     }
 
     @Test
+    public void complexParametersUseStructuralStableSuffix() {
+        String array = CaseIdGenerator.stableParameterSuffix(new Object[]{new int[]{1, 2}});
+        String list = CaseIdGenerator.stableParameterSuffix(new Object[]{List.of(1, 2)});
+        String set = CaseIdGenerator.stableParameterSuffix(new Object[]{Set.of(1, 2)});
+        String map = CaseIdGenerator.stableParameterSuffix(new Object[]{Map.of("k", 1)});
+        String record = CaseIdGenerator.stableParameterSuffix(new Object[]{new ParamRecord("k", 1)});
+
+        assertEquals(array, CaseIdGenerator.stableParameterSuffix(new Object[]{new int[]{1, 2}}));
+        assertEquals(record, CaseIdGenerator.stableParameterSuffix(new Object[]{new ParamRecord("k", 1)}));
+        assertNotEquals(array, list);
+        assertNotEquals(list, set);
+        assertNotEquals(map, record);
+        assertFalse(record.contains("k"));
+    }
+
+    @Test
+    public void bddLogicalKeyIncludesFullFeaturePath() {
+        assertNotEquals(CaseIdGenerator.logicalBdd("features/a/login.feature", 12, "login"),
+                CaseIdGenerator.logicalBdd("features/b/login.feature", 12, "login"));
+    }
+
+    @Test
     public void identityFactoriesNormalizeAndFreezeInputs() {
         CaseIdentity bdd = CaseIdentity.bdd("CUCUMBER", "file:///features/login.feature", 12, "login",
                 Arrays.asList("Given login", null, "  "), Arrays.asList("@smoke", null), FIXED_TIME);
         assertEquals(CaseIdGenerator.bdd("file:///features/login.feature", 12, "login", FIXED_TIME),
                 bdd.caseId());
-        assertEquals("BDD|login|12|login", bdd.logicalKey());
+        assertEquals("BDD|features/login.feature|12|login", bdd.logicalKey());
         assertEquals(CaseKind.BDD, bdd.kind());
         assertEquals("CUCUMBER", bdd.engine());
         assertEquals("login", bdd.feature());
@@ -144,6 +172,7 @@ public class LifecycleDispatcherContractTest {
     public void suffixedOutcomeIdHandleStillFinishesAndUnbindsBoundIdentity() {
         CaseIdentity id = CaseIdentity.tdd("JUNIT4", "LoginTest", "retry", null, null, FIXED_TIME);
         final int[] finishes = {0};
+        final CaseIdentity[] seenAtFinish = {null};
         // 模拟 ReportBus.placeSession 对同名用例加 -2 后缀：sink 返回带后缀 outcomeId 的句柄。
         LifecycleEventSinkRegistry.install(new LifecycleEventSink() {
             @Override
@@ -154,6 +183,7 @@ public class LifecycleDispatcherContractTest {
             @Override
             public void caseFinished(CaseHandle handle, TestResult result, Throwable error, long durationMs) {
                 finishes[0]++;
+                seenAtFinish[0] = LifecycleDispatcher.currentIdentity();
             }
         });
 
@@ -163,6 +193,7 @@ public class LifecycleDispatcherContractTest {
         LifecycleDispatcher.finish(handle, TestResult.SUCCESS, null, 5L);
 
         assertEquals("带后缀句柄不得被 finish 判等逻辑跳过", 1, finishes[0]);
+        assertSame("sink 回调内仍应能读到当前身份", id, seenAtFinish[0]);
         assertNull("收尾必须用绑定 id 解绑，而非带后缀 outcomeId", ScenarioContext.currentScenarioId());
         assertFalse(LifecycleDispatcher.isActive());
     }

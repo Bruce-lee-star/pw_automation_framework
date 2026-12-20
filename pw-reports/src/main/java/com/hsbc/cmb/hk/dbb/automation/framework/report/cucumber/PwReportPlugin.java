@@ -7,6 +7,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseKind;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleDispatcher;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleRunDispatcher;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBusLifecycleRunSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.StepHandle;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
 import io.cucumber.plugin.ConcurrentEventListener;
@@ -64,8 +65,6 @@ import java.util.List;
  * </ul>
  */
 public final class PwReportPlugin implements ConcurrentEventListener {
-
-    private volatile ReportBus resolved;
 
     private final ThreadLocal<CaseHandle> l2Handle = new ThreadLocal<>();
     private final ThreadLocal<StepHandle> caseHandle = new ThreadLocal<>();
@@ -199,9 +198,17 @@ public final class PwReportPlugin implements ConcurrentEventListener {
             mapped = TestResult.FAILURE;
             error = verdict;
         }
+        com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult coreResult =
+                toCoreResult(mapped);
         try {
-            LifecycleDispatcher.finish(l2Handle.get(), toCoreResult(mapped), error,
-                    result.getDuration().toMillis());
+            CaseHandle caseL2Handle = l2Handle.get();
+            if (coreResult == com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult.FAILURE
+                    || coreResult == com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult.ERROR) {
+                LifecycleDispatcher.failure(caseL2Handle, error);
+            } else if (coreResult == com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult.SKIPPED) {
+                LifecycleDispatcher.skipped(caseL2Handle, error);
+            }
+            LifecycleDispatcher.finish(caseL2Handle, coreResult, error, result.getDuration().toMillis());
         } finally {
             l2Handle.remove();
             caseHandle.remove();
@@ -233,12 +240,8 @@ public final class PwReportPlugin implements ConcurrentEventListener {
     }
 
     private ReportBus bus() {
-        ReportBus b = resolved;
-        if (b == null) {
-            b = ReportBus.getDefault();
-            resolved = b;
-        }
-        return b;
+        // 与 run 边界共用同一绑定总线；运行期替换默认总线不会让 case 写旧总线、run 写新总线。
+        return ReportBusLifecycleRunSink.currentRunBus();
     }
 
     private static String describe(Step gherkin) {

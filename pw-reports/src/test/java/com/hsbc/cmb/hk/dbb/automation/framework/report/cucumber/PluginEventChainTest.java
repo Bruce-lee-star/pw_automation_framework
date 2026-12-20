@@ -6,6 +6,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleRunDispa
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseStartedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBusLifecycleRunSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestStep;
@@ -75,6 +76,7 @@ class PluginEventChainTest {
     @BeforeEach
     void setUp() {
         LifecycleRunDispatcher.resetForTest();
+        ReportBusLifecycleRunSink.resetForTest();
         previousBus = ReportBus.getDefault();
         ReportBus.installDefault(new ReportBus(PwReportsConfig.builder().outputDir(dir).build()));
         ReportBus.getDefault().registerSink(new ReportSink() {
@@ -97,6 +99,7 @@ class PluginEventChainTest {
     @AfterEach
     void tearDown() {
         LifecycleRunDispatcher.resetForTest();
+        ReportBusLifecycleRunSink.resetForTest();
         ReportBus.installDefault(previousBus);
         RouteAssertionVerdict.clear();
     }
@@ -169,21 +172,32 @@ class PluginEventChainTest {
     @Test
     @DisplayName("Scenario Outline 行号取 example 稳定行位置，二次 run 不累计")
     void outlineRowNumberUsesStableLineAndResetsOnRunStarted() {
+        String savedScope = System.getProperty(ReportBus.RUN_SCOPE_PROPERTY);
         ReportBus bus = ReportBus.getDefault();
-        startRun();
-        startOutlineCase(12, "Outline");
-        finishCase(Status.PASSED, null, 1);
-        startOutlineCase(20, "Outline");
-        finishCase(Status.PASSED, null, 1);
-        finishRun();
+        // 显式 scope 表示同一逻辑 run 的 rerun；未配置时自动 scope 会按 runner 实例隔离。
+        System.setProperty(ReportBus.RUN_SCOPE_PROPERTY, "plugin-outline-rerun");
+        try {
+            startRun();
+            startOutlineCase(12, "Outline");
+            finishCase(Status.PASSED, null, 1);
+            startOutlineCase(20, "Outline");
+            finishCase(Status.PASSED, null, 1);
+            finishRun();
 
-        startRun();
-        startOutlineCase(12, "Outline second round");
-        finishCase(Status.PASSED, null, 1);
-        finishRun();
+            startRun();
+            startOutlineCase(12, "Outline second round");
+            finishCase(Status.PASSED, null, 1);
+            finishRun();
 
-        assertThat(bus.outcomeSnapshots()).extracting(TestOutcome::getExampleRowNumber)
-                .containsExactly(12, 20, 12);
+            assertThat(bus.outcomeSnapshots()).extracting(TestOutcome::getExampleRowNumber)
+                    .containsExactly(12, 20, 12);
+        } finally {
+            if (savedScope == null) {
+                System.clearProperty(ReportBus.RUN_SCOPE_PROPERTY);
+            } else {
+                System.setProperty(ReportBus.RUN_SCOPE_PROPERTY, savedScope);
+            }
+        }
     }
 
     // ------------------------------------------------------------------ fixtures

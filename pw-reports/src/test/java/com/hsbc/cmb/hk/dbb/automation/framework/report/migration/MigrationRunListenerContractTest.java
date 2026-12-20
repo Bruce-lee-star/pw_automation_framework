@@ -7,6 +7,9 @@ import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -59,6 +62,29 @@ class MigrationRunListenerContractTest {
         listener.accept(new CaseStartedEvent("case-b", "f", "retried", CaseKind.TDD, "JUNIT5"));
 
         assertThat(listener.cases()).containsKeys("case-a", "case-b");
+    }
+
+    @Test
+    @DisplayName("rerun 保留首轮 runStartedAt，cases 按 startedAt/outcomeId 稳定排序")
+    void rerunKeepsFirstStartTimeAndCasesAreOrdered() throws Exception {
+        MigrationRunListener listener = new MigrationRunListener();
+        listener.onRunStarted(false);
+        Field started = MigrationRunListener.class.getDeclaredField("runStartedAt");
+        started.setAccessible(true);
+        started.set(listener, "FIRST-RUN");
+
+        listener.onRunStarted(true);
+        assertThat(listener.runStartedAt()).isEqualTo("FIRST-RUN");
+
+        listener.accept(new CaseStartedEvent("z-case", "f", "z", CaseKind.TDD, "JUNIT5"));
+        listener.accept(new CaseStartedEvent("a-case", "f", "a", CaseKind.TDD, "JUNIT5"));
+
+        List<String> keys = new ArrayList<>(listener.cases().keySet());
+        List<String> expected = new ArrayList<>(keys);
+        expected.sort(Comparator
+                .comparing((String id) -> listener.cases().get(id).startedAt())
+                .thenComparing(id -> id));
+        assertThat(keys).isEqualTo(expected);
     }
 
     @Test

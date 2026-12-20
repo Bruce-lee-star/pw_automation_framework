@@ -326,6 +326,30 @@ class MigrationHtmlContractTest {
     }
 
     @Test
+    @DisplayName("同一逻辑用例的不同轮 caseId 不拆组，按 logicalCaseKey 聚合")
+    void groupsByLogicalCaseKeyAcrossRounds() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ObjectNode second = report.withArray("apis").addObject();
+        second.put("stableKey", "withdrawal|payment|GET|/api|/orders/2002|0");
+        second.put("caseId", "deposit-candidate-123");
+        second.put("logicalCaseKey", "TDD|LoginTest|deposit|");
+        second.put("method", "GET");
+        second.put("basePath", "/api");
+        second.put("endpoint", "/orders/2002");
+        second.put("occurrenceIndex", 0);
+        second.put("verdict", "EQUAL");
+        second.putArray("diffs");
+        second.putNull("baseline");
+        second.putNull("candidate");
+
+        String content = Files.readString(new MigrationHtmlRenderer()
+                .render(report, out), StandardCharsets.UTF_8);
+
+        assertThat(content.split("data-case=\"deposit\"", -1)).hasSize(2);
+        assertThat(content).contains("2 APIs");
+    }
+
+    @Test
     @DisplayName("4xx/5xx 只当观测值：状态徽标走中性灰，不按失败染红")
     void treatsErrorStatusAsObservation() throws IOException {
         ObjectNode report = report("{\"amount\":100}");
@@ -474,6 +498,7 @@ class MigrationHtmlContractTest {
         second.put("stableKey", "deposit|payment|GET|/api|/orders/2002|0");
         second.put("caseId", "deposit");
         second.put("caseName", "deposit");
+        second.put("logicalCaseKey", "TDD|LoginTest|deposit|");
         second.put("method", "GET");
         second.put("basePath", "/api");
         second.put("endpoint", "/orders/2002");

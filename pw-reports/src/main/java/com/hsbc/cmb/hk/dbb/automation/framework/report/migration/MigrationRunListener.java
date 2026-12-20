@@ -12,6 +12,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.sink.ReportSink;
 
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -87,8 +88,11 @@ public final class MigrationRunListener implements ReportSink {
         if (!rerun) {
             cases.clear();
             canonicalToOutcome.clear();
+            runStartedAt = FrameworkClock.instant().toString();
+        } else if (runStartedAt == null || runStartedAt.isEmpty()) {
+            // rerun 保留首轮起点，报告时间窗才不会被最后一轮覆盖。
+            runStartedAt = FrameworkClock.instant().toString();
         }
-        runStartedAt = FrameworkClock.instant().toString();
         runFinishedAt = null;
     }
 
@@ -141,7 +145,12 @@ public final class MigrationRunListener implements ReportSink {
     }
 
     Map<String, CaseMeta> cases() {
-        return new LinkedHashMap<>(cases);
+        Map<String, CaseMeta> ordered = new LinkedHashMap<>();
+        cases.values().stream()
+                .sorted(Comparator.comparing((CaseMeta m) -> m.startedAt() == null ? "" : m.startedAt())
+                        .thenComparing(m -> m.outcomeId() == null ? "" : m.outcomeId()))
+                .forEach(meta -> ordered.put(meta.outcomeId(), meta));
+        return ordered;
     }
 
     /**

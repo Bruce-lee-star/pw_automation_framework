@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.event;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseHandle;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleEventSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleEventSinkRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleRunDispatcher;
@@ -19,11 +20,14 @@ import org.junit.platform.engine.discovery.DiscoverySelectors;
 import org.junit.platform.launcher.Launcher;
 import org.junit.platform.launcher.core.LauncherDiscoveryRequestBuilder;
 import org.junit.platform.launcher.core.LauncherFactory;
+import org.testng.IRetryAnalyzer;
+import org.testng.ITestResult;
 import org.testng.TestNG;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -91,6 +95,33 @@ class TddRunLifecycleE2ETest {
         assertAggregatedReport();
     }
 
+    @Test
+    void testngRealRetryAnalyzerEmitsRetriedSignal() {
+        AtomicInteger retries = new AtomicInteger();
+        LifecycleEventSink before = LifecycleEventSinkRegistry.get();
+        LifecycleEventSinkRegistry.install(new LifecycleEventSink() {
+            @Override
+            public void caseRetried(CaseHandle handle, int attempt, Throwable previousError) {
+                retries.incrementAndGet();
+            }
+        });
+        try {
+            TestNgRetrySample.ATTEMPTS.set(0);
+            TestNG testng = new TestNG();
+            testng.setUseDefaultListeners(false);
+            testng.setVerbose(0);
+            testng.addListener(new TestNgRunListener());
+            testng.addListener(new TestNgLifecycleListener());
+            testng.setTestClasses(new Class<?>[]{TestNgRetrySample.class});
+
+            testng.run();
+
+            assertThat(retries.get()).isEqualTo(1);
+        } finally {
+            LifecycleEventSinkRegistry.install(before);
+        }
+    }
+
     private void assertAggregatedReport() {
         assertThat(dir.resolve("index.html")).exists();
         assertThat(dir.resolve("pw-summary.json")).exists();
@@ -125,6 +156,26 @@ class TddRunLifecycleE2ETest {
     public static class TestNgSample {
         @org.testng.annotations.Test
         public void tddCase() {
+        }
+    }
+
+    public static class TestNgRetrySample {
+        static final AtomicInteger ATTEMPTS = new AtomicInteger();
+
+        @org.testng.annotations.Test(retryAnalyzer = OnceRetryAnalyzer.class)
+        public void flakyCase() {
+            if (ATTEMPTS.getAndIncrement() == 0) {
+                throw new AssertionError("first attempt failed");
+            }
+        }
+    }
+
+    public static class OnceRetryAnalyzer implements IRetryAnalyzer {
+        private int count;
+
+        @Override
+        public boolean retry(ITestResult result) {
+            return count++ == 0;
         }
     }
 }

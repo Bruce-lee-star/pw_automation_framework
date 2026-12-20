@@ -87,7 +87,6 @@ public final class LifecycleDispatcher {
         }
         // 上下文以 begin 时绑定的身份 id 登记，收尾必须用同一 id，否则带后缀的 outcomeId 解不开绑定。
         String boundId = active.identity().caseId();
-        ACTIVE.remove();
         try {
             LifecycleEventSinkRegistry.get().caseFinished(
                     active.handle(), result == null ? TestResult.UNKNOWN : result,
@@ -104,6 +103,9 @@ public final class LifecycleDispatcher {
             checkCleanState("after finish");
             resetCleanState();
             LAST_FINISHED.set(active.handle());
+            // 消费层在 caseFinished 回调内仍可读 currentCaseId()/currentIdentity()；
+            // 全部通知与上下文清理完成后才释放线程绑定。
+            ACTIVE.remove();
         }
     }
 

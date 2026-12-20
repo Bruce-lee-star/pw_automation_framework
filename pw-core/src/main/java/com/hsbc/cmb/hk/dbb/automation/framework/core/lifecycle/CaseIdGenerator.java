@@ -1,13 +1,21 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle;
 
+import java.lang.reflect.Array;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * caseId 的唯一生成口径（L2）。
@@ -18,6 +26,7 @@ import java.util.Locale;
 public final class CaseIdGenerator {
 
     private static final int MAX_SLUG_LEN = 60;
+    private static final int MAX_TOKEN_DEPTH = 8;
     private static final DateTimeFormatter DIRECTORY_TIMESTAMP =
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT);
 
@@ -30,7 +39,7 @@ public final class CaseIdGenerator {
     }
 
     public static String bdd(String featureUri, int line, String scenarioName, ZonedDateTime timestamp) {
-        String identity = featureBaseName(featureUri) + ":" + line + ":" + scenarioName;
+        String identity = featurePath(featureUri) + ":" + line + ":" + scenarioName;
         return timestampedId(identity, timestamp);
     }
 
@@ -60,7 +69,7 @@ public final class CaseIdGenerator {
      * <p>不含时间戳、runId、engine；引擎/范式差异用前缀区分，参数化场景由调用方提供稳定参数标识。</p>
      */
     public static String logicalBdd(String featureUri, int line, String scenarioName) {
-        return "BDD|" + escape(featureBaseName(featureUri)) + "|" + line + "|" + escape(text(scenarioName));
+        return "BDD|" + escape(featurePath(featureUri)) + "|" + line + "|" + escape(text(scenarioName));
     }
 
     /** 稳定逻辑键：TDD 用例由类名 + 方法名 + 稳定参数标识确定。 */
@@ -99,8 +108,19 @@ public final class CaseIdGenerator {
     }
 
     private static String stableToken(Object value) {
+        return stableToken(value, 0);
+    }
+
+    /**
+     * 结构编码：数组 / Collection / Map / record / POJO 都按字段与位置递归编码，
+     * 不再退化成类名，避免多行复杂参数落进同一个 logicalKey。最终仍只进入摘要，不泄漏原值。
+     */
+    private static String stableToken(Object value, int depth) {
         if (value == null) {
             return "N";
+        }
+        if (depth >= MAX_TOKEN_DEPTH) {
+            return "D:" + value.getClass().getName();
         }
         if (value instanceof String s) {
             return "S" + s.length() + ":" + s;
@@ -112,7 +132,59 @@ public final class CaseIdGenerator {
                 || value instanceof java.time.temporal.TemporalAccessor || value instanceof java.util.UUID) {
             return "V:" + value.getClass().getName() + ":" + value;
         }
-        return "O:" + value.getClass().getName();
+        if (value instanceof Map<?, ?> map) {
+            List<String> entries = new ArrayList<>();
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                entries.add(stableToken(entry.getKey(), depth + 1)
+                        + "=" + stableToken(entry.getValue(), depth + 1));
+            }
+            entries.sort(Comparator.naturalOrder());
+            return "M" + map.size() + "[" + String.join(",", entries) + "]";
+        }
+        if (value instanceof List<?> list) {
+            List<String> tokens = new ArrayList<>();
+            for (Object item : list) {
+                tokens.add(stableToken(item, depth + 1));
+            }
+            return "L" + list.size() + "[" + String.join(",", tokens) + "]";
+        }
+        if (value instanceof Collection<?> collection) {
+            List<String> tokens = new ArrayList<>();
+            for (Object item : collection) {
+                tokens.add(stableToken(item, depth + 1));
+            }
+            tokens.sort(Comparator.naturalOrder());
+            return "C" + collection.size() + "[" + String.join(",", tokens) + "]";
+        }
+        Class<?> type = value.getClass();
+        if (type.isArray()) {
+            int length = Array.getLength(value);
+            List<String> tokens = new ArrayList<>();
+            for (int i = 0; i < length; i++) {
+                tokens.add(stableToken(Array.get(value, i), depth + 1));
+            }
+            return "A" + length + "[" + String.join(",", tokens) + "]";
+        }
+        List<Field> fields = Arrays.stream(type.getDeclaredFields())
+                .filter(field -> !Modifier.isStatic(field.getModifiers()) && !field.isSynthetic())
+                .sorted(Comparator.comparing(Field::getName))
+                .toList();
+        if (fields.isEmpty()) {
+            return "O:" + type.getName();
+        }
+        StringBuilder encoded = new StringBuilder(type.isRecord() ? "R:" : "O:")
+                .append(type.getName()).append('{');
+        for (Field field : fields) {
+            encoded.append(field.getName()).append('=');
+            try {
+                field.setAccessible(true);
+                encoded.append(stableToken(field.get(value), depth + 1));
+            } catch (Throwable t) {
+                encoded.append('?');
+            }
+            encoded.append(';');
+        }
+        return encoded.append('}').toString();
     }
 
     private static byte[] digest(String raw) {
@@ -145,6 +217,30 @@ public final class CaseIdGenerator {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is required by the Java runtime", e);
         }
+    }
+
+    /** feature 完整相对路径（保留目录层级，去掉 scheme / 协议前缀 / 前导斜杠）。 */
+    public static String featurePath(String featureUri) {
+        if (featureUri == null || featureUri.isBlank()) {
+            return "feature";
+        }
+        String s = featureUri.strip().replace('\\', '/');
+        int scheme = s.indexOf(':');
+        if (scheme >= 0) {
+            s = s.substring(scheme + 1);
+        }
+        while (s.startsWith("/")) {
+            s = s.substring(1);
+        }
+        int query = s.indexOf('?');
+        if (query >= 0) {
+            s = s.substring(0, query);
+        }
+        int fragment = s.indexOf('#');
+        if (fragment >= 0) {
+            s = s.substring(0, fragment);
+        }
+        return s.isEmpty() ? "feature" : s;
     }
 
     /** feature 文件名去目录与扩展名，兼容正斜杠、反斜杠与 scheme。 */

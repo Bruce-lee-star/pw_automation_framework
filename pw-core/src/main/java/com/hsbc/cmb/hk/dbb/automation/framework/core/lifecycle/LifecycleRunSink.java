@@ -11,6 +11,13 @@ public interface LifecycleRunSink {
     default void runStarted(CaseKind kind, String engine) {
     }
 
+    /**
+     * 嵌套 run 提升为更具体的实际引擎身份（如 JUnit Platform 内的 Cucumber engine）。
+     * 默认 no-op；实现方应只更新身份，不得重复开跑。
+     */
+    default void runIdentityChanged(CaseKind kind, String engine) {
+    }
+
     /** 一轮测试结束；只在嵌套/混合引擎的最外层退出时调用一次。 */
     default void runFinished() {
     }

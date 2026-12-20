@@ -20,5 +20,6 @@ public final class TestNgRunListener implements ISuiteListener {
     @Override
     public void onFinish(ISuite suite) {
         LifecycleRunDispatcher.finishRun();
+        TestNgLifecycleListener.clearAllRuntimeState();
     }
 }

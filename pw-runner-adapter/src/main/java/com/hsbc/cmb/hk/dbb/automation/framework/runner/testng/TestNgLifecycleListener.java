@@ -7,12 +7,15 @@ import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseIdentity;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleDispatcher;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import org.testng.IClass;
+import org.testng.ISuite;
+import org.testng.ISuiteListener;
 import org.testng.ITestListener;
 import org.testng.ITestResult;
 
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -23,22 +26,29 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@link LifecycleDispatcher#finish}。caseId / kind(TDD) / engine(TESTNG) 由 L2 的
  * {@link CaseIdentity#tdd} 生成，与 JUnit4 / JUnit5 / BDD 同口径（对拍一致）。</p>
  *
- * <p>重试：TestNG 的 {@code IRetryAnalyzer} 重跑会再次触发 {@code onTestStart}。本适配器按
- * 「类名#方法名#参数」统计同一用例的进入次数，仅当上一次以失败收尾时才把本次标为重试
- * （attempt 从 2 起，携带上次失败原因）。因此常规的数据提供者多行 / 参数化不会误报重试。</p>
+ * <p>重试：TestNG 7.x 对「失败且将被 IRetryAnalyzer 重试」的 attempt 回调 {@code onTestSkipped}
+ * 并置 {@code wasRetried=true}，而不是回调 {@code onTestFailure}。本适配器把这种 SKIP 识别为
+ * 失败重试 attempt，记录 previousFailure；下一次 {@code onTestStart} 仅在 attempt &gt; 1 且
+ * previousFailure 非空时发 retry。常规数据提供者多行 / 参数化因 attemptKey 隔离不会误报重试。</p>
  *
  * <p>本类只依赖 L2 与 TestNG 监听接口；TestNG 依赖为 provided，guice/jcommander 等运行期依赖
  * 由真正运行 TestNG 的业务测试自行引入，API 核心不绑定任何测试框架。</p>
  */
-public final class TestNgLifecycleListener implements ITestListener {
+public final class TestNgLifecycleListener implements ITestListener, ISuiteListener {
 
     /** 引擎标识，进入报告 caseEngine；对拍时以本常量为 TestNG 路身份。 */
     public static final String ENGINE = "TESTNG";
+
+    private static final Set<TestNgLifecycleListener> ACTIVE = ConcurrentHashMap.newKeySet();
 
     private final Map<ITestResult, CaseHandle> handles = new ConcurrentHashMap<>();
     private final Map<String, AttemptState> attempts = new ConcurrentHashMap<>();
     private final Map<ITestResult, Long> startedNanos = new ConcurrentHashMap<>();
     private final Map<ITestResult, String> attemptKeys = new ConcurrentHashMap<>();
+
+    public TestNgLifecycleListener() {
+        ACTIVE.add(this);
+    }
 
     @Override
     public void onTestStart(ITestResult result) {
@@ -62,9 +72,9 @@ public final class TestNgLifecycleListener implements ITestListener {
         attemptKeys.put(result, key);
         AttemptState state = attempts.computeIfAbsent(key, ignored -> new AttemptState());
         AttemptBegin begin = state.begin();
-        // TestNG 的 wasRetried() 才是"这次是重试"的权威信号；相同参数的不同数据行
-        // 因 parameterIndex 不同而落在不同 key，不会误报 retry。
-        if (begin.attempt() > 1 && result.wasRetried() && begin.previousFailure() != null) {
+        // 上次失败由 onTestFailure / onTestSkipped(wasRetried) 记录；wasRetried 在当前 attempt
+        // 的 onTestStart 上不可靠（TestNG 7.x 把失败 attempt 回调成 SKIP），因此不再读它。
+        if (begin.attempt() > 1 && begin.previousFailure() != null) {
             LifecycleDispatcher.retried(handle, begin.attempt(), begin.previousFailure());
         }
     }
@@ -84,6 +94,15 @@ public final class TestNgLifecycleListener implements ITestListener {
     @Override
     public void onTestSkipped(ITestResult result) {
         Throwable reason = result.getThrowable();
+        // TestNG 7.12：失败且将被重试的 attempt 以 SKIP + wasRetried=true 回调，必须按失败处理，
+        // 否则 previousFailure 永远为空，下一次 attempt 不会发出 retry 信号。
+        if (result.wasRetried()) {
+            Throwable failure = reason == null
+                    ? new AssertionError("retried attempt failed without throwable") : reason;
+            LifecycleDispatcher.failure(handleOf(result), failure);
+            complete(result, TestResult.FAILURE, failure, true);
+            return;
+        }
         LifecycleDispatcher.skipped(handleOf(result), reason);
         complete(result, TestResult.SKIPPED, reason, false);
     }
@@ -100,6 +119,27 @@ public final class TestNgLifecycleListener implements ITestListener {
         Throwable error = result.getThrowable();
         LifecycleDispatcher.failure(handleOf(result), error);
         complete(result, TestResult.FAILURE, error, true);
+    }
+
+    @Override
+    public void onFinish(ISuite suite) {
+        clearRuntimeState();
+        ACTIVE.remove(this);
+    }
+
+    /** suite 异常终止时由 run listener 兜底清理，避免长跑 / 同 JVM 多 suite 状态串扰。 */
+    public static void clearAllRuntimeState() {
+        for (TestNgLifecycleListener listener : ACTIVE) {
+            listener.clearRuntimeState();
+        }
+        ACTIVE.clear();
+    }
+
+    private void clearRuntimeState() {
+        handles.clear();
+        attempts.clear();
+        startedNanos.clear();
+        attemptKeys.clear();
     }
 
     /** 统一收尾：从 map 摘除本结果的句柄并释放上下文，避免重复回调导致双 finish。 */

@@ -186,8 +186,8 @@ public class TddLifecycleExtensionTest {
 
         assertEquals(2, started.size());
         assertEquals(2, finished.size());
-        assertEquals("invocation-1", started.get(0).logicalKey().split("\\|")[3]);
-        assertEquals("invocation-2", started.get(1).logicalKey().split("\\|")[3]);
+        assertTrue(started.get(0).logicalKey().split("\\|")[3].startsWith("invocation-1-"));
+        assertTrue(started.get(1).logicalKey().split("\\|")[3].startsWith("invocation-2-"));
         for (CaseIdentity identity : started) {
             assertTrue(identity.caseId().matches("\\d{8}-\\d{6}-[0-9a-f]{64}"));
             assertEquals(CaseKind.TDD, identity.kind());

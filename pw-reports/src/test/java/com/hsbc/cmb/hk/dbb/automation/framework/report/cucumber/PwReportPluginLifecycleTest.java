@@ -32,6 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 /** Cucumber 插件必须自己完成 L2 绑定，业务仓不再需要场景钩子。 */
 class PwReportPluginLifecycleTest {
 
+    private final List<Throwable> failureSignals = new java.util.ArrayList<>();
+    private final List<Throwable> skipSignals = new java.util.ArrayList<>();
     private LifecycleEventSink previous;
     private TestCase testCase;
 
@@ -42,8 +44,19 @@ class PwReportPluginLifecycleTest {
                     CaseHandle.of(LifecycleDispatcher.currentCaseId(), null), null, null, 0L);
         }
         ScenarioContext.resetAll();
+        failureSignals.clear();
+        skipSignals.clear();
         previous = LifecycleEventSinkRegistry.get();
         LifecycleEventSinkRegistry.install(new LifecycleEventSink() {
+            @Override
+            public void caseFailed(CaseHandle handle, Throwable error) {
+                failureSignals.add(error);
+            }
+
+            @Override
+            public void caseSkipped(CaseHandle handle, Throwable reason) {
+                skipSignals.add(reason);
+            }
         });
         testCase = new TestCase() {
             @Override
@@ -122,6 +135,25 @@ class PwReportPluginLifecycleTest {
                         new Result(Status.PASSED, Duration.ZERO, null)));
 
         assertFalse(ScenarioContext.isBound());
+    }
+
+    @Test
+    void bddFailureAndSkipEmitL2Signals() throws Exception {
+        PwReportPlugin plugin = new PwReportPlugin();
+        AssertionError failure = new AssertionError("boom");
+        invoke(plugin, "onCaseStarted", new TestCaseStarted(Instant.now(), testCase));
+        invoke(plugin, "onCaseFinished",
+                new TestCaseFinished(Instant.now(), testCase,
+                        new Result(Status.FAILED, Duration.ZERO, failure)));
+        assertEquals(1, failureSignals.size());
+        assertEquals(failure, failureSignals.get(0));
+        assertEquals(0, skipSignals.size());
+
+        invoke(plugin, "onCaseStarted", new TestCaseStarted(Instant.now(), testCase));
+        invoke(plugin, "onCaseFinished",
+                new TestCaseFinished(Instant.now(), testCase,
+                        new Result(Status.SKIPPED, Duration.ZERO, null)));
+        assertEquals(1, skipSignals.size());
     }
 
     private static void invoke(PwReportPlugin plugin, String methodName, Object argument) throws Exception {

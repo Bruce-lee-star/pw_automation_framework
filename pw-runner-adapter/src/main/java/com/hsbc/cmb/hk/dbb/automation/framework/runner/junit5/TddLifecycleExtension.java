@@ -112,17 +112,20 @@ public final class TddLifecycleExtension implements InvocationInterceptor {
     }
 
     /**
-     * TestTemplate 每次调用在 JUnit UniqueId 中带确定的 {@code test-template-invocation:#N}，
-     * 用它做后缀即可稳定区分参数化 / 重复调用，且不会把原始参数值写入逻辑键。
-     * 拿不到 UniqueId 时退回参数后缀，保证手工调用和旧契约仍然可用。
+     * TestTemplate 后缀 = invocation 序号 + 参数结构摘要。
+     *
+     * <p>单用 invocation 序号时，参数源增删行 / 调整顺序会让跨轮配对错位；单用参数摘要时，
+     * 相同参数的重复行会碰撞。两段组合既保留调用位置，又对参数源变化敏感，且原值只进摘要。</p>
      */
     private static List<String> templateSuffix(ExtensionContext extensionContext,
                                                ReflectiveInvocationContext<Method> invocationContext) {
+        List<String> parts = new java.util.ArrayList<>();
         Matcher matcher = TEMPLATE_INVOCATION.matcher(extensionContext.getUniqueId());
         if (matcher.find()) {
-            return List.of("invocation-" + matcher.group(1));
+            parts.add("invocation-" + matcher.group(1));
         }
-        return parameterSuffix(invocationContext.getArguments());
+        parts.addAll(parameterSuffix(invocationContext.getArguments()));
+        return parts;
     }
 
     private static final Pattern TEMPLATE_INVOCATION =

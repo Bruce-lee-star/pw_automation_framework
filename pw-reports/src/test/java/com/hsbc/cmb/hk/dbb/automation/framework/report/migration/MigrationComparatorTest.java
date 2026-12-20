@@ -592,8 +592,8 @@ class MigrationComparatorTest {
     }
 
     @Test
-    @DisplayName("status mismatch 是硬失败：策略忽略与同 Host 的 INCONCLUSIVE 都不能压过它")
-    void statusMismatchHardFailsOverIgnoreAndInconclusive() throws IOException {
+    @DisplayName("status mismatch 只记 hardFailures：同 Host 不可比时 INCONCLUSIVE 仍优先")
+    void statusMismatchDoesNotOverrideInconclusive() throws IOException {
         ApiComparisonPolicy policy = ApiComparisonPolicy.empty().ignoreFields("responseCode");
         Path baseDir = roleDir("baseline");
         Path candDir = roleDir("candidate");
@@ -604,7 +604,8 @@ class MigrationComparatorTest {
 
         var result = new MigrationComparator().compare(base, cand, root.resolve("out-hard-fail"));
 
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        assertThat(result.report().path("summary").path("hardFailures").asInt()).isEqualTo(1);
         assertThat(result.report().path("evidence").path("inconclusiveReasons").toString())
                 .contains("SAME_HOST");
         JsonNode diff = diffOf(result.report(), "STATUS_MISMATCH");

@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -101,7 +102,8 @@ public final class MigrationEvidenceSink {
         }
         try {
             ensureInitialized();
-            ApiCallEvidence scrubbed = ScrubGate.defaults().scrub(evidence);
+            ApiCallEvidence scrubbed = new ScrubGate(
+                    PwReportsConfig.load().getExtraScrubPatterns(), 256).scrub(evidence);
             BodySidecarStore store = new BodySidecarStore(roleDir, previewBytes());
             ObjectNode record = toRecord(scrubbed, store);
             append(record);
@@ -115,6 +117,7 @@ public final class MigrationEvidenceSink {
     /** 把证据序列化成快照记录（字段组与设计 §9.2 对齐，空值不省略字段组）。 */
     private ObjectNode toRecord(ApiCallEvidence e, BodySidecarStore store) {
         ObjectNode record = mapper.createObjectNode();
+        record.put("runId", runId);
         record.put("caseId", e.getCaseId());
         record.put("logicalCaseKey", e.getLogicalCaseKey() == null ? "" : e.getLogicalCaseKey());
         record.put("stepId", e.getStepId());
@@ -324,12 +327,17 @@ public final class MigrationEvidenceSink {
             closeAllParts();
             Path snapshot = roleDir.resolve("snapshot.json");
             ArrayNode array = mapper.createArrayNode();
+            Set<String> seen = new HashSet<>();
             if (Files.exists(snapshot)) {
                 JsonNode previous = mapper.readTree(Files.readString(snapshot, StandardCharsets.UTF_8));
                 if (previous == null || !previous.isArray()) {
                     throw new IOException("existing migration snapshot is not a JSON array: " + snapshot);
                 }
-                previous.forEach(array::add);
+                previous.forEach(node -> {
+                    if (seen.add(dedupeKey(node))) {
+                        array.add(node);
+                    }
+                });
             }
             List<Path> partFiles = listParts(roleDir);
             for (Path part : partFiles) {
@@ -337,9 +345,15 @@ public final class MigrationEvidenceSink {
                     if (line.isBlank()) {
                         continue;
                     }
-                    array.add(mapper.readTree(line));
+                    JsonNode node = mapper.readTree(line);
+                    // snapshot 已覆盖但 writeRun 失败 / 进程在删 part 前退出时，残留 part 会在下次
+                    // merge 重放；按 runId + order 去重，保证 merge 幂等且不会伪造 occurrence 差异。
+                    if (seen.add(dedupeKey(node))) {
+                        array.add(node);
+                    }
                 }
             }
+            recordCount.set(array.size());
             Path tmp = roleDir.resolve("snapshot.json.tmp");
             Files.writeString(tmp, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(array),
                     StandardCharsets.UTF_8);
@@ -351,6 +365,16 @@ public final class MigrationEvidenceSink {
             }
             return snapshot;
         }
+    }
+
+    private static String dedupeKey(JsonNode record) {
+        long order = record.path("order").asLong(-1);
+        String runId = record.path("runId").asText("");
+        if (order > 0 && !runId.isBlank()) {
+            return runId + '#' + order;
+        }
+        // 老记录没有 runId/order 时退化为整条 JSON 文本，保证纯重放去重而不是误删新记录。
+        return "json:" + record.toString();
     }
 
     /** 关停钩子入口：所有关闭分片动作都交给 {@link #merge()} 在同一把锁内完成。 */
@@ -429,36 +453,57 @@ public final class MigrationEvidenceSink {
         run.put("caseEngine", runLevelValue(metas.values(), true));
 
         ArrayNode cases = doc.putArray("cases");
+        Set<String> represented = new HashSet<>(byCase.keySet());
         for (Map.Entry<String, Agg> entry : byCase.entrySet()) {
             Agg agg = entry.getValue();
             // 证据 caseId 是 canonical 执行 ID；报告 outcomeId 可能带 -2/-3 后缀，
             // 两种 id 都允许命中同一份总线元数据。
             MigrationRunListener.CaseMeta meta = listener == null ? null : listener.lookup(entry.getKey());
-            ObjectNode node = cases.addObject();
-            node.put("caseId", entry.getKey());
-            node.put("outcomeId", meta == null ? "" : nz(meta.outcomeId()));
-            node.put("feature", meta == null ? "" : meta.feature());
-            node.put("scenario", meta == null ? "" : meta.scenario());
-            // 真实用例状态（ReportBus meta）优先；没有 meta 时只按传输失败推断，
-            // 并把推断标记写进 run.json，报告侧不得把它当成真实用例结果。
-            node.put("status", meta == null ? agg.status() : meta.status());
-            node.put("statusSource", meta == null ? "EVIDENCE" : "REPORT_BUS");
-            node.put("statusInferred", meta == null);
-            node.put("startedAt", meta != null && !nz(meta.startedAt()).isEmpty()
-                    ? meta.startedAt() : nz(agg.startedAt));
-            node.put("finishedAt", meta != null && !nz(meta.finishedAt()).isEmpty()
-                    ? meta.finishedAt() : nz(agg.finishedAt));
-            node.put("durationMs", meta != null && meta.durationMs() > 0
-                    ? meta.durationMs() : durationMs(agg.startedAt, agg.finishedAt));
-            node.put("caseKind", meta == null ? "" : nz(meta.caseKind()));
-            node.put("caseEngine", meta == null ? "" : nz(meta.caseEngine()));
-            node.put("records", agg.count);
+            addCaseNode(cases, entry.getKey(), meta, agg);
+            if (meta != null) {
+                represented.add(nz(meta.outcomeId()));
+                represented.add(nz(meta.canonicalCaseId()));
+            }
+        }
+        // 前置失败 / 纯断言 / 跳过 / 无接口调用用例没有证据，但真实 case 元数据存在：
+        // 必须补入 run.json，否则报告总 case 数偏小且漏报失败 / 跳过。
+        for (MigrationRunListener.CaseMeta meta : metas.values()) {
+            if (represented.contains(nz(meta.outcomeId()))
+                    || represented.contains(nz(meta.canonicalCaseId()))) {
+                continue;
+            }
+            String caseId = nz(meta.canonicalCaseId()).isEmpty()
+                    ? nz(meta.outcomeId()) : meta.canonicalCaseId();
+            addCaseNode(cases, caseId, meta, null);
         }
 
         Path tmp = roleDir.resolve("run.json.tmp");
         Files.writeString(tmp, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(doc),
                 StandardCharsets.UTF_8);
         Files.move(tmp, roleDir.resolve("run.json"), StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private static void addCaseNode(ArrayNode cases, String caseId,
+                                    MigrationRunListener.CaseMeta meta, Agg agg) {
+        ObjectNode node = cases.addObject();
+        node.put("caseId", caseId);
+        node.put("outcomeId", meta == null ? "" : nz(meta.outcomeId()));
+        node.put("feature", meta == null ? "" : meta.feature());
+        node.put("scenario", meta == null ? "" : meta.scenario());
+        // 真实用例状态（ReportBus meta）优先；没有 meta 时只按传输失败推断，
+        // 并把推断标记写进 run.json，报告侧不得把它当成真实用例结果。
+        node.put("status", meta == null ? agg.status() : meta.status());
+        node.put("statusSource", meta == null ? "EVIDENCE" : "REPORT_BUS");
+        node.put("statusInferred", meta == null);
+        node.put("startedAt", meta != null && !nz(meta.startedAt()).isEmpty()
+                ? meta.startedAt() : (agg == null ? "" : nz(agg.startedAt)));
+        node.put("finishedAt", meta != null && !nz(meta.finishedAt()).isEmpty()
+                ? meta.finishedAt() : (agg == null ? "" : nz(agg.finishedAt)));
+        node.put("durationMs", meta != null && meta.durationMs() > 0
+                ? meta.durationMs() : (agg == null ? 0L : durationMs(agg.startedAt, agg.finishedAt)));
+        node.put("caseKind", meta == null ? "" : nz(meta.caseKind()));
+        node.put("caseEngine", meta == null ? "" : nz(meta.caseEngine()));
+        node.put("records", agg == null ? 0 : agg.count);
     }
 
     /** 运行级 kind/engine：全 run 一致时写该值，出现多个不同值时写 MIXED，未采集到写空串。 */

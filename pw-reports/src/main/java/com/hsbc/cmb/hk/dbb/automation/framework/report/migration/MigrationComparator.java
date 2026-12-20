@@ -266,10 +266,9 @@ public final class MigrationComparator {
         if (!infraReasons.isEmpty()) {
             overall = Verdict.INCONCLUSIVE;
         }
-        // status mismatch 是契约底线：两侧有效码不同时硬失败，压过 INCONCLUSIVE / ignore。
-        if (hasHardFailInApis(apis)) {
-            overall = Verdict.FAIL;
-        }
+        // 不可比证据下即便存在 status mismatch，也只能记入 hardFailures 计数，不能升级为 FAIL。
+        // 唯一口径：INCONCLUSIVE 始终优先，避免 SAME_HOST / 跨范式被误读为真实契约失败。
+        int hardFailures = countHardFailures(apis);
 
         ObjectNode report = MAPPER.createObjectNode();
         report.put("schemaVersion", REPORT_SCHEMA_VERSION);
@@ -336,6 +335,7 @@ public final class MigrationComparator {
         summary.put("withError", withError);
         summary.put("withWarnOnly", withWarnOnly);
         summary.put("inconclusive", inconclusive);
+        summary.put("hardFailures", hardFailures);
         summary.put("verdict", overall.name());
         int ignoredFields = 0;
         for (JsonNode api : apis) {
@@ -964,13 +964,14 @@ public final class MigrationComparator {
         return false;
     }
 
-    private static boolean hasHardFailInApis(ArrayNode apis) {
+    private static int countHardFailures(ArrayNode apis) {
+        int count = 0;
         for (JsonNode api : apis) {
             if (hasHardFail((ArrayNode) api.path("diffs"))) {
-                return true;
+                count++;
             }
         }
-        return false;
+        return count;
     }
 
     /** 任一非空快照缺少稳定逻辑键时不能再声称跨轮可比。 */

@@ -151,6 +151,46 @@ public class TestNgLifecycleListenerTest {
     }
 
     @Test
+    public void skippedRetryIsRecordedAsFailureAndEmitsRetryOnNextAttempt() {
+        AssertionError firstError = new AssertionError("first attempt failed");
+        ITestResult first = result("skipped-retry", firstError);
+        when(first.wasRetried()).thenReturn(true);
+        listener.onTestStart(first);
+        listener.onTestSkipped(first);
+
+        assertEquals(TestResult.FAILURE, finished.get(0).result());
+        assertEquals(1, failureSignals.size());
+        assertTrue(skipSignals.isEmpty());
+
+        ITestResult second = result("skipped-retry", null);
+        when(second.wasRetried()).thenReturn(true);
+        listener.onTestStart(second);
+        listener.onTestSuccess(second);
+
+        assertEquals(1, retrySignals.size());
+        assertEquals(2, retrySignals.get(0).attempt());
+        assertSame(firstError, retrySignals.get(0).previousError());
+    }
+
+    @Test
+    public void suiteFinishClearsAttemptState() {
+        AssertionError firstError = new AssertionError("first suite failed");
+        ITestResult first = result("cleanup", firstError);
+        when(first.wasRetried()).thenReturn(true);
+        listener.onTestStart(first);
+        listener.onTestSkipped(first);
+
+        ((org.testng.ISuiteListener) listener).onFinish(null);
+
+        ITestResult next = result("cleanup", null);
+        listener.onTestStart(next);
+        listener.onTestSuccess(next);
+
+        assertTrue(retrySignals.isEmpty());
+        assertEquals(2, finished.size());
+    }
+
+    @Test
     public void parameterizedTestUsesStableSuffixAndTags() {
         ITestResult result = result("param", null, "alpha", 2);
         when(result.getMethod().getGroups()).thenReturn(new String[]{"smoke"});
