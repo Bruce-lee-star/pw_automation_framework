@@ -326,6 +326,16 @@ public final class ReportBus {
      */
     public StepHandle startCase(String baseId, String feature, String scenario, List<String> tags,
                                 String featurePath, CaseKind kind, String engine, String canonicalCaseId) {
+        return startCase(baseId, feature, scenario, tags, featurePath, kind, engine, canonicalCaseId, "");
+    }
+
+    /**
+     * 完整 L2 入口：在 canonical 执行 ID 之外再携带跨轮稳定的 {@code logicalCaseKey}。
+     * 无 API 证据的 case 依赖它进入报告后仍能与证据侧 case 同口径配对。
+     */
+    public StepHandle startCase(String baseId, String feature, String scenario, List<String> tags,
+                                String featurePath, CaseKind kind, String engine, String canonicalCaseId,
+                                String logicalCaseKey) {
         if (!enabled) {
             return StepHandle.NOOP;
         }
@@ -337,7 +347,8 @@ public final class ReportBus {
         // 用例级控制台捕获（钩子输出等）：压栈，步骤开始时再压步骤 sink 盖在上层
         ConsoleCapture.clear();
         ConsoleCapture.push((isError, line) -> session.appendConsole(isError, scrub.scrubLine(line)));
-        fanOut(new CaseStartedEvent(session.outcomeId(), feature, scenario, kind, engine, canonical));
+        fanOut(new CaseStartedEvent(session.outcomeId(), feature, scenario, kind, engine,
+                canonical, logicalCaseKey));
         return handle;
     }
 

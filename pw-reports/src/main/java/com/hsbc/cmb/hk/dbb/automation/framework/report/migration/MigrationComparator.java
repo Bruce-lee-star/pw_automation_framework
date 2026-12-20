@@ -1211,7 +1211,8 @@ public final class MigrationComparator {
             grouped.computeIfAbsent(caseId.isEmpty() ? "-" : caseId, k -> new ArrayList<>()).add(record);
         }
         Map<String, JsonNode> caseMeta = new LinkedHashMap<>();
-        for (JsonNode c : runDoc.path("cases")) {
+        JsonNode runCases = runDoc.path("cases");
+        for (JsonNode c : runCases) {
             String canonical = c.path("caseId").asText("");
             String outcomeId = c.path("outcomeId").asText("");
             if (!canonical.isEmpty()) {
@@ -1222,32 +1223,60 @@ public final class MigrationComparator {
                 caseMeta.putIfAbsent(outcomeId, c);
             }
         }
+        Set<String> represented = new LinkedHashSet<>(grouped.keySet());
         for (Map.Entry<String, List<JsonNode>> entry : grouped.entrySet()) {
-            ObjectNode c = cases.addObject();
             JsonNode metaCase = caseMeta.get(entry.getKey());
-            List<JsonNode> apiRecords = entry.getValue();
-            c.put("caseId", entry.getKey());
-            c.put("outcomeId", metaCase == null ? "" : metaCase.path("outcomeId").asText(""));
-            c.put("logicalCaseKey", apiRecords.isEmpty() ? ""
-                    : apiRecords.get(0).path("logicalCaseKey").asText(""));
-            c.put("feature", metaCase == null ? "" : metaCase.path("feature").asText(""));
-            c.put("scenario", metaCase == null ? "" : metaCase.path("scenario").asText(""));
-            c.put("status", metaCase == null ? "" : metaCase.path("status").asText(""));
-            // 推断标记必须随 case 一起进报告：没有它，渲染层无法区分真实用例状态与证据兜底。
-            c.put("statusSource", metaCase == null ? "EVIDENCE"
-                    : metaCase.path("statusSource").asText("EVIDENCE"));
-            c.put("statusInferred", metaCase == null
-                    || metaCase.path("statusInferred").asBoolean(false));
-            c.put("startedAt", metaCase == null ? "" : metaCase.path("startedAt").asText(""));
-            c.put("finishedAt", metaCase == null ? "" : metaCase.path("finishedAt").asText(""));
-            c.put("durationMs", metaCase == null ? 0L : metaCase.path("durationMs").asLong(0));
-            c.put("records", apiRecords.size());
-            ArrayNode apis = c.putArray("apis");
-            for (JsonNode record : apiRecords) {
-                apis.add(apiSummary(record));
+            appendCase(cases, entry.getKey(), metaCase, entry.getValue());
+            if (metaCase != null) {
+                represented.add(metaCase.path("caseId").asText(""));
+                represented.add(metaCase.path("outcomeId").asText(""));
             }
         }
+        // 前置失败 / 纯断言 / 跳过且没有 API 证据的 case 只在 run.json 里存在，
+        // 必须补进报告，否则 caseResults / caseResultDiffs 与 HTML 都会漏报真实用例结果。
+        for (JsonNode c : runCases) {
+            String canonical = c.path("caseId").asText("");
+            String outcomeId = c.path("outcomeId").asText("");
+            if (represented.contains(canonical) || represented.contains(outcomeId)) {
+                continue;
+            }
+            String caseId = canonical.isEmpty() ? outcomeId : canonical;
+            if (caseId.isEmpty()) {
+                continue;
+            }
+            appendCase(cases, caseId, c, List.of());
+        }
         return node;
+    }
+
+    private static void appendCase(ArrayNode cases, String caseId, JsonNode metaCase,
+                                   List<JsonNode> apiRecords) {
+        ObjectNode c = cases.addObject();
+        c.put("caseId", caseId);
+        c.put("outcomeId", metaCase == null ? "" : metaCase.path("outcomeId").asText(""));
+        // 有证据时以证据首条为准；无证据时用 run.json 从 L2 身份带下来的稳定键。
+        String logical = apiRecords.isEmpty() ? ""
+                : apiRecords.get(0).path("logicalCaseKey").asText("");
+        if (logical.isEmpty() && metaCase != null) {
+            logical = metaCase.path("logicalCaseKey").asText("");
+        }
+        c.put("logicalCaseKey", logical);
+        c.put("feature", metaCase == null ? "" : metaCase.path("feature").asText(""));
+        c.put("scenario", metaCase == null ? "" : metaCase.path("scenario").asText(""));
+        c.put("status", metaCase == null ? "" : metaCase.path("status").asText(""));
+        // 推断标记必须随 case 一起进报告：没有它，渲染层无法区分真实用例状态与证据兜底。
+        c.put("statusSource", metaCase == null ? "EVIDENCE"
+                : metaCase.path("statusSource").asText("EVIDENCE"));
+        c.put("statusInferred", metaCase == null
+                || metaCase.path("statusInferred").asBoolean(false));
+        c.put("startedAt", metaCase == null ? "" : metaCase.path("startedAt").asText(""));
+        c.put("finishedAt", metaCase == null ? "" : metaCase.path("finishedAt").asText(""));
+        c.put("durationMs", metaCase == null ? 0L : metaCase.path("durationMs").asLong(0));
+        c.put("records", apiRecords.size());
+        ArrayNode apis = c.putArray("apis");
+        for (JsonNode record : apiRecords) {
+            apis.add(apiSummary(record));
+        }
     }
 
     /** 报告里一条 API 的"执行事实"：时间、耗时、状态、体积；正文与请求头留在比对明细里。 */

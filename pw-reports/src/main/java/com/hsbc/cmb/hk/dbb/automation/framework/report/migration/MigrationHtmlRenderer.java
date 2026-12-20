@@ -114,6 +114,15 @@ public final class MigrationHtmlRenderer {
         }
         String onlySide = compare ? "" : (recordsOf(detail.get("baseline")) > 0 ? "baseline"
                 : (recordsOf(detail.get("candidate")) > 0 ? "candidate" : ""));
+        if (!compare && onlySide.isEmpty()) {
+            // 无 API 记录但 run.json 有真实 case 时，单轮明细仍需选一侧展示，
+            // 否则模板的 detail[onlySide] 会取到空 side。
+            long baseCases = caseCountOf(detail.get("baseline"));
+            long candCases = caseCountOf(detail.get("candidate"));
+            if (baseCases > 0 || candCases > 0) {
+                onlySide = baseCases >= candCases ? "baseline" : "candidate";
+            }
+        }
         if (!compare) {
             singleSideMarks(apis);
         }
@@ -145,6 +154,15 @@ public final class MigrationHtmlRenderer {
         }
         Object records = ((Map<String, Object>) round).get("records");
         return records instanceof Number ? ((Number) records).longValue() : 0;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static long caseCountOf(Object round) {
+        if (!(round instanceof Map)) {
+            return 0;
+        }
+        Object count = ((Map<String, Object>) round).get("caseCount");
+        return count instanceof Number ? ((Number) count).longValue() : 0;
     }
 
     /**
@@ -344,6 +362,39 @@ public final class MigrationHtmlRenderer {
             List<Map<String, Object>> bucket = (List<Map<String, Object>>) group.get("apis");
             bucket.add(api);
         }
+        // 无 API 证据的 case 没有 apiViews 可依附，但从 run.json 已能拿到身份与真实状态：
+        // 补成空 API 分组，避免 HTML 只显示 API 用例而漏掉前置失败 / 纯断言 / 跳过。
+        Map<String, Map<String, Object>> caseOnly = new LinkedHashMap<>();
+        for (String side : new String[] {"baseline", "candidate"}) {
+            for (JsonNode c : runs.path(side).path("cases")) {
+                String caseId = c.path("caseId").asText("");
+                String logicalKey = c.path("logicalCaseKey").asText("");
+                String groupKey = logicalKey.isEmpty() ? caseId : logicalKey;
+                if (groupKey.isEmpty()) {
+                    continue;
+                }
+                Map<String, Object> group = caseOnly.computeIfAbsent(groupKey, k -> {
+                    Map<String, Object> g = new LinkedHashMap<>();
+                    g.put("caseId", caseId);
+                    g.put("caseName", caseId);
+                    g.put("baselineCaseId", "");
+                    g.put("candidateCaseId", "");
+                    g.put("logicalCaseKey", logicalKey);
+                    g.put("apis", new ArrayList<Map<String, Object>>());
+                    return g;
+                });
+                group.put("baselineCaseId", "baseline".equals(side) ? caseId : group.get("baselineCaseId"));
+                group.put("candidateCaseId", "candidate".equals(side) ? caseId : group.get("candidateCaseId"));
+                String scenario = c.path("scenario").asText("");
+                if (!scenario.isBlank() && caseId.equals(group.get("caseId"))) {
+                    group.put("caseName", scenario);
+                }
+            }
+        }
+        for (Map.Entry<String, Map<String, Object>> entry : caseOnly.entrySet()) {
+            groups.putIfAbsent(entry.getKey(), entry.getValue());
+        }
+
         List<Map<String, Object>> out = new ArrayList<>(groups.values());
         for (Map<String, Object> group : out) {
             @SuppressWarnings("unchecked")
@@ -371,6 +422,10 @@ public final class MigrationHtmlRenderer {
                 if (verdictRank(verdict) > verdictRank(caseVerdict)) {
                     caseVerdict = verdict;
                 }
+            }
+            if (bucket.isEmpty()) {
+                // 没有 API 证据可比对时不能显示 NO-DRIFT 假绿；真实用例状态由 caseResults 单独呈现。
+                caseVerdict = "INCONCLUSIVE";
             }
             group.put("blocking", blocking);
             group.put("warn", warn);

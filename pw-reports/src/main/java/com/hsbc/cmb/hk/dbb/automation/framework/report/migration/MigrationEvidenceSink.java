@@ -487,6 +487,7 @@ public final class MigrationEvidenceSink {
                                     MigrationRunListener.CaseMeta meta, Agg agg) {
         ObjectNode node = cases.addObject();
         node.put("caseId", caseId);
+        node.put("logicalCaseKey", meta == null ? "" : nz(meta.logicalCaseKey()));
         node.put("outcomeId", meta == null ? "" : nz(meta.outcomeId()));
         node.put("feature", meta == null ? "" : meta.feature());
         node.put("scenario", meta == null ? "" : meta.scenario());

@@ -873,6 +873,24 @@ class MigrationComparatorTest {
         Files.writeString(dir.resolve("run.json"), MAPPER.writeValueAsString(doc), StandardCharsets.UTF_8);
     }
 
+    /** 写 run.json 的 cases[]：三元组依次为 caseId、status、logicalCaseKey。 */
+    private void writeRunJsonWithLogicalKeys(Path dir, String runId,
+                                             String... caseIdStatusKey) throws IOException {
+        ObjectNode doc = MAPPER.createObjectNode();
+        doc.put("schemaVersion", "3.0");
+        doc.putObject("run").put("runId", runId);
+        ArrayNode cases = doc.putArray("cases");
+        for (int i = 0; i < caseIdStatusKey.length; i += 3) {
+            ObjectNode c = cases.addObject();
+            c.put("caseId", caseIdStatusKey[i]);
+            c.put("status", caseIdStatusKey[i + 1]);
+            c.put("logicalCaseKey", caseIdStatusKey[i + 2]);
+            c.put("statusSource", "REPORT_BUS");
+            c.put("statusInferred", false);
+        }
+        Files.writeString(dir.resolve("run.json"), MAPPER.writeValueAsString(doc), StandardCharsets.UTF_8);
+    }
+
     @Test
     @DisplayName("用例结果与 API 差异分层：两轮四态汇总 + 结果 diff 分类")
     void caseResultsAreIndependentFromApiDiffs() throws IOException {
@@ -974,6 +992,51 @@ class MigrationComparatorTest {
             };
             assertThat(d.path("category").asText()).as(key).isEqualTo(expected);
         }
+    }
+
+    @Test
+    @DisplayName("无 API 证据的真实 case：NO_EVIDENCE 下仍进 runs.cases / caseResults / caseResultDiffs")
+    void noEvidenceCasesStillAppearInCaseResultLayer() throws IOException {
+        Path baseDir = roleDir("baseline", "run-base-1");
+        Path candDir = roleDir("candidate", "run-cand-2");
+        snapshot(baseDir, List.of());
+        snapshot(candDir, List.of());
+        writeRunJsonWithLogicalKeys(baseDir, "run-base-1",
+                "shared", "SUCCESS", "TDD|F|shared|",
+                "only-base", "SKIPPED", "TDD|F|onlyBase|");
+        writeRunJsonWithLogicalKeys(candDir, "run-cand-2",
+                "shared", "FAILURE", "TDD|F|shared|",
+                "only-cand", "SUCCESS", "TDD|F|onlyCand|");
+
+        var result = new MigrationComparator().compare(baseDir, candDir,
+                root.resolve("out-no-evidence-cases"));
+        JsonNode report = result.report();
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        assertThat(report.path("evidence").path("inconclusiveReasons").toString())
+                .contains("NO_EVIDENCE");
+        JsonNode baseCases = report.path("runs").path("baseline").path("cases");
+        JsonNode candCases = report.path("runs").path("candidate").path("cases");
+        assertThat(baseCases).hasSize(2);
+        assertThat(candCases).hasSize(2);
+        assertThat(baseCases.get(0).path("logicalCaseKey").asText()).isEqualTo("TDD|F|shared|");
+        assertThat(baseCases.get(0).path("records").asInt()).isZero();
+        assertThat(baseCases.get(0).path("statusInferred").asBoolean()).isFalse();
+
+        assertThat(report.path("caseResults").path("baseline").path("pass").asInt()).isEqualTo(1);
+        assertThat(report.path("caseResults").path("baseline").path("skip").asInt()).isEqualTo(1);
+        assertThat(report.path("caseResults").path("candidate").path("fail").asInt()).isEqualTo(1);
+        assertThat(report.path("caseResults").path("candidate").path("pass").asInt()).isEqualTo(1);
+        assertThat(report.path("caseResults").path("diffs").path("added").asInt()).isEqualTo(1);
+        assertThat(report.path("caseResults").path("diffs").path("missing").asInt()).isEqualTo(1);
+        assertThat(report.path("caseResults").path("diffs").path("mismatch").asInt()).isEqualTo(1);
+        assertThat(report.path("caseResultDiffs")).hasSize(3);
+
+        Path htmlOut = root.resolve("html-no-evidence");
+        Files.createDirectories(htmlOut);
+        Path html = new MigrationHtmlRenderer().render(report, htmlOut);
+        String content = Files.readString(html, StandardCharsets.UTF_8);
+        assertThat(content).contains("only-base", "only-cand", "Skip");
     }
 
     @Test

@@ -106,7 +106,7 @@ public final class MigrationRunListener implements ReportSink {
             String canonical = started.canonicalCaseId();
             cases.put(outcomeId, CaseMeta.started(
                     outcomeId, canonical, started.feature(), started.scenario(),
-                    started.kind(), started.engine()));
+                    started.kind(), started.engine(), started.logicalCaseKey()));
             canonicalToOutcome.put(canonical, outcomeId);
         } else if (event instanceof CaseFinishedEvent finished) {
             put(finished.outcome());
@@ -128,6 +128,7 @@ public final class MigrationRunListener implements ReportSink {
         String scenario = previous == null ? "" : previous.scenario();
         String kind = previous == null || previous.caseKind() == null ? "" : previous.caseKind();
         String engine = previous == null || previous.caseEngine() == null ? "" : previous.caseEngine();
+        String logicalKey = previous == null ? "" : previous.logicalCaseKey();
         String canonical = previous == null || previous.canonicalCaseId().isEmpty()
                 ? outcomeId : previous.canonicalCaseId();
         canonicalToOutcome.put(canonical, outcomeId);
@@ -141,7 +142,8 @@ public final class MigrationRunListener implements ReportSink {
                 outcome.getEndTime(),
                 outcome.getDuration(),
                 kind,
-                engine));
+                engine,
+                logicalKey));
     }
 
     Map<String, CaseMeta> cases() {
@@ -184,14 +186,15 @@ public final class MigrationRunListener implements ReportSink {
     /** 一条 case 的运行级事实；字段缺省为空串，报告侧按"未知"展示。 */
     record CaseMeta(String outcomeId, String canonicalCaseId, String feature, String scenario,
                     String status, String startedAt, String finishedAt, long durationMs,
-                    String caseKind, String caseEngine) {
+                    String caseKind, String caseEngine, String logicalCaseKey) {
 
         static CaseMeta started(String outcomeId, String canonicalCaseId, String feature, String scenario,
-                                CaseKind kind, String engine) {
+                                CaseKind kind, String engine, String logicalCaseKey) {
             return new CaseMeta(outcomeId, canonicalCaseId,
                     feature == null ? "" : feature, scenario == null ? "" : scenario,
                     "RUNNING", FrameworkClock.instant().toString(), "", 0L,
-                    kind == null ? "" : kind.name(), engine == null ? "" : engine);
+                    kind == null ? "" : kind.name(), engine == null ? "" : engine,
+                    logicalCaseKey == null ? "" : logicalCaseKey);
         }
     }
 }

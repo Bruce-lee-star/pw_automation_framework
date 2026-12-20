@@ -369,6 +369,7 @@ class MigrationEvidenceSinkTest {
                 StandardCharsets.UTF_8)).path("cases");
         assertThat(cases).hasSize(1);
         assertThat(cases.get(0).path("caseId").asText()).isEqualTo("assert-only");
+        assertThat(cases.get(0).path("logicalCaseKey").asText()).isEqualTo("TDD|deposit|assert only");
         assertThat(cases.get(0).path("status").asText()).isEqualTo("FAILURE");
         assertThat(cases.get(0).path("records").asInt()).isZero();
         assertThat(cases.get(0).path("statusSource").asText()).isEqualTo("REPORT_BUS");

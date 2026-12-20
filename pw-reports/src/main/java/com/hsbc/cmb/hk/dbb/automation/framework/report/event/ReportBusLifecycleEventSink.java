@@ -45,7 +45,7 @@ public final class ReportBusLifecycleEventSink implements LifecycleEventSink {
                 .toList();
         StepHandle handle = bus.startCase(
                 identity.caseId(), identity.feature(), identity.scenario(), tags, identity.featurePath(),
-                identity.kind(), identity.engine(), identity.caseId());
+                identity.kind(), identity.engine(), identity.caseId(), identity.logicalKey());
         return CaseHandle.of(handle.outcomeId(), new BoundHandle(bus, handle));
     }
 
