@@ -5,6 +5,8 @@ import com.microsoft.playwright.Frame;
 import com.microsoft.playwright.FrameLocator;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.FrameworkException;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.page.element.PageElement;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.element.RoleElement;
 
 import java.util.regex.Pattern;
@@ -108,6 +110,31 @@ public final class LocatorFactory {
             chain = chain.frameLocator(parts[i].trim());
         }
         return chain.locator(resolvedInner);
+    }
+
+    /**
+     * 按 AI 模式 aria snapshot 中的 ref（如 {@code e2} / {@code f1e3}）定位元素。
+     *
+     * <p>Playwright 1.64+ 的 {@code Page.getByRef(ref)} 只解析<b>主 frame</b>上最近一次 snapshot
+     * 的 ref，且仅存在于 {@code Page}，没有 frame / locator 等价物。若当前处于 iframe 上下文，
+     * 本方法<b>显式抛框架异常</b>（fail-closed），绝不静默退回主 frame 或拼出错误的选择器。
+     * 返回值用 {@link PageElement} 包装，不向业务暴露裸 {@link Locator}。
+     *
+     * @param bp  页面对象（不得为 null）
+     * @param ref AI aria snapshot 报出的元素引用（不得为 null / 空白）
+     */
+    public static PageElement byRef(BasePage bp, String ref) {
+        requireNonNullPage(bp);
+        if (ref == null || ref.trim().isEmpty()) {
+            throw new IllegalArgumentException("ref must not be null or blank when locating by aria ref");
+        }
+        bp.ensurePageValid();
+        if (bp.getCurrentFrame() != null) {
+            throw new FrameworkException("elementByRef('" + ref + "') is only available on the main frame; "
+                    + "the current frame context is active. Switch to default content or use a selector-based locator.");
+        }
+        String description = "[ref=" + ref + "]";
+        return new PageElement(() -> bp.getPage().getByRef(ref), description, bp);
     }
 
     public static Locator byRole(BasePage bp, AriaRole role) {

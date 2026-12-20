@@ -1,5 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.engine;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.FrameworkException;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.page.element.PageElement;
 import com.microsoft.playwright.Frame;
 import com.microsoft.playwright.FrameLocator;
 import com.microsoft.playwright.Locator;
@@ -209,5 +211,38 @@ public class LocatorFactoryTest {
         assertEquals(loc, LocatorFactory.bySelector(bp, "#plain"));
         verify(page).locator("#plain");
         org.mockito.Mockito.verify(page, org.mockito.Mockito.never()).frameLocator(anyString());
+    }
+
+    // ---- AI aria ref（Page.getByRef 仅主 frame） ----
+
+    @Test
+    public void byRef_mainFrame_wrapsLocatorInFrameworkType() {
+        Page page = mock(Page.class);
+        Locator loc = mock(Locator.class);
+        when(page.getByRef("e2")).thenReturn(loc);
+        BasePage bp = bpWith(null, page);
+
+        PageElement element = LocatorFactory.byRef(bp, "e2");
+
+        assertEquals("[ref=e2]", element.getSelector());
+        // PageElement 是懒解析：实际 getByRef 发生在首次使用 locator 时（count 走公开入口）。
+        assertEquals(0, element.count());
+        verify(page).getByRef("e2");
+    }
+
+    @Test
+    public void byRef_activeFrame_failsClosedWithFrameworkException() {
+        Page page = mock(Page.class);
+        BasePage bp = bpWith(mock(Frame.class), page);
+
+        FrameworkException ex = assertThrows(FrameworkException.class, () -> LocatorFactory.byRef(bp, "e2"));
+        assertTrue(ex.getMessage().contains("main frame"));
+        org.mockito.Mockito.verify(page, org.mockito.Mockito.never()).getByRef(anyString());
+    }
+
+    @Test
+    public void byRef_blankRef_isRejected() {
+        BasePage bp = bpWith(null, mock(Page.class));
+        assertThrows(IllegalArgumentException.class, () -> LocatorFactory.byRef(bp, "  "));
     }
 }

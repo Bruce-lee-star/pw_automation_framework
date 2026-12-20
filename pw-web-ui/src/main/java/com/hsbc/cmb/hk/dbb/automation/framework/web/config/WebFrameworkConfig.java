@@ -546,6 +546,16 @@ public enum WebFrameworkConfig {
     PLAYWRIGHT_CONTEXT_COLOR_SCHEME(ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_COLOR_SCHEME),
 
     /**
+     * Context 强制颜色模式（active/none；留空则不设置，保持 Playwright 默认）。
+     */
+    PLAYWRIGHT_CONTEXT_FORCED_COLORS(ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_FORCED_COLORS),
+
+    /**
+     * Context 对比度模式（no-preference/more；留空则不设置，保持 Playwright 默认）。
+     */
+    PLAYWRIGHT_CONTEXT_CONTRAST(ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_CONTRAST),
+
+    /**
      * Geolocation 纬度
      */
     PLAYWRIGHT_CONTEXT_GEOLOCATION_LATITUDE(ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_GEOLOCATION_LATITUDE),

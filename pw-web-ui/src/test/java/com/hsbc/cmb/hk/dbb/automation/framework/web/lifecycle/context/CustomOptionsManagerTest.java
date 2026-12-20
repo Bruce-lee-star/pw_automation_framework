@@ -79,4 +79,37 @@ public class CustomOptionsManagerTest {
         manager.disableCustomOptions();
         assertFalse(Boolean.TRUE.equals(manager.isCustomContextOptionsFlag()));
     }
+
+    @Test
+    public void forcedColorsAndContrast_roundTripAndTriggerRebuildFlag() {
+        assertNull(manager.getForcedColors());
+        assertNull(manager.getContrast());
+
+        manager.setForcedColors(" active ").setContrast("NO_PREFERENCE");
+
+        assertEquals("active", manager.getForcedColors());
+        assertEquals("NO_PREFERENCE", manager.getContrast());
+        assertTrue("setter 与其它自定义选项一致：置位 flag 触发延迟重建",
+                Boolean.TRUE.equals(manager.isCustomContextOptionsFlag()));
+    }
+
+    @Test
+    public void blankMediaValuesClearCustomOverride() {
+        manager.setForcedColors("active").setContrast("more");
+        manager.setForcedColors("  ").setContrast(null);
+
+        assertNull(manager.getForcedColors());
+        assertNull(manager.getContrast());
+    }
+
+    @Test
+    public void removeAllThreadLocalsClearsMediaOverrides() {
+        manager.setForcedColors("active").setContrast("more");
+
+        CustomOptionsManager.removeAllThreadLocals();
+
+        assertNull(manager.getForcedColors());
+        assertNull(manager.getContrast());
+        assertNull(manager.isCustomContextOptionsFlag());
+    }
 }

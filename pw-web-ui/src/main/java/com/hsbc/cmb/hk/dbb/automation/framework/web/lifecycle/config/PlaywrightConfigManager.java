@@ -269,6 +269,20 @@ public class PlaywrightConfigManager {
     }
 
     /**
+     * 获取 Context 强制颜色模式（空串表示不设置，保持 Playwright 默认语义）。
+     */
+    public String getForcedColors() {
+        return FrameworkConfigManager.getString(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_FORCED_COLORS);
+    }
+
+    /**
+     * 获取 Context 对比度模式（空串表示不设置，保持 Playwright 默认语义）。
+     */
+    public String getContrast() {
+        return FrameworkConfigManager.getString(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_CONTRAST);
+    }
+
+    /**
      * 获取地理纬度
      */
     public String getGeolocationLatitude() {

@@ -20,6 +20,12 @@ import java.util.Objects;
  * <p>字段为空表示“不设置该选项”，与 Playwright 默认值保持一致；{@code mcpDefault()}
  * 明确设置 {@code serviceWorkers=BLOCK} 与 {@code acceptDownloads=false}，避免依赖
  * 不同版本的默认值。</p>
+ *
+ * <p><b>媒体特性</b>：{@code forcedColors} / {@code contrast} 以字符串承载（只接受
+ * Playwright 1.65 支持的枚举名，非法值 fail-fast），空白即不设置。MCP 的两个 profile
+ * 都保持留空，不继承业务的媒体模拟配置。</p>
+ *
+ * <p><b>本轮明确不做</b> {@code clientCertificates}：涉及私钥/口令落盘与脱敏，需单独设计后再接。</p>
  */
 public record PlaywrightContextSpec(
         ServiceWorkerPolicy serviceWorkers,
@@ -39,7 +45,9 @@ public record PlaywrightContextSpec(
         ColorScheme colorScheme,
         Path recordVideoDir,
         Integer recordVideoWidth,
-        Integer recordVideoHeight) {
+        Integer recordVideoHeight,
+        String forcedColors,
+        String contrast) {
 
     public PlaywrightContextSpec {
         permissions = permissions == null ? null : List.copyOf(permissions);
@@ -49,6 +57,35 @@ public record PlaywrightContextSpec(
         if ((recordVideoWidth == null) != (recordVideoHeight == null)) {
             throw new IllegalArgumentException("recordVideoWidth and recordVideoHeight must be both set or both null");
         }
+    }
+
+    /**
+     * 兼容构造器：原有 18 参调用方（含 MCP 两个 profile）保持行为不变——新增媒体字段留空，
+     * 即不设置 forcedColors / contrast，沿用 Playwright 默认语义。
+     */
+    public PlaywrightContextSpec(
+            ServiceWorkerPolicy serviceWorkers,
+            boolean acceptDownloads,
+            String storageState,
+            Path storageStatePath,
+            String locale,
+            String timezoneId,
+            String userAgent,
+            List<String> permissions,
+            String proxy,
+            Double deviceScaleFactor,
+            Integer viewportWidth,
+            Integer viewportHeight,
+            Boolean hasTouch,
+            Boolean isMobile,
+            ColorScheme colorScheme,
+            Path recordVideoDir,
+            Integer recordVideoWidth,
+            Integer recordVideoHeight) {
+        this(serviceWorkers, acceptDownloads, storageState, storageStatePath, locale, timezoneId,
+                userAgent, permissions, proxy, deviceScaleFactor, viewportWidth, viewportHeight,
+                hasTouch, isMobile, colorScheme, recordVideoDir, recordVideoWidth, recordVideoHeight,
+                null, null);
     }
 
     /** MCP 隔离靶场默认：阻断 Service Worker、允许受控下载、无会话、无录屏、无业务监控。 */
@@ -159,6 +196,12 @@ public record PlaywrightContextSpec(
         }
         if (colorScheme != null) {
             options.setColorScheme(colorScheme);
+        }
+        if (forcedColors != null && !forcedColors.isBlank()) {
+            options.setForcedColors(PlaywrightContextManager.parseForcedColors(forcedColors));
+        }
+        if (contrast != null && !contrast.isBlank()) {
+            options.setContrast(PlaywrightContextManager.parseContrast(contrast));
         }
         if (recordVideoDir != null) {
             options.setRecordVideoDir(recordVideoDir);

@@ -2,6 +2,8 @@ package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap;
 
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.options.ColorScheme;
+import com.microsoft.playwright.options.Contrast;
+import com.microsoft.playwright.options.ForcedColors;
 import com.microsoft.playwright.options.ServiceWorkerPolicy;
 import org.junit.Test;
 
@@ -36,6 +38,8 @@ public class PlaywrightContextSpecTest {
         assertNull(options.hasTouch);
         assertNull(options.isMobile);
         assertNull(options.colorScheme);
+        assertNull("MCP 靶场不继承 forcedColors", options.forcedColors);
+        assertNull("MCP 靶场不继承 contrast", options.contrast);
     }
 
     @Test
@@ -74,6 +78,9 @@ public class PlaywrightContextSpecTest {
         assertTrue(options.hasTouch);
         assertFalse(options.isMobile);
         assertEquals(ColorScheme.DARK, options.colorScheme.get());
+        // 18 参兼容构造器：新增媒体字段留空，不被下发
+        assertNull(options.forcedColors);
+        assertNull(options.contrast);
         assertEquals(Path.of("videos"), options.recordVideoDir);
         assertEquals(800, options.recordVideoSize.width);
         assertEquals(600, options.recordVideoSize.height);
@@ -90,8 +97,37 @@ public class PlaywrightContextSpecTest {
         assertNull(options.recordVideoDir);
         assertNull(options.proxy);
         assertNull(options.permissions);
+        assertNull("业务对齐 profile 仍不继承 forcedColors", options.forcedColors);
+        assertNull("业务对齐 profile 仍不继承 contrast", options.contrast);
         assertNotNull(options.locale);
         assertNotNull(options.viewportSize);
+    }
+
+    @Test
+    public void toOptions_projectsForcedColorsAndContrast() {
+        Browser.NewContextOptions options = new PlaywrightContextSpec(
+                ServiceWorkerPolicy.BLOCK, true, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null,
+                "active", "no-preference").toOptions();
+
+        assertEquals(ForcedColors.ACTIVE, options.forcedColors.get());
+        assertEquals(Contrast.NO_PREFERENCE, options.contrast.get());
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void invalidForcedColorsFailsFast() {
+        new PlaywrightContextSpec(
+                ServiceWorkerPolicy.BLOCK, true, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null,
+                "bogus", null).toOptions();
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void invalidContrastFailsFast() {
+        new PlaywrightContextSpec(
+                ServiceWorkerPolicy.BLOCK, true, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null,
+                null, "bogus").toOptions();
     }
 
     @Test(expected = IllegalArgumentException.class)

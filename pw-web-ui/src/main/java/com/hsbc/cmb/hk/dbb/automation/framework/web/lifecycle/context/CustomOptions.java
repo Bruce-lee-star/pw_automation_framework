@@ -48,6 +48,21 @@ public interface CustomOptions {
 
     ColorScheme getColorScheme();
 
+    /**
+     * 强制颜色模式（{@code active} / {@code none}，大小写不敏感）。
+     *
+     * <p>框架以字符串承载，避免公开签名依赖 {@code com.microsoft.playwright.options}；
+     * 实际解析为 Playwright 枚举发生在 Context 创建时。{@code null} / 空白表示不覆盖配置。</p>
+     */
+    String getForcedColors();
+
+    /**
+     * 对比度模式（{@code no-preference} / {@code more}，大小写不敏感）。
+     *
+     * <p>语义同 {@link #getForcedColors()}：公开签名只暴露字符串，解析在 Context 创建时完成。</p>
+     */
+    String getContrast();
+
     Integer getViewportWidth();
 
     Integer getViewportHeight();
@@ -91,6 +106,18 @@ public interface CustomOptions {
     CustomOptions setHasTouch(boolean hasTouch);
 
     CustomOptions setColorScheme(ColorScheme colorScheme);
+
+    /**
+     * 设置强制颜色模式（{@code active} / {@code none}；null 或空白表示清除覆盖）。
+     * 非法值在下次 Context 创建解析时 fail-fast，不静默降级。
+     */
+    CustomOptions setForcedColors(String forcedColors);
+
+    /**
+     * 设置对比度模式（{@code no-preference} / {@code more}；null 或空白表示清除覆盖）。
+     * 非法值在下次 Context 创建解析时 fail-fast，不静默降级。
+     */
+    CustomOptions setContrast(String contrast);
 
     CustomOptions setViewportSize(int width, int height);
 

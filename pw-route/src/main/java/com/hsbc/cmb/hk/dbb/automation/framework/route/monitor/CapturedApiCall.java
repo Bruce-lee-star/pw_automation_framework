@@ -4,6 +4,9 @@ import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParser;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiSecurityDetailsSnapshot;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiServerAddrSnapshot;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiTimingSnapshot;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.CaptureStage;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SensitiveDataSanitizer;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.diag.RequestOrigin;
@@ -74,6 +77,9 @@ import java.util.Set;
  *                               只返回 {@link CaptureStage#BODY_MATERIALIZED}
  * @param bodyUnavailableReason body 为空/未物化的原因（固定英文文案，不含业务数据）；
  *                               null = 无异常
+ * @param timing                请求时序快照（框架自有类型；只读 {@code request.timing()} 本地字段）
+ * @param securityDetails       TLS 详情快照（框架自有类型；业务线程句柄存活处 fail-open 读取）
+ * @param serverAddr            服务端地址快照（框架自有类型；业务线程句柄存活处 fail-open 读取）
  */
 public record CapturedApiCall(String pattern, String method, String url,
                               Map<String, String> requestHeaders, String requestBodyPreview,
@@ -83,10 +89,31 @@ public record CapturedApiCall(String pattern, String method, String url,
                               Set<String> channels, String primaryChannel,
                               String contentType, byte[] responseBodyBytes,
                               CapturedBody body, long captureSeq, RequestOrigin origin,
-                              CaptureStage stage, String bodyUnavailableReason) {
+                              CaptureStage stage, String bodyUnavailableReason,
+                              ApiTimingSnapshot timing, ApiSecurityDetailsSnapshot securityDetails,
+                              ApiServerAddrSnapshot serverAddr) {
 
     /** 未被采集序号标记（派发链证据等不走 {@code CaptureSink} 的路径）。 */
     public static final long UNSEQUENCED = -1L;
+
+    /**
+     * 兼容构造（旧 21 参签名，即新增元数据之前的全参构造）：派发链证据 / monitor 结果渲染 /
+     * 测试夹具等既有构造点零改动；三项响应元数据按 null 处理。
+     */
+    public CapturedApiCall(String pattern, String method, String url,
+                           Map<String, String> requestHeaders, String requestBodyPreview,
+                           Integer responseStatus, Map<String, String> responseHeaders,
+                           String responseBody, boolean responseBodyTruncated,
+                           long durationMs, boolean timedOut, long recordedAtMillis,
+                           Set<String> channels, String primaryChannel,
+                           String contentType, byte[] responseBodyBytes,
+                           CapturedBody body, long captureSeq, RequestOrigin origin,
+                           CaptureStage stage, String bodyUnavailableReason) {
+        this(pattern, method, url, requestHeaders, requestBodyPreview, responseStatus, responseHeaders,
+                responseBody, responseBodyTruncated, durationMs, timedOut, recordedAtMillis,
+                channels, primaryChannel, contentType, responseBodyBytes,
+                body, captureSeq, origin, stage, bodyUnavailableReason, null, null, null);
+    }
 
     /**
      * 兼容构造（旧 19 参签名）：派发链证据 / monitor 结果渲染 / 测试夹具等"已定案快照"路径，

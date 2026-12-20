@@ -1,5 +1,9 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.monitor;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiSecurityDetailsSnapshot;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiServerAddrSnapshot;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiTimingSnapshot;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.CaptureStage;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.diag.RequestOrigin;
 import org.junit.Test;
 
@@ -72,5 +76,31 @@ public class CapturedApiCallBodyTest {
         // 存储侧同样整响应保留
         assertEquals(5000, call.responseBody().length());
         assertNull("证据路径无载体 ⇒ 字节组件保持 null（语义不变）", call.responseBodyBytes());
+    }
+
+    @Test
+    public void legacyConstructorsKeepMetadataNullAndFullConstructorKeepsSnapshots() {
+        CapturedApiCall legacy12 = new CapturedApiCall("p", "GET", "https://host/y", null, null,
+                200, null, "legacy-body", false, 1L, false, 2L);
+        assertNull("旧 12 参构造必须零改动", legacy12.timing());
+        assertNull("旧 12 参构造必须零改动", legacy12.securityDetails());
+        assertNull("旧 12 参构造必须零改动", legacy12.serverAddr());
+
+        CapturedApiCall legacy19 = withCarrier(null, null);
+        assertNull("旧 19 参构造必须零改动", legacy19.timing());
+        assertNull("旧 19 参构造必须零改动", legacy19.securityDetails());
+        assertNull("旧 19 参构造必须零改动", legacy19.serverAddr());
+
+        ApiTimingSnapshot timing = new ApiTimingSnapshot(1, 2, 3, 4, 5, 6, 7, 8, 9);
+        ApiSecurityDetailsSnapshot security = new ApiSecurityDetailsSnapshot(
+                "issuer", "TLSv1.3", "subject", 1.0, 2.0);
+        ApiServerAddrSnapshot addr = new ApiServerAddrSnapshot("10.0.0.1", 443);
+        CapturedApiCall full = new CapturedApiCall("p", "GET", "https://host/meta", null, null,
+                200, null, null, false, 1L, false, 2L, null, "MONITOR", null, null, null,
+                CapturedApiCall.UNSEQUENCED, RequestOrigin.UNKNOWN,
+                CaptureStage.BODY_MATERIALIZED, null, timing, security, addr);
+        assertEquals(timing, full.timing());
+        assertEquals(security, full.securityDetails());
+        assertEquals(addr, full.serverAddr());
     }
 }

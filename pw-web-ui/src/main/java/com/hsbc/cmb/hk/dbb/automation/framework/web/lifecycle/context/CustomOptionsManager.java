@@ -56,6 +56,9 @@ public class CustomOptionsManager implements CustomOptions {
     static final ContextKey<Boolean> CUSTOM_IS_MOBILE_KEY = ContextKey.of("customOptionsManager.customIsMobile", Boolean.class);
     static final ContextKey<Boolean> CUSTOM_HAS_TOUCH_KEY = ContextKey.of("customOptionsManager.customHasTouch", Boolean.class);
     static final ContextKey<ColorScheme> CUSTOM_COLOR_SCHEME_KEY = ContextKey.of("customOptionsManager.customColorScheme", ColorScheme.class);
+    //  Playwright 1.65 的 forcedColors / contrast：以字符串承载，公开签名不依赖 Playwright options 枚举
+    static final ContextKey<String> CUSTOM_FORCED_COLORS_KEY = ContextKey.of("customOptionsManager.customForcedColors", String.class);
+    static final ContextKey<String> CUSTOM_CONTRAST_KEY = ContextKey.of("customOptionsManager.customContrast", String.class);
     static final ContextKey<Geolocation> CUSTOM_GEOLOCATION_KEY = ContextKey.of("customOptionsManager.customGeolocation", Geolocation.class);
     static final ContextKey<Integer> CUSTOM_DEVICE_SCALE_FACTOR_KEY = ContextKey.of("customOptionsManager.customDeviceScaleFactor", Integer.class);
     static final ContextKey<Integer> CUSTOM_VIEWPORT_WIDTH_KEY = ContextKey.of("customOptionsManager.customViewportWidth", Integer.class);
@@ -65,7 +68,7 @@ public class CustomOptionsManager implements CustomOptions {
     // ==================== 内部工具方法 ====================
 
     /**
-     *  修复 2.3：强制清除当前线程的全部 14 个自定义配置（ T3-1 收拢：由 static ThreadLocal.remove() 改为
+     *  修复 2.3：强制清除当前线程的全部自定义配置（ T3-1 收拢：由 static ThreadLocal.remove() 改为
      * {@code TestContextHolder.get().remove(key)}，per-thread 等价）。
      * 之前仅通过 cleanupThreadLocals(true) 的 remove 调用清理，但为降低线程池复用场景下的
      * 内存泄漏风险，PlaywrightManager.cleanupForScenario() 会直接调用本方法，不依赖 Bridge 调用链。
@@ -81,6 +84,8 @@ public class CustomOptionsManager implements CustomOptions {
         TestContextHolder.get().remove(CUSTOM_IS_MOBILE_KEY);
         TestContextHolder.get().remove(CUSTOM_HAS_TOUCH_KEY);
         TestContextHolder.get().remove(CUSTOM_COLOR_SCHEME_KEY);
+        TestContextHolder.get().remove(CUSTOM_FORCED_COLORS_KEY);
+        TestContextHolder.get().remove(CUSTOM_CONTRAST_KEY);
         TestContextHolder.get().remove(CUSTOM_GEOLOCATION_KEY);
         TestContextHolder.get().remove(CUSTOM_DEVICE_SCALE_FACTOR_KEY);
         TestContextHolder.get().remove(CUSTOM_VIEWPORT_WIDTH_KEY);
@@ -155,6 +160,14 @@ public class CustomOptionsManager implements CustomOptions {
 
     public ColorScheme getColorScheme() {
         return TestContextHolder.get().get(CUSTOM_COLOR_SCHEME_KEY);
+    }
+
+    public String getForcedColors() {
+        return TestContextHolder.get().get(CUSTOM_FORCED_COLORS_KEY);
+    }
+
+    public String getContrast() {
+        return TestContextHolder.get().get(CUSTOM_CONTRAST_KEY);
     }
 
     public Integer getViewportWidth() {
@@ -273,6 +286,30 @@ public class CustomOptionsManager implements CustomOptions {
 
     public CustomOptionsManager setColorScheme(ColorScheme colorScheme) {
         applyCustomOption(colorScheme, "colorScheme", () -> TestContextHolder.get().set(CUSTOM_COLOR_SCHEME_KEY, colorScheme));
+        return this;
+    }
+
+    @Override
+    public CustomOptionsManager setForcedColors(String forcedColors) {
+        applyCustomOption(forcedColors, "forcedColors", () -> {
+            if (forcedColors == null || forcedColors.isBlank()) {
+                TestContextHolder.get().remove(CUSTOM_FORCED_COLORS_KEY);
+            } else {
+                TestContextHolder.get().set(CUSTOM_FORCED_COLORS_KEY, forcedColors.trim());
+            }
+        });
+        return this;
+    }
+
+    @Override
+    public CustomOptionsManager setContrast(String contrast) {
+        applyCustomOption(contrast, "contrast", () -> {
+            if (contrast == null || contrast.isBlank()) {
+                TestContextHolder.get().remove(CUSTOM_CONTRAST_KEY);
+            } else {
+                TestContextHolder.get().set(CUSTOM_CONTRAST_KEY, contrast.trim());
+            }
+        });
         return this;
     }
 

@@ -14,6 +14,8 @@ import com.microsoft.playwright.options.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
@@ -1082,5 +1084,131 @@ public abstract class BasePage {
 
     public Locator byLabel(Pattern label) {
         return recorder.byLabel(this, label);
+    }
+
+    // ===================== 页面时钟（Playwright 1.65 Clock 语义入口） =====================
+    // 全部为薄委托，公开签名只有框架类型 / JDK 类型；不暴露 Playwright Clock。
+
+    /** 安装假时钟：默认时间取 {@link com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock#instant()}。 */
+    public void clockInstall() {
+        PageClock.install(this);
+    }
+
+    /** 安装假时钟并指定初始时间。 */
+    public void clockInstall(Instant instant) {
+        PageClock.install(this, instant);
+    }
+
+    /** 跳到指定时间并暂停。 */
+    public void clockPauseAt(Instant instant) {
+        PageClock.pauseAt(this, instant);
+    }
+
+    /** 向前跳跃，到期定时器最多触发一次。 */
+    public void clockFastForward(Duration duration) {
+        PageClock.fastForward(this, duration);
+    }
+
+    /** 向前推进并逐个触发到期定时器。 */
+    public void clockRunFor(Duration duration) {
+        PageClock.runFor(this, duration);
+    }
+
+    /** 固定 Date.now()/new Date()，定时器继续运行。 */
+    public void clockSetFixedTime(Instant instant) {
+        PageClock.setFixedTime(this, instant);
+    }
+
+    /** 改系统时间但不触发定时器。 */
+    public void clockSetSystemTime(Instant instant) {
+        PageClock.setSystemTime(this, instant);
+    }
+
+    /** 恢复定时器流动（不卸载假时钟）。 */
+    public void clockResume() {
+        PageClock.resume(this);
+    }
+
+    /** 本 case 是否通过框架安装过时钟。 */
+    public boolean isClockInstalled() {
+        return PageClock.isInstalledForCurrentCase();
+    }
+
+    // ===================== Web Storage（显式业务操作） =====================
+    // 不自动清理；写入 localStorage 会影响 session storageState 快照，键安全由调用方负责。
+
+    public String getLocalStorageItem(String key) {
+        return BrowserStorage.getLocalStorageItem(this, key);
+    }
+
+    public void setLocalStorageItem(String key, String value) {
+        BrowserStorage.setLocalStorageItem(this, key, value);
+    }
+
+    public void removeLocalStorageItem(String key) {
+        BrowserStorage.removeLocalStorageItem(this, key);
+    }
+
+    public void clearLocalStorage() {
+        BrowserStorage.clearLocalStorage(this);
+    }
+
+    public List<String> localStorageKeys() {
+        return BrowserStorage.localStorageKeys(this);
+    }
+
+    public boolean containsLocalStorageItem(String key) {
+        return BrowserStorage.containsLocalStorageItem(this, key);
+    }
+
+    public String getSessionStorageItem(String key) {
+        return BrowserStorage.getSessionStorageItem(this, key);
+    }
+
+    public void setSessionStorageItem(String key, String value) {
+        BrowserStorage.setSessionStorageItem(this, key, value);
+    }
+
+    public void removeSessionStorageItem(String key) {
+        BrowserStorage.removeSessionStorageItem(this, key);
+    }
+
+    public void clearSessionStorage() {
+        BrowserStorage.clearSessionStorage(this);
+    }
+
+    public List<String> sessionStorageKeys() {
+        return BrowserStorage.sessionStorageKeys(this);
+    }
+
+    public boolean containsSessionStorageItem(String key) {
+        return BrowserStorage.containsSessionStorageItem(this, key);
+    }
+
+    // ===================== AI aria（ref 定位 / 快照断言） =====================
+
+    /**
+     * 按 AI 模式 aria snapshot 的 ref 定位元素（如 {@code e2}）。
+     *
+     * <p>只在主 frame 有效；iframe 上下文下由 {@link LocatorFactory#byRef} 显式抛框架异常，
+     * 不静默回退。
+     */
+    public PageElement elementByRef(String ref) {
+        return LocatorFactory.byRef(this, ref);
+    }
+
+    /** 采集 AI 模式（含 {@code [ref=e2]}）的页面 aria snapshot 文本。 */
+    public String aiAriaSnapshot() {
+        return PageAccessibility.aiAriaSnapshot(this);
+    }
+
+    /** 断言整页 aria snapshot 与期望 YAML 相符（默认超时沿用元素等待配置）。 */
+    public void assertMatchesAriaSnapshot(String expectedYaml) {
+        PageAccessibility.assertMatchesAriaSnapshot(this, expectedYaml);
+    }
+
+    /** 断言整页 aria snapshot 与期望 YAML 相符（显式超时秒）。 */
+    public void assertMatchesAriaSnapshot(String expectedYaml, int timeoutSec) {
+        PageAccessibility.assertMatchesAriaSnapshot(this, expectedYaml, timeoutSec);
     }
 }

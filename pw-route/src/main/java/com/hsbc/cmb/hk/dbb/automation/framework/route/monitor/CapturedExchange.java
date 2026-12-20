@@ -1,6 +1,9 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.monitor;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiSecurityDetailsSnapshot;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiServerAddrSnapshot;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiTimingSnapshot;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.CaptureStage;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SensitiveDataSanitizer;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.diag.RequestOrigin;
@@ -61,8 +64,11 @@ public final class CapturedExchange {
     private final AtomicBoolean settled = new AtomicBoolean(false);
 
     /**
-     * 已到达的真实响应句柄（响应轮询线程写入、业务线程消费时读取 body）。
-     * <b>绝不跨线程做协议调用</b>：body() 是协议调用，必须由业务线程（main，串行安全）在结算时读取。
+     * 已到达的真实响应句柄（响应投递入口写入、业务线程消费时读取）。
+     *
+     * <p><b>绝不跨线程做协议调用</b>：body() / securityDetails() / serverAddr() 都是协议调用，
+     * 必须由业务线程（main，串行安全）在结算时读取。双 sink 共享 body 时本句柄只用于元数据，
+     * 由 {@code CaptureSink.captureBodyNow} 统一取走并清空。</p>
      */
     private volatile Response heldResponse;
     /**
@@ -102,6 +108,17 @@ public final class CapturedExchange {
      * null 表示无异常（含按配置显式不读体时由调用方决定是否填写说明）。
      */
     private volatile String bodyUnavailableReason;
+
+    /**
+     * 响应元数据（均为框架自有不可变快照，不持有 Playwright 类型）。
+     *
+     * <p>线程铁律：{@code timing} 只在响应投递入口读 {@code request.timing()} 本地字段；
+     * {@code securityDetails}/{@code serverAddr} 只在业务线程、句柄存活处（{@code CaptureSink.captureBodyNow}）
+     * 读取，失败 fail-open 为 null。三者都用 volatile 保证跨线程可见。</p>
+     */
+    private volatile ApiTimingSnapshot timing;
+    private volatile ApiSecurityDetailsSnapshot securityDetails;
+    private volatile ApiServerAddrSnapshot serverAddr;
 
     /**
      * 请求归属三元组（所属 Page / Frame / 主文档导航代次），由 {@link com.hsbc.cmb.hk.dbb.automation
@@ -217,7 +234,7 @@ public final class CapturedExchange {
 
     // ── 仅 MonitorSink 调用（包内可见）──
 
-    /** 持有已到达的真实响应句柄（轮询线程写入；业务线程 take 后读 body —— 单线程串行）。 */
+    /** 持有已到达的真实响应句柄（投递入口写入；业务线程 take 后读 body / 元数据 —— 单线程串行）。 */
     void holdResponse(Response response) {
         this.heldResponse = response;
     }
@@ -344,6 +361,38 @@ public final class CapturedExchange {
     /** body 未物化的原因；null 表示无异常。 */
     String bodyUnavailableReason() {
         return bodyUnavailableReason;
+    }
+
+    /** 写入请求时序快照（响应投递入口只调一次；重复写入保留首次）。 */
+    void holdTiming(ApiTimingSnapshot snapshot) {
+        if (timing == null) {
+            timing = snapshot;
+        }
+    }
+
+    /** 请求时序快照（框架自有类型；null=驱动未提供或读取失败）。 */
+    public ApiTimingSnapshot timing() {
+        return timing;
+    }
+
+    /** 写入 TLS / 服务端地址快照（业务线程句柄存活处只调一次；重复写入保留首次）。 */
+    void holdResponseMetadata(ApiSecurityDetailsSnapshot details, ApiServerAddrSnapshot addr) {
+        if (securityDetails == null) {
+            securityDetails = details;
+        }
+        if (serverAddr == null) {
+            serverAddr = addr;
+        }
+    }
+
+    /** TLS 详情快照（框架自有类型；fail-open 读取，null=HTTP 或不可用）。 */
+    public ApiSecurityDetailsSnapshot securityDetails() {
+        return securityDetails;
+    }
+
+    /** 服务端地址快照（框架自有类型；fail-open 读取，null=不可用）。 */
+    public ApiServerAddrSnapshot serverAddr() {
+        return serverAddr;
     }
 
     /**

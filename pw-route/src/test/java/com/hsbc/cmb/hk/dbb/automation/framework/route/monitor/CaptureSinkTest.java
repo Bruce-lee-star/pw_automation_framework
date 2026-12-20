@@ -1,11 +1,17 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.monitor;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiSecurityDetailsSnapshot;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiServerAddrSnapshot;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiTimingSnapshot;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SensitiveDataSanitizer;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.ApiSpec;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.RouteCapability;
 import com.hsbc.cmb.hk.dbb.automation.framework.testsupport.ManualClock;
 import com.microsoft.playwright.Request;
 import com.microsoft.playwright.Response;
+import com.microsoft.playwright.options.SecurityDetails;
+import com.microsoft.playwright.options.ServerAddr;
+import com.microsoft.playwright.options.Timing;
 import org.junit.After;
 import org.junit.Test;
 
@@ -19,6 +25,8 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -267,5 +275,112 @@ public class CaptureSinkTest {
         sink.onResponseForSpec(other, mockResponse("https://host/api/users/1", 200));
 
         assertTrue( "跨规则投递不得定案本规则的快照", sink.dump().isEmpty());
+    }
+
+    @Test
+    public void timingIsReadFromRequestLocalFields() {
+        ApiSpec spec = ApiSpec.builder("/api/timing", RouteCapability.MONITOR)
+                .capture(true).captureBody(false).build();
+        Request request = mockRequest("https://host/api/timing");
+        Timing timing = new Timing();
+        timing.startTime = 1.0;
+        timing.domainLookupStart = 2.0;
+        timing.domainLookupEnd = 3.0;
+        timing.connectStart = 4.0;
+        timing.secureConnectionStart = 5.0;
+        timing.connectEnd = 6.0;
+        timing.requestStart = 7.0;
+        timing.responseStart = 8.0;
+        timing.responseEnd = 9.0;
+        when(request.timing()).thenReturn(timing);
+
+        CaptureSink sink = newSink(100, 30_000);
+        sink.recordRequest(request, spec);
+        sink.onResponseForSpec(spec, request, mockResponse("https://host/api/timing", 200));
+
+        CapturedApiCall call = sink.dump().get(0);
+        ApiTimingSnapshot captured = call.timing();
+        assertNotNull("request.timing() 的本地字段必须转成框架快照", captured);
+        assertEquals(1.0, captured.startTime(), 0.0);
+        assertEquals(7.0, captured.requestStart(), 0.0);
+        assertEquals(9.0, captured.responseEnd(), 0.0);
+    }
+
+    @Test
+    public void protocolMetadataIsReadOnlyDuringBusinessFlush() {
+        ApiSpec spec = ApiSpec.builder("/api/tls", RouteCapability.MONITOR)
+                .capture(true).captureBody(true).build();
+        Request request = mockRequest("https://host/api/tls");
+        Response response = mockResponse("https://host/api/tls", 200);
+        SecurityDetails details = new SecurityDetails();
+        details.issuer = "Test CA";
+        details.protocol = "TLSv1.3";
+        details.subjectName = "CN=host";
+        details.validFrom = 1.0;
+        details.validTo = 2.0;
+        ServerAddr addr = new ServerAddr();
+        addr.ipAddress = "127.0.0.1";
+        addr.port = 443;
+        when(response.securityDetails()).thenReturn(details);
+        when(response.serverAddr()).thenReturn(addr);
+
+        CaptureSink sink = newSink(100, 30_000);
+        sink.recordRequest(request, spec);
+        sink.onResponseForSpec(spec, request, response);
+        verify(response, never()).securityDetails();
+        verify(response, never()).serverAddr();
+
+        CapturedApiCall call = sink.dump().get(0);
+        verify(response).securityDetails();
+        verify(response).serverAddr();
+        ApiSecurityDetailsSnapshot secured = call.securityDetails();
+        assertNotNull(secured);
+        assertEquals("TLSv1.3", secured.protocol());
+        assertEquals("CN=host", secured.subjectName());
+        assertEquals((Object) 1.0, (Object) secured.validFrom());
+        ApiServerAddrSnapshot server = call.serverAddr();
+        assertNotNull(server);
+        assertEquals("127.0.0.1", server.ipAddress());
+        assertEquals(443, server.port());
+    }
+
+    @Test
+    public void protocolMetadataFailureIsFailOpenAndDoesNotAffectCapture() {
+        ApiSpec spec = ApiSpec.builder("/api/tls-fail", RouteCapability.MONITOR)
+                .capture(true).captureBody(true).build();
+        Request request = mockRequest("https://host/api/tls-fail");
+        Response response = mockResponse("https://host/api/tls-fail", 200);
+        when(response.securityDetails()).thenThrow(new IllegalStateException("driver closed"));
+        when(response.serverAddr()).thenThrow(new IllegalStateException("driver closed"));
+
+        CaptureSink sink = newSink(100, 30_000);
+        sink.recordRequest(request, spec);
+        sink.onResponseForSpec(spec, request, response);
+
+        CapturedApiCall call = sink.dump().get(0);
+        assertNull("协议元数据失败只记 debug，不进 DTO", call.securityDetails());
+        assertNull("协议元数据失败只记 debug，不进 DTO", call.serverAddr());
+        assertEquals((long) 200L, (long) call.responseStatus());
+        assertNotNull("元数据 fail-open 不得影响响应体采集", call.responseBody());
+    }
+
+    @Test
+    public void metadataIsStillCapturedWhenResponseBodyIsDisabled() {
+        ApiSpec spec = ApiSpec.builder("/api/no-body", RouteCapability.MONITOR)
+                .capture(true).captureBody(false).build();
+        Request request = mockRequest("https://host/api/no-body");
+        Response response = mockResponse("https://host/api/no-body", 200);
+        SecurityDetails details = new SecurityDetails();
+        details.protocol = "TLSv1.2";
+        when(response.securityDetails()).thenReturn(details);
+
+        CaptureSink sink = newSink(100, 30_000);
+        sink.recordRequest(request, spec);
+        sink.onResponseForSpec(spec, request, response);
+
+        CapturedApiCall call = sink.dump().get(0);
+        assertNull("captureBody(false) 时响应体仍为 null", call.responseBody());
+        assertNotNull("关闭响应体读取不等于关闭元数据", call.securityDetails());
+        assertEquals("TLSv1.2", call.securityDetails().protocol());
     }
 }

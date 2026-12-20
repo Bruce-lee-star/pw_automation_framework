@@ -5,6 +5,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.context.CustomOpti
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap.PlaywrightContextManager;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.AutoBrowserProcessor;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.page.engine.PageClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.factory.PageObjectFactory;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.session.SessionManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.FrameworkConfigManager;
@@ -393,6 +394,9 @@ public class PlaywrightLifecycleBridge {
      */
     public static void cleanupForScenario(boolean scenarioFailed) {
         logger.debug("Cleaning up for scenario...");
+        // 只清 Framework 的时钟安装标记；Playwright 1.65 Clock 无 uninstall/reset，假时钟随 Context 销毁。
+        // 此处（以及 closePage/closeContext 之前）绝不对 Context 发任何协议调用来"复位时钟"。
+        PageClock.resetTracking();
         // 路由命中证据 → 框架 报告：内核在 Playwright 事件线程（route 调用线程）只入队（那些线程直接写报告会丢），
         // 真正的写入必须发生在测试主线程 —— 本方法即场景收尾的主线程钩子。无 SPI 实现 / 非 框架 环境
         // 均静默降级（见 RouteEvidenceSink）；队列为空时是零成本空操作。
@@ -510,6 +514,8 @@ public class PlaywrightLifecycleBridge {
      */
     public static void cleanupForFeature() {
         logger.debug("Cleaning up for feature - closing Context (different feature requires fresh Context)...");
+        // 仅清 Framework 标记，不发 Playwright 协议调用（Context 即将关闭，Clock 无 reset API）。
+        PageClock.resetTracking();
         PlaywrightManager.closePage();
         PlaywrightManager.closeContext();
         //  窗口堆积修复：兜底回收残留 Context

@@ -16,6 +16,7 @@ import com.microsoft.playwright.assertions.LocatorAssertions;
 import com.microsoft.playwright.assertions.PlaywrightAssertions;
 import com.microsoft.playwright.TimeoutError;
 import com.microsoft.playwright.options.AriaRole;
+import com.microsoft.playwright.options.DropPayload;
 import com.microsoft.playwright.options.MouseButton;
 import com.microsoft.playwright.options.SelectOption;
 import com.microsoft.playwright.options.WaitForSelectorState;
@@ -30,6 +31,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.BiFunction;
 import java.util.function.Function;
@@ -287,6 +289,22 @@ public class PageElement {
      */
     public String normalizedLocatorCode() {
         return locatorInternal().normalize().toString();
+    }
+
+    /**
+     * 给定位器附加描述（Playwright 1.53 {@code Locator.describe}），返回<b>新的</b> {@link PageElement}。
+     *
+     * <p>描述只进 trace / 报告，不改变定位语义；底层仍为动态解析，不暴露裸 Locator。
+     *
+     * @param description 描述（不得为空）
+     * @return 带描述的新 PageElement
+     */
+    public PageElement describe(String description) {
+        Objects.requireNonNull(description, "description cannot be null");
+        if (description.isBlank()) {
+            throw new IllegalArgumentException("description cannot be blank");
+        }
+        return new PageElement(() -> locatorInternal().describe(description), description, page, group);
     }
 
     // ==================== Role 定位：在已定位元素上下文内按 ARIA role 向下定位（对齐 Playwright Locator.getByRole） ====================
@@ -1563,6 +1581,25 @@ public class PageElement {
         }
     }
 
+    /**
+     * 等待元素上 JS 表达式返回真值（Playwright 1.62 {@code Locator.waitForFunction}）。
+     *
+     * <p>原生方法返回 void 且选项只有 {@code setTimeout}；本门面沿用元素等待超时配置，
+     * 并返回 {@code this} 以支持链式调用。
+     *
+     * @param expression JS 表达式（函数会被自动调用），元素作为第 1 参、{@code arg} 作为第 2 参
+     * @param arg        传给表达式的参数（可为 null）
+     */
+    public PageElement waitForFunction(String expression, Object arg) {
+        Objects.requireNonNull(expression, "expression cannot be null");
+        executeWithRetry(() -> {
+            locatorInternal().waitForFunction(expression, arg,
+                    new Locator.WaitForFunctionOptions().setTimeout(opTimeout()));
+            return true;
+        }, "waitForFunction");
+        return this;
+    }
+
     /** 让元素失去焦点（对齐 Playwright {@code Locator.blur}）。 */
     public PageElement blur() {
         executeWithRetry(() -> {
@@ -1596,6 +1633,29 @@ public class PageElement {
             throw new ElementOperationException("ariaSnapshot", selector,
                     "Failed to capture ARIA snapshot", e);
         }
+    }
+
+    /** 断言本元素 aria snapshot 与期望 YAML 相符（超时沿用元素等待配置，向上取整且至少 1 秒）。 */
+    public void assertMatchesAriaSnapshot(String expectedYaml) {
+        assertMatchesAriaSnapshot(expectedYaml, defaultTimeoutSec());
+    }
+
+    /**
+     * 断言本元素 aria snapshot 与期望 YAML 相符（显式超时秒）。
+     *
+     * <p>内部走 Playwright 1.65 真实方法名 {@code matchesAriaSnapshot}（不是早期文档里的
+     * {@code toMatchAriaSnapshot}），断言对象只在方法内短暂持有，不对外返回。
+     */
+    public void assertMatchesAriaSnapshot(String expectedYaml, int timeoutSec) {
+        Objects.requireNonNull(expectedYaml, "expectedYaml cannot be null");
+        if (expectedYaml.isBlank()) {
+            throw new IllegalArgumentException("expectedYaml cannot be blank");
+        }
+        requirePositiveTimeout(timeoutSec);
+        MonitorAssertionCheckpoint.checkNow();
+        stateAssertions(locatorInternal()).matchesAriaSnapshot(expectedYaml,
+                new LocatorAssertions.MatchesAriaSnapshotOptions()
+                        .setTimeout(TimeUnit.SECONDS.toMillis(timeoutSec)));
     }
 
     // ==================== Hover / Focus / Check / Scroll ====================
@@ -1753,6 +1813,40 @@ public class PageElement {
             locatorInternal().dragTo(target.locatorInternal(), new Locator.DragToOptions().setTimeout(opTimeout()));
             return true;
         }, "dragTo");
+        return this;
+    }
+
+    /**
+     * 向本元素投放剪贴板类数据（Playwright 1.60 {@code Locator.drop} 的 data 形式）。
+     *
+     * <p>内部构造 {@code DropPayload} 并只填 data；公开签名无 Playwright 类型。
+     *
+     * @param mimeType MIME 类型（如 {@code text/plain} / {@code text/uri-list}）
+     * @param data     对应内容
+     */
+    public PageElement dropData(String mimeType, String data) {
+        Objects.requireNonNull(mimeType, "mimeType cannot be null");
+        Objects.requireNonNull(data, "data cannot be null");
+        DropPayload payload = new DropPayload().setData(Map.of(mimeType, data));
+        executeWithRetry(() -> {
+            locatorInternal().drop(payload, new Locator.DropOptions().setTimeout(opTimeout()));
+            return true;
+        }, "dropData");
+        return this;
+    }
+
+    /**
+     * 向本元素投放文件（Playwright 1.60 {@code Locator.drop} 的 files 形式）。
+     *
+     * <p>{@code files} 是 Playwright 接受的文件路径或内存 buffer 对象；本门面以 {@code Object} 承接，
+     * 不把 {@code DropPayload} 暴露到公开签名。
+     */
+    public PageElement dropFile(Object files) {
+        DropPayload payload = new DropPayload().setFiles(Objects.requireNonNull(files, "files cannot be null"));
+        executeWithRetry(() -> {
+            locatorInternal().drop(payload, new Locator.DropOptions().setTimeout(opTimeout()));
+            return true;
+        }, "dropFile");
         return this;
     }
 

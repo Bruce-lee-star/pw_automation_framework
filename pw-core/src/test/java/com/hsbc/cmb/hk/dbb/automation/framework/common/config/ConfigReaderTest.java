@@ -76,6 +76,22 @@ public class ConfigReaderTest {
     }
 
     @Test
+    public void contextMediaKeysAreRegisteredWithEmptyDefaults() {
+        ConfigRegistry forcedColors = ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_FORCED_COLORS;
+        ConfigRegistry contrast = ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_CONTRAST;
+
+        assertEquals("playwright.context.forcedColors", forcedColors.key());
+        assertEquals("playwright.context.contrast", contrast.key());
+        assertEquals("默认留空 = 不覆盖 Playwright 默认值", "", forcedColors.defaultValue());
+        assertEquals("默认留空 = 不覆盖 Playwright 默认值", "", contrast.defaultValue());
+        assertEquals(forcedColors, ConfigRegistry.of(forcedColors.key()));
+        assertEquals(contrast, ConfigRegistry.of(contrast.key()));
+        assertEquals("注册表键必须唯一（防 golden 基线漂移）",
+                ConfigRegistry.all().size(),
+                ConfigRegistry.all().stream().map(ConfigRegistry::key).distinct().count());
+    }
+
+    @Test
     public void envKeyNormalizationMapsDotsAndDashes() {
         assertEquals("API_BASE_URI", ConfigReader.toEnvKey("api.base.uri"));
         assertEquals("FRAMEWORK_PLAYWRIGHT_HEADLESS",

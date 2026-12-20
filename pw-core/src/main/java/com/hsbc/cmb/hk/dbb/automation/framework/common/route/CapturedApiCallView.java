@@ -35,6 +35,9 @@ import java.util.Set;
  * @param stage                采集生命周期阶段；经业务 SPI 返回的记录恒为
  *                             {@link CaptureStage#BODY_MATERIALIZED}
  * @param bodyUnavailableReason body 为空/未物化的原因（固定英文文案）；null = 无异常
+ * @param timing                请求时序快照（框架自有类型；null=未提供）
+ * @param securityDetails       TLS 详情快照（框架自有类型；fail-open 读取，null=未提供）
+ * @param serverAddr            服务端地址快照（框架自有类型；fail-open 读取，null=未提供）
  */
 public record CapturedApiCallView(
         String pattern,
@@ -54,7 +57,27 @@ public record CapturedApiCallView(
         byte[] responseBodyBytes,
         RequestOriginView origin,
         CaptureStage stage,
-        String bodyUnavailableReason) {
+        String bodyUnavailableReason,
+        ApiTimingSnapshot timing,
+        ApiSecurityDetailsSnapshot securityDetails,
+        ApiServerAddrSnapshot serverAddr) {
+
+    /**
+     * 兼容构造（旧 18 参签名，即新增元数据之前的全参构造）：三项响应元数据按 null 处理。
+     */
+    public CapturedApiCallView(
+            String pattern, String method, String url,
+            Map<String, String> requestHeaders, String requestBodyPreview,
+            Integer responseStatus, Map<String, String> responseHeaders,
+            String responseBody, boolean responseBodyTruncated,
+            long durationMs, boolean timedOut, long recordedAtMillis,
+            Set<String> channels, String contentType, byte[] responseBodyBytes,
+            RequestOriginView origin, CaptureStage stage, String bodyUnavailableReason) {
+        this(pattern, method, url, requestHeaders, requestBodyPreview, responseStatus, responseHeaders,
+                responseBody, responseBodyTruncated, durationMs, timedOut, recordedAtMillis,
+                channels, contentType, responseBodyBytes, origin, stage, bodyUnavailableReason,
+                null, null, null);
+    }
 
     /**
      * 兼容构造（旧 16 参签名）：测试夹具与非采集路径沿用"已完成"阶段，业务只读过滤不会误伤。

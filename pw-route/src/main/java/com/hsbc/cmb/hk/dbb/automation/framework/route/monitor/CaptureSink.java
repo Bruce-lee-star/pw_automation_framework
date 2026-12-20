@@ -1,6 +1,9 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.monitor;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiSecurityDetailsSnapshot;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiServerAddrSnapshot;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiTimingSnapshot;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.CaptureStage;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteEvidenceRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.diag.OriginResolver;
@@ -10,6 +13,9 @@ import com.hsbc.cmb.hk.dbb.automation.framework.route.util.DriverErrors;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.util.MediaType;
 import com.microsoft.playwright.Request;
 import com.microsoft.playwright.Response;
+import com.microsoft.playwright.options.SecurityDetails;
+import com.microsoft.playwright.options.ServerAddr;
+import com.microsoft.playwright.options.Timing;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -36,6 +42,18 @@ import java.util.concurrent.atomic.AtomicLong;
  *       （<b>零协议调用</b>；{@code Response.body()} 是协议调用，延后到业务线程 main 由
  *       {@link #flushPendingResponses} 读取）→ 定案入队；</li>
  *   <li>{@link #dump} 在业务线程调用（消费式快照；含 pending 超时定案）。</li>
+ * </ul>
+ *
+ * <p><b>响应元数据 · 协议调用线程铁律</b>：
+ * <ul>
+ *   <li>{@code timing} 只允许在 {@link #onResponseForSpec(ApiSpec, Request, Response, ResponseBodySnapshot)}
+ *       读 {@code request.timing()}：驱动已物化的本地字段，零协议调用；</li>
+ *   <li>{@code securityDetails()} / {@code serverAddr()} 是<b>协议调用</b>，只允许在业务线程、
+ *       响应句柄存活处（{@link #captureBodyNow} / {@link #captureBodyFromSnapshot}）读取，
+ *       且必须 try/catch fail-open —— 失败只记 debug、不得影响采集；</li>
+ *   <li>两者都先转成框架自有不可变快照（{@code ApiTimingSnapshot} /
+ *       {@code ApiSecurityDetailsSnapshot} / {@code ApiServerAddrSnapshot}），
+ *       <b>不把 Playwright options 对象交给跨模块 DTO / View</b>。</li>
  * </ul>
  *
  * <p><b>不订阅 Playwright response 事件</b>：与 {@link MonitorSink} 同源——该订阅会令驱动在
@@ -171,8 +189,8 @@ public final class CaptureSink {
      * <p>与请求侧 {@link #recordRequest} 使用同一 {@link ApiSpec} 实例定位 pending 队列，
      * 但配对由<b>请求身份</b>（{@code request} 引用）在队列内精确取出，故<b>不再做 URL 匹配、也不按 FIFO 队头盲取</b>——
      * 同 pattern 并发多请求时，响应只归档到"与其共享同一 {@link Request} 引用"的交换，杜绝串扰。
-     * 响应体采集（{@code captureBody}）<b>不在此线程读取</b>（延后到业务线程 main 由 flushPendingResponses 读取；（3xx 短路、
-     * BodyStore 留存，见 {@link #captureBodyNow}）；未开启则直接入队。
+     * 响应体采集（{@code captureBody}）<b>不在此线程读取</b>（延后到业务线程 main 由
+     * {@link #captureBodyNow} 读取；3xx 短路、BodyStore 留存）；未开启也在同一业务方法里只取元数据、直接入队。
      *
      * @param spec     该请求在 dispatch 时命中的规则（与 recordRequest 同一实例）
      * @param request  该请求的 {@link Request} 引用（用于请求身份精确配对）；null 时退化为 FIFO
@@ -183,8 +201,12 @@ public final class CaptureSink {
     }
 
     /**
-     * 响应侧投递（双 sink 共享响应体路径）：{@code sharedBody} 非空时不再持有活句柄，
-     * 也不再调用 {@code Response.body()}——同一次读取结果已由 runtime 生成并同时交给 Monitor。
+     * 响应侧投递（双 sink 共享响应体路径）：{@code sharedBody} 非空时不再调用 {@code Response.body()}
+     * ——同一次读取结果已由 runtime 生成并同时交给 Monitor；活句柄仅保留给业务线程读取协议元数据，
+     * 由 {@link #captureBodyNow} 取走后清空。
+     *
+     * <p><b>协议调用线程铁律</b>：本方法只读 {@code request.timing()} 本地字段（零协议调用）；
+     * {@code securityDetails()} / {@code serverAddr()} 绝不在此处触碰。</p>
      */
     public void onResponseForSpec(ApiSpec spec, Request request, Response response,
                                   ResponseBodySnapshot sharedBody) {
@@ -213,11 +235,15 @@ public final class CaptureSink {
         // **零协议调用**（body() 是协议调用，一律延后到业务线程 main 读取 —— 2026-10-11 定稿）。
         CapturedExchange snapshot = matchByRequest(pending, request);
         if (snapshot != null) {
+            // 这里只允许读 request.timing()：驱动本地字段，零协议调用。
+            // securityDetails()/serverAddr() 绝不在此线程触碰，统一延后到业务线程的 captureBodyNow。
+            snapshot.holdTiming(safeTiming(request));
             snapshot.markResponse(response.status(), response.headers());
+            // 活句柄统一保留：无 sharedBody 时供业务线程延迟读 body；有 sharedBody 时仅供
+            // captureBodyNow 读取协议元数据（body 仍用共享快照）。统一由 captureBodyNow take 后清空。
+            snapshot.holdResponse(response);
             if (sharedBody != null) {
-                snapshot.holdSharedBody(sharedBody); // 双 sink 共享：body 已读，不再持有活句柄
-            } else {
-                snapshot.holdResponse(response); // 持有句柄：业务线程（flush）延迟读 body
+                snapshot.holdSharedBody(sharedBody);
             }
             pendingMaterialization.add(snapshot);
             // 唤醒所有等待者：记录已到达（待业务线程 flush 物化）——waitFor 循环会先 flush
@@ -264,12 +290,23 @@ public final class CaptureSink {
      * 入口调用。<b>轮询线程不再触碰 body()</b>（body() 是协议调用；2026-10-11 定稿：轮询线程零协议调用，
      * 与 main 并发泵 Connection 会触发 HashMap 竞态 ⇒ 级联 Object doesn't exist，E2E run5 实证）。
      *
+     * <p>本方法也是响应协议元数据的<b>唯一读取点</b>：{@code securityDetails()} / {@code serverAddr()}
+     * 只允许在此业务线程、句柄存活处调用，逐项 try/catch fail-open（失败只 debug，不影响采集）。
+     *
      * <p>读取失败保持 fail-open：保留核心快照（body=null）并计数，绝不抛异常、绝不判场景失败。</p>
      */
-    private void captureBodyNow(CapturedExchange snapshot, ApiSpec spec) {
+    private void captureBodyNow(CapturedExchange snapshot, ApiSpec spec, boolean readBody) {
+        Response response = snapshot.takeHeldResponse();
         ResponseBodySnapshot shared = snapshot.takeSharedBody();
+        // 协议元数据：在句柄存活的业务线程读取；逐项 fail-open，单项失败不影响另一项与响应体采集。
+        snapshot.holdResponseMetadata(safeSecurityDetails(response), safeServerAddr(response));
+        if (!readBody) {
+            // 规则显式关闭读体：元数据仍照常记录，body 为 null 是预期语义。
+            snapshot.markBodyMaterialized();
+            enqueue(snapshot, null, null, false);
+            return;
+        }
         if (shared == null) {
-            Response response = snapshot.takeHeldResponse();
             if (response == null) {
                 // 句柄已被回收（页面跳转 / 驱动清理）：body 不可读，保留 status/headers 快照
                 bodyReadFailures.incrementAndGet();
@@ -284,6 +321,64 @@ public final class CaptureSink {
             shared = ResponseBodySnapshot.read(response);
         }
         captureBodyFromSnapshot(snapshot, spec, shared);
+    }
+
+    /**
+     * 只在这里读 {@code request.timing()} 的驱动本地字段（零协议调用），并转成框架自有快照。
+     */
+    private static ApiTimingSnapshot safeTiming(Request request) {
+        if (request == null) {
+            return null;
+        }
+        try {
+            Timing timing = request.timing();
+            if (timing == null) {
+                return null;
+            }
+            return new ApiTimingSnapshot(timing.startTime, timing.domainLookupStart, timing.domainLookupEnd,
+                    timing.connectStart, timing.secureConnectionStart, timing.connectEnd,
+                    timing.requestStart, timing.responseStart, timing.responseEnd);
+        } catch (Throwable t) {
+            LOGGER.debug("[Route] capture timing unavailable (non-fatal): {}", DriverErrors.shortMessage(t));
+            return null;
+        }
+    }
+
+    /** 业务线程句柄存活处读取 TLS 详情；失败只 debug，采集继续。 */
+    private static ApiSecurityDetailsSnapshot safeSecurityDetails(Response response) {
+        if (response == null) {
+            return null;
+        }
+        try {
+            SecurityDetails details = response.securityDetails();
+            if (details == null) {
+                return null;
+            }
+            return new ApiSecurityDetailsSnapshot(details.issuer, details.protocol, details.subjectName,
+                    details.validFrom, details.validTo);
+        } catch (Throwable t) {
+            LOGGER.debug("[Route] capture securityDetails unavailable (non-fatal): {}",
+                    DriverErrors.shortMessage(t));
+            return null;
+        }
+    }
+
+    /** 业务线程句柄存活处读取服务端地址；失败只 debug，采集继续。 */
+    private static ApiServerAddrSnapshot safeServerAddr(Response response) {
+        if (response == null) {
+            return null;
+        }
+        try {
+            ServerAddr addr = response.serverAddr();
+            if (addr == null) {
+                return null;
+            }
+            return new ApiServerAddrSnapshot(addr.ipAddress, addr.port);
+        } catch (Throwable t) {
+            LOGGER.debug("[Route] capture serverAddr unavailable (non-fatal): {}",
+                    DriverErrors.shortMessage(t));
+            return null;
+        }
     }
 
     /** 消费共享响应体快照并完成留存/定案（双 sink 与单 sink 路径共用，语义完全一致）。 */
@@ -372,14 +467,8 @@ public final class CaptureSink {
             // 就默认读取响应体（MONITOR 恒采集；all.type=true 时其它类型也一并采集）；
             // 仅逐规则 .captureBody(false) 显式关闭时例外（超大响应等场景的逃生阀）。
             boolean readBody = spec != null && !spec.captureBodyExplicitlyOff();
-            if (readBody) {
-                captureBodyNow(snapshot, spec); // 业务线程（main）：读 body 后入队
-            } else {
-                // 规则显式关闭读体：按配置完成物化流程，body 为 null 是预期语义。
-                // 仍推进到 BODY_MATERIALIZED，否则 .captureBody(false) 会整体从业务查询中消失。
-                snapshot.markBodyMaterialized();
-                enqueue(snapshot, null, null, false);
-            }
+            // 统一走 captureBodyNow：即便 captureBody(false) 也在此读取响应协议元数据（业务线程铁律）。
+            captureBodyNow(snapshot, spec, readBody);
         }
     }
 
@@ -526,7 +615,8 @@ public final class CaptureSink {
                 snapshot.recordedAtMillis(),
                 snapshot.channels(), snapshot.primaryChannel(),
                 contentType, null, body, captureSeq, snapshot.origin(),
-                snapshot.stage(), snapshot.bodyUnavailableReason());
+                snapshot.stage(), snapshot.bodyUnavailableReason(),
+                snapshot.timing(), snapshot.securityDetails(), snapshot.serverAddr());
     }
 
     /**
@@ -878,7 +968,8 @@ public final class CaptureSink {
                 c.requestHeaders(), c.requestBodyPreview(), c.responseStatus(), c.responseHeaders(),
                 responseText, c.responseBodyTruncated(), c.durationMs(), c.timedOut(),
                 c.recordedAtMillis(), c.channels(), c.contentType(), responseBytes,
-                toOriginView(c.origin()), c.stage(), c.bodyUnavailableReason());
+                toOriginView(c.origin()), c.stage(), c.bodyUnavailableReason(),
+                c.timing(), c.securityDetails(), c.serverAddr());
     }
 
     /** 归属映射：pw-route 的 {@link RequestOrigin} → pw-core 的跨模块视图（null 安全）。 */

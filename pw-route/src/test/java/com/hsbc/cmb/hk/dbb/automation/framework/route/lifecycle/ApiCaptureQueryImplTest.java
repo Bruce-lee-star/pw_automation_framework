@@ -1,7 +1,12 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.lifecycle;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiCaptureQuery;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiSecurityDetailsSnapshot;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiServerAddrSnapshot;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiTimingSnapshot;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.CaptureStage;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.CapturedApiCallView;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RequestOriginView;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.RouteEngine;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.RouteDsl;
 import com.microsoft.playwright.APIRequestContext;
@@ -10,6 +15,9 @@ import com.microsoft.playwright.Frame;
 import com.microsoft.playwright.Request;
 import com.microsoft.playwright.Response;
 import com.microsoft.playwright.Route;
+import com.microsoft.playwright.options.SecurityDetails;
+import com.microsoft.playwright.options.ServerAddr;
+import com.microsoft.playwright.options.Timing;
 import org.junit.After;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
@@ -17,6 +25,7 @@ import org.mockito.ArgumentCaptor;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 
@@ -79,6 +88,16 @@ public class ApiCaptureQueryImplTest {
         assertEquals("只读视图必须携带解码后的响应体（门面断言依赖它）", CAP_BODY, view.responseBody());
         assertEquals("application/json", view.contentType());
         assertNotNull("渠道信息必须可见（MONITOR 主渠道）", view.channels());
+        ApiTimingSnapshot timing = view.timing();
+        assertNotNull("时序快照必须经 SPI 透传", timing);
+        assertEquals(2.0, timing.requestStart(), 0.0);
+        ApiSecurityDetailsSnapshot security = view.securityDetails();
+        assertNotNull("TLS 快照必须经 SPI 透传", security);
+        assertEquals("TLSv1.3", security.protocol());
+        ApiServerAddrSnapshot server = view.serverAddr();
+        assertNotNull("服务端地址快照必须经 SPI 透传", server);
+        assertEquals("127.0.0.1", server.ipAddress());
+        assertEquals(443, server.port());
 
         assertEquals("每个 pattern 的最近一次记录", 1, spi.getAllLastApiCalls(ctx).size());
 
@@ -150,6 +169,24 @@ public class ApiCaptureQueryImplTest {
         assertNull(spi.getLastApiCall(ctx, CAP_PATTERN));
     }
 
+    @Test
+    public void viewLegacyConstructorsKeepMetadataNull() {
+        CapturedApiCallView legacy16 = new CapturedApiCallView("/api/legacy", "GET", "https://host/api/legacy",
+                Map.of(), null, 200, Map.of(), null, false, 1L, false, 2L,
+                Set.of(), "application/json", new byte[0], RequestOriginView.UNKNOWN);
+        assertNull("旧 16 参 View 构造必须零改动", legacy16.timing());
+        assertNull("旧 16 参 View 构造必须零改动", legacy16.securityDetails());
+        assertNull("旧 16 参 View 构造必须零改动", legacy16.serverAddr());
+
+        CapturedApiCallView legacy18 = new CapturedApiCallView("/api/legacy", "GET", "https://host/api/legacy",
+                Map.of(), null, 200, Map.of(), null, false, 1L, false, 2L,
+                Set.of(), "application/json", new byte[0], RequestOriginView.UNKNOWN,
+                CaptureStage.BODY_MATERIALIZED, null);
+        assertNull("旧 18 参 View 构造必须零改动", legacy18.timing());
+        assertNull("旧 18 参 View 构造必须零改动", legacy18.securityDetails());
+        assertNull("旧 18 参 View 构造必须零改动", legacy18.serverAddr());
+    }
+
     // ── 夹具 ──
 
     private BrowserContext mockContext() {
@@ -172,6 +209,11 @@ public class ApiCaptureQueryImplTest {
         when(frame.parentFrame()).thenReturn(null);
         when(request.frame()).thenReturn(frame);
         when(request.existingResponse()).thenReturn(response);
+        Timing timing = new Timing();
+        timing.startTime = 1.0;
+        timing.requestStart = 2.0;
+        timing.responseEnd = 3.0;
+        when(request.timing()).thenReturn(timing);
         return request;
     }
 
@@ -180,6 +222,14 @@ public class ApiCaptureQueryImplTest {
         when(response.status()).thenReturn(200);
         when(response.headers()).thenReturn(Map.of("content-type", "application/json"));
         when(response.body()).thenReturn(body.getBytes(StandardCharsets.UTF_8));
+        SecurityDetails details = new SecurityDetails();
+        details.protocol = "TLSv1.3";
+        details.issuer = "Test CA";
+        when(response.securityDetails()).thenReturn(details);
+        ServerAddr addr = new ServerAddr();
+        addr.ipAddress = "127.0.0.1";
+        addr.port = 443;
+        when(response.serverAddr()).thenReturn(addr);
         return response;
     }
 

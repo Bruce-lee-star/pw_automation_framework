@@ -20,6 +20,8 @@ import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.ColorScheme;
+import com.microsoft.playwright.options.Contrast;
+import com.microsoft.playwright.options.ForcedColors;
 import com.microsoft.playwright.options.Geolocation;
 import com.microsoft.playwright.options.LoadState;
 import org.slf4j.Logger;
@@ -472,8 +474,10 @@ public class PlaywrightContextManager {
 
     /**
      * 配置框架默认 Context 选项
+     *
+     * @apiNote 框架内部能力（包级私有）：仅供 {@link #createContext()} 接线与同包单测断言。
      */
-    private static void configureDefaultContextOptions(Browser.NewContextOptions contextOptions) {
+    static void configureDefaultContextOptions(Browser.NewContextOptions contextOptions) {
         // 启用文件下载（Playwright 安全策略默认禁止下载，需显式开启）
         contextOptions.setAcceptDownloads(true);
 
@@ -547,6 +551,19 @@ public class PlaywrightContextManager {
         String colorScheme = PlaywrightManager.config().getColorScheme();
         contextOptions.setColorScheme(ColorScheme.valueOf(colorScheme.toUpperCase().replace("-", "_")));
 
+        // Playwright 1.65 媒体特性：空串 = 不设置（沿用驱动默认值）；非法值 fail-fast，与 colorScheme 口径一致。
+        // 不做 clientCertificates：涉及私钥/口令落盘与脱敏，本轮延后。
+        ForcedColors defaultForcedColors = parseForcedColors(PlaywrightManager.config().getForcedColors());
+        if (defaultForcedColors != null) {
+            contextOptions.setForcedColors(defaultForcedColors);
+            logger.debug("Setting context forcedColors from config: {}", defaultForcedColors);
+        }
+        Contrast defaultContrast = parseContrast(PlaywrightManager.config().getContrast());
+        if (defaultContrast != null) {
+            contextOptions.setContrast(defaultContrast);
+            logger.debug("Setting context contrast from config: {}", defaultContrast);
+        }
+
         // 配置录屏
         if (PlaywrightManager.config().isRecordVideoEnabled()) {
             screenSize = PlaywrightManager.config().getAvailableScreenSize();
@@ -612,12 +629,63 @@ public class PlaywrightContextManager {
         applyIfNotNull(cm.getHasTouch(), "hasTouch", () -> contextOptions.setHasTouch(cm.getHasTouch()));
         applyIfNotNull(cm.getColorScheme(), "colorScheme", () -> contextOptions.setColorScheme(cm.getColorScheme()));
 
+        // 自定义值覆盖框架默认配置；同样只接受 Playwright 1.65 支持的枚举名，非法值 fail-fast。
+        ForcedColors customForcedColors = parseForcedColors(cm.getForcedColors());
+        applyIfNotNull(customForcedColors, "forcedColors",
+                () -> contextOptions.setForcedColors(customForcedColors));
+        Contrast customContrast = parseContrast(cm.getContrast());
+        applyIfNotNull(customContrast, "contrast",
+                () -> contextOptions.setContrast(customContrast));
+
         // Viewport（需要两个值均非空）
         Integer vw = cm.getViewportWidth();
         Integer vh = cm.getViewportHeight();
         if (vw != null && vh != null) {
             contextOptions.setViewportSize(vw, vh);
             logger.debug("Using custom viewportSize: {}x{}", vw, vh);
+        }
+    }
+
+    /**
+     * 把框架配置/自定义选项中的字符串解析为 Playwright 1.65 的 {@link ForcedColors}。
+     *
+     * <p>空白（含 {@code null}）返回 {@code null}，表示不设置该选项、沿用驱动默认值；
+     * 非法值直接抛 {@link IllegalArgumentException}（与 colorScheme 的 fail-fast 口径一致），
+     * 绝不静默降级成另一种媒体模拟。</p>
+     *
+     * @apiNote 框架内部能力（包级私有）：供同包 {@link PlaywrightContextSpec} 与单测复用。
+     */
+    static ForcedColors parseForcedColors(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String name = raw.trim().toUpperCase(java.util.Locale.ROOT).replace('-', '_');
+        try {
+            return ForcedColors.valueOf(name);
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException(
+                    "Illegal forcedColors '" + raw + "'; expected ACTIVE or NONE (case-insensitive)", ex);
+        }
+    }
+
+    /**
+     * 把框架配置/自定义选项中的字符串解析为 Playwright 1.65 的 {@link Contrast}。
+     *
+     * <p>空白语义与 {@link #parseForcedColors(String)} 一致；合法值为
+     * {@code NO_PREFERENCE} / {@code MORE}。</p>
+     *
+     * @apiNote 框架内部能力（包级私有）：供同包 {@link PlaywrightContextSpec} 与单测复用。
+     */
+    static Contrast parseContrast(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String name = raw.trim().toUpperCase(java.util.Locale.ROOT).replace('-', '_');
+        try {
+            return Contrast.valueOf(name);
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException(
+                    "Illegal contrast '" + raw + "'; expected NO_PREFERENCE or MORE (case-insensitive)", ex);
         }
     }
 

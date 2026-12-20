@@ -1,8 +1,15 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.engine;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.web.codegen.spi.RoleCodegenBridgeRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
+import com.microsoft.playwright.Page;
+import com.microsoft.playwright.assertions.PageAssertions;
+import com.microsoft.playwright.assertions.PlaywrightAssertions;
+import com.microsoft.playwright.options.AriaSnapshotMode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import java.util.concurrent.TimeUnit;
 
 /**
  * 可访问性操作工厂（WEB-P1-2 Phase 4）：从 {@link BasePage} 下沉 {@code dumpAccessibilityRoles}。
@@ -36,5 +43,43 @@ public final class PageAccessibility {
                 b -> b.dumpAccessibilityRoles(bp.getPage()),
                 () -> log.warn(
                         "[a11y] framework-codegen module not loaded, skipping accessibility role dump"));
+    }
+
+    /**
+     * 采集 AI 模式的页面 aria snapshot：包含 {@code [ref=e2]} 元素引用与 iframe 子树，
+     * 与 Playwright 1.64+ 的 {@code Page.getByRef(ref)} 配套使用。
+     *
+     * <p>返回纯文本，不暴露 Playwright 快照对象。
+     */
+    public static String aiAriaSnapshot(BasePage bp) {
+        requirePage(bp);
+        return bp.getPage().ariaSnapshot(new Page.AriaSnapshotOptions().setMode(AriaSnapshotMode.AI));
+    }
+
+    /** 断言整页 aria snapshot 与期望 YAML 相符，超时沿用元素等待配置。 */
+    public static void assertMatchesAriaSnapshot(BasePage bp, String expectedYaml) {
+        int timeoutSec = Math.max(1, (int) Math.ceil(PlaywrightManager.config().getElementCheckTimeout() / 1000.0));
+        assertMatchesAriaSnapshot(bp, expectedYaml, timeoutSec);
+    }
+
+    /** 断言整页 aria snapshot 与期望 YAML 相符（显式超时秒）。 */
+    public static void assertMatchesAriaSnapshot(BasePage bp, String expectedYaml, int timeoutSec) {
+        requirePage(bp);
+        if (expectedYaml == null || expectedYaml.isBlank()) {
+            throw new IllegalArgumentException("expectedYaml must not be null or blank");
+        }
+        if (timeoutSec <= 0) {
+            throw new IllegalArgumentException("timeoutSec must be > 0");
+        }
+        bp.ensurePageValid();
+        PlaywrightAssertions.assertThat(bp.getPage()).matchesAriaSnapshot(expectedYaml,
+                new PageAssertions.MatchesAriaSnapshotOptions()
+                        .setTimeout(TimeUnit.SECONDS.toMillis(timeoutSec)));
+    }
+
+    private static void requirePage(BasePage bp) {
+        if (bp == null) {
+            throw new IllegalArgumentException("BasePage must not be null for accessibility operations");
+        }
     }
 }

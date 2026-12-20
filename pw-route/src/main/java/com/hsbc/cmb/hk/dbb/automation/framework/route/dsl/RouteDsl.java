@@ -13,10 +13,12 @@ import org.slf4j.LoggerFactory;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Route DSL —— 流式构建路由规则并注册到 per-context 运行时。
@@ -70,6 +72,13 @@ import java.util.Objects;
  * 语义是<b>注册期即时快照</b> —— 不留存任何采集载体 / 临时文件引用，故采集器的 {@code reset()} 与驱逐
  * 不会影响已注册的回放规则（契约见 {@code CapturedBody}）。文本体走文本通道；<b>非文本体走字节保真
  * 通道</b>逐字节回放（历史实现经 UTF-8 往返会损坏二进制）。
+ *
+ * <p><b>标准 HAR 回放门面</b>：{@link #playbackHar(Page, Path)} /
+ * {@link #playbackHar(BrowserContext, Path)}（及带 {@link HarPlaybackOptions} 的重载）把框架自有
+ * options 映射到 Playwright {@code routeFromHAR(path, options)}，不对外暴露原生 options 类型。
+ * 返回的 {@link AutoCloseable} 句柄 close() 只释放框架侧可撤销状态，<b>不调用 unrouteAll()</b>——
+ * HAR 回放规则需由 context/page 生命周期统一回收，否则会误清框架注册的 HTTP 规则。
+ * HAR 录制本轮延后，本类只提供回放门面。
  *
  * <p>示例：
  * <pre>{@code
@@ -152,6 +161,94 @@ public final class RouteDsl {
     public static RouteSession session(Page page) {
         Objects.requireNonNull(page, "page");
         return new RouteSession(page.context());
+    }
+
+    // ── 标准 HAR 回放门面（录制本轮延后）──
+
+    /**
+     * 框架自有 HAR 回放选项：<b>不暴露 Playwright 原生 options 类型</b>。
+     *
+     * @param update    是否以真实响应回写 HAR（映射到底层 {@code setUpdate(boolean)}）
+     * @param urlFilter 可选 URL 过滤表达式（null 表示不设置底层 url 选项）
+     */
+    public record HarPlaybackOptions(boolean update, String urlFilter) {
+        /** 默认回放：不更新 HAR、不过滤 URL。 */
+        public static final HarPlaybackOptions DEFAULT = new HarPlaybackOptions(false, null);
+    }
+
+    /**
+     * Page 维度的标准 HAR 回放（默认不更新、不过滤 URL）。
+     *
+     * <p>内部调用 {@code page.routeFromHAR(path, options)}。返回句柄 close() 只释放框架侧
+     * 可撤销状态，<b>不调用 unrouteAll()</b>：<b>HAR 回放规则需由 context/page 生命周期统一回收</b>，
+     * 否则会误清框架注册的 HTTP 规则。</p>
+     */
+    public static AutoCloseable playbackHar(Page page, Path harFile) {
+        return playbackHar(page, harFile, HarPlaybackOptions.DEFAULT);
+    }
+
+    /**
+     * BrowserContext 维度的标准 HAR 回放（默认不更新、不过滤 URL）。
+     *
+     * <p>close() 语义同 {@link #playbackHar(Page, Path)}：不注销驱动规则。</p>
+     */
+    public static AutoCloseable playbackHar(BrowserContext context, Path harFile) {
+        return playbackHar(context, harFile, HarPlaybackOptions.DEFAULT);
+    }
+
+    /** Page 维度 HAR 回放（框架自有 options；原生映射只在门面内部完成）。 */
+    public static AutoCloseable playbackHar(Page page, Path harFile, HarPlaybackOptions options) {
+        Objects.requireNonNull(page, "page");
+        Objects.requireNonNull(harFile, "harFile");
+        Objects.requireNonNull(options, "options");
+        page.routeFromHAR(harFile, toPageHarOptions(options));
+        return new HarPlaybackHandle();
+    }
+
+    /** BrowserContext 维度 HAR 回放（框架自有 options；原生映射只在门面内部完成）。 */
+    public static AutoCloseable playbackHar(BrowserContext context, Path harFile, HarPlaybackOptions options) {
+        Objects.requireNonNull(context, "context");
+        Objects.requireNonNull(harFile, "harFile");
+        Objects.requireNonNull(options, "options");
+        context.routeFromHAR(harFile, toContextHarOptions(options));
+        return new HarPlaybackHandle();
+    }
+
+    private static Page.RouteFromHAROptions toPageHarOptions(HarPlaybackOptions options) {
+        Page.RouteFromHAROptions nativeOptions = new Page.RouteFromHAROptions();
+        nativeOptions.setUpdate(options.update());
+        if (options.urlFilter() != null) {
+            nativeOptions.setUrl(options.urlFilter());
+        }
+        return nativeOptions;
+    }
+
+    private static BrowserContext.RouteFromHAROptions toContextHarOptions(HarPlaybackOptions options) {
+        BrowserContext.RouteFromHAROptions nativeOptions = new BrowserContext.RouteFromHAROptions();
+        nativeOptions.setUpdate(options.update());
+        if (options.urlFilter() != null) {
+            nativeOptions.setUrl(options.urlFilter());
+        }
+        return nativeOptions;
+    }
+
+    /**
+     * HAR 回放句柄：close() 幂等，只标记框架侧状态已关闭。
+     *
+     * <p>刻意不调用 {@code unrouteAll()} / 任何单条 unroute —— 那会清掉框架 HTTP 规则；
+     * HAR 回放规则需由 context/page 生命周期统一回收。</p>
+     */
+    private static final class HarPlaybackHandle implements AutoCloseable {
+        private final AtomicBoolean closed = new AtomicBoolean(false);
+
+        @Override
+        public void close() {
+            if (closed.compareAndSet(false, true)) {
+                LOGGER.trace("[Route] HAR playback handle closed (driver rules intentionally kept)");
+            } else {
+                LOGGER.trace("[Route] HAR playback handle close ignored (already closed)");
+            }
+        }
     }
 
     /** 绑定的上下文（对齐现有 RouteDsl.getContext()）。 */

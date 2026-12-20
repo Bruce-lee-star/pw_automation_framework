@@ -565,6 +565,26 @@ public enum ConfigRegistry {
         "light",
         "ColorScheme (light, dark, no-preference)"
     ),
+    /**
+     * Context 强制颜色模式（Playwright 1.65 的 {@code forced-colors} 媒体特性）。
+     * <p>留空（默认）表示不设置该选项，保持 Playwright 默认语义（{@code none}）；
+     * 填写时只接受 {@code active} / {@code none}（大小写不敏感，连字符归一为下划线）。</p>
+     */
+    WEB_PLAYWRIGHT_CONTEXT_FORCED_COLORS(
+        "playwright.context.forcedColors",
+        "",
+        "Context 强制颜色模式（active/none；留空则不设置，保持 Playwright 默认）"
+    ),
+    /**
+     * Context 对比度模式（Playwright 1.65 的 {@code prefers-contrast} 媒体特性）。
+     * <p>留空（默认）表示不设置该选项，保持 Playwright 默认语义（{@code no-preference}）；
+     * 填写时只接受 {@code no-preference} / {@code more}（大小写不敏感，连字符归一为下划线）。</p>
+     */
+    WEB_PLAYWRIGHT_CONTEXT_CONTRAST(
+        "playwright.context.contrast",
+        "",
+        "Context 对比度模式（no-preference/more；留空则不设置，保持 Playwright 默认）"
+    ),
     WEB_PLAYWRIGHT_CONTEXT_GEOLOCATION_LATITUDE(
         "playwright.context.geolocation.latitude",
         "",
