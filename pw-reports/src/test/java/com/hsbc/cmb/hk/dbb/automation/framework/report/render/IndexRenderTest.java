@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.AttemptRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
@@ -442,6 +443,39 @@ class IndexRenderTest {
         assertThat(html)
                 .doesNotContain("data-section=\"migration-entry\"")
                 .doesNotContain("migration-report.html");
+    }
+
+    @Test
+    @DisplayName("迁移产物落盘后刷新：从 per-case JSON 重建 outcomes，index/email 都出现迁移入口与结论")
+    void migrationArtifactRefreshRebuildsIndexAndEmail(@TempDir Path dir) throws Exception {
+        TestOutcome outcome = OutcomeFixtures.full();
+        Path caseDir = dir.resolve(outcome.getOutcomeId());
+        Files.createDirectories(caseDir);
+        Files.writeString(caseDir.resolve(outcome.getOutcomeId() + ".json"),
+                new ObjectMapper().writeValueAsString(outcome), StandardCharsets.UTF_8);
+        // 汇总文件不是 outcome；迁移报告 JSON 也不能被当成 case 读进渲染模型
+        Files.writeString(dir.resolve("pw-summary.json"),
+                "{\"outcomeId\":\"must-be-skipped-summary\"}", StandardCharsets.UTF_8);
+        Files.writeString(dir.resolve(MigrationReportLink.HTML_FILE), "<html>migration</html>",
+                StandardCharsets.UTF_8);
+        Files.writeString(dir.resolve(MigrationReportLink.JSON_FILE),
+                "{\"summary\":{\"verdict\":\"FAIL\",\"withError\":2,\"totalApis\":5,\"equal\":3}}",
+                StandardCharsets.UTF_8);
+
+        MigrationArtifactRefresh.refresh(dir);
+
+        String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
+        String email = Files.readString(dir.resolve("email-report.html"), StandardCharsets.UTF_8);
+        assertThat(index)
+                .contains("data-section=\"migration-entry\"")
+                .contains("href=\"migration-report.html\"")
+                .contains("FAIL (2 blocking)")
+                .doesNotContain("must-be-skipped-summary");
+        assertThat(email)
+                .contains("data-section=\"migration-summary\"")
+                .contains("API Migration:")
+                .contains("2 blocking")
+                .doesNotContain("<script");
     }
 
     private static int countOccurrences(String haystack, String needle) {

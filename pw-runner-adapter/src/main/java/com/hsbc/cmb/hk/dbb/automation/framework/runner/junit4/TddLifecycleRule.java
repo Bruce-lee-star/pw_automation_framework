@@ -1,10 +1,11 @@
-package com.hsbc.cmb.hk.dbb.automation.framework.web.junit;
+package com.hsbc.cmb.hk.dbb.automation.framework.runner.junit4;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseHandle;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseIdentity;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleDispatcher;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
+import org.junit.AssumptionViolatedException;
 import org.junit.rules.TestRule;
 import org.junit.runner.Description;
 import org.junit.runners.model.Statement;
@@ -50,10 +51,19 @@ public final class TddLifecycleRule implements TestRule {
                 } catch (AssertionError assertion) {
                     result = TestResult.FAILURE;
                     failure = assertion;
+                    // 在捕获当刻发失败事件（L2 仅通知消费层，不改变本方法既有分类与重抛语义）。
+                    LifecycleDispatcher.failure(handle, assertion);
                     throw assertion;
+                } catch (AssumptionViolatedException skipped) {
+                    // JUnit 把 AssumptionViolated 当 skipped；报告不能把跳过记成 ERROR。
+                    result = TestResult.SKIPPED;
+                    failure = skipped;
+                    LifecycleDispatcher.skipped(handle, skipped);
+                    throw skipped;
                 } catch (Throwable t) {
                     result = TestResult.ERROR;
                     failure = t;
+                    LifecycleDispatcher.failure(handle, t);
                     throw t;
                 } finally {
                     long durationMs = (FrameworkClock.nanoTime() - started) / 1_000_000L;

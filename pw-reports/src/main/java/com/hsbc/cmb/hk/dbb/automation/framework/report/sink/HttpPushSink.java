@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.sink;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseFinishedEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseSignalEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseStartedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.RunFinishedEvent;
@@ -67,8 +68,8 @@ public final class HttpPushSink implements ReportSink {
 
     @Override
     public void accept(ReportEvent event) {
-        if (event instanceof CaseStartedEvent) {
-            return; // 只推 caseFinished / runFinished
+        if (event instanceof CaseStartedEvent || event instanceof CaseSignalEvent) {
+            return; // 只推 caseFinished / runFinished；信号已并入 outcome 证据
         }
         if (!queue.offer(event)) {
             dropped.incrementAndGet();
@@ -105,11 +106,17 @@ public final class HttpPushSink implements ReportSink {
                     "reportVersion", event.reportVersion(),
                     "event", event.type(),
                     "count", e.outcomes().size());
-            // CaseStartedEvent 已在 accept() 过滤，不入队；此处防御性兜底
+            // CaseStartedEvent / CaseSignalEvent 已在 accept() 过滤，不入队；此处防御性兜底
             case CaseStartedEvent e -> Map.of(
                     "reportVersion", event.reportVersion(),
                     "event", event.type(),
                     "outcomeId", e.outcomeId());
+            case CaseSignalEvent e -> Map.of(
+                    "reportVersion", event.reportVersion(),
+                    "event", event.type(),
+                    "outcomeId", e.outcomeId(),
+                    "attempt", e.attempt(),
+                    "reason", e.reason());
         };
         byte[] body = mapper.writeValueAsBytes(payload);
         HttpRequest request = HttpRequest.newBuilder(URI.create(config.getPushUrl()))

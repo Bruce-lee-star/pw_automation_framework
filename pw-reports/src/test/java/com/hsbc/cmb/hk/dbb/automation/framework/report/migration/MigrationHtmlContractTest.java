@@ -62,6 +62,7 @@ class MigrationHtmlContractTest {
         ObjectNode api = apis.addObject();
         api.put("stableKey", "deposit|payment|POST|/api|/orders/1001|0");
         api.put("caseId", "deposit");
+        api.put("logicalCaseKey", "TDD|LoginTest|deposit|");
         api.put("entityName", "payment");
         api.put("method", "POST");
         api.put("basePath", "/api");
@@ -105,6 +106,42 @@ class MigrationHtmlContractTest {
                 .contains("aria-label=\"Filter by verdict\"");
         assertThat(out.resolve("assets/report-v2.css")).exists();
         assertThat(out.resolve("assets/favicon.svg")).exists();
+    }
+
+    @Test
+    @DisplayName("两轮 caseId 不同但 logicalKey 相同：case 卡两侧状态与耗时都渲染")
+    void caseFactsUseSideSpecificIdsAndLogicalKey() throws IOException {
+        String logicalKey = "TDD|LoginTest|deposit|";
+        ObjectNode report = report("{\"amount\":100}");
+        ObjectNode runs = (ObjectNode) report.path("evidence").path("runs");
+        ObjectNode baseRun = (ObjectNode) runs.get("baseline");
+        baseRun.put("host", "http://legacy.example.com");
+        ObjectNode baseCase = baseRun.putArray("cases").addObject();
+        baseCase.put("caseId", "base-case-111").put("outcomeId", "base-case-111")
+                .put("logicalCaseKey", logicalKey).put("status", "PASSED")
+                .put("durationMs", 1200).put("startedAt", "2026-12-16T10:00:00Z");
+
+        ObjectNode candRun = (ObjectNode) runs.get("candidate");
+        candRun.put("host", "http://new.example.com");
+        ObjectNode candCase = candRun.putArray("cases").addObject();
+        candCase.put("caseId", "cand-case-999").put("outcomeId", "cand-case-999")
+                .put("logicalCaseKey", logicalKey).put("status", "FAILED")
+                .put("durationMs", 3400).put("startedAt", "2026-12-16T10:01:00Z");
+
+        ObjectNode api = (ObjectNode) report.path("apis").get(0);
+        api.put("caseId", "base-case-111")
+                .put("baselineCaseId", "base-case-111")
+                .put("candidateCaseId", "cand-case-999")
+                .put("logicalCaseKey", logicalKey);
+
+        String content = Files.readString(new MigrationHtmlRenderer().render(report, out),
+                StandardCharsets.UTF_8);
+        assertThat(content)
+                .contains("<span class=\"arw\"> → </span>")
+                .contains("PASSED")
+                .contains("FAILED")
+                .contains("1.20 s")
+                .contains("3.40 s");
     }
 
     @Test
@@ -324,6 +361,38 @@ class MigrationHtmlContractTest {
     }
 
     @Test
+    @DisplayName("溯源元数据全缺失时不渲染整段（本地 IDE 报告不出现一排空占位）")
+    void hidesMetadataWhenAbsent() throws IOException {
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report("{\"amount\":100}"), out), StandardCharsets.UTF_8);
+
+        assertThat(content).doesNotContain("data-section=\"migration-meta\"");
+    }
+
+    @Test
+    @DisplayName("溯源元数据逐项渲染并被转义，data-meta 可自动化读取")
+    void rendersMetadataAndEscapesIt() throws IOException {
+        ObjectNode withMeta = report("{\"amount\":100}");
+        ObjectNode metadata = withMeta.putObject("metadata");
+        metadata.put("buildNumber", "1024");
+        metadata.put("apiVersion", "v2.3");
+        metadata.put("environment", "UAT");
+        metadata.put("suite", "<img src=x>");
+
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(withMeta, out), StandardCharsets.UTF_8);
+
+        assertThat(content)
+                .contains("data-section=\"migration-meta\"")
+                .contains("data-meta=\"buildNumber\">build 1024")
+                .contains("data-meta=\"apiVersion\">api v2.3")
+                .contains("data-meta=\"environment\">env UAT")
+                .contains("data-meta=\"suite\">suite &lt;img src=x&gt;")
+                .doesNotContain("suite <script>")
+                .doesNotContain("suite <img src=x>");
+    }
+
+    @Test
     @DisplayName("只有一轮采到时退化成执行清单：不摆比对列、不判 verdict，只给测试跑到的接口")
     void degradesToOneRoundWhenOnlyOneSideCaptured() throws IOException {
         ObjectNode single = report("{\"amount\":100}");
@@ -437,14 +506,60 @@ class MigrationHtmlContractTest {
         assertThat(details).hasSize(1);
         assertThat(attribute(details.get(0), "data-diff-open")).isEqualTo("true");
         assertThat(details.get(0)).contains(" open");
+        // D5：差异必须真的可见，不能嵌在默认 hidden 的容器里（否则 open 属性形同虚设）。
+        Matcher fields = Pattern.compile("<div class=\"api-fields\"[^>]*>").matcher(content);
+        assertThat(fields.find()).isTrue();
+        assertThat(fields.group()).doesNotContain("hidden");
     }
 
     @Test
-    @DisplayName("failedCases 按响应码统计，不再依赖 case test status")
-    void failedCasesUsesApiExecutionFacts() throws IOException {
+    @DisplayName("API 卡片同时展示稳定逻辑键与执行 ID，便于跨轮配对后追溯")
+    void apiCardShowsLogicalCaseKey() throws IOException {
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report("{\"amount\":100}"), out),
+                StandardCharsets.UTF_8);
+
+        assertThat(content)
+                .contains("class=\"occ logical-key\"")
+                .contains("TDD|LoginTest|deposit|");
+    }
+
+    @Test
+    @DisplayName("负向用例：期望中的 4xx/5xx 不增加 failedCases，HTTP 状态码不是用例失败")
+    void failedCasesIgnoresHttpBusinessStatus() throws IOException {
         ObjectNode report = report("{\"amount\":100}");
         ObjectNode runs = report.putObject("runs");
-        addRunSide(runs.putObject("baseline"), 500, "", "run-base-111");
+        for (String side : new String[] {"baseline", "candidate"}) {
+            ObjectNode run = runs.putObject(side).putObject("run");
+            run.put("runId", "run-" + side + "-111").put("caseSource", "REPORT_BUS")
+                    .put("records", 1);
+            ObjectNode item = ((ObjectNode) runs.path(side)).putArray("cases").addObject();
+            item.put("caseId", "deposit").put("status", "PASSED").put("statusInferred", false);
+            item.putArray("apis").addObject().put("method", "POST").put("endpoint", "/orders/1001")
+                    .put("responseCode", 500).put("status", "Internal Server Error")
+                    .put("captureError", "").put("elapsedMs", 12);
+        }
+
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
+
+        List<String> conclusion = tagsWithAttr(content, "div", "data-section", "conclusion");
+        assertThat(conclusion).hasSize(1);
+        assertThat(attribute(conclusion.get(0), "data-failed-cases")).isEqualTo("0");
+    }
+
+    @Test
+    @DisplayName("真实用例状态优先：ReportBus 的 FAILED 计入 failedCases，API 码不覆盖")
+    void failedCasesTrustsRealCaseStatus() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ObjectNode runs = report.putObject("runs");
+        ObjectNode baseline = runs.putObject("baseline");
+        baseline.putObject("run").put("runId", "run-base-111").put("caseSource", "REPORT_BUS")
+                .put("records", 1);
+        ObjectNode item = baseline.putArray("cases").addObject();
+        item.put("caseId", "deposit").put("status", "FAILED").put("statusInferred", false);
+        item.putArray("apis").addObject().put("method", "POST").put("endpoint", "/orders/1001")
+                .put("responseCode", 200).put("status", "OK").put("elapsedMs", 12);
         addRunSide(runs.putObject("candidate"), 200, "", "run-cand-222");
 
         String content = Files.readString(
@@ -453,6 +568,97 @@ class MigrationHtmlContractTest {
         List<String> conclusion = tagsWithAttr(content, "div", "data-section", "conclusion");
         assertThat(conclusion).hasSize(1);
         assertThat(attribute(conclusion.get(0), "data-failed-cases")).isEqualTo("1");
+    }
+
+    @Test
+    @DisplayName("证据推断的 case 状态显式标注 inferred，不与真实用例状态混淆")
+    void inferredCaseStatusIsMarkedInHtml() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ObjectNode runs = report.putObject("runs");
+        ObjectNode baseline = runs.putObject("baseline");
+        baseline.putObject("run").put("runId", "run-base-111").put("caseSource", "EVIDENCE")
+                .put("records", 1);
+        ObjectNode item = baseline.putArray("cases").addObject();
+        item.put("caseId", "deposit").put("status", "PASSED").put("statusInferred", true);
+        item.putArray("apis").addObject().put("method", "POST").put("endpoint", "/orders/1001")
+                .put("responseCode", 503).put("status", "OK").put("elapsedMs", 12);
+        addRunSide(runs.putObject("candidate"), 200, "", "run-cand-222");
+
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
+
+        assertThat(content).contains("data-status-inferred").contains(">inferred<");
+        List<String> conclusion = tagsWithAttr(content, "div", "data-section", "conclusion");
+        // 503 是业务响应而非传输失败，即使推断状态显示为 FAILED 也不进入 failedCases
+        assertThat(attribute(conclusion.get(0), "data-failed-cases")).isEqualTo("0");
+    }
+
+    @Test
+    @DisplayName("failedCases：per-API captureError 与 FAILED 状态同样计入，不依赖 case test status")
+    void failedCasesCountsCaptureErrorAndFailedApiStatus() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ObjectNode runs = report.putObject("runs");
+        addRunSide(runs.putObject("baseline"), 200, "sidecar write failed", "run-base-111");
+        ObjectNode candidate = runs.putObject("candidate");
+        addRunSide(candidate, 200, "", "run-cand-222");
+        ((ObjectNode) candidate.path("cases").get(0).path("apis").get(0)).put("status", "FAILED");
+
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
+
+        List<String> conclusion = tagsWithAttr(content, "div", "data-section", "conclusion");
+        assertThat(conclusion).hasSize(1);
+        assertThat(attribute(conclusion.get(0), "data-failed-cases")).isEqualTo("1");
+    }
+
+    @Test
+    @DisplayName("用例结果独立区块：四态汇总 + 结果 diff 分类不与 API 差异混在一起")
+    void rendersIndependentCaseResultSection() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ObjectNode cr = report.putObject("caseResults");
+        ObjectNode b = cr.putObject("baseline");
+        b.put("pass", 2).put("fail", 1).put("skip", 1).put("error", 0).put("unknown", 0).put("total", 4);
+        ObjectNode c = cr.putObject("candidate");
+        c.put("pass", 1).put("fail", 2).put("skip", 0).put("error", 1).put("unknown", 0).put("total", 4);
+        ObjectNode d = cr.putObject("diffs");
+        d.put("match", 1).put("mismatch", 2).put("added", 0).put("missing", 0)
+                .put("duplicate", 0).put("incompleteEvidence", 1);
+        ObjectNode cd = report.putArray("caseResultDiffs").addObject();
+        cd.put("caseKey", "TDD|LoginTest|deposit|").put("baseline", "PASS").put("candidate", "FAIL")
+                .put("category", "MISMATCH").put("categoryLabel", "Changed")
+                .put("baselineOccurrences", 1).put("candidateOccurrences", 1);
+
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
+
+        assertThat(tagsWithAttr(content, "div", "data-section", "case-results")).hasSize(1);
+        assertThat(content).contains("data-case-result-layer=\"independent\"");
+        assertThat(tagsWithAttr(content, "tr", "data-case-result", "pass")).hasSize(1);
+        assertThat(content).contains("data-result-class=\"MISMATCH\"");
+        assertThat(content).contains("TDD|LoginTest|deposit|");
+        assertThat(content).contains("Case results").contains("test outcome layer");
+    }
+
+    @Test
+    @DisplayName("单轮报告：用例结果汇总仍显示，跨轮结果 diff 不显示")
+    void singleRoundHidesCaseResultDiffs() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        // 单轮：只有基线采到记录（候选侧为空），avoid 双空时模板无 onlySide 可渲染
+        ((ObjectNode) report.path("evidence").path("runs").path("candidate")).put("records", 0);
+        ObjectNode cr = report.putObject("caseResults");
+        cr.putObject("baseline").put("total", 1).put("pass", 1);
+        cr.putObject("candidate");
+        cr.putObject("diffs");
+        report.putArray("caseResultDiffs").addObject().put("caseKey", "should-not-render")
+                .put("category", "MISMATCH");
+
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
+
+        assertThat(tagsWithAttr(content, "div", "data-section", "case-results")).hasSize(1);
+        assertThat(content).contains("Single round: no cross-round case result comparison.");
+        assertThat(content).doesNotContain("data-result-class=");
+        assertThat(content).doesNotContain("should-not-render");
     }
 
     private static void addRunSide(ObjectNode side, int code, String captureError, String runId) {

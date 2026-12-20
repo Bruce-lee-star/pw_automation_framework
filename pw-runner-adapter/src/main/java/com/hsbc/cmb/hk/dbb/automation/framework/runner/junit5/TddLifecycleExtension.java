@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.runner.junit5;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseHandle;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseIdGenerator;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseIdentity;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleDispatcher;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
@@ -102,16 +103,12 @@ public final class TddLifecycleExtension implements InvocationInterceptor {
     }
 
     /**
-     * 参数化用例的稳定参数标识：只取参数的 {@code toString()}，不含时间戳 / 随机值；
-     * 与 JUnit4 / TestNG 的参数后缀口径一致，供逻辑键跨轮配对。无参数返回空列表。
+     * 参数化用例的稳定后缀：核心层按位置编码后做摘要，原始参数值（账号 / token / 请求体）
+     * 不进入 logicalCaseKey；无参数返回空列表。
      */
     private static List<String> parameterSuffix(List<Object> arguments) {
-        if (arguments == null || arguments.isEmpty()) {
-            return List.of();
-        }
-        return arguments.stream()
-                .map(arg -> arg == null ? "null" : String.valueOf(arg))
-                .toList();
+        String suffix = CaseIdGenerator.stableParameterSuffix(arguments);
+        return suffix.isEmpty() ? List.of() : List.of(suffix);
     }
 
     /**

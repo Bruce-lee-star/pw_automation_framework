@@ -26,6 +26,15 @@ public interface ReportSink {
     default void onRunStarted() {
     }
 
+    /**
+     * 整场开始并携带本轮是否为 rerun。默认退回无参回调，兼容既有 sink。
+     *
+     * <p>需要区分“首轮清空残留”与“rerun 保留首轮会话”的 sink 覆写本方法。</p>
+     */
+    default void onRunStarted(boolean rerun) {
+        onRunStarted();
+    }
+
     /** 释放资源（推送线程等）。默认无操作。 */
     default void close() {
     }

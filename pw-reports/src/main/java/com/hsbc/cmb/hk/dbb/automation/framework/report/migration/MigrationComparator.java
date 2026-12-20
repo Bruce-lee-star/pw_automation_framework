@@ -61,6 +61,15 @@ public final class MigrationComparator {
     /** 命中 {@code api.migration.ignore.paths}：记录但不参与裁决。 */
     private static final String IGNORE = "IGNORE";
 
+    /**
+     * Report schema minor version.
+     *
+     * <p>3.1 added caseResults / caseResultDiffs and diff.category on top of 3.0.
+     * 3.2 adds the {@code metadata} block (buildNumber / apiVersion / environment / suite,
+     * review #91) for artifact traceability, without changing evidence snapshot compatibility.
+     */
+    private static final String REPORT_SCHEMA_VERSION = "3.2";
+
     /** 比对模式：只出报告（{@code COMPARE}）或在有差异/不可比时拦截流水线（{@code ENFORCE}）。 */
     public enum Mode { COMPARE, ENFORCE }
 
@@ -194,6 +203,22 @@ public final class MigrationComparator {
         if (baseline == null || candidate == null) {
             infraReasons.add("SNAPSHOT_UNAVAILABLE");
         }
+        // 空快照（全被跳过 / 过滤器筛空 / 采到 0 条）没有任何结论价值：
+        // 不得因为"没有差异"就产出干净的 EQUAL 假绿，必须降为 INCONCLUSIVE。
+        if ((baseline != null && baseline.isEmpty()) || (candidate != null && candidate.isEmpty())) {
+            infraReasons.add("NO_EVIDENCE");
+        }
+        // CASE_STEP 配对依赖 logicalCaseKey；旧快照只能回退带时间戳的 caseId，
+        // 无法证明跨轮是同一用例，必须显式降级而不是假装可比。
+        if (keyMode == KeyMode.CASE_STEP
+                && (anyMissingLogicalKey(baseline) || anyMissingLogicalKey(candidate))) {
+            infraReasons.add("LOGICAL_KEY_FALLBACK");
+        }
+        // 业务只会选择 BDD 或 TDD 一种范式；若意外出现混比，必须显式降级而非伪造可比性。
+        boolean crossParadigm = keyMode == KeyMode.CASE_STEP && isCrossParadigm(baseline, candidate);
+        if (crossParadigm) {
+            infraReasons.add("CROSS_PARADIGM_UNSUPPORTED");
+        }
         // 只有 part、没有 snapshot.json = 这一轮没跑完（被强杀或还在写）。记录照样合并出来给人看，
         // 但绝不能因此判 EQUAL：两轮执行纪律是"先基线跑完、再跑候选"，缺一轮终态的比对没有结论价值。
         if (hasRecordsButNoFinalSnapshot(baselineDir, baseline)
@@ -217,7 +242,8 @@ public final class MigrationComparator {
         Set<String> keys = new TreeSet<>(baseIndex.keySet());
         keys.addAll(candIndex.keySet());
         for (String key : keys) {
-            ObjectNode api = compareOne(key, baseIndex.get(key), candIndex.get(key), baselineDir, candidateDir);
+            ObjectNode api = compareOne(key, baseIndex.get(key), candIndex.get(key), baselineDir, candidateDir,
+                    crossParadigm);
             apis.add(api);
             Verdict verdict = Verdict.valueOf(api.path("verdict").asText("INCONCLUSIVE"));
             overall = overall.worse(verdict);
@@ -246,12 +272,14 @@ public final class MigrationComparator {
         }
 
         ObjectNode report = MAPPER.createObjectNode();
-        report.put("schemaVersion", MigrationEvidenceSink.SCHEMA_VERSION);
+        report.put("schemaVersion", REPORT_SCHEMA_VERSION);
         // 两轮各自一个 runId，报告不假装只有一个：一对快照由两次独立进程跑出来，
         // 把谁配谁写进 evidence.runs，避免"报告 runId"被误读成唯一一次运行。
         report.put("generatedAt", FrameworkClock.instant().toString());
         report.put("mode", mode().name());
         report.put("configFingerprint", configFingerprint());
+        // 溯源元数据（评审 #91）：与 configFingerprint 并列，回答「哪次构建 / 哪版 API / 哪个环境 / 哪套用例」。
+        MigrationMetadata.collect().writeTo(report);
 
         ObjectNode effective = report.putObject("effective");
         effective.put("enabled", ConfigRegistry.API_MIGRATION_ENABLED.booleanValue());
@@ -277,8 +305,30 @@ public final class MigrationComparator {
         // 报告 schema 3.0：两轮各自"运行 → case → API"三层明细，供报告正文逐轮展开；
         // 上面 evidence 保留为比对裁决的口径（谁和谁配、为什么不可比）。
         ObjectNode runDetail = report.putObject("runs");
-        runDetail.set("baseline", buildRun(baselineDir, baseline == null ? List.of() : baseline));
-        runDetail.set("candidate", buildRun(candidateDir, candidate == null ? List.of() : candidate));
+        runDetail.set("baseline",
+                buildRun(baselineDir, baseline == null ? List.of() : baseline));
+        runDetail.set("candidate",
+                buildRun(candidateDir, candidate == null ? List.of() : candidate));
+
+        // Case-result layer: independent from API contract diffs. Two rounds of
+        // four-state counts plus a cross-round result diff. Added / missing /
+        // duplicate / incomplete each have an explicit category; never merged
+        // into apis[].diffs or summary.verdict.
+        ObjectNode caseResults = report.putObject("caseResults");
+        fillCaseResultCounts(caseResults.putObject("baseline"),
+                runDetail.path("baseline"));
+        fillCaseResultCounts(caseResults.putObject("candidate"),
+                runDetail.path("candidate"));
+        ArrayNode caseResultDiffs = MAPPER.createArrayNode();
+        Map<ResultCategory, Integer> resultDiffTally = new LinkedHashMap<>();
+        fillCaseResultDiffs(caseResultDiffs, resultDiffTally,
+                runDetail.path("baseline"), runDetail.path("candidate"));
+        ObjectNode resultDiffCounts = caseResults.putObject("diffs");
+        for (ResultCategory category : ResultCategory.values()) {
+            resultDiffCounts.put(categoryJsonKey(category),
+                    resultDiffTally.getOrDefault(category, 0));
+        }
+        report.set("caseResultDiffs", caseResultDiffs);
 
         ObjectNode summary = report.putObject("summary");
         summary.put("totalApis", apis.size());
@@ -304,18 +354,30 @@ public final class MigrationComparator {
         Files.writeString(jsonPath, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(report),
                 StandardCharsets.UTF_8);
         Path htmlPath = new MigrationHtmlRenderer().render(report, outDir);
+        // 迁移产物此刻才落盘，RunFinished 时的 index/email 渲染尚探测不到；增量刷新让入口/摘要出现。
+        com.hsbc.cmb.hk.dbb.automation.framework.report.render.MigrationArtifactRefresh.refresh(outDir);
         return new Result(report, jsonPath, htmlPath);
     }
 
+    /** 某一侧样本的执行 id；没有证据时为空串，渲染层再退回稳定 logicalKey。 */
+    private static String firstCaseId(List<JsonNode> list) {
+        return list == null || list.isEmpty() ? "" : list.get(0).path("caseId").asText("");
+    }
+
     /** 单 API 比对；返回该 API 的报告节点（含 baseline / candidate 全量字段与 diffs）。 */
-    private ObjectNode compareOne(String key, List<JsonNode> baselineList, List<JsonNode> candidateList, Path baselineDir, Path candidateDir) {
+    private ObjectNode compareOne(String key, List<JsonNode> baselineList, List<JsonNode> candidateList,
+                                  Path baselineDir, Path candidateDir, boolean crossParadigmIncomparable) {
         ObjectNode api = MAPPER.createObjectNode();
         api.put("stableKey", key);
         JsonNode sample = baselineList != null && !baselineList.isEmpty()
                 ? baselineList.get(0)
                 : (candidateList != null && !candidateList.isEmpty() ? candidateList.get(0) : null);
         if (sample != null) {
+            // 兼容旧消费者：caseId 仍是样本 id；两侧独立 id 另列，供渲染层各自回查 case 事实。
             api.put("caseId", sample.path("caseId").asText(""));
+            api.put("baselineCaseId", firstCaseId(baselineList));
+            api.put("candidateCaseId", firstCaseId(candidateList));
+            api.put("logicalCaseKey", sample.path("logicalCaseKey").asText(""));
             api.put("entityName", sample.path("entityName").asText(""));
             api.put("method", sample.path("method").asText(""));
             api.put("basePath", sample.path("basePath").asText(""));
@@ -324,20 +386,31 @@ public final class MigrationComparator {
         }
         ArrayNode diffs = api.putArray("diffs");
 
+        if ((baselineList == null || baselineList.isEmpty())
+                && (candidateList == null || candidateList.isEmpty())) {
+            // 两侧都没有记录时不能取 [0]；没有证据可比，只能降 INCONCLUSIVE。
+            api.putNull("baseline");
+            api.putNull("candidate");
+            addDiff(diffs, "api", "NO_EVIDENCE", WARN, "absent", "absent");
+            api.put("verdict", Verdict.INCONCLUSIVE.name());
+            return api;
+        }
         if (baselineList == null || baselineList.isEmpty()) {
             api.putNull("baseline");
             api.set("candidate", candidateList.get(0));
-            addDiff(diffs, "api", "API_EXTRA", failureOnMissing ? ERROR : WARN, "absent",
-                    candidateList.get(0).path("url").asText(""));
-            api.put("verdict", (failureOnMissing ? Verdict.FAIL : Verdict.PASS_WITH_WARN).name());
+            addDiff(diffs, "api", "API_EXTRA", crossParadigmIncomparable ? WARN : (failureOnMissing ? ERROR : WARN),
+                    "absent", candidateList.get(0).path("url").asText(""));
+            api.put("verdict", crossParadigmIncomparable ? Verdict.INCONCLUSIVE.name()
+                    : (failureOnMissing ? Verdict.FAIL : Verdict.PASS_WITH_WARN).name());
             return api;
         }
         if (candidateList == null || candidateList.isEmpty()) {
             api.set("baseline", baselineList.get(0));
             api.putNull("candidate");
-            addDiff(diffs, "api", "API_MISSING", failureOnMissing ? ERROR : WARN,
+            addDiff(diffs, "api", "API_MISSING", crossParadigmIncomparable ? WARN : (failureOnMissing ? ERROR : WARN),
                     baselineList.get(0).path("url").asText(""), "absent");
-            api.put("verdict", (failureOnMissing ? Verdict.FAIL : Verdict.PASS_WITH_WARN).name());
+            api.put("verdict", crossParadigmIncomparable ? Verdict.INCONCLUSIVE.name()
+                    : (failureOnMissing ? Verdict.FAIL : Verdict.PASS_WITH_WARN).name());
             return api;
         }
         if (baselineList.size() != candidateList.size()) {
@@ -428,8 +501,10 @@ public final class MigrationComparator {
         verdict = verdict.worse(diffScalar(diffs, "response.error",
                 base.path("response").path("error"), cand.path("response").path("error"),
                 "FIELD_MISMATCH", effective));
+        // 响应头不启用代码专项头策略：ignoreRequestHeaders / normalizeRequestHeaderValues 只修饰请求侧噪音，
+        // 否则响应 Content-Type 等真实回归会被误忽略/归一成假绿。全局易变头仍按 path 生效。
         verdict = verdict.worse(diffMap(diffs, "response.headers",
-                base.path("response").path("headers"), cand.path("response").path("headers"), true, effective));
+                base.path("response").path("headers"), cand.path("response").path("headers"), false, effective));
         verdict = verdict.worse(diffMap(diffs, "response.cookies",
                 base.path("response").path("cookies"), cand.path("response").path("cookies"), false, effective));
         verdict = verdict.worse(diffCookieStructure(diffs,
@@ -444,11 +519,13 @@ public final class MigrationComparator {
     private Verdict diffStatus(ArrayNode diffs, JsonNode base, JsonNode cand) {
         String b = scalarText(base);
         String c = scalarText(cand);
-        if (b.equals(c) || (masked(b) && masked(c))) {
-            return Verdict.EQUAL;
-        }
         int bc = intOf(base);
         int cc = intOf(cand);
+        // 状态是契约底线：只有两侧是同一个有效 HTTP 码才算相等。脱敏占位（*****）
+        // 或非数字不是有效状态码，不能复用 diffScalar 的 masked 判等，必须降 INCONCLUSIVE。
+        if (b.equals(c) && bc >= 100 && bc <= 599) {
+            return Verdict.EQUAL;
+        }
         if (bc >= 100 && bc <= 599 && cc >= 100 && cc <= 599) {
             addHardFailDiff(diffs, "response.responseCode", "STATUS_MISMATCH", b, c);
             return Verdict.FAIL;
@@ -487,9 +564,16 @@ public final class MigrationComparator {
         return volatileSource.isEmpty() ? Verdict.FAIL : Verdict.PASS_WITH_WARN;
     }
 
-    /** Map 比对：键排序后逐键比；差集记 MISSING/EXTRA。 */
+    /**
+     * Map 比对：键排序后逐键比；差集记 MISSING/EXTRA。
+     *
+     * @param codeHeaderPolicy 是否启用代码策略的头值归一/头忽略。仅 request.headers 为 true：
+     *                         代码专项策略（如 ignoreRequestHeaders）声明的是请求侧噪音，
+     *                         若作用于响应头会把真实回归归一/忽略成假绿。全局易变头走
+     *                         volatileSource(path)，不受本参数影响，仍在两侧生效。
+     */
     private Verdict diffMap(ArrayNode diffs, String prefix, JsonNode base, JsonNode cand,
-                            boolean header, EffectivePolicy effective) {
+                            boolean codeHeaderPolicy, EffectivePolicy effective) {
         Map<String, String> b = flatMap(base);
         Map<String, String> c = flatMap(cand);
         Set<String> keys = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
@@ -503,7 +587,7 @@ public final class MigrationComparator {
             if (inBase && inCand) {
                 String bv = b.get(key);
                 String cv = c.get(key);
-                if (header) {
+                if (codeHeaderPolicy) {
                     bv = effective.normalizeHeaderValue(key, bv);
                     cv = effective.normalizeHeaderValue(key, cv);
                 }
@@ -511,7 +595,7 @@ public final class MigrationComparator {
                     continue;
                 }
                 String ignoreSource = effective.ignoreSource(path);
-                if (ignoreSource.isEmpty() && header && effective.ignoresHeader(key)) {
+                if (ignoreSource.isEmpty() && codeHeaderPolicy && effective.ignoresHeader(key)) {
                     ignoreSource = "CODE";
                 }
                 if (!ignoreSource.isEmpty()) {
@@ -530,7 +614,7 @@ public final class MigrationComparator {
                 continue;
             }
             String ignoreSource = effective.ignoreSource(path);
-            if (ignoreSource.isEmpty() && header && effective.ignoresHeader(key)) {
+            if (ignoreSource.isEmpty() && codeHeaderPolicy && effective.ignoresHeader(key)) {
                 ignoreSource = "CODE";
             }
             if (!ignoreSource.isEmpty()) {
@@ -598,7 +682,7 @@ public final class MigrationComparator {
                     canonicalizer.canonicalize(candJson), jsonDiffs, budget);
             if (budget[0] < 0) {
                 addDiff(diffs, prefix, "BODY_COMPARE_BUDGET_EXCEEDED", WARN,
-                        String.valueOf(base.get("bytes").asLong()), String.valueOf(cand.get("bytes").asLong()));
+                        String.valueOf(base.path("bytes").asLong(0)), String.valueOf(cand.path("bytes").asLong(0)));
                 return Verdict.INCONCLUSIVE;
             }
             if (jsonDiffs.isEmpty()) {
@@ -822,12 +906,33 @@ public final class MigrationComparator {
         return out;
     }
 
-    private static void addDiff(ArrayNode diffs, String path, String type, String level,
-                                String baseline, String candidate) {
+    /**
+     * Map an API diff type to its explicit category.
+     *
+     * @param type diff type string
+     * @return the category, orthogonal to diffClass (severity)
+     */
+    private static ResultCategory categoryOf(final String type) {
+        return switch (type) {
+            case "API_EXTRA", "FIELD_EXTRA" -> ResultCategory.ADDED;
+            case "API_MISSING", "FIELD_MISSING" -> ResultCategory.MISSING;
+            case "OCCURRENCE_MISMATCH" -> ResultCategory.DUPLICATE;
+            case "NO_EVIDENCE", "CAPTURE_ERROR", "STATUS_INCOMPLETE",
+                    "BODY_OVER_LIMIT", "BODY_COMPARE_BUDGET_EXCEEDED",
+                    "POLICY_SNAPSHOT_MISSING", "COMPARISON_POLICY_MISMATCH"
+                    -> ResultCategory.INCOMPLETE_EVIDENCE;
+            default -> ResultCategory.MISMATCH;
+        };
+    }
+
+    private static void addDiff(final ArrayNode diffs, final String path,
+                                final String type, final String level,
+                                final String baseline, final String candidate) {
         ObjectNode diff = diffs.addObject();
         diff.put("path", path);
         diff.put("type", type);
         diff.put("level", level);
+        diff.put("category", categoryOf(type).name());
         diff.put("diffClass", DiffClass.from(level).name());
         diff.put("policySource", "GLOBAL");
         diff.put("hardFail", false);
@@ -866,6 +971,25 @@ public final class MigrationComparator {
             }
         }
         return false;
+    }
+
+    /** 任一非空快照缺少稳定逻辑键时不能再声称跨轮可比。 */
+    private static boolean anyMissingLogicalKey(List<JsonNode> records) {
+        return records != null && !records.isEmpty()
+                && records.stream().anyMatch(r -> !ApiStableKey.hasLogicalKey(r));
+    }
+
+    /** 两轮逻辑键分别带 BDD| 与 TDD| 前缀时视为跨范式对比。 */
+    private static boolean isCrossParadigm(List<JsonNode> baseline, List<JsonNode> candidate) {
+        Set<String> kinds = new java.util.HashSet<>();
+        if (baseline != null) {
+            baseline.forEach(r -> kinds.add(ApiStableKey.caseKind(r)));
+        }
+        if (candidate != null) {
+            candidate.forEach(r -> kinds.add(ApiStableKey.caseKind(r)));
+        }
+        kinds.remove("");
+        return kinds.contains("BDD") && kinds.contains("TDD");
     }
 
     private Map<String, List<JsonNode>> index(List<JsonNode> records) {
@@ -950,6 +1074,113 @@ public final class MigrationComparator {
     }
 
     /**
+     * Tally one round's four case-result states.
+     *
+     * <p>Unrecognised status falls into unknown, never silently into pass.
+     *
+     * @param target the JSON node to fill
+     * @param run    the single-round run view
+     */
+    private static void fillCaseResultCounts(final ObjectNode target,
+                                             final JsonNode run) {
+        Map<CaseResult, Integer> tally = new LinkedHashMap<>();
+        for (JsonNode c : run.path("cases")) {
+            tally.merge(caseResult(c), 1, Integer::sum);
+        }
+        for (CaseResult result : CaseResult.values()) {
+            target.put(result.name().toLowerCase(Locale.ROOT),
+                    tally.getOrDefault(result, 0));
+        }
+        target.put("total", run.path("cases").size());
+    }
+
+    /**
+     * Inferred evidence-only status is not a test outcome: keep it visible in the run
+     * detail but classify it as UNKNOWN so case-result tallies/diffs never claim a
+     * real PASS/FAIL that the test runner never reported.
+     */
+    private static CaseResult caseResult(JsonNode c) {
+        return c.path("statusInferred").asBoolean(false)
+                ? CaseResult.UNKNOWN : CaseResult.from(c.path("status").asText(""));
+    }
+
+    /**
+     * Pair case results by stable case key (logical key, then caseId).
+     *
+     * <p>Categories are exclusive, priority: duplicate &gt; added/missing &gt;
+     * unknown status (incomplete evidence) &gt; match/mismatch.
+     *
+     * @param diffs   output array
+     * @param tally   category counters
+     * @param baseRun baseline run view
+     * @param candRun candidate run view
+     */
+    private static void fillCaseResultDiffs(
+            final ArrayNode diffs,
+            final Map<ResultCategory, Integer> tally,
+            final JsonNode baseRun, final JsonNode candRun) {
+        Map<String, List<JsonNode>> base = groupCasesByStableKey(baseRun);
+        Map<String, List<JsonNode>> cand = groupCasesByStableKey(candRun);
+        Set<String> keys = new TreeSet<>(base.keySet());
+        keys.addAll(cand.keySet());
+        for (String key : keys) {
+            List<JsonNode> b = base.get(key);
+            List<JsonNode> c = cand.get(key);
+            CaseResult br = b == null || b.isEmpty() ? null : caseResult(b.get(0));
+            CaseResult cr = c == null || c.isEmpty() ? null : caseResult(c.get(0));
+            ResultCategory category = classifyCaseResult(b, c, br, cr);
+            tally.merge(category, 1, Integer::sum);
+            ObjectNode d = diffs.addObject();
+            d.put("caseKey", key);
+            d.put("baseline", br == null ? "" : br.name());
+            d.put("candidate", cr == null ? "" : cr.name());
+            d.put("category", category.name());
+            d.put("baselineOccurrences", b == null ? 0 : b.size());
+            d.put("candidateOccurrences", c == null ? 0 : c.size());
+        }
+    }
+
+    private static ResultCategory classifyCaseResult(final List<JsonNode> b,
+                                                     final List<JsonNode> c,
+                                                     final CaseResult br,
+                                                     final CaseResult cr) {
+        if ((b != null && b.size() > 1) || (c != null && c.size() > 1)) {
+            return ResultCategory.DUPLICATE;
+        }
+        if (b == null || b.isEmpty()) {
+            return ResultCategory.ADDED;
+        }
+        if (c == null || c.isEmpty()) {
+            return ResultCategory.MISSING;
+        }
+        if (br == CaseResult.UNKNOWN || cr == CaseResult.UNKNOWN) {
+            return ResultCategory.INCOMPLETE_EVIDENCE;
+        }
+        return br == cr ? ResultCategory.MATCH : ResultCategory.MISMATCH;
+    }
+
+    private static Map<String, List<JsonNode>> groupCasesByStableKey(
+            final JsonNode run) {
+        Map<String, List<JsonNode>> grouped = new LinkedHashMap<>();
+        for (JsonNode c : run.path("cases")) {
+            String key = c.path("logicalCaseKey").asText("");
+            if (key.isEmpty()) {
+                key = c.path("caseId").asText("");
+            }
+            String groupKey = key.isEmpty() ? "-" : key;
+            grouped.computeIfAbsent(groupKey, k -> new ArrayList<>()).add(c);
+        }
+        return grouped;
+    }
+
+    private static String categoryJsonKey(final ResultCategory category) {
+        if (category == ResultCategory.INCOMPLETE_EVIDENCE) {
+            return "incompleteEvidence";
+        }
+        return category.name().toLowerCase(Locale.ROOT);
+    }
+
+    /**
      * 单轮报告节点（schema 3.0）：{@code run} 元信息 + {@code cases[apis[]]} 明细。
      *
      * <p>优先读 {@code run.json}（sink 合并时写的运行级文档，含总线监听的 case 边界）；
@@ -980,16 +1211,32 @@ public final class MigrationComparator {
         }
         Map<String, JsonNode> caseMeta = new LinkedHashMap<>();
         for (JsonNode c : runDoc.path("cases")) {
-            caseMeta.put(c.path("caseId").asText(""), c);
+            String canonical = c.path("caseId").asText("");
+            String outcomeId = c.path("outcomeId").asText("");
+            if (!canonical.isEmpty()) {
+                caseMeta.put(canonical, c);
+            }
+            // 产物 id（带 -2/-3 后缀）也建索引，兼容旧 run.json 与报告侧按 outcomeId 回查。
+            if (!outcomeId.isEmpty()) {
+                caseMeta.putIfAbsent(outcomeId, c);
+            }
         }
         for (Map.Entry<String, List<JsonNode>> entry : grouped.entrySet()) {
             ObjectNode c = cases.addObject();
             JsonNode metaCase = caseMeta.get(entry.getKey());
             List<JsonNode> apiRecords = entry.getValue();
             c.put("caseId", entry.getKey());
+            c.put("outcomeId", metaCase == null ? "" : metaCase.path("outcomeId").asText(""));
+            c.put("logicalCaseKey", apiRecords.isEmpty() ? ""
+                    : apiRecords.get(0).path("logicalCaseKey").asText(""));
             c.put("feature", metaCase == null ? "" : metaCase.path("feature").asText(""));
             c.put("scenario", metaCase == null ? "" : metaCase.path("scenario").asText(""));
             c.put("status", metaCase == null ? "" : metaCase.path("status").asText(""));
+            // 推断标记必须随 case 一起进报告：没有它，渲染层无法区分真实用例状态与证据兜底。
+            c.put("statusSource", metaCase == null ? "EVIDENCE"
+                    : metaCase.path("statusSource").asText("EVIDENCE"));
+            c.put("statusInferred", metaCase == null
+                    || metaCase.path("statusInferred").asBoolean(false));
             c.put("startedAt", metaCase == null ? "" : metaCase.path("startedAt").asText(""));
             c.put("finishedAt", metaCase == null ? "" : metaCase.path("finishedAt").asText(""));
             c.put("durationMs", metaCase == null ? 0L : metaCase.path("durationMs").asLong(0));

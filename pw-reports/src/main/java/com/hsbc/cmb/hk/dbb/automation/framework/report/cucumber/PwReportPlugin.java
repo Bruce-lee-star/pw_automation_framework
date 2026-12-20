@@ -1,7 +1,11 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.cucumber;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteAssertionVerdict;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseHandle;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseIdentity;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseKind;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleDispatcher;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleRunDispatcher;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.StepHandle;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
@@ -41,6 +45,13 @@ import java.util.List;
  *       （本框架存量消费方即此路径）。</li>
  * </ul>
  *
+ * <p><b>统一生命周期契约下的 BDD 薄适配器</b>：Cucumber 自带的 TestCaseStarted/Finished、Step
+ * 结果与 Status 枚举，已天然覆盖 L2 定义的「开始 / 结束 / 失败 / 跳过」四类事件；重试由 Cucumber
+ * rerun 机制以新的执行 ID 再走一遍完整生命周期表达，无需本插件计数。本插件在 TestCaseStarted
+ * 直接调用 {@link com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleDispatcher#begin}，
+ * 让 caseId / logicalKey 一次绑定到上下文、报告和证据，业务仓不再需要任何场景钩子重复绑定。
+ * kind/engine 在 {@code onRunStarted} 显式声明为 BDD/CUCUMBER，与 TDD 三引擎对拍同口径。</p>
+ *
  * <p>事件处理规则（方案 v3 §4）：
  * <ul>
  *   <li>hook（{@link HookTestStep}）不入步骤树；{@code @Before} 失败 → 用例级根因，
@@ -56,6 +67,7 @@ public final class PwReportPlugin implements ConcurrentEventListener {
 
     private volatile ReportBus resolved;
 
+    private final ThreadLocal<CaseHandle> l2Handle = new ThreadLocal<>();
     private final ThreadLocal<StepHandle> caseHandle = new ThreadLocal<>();
     private final ThreadLocal<Deque<StepHandle>> stepStack = ThreadLocal.withInitial(ArrayDeque::new);
     /** Scenario Outline 行计数器（outlineKey → 已见行数），用于 exampleRowNumber（1 起）。 */
@@ -74,25 +86,26 @@ public final class PwReportPlugin implements ConcurrentEventListener {
     // ---------------------------------------------------------------- handlers
 
     private void onRunStarted(TestRunStarted event) {
-        bus().setSource(ReportBus.ReportSource.CUCUMBER);
-        bus().startRun();
+        // 同一 JVM 二次运行不得从上一轮 N+1 起算；稳定行号缺失时也要从 1 重新开始。
+        outlineRowCounter.clear();
+        bus().setSource(ReportBus.ReportSource.CUCUMBER); // 兼容旧读者
+        // D6：互斥判定读 kind/engine，不再依赖 source；BDD 路在此显式声明身份。
+        LifecycleRunDispatcher.startRun(CaseKind.BDD, "CUCUMBER");
     }
 
     private void onCaseStarted(TestCaseStarted event) {
         TestCase tc = event.getTestCase();
         String uri = tc.getUri() == null ? "" : tc.getUri().toString();
-        // BDD 身份由 L2 生成并声明 kind/engine；ScenarioContext 仍由业务侧 FrameworkHooks
-        // 在 @Before 中绑定，避免与既有 assertUnbound() 纪律冲突（阶段2零回归边界）。
+        // BDD 插件是唯一身份源：TestCaseStarted 即经 L2 绑定 ScenarioContext、报告与证据，
+        // 业务仓不需要任何 @Before/@After 钩子来重复绑定随机 Scenario.getId()。
         CaseIdentity identity = CaseIdentity.bdd(
                 "CUCUMBER", uri, tc.getLine(), tc.getName(), null, safeTags(tc.getTags()));
-        StepHandle handle = bus().startCase(
-                identity.caseId(),
-                identity.feature(),
-                identity.scenario(),
-                safeTags(tc.getTags()),
-                uri,
-                identity.kind(),
-                identity.engine());
+        CaseHandle started = LifecycleDispatcher.begin(identity);
+        l2Handle.set(started);
+        StepHandle handle = bus().currentHandle();
+        if (handle == null || handle.isNoop()) {
+            handle = StepHandle.ofCase(identity.caseId());
+        }
         caseHandle.set(handle);
         stepStack.get().clear();
 
@@ -106,7 +119,11 @@ public final class PwReportPlugin implements ConcurrentEventListener {
         // Scenario Outline 探测（Cucumber 7：keyword 含 "Outline"）→ 标注 outline，供 sink 端分组聚合
         if (tc.getKeyword() != null && tc.getKeyword().contains("Outline")) {
             String outlineKey = OutcomeIdFactory.featureBaseName(uri) + "/" + tc.getName();
-            int rowNumber = outlineRowCounter.merge(outlineKey, 1, Integer::sum);
+            // Cucumber 的 TestCase.getLine() 是 example 行的稳定位置；并行执行时事件到达顺序
+            // 不影响它。只有旧版本/合成事件拿不到行号时才退回计数器（RunStarted 已清零）。
+            int rowNumber = tc.getLine() > 0
+                    ? tc.getLine()
+                    : outlineRowCounter.merge(outlineKey, 1, Integer::sum);
             bus().markOutline(handle, outlineKey, rowNumber);
         }
     }
@@ -182,17 +199,38 @@ public final class PwReportPlugin implements ConcurrentEventListener {
             mapped = TestResult.FAILURE;
             error = verdict;
         }
-        bus().finishCase(handle, mapped, error, result.getDuration().toMillis());
-        caseHandle.remove();
-        stepStack.remove();
+        try {
+            LifecycleDispatcher.finish(l2Handle.get(), toCoreResult(mapped), error,
+                    result.getDuration().toMillis());
+        } finally {
+            l2Handle.remove();
+            caseHandle.remove();
+            stepStack.remove();
+        }
     }
 
     private void onRunFinished(TestRunFinished event) {
-        bus().finishRun();
-        bus().setSource(ReportBus.ReportSource.GENERIC);
+        LifecycleRunDispatcher.finishRun();
+        bus().setSource(ReportBus.ReportSource.GENERIC); // 兼容旧读者
     }
 
     // ---------------------------------------------------------------- internals
+
+    /** 报告语义结果 → L2 语义结果；引擎特有状态收敛到 UNKNOWN，避免框架核心被报告方言污染。 */
+    private static com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult toCoreResult(
+            TestResult result) {
+        if (result == null) {
+            return com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult.UNKNOWN;
+        }
+        return switch (result) {
+            case SUCCESS -> com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult.SUCCESS;
+            case FAILURE -> com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult.FAILURE;
+            case ERROR -> com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult.ERROR;
+            case PENDING -> com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult.PENDING;
+            case SKIPPED -> com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult.SKIPPED;
+            case UNDEFINED, IGNORED -> com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult.UNKNOWN;
+        };
+    }
 
     private ReportBus bus() {
         ReportBus b = resolved;

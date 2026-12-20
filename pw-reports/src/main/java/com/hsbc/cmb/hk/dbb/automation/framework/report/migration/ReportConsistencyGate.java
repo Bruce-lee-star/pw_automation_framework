@@ -3,8 +3,10 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 双跑四一致门禁（Tier2 #7 / 迁移 Phase 0）：给定 pw-reports 报告目录与
@@ -38,36 +40,44 @@ public final class ReportConsistencyGate {
 
     public static GateReport compare(List<CanonicalOutcome> pw, List<CanonicalOutcome> serenity) {
         List<GateViolation> violations = new ArrayList<>();
-        Map<String, CanonicalOutcome> pwByKey = keyed(pw);
-        Map<String, CanonicalOutcome> seByKey = keyed(serenity);
+        Map<String, List<CanonicalOutcome>> pwByKey = keyed(pw);
+        Map<String, List<CanonicalOutcome>> seByKey = keyed(serenity);
 
-        for (String k : pwByKey.keySet()) {
-            if (!seByKey.containsKey(k)) {
-                violations.add(GateViolation.warn(GateViolation.Dimension.COVERAGE,
-                        "present in pw-reports but missing in serenity: " + k, k));
-            }
-        }
-        for (String k : seByKey.keySet()) {
-            if (!pwByKey.containsKey(k)) {
+        Set<String> keys = new LinkedHashSet<>(pwByKey.keySet());
+        keys.addAll(seByKey.keySet());
+        for (String k : keys) {
+            List<CanonicalOutcome> pList = pwByKey.getOrDefault(k, List.of());
+            List<CanonicalOutcome> sList = seByKey.getOrDefault(k, List.of());
+            if (pList.isEmpty()) {
                 violations.add(GateViolation.warn(GateViolation.Dimension.COVERAGE,
                         "present in serenity but missing in pw-reports: " + k, k));
-            }
-        }
-
-        for (Map.Entry<String, CanonicalOutcome> e : pwByKey.entrySet()) {
-            CanonicalOutcome s = seByKey.get(e.getKey());
-            if (s == null) {
                 continue;
             }
-            CanonicalOutcome p = e.getValue();
-            if (!norm(p.result()).equals(norm(s.result()))) {
-                violations.add(GateViolation.error(GateViolation.Dimension.RESULT,
-                        "result mismatch pw=" + p.result() + " serenity=" + s.result(), p.outcomeId()));
+            if (sList.isEmpty()) {
+                violations.add(GateViolation.warn(GateViolation.Dimension.COVERAGE,
+                        "present in pw-reports but missing in serenity: " + k, k));
+                continue;
             }
-            if (!p.stepTexts().isEmpty() && !s.stepTexts().isEmpty()
-                    && !p.stepTexts().equals(s.stepTexts())) {
-                violations.add(GateViolation.warn(GateViolation.Dimension.STEP_TREE,
-                        "step tree differs", p.outcomeId()));
+            // 同名用例（Scenario Outline 多行）必须按出现次序逐条对账；只留最后一个会让
+            // 覆盖检查与总计数口径矛盾，因此数量不等时显式报错。
+            if (pList.size() != sList.size()) {
+                violations.add(GateViolation.error(GateViolation.Dimension.COVERAGE,
+                        "duplicate key count mismatch " + k + " pw=" + pList.size()
+                                + " serenity=" + sList.size(), k));
+            }
+            for (int i = 0; i < Math.min(pList.size(), sList.size()); i++) {
+                CanonicalOutcome p = pList.get(i);
+                CanonicalOutcome s = sList.get(i);
+                if (!norm(p.result()).equals(norm(s.result()))) {
+                    violations.add(GateViolation.error(GateViolation.Dimension.RESULT,
+                            "result mismatch pw=" + p.result() + " serenity=" + s.result(),
+                            p.outcomeId()));
+                }
+                if (!p.stepTexts().isEmpty() && !s.stepTexts().isEmpty()
+                        && !p.stepTexts().equals(s.stepTexts())) {
+                    violations.add(GateViolation.warn(GateViolation.Dimension.STEP_TREE,
+                            "step tree differs", p.outcomeId()));
+                }
             }
         }
 
@@ -86,10 +96,10 @@ public final class ReportConsistencyGate {
         return new GateReport(violations);
     }
 
-    private static Map<String, CanonicalOutcome> keyed(List<CanonicalOutcome> list) {
-        Map<String, CanonicalOutcome> m = new LinkedHashMap<>();
+    private static Map<String, List<CanonicalOutcome>> keyed(List<CanonicalOutcome> list) {
+        Map<String, List<CanonicalOutcome>> m = new LinkedHashMap<>();
         for (CanonicalOutcome o : list) {
-            m.put(joinKey(o.feature(), o.name()), o);
+            m.computeIfAbsent(joinKey(o.feature(), o.name()), k -> new ArrayList<>()).add(o);
         }
         return m;
     }

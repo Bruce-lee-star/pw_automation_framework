@@ -29,16 +29,28 @@ public final class ScenarioContext {
 
     private static final Map<String, TestContext> SCENARIO_CONTEXTS = new ConcurrentHashMap<>();
     private static final ThreadLocal<String> CURRENT = new ThreadLocal<>();
+    /** 稳定逻辑键：跨轮配对用；缺省与执行 ID 相同，L2 接入后由 CaseIdentity 覆盖。 */
+    private static final ThreadLocal<String> CURRENT_LOGICAL_KEY = new ThreadLocal<>();
 
     private ScenarioContext() {
     }
 
-    /** 用例开始：登记用例级上下文并置当前线程指针。 */
+    /** 用例开始：登记用例级上下文并置当前线程指针；逻辑键缺省等于执行 ID。 */
     public static void begin(String scenarioId) {
+        begin(scenarioId, scenarioId);
+    }
+
+    /**
+     * 用例开始：同时绑定执行 ID（报告追踪）与稳定逻辑键（迁移跨轮配对）。
+     *
+     * <p>直接调用旧签名的边界保持“逻辑键=执行 ID”的旧语义，不破坏未接入 L2 的调用方。</p>
+     */
+    public static void begin(String scenarioId, String logicalKey) {
         if (scenarioId == null || scenarioId.isEmpty()) {
             throw new IllegalArgumentException("scenarioId must not be empty");
         }
         CURRENT.set(scenarioId);
+        CURRENT_LOGICAL_KEY.set(logicalKey == null || logicalKey.isBlank() ? scenarioId : logicalKey);
         SCENARIO_CONTEXTS.computeIfAbsent(scenarioId, k -> new ThreadLocalTestContext());
     }
 
@@ -51,6 +63,11 @@ public final class ScenarioContext {
     /** 当前线程绑定的用例 id（无绑定则 null），供数据隔离域派生主键。 */
     public static String currentScenarioId() {
         return CURRENT.get();
+    }
+
+    /** 当前线程绑定的稳定逻辑键；无绑定返回 {@code null}。 */
+    public static String currentLogicalCaseKey() {
+        return CURRENT_LOGICAL_KEY.get();
     }
 
     /**
@@ -87,6 +104,7 @@ public final class ScenarioContext {
         }
         if (scenarioId.equals(CURRENT.get())) {
             CURRENT.remove();
+            CURRENT_LOGICAL_KEY.remove();
         }
     }
 
@@ -131,6 +149,7 @@ public final class ScenarioContext {
         });
         SCENARIO_CONTEXTS.clear();
         CURRENT.remove();
+        CURRENT_LOGICAL_KEY.remove();
         // D-6 / PAR-4：套件结束兜底清空全部数据隔离清理钩子
         ScenarioDataNamespace.resetAll();
     }

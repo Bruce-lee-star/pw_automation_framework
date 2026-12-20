@@ -6,13 +6,16 @@ import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseIdentity;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleEventSink;
 
 import java.util.List;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
 /**
  * L2 生命周期事件到 {@link ReportBus} 的适配器（SPI 实现）。
  *
  * <p>核心不认识报告层类型：{@link CaseHandle#nativeHandle()} 在这里放入
- * {@link StepHandle}，结束时原样取回。总线的 `kind`/`engine` 由 L2 身份透传，
+ * {@link BoundHandle}（当时的 {@link ReportBus} + {@link StepHandle}），结束时原样取回。
+ * 总线在 begin/finish 之间被替换时仍收口到原总线，杜绝 start 记到 A、finish 记到 B 的
+ * split-brain。总线的 `kind`/`engine` 由 L2 身份透传，
  * 报告不再把“范式”和“引擎”混在一个 source 字段里。</p>
  */
 public final class ReportBusLifecycleEventSink implements LifecycleEventSink {
@@ -38,28 +41,68 @@ public final class ReportBusLifecycleEventSink implements LifecycleEventSink {
             return CaseHandle.of(identity.caseId(), StepHandle.NOOP);
         }
         List<String> tags = identity.tags().stream()
-                .map(tag -> tag.startsWith("@") ? tag.substring(1) : tag)
-                .filter(tag -> !tag.isBlank())
+                .filter(tag -> tag != null && !tag.isBlank())
                 .toList();
         StepHandle handle = bus.startCase(
-                identity.caseId(), identity.feature(), identity.scenario(), tags, null,
-                identity.kind(), identity.engine());
-        return CaseHandle.of(handle.outcomeId(), handle);
+                identity.caseId(), identity.feature(), identity.scenario(), tags, identity.featurePath(),
+                identity.kind(), identity.engine(), identity.caseId());
+        return CaseHandle.of(handle.outcomeId(), new BoundHandle(bus, handle));
     }
 
     @Override
     public void caseFinished(CaseHandle handle, TestResult result, Throwable error, long durationMs) {
+        withBoundBus(handle, (bus, step) ->
+                bus.finishCase(step, toReportResult(result), error, durationMs));
+    }
+
+    @Override
+    public void caseFailed(CaseHandle handle, Throwable error) {
+        withBoundBus(handle, (bus, step) -> bus.recordCaseFailure(step, error));
+    }
+
+    @Override
+    public void caseSkipped(CaseHandle handle, Throwable reason) {
+        withBoundBus(handle, (bus, step) -> bus.recordCaseSkipped(step, reason));
+    }
+
+    @Override
+    public void caseRetried(CaseHandle handle, int attempt, Throwable previousError) {
+        withBoundBus(handle, (bus, step) -> bus.recordCaseRetried(step, attempt, previousError));
+    }
+
+    /**
+     * 所有生命周期信号都收口到 begin 时那一条总线；合成句柄仍按当前总线兜底。
+     * 四类信号共用同一套解析，避免某个事件漏掉 split-brain 防护。
+     */
+    private void withBoundBus(CaseHandle handle, BiConsumer<ReportBus, StepHandle> action) {
         if (handle == null) {
             return;
         }
-        ReportBus bus = busProvider.get();
-        if (bus == null) {
-            return;
+        ReportBus bus;
+        StepHandle nativeHandle;
+        if (handle.nativeHandle() instanceof BoundHandle bound) {
+            bus = bound.bus;
+            nativeHandle = bound.step;
+        } else {
+            bus = busProvider.get();
+            nativeHandle = handle.nativeHandle() instanceof StepHandle step
+                    ? step
+                    : StepHandle.ofCase(handle.caseId());
         }
-        StepHandle nativeHandle = handle.nativeHandle() instanceof StepHandle step
-                ? step
-                : StepHandle.ofCase(handle.caseId());
-        bus.finishCase(nativeHandle, toReportResult(result), error, durationMs);
+        if (bus != null) {
+            action.accept(bus, nativeHandle);
+        }
+    }
+
+    /** 句柄自带总线引用：生命周期是一对 begin/finish，不能各自重新解析全局单例。 */
+    private static final class BoundHandle {
+        private final ReportBus bus;
+        private final StepHandle step;
+
+        private BoundHandle(ReportBus bus, StepHandle step) {
+            this.bus = bus;
+            this.step = step;
+        }
     }
 
     private static com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult toReportResult(

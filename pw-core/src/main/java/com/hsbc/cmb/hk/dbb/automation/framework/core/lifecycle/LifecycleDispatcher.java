@@ -1,17 +1,20 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.common.cleanstate.CleanStateRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.ScenarioContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.List;
 import java.util.Objects;
 
 /**
  * L2 生命周期唯一入口：把用例身份一次绑定到上下文、报告和证据三处。
  *
- * <p>固定动作：{@link ScenarioContext#begin(String)} 先于事件端口调用，因此 TDD 也一定
- * 有 {@code currentScenarioId()}，证据不再塌缩为 {@code "-"}。同一用例重复 begin 幂等；
+ * <p>固定动作：{@link ScenarioContext#begin(String, String)} 先于事件端口调用，执行 ID 与稳定逻辑键
+ * 一次绑定两处，因此 TDD 也一定有 {@code currentScenarioId()}，证据不再塌缩为 {@code "-"}。
+ * 同一用例重复 begin 幂等；
  * 同一线程切换到另一个用例时先按未知结果收尾旧用例，避免上下文泄漏。</p>
  */
 public final class LifecycleDispatcher {
@@ -27,7 +30,7 @@ public final class LifecycleDispatcher {
     public static CaseHandle begin(CaseIdentity identity) {
         Objects.requireNonNull(identity, "identity must not be null");
         ActiveCase active = ACTIVE.get();
-        if (active != null && active.identity().caseId().equals(identity.caseId())) {
+        if (active != null && sameLogicalCase(active.identity(), identity)) {
             return active.handle();
         }
         if (active != null) {
@@ -37,7 +40,11 @@ public final class LifecycleDispatcher {
                     new IllegalStateException("case replaced before finish"), 0L);
         }
 
-        ScenarioContext.begin(identity.caseId());
+        // 与 BDD @Before 钩子同口径：先看见上一用例残留，再复位到基线。
+        // 必须在绑定新 case 前做，否则残留会被误认为属于新用例。
+        checkCleanState("before begin");
+        resetCleanState();
+        ScenarioContext.begin(identity.caseId(), identity.logicalKey());
         CaseHandle handle;
         try {
             handle = LifecycleEventSinkRegistry.get().caseStarted(identity);
@@ -49,7 +56,7 @@ public final class LifecycleDispatcher {
             LOGGER.warn("L2 caseStarted sink failed for {}: {}", identity.caseId(), t.toString());
             handle = CaseHandle.of(identity.caseId(), null);
         }
-        ACTIVE.set(new ActiveCase(identity, handle));
+        ACTIVE.set(new ActiveCase(identity, handle, Thread.currentThread()));
         LAST_FINISHED.remove();
         return handle;
     }
@@ -60,26 +67,126 @@ public final class LifecycleDispatcher {
             return;
         }
         ActiveCase active = ACTIVE.get();
-        if (active != null && !active.identity().caseId().equals(handle.caseId())) {
+        // 跨线程 / 无活跃用例时不得通知消费层，更不得清理别的线程绑定的上下文。
+        if (active == null) {
+            LOGGER.warn("L2 finish ignored: no active case on this thread for handle {}", handle.caseId());
+            return;
+        }
+        if (active.owner() != Thread.currentThread()) {
+            // 句柄可能被跨线程传走；只在该 case 的归属线程收尾，外部线程不得提前解绑。
+            LOGGER.warn("L2 finish ignored: handle {} belongs to thread {}",
+                    handle.caseId(), active.owner().getName());
+            return;
+        }
+        // 句柄可能携带带后缀的 outcomeId（ReportBus 对同名用例加 -2/-3），
+        // 因此按句柄对象判等；同时兼容仅携带基础 caseId 的合成句柄（装配/收尾兜底）。
+        if (!active.handle().equals(handle) && !active.identity().caseId().equals(handle.caseId())) {
             LOGGER.warn("L2 finish ignored: handle {} does not match active case {}",
                     handle.caseId(), active.identity().caseId());
             return;
         }
+        // 上下文以 begin 时绑定的身份 id 登记，收尾必须用同一 id，否则带后缀的 outcomeId 解不开绑定。
+        String boundId = active.identity().caseId();
         ACTIVE.remove();
         try {
             LifecycleEventSinkRegistry.get().caseFinished(
-                    handle, result == null ? TestResult.UNKNOWN : result,
+                    active.handle(), result == null ? TestResult.UNKNOWN : result,
                     error, Math.max(0L, durationMs));
         } catch (Throwable t) {
-            LOGGER.warn("L2 caseFinished sink failed for {}: {}", handle.caseId(), t.toString());
+            LOGGER.warn("L2 caseFinished sink failed for {}: {}", boundId, t.toString());
         } finally {
             try {
-                ScenarioContext.end(handle.caseId());
+                ScenarioContext.end(boundId);
             } catch (Throwable t) {
-                LOGGER.warn("L2 context cleanup failed for {}: {}", handle.caseId(), t.toString());
+                LOGGER.warn("L2 context cleanup failed for {}: {}", boundId, t.toString());
             }
-            LAST_FINISHED.set(handle);
+            // 与 BDD @After 钩子同口径：收尾后先告警残留，再复位，供下一用例复用线程。
+            checkCleanState("after finish");
+            resetCleanState();
+            LAST_FINISHED.set(active.handle());
         }
+    }
+
+    // ---------------------------------------------------------------- 进行中事件（failure / skip / retry）
+
+    /**
+     * 发出失败事件。引擎在捕获失败的当刻调用；不改变绑定，收尾仍由 {@link #finish} 完成。
+     *
+     * <p>与 {@link #finish} 共用同一组守卫（当前线程、活跃用例、句柄匹配），但刻意不检查也不写
+     * {@code LAST_FINISHED}：失败信号发生在收尾之前；收尾之后的迟到信号因 {@code ACTIVE} 已清除而自动 no-op。</p>
+     */
+    public static void failure(CaseHandle handle, Throwable error) {
+        emitSignal(handle, "failure", (sink, bound) -> sink.caseFailed(bound, error));
+    }
+
+    /** 发出跳过事件（如 JUnit {@code AssumptionViolatedException}、TestNG 跳过）。 */
+    public static void skipped(CaseHandle handle, Throwable reason) {
+        emitSignal(handle, "skipped", (sink, bound) -> sink.caseSkipped(bound, reason));
+    }
+
+    /** 发出重试事件：同一逻辑用例开启第 {@code attempt} 次尝试（从 2 起）。 */
+    public static void retried(CaseHandle handle, int attempt, Throwable previousError) {
+        emitSignal(handle, "retried", (sink, bound) -> sink.caseRetried(bound, attempt, previousError));
+    }
+
+    /**
+     * 进行中事件的统一守卫：只有归属线程、句柄与活跃用例匹配的信号才送达消费层，且消费层异常被隔离。
+     * 抽取为单一入口，failure / skipped / retried 三类事件共用同一套护栏，避免各写一份产生语义漂移。
+     */
+    private static void emitSignal(CaseHandle handle, String event,
+                                   java.util.function.BiConsumer<LifecycleEventSink, CaseHandle> emitter) {
+        if (handle == null) {
+            return;
+        }
+        ActiveCase active = ACTIVE.get();
+        if (active == null) {
+            LOGGER.warn("L2 {} ignored: no active case on this thread for handle {}", event, handle.caseId());
+            return;
+        }
+        if (active.owner() != Thread.currentThread()) {
+            LOGGER.warn("L2 {} ignored: handle {} belongs to thread {}",
+                    event, handle.caseId(), active.owner().getName());
+            return;
+        }
+        if (!active.handle().equals(handle) && !active.identity().caseId().equals(handle.caseId())) {
+            LOGGER.warn("L2 {} ignored: handle {} does not match active case {}",
+                    event, handle.caseId(), active.identity().caseId());
+            return;
+        }
+        try {
+            // 送达绑定时的句柄（带 nativeHandle），与 finish 一致，消费层可据此关联 begin 的原生句柄。
+            emitter.accept(LifecycleEventSinkRegistry.get(), active.handle());
+        } catch (Throwable t) {
+            LOGGER.warn("L2 {} sink failed for {}: {}", event, active.identity().caseId(), t.toString());
+        }
+    }
+
+    /**
+     * 检查用例边界上的可清理状态残留。只告警，绝不抛错：状态解析器的SPI故障不能改变用例结果。
+     */
+    private static void checkCleanState(String phase) {
+        try {
+            List<String> dirty = CleanStateRegistry.dirtyNames();
+            if (!dirty.isEmpty()) {
+                LOGGER.warn("L2 clean state dirty {}: {}", phase, dirty);
+            }
+        } catch (Throwable t) {
+            LOGGER.debug("L2 clean state check failed ({}): {}", phase, t.toString());
+        }
+    }
+
+    /** 复位全部注册状态；失败降级为日志，不改变测试行为。 */
+    private static void resetCleanState() {
+        try {
+            CleanStateRegistry.resetAll();
+        } catch (Throwable t) {
+            LOGGER.warn("L2 clean state reset failed: {}", t.toString());
+        }
+    }
+
+    /** 幂等键：caseId 相同但引擎/范式不同时视为不同用例，保证三引擎对拍各产出一份事件。 */
+    private static boolean sameLogicalCase(CaseIdentity a, CaseIdentity b) {
+        return a.caseId().equals(b.caseId()) && a.kind() == b.kind() && a.engine().equals(b.engine());
     }
 
     /** 当前线程是否仍有 L2 用例在飞行中（供适配器自检）。 */
@@ -87,12 +194,24 @@ public final class LifecycleDispatcher {
         return ACTIVE.get() != null;
     }
 
-    /** 当前线程的 L2 caseId；无绑定返回 {@code null}。 */
+    /** 当前线程的 L2 caseId（执行 ID）；无绑定返回 {@code null}。 */
     public static String currentCaseId() {
         ActiveCase active = ACTIVE.get();
         return active == null ? null : active.identity().caseId();
     }
 
-    private record ActiveCase(CaseIdentity identity, CaseHandle handle) {
+    /** 当前线程的稳定逻辑键；无绑定返回 {@code null}。 */
+    public static String currentLogicalCaseKey() {
+        ActiveCase active = ACTIVE.get();
+        return active == null ? null : active.identity().logicalKey();
+    }
+
+    /** 当前线程的完整身份；无绑定返回 {@code null}。 */
+    public static CaseIdentity currentIdentity() {
+        ActiveCase active = ACTIVE.get();
+        return active == null ? null : active.identity();
+    }
+
+    private record ActiveCase(CaseIdentity identity, CaseHandle handle, Thread owner) {
     }
 }

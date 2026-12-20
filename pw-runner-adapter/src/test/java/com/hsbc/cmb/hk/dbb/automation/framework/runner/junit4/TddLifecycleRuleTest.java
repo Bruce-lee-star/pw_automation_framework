@@ -1,4 +1,4 @@
-package com.hsbc.cmb.hk.dbb.automation.framework.web.junit;
+package com.hsbc.cmb.hk.dbb.automation.framework.runner.junit4;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.result.TestResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.ScenarioContext;
@@ -22,6 +22,7 @@ import java.util.List;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -33,6 +34,8 @@ public class TddLifecycleRuleTest {
 
     private final List<CaseIdentity> started = new ArrayList<>();
     private final List<Finished> finished = new ArrayList<>();
+    private final List<Throwable> failureSignals = new ArrayList<>();
+    private final List<Throwable> skipSignals = new ArrayList<>();
     private LifecycleEventSink previous;
 
     private record Finished(String caseId, TestResult result, Throwable error, boolean boundAtFinish) {
@@ -47,6 +50,8 @@ public class TddLifecycleRuleTest {
         ScenarioContext.resetAll();
         started.clear();
         finished.clear();
+        failureSignals.clear();
+        skipSignals.clear();
         previous = LifecycleEventSinkRegistry.get();
         LifecycleEventSinkRegistry.install(new LifecycleEventSink() {
             @Override
@@ -58,6 +63,16 @@ public class TddLifecycleRuleTest {
             @Override
             public void caseFinished(CaseHandle handle, TestResult result, Throwable error, long durationMs) {
                 finished.add(new Finished(handle.caseId(), result, error, ScenarioContext.isBound()));
+            }
+
+            @Override
+            public void caseFailed(CaseHandle handle, Throwable error) {
+                failureSignals.add(error);
+            }
+
+            @Override
+            public void caseSkipped(CaseHandle handle, Throwable reason) {
+                skipSignals.add(reason);
             }
         });
     }
@@ -101,6 +116,9 @@ public class TddLifecycleRuleTest {
         assertEquals(1, finished.size());
         assertEquals(TestResult.FAILURE, finished.get(0).result());
         assertNotNull(finished.get(0).error());
+        assertEquals("失败当刻应发一次失败事件", 1, failureSignals.size());
+        assertSame(finished.get(0).error(), failureSignals.get(0));
+        assertTrue(skipSignals.isEmpty());
         assertFalse(ScenarioContext.isBound());
     }
 
@@ -111,6 +129,22 @@ public class TddLifecycleRuleTest {
         assertEquals("异常仍应向 JUnit 报告失败", 1, run.getFailureCount());
         assertEquals(1, finished.size());
         assertEquals(TestResult.ERROR, finished.get(0).result());
+        assertSame(finished.get(0).error(), failureSignals.get(0));
+        assertFalse(ScenarioContext.isBound());
+    }
+
+    @Test
+    public void assumptionViolationIsClassifiedAsSkippedNotError() {
+        Result run = JUnitCore.runClasses(SkippedCase.class);
+
+        assertEquals("JUnit 应把 Assume 失败当跳过而非失败", 0, run.getFailureCount());
+        assertEquals("跳过仍应记为一次执行", 1, run.getRunCount());
+        assertEquals(1, finished.size());
+        assertEquals(TestResult.SKIPPED, finished.get(0).result());
+        assertNotNull(finished.get(0).error());
+        assertEquals("跳过应发跳过事件而非失败事件", 1, skipSignals.size());
+        assertSame(finished.get(0).error(), skipSignals.get(0));
+        assertTrue(failureSignals.isEmpty());
         assertFalse(ScenarioContext.isBound());
     }
 
@@ -166,6 +200,16 @@ public class TddLifecycleRuleTest {
         @Test
         public void errorTest() {
             throw new IllegalStateException("intentional error");
+        }
+    }
+
+    public static class SkippedCase {
+        @org.junit.Rule
+        public TddLifecycleRule lifecycle = new TddLifecycleRule();
+
+        @Test
+        public void skippedTest() {
+            org.junit.Assume.assumeTrue("intentional skip", false);
         }
     }
 }

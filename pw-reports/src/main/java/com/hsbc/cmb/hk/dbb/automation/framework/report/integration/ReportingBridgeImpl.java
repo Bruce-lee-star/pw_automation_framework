@@ -29,11 +29,18 @@ public final class ReportingBridgeImpl implements ReportingBridge {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ReportingBridgeImpl.class);
 
-    private final ReportBus bus = ReportBus.getDefault();
+    /**
+     * 每次调用都解析当前默认总线：运行期 {@code ReportBus.installDefault} 替换总线后，
+     * 桥不能继续写旧实例（评审 P3-6）。无总线时 {@code getDefault()} 会惰性建一条，
+     * 因此这里永不返回 null。
+     */
+    private static ReportBus bus() {
+        return ReportBus.getDefault();
+    }
 
     @Override
     public boolean isReportingActive() {
-        return bus.isEnabled();
+        return bus().isEnabled();
     }
 
     @Override
@@ -43,7 +50,7 @@ public final class ReportingBridgeImpl implements ReportingBridge {
         }
         try {
             byte[] png = Files.readAllBytes(screenshot.pngFile().toPath());
-            bus.attachScreenshot(bus.captureHandle(), png);
+            bus().attachScreenshot(bus().captureHandle(), png);
         } catch (IOException e) {
             LOGGER.warn("[ReportingBridgeImpl] attachScreenshot failed for {}: {}",
                     screenshot.name(), e.toString());
@@ -55,7 +62,7 @@ public final class ReportingBridgeImpl implements ReportingBridge {
         if (htmlContent == null || htmlContent.isEmpty()) {
             return;
         }
-        bus.attachHtml(bus.captureHandle(), name, htmlContent);
+        bus().attachHtml(bus().captureHandle(), name, htmlContent);
     }
 
     @Override
@@ -63,7 +70,7 @@ public final class ReportingBridgeImpl implements ReportingBridge {
         if (text == null || text.isEmpty()) {
             return;
         }
-        bus.attachEvidence(text);
+        bus().attachEvidence(text);
     }
 
     @Override
@@ -71,7 +78,7 @@ public final class ReportingBridgeImpl implements ReportingBridge {
         if (key == null) {
             return;
         }
-        bus.attachEvidence(key + " = " + (value == null ? "null" : value));
+        bus().attachEvidence(key + " = " + (value == null ? "null" : value));
     }
 
     @Override
@@ -79,7 +86,7 @@ public final class ReportingBridgeImpl implements ReportingBridge {
         if (file == null || !Files.exists(file)) {
             return;
         }
-        bus.attachDownloadableFile(file);
+        bus().attachDownloadableFile(file);
     }
 
     @Override
@@ -88,7 +95,7 @@ public final class ReportingBridgeImpl implements ReportingBridge {
             return;
         }
         //  无当前线程句柄时不猜测用例归属；异步收尾须调用带 outcomeId 的重载。
-        bus.attachTrace(bus.captureHandle(), traceZip);
+        bus().attachTrace(bus().captureHandle(), traceZip);
     }
 
     @Override
@@ -96,43 +103,43 @@ public final class ReportingBridgeImpl implements ReportingBridge {
         if (traceZip == null || !Files.exists(traceZip)) {
             return;
         }
-        bus.attachTrace(bus.captureHandle(), traceZip, traceStartTime, traceEndTime, traceDurationMs);
+        bus().attachTrace(bus().captureHandle(), traceZip, traceStartTime, traceEndTime, traceDurationMs);
     }
 
     @Override
     public Path traceTarget() {
         //  当前线程有上下文时，直接导出到 per-case；异步收尾应使用 traceTargetByOutcomeId。
-        StepHandle handle = bus.captureHandle();
-        return handle.isNoop() ? null : bus.traceTarget(handle);
+        StepHandle handle = bus().captureHandle();
+        return handle.isNoop() ? null : bus().traceTarget(handle);
     }
 
     @Override
     public Path traceTargetByOutcomeId(String outcomeId) {
-        return bus.traceTargetByOutcomeId(outcomeId);
+        return bus().traceTargetByOutcomeId(outcomeId);
     }
 
     @Override
     public Path screenshotTarget() {
         //  指导框架把截图写进 per-case（<outputDir>/<outcomeId>/screenshots），
         //   避免 sha256 命名的截图散落在 target/reports 根目录。
-        StepHandle handle = bus.captureHandle();
+        StepHandle handle = bus().captureHandle();
         if (handle.isNoop()) {
             return null;
         }
-        return bus.screenshotTarget(handle);
+        return bus().screenshotTarget(handle);
     }
 
     @Override
     public Path videoTarget() {
         //  当前线程有上下文时，直接导出到 per-case；异步收尾应使用 videoTargetByOutcomeId。
-        StepHandle handle = bus.captureHandle();
-        return handle.isNoop() ? null : bus.videoTarget(handle);
+        StepHandle handle = bus().captureHandle();
+        return handle.isNoop() ? null : bus().videoTarget(handle);
     }
 
     @Override
     public Path pageSourceTarget() {
-        StepHandle handle = bus.captureHandle();
-        return handle.isNoop() ? null : bus.pageSourceTarget(handle);
+        StepHandle handle = bus().captureHandle();
+        return handle.isNoop() ? null : bus().pageSourceTarget(handle);
     }
 
     @Override
@@ -140,12 +147,12 @@ public final class ReportingBridgeImpl implements ReportingBridge {
         if (html == null || !java.nio.file.Files.exists(html)) {
             return;
         }
-        bus.attachPageSource(bus.captureHandle(), html);
+        bus().attachPageSource(bus().captureHandle(), html);
     }
 
     @Override
     public Path videoTargetByOutcomeId(String outcomeId) {
-        return bus.videoTargetByOutcomeId(outcomeId);
+        return bus().videoTargetByOutcomeId(outcomeId);
     }
 
     @Override
@@ -154,12 +161,12 @@ public final class ReportingBridgeImpl implements ReportingBridge {
             return;
         }
         //  无当前线程句柄时不猜测用例归属；异步收尾须调用带 outcomeId 的重载。
-        bus.attachVideo(bus.captureHandle(), video);
+        bus().attachVideo(bus().captureHandle(), video);
     }
 
     @Override
     public String currentOutcomeId() {
-        StepHandle handle = bus.captureHandle();
+        StepHandle handle = bus().captureHandle();
         return handle.isNoop() ? null : handle.outcomeId();
     }
 
@@ -171,10 +178,10 @@ public final class ReportingBridgeImpl implements ReportingBridge {
         //  显式 outcomeId（来自 context 绑定）→ 收尾线程也能精确归属，不再依赖 ThreadLocal 句柄 /
         //    全局"活动用例"最佳努力；id 缺失时回落句柄解析（既有语义）。
         if (outcomeId != null) {
-            bus.attachVideoToOutcome(outcomeId, video);
+            bus().attachVideoToOutcome(outcomeId, video);
             return;
         }
-        bus.attachVideo(bus.captureHandle(), video);
+        bus().attachVideo(bus().captureHandle(), video);
     }
 
     @Override
@@ -183,10 +190,10 @@ public final class ReportingBridgeImpl implements ReportingBridge {
             return;
         }
         if (outcomeId != null) {
-            bus.attachTraceToOutcome(outcomeId, traceZip, null, null, 0L);
+            bus().attachTraceToOutcome(outcomeId, traceZip, null, null, 0L);
             return;
         }
-        bus.attachTrace(bus.captureHandle(), traceZip);
+        bus().attachTrace(bus().captureHandle(), traceZip);
     }
 
     @Override
@@ -196,10 +203,10 @@ public final class ReportingBridgeImpl implements ReportingBridge {
             return;
         }
         if (outcomeId != null) {
-            bus.attachTraceToOutcome(outcomeId, traceZip, traceStartTime, traceEndTime, traceDurationMs);
+            bus().attachTraceToOutcome(outcomeId, traceZip, traceStartTime, traceEndTime, traceDurationMs);
             return;
         }
-        bus.attachTrace(bus.captureHandle(), traceZip, traceStartTime, traceEndTime, traceDurationMs);
+        bus().attachTrace(bus().captureHandle(), traceZip, traceStartTime, traceEndTime, traceDurationMs);
     }
 
     @Override
@@ -207,7 +214,7 @@ public final class ReportingBridgeImpl implements ReportingBridge {
         if (line == null || line.isEmpty()) {
             return;
         }
-        bus.recordRouteRegistration(line);
+        bus().recordRouteRegistration(line);
     }
 
     @Override
@@ -215,12 +222,12 @@ public final class ReportingBridgeImpl implements ReportingBridge {
         if (line == null || line.isEmpty()) {
             return;
         }
-        bus.recordApiOperation(line);
+        bus().recordApiOperation(line);
     }
 
     @Override
     public String currentStepId() {
-        return bus.activeStepId();
+        return bus().activeStepId();
     }
 
     @Override
@@ -228,7 +235,7 @@ public final class ReportingBridgeImpl implements ReportingBridge {
         if (record == null) {
             return;
         }
-        bus.recordApiOperation(record);
+        bus().recordApiOperation(record);
     }
 
     /**
@@ -251,10 +258,10 @@ public final class ReportingBridgeImpl implements ReportingBridge {
             return;
         }
         if (stepId == null || stepId.isBlank()) {
-            bus.recordApiOperation(line);
+            bus().recordApiOperation(line);
             return;
         }
-        bus.recordApiOperationByStep(stepId, line);
+        bus().recordApiOperationByStep(stepId, line);
     }
 
     @Override
@@ -263,15 +270,15 @@ public final class ReportingBridgeImpl implements ReportingBridge {
             return;
         }
         if (stepId == null || stepId.isBlank()) {
-            bus.recordApiOperation(record);
+            bus().recordApiOperation(record);
             return;
         }
-        bus.recordApiOperationByStep(stepId, record);
+        bus().recordApiOperationByStep(stepId, record);
     }
 
     @Override
     public void recordScenario(String scenarioName, String result, long durationMs) {
-        bus.attachEvidence("SCENARIO: " + (scenarioName == null ? "" : scenarioName)
+        bus().attachEvidence("SCENARIO: " + (scenarioName == null ? "" : scenarioName)
                 + " result=" + result + " durationMs=" + durationMs);
     }
 

@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.listener;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.ScenarioContext;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseKind;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
@@ -18,8 +19,8 @@ import static org.junit.Assert.assertTrue;
 /**
  * A 项：{@link ReportBusLifecycleListener} 把 web / 框架-bus 生命周期桥接进 ReportBus。
  *
- * <p>门控：受 {@code pw.report.generic.bridge.enabled} 与 {@link ReportBus#getSource()} 双重控制。
- * 本测试显式开启开关并切到 GENERIC 源，验证 GENERIC 路产出 outcome；再切到 CUCUMBER 源验证 no-op
+ * <p>门控：受 {@code pw.report.generic.bridge.enabled} 与 {@link ReportBus#runKind()} 双重控制。
+ * 本测试显式开启开关并置 TDD 范式，验证通用路产出 outcome；再置 BDD 范式验证 no-op
  * （杜绝与 PwReportPlugin 重复计数）。
  */
 public class ReportBusLifecycleListenerTest {
@@ -34,12 +35,14 @@ public class ReportBusLifecycleListenerTest {
     public void setUp() {
         savedSource = bus.getSource();
         bus.setSource(ReportBus.ReportSource.GENERIC);
+        bus.markRunIdentity(CaseKind.TDD, "JUNIT");
         System.setProperty(BRIDGE_FLAG, "true");
     }
 
     @After
     public void tearDown() {
         bus.setSource(savedSource);
+        bus.markRunIdentity(CaseKind.TDD, "");
         System.clearProperty(BRIDGE_FLAG);
         ScenarioContext.resetAll();
     }
@@ -78,8 +81,9 @@ public class ReportBusLifecycleListenerTest {
     }
 
     @Test
-    public void cucumberRunDoesNotDoubleCount() {
-        bus.setSource(ReportBus.ReportSource.CUCUMBER);
+    public void bddRunDoesNotDoubleCount() {
+        bus.setSource(ReportBus.ReportSource.CUCUMBER); // 兼容字段
+        bus.markRunIdentity(CaseKind.BDD, "CUCUMBER");
         int before = bus.sessionCount();
         listener.beforeScenario("cucumber scenario");
         listener.beforeStep("step-1");

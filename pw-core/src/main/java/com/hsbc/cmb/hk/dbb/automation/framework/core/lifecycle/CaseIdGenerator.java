@@ -6,6 +6,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -51,6 +52,80 @@ public final class CaseIdGenerator {
             raw.append('[').append(parameterSuffix.trim()).append(']');
         }
         return timestampedId(raw.toString(), timestamp);
+    }
+
+    /**
+     * 稳定逻辑键：BDD 用例由 feature 文件名 + 行号 + 场景名确定，跨轮执行不变。
+     *
+     * <p>不含时间戳、runId、engine；引擎/范式差异用前缀区分，参数化场景由调用方提供稳定参数标识。</p>
+     */
+    public static String logicalBdd(String featureUri, int line, String scenarioName) {
+        return "BDD|" + escape(featureBaseName(featureUri)) + "|" + line + "|" + escape(text(scenarioName));
+    }
+
+    /** 稳定逻辑键：TDD 用例由类名 + 方法名 + 稳定参数标识确定。 */
+    public static String logicalTdd(String className, String methodName, String parameterSuffix) {
+        String param = parameterSuffix == null ? "" : parameterSuffix.trim();
+        return "TDD|" + escape(text(className)) + "|" + escape(text(methodName)) + "|" + escape(param);
+    }
+
+    /** 缺省兜底：调用方没有 line / 参数信息时，按范式 + feature + scenario 生成逻辑键。 */
+    public static String logical(CaseKind kind, String feature, String scenario) {
+        String prefix = kind == CaseKind.BDD ? "BDD" : "TDD";
+        return prefix + "|" + escape(text(feature)) + "|" + escape(text(scenario));
+    }
+
+    /**
+     * 参数化用例的稳定后缀：只输出摘要，绝不把原始参数值写进 logicalCaseKey。
+     *
+     * <p>每个参数先按位置做带长度的类型编码，消除 {@code ["a-b","c"] / ["a","b-c"]} 与
+     * {@code null / "null"} 这类碰撞；未知对象只用类名，避免默认 {@code toString()}
+     * 中的身份 hash / 时间戳跨轮漂移。runner 有 invocation index 时仍优先用 index。</p>
+     */
+    public static String stableParameterSuffix(Object[] parameters) {
+        if (parameters == null || parameters.length == 0) {
+            return "";
+        }
+        StringBuilder raw = new StringBuilder().append(parameters.length).append(';');
+        for (int i = 0; i < parameters.length; i++) {
+            String token = stableToken(parameters[i]);
+            raw.append(i).append('|').append(token.length()).append('|').append(token).append(';');
+        }
+        return "p" + HexFormat.of().formatHex(digest(raw.toString())).substring(0, 16);
+    }
+
+    public static String stableParameterSuffix(List<?> parameters) {
+        return stableParameterSuffix(parameters == null ? null : parameters.toArray());
+    }
+
+    private static String stableToken(Object value) {
+        if (value == null) {
+            return "N";
+        }
+        if (value instanceof String s) {
+            return "S" + s.length() + ":" + s;
+        }
+        if (value instanceof Enum<?> e) {
+            return "E:" + e.getDeclaringClass().getName() + ":" + e.name();
+        }
+        if (value instanceof Number || value instanceof Boolean || value instanceof Character
+                || value instanceof java.time.temporal.TemporalAccessor || value instanceof java.util.UUID) {
+            return "V:" + value.getClass().getName() + ":" + value;
+        }
+        return "O:" + value.getClass().getName();
+    }
+
+    private static byte[] digest(String raw) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(raw.getBytes(StandardCharsets.UTF_8));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is required by the Java runtime", e);
+        }
+    }
+
+    /** 分隔符转义：避免用例名中的 {@code |} / {@code \} 破坏逻辑键结构。 */
+    private static String escape(String value) {
+        return text(value).trim().replace("\\", "\\\\").replace("|", "\\|");
     }
 
     public static String timestampedId(String rawId) {

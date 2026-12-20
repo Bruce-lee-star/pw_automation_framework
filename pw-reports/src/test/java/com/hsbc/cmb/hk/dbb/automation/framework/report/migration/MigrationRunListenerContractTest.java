@@ -1,13 +1,17 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseKind;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseStartedEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** 运行级监听器必须把 L2 的 kind/engine 带到迁移快照，旧事件保持未知而不臆造。 */
+/** 运行级监听器必须把 L2 的 kind/engine 与 canonical/outcome 双身份带到迁移快照。 */
 class MigrationRunListenerContractTest {
 
     @Test
@@ -23,10 +27,65 @@ class MigrationRunListenerContractTest {
         assertThat(l2).isNotNull();
         assertThat(l2.caseKind()).isEqualTo("TDD");
         assertThat(l2.caseEngine()).isEqualTo("JUNIT5");
+        assertThat(l2.canonicalCaseId()).isEqualTo("case-1");
 
         MigrationRunListener.CaseMeta legacy = listener.cases().get("legacy-case");
         assertThat(legacy).isNotNull();
         assertThat(legacy.caseKind()).isEmpty();
         assertThat(legacy.caseEngine()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("同秒冲突：canonicalCaseId 可回查最近一次带后缀的 outcomeId")
+    void canonicalLookupUsesLatestOutcome() {
+        MigrationRunListener listener = new MigrationRunListener();
+        listener.onRunStarted();
+        listener.accept(new CaseStartedEvent("case-1", "f", "TDD case", CaseKind.TDD, "JUNIT5", "case-1"));
+        listener.accept(new CaseStartedEvent("case-1-2", "f", "TDD case", CaseKind.TDD, "JUNIT5", "case-1"));
+
+        MigrationRunListener.CaseMeta meta = listener.lookup("case-1");
+        assertThat(meta).isNotNull();
+        assertThat(meta.outcomeId()).isEqualTo("case-1-2");
+        assertThat(listener.lookup("case-1-2")).isSameAs(meta);
+    }
+
+    @Test
+    @DisplayName("rerun 不清空首轮 case 元数据，按 outcomeId 覆盖更新")
+    void rerunKeepsFirstRoundCases() {
+        MigrationRunListener listener = new MigrationRunListener();
+        listener.onRunStarted(false);
+        listener.accept(new CaseStartedEvent("case-a", "f", "first", CaseKind.TDD, "JUNIT5"));
+        listener.onRunStarted(true);
+        listener.accept(new CaseStartedEvent("case-b", "f", "retried", CaseKind.TDD, "JUNIT5"));
+
+        assertThat(listener.cases()).containsKeys("case-a", "case-b");
+    }
+
+    @Test
+    @DisplayName("监听器随 ReportBus 构造安装，不等首条 API 证据")
+    void listenerInstalledWithBus() {
+        String previousEnabled = System.getProperty("api.migration.enabled");
+        ReportBus previous = ReportBus.installed();
+        System.setProperty("api.migration.enabled", "true");
+        ReportBus bus = new ReportBus(PwReportsConfig.builder().build());
+        try {
+            ReportBus.installDefault(bus);
+            MigrationRunListener listener = MigrationRunListener.installed(bus);
+            assertThat(listener).isNotNull();
+
+            bus.startRun();
+            bus.startCase("case-1", "f", "s", List.of());
+
+            assertThat(listener.runStartedAt()).isNotBlank();
+            assertThat(listener.lookup("case-1")).isNotNull();
+        } finally {
+            bus.finishRun();
+            ReportBus.installDefault(previous);
+            if (previousEnabled == null) {
+                System.clearProperty("api.migration.enabled");
+            } else {
+                System.setProperty("api.migration.enabled", previousEnabled);
+            }
+        }
     }
 }

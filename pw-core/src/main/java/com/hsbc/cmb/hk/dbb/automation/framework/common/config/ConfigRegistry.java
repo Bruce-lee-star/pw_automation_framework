@@ -1110,6 +1110,36 @@ public enum ConfigRegistry {
         "迁移比对单次正文解析节点预算"
     ),
 
+    // ---- 迁移报告溯源元数据（评审 #91）：产物与构建/接口版本/环境/套件绑定，缺省留空不造假 ----
+
+    /** 构建号；空时回退标准 CI 变量 {@code BUILD_NUMBER}，仍未配置则报告留空。 */
+    API_MIGRATION_META_BUILD_NUMBER(
+        "api.migration.meta.build-number",
+        "",
+        "迁移报告构建号（空 = 回退 BUILD_NUMBER，再空则留空）"
+    ),
+
+    /** 被测 API 版本；空时回退标准 CI 变量 {@code API_VERSION}。 */
+    API_MIGRATION_META_API_VERSION(
+        "api.migration.meta.api-version",
+        "",
+        "迁移报告被测 API 版本（空 = 回退 API_VERSION，再空则留空）"
+    ),
+
+    /** 运行环境标签；空时回退标准 CI 变量 {@code ENVIRONMENT}。 */
+    API_MIGRATION_META_ENVIRONMENT(
+        "api.migration.meta.environment",
+        "",
+        "迁移报告运行环境（空 = 回退 ENVIRONMENT，再空则留空）"
+    ),
+
+    /** 套件名；空时回退标准 CI 变量 {@code SUITE}。 */
+    API_MIGRATION_META_SUITE(
+        "api.migration.meta.suite",
+        "",
+        "迁移报告套件名（空 = 回退 SUITE，再空则留空）"
+    ),
+
     /** 默认文件编码（原引用 API 模块 {@code Constants.UTF_EIGHT}，收敛后取其字面量值 {@code UTF-8}）。 */
     API_FILE_ENCODING_DEFAULT(
         "file.encoding.default",

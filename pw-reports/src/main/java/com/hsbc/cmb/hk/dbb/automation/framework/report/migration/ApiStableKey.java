@@ -9,13 +9,13 @@ import java.util.regex.Pattern;
  * 稳定键：跨轮配对同一 API 的键。
  *
  * <pre>
- * CASE_STEP: caseId | entityName | METHOD | basePath | endpoint | occurrenceIndex
- * API_ONLY : entityName | METHOD | basePath | endpoint        （occurrenceIndex 置 0，含 caseId 维度）
+ * CASE_STEP: logicalCaseKey | entityName | METHOD | basePath | endpoint | occurrenceIndex
+ * API_ONLY : entityName | METHOD | basePath | endpoint        （occurrenceIndex 置 0，不含用例维度）
  * </pre>
  *
- * <p>{@code caseId} 是 v2 新增维度：同一实体在一个测试类里被多个用例调用时，仅靠
- * "实体 + 方法 + 路径 + 序号"会跨用例碰撞。带上 caseId 后，并行乱序也不会串味——同用例内的
- * {@code occurrenceIndex} 才是确定的。</p>
+ * <p>用例维度从带时间戳的 {@code caseId} 改为稳定的 {@code logicalCaseKey}：同一实体在一个测试类里
+ * 被多个用例调用时仍需用例维度防串味，但基线/候选分两轮运行时不能用执行 ID 配对。旧快照没有
+ * {@code logicalCaseKey} 时回退到 {@code caseId}，由比较器记 {@code LOGICAL_KEY_FALLBACK} 证据降级。</p>
  *
  * <p>路径归一化把 {@code /users/1} 与 {@code /users/2} 折成同一 API（{@code /users/{param}}），
  * 否则按 id 取值不同的调用会被判成"只在一轮出现"。</p>
@@ -39,7 +39,7 @@ public final class ApiStableKey {
      * 按键模式计算稳定键。
      *
      * @param record 快照记录（JSON 对象）
-     * @param apiOnly true = 不含 caseId 与序号（API 级多重集比较）
+     * @param apiOnly true = 不含用例维度与序号（API 级多重集比较）
      */
     public static String of(JsonNode record, boolean apiOnly) {
         String entity = text(record, "entityName");
@@ -50,7 +50,28 @@ public final class ApiStableKey {
         if (apiOnly) {
             return String.join("|", entity, method, basePath, endpoint, occurrence);
         }
-        return String.join("|", text(record, "caseId"), entity, method, basePath, endpoint, occurrence);
+        String caseKey = text(record, "logicalCaseKey");
+        if (caseKey.isBlank()) {
+            caseKey = text(record, "caseId");
+        }
+        return String.join("|", caseKey, entity, method, basePath, endpoint, occurrence);
+    }
+
+    /** 从稳定逻辑键推断用例范式；无法判断返回空串。 */
+    public static String caseKind(JsonNode record) {
+        String logical = text(record, "logicalCaseKey");
+        if (logical.startsWith("BDD|")) {
+            return "BDD";
+        }
+        if (logical.startsWith("TDD|")) {
+            return "TDD";
+        }
+        return "";
+    }
+
+    /** 快照记录是否带稳定逻辑键；比较器据此判定是否需要 {@code LOGICAL_KEY_FALLBACK} 降级。 */
+    public static boolean hasLogicalKey(JsonNode record) {
+        return !text(record, "logicalCaseKey").isBlank();
     }
 
     /**

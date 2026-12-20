@@ -20,9 +20,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * {@link LifecycleDispatcher}，使<b>非 Cucumber</b> 运行也绑定 {@code ScenarioContext} 并产出 TestOutcome。
  *
  * <p><b>防重复计数</b>：Cucumber 路由 {@code PwReportPlugin} 直接驱动 {@link ReportBus} 产出 outcome，
- * 并在运行开始打 {@code ReportBus.ReportSource.CUCUMBER} 标记；本监听器仅在 source 为
- * {@code GENERIC} 时驱动 outcome 生命周期，Cucumber 路下退化为 no-op（证据 enrich 仍由既有
- * {@code ReportingBridge} 路径处理，不受影响）。BDD 迁入 L2 后此处互斥改读 kind/engine。</p>
+ * 并在运行开始声明 {@code kind=BDD / engine=CUCUMBER}；本监听器仅在总线未声明 BDD 范式时驱动
+ * outcome 生命周期（通用路默认 TDD），BDD 路下退化为 no-op（证据 enrich 仍由既有
+ * {@code ReportingBridge} 路径处理，不受影响）。互斥判定读 kind/engine，不再读混合语义的 source。</p>
  *
  * <p><b>显式开启</b>：受系统属性 {@code pw.report.generic.bridge.enabled} 门控（默认 false）。
  * 理由：本框架主用 Cucumber，且 {@code pw.report.enabled} 默认 true，若无条件驱动会在单测 /
@@ -147,13 +147,13 @@ public final class ReportBusLifecycleListener implements FrameworkListener {
 
     // ---------------------------------------------------------------- internals
 
-    /** 是否应当驱动 outcome 生命周期：总线启用 + 非 Cucumber 源 + 显式开关开启。 */
+    /** 是否应当驱动 outcome 生命周期：总线启用 + 非 BDD 范式 + 显式开关开启。 */
     private static boolean shouldDrive(ReportBus bus) {
         if (bus == null || !bus.isEnabled()) {
             return false;
         }
-        if (bus.getSource() == ReportBus.ReportSource.CUCUMBER) {
-            return false; // Cucumber 路已由 PwReportPlugin 产出 outcome
+        if (bus.runKind() == com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseKind.BDD) {
+            return false; // BDD 路已由 PwReportPlugin 产出 outcome
         }
         return Boolean.getBoolean(GENERIC_BRIDGE_ENABLED);
     }

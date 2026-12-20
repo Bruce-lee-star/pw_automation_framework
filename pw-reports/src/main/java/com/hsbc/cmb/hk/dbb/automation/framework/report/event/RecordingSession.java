@@ -105,6 +105,10 @@ final class RecordingSession {
     private volatile Throwable error;
     /** @Before hook 失败（首个失败优先）——用例级根因，优先于步骤失败。 */
     private volatile Throwable rootFailure;
+    /** L2 进行中信号：最近一次信号、retry 序号与上次失败原因（均已脱敏）。 */
+    private volatile String lastLifecycleSignal = "";
+    private volatile int retryAttempt;
+    private volatile String retryPreviousFailure = "";
     // ---- Scenario Outline 一等模型（additive；默认不设 → 投影省略） ----
     private volatile boolean scenarioOutline;
     private volatile String outlineKey;
@@ -348,6 +352,24 @@ final class RecordingSession {
         }
     }
 
+    /**
+     * 记录 L2 进行中信号（failed / skipped / retried）。
+     *
+     * <p>写入用例级证据保证 per-case JSON 即使不认识新字段也能看到信号；
+     * 同时把 retry 序号与上次失败原因投影到 outcome，供报告解释"为何多了一次尝试"。</p>
+     */
+    void recordLifecycleSignal(CaseSignalEvent.Signal signal, int attempt, String scrubbedReason) {
+        String reason = scrubbedReason == null ? "" : scrubbedReason;
+        lastLifecycleSignal = signal.name();
+        if (signal == CaseSignalEvent.Signal.RETRIED) {
+            retryAttempt = Math.max(retryAttempt, attempt);
+            retryPreviousFailure = reason;
+        }
+        String suffix = attempt > 0 ? " attempt=" + attempt : "";
+        appendEvidence("L2 " + signal.name() + suffix
+                + (reason.isEmpty() ? "" : " reason=" + reason));
+    }
+
     /** 标注本 case 为 Scenario Outline 行（供 OutlineAggregator 分组聚合）。 */
     void markOutline(String outlineKey, List<String> exampleHeaders, List<String> exampleValues,
                      int exampleRowNumber) {
@@ -414,6 +436,9 @@ final class RecordingSession {
         }
         this.firstStartTimeMs = previous.firstStartTimeMs;
         this.attemptCount = previous.attemptCount + 1;
+        this.retryAttempt = previous.retryAttempt;
+        this.retryPreviousFailure = previous.retryPreviousFailure;
+        this.lastLifecycleSignal = previous.lastLifecycleSignal;
         // 继承上一轮已 finish 的全部结果历史，随后本轮 finish() 再追加一条，
         // 得到 1..attemptCount 的完整 per-round 序列（供 index 柱状图精确统计每轮成败）。
         if (previous.attemptHistory != null && !previous.attemptHistory.isEmpty()) {
@@ -476,6 +501,9 @@ final class RecordingSession {
         o.setStartTime(ISO.format(Instant.ofEpochMilli(startTimeMs)));
         o.setFirstStartTime(ISO.format(Instant.ofEpochMilli(firstStartTimeMs)));
         o.setAttempt(attemptCount);
+        o.setRetryAttempt(retryAttempt);
+        o.setRetryPreviousFailure(retryPreviousFailure);
+        o.setLastLifecycleSignal(lastLifecycleSignal);
         // 投影每轮历史；若 session 未走 finish（collectOutcomes 对未结束 session 直接投影）且历史为空，
         // 补一条当前快照，保证 attemptHistory 至少有与本轮一致的一条结果。
         if (attemptHistory.isEmpty() && result != null) {

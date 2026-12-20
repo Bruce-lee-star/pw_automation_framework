@@ -23,6 +23,8 @@ public final class ApiCallEvidence {
 
     // 标识
     private final String caseId;
+    /** 稳定逻辑键：迁移跨轮配对用；缺省为空时消费方回退到 caseId。 */
+    private final String logicalCaseKey;
     private final String stepId;
     private final int occurrenceIndex;
     private final String entityName;
@@ -71,6 +73,7 @@ public final class ApiCallEvidence {
 
     private ApiCallEvidence(Builder b) {
         this.caseId = b.caseId;
+        this.logicalCaseKey = b.logicalCaseKey;
         this.stepId = b.stepId;
         this.occurrenceIndex = b.occurrenceIndex;
         this.entityName = b.entityName;
@@ -122,6 +125,10 @@ public final class ApiCallEvidence {
 
     public String getCaseId() {
         return caseId;
+    }
+
+    public String getLogicalCaseKey() {
+        return logicalCaseKey;
     }
 
     public String getStepId() {
@@ -248,6 +255,7 @@ public final class ApiCallEvidence {
     public Builder toBuilder() {
         Builder b = new Builder();
         b.caseId = caseId;
+        b.logicalCaseKey = logicalCaseKey;
         b.stepId = stepId;
         b.occurrenceIndex = occurrenceIndex;
         b.entityName = entityName;
@@ -291,6 +299,7 @@ public final class ApiCallEvidence {
     /** {@link ApiCallEvidence} 构造器；所有 Map 入参 null 安全，入口做防御性副本。 */
     public static final class Builder {
         private String caseId;
+        private String logicalCaseKey;
         private String stepId;
         private int occurrenceIndex;
         private String entityName;
@@ -324,6 +333,11 @@ public final class ApiCallEvidence {
 
         public Builder caseId(String v) {
             this.caseId = v;
+            return this;
+        }
+
+        public Builder logicalCaseKey(String v) {
+            this.logicalCaseKey = v;
             return this;
         }
 

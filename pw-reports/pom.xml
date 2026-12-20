@@ -28,7 +28,10 @@
         <freemarker.version>2.3.34</freemarker.version>
         <slf4j.version>2.0.17</slf4j.version>
         <byte-buddy.version>1.17.8</byte-buddy.version>
+        <junit.version>4.13.2</junit.version>
         <junit-jupiter.version>5.14.1</junit-jupiter.version>
+        <junit-platform.version>1.14.1</junit-platform.version>
+        <testng.version>7.12.0</testng.version>
         <assertj.version>3.27.7</assertj.version>
 
         <maven-compiler-plugin.version>3.13.0</maven-compiler-plugin.version>
@@ -151,6 +154,31 @@
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter-engine</artifactId>
             <version>${junit-jupiter.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <!-- 真实 runner 端到端：三引擎跑 API 用例并断言聚合产物。 -->
+        <dependency>
+            <groupId>org.junit.platform</groupId>
+            <artifactId>junit-platform-launcher</artifactId>
+            <version>${junit-platform.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>junit</groupId>
+            <artifactId>junit</artifactId>
+            <version>${junit.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testng</groupId>
+            <artifactId>testng</artifactId>
+            <version>${testng.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>
+            <artifactId>pw-runner-adapter</artifactId>
+            <version>${project.version}</version>
             <scope>test</scope>
         </dependency>
         <dependency>

@@ -84,6 +84,8 @@ public final class MigrationHtmlRenderer {
         model.put("mode", text(report, "mode"));
         model.put("keyMode", text(report.path("effective"), "keyMode"));
         model.put("configFingerprint", shortFingerprint(text(report, "configFingerprint")));
+        // 溯源元数据（评审 #91）：schema 3.2 才有；旧报告缺节点时四项为空，模板据此隐藏整段。
+        model.put("metadata", metadataView(report.path("metadata")));
         model.put("baselineRun", runView(evidence.path("runs").path("baseline")));
         model.put("candidateRun", runView(evidence.path("runs").path("candidate")));
         model.put("hosts", hostsView(evidence.path("hosts")));
@@ -124,6 +126,14 @@ public final class MigrationHtmlRenderer {
         model.put("apis", apis);
         model.put("apiGroups", groups);
         model.put("diffLists", diffLists(apis));
+        // Case-result layer (schema 3.1): four-state counts and result diff,
+        // independent from API diffs. Single-round reports omit the cross-round
+        // diff so "no comparison" is not misread as "agree".
+        model.put("caseResults",
+                caseResultsView(report.path("caseResults"), compare));
+        model.put("caseResultDiffs", compare
+                ? caseResultDiffViews(report.path("caseResultDiffs"))
+                : List.of());
         model.put("detail", detail);
         return model;
     }
@@ -138,9 +148,15 @@ public final class MigrationHtmlRenderer {
     }
 
     /**
-     * 失败用例按执行事实统计：响应码 >= 400、采集错误或 FAILED 状态任一命中即算失败。
+     * 失败用例数：有真实用例状态时只信真实状态；没有 case meta 时才按证据推断。
      *
-     * <p>不再依赖 case 的 test status——纯 API 捕获根本没有测试状态，原口径恒为 0（D3）。</p>
+     * <p>HTTP 业务状态码（含 4xx/5xx）不是用例失败——负向用例期望的正是它们。
+     * 证据兜底只认传输层事实：采集错误、调用状态 FAILED、没有响应码。</p>
+     *
+     * <p>口径边界：这里的 {@code captureError} 是调用方写进单条证据的标记（例如
+     * {@code ApiEvidenceEmitter} 把调用失败写成 {@code status=FAILED}）。sink 自身落盘失败时
+     * 没有可归属的 case，只累加运行级 {@code evidence.captureError} 并把整体 verdict 降为
+     * INCONCLUSIVE，不在这里伪造一个 failed case。</p>
      */
     @SuppressWarnings("unchecked")
     private static int countFailedCases(Map<String, Object> detail) {
@@ -150,30 +166,43 @@ public final class MigrationHtmlRenderer {
             if (!(roundObj instanceof Map<?, ?> round) || !(round.get("cases") instanceof List<?> cases)) {
                 continue;
             }
+            boolean evidenceOnly = "EVIDENCE".equalsIgnoreCase(text(round.get("caseSource")));
             for (Object caseObj : cases) {
                 if (!(caseObj instanceof Map<?, ?> caseMap)) {
                     continue;
                 }
-                boolean bad = false;
-                if (caseMap.get("apis") instanceof List<?> apis) {
-                    for (Object apiObj : apis) {
-                        if (apiObj instanceof Map<?, ?> api) {
-                            int code = api.get("responseCode") instanceof Number n ? n.intValue() : 0;
-                            String capture = api.get("captureError") == null ? "" : String.valueOf(api.get("captureError"));
-                            String status = api.get("status") == null ? "" : String.valueOf(api.get("status"));
-                            if (code >= 400 || !capture.isBlank() || "FAILED".equalsIgnoreCase(status)) {
-                                bad = true;
-                                break;
-                            }
-                        }
-                    }
-                }
+                boolean inferred = evidenceOnly || Boolean.TRUE.equals(caseMap.get("statusInferred"));
+                boolean bad = inferred
+                        ? inferredFailure(caseMap)
+                        : failingResult(CaseResult.from(text(caseMap.get("status"))));
                 if (bad) {
                     failed.add(String.valueOf(caseMap.get("caseId")));
                 }
             }
         }
         return failed.size();
+    }
+
+    private static boolean failingResult(CaseResult result) {
+        return result == CaseResult.FAIL || result == CaseResult.ERROR;
+    }
+
+    /** 纯证据兜底：只看传输层失败，不把 HTTP 业务状态码映射成用例失败。 */
+    private static boolean inferredFailure(Map<?, ?> caseMap) {
+        if (!(caseMap.get("apis") instanceof List<?> apis)) {
+            return false;
+        }
+        for (Object apiObj : apis) {
+            if (apiObj instanceof Map<?, ?> api) {
+                int code = api.get("responseCode") instanceof Number n ? n.intValue() : 0;
+                if (!text(api.get("captureError")).isBlank()
+                        || "FAILED".equalsIgnoreCase(text(api.get("status")))
+                        || code <= 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** 按 DiffClass 聚合三清单：忽略 / 易变 / 实质差异，item 带 case 与规则来源。 */
@@ -295,10 +324,16 @@ public final class MigrationHtmlRenderer {
         for (Map<String, Object> api : apis) {
             String caseId = String.valueOf(api.get("caseId"));
             String name = String.valueOf(api.get("caseName"));
+            String baseId = sideCaseId(api, "baselineCaseId", caseId);
+            String candId = sideCaseId(api, "candidateCaseId", caseId);
+            String logicalKey = text(api.get("logicalCaseKey"));
             Map<String, Object> group = groups.computeIfAbsent(caseId, k -> {
                 Map<String, Object> g = new LinkedHashMap<>();
                 g.put("caseId", caseId);
                 g.put("caseName", name);
+                g.put("baselineCaseId", baseId);
+                g.put("candidateCaseId", candId);
+                g.put("logicalCaseKey", logicalKey);
                 g.put("apis", new ArrayList<Map<String, Object>>());
                 return g;
             });
@@ -313,9 +348,13 @@ public final class MigrationHtmlRenderer {
             group.put("count", bucket.size());
             // 组头要能一句话交代"这条用例在两轮里各自跑成什么样"：状态、时长、起跑时刻。
             // 这些事实原本在两张 run detail 表里，与比对表重复三遍；现在并到 case 头，只出现一次。
-            String caseId = String.valueOf(group.get("caseId"));
-            group.putAll(caseFacts(runs.path("baseline"), caseId, "base"));
-            group.putAll(caseFacts(runs.path("candidate"), caseId, "cand"));
+            // 两轮 caseId 含各自时间戳，不能互查；各轮用各轮的 id，
+            // 缺失时退回跨轮稳定的 logicalCaseKey。
+            String logicalKey = text(group.get("logicalCaseKey"));
+            group.putAll(caseFacts(runs.path("baseline"),
+                    text(group.get("baselineCaseId")), logicalKey, "base"));
+            group.putAll(caseFacts(runs.path("candidate"),
+                    text(group.get("candidateCaseId")), logicalKey, "cand"));
             int blocking = 0;
             int warn = 0;
             String caseVerdict = "EQUAL";
@@ -338,21 +377,45 @@ public final class MigrationHtmlRenderer {
         return out;
     }
 
-    /** 某条用例在某一轮里的执行事实；该轮没有这条用例时给出空串，模板按"未采集"渲染。 */
-    private static Map<String, Object> caseFacts(JsonNode side, String caseId, String prefix) {
+    private static String sideCaseId(Map<String, Object> api, String sideKey, String fallback) {
+        String value = text(api.get(sideKey));
+        return value.isEmpty() ? fallback : value;
+    }
+
+    private static String text(Object value) {
+        return value == null || "null".equals(String.valueOf(value)) ? "" : String.valueOf(value);
+    }
+
+    /**
+     * 某条用例在某一轮里的执行事实；该轮没有这条用例时给出空串，模板按"未采集"渲染。
+     *
+     * <p>匹配顺序：本轮 caseId → 本轮 outcomeId → 跨轮稳定的 logicalCaseKey。
+     * 只靠 caseId 会把 baseline 的时间戳 id 错套到 candidate 上，候选事实永远找不到。</p>
+     */
+    private static Map<String, Object> caseFacts(JsonNode side, String caseId, String logicalKey,
+                                                 String prefix) {
         Map<String, Object> facts = new LinkedHashMap<>();
         facts.put(prefix + "Found", false);
         facts.put(prefix + "Status", "");
+        facts.put(prefix + "StatusInferred", false);
         facts.put(prefix + "Duration", "");
         facts.put(prefix + "StartedAt", "");
         facts.put(prefix + "Host", side.path("run").path("host").asText(""));
         facts.put(prefix + "RunId", side.path("run").path("runId").asText(""));
+        boolean evidenceOnly = "EVIDENCE".equalsIgnoreCase(
+                side.path("run").path("caseSource").asText("EVIDENCE"));
         for (JsonNode c : side.path("cases")) {
-            if (!caseId.equals(c.path("caseId").asText(""))) {
+            String candidateCaseId = c.path("caseId").asText("");
+            String outcomeId = c.path("outcomeId").asText("");
+            boolean matched = (!caseId.isEmpty() && caseId.equals(candidateCaseId))
+                    || (!caseId.isEmpty() && caseId.equals(outcomeId))
+                    || (!logicalKey.isEmpty() && logicalKey.equals(c.path("logicalCaseKey").asText("")));
+            if (!matched) {
                 continue;
             }
             facts.put(prefix + "Found", true);
             facts.put(prefix + "Status", statusOf(c.path("status").asText("")));
+            facts.put(prefix + "StatusInferred", evidenceOnly || c.path("statusInferred").asBoolean(false));
             facts.put(prefix + "Duration", humanDuration(c.path("durationMs").asLong(0)));
             facts.put(prefix + "StartedAt", c.path("startedAt").asText(""));
             break;
@@ -382,6 +445,7 @@ public final class MigrationHtmlRenderer {
         view.put("captureError", run.path("captureError").asLong(0));
         view.put("snapshotComplete", run.path("snapshotComplete").asBoolean(true));
         view.put("caseSource", run.path("caseSource").asText("EVIDENCE"));
+        boolean evidenceOnly = "EVIDENCE".equalsIgnoreCase(view.get("caseSource").toString());
         List<Map<String, Object>> cases = new ArrayList<>();
         int apiTotal = 0;
         int slowest = 0;
@@ -397,6 +461,7 @@ public final class MigrationHtmlRenderer {
             item.put("caseName", scenario.isBlank() ? caseId : scenario);
             item.put("showCaseId", !scenario.isBlank() && !scenario.equals(caseId));
             item.put("status", statusOf(c.path("status").asText("")));
+            item.put("statusInferred", evidenceOnly || c.path("statusInferred").asBoolean(false));
             item.put("startedAt", c.path("startedAt").asText(""));
             item.put("finishedAt", c.path("finishedAt").asText(""));
             item.put("durationMs", c.path("durationMs").asLong(0));
@@ -493,6 +558,73 @@ public final class MigrationHtmlRenderer {
         return view;
     }
 
+    /**
+     * Build the four-state case-result summary view.
+     *
+     * @param node    the caseResults JSON node
+     * @param compare whether this is a two-round comparison
+     * @return the renderer model map
+     */
+    private static Map<String, Object> caseResultsView(final JsonNode node,
+                                                       final boolean compare) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        Map<String, Object> baseline = new LinkedHashMap<>();
+        Map<String, Object> candidate = new LinkedHashMap<>();
+        for (CaseResult result : CaseResult.values()) {
+            String key = result.name().toLowerCase(Locale.ROOT);
+            baseline.put(key, node.path("baseline").path(key).asInt(0));
+            candidate.put(key, node.path("candidate").path(key).asInt(0));
+        }
+        baseline.put("total", node.path("baseline").path("total").asInt(0));
+        candidate.put("total", node.path("candidate").path("total").asInt(0));
+        view.put("baseline", baseline);
+        view.put("candidate", candidate);
+        Map<String, Object> diffs = new LinkedHashMap<>();
+        for (ResultCategory category : ResultCategory.values()) {
+            String key;
+            if (category == ResultCategory.INCOMPLETE_EVIDENCE) {
+                key = "incompleteEvidence";
+            } else {
+                key = category.name().toLowerCase(Locale.ROOT);
+            }
+            diffs.put(key, node.path("diffs").path(key).asInt(0));
+        }
+        view.put("diffs", diffs);
+        view.put("compare", compare);
+        return view;
+    }
+
+    private static List<Map<String, Object>> caseResultDiffViews(
+            final JsonNode array) {
+        List<Map<String, Object>> views = new ArrayList<>();
+        for (JsonNode d : array) {
+            Map<String, Object> view = new LinkedHashMap<>();
+            view.put("caseKey", d.path("caseKey").asText(""));
+            view.put("baseline", d.path("baseline").asText(""));
+            view.put("candidate", d.path("candidate").asText(""));
+            view.put("category", d.path("category").asText(""));
+            String label = resultCategoryLabel(d.path("category").asText(""));
+            view.put("categoryLabel", label);
+            view.put("baselineOccurrences",
+                    d.path("baselineOccurrences").asInt(0));
+            view.put("candidateOccurrences",
+                    d.path("candidateOccurrences").asInt(0));
+            views.add(view);
+        }
+        return views;
+    }
+
+    private static String resultCategoryLabel(final String category) {
+        return switch (category) {
+            case "ADDED" -> "Added";
+            case "MISSING" -> "Missing";
+            case "DUPLICATE" -> "Duplicate";
+            case "INCOMPLETE_EVIDENCE" -> "Incomplete evidence";
+            case "MATCH" -> "Match";
+            default -> "Changed";
+        };
+    }
+
     private Map<String, Object> runView(JsonNode run) {
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("runId", run.path("runId").asText("unknown"));
@@ -519,6 +651,7 @@ public final class MigrationHtmlRenderer {
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("stableKey", api.path("stableKey").asText(""));
             view.put("caseId", caseId);
+            view.put("logicalCaseKey", api.path("logicalCaseKey").asText(""));
             // 比对区以 case 为第一维度：组头写场景名（无名字时退回 id），不写 "case <id>"。
             view.put("caseName", caseId.isEmpty() || "-".equals(caseId)
                     ? "uncased" : caseNames.getOrDefault(caseId, caseId));
@@ -1057,6 +1190,17 @@ public final class MigrationHtmlRenderer {
 
     private static String text(JsonNode node, String field) {
         return node.path(field).asText("");
+    }
+
+    /** 溯源元数据视图（评审 #91）：旧报告无 metadata 节点时四项为空，模板据此隐藏整段。 */
+    private static Map<String, Object> metadataView(JsonNode node) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("buildNumber", text(node, "buildNumber"));
+        view.put("apiVersion", text(node, "apiVersion"));
+        view.put("environment", text(node, "environment"));
+        view.put("suite", text(node, "suite"));
+        view.put("present", view.values().stream().anyMatch(v -> !((String) v).isEmpty()));
+        return view;
     }
 
     /** verdict 严重度：INCONCLUSIVE > FAIL > WARN > EQUAL，与比较器枚举顺序一致。 */

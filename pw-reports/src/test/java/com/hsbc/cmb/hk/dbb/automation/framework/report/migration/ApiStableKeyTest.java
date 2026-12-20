@@ -60,4 +60,23 @@ class ApiStableKeyTest {
         assertThat(ApiStableKey.of(a, true)).isEqualTo("payment|POST|/api|/orders/{param}|0");
         assertThat(ApiStableKey.of(a, true)).isEqualTo(ApiStableKey.of(b, true));
     }
+
+    @Test
+    @DisplayName("CASE_STEP 优先用 logicalCaseKey 跨轮配对，缺字段才回退 caseId")
+    void caseStepPrefersLogicalCaseKey() {
+        ObjectNode legacy = record("20261218-100000-hash", "post", "/api", "/orders/1", 0);
+        assertThat(ApiStableKey.hasLogicalKey(legacy)).isFalse();
+        assertThat(ApiStableKey.of(legacy, false))
+                .isEqualTo("20261218-100000-hash|payment|POST|/api|/orders/{param}|0");
+
+        ObjectNode baseline = record("20261217-090000-hash-a", "post", "/api", "/orders/1", 0);
+        ObjectNode candidate = record("20261218-100000-hash-b", "post", "/api", "/orders/1", 0);
+        baseline.put("logicalCaseKey", "TDD|LoginTest|deposit|");
+        candidate.put("logicalCaseKey", "TDD|LoginTest|deposit|");
+
+        assertThat(ApiStableKey.hasLogicalKey(baseline)).isTrue();
+        assertThat(ApiStableKey.of(baseline, false)).isEqualTo(ApiStableKey.of(candidate, false));
+        assertThat(ApiStableKey.of(baseline, false))
+                .startsWith("TDD|LoginTest|deposit||payment|POST");
+    }
 }

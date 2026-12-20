@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.cucumber;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteAssertionVerdict;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseKind;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleRunDispatcher;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseStartedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
@@ -73,6 +74,7 @@ class PluginEventChainTest {
 
     @BeforeEach
     void setUp() {
+        LifecycleRunDispatcher.resetForTest();
         previousBus = ReportBus.getDefault();
         ReportBus.installDefault(new ReportBus(PwReportsConfig.builder().outputDir(dir).build()));
         ReportBus.getDefault().registerSink(new ReportSink() {
@@ -94,6 +96,7 @@ class PluginEventChainTest {
 
     @AfterEach
     void tearDown() {
+        LifecycleRunDispatcher.resetForTest();
         ReportBus.installDefault(previousBus);
         RouteAssertionVerdict.clear();
     }
@@ -119,6 +122,11 @@ class PluginEventChainTest {
 
     private void startCase(String uri, int line, String name, List<String> tags) {
         lastCase = testCase(uri, line, name, tags);
+        fire(new TestCaseStarted(Instant.now(), lastCase));
+    }
+
+    private void startOutlineCase(int line, String name) {
+        lastCase = testCase("file:features/o.feature", line, name, List.of(), "Scenario Outline");
         fire(new TestCaseStarted(Instant.now(), lastCase));
     }
 
@@ -158,10 +166,35 @@ class PluginEventChainTest {
         }
     }
 
+    @Test
+    @DisplayName("Scenario Outline 行号取 example 稳定行位置，二次 run 不累计")
+    void outlineRowNumberUsesStableLineAndResetsOnRunStarted() {
+        ReportBus bus = ReportBus.getDefault();
+        startRun();
+        startOutlineCase(12, "Outline");
+        finishCase(Status.PASSED, null, 1);
+        startOutlineCase(20, "Outline");
+        finishCase(Status.PASSED, null, 1);
+        finishRun();
+
+        startRun();
+        startOutlineCase(12, "Outline second round");
+        finishCase(Status.PASSED, null, 1);
+        finishRun();
+
+        assertThat(bus.outcomeSnapshots()).extracting(TestOutcome::getExampleRowNumber)
+                .containsExactly(12, 20, 12);
+    }
+
     // ------------------------------------------------------------------ fixtures
     // 以下签名按 cucumber-plugin 7.34.9 的 javap 实证实现，不凭记忆。
 
     private static TestCase testCase(String uri, int line, String name, List<String> tags) {
+        return testCase(uri, line, name, tags, "Scenario");
+    }
+
+    private static TestCase testCase(String uri, int line, String name, List<String> tags,
+                                     String keyword) {
         return new TestCase() {
             @Override
             public Integer getLine() {
@@ -175,7 +208,7 @@ class PluginEventChainTest {
 
             @Override
             public String getKeyword() {
-                return "Scenario";
+                return keyword;
             }
 
             @Override

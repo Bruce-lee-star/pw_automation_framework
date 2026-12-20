@@ -4,6 +4,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseFinishedEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseSignalEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseStartedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.RunFinishedEvent;
@@ -94,6 +95,9 @@ public final class LocalReportSink implements ReportSink {
                 // JSON 在 CaseFinished 落（事件携带全量数据）；此处无操作
             }
             case CaseFinishedEvent e -> writeOutcomeJson(e.outcome());
+            case CaseSignalEvent ignored -> {
+                // 信号已并入 session 证据与 outcome；per-case JSON 在 CaseFinished 落盘
+            }
             case RunFinishedEvent e -> finishAll(e.outcomes());
         }
     }

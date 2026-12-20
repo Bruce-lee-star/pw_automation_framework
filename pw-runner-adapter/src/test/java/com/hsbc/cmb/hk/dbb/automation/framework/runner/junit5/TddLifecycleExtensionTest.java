@@ -175,7 +175,9 @@ public class TddLifecycleExtensionTest {
         }, "alpha", 2);
 
         assertEquals(1, started.size());
-        assertEquals("alpha-2", started.get(0).logicalKey().split("\\|")[3]);
+        String suffix = started.get(0).logicalKey().split("\\|")[3];
+        assertEquals(17, suffix.length());
+        assertFalse(started.get(0).logicalKey().contains("alpha"));
     }
 
     @Test

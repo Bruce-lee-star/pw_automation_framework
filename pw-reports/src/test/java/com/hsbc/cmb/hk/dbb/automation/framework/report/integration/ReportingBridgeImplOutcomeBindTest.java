@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.integration;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.DisplayName;
@@ -126,6 +127,30 @@ class ReportingBridgeImplOutcomeBindTest {
             Files.write(file, "webm".getBytes());
             bridge.attachVideo("c1", file);
             assertThat(bus.outcomeSnapshots().get(0).getVideoPath()).isEqualTo("c1/records/vid.webm");
+        } finally {
+            ReportBus.installDefault(previous);
+        }
+    }
+
+    @Test
+    @DisplayName("运行期替换默认总线后，桥解析到新总线而不是构造时的旧实例")
+    void bridgeResolvesDefaultBusAtCallTime() throws Exception {
+        Path first = Files.createTempDirectory("pw-bind-old-bus");
+        Path second = Files.createTempDirectory("pw-bind-new-bus");
+        ReportBus previous = ReportBus.getDefault();
+        ReportBus oldBus = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(first).build());
+        ReportBus newBus = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(second).build());
+        try {
+            ReportBus.installDefault(oldBus);
+            ReportingBridgeImpl bridge = new ReportingBridgeImpl();
+            oldBus.startCase("old-case", "feature", "old", List.of(), "feature.feature");
+            assertThat(bridge.currentOutcomeId()).isEqualTo("old-case");
+
+            ReportBus.installDefault(newBus);
+            newBus.startCase("new-case", "feature", "new", List.of(), "feature.feature");
+            assertThat(bridge.currentOutcomeId()).isEqualTo("new-case");
+            assertThat(newBus.outcomeSnapshots()).extracting(TestOutcome::getOutcomeId)
+                    .containsExactly("new-case");
         } finally {
             ReportBus.installDefault(previous);
         }

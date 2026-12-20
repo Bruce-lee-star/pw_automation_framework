@@ -5,6 +5,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiCallEvidence;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiComparisonPolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ValuePattern;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseKind;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseFinishedEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseStartedEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -12,10 +17,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -68,6 +76,7 @@ class MigrationEvidenceSinkTest {
     private ApiCallEvidence evidence(String responseBody, ApiComparisonPolicy policy) {
         return ApiCallEvidence.builder()
                 .caseId("deposit-happy-path")
+                .logicalCaseKey("TDD|DepositTest|happyPath|")
                 .stepId("step-1")
                 .occurrenceIndex(0)
                 .entityName("payment")
@@ -207,6 +216,110 @@ class MigrationEvidenceSinkTest {
     }
 
     @Test
+    @DisplayName("merge → record → merge：旧快照保留，新记录追加，快照与计数一致")
+    void mergeThenRecordThenMergeKeepsAllRecords() throws IOException {
+        sink.record(evidence("{\"id\":1}"));
+        Path first = sink.merge();
+        JsonNode firstJson = MAPPER.readTree(Files.readString(first, StandardCharsets.UTF_8));
+
+        sink.record(evidence("{\"id\":2}"));
+        Path second = sink.merge();
+        JsonNode secondJson = MAPPER.readTree(Files.readString(second, StandardCharsets.UTF_8));
+        assertThat(secondJson).hasSize(2);
+        assertThat(secondJson.get(0)).isEqualTo(firstJson.get(0));
+        assertThat(secondJson.get(1).path("response").path("body").path("sha256").asText())
+                .isNotEqualTo(firstJson.get(0).path("response").path("body").path("sha256").asText());
+
+        assertThat(sink.recordedCount()).isEqualTo(2);
+        JsonNode meta = MAPPER.readTree(Files.readString(sink.roleDir().resolve("meta.json"),
+                StandardCharsets.UTF_8));
+        JsonNode run = MAPPER.readTree(Files.readString(sink.roleDir().resolve("run.json"),
+                StandardCharsets.UTF_8));
+        assertThat(meta.path("records").asLong()).isEqualTo(2);
+        assertThat(run.path("run").path("records").asLong()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("写入线程 + shutdown 合并并发：所有记录最终进入快照，不因锁外关闭丢失")
+    void concurrentWriterAndShutdownMergeKeepsAllRecords() throws Exception {
+        System.setProperty("api.migration.flush.records", "200");
+        int total = 40;
+        CountDownLatch started = new CountDownLatch(1);
+        Thread writer = new Thread(() -> {
+            started.countDown();
+            for (int i = 0; i < total; i++) {
+                sink.record(evidence("{\"id\":" + i + "}"));
+            }
+        }, "concurrent-writer");
+        writer.start();
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+
+        // 与 JVM 退出钩子走同一入口：关闭分片必须在 merge 的锁内完成
+        sink.mergeQuietly();
+        writer.join(TimeUnit.SECONDS.toMillis(10));
+        assertThat(writer.isAlive()).isFalse();
+
+        JsonNode array = MAPPER.readTree(Files.readString(sink.merge(), StandardCharsets.UTF_8));
+        assertThat(array).hasSize(total);
+        assertThat(sink.recordedCount()).isEqualTo(total);
+        assertThat(sink.captureErrorCount()).isZero();
+    }
+
+    @Test
+    @DisplayName("run.json：混合范式/引擎写 MIXED，不取首个值")
+    void runDocumentMarksMixedParadigmAtRunLevel() throws Exception {
+        MigrationRunListener listener = new MigrationRunListener();
+        listener.onRunStarted();
+        listener.accept(new CaseStartedEvent("case-tdd", "feature", "TDD scenario",
+                CaseKind.TDD, "JUNIT5"));
+        listener.accept(new CaseStartedEvent("case-bdd", "feature", "BDD scenario",
+                CaseKind.BDD, "CUCUMBER"));
+        installRunListener(listener);
+
+        sink.record(evidence("{\"id\":1}"));
+        sink.merge();
+
+        JsonNode run = MAPPER.readTree(Files.readString(sink.roleDir().resolve("run.json"),
+                StandardCharsets.UTF_8)).path("run");
+        assertThat(run.path("caseKind").asText()).isEqualTo("MIXED");
+        assertThat(run.path("caseEngine").asText()).isEqualTo("MIXED");
+        assertThat(run.path("caseSource").asText()).isEqualTo("REPORT_BUS");
+    }
+
+    @Test
+    @DisplayName("证据 caseId 与带后缀 outcomeId 不一致时，run.json 仍按 canonical 找回元数据")
+    void runDocumentResolvesCanonicalCaseIdWithSuffixedOutcome() throws Exception {
+        MigrationRunListener listener = new MigrationRunListener();
+        listener.onRunStarted();
+        listener.accept(new CaseStartedEvent("deposit-happy-path-2", "deposit", "happy path",
+                CaseKind.TDD, "JUNIT5", "deposit-happy-path"));
+        installRunListener(listener);
+
+        sink.record(evidence("{\"id\":1}"));
+        sink.merge();
+
+        JsonNode doc = MAPPER.readTree(Files.readString(sink.roleDir().resolve("run.json"),
+                StandardCharsets.UTF_8));
+        JsonNode c = doc.path("cases").get(0);
+        assertThat(c.path("caseId").asText()).isEqualTo("deposit-happy-path");
+        assertThat(c.path("outcomeId").asText()).isEqualTo("deposit-happy-path-2");
+        assertThat(c.path("feature").asText()).isEqualTo("deposit");
+        assertThat(c.path("scenario").asText()).isEqualTo("happy path");
+    }
+
+    @Test
+    @DisplayName("快照记录携带 logicalCaseKey：跨轮配对不再依赖带时间戳的 caseId")
+    void snapshotRecordCarriesLogicalCaseKey() throws IOException {
+        sink.record(evidence("{\"id\":1}"));
+
+        JsonNode doc = MAPPER.readTree(Files.readString(sink.merge(), StandardCharsets.UTF_8));
+
+        assertThat(doc.get(0).path("caseId").asText()).isEqualTo("deposit-happy-path");
+        assertThat(doc.get(0).path("logicalCaseKey").asText())
+                .isEqualTo("TDD|DepositTest|happyPath|");
+    }
+
+    @Test
     @DisplayName("run.json（schema 3.0）：run 头 + cases 聚合，记录数与运行级元信息一致")
     void runDocumentCarriesRunAndCases() throws IOException {
         sink.record(evidence("{\"id\":1}"));
@@ -228,6 +341,53 @@ class MigrationEvidenceSinkTest {
         assertThat(cases.size()).isEqualTo(1);
         assertThat(cases.get(0).path("caseId").asText()).isEqualTo("deposit-happy-path");
         assertThat(cases.get(0).path("records").asInt()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("run.json：无 case meta 时 4xx 不推断失败，只有传输异常才推断 FAILED")
+    void runDocumentInfersCaseStatusFromTransportOnly() throws IOException {
+        sink.record(evidence("{\"id\":1}").toBuilder().responseCode(404).status("Not Found").build());
+        sink.merge();
+
+        JsonNode c = MAPPER.readTree(Files.readString(sink.roleDir().resolve("run.json"),
+                StandardCharsets.UTF_8)).path("cases").get(0);
+        assertThat(c.path("status").asText()).isEqualTo("PASSED");
+        assertThat(c.path("statusSource").asText()).isEqualTo("EVIDENCE");
+        assertThat(c.path("statusInferred").asBoolean()).isTrue();
+
+        sink.record(evidence("{\"id\":2}").toBuilder().caseId("transport-failed")
+                .responseCode(0).status("FAILED").captureError("connection timeout").build());
+        sink.merge();
+        JsonNode failed = MAPPER.readTree(Files.readString(sink.roleDir().resolve("run.json"),
+                StandardCharsets.UTF_8)).path("cases").get(1);
+        assertThat(failed.path("caseId").asText()).isEqualTo("transport-failed");
+        assertThat(failed.path("status").asText()).isEqualTo("FAILED");
+        assertThat(failed.path("statusInferred").asBoolean()).isTrue();
+    }
+
+    @Test
+    @DisplayName("run.json：真实用例状态优先于 HTTP 状态码，且不带推断标记")
+    void runDocumentPrefersRealCaseStatusOverHttpCode() throws Exception {
+        MigrationRunListener listener = new MigrationRunListener();
+        listener.onRunStarted();
+        listener.accept(new CaseStartedEvent("deposit-happy-path", "deposit", "negative case",
+                CaseKind.TDD, "JUNIT5"));
+        TestOutcome outcome = new TestOutcome();
+        outcome.setOutcomeId("deposit-happy-path");
+        outcome.setName("negative case");
+        outcome.setResult(TestResult.SUCCESS);
+        listener.accept(new CaseFinishedEvent(outcome));
+        installRunListener(listener);
+
+        sink.record(evidence("{\"id\":1}").toBuilder().responseCode(500)
+                .status("Internal Server Error").build());
+        sink.merge();
+
+        JsonNode c = MAPPER.readTree(Files.readString(sink.roleDir().resolve("run.json"),
+                StandardCharsets.UTF_8)).path("cases").get(0);
+        assertThat(c.path("status").asText()).isEqualTo("SUCCESS");
+        assertThat(c.path("statusSource").asText()).isEqualTo("REPORT_BUS");
+        assertThat(c.path("statusInferred").asBoolean()).isFalse();
     }
 
     @Test
@@ -258,6 +418,12 @@ class MigrationEvidenceSinkTest {
         sink.record(null);
         assertThat(sink.recordedCount()).isZero();
         assertThat(sink.captureErrorCount()).isZero();
+    }
+
+    private void installRunListener(MigrationRunListener listener) throws Exception {
+        Field field = MigrationEvidenceSink.class.getDeclaredField("runListener");
+        field.setAccessible(true);
+        field.set(sink, listener);
     }
 
     private Path firstPart() throws IOException {

@@ -2,9 +2,13 @@ package com.hsbc.cmb.hk.dbb.automation.framework.api.client.rest;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.api.client.rest.impl.RestPostJob;
 import com.hsbc.cmb.hk.dbb.automation.framework.api.core.entity.Entity;
+import com.hsbc.cmb.hk.dbb.automation.framework.api.migration.ApiEvidenceEmitter;
+import com.hsbc.cmb.hk.dbb.automation.framework.api.migration.ApiEvidenceOccurrenceResolver;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiCallEvidence;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiOperationRecord;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ReportingBridge;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ReportingBridgeRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.context.ScenarioContext;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.After;
@@ -28,6 +32,7 @@ public class AbstractRestJobStructuredReportTest {
 
     @Before
     public void installBridge() {
+        ApiEvidenceEmitter.resetOccurrences();
         bridge = new CapturingBridge();
         ReportingBridgeRegistry.install(bridge);
     }
@@ -35,6 +40,7 @@ public class AbstractRestJobStructuredReportTest {
     @After
     public void resetBridge() {
         ReportingBridgeRegistry.install(null);
+        ApiEvidenceEmitter.resetOccurrences();
     }
 
     @Test
@@ -93,6 +99,68 @@ public class AbstractRestJobStructuredReportTest {
         assertThat(record.getResponseBody()).isNull();
     }
 
+    @Test
+    public void occurrenceResetsAtCaseBoundary() {
+        emitEvidence();
+        emitEvidence();
+        assertThat(bridge.evidence).extracting(ApiCallEvidence::getOccurrenceIndex)
+                .containsExactly(0, 1);
+
+        new ApiEvidenceOccurrenceResolver().reset();
+        emitEvidence();
+        assertThat(bridge.evidence).extracting(ApiCallEvidence::getOccurrenceIndex)
+                .containsExactly(0, 1, 0);
+        assertThat(new ApiEvidenceOccurrenceResolver().name()).isEqualTo("api.evidenceOccurrence");
+    }
+
+    @Test
+    public void occurrenceRestartsWhenCaseIdChangesWithoutLifecycleReset() {
+        ScenarioContext.begin("case-a");
+        try {
+            emitEvidence();
+            emitEvidence();
+        } finally {
+            ScenarioContext.end("case-a");
+        }
+        ScenarioContext.begin("case-b");
+        try {
+            emitEvidence();
+        } finally {
+            ScenarioContext.end("case-b");
+        }
+
+        assertThat(bridge.evidence).extracting(ApiCallEvidence::getOccurrenceIndex)
+                .containsExactly(0, 1, 0);
+    }
+
+    @Test
+    public void migrationEvidenceSurvivesStructuredReportFailure() {
+        System.setProperty("api.migration.enabled", "true");
+        ReportingBridgeRegistry.install(new ReportingBridge() {
+            @Override
+            public void recordApiOperation(ApiOperationRecord record) {
+                throw new IllegalStateException("report bridge down");
+            }
+
+            @Override
+            public void recordApiEvidence(ApiCallEvidence item) {
+                bridge.evidence.add(item);
+            }
+        });
+        try {
+            job().execute(entity(), spec -> stubResponse(200), false);
+
+            assertThat(bridge.evidence).hasSize(1);
+        } finally {
+            System.clearProperty("api.migration.enabled");
+        }
+    }
+
+    private static void emitEvidence() {
+        ApiEvidenceEmitter.emit(entity(), "POST", "https://api.example.test/gateway/orders",
+                0L, "200", null);
+    }
+
     private static Entity entity() {
         Entity entity = new Entity();
         entity.setEntityName("Orders");
@@ -133,6 +201,12 @@ public class AbstractRestJobStructuredReportTest {
     private static final class CapturingBridge implements ReportingBridge {
         private final List<ApiOperationRecord> records = new ArrayList<>();
         private final List<String> lines = new ArrayList<>();
+        private final List<ApiCallEvidence> evidence = new ArrayList<>();
+
+        @Override
+        public void recordApiEvidence(ApiCallEvidence item) {
+            evidence.add(item);
+        }
 
         @Override
         public void recordApiOperation(ApiOperationRecord record) {

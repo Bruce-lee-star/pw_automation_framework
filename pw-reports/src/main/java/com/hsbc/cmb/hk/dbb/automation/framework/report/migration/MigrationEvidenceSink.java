@@ -9,6 +9,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiCallEvidence
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiComparisonPolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ScrubGate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -115,6 +116,7 @@ public final class MigrationEvidenceSink {
     private ObjectNode toRecord(ApiCallEvidence e, BodySidecarStore store) {
         ObjectNode record = mapper.createObjectNode();
         record.put("caseId", e.getCaseId());
+        record.put("logicalCaseKey", e.getLogicalCaseKey() == null ? "" : e.getLogicalCaseKey());
         record.put("stepId", e.getStepId());
         record.put("occurrenceIndex", e.getOccurrenceIndex());
         record.put("order", orderSeq.incrementAndGet());
@@ -201,8 +203,10 @@ public final class MigrationEvidenceSink {
     }
 
     private void append(ObjectNode record) throws IOException {
-        Part part = parts.get();
         synchronized (lock) {
+            // 分片的获取/新建必须在锁内：否则 merge 可能在 closeAllParts 之后、删除分片之前
+            // 被另一个线程新建分片，写入随即被删除的文件（关停合并时尤其明显）。
+            Part part = parts.get();
             if (part.closed) {
                 // 上一次合并已关掉并删除该分片，重新开一个，避免写进已删除的文件
                 part = newPart();
@@ -262,7 +266,13 @@ public final class MigrationEvidenceSink {
                 hookRegistered = true;
             }
             if (runListener == null) {
-                runListener = MigrationRunListener.installIfEnabled();
+                // 总线构造时已安装则直接复用，保证 RunStarted / 首个 CaseStarted 没被漏掉；
+                // 若迁移开关是总线创建后才打开，仍允许在此补装。
+                ReportBus bus = ReportBus.installed();
+                runListener = MigrationRunListener.installed(bus);
+                if (runListener == null) {
+                    runListener = MigrationRunListener.installIfEnabled(bus);
+                }
             }
         }
     }
@@ -301,18 +311,27 @@ public final class MigrationEvidenceSink {
                 ? Role.CANDIDATE : Role.BASELINE;
     }
 
-    /** 合并全部分片为 {@code snapshot.json}；幂等，可重复调用（JVM 退出钩子与测试都会用）。 */
+    /**
+     * 合并全部分片到 {@code snapshot.json}；已有快照作为只读历史先读入，再追加当前分片。
+     *
+     * <p>这样 {@code merge → record → merge} 是单调累积的：第二次合并不会用新分片覆盖掉
+     * 已合并的记录，快照条数始终与 {@code recordCount} 对齐。幂等，可重复调用。</p>
+     */
     public Path merge() throws IOException {
         synchronized (lock) {
             ensureInitialized();
-            ArrayNode array = mapper.createArrayNode();
             // 先把自己与其它线程打开的分片刷并关掉，否则缓冲区里的记录永远读不到
             closeAllParts();
-            List<Path> partFiles = listParts(roleDir);
             Path snapshot = roleDir.resolve("snapshot.json");
-            if (partFiles.isEmpty() && Files.exists(snapshot)) {
-                return snapshot;
+            ArrayNode array = mapper.createArrayNode();
+            if (Files.exists(snapshot)) {
+                JsonNode previous = mapper.readTree(Files.readString(snapshot, StandardCharsets.UTF_8));
+                if (previous == null || !previous.isArray()) {
+                    throw new IOException("existing migration snapshot is not a JSON array: " + snapshot);
+                }
+                previous.forEach(array::add);
             }
+            List<Path> partFiles = listParts(roleDir);
             for (Path part : partFiles) {
                 for (String line : Files.readAllLines(part, StandardCharsets.UTF_8)) {
                     if (line.isBlank()) {
@@ -334,9 +353,9 @@ public final class MigrationEvidenceSink {
         }
     }
 
-    private void mergeQuietly() {
+    /** 关停钩子入口：所有关闭分片动作都交给 {@link #merge()} 在同一把锁内完成。 */
+    void mergeQuietly() {
         try {
-            closeAllParts();
             merge();
         } catch (Throwable t) {
             LOGGER.debug("[migration] snapshot merge failed at shutdown: {}", t.toString());
@@ -405,28 +424,30 @@ public final class MigrationEvidenceSink {
                 || !metas.isEmpty());
         run.put("caseSource", fromBus ? "REPORT_BUS" : "EVIDENCE");
         // L2 身份拆分：caseSource 保留既有取值兼容，kind/engine 单独落盘供报告解释来源。
-        String caseKind = metas.values().stream()
-                .map(MigrationRunListener.CaseMeta::caseKind)
-                .filter(value -> value != null && !value.isEmpty())
-                .findFirst().orElse("");
-        String caseEngine = metas.values().stream()
-                .map(MigrationRunListener.CaseMeta::caseEngine)
-                .filter(value -> value != null && !value.isEmpty())
-                .findFirst().orElse("");
-        run.put("caseKind", caseKind);
-        run.put("caseEngine", caseEngine);
+        // 运行级只反映全 run 的共同事实；混合值写 MIXED，不做"取第一个"的失真摘要。
+        run.put("caseKind", runLevelValue(metas.values(), false));
+        run.put("caseEngine", runLevelValue(metas.values(), true));
 
         ArrayNode cases = doc.putArray("cases");
         for (Map.Entry<String, Agg> entry : byCase.entrySet()) {
             Agg agg = entry.getValue();
-            MigrationRunListener.CaseMeta meta = metas.get(entry.getKey());
+            // 证据 caseId 是 canonical 执行 ID；报告 outcomeId 可能带 -2/-3 后缀，
+            // 两种 id 都允许命中同一份总线元数据。
+            MigrationRunListener.CaseMeta meta = listener == null ? null : listener.lookup(entry.getKey());
             ObjectNode node = cases.addObject();
             node.put("caseId", entry.getKey());
+            node.put("outcomeId", meta == null ? "" : nz(meta.outcomeId()));
             node.put("feature", meta == null ? "" : meta.feature());
             node.put("scenario", meta == null ? "" : meta.scenario());
+            // 真实用例状态（ReportBus meta）优先；没有 meta 时只按传输失败推断，
+            // 并把推断标记写进 run.json，报告侧不得把它当成真实用例结果。
             node.put("status", meta == null ? agg.status() : meta.status());
-            node.put("startedAt", meta != null && !meta.startedAt().isEmpty() ? meta.startedAt() : nz(agg.startedAt));
-            node.put("finishedAt", meta != null && !meta.finishedAt().isEmpty() ? meta.finishedAt() : nz(agg.finishedAt));
+            node.put("statusSource", meta == null ? "EVIDENCE" : "REPORT_BUS");
+            node.put("statusInferred", meta == null);
+            node.put("startedAt", meta != null && !nz(meta.startedAt()).isEmpty()
+                    ? meta.startedAt() : nz(agg.startedAt));
+            node.put("finishedAt", meta != null && !nz(meta.finishedAt()).isEmpty()
+                    ? meta.finishedAt() : nz(agg.finishedAt));
             node.put("durationMs", meta != null && meta.durationMs() > 0
                     ? meta.durationMs() : durationMs(agg.startedAt, agg.finishedAt));
             node.put("caseKind", meta == null ? "" : nz(meta.caseKind()));
@@ -440,13 +461,36 @@ public final class MigrationEvidenceSink {
         Files.move(tmp, roleDir.resolve("run.json"), StandardCopyOption.REPLACE_EXISTING);
     }
 
-    /** 按 case 聚合证据：起止时间取首末记录，状态取最坏的那个。 */
+    /** 运行级 kind/engine：全 run 一致时写该值，出现多个不同值时写 MIXED，未采集到写空串。 */
+    private static String runLevelValue(Iterable<MigrationRunListener.CaseMeta> metas, boolean engine) {
+        String first = null;
+        for (MigrationRunListener.CaseMeta meta : metas) {
+            String value = engine ? meta.caseEngine() : meta.caseKind();
+            if (value == null || value.isBlank()) {
+                continue;
+            }
+            if (first == null) {
+                first = value;
+            } else if (!first.equals(value)) {
+                return "MIXED";
+            }
+        }
+        return first == null ? "" : first;
+    }
+
+    /**
+     * 按 case 聚合证据：起止时间取首末记录；状态只是无 case meta 时的兜底推断。
+     *
+     * <p>HTTP 业务状态码（含 4xx/5xx）不能推断用例失败——负向用例期望的正是它们。
+     * 这里只认传输层事实：采集错误、调用状态 FAILED、没有响应码；否则按 PASSED 推断，
+     * 并由 {@code statusInferred} 明确标注为推断值。</p>
+     */
     private static final class Agg {
         private final String caseId;
         private int count;
         private String startedAt;
         private String finishedAt;
-        private boolean failed;
+        private boolean inferredFailure;
 
         private Agg(String caseId) {
             this.caseId = caseId;
@@ -462,11 +506,14 @@ public final class MigrationEvidenceSink {
                     && (finishedAt == null || finished.compareTo(finishedAt) > 0)) {
                 finishedAt = finished;
             }
-            JsonNode code = record.path("response").path("responseCode");
-            if (record.path("captureError").asBoolean(false)
-                    || "FAILED".equals(text(record.path("response"), "status"))
-                    || code.asInt(0) >= 400) {
-                failed = true;
+            JsonNode response = record.path("response");
+            JsonNode captureError = record.path("captureError");
+            boolean captureFailed = captureError.isBoolean()
+                    ? captureError.asBoolean(false) : !text(record, "captureError").isBlank();
+            if (captureFailed
+                    || "FAILED".equalsIgnoreCase(text(response, "status"))
+                    || response.path("responseCode").asInt(0) <= 0) {
+                inferredFailure = true;
             }
         }
 
@@ -474,7 +521,7 @@ public final class MigrationEvidenceSink {
             if (caseId.equals("-")) {
                 return "UNKNOWN";
             }
-            return failed ? "FAILED" : "PASSED";
+            return inferredFailure ? "FAILED" : "PASSED";
         }
     }
 
@@ -568,6 +615,7 @@ public final class MigrationEvidenceSink {
             captureErrors.set(0);
             roleDir = null;
             runDir = null;
+            runListener = null;
             parts.remove();
         }
     }

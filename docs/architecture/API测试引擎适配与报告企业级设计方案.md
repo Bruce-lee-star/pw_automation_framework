@@ -153,11 +153,31 @@ public final class LifecycleDispatcher {
 
 ### 4.1 适配矩阵
 
+L1 适配器已落地：TDD 三引擎薄适配器收拢在可选模块 `pw-runner-adapter`（只依赖 pw-core + provided 框架 SPI，
+业务按 runner 按需引入，见评审 #88）；Cucumber BDD 仍由 `pw-web-ui` 的 `CucumberWithPw` + `pw-reports` 的
+`PwReportPlugin` 直接驱动 ReportBus（评审 #363 零回归口径）。
+
 | 引擎 \ 范式 | BDD | TDD |
 |---|---|---|
-| JUnit4 | `CucumberWithPw`（现有，`CucumberWithPw.java:77`） | `@Rule` / `RunListener`（新增） |
-| JUnit5 | cucumber-junit-platform-engine（未来） | `TestExecutionListener` / `Extension`（新增） |
-| TestNG | 需引 cucumber-testng | `ITestListener`（新增，按需引依赖） |
+| JUnit4 | `CucumberWithPw`（`pw-web-ui/.../web/junit/CucumberWithPw.java`） | `TddLifecycleRule`（`pw-runner-adapter/.../runner/junit4/`，`@Rule`） |
+| JUnit5 | cucumber-junit-platform-engine（未来） | `TddLifecycleExtension`（`pw-runner-adapter/.../runner/junit5/`，`InvocationInterceptor`） |
+| TestNG | 需引 cucumber-testng | `TestNgLifecycleListener`（`pw-runner-adapter/.../runner/testng/`，`ITestListener`，按需引依赖） |
+
+#### 场景兼容性矩阵（评审 #91）
+
+引擎 × 场景的支持级别以代码内 `LifecycleCompatibilityMatrix`（`pw-core/.../core/lifecycle/`）为**唯一事实来源**，
+由 `LifecycleCompatibilityMatrixTest`（全填满/无重复/级别断言）与各适配器测试钉住；文档表只做镜像，不再单独维护口径。
+
+| 场景 | JUnit4 | JUnit5 | TestNG | Cucumber |
+|---|---|---|---|---|
+| 参数化（稳定逻辑键） | SUPPORTED | SUPPORTED | SUPPORTED | SUPPORTED（Outline 行号） |
+| 并行 | LIMITED | LIMITED | LIMITED | LIMITED |
+| 重试（retried 信号） | NOT_SUPPORTED | NOT_SUPPORTED | SUPPORTED | NOT_SUPPORTED |
+| API 失败归类 | SUPPORTED | SUPPORTED | SUPPORTED | SUPPORTED |
+
+口径说明：`LIMITED` 表示 L2 的 ThreadLocal 隔离已就绪，但并行需 runner 侧配置才生效；
+`NOT_SUPPORTED` 表示引擎无对应 SPI，框架不模拟信号（尤其重试绝不误报）；
+`API 失败`指被测接口异常被归为用例 FAILURE/ERROR 并发 failure 信号，不是让框架崩溃。
 
 ### 4.2 TestNG 的依赖决策
 

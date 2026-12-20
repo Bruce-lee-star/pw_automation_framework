@@ -38,6 +38,7 @@ class MigrationExitCodeTest {
     private ObjectNode record(String caseId, String host, int code) {
         ObjectNode r = MAPPER.createObjectNode();
         r.put("caseId", caseId);
+        r.put("logicalCaseKey", "TDD|ExitCodeTest|" + caseId + "|");
         r.put("entityName", "payment");
         r.put("method", "POST");
         r.put("basePath", "/api");

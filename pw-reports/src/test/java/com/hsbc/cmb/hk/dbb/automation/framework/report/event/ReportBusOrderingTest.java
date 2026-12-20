@@ -1,10 +1,14 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.event;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.UserStory;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -72,5 +76,27 @@ class ReportBusOrderingTest {
 
         assertThat(ReportBus.orderForReport(in)).extracting(TestOutcome::getOutcomeId)
                 .containsExactly("y", "x");
+    }
+
+    @Test
+    @DisplayName("run scope 决定 rerun：不同 runner 干净起步，同 scope 才继承首轮会话")
+    void runScopeControlsRerunInheritance(@TempDir Path dir) {
+        ReportBus bus = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
+        bus.startRun("runner-a");
+        bus.startCase("c1", "f", "s", List.of(), "f.feature");
+        bus.finishCase(bus.captureHandle(), TestResult.SUCCESS, null, 1);
+        bus.finishRun();
+
+        bus.startRun("runner-b");
+        assertThat(bus.currentRunScope()).isEqualTo("runner-b");
+        assertThat(bus.outcomeSnapshots()).isEmpty();
+
+        bus.startCase("c2", "f", "s2", List.of(), "f.feature");
+        bus.finishCase(bus.captureHandle(), TestResult.SUCCESS, null, 1);
+        bus.finishRun();
+
+        bus.startRun("runner-b");
+        assertThat(bus.outcomeSnapshots()).extracting(TestOutcome::getOutcomeId)
+                .containsExactly("c2");
     }
 }

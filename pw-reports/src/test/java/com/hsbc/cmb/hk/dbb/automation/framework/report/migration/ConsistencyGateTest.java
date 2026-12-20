@@ -80,6 +80,21 @@ class ConsistencyGateTest {
     }
 
     @Test
+    @DisplayName("同名用例按出现次序逐条对账，数量不等时显式报错")
+    void duplicateKeysUseMultimapPairing() {
+        List<CanonicalOutcome> pw = List.of(
+                co("r1", "FAILURE"), co("r2", "SUCCESS"));
+        List<CanonicalOutcome> base = List.of(
+                co("s1", "SUCCESS"), co("s2", "SUCCESS"));
+        GateReport drift = ReportConsistencyGate.compare(pw, base);
+        assertThat(drift.errors()).anyMatch(v -> v.dimension() == GateViolation.Dimension.RESULT);
+
+        GateReport uneven = ReportConsistencyGate.compare(pw, List.of(co("s1", "FAILURE")));
+        assertThat(uneven.errors()).anyMatch(v -> v.dimension() == GateViolation.Dimension.COVERAGE
+                && v.message().contains("duplicate key count mismatch"));
+    }
+
+    @Test
     @DisplayName("Serenity 源解析 outcomes[] 抽取归一化视图")
     void serenitySourceExtracts() throws Exception {
         Path serenityDir = Files.createTempDirectory("serenity");
@@ -93,6 +108,10 @@ class ConsistencyGateTest {
     }
 
     // ---------------------------------------------------------------- fixtures
+
+    private static CanonicalOutcome co(String id, String result) {
+        return new CanonicalOutcome(id, "Feature", "Same name", result, 1L, List.of());
+    }
 
     private static TestOutcome a() {
         TestOutcome o = new TestOutcome();

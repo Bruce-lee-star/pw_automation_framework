@@ -9,6 +9,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestAttachment;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestStep;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.migration.MigrationRunListener;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.UserStory;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.sink.HttpPushSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.sink.LocalReportSink;
@@ -24,6 +25,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -60,6 +62,11 @@ public final class ReportBus {
 
     private static final Logger log = LoggerFactory.getLogger(ReportBus.class);
 
+    /** 未显式配置时的 run scope；同 scope 的下一轮才算 rerun，不同 runner 应各自传唯一 scope。 */
+    public static final String DEFAULT_RUN_SCOPE = "default";
+    /** 系统属性 / 环境变量：为独立 runner 指定 run scope，避免同 JVM 多 runner 被误判为 rerun。 */
+    public static final String RUN_SCOPE_PROPERTY = "pw.report.run-scope";
+
     private static volatile ReportBus defaultBus;
 
     private final PwReportsConfig config;
@@ -73,12 +80,18 @@ public final class ReportBus {
     private final AtomicLong sinkErrors = new AtomicLong();
     private final AtomicLong unattributedArtifacts = new AtomicLong();
     private final AtomicBoolean runFinished = new AtomicBoolean(false);
-    /** 本轮是否为 Surefire rerunFailingTestsCount 触发的重跑轮次（保留首轮会话）。 */
+    /** 已完成且可继承会话的 scope；只有同一 scope 再次 startRun 才按 rerun 处理。 */
+    private final Set<String> finishedRunScopes = ConcurrentHashMap.newKeySet();
+    private volatile String runScope = DEFAULT_RUN_SCOPE;
+    /** 本轮是否为同一 scope 的重跑轮次（保留首轮会话）。 */
     private volatile boolean rerunRound;
     private volatile boolean enabled;
 
-    /** 当前报告数据来源（运行级）。Cucumber 路置 CUCUMBER 以互斥 FrameworkListener 桥接。 */
+    /** 当前报告数据来源（运行级，兼容旧读者；新逻辑一律读 kind/engine）。 */
     private volatile ReportSource source = ReportSource.GENERIC;
+    /** 本轮范式 / 引擎（D6）：与 ReportSource 解耦，供 FrameworkListener 桥接做互斥判定。 */
+    private volatile CaseKind runKind = CaseKind.TDD;
+    private volatile String runEngine = "";
 
     public ReportBus(PwReportsConfig config) {
         this.config = config;
@@ -92,6 +105,8 @@ public final class ReportBus {
                 sinks.add(new HttpPushSink(config));
             }
         }
+        // 迁移监听器必须随总线装配：等首条 API 证据才装会错过 RunStarted 与首个 CaseStarted。
+        MigrationRunListener.installIfEnabled(this);
     }
 
     // ---------------------------------------------------------------- singleton
@@ -151,24 +166,34 @@ public final class ReportBus {
 
     /** 开跑（Cucumber TestRunStarted 触发）。幂等：重复调用只重置状态。 */
     public void startRun() {
+        startRun(DEFAULT_RUN_SCOPE);
+    }
+
+    /**
+     * 带 run scope 的开跑。只有同一 scope 已完成后再次开跑才算 rerun；
+     * 同 JVM 内多个独立 runner 传不同 scope 时各自干净起步，不继承上一轮会话。
+     */
+    public void startRun(String scope) {
         if (!enabled) {
             return;
         }
-        //  Surefire rerunFailingTestsCount 会在同一 JVM 内分多轮重跑：上一轮已 finishRun 后再
-        //  startRun 即 rerun。此时绝不能清空 sessions —— 首轮通过、未参与重跑的用例会被清掉，
-        //  最终报告只剩重跑子集（如 218 → 103）。rerun 轮次保留既有会话，重跑用例按身份覆盖结果。
-        rerunRound = runFinished.get();
+        String effective = scope == null || scope.isBlank() ? DEFAULT_RUN_SCOPE : scope;
+        // Surefire rerunFailingTestsCount 会在同一 JVM 内分多轮重跑：同一 scope 已 finishRun 后
+        // 再 startRun 才算 rerun，保留首轮会话，避免首轮通过但未参与重跑的用例被清掉。
+        rerunRound = finishedRunScopes.contains(effective);
         if (!rerunRound) {
             sessions.clear();
             sessionIdentities.clear();
         }
+        finishedRunScopes.remove(effective);
+        runScope = effective;
         runFinished.set(false);
         current.remove(); // 防止本线程残留的用例级 ThreadLocal 句柄
         sinkErrors.set(0); // 让 getSinkErrorCount() 反映"本轮"而非跨轮累计值
         //  向各 sink 派发整场开始：清掉 sink 侧进程级残留（LocalReportSink 的 writtenIds/errors 等，P1-9）。
         for (ReportSink sink : sinks) {
             try {
-                sink.onRunStarted();
+                sink.onRunStarted(rerunRound);
             } catch (Throwable t) {
                 log.warn("sink {} onRunStarted failed", sink.name(), t);
             }
@@ -193,7 +218,23 @@ public final class ReportBus {
             fanOut(new RunFinishedEvent(List.copyOf(orderForReport(collectOutcomes()))));
         } catch (Throwable t) {
             log.error("finishRun failed; JSON preserved where written", t);
+        } finally {
+            finishedRunScopes.add(runScope);
         }
+    }
+
+    /** 当前 run scope；测试与诊断可据此确认是否走了预期的 rerun 继承路径。 */
+    public String currentRunScope() {
+        return runScope;
+    }
+
+    /** 从系统属性 / 环境变量解析 run scope；未配置时返回 {@link #DEFAULT_RUN_SCOPE}。 */
+    public static String configuredRunScope() {
+        String scope = System.getProperty(RUN_SCOPE_PROPERTY);
+        if (scope == null || scope.isBlank()) {
+            scope = System.getenv("PW_REPORT_RUN_SCOPE");
+        }
+        return scope == null || scope.isBlank() ? DEFAULT_RUN_SCOPE : scope;
     }
 
     /**
@@ -286,17 +327,28 @@ public final class ReportBus {
      */
     public StepHandle startCase(String baseId, String feature, String scenario, List<String> tags,
                                 String featurePath, CaseKind kind, String engine) {
+        return startCase(baseId, feature, scenario, tags, featurePath, kind, engine, baseId);
+    }
+
+    /**
+     * 完整 L2 入口：{@code canonicalCaseId} 是证据侧执行 ID，{@code outcomeId} 由
+     * {@link #placeSession} 分配（同名冲突带 -2/-3）。两者都进 CaseStartedEvent，
+     * 迁移报告按 canonical 关联证据、按 outcomeId 定位产物。
+     */
+    public StepHandle startCase(String baseId, String feature, String scenario, List<String> tags,
+                                String featurePath, CaseKind kind, String engine, String canonicalCaseId) {
         if (!enabled) {
             return StepHandle.NOOP;
         }
         String safeBase = (baseId == null || baseId.isBlank()) ? "scenario" : baseId;
+        String canonical = canonicalCaseId == null || canonicalCaseId.isBlank() ? safeBase : canonicalCaseId;
         RecordingSession session = placeSession(safeBase, feature, scenario, tags, featurePath);
         StepHandle handle = StepHandle.ofCase(session.outcomeId());
         current.set(handle);
         // 用例级控制台捕获（钩子输出等）：压栈，步骤开始时再压步骤 sink 盖在上层
         ConsoleCapture.clear();
         ConsoleCapture.push((isError, line) -> session.appendConsole(isError, scrub.scrubLine(line)));
-        fanOut(new CaseStartedEvent(session.outcomeId(), feature, scenario, kind, engine));
+        fanOut(new CaseStartedEvent(session.outcomeId(), feature, scenario, kind, engine, canonical));
         return handle;
     }
 
@@ -442,6 +494,35 @@ public final class ReportBus {
         }
         FailureLine line = describeThrowable(error);
         attachEvidence(caseHandle, "WARNING: hook failed: " + line);
+    }
+
+    /** L2 进行中失败信号：记录到用例证据并广播，收尾结果仍由 finishCase 决定。 */
+    public void recordCaseFailure(StepHandle caseHandle, Throwable error) {
+        recordCaseSignal(caseHandle, CaseSignalEvent.Signal.FAILED, 0, error);
+    }
+
+    /** L2 跳过信号：记录到用例证据并广播，最终 result 由适配器 finish 时给出。 */
+    public void recordCaseSkipped(StepHandle caseHandle, Throwable reason) {
+        recordCaseSignal(caseHandle, CaseSignalEvent.Signal.SKIPPED, 0, reason);
+    }
+
+    /** L2 重试信号：attempt 从 2 起，previousError 可为 null。 */
+    public void recordCaseRetried(StepHandle caseHandle, int attempt, Throwable previousError) {
+        recordCaseSignal(caseHandle, CaseSignalEvent.Signal.RETRIED, Math.max(2, attempt), previousError);
+    }
+
+    private void recordCaseSignal(StepHandle caseHandle, CaseSignalEvent.Signal signal,
+                                  int attempt, Throwable cause) {
+        if (!enabled || caseHandle == null || caseHandle.isNoop()) {
+            return;
+        }
+        RecordingSession session = sessions.get(caseHandle.outcomeId());
+        if (session == null) {
+            return;
+        }
+        String reason = cause == null ? "" : scrub.scrubLine(describeThrowable(cause).toString());
+        session.recordLifecycleSignal(signal, attempt, reason);
+        fanOut(new CaseSignalEvent(caseHandle.outcomeId(), signal, attempt, reason));
     }
 
     /**
@@ -1074,9 +1155,25 @@ public final class ReportBus {
         this.source = source == null ? ReportSource.GENERIC : source;
     }
 
-    /** 当前报告数据来源。 */
+    /** 当前报告数据来源（兼容旧读者；互斥请读 {@link #runKind()}）。 */
     public ReportSource getSource() {
         return source;
+    }
+
+    /** 标注本轮范式/引擎：BDD 由 {@code PwReportPlugin} 在 run started 时声明。 */
+    public void markRunIdentity(CaseKind kind, String engine) {
+        this.runKind = kind == null ? CaseKind.TDD : kind;
+        this.runEngine = engine == null ? "" : engine;
+    }
+
+    /** 本轮范式；默认 TDD（通用 FrameworkListener 桥接路）。 */
+    public CaseKind runKind() {
+        return runKind;
+    }
+
+    /** 本轮引擎；默认空串。 */
+    public String runEngine() {
+        return runEngine;
     }
 
     /** 运行时 kill-switch（测试用；生产走 pw.report.enabled 启动属性）。 */

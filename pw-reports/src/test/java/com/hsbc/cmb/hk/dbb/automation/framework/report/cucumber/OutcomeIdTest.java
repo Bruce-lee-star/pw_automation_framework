@@ -3,12 +3,16 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.cucumber;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseIdGenerator;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseIdentity;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseStartedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.sink.ReportSink;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -78,6 +82,20 @@ class OutcomeIdTest {
     @DisplayName("冲突 id（同名 outline / 重试重发）自动 -2/-3 后缀，且不改变首例")
     void conflictSuffix() {
         ReportBus bus = new ReportBus(PwReportsConfig.builder().build());
+        List<CaseStartedEvent> started = new ArrayList<>();
+        bus.registerSink(new ReportSink() {
+            @Override
+            public String name() {
+                return "outcome-id-test";
+            }
+
+            @Override
+            public void accept(ReportEvent event) {
+                if (event instanceof CaseStartedEvent event1) {
+                    started.add(event1);
+                }
+            }
+        });
         bus.startRun();
         try {
             var h1 = bus.startCase("dup-1-scenario", "f", "s", List.of());
@@ -86,6 +104,11 @@ class OutcomeIdTest {
             assertThat(h1.outcomeId()).isEqualTo("dup-1-scenario");
             assertThat(h2.outcomeId()).isEqualTo("dup-1-scenario-2");
             assertThat(h3.outcomeId()).isEqualTo("dup-1-scenario-3");
+            // 产物 id 各自带后缀，canonicalCaseId 仍指向同一证据执行 id
+            assertThat(started).extracting(CaseStartedEvent::outcomeId)
+                    .containsExactly("dup-1-scenario", "dup-1-scenario-2", "dup-1-scenario-3");
+            assertThat(started).extracting(CaseStartedEvent::canonicalCaseId)
+                    .containsExactly("dup-1-scenario", "dup-1-scenario", "dup-1-scenario");
         } finally {
             bus.finishRun();
         }

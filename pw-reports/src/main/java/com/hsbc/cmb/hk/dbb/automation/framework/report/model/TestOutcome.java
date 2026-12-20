@@ -68,6 +68,15 @@ public final class TestOutcome {
      */
     private List<AttemptRecord> attemptHistory = new CopyOnWriteArrayList<>();
 
+    /** L2 caseRetried 给出的尝试序号（0 = 没有重试信号）；与 rerun 覆盖次数 attempt 分开。 */
+    private int retryAttempt;
+
+    /** 上次失败原因（脱敏）；仅 retryAttempt > 0 时有意义。 */
+    private String retryPreviousFailure = "";
+
+    /** 最近一次 L2 进行中信号：FAILED / SKIPPED / RETRIED；空串表示未收到。 */
+    private String lastLifecycleSignal = "";
+
     /** 毫秒。 */
     private long duration;
 
@@ -300,6 +309,30 @@ public final class TestOutcome {
 
     public void setAttemptHistory(List<AttemptRecord> attemptHistory) {
         this.attemptHistory = attemptHistory;
+    }
+
+    public int getRetryAttempt() {
+        return retryAttempt;
+    }
+
+    public void setRetryAttempt(int retryAttempt) {
+        this.retryAttempt = retryAttempt;
+    }
+
+    public String getRetryPreviousFailure() {
+        return retryPreviousFailure;
+    }
+
+    public void setRetryPreviousFailure(String retryPreviousFailure) {
+        this.retryPreviousFailure = retryPreviousFailure == null ? "" : retryPreviousFailure;
+    }
+
+    public String getLastLifecycleSignal() {
+        return lastLifecycleSignal;
+    }
+
+    public void setLastLifecycleSignal(String lastLifecycleSignal) {
+        this.lastLifecycleSignal = lastLifecycleSignal == null ? "" : lastLifecycleSignal;
     }
 
     public long getDuration() {

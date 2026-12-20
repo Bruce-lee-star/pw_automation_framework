@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiComparisonPolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ValuePattern;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -64,6 +66,7 @@ class MigrationComparatorTest {
                               String respBody, String dateHeader) {
         ObjectNode r = MAPPER.createObjectNode();
         r.put("caseId", caseId);
+        r.put("logicalCaseKey", "TDD|" + caseId + "|payment|/orders/1001");
         r.put("entityName", "payment");
         r.put("method", "POST");
         r.put("basePath", "/api");
@@ -128,6 +131,11 @@ class MigrationComparatorTest {
         return record;
     }
 
+    private ObjectNode responseHeader(ObjectNode record, String name, String value) {
+        ((ObjectNode) record.path("response").path("headers")).put(name, value);
+        return record;
+    }
+
     /** 与 sink 的快照节点同形：comparator 只认这份落盘契约，不依赖 pw-api-core。 */
     private ObjectNode withPolicy(ObjectNode record, ApiComparisonPolicy policy) {
         ObjectNode node = MAPPER.createObjectNode();
@@ -166,6 +174,120 @@ class MigrationComparatorTest {
     }
 
     @Test
+    @DisplayName("schema 3.2：报告带溯源 metadata 节点（四键齐全），构建号来自 CI 环境")
+    void reportCarriesTraceabilityMetadata() throws IOException {
+        Path base = snapshot(roleDir("baseline"), List.of(
+                record(roleDir("baseline"), "deposit", LEGACY, 200, "{\"id\":1}", "Mon")));
+        Path cand = snapshot(roleDir("candidate"), List.of(
+                record(roleDir("candidate"), "deposit", NEW, 200, "{\"id\":1}", "Mon")));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out"));
+
+        assertThat(result.report().path("schemaVersion").asText()).isEqualTo("3.2");
+        var metadata = result.report().path("metadata");
+        assertThat(metadata.has("buildNumber")).isTrue();
+        assertThat(metadata.has("apiVersion")).isTrue();
+        assertThat(metadata.has("environment")).isTrue();
+        assertThat(metadata.has("suite")).isTrue();
+    }
+
+    @Test
+    @DisplayName("跨轮 caseId 时间戳不同但逻辑键相同：仍配成同一 API")
+    void logicalKeyPairsAcrossRuns() throws IOException {
+        Path baseDir = roleDir("baseline", "run-base-111");
+        Path candDir = roleDir("candidate", "run-cand-222");
+        ObjectNode baseRecord = record(baseDir, "20261217-090000-aaa", LEGACY, 200, "{\"id\":1}", "Mon");
+        ObjectNode candRecord = record(candDir, "20261218-100000-bbb", NEW, 200, "{\"id\":1}", "Mon");
+        baseRecord.put("logicalCaseKey", "TDD|LoginTest|deposit|");
+        candRecord.put("logicalCaseKey", "TDD|LoginTest|deposit|");
+        Path base = snapshot(baseDir, List.of(baseRecord));
+        Path cand = snapshot(candDir, List.of(candRecord));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.EQUAL);
+        assertThat(result.report().path("summary").path("totalApis").asInt()).isEqualTo(1);
+        assertThat(diffsOf(result.report(), "API_MISSING")).isEmpty();
+        assertThat(diffsOf(result.report(), "API_EXTRA")).isEmpty();
+        assertThat(result.report().path("apis").get(0).path("logicalCaseKey").asText())
+                .isEqualTo("TDD|LoginTest|deposit|");
+        assertThat(result.report().path("evidence").path("inconclusiveReasons").toString())
+                .doesNotContain("LOGICAL_KEY_FALLBACK");
+    }
+
+    @Test
+    @DisplayName("逻辑键不同：即使 API 相同也按新增/缺失处理")
+    void differentLogicalKeysAreDifferentCases() throws IOException {
+        Path baseDir = roleDir("baseline", "run-base-111");
+        Path candDir = roleDir("candidate", "run-cand-222");
+        ObjectNode baseRecord = record(baseDir, "case-a", LEGACY, 200, "{\"id\":1}", "Mon");
+        ObjectNode candRecord = record(candDir, "case-b", NEW, 200, "{\"id\":1}", "Mon");
+        baseRecord.put("logicalCaseKey", "TDD|LoginTest|deposit|");
+        candRecord.put("logicalCaseKey", "TDD|LoginTest|withdraw|");
+        Path base = snapshot(baseDir, List.of(baseRecord));
+        Path cand = snapshot(candDir, List.of(candRecord));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
+        assertThat(diffsOf(result.report(), "API_MISSING")).isNotEmpty();
+        assertThat(diffsOf(result.report(), "API_EXTRA")).isNotEmpty();
+    }
+
+    @Test
+    @DisplayName("旧快照缺 logicalCaseKey：回退 caseId 并显式降 INCONCLUSIVE")
+    void legacySnapshotsWithoutLogicalKeyAreInconclusive() throws IOException {
+        Path baseDir = roleDir("baseline", "run-base-111");
+        Path candDir = roleDir("candidate", "run-cand-222");
+        ObjectNode baseRecord = record(baseDir, "case-a", LEGACY, 200, "{\"id\":1}", "Mon");
+        ObjectNode candRecord = record(candDir, "case-b", NEW, 200, "{\"id\":1}", "Mon");
+        baseRecord.remove("logicalCaseKey");
+        candRecord.remove("logicalCaseKey");
+        Path base = snapshot(baseDir, List.of(baseRecord));
+        Path cand = snapshot(candDir, List.of(candRecord));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        assertThat(result.report().path("evidence").path("inconclusiveReasons").toString())
+                .contains("LOGICAL_KEY_FALLBACK");
+    }
+
+    @Test
+    @DisplayName("比对产物落盘后增量刷新 index/email：入口与结论摘要出现在标准报告里")
+    void compareRefreshesIndexAndEmailAfterArtifactsLand() throws IOException {
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        Path base = snapshot(baseDir, List.of(
+                record(baseDir, "deposit", LEGACY, 200, "{\"id\":1}", "Mon")));
+        Path cand = snapshot(candDir, List.of(
+                record(candDir, "deposit", NEW, 200, "{\"id\":1}", "Mon")));
+        Path out = root.resolve("out");
+        Files.createDirectories(out);
+        TestOutcome outcome = new TestOutcome();
+        outcome.setOutcomeId("refresh-case");
+        outcome.setName("Refresh case");
+        outcome.setResult(TestResult.SUCCESS);
+        Files.writeString(out.resolve("refresh-case.json"), MAPPER.writeValueAsString(outcome),
+                StandardCharsets.UTF_8);
+        TestOutcome decoy = new TestOutcome();
+        decoy.setOutcomeId("migration-report-extra");
+        decoy.setName("Should not be refreshed");
+        Files.writeString(out.resolve("migration-report-extra.json"), MAPPER.writeValueAsString(decoy),
+                StandardCharsets.UTF_8);
+
+        new MigrationComparator().compare(base, cand, out);
+
+        assertThat(Files.readString(out.resolve("index.html"), StandardCharsets.UTF_8))
+                .contains("data-section=\"migration-entry\"")
+                .contains("href=\"migration-report.html\"")
+                .doesNotContain("Should not be refreshed");
+        assertThat(Files.readString(out.resolve("email-report.html"), StandardCharsets.UTF_8))
+                .contains("data-section=\"migration-summary\"")
+                .contains("API Migration:");
+    }
+
+    @Test
     @DisplayName("两轮各带自己的 runId：报告分别记账，不复用同一个")
     void bothRunIdsAreKeptApart() throws IOException {
         Path baseDir = roleDir("baseline", "run-base-111");
@@ -201,6 +323,53 @@ class MigrationComparatorTest {
         assertThat(diff.path("path").asText()).isEqualTo("response.responseCode");
         assertThat(diff.path("baseline").asText()).isEqualTo("200");
         assertThat(diff.path("candidate").asText()).isEqualTo("500");
+    }
+
+    @Test
+    @DisplayName("脱敏/非数字状态码不再是相等：STATUS_INCOMPLETE + INCONCLUSIVE")
+    void maskedStatusIsIncompleteNotEqual() throws IOException {
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        ObjectNode baseRecord = record(baseDir, "deposit", LEGACY, 200, "{\"id\":1}", "Mon");
+        ObjectNode candRecord = record(candDir, "deposit", NEW, 200, "{\"id\":1}", "Mon");
+        ((ObjectNode) baseRecord.path("response")).put("responseCode", "*****");
+        ((ObjectNode) candRecord.path("response")).put("responseCode", "*****");
+        Path base = snapshot(baseDir, List.of(baseRecord));
+        Path cand = snapshot(candDir, List.of(candRecord));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        assertThat(diffsOf(result.report(), "STATUS_INCOMPLETE")).isNotEmpty();
+        assertThat(diffsOf(result.report(), "STATUS_MISMATCH")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("正文超预算且缺 bytes 字段：不 NPE，记 BODY_COMPARE_BUDGET_EXCEEDED")
+    void bodyBudgetExceededWithoutBytesField() throws IOException {
+        String saved = System.getProperty("api.migration.compare.node.budget");
+        System.setProperty("api.migration.compare.node.budget", "1");
+        try {
+            Path baseDir = roleDir("baseline");
+            Path candDir = roleDir("candidate");
+            ObjectNode baseRecord = record(baseDir, "deposit", LEGACY, 200, "{\"a\":1,\"b\":2}", "Mon");
+            ObjectNode candRecord = record(candDir, "deposit", NEW, 200, "{\"a\":1,\"b\":3}", "Mon");
+            ((ObjectNode) baseRecord.path("response").path("body")).remove("bytes");
+            ((ObjectNode) candRecord.path("response").path("body")).remove("bytes");
+            Path base = snapshot(baseDir, List.of(baseRecord));
+            Path cand = snapshot(candDir, List.of(candRecord));
+
+            var result = new MigrationComparator().compare(base, cand, root.resolve("out"));
+
+            assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+            assertThat(diffsOf(result.report(), "BODY_COMPARE_BUDGET_EXCEEDED")).isNotEmpty();
+        } finally {
+            if (saved == null) {
+                System.clearProperty("api.migration.compare.node.budget");
+            } else {
+                System.setProperty("api.migration.compare.node.budget", saved);
+            }
+        }
     }
 
     @Test
@@ -501,6 +670,38 @@ class MigrationComparatorTest {
     }
 
     @Test
+    @DisplayName("代码请求头策略不泄漏到响应头：ignoreRequestHeaders 只忽略请求侧，响应头差异仍 FAIL")
+    void requestHeaderPolicyDoesNotLeakToResponse() throws IOException {
+        ApiComparisonPolicy policy = ApiComparisonPolicy.empty().ignoreRequestHeaders("Content-Type");
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        ObjectNode baseRecord = withPolicy(record(baseDir, "deposit", LEGACY, 200,
+                "{\"id\":1}", "Mon"), policy);
+        ObjectNode candRecord = withPolicy(record(candDir, "deposit", NEW, 200,
+                "{\"id\":1}", "Mon"), policy);
+        // 请求侧 Content-Type 不同（应被策略忽略），响应侧 Content-Type 不同（真实回归，必须 FAIL）。
+        // 用小写覆盖 record() 里已有的同名 key，避免大小写双 key 干扰判定。
+        requestHeader(baseRecord, "content-type", "application/json");
+        requestHeader(candRecord, "content-type", "application/xml");
+        responseHeader(baseRecord, "content-type", "application/json");
+        responseHeader(candRecord, "content-type", "text/plain");
+        Path base = snapshot(baseDir, List.of(baseRecord));
+        Path cand = snapshot(candDir, List.of(candRecord));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out-header-scope"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
+        assertThat(diffsOf(result.report(), "IGNORED"))
+                .extracting((JsonNode d) -> d.path("path").asText())
+                .contains("request.headers.content-type")
+                .doesNotContain("response.headers.content-type");
+        assertThat(diffsOf(result.report(), "FIELD_MISMATCH"))
+                .extracting((JsonNode d) -> d.path("path").asText())
+                .contains("response.headers.content-type")
+                .doesNotContain("request.headers.content-type");
+    }
+
+    @Test
     @DisplayName("随机请求头按 UUID 值形态归一：标准 UUID 与 32 位无连字符视为相等")
     void uuidHeaderValuesAreNormalized() throws IOException {
         ApiComparisonPolicy policy = ApiComparisonPolicy.empty()
@@ -632,5 +833,168 @@ class MigrationComparatorTest {
         assertThat(diff.path("level").asText()).isEqualTo("WARN");
         assertThat(diff.path("baseline").asText()).doesNotContain("amount");
         assertThat(diff.path("candidate").asText()).contains("amount");
+    }
+
+    @Test
+    @DisplayName("两轮空快照：判 INCONCLUSIVE + NO_EVIDENCE，绝不输出 EQUAL 假绿")
+    void emptySnapshotsAreInconclusiveNotEqual() throws IOException {
+        Path base = snapshot(roleDir("baseline"), List.of());
+        Path cand = snapshot(roleDir("candidate"), List.of());
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out-empty"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        assertThat(result.report().path("apis").size()).isZero();
+        assertThat(result.report().path("evidence").path("inconclusiveReasons").toString())
+                .contains("NO_EVIDENCE");
+    }
+
+    // ---------- 用例结果分层（评审 #89） ----------
+
+    /** 写 run.json 的 cases[].status，供用例结果分类读取。参数成对传 caseId,status。 */
+    private void writeRunJson(Path dir, String runId, String... caseIdAndStatus) throws IOException {
+        writeRunJson(dir, runId, false, caseIdAndStatus);
+    }
+
+    private void writeRunJson(Path dir, String runId, boolean inferred,
+                              String... caseIdAndStatus) throws IOException {
+        ObjectNode doc = MAPPER.createObjectNode();
+        doc.put("schemaVersion", "3.0");
+        doc.putObject("run").put("runId", runId);
+        ArrayNode cases = doc.putArray("cases");
+        for (int i = 0; i < caseIdAndStatus.length; i += 2) {
+            ObjectNode c = cases.addObject();
+            c.put("caseId", caseIdAndStatus[i]);
+            c.put("status", caseIdAndStatus[i + 1]);
+            c.put("statusSource", inferred ? "EVIDENCE" : "REPORT_BUS");
+            c.put("statusInferred", inferred);
+        }
+        Files.writeString(dir.resolve("run.json"), MAPPER.writeValueAsString(doc), StandardCharsets.UTF_8);
+    }
+
+    @Test
+    @DisplayName("用例结果与 API 差异分层：两轮四态汇总 + 结果 diff 分类")
+    void caseResultsAreIndependentFromApiDiffs() throws IOException {
+        Path baseDir = roleDir("baseline", "run-base-1");
+        Path candDir = roleDir("candidate", "run-cand-2");
+        snapshot(baseDir, List.of(record(baseDir, "c1", LEGACY, 200, "{\"id\":1}", "Mon")));
+        snapshot(candDir, List.of(record(candDir, "c1", NEW, 200, "{\"id\":1}", "Mon")));
+        writeRunJson(baseDir, "run-base-1", "c1", "SUCCESS");
+        writeRunJson(candDir, "run-cand-2", "c1", "FAILURE");
+
+        JsonNode report = new MigrationComparator().compare(baseDir, candDir,
+                root.resolve("out-case-results")).report();
+
+        JsonNode counts = report.path("caseResults");
+        assertThat(counts.path("baseline").path("pass").asInt()).isEqualTo(1);
+        assertThat(counts.path("candidate").path("fail").asInt()).isEqualTo(1);
+        assertThat(counts.path("diffs").path("mismatch").asInt()).isEqualTo(1);
+        JsonNode diff = report.path("caseResultDiffs").get(0);
+        assertThat(diff.path("baseline").asText()).isEqualTo("PASS");
+        assertThat(diff.path("candidate").asText()).isEqualTo("FAIL");
+        assertThat(diff.path("category").asText()).isEqualTo("MISMATCH");
+        // 用例结果变化不改变 API verdict：两轮 API 完全一致仍为 EQUAL
+        assertThat(report.path("summary").path("verdict").asText()).isEqualTo("EQUAL");
+    }
+
+    @Test
+    @DisplayName("证据推断状态只保留在 case 明细，不进入真实用例结果统计")
+    void inferredCaseStatusNeverBecomesRealCaseResult() throws IOException {
+        Path baseDir = roleDir("baseline", "run-base-1");
+        Path candDir = roleDir("candidate", "run-cand-2");
+        snapshot(baseDir, List.of(record(baseDir, "c1", LEGACY, 200, "{\"id\":1}", "Mon")));
+        snapshot(candDir, List.of(record(candDir, "c1", NEW, 200, "{\"id\":1}", "Mon")));
+        writeRunJson(baseDir, "run-base-1", true, "c1", "FAILED");
+        writeRunJson(candDir, "run-cand-2", true, "c1", "SUCCESS");
+
+        JsonNode report = new MigrationComparator().compare(baseDir, candDir,
+                root.resolve("out-inferred-case-status")).report();
+
+        assertThat(report.path("runs").path("baseline").path("cases").get(0)
+                .path("statusInferred").asBoolean()).isTrue();
+        assertThat(report.path("runs").path("baseline").path("cases").get(0)
+                .path("statusSource").asText()).isEqualTo("EVIDENCE");
+        assertThat(report.path("caseResults").path("baseline").path("unknown").asInt()).isEqualTo(1);
+        assertThat(report.path("caseResults").path("candidate").path("unknown").asInt()).isEqualTo(1);
+        assertThat(report.path("caseResults").path("diffs").path("incompleteEvidence").asInt())
+                .isEqualTo(1);
+        assertThat(report.path("caseResultDiffs").get(0).path("baseline").asText())
+                .isEqualTo("UNKNOWN");
+        assertThat(report.path("caseResultDiffs").get(0).path("candidate").asText())
+                .isEqualTo("UNKNOWN");
+    }
+
+    @Test
+    @DisplayName("ABORTED 按企业级口径归为 SKIP，不计为执行错误")
+    void abortedCaseStatusCountsAsSkip() throws IOException {
+        Path baseDir = roleDir("baseline", "run-base-1");
+        Path candDir = roleDir("candidate", "run-cand-2");
+        snapshot(baseDir, List.of(record(baseDir, "c1", LEGACY, 200, "{\"id\":1}", "Mon")));
+        snapshot(candDir, List.of(record(candDir, "c1", NEW, 200, "{\"id\":1}", "Mon")));
+        writeRunJson(baseDir, "run-base-1", "c1", "ABORTED");
+        writeRunJson(candDir, "run-cand-2", "c1", "SUCCESS");
+
+        JsonNode report = new MigrationComparator().compare(baseDir, candDir,
+                root.resolve("out-aborted-case-status")).report();
+
+        assertThat(report.path("caseResults").path("baseline").path("skip").asInt()).isEqualTo(1);
+        assertThat(report.path("caseResults").path("baseline").path("error").asInt()).isZero();
+        assertThat(report.path("caseResultDiffs").get(0).path("category").asText())
+                .isEqualTo("MISMATCH");
+    }
+
+    @Test
+    @DisplayName("结果 diff：新增 / 缺失 / 状态未知(证据不完整) 分类互斥")
+    void caseResultDiffClassifiesAddedMissingAndIncomplete() throws IOException {
+        Path baseDir = roleDir("baseline", "run-base-1");
+        Path candDir = roleDir("candidate", "run-cand-2");
+        snapshot(baseDir, List.of(
+                record(baseDir, "c1", LEGACY, 200, "{\"id\":1}", "Mon"),
+                record(baseDir, "c2", LEGACY, 200, "{\"id\":2}", "Mon")));
+        snapshot(candDir, List.of(
+                record(candDir, "c1", NEW, 200, "{\"id\":1}", "Mon"),
+                record(candDir, "c3", NEW, 200, "{\"id\":3}", "Mon")));
+        writeRunJson(baseDir, "run-base-1", "c1", "SUCCESS", "c2", "SKIPPED");
+        writeRunJson(candDir, "run-cand-2", "c1", "", "c3", "SUCCESS");
+
+        JsonNode report = new MigrationComparator().compare(baseDir, candDir,
+                root.resolve("out-case-diff-classes")).report();
+
+        assertThat(report.path("caseResults").path("diffs").path("added").asInt()).isEqualTo(1);
+        assertThat(report.path("caseResults").path("diffs").path("missing").asInt()).isEqualTo(1);
+        assertThat(report.path("caseResults").path("diffs").path("incompleteEvidence").asInt()).isEqualTo(1);
+        assertThat(report.path("caseResults").path("baseline").path("skip").asInt()).isEqualTo(1);
+        for (JsonNode d : report.path("caseResultDiffs")) {
+            String key = d.path("caseKey").asText();
+            String expected = switch (key) {
+                case "TDD|c3|payment|/orders/1001" -> "ADDED";
+                case "TDD|c2|payment|/orders/1001" -> "MISSING";
+                default -> "INCOMPLETE_EVIDENCE";
+            };
+            assertThat(d.path("category").asText()).as(key).isEqualTo(expected);
+        }
+    }
+
+    @Test
+    @DisplayName("API 差异新增 category：新增 / 缺失 / 重复配对 / 证据不完整各有明确口径")
+    void apiDiffCategoryIsExplicit() throws IOException {
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        snapshot(baseDir, List.of(record(baseDir, "c1", LEGACY, 200, "{\"id\":1}", "Mon")));
+        snapshot(candDir, List.of(record(candDir, "c2", NEW, 200, "{\"id\":1}", "Mon")));
+
+        JsonNode report = new MigrationComparator().compare(baseDir, candDir,
+                root.resolve("out-diff-category")).report();
+
+        assertThat(diffOf(report, "API_MISSING").path("category").asText()).isEqualTo("MISSING");
+        assertThat(diffOf(report, "API_EXTRA").path("category").asText()).isEqualTo("ADDED");
+        // 常规字段差异仍是 MISMATCH，不被新分类吞掉
+        JsonNode report2 = new MigrationComparator().compare(
+                snapshot(roleDir("baseline2"), List.of(record(roleDir("baseline2"), "c1", LEGACY, 200,
+                        "{\"amount\":1}", "Mon"))),
+                snapshot(roleDir("candidate2"), List.of(record(roleDir("candidate2"), "c1", NEW, 200,
+                        "{\"amount\":2}", "Mon"))),
+                root.resolve("out-diff-category-2")).report();
+        assertThat(diffOf(report2, "BODY_MISMATCH").path("category").asText()).isEqualTo("MISMATCH");
     }
 }

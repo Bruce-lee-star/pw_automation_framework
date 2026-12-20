@@ -11,14 +11,20 @@
 
   两种状态的表达必须分开（这是本页最容易读错的地方）：
     test PASSED / FAILED  —— 用例本身跑成什么样，方形小签（.chip-test），带 test 字样；
+                             证据兜底推断值另带 inferred 小签，不与真实用例状态混淆；
     EQUAL / PASS_WITH_WARN / FAIL / INCONCLUSIVE —— 两轮比对结论，圆角胶囊（.badge.v-*）。
 
-  数据模型（MigrationHtmlRenderer.model，报告 schema 3.0）：
+  数据模型（MigrationHtmlRenderer.model，报告 schema 3.2）：
     compare, onlySide(baseline|candidate|""), onlySideLabel, failedCases,
+    metadata:{buildNumber,apiVersion,environment,suite,present} —— 溯源元数据，四项全空时 present=false 整段隐藏,
+    caseResults:{baseline:{pass,fail,skip,error,unknown,total}, candidate:{...},
+                 diffs:{match,mismatch,added,missing,duplicate,incompleteEvidence}},
+    caseResultDiffs[]:{caseKey, baseline, candidate, category, categoryLabel,
+                       baselineOccurrences, candidateOccurrences},
     summary:{totalApis, equal, withError, withWarnOnly, inconclusive, verdict},
     apiGroups[]:{caseId, caseName, count, blocking, warn,
-        baseFound, baseStatus, baseDuration, baseHost, baseRunId,
-        candFound, candStatus, candDuration, candHost, candRunId,
+        baseFound, baseStatus, baseStatusInferred, baseDuration, baseHost, baseRunId,
+        candFound, candStatus, candStatusInferred, candDuration, candHost, candRunId,
         apis[]{method, basePath, endpoint, occurrenceIndex, verdict, diffCount, ignoredCount,
                baseCode, candCode, baseElapsed, candElapsed, baseBytes, candBytes, delta,
                singleCode, singleElapsed, singleBytes, singleUrl, singleStartedAt,
@@ -75,6 +81,8 @@
                      background:#f1f5f9; color:#475569; font-family:ui-monospace,Consolas,monospace;
                      font-size:11px; font-weight:600; white-space:nowrap; }
         .note { margin:8px 0 0; font-size:12px; color:var(--text-2); }
+        .migration-meta [data-meta] { display:inline-block; margin-right:14px;
+            font-family:ui-monospace,Consolas,monospace; font-size:11.5px; }
         .reason { font-family:ui-monospace,Consolas,monospace; font-size:11.5px; color:#64748b; }
         .role-tag { font-size:9.5px; font-weight:700; letter-spacing:.05em; padding:1px 7px;
                     border-radius:999px; }
@@ -88,6 +96,9 @@
         .chip-test.t-PASSED { border-color:#b6e0c4; color:#15803d; background:#f4fbf6; }
         .chip-test.t-FAILED, .chip-test.t-BROKEN { border-color:#f0c4c4; color:#b91c1c; background:#fef6f6; }
         .chip-test.t-SKIPPED, .chip-test.t-UNKNOWN { border-color:#d8dfe9; color:#64748b; background:#f8fafc; }
+        .chip-inferred { display:inline-block; margin-left:4px; padding:0 5px; border-radius:4px;
+                         border:1px dashed #cbd5e1; color:#64748b; background:#f8fafc;
+                         font-size:9px; font-weight:600; letter-spacing:.04em; line-height:15px; }
 
         /* ── Cases 表 ─────────────────────────────────────────────────────────── */
         .tbl.compact th, .tbl.compact td { padding:8px 9px; }
@@ -437,9 +448,11 @@
   </#if>
 </#macro>
 
-<#-- 用例 test 状态：方形小签，与圆角 verdict 胶囊刻意不同形 -->
-<#macro testchip status>
-  <#if status?has_content><span class="chip-test t-${status}">${status}</span><#else><span class="nil">—</span></#if>
+<#-- 用例 test 状态：方形小签，与圆角 verdict 胶囊刻意不同形；证据推断值显式标注 -->
+<#macro testchip status inferred=false>
+  <#if status?has_content>
+    <span class="chip-test t-${status}">${status}</span><#if inferred><span class="chip-inferred" data-status-inferred>inferred</span></#if>
+  <#else><span class="nil">—</span></#if>
 </#macro>
 
 <div class="topbar">
@@ -451,7 +464,7 @@
       <#if compare>
         <span class="topbar-ver">${detail.baseline.runId?html} → ${detail.candidate.runId?html}</span>
       <#else>
-        <span class="topbar-ver">${onlySideLabel?html} · ${detail[onlySide].runId?html}</span>
+        <span class="topbar-ver"><#if onlySide?has_content>${onlySideLabel?html} · ${detail[onlySide].runId?html}<#else>no runs captured</#if></span>
       </#if>
     </div>
   </div>
@@ -504,7 +517,7 @@
       <div class="kpi" style="--c:var(--failure)">
         <div class="label">Cases failed</div>
         <div class="num" style="color:<#if (failedCases gt 0)>var(--failure)<#else>var(--success)</#if>">${failedCases?c}</div>
-        <div class="pct">of ${apiGroups?size} case${(apiGroups?size == 1)?then('','s')} · test status</div>
+        <div class="pct">of ${apiGroups?size} case${(apiGroups?size == 1)?then('','s')} · case status / transport error</div>
       </div>
       <div class="kpi" style="--c:var(--success)">
         <div class="label">Records</div>
@@ -529,6 +542,17 @@
       </ul>
     </#if>
   </div>
+
+  <#-- 溯源元数据（评审 #91）：与 config 指纹同页；四项全空时（本地 IDE / 未接 CI）整段不渲染。
+       每项前端可单独断言，data-meta 便于自动化读取。 -->
+  <#if metadata.present>
+    <div class="note migration-meta" data-section="migration-meta">
+      <#if metadata.buildNumber?has_content><span data-meta="buildNumber">build ${metadata.buildNumber?html}</span></#if>
+      <#if metadata.apiVersion?has_content><span data-meta="apiVersion">api ${metadata.apiVersion?html}</span></#if>
+      <#if metadata.environment?has_content><span data-meta="environment">env ${metadata.environment?html}</span></#if>
+      <#if metadata.suite?has_content><span data-meta="suite">suite ${metadata.suite?html}</span></#if>
+    </div>
+  </#if>
 
   <#-- 轮次事实：这一轮跑在哪、跑多久、采了多少 -->
   <div class="card" data-section="round-results">
@@ -664,14 +688,14 @@
             <td class="col-test">
               <#if g.baseFound && g.candFound>
                 <#if g.baseStatus == g.candStatus>
-                  <@testchip status=g.baseStatus/>
+                  <@testchip status=g.baseStatus inferred=g.baseStatusInferred!false/>
                 <#else>
-                  <@testchip status=g.baseStatus/><span class="arw"> → </span><@testchip status=g.candStatus/>
+                  <@testchip status=g.baseStatus inferred=g.baseStatusInferred!false/><span class="arw"> → </span><@testchip status=g.candStatus inferred=g.candStatusInferred!false/>
                 </#if>
               <#elseif g.baseFound>
-                <@testchip status=g.baseStatus/>
+                <@testchip status=g.baseStatus inferred=g.baseStatusInferred!false/>
               <#elseif g.candFound>
-                <@testchip status=g.candStatus/>
+                <@testchip status=g.candStatus inferred=g.candStatusInferred!false/>
               <#else>
                 <span class="nil">—</span>
               </#if>
@@ -689,7 +713,7 @@
                     <span class="role-tag base">BASE</span>
                     <span class="cname">${g.baseRunId?html}</span>
                     <#if g.baseFound>
-                      <span>test <@testchip status=g.baseStatus/></span>
+                      <span>test <@testchip status=g.baseStatus inferred=g.baseStatusInferred!false/></span>
                       <span>${g.baseDuration?html}</span>
                       <span class="host-chip">${g.baseHost?html}</span>
                     <#else>
@@ -700,7 +724,7 @@
                     <span class="role-tag cand">CAND</span>
                     <span class="cname">${g.candRunId?html}</span>
                     <#if g.candFound>
-                      <span>test <@testchip status=g.candStatus/></span>
+                      <span>test <@testchip status=g.candStatus inferred=g.candStatusInferred!false/></span>
                       <span>${g.candDuration?html}</span>
                       <span class="host-chip">${g.candHost?html}</span>
                     <#else>
@@ -715,6 +739,7 @@
                       <span class="mth">${api.method?html}</span>
                       <span class="path">${api.basePath?html}${api.endpoint?html}</span>
                       <#if (api.occurrenceIndex gt 0)><span class="occ">#${api.occurrenceIndex?c}</span></#if>
+                      <#if api.logicalCaseKey?has_content><span class="occ logical-key" title="stable logical case key">${api.logicalCaseKey?html}</span></#if>
                     </div>
                     <div class="l2">
                       <span class="side">
@@ -742,7 +767,8 @@
                     </div>
                   </div>
 
-                  <div class="api-fields" hidden>
+                  <#-- FAIL / INCONCLUSIVE 的逐字段差异默认可见；其余保持折叠，避免好用例刷屏（D5）。 -->
+                  <div class="api-fields"<#if !(api.verdict == 'FAIL' || api.verdict == 'INCONCLUSIVE')> hidden</#if>>
                     <#if !api.hasBaseline><div class="absent">not captured in the baseline round</div></#if>
                     <#if !api.hasCandidate><div class="absent">not captured in the candidate round</div></#if>
                     <table class="tbl field-tbl">
@@ -822,7 +848,7 @@
             </td>
             <td class="num-cell">${g.count?c}</td>
             <td class="col-test">
-              <#if g.baseFound><@testchip status=g.baseStatus/><#else><@testchip status=g.candStatus/></#if>
+              <#if g.baseFound><@testchip status=g.baseStatus inferred=g.baseStatusInferred!false/><#else><@testchip status=g.candStatus inferred=g.candStatusInferred!false/></#if>
             </td>
             <td class="col-open"><button type="button" class="btn sm js-open">Open →</button></td>
           </tr>
@@ -833,7 +859,7 @@
                   <span>
                     <span class="role-tag ${(onlySide == 'baseline')?then('base','cand')}">${onlySideLabel?html}</span>
                     <span class="cname">${detail[onlySide].runId?html}</span>
-                    <span>test <@testchip status=(g.baseFound)?then(g.baseStatus,g.candStatus)/></span>
+                    <span>test <@testchip status=(g.baseFound)?then(g.baseStatus,g.candStatus) inferred=(g.baseFound)?then(g.baseStatusInferred!false,g.candStatusInferred!false)/></span>
                     <span><#if g.baseFound>${g.baseDuration?html}<#else>${g.candDuration?html}</#if></span>
                     <span class="host-chip">${g.baseHost?html}</span>
                   </span>
@@ -845,6 +871,7 @@
                       <span class="mth">${api.method?html}</span>
                       <span class="path">${api.basePath?html}${api.endpoint?html}</span>
                       <#if (api.occurrenceIndex gt 0)><span class="occ">#${api.occurrenceIndex?c}</span></#if>
+                      <#if api.logicalCaseKey?has_content><span class="occ logical-key" title="stable logical case key">${api.logicalCaseKey?html}</span></#if>
                     </div>
                     <div class="l2">
                       <#if api.singleFound>
@@ -855,7 +882,7 @@
                     </div>
                   </div>
 
-                  <div class="api-fields" hidden>
+                  <div class="api-fields"<#if !(api.verdict == 'FAIL' || api.verdict == 'INCONCLUSIVE')> hidden</#if>>
                     <table class="tbl field-tbl single">
                       <colgroup><col class="f-name"/><col/></colgroup>
                       <thead>
@@ -922,6 +949,49 @@
       </#list>
     </div>
   </#if>
+
+  <#-- 用例结果分层：与 API 契约差异完全独立的四态汇总 + 跨轮结果 diff（评审 #89）。
+       data-case-result-layer / data-result-class 是契约锚点，供报告测试直接断言。 -->
+  <div class="card" data-section="case-results" data-case-result-layer="independent">
+    <h3>Case results <span class="aside">test outcome layer · independent from API contract diffs</span></h3>
+    <table class="tbl">
+      <thead><tr><th>Result</th><th>Baseline</th><th>Candidate</th></tr></thead>
+      <tbody>
+        <#list ['pass','fail','skip','error','unknown'] as r>
+          <tr data-case-result="${r}">
+            <td>${r?cap_first}</td>
+            <td>${caseResults.baseline[r]?c}</td>
+            <td>${caseResults.candidate[r]?c}</td>
+          </tr>
+        </#list>
+        <tr data-case-result="total">
+          <th>Total</th><td>${caseResults.baseline.total?c}</td><td>${caseResults.candidate.total?c}</td>
+        </tr>
+      </tbody>
+    </table>
+    <#if compare>
+      <h4>Case result changes <span class="aside">aligned by stable case key</span></h4>
+      <#if caseResultDiffs?has_content>
+        <table class="tbl">
+          <thead><tr><th>Case</th><th>Baseline</th><th>Candidate</th><th>Classification</th></tr></thead>
+          <tbody>
+            <#list caseResultDiffs as d>
+              <tr data-result-class="${d.category?html}">
+                <td>${d.caseKey?html}</td>
+                <td>${d.baseline?html}</td>
+                <td>${d.candidate?html}</td>
+                <td>${d.categoryLabel?html}</td>
+              </tr>
+            </#list>
+          </tbody>
+        </table>
+      <#else>
+        <p class="note">No case result differences recorded.</p>
+      </#if>
+    <#else>
+      <p class="note">Single round: no cross-round case result comparison.</p>
+    </#if>
+  </div>
 
   <footer>API migration report · schema ${schemaVersion?html} · offline capable (no server required)</footer>
 </div>

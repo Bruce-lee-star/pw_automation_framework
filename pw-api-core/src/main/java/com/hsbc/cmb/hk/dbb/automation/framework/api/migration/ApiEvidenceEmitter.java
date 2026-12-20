@@ -8,12 +8,11 @@ import com.hsbc.cmb.hk.dbb.automation.framework.core.context.ScenarioContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeSet;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -28,8 +27,14 @@ public final class ApiEvidenceEmitter {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ApiEvidenceEmitter.class);
 
-    /** 同一 (caseId, entity, method, basePath, endpoint) 内的调用序号；跨用例天然隔离。 */
-    private static final ConcurrentMap<String, AtomicInteger> OCCURRENCES = new ConcurrentHashMap<>();
+    /**
+     * 调用序号只属于当前线程上的当前 case：新 case 边界清空，worker 线程遇到新 case 也自动清空。
+     *
+     * <p>用 ThreadLocal 而不是进程级 Map，避免并行用例互相重置；caseId 变化即清旧计数，
+     * 防止没有 L2 边界的异步线程长期累积键。</p>
+     */
+    private static final ThreadLocal<OccurrenceState> OCCURRENCES =
+            ThreadLocal.withInitial(OccurrenceState::new);
 
     private ApiEvidenceEmitter() {
     }
@@ -57,12 +62,14 @@ public final class ApiEvidenceEmitter {
                             String status, Throwable failure, String startedAt, String finishedAt) {
         try {
             String caseId = caseId();
+            String logicalKey = logicalCaseKey(caseId);
             String entityName = entity.getEntityName();
             String basePath = entity.getBasePath();
             String endpoint = entity.getEndpoint();
             int occurrence = nextOccurrence(caseId, entityName, method, basePath, endpoint);
             ApiCallEvidence evidence = ApiCallEvidence.builder()
                     .caseId(caseId)
+                    .logicalCaseKey(logicalKey)
                     .stepId(ReportingBridgeRegistry.get().currentStepId())
                     .occurrenceIndex(occurrence)
                     .entityName(entityName)
@@ -99,6 +106,16 @@ public final class ApiEvidenceEmitter {
         }
     }
 
+    /** 稳定逻辑键：优先取 L2 绑定值；未接入 L2 时回退执行 ID，保持旧行为。 */
+    private static String logicalCaseKey(String fallback) {
+        try {
+            String key = ScenarioContext.currentLogicalCaseKey();
+            return key == null || key.isBlank() ? fallback : key;
+        } catch (RuntimeException ex) {
+            return fallback;
+        }
+    }
+
     /** 用例维度：Cucumber scenario 名 → 无上下文时退化为 {@code -}。 */
     private static String caseId() {
         try {
@@ -111,10 +128,15 @@ public final class ApiEvidenceEmitter {
 
     private static int nextOccurrence(String caseId, String entityName, String method,
                                       String basePath, String endpoint) {
-        String key = String.join("|", caseId, nullSafe(entityName),
+        OccurrenceState state = OCCURRENCES.get();
+        if (!caseId.equals(state.caseId)) {
+            state.caseId = caseId;
+            state.counters.clear();
+        }
+        String key = String.join("|", nullSafe(entityName),
                 method == null ? "" : method.toUpperCase(Locale.ROOT),
                 nullSafe(basePath), nullSafe(endpoint));
-        return OCCURRENCES.computeIfAbsent(key, k -> new AtomicInteger()).getAndIncrement();
+        return state.counters.computeIfAbsent(key, k -> new AtomicInteger()).getAndIncrement();
     }
 
     private static String nullSafe(String value) {
@@ -203,8 +225,22 @@ public final class ApiEvidenceEmitter {
         return null;
     }
 
+    /**
+     * 用例边界清掉当前线程的 occurrence 计数；由 {@link ApiEvidenceOccurrenceResolver}
+     * 经 CleanState SPI 调用，新的 begin/重试因此从 0 重新编号。
+     */
+    public static void resetOccurrences() {
+        OCCURRENCES.remove();
+    }
+
     /** 仅供单测复位序号计数。 */
     static void resetOccurrencesForTest() {
-        OCCURRENCES.clear();
+        resetOccurrences();
+    }
+
+    /** 单线程、单 case 内的调用序号状态；caseId 变化即整体清空。 */
+    private static final class OccurrenceState {
+        private String caseId = "";
+        private final Map<String, AtomicInteger> counters = new HashMap<>();
     }
 }

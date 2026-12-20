@@ -235,6 +235,13 @@ public abstract class AbstractRestJob {
      */
     private void reportApiOperation(Entity entity, long elapsedMs, Integer status, Throwable failure,
                                     String startedAtIso, String finishedAtIso) {
+        // 两个通道独立隔离：结构化报告实现故障不得吞掉迁移证据，反之亦然。
+        reportStructuredOperation(entity, elapsedMs, status, failure);
+        reportMigrationEvidence(entity, elapsedMs, status, failure, startedAtIso, finishedAtIso);
+    }
+
+    private void reportStructuredOperation(Entity entity, long elapsedMs, Integer status,
+                                           Throwable failure) {
         try {
             String error = failure == null ? null : failure.getClass().getSimpleName()
                     + (StringUtils.isNotBlank(failure.getMessage()) ? ": " + failure.getMessage() : "");
@@ -265,15 +272,26 @@ public abstract class AbstractRestJob {
                     .responseCookies(toDtoStringMap(entity.getResponseCookies()))
                     .build();
             ReportingBridgeRegistry.get().recordApiOperation(record);
-            // 迁移证据通道（设计文档 §6.2）：关闭时零开销——不组装 DTO、不进桥。
-            if (ConfigRegistry.API_MIGRATION_ENABLED.booleanValue()) {
-                ApiEvidenceEmitter.emit(entity, httpMethod(), resolveRequestUrl(entity), elapsedMs,
-                        failure != null ? "FAILED"
-                                : String.valueOf(status == null ? entity.getResponseCode() : status),
-                        failure, startedAtIso, finishedAtIso);
-            }
         } catch (Throwable t) {
-            logger.debug("Failed to report API invocation (ignored, no impact on test): {}", t.toString());
+            logger.debug("Failed to report structured API operation (ignored, no impact on test): {}",
+                    t.toString());
+        }
+    }
+
+    /** 迁移证据通道（设计文档 §6.2）：关闭时零开销——不组装 DTO、不进桥。 */
+    private void reportMigrationEvidence(Entity entity, long elapsedMs, Integer status, Throwable failure,
+                                         String startedAtIso, String finishedAtIso) {
+        if (!ConfigRegistry.API_MIGRATION_ENABLED.booleanValue()) {
+            return;
+        }
+        try {
+            ApiEvidenceEmitter.emit(entity, httpMethod(), resolveRequestUrl(entity), elapsedMs,
+                    failure != null ? "FAILED"
+                            : String.valueOf(status == null ? entity.getResponseCode() : status),
+                    failure, startedAtIso, finishedAtIso);
+        } catch (Throwable t) {
+            logger.debug("Failed to emit API migration evidence (ignored, no impact on test): {}",
+                    t.toString());
         }
     }
 
