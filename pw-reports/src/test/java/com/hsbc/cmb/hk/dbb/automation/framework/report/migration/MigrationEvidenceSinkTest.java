@@ -22,12 +22,14 @@ import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * 证据落盘契约（设计 §6 / §9.2）：脱敏闸门只有一处、正文走 sidecar、分片合并后可被比对器读取。
@@ -279,6 +281,47 @@ class MigrationEvidenceSinkTest {
         JsonNode meta = MAPPER.readTree(Files.readString(sink.roleDir().resolve("meta.json"),
                 StandardCharsets.UTF_8));
         assertThat(meta.path("records").asLong()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("崩溃半行：part 末尾截断 JSON 被跳过并计入 captureError，不再整批失败")
+    void mergeSkipsTruncatedTrailingPartLine() throws IOException {
+        sink.record(evidence("{\"id\":1}"));
+        Path part = firstPart();
+        String complete = Files.readString(part, StandardCharsets.UTF_8);
+        Files.writeString(part, complete
+                + "{\"runId\":\"" + runId + "\",\"order\":2,\"caseId\":\"deposit\"",
+                StandardCharsets.UTF_8);
+
+        Path merged = sink.merge();
+        JsonNode array = MAPPER.readTree(Files.readString(merged, StandardCharsets.UTF_8));
+        assertThat(array).hasSize(1);
+        assertThat(sink.recordedCount()).isEqualTo(1);
+        assertThat(sink.captureErrorCount()).isEqualTo(1);
+
+        JsonNode meta = MAPPER.readTree(Files.readString(sink.roleDir().resolve("meta.json"),
+                StandardCharsets.UTF_8));
+        JsonNode run = MAPPER.readTree(Files.readString(sink.roleDir().resolve("run.json"),
+                StandardCharsets.UTF_8));
+        assertThat(meta.path("captureError").asLong()).isEqualTo(1);
+        assertThat(run.path("run").path("captureError").asLong()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("part 中间行损坏仍直接失败，不把真实损坏当成崩溃半行吞掉")
+    void mergeStillFailsOnCorruptMiddleLine() throws IOException {
+        sink.record(evidence("{\"id\":1}"));
+        sink.record(evidence("{\"id\":2}"));
+        Path part = firstPart();
+        List<String> lines = Files.readAllLines(part, StandardCharsets.UTF_8).stream()
+                .filter(line -> !line.isBlank())
+                .toList();
+        assertThat(lines).hasSize(2);
+        Files.writeString(part, lines.get(0) + "\n"
+                + "{\"runId\":\"" + runId + "\",\"order\":2,\"case\"\n"
+                + lines.get(1) + "\n", StandardCharsets.UTF_8);
+
+        assertThrows(IOException.class, () -> sink.merge());
     }
 
     @Test

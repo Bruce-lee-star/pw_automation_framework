@@ -341,11 +341,34 @@ public final class MigrationEvidenceSink {
             }
             List<Path> partFiles = listParts(roleDir);
             for (Path part : partFiles) {
-                for (String line : Files.readAllLines(part, StandardCharsets.UTF_8)) {
+                List<String> lines = Files.readAllLines(part, StandardCharsets.UTF_8);
+                int lastNonBlank = -1;
+                for (int i = lines.size() - 1; i >= 0; i--) {
+                    if (!lines.get(i).isBlank()) {
+                        lastNonBlank = i;
+                        break;
+                    }
+                }
+                for (int i = 0; i < lines.size(); i++) {
+                    String line = lines.get(i);
                     if (line.isBlank()) {
                         continue;
                     }
-                    JsonNode node = mapper.readTree(line);
+                    JsonNode node;
+                    try {
+                        node = mapper.readTree(line);
+                    } catch (IOException e) {
+                        // 进程被强杀时最后一个 part 行只写了一半；跳过这条未落定的记录，
+                        // 但把证据缺口计入 captureError，让比对器降级为 INCONCLUSIVE。
+                        if (i != lastNonBlank) {
+                            throw new IOException("invalid migration snapshot part line: "
+                                    + part + ":" + (i + 1), e);
+                        }
+                        long total = captureErrors.incrementAndGet();
+                        LOGGER.warn("[migration] ignored truncated trailing record in part {} (captureError={}): {}",
+                                part.getFileName(), total, e.getMessage());
+                        continue;
+                    }
                     // snapshot 已覆盖但 writeRun 失败 / 进程在删 part 前退出时，残留 part 会在下次
                     // merge 重放；按 runId + order 去重，保证 merge 幂等且不会伪造 occurrence 差异。
                     if (seen.add(dedupeKey(node))) {
