@@ -1,0 +1,309 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.browser;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.BrowserMcpAttachLifecycle;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.BrowserMcpAttachLifecycleImpl;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.lock.LifecycleLockMediator;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightRuntime;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.browser.BrowserRestart;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.context.CustomOptionsManager;
+
+import com.microsoft.playwright.*;
+import com.microsoft.playwright.options.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+import com.hsbc.cmb.hk.dbb.automation.framework.core.context.TestContextHolder;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.ShutdownCoordinator;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.BrowserException;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteLifecycleRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.CloseGuard;
+
+/** 
+Browser restart and crash rebuild (WEB-P1-1 Step 5).
+ Package-private internal collaborator. */
+public final class BrowserRestartImpl implements BrowserRestart {
+
+    /** Default singleton instance (stateless, thread-safe). */
+    public static final BrowserRestartImpl INSTANCE = new BrowserRestartImpl();
+
+    private static final Logger logger = LoggerFactory.getLogger(PlaywrightManager.class);
+
+    /** Browser MCP attach 生命周期协作者（可测 seam，生产为无状态单例）。 */
+    private final BrowserMcpAttachLifecycle mcpAttachLifecycle;
+
+    private BrowserRestartImpl() {
+        this(BrowserMcpAttachLifecycleImpl.INSTANCE);
+    }
+
+    BrowserRestartImpl(BrowserMcpAttachLifecycle mcpAttachLifecycle) {
+        this.mcpAttachLifecycle = Objects.requireNonNull(mcpAttachLifecycle, "mcpAttachLifecycle");
+    }
+
+    /**
+     * 重启浏览器（用于重跑测试时或浏览器类型切换）
+     * <p>
+     * ⚠️ <b>作用域（T3-2 企业级隔离）：本操作仅作用于【当前线程】拥有的 Browser/Playwright 实例。</b>
+     * 自 T3-2 起，Browser 按 {@code threadId:configId} 在状态根的 Browser 实例表中分桶，
+     * 每个 worker 线程持有独立实例，故 {@code restartBrowser()} 不再误杀其它并发 scenario 的浏览器
+     * （旧实现按 configId 跨线程共享同一 Browser，重启会连带杀掉所有并发场景）。
+     * <p>
+     * 防护：执行前仍会检测"本线程除自身 context 外是否仍有其它打开的 BrowserContext"，若有则
+     * <b>拒绝执行并抛出 {@link BrowserException}</b>（fail-fast）。
+     * <p>
+     *  修复 1.1：不再使用 {@code synchronized (PlaywrightManager.class)} 类锁，改为仅在操作本线程实例时
+     * 持有 per-thread 的 BROWSER_LOCK（已降级为 ThreadLocal，见字段声明）。PlaywrightRuntime.instance().pageRegistry.closePage()/PlaywrightRuntime.instance().contextRegistry.closeContext()
+     * 在锁外执行，保持与 PlaywrightManager.getPage()/PlaywrightManager.getContext() 一致的锁获取顺序（PlaywrightManager.PAGE_LOCK → PlaywrightManager.CONTEXT_LOCK），避免死锁。
+     */
+    public void restartBrowser() {
+        String oldConfigId = PlaywrightManager.getCurrentConfigId();
+        if (oldConfigId == null) {
+            logger.warn("Cannot restart browser: configId is null. Browser not initialized.");
+            return;
+        }
+
+        logger.debug("Restarting browser for config: {}", oldConfigId);
+
+        try {
+            // 锁外关闭本线程的 Page/Context（避免持有 BROWSER_LOCK 时再进入细粒度锁导致顺序反转）
+            PlaywrightRuntime.instance().pageRegistry.closePage();
+            PlaywrightRuntime.instance().contextRegistry.closeContext();
+
+            //  （T3-2 线程作用域化）：restartBrowser 现已收敛到【本线程】实例。
+            //    fail-fast 仍保留：若本线程除自身 context 外仍有其它打开的 BrowserContext，
+            //    说明本线程仍有未清理的 context，主动拒绝执行以避免半清理状态。
+            //    注：browser.contexts() 仅返回【未关闭】的 context，故该判定是准确的；
+            //    若探测本身抛出异常，同样不会走到后续关闭逻辑（失败即拒绝，方向安全）。
+            // T3-2 线程隔离：仅检视【本线程】拥有的实例（键以 threadId: 前缀），其余跳过。
+            final long tid = Thread.currentThread().threadId();
+            final String prefix = tid + ":";
+            BrowserContext selfContext = TestContextHolder.get().get(PlaywrightManager.CONTEXT_KEY);
+            List<String> foreignOwners = new ArrayList<>();
+            for (Map.Entry<String, Browser> entry : PlaywrightRuntime.instance().state.browserEntries()) {
+                if (!entry.getKey().startsWith(prefix)) {
+                    continue;
+                }
+                Browser browser = entry.getValue();
+                if (browser == null || !browser.isConnected()) {
+                    continue;
+                }
+                for (BrowserContext bc : browser.contexts()) {
+                    if (bc != null && bc != selfContext) {
+                        foreignOwners.add(entry.getKey());
+                        break;
+                    }
+                }
+            }
+            if (!foreignOwners.isEmpty()) {
+                throw new BrowserException("restartBrowser() refused: " + foreignOwners.size()
+                        + " other BrowserContext(s) are still open on THIS thread's browser(s) " + foreignOwners
+                        + ". Close them before restarting.");
+            }
+
+            // 仅对共享实例 Map 的遍历与重建加细粒度锁，缩小临界区，避免全局挂起
+            LifecycleLockMediator.withPerThreadBrowserLock(() -> {
+                // T3-2 线程隔离：仅关闭【本线程】的浏览器实例（匹配前缀），按 key 精确移除，不动其它线程。
+                for (Map.Entry<String, Browser> entry : PlaywrightRuntime.instance().state.browserEntries()) {
+                    if (!entry.getKey().startsWith(prefix)) {
+                        continue;
+                    }
+                    Browser browser = entry.getValue();
+                    if (browser != null && browser.isConnected()) {
+                        try {
+                            mcpAttachLifecycle.detach(browser);
+                            //  BrowserImpl.close() 无 timeout 选项；cleanupAll 已用看门狗设限，
+                            //  重启路径此前是裸调，浏览器进程卡住时场景线程会一直挂在这里。
+                            CloseGuard.Result closed = CloseGuard.runBoundedCapture(
+                                    "browser-close:restart:" + entry.getKey(), () -> browser.close(),
+                                    CloseGuard.BROWSER_CLOSE_LIMIT_MS, false);
+                            if (closed.completed()) {
+                                logger.debug("Browser closed for config: {}", entry.getKey());
+                            } else {
+                                //  与 cleanupAll 同语义：driver 强收成功只 WARN，失败才记一次 ERROR。
+                                compensateRestartDriver(entry.getKey());
+                            }
+                        } catch (Exception e) {
+                            logger.warn("Error closing browser instance for config {}: {}", entry.getKey(), e.getMessage());
+                        }
+                    }
+                    PlaywrightRuntime.instance().state.removeBrowser(entry.getKey());
+                }
+
+                // 关闭本线程所有 Playwright 实例（仅匹配前缀），按 key 精确移除。
+                for (Map.Entry<String, Playwright> entry : PlaywrightRuntime.instance().state.playwrightEntries()) {
+                    if (!entry.getKey().startsWith(prefix)) {
+                        continue;
+                    }
+                    Playwright playwright = entry.getValue();
+                    if (playwright != null) {
+                        try {
+                            //  PlaywrightImpl.close() 内部 waitFor(driver, 30s) 正好撞上 Surefire 宽限，
+                            //  且重启必须完成后面的 route 清理与新实例初始化，不能把预算耗在旧 driver 上。
+                            CloseGuard.runBounded("playwright-close:restart:" + entry.getKey(),
+                                    () -> playwright.close(), CloseGuard.FORCE_REAP_LIMIT_MS);
+                            logger.debug("Playwright instance closed for config: {}", entry.getKey());
+                        } catch (Exception e) {
+                            logger.warn("Error closing Playwright instance for config {}: {}", entry.getKey(), e.getMessage());
+                        }
+                    }
+                    PlaywrightRuntime.instance().state.removePlaywright(entry.getKey());
+                }
+
+                //  修复 H9：重启前清空路由层引用与废弃标记，避免旧 configId 的调度器/路由 handler 持有
+                // 已销毁 context 造成内存泄漏与跨场景串扰（与 cleanupAll 一致的收口顺序）。
+                PlaywrightRuntime.instance().state.clearRetiredAll();
+                RouteLifecycleRegistry.get().stopAllContextEngines();
+                RouteLifecycleRegistry.get().clearAll();
+
+                //  修复 L1/H9：newConfigId 生成 + 初始化必须在 BROWSER_LOCK 内原子完成；
+                // 附加 nanoTime 后缀确保与旧 key 不碰撞（配置未变时 generateConfigId 可能复用旧值）。
+                String newConfigId = PlaywrightRuntime.instance().browserStartup.generateConfigId() + "_r" + FrameworkClock.nanoTime();
+                logger.debug("Generating new configId: {} (old was: {})", newConfigId, oldConfigId);
+
+                PlaywrightRuntime.instance().browserStartup.initializePlaywright(newConfigId);
+                PlaywrightRuntime.instance().browserStartup.initializeBrowser(newConfigId);
+                TestContextHolder.get().set(PlaywrightManager.CURRENT_CONFIG_ID_KEY,newConfigId);
+
+                logger.debug(" Browser restarted successfully for config: {}", newConfigId);
+            });
+        } catch (Exception e) {
+            logger.error("Failed to restart browser for config: {}", oldConfigId, e);
+            throw new BrowserException("Failed to restart browser for config: " + oldConfigId, e);
+        }
+    }
+
+    /**
+     * 重启时 {@code browser.close()} 超看门狗上限的补偿：强收该 browser 所属的 Playwright driver。
+     *
+     * <p>{@code PlaywrightImpl.close()} 内部最多等 driver 进程 30s（与 {@code Browser.close()} 的
+     * NO_TIMEOUT 不同），超时不补偿会让新旧 driver 并存、浏览器进程残留。先摘除实例，后面的
+     * playwright 关闭循环便不会重复关闭；看门狗调用已关掉自动记账，失败/成功由本方法只记一次。</p>
+     */
+    private static void compensateRestartDriver(String key) {
+        Playwright playwright = PlaywrightRuntime.instance().state.getPlaywright(key);
+        if (playwright == null) {
+            ShutdownCoordinator.recordFailure("browser-close:restart " + key
+                    + " exceeded bound; no driver mapping found to force-reap", null);
+            return;
+        }
+        PlaywrightRuntime.instance().state.removePlaywright(key);
+        CloseGuard.Result reap = CloseGuard.runBoundedCapture("force-reap-playwright:restart", () -> {
+            try {
+                playwright.close();
+            } catch (Exception e) {
+                logger.debug("[force-reap] playwright close failed (ignored): {}", e.getMessage());
+            }
+        }, CloseGuard.FORCE_REAP_LIMIT_MS, false);
+        if (reap.completed()) {
+            logger.warn("[restartBrowser] browser-close exceeded bound for {}; driver force-reaped (compensated)", key);
+        } else {
+            ShutdownCoordinator.recordFailure("browser-close:restart " + key
+                    + " exceeded bound and driver force-reap also timed out", null);
+        }
+    }
+
+    /**
+     * 断开的 Browser 重建（由 {@code BrowserCrashGuard} 调用）。
+     *
+     * <p>每线程独立 Browser 模型下，Browser 实例与作用域均绑定本线程。若本线程 Browser 已断开
+     * （状态根的断开标记或 Browser 实例表中 {@code isConnected()==false}），在 per-thread 锁内关闭残留引用
+     * 并从头 {@link #initializeBrowser} 重建；若仍连接则直接返回（幂等，可被并发崩溃的多个任务反复安全调用）。</p>
+     *
+     * @return {@code true} 表示可继续重跑（已重建或无需重建）；本方法不返回 {@code false}
+     * @throws BrowserException 重建失败时抛出（转换自底层 {@link #initializeBrowser} 异常）
+     */
+    public boolean rebuildBrowserIfDisconnected() {
+        return LifecycleLockMediator.withBrowserLock(() -> {
+            String configId = PlaywrightManager.getCurrentConfigId();
+            if (configId == null) {
+                return true;
+            }
+            Browser current = PlaywrightRuntime.instance().state.getBrowser(PlaywrightRuntime.instance().browserRegistry.keyFor(configId));
+            if (current != null && current.isConnected()) {
+                return true; // 仍连接，无需重建（幂等）
+            }
+            // 清理断开残留：移除 Map 引用与断开标记，避免陈旧实例干扰后续 getBrowser 双重检查
+            if (current != null) {
+                PlaywrightRuntime.instance().state.clearDisconnected(current);
+                PlaywrightRuntime.instance().state.removeBrowser(PlaywrightRuntime.instance().browserRegistry.keyFor(configId));
+                mcpAttachLifecycle.detach(current);
+                try {
+                    current.close();
+                } catch (Exception e) {
+                    // 已断开，close 多数情况为 no-op；放行底层异常但须留痕（D7-3）
+                    logger.debug("[BrowserRestart] close of disconnected browser skipped: {}", e.toString());
+                }
+            }
+            logger.debug("Rebuilding disconnected browser for config: {}", configId);
+            PlaywrightRuntime.instance().browserStartup.initializeBrowser(configId);
+            // W-4：重建后恢复登录态/storageState——置位 customContextOptionsFlag，使后续 getContext() 经既有
+            // configureCustomContextOptions 逻辑把本线程已保存的 storageState（per-thread TestContext 跨崩溃存活）
+            // 重新应用到新建 Context，避免重跑任务丢失登录态。
+            restoreStorageStateFlag();
+            return true;
+        });
+    }
+
+    /**
+     * 无条件重建本线程 Browser（句柄损坏场景的强制恢复动作）。
+     *
+     * <p>与 {@link #rebuildBrowserIfDisconnected()} 的差异：后者在实例仍连接时 no-op（幂等），
+     * 本方法<b>无条件</b>关闭当前实例（含仍连接者）并从头重建——用于句柄损坏
+     * （{@code cannot find object to call} 等）场景，此时 {@code isConnected()} 恒为 true，
+     * 断开型重建会落空。
+     *
+     * <p>旧实例经 {@code onDisconnected} 回调被重新标记进断开集合，仅被"飞行中"的兄弟任务持有，
+     * 它们以语义化 {@code BrowserException} 快速失败，随后经崩溃守卫各自重建后 replay。
+     *
+     * @return 始终返回 {@code true}（表示已执行重建）
+     */
+    public boolean rebuildBrowser() {
+        return LifecycleLockMediator.withBrowserLock(() -> {
+            String configId = PlaywrightManager.getCurrentConfigId();
+            if (configId == null) {
+                return true;
+            }
+            Browser current = PlaywrightRuntime.instance().state.getBrowser(PlaywrightRuntime.instance().browserRegistry.keyFor(configId));
+            if (current != null) {
+                PlaywrightRuntime.instance().state.clearDisconnected(current);
+                PlaywrightRuntime.instance().state.removeBrowser(PlaywrightRuntime.instance().browserRegistry.keyFor(configId));
+                mcpAttachLifecycle.detach(current);
+                try {
+                    current.close();
+                } catch (Exception e) {
+                    // 关闭失败不影响重建：旧实例已移出管理表，由 onDisconnected 标记快速失败（D7-3：不得静默）
+                    logger.debug("[BrowserRestart] old browser close failed during rebuild: {}", e.toString());
+                }
+            }
+            logger.debug("[browser-rebuild] Forcibly rebuilding this thread's browser for config: {}", configId);
+            PlaywrightRuntime.instance().browserStartup.initializeBrowser(configId);
+            // W-4：同 rebuildBrowserIfDisconnected，重建后恢复登录态/storageState。
+            restoreStorageStateFlag();
+            return true;
+        });
+    }
+
+    /**
+     * W-4：若本线程已保存 storageState（内存 JSON 或文件路径），置位 customContextOptionsFlag，
+     * 使后续 {@code getContext()} 被动重建 Context 时经既有 {@code configureCustomContextOptions} 逻辑重应用登录态。
+     * <p>登录态数据位于 per-thread {@code TestContext}，跨 Browser 崩溃存活；仅补齐「应用 storageState」的前置条件，
+     * 不引入新代码路径、不改变无 storageState 时的行为（flag 维持原状）。</p>
+     */
+    private void restoreStorageStateFlag() {
+        try {
+            CustomOptionsManager custom = CustomOptionsManager.getInstance();
+            if (custom.getStorageState() != null || custom.getStorageStatePath() != null) {
+                custom.enableCustomOptions();
+                logger.debug("[browser-rebuild] storageState flag restored after rebuild; recreated context will reapply login state");
+            }
+        } catch (Throwable ignore) {
+            // 恢复标志为韧性增强，任何异常不应阻断重建流程
+            logger.debug("[browser-rebuild] restoreStorageStateFlag skipped: {}", ignore.toString());
+        }
+    }
+
+}

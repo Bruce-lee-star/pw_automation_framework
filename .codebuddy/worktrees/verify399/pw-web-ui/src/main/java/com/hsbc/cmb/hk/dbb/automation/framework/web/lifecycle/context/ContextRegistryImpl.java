@@ -1,0 +1,340 @@
+package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.context;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.core.FrameworkCore;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.lock.LifecycleLockMediator;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightRuntime;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bridge.PlaywrightLifecycleBridge;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap.PlaywrightContextManager;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.CloseGuard;
+
+import com.hsbc.cmb.hk.dbb.automation.framework.web.codegen.spi.RoleCodegenBridgeRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteLifecycleRegistry;
+
+
+import com.microsoft.playwright.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.hsbc.cmb.hk.dbb.automation.framework.core.context.TestContextHolder;
+
+/** Context registry (WEB-P1-1 Step 4). Package-private internal collaborator. */
+public final class ContextRegistryImpl implements ContextRegistry {
+
+    /** Default singleton instance (stateless, thread-safe). */
+    public static final ContextRegistryImpl INSTANCE = new ContextRegistryImpl();
+
+    private static final Logger logger = LoggerFactory.getLogger(PlaywrightManager.class);
+
+    /**
+     * 本线程最近创建/持有的 Context —— <b>线程级</b>持有，独立于用例级的
+     * {@link PlaywrightManager#CONTEXT_KEY}。
+     *
+     * <p><b>为什么需要它（窗口堆积根因）</b>：Cucumber 下 {@code TestContextHolder} 解析为<b>用例级</b>，
+     * 而 Cucumber {@code @After}（{@code ScenarioContext.end} → {@code ctx.clear()}）早于 框架
+     * {@code testFinished}，故收尾时 {@code CONTEXT_KEY} 已不存在 → 原 {@code closeContext()} 整段被
+     * 静默跳过，BrowserContext（headed 下即 OS 窗口）泄漏并跨用例堆积。本线程级记录不受用例边界影响，
+     * 使收尾能可靠拿到并关闭本线程 Context；同时供孤儿回收<b>保护在用 Context</b>。
+     */
+    private static final ThreadLocal<BrowserContext> CURRENT_CONTEXT_BY_THREAD = new ThreadLocal<>();
+
+    private ContextRegistryImpl() {
+    }
+
+    public BrowserContext getContext() {
+        //  懒加载（框架 getDriver 式）：未初始化则自初始化，不再抛"not initialized"——
+        //  初始化不再强依赖 onTestRunStarted/onScenarioStarted 先行（双检锁、幂等、并发安全）。
+        FrameworkCore.getInstance().ensureInitialized();
+
+        //  修复 1.2：若本线程的 configId 已被标记为废弃（其它线程正在切换浏览器类型），
+        // 强制清理本地 Context/Page，避免绑定到即将被关闭的旧 Browser。
+        if (isCurrentConfigRetired()) {
+            PlaywrightManager.closePage();
+            PlaywrightManager.closeContext();
+        }
+
+        //  S1 修复（浏览器标签覆盖失效）：在复用判定之前，先确保浏览器类型与当前
+        //  有效类型一致。PlaywrightManager.getBrowser() 内含「configId 浏览器类型 ≠ 期望类型
+        //  → handleBrowserTypeSwitch 关闭旧浏览器并切换」的逻辑；切换会顺带关闭旧 Context，
+        //  使下方线程级复用的 Context 因浏览器断开而失效、进而在锁内重建到正确浏览器。
+        //  这样 @firefox/@edge 标签覆盖在任意重启策略下都能真正生效
+        //  （每个 scenario 重建 Context，类型不一致时由 getBrowser() 切换后重建），且不改动 configId 时序、不冲击 S2 注解门控。
+        //  守卫：仅在已确立 configId（正常 scenario 生命周期内）时强制类型一致；configId 为空
+        //  （场景收尾后、下个 scenario 初始化前）的非常规路径保持原复用容忍，避免行为变化。
+        //  注意：必须读取【原始键】而非 {@link PlaywrightManager#getCurrentConfigId()}——
+        //  后者在 configId 为空时会自动生成一个新的 configId（懒初始化），会使本守卫恒为 true、
+        //  反而把非常规路径也拉去触发 getBrowser() 并可能意外初始化浏览器，违背 S1 设计意图。
+        if (TestContextHolder.get().get(PlaywrightManager.CURRENT_CONFIG_ID_KEY) != null) {
+            PlaywrightManager.getBrowser();
+        }
+
+        BrowserContext context = TestContextHolder.get().get(PlaywrightManager.CONTEXT_KEY);
+        //  窗口堆积修复（复用优先）：用例级 CONTEXT_KEY 可能暂时取不到（如 @After 之后、
+        //    或异步/事件回调路径），此时回退到线程级记录复用，避免对同一线程重复 newContext
+        //    （headed 下即重复开窗，是窗口堆积的主因）。
+        if (context == null) {
+            BrowserContext threaded = CURRENT_CONTEXT_BY_THREAD.get();
+            //  失效守卫：context.close() 只关 context、browser 通常仍 connected —— 仅判 isConnected()
+            //    会原样复用已关闭的死 context（上一个场景的失效 context）。必须用 isClosed() 把关。
+            if (threaded != null && !threaded.isClosed()
+                    && threaded.browser() != null && threaded.browser().isConnected()) {
+                context = threaded;
+                TestContextHolder.get().set(PlaywrightManager.CONTEXT_KEY, threaded);
+            }
+        }
+        
+        // 检测是否需要重建Context（因为设置了自定义配置）
+        Boolean customFlag = TestContextHolder.get().get(CustomOptionsManager.CUSTOM_CONTEXT_OPTIONS_FLAG_KEY);
+        if (context != null && customFlag != null && customFlag) {
+            logger.debug("Custom context options detected, recreating context to apply them...");
+            recreateContextIfCustomConfigNeeded();
+            context = null;
+        }
+        
+        // 【关键】线程安全：使用锁保护 Context 创建
+        final BrowserContext existingContext = context;
+        return LifecycleLockMediator.withContextLock(() -> {
+            BrowserContext result = existingContext;
+            //  失效守卫：已关闭的 context（browser 可能仍 connected）必须重建，否则复用死 context。
+            if (result == null || result.isClosed()
+                    || (result.browser() != null && !result.browser().isConnected())) {
+                result = createContext();
+                TestContextHolder.get().set(PlaywrightManager.CONTEXT_KEY, result);
+            }
+            //  线程级记录：使收尾（用例级 CONTEXT_KEY 已被 @After 清空）仍能可靠关闭本线程 Context
+            CURRENT_CONTEXT_BY_THREAD.set(result);
+            return result;
+        });
+    }
+    /**
+     * 调度 Context 重建（立即生效机制）
+     * <p>
+     * 当设置自定义配置时调用此方法，立即关闭现有的 Page 和 Context
+     * 下次 PlaywrightManager.getContext() 或 PlaywrightManager.getPage() 时会使用新配置创建全新的 Context
+     * 多次连续 set 只会触发一次关闭（因为 Context 已不存在）
+     */
+    public void scheduleContextRebuild() {
+        //  先关闭 Page（若仍存活）—— CT2-12 收敛收口链时若只摘 ThreadLocal 键，
+        //  在「page 记录存在但 context 记录已丢失（CURRENT_CONTEXT_BY_THREAD 也为空）」的路径上，
+        //  下面的 cleanupContextScoped 不会被触发，页面将【无人关闭】→ 窗口泄漏。
+        //  故保留原实现的显式关页（context 仍在时由 cleanupContextScoped 再关一次，幂等无害）。
+        Page existingPage = TestContextHolder.get().get(PlaywrightManager.PAGE_KEY);
+        if (existingPage != null) {
+            try {
+                if (!existingPage.isClosed()) {
+                    logger.debug("Closing existing page for context rebuild");
+                    existingPage.close();
+                }
+            } catch (Exception e) {
+                logger.warn("Failed to close existing page: {}", e.getMessage());
+            }
+            TestContextHolder.get().remove(PlaywrightManager.PAGE_KEY);
+        }
+
+        // 立即关闭 Context（如果有），确保新配置立即生效
+        //  窗口堆积修复：用例级 CONTEXT_KEY 可能已被 @After 清空，回退到线程级记录以免泄漏
+        //  CT2-12：统一收敛到 cleanupContextScoped（与 closeContext 同一收口链），不再只
+        //  existingContext.close()+摘两个 ThreadLocal，避免 RoleCodegenBridge.cleanupContext /
+        //  stopContextEngine / trace 停止被绕过导致旧 context 资源泄漏。
+        BrowserContext existingContext = TestContextHolder.get().get(PlaywrightManager.CONTEXT_KEY);
+        if (existingContext == null) {
+            existingContext = CURRENT_CONTEXT_BY_THREAD.get();
+        }
+        if (existingContext != null) {
+            logger.debug("Closing existing context to apply new custom configurations...");
+            cleanupContextScoped(existingContext);
+            TestContextHolder.get().remove(PlaywrightManager.CONTEXT_KEY);
+            CURRENT_CONTEXT_BY_THREAD.remove();
+            logger.debug("Context closed, new context will be created with updated configurations on next access");
+        }
+
+        // customContextOptionsFlag 已在 CustomOptionsManager.setXXX() 中设置
+    }
+    /**
+     * 如果 Context 已存在且设置了自定义配置，重建它
+     * <p>
+     * 此方法用于在需要应用自定义配置时关闭现有Context
+     * 会在以下情况调用：
+     * - PlaywrightManager.getContext() 检测到自定义配置时
+     * - 确保所有自定义配置（包括 storageState）都能正确应用
+     */
+    public void recreateContextIfCustomConfigNeeded() {
+        BrowserContext existingContext = TestContextHolder.get().get(PlaywrightManager.CONTEXT_KEY);
+        if (existingContext == null) {
+            existingContext = CURRENT_CONTEXT_BY_THREAD.get();
+        }
+        if (existingContext != null) {
+            logger.debug("Context already exists, closing it to apply custom configurations...");
+            // CT2-12：与 scheduleContextRebuild 共用 cleanupContextScoped 收口链
+            TestContextHolder.get().remove(PlaywrightManager.PAGE_KEY);
+            cleanupContextScoped(existingContext);
+            TestContextHolder.get().remove(PlaywrightManager.CONTEXT_KEY);
+            CURRENT_CONTEXT_BY_THREAD.remove();
+            logger.debug("Context closed, will create new one with custom configurations on next access");
+        }
+    }
+    /**
+     * 创建新的 BrowserContext（保证场景间配置隔离）
+     * 委托给 PlaywrightContextManager 处理
+     */
+    public BrowserContext createContext() {
+        return PlaywrightContextManager.createContext();
+    }
+    /**
+     * 当前线程的 configId 是否已被标记为废弃（其它线程正在切换浏览器类型）。
+     * 用于修复 1.2 的竞态：让并发线程感知并强制重建本地 Context/Page。
+     */
+    public boolean isCurrentConfigRetired() {
+        String mine = TestContextHolder.get().get(PlaywrightManager.CURRENT_CONFIG_ID_KEY);
+        if (mine == null) {
+            return false;
+        }
+        return PlaywrightRuntime.instance().state.isRetired(mine);
+    }
+    /**
+     * 关闭当前线程的 Context
+     * 委托给 PlaywrightContextManager 处理
+     */
+    public void closeContext() {
+        LifecycleLockMediator.withContextLock(() -> {
+            //  窗口堆积修复（可靠关闭）：用例级 CONTEXT_KEY 在收尾时可能已被 Cucumber @After 清空，
+            //    此时回退到线程级记录，避免"context==null -> 整段静默跳过 -> Context/窗口泄漏"。
+            BrowserContext resolved = TestContextHolder.get().get(PlaywrightManager.CONTEXT_KEY);
+            if (resolved == null) {
+                resolved = CURRENT_CONTEXT_BY_THREAD.get();
+            }
+            //  lambda 捕获要求 effectively-final：此处定稿
+            final BrowserContext context = resolved;
+            // 与底层 BrowserContext 资源绑定的清理：仅当 context 真实存在时执行。
+            if (context != null) {
+                //  修复 R6：每条清理步骤独立 try-catch，避免任一失败中断整条清理链
+                // （例如 RoleElementPicker.cleanupContext 抛异常会导致后续清理被跳过）。
+                // CT2-12：与两条重建路径（scheduleContextRebuild / recreateContextIfCustomConfigNeeded）
+                // 共用 cleanupContextScoped 单一收口链，杜绝重建绕过导致旧 context 资源泄漏。
+                cleanupContextScoped(context);
+                TestContextHolder.get().remove(PlaywrightManager.CONTEXT_KEY);
+                //  线程级记录同步清除，避免持有已关闭 Context 引用
+                CURRENT_CONTEXT_BY_THREAD.remove();
+            }
+            //  T3-3 修复：per-thread 状态清理必须【无条件】执行。
+            // 原实现把 TestServices.clear 等包在 if(context!=null) 内，
+            // 导致 context 为 null 的路径（每 case 重建前未创建 context、场景初始化重建路径）下
+            // 这些 per-thread 状态跨 scenario 残留，污染下一个场景
+            // （继承旧 entity/env/自定义配置）。现移出 if 块，无论 context 是否存在都清理；
+            // 并补上此前遗漏的 CustomOptionsManager 全量清理（调用 closeContext 即视为场景结束）。
+            // 注：BasePage 的静态 ThreadLocal 清理（clearAllThreadLocals）已在架构整改中移除——
+            // 该静态引用本就是死状态，iframe/shadow 上下文已改为每实例独立持有（见 BasePage.currentFrame/currentShadow）。
+            PlaywrightRuntime.instance().browserCleanup.safeClean("TestServices.clear", ContextRegistryImpl::clearApiTestServices);
+            PlaywrightRuntime.instance().browserCleanup.safeClean("CustomOptionsManager.removeAllThreadLocals", CustomOptionsManager::removeAllThreadLocals);
+        });
+    }
+
+    /**
+     * CT2-12：与单个 BrowserContext 绑定的收口链（不含 thread-global 状态清理，区别于场景级 {@link #closeContext()}）。
+     * 供 {@link #closeContext()} 与两条重建路径（scheduleContextRebuild / recreateContextIfCustomConfigNeeded）共用，
+     * 确保无论正常关闭还是自定义配置触发的重建，都走同一套清理：
+     * RoleCodegenBridge.cleanupContext（codegen 桥接）、stopContextEngine（per-context 路由引擎），
+     * 以及 PlaywrightContextManager.closeContext 内统一的 RouteLifecycleRegistry.clearContext / trace 停止 / context.close。每条步骤独立 safeClean，单步失败不中断整条链。
+     */
+    private void cleanupContextScoped(BrowserContext context) {
+        if (context == null) {
+            return;
+        }
+        PlaywrightRuntime.instance().browserCleanup.safeClean("RoleCodegenBridge.cleanupContext", () -> {
+            // 经 codegen 桥接（未注册=no-op，等价于默认关闭，零回归）。
+            // P2-15：不在清理时再读实时 isCodegenEnabled() 门控——运行中若关闭 codegen 开关，清理会被跳过，
+            // 导致 RoleElementPicker 的每 Context 会话态（静态 Map）残留泄漏。cleanupContext 按 context
+            // 维度幂等清理（无状态则 no-op），故直接调用，与开关时机解耦。
+            RoleCodegenBridgeRegistry.getBridge().ifPresent(b -> b.cleanupContext(context));
+        });
+        //  T8-5：本方法的三条调用路径（closeContext / scheduleContextRebuild /
+        //  recreateContextIfCustomConfigNeeded）**末尾都会执行下面的 context.close()**，
+        //  故这里显式传 contextBeingClosed=true —— 路由规则随 Context 由驱动原生释放，
+        //  不再逐条 unroute（每条一次无客户端超时的协议往返，且是"收尾未确证"的来源）。
+        //  前提不变式：本方法内不得新增"提前 return 而跳过 context.close()"的分支。
+        PlaywrightRuntime.instance().browserCleanup.safeClean("RouteEngine.stopContextEngine",
+                () -> RouteLifecycleRegistry.get().stopContextEngine(context, true));
+        //  有界关闭：context.close() 可能挂（SIT 页卸载对话框/挂起导航），限时防止 scenario 线程死挂；
+        //  超时由 CloseGuard 记失败计数并放弃等待（daemon 上继续，JVM 退出回收）。
+        boolean closed = CloseGuard.runBounded("context-close",
+                () -> PlaywrightContextManager.closeContext(context), CloseGuard.CONTEXT_CLOSE_LIMIT_MS);
+        if (!closed) {
+            //  放弃即隔离（2026-10-10）：close() 超时放弃后，挂起的 close 仍在 daemon 线程占用驱动 ——
+            //  该连接不可再复用。登记 DIRTY，下一场景 getBrowser() 检测到即丢弃现有 Playwright+Browser
+            //  并重建（罕见路径多付一次浏览器启动，换取斩断挂起传染链，避免在脏连接上继续收发协议消息）。
+            String configId = PlaywrightManager.getCurrentConfigId();
+            if (configId != null) {
+                String dirtyKey = PlaywrightRuntime.instance().browserRegistry.keyFor(configId);
+                PlaywrightRuntime.instance().state.markConnectionDirty(dirtyKey);
+                logger.warn("[context-close] close exceeded {}ms - connection key={} marked DIRTY; "
+                        + "next scenario will rebuild Playwright+Browser instead of reusing the stalled connection",
+                        CloseGuard.CONTEXT_CLOSE_LIMIT_MS, dirtyKey);
+            }
+        }
+    }
+
+    /**
+     * 检查当前线程是否有存活的 Context（不创建新 Context）
+     * <p>
+     * 与 PlaywrightManager.getContext() 的区别：PlaywrightManager.getContext() 在 Context 不存在时会创建新的，
+     * 本方法仅检查存在性，用于 SessionManager 判断是否已有活跃的 Context
+     *
+     * @return true 如果 ThreadLocal 中有存活的 Context
+     */
+    public boolean hasContext() {
+        BrowserContext context = TestContextHolder.get().get(PlaywrightManager.CONTEXT_KEY);
+        return context != null && !context.isClosed()
+                && context.browser() != null && context.browser().isConnected();
+    }
+
+    /**
+     * ARCH-1（2026-09-20）：反射调用 api 模块的 {@code TestServices.clear()}，清除 API 侧 per-thread 状态。
+     * <p>采用反射（而非编译期引用）是为了让 web 在<b>不依赖 api 模块</b>的前提下仍能在 api 在场时联动清理：
+     * 纯 UI 框架独立运行（api 未加载）时 {@code ClassNotFound} → 降级跳过，与原"API 模块不一定被 classloader 看到"语义一致。
+     */
+    private static void clearApiTestServices() {
+        try {
+            Class.forName("com.hsbc.cmb.hk.dbb.automation.framework.api.core.services.TestServices")
+                    .getMethod("clear")
+                    .invoke(null);
+        } catch (Throwable e) {
+            // api 模块未加载：预期降级，不静默（仍记 debug 便于排查）
+            logger.debug("[ContextRegistry] TestServices.clear skipped (api module not visible): {}", e.toString());
+        }
+    }
+
+    /**
+     * 获取当前线程的活跃 Context（不创建、不重建）。
+     * 供 SessionManager「就地换会话」在已有 Context 上调用 {@code BrowserContext.setStorageState}。
+     */
+    @Override
+    public BrowserContext getCurrentContext() {
+        BrowserContext context = TestContextHolder.get().get(PlaywrightManager.CONTEXT_KEY);
+        return (context != null && !context.isClosed()
+                && context.browser() != null && context.browser().isConnected()) ? context : null;
+    }
+
+    /**
+     * 创建新的 Context 和 Page（委托给 PlaywrightLifecycleBridge）
+     */
+    public void createNewContextAndPage() {
+        PlaywrightLifecycleBridge.createNewContextAndPage();
+    }
+
+    /**
+     * 丢弃当前线程的 Page/Context（仅关闭，不清除 custom options），
+     * 使下一次 PlaywrightManager.getContext()/PlaywrightManager.getPage() 在干净起点重建。
+     * <p>
+     * 用于切换不同 env/user（不同 sessionKey）时，避免复用上一个 session 的
+     * Context（其 Cookie/Storage 残留会污染新用户）。调用方负责随后清理/重设自定义配置
+     * （例如清除过期 storageStatePath），本方法仅关闭 Page+Context。
+     */
+    public void discardCurrentContext() {
+        scheduleContextRebuild();
+    }
+
+    /** 本线程当前 Context（线程级记录；供收尾可靠关闭与孤儿回收保护使用）。 */
+    public BrowserContext currentContextForThread() {
+        return CURRENT_CONTEXT_BY_THREAD.get();
+    }
+
+}

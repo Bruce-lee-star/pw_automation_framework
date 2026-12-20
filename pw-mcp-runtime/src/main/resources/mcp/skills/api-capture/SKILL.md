@@ -17,7 +17,7 @@ argument-hint: "Endpoint or page action plus what to verify"
 - 并行用例天然隔离，不需要自己 new，也不该把它当静态仓库往里塞东西。
 - 没建上下文时各方法安全返回空；`pw-route` 不在 classpath 时同样降级为空 `null`，不抛异常。
 
-## 查询方法
+## 方法与语义
 
 | 方法 | 返回 | 说明 |
 | --- | --- | --- |
@@ -28,51 +28,29 @@ argument-hint: "Endpoint or page action plus what to verify"
 | `getCallsByUrl(url)` | 列表 | 精确 URL |
 | `getCallsByChannel("MOCK")` | 列表 | `MOCK` / `MODIFY` / `MONITOR` / `DELAY`，大小写不敏感 |
 | `getCallsByOwner(pageId)` | 列表 | popup / 多标签场景排除别页流量 |
-| `waitForApi(pred, timeoutMs)` | 单条 / `null` | 轮询等待，非消费式 |
-| `waitForApiSince(minSeq, pred, timeoutMs)` | 单条 / `null` | 只认序号 ≥ minSeq 的记录 |
-| `waitForApiFromOwner(pageId, minSeq, pred, timeoutMs)` | 单条 / `null` | 归属 + 序号双重隔离 |
-| `capturedApiSequence()` | long | 已分配序号；无实现时 `-1` |
+| `waitForApi(endpoint, action, timeoutMs)` | 快照 / `null` | 先执行 `action`，事件等待真实响应并返回 `CapturedApiCallView`（不依赖采集历史轮询） |
+| `waitForApiResponse(endpoint, action, timeoutMs)` | 响应体文本 / `null` | 同上，只返回响应体文本 |
+
+```java
+String body = ApiCaptureContext.getCurrent().waitForApiResponse(
+        "/api/transfer/submit",
+        () -> submitButton.click(),
+        15_000);
+```
+
+`waitForApiResponse` 的 endpoint 支持完整 URL、URL 前缀或路径（`/api/login` 可匹配任意域名下的该路径）。
 
 ## 三个必须知道的语义
 
-**1. 只返回"已物化"的记录。** 请求刚命中规则（`MATCHED`）或响应刚到但 body 尚未在业务线程物化（`ARRIVED`）时，只读查询看不到它。所以"刚点完立刻查"经常是 `null`——这不是采集坏了，是查早了。
-
-```java
-CapturedApiCallView call = ApiCaptureContext.getCurrent()
-        .waitForApi(v -> v.url().contains("auth/login"), 10_000);
-```
+**1. 查询只返回"已物化"的记录。** 请求刚命中规则（`MATCHED`）或响应刚到但 body 尚未在业务线程物化（`ARRIVED`）时，只读查询看不到它。所以"刚点完立刻查"经常是 `null`——这不是采集坏了，是查早了。需要等待某个动作的响应时用 `waitForApiResponse`。
 
 **2. 默认只采 MONITOR 渠道。** MOCK / MODIFY / DELAY 的记录要靠 `RouteDSL` 上显式 `.capture()`，或全局 `route.capture.all.type=true`。查 `getCallsByChannel("MOCK")` 空，先确认是不是压根没采。
 
 **3. 会缺记录的几种情况**（记录停在未物化阶段，不进入只读查询）：3xx 重定向、SSE 流式、句柄回收、读取失败、超时；另外 `.captureBody(false)` 的记录存在但 `responseBody()` 是 `null`。
 
-## 消除"过期命中"
+## popup / 多标签
 
-只增队列不区分导航代次时，上一轮迟到的响应会让这一轮的等待"通过"——测试绿了，但根本没验证本轮流量。标准写法是**先取序号，再触发，再按序号等**：
-
-```java
-var capture = ApiCaptureContext.getCurrent();
-long before = capture.capturedApiSequence();        // 动作之前
-
-clickSubmit();
-
-CapturedApiCallView call = capture.waitForApiSince(
-        before + 1,                                  // 只认本次动作之后的记录
-        v -> v.method().equals("POST") && v.url().contains("transfer/submit"),
-        15_000);
-```
-
-popup 场景再叠一层归属：
-
-```java
-long before = capture.capturedApiSequence();
-clickOpenPopup();
-String owner = capture.waitForApi(v -> v.url().contains("popup/home"), 10_000).origin().ownerPageId();
-CapturedApiCallView call = capture.waitForApiFromOwner(owner, before + 1,
-        v -> v.url().contains("popup/init"), 10_000);
-```
-
-`origin()` 里的 page / frame id **只在本次 JVM 运行内稳定**，不要写进用例数据、不要跨进程传。
+`waitForApiResponse` 等待的是当前线程当前 Page 上的真实响应；如果动作发生在 popup，请直接使用 popup 的 Page 调用 Playwright `waitForResponse`。事后按归属查采集记录用 `getCallsByOwner(pageId)`；`ownerPageId` 取自 `CapturedApiCallView.origin()`，**只在本次 JVM 运行内稳定**，不要写进用例数据、不要跨进程传。
 
 ## 一条记录里有什么
 
@@ -93,9 +71,9 @@ CapturedApiCallView call = capture.waitForApiFromOwner(owner, before + 1,
 
 ## 常见错误清单
 
-1. 用 `Thread.sleep` 等接口 → 换 `waitForApi` / `waitForApiSince`，否则并行下必然不稳。
-2. 循环 `getStoredResponse` 轮询 → 同上，等待语义已经封装好了。
-3. 拿 `getLastApiCall` 当"等到了" → 它是即时查询，不看时序。
+1. 用 `Thread.sleep` 等接口 → 换 `waitForApiResponse(endpoint, action, timeoutMs)`，否则并行下必然不稳。
+2. 循环 `getLastApiCall` / `getStoredResponse` 轮询 → 同上，换 `waitForApiResponse`。
+3. 拿 `getLastApiCall` / `getStoredResponse` 当"等到了" → 它们是即时查询，不看时序。
 4. `getAllApiCalls()` 里捞"最近一次" → 用 `getAllLastApiCalls()` 或 `getLastApiCall`，别自己按时间排序。
 5. 把 `origin().ownerPageId()` 存进用例数据 → 跨运行即失效。
 6. 收尾复核时先 `RouteDSL.dumpCaptured` → 记录被消费，后面的断言全空；复核用 `peekCaptured`。

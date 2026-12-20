@@ -18,6 +18,7 @@ import java.util.function.Consumer;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -199,6 +200,78 @@ public class RouteRuntimeRegisterTest {
         // context 关闭即兜底回收，无需业务层持有或关闭句柄
         closeHandler.accept(ctx);
         assertTrue("忽略返回值后 context 关闭必须干净回收", RouteEngine.activeRuntimes() == 0);
+    }
+
+    /** 从 mock context 的第 n 次 route 调用中取出 RouteOptions（n 从 0 起）。 */
+    private BrowserContext.RouteOptions routeOptionsAt(int index) {
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<BrowserContext.RouteOptions> captor = ArgumentCaptor.forClass(BrowserContext.RouteOptions.class);
+        org.mockito.Mockito.verify(ctx, org.mockito.Mockito.atLeastOnce())
+                .route(anyString(), any(), captor.capture());
+        return captor.getAllValues().get(index);
+    }
+
+    @Test
+    public void apiSpecTimesHasThreeExplicitStates() {
+        ApiSpec unset = ApiSpec.builder("/api/x", RouteCapability.MONITOR).build();
+        ApiSpec unlimited = ApiSpec.builder("/api/x", RouteCapability.MONITOR).times(0).build();
+        ApiSpec limited = ApiSpec.builder("/api/x", RouteCapability.MONITOR).times(2).build();
+
+        assertEquals(ApiSpec.TimesMode.UNSET, unset.timesMode());
+        assertEquals(ApiSpec.TimesMode.UNLIMITED, unlimited.timesMode());
+        assertEquals(ApiSpec.TimesMode.LIMITED, limited.timesMode());
+        assertNull("UNSET 不向驱动传 times", unset.nativeTimes());
+        assertNull("UNLIMITED 不向驱动传 times", unlimited.nativeTimes());
+        assertEquals(Integer.valueOf(2), limited.nativeTimes());
+        assertEquals("UNSET 不得被当作显式不限次数合并", ApiSpec.TimesMode.UNSET,
+                unset.merge(unset).timesMode());
+        assertEquals("times(0) 合并后必须仍为显式不限次数", ApiSpec.TimesMode.UNLIMITED,
+                limited.merge(unlimited).timesMode());
+    }
+
+    @Test
+    public void samePatternTimesChangeRebindsNativeRoute() {
+        mockContext();
+        RouteDsl.on(ctx).api("/api/orders").mock().status(500).body("{}").times(1).register();
+        RouteDsl.on(ctx).api("/api/orders").mock().status(500).body("{}").times(3).register();
+
+        org.mockito.Mockito.verify(ctx, org.mockito.Mockito.times(2)).route(anyString(), any(), any());
+        assertEquals("首次绑定 times=1", Integer.valueOf(1), routeOptionsAt(0).times);
+        assertEquals("同 pattern 覆盖必须把新 times 同步到驱动", Integer.valueOf(3), routeOptionsAt(1).times);
+    }
+
+    @Test
+    public void samePatternTimesUnchangedDoesNotRebind() {
+        mockContext();
+        RouteDsl.on(ctx).api("/api/orders").monitor().times(2).register();
+        RouteDsl.on(ctx).api("/api/orders").monitor().times(2).register();
+
+        org.mockito.Mockito.verify(ctx, org.mockito.Mockito.times(1)).route(anyString(), any(), any());
+    }
+
+    @Test
+    public void timesZeroRestoresUnlimitedOnSamePattern() {
+        mockContext();
+        RouteDsl.on(ctx).api("/api/orders").mock().status(500).body("{}").times(2).register();
+        RouteDsl.on(ctx).api("/api/orders").mock().status(500).body("{}").times(0).register();
+
+        org.mockito.Mockito.verify(ctx, org.mockito.Mockito.times(2)).route(anyString(), any(), any());
+        assertEquals(Integer.valueOf(2), routeOptionsAt(0).times);
+        assertNull("times(0) 必须撤销原生次数限制", routeOptionsAt(1));
+    }
+
+    @Test
+    public void unsetTimesFromOtherCapabilityDoesNotClobberLimited() {
+        mockContext();
+        // MOCK 显式 times(2)，MONITOR 未设置 times（UNSET 合并不覆盖）
+        RouteDsl.on(ctx).api("/api/orders").mock().status(500).body("{}").times(2).register();
+        RouteDsl.on(ctx).api("/api/orders").monitor().expectStatus(500).register();
+        org.mockito.Mockito.verify(ctx, org.mockito.Mockito.times(1)).route(anyString(), any(), any());
+
+        // MONITOR 显式 times(0) 恢复不限次数 → merged view 变为 UNLIMITED，必须重绑
+        RouteDsl.on(ctx).api("/api/orders").monitor().expectStatus(500).times(0).register();
+        org.mockito.Mockito.verify(ctx, org.mockito.Mockito.times(2)).route(anyString(), any(), any());
+        assertNull("显式恢复不限次数必须撤销原生 times", routeOptionsAt(1));
     }
 
     @Test

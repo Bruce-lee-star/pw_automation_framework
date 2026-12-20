@@ -130,8 +130,19 @@ public final class ApiSpec {
     private final boolean onlyApiCall;
 
     // ── 公共参数 ──
-    /** 最多处理次数（委托 Playwright 原生 RouteOptions.times，用尽自动注销，见 Router.RouteInfo）。 */
+    /**
+     * 最多处理次数（委托 Playwright 原生 RouteOptions.times，用尽自动注销）。
+     * <p>三态：<ul>
+     *   <li>{@code null} = 未设置（UNSET）——合并时不覆盖旧值；</li>
+     *   <li>{@code 0} = 显式不限次数（UNLIMITED）——合并时覆盖旧值；</li>
+     *   <li>{@code >0} = 有限次数（LIMITED）。</li>
+     * </ul>
+     * 仅 {@code LIMITED} 向驱动传 {@code RouteOptions.times}；其余两态均不传（Playwright 默认不限）。
+     */
     private final Integer times;
+
+    /** {@code times} 的三种显式状态（区分"未设置"与"显式不限次数"）。 */
+    public enum TimesMode { UNSET, UNLIMITED, LIMITED }
 
     private ApiSpec(Builder b) {
         this.pattern = b.pattern;
@@ -437,6 +448,7 @@ public final class ApiSpec {
         if (o.captureBodyLimitBytes != Builder.DEFAULT_CAPTURE_BODY_LIMIT_BYTES) {
             b.captureBodyLimitBytes = o.captureBodyLimitBytes;
         }
+        // 三态：UNSET(null) 不覆盖；UNLIMITED(0) 显式恢复不限次数；LIMITED(n) 覆盖。
         if (o.times != null) {
             b.times = o.times;
         }
@@ -696,6 +708,20 @@ public final class ApiSpec {
 
     public Integer times() {
         return times;
+    }
+
+    /** 三态视图：区分未设置 / 显式不限 / 有限次数。 */
+    public TimesMode timesMode() {
+        return times == null ? TimesMode.UNSET : (times == 0 ? TimesMode.UNLIMITED : TimesMode.LIMITED);
+    }
+
+    /**
+     * 传给 Playwright 原生 {@code RouteOptions.times} 的值：仅有限次数为非 null。
+     * UNSET 与 UNLIMITED 均返回 null（原生默认不限次数）——两者在驱动层行为一致，
+     * 但在规则合并层保持独立状态（见 {@link #timesMode()}）。
+     */
+    public Integer nativeTimes() {
+        return times == null || times == 0 ? null : times;
     }
 
     public String matchMethod() {
@@ -1187,9 +1213,10 @@ public final class ApiSpec {
         // ── 公共 ──
         public Builder times(int times) {
             if (times < 0) {
-                throw new IllegalArgumentException("times must be >= 0 (0=unlimited, aligned with existing RouteDsl.times(0) semantics)");
+                throw new IllegalArgumentException("times must be >= 0 (0=explicit unlimited, >0=limited)");
             }
-            this.times = times == 0 ? null : times; // null=unlimited（PatternBinder 据此不传 RouteOptions.times）
+            // 0 必须保留：合并时显式覆盖旧的有限次数，恢复不限次数；null 仅表示从未调用过 times()。
+            this.times = times;
             return this;
         }
 

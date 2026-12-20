@@ -58,16 +58,21 @@ public final class PatternBinder implements AutoCloseable {
     private final String pattern;
     private final RouteRuntime runtime;
     private final AtomicBoolean closed = new AtomicBoolean(false);
-    private final boolean degraded;
-    private final AutoCloseable nativeHandle;
+    /** 守护重绑（unroute + route）与注销，避免同 pattern 并发注册交错驱动调用。 */
+    private final Object rebindLock = new Object();
+    private volatile boolean degraded;
+    private volatile AutoCloseable nativeHandle;
+    /** 当前原生路由的 times（null=不限次数）；规则变更时据此判断是否需要重绑。 */
+    private volatile Integer nativeTimes;
 
     private PatternBinder(BrowserContext context, String pattern, RouteRuntime runtime,
-                          AutoCloseable nativeHandle, boolean degraded) {
+                          AutoCloseable nativeHandle, boolean degraded, Integer nativeTimes) {
         this.context = context;
         this.pattern = pattern;
         this.runtime = runtime;
         this.nativeHandle = nativeHandle;
         this.degraded = degraded;
+        this.nativeTimes = nativeTimes;
     }
 
     /**
@@ -78,6 +83,29 @@ public final class PatternBinder implements AutoCloseable {
      * @param runtime 所属运行时（事件转发目标）
      */
     public static PatternBinder bind(BrowserContext context, ApiSpec spec, RouteRuntime runtime) {
+        Integer times = spec.nativeTimes();
+        AutoCloseable handle = doBind(context, spec, runtime, times);
+        if (handle != null) {
+            // 首次成功注册即宣告覆盖范围：此刻"HTTP 缓存被绕开"才成立，且揭示 SW / 下载 /
+            // 重定向 / 导航代次四条观测边界（一次性，JVM 内只告警一次，不影响任何行为）。
+            CoverageScope.announceOnce();
+            return new PatternBinder(context, spec.pattern(), runtime, handle, false, times);
+        }
+        if (isFailClosed(spec)) {
+            // A conforming FAIL_FAST guard throws instead of returning null; never degrade silently here.
+            throw new IllegalStateException("[Route] route registration failed for pattern="
+                    + spec.pattern() + " capability=" + spec.capability());
+        }
+        reportDegradedRegistration(spec, GuardedDriverCall.bindBoundMs());
+        return new PatternBinder(context, spec.pattern(), runtime, NOOP_HANDLE, true, times);
+    }
+
+    /**
+     * 执行一次驱动注册（{@code context.route}），次数取 {@code times}（null=不限）。
+     * 行为类能力失败即抛（fail-closed），观测类能力降级返回 null。
+     */
+    private static AutoCloseable doBind(BrowserContext context, ApiSpec spec, RouteRuntime runtime,
+                                        Integer times) {
         // Wildcard normalisation of the pattern; spec.pattern() keeps the business-level endpoint
         // (response pairing matches on ApiSpec, not on the URL).
         String glob = RoutePatterns.normalize(spec.pattern());
@@ -88,27 +116,17 @@ public final class PatternBinder implements AutoCloseable {
         // NOTE (2026-09-29): the previous "record the action error to tell a genuine failure apart from a
         // timeout" trick is gone -- it could not be made reliable (the guard interrupts the abandoned call,
         // whose interrupt fallout then looked like a genuine error) and it re-introduced exception sniffing.
-        boolean failClosed = spec.capability() != RouteCapability.MONITOR;
-        AutoCloseable handle = GuardedDriverCallRegistry.channelFor(context).guarded(
+        return GuardedDriverCallRegistry.channelFor(context).guarded(
                 "bind:" + spec.pattern(), bindBoundMs,
-                failClosed ? GuardedDriverCall.OnTimeout.FAIL_FAST
+                isFailClosed(spec) ? GuardedDriverCall.OnTimeout.FAIL_FAST
                         : GuardedDriverCall.OnTimeout.WARN_AND_ABANDON,
                 () -> context.route(glob, route -> onRoute(route, runtime, spec.pattern()),
-                        spec.times() == null ? null
-                                : new BrowserContext.RouteOptions().setTimes(spec.times())));
-        if (handle != null) {
-            // 首次成功注册即宣告覆盖范围：此刻"HTTP 缓存被绕开"才成立，且揭示 SW / 下载 /
-            // 重定向 / 导航代次四条观测边界（一次性，JVM 内只告警一次，不影响任何行为）。
-            CoverageScope.announceOnce();
-            return new PatternBinder(context, spec.pattern(), runtime, handle, false);
-        }
-        if (failClosed) {
-            // A conforming FAIL_FAST guard throws instead of returning null; never degrade silently here.
-            throw new IllegalStateException("[Route] route registration failed for pattern="
-                    + spec.pattern() + " capability=" + spec.capability());
-        }
-        reportDegradedRegistration(spec, bindBoundMs);
-        return new PatternBinder(context, spec.pattern(), runtime, NOOP_HANDLE, true);
+                        times == null ? null
+                                : new BrowserContext.RouteOptions().setTimes(times)));
+    }
+
+    private static boolean isFailClosed(ApiSpec spec) {
+        return spec.capability() != RouteCapability.MONITOR;
     }
 
     /** 注册超时降级告警：行为影响面 + 恢复严格语义的方法，缺一不可（避免"静默失效"）。 */
@@ -135,6 +153,63 @@ public final class PatternBinder implements AutoCloseable {
     /** 是否因注册超时被降级：驱动层未生效（规则仍在内存中发布，但不参与任何 mock/monitor 行为）。 */
     public boolean isDegraded() {
         return degraded;
+    }
+
+    /** 当前原生路由的 times（null=不限次数）供运行时判断是否需要重绑。 */
+    public Integer nativeTimes() {
+        return nativeTimes;
+    }
+
+    /**
+     * 同 pattern 规则变更时同步次数限制（评审 #90）。
+     *
+     * <p>Playwright 原生路由不支持原地改 times，须先 unroute 旧句柄、再以新 times 重新 route。
+     * 次数无变化时不触碰驱动（同 pattern 覆盖但仍保持原次数的常见路径零额外协议调用）。
+     * 次数作用于整个 pattern 的原生路由，会同时影响挂在该 pattern 上的 monitor / mock 等能力位。
+     *
+     * @param spec         触发本次变更的规则（决定 pattern / 能力 / fail-closed 策略）
+     * @param effectiveTimes 合并视图的次数（null=不限；由调用方按整条 pattern 的所有能力位算出）
+     * @return {@code true}=已生效（含次数未变）；{@code false}=已关闭或撤销未确证
+     */
+    public boolean updateTimes(ApiSpec spec, Integer effectiveTimes) {
+        Integer desired = effectiveTimes;
+        synchronized (rebindLock) {
+            if (closed.get()) {
+                return false;
+            }
+            if (java.util.Objects.equals(nativeTimes, desired)) {
+                return true;
+            }
+            // 撤销旧绑定：与 close 同口径 WARN_AND_ABANDON；界内无回包仍继续重绑，
+            // 未确证状态由调用方（RouteRuntimeImpl）标记 runtime degraded 兜底。
+            Object ack = GuardedDriverCallRegistry.channelFor(context).guarded("unroute:" + pattern,
+                    GuardedDriverCall.unrouteBoundMs(), GuardedDriverCall.OnTimeout.WARN_AND_ABANDON, () -> {
+                        nativeHandle.close();
+                        return Boolean.TRUE;
+                    });
+            AutoCloseable handle;
+            try {
+                handle = doBind(context, spec, runtime, desired);
+            } catch (RuntimeException e) {
+                // 旧句柄已注销、新绑定失败：必须清状态，避免后续注册误判"次数未变"而不再重试
+                nativeHandle = NOOP_HANDLE;
+                nativeTimes = null;
+                degraded = true;
+                throw e;
+            }
+            if (handle == null) {
+                // MONITOR 降级：保留空句柄 + degraded 标记，清理链与首次绑定同构
+                nativeHandle = NOOP_HANDLE;
+                degraded = true;
+                reportDegradedRegistration(spec, GuardedDriverCall.bindBoundMs());
+            } else {
+                nativeHandle = handle;
+                degraded = false;
+                CoverageScope.announceOnce();
+            }
+            nativeTimes = desired;
+            return Boolean.TRUE.equals(ack);
+        }
     }
 
     /**
@@ -167,12 +242,14 @@ public final class PatternBinder implements AutoCloseable {
         if (!closed.compareAndSet(false, true)) {
             return true;
         }
-        Object ack = GuardedDriverCallRegistry.channelFor(context).guarded("unroute:" + pattern,
-                GuardedDriverCall.unrouteBoundMs(), GuardedDriverCall.OnTimeout.WARN_AND_ABANDON, () -> {
-                    nativeHandle.close();
-                    return Boolean.TRUE;
-                });
-        return Boolean.TRUE.equals(ack);
+        synchronized (rebindLock) {
+            Object ack = GuardedDriverCallRegistry.channelFor(context).guarded("unroute:" + pattern,
+                    GuardedDriverCall.unrouteBoundMs(), GuardedDriverCall.OnTimeout.WARN_AND_ABANDON, () -> {
+                        nativeHandle.close();
+                        return Boolean.TRUE;
+                    });
+            return Boolean.TRUE.equals(ack);
+        }
     }
 
     @Override

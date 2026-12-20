@@ -584,11 +584,26 @@ public final class RouteRuntimeImpl implements RouteRuntime {
         }
         // 1) 先发布规则（读侧无锁即刻可见）
         generations.merge(spec);
-        // 2) 绑定驱动（每 pattern 恰好一次；同 pattern 覆盖不重建绑定）。
+        // 2) 绑定驱动（每 pattern 一个绑定；同 pattern 覆盖时按合并后的规则同步 times）。
         //    注册失败标记 runtime 降级，供 context 复用方丢弃该 Context。
         try {
-            PatternBinder binder = binders.computeIfAbsent(spec.pattern(),
-                    p -> RouteBinderRegistry.instance().bind(context, spec, this));
+            PatternBinder binder = binders.get(spec.pattern());
+            if (binder == null) {
+                PatternBinder created = RouteBinderRegistry.instance().bind(context, spec, this);
+                PatternBinder raced = binders.putIfAbsent(spec.pattern(), created);
+                if (raced == null) {
+                    binder = created;
+                } else {
+                    created.close(); // 并发下败者：刚绑定的原生路由立即注销，不泄漏
+                    binder = raced;
+                }
+            }
+            // 评审 #90：times 是 pattern 级原生路由属性，同 pattern 覆盖（含不同能力位）
+            // 必须以合并视图为准同步；旧实现直接复用首次绑定，times 变更静默失效。
+            ApiSpec effective = generations.snapshot().specFor(spec.pattern());
+            if (effective != null && !binder.updateTimes(spec, effective.nativeTimes())) {
+                markDegraded();
+            }
             //  注册超时被降级（规则已在内存发布，但驱动层未生效）→ 标记 runtime 降级仅用于
             //  **可观测/自愈判定**；绝不因此重建 Context（2026-09-29 裁定：路由是辅助设施，
             //  其可用性不得绑架会话/Context 生命周期；2026-09-30 收口后 Context 每 case 重建，
