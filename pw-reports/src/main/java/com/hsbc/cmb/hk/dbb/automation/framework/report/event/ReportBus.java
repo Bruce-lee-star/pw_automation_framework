@@ -62,10 +62,8 @@ public final class ReportBus {
 
     private static final Logger log = LoggerFactory.getLogger(ReportBus.class);
 
-    /** 未显式配置时的 run scope；同 scope 的下一轮才算 rerun，不同 runner 应各自传唯一 scope。 */
+    /** 单一逻辑 run 的默认 scope；Failsafe 重跑由同一总线上的第二次 startRun 表达。 */
     public static final String DEFAULT_RUN_SCOPE = "default";
-    /** 系统属性 / 环境变量：为独立 runner 指定 run scope，避免同 JVM 多 runner 被误判为 rerun。 */
-    public static final String RUN_SCOPE_PROPERTY = "pw.report.run-scope";
 
     private static volatile ReportBus defaultBus;
 
@@ -170,15 +168,15 @@ public final class ReportBus {
     }
 
     /**
-     * 带 run scope 的开跑。只有同一 scope 已完成后再次开跑才算 rerun；
-     * 同 JVM 内多个独立 runner 传不同 scope 时各自干净起步，不继承上一轮会话。
+     * 带 run scope 的开跑。scope 仅作内部/测试隔离，业务不配置；默认 scope 下同一总线
+     * 第二次 startRun 即 Failsafe rerun。
      */
     public void startRun(String scope) {
         if (!enabled) {
             return;
         }
         String effective = scope == null || scope.isBlank() ? DEFAULT_RUN_SCOPE : scope;
-        // Surefire rerunFailingTestsCount 会在同一 JVM 内分多轮重跑：同一 scope 已 finishRun 后
+        // Failsafe rerunFailingTestsCount 会在同一 JVM 内分多轮重跑：同一 scope 已 finishRun 后
         // 再 startRun 才算 rerun，保留首轮会话，避免首轮通过但未参与重跑的用例被清掉。
         rerunRound = finishedRunScopes.contains(effective);
         if (!rerunRound) {
@@ -226,21 +224,6 @@ public final class ReportBus {
     /** 当前 run scope；测试与诊断可据此确认是否走了预期的 rerun 继承路径。 */
     public String currentRunScope() {
         return runScope;
-    }
-
-    /** 显式配置的 run scope；未配置返回 {@code null}（自动 scope 才允许独立 runner 互不继承）。 */
-    public static String explicitRunScope() {
-        String scope = System.getProperty(RUN_SCOPE_PROPERTY);
-        if (scope == null || scope.isBlank()) {
-            scope = System.getenv("PW_REPORT_RUN_SCOPE");
-        }
-        return scope == null || scope.isBlank() ? null : scope;
-    }
-
-    /** 从系统属性 / 环境变量解析 run scope；未配置时返回 {@link #DEFAULT_RUN_SCOPE}。 */
-    public static String configuredRunScope() {
-        String scope = explicitRunScope();
-        return scope == null ? DEFAULT_RUN_SCOPE : scope;
     }
 
     /**

@@ -98,7 +98,7 @@ class ReportBusOrderingTest {
             ReportBus.installDefault(second);
 
             assertThat(ReportBusLifecycleRunSink.currentRunBus()).isSameAs(first);
-            assertThat(first.currentRunScope()).startsWith("auto:JUNIT5:");
+            assertThat(first.currentRunScope()).isEqualTo(ReportBus.DEFAULT_RUN_SCOPE);
 
             LifecycleRunDispatcher.finishRun();
             assertThat(ReportBusLifecycleRunSink.currentRunBus()).isSameAs(second);
@@ -111,11 +111,37 @@ class ReportBusOrderingTest {
     }
 
     @Test
-    @DisplayName("自动 run scope 包含引擎与实例标识，独立 runner 不继承会话")
-    void automaticRunScopeIsEngineAndInstanceSpecific(@TempDir Path dir) {
-        String savedScope = System.getProperty(ReportBus.RUN_SCOPE_PROPERTY);
+    @DisplayName("L2 run 固定默认 scope：同一总线第二次 startRun 即 Failsafe rerun")
+    void lifecycleSinkUsesDefaultScopeForFailsafeRerun(@TempDir Path dir) {
         ReportBus previousBus = ReportBus.getDefault();
-        System.clearProperty(ReportBus.RUN_SCOPE_PROPERTY);
+        ReportBus bus = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
+        try {
+            ReportBus.installDefault(bus);
+            ReportBusLifecycleRunSink sink = new ReportBusLifecycleRunSink();
+
+            sink.runStarted(CaseKind.TDD, "JUNIT5");
+            assertThat(bus.currentRunScope()).isEqualTo(ReportBus.DEFAULT_RUN_SCOPE);
+            bus.startCase("c1", "f", "s", List.of(), "f.feature");
+            bus.finishCase(bus.captureHandle(), TestResult.SUCCESS, null, 1);
+            sink.runFinished();
+            assertThat(bus.outcomeSnapshots()).extracting(TestOutcome::getOutcomeId)
+                    .containsExactly("c1");
+
+            sink.runStarted(CaseKind.TDD, "JUNIT5");
+            assertThat(bus.currentRunScope()).isEqualTo(ReportBus.DEFAULT_RUN_SCOPE);
+            assertThat(bus.outcomeSnapshots()).extracting(TestOutcome::getOutcomeId)
+                    .containsExactly("c1");
+            sink.runFinished();
+        } finally {
+            ReportBusLifecycleRunSink.resetForTest();
+            ReportBus.installDefault(previousBus);
+        }
+    }
+
+    @Test
+    @DisplayName("不同 ReportBus 实例互不继承会话")
+    void differentBusStartsClean(@TempDir Path dir) {
+        ReportBus previousBus = ReportBus.getDefault();
         ReportBus first = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
         ReportBus second = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
         try {
@@ -123,47 +149,17 @@ class ReportBusOrderingTest {
 
             ReportBus.installDefault(first);
             sink.runStarted(CaseKind.TDD, "JUNIT5");
-            String firstScope = first.currentRunScope();
+            first.startCase("c1", "f", "s", List.of(), "f.feature");
+            first.finishCase(first.captureHandle(), TestResult.SUCCESS, null, 1);
             sink.runFinished();
 
             ReportBus.installDefault(second);
-            sink.runStarted(CaseKind.BDD, "CUCUMBER");
-            String secondScope = second.currentRunScope();
+            sink.runStarted(CaseKind.TDD, "JUNIT5");
+            assertThat(second.outcomeSnapshots()).isEmpty();
             sink.runFinished();
-
-            assertThat(firstScope).startsWith("auto:JUNIT5:");
-            assertThat(secondScope).startsWith("auto:CUCUMBER:");
-            assertThat(firstScope).isNotEqualTo(secondScope);
         } finally {
             ReportBusLifecycleRunSink.resetForTest();
             ReportBus.installDefault(previousBus);
-            if (savedScope == null) {
-                System.clearProperty(ReportBus.RUN_SCOPE_PROPERTY);
-            } else {
-                System.setProperty(ReportBus.RUN_SCOPE_PROPERTY, savedScope);
-            }
         }
-    }
-
-    @Test
-    @DisplayName("run scope 决定 rerun：不同 runner 干净起步，同 scope 才继承首轮会话")
-    void runScopeControlsRerunInheritance(@TempDir Path dir) {
-        ReportBus bus = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
-        bus.startRun("runner-a");
-        bus.startCase("c1", "f", "s", List.of(), "f.feature");
-        bus.finishCase(bus.captureHandle(), TestResult.SUCCESS, null, 1);
-        bus.finishRun();
-
-        bus.startRun("runner-b");
-        assertThat(bus.currentRunScope()).isEqualTo("runner-b");
-        assertThat(bus.outcomeSnapshots()).isEmpty();
-
-        bus.startCase("c2", "f", "s2", List.of(), "f.feature");
-        bus.finishCase(bus.captureHandle(), TestResult.SUCCESS, null, 1);
-        bus.finishRun();
-
-        bus.startRun("runner-b");
-        assertThat(bus.outcomeSnapshots()).extracting(TestOutcome::getOutcomeId)
-                .containsExactly("c2");
     }
 }

@@ -172,32 +172,22 @@ class PluginEventChainTest {
     @Test
     @DisplayName("Scenario Outline 行号取 example 稳定行位置，二次 run 不累计")
     void outlineRowNumberUsesStableLineAndResetsOnRunStarted() {
-        String savedScope = System.getProperty(ReportBus.RUN_SCOPE_PROPERTY);
         ReportBus bus = ReportBus.getDefault();
-        // 显式 scope 表示同一逻辑 run 的 rerun；未配置时自动 scope 会按 runner 实例隔离。
-        System.setProperty(ReportBus.RUN_SCOPE_PROPERTY, "plugin-outline-rerun");
-        try {
-            startRun();
-            startOutlineCase(12, "Outline");
-            finishCase(Status.PASSED, null, 1);
-            startOutlineCase(20, "Outline");
-            finishCase(Status.PASSED, null, 1);
-            finishRun();
+        startRun();
+        startOutlineCase(12, "Outline");
+        finishCase(Status.PASSED, null, 1);
+        startOutlineCase(20, "Outline");
+        finishCase(Status.PASSED, null, 1);
+        finishRun();
 
-            startRun();
-            startOutlineCase(12, "Outline second round");
-            finishCase(Status.PASSED, null, 1);
-            finishRun();
+        // 同一总线第二次 startRun 即 Failsafe rerun：首轮行号保留，重跑按稳定行号覆盖。
+        startRun();
+        startOutlineCase(12, "Outline second round");
+        finishCase(Status.PASSED, null, 1);
+        finishRun();
 
-            assertThat(bus.outcomeSnapshots()).extracting(TestOutcome::getExampleRowNumber)
-                    .containsExactly(12, 20, 12);
-        } finally {
-            if (savedScope == null) {
-                System.clearProperty(ReportBus.RUN_SCOPE_PROPERTY);
-            } else {
-                System.setProperty(ReportBus.RUN_SCOPE_PROPERTY, savedScope);
-            }
-        }
+        assertThat(bus.outcomeSnapshots()).extracting(TestOutcome::getExampleRowNumber)
+                .containsExactly(12, 20, 12);
     }
 
     // ------------------------------------------------------------------ fixtures

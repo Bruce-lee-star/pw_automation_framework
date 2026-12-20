@@ -3,19 +3,16 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.event;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseKind;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleRunSink;
 
-import java.util.concurrent.atomic.AtomicLong;
-
 /**
  * L2 run 级生命周期到 {@link ReportBus} 的 SPI 适配器。
  *
- * <p>run 开始时把总线与 scope 绑定为一次 {@link BoundRun}：后续身份提升与 runFinished 都写回
- * 同一总线，避免运行期 {@code installDefault} 替换后 case 写旧总线、run 写新总线。未显式配置
- * {@code pw.report.run-scope} 时自动生成含引擎与总线实例标识的 scope，使同 JVM 多个独立 runner
- * 互不继承；显式 scope 仍保留 Surefire rerun 继承语义。</p>
+ * <p>run 开始时把总线绑定为一次 {@link BoundRun}：后续身份提升与 runFinished 都写回同一总线，
+ * 避免运行期 {@code installDefault} 替换后 case 写旧总线、run 写新总线。rerun 语义完全由
+ * {@code maven-failsafe-plugin} 的 {@code rerunFailingTestsCount} 决定：同一总线上的第二次
+ * startRun 即重跑轮，不向业务暴露 run scope 配置。</p>
  */
 public final class ReportBusLifecycleRunSink implements LifecycleRunSink {
 
-    private static final AtomicLong RUN_SEQ = new AtomicLong();
     private static volatile BoundRun BOUND;
 
     @Override
@@ -24,9 +21,9 @@ public final class ReportBusLifecycleRunSink implements LifecycleRunSink {
         if (bus == null) {
             return;
         }
-        BoundRun bound = new BoundRun(bus, scopeFor(bus, kind, engine));
+        BoundRun bound = new BoundRun(bus);
         BOUND = bound;
-        bus.startRun(bound.scope());
+        bus.startRun();
         bus.markRunIdentity(kind, engine);
     }
 
@@ -59,17 +56,6 @@ public final class ReportBusLifecycleRunSink implements LifecycleRunSink {
         BOUND = null;
     }
 
-    private static String scopeFor(ReportBus bus, CaseKind kind, String engine) {
-        String explicit = ReportBus.explicitRunScope();
-        if (explicit != null) {
-            return explicit;
-        }
-        String safeEngine = engine == null || engine.isBlank()
-                ? kind.name()
-                : engine.replaceAll("[^A-Za-z0-9_.-]", "_");
-        return "auto:" + safeEngine + ":" + System.identityHashCode(bus) + ":" + RUN_SEQ.incrementAndGet();
-    }
-
-    private record BoundRun(ReportBus bus, String scope) {
+    private record BoundRun(ReportBus bus) {
     }
 }
