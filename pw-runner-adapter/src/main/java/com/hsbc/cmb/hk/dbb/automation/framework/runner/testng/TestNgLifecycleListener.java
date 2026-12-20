@@ -13,9 +13,11 @@ import org.testng.ITestListener;
 import org.testng.ITestResult;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -39,7 +41,13 @@ public final class TestNgLifecycleListener implements ITestListener, ISuiteListe
     /** 引擎标识，进入报告 caseEngine；对拍时以本常量为 TestNG 路身份。 */
     public static final String ENGINE = "TESTNG";
 
-    private static final Set<TestNgLifecycleListener> ACTIVE = ConcurrentHashMap.newKeySet();
+    /**
+     * 仍可复用的监听器：suite 正常结束只清状态、不摘注册，异常终止时
+     * {@link #clearAllRuntimeState()} 才能覆盖到后续 suite 复用的同一实例。
+     * 弱键避免不再被引用的实例被静态集合长期持有。
+     */
+    private static final Set<TestNgLifecycleListener> ACTIVE =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
     private final Map<ITestResult, CaseHandle> handles = new ConcurrentHashMap<>();
     private final Map<String, AttemptState> attempts = new ConcurrentHashMap<>();
@@ -123,16 +131,21 @@ public final class TestNgLifecycleListener implements ITestListener, ISuiteListe
 
     @Override
     public void onFinish(ISuite suite) {
+        // 只清运行态，不摘 ACTIVE：同一实例可被后续 suite / runner 复用，
+        // 异常终止时仍需被全局兜底清理覆盖。
         clearRuntimeState();
-        ACTIVE.remove(this);
     }
 
     /** suite 异常终止时由 run listener 兜底清理，避免长跑 / 同 JVM 多 suite 状态串扰。 */
     public static void clearAllRuntimeState() {
-        for (TestNgLifecycleListener listener : ACTIVE) {
+        List<TestNgLifecycleListener> listeners;
+        synchronized (ACTIVE) {
+            listeners = List.copyOf(ACTIVE);
+        }
+        for (TestNgLifecycleListener listener : listeners) {
             listener.clearRuntimeState();
         }
-        ACTIVE.clear();
+        // 不 ACTIVE.clear()：复用实例必须持续可发现；弱键集合自行回收不再被引用的实例。
     }
 
     private void clearRuntimeState() {

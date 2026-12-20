@@ -191,6 +191,32 @@ public class TestNgLifecycleListenerTest {
     }
 
     @Test
+    public void reusedListenerStaysCoveredByGlobalCleanup() {
+        AssertionError firstError = new AssertionError("first suite failed");
+        ITestResult first = result("reuse-cleanup", firstError);
+        when(first.wasRetried()).thenReturn(true);
+        listener.onTestStart(first);
+        listener.onTestSkipped(first);
+        ((org.testng.ISuiteListener) listener).onFinish(null);
+
+        AssertionError secondError = new AssertionError("second suite failed");
+        ITestResult second = result("reuse-cleanup", secondError);
+        when(second.wasRetried()).thenReturn(true);
+        listener.onTestStart(second);
+        listener.onTestSkipped(second);
+        assertTrue(retrySignals.isEmpty());
+
+        TestNgLifecycleListener.clearAllRuntimeState();
+
+        ITestResult third = result("reuse-cleanup", null);
+        listener.onTestStart(third);
+        listener.onTestSuccess(third);
+
+        assertTrue(retrySignals.isEmpty());
+        assertEquals(3, finished.size());
+    }
+
+    @Test
     public void parameterizedTestUsesStableSuffixAndTags() {
         ITestResult result = result("param", null, "alpha", 2);
         when(result.getMethod().getGroups()).thenReturn(new String[]{"smoke"});

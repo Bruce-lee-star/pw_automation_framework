@@ -269,8 +269,8 @@ public final class MigrationEvidenceSink {
                 hookRegistered = true;
             }
             if (runListener == null) {
-                // 总线构造时已安装则直接复用，保证 RunStarted / 首个 CaseStarted 没被漏掉；
-                // 若迁移开关是总线创建后才打开，仍允许在此补装。
+                // 总线构造时已无条件安装则直接复用，保证 RunStarted / 首个 CaseStarted 没被漏掉；
+                // 若进程里没有总线（纯 API 编程式调用），这里仍按当前开关补装。
                 ReportBus bus = ReportBus.installed();
                 runListener = MigrationRunListener.installed(bus);
                 if (runListener == null) {
@@ -376,13 +376,15 @@ public final class MigrationEvidenceSink {
                     }
                 }
             }
-            recordCount.set(array.size());
+            // 计数只认本次合并后的数组：meta / run / 内存计数三者同源，异常恢复重放也不会分叉。
+            long mergedRecords = array.size();
+            recordCount.set(mergedRecords);
             Path tmp = roleDir.resolve("snapshot.json.tmp");
             Files.writeString(tmp, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(array),
                     StandardCharsets.UTF_8);
             Files.move(tmp, snapshot, StandardCopyOption.REPLACE_EXISTING);
-            writeMeta(true);
-            writeRun(snapshot, array);
+            writeMeta(true, mergedRecords);
+            writeRun(array, mergedRecords);
             for (Path part : partFiles) {
                 Files.deleteIfExists(part);
             }
@@ -419,7 +421,7 @@ public final class MigrationEvidenceSink {
      * 时间优先取总线监听器（真实 case 边界）；没有总线时按证据流首末记录兜底，
      * {@code caseId} 也只有 {@code "-"} 一个桶——这种情况在报告里如实标注，不假装有场景。
      */
-    private void writeRun(Path snapshot, ArrayNode records) throws IOException {
+    private void writeRun(ArrayNode records, long mergedRecords) throws IOException {
         ObjectNode doc = mapper.createObjectNode();
         doc.put("schemaVersion", SCHEMA_VERSION);
 
@@ -461,14 +463,12 @@ public final class MigrationEvidenceSink {
         run.put("mode", ConfigRegistry.API_MIGRATION_MODE.stringValue());
         run.put("keyMode", ConfigRegistry.API_MIGRATION_KEY_MODE.stringValue());
         run.put("enabled", ConfigRegistry.API_MIGRATION_ENABLED.booleanValue());
-        run.put("records", recordCount.get());
+        run.put("records", mergedRecords);
         run.put("captureError", captureErrors.get());
         run.put("snapshotComplete", true);
-        // 只有真拿到总线事件（run 开跑或 case 落定）才算总线来源；纯 API 编程式调用即使
-        // 进程里有总线，也不该在报告里冒充"有场景边界"。
-        boolean fromBus = listener != null
-                && ((listener.runStartedAt() != null && !listener.runStartedAt().isEmpty())
-                || !metas.isEmpty());
+        // caseSource 表示用例维度来源：只有真拿到 case 边界才算总线来源。run 开跑事件
+        // 在纯 API 进程里也会由 JUnit launcher 触发，不能仅凭它冒充"有场景边界"。
+        boolean fromBus = !metas.isEmpty();
         run.put("caseSource", fromBus ? "REPORT_BUS" : "EVIDENCE");
         // L2 身份拆分：caseSource 保留既有取值兼容，kind/engine 单独落盘供报告解释来源。
         // 运行级只反映全 run 的共同事实；混合值写 MIXED，不做"取第一个"的失真摘要。
@@ -646,6 +646,10 @@ public final class MigrationEvidenceSink {
     }
 
     private void writeMeta(boolean complete) throws IOException {
+        writeMeta(complete, recordCount.get());
+    }
+
+    private void writeMeta(boolean complete, long records) throws IOException {
         ObjectNode meta = mapper.createObjectNode();
         meta.put("schemaVersion", SCHEMA_VERSION);
         meta.put("runId", runId);
@@ -653,7 +657,7 @@ public final class MigrationEvidenceSink {
         meta.put("mode", ConfigRegistry.API_MIGRATION_MODE.stringValue());
         meta.put("keyMode", ConfigRegistry.API_MIGRATION_KEY_MODE.stringValue());
         meta.put("enabled", ConfigRegistry.API_MIGRATION_ENABLED.booleanValue());
-        meta.put("records", recordCount.get());
+        meta.put("records", records);
         meta.put("captureError", captureErrors.get());
         meta.put("snapshotComplete", complete);
         meta.put("mergedAt", FrameworkClock.instant().toString());

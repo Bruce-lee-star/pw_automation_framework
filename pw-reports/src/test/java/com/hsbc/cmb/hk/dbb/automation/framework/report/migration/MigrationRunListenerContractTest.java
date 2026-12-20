@@ -114,4 +114,35 @@ class MigrationRunListenerContractTest {
             }
         }
     }
+
+    @Test
+    @DisplayName("迁移开关晚开：总线构造期的监听器仍保留开关打开前的 run/case 元数据")
+    void lateEnableKeepsEarlierRunAndCaseEvents() {
+        String previousEnabled = System.getProperty("api.migration.enabled");
+        ReportBus previous = ReportBus.installed();
+        System.setProperty("api.migration.enabled", "false");
+        ReportBus bus = new ReportBus(PwReportsConfig.builder().build());
+        try {
+            ReportBus.installDefault(bus);
+            MigrationRunListener listener = MigrationRunListener.installed(bus);
+            assertThat(listener).isNotNull();
+
+            bus.startRun();
+            bus.startCase("late-case", "late-feature", "late scenario", List.of());
+            System.setProperty("api.migration.enabled", "true");
+
+            assertThat(MigrationRunListener.installIfEnabled(bus)).isSameAs(listener);
+            assertThat(listener.runStartedAt()).isNotBlank();
+            assertThat(listener.lookup("late-case")).isNotNull();
+            assertThat(listener.lookup("late-case").feature()).isEqualTo("late-feature");
+        } finally {
+            bus.finishRun();
+            ReportBus.installDefault(previous);
+            if (previousEnabled == null) {
+                System.clearProperty("api.migration.enabled");
+            } else {
+                System.setProperty("api.migration.enabled", previousEnabled);
+            }
+        }
+    }
 }

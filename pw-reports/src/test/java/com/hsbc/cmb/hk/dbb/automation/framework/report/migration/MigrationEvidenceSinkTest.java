@@ -7,8 +7,10 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiCallEvidence
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiComparisonPolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ValuePattern;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseKind;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseFinishedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseStartedEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
 import org.junit.jupiter.api.AfterEach;
@@ -252,8 +254,42 @@ class MigrationEvidenceSinkTest {
                 StandardCharsets.UTF_8));
         JsonNode run = MAPPER.readTree(Files.readString(sink.roleDir().resolve("run.json"),
                 StandardCharsets.UTF_8));
-        assertThat(meta.path("records").asLong()).isEqualTo(2);
-        assertThat(run.path("run").path("records").asLong()).isEqualTo(2);
+        assertThat(meta.path("records").asLong()).isEqualTo(secondJson.size());
+        assertThat(run.path("run").path("records").asLong()).isEqualTo(secondJson.size());
+        assertThat(sink.recordedCount()).isEqualTo(secondJson.size());
+    }
+
+    @Test
+    @DisplayName("迁移开关晚开：开关打开前发生的 run/case 仍进入 run.json")
+    void lateEnabledMigrationRecoversEarlierBusMetadata() throws Exception {
+        String previousEnabled = System.getProperty("api.migration.enabled");
+        ReportBus previousBus = ReportBus.installed();
+        System.setProperty("api.migration.enabled", "false");
+        ReportBus bus = new ReportBus(PwReportsConfig.builder().build());
+        try {
+            ReportBus.installDefault(bus);
+            bus.startRun();
+            bus.startCase("late-case", "late-feature", "late scenario", List.of());
+            System.setProperty("api.migration.enabled", "true");
+
+            sink.record(evidence("{\"id\":1}").toBuilder().caseId("late-case").build());
+            sink.merge();
+
+            JsonNode doc = MAPPER.readTree(Files.readString(sink.roleDir().resolve("run.json"),
+                    StandardCharsets.UTF_8));
+            assertThat(doc.path("run").path("caseSource").asText()).isEqualTo("REPORT_BUS");
+            assertThat(doc.path("cases")).hasSize(1);
+            assertThat(doc.path("cases").get(0).path("feature").asText()).isEqualTo("late-feature");
+            assertThat(doc.path("cases").get(0).path("scenario").asText()).isEqualTo("late scenario");
+        } finally {
+            bus.finishRun();
+            ReportBus.installDefault(previousBus);
+            if (previousEnabled == null) {
+                System.clearProperty("api.migration.enabled");
+            } else {
+                System.setProperty("api.migration.enabled", previousEnabled);
+            }
+        }
     }
 
     @Test

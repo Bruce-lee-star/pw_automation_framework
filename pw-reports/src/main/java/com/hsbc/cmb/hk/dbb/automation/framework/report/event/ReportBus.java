@@ -103,8 +103,9 @@ public final class ReportBus {
                 sinks.add(new HttpPushSink(config));
             }
         }
-        // 迁移监听器必须随总线装配：等首条 API 证据才装会错过 RunStarted 与首个 CaseStarted。
-        MigrationRunListener.installIfEnabled(this);
+        // 迁移监听器必须随总线装配且与迁移开关无关：开关可能在 run 开跑后才打开，
+        // 等首条证据才装会永久错过 RunStarted 与首个 CaseStarted。
+        MigrationRunListener.install(this);
     }
 
     // ---------------------------------------------------------------- singleton

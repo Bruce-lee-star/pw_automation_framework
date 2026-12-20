@@ -26,9 +26,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * 不接监听器时，sink 只能按证据流推出 {@code caseId="-" + 首末记录时间}，
  * 报告的 case 维度会退化成"一个匿名桶"。</p>
  *
- * <p><b>安装时机</b>：随 {@link ReportBus} 构造即注册，不等首条证据；否则 RunStarted 与
- * 首个 CaseStarted 已经过去，首例元数据永久缺失。总线与监听器用弱键注册表关联，
- * 避免 sink 侧再持有进程级静态单例。</p>
+ * <p><b>安装时机</b>：随 {@link ReportBus} 构造即注册，且不受 {@code api.migration.enabled}
+ * 影响；否则开关晚开时 RunStarted 与首个 CaseStarted 已经过去，首例元数据永久缺失。
+ * 总线与监听器用弱键注册表关联，避免 sink 侧再持有进程级静态单例。</p>
  *
  * <p><b>身份双轨</b>：{@code outcomeId} 是报告产物唯一键（同名冲突带 -2/-3），
  * {@code canonicalCaseId} 是证据侧执行 ID；两者都留在 CaseMeta，迁移层按 canonical 回查。</p>
@@ -54,10 +54,22 @@ public final class MigrationRunListener implements ReportSink {
         return installIfEnabled(ReportBus.installed());
     }
 
-    /** 由 ReportBus 构造期调用；开关关闭或报告总线未启用时不装。 */
+    /** 开关条件满足时的兼容入口；条件不满足返回 {@code null}。 */
     public static MigrationRunListener installIfEnabled(ReportBus bus) {
         if (bus == null || !bus.isEnabled()
                 || !ConfigRegistry.API_MIGRATION_ENABLED.booleanValue()) {
+            return null;
+        }
+        return install(bus);
+    }
+
+    /**
+     * 总线构造期无条件装配：{@code api.migration.enabled} 可能在 run 开跑后才打开，
+     * 只有先接上事件流，晚开开关时才能拿到之前发生的 RunStarted / CaseStarted。
+     * 迁移未启用时该监听器只空转，不写任何产物。
+     */
+    public static MigrationRunListener install(ReportBus bus) {
+        if (bus == null) {
             return null;
         }
         return INSTALLED.computeIfAbsent(bus, key -> {
