@@ -16,6 +16,10 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
 
 /**
  * caseId 的唯一生成口径（L2）。
@@ -88,8 +92,9 @@ public final class CaseIdGenerator {
      * 参数化用例的稳定后缀：只输出摘要，绝不把原始参数值写进 logicalCaseKey。
      *
      * <p>每个参数先按位置做带长度的类型编码，消除 {@code ["a-b","c"] / ["a","b-c"]} 与
-     * {@code null / "null"} 这类碰撞；未知对象只用类名，避免默认 {@code toString()}
-     * 中的身份 hash / 时间戳跨轮漂移。runner 有 invocation index 时仍优先用 index。</p>
+     * {@code null / "null"} 这类碰撞；不可反射的 JDK 值对象改用显式 {@code toString()}
+     * 稳定契约，未覆写 {@code toString()} 时仍只用类名，避免默认身份 hash / 时间戳
+     * 跨轮漂移。runner 有 invocation index 时仍优先用 index。</p>
      */
     public static String stableParameterSuffix(Object[] parameters) {
         if (parameters == null || parameters.length == 0) {
@@ -112,8 +117,9 @@ public final class CaseIdGenerator {
     }
 
     /**
-     * 结构编码：数组 / Collection / Map / record / POJO 都按字段与位置递归编码，
-     * 不再退化成类名，避免多行复杂参数落进同一个 logicalKey。最终仍只进入摘要，不泄漏原值。
+     * 结构编码：数组 / Collection / Map / Optional / record / POJO 都按字段与位置递归编码，
+     * 不再退化成类名，避免多行复杂参数落进同一个 logicalKey。JDK 模块内不可反射的类
+     * 改用显式 {@code toString()} 编码；最终仍只进入摘要，不泄漏原值。
      */
     private static String stableToken(Object value, int depth) {
         if (value == null) {
@@ -127,6 +133,18 @@ public final class CaseIdGenerator {
         }
         if (value instanceof Enum<?> e) {
             return "E:" + e.getDeclaringClass().getName() + ":" + e.name();
+        }
+        if (value instanceof Optional<?> optional) {
+            return optional.isPresent() ? "P:" + stableToken(optional.get(), depth + 1) : "P:empty";
+        }
+        if (value instanceof OptionalInt optionalInt) {
+            return optionalInt.isPresent() ? "PI:" + optionalInt.getAsInt() : "PI:empty";
+        }
+        if (value instanceof OptionalLong optionalLong) {
+            return optionalLong.isPresent() ? "PL:" + optionalLong.getAsLong() : "PL:empty";
+        }
+        if (value instanceof OptionalDouble optionalDouble) {
+            return optionalDouble.isPresent() ? "PD:" + optionalDouble.getAsDouble() : "PD:empty";
         }
         if (value instanceof Number || value instanceof Boolean || value instanceof Character
                 || value instanceof java.time.temporal.TemporalAccessor || value instanceof java.util.UUID) {
@@ -174,17 +192,44 @@ public final class CaseIdGenerator {
         }
         StringBuilder encoded = new StringBuilder(type.isRecord() ? "R:" : "O:")
                 .append(type.getName()).append('{');
-        for (Field field : fields) {
-            encoded.append(field.getName()).append('=');
-            try {
+        try {
+            for (Field field : fields) {
                 field.setAccessible(true);
-                encoded.append(stableToken(field.get(value), depth + 1));
-            } catch (Throwable t) {
-                encoded.append('?');
+                encoded.append(field.getName()).append('=')
+                        .append(stableToken(field.get(value), depth + 1)).append(';');
             }
-            encoded.append(';');
+            return encoded.append('}').toString();
+        } catch (Throwable t) {
+            return stableFallback(value, type);
         }
-        return encoded.append('}').toString();
+    }
+
+    /**
+     * JDK 模块内类拒绝 setAccessible 时的兜底：显式 toString 视为稳定值契约；
+     * 仍使用 Object 默认 toString（含身份 hash）时只保留类名，维持跨轮稳定。
+     */
+    private static String stableFallback(Object value, Class<?> type) {
+        if (usesObjectToString(type)) {
+            return "O:" + type.getName();
+        }
+        try {
+            String rendered = value.toString();
+            String identity = type.getName() + "@" + Integer.toHexString(System.identityHashCode(value));
+            if (rendered == null || rendered.isEmpty() || identity.equals(rendered)) {
+                return "O:" + type.getName();
+            }
+            return "T:" + type.getName() + ":" + rendered.length() + ":" + rendered;
+        } catch (Throwable t) {
+            return "O:" + type.getName();
+        }
+    }
+
+    private static boolean usesObjectToString(Class<?> type) {
+        try {
+            return type.getMethod("toString").getDeclaringClass() == Object.class;
+        } catch (Throwable t) {
+            return true;
+        }
     }
 
     private static byte[] digest(String raw) {

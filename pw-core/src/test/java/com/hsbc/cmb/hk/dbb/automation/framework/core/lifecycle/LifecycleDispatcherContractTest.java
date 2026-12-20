@@ -8,12 +8,14 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.time.Duration;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
@@ -115,6 +117,25 @@ public class LifecycleDispatcherContractTest {
         assertNotEquals(list, set);
         assertNotEquals(map, record);
         assertFalse(record.contains("k"));
+    }
+
+    @Test
+    public void nonReflectableJdkValuesKeepDistinctStableSuffixes() {
+        String optionalA = CaseIdGenerator.stableParameterSuffix(new Object[]{Optional.of("a")});
+        String optionalB = CaseIdGenerator.stableParameterSuffix(new Object[]{Optional.of("b")});
+        String optionalEmpty = CaseIdGenerator.stableParameterSuffix(new Object[]{Optional.empty()});
+
+        assertNotEquals(optionalA, optionalB);
+        assertNotEquals(optionalA, optionalEmpty);
+        assertEquals(optionalA, CaseIdGenerator.stableParameterSuffix(new Object[]{Optional.of("a")}));
+        assertNotEquals(CaseIdGenerator.logicalTdd("LoginTest", "login", optionalA),
+                CaseIdGenerator.logicalTdd("LoginTest", "login", optionalB));
+
+        String oneSecond = CaseIdGenerator.stableParameterSuffix(new Object[]{Duration.ofSeconds(1)});
+        String twoSeconds = CaseIdGenerator.stableParameterSuffix(new Object[]{Duration.ofSeconds(2)});
+
+        assertNotEquals(oneSecond, twoSeconds);
+        assertEquals(oneSecond, CaseIdGenerator.stableParameterSuffix(new Object[]{Duration.ofSeconds(1)}));
     }
 
     @Test
