@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseKind;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleEventSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleEventSinkRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleRunDispatcher;
@@ -90,6 +91,39 @@ class CucumberIdentityE2ETest {
                 baseline.snapshot().getParent(), candidate.snapshot().getParent(), dir.resolve("compare"));
         assertThat(comparison.report().path("summary").path("totalApis").asInt()).isEqualTo(1);
         assertThat(comparison.report().toString()).doesNotContain("API_MISSING", "API_EXTRA");
+    }
+
+    @Test
+    void cucumberEngineThenJupiterRunRestoresTddIdentity() throws IOException {
+        Path output = dir.resolve("mixed-engine");
+        Files.createDirectories(output);
+        System.setProperty("pw.report.output", output.toString());
+        System.setProperty("api.migration.run-id", "e2e-mixed");
+        System.setProperty("api.migration.role", "BASELINE");
+        System.setProperty("api.migration.enabled", "true");
+        System.setProperty("api.migration.key-mode", "CASE_STEP");
+        System.setProperty("api.migration.flush.records", "1");
+
+        IdentitySteps.CucumberCapture.reset();
+        ReportBus bus = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(output).build());
+        ReportBus.installDefault(bus);
+        MigrationEvidenceSink.getDefault().resetForTest();
+
+        // 外层 JUnit5 launcher 先开跑；Cucumber engine 结束后必须恢复 TDD 身份，
+        // 否则后续同 launcher 的 Jupiter 用例会被 BDD 互斥门控误抑制。
+        LifecycleRunDispatcher.startRun(CaseKind.TDD, "JUNIT5");
+        org.junit.runner.Result junit = new org.junit.runner.JUnitCore()
+                .run(CucumberIdentityRunner.class);
+        assertThat(junit.getFailures()).isEmpty();
+        assertThat(junit.wasSuccessful()).isTrue();
+
+        assertThat(LifecycleRunDispatcher.currentIdentity())
+                .isEqualTo(new LifecycleRunDispatcher.RunIdentity(CaseKind.TDD, "JUNIT5"));
+        assertThat(bus.runKind()).isEqualTo(CaseKind.TDD);
+        assertThat(bus.runEngine()).isEqualTo("JUNIT5");
+        assertThat(bus.outcomeSnapshots()).hasSize(1);
+
+        LifecycleRunDispatcher.finishRun();
     }
 
     private RunResult runCucumber(String runId, String role, Path output) throws IOException {

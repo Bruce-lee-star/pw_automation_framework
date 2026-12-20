@@ -8,6 +8,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.UserStory;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.sink.ReportSink;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -157,6 +159,71 @@ class ReportBusOrderingTest {
             sink.runStarted(CaseKind.TDD, "JUNIT5");
             assertThat(second.outcomeSnapshots()).isEmpty();
             sink.runFinished();
+        } finally {
+            ReportBusLifecycleRunSink.resetForTest();
+            ReportBus.installDefault(previousBus);
+        }
+    }
+
+    @Test
+    @DisplayName("run token 校验：过期 finish 不收口后来启动的 run")
+    void staleRunFinishedDoesNotCloseLaterRun(@TempDir Path dir) {
+        ReportBus previousBus = ReportBus.getDefault();
+        ReportBus first = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
+        ReportBus second = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
+        AtomicInteger finishEvents = new AtomicInteger();
+        try {
+            ReportBus.installDefault(first);
+            ReportBusLifecycleRunSink sink = new ReportBusLifecycleRunSink();
+            second.registerSink(new ReportSink() {
+                @Override
+                public String name() {
+                    return "stale-finish-test";
+                }
+
+                @Override
+                public void accept(ReportEvent event) {
+                    if (event instanceof RunFinishedEvent) {
+                        finishEvents.incrementAndGet();
+                    }
+                }
+            });
+
+            sink.runStarted(1L, CaseKind.TDD, "JUNIT5");
+            ReportBus.installDefault(second);
+            sink.runStarted(2L, CaseKind.BDD, "CUCUMBER");
+            sink.runFinished(1L);
+
+            assertThat(finishEvents).hasValue(0);
+            assertThat(second.runKind()).isEqualTo(CaseKind.BDD);
+
+            sink.runFinished(2L);
+            assertThat(finishEvents).hasValue(1);
+        } finally {
+            ReportBusLifecycleRunSink.resetForTest();
+            ReportBus.installDefault(previousBus);
+        }
+    }
+
+    @Test
+    @DisplayName("run token 校验：过期身份更新不覆盖当前 run")
+    void staleIdentityDoesNotOverrideCurrentRun(@TempDir Path dir) {
+        ReportBus previousBus = ReportBus.getDefault();
+        ReportBus first = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
+        ReportBus second = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
+        try {
+            ReportBus.installDefault(first);
+            ReportBusLifecycleRunSink sink = new ReportBusLifecycleRunSink();
+
+            sink.runStarted(1L, CaseKind.TDD, "JUNIT5");
+            ReportBus.installDefault(second);
+            sink.runStarted(2L, CaseKind.BDD, "CUCUMBER");
+            sink.runIdentityChanged(1L, CaseKind.TDD, "JUNIT5");
+
+            assertThat(second.runKind()).isEqualTo(CaseKind.BDD);
+            assertThat(second.runEngine()).isEqualTo("CUCUMBER");
+
+            sink.runFinished(2L);
         } finally {
             ReportBusLifecycleRunSink.resetForTest();
             ReportBus.installDefault(previousBus);
