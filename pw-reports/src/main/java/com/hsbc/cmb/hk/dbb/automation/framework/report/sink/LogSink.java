@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.sink;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseFinishedEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseOutcomeUpdatedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseSignalEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseStartedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportEvent;
@@ -36,6 +37,8 @@ public final class LogSink implements ReportSink {
             }
             case CaseSignalEvent e -> log.debug("[report] case signal: {} {} attempt={}",
                     e.outcomeId(), e.signal(), e.attempt());
+            case CaseOutcomeUpdatedEvent e -> log.debug("[report] case outcome updated: {} ({})",
+                    e.outcome().getOutcomeId(), e.artifact());
             case RunFinishedEvent e -> log.info("[report] run finished: {} outcome(s)", e.outcomes().size());
         }
     }

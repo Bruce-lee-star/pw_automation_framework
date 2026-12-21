@@ -130,6 +130,7 @@ public class ConfigReaderTest {
                 {"playwright.context.recordHar.urlFilter", ""},
                 {"playwright.context.recordHar.retention.days", "7"},
                 {"playwright.context.recordHar.retention.maxFiles", "200"},
+                {"playwright.context.recordHar.closeWaitTimeoutSeconds", "10"},
         };
         for (String[] pair : expected) {
             ConfigRegistry entry = ConfigRegistry.of(pair[0]);

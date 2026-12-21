@@ -1,6 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.trace;
 
-import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 
 import java.time.Instant;
@@ -79,11 +79,11 @@ public final class HarRecordingConfig {
     }
 
     /**
-     * close 后等待 HAR 落盘的有界预算（毫秒）。复用现有 trace 写盘超时键，避免新增配置键；
+     * close 后等待 HAR 落盘的有界预算（毫秒）。使用 HAR 专属配置键，与 trace 写盘超时解耦；
      * 下限 1s，确保配置写错也不会变成无限等待。
      */
     public static long closeWaitTimeoutMs() {
-        int seconds = WebFrameworkConfig.PLAYWRIGHT_CONTEXT_CLOSE_TRACE_TIMEOUT_SECONDS.getIntValue();
+        int seconds = PlaywrightManager.config().getRecordHarCloseWaitTimeoutSeconds();
         return Math.max(1000L, Math.max(1, seconds) * 1000L);
     }
 
@@ -94,6 +94,19 @@ public final class HarRecordingConfig {
     public static String fileName(String scenarioId, long startMs, String outcome) {
         return "har-" + slug(scenarioId) + "-" + STAMP.format(Instant.ofEpochMilli(startMs))
                 + "-" + (outcome == null ? "UNKNOWN" : outcome) + ".har";
+    }
+
+    /**
+     * 脱敏产物文件名：把场景窗口与结果写进名字，便于 retention 与人读核对（不写入 HAR 正文）。
+     * 缺失时点用当前时间兜底，时长按 {@code 0} 处理，绝不产生负数。
+     */
+    public static String sanitizedFileName(String scenarioId, Long startMs, Long endMs, String outcome) {
+        long now = FrameworkClock.currentTimeMillis();
+        long start = startMs == null ? now : startMs;
+        long end = endMs == null ? start : endMs;
+        return "har-" + slug(scenarioId) + "-" + STAMP.format(Instant.ofEpochMilli(start))
+                + "-" + Math.max(0L, end - start) + "ms-"
+                + (outcome == null ? "UNKNOWN" : outcome) + ".sanitized.har";
     }
 
     /** 人读 slug：转小写，非 {@code [a-z0-9]} 段折叠为单个 {@code -}，去首尾并截断。 */

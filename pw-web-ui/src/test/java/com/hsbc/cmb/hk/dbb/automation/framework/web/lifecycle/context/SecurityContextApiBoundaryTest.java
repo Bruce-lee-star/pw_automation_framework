@@ -57,6 +57,7 @@ public class SecurityContextApiBoundaryTest {
                 ClientCertificateSpec.class,
                 ClientCertificateManager.class,
                 WebAuthnCredentialSpec.class,
+                WebAuthnCredentialView.class,
                 WebAuthnCredentialsManager.class}) {
             assertNoPlaywrightInPublicSignatures(owner);
         }

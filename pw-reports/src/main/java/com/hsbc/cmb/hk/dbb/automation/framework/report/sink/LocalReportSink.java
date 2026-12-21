@@ -4,6 +4,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseFinishedEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseOutcomeUpdatedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseSignalEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseStartedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportEvent;
@@ -95,6 +96,7 @@ public final class LocalReportSink implements ReportSink {
                 // JSON 在 CaseFinished 落（事件携带全量数据）；此处无操作
             }
             case CaseFinishedEvent e -> writeOutcomeJson(e.outcome());
+            case CaseOutcomeUpdatedEvent e -> writeOutcomeJson(e.outcome(), true);
             case CaseSignalEvent ignored -> {
                 // 信号已并入 session 证据与 outcome；per-case JSON 在 CaseFinished 落盘
             }
@@ -105,15 +107,22 @@ public final class LocalReportSink implements ReportSink {
     // ---------------------------------------------------------------- internals
 
     private void writeOutcomeJson(TestOutcome outcome) {
-        if (!writtenIds.add(outcome.getOutcomeId())) {
+        writeOutcomeJson(outcome, false);
+    }
+
+    private void writeOutcomeJson(TestOutcome outcome, boolean force) {
+        if (!force && !writtenIds.add(outcome.getOutcomeId())) {
             return; // 幂等：real-time 已写 / sweep 不重写
         }
-        try {
-            JsonWriter.writeOutcome(dir(), outcome);
-        } catch (Throwable t) {
-            errors.incrementAndGet();
-            log.error("per-case JSON write failed for {} (json is the source of truth)",
-                    outcome.getOutcomeId(), t);
+        writtenIds.add(outcome.getOutcomeId());
+        synchronized (writtenIds) {
+            try {
+                JsonWriter.writeOutcome(dir(), outcome);
+            } catch (Throwable t) {
+                errors.incrementAndGet();
+                log.error("per-case JSON write failed for {} (json is the source of truth)",
+                        outcome.getOutcomeId(), t);
+            }
         }
     }
 

@@ -587,6 +587,12 @@ public enum ConfigRegistry {
         "200",
         "HAR 目录保留文件数上限（0 表示只按天数治理）"
     ),
+    /** HAR close 后等待原始文件落盘的预算；独立于 trace 超时，避免一个开关影响两类产物。 */
+    WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_CLOSE_WAIT_TIMEOUT_SECONDS(
+        "playwright.context.recordHar.closeWaitTimeoutSeconds",
+        "10",
+        "HAR close 后等待原始文件落盘的有界预算（秒；独立于 trace 超时）"
+    ),
 
     WEB_PLAYWRIGHT_CONTEXT_LOCALE(
         "playwright.context.locale",

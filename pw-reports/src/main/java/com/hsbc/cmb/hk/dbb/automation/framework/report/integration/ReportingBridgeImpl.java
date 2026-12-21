@@ -74,6 +74,19 @@ public final class ReportingBridgeImpl implements ReportingBridge {
     }
 
     @Override
+    public void attachEvidence(String outcomeId, String text) {
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        //  显式 outcomeId 来自注册时捕获的 context 归属：收尾线程不依赖 ThreadLocal / 最近活动用例。
+        if (outcomeId != null && !outcomeId.isBlank()) {
+            bus().attachEvidenceToOutcome(outcomeId, text);
+            return;
+        }
+        bus().attachEvidence(text);
+    }
+
+    @Override
     public void recordReportData(String key, Object value) {
         if (key == null) {
             return;

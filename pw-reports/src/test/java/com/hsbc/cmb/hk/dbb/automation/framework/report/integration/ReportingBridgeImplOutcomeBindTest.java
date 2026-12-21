@@ -17,7 +17,6 @@ import java.util.regex.Pattern;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -169,6 +168,56 @@ class ReportingBridgeImplOutcomeBindTest {
             assertThat(bus.outcomeSnapshots().get(0).getHarPath()).isEqualTo("c1/har.har");
             assertThat(Files.exists(dir.resolve("c1").resolve("har.har"))).isTrue();
             assertThat(Files.exists(staging)).isFalse();
+        } finally {
+            ReportBus.installDefault(previous);
+        }
+    }
+
+    @Test
+    @DisplayName("attachEvidence(outcomeId, text) 按精确用例挂载，不依赖线程上下文")
+    void attachEvidenceByOutcomeIdDoesNotUseThreadContext() throws Exception {
+        Path dir = Files.createTempDirectory("pw-bind-evidence");
+        ReportBus bus = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
+        ReportBus previous = ReportBus.getDefault();
+        ReportBus.installDefault(bus);
+        try {
+            ReportingBridgeImpl bridge = new ReportingBridgeImpl();
+            bus.startCase("c1", "feature", "scenario-one", List.of(), "feature.feature");
+            bus.startCase("c2", "feature", "scenario-two", List.of(), "feature.feature");
+
+            // 当前线程归属是 c2；显式 id 必须把证据写进 c1，且不得落到 c2。
+            assertThat(bridge.currentOutcomeId()).isEqualTo("c2");
+            bridge.attachEvidence("c1", "WS explicit evidence");
+
+            assertThat(bus.outcomeSnapshots().get(0).getEvidence()).containsExactly("WS explicit evidence");
+            assertThat(bus.outcomeSnapshots().get(1).getEvidence()).isEmpty();
+        } finally {
+            ReportBus.installDefault(previous);
+        }
+    }
+
+    @Test
+    @DisplayName("close 后晚到 HAR 仍会回写 per-case JSON 真相源")
+    void lateHarAttachmentRewritesPerCaseJson() throws Exception {
+        Path dir = Files.createTempDirectory("pw-bind-har-late");
+        ReportBus bus = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
+        ReportBus previous = ReportBus.getDefault();
+        ReportBus.installDefault(bus);
+        try {
+            ReportingBridgeImpl bridge = new ReportingBridgeImpl();
+            bus.startCase("c1", "feature", "scenario", List.of("t"), "feature.feature");
+            bus.finishCase(bus.captureHandle(), TestResult.SUCCESS, null, 1);
+
+            Path json = dir.resolve("c1").resolve("c1.json");
+            assertThat(Files.readString(json)).doesNotContain("c1/har.har");
+
+            Path staging = dir.resolve("staging").resolve("late.har");
+            Files.createDirectories(staging.getParent());
+            Files.writeString(staging, "{\"log\":{}}");
+            bridge.attachHar("c1", staging);
+
+            assertThat(Files.readString(json)).contains("c1/har.har");
+            assertThat(bus.outcomeSnapshots().get(0).getHarPath()).isEqualTo("c1/har.har");
         } finally {
             ReportBus.installDefault(previous);
         }

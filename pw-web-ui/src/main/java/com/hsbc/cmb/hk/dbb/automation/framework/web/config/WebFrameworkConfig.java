@@ -541,6 +541,10 @@ public enum WebFrameworkConfig {
     /** HAR 目录保留文件数上限（仿 trace retention）。 */
     PLAYWRIGHT_CONTEXT_RECORD_HAR_RETENTION_MAX_FILES(ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_RETENTION_MAX_FILES),
 
+    /** HAR close 后等待原始文件落盘的预算（独立于 trace 超时）。 */
+    PLAYWRIGHT_CONTEXT_RECORD_HAR_CLOSE_WAIT_TIMEOUT_SECONDS(
+        ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_CLOSE_WAIT_TIMEOUT_SECONDS),
+
     /**
      * Context locale 设置
      */

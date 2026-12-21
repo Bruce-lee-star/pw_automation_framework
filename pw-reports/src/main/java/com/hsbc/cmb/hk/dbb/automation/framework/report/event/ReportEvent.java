@@ -10,7 +10,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.event;
  * {@link CaseSignalEvent} 承载 L2 的失败 / 跳过 / 重试进行中信号。
  */
 public sealed interface ReportEvent permits CaseStartedEvent, CaseFinishedEvent, RunFinishedEvent,
-        CaseSignalEvent {
+        CaseSignalEvent, CaseOutcomeUpdatedEvent {
 
     /** 契约版本，当前 1。 */
     default int reportVersion() {

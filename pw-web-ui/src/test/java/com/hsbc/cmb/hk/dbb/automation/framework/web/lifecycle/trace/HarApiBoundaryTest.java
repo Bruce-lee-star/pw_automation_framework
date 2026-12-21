@@ -54,5 +54,6 @@ public class HarApiBoundaryTest {
     public void harFacadesDoNotLeakPlaywrightTypes() {
         assertNoPlaywrightInPublicSignatures(HarRecordingConfig.class);
         assertNoPlaywrightInPublicSignatures(HarSanitizer.class);
+        assertNoPlaywrightInPublicSignatures(ScenarioHarRecorder.class);
     }
 }

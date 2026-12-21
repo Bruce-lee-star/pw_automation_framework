@@ -6,6 +6,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.GuardedDriverCall;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.GuardedDriverCallRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketAction;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketBinaryFrame;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketConnectionView;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketEvidenceRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketFrameView;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketMockHandle;
@@ -42,6 +43,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -58,6 +60,7 @@ import static org.mockito.Mockito.when;
 public class WebSocketRouteMockTest {
 
     private GuardedDriverCall guard;
+    private WebSocketRoute connectedServerRoute;
     private final List<BrowserContext> contexts = new ArrayList<>();
 
     @Before
@@ -125,6 +128,102 @@ public class WebSocketRouteMockTest {
         assertNotNull(seen.get());
         assertEquals("hello", seen.get().text());
         assertFalse(seen.get().isBinary());
+    }
+
+    /** server → page 帧用 server-side 连接视图回调；未显式回复时框架补做默认转发到页面。 */
+    @Test
+    public void serverMessagesUseConnectionViewAndForwardToPageByDefault() {
+        BrowserContext context = context();
+        WebSocketRoute route = route();
+        WebSocketRoute server = connectedServerRoute;
+        when(route.protocols()).thenReturn(List.of("chat.v2"));
+        when(server.url()).thenReturn("wss://mock/server");
+        when(server.protocols()).thenReturn(List.of("chat.v2"));
+        AtomicReference<WebSocketConnectionView> seen = new AtomicReference<>();
+        WebSocketMockHandler handler = new WebSocketMockHandler() {
+            @Override
+            public WebSocketMockReply onMessage(WebSocketFrameView frame) {
+                return null;
+            }
+
+            @Override
+            public WebSocketMockReply onServerMessage(WebSocketConnectionView connection, WebSocketFrameView frame) {
+                seen.set(connection);
+                return null;
+            }
+        };
+
+        register(context, "wss://mock/server", WebSocketMockOptions.builder().connectToServer(true).build(),
+                handler, route);
+        WebSocketFrame serverFrame = mock(WebSocketFrame.class);
+        when(serverFrame.text()).thenReturn("from-server");
+        onMessageConsumer(server).accept(serverFrame);
+
+        verify(route).send("from-server");
+        assertNotNull(seen.get());
+        assertEquals("wss://mock/server", seen.get().url());
+        assertEquals(List.of("chat.v2"), seen.get().protocols());
+    }
+
+    /** page → server 帧可用显式 SERVER 目标发到真实服务端，不误发回页面。 */
+    @Test
+    public void pageMessagesCanTargetServerExplicitly() {
+        BrowserContext context = context();
+        WebSocketRoute route = route();
+        WebSocketRoute server = connectedServerRoute;
+        WebSocketMockHandler handler = frame -> WebSocketMockReply.of(
+                WebSocketAction.sendTextToServer("to-server"),
+                WebSocketAction.sendBinaryToServer(new byte[] {7}));
+
+        register(context, "wss://mock/to-server", WebSocketMockOptions.builder().connectToServer(true).build(),
+                handler, route);
+        WebSocketFrame frame = mock(WebSocketFrame.class);
+        when(frame.text()).thenReturn("from-page");
+        onMessageConsumer(route).accept(frame);
+
+        verify(server).send("to-server");
+        ArgumentCaptor<byte[]> binaryCaptor = ArgumentCaptor.forClass(byte[].class);
+        verify(server).send(binaryCaptor.capture());
+        assertArrayEquals(new byte[] {7}, binaryCaptor.getValue());
+        verify(route, never()).send("to-server");
+    }
+
+    /** 证据冲刷使用注册时捕获的 outcomeId；冲刷线程无上下文时也不写错用例。 */
+    @Test
+    public void evidenceFlushUsesCapturedOutcomeId() {
+        BrowserContext context = context();
+        WebSocketRoute route = route();
+        AtomicReference<String> currentOutcome = new AtomicReference<>("captured-case");
+        AtomicReference<String> explicitOutcome = new AtomicReference<>();
+        AtomicReference<String> implicitText = new AtomicReference<>();
+        ReportingBridgeRegistry.install(new ReportingBridge() {
+            @Override
+            public String currentOutcomeId() {
+                return currentOutcome.get();
+            }
+
+            @Override
+            public void attachEvidence(String text) {
+                implicitText.set(text);
+            }
+
+            @Override
+            public void attachEvidence(String outcomeId, String text) {
+                explicitOutcome.set(outcomeId);
+            }
+        });
+        WebSocketMockHandler handler = frame -> WebSocketMockReply.of(WebSocketAction.sendText("ack"));
+
+        register(context, "wss://mock/outcome", WebSocketMockOptions.DEFAULT, handler, route);
+        WebSocketFrame frame = mock(WebSocketFrame.class);
+        when(frame.text()).thenReturn("hello");
+        onMessageConsumer(route).accept(frame);
+
+        currentOutcome.set(null);
+        WebSocketEvidenceRegistry.flush(context);
+
+        assertEquals("captured-case", explicitOutcome.get());
+        assertNull(implicitText.get());
     }
 
     /** reject 映射为 close(code, reason)，不发任何帧。 */
@@ -223,9 +322,11 @@ public class WebSocketRouteMockTest {
     public void publicContractsDoNotExposePlaywrightTypes() {
         Class<?>[] contracts = {
                 WebSocketFrameView.class,
+                WebSocketConnectionView.class,
                 WebSocketBinaryFrame.class,
                 WebSocketAction.class,
                 WebSocketAction.Kind.class,
+                WebSocketAction.Target.class,
                 WebSocketMockReply.class,
                 WebSocketMockHandler.class,
                 WebSocketMockOptions.class,
@@ -299,7 +400,10 @@ public class WebSocketRouteMockTest {
 
     private WebSocketRoute route() {
         WebSocketRoute route = mock(WebSocketRoute.class);
-        when(route.connectToServer()).thenReturn(route);
+        connectedServerRoute = mock(WebSocketRoute.class);
+        when(connectedServerRoute.url()).thenReturn("wss://mock/server");
+        when(connectedServerRoute.protocols()).thenReturn(List.of());
+        when(route.connectToServer()).thenReturn(connectedServerRoute);
         return route;
     }
 

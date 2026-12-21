@@ -18,12 +18,15 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.stream.Stream;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -35,7 +38,8 @@ public class ScenarioHarRecorderTest {
     private static final String DIR = ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_DIR.key();
     private static final String DAYS = ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_RETENTION_DAYS.key();
     private static final String MAX_FILES = ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_RETENTION_MAX_FILES.key();
-    private static final String CLOSE_TIMEOUT = ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_CLOSE_TRACE_TIMEOUT_SECONDS.key();
+    private static final String CLOSE_TIMEOUT =
+            ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_CLOSE_WAIT_TIMEOUT_SECONDS.key();
 
     private final Map<String, String> original = new HashMap<>();
     private Path dir;
@@ -110,6 +114,26 @@ public class ScenarioHarRecorderTest {
 
         verify(bridge, never()).attachHar(anyString(), any(Path.class));
         assertFalse("坏文件不得留在磁盘", Files.exists(raw));
+    }
+
+    @Test
+    public void failedReportMountRemovesSanitizedOrphan() throws Exception {
+        BrowserContext ctx = mock(BrowserContext.class);
+        ContextOutcomeBinding.bind(ctx, "case-orphan");
+        Path raw = dir.resolve("orphan.har");
+        Files.writeString(raw, har("MARKER_ORPHAN", "SECRET_ORPHAN"), StandardCharsets.UTF_8);
+        doThrow(new IllegalStateException("report down"))
+                .when(bridge).attachHar(anyString(), any(Path.class));
+
+        ScenarioHarRecorder.onContextCreated(ctx, raw);
+        ScenarioHarRecorder.onContextClosing(ctx); // 不抛异常
+
+        long leftovers;
+        try (Stream<Path> paths = Files.list(dir)) {
+            leftovers = paths.filter(path -> path.getFileName().toString().endsWith(".sanitized.har")).count();
+        }
+        assertEquals("报告挂载失败时不得留下脱敏孤儿文件", 0L, leftovers);
+        assertFalse(Files.exists(raw));
     }
 
     @Test

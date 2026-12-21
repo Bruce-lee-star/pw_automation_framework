@@ -54,6 +54,23 @@ public interface ReportingBridge {
     }
 
     /**
+     * 按显式用例 id 挂载文本证据；归属由调用方在证据产生/注册时捕获，不由本方法的调用线程推断。
+     *
+     * <p>异步事件线程（如 Playwright WebSocket 回调）没有测试线程上下文，收尾线程也不能用
+     * "最近活动用例"猜测归属。实现方必须优先按 {@code outcomeId} 精确写入；id 为空时不得回退到
+     * 其它用例。默认实现只为兼容旧桥：非空 id 时回落到 {@link #attachEvidence(String)}。</p>
+     *
+     * @param outcomeId 显式用例 id；{@code null}/空不得挂载
+     * @param text      证据文本；{@code null}/空忽略
+     */
+    default void attachEvidence(String outcomeId, String text) {
+        if (outcomeId == null || outcomeId.isBlank()) {
+            return;
+        }
+        attachEvidence(text);
+    }
+
+    /**
      * 记录一条标量报告数据（key/value，如 testResult / testDuration / testStart）。
      *
      * @param key   数据键（非空）

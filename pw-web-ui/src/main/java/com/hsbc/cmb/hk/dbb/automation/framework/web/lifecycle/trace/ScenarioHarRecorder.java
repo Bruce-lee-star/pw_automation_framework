@@ -125,14 +125,15 @@ public final class ScenarioHarRecorder {
     /**
      * context 创建后登记 HAR 原始落点（{@code null} = 未启用 / 解析失败，安全跳过）。
      */
-    public static void onContextCreated(BrowserContext context, Path harPath) {
+    public static void onContextCreated(Object context, Path harPath) {
         if (context == null || harPath == null) {
             return;
         }
+        BrowserContext browserContext = requireBrowserContext(context);
         HarSession session = new HarSession(harPath);
         session.scenarioId = SCENARIO_ID.get();
         session.startMs = WINDOW_START_MS.get();
-        SESSIONS.put(context, session);
+        SESSIONS.put(browserContext, session);
         logger.debug("[har] context bound to {} (scenario={})", harPath, session.scenarioId);
     }
 
@@ -167,23 +168,25 @@ public final class ScenarioHarRecorder {
      *
      * <p>任何异常都只记日志；原始文件无论成功失败都删除（安全优先，绝不把未脱敏数据留在磁盘）。
      */
-    public static void onContextClosing(BrowserContext context) {
+    public static void onContextClosing(Object context) {
         if (context == null) {
             return;
         }
-        HarSession session = SESSIONS.remove(context);
+        BrowserContext browserContext = requireBrowserContext(context);
+        HarSession session = SESSIONS.remove(browserContext);
         if (session == null) {
             return;
         }
         Path raw = session.rawPath;
         Path sanitizedPath = null;
+        boolean mountSucceeded = false;
         try {
             if (!awaitLanding(raw)) {
                 logger.warn("[har] raw file did not land within budget: {} (HAR skipped)", raw);
                 return;
             }
             String sanitized = HarSanitizer.sanitizeJson(Files.readString(raw, StandardCharsets.UTF_8));
-            sanitizedPath = sanitizedSibling(raw);
+            sanitizedPath = sanitizedSibling(raw, session);
             Path parent = sanitizedPath.getParent();
             if (parent != null) {
                 Files.createDirectories(parent);
@@ -191,19 +194,28 @@ public final class ScenarioHarRecorder {
             Files.writeString(sanitizedPath, sanitized, StandardCharsets.UTF_8);
 
             //  归属严格来自 context 绑定，不用"最近活动用例"兜底；无绑定时桥的 no-op 重载不挂载。
-            String outcomeId = ContextOutcomeBinding.outcomeId(context);
+            String outcomeId = ContextOutcomeBinding.outcomeId(browserContext);
             ReportingBridgeRegistry.get().attachHar(outcomeId, sanitizedPath);
-            logger.debug("[har] attached to report (outcomeId={}, scenario={}, file={})",
-                    outcomeId, session.scenarioId, sanitizedPath.getFileName());
+            mountSucceeded = true;
+            logger.debug("[har] attached to report (outcomeId={}, scenario={}, file={}, windowMs={})",
+                    outcomeId, session.scenarioId, sanitizedPath.getFileName(),
+                    session.endMs == null || session.startMs == null
+                            ? 0L : Math.max(0L, session.endMs - session.startMs));
         } catch (Exception e) {
             //  fail-open：JSON 坏 / 脱敏失败 / 报告桥不可用都不影响 context.close 与用例结果
             logger.warn("[har] post-close processing skipped: {}", e.getMessage());
         } finally {
             deleteQuietly(raw); // 原始 HAR 永不留存（含失败路径）
-            try {
-                HarRetention.pruneIfDue(sanitizedPath);
-            } catch (Exception ignore) {
-                logger.debug("[har] retention skipped: {}", ignore.getMessage());
+            if (!mountSucceeded) {
+                //  报告挂载失败时脱敏副本不应成为无人认领的孤儿文件。
+                deleteQuietly(sanitizedPath);
+            }
+            if (mountSucceeded) {
+                try {
+                    HarRetention.pruneIfDue(sanitizedPath);
+                } catch (Exception ignore) {
+                    logger.debug("[har] retention skipped: {}", ignore.getMessage());
+                }
             }
         }
     }
@@ -239,11 +251,10 @@ public final class ScenarioHarRecorder {
         }
     }
 
-    /** 脱敏文件与原始文件同目录（报告指导落点时随后被桥移入 har.har，不产生第二份）。 */
-    private static Path sanitizedSibling(Path raw) {
-        String name = raw.getFileName().toString();
-        String base = name.endsWith(".har") ? name.substring(0, name.length() - 4) : name;
-        return raw.resolveSibling(base + ".sanitized.har");
+    /** 脱敏文件与原始文件同目录；文件名带场景窗口与结果，让 HarSession 元数据真正落地。 */
+    private static Path sanitizedSibling(Path raw, HarSession session) {
+        return raw.resolveSibling(HarRecordingConfig.sanitizedFileName(
+                session.scenarioId, session.startMs, session.endMs, session.outcome));
     }
 
     private static void deleteQuietly(Path file) {
@@ -254,6 +265,15 @@ public final class ScenarioHarRecorder {
         } catch (IOException e) {
             logger.debug("[har] failed to delete raw file {}: {}", file, e.getMessage());
         }
+    }
+
+    /** 公开入口只收框架 Object；原生 BrowserContext 在本类内部一次转换，不进入公开签名。 */
+    private static BrowserContext requireBrowserContext(Object context) {
+        if (!(context instanceof BrowserContext browserContext)) {
+            throw new IllegalArgumentException("HAR lifecycle context must be BrowserContext, got: "
+                    + (context == null ? "null" : context.getClass().getName()));
+        }
+        return browserContext;
     }
 
     private static HarSession sessionForCurrentContext() {

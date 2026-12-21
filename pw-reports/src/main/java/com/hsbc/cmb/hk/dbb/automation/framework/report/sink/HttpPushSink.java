@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.sink;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseFinishedEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseOutcomeUpdatedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseSignalEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseStartedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportEvent;
@@ -68,8 +69,9 @@ public final class HttpPushSink implements ReportSink {
 
     @Override
     public void accept(ReportEvent event) {
-        if (event instanceof CaseStartedEvent || event instanceof CaseSignalEvent) {
-            return; // 只推 caseFinished / runFinished；信号已并入 outcome 证据
+        if (event instanceof CaseStartedEvent || event instanceof CaseSignalEvent
+                || event instanceof CaseOutcomeUpdatedEvent) {
+            return; // 只推 caseFinished / runFinished；信号与晚到产物已并入 outcome 证据
         }
         if (!queue.offer(event)) {
             dropped.incrementAndGet();
@@ -117,6 +119,11 @@ public final class HttpPushSink implements ReportSink {
                     "outcomeId", e.outcomeId(),
                     "attempt", e.attempt(),
                     "reason", e.reason());
+            case CaseOutcomeUpdatedEvent e -> Map.of(
+                    "reportVersion", event.reportVersion(),
+                    "event", event.type(),
+                    "artifact", e.artifact(),
+                    "outcome", e.outcome());
         };
         byte[] body = mapper.writeValueAsBytes(payload);
         HttpRequest request = HttpRequest.newBuilder(URI.create(config.getPushUrl()))

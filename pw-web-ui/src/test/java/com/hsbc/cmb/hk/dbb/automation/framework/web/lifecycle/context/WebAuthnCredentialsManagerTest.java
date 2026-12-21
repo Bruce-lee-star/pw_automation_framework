@@ -1,15 +1,27 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.context;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.core.context.TestContextHolder;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
+import com.microsoft.playwright.BrowserContext;
+import com.microsoft.playwright.Credentials;
+import com.microsoft.playwright.options.VirtualCredential;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.mockito.ArgumentCaptor;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /** {@link WebAuthnCredentialsManager} 的 spec 校验、一次性 drain / delete 与不回显契约。 */
 public class WebAuthnCredentialsManagerTest {
@@ -19,11 +31,13 @@ public class WebAuthnCredentialsManagerTest {
     @Before
     public void cleanBefore() {
         manager.clearAllThreadLocals();
+        TestContextHolder.get().remove(PlaywrightManager.CONTEXT_KEY);
     }
 
     @After
     public void cleanAfter() {
         manager.clearAllThreadLocals();
+        TestContextHolder.get().remove(PlaywrightManager.CONTEXT_KEY);
     }
 
     @Test
@@ -91,5 +105,64 @@ public class WebAuthnCredentialsManagerTest {
         } catch (IllegalArgumentException expected) {
             assertTrue(expected.getMessage().contains("id"));
         }
+    }
+
+    @Test
+    public void captureReadsVirtualCredentialsIntoFrameworkDto() {
+        BrowserContext context = mock(BrowserContext.class);
+        Credentials credentials = mock(Credentials.class);
+        when(context.credentials()).thenReturn(credentials);
+        VirtualCredential nativeCredential = new VirtualCredential();
+        nativeCredential.rpId = "example.com";
+        nativeCredential.id = "cred-1";
+        nativeCredential.userHandle = "user-1";
+        nativeCredential.privateKey = "PRIVATE_KEY_VALUE";
+        nativeCredential.publicKey = "PUBLIC_KEY_VALUE";
+        nativeCredential.signCount = 7;
+        when(credentials.get(any(Credentials.GetOptions.class)))
+                .thenReturn(List.of(nativeCredential));
+        TestContextHolder.get().set(PlaywrightManager.CONTEXT_KEY, context);
+
+        List<WebAuthnCredentialView> views = manager.capture("example.com");
+
+        assertEquals(1, views.size());
+        WebAuthnCredentialView view = views.get(0);
+        assertEquals("example.com", view.rpId());
+        assertEquals("cred-1", view.id());
+        assertEquals("PRIVATE_KEY_VALUE", view.privateKey().reveal());
+        assertFalse(view.toString().contains("PRIVATE_KEY_VALUE"));
+        ArgumentCaptor<Credentials.GetOptions> captor =
+                ArgumentCaptor.forClass(Credentials.GetOptions.class);
+        verify(credentials).get(captor.capture());
+        assertEquals("example.com", captor.getValue().rpId);
+    }
+
+    @Test
+    public void addCapturedReusesPrivateKeyWithoutEcho() {
+        WebAuthnCredentialView view = new WebAuthnCredentialView(
+                "example.com", "cred-1", "user-1",
+                SecretValue.of("PRIVATE_KEY_VALUE"), "PUBLIC_KEY_VALUE", 9);
+
+        manager.addCaptured(view);
+
+        List<WebAuthnCredentialSpec> specs = manager.get();
+        assertEquals(1, specs.size());
+        assertEquals("PRIVATE_KEY_VALUE", specs.get(0).privateKey().reveal());
+        assertFalse(specs.get(0).toString().contains("PRIVATE_KEY_VALUE"));
+    }
+
+    @Test
+    public void exportStorageStateIncludesCredentials() throws Exception {
+        BrowserContext context = mock(BrowserContext.class);
+        TestContextHolder.get().set(PlaywrightManager.CONTEXT_KEY, context);
+        Path target = Files.createTempDirectory("pw-webauthn-state").resolve("nested").resolve("state.json");
+
+        manager.exportStorageState(target);
+
+        ArgumentCaptor<BrowserContext.StorageStateOptions> captor =
+                ArgumentCaptor.forClass(BrowserContext.StorageStateOptions.class);
+        verify(context).storageState(captor.capture());
+        assertEquals(Boolean.TRUE, captor.getValue().credentials);
+        assertEquals(target, captor.getValue().path);
     }
 }

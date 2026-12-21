@@ -16,6 +16,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>Playwright 1.65 没有单条 WebSocket route 注销 API，故 {@link #close()} 是<b>逻辑注销</b>：
  * 幂等置 {@code active=false}、从 {@link WebSocketMockHandleRegistry} 摘除、释放原生 route 强引用；
  * <b>绝不调用 {@code unrouteAll()}</b>，也不关闭 HTTP route。close 之后所有残留回调一律 no-op。</p>
+ *
+ * <p>方向语义：page-side route 的 send/close 作用于页面，server-side route 的 send/close 作用于真实服务端；
+ * {@link WebSocketAction.Target} 由动作显式声明，框架只经 {@link WebSocketNativeSupport} 映射。</p>
  */
 public final class WebSocketMockHandle implements AutoCloseable {
 
@@ -65,7 +68,8 @@ public final class WebSocketMockHandle implements AutoCloseable {
         if (!active.get() || nativeRoute == null) {
             return;
         }
-        RouteState state = new RouteState(nativeRoute, safeUrl(nativeRoute));
+        WebSocketConnectionView connection = WebSocketNativeSupport.connectionView(nativeRoute);
+        RouteState state = new RouteState(nativeRoute, connection);
         synchronized (states) {
             if (!active.get()) {
                 return;
@@ -74,10 +78,10 @@ public final class WebSocketMockHandle implements AutoCloseable {
         }
         try {
             if (captureEvidence()) {
-                evidence.recordConnected(state.url, options.connectToServer());
+                evidence.recordConnected(connection, options.connectToServer());
             }
             if (options.reject()) {
-                performClose(state, options.closeCode(), options.closeReason());
+                performClose(state, options.closeCode(), options.closeReason(), WebSocketAction.Target.PAGE);
                 return;
             }
             if (options.connectToServer()) {
@@ -90,40 +94,77 @@ public final class WebSocketMockHandle implements AutoCloseable {
                 perform(state, action);
             }
             if (handler != null) {
-                WebSocketNativeSupport.onMessage(state.route, frame -> onMessage(state, frame));
-                WebSocketNativeSupport.onClose(state.route,
-                        (code, reason) -> onClose(state, code, reason));
+                WebSocketNativeSupport.onMessage(state.route, frame -> onPageMessage(state, frame));
+                WebSocketNativeSupport.onClose(state.route, (code, reason) -> onClose(state, code, reason));
             }
         } catch (Throwable t) {
-            failOpen(state.url, t);
+            failOpen(state.connection.url(), t);
         }
     }
 
-    /** 入站帧回调：业务 handler 异常 fail-open；只做快照 + 快速动作，绝不回抛到事件线程。 */
-    private void onMessage(RouteState state, Object nativeFrame) {
+    /** page → server 帧回调：业务 handler 异常 fail-open；只做快照 + 快速动作，绝不回抛到事件线程。 */
+    private void onPageMessage(RouteState state, Object nativeFrame) {
         if (!active.get() || handler == null) {
             return;
         }
         WebSocketFrameView view;
         try {
-            view = WebSocketNativeSupport.toFrameView(state.url, nativeFrame);
+            view = WebSocketNativeSupport.toFrameView(state.connection, nativeFrame);
         } catch (Throwable t) {
-            failOpen(state.url, t);
+            failOpen(state.connection.url(), t);
             return;
         }
         if (captureEvidence()) {
-            evidence.recordFrame(state.url, view);
+            evidence.recordFrame(state.connection.url(), view);
         }
         WebSocketMockReply reply;
         try {
             reply = handler.onMessage(view);
         } catch (Throwable t) {
-            failOpen(state.url, t);
+            failOpen(state.connection.url(), t);
             return;
         }
         if (reply == null) {
+            // 注册 onMessage 后 Playwright 停止自动转发；默认语义由框架补回归服务端。
+            forward(state, view, WebSocketAction.Target.SERVER);
             return;
         }
+        performReply(state, reply);
+    }
+
+    /** server → page 帧回调：默认转发到页面；业务 reply 可改写 / 丢弃 / 定向发送。 */
+    private void onServerMessage(RouteState state, Object nativeFrame) {
+        if (!active.get() || handler == null) {
+            return;
+        }
+        WebSocketConnectionView connection = state.serverConnection == null
+                ? state.connection : state.serverConnection;
+        WebSocketFrameView view;
+        try {
+            view = WebSocketNativeSupport.toFrameView(connection, nativeFrame);
+        } catch (Throwable t) {
+            failOpen(connection.url(), t);
+            return;
+        }
+        if (captureEvidence()) {
+            evidence.recordServerFrame(connection, view);
+        }
+        WebSocketMockReply reply;
+        try {
+            reply = handler.onServerMessage(connection, view);
+        } catch (Throwable t) {
+            failOpen(connection.url(), t);
+            return;
+        }
+        if (reply == null) {
+            // 注册 server-side onMessage 后自动转发停止；默认语义由框架补回归页面。
+            forward(state, view, WebSocketAction.Target.PAGE);
+            return;
+        }
+        performReply(state, reply);
+    }
+
+    private void performReply(RouteState state, WebSocketMockReply reply) {
         for (WebSocketAction action : reply.actions()) {
             if (!active.get()) {
                 return;
@@ -131,9 +172,33 @@ public final class WebSocketMockHandle implements AutoCloseable {
             try {
                 perform(state, action);
             } catch (Throwable t) {
-                failOpen(state.url, t);
+                failOpen(state.connection.url(), t);
                 return;
             }
+        }
+    }
+
+    /** 未显式回复时按帧内容补做默认转发（目标路由不存在则 no-op）。 */
+    private void forward(RouteState state, WebSocketFrameView view, WebSocketAction.Target target) {
+        if (view == null) {
+            return;
+        }
+        WebSocketAction action;
+        if (view.isBinary()) {
+            byte[] bytes = view.binary();
+            action = target == WebSocketAction.Target.SERVER
+                    ? WebSocketAction.sendBinaryToServer(bytes == null ? new byte[0] : bytes)
+                    : WebSocketAction.sendBinaryToPage(bytes == null ? new byte[0] : bytes);
+        } else {
+            String text = view.text() == null ? "" : view.text();
+            action = target == WebSocketAction.Target.SERVER
+                    ? WebSocketAction.sendTextToServer(text)
+                    : WebSocketAction.sendTextToPage(text);
+        }
+        try {
+            perform(state, action);
+        } catch (Throwable t) {
+            failOpen(state.connection.url(), t);
         }
     }
 
@@ -144,12 +209,12 @@ public final class WebSocketMockHandle implements AutoCloseable {
         }
         int closeCode = code == null ? 0 : code;
         if (captureEvidence()) {
-            evidence.recordClose(state.url, closeCode, reason);
+            evidence.recordClose(state.connection.url(), closeCode, reason);
         }
         try {
             handler.onClose(closeCode, reason);
         } catch (Throwable t) {
-            failOpen(state.url, t);
+            failOpen(state.connection.url(), t);
         }
     }
 
@@ -159,24 +224,28 @@ public final class WebSocketMockHandle implements AutoCloseable {
             return;
         }
         switch (action.kind()) {
-            case SEND_TEXT -> {
-                Object route = state.route;
-                if (route != null) {
-                    WebSocketNativeSupport.sendText(route, action.text());
-                    recordAction(state.url, action);
-                }
-            }
-            case SEND_BINARY -> {
-                Object route = state.route;
-                if (route != null) {
-                    WebSocketNativeSupport.sendBinary(route, action.binary());
-                    recordAction(state.url, action);
-                }
-            }
-            case CLOSE -> performClose(state, action.closeCode(), action.closeReason());
+            case SEND_TEXT -> send(state, action, action.text(), null);
+            case SEND_BINARY -> send(state, action, null, action.binary());
+            case CLOSE -> performClose(state, action.closeCode(), action.closeReason(), action.target());
             case CONNECT_TO_SERVER -> connectToServer(state);
             default -> LOGGER.debug("[WebSocketRoute] unknown action kind ignored: {}", action.kind());
         }
+    }
+
+    /** 按动作方向选择 page-side / server-side route；未连接服务端时 fail-open，不外抛。 */
+    private void send(RouteState state, WebSocketAction action, String text, byte[] binary) {
+        WebSocketAction.Target target = action.target();
+        Object route = routeFor(state, target);
+        if (route == null) {
+            failOpen(state.connection.url(), new IllegalStateException("target route unavailable: " + target));
+            return;
+        }
+        if (text != null) {
+            WebSocketNativeSupport.sendText(route, text);
+        } else {
+            WebSocketNativeSupport.sendBinary(route, binary == null ? new byte[0] : binary);
+        }
+        recordAction(state.connection.url(), action);
     }
 
     /** connectToServer 每条连接最多一次（静态配置 + 动态动作共用同一 CAS 闸门）。 */
@@ -188,21 +257,45 @@ public final class WebSocketMockHandle implements AutoCloseable {
         if (route == null) {
             return;
         }
-        Object serverRoute = WebSocketNativeSupport.connectToServer(route);
-        state.serverRoute = serverRoute;
-        recordAction(state.url, WebSocketAction.connectToServer());
-    }
-
-    /** close 每条连接最多一次（reject + 动态动作共用同一 CAS 闸门）。 */
-    private void performClose(RouteState state, int code, String reason) {
-        if (!active.get() || !state.closeSent.compareAndSet(false, true)) {
+        Object serverRoute;
+        try {
+            serverRoute = WebSocketNativeSupport.connectToServer(route);
+        } catch (Throwable t) {
+            failOpen(state.connection.url(), t);
             return;
         }
-        Object route = state.route;
-        if (route != null) {
-            WebSocketNativeSupport.close(route, code, reason);
-            recordAction(state.url, WebSocketAction.close(code, reason));
+        if (serverRoute == null) {
+            failOpen(state.connection.url(), new IllegalStateException("connectToServer returned null"));
+            return;
         }
+        state.serverRoute = serverRoute;
+        state.serverConnection = WebSocketNativeSupport.connectionView(serverRoute);
+        if (handler != null) {
+            WebSocketNativeSupport.onServerMessage(serverRoute, frame -> onServerMessage(state, frame));
+        }
+        recordAction(state.connection.url(), WebSocketAction.connectToServer());
+    }
+
+    /** close 每条连接 / 每个方向最多一次（reject + 动态动作共用同一 CAS 闸门）。 */
+    private void performClose(RouteState state, int code, String reason, WebSocketAction.Target target) {
+        if (!active.get()) {
+            return;
+        }
+        AtomicBoolean gate = target == WebSocketAction.Target.SERVER ? state.serverCloseSent : state.closeSent;
+        if (!gate.compareAndSet(false, true)) {
+            return;
+        }
+        Object route = routeFor(state, target);
+        if (route == null) {
+            failOpen(state.connection.url(), new IllegalStateException("target route unavailable: " + target));
+            return;
+        }
+        WebSocketNativeSupport.close(route, code, reason);
+        recordAction(state.connection.url(), WebSocketAction.close(code, reason, target));
+    }
+
+    private static Object routeFor(RouteState state, WebSocketAction.Target target) {
+        return target == WebSocketAction.Target.SERVER ? state.serverRoute : state.route;
     }
 
     private boolean captureEvidence() {
@@ -224,26 +317,20 @@ public final class WebSocketMockHandle implements AutoCloseable {
         }
     }
 
-    private static String safeUrl(Object nativeRoute) {
-        try {
-            return WebSocketNativeSupport.url(nativeRoute);
-        } catch (Throwable t) {
-            return "unknown";
-        }
-    }
-
     /** 每条 WebSocket 连接的私有状态；强引用随 handle close 一起释放。 */
     private static final class RouteState {
 
         private volatile Object route;
         private volatile Object serverRoute;
-        private final String url;
+        private final WebSocketConnectionView connection;
+        private volatile WebSocketConnectionView serverConnection;
         private final AtomicBoolean connected = new AtomicBoolean(false);
         private final AtomicBoolean closeSent = new AtomicBoolean(false);
+        private final AtomicBoolean serverCloseSent = new AtomicBoolean(false);
 
-        private RouteState(Object route, String url) {
+        private RouteState(Object route, WebSocketConnectionView connection) {
             this.route = route;
-            this.url = url;
+            this.connection = Objects.requireNonNull(connection, "connection");
         }
 
         private void releaseNativeReferences() {

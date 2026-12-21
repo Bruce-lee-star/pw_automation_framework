@@ -5,6 +5,7 @@ import com.microsoft.playwright.APIRequestContext;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Route;
+import com.microsoft.playwright.WebSocketRoute;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
@@ -15,6 +16,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.ThreadFactory;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -213,6 +215,29 @@ public class RouteArchitectureTest {
             .and().doNotHaveSimpleName("RouteAction")
             .should().callMethod(RouteAction.class, "fetch",
                     APIRequestContext.class, RouteAction.RequestSnapshot.class);
+        rule.check(ROUTE_CLASSES);
+    }
+
+    /**
+     * Playwright 1.65 {@code WebSocketRoute} 的全部原生调用只允许出现在 {@code WebSocketNativeSupport}。
+     *
+     * <p>page-side 与 server-side route 的 send/close 方向不同，业务代码若直接持有原生 route 极易发错方向；
+     * 本规则固化"框架自有 DTO / 动作 → 唯一映射点"的边界。</p>
+     */
+    @Test
+    public void webSocketNativeCallsMustGoThroughWebSocketNativeSupport() {
+        ArchRule rule = noClasses()
+            .that().resideInAPackage("..route..")
+            .and().doNotHaveSimpleName("WebSocketNativeSupport")
+            .should().callMethod(WebSocketRoute.class, "url")
+            .orShould().callMethod(WebSocketRoute.class, "protocols")
+            .orShould().callMethod(WebSocketRoute.class, "onMessage", Consumer.class)
+            .orShould().callMethod(WebSocketRoute.class, "onClose", BiConsumer.class)
+            .orShould().callMethod(WebSocketRoute.class, "send", String.class)
+            .orShould().callMethod(WebSocketRoute.class, "send", byte[].class)
+            .orShould().callMethod(WebSocketRoute.class, "close")
+            .orShould().callMethod(WebSocketRoute.class, "close", WebSocketRoute.CloseOptions.class)
+            .orShould().callMethod(WebSocketRoute.class, "connectToServer");
         rule.check(ROUTE_CLASSES);
     }
 }

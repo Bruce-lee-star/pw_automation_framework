@@ -637,6 +637,14 @@ public final class ReportBus {
         }
     }
 
+    /** 按显式用例 id 挂载用例级证据；与当前线程上下文无关（异步收尾用）。 */
+    public void attachEvidenceToOutcome(String outcomeId, String raw) {
+        if (outcomeId == null || outcomeId.isBlank()) {
+            return;
+        }
+        attachEvidence(StepHandle.ofCase(outcomeId), raw);
+    }
+
     /** API 操作记录（承接 SerenityReporter.recordApiOperation；≤500 条，脱敏同规则）。 */
     public void recordApiOperation(String raw) {
         recordApiOperation(captureHandle(), raw);
@@ -1009,8 +1017,11 @@ public final class ReportBus {
      * {@code <outcomeId>/har.har} 并设 {@code harPath}，不留下第二份；会话不存在时安全 no-op。
      */
     public void attachHarToOutcome(String outcomeId, java.nio.file.Path har) {
-        mountArtifact(outcomeId, har, "har.har", true,
-                session -> session.setHarPath(session.outcomeId() + "/har.har"));
+        mountArtifact(outcomeId, har, "har.har", true, session -> {
+            session.setHarPath(session.outcomeId() + "/har.har");
+            //  close 后才落盘的产物晚于 CaseFinishedEvent：必须回写 JSON 真相源。
+            fanOut(new CaseOutcomeUpdatedEvent(session.toOutcome(scrub), "har"));
+        });
     }
 
     /**

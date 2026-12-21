@@ -396,6 +396,12 @@ public class PlaywrightConfigManager {
         return FrameworkConfigManager.getInt(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_RECORD_HAR_RETENTION_MAX_FILES, 200);
     }
 
+    /** HAR close 后等待原始文件落盘的预算（秒；独立于 trace 超时）。 */
+    public int getRecordHarCloseWaitTimeoutSeconds() {
+        return FrameworkConfigManager.getInt(
+                WebFrameworkConfig.PLAYWRIGHT_CONTEXT_RECORD_HAR_CLOSE_WAIT_TIMEOUT_SECONDS, 10);
+    }
+
     /**
      * 是否启用 Trace
      */

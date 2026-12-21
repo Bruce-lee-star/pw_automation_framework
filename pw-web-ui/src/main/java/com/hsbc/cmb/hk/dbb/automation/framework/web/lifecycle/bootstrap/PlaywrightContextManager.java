@@ -205,8 +205,8 @@ public class PlaywrightContextManager {
                 CustomOptionsManager.getInstance().disableCustomOptions();
                 logger.debug("Custom context options applied, flag reset to false");
             }
-            // 一次性敏感状态：无论成功/失败/配置阶段 fail-fast，都不跨用例残留。
-            WebAuthnCredentialsManager.getInstance().clearAllThreadLocals();
+            // 一次性敏感状态：证书 spec 建 Context 后即消费；WebAuthn spec 只在校验通过后由
+            // enableWebAuthn 消费，失败路径保留供业务重试，场景边界由 PlaywrightLifecycleBridge 统一清理。
             ClientCertificateManager.getInstance().clearAllThreadLocals();
             // CT2-05：初始化未成功（任一步骤抛异常）且已创建 context → 安全回收，杜绝泄漏
             if (!initialized && context != null) {
@@ -806,23 +806,28 @@ public class PlaywrightContextManager {
      */
     static void enableWebAuthn(BrowserContext context) {
         WebAuthnCredentialsManager manager = WebAuthnCredentialsManager.getInstance();
-        List<WebAuthnCredentialSpec> specs = new ArrayList<>(manager.get());
+        List<WebAuthnCredentialSpec> pending = new ArrayList<>(manager.get());
+        List<String> pendingDeletions = manager.getDeletions();
 
-        // 先做配置/spec 合法性裁决再 drain：fail-fast 路径不吞掉待删除 id。
+        // 先做配置/spec 合法性裁决再 drain：fail-fast 路径不吞掉待播种 spec / 待删除 id。
         boolean configEnabled = PlaywrightManager.config().isWebAuthnEnabled();
         String rpId = PlaywrightManager.config().getWebAuthnRpId();
         boolean hasConfigRpId = rpId != null && !rpId.isBlank();
-        if (configEnabled && !hasConfigRpId && specs.isEmpty()) {
+        if (configEnabled && !hasConfigRpId && pending.isEmpty() && pendingDeletions.isEmpty()) {
             throw new IllegalArgumentException(
                     "playwright.context.webAuthn.enabled=true requires webAuthn.rpId or an explicit spec");
         }
-        if (configEnabled && hasConfigRpId
-                && specs.stream().noneMatch(spec -> rpId.equals(spec.rpId()))) {
-            specs.add(WebAuthnCredentialSpec.generated(rpId));
-        }
-        List<String> deletions = manager.drainDeletions();
-        if (specs.isEmpty() && deletions.isEmpty()) {
+        boolean seedConfigRpId = configEnabled && hasConfigRpId
+                && pending.stream().noneMatch(spec -> rpId.equals(spec.rpId()));
+        if (pending.isEmpty() && pendingDeletions.isEmpty() && !seedConfigRpId) {
             return;
+        }
+
+        // 校验通过后才一次性消费；失败路径不清空，业务重试仍持有 spec。
+        List<WebAuthnCredentialSpec> specs = new ArrayList<>(manager.drain());
+        List<String> deletions = manager.drainDeletions();
+        if (seedConfigRpId) {
+            specs.add(WebAuthnCredentialSpec.generated(rpId));
         }
         logger.debug("WebAuthn credentials: configEnabled={}, rpId={}, specs={}, deletions={}",
                 configEnabled, hasConfigRpId ? rpId : "", specs.size(), deletions.size());
