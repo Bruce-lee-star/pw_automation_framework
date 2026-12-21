@@ -46,6 +46,22 @@
 </#macro>
 
 <#--
+  已脱敏 HAR 下载入口（additive）：与 trace 下载按钮同组【追加】，不重排既有按钮。
+  harPath 为空时不输出任何内容；baseHref 存在时锚定报告根，本地预览回退一级。
+-->
+<#macro harDownloadLink harPath baseHref="">
+  <#if harPath?? && harPath?has_content>
+    <#local harUrl = "">
+    <#if baseHref?? && baseHref?has_content>
+      <#local harUrl = baseHref + harPath>
+    <#else>
+      <#local harUrl = "../" + harPath>
+    </#if>
+    <a class="btn-trace ghost" href="${harUrl?html}" download="${harPath?keep_after_last("/")}">Download HAR</a>
+  </#if>
+</#macro>
+
+<#--
   耗时分布直方图（index / feature 共用，2026-10-22 重绘：用户反馈“柱状图还是不好看”）。
   buckets: [{label, count, pct}]，total: 场景总数（轴脚注用）。
 

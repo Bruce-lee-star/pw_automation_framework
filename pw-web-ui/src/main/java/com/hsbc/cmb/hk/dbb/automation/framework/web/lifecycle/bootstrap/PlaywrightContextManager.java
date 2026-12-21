@@ -7,22 +7,33 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.event.PageEventMon
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.event.PageInteractionMonitor;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.config.PlaywrightConfigManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.config.ProxyConfigResolver;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.context.ClientCertificateManager;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.context.ClientCertificateSpec;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.context.CustomOptions;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.context.CustomOptionsManager;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.context.WebAuthnCredentialSpec;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.context.WebAuthnCredentialsManager;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.trace.HarRecordingConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.trace.ScenarioHarRecorder;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.trace.ScenarioTraceRecorder;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.exceptions.BrowserException;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteLifecycleRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.WebSocketLifecycleRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ReportingBridgeRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.TestContextHolder;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
+import com.microsoft.playwright.Credentials;
 import com.microsoft.playwright.Page;
+import com.microsoft.playwright.options.ClientCertificate;
 import com.microsoft.playwright.options.ColorScheme;
 import com.microsoft.playwright.options.Contrast;
 import com.microsoft.playwright.options.ForcedColors;
 import com.microsoft.playwright.options.Geolocation;
+import com.microsoft.playwright.options.HarContentPolicy;
+import com.microsoft.playwright.options.HarMode;
 import com.microsoft.playwright.options.LoadState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,6 +42,7 @@ import java.awt.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -66,6 +78,13 @@ public class PlaywrightContextManager {
             new java.util.concurrent.atomic.AtomicBoolean();
 
     /**
+     * 本次 {@link #createContext()} 的 HAR 原始落点（线程级）：{@code configureDefaultContextOptions}
+     * 目前不接收 context，故在调用前先由本线程解析并暂存；{@code newContext} 成功后转交给
+     * {@link ScenarioHarRecorder#onContextCreated}，finally 无条件清除（防跨用例串扰）。
+     */
+    private static final ThreadLocal<Path> PENDING_HAR_TARGET = new ThreadLocal<>();
+
+    /**
      * 每个 Context 的录屏句柄登记表 —— 在<b>建页时</b>登记，而不是等关闭时再去
      * {@code context.pages()} 里捞。
      *
@@ -94,25 +113,30 @@ public class PlaywrightContextManager {
 
         Browser currentBrowser = PlaywrightManager.getBrowser();
         Browser.NewContextOptions contextOptions = new Browser.NewContextOptions();
-
-        // 配置框架默认项
-        configureDefaultContextOptions(contextOptions);
-
-        // 条件注入自定义配置
-        Boolean customFlag = CustomOptionsManager.getInstance().isCustomContextOptionsFlag();
-        if (customFlag != null && customFlag) {
-            logger.debug("Applying custom context options...");
-            configureCustomContextOptions(contextOptions);
-        }
+        BrowserContext context = null;
+        boolean initialized = false;
+        Boolean customFlag = null;
 
         //  修复问题3：用 try-finally 确保 customContextOptionsFlag 在 newContext() 抛异常（浏览器断开/
         // 参数非法）时也能重置，避免该线程后续重试持续携带已失效的自定义配置而反复失败。
         //  CT2-05：newContext() 之后任一步骤（onPage/register/configureTimeouts/enableTracing）抛异常，
         //  已创建的 context 既未返回也未关闭 → 确定性泄漏。用 initialized 标志区分成功/失败，
         //  失败路径在 finally 中安全关闭半初始化 context（close 自身再包 try-catch）。
-        BrowserContext context = null;
-        boolean initialized = false;
+        //  配置阶段一并纳入 try/finally：证书/WebAuthn spec 非法 fail-fast 时也必须清掉一次性状态，
+        //  否则失败路径残留会污染下一个用例（成功路径同理在 finally 中统一清理）。
         try {
+            // HAR 原始落点：先解析并暂存到本线程（configureDefaultContextOptions 不接收 context）。
+            prepareHarTarget();
+            // 配置框架默认项
+            configureDefaultContextOptions(contextOptions);
+
+            // 条件注入自定义配置
+            customFlag = CustomOptionsManager.getInstance().isCustomContextOptionsFlag();
+            if (customFlag != null && customFlag) {
+                logger.debug("Applying custom context options...");
+                configureCustomContextOptions(contextOptions);
+            }
+
             // 初始化 Context
             context = currentBrowser.newContext(contextOptions);
             // lambda 需捕获有效 final 引用（context 在 try 内被赋值，非 effectively final）
@@ -152,6 +176,13 @@ public class PlaywrightContextManager {
             // 启用 tracing（如果配置了）
             enableTracing(context);
 
+            // HAR：把本线程解析出的原始落点登记到 context（close 后才脱敏挂载）
+            enableHarRecording(context);
+
+            // WebAuthn 虚拟凭据：配置/spec 非法 fail-fast；驱动调用失败仅 debug fail-open，
+            // 绝不因虚拟 authenticator 不可用而让 Context 创建失败。
+            enableWebAuthn(context);
+
             initialized = true;
             //  per-context → outcomeId 绑定：供 CloseGuard 收尾线程精确解析 per-case 落点（并行下不取
             //    "最近开始的用例"）。报告旁路失败绝不影响 context 创建。
@@ -167,11 +198,16 @@ public class PlaywrightContextManager {
             logger.debug("BrowserContext created successfully");
             return context;
         } finally {
+            // HAR 暂存落点必须随本次 createContext 结束而清除（含异常路径）
+            PENDING_HAR_TARGET.remove();
             // 重置标志（成功或失败都执行）
             if (customFlag != null && customFlag) {
                 CustomOptionsManager.getInstance().disableCustomOptions();
                 logger.debug("Custom context options applied, flag reset to false");
             }
+            // 一次性敏感状态：无论成功/失败/配置阶段 fail-fast，都不跨用例残留。
+            WebAuthnCredentialsManager.getInstance().clearAllThreadLocals();
+            ClientCertificateManager.getInstance().clearAllThreadLocals();
             // CT2-05：初始化未成功（任一步骤抛异常）且已创建 context → 安全回收，杜绝泄漏
             if (!initialized && context != null) {
                 safeCloseContextOnFailure(context);
@@ -382,6 +418,13 @@ public class PlaywrightContextManager {
                 } catch (Exception re) {
                     logger.warn("Failed to clear Route resources on context close: {}", re.getMessage());
                 }
+                // WebSocketRoute 没有驱动级单条注销：在 Context 关闭前做框架逻辑注销并冲刷证据。
+                // handle.close() 只置 active=false / 释放强引用，绝不调用 unrouteAll()。
+                try {
+                    WebSocketLifecycleRegistry.get().clearContext(context);
+                } catch (Exception wsError) {
+                    logger.warn("Failed to clear WebSocket mock resources on context close: {}", wsError.getMessage());
+                }
                 //  trace 收尾（方案 A，2026-09-17）：交给 ScenarioTraceRecorder。
                 //  正常路径下每个用例已在 scenario 收尾时导出了自己的 chunk 文件；若仍有未导出的活动 chunk
                 //  （该用例未走到收尾，如异常/强制清理路径），在此兜底导出为 ONCLOSE 文件，随后结束 tracing。
@@ -409,6 +452,10 @@ public class PlaywrightContextManager {
                     logger.trace("[CT] context.close() segment took {} ms (reason=teardown)",
                             TimeUnit.NANOSECONDS.toMillis(FrameworkClock.nanoTime() - tClose));
                 }
+                //  HAR 收尾（必须在 context.close() 之后）：Playwright 在 close 时才把 HAR 完整落盘；
+                //  这里读回、递归脱敏、经报告桥挂到 per-case，并删除原始文件。任何失败只 warn/debug，
+                //  绝不影响 context.close() 结果与录屏挂载。
+                ScenarioHarRecorder.onContextClosing(context);
                 //  录屏收尾：Video.path() 只在 context 关闭后才可用且文件才完整，
                 //   故解析路径放在 close() 之后；句柄则来自 close 之前采集的快照。
                 //   交给报告落入 per-case（<outcomeId>/records/）；未开启录屏时集合为空 → 安全 no-op。
@@ -552,7 +599,6 @@ public class PlaywrightContextManager {
         contextOptions.setColorScheme(ColorScheme.valueOf(colorScheme.toUpperCase().replace("-", "_")));
 
         // Playwright 1.65 媒体特性：空串 = 不设置（沿用驱动默认值）；非法值 fail-fast，与 colorScheme 口径一致。
-        // 不做 clientCertificates：涉及私钥/口令落盘与脱敏，本轮延后。
         ForcedColors defaultForcedColors = parseForcedColors(PlaywrightManager.config().getForcedColors());
         if (defaultForcedColors != null) {
             contextOptions.setForcedColors(defaultForcedColors);
@@ -562,6 +608,15 @@ public class PlaywrightContextManager {
         if (defaultContrast != null) {
             contextOptions.setContrast(defaultContrast);
             logger.debug("Setting context contrast from config: {}", defaultContrast);
+        }
+
+        // TLS 客户端证书（Playwright 1.65：只能在建 Context 时设置）。
+        // 默认关闭；开启时读取单个默认 spec，路径/组合非法 fail-fast（不静默降级）。
+        // 日志只登记 enabled + origin，不登记路径内容、私钥或口令。
+        if (PlaywrightManager.config().isClientCertificateEnabled()) {
+            ClientCertificateSpec spec = defaultClientCertificateSpec();
+            contextOptions.setClientCertificates(toPlaywrightClientCertificates(List.of(spec)));
+            logger.debug("Client certificates enabled from config: origin={}, count=1", spec.origin());
         }
 
         // 配置录屏
@@ -585,6 +640,33 @@ public class PlaywrightContextManager {
             logger.debug("[video] recordVideo dir={} size={}x{} (perCase={})",
                     videoDir, (int) screenSize.getWidth(), (int) screenSize.getHeight(),
                     perCaseVideoDir != null);
+        }
+
+        // 配置 HAR 录制（Playwright 1.65）：默认关闭；即使开启也强制 OMIT + MINIMAL，
+        // 且写盘后由 ScenarioHarRecorder 在 context.close() 之后脱敏再挂报告。
+        Path harTarget = PENDING_HAR_TARGET.get();
+        if (HarRecordingConfig.isEnabled() && harTarget != null) {
+            Path parent = harTarget.getParent();
+            if (parent != null) {
+                try {
+                    Files.createDirectories(parent);
+                } catch (Exception e) {
+                    logger.debug("[har] failed to create target dir {}: {}", parent, e.getMessage());
+                }
+            }
+            String content = HarRecordingConfig.contentPolicy();
+            String mode = HarRecordingConfig.mode();
+            contextOptions.setRecordHarPath(harTarget);
+            contextOptions.setRecordHarContent(HarContentPolicy.valueOf(content));
+            contextOptions.setRecordHarMode(HarMode.valueOf(mode));
+            contextOptions.setRecordHarOmitContent(HarContentPolicy.OMIT.name().equals(content));
+            String filter = HarRecordingConfig.urlFilter();
+            if (filter != null && !filter.isEmpty()) {
+                contextOptions.setRecordHarUrlFilter(filter);
+            }
+            logger.debug("[har] recordHarPath={} content={} mode={} urlFilter={} (sanitize after close)",
+                    harTarget.getFileName(), content, mode,
+                    filter == null || filter.isEmpty() ? "<all>" : filter);
         }
     }
 
@@ -637,12 +719,140 @@ public class PlaywrightContextManager {
         applyIfNotNull(customContrast, "contrast",
                 () -> contextOptions.setContrast(customContrast));
 
+        // 业务显式提交的客户端证书：覆盖配置里的默认证书（setClientCertificates 是整体替换）。
+        // 只登记条数，不登记 origin 之外的细节（origin 允许上报，见报告/日志口径）。
+        List<ClientCertificateSpec> certSpecs = ClientCertificateManager.getInstance().get();
+        if (!certSpecs.isEmpty()) {
+            contextOptions.setClientCertificates(toPlaywrightClientCertificates(certSpecs));
+            logger.debug("Custom client certificates applied: count={}", certSpecs.size());
+        }
+
         // Viewport（需要两个值均非空）
         Integer vw = cm.getViewportWidth();
         Integer vh = cm.getViewportHeight();
         if (vw != null && vh != null) {
             contextOptions.setViewportSize(vw, vh);
             logger.debug("Using custom viewportSize: {}x{}", vw, vh);
+        }
+    }
+
+    /**
+     * 读取配置里的单个默认客户端证书 spec；空配置 / 组合非法一律 fail-fast。
+     *
+     * @apiNote 框架内部能力（包级私有）：供同包单测断言配置映射与非法配置闸门。
+     */
+    static ClientCertificateSpec defaultClientCertificateSpec() {
+        String origin = PlaywrightManager.config().getClientCertificateOrigin();
+        if (origin == null || origin.isBlank()) {
+            throw new IllegalArgumentException(
+                    "playwright.context.clientCertificate.enabled=true requires clientCertificate.origin");
+        }
+        Path certPath = pathOrNull(PlaywrightManager.config().getClientCertificateCertPath());
+        Path keyPath = pathOrNull(PlaywrightManager.config().getClientCertificateKeyPath());
+        Path pfxPath = pathOrNull(PlaywrightManager.config().getClientCertificatePfxPath());
+        return new ClientCertificateSpec(origin, certPath, keyPath, pfxPath,
+                PlaywrightManager.config().getClientCertificatePassphrase());
+    }
+
+    private static Path pathOrNull(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        return Paths.get(raw.trim());
+    }
+
+    /**
+     * 框架 spec → Playwright 原生证书对象。同一项只设置路径或只设置内联字节，绝不同时给两者
+     * （驱动序列化时 Path 会覆盖 byte[]，静默忽略后者）。
+     */
+    static List<ClientCertificate> toPlaywrightClientCertificates(List<ClientCertificateSpec> specs) {
+        List<ClientCertificate> mapped = new ArrayList<>();
+        for (ClientCertificateSpec spec : specs) {
+            ClientCertificate certificate = new ClientCertificate(spec.origin());
+            if (spec.certPath() != null) {
+                certificate.setCertPath(spec.certPath());
+            }
+            if (spec.keyPath() != null) {
+                certificate.setKeyPath(spec.keyPath());
+            }
+            if (spec.pfxPath() != null) {
+                certificate.setPfxPath(spec.pfxPath());
+            }
+            if (spec.cert() != null) {
+                certificate.setCert(spec.cert());
+            }
+            if (spec.key() != null) {
+                certificate.setKey(spec.key());
+            }
+            if (spec.pfx() != null) {
+                certificate.setPfx(spec.pfx());
+            }
+            if (!spec.passphrase().isEmpty()) {
+                certificate.setPassphrase(spec.passphrase().reveal());
+            }
+            mapped.add(certificate);
+        }
+        return mapped;
+    }
+
+    /**
+     * 建 Context 后的 WebAuthn 播种 + 安装。
+     *
+     * <p>配置/spec 非法（enabled=true 但 rpId 为空且无显式 spec、导入凭据字段不全等）fail-fast；
+     * 驱动调用失败（浏览器不支持 / 驱动版本不匹配 / Context 已失效）只记 debug 并继续，
+     * <b>绝不导致 Context 创建失败</b>。</p>
+     *
+     * @apiNote 框架内部能力（包级私有）：供同包单测以 Mockito 驱动凭据调用断言。
+     */
+    static void enableWebAuthn(BrowserContext context) {
+        WebAuthnCredentialsManager manager = WebAuthnCredentialsManager.getInstance();
+        List<WebAuthnCredentialSpec> specs = new ArrayList<>(manager.get());
+
+        // 先做配置/spec 合法性裁决再 drain：fail-fast 路径不吞掉待删除 id。
+        boolean configEnabled = PlaywrightManager.config().isWebAuthnEnabled();
+        String rpId = PlaywrightManager.config().getWebAuthnRpId();
+        boolean hasConfigRpId = rpId != null && !rpId.isBlank();
+        if (configEnabled && !hasConfigRpId && specs.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "playwright.context.webAuthn.enabled=true requires webAuthn.rpId or an explicit spec");
+        }
+        if (configEnabled && hasConfigRpId
+                && specs.stream().noneMatch(spec -> rpId.equals(spec.rpId()))) {
+            specs.add(WebAuthnCredentialSpec.generated(rpId));
+        }
+        List<String> deletions = manager.drainDeletions();
+        if (specs.isEmpty() && deletions.isEmpty()) {
+            return;
+        }
+        logger.debug("WebAuthn credentials: configEnabled={}, rpId={}, specs={}, deletions={}",
+                configEnabled, hasConfigRpId ? rpId : "", specs.size(), deletions.size());
+        try {
+            Credentials credentials = context.credentials();
+            boolean seeded = false;
+            for (WebAuthnCredentialSpec spec : specs) {
+                if (spec.isGenerated()) {
+                    credentials.create(spec.rpId());
+                } else {
+                    Credentials.CreateOptions options = new Credentials.CreateOptions()
+                            .setId(spec.id())
+                            .setUserHandle(spec.userHandle())
+                            .setPrivateKey(spec.privateKey().reveal())
+                            .setPublicKey(spec.publicKey())
+                            .setSignCount(spec.signCount());
+                    credentials.create(spec.rpId(), options);
+                }
+                seeded = true;
+            }
+            // create 只是播种；必须 install 才对当前及未来页面生效。
+            if (seeded) {
+                credentials.install();
+            }
+            for (String id : deletions) {
+                credentials.delete(id);
+            }
+        } catch (RuntimeException driverFailure) {
+            logger.debug("WebAuthn driver call failed (fail-open; context creation continues): {}",
+                    driverFailure.getMessage(), driverFailure);
         }
     }
 
@@ -766,6 +976,26 @@ public class PlaywrightContextManager {
         //  方案 A：开启 tracing（chunk #0 随 context 开始），后续由 ScenarioTraceRecorder 在用例边界
         //  用 startChunk()/stopChunk(path) 切段 —— 使 trace 的时间区间 == 用例执行区间。
         ScenarioTraceRecorder.onContextCreated(context);
+    }
+
+    /**
+     * 解析并暂存本次 Context 的 HAR 原始落点（包级可见，供同包单测断言配置接线）。
+     *
+     * <p>报告指导落点优先（按 outcomeId / 当前句柄），无报告时回落配置目录。
+     */
+    static void prepareHarTarget() {
+        if (!HarRecordingConfig.isEnabled()) {
+            PENDING_HAR_TARGET.remove();
+            return;
+        }
+        String fallback = HarRecordingConfig.fileName(
+                ScenarioHarRecorder.currentScenarioId(), FrameworkClock.currentTimeMillis(), "RAW");
+        PENDING_HAR_TARGET.set(ScenarioHarRecorder.resolveHarTargetForCurrentContext(fallback));
+    }
+
+    /** 把暂存的 HAR 落点登记给 context（close 后才读回 / 脱敏 / 挂报告）。 */
+    private static void enableHarRecording(BrowserContext context) {
+        ScenarioHarRecorder.onContextCreated(context, PENDING_HAR_TARGET.get());
     }
 
     /**

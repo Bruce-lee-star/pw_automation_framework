@@ -25,7 +25,8 @@ import java.util.Objects;
  * Playwright 1.65 支持的枚举名，非法值 fail-fast），空白即不设置。MCP 的两个 profile
  * 都保持留空，不继承业务的媒体模拟配置。</p>
  *
- * <p><b>本轮明确不做</b> {@code clientCertificates}：涉及私钥/口令落盘与脱敏，需单独设计后再接。</p>
+ * <p><b>敏感配置不继承</b>：MCP profile 一律不携带 clientCertificates / WebAuthn 凭据 / passphrase，
+ * 即使业务侧已配置也不投影到靶场 Context（业务 Context 的接入见 PlaywrightContextManager）。</p>
  */
 public record PlaywrightContextSpec(
         ServiceWorkerPolicy serviceWorkers,

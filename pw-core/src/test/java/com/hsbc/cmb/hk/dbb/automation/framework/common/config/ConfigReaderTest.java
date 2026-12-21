@@ -91,6 +91,59 @@ public class ConfigReaderTest {
                 ConfigRegistry.all().stream().map(ConfigRegistry::key).distinct().count());
     }
 
+    /** WebAuthn / 客户端证书配置键的 golden 基线：键唯一、默认空/false、描述中文且不回显秘密。 */
+    @Test
+    public void webAuthnAndClientCertificateKeysAreRegisteredWithSafeDefaults() {
+        String[][] expected = {
+                {"playwright.context.webAuthn.enabled", "false"},
+                {"playwright.context.webAuthn.rpId", ""},
+                {"playwright.context.clientCertificate.enabled", "false"},
+                {"playwright.context.clientCertificate.origin", ""},
+                {"playwright.context.clientCertificate.certPath", ""},
+                {"playwright.context.clientCertificate.keyPath", ""},
+                {"playwright.context.clientCertificate.pfxPath", ""},
+                {"playwright.context.clientCertificate.passphrase", ""},
+        };
+        for (String[] pair : expected) {
+            ConfigRegistry entry = ConfigRegistry.of(pair[0]);
+            org.junit.Assert.assertNotNull("新增键必须登记在 ConfigRegistry（SSoT）: " + pair[0], entry);
+            assertEquals("默认空/false，禁止预置秘密: " + pair[0], pair[1], entry.defaultValue());
+            assertEquals("键必须可从注册表反查: " + pair[0], entry, ConfigRegistry.of(pair[0]));
+            org.junit.Assert.assertTrue("描述必须为中文: " + pair[0],
+                    entry.description().chars().anyMatch(c -> c >= 0x4E00 && c <= 0x9FFF));
+            org.junit.Assert.assertFalse("描述不得回显口令值: " + pair[0],
+                    entry.description().contains("passphrase="));
+        }
+        assertEquals("注册表键必须唯一（防 golden 基线漂移）",
+                ConfigRegistry.all().size(),
+                ConfigRegistry.all().stream().map(ConfigRegistry::key).distinct().count());
+    }
+
+    /** HAR 录制配置 golden：键唯一、默认安全（关闭 + OMIT + MINIMAL）、中文描述。 */
+    @Test
+    public void recordHarKeysAreRegisteredWithSafeDefaults() {
+        String[][] expected = {
+                {"playwright.context.recordHar.enabled", "false"},
+                {"playwright.context.recordHar.dir", "target/reports/hars"},
+                {"playwright.context.recordHar.content", "OMIT"},
+                {"playwright.context.recordHar.mode", "MINIMAL"},
+                {"playwright.context.recordHar.urlFilter", ""},
+                {"playwright.context.recordHar.retention.days", "7"},
+                {"playwright.context.recordHar.retention.maxFiles", "200"},
+        };
+        for (String[] pair : expected) {
+            ConfigRegistry entry = ConfigRegistry.of(pair[0]);
+            org.junit.Assert.assertNotNull("新增键必须登记在 ConfigRegistry（SSoT）: " + pair[0], entry);
+            assertEquals("默认必须安全: " + pair[0], pair[1], entry.defaultValue());
+            assertEquals("键必须可从注册表反查: " + pair[0], entry, ConfigRegistry.of(pair[0]));
+            org.junit.Assert.assertTrue("描述必须为中文: " + pair[0],
+                    entry.description().chars().anyMatch(c -> c >= 0x4E00 && c <= 0x9FFF));
+        }
+        assertEquals("注册表键必须唯一（防 golden 基线漂移）",
+                ConfigRegistry.all().size(),
+                ConfigRegistry.all().stream().map(ConfigRegistry::key).distinct().count());
+    }
+
     @Test
     public void envKeyNormalizationMapsDotsAndDashes() {
         assertEquals("API_BASE_URI", ConfigReader.toEnvKey("api.base.uri"));

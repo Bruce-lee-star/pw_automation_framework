@@ -1,6 +1,12 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.binding;
 
+import com.microsoft.playwright.BrowserContext;
+import com.microsoft.playwright.Page;
+
+import java.util.Objects;
 import java.util.concurrent.Callable;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * Playwright 同步协议调用的有界防护角色契约（2026-09-28 复盘收口，经 SPI 可替换）。
@@ -65,6 +71,60 @@ public interface GuardedDriverCall {
      * @throws IllegalStateException 当 {@code policy=FAIL_FAST} 且超时或 action 抛异常
      */
     <T> T guarded(String opName, long boundMs, OnTimeout policy, Callable<T> action);
+
+    /**
+     * 有界注册 Playwright WebSocket 路由（String glob 重载）。
+     *
+     * <p><b>framework-internal only</b>：业务不得直接调用；原生注册只在本接口内部完成，
+     * 公开签名刻意只收 {@code Object target} / {@code Consumer<Object>}，不把 Playwright 类型泄漏到业务契约。
+     * 回调参数在运行期是原生 {@code WebSocketRoute}，由框架绑定层私有持有，业务 handler 只接收框架快照 DTO。</p>
+     *
+     * <p>与 {@code context.route()} 同口径：daemon 线程执行 + {@link #bindBoundMs()} 有界等待，
+     * 注册失败按 {@link OnTimeout#FAIL_FAST} 处理，绝不静默返回"规则没生效"的句柄。</p>
+     */
+    default void routeWebSocket(Object target, String urlGlob, Consumer<Object> routeHandler) {
+        Objects.requireNonNull(urlGlob, "urlGlob");
+        Objects.requireNonNull(routeHandler, "routeHandler");
+        validateRouteWebSocketTarget(target);
+        routeWebSocketGuarded("bind:ws:" + urlGlob, target, () -> {
+            if (target instanceof BrowserContext context) {
+                context.routeWebSocket(urlGlob, routeHandler::accept);
+            } else {
+                ((Page) target).routeWebSocket(urlGlob, routeHandler::accept);
+            }
+        });
+    }
+
+    /** 有界注册 Playwright WebSocket 路由（Pattern 重载；语义同 String glob 版）。 */
+    default void routeWebSocket(Object target, Pattern urlPattern, Consumer<Object> routeHandler) {
+        Objects.requireNonNull(urlPattern, "urlPattern");
+        Objects.requireNonNull(routeHandler, "routeHandler");
+        validateRouteWebSocketTarget(target);
+        routeWebSocketGuarded("bind:ws:" + urlPattern.pattern(), target, () -> {
+            if (target instanceof BrowserContext context) {
+                context.routeWebSocket(urlPattern, routeHandler::accept);
+            } else {
+                ((Page) target).routeWebSocket(urlPattern, routeHandler::accept);
+            }
+        });
+    }
+
+    /** 目标只接受 BrowserContext / Page；非两者直接 fail-fast，避免静默不注册。 */
+    private static void validateRouteWebSocketTarget(Object target) {
+        if (!(target instanceof BrowserContext) && !(target instanceof Page)) {
+            throw new IllegalArgumentException("routeWebSocket target must be BrowserContext or Page, got: "
+                    + (target == null ? "null" : target.getClass().getName()));
+        }
+    }
+
+    /** 统一的有界注册壳：协议调用在 daemon 线程执行，主线程按注册界值等待。 */
+    private void routeWebSocketGuarded(String opName, Object target, Runnable registration) {
+        guarded(opName, bindBoundMs(), OnTimeout.FAIL_FAST, () -> {
+            registration.run();
+            return Boolean.TRUE;
+        });
+    }
+
     /**
      * 信道是否可确证可用（{@code false} ⇒ 存在未收尾的在途调用，见 {@link #guarded} 的超时处置）。
      *

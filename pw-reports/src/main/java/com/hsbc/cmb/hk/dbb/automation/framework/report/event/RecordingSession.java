@@ -67,6 +67,8 @@ final class RecordingSession {
     /** 挂载到报告的下载文件（{@link DownloadRecord}）；对应 per-case 报告「Downloads」Tab。 */
     private final List<DownloadRecord> downloads = new CopyOnWriteArrayList<>();
     private volatile String tracePath;
+    /** 已脱敏 HAR 的相对路径（{@code <outcomeId>/har.har}），未采集到时保持 null。 */
+    private volatile String harPath;
     /** 场景录屏相对路径（{@code <outcomeId>/records/<name>.webm}），未采集到时保持 null。 */
     private volatile String videoPath;
     /** 失败时页面源码快照相对路径（{@code <outcomeId>/page-source.html}），未采集到时保持 null。 */
@@ -280,6 +282,10 @@ final class RecordingSession {
 
     void setTracePath(String path) {
         this.tracePath = path;
+    }
+
+    void setHarPath(String path) {
+        this.harPath = path;
     }
 
     void setVideoPath(String path) {
@@ -526,6 +532,7 @@ final class RecordingSession {
         o.setBrowserConsole(browserConsole);
         o.setBrowserErrors(browserErrors);
         o.setTracePath(tracePath);
+        o.setHarPath(harPath);
         o.setVideoPath(videoPath);
         o.setPageSourcePath(pageSourcePath);
         o.setTraceStartTime(traceStartTime);

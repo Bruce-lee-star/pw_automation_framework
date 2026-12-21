@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.config;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SensitiveDataSanitizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -260,31 +261,43 @@ public class FrameworkConfigManager {
     }
 
     /**
-     * 打印所有配置
+     * 打印所有配置（敏感键一律掩码，避免 passphrase / privateKey 等经配置转储回显）。
      */
     public static void printAllConfigs() {
         logger.info("=== Framework Configuration ===");
         for (WebFrameworkConfig config : WebFrameworkConfig.values()) {
-            String value = config.getValue();
-            String displayValue = value != null ? value : "null";
-            logger.info("{} = {} ({})", config.getKey(), displayValue, config.getDescription());
+            logger.info("{} = {} ({})", config.getKey(), displayValue(config), config.getDescription());
         }
         logger.info("===============================");
     }
 
     /**
-     * 获取配置摘要
+     * 获取配置摘要（与 {@link #printAllConfigs()} 同一掩码口径）。
      * @return 配置摘要字符串
      */
     public static String getConfigSummary() {
         StringBuilder sb = new StringBuilder();
         sb.append("Framework Configuration Summary:\n");
-        
+
         for (WebFrameworkConfig config : WebFrameworkConfig.values()) {
-            String value = config.getValue();
-            sb.append(String.format("  %-40s = %s%n", config.getKey(), value));
+            sb.append(String.format("  %-40s = %s%n", config.getKey(), displayValue(config)));
         }
-        
+
         return sb.toString();
+    }
+
+    /** 末段键名命中统一脱敏规则（含 passphrase/privateKey/publicKey/userHandle）时只输出掩码。 */
+    private static String displayValue(WebFrameworkConfig config) {
+        String value = config.getValue();
+        if (value == null) {
+            return "null";
+        }
+        String key = config.getKey();
+        String leaf = key.substring(key.lastIndexOf('.') + 1);
+        String normalized = leaf.toLowerCase(java.util.Locale.ROOT)
+                .replace("_", "").replace("-", "").replace(".", "");
+        boolean sensitive = SensitiveDataSanitizer.isSensitiveBodyKey(leaf)
+                || normalized.endsWith("key"); // 覆盖 accessKey 等未登记为「字段名」的凭据式键
+        return sensitive ? "***" : value;
     }
 }

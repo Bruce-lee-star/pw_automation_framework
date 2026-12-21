@@ -8,6 +8,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.config.AutoBrowserProcessor;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.BrowserOverrideManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.FrameworkConfigManager;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.context.SecretValue;
 
 import java.awt.*;
 
@@ -282,6 +283,49 @@ public class PlaywrightConfigManager {
         return FrameworkConfigManager.getString(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_CONTRAST);
     }
 
+    /** WebAuthn 虚拟凭据总开关（默认 false）。 */
+    public boolean isWebAuthnEnabled() {
+        return FrameworkConfigManager.getBoolean(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_WEBAUTHN_ENABLED);
+    }
+
+    /** WebAuthn 默认凭据的 RP ID；空串表示不生成默认凭据。 */
+    public String getWebAuthnRpId() {
+        return FrameworkConfigManager.getString(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_WEBAUTHN_RP_ID);
+    }
+
+    /** TLS 客户端证书总开关（默认 false）。 */
+    public boolean isClientCertificateEnabled() {
+        return FrameworkConfigManager.getBoolean(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_ENABLED);
+    }
+
+    /** 客户端证书适用的精确 origin。 */
+    public String getClientCertificateOrigin() {
+        return FrameworkConfigManager.getString(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_ORIGIN);
+    }
+
+    /** 客户端 PEM 证书路径配置文本（空串表示未配置）。 */
+    public String getClientCertificateCertPath() {
+        return FrameworkConfigManager.getString(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_CERT_PATH);
+    }
+
+    /** 客户端 PEM 私钥路径配置文本（空串表示未配置）。 */
+    public String getClientCertificateKeyPath() {
+        return FrameworkConfigManager.getString(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_KEY_PATH);
+    }
+
+    /** 客户端 PFX/PKCS12 路径配置文本（空串表示未配置）。 */
+    public String getClientCertificatePfxPath() {
+        return FrameworkConfigManager.getString(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_PFX_PATH);
+    }
+
+    /**
+     * 客户端私钥口令；以 {@link SecretValue} 承载，调用方须在日志/报告中只登记是否配置，不得回显明文。
+     */
+    public SecretValue getClientCertificatePassphrase() {
+        return SecretValue.of(FrameworkConfigManager.getString(
+                WebFrameworkConfig.PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_PASSPHRASE));
+    }
+
     /**
      * 获取地理纬度
      */
@@ -315,6 +359,41 @@ public class PlaywrightConfigManager {
      */
     public String getRecordVideoDir() {
         return FrameworkConfigManager.getString(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_RECORD_VIDEO_DIR);
+    }
+
+    /** 是否启用 HAR 录制（默认 false）。 */
+    public boolean isRecordHarEnabled() {
+        return FrameworkConfigManager.getBoolean(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_RECORD_HAR_ENABLED);
+    }
+
+    /** HAR 原始文件目录（报告未指导落点时的兜底）。 */
+    public String getRecordHarDir() {
+        return FrameworkConfigManager.getString(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_RECORD_HAR_DIR);
+    }
+
+    /** HAR 内容策略文本（OMIT / EMBED / ATTACH；非法值由门面回落到 OMIT）。 */
+    public String getRecordHarContent() {
+        return FrameworkConfigManager.getString(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_RECORD_HAR_CONTENT);
+    }
+
+    /** HAR 录制模式文本（MINIMAL / FULL；非法值由门面回落到 MINIMAL）。 */
+    public String getRecordHarMode() {
+        return FrameworkConfigManager.getString(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_RECORD_HAR_MODE);
+    }
+
+    /** HAR 录制 URL 过滤（glob 或正则；空串表示全部）。 */
+    public String getRecordHarUrlFilter() {
+        return FrameworkConfigManager.getString(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_RECORD_HAR_URL_FILTER);
+    }
+
+    /** HAR 目录保留天数。 */
+    public int getRecordHarRetentionDays() {
+        return FrameworkConfigManager.getInt(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_RECORD_HAR_RETENTION_DAYS, 7);
+    }
+
+    /** HAR 目录保留文件数上限。 */
+    public int getRecordHarRetentionMaxFiles() {
+        return FrameworkConfigManager.getInt(WebFrameworkConfig.PLAYWRIGHT_CONTEXT_RECORD_HAR_RETENTION_MAX_FILES, 200);
     }
 
     /**

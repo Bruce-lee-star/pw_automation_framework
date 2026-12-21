@@ -649,11 +649,12 @@
        route/net 已在各自步骤以「Route Captured / API Request」展示，Console log 只留 out/err。 -->
   <#assign hasConsole = consoleGroups?has_content || (outcome.browserConsole?has_content)!false || (outcome.browserErrors?has_content)!false>
   <#assign hasTrace = outcome.tracePath??>
+  <#assign hasHar = (outcome.harPath?? && outcome.harPath?has_content)!false>
   <#assign hasRecords = (outcome.videoPath??)!false>
   <#assign hasScreenshots = (screenshots?has_content)!false>
   <#assign hasDownloads = (outcome.downloads?has_content)!false>
   <#assign hasPageSource = (outcome.pageSourcePath??)!false>
-  <#if hasConsole || hasTrace || hasRecords || hasScreenshots || hasDownloads || hasPageSource>
+  <#if hasConsole || hasTrace || hasHar || hasRecords || hasScreenshots || hasDownloads || hasPageSource>
   <div class="card bottom-tabs">
     <div class="tab-bar" role="tablist">
       <button type="button" class="tab-btn is-active" role="tab" data-tab="tab-console"
@@ -792,6 +793,8 @@
           <div class="trace-btns">
             <a class="btn-trace" href="${traceViewerBaseUrl!'https://trace.playwright.dev'}" target="_blank" rel="noopener">Play in Trace Viewer</a>
             <a class="btn-trace ghost" href="${traceUrl?html}" download="${outcome.tracePath?keep_after_last("/")}">Download trace.zip</a>
+            <#-- HAR 下载入口：既有下载按钮组末尾追加，不重排 trace 按钮；仅在已脱敏 HAR 挂载时出现。 -->
+            <@m.harDownloadLink outcome.harPath!'' baseHref!''/>
           </div>
         </div>
         <dl class="trace-meta">
@@ -804,6 +807,15 @@
             <dt>Duration</dt><dd>${outcome.traceDurationMs?c} ms</dd>
           </#if>
         </dl>
+      <#elseif hasHar>
+        <#-- 只开了 HAR、未开 trace 时仍给下载入口（同一 Tab 内，不新增按钮组顺序）。 -->
+        <div class="trace-hint">Sanitized HAR was recorded for this scenario.</div>
+        <div class="trace-path-row">
+          <code class="trace-path">${outcome.harPath?html}</code>
+          <div class="trace-btns">
+            <@m.harDownloadLink outcome.harPath baseHref!''/>
+          </div>
+        </div>
       <#else>
         <p class="tab-empty">
           No trace was recorded for this scenario (recording disabled, or the trace file failed to write).<br>

@@ -25,6 +25,16 @@ public class FrameworkClockTest {
     }
 
     @Test
+    public void processStartIsFixedAndPrecedesCurrentTime() {
+        long first = FrameworkClock.processStartTimeMillis();
+        long second = FrameworkClock.processStartTimeMillis();
+
+        assertEquals(first, second);
+        assertTrue(first > 0L);
+        assertTrue(first <= FrameworkClock.currentTimeMillis());
+    }
+
+    @Test
     public void installedVirtualTimeDrivesReadsAndIsRestoredOnClose() throws Exception {
         long before = FrameworkClock.currentTimeMillis();
         assertTrue(before > 0L);

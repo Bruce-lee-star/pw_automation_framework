@@ -951,6 +951,69 @@ public final class ReportBus {
     }
 
     /**
+     * HAR 原始文件暂存落点（{@code <outputDir>/<outcomeId>/har.raw.har}）。
+     *
+     * <p>只是 Playwright 的写入目标；框架在 context.close() 后读回、脱敏并经
+     * {@link #attachHarToOutcome} 挂到 {@code har.har}，原始暂存文件随之删除。
+     * 无活动句柄 / 会话不存在时返回 {@code null}（框架回落配置目录）。</p>
+     */
+    public Path harTarget(StepHandle handle) {
+        if (!enabled || handle == null || handle.isNoop()) {
+            return null;
+        }
+        RecordingSession session = sessions.get(handle.outcomeId());
+        if (session == null) {
+            return null;
+        }
+        Path target = config.getOutputDir().resolve(session.outcomeId()).resolve("har.raw.har");
+        try {
+            java.nio.file.Files.createDirectories(target.getParent());
+        } catch (java.io.IOException e) {
+            log.debug("harTarget dir creation failed for {}: {}", target, e.toString());
+        }
+        return target;
+    }
+
+    /** 按显式用例 id 解析 HAR 原始文件暂存落点（语义同 {@link #harTarget}），供 context 绑定的异步收尾使用。 */
+    public Path harTargetByOutcomeId(String outcomeId) {
+        if (!enabled || outcomeId == null || outcomeId.isBlank()) {
+            return null;
+        }
+        RecordingSession session = sessions.get(outcomeId);
+        if (session == null) {
+            return null;
+        }
+        Path target = config.getOutputDir().resolve(session.outcomeId()).resolve("har.raw.har");
+        try {
+            java.nio.file.Files.createDirectories(target.getParent());
+        } catch (java.io.IOException e) {
+            log.debug("harTargetByOutcomeId dir creation failed for {}: {}", target, e.toString());
+        }
+        return target;
+    }
+
+    /** 登记<b>已脱敏</b>的 HAR（当前线程句柄版）。原始 HAR 不得直接调用本方法。 */
+    public void attachHar(StepHandle handle, java.nio.file.Path har) {
+        if (!enabled || handle == null || har == null) {
+            return;
+        }
+        if (handle.isNoop()) {
+            noteUnattributedArtifact("har");
+            return;
+        }
+        attachHarToOutcome(handle.outcomeId(), har);
+    }
+
+    /**
+     * 按<b>用例 id</b>挂载已脱敏 HAR：{@code mountArtifact(..., move=true)} 把脱敏文件移入
+     * {@code <outcomeId>/har.har} 并设 {@code harPath}，不留下第二份；会话不存在时安全 no-op。
+     */
+    public void attachHarToOutcome(String outcomeId, java.nio.file.Path har) {
+        mountArtifact(outcomeId, har, "har.har", true,
+                session -> session.setHarPath(session.outcomeId() + "/har.har"));
+    }
+
+    /**
      * 按显式用例 id 解析录屏落点（{@code <outputDir>/<outcomeId>/records}），供持有 context 绑定
      * outcome ID 的异步收尾线程使用。无对应会话时返回 {@code null}。
      */

@@ -48,6 +48,13 @@ public final class AttemptArtifactArchiver {
                 snapshot.setTracePath(trace);
             }
 
+            String har = copyArtifact(relPrefix,
+                    outputDir.resolve(snapshot.getHarPath() == null ? "" : snapshot.getHarPath()),
+                    attemptDir.resolve("har.har"));
+            if (har != null) {
+                snapshot.setHarPath(har);
+            }
+
             copyNamedArtifacts(snapshot.getVideoPath(), outputDir, attemptDir.resolve("records"),
                     relPrefix + "records/", snapshot::setVideoPath);
 

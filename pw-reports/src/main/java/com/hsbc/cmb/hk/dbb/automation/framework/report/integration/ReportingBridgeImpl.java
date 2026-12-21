@@ -119,6 +119,39 @@ public final class ReportingBridgeImpl implements ReportingBridge {
     }
 
     @Override
+    public Path harTarget() {
+        //  当前线程有上下文时指导 HAR 落到 per-case 暂存文件；异步收尾用 harTargetByOutcomeId。
+        StepHandle handle = bus().captureHandle();
+        return handle.isNoop() ? null : bus().harTarget(handle);
+    }
+
+    @Override
+    public Path harTargetByOutcomeId(String outcomeId) {
+        return bus().harTargetByOutcomeId(outcomeId);
+    }
+
+    @Override
+    public void attachHar(Path har) {
+        if (har == null || !Files.exists(har)) {
+            return;
+        }
+        bus().attachHar(bus().captureHandle(), har);
+    }
+
+    @Override
+    public void attachHar(String outcomeId, Path har) {
+        if (har == null || !Files.exists(har)) {
+            return;
+        }
+        //  显式 outcomeId 来自 context 绑定：收尾线程不依赖 ThreadLocal / 最近活动用例。
+        if (outcomeId != null && !outcomeId.isBlank()) {
+            bus().attachHarToOutcome(outcomeId, har);
+            return;
+        }
+        bus().attachHar(bus().captureHandle(), har);
+    }
+
+    @Override
     public Path screenshotTarget() {
         //  指导框架把截图写进 per-case（<outputDir>/<outcomeId>/screenshots），
         //   避免 sha256 命名的截图散落在 target/reports 根目录。

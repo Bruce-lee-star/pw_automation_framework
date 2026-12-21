@@ -16,6 +16,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * {@link GuardedDriverCall} 默认实现：单连接专用驱动线程 + 主线程有界等待（行为零回归）。
@@ -89,6 +91,18 @@ public final class GuardedDriverCallImpl implements GuardedDriverCall {
         //  名称沿用「代际号」而非自增序号：同一执行器内线程重建后名字不变，便于按代际对齐日志。
         return Executors.newSingleThreadExecutor(
                 FrameworkThreads.factory("route-driver-" + epoch, FrameworkThreads.Role.LATENCY_CRITICAL));
+    }
+
+    /** WebSocket 注册重载：显式落在实现类中，实际守卫逻辑仍由接口默认壳统一收口。 */
+    @Override
+    public void routeWebSocket(Object target, String urlGlob, Consumer<Object> routeHandler) {
+        GuardedDriverCall.super.routeWebSocket(target, urlGlob, routeHandler);
+    }
+
+    /** WebSocket 注册重载（Pattern），语义同 String glob 版。 */
+    @Override
+    public void routeWebSocket(Object target, Pattern urlPattern, Consumer<Object> routeHandler) {
+        GuardedDriverCall.super.routeWebSocket(target, urlPattern, routeHandler);
     }
 
     @Override

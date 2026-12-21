@@ -540,6 +540,54 @@ public enum ConfigRegistry {
         "false",
         "Trace 时记录每次操作的整页截图（Playwright 1.63+，区别于时间线 screenshots）"
     ),
+
+    // ============ HAR 录制（Playwright 1.65 setRecordHarPath）============
+    //  HAR 是高危数据面（含请求/响应头、cookie、query、body）：默认关闭；即使开启也强制
+    //  OMIT + MINIMAL，且 context.close() 落盘后必须经脱敏再挂报告（见 ScenarioHarRecorder）。
+
+    /** HAR 录制总开关；默认 false（零配置零额外磁盘/隐私开销）。 */
+    WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_ENABLED(
+        "playwright.context.recordHar.enabled",
+        "false",
+        "是否启用 HAR 录制（默认 false；HAR 落盘后必须脱敏再挂报告）"
+    ),
+    /** HAR 原始文件目录；报告给出落点（harTarget）时优先用报告目录。 */
+    WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_DIR(
+        "playwright.context.recordHar.dir",
+        "target/reports/hars",
+        "HAR 原始文件目录（报告未指导落点时的兜底目录）"
+    ),
+    /** HAR 内容策略；只用 OMIT/EMBED/ATTACH，默认 OMIT（不保存 body）。 */
+    WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_CONTENT(
+        "playwright.context.recordHar.content",
+        "OMIT",
+        "HAR 内容策略：OMIT（默认，不落 body）/EMBED/ATTACH（后两者需自行评估隐私风险）"
+    ),
+    /** HAR 录制模式；默认 MINIMAL（不采集 DNS/SSL/连接等网络细节）。 */
+    WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_MODE(
+        "playwright.context.recordHar.mode",
+        "MINIMAL",
+        "HAR 录制模式：MINIMAL（默认）/FULL"
+    ),
+    /** HAR URL 过滤（glob 或正则；空串表示全部）。 */
+    WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_URL_FILTER(
+        "playwright.context.recordHar.urlFilter",
+        "",
+        "HAR 录制 URL 过滤（glob 或正则；留空表示全部）"
+    ),
+    /** HAR 目录保留天数（仿 trace retention：只清 mtime 早于本次 run 且已超期的旧产物）。 */
+    WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_RETENTION_DAYS(
+        "playwright.context.recordHar.retention.days",
+        "7",
+        "HAR 目录保留天数（仅清理上一轮且已超期的旧产物；0 表示只按文件数治理）"
+    ),
+    /** HAR 目录保留文件数上限（仿 trace retention maxFiles）。 */
+    WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_RETENTION_MAX_FILES(
+        "playwright.context.recordHar.retention.maxFiles",
+        "200",
+        "HAR 目录保留文件数上限（0 表示只按天数治理）"
+    ),
+
     WEB_PLAYWRIGHT_CONTEXT_LOCALE(
         "playwright.context.locale",
         "en-US",
@@ -584,6 +632,64 @@ public enum ConfigRegistry {
         "playwright.context.contrast",
         "",
         "Context 对比度模式（no-preference/more；留空则不设置，保持 Playwright 默认）"
+    ),
+    /**
+     * WebAuthn 虚拟凭据总开关（Playwright 1.65 {@code BrowserContext.credentials()}）。
+     * <p>默认 false：零配置时不安装任何虚拟 authenticator，页面仍走平台原生 WebAuthn 行为。
+     * 开启后按 {@link #WEB_PLAYWRIGHT_CONTEXT_WEBAUTHN_RP_ID} 播种一个默认凭据；
+     * 业务也可经 {@code WebAuthnCredentialsManager} 显式提交一次性 spec。</p>
+     */
+    WEB_PLAYWRIGHT_CONTEXT_WEBAUTHN_ENABLED(
+        "playwright.context.webAuthn.enabled",
+        "false",
+        "是否启用 WebAuthn 虚拟凭据（默认 false，不安装 authenticator）"
+    ),
+    /** WebAuthn 默认凭据的 Relying Party ID；留空表示不生成默认凭据（仅消费显式 spec）。 */
+    WEB_PLAYWRIGHT_CONTEXT_WEBAUTHN_RP_ID(
+        "playwright.context.webAuthn.rpId",
+        "",
+        "WebAuthn 默认凭据的 Relying Party ID（留空表示不生成默认凭据）"
+    ),
+    /**
+     * TLS 客户端证书总开关（Playwright 1.65 {@code Browser.NewContextOptions.setClientCertificates}）。
+     * <p>只能在建 Context 时设置；默认 false，避免证书/私钥路径误入报告或日志。</p>
+     */
+    WEB_PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_ENABLED(
+        "playwright.context.clientCertificate.enabled",
+        "false",
+        "是否启用 TLS 客户端证书（默认 false，仅在建 Context 时生效）"
+    ),
+    /** 客户端证书适用的精确 origin（https 协议 + 主机名 + 可选端口）。 */
+    WEB_PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_ORIGIN(
+        "playwright.context.clientCertificate.origin",
+        "",
+        "客户端证书适用的 origin（https://host[:port]，留空则不启用证书）"
+    ),
+    /** PEM 证书文件路径（与 keyPath 成对使用；与 pfxPath 二选一）。 */
+    WEB_PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_CERT_PATH(
+        "playwright.context.clientCertificate.certPath",
+        "",
+        "客户端 PEM 证书文件路径（需与 keyPath 同时配置）"
+    ),
+    /** PEM 私钥文件路径（与 certPath 成对使用；与 pfxPath 二选一）。 */
+    WEB_PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_KEY_PATH(
+        "playwright.context.clientCertificate.keyPath",
+        "",
+        "客户端 PEM 私钥文件路径（需与 certPath 同时配置）"
+    ),
+    /** PFX/PKCS12 证书链与私钥文件路径（与 certPath/keyPath 二选一）。 */
+    WEB_PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_PFX_PATH(
+        "playwright.context.clientCertificate.pfxPath",
+        "",
+        "客户端 PFX/PKCS12 文件路径（与 certPath/keyPath 二选一）"
+    ),
+    /**
+     * 私钥口令；支持项目既有 {@code ENC(...)} / SecretValue 透明解密语义，任何日志与报告均不回显明文。
+     */
+    WEB_PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_PASSPHRASE(
+        "playwright.context.clientCertificate.passphrase",
+        "",
+        "客户端私钥口令（支持 ENC(...) 加密；禁止明文回显到日志/报告）"
     ),
     WEB_PLAYWRIGHT_CONTEXT_GEOLOCATION_LATITUDE(
         "playwright.context.geolocation.latitude",

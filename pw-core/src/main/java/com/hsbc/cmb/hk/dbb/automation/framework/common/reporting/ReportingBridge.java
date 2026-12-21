@@ -188,6 +188,54 @@ public interface ReportingBridge {
     }
 
     /**
+     * HAR 原始文件落点（可选）：返回非 {@code null} 时，框架把 Playwright 的 HAR
+     * （{@code setRecordHarPath}）直接写到该路径，通常位于报告 per-case 目录的暂存文件。
+     *
+     * <p>与 {@link #traceTarget()} 语义对齐，但 HAR 是高危数据面：<b>必须先读回、脱敏、
+     * 再由 {@link #attachHar(String, Path)} 挂报告</b>；原始文件在脱敏后由框架删除。
+     * 默认 {@code null} = 框架回落配置目录 {@code playwright.context.recordHar.dir}。</p>
+     *
+     * @return HAR 原始文件目标路径；不需要指导落点时返回 {@code null}
+     */
+    default Path harTarget() {
+        return null;
+    }
+
+    /**
+     * 按显式用例 id 解析 HAR 原始文件落点，供 context 绑定的异步收尾使用。
+     * 不得以最近活动用例替代缺失的 id。
+     *
+     * @param outcomeId 显式用例 id
+     * @return HAR 原始文件目标路径；未接报告或 id 无活动会话时返回 {@code null}
+     */
+    default Path harTargetByOutcomeId(String outcomeId) {
+        return null;
+    }
+
+    /**
+     * 登记<b>已脱敏</b>的 HAR 文件到当前用例：实现方把它落入 per-case 并设 {@code harPath}，
+     * 使 per-case 页出现 HAR 下载入口。默认 no-op；未接报告 / 无活动用例句柄时无副作用。
+     *
+     * @param har 已脱敏的 HAR 文件；{@code null}/不存在忽略
+     */
+    default void attachHar(Path har) {
+    }
+
+    /**
+     * 按显式用例 id 登记<b>已脱敏</b>的 HAR 文件；归属由调用方凭 context 绑定传入。
+     * id 为 {@code null}/空时不挂载（不得回退到最近活动用例）。
+     *
+     * @param outcomeId 显式用例 id
+     * @param har       已脱敏的 HAR 文件
+     */
+    default void attachHar(String outcomeId, Path har) {
+        if (outcomeId == null || outcomeId.isBlank()) {
+            return;
+        }
+        attachHar(har);
+    }
+
+    /**
      * 按显式用例 id 解析录屏落点，供 context 绑定的异步收尾使用。
      *
      * @param outcomeId 显式用例 id

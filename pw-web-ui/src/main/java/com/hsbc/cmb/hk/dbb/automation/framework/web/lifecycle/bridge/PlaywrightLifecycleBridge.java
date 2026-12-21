@@ -1,7 +1,9 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bridge;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.core.FrameworkCore;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.context.ClientCertificateManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.context.CustomOptionsManager;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.context.WebAuthnCredentialsManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.bootstrap.PlaywrightContextManager;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.web.config.AutoBrowserProcessor;
@@ -13,8 +15,10 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.config.WebFrameworkConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.logging.LogContext;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteLifecycle;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteLifecycleRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.route.WebSocketLifecycleRegistry;
 import com.microsoft.playwright.BrowserContext;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.event.HangWatchdog;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.trace.ScenarioHarRecorder;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.trace.ScenarioTraceRecorder;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.concurrent.ConcurrentContextExecutor;
 import com.microsoft.playwright.Page;
@@ -58,6 +62,10 @@ public class PlaywrightLifecycleBridge {
             TestContextHolder.get().remove(PlaywrightManager.CONTEXT_KEY);
         }
         CustomOptionsManager.removeAllThreadLocals();
+        // WebAuthn / 客户端证书均为一次性敏感状态，用例边界必须清理，防止线程池复用时跨用例泄漏。
+        // 不触碰既有 PageClock / WebSocket 相关收尾逻辑（见本类后续场景/套件清理点）。
+        WebAuthnCredentialsManager.getInstance().clearAllThreadLocals();
+        ClientCertificateManager.getInstance().clearAllThreadLocals();
     }
 
     // ==================== 自定义配置重置 ====================
@@ -350,6 +358,8 @@ public class PlaywrightLifecycleBridge {
         HangWatchdog.onScenarioStart(LogContext.currentScenarioId());
         //  trace 分段：记录本用例 chunk 起点（供 onScenarioEnd 计算准确时间窗并写入文件名/报告）。
         ScenarioTraceRecorder.onScenarioStart(LogContext.currentScenarioId());
+        //  HAR：与 trace 同口径记录 scenarioId / 窗口；真正脱敏挂载在 context.close() 之后。
+        ScenarioHarRecorder.onScenarioStart(LogContext.currentScenarioId());
 
         //  懒加载（框架 getDriver 式）：未初始化则自初始化，不再抛"not initialized"（双检锁、并发安全）。
         FrameworkCore.getInstance().ensureInitialized();
@@ -401,6 +411,15 @@ public class PlaywrightLifecycleBridge {
         // 真正的写入必须发生在测试主线程 —— 本方法即场景收尾的主线程钩子。无 SPI 实现 / 非 框架 环境
         // 均静默降级（见 RouteEvidenceSink）；队列为空时是零成本空操作。
         com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteEvidenceRegistry.flush();
+        // WebSocketRoute 证据同样只在事件线程入队，必须在场景收尾主线程冲刷到报告桥。
+        try {
+            BrowserContext wsContext = PlaywrightManager.getContext();
+            if (wsContext != null) {
+                WebSocketLifecycleRegistry.get().flushContext(wsContext);
+            }
+        } catch (RuntimeException wsFlushError) {
+            logger.debug("WebSocket evidence flush skipped: {}", wsFlushError.getMessage());
+        }
         //  卡住诊断：在收尾<b>入口</b>解除武装 —— 即使收尾本身抛异常也不会留下长期武装的采样；
         //  同时保证最后一个用例收尾后不再有采样（套件结束零残留）。
         HangWatchdog.onScenarioEnd();
@@ -410,6 +429,8 @@ public class PlaywrightLifecycleBridge {
         //  故在此收口可同时覆盖两条路径；与 PlaywrightListener 中带结果的调用互为幂等兜底（先到者生效）。
         //  MDC 此刻仍绑定（LogContext.endScenario 在监听器 finally 中），故 scenarioId 可稳定取得。
         ScenarioTraceRecorder.onScenarioEnd(LogContext.currentScenarioId(), scenarioFailed);
+        //  HAR 场景窗口收口（不在此导出：HAR 只在 context.close() 时完整落盘，见 closeContext）。
+        ScenarioHarRecorder.onScenarioEnd(LogContext.currentScenarioId(), scenarioFailed);
 
         AutoBrowserProcessor.clearProcessingState();
         //  评审修复（2026-09-17）：请求作用域的 PageObject 现在以「用例」为键（不再是线程名），

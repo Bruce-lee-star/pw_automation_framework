@@ -520,6 +520,27 @@ public enum WebFrameworkConfig {
     /** Trace 时记录每次操作的整页截图（Playwright 1.63+）。 */
     PLAYWRIGHT_CONTEXT_TRACE_SCREEN_SNAPSHOTS(ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_TRACE_SCREEN_SNAPSHOTS),
 
+    /** HAR 录制总开关（默认 false；落盘后必须脱敏再挂报告）。 */
+    PLAYWRIGHT_CONTEXT_RECORD_HAR_ENABLED(ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_ENABLED),
+
+    /** HAR 原始文件目录（报告未指导落点时的兜底）。 */
+    PLAYWRIGHT_CONTEXT_RECORD_HAR_DIR(ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_DIR),
+
+    /** HAR 内容策略（OMIT / EMBED / ATTACH，默认 OMIT）。 */
+    PLAYWRIGHT_CONTEXT_RECORD_HAR_CONTENT(ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_CONTENT),
+
+    /** HAR 录制模式（MINIMAL / FULL，默认 MINIMAL）。 */
+    PLAYWRIGHT_CONTEXT_RECORD_HAR_MODE(ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_MODE),
+
+    /** HAR 录制 URL 过滤（glob 或正则；空串表示全部）。 */
+    PLAYWRIGHT_CONTEXT_RECORD_HAR_URL_FILTER(ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_URL_FILTER),
+
+    /** HAR 目录保留天数（仿 trace retention）。 */
+    PLAYWRIGHT_CONTEXT_RECORD_HAR_RETENTION_DAYS(ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_RETENTION_DAYS),
+
+    /** HAR 目录保留文件数上限（仿 trace retention）。 */
+    PLAYWRIGHT_CONTEXT_RECORD_HAR_RETENTION_MAX_FILES(ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_RECORD_HAR_RETENTION_MAX_FILES),
+
     /**
      * Context locale 设置
      */
@@ -554,6 +575,52 @@ public enum WebFrameworkConfig {
      * Context 对比度模式（no-preference/more；留空则不设置，保持 Playwright 默认）。
      */
     PLAYWRIGHT_CONTEXT_CONTRAST(ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_CONTRAST),
+
+    /**
+     * WebAuthn 虚拟凭据总开关（默认 false；零配置不安装 authenticator）。
+     */
+    PLAYWRIGHT_CONTEXT_WEBAUTHN_ENABLED(ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_WEBAUTHN_ENABLED),
+
+    /**
+     * WebAuthn 默认凭据的 Relying Party ID（留空表示不生成默认凭据）。
+     */
+    PLAYWRIGHT_CONTEXT_WEBAUTHN_RP_ID(ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_WEBAUTHN_RP_ID),
+
+    /**
+     * TLS 客户端证书总开关（默认 false；只能在建 Context 时设置）。
+     */
+    PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_ENABLED(
+            ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_ENABLED),
+
+    /**
+     * 客户端证书适用的 origin（https://host[:port]）。
+     */
+    PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_ORIGIN(
+            ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_ORIGIN),
+
+    /**
+     * 客户端 PEM 证书文件路径（需与 keyPath 同时配置）。
+     */
+    PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_CERT_PATH(
+            ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_CERT_PATH),
+
+    /**
+     * 客户端 PEM 私钥文件路径（需与 certPath 同时配置）。
+     */
+    PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_KEY_PATH(
+            ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_KEY_PATH),
+
+    /**
+     * 客户端 PFX/PKCS12 文件路径（与 certPath/keyPath 二选一）。
+     */
+    PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_PFX_PATH(
+            ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_PFX_PATH),
+
+    /**
+     * 客户端私钥口令（ENC(...) 由 ConfigReader 透明解密；禁止明文回显）。
+     */
+    PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_PASSPHRASE(
+            ConfigRegistry.WEB_PLAYWRIGHT_CONTEXT_CLIENT_CERTIFICATE_PASSPHRASE),
 
     /**
      * Geolocation 纬度

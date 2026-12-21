@@ -130,9 +130,9 @@ final class SanitizerRules {
             // ── 令牌类（补齐原实现缺失的 OAuth/OIDC 标准字段）──
             "token", "accesstoken", "refreshtoken", "idtoken", "bearertoken",
             "authtoken", "sessiontoken", "csrftoken", "xsrftoken", "jwt",
-            // ── 密钥类 ──
+            // ── 密钥类（WebAuthn / 客户端证书的 passphrase、privateKey、publicKey、userHandle 均在此收口）──
             "secret", "clientsecret", "apikey", "secretkey", "privatekey",
-            "publickey", "signature", "sign", "hmac", "salt",
+            "publickey", "userhandle", "signature", "sign", "hmac", "salt",
             // ── 认证与会话 ──
             "authorization", "credentials", "credential", "sessionid", "jsessionid",
             "sessionkey", "cookie",
@@ -153,8 +153,9 @@ final class SanitizerRules {
     private static final Set<String> DEFAULT_QUERY_KEYS = Collections.unmodifiableSet(
             new HashSet<>(Arrays.asList(
                     "token", "accesstoken", "access_token", "apikey", "api_key",
-                    "secret", "password", "passwd", "credential", "auth",
-                    "authorization", "sign", "signature", "key", "privatekey"
+                    "secret", "password", "passwd", "passphrase", "credential", "auth",
+                    "authorization", "sign", "signature", "key", "privatekey",
+                    "publickey", "userhandle"
             )));
 
     // ═══════════════════════════════════════════════════════════════

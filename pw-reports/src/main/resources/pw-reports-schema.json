@@ -46,6 +46,19 @@
       "minimum": 1,
       "description": "additive: execution count for this case (1 = never rerun). Absent/old JSON means 1."
     },
+    "retryAttempt": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "additive: L2 RETRIED signal attempt number (0 = no retry signal); independent from rerun attempt count."
+    },
+    "retryPreviousFailure": {
+      "type": "string",
+      "description": "additive: scrubbed previous failure reason attached to the RETRIED signal; empty when absent."
+    },
+    "lastLifecycleSignal": {
+      "type": "string",
+      "description": "additive: most recent L2 in-progress signal name; empty when the runner emits none."
+    },
     "attemptHistory": {
       "type": "array",
       "description": "additive: per-round result history (1..attempt); last entry is the current result. Powers the index rerun chart and per-round feature/case pages. Old JSON may omit it.",
@@ -137,6 +150,10 @@
     "tracePath": {
       "type": ["string", "null"],
       "description": "Relative path to Playwright trace.zip (<outcomeId>/trace.zip); enables Open Trace Viewer button"
+    },
+    "harPath": {
+      "type": ["string", "null"],
+      "description": "additive: relative path to the sanitized HAR (<outcomeId>/har.har); enables the HAR download entry. Raw HAR never enters the report."
     },
     "pageSourcePath": {
       "type": ["string", "null"],

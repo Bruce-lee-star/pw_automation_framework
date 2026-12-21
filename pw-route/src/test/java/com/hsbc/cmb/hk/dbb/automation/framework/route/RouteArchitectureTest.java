@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.route;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dispatch.RouteAction;
 import com.microsoft.playwright.APIRequestContext;
 import com.microsoft.playwright.BrowserContext;
+import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Route;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
@@ -63,8 +64,8 @@ public class RouteArchitectureTest {
             .importPackages("com.hsbc.cmb.hk.dbb.automation.framework.route");
 
     /**
-     * 驱动生命周期调用（route / unroute / Route.close）必须经 {@code GuardedDriverCall} 收口。
-     * 唯二合法业务调用点：{@code PatternBinder}（经 guarded 包裹的 lambda）与 GuardedDriverCall 自身。
+     * 驱动生命周期调用（route / unroute / routeWebSocket / Route.close）必须经 {@code GuardedDriverCall} 收口。
+     * 唯一合法调用点：{@code PatternBinder}（经 guarded 包裹的 lambda）与 GuardedDriverCall / Impl 自身。
      */
     @Test
     public void driverLifecycleCallsMustGoThroughGuardedDriverCall() {
@@ -86,6 +87,12 @@ public class RouteArchitectureTest {
             .orShould().callMethod(BrowserContext.class, "unroute", Pattern.class, Consumer.class)
             .orShould().callMethod(BrowserContext.class, "unroute", Predicate.class)
             .orShould().callMethod(BrowserContext.class, "unroute", Predicate.class, Consumer.class)
+            .orShould().callMethod(BrowserContext.class, "routeWebSocket", String.class, Consumer.class)
+            .orShould().callMethod(BrowserContext.class, "routeWebSocket", Pattern.class, Consumer.class)
+            .orShould().callMethod(BrowserContext.class, "routeWebSocket", Predicate.class, Consumer.class)
+            .orShould().callMethod(Page.class, "routeWebSocket", String.class, Consumer.class)
+            .orShould().callMethod(Page.class, "routeWebSocket", Pattern.class, Consumer.class)
+            .orShould().callMethod(Page.class, "routeWebSocket", Predicate.class, Consumer.class)
             .orShould().callMethod(Route.class, "close");
         rule.check(ROUTE_CLASSES);
     }

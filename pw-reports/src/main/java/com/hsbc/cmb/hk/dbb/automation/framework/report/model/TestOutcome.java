@@ -124,6 +124,12 @@ public final class TestOutcome {
     private String tracePath;
 
     /**
+     * 已脱敏 HAR 的相对路径（{@code <outcomeId>/har.har}），有值则渲染 HAR 下载入口。
+     * 由框架在 context.close() 后经 ReportingBridge 上报；additive-only，未采集到时为 null。
+     */
+    private String harPath;
+
+    /**
      * Playwright 场景录屏相对路径（{@code <outcomeId>/records/<name>.webm}），有值则渲染录像播放器。
      *
      * <p>仅当框架开启 {@code playwright.record.video.enabled} 时由采集方上报；未开启/未采集到
@@ -461,6 +467,14 @@ public final class TestOutcome {
 
     public void setTracePath(String tracePath) {
         this.tracePath = tracePath;
+    }
+
+    public String getHarPath() {
+        return harPath;
+    }
+
+    public void setHarPath(String harPath) {
+        this.harPath = harPath;
     }
 
     public String getVideoPath() {

@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * {@link ReportingBridgeImpl} 的"按 outcomeId 精确挂载 / 取活动用例 id"契约（per-context 绑定彻底正确化）。
@@ -127,6 +128,47 @@ class ReportingBridgeImplOutcomeBindTest {
             Files.write(file, "webm".getBytes());
             bridge.attachVideo("c1", file);
             assertThat(bus.outcomeSnapshots().get(0).getVideoPath()).isEqualTo("c1/records/vid.webm");
+        } finally {
+            ReportBus.installDefault(previous);
+        }
+    }
+
+    @Test
+    @DisplayName("harTargetByOutcomeId 按精确用例 id 指导 HAR 原始落点")
+    void harTargetByOutcomeIdResolvesStagingPath() throws Exception {
+        Path dir = Files.createTempDirectory("pw-bind-har-target");
+        ReportBus bus = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
+        ReportBus previous = ReportBus.getDefault();
+        ReportBus.installDefault(bus);
+        try {
+            bus.startCase("c1", "feature", "scenario", List.of("t"), "feature.feature");
+            ReportingBridgeImpl bridge = new ReportingBridgeImpl();
+            assertEquals(dir.resolve("c1").resolve("har.raw.har"), bridge.harTarget());
+            assertEquals(dir.resolve("c1").resolve("har.raw.har"), bridge.harTargetByOutcomeId("c1"));
+            assertThat(bridge.harTargetByOutcomeId("unknown")).isNull();
+        } finally {
+            ReportBus.installDefault(previous);
+        }
+    }
+
+    @Test
+    @DisplayName("attachHar(outcomeId, file) 按精确用例挂载已脱敏 HAR 并移入 per-case")
+    void attachHarByOutcomeIdSetsHarPath() throws Exception {
+        Path dir = Files.createTempDirectory("pw-bind-har");
+        ReportBus bus = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
+        ReportBus previous = ReportBus.getDefault();
+        ReportBus.installDefault(bus);
+        try {
+            ReportingBridgeImpl bridge = new ReportingBridgeImpl();
+            bus.startCase("c1", "feature", "scenario", List.of("t"), "feature.feature");
+            Path staging = dir.resolve("staging").resolve("clean.har");
+            Files.createDirectories(staging.getParent());
+            Files.writeString(staging, "{\"log\":{}}");
+            // 收尾线程无句柄上下文，仅凭 context 绑定的 outcomeId 精确挂载
+            bridge.attachHar("c1", staging);
+            assertThat(bus.outcomeSnapshots().get(0).getHarPath()).isEqualTo("c1/har.har");
+            assertThat(Files.exists(dir.resolve("c1").resolve("har.har"))).isTrue();
+            assertThat(Files.exists(staging)).isFalse();
         } finally {
             ReportBus.installDefault(previous);
         }

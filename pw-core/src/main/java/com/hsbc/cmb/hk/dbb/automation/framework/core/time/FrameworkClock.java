@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.core.time;
 
+import java.lang.management.ManagementFactory;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -67,6 +68,9 @@ public final class FrameworkClock {
         }
     };
 
+    /** JVM 进程启动时刻：用于区分本轮产物与上一轮遗留，不受可注入时钟影响。 */
+    private static final long PROCESS_START_MS = ManagementFactory.getRuntimeMXBean().getStartTime();
+
     private static volatile TimeSource source = SYSTEM;
 
     private FrameworkClock() {
@@ -80,6 +84,11 @@ public final class FrameworkClock {
     /** 墙钟毫秒（时间戳/跨进程比对用）。 */
     public static long currentTimeMillis() {
         return source.currentTimeMillis();
+    }
+
+    /** JVM 启动时刻（固定墙钟毫秒，不受 {@link #installForTest} 影响）。 */
+    public static long processStartTimeMillis() {
+        return PROCESS_START_MS;
     }
 
     /** 墙钟瞬时（格式化输出用）。 */
