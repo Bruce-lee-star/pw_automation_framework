@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.context;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.ContextKey;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.TestContextHolder;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightRuntime;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -35,6 +36,8 @@ public final class ClientCertificateManager {
     private ClientCertificateManager() {
     }
 
+    @SuppressFBWarnings(value = "MS_EXPOSE_REP",
+            justification = "Stateless per-thread facade; all mutable state lives in TestContextHolder, not on the singleton")
     public static ClientCertificateManager getInstance() {
         return INSTANCE;
     }

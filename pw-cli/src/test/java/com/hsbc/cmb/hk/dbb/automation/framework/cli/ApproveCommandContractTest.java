@@ -42,6 +42,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
@@ -144,13 +145,14 @@ public class ApproveCommandContractTest {
             System.clearProperty("pw.mcp.governance.auditFile");
 
             Path configPath = McpProjectHome.configFile(root);
-            Files.createDirectories(configPath.getParent());
+            Path configDir = Objects.requireNonNull(configPath.getParent(), "config directory");
+            Files.createDirectories(configDir);
             Files.writeString(configPath, """
                     {"schemaVersion":1,"version":"1.0.1","checksum":"",
                      "audit":{"dir":"custom-audit"},
                      "approval":{"dir":"approvals","requiredFor":["write"],"mode":"ide-runtime"}}
                     """, StandardCharsets.UTF_8);
-            Path auditFile = configPath.getParent().resolve("custom-audit")
+            Path auditFile = configDir.resolve("custom-audit")
                     .resolve(McpGovernanceConfig.DEFAULT_AUDIT_FILE_NAME);
 
             Result result = run("approve", "--file", approval.toString(), "--allow-manual",

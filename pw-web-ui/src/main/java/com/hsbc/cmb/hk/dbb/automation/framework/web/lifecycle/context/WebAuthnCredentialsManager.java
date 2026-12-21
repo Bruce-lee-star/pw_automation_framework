@@ -6,6 +6,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Credentials;
 import com.microsoft.playwright.options.VirtualCredential;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -46,6 +47,8 @@ public final class WebAuthnCredentialsManager {
     private WebAuthnCredentialsManager() {
     }
 
+    @SuppressFBWarnings(value = "MS_EXPOSE_REP",
+            justification = "Stateless per-thread facade; all mutable state lives in TestContextHolder, not on the singleton")
     public static WebAuthnCredentialsManager getInstance() {
         return INSTANCE;
     }
