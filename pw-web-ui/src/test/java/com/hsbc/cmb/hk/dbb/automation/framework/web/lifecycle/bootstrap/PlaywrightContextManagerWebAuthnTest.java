@@ -14,6 +14,7 @@ import org.mockito.ArgumentCaptor;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -140,6 +141,22 @@ public class PlaywrightContextManagerWebAuthnTest {
 
         PlaywrightContextManager.enableWebAuthn(context);
 
+        verify(credentials, never()).install();
+    }
+
+    @Test
+    public void driverFailureRetainsSpecsForRetry() {
+        WebAuthnCredentialsManager.getInstance().installGenerated("example.com");
+        BrowserContext context = mock(BrowserContext.class);
+        Credentials credentials = mock(Credentials.class);
+        when(context.credentials()).thenReturn(credentials);
+        when(credentials.create("example.com")).thenThrow(new IllegalStateException("driver gone"));
+
+        PlaywrightContextManager.enableWebAuthn(context);
+
+        assertTrue("驱动失败后 spec 必须保留供重试",
+                WebAuthnCredentialsManager.getInstance().hasPending());
+        assertEquals(1, WebAuthnCredentialsManager.getInstance().get().size());
         verify(credentials, never()).install();
     }
 

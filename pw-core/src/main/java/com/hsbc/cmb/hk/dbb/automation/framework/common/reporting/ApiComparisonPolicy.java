@@ -1,6 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.common.reporting;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -70,24 +69,35 @@ public final class ApiComparisonPolicy {
     }
 
     public Set<String> ignoreFields() {
-        return ignoreFields;
+        return copySet(ignoreFields);
     }
 
     public Set<String> ignorePaths() {
-        return ignorePaths;
+        return copySet(ignorePaths);
     }
 
     public Set<String> volatileFields() {
-        return volatileFields;
+        return copySet(volatileFields);
     }
 
     public Set<String> ignoredHeaders() {
-        return ignoredHeaders;
+        return copySet(ignoredHeaders);
     }
 
     /** 不可变映射；键为值形态，值为需要按该形态归一的 header 名集合。 */
     public Map<ValuePattern, Set<String>> headerValuePatterns() {
-        return headerValuePatterns;
+        Map<ValuePattern, Set<String>> copy = new LinkedHashMap<>();
+        for (Map.Entry<ValuePattern, Set<String>> entry : headerValuePatterns.entrySet()) {
+            copy.put(entry.getKey(), copySet(entry.getValue()));
+        }
+        return Collections.unmodifiableMap(copy);
+    }
+
+    private static Set<String> copySet(Set<String> source) {
+        if (source == null || source.isEmpty()) {
+            return Set.of();
+        }
+        return Collections.unmodifiableSet(new TreeSet<>(source));
     }
 
     public boolean ignoresField(String path) {

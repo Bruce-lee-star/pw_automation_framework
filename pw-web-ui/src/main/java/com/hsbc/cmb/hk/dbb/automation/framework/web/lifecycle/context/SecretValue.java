@@ -27,6 +27,14 @@ public final class SecretValue {
         return new SecretValue(decrypted == null ? "" : decrypted);
     }
 
+    /**
+     * 包装运行期字面量敏感值（如驱动返回的私钥）：不走配置解密启发式，避免恰好形似
+     * {@code ENC(...)} / 裸 base64 的运行时值被误解密或触发无意义告警。
+     */
+    public static SecretValue ofLiteral(String raw) {
+        return new SecretValue(raw == null ? "" : raw);
+    }
+
     /** 空敏感值（未配置口令 / 未配置私钥时使用）。 */
     public static SecretValue empty() {
         return new SecretValue("");

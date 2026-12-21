@@ -5,6 +5,7 @@ import org.junit.Test;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 
 /**
@@ -26,8 +27,8 @@ public class ReportingBridgeContractTest {
         Path har = Paths.get("does-not-exist.har");
         // 不抛异常、不写文件、不解析用例归属
         noop.attachHar(har);
-        noop.attachHar("case-1", har);
-        noop.attachHar(null, har);
-        noop.attachHar("", har);
+        assertFalse("未接报告时挂载必须返回 false", noop.attachHar("case-1", har));
+        assertFalse(noop.attachHar(null, har));
+        assertFalse(noop.attachHar("", har));
     }
 }

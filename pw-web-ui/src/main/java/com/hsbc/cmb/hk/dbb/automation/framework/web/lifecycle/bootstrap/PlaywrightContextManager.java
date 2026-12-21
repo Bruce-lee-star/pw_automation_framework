@@ -25,7 +25,6 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ReportingBridge
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.TestContextHolder;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
-import com.microsoft.playwright.Credentials;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.ClientCertificate;
 import com.microsoft.playwright.options.ColorScheme;
@@ -206,7 +205,8 @@ public class PlaywrightContextManager {
                 logger.debug("Custom context options applied, flag reset to false");
             }
             // 一次性敏感状态：证书 spec 建 Context 后即消费；WebAuthn spec 只在校验通过后由
-            // enableWebAuthn 消费，失败路径保留供业务重试，场景边界由 PlaywrightLifecycleBridge 统一清理。
+            // enableWebAuthn 消费，驱动失败时回填，成功消费后 drain 即清理；全套清理时由
+            // PlaywrightLifecycleBridge 兜底复位，场景边界不提前清除待生效 spec。
             ClientCertificateManager.getInstance().clearAllThreadLocals();
             // CT2-05：初始化未成功（任一步骤抛异常）且已创建 context → 安全回收，杜绝泄漏
             if (!initialized && context != null) {
@@ -832,31 +832,12 @@ public class PlaywrightContextManager {
         logger.debug("WebAuthn credentials: configEnabled={}, rpId={}, specs={}, deletions={}",
                 configEnabled, hasConfigRpId ? rpId : "", specs.size(), deletions.size());
         try {
-            Credentials credentials = context.credentials();
-            boolean seeded = false;
-            for (WebAuthnCredentialSpec spec : specs) {
-                if (spec.isGenerated()) {
-                    credentials.create(spec.rpId());
-                } else {
-                    Credentials.CreateOptions options = new Credentials.CreateOptions()
-                            .setId(spec.id())
-                            .setUserHandle(spec.userHandle())
-                            .setPrivateKey(spec.privateKey().reveal())
-                            .setPublicKey(spec.publicKey())
-                            .setSignCount(spec.signCount());
-                    credentials.create(spec.rpId(), options);
-                }
-                seeded = true;
-            }
-            // create 只是播种；必须 install 才对当前及未来页面生效。
-            if (seeded) {
-                credentials.install();
-            }
-            for (String id : deletions) {
-                credentials.delete(id);
-            }
+            // 播种/删除的驱动映射统一收口在管理器，避免两处口径分叉；公开签名不暴露 Playwright 类型。
+            manager.applyToContext(specs, deletions, context);
         } catch (RuntimeException driverFailure) {
-            logger.debug("WebAuthn driver call failed (fail-open; context creation continues): {}",
+            // drain 已发生但驱动未成功消费：按原始快照回填，保留业务重试材料； fail-open 不影响建 Context。
+            manager.restorePending(pending, pendingDeletions);
+            logger.debug("WebAuthn driver call failed (fail-open; credentials retained for retry): {}",
                     driverFailure.getMessage(), driverFailure);
         }
     }

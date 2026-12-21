@@ -11,6 +11,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * 每跳重定向校验策略（R3 运行期落点，fail-closed）。
@@ -102,6 +103,22 @@ public final class RedirectValidationPolicy {
         } catch (URISyntaxException | IllegalArgumentException e) {
             return false;
         }
+    }
+
+    /**
+     * 与靶场守卫模式对齐的 WebSocket connectToServer 出站策略：
+     * STRICT（默认）仅放行沙箱 origin；WARN 兼容模式放行（企业出站由网络层兜底）。
+     * 可注入 {@code WebSocketMockOptions.Builder#connectPolicy(Predicate)} 复用同一判据。
+     */
+    public static Predicate<String> webSocketConnectPolicy() {
+        return url -> guardMode() != RedirectGuardMode.STRICT || isSandboxWebSocketUrl(url);
+    }
+
+    /**
+     * 仅按沙箱白名单判定 WebSocket URL 的纯策略（不受 guardMode 影响，供显式严格场景使用）。
+     */
+    public static Predicate<String> sandboxWebSocketOnly() {
+        return RedirectValidationPolicy::isSandboxWebSocketUrl;
     }
 
     private static boolean isAllowedFileUrl(URI uri) {

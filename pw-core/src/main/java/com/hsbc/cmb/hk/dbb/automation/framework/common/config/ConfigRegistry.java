@@ -593,6 +593,18 @@ public enum ConfigRegistry {
         "10",
         "HAR close 后等待原始文件落盘的有界预算（秒；独立于 trace 超时）"
     ),
+    /** CDP 域启用命令超时；只订阅事件，短预算即可，避免拾取通道启动被驱动挂死。 */
+    WEB_PLAYWRIGHT_CODEGEN_CDP_ENABLE_TIMEOUT_MS(
+        "playwright.codegen.cdp.enable.timeout.ms",
+        "5000",
+        "codegen CDP 域启用命令超时（毫秒）"
+    ),
+    /** CDP DOM/evaluate 业务命令超时；比 enable 更宽，避免重 DOM 场景误判为未命中。 */
+    WEB_PLAYWRIGHT_CODEGEN_CDP_SEND_TIMEOUT_MS(
+        "playwright.codegen.cdp.send.timeout.ms",
+        "15000",
+        "codegen CDP DOM/evaluate 命令超时（毫秒）"
+    ),
 
     WEB_PLAYWRIGHT_CONTEXT_LOCALE(
         "playwright.context.locale",

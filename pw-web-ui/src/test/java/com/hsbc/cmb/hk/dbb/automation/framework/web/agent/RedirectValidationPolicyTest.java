@@ -129,6 +129,23 @@ public class RedirectValidationPolicyTest {
     }
 
     @Test
+    public void webSocketConnectPolicyAlignsWithGuardMode() {
+        System.setProperty(RouteTestBedHarness.ALLOWED_ORIGINS_KEY, "https://sandbox.example.com");
+        System.setProperty(RedirectValidationPolicy.REDIRECT_GUARD_KEY, "strict");
+        java.util.function.Predicate<String> strictPolicy = RedirectValidationPolicy.webSocketConnectPolicy();
+        assertTrue(strictPolicy.test("wss://sandbox.example.com/socket"));
+        assertFalse(strictPolicy.test("wss://evil.example.org/socket"));
+        assertTrue(RedirectValidationPolicy.sandboxWebSocketOnly().test("wss://sandbox.example.com/socket"));
+        assertFalse(RedirectValidationPolicy.sandboxWebSocketOnly().test("wss://evil.example.org/socket"));
+
+        System.setProperty(RedirectValidationPolicy.REDIRECT_GUARD_KEY, "warn");
+        assertTrue("WARN 模式兼容放行", RedirectValidationPolicy.webSocketConnectPolicy()
+                .test("wss://evil.example.org/socket"));
+        assertFalse("sandboxWebSocketOnly 不受 guardMode 影响",
+                RedirectValidationPolicy.sandboxWebSocketOnly().test("wss://evil.example.org/socket"));
+    }
+
+    @Test
     public void guardModeDefaultsToStrict() {
         System.setProperty(RedirectValidationPolicy.REDIRECT_GUARD_KEY, "");
         assertEquals(RedirectValidationPolicy.RedirectGuardMode.STRICT, RedirectValidationPolicy.guardMode());

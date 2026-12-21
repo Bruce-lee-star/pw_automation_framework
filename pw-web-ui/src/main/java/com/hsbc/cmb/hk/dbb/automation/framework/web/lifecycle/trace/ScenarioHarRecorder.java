@@ -129,7 +129,13 @@ public final class ScenarioHarRecorder {
         if (context == null || harPath == null) {
             return;
         }
-        BrowserContext browserContext = requireBrowserContext(context);
+        BrowserContext browserContext;
+        try {
+            browserContext = requireBrowserContext(context);
+        } catch (RuntimeException e) {
+            logger.warn("[har] context binding skipped: {}", e.getMessage());
+            return;
+        }
         HarSession session = new HarSession(harPath);
         session.scenarioId = SCENARIO_ID.get();
         session.startMs = WINDOW_START_MS.get();
@@ -172,7 +178,13 @@ public final class ScenarioHarRecorder {
         if (context == null) {
             return;
         }
-        BrowserContext browserContext = requireBrowserContext(context);
+        BrowserContext browserContext;
+        try {
+            browserContext = requireBrowserContext(context);
+        } catch (RuntimeException e) {
+            logger.warn("[har] post-close processing skipped: {}", e.getMessage());
+            return;
+        }
         HarSession session = SESSIONS.remove(browserContext);
         if (session == null) {
             return;
@@ -180,27 +192,31 @@ public final class ScenarioHarRecorder {
         Path raw = session.rawPath;
         Path sanitizedPath = null;
         boolean mountSucceeded = false;
+        // 归属严格来自 context 绑定，不用"最近活动用例"兜底；无绑定时桥返回 false 并清理暂存文件。
+        String outcomeId = ContextOutcomeBinding.outcomeId(browserContext);
         try {
             if (!awaitLanding(raw)) {
                 logger.warn("[har] raw file did not land within budget: {} (HAR skipped)", raw);
                 return;
             }
             String sanitized = HarSanitizer.sanitizeJson(Files.readString(raw, StandardCharsets.UTF_8));
-            sanitizedPath = sanitizedSibling(raw, session);
+            sanitizedPath = sanitizedSibling(raw, session, outcomeId);
             Path parent = sanitizedPath.getParent();
             if (parent != null) {
                 Files.createDirectories(parent);
             }
             Files.writeString(sanitizedPath, sanitized, StandardCharsets.UTF_8);
 
-            //  归属严格来自 context 绑定，不用"最近活动用例"兜底；无绑定时桥的 no-op 重载不挂载。
-            String outcomeId = ContextOutcomeBinding.outcomeId(browserContext);
-            ReportingBridgeRegistry.get().attachHar(outcomeId, sanitizedPath);
-            mountSucceeded = true;
-            logger.debug("[har] attached to report (outcomeId={}, scenario={}, file={}, windowMs={})",
-                    outcomeId, session.scenarioId, sanitizedPath.getFileName(),
-                    session.endMs == null || session.startMs == null
-                            ? 0L : Math.max(0L, session.endMs - session.startMs));
+            boolean mounted = ReportingBridgeRegistry.get().attachHar(outcomeId, sanitizedPath);
+            if (mounted) {
+                mountSucceeded = true;
+                logger.debug("[har] attached to report (outcomeId={}, scenario={}, file={}, windowMs={})",
+                        outcomeId, session.scenarioId, sanitizedPath.getFileName(),
+                        session.endMs == null || session.startMs == null
+                                ? 0L : Math.max(0L, session.endMs - session.startMs));
+            } else {
+                logger.warn("[har] attach skipped: no active report outcome (outcomeId={})", outcomeId);
+            }
         } catch (Exception e) {
             //  fail-open：JSON 坏 / 脱敏失败 / 报告桥不可用都不影响 context.close 与用例结果
             logger.warn("[har] post-close processing skipped: {}", e.getMessage());
@@ -252,9 +268,9 @@ public final class ScenarioHarRecorder {
     }
 
     /** 脱敏文件与原始文件同目录；文件名带场景窗口与结果，让 HarSession 元数据真正落地。 */
-    private static Path sanitizedSibling(Path raw, HarSession session) {
+    private static Path sanitizedSibling(Path raw, HarSession session, String outcomeId) {
         return raw.resolveSibling(HarRecordingConfig.sanitizedFileName(
-                session.scenarioId, session.startMs, session.endMs, session.outcome));
+                session.scenarioId, outcomeId, session.startMs, session.endMs, session.outcome));
     }
 
     private static void deleteQuietly(Path file) {

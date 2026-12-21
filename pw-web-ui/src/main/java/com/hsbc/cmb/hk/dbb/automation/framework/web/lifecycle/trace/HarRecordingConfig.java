@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
+import java.util.UUID;
 
 /**
  * HAR 录制的<b>公开配置门面</b>（framework-internal，但不暴露任何 Playwright 类型）。
@@ -101,12 +102,28 @@ public final class HarRecordingConfig {
      * 缺失时点用当前时间兜底，时长按 {@code 0} 处理，绝不产生负数。
      */
     public static String sanitizedFileName(String scenarioId, Long startMs, Long endMs, String outcome) {
+        return sanitizedFileName(scenarioId, null, startMs, endMs, outcome);
+    }
+
+    /**
+     * 脱敏产物文件名（含用例归属与短随机后缀）：同一用例两次导出、或同一秒关闭的多个 context
+     * 都不会撞名覆盖。outcomeId 是可读归属，UUID 片段兜底并发/重试场景。
+     */
+    public static String sanitizedFileName(String scenarioId, String outcomeId,
+                                           Long startMs, Long endMs, String outcome) {
         long now = FrameworkClock.currentTimeMillis();
         long start = startMs == null ? now : startMs;
         long end = endMs == null ? start : endMs;
-        return "har-" + slug(scenarioId) + "-" + STAMP.format(Instant.ofEpochMilli(start))
+        String owner = outcomeId == null || outcomeId.isBlank()
+                ? "unknown" : trimFragment(slug(outcomeId), 32);
+        return "har-" + slug(scenarioId) + "-" + owner + "-" + STAMP.format(Instant.ofEpochMilli(start))
                 + "-" + Math.max(0L, end - start) + "ms-"
-                + (outcome == null ? "UNKNOWN" : outcome) + ".sanitized.har";
+                + (outcome == null ? "UNKNOWN" : outcome)
+                + "-" + UUID.randomUUID().toString().substring(0, 8) + ".sanitized.har";
+    }
+
+    private static String trimFragment(String value, int max) {
+        return value.length() <= max ? value : value.substring(0, max);
     }
 
     /** 人读 slug：转小写，非 {@code [a-z0-9]} 段折叠为单个 {@code -}，去首尾并截断。 */

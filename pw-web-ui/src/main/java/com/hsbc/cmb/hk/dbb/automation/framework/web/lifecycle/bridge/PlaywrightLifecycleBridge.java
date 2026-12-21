@@ -62,9 +62,12 @@ public class PlaywrightLifecycleBridge {
             TestContextHolder.get().remove(PlaywrightManager.CONTEXT_KEY);
         }
         CustomOptionsManager.removeAllThreadLocals();
-        // WebAuthn / 客户端证书均为一次性敏感状态，用例边界必须清理，防止线程池复用时跨用例泄漏。
-        // 不触碰既有 PageClock / WebSocket 相关收尾逻辑（见本类后续场景/套件清理点）。
-        WebAuthnCredentialsManager.getInstance().clearAllThreadLocals();
+        // 客户端证书在每次建 Context 后即消费，场景边界可直接清理。
+        // WebAuthn spec 需要跨过场景边界、在下一次建 Context 时播种；只在全套清理（clearContextAndPage=true）
+        // 或建 Context 成功消费后清理，避免把待生效凭据提前丢掉，也避免无界跨用例残留。
+        if (clearContextAndPage) {
+            WebAuthnCredentialsManager.getInstance().clearAllThreadLocals();
+        }
         ClientCertificateManager.getInstance().clearAllThreadLocals();
     }
 

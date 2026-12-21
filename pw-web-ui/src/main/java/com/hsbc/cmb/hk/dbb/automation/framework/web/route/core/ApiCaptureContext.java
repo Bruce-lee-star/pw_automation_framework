@@ -5,6 +5,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiCaptureQueryRegi
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.CaptureStage;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.CapturedApiCallView;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RequestOriginView;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Request;
@@ -187,12 +188,12 @@ public final class ApiCaptureContext {
      * @return 响应快照；等待超时 / 响应失败 / 无 Page 等返回 null
      */
     public CapturedApiCallView waitForApi(String endpoint, Runnable action, long timeoutMs) {
-        long startNanos = System.nanoTime();
+        long startNanos = FrameworkClock.nanoTime();
         Response response = awaitResponse(endpoint, action, timeoutMs);
         if (response == null) {
             return null;
         }
-        long durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+        long durationMs = TimeUnit.NANOSECONDS.toMillis(FrameworkClock.nanoTime() - startNanos);
         return toView(endpoint, response, durationMs);
     }
 
@@ -253,7 +254,7 @@ public final class ApiCaptureContext {
                 false,
                 durationMs,
                 false,
-                System.currentTimeMillis(),
+                FrameworkClock.currentTimeMillis(),
                 Set.of(),
                 response.headerValue("content-type"),
                 bodyBytes,

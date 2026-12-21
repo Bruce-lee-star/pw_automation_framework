@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.dsl;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketRouteDsl;
 import com.microsoft.playwright.BrowserContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,6 +31,8 @@ import java.util.Objects;
  *     session.on().api("/api/users/**").onlyApi().monitor().expectStatus(200).register();
  *     session.on().api("/api/login").mock().status(200).body("{}").register();
  *     session.on().api("/api/pay/**").delay(3).done().start();
+ *     session.websocket().mock("wss://host/ws", frame -> WebSocketMockReply.of(
+ *             WebSocketAction.sendText("{\"type\":\"ack\"}")));
  *     // ... 业务步骤 ...
  * } // 退出作用域即精准注销本会话注册的整批规则
  * }</pre>
@@ -61,6 +64,14 @@ public final class RouteSession implements AutoCloseable {
     @SuppressFBWarnings("EI_EXPOSE_REP")
     public RouteDsl on() {
         return dsl;
+    }
+
+    /**
+     * 会话内的 WebSocket 路由入口：注册返回的 {@link com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketMockHandle}
+     * 自动汇入本会话，{@link #close()} 时与 HTTP 规则一并精准注销。
+     */
+    public WebSocketRouteDsl websocket() {
+        return WebSocketRouteDsl.on(context, handles::add);
     }
 
     /**

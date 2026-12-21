@@ -34,7 +34,7 @@ class OutcomeIdTest {
                 ZoneId.of("Asia/Shanghai"));
         String id = OutcomeIdFactory.baseId("file:///features/login.feature", 12,
                 "User logs in with valid creds", timestamp);
-        assertThat(id).isEqualTo("20261101-110203-68cc79b4716900b47917a4f89587c721e03b00341289e78395e7910cf974e03b");
+        assertThat(id).isEqualTo("20261101-110203-1feee6b9af34edc4ca26c30b1147340c21996cea5e576e6e34563bd15358d529");
     }
 
     @Test

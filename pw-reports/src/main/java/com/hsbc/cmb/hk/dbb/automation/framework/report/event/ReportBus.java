@@ -472,13 +472,16 @@ public final class ReportBus {
         if (session == null) {
             return;
         }
-        session.finish(result, error, durationMs);
         StepHandle cur = current.get();
         if (cur != null && cur.outcomeId().equals(handle.outcomeId())) {
             current.remove();
         }
         ConsoleCapture.clear();
-        fanOut(new CaseFinishedEvent(session.toOutcome(scrub)));
+        // 与 mountArtifact 共用 session 锁：finish 快照与 CaseFinished 事件必须和晚到产物更新原子有序。
+        synchronized (session) {
+            session.finish(result, error, durationMs);
+            fanOut(new CaseFinishedEvent(session.toOutcome(scrub)));
+        }
     }
 
     /** @Before hook 失败：记录用例级根因（首个优先），最终 result 由 Cucumber 落 FAILED。 */
@@ -1000,28 +1003,26 @@ public final class ReportBus {
         return target;
     }
 
-    /** 登记<b>已脱敏</b>的 HAR（当前线程句柄版）。原始 HAR 不得直接调用本方法。 */
-    public void attachHar(StepHandle handle, java.nio.file.Path har) {
+    /** 登记<b>已脱敏</b>的 HAR（当前线程句柄版）；返回是否真实挂载成功。原始 HAR 不得调用本方法。 */
+    public boolean attachHar(StepHandle handle, java.nio.file.Path har) {
         if (!enabled || handle == null || har == null) {
-            return;
+            return false;
         }
         if (handle.isNoop()) {
             noteUnattributedArtifact("har");
-            return;
+            return false;
         }
-        attachHarToOutcome(handle.outcomeId(), har);
+        return attachHarToOutcome(handle.outcomeId(), har);
     }
 
     /**
      * 按<b>用例 id</b>挂载已脱敏 HAR：{@code mountArtifact(..., move=true)} 把脱敏文件移入
      * {@code <outcomeId>/har.har} 并设 {@code harPath}，不留下第二份；会话不存在时安全 no-op。
+     * 返回 {@code true} 仅当文件真实落盘、字段已设置且已发出更新事件。
      */
-    public void attachHarToOutcome(String outcomeId, java.nio.file.Path har) {
-        mountArtifact(outcomeId, har, "har.har", true, session -> {
-            session.setHarPath(session.outcomeId() + "/har.har");
-            //  close 后才落盘的产物晚于 CaseFinishedEvent：必须回写 JSON 真相源。
-            fanOut(new CaseOutcomeUpdatedEvent(session.toOutcome(scrub), "har"));
-        });
+    public boolean attachHarToOutcome(String outcomeId, java.nio.file.Path har) {
+        return mountArtifact(outcomeId, har, "har.har", true, "har", session ->
+                session.setHarPath(session.outcomeId() + "/har.har"));
     }
 
     /**
@@ -1082,17 +1083,23 @@ public final class ReportBus {
     private void mountArtifact(String outcomeId, java.nio.file.Path source, String relativeTarget,
                               boolean moveWhenOutsideReport,
                               java.util.function.Consumer<RecordingSession> onMounted) {
+        mountArtifact(outcomeId, source, relativeTarget, moveWhenOutsideReport, null, onMounted);
+    }
+
+    private boolean mountArtifact(String outcomeId, java.nio.file.Path source, String relativeTarget,
+                                  boolean moveWhenOutsideReport, String artifactKind,
+                                  java.util.function.Consumer<RecordingSession> onMounted) {
         if (!enabled || outcomeId == null || outcomeId.isBlank() || source == null) {
-            return;
+            return false;
         }
         RecordingSession session = sessions.get(outcomeId);
         if (session == null) {
-            return;
+            return false;
         }
         try {
             if (!java.nio.file.Files.exists(source)) {
                 log.debug("mountArtifact skipped (file absent): {}", source);
-                return;
+                return false;
             }
             java.nio.file.Path target = config.getOutputDir().resolve(session.outcomeId()).resolve(relativeTarget);
             java.nio.file.Files.createDirectories(target.getParent());
@@ -1113,14 +1120,24 @@ public final class ReportBus {
                     java.nio.file.Files.copy(source, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                 }
             }
-            onMounted.accept(session);
+            // 与 finishCase 共用 session 锁：产物字段设置、快照与更新事件发出必须原子有序，
+            // 否则 CaseFinished 的旧快照可能在更新事件之后落盘，覆盖晚到产物字段。
+            synchronized (session) {
+                onMounted.accept(session);
+                // close 后才落盘的产物晚于 CaseFinishedEvent：必须回写 JSON 真相源。
+                if (artifactKind != null && !artifactKind.isBlank()) {
+                    fanOut(new CaseOutcomeUpdatedEvent(session.toOutcome(scrub), artifactKind));
+                }
+            }
+            return true;
         } catch (Throwable t) {
             log.warn("mountArtifact failed for {} ({}): {}", session.outcomeId(), source, t.toString());
+            return false;
         }
     }
 
     public void attachVideoToOutcome(String outcomeId, java.nio.file.Path video) {
-        mountArtifact(outcomeId, video, "records/" + video.getFileName().toString(), true,
+        mountArtifact(outcomeId, video, "records/" + video.getFileName().toString(), true, "video",
                 session -> session.setVideoPath(
                         session.outcomeId() + "/records/" + video.getFileName().toString()));
     }
@@ -1162,7 +1179,7 @@ public final class ReportBus {
      */
     public void attachTraceToOutcome(String outcomeId, java.nio.file.Path traceZip,
                                      String traceStartTime, String traceEndTime, long traceDurationMs) {
-        mountArtifact(outcomeId, traceZip, "trace.zip", false,
+        mountArtifact(outcomeId, traceZip, "trace.zip", false, "trace",
                 session -> {
                     session.setTracePath(session.outcomeId() + "/trace.zip");
                     session.setTraceMeta(traceStartTime, traceEndTime, traceDurationMs);

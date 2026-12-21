@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <p>契约与约束：
  * <ul>
- *   <li>POST {@code {"reportVersion":1,"event":"caseFinished","outcome":{…}}}；</li>
+ *   <li>POST {@code {"reportVersion":1,"event":"caseFinished|caseOutcomeUpdated|runFinished",…}}；</li>
  *   <li>有界队列（1024）+ 单线程池，满则丢弃 + {@code report.push.dropped} 计数；</li>
  *   <li><b>不重试</b>——本地 HTML/JSON 是真相源，推送尽力而为；</li>
  *   <li><b>截图仅推引用（文件名）</b>：截图文件随本地报告目录 / CI artifact 落盘，推送 payload
@@ -69,9 +69,8 @@ public final class HttpPushSink implements ReportSink {
 
     @Override
     public void accept(ReportEvent event) {
-        if (event instanceof CaseStartedEvent || event instanceof CaseSignalEvent
-                || event instanceof CaseOutcomeUpdatedEvent) {
-            return; // 只推 caseFinished / runFinished；信号与晚到产物已并入 outcome 证据
+        if (event instanceof CaseStartedEvent || event instanceof CaseSignalEvent) {
+            return; // 只推终态与晚到产物更新；信号已并入 caseFinished 证据
         }
         if (!queue.offer(event)) {
             dropped.incrementAndGet();

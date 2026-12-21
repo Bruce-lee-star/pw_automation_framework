@@ -9,7 +9,6 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.AgentGovernanceHarness;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.GovernanceAction;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEvent;
-import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.api.ApiOperationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SecretProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditJson;

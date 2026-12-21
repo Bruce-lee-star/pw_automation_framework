@@ -18,6 +18,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
@@ -415,7 +416,7 @@ public class LifecycleDispatcherContractTest {
         resolver.value = "first-case";
         LifecycleDispatcher.finish(first, TestResult.SUCCESS, null, 1L);
         assertEquals("baseline", resolver.value);
-        assertTrue(resolver.resetCount >= 1);
+        assertTrue(resolver.resetCount.get() >= 1);
 
         CaseHandle second = LifecycleDispatcher.begin(
                 CaseIdentity.tdd("JUNIT5", "IsolationTest", "second", List.of()));
@@ -468,7 +469,7 @@ public class LifecycleDispatcherContractTest {
 
     private static final class MutableResolver implements StateResolver {
         private volatile String value = "baseline";
-        private volatile int resetCount;
+        private final AtomicInteger resetCount = new AtomicInteger();
 
         @Override
         public String name() {
@@ -478,7 +479,7 @@ public class LifecycleDispatcherContractTest {
         @Override
         public void reset() {
             value = "baseline";
-            resetCount++;
+            resetCount.incrementAndGet();
         }
 
         @Override

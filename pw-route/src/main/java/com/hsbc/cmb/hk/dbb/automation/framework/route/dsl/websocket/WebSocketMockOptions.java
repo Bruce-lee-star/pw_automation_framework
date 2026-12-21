@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Predicate;
 
 /**
  * 静态 WebSocket mock 配置（框架自有类型，不暴露 Playwright 原生 options）。
@@ -22,9 +23,13 @@ public final class WebSocketMockOptions {
     private final List<String> textFrames;
     private final List<WebSocketBinaryFrame> binaryFrames;
     private final List<WebSocketAction> startupActions;
+    private static final Predicate<String> ALWAYS_ALLOW = url -> true;
+
     private final int closeCode;
     private final String closeReason;
     private final boolean captureEvidence;
+    /** connectToServer 出站 URL 策略（默认放行；靶场可注入沙箱 origin 校验）。 */
+    private final Predicate<String> connectPolicy;
 
     private WebSocketMockOptions(Builder builder) {
         this.connectToServer = builder.connectToServer;
@@ -38,6 +43,7 @@ public final class WebSocketMockOptions {
         this.closeCode = builder.closeCode;
         this.closeReason = builder.closeReason == null ? "" : builder.closeReason;
         this.captureEvidence = builder.captureEvidence;
+        this.connectPolicy = builder.connectPolicy == null ? ALWAYS_ALLOW : builder.connectPolicy;
 
         List<WebSocketAction> actions = new ArrayList<>(this.textFrames.size() + this.binaryFrames.size());
         for (String text : this.textFrames) {
@@ -97,6 +103,14 @@ public final class WebSocketMockOptions {
         return captureEvidence;
     }
 
+    /**
+     * connectToServer 的出站 URL 策略（调用前校验目标 URL；拒绝时不连接服务端并关闭页面侧连接）。
+     * 默认始终放行；需要与靶场沙箱策略对齐时由调用方注入（如 {@code RedirectValidationPolicy}）。
+     */
+    public Predicate<String> connectPolicy() {
+        return connectPolicy;
+    }
+
     /** 静态 mock 配置构建器。 */
     public static final class Builder {
 
@@ -107,6 +121,7 @@ public final class WebSocketMockOptions {
         private int closeCode = DEFAULT_CLOSE_CODE;
         private String closeReason;
         private boolean captureEvidence = true;
+        private Predicate<String> connectPolicy;
 
         private Builder() {
         }
@@ -182,6 +197,15 @@ public final class WebSocketMockOptions {
         /** 是否记录证据（默认 true）。 */
         public Builder captureEvidence(boolean value) {
             this.captureEvidence = value;
+            return this;
+        }
+
+        /**
+         * 设置 connectToServer 的目标 URL 策略（null 表示恢复默认放行）。
+         * 策略返回 false 或抛异常时拒绝连接服务端并关闭页面侧连接，同时计入 fail-open 可观测性。
+         */
+        public Builder connectPolicy(Predicate<String> value) {
+            this.connectPolicy = value;
             return this;
         }
 

@@ -5,6 +5,8 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ReportingBridge
 import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SensitiveDataSanitizer;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.RouteEngine;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.RouteRuntime;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketMockHandleRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketRouteDsl;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.monitor.CapturedApiCall;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Page;
@@ -161,6 +163,16 @@ public final class RouteDsl {
     public static RouteSession session(Page page) {
         Objects.requireNonNull(page, "page");
         return new RouteSession(page.context());
+    }
+
+    /**
+     * 本 DSL 实例的 WebSocket 路由入口：注册返回的句柄会并入本实例 {@link #clear()} 的清理范围。
+     */
+    public WebSocketRouteDsl websocket() {
+        return WebSocketRouteDsl.on(context, handle -> {
+            registered.add(handle);
+            handleSink.accept(handle);
+        });
     }
 
     // ── 标准 HAR 回放门面（录制本轮延后）──
@@ -332,6 +344,7 @@ public final class RouteDsl {
             return;
         }
         RouteEngine.shutdown(context);
+        WebSocketMockHandleRegistry.clearContext(context);
     }
 
     /** 只清理指定 Page 所属 context 的 Route 运行时（对齐现有 RouteDsl.clear(Page)）。 */
@@ -339,56 +352,59 @@ public final class RouteDsl {
         if (page == null) {
             return;
         }
-        RouteEngine.shutdown(page.context());
+        clear(page.context());
     }
     /**
-     * 只清指定 BrowserContext 的全部 Route 规则，<b>保留</b> runtime 与 Context（V2-2）。
+     * 只清指定 BrowserContext 的全部 Route 规则（HTTP + WebSocket），<b>保留</b> runtime 与 Context（V2-2）。
      *
      * <p>与 {@link #clear(BrowserContext)} 的区别：{@code clear(context)} 关闭整个 runtime
      * （线程池 / 注册表条目随之一并释放，下一次注册会重建）；本方法只退役规则，runtime 与 Context
      * 都保留 —— 当同一 Context 需要复用、又要规则确定性清空时用它。</p>
      *
-     * @return 本次提交退役的规则数
+     * @return 本次退役的规则/句柄总数（HTTP 规则 + 已关闭的 WebSocket mock 句柄）
      */
     public static int clearRules(BrowserContext context) {
-        return RouteEngine.clearRules(context);
+        Objects.requireNonNull(context, "context");
+        return RouteEngine.clearRules(context) + WebSocketMockHandleRegistry.clearContext(context);
     }
 
-    /** 只清指定 Page 所属 context 的全部 Route 规则，保留 runtime 与 Context（V2-2）。 */
+    /** 只清指定 Page 所属 context 的全部 Route 规则（HTTP + WebSocket），保留 runtime 与 Context（V2-2）。 */
     public static int clearRules(Page page) {
         Objects.requireNonNull(page, "page");
-        return RouteEngine.clearRules(page.context());
+        return clearRules(page.context());
     }
 
     /** Object 重载（Page / BrowserContext 皆可；非两者抛 IAE，fail-fast 避免静默误用）。 */
     public static int clearRules(Object context) {
         Objects.requireNonNull(context, "context");
         if (context instanceof Page page) {
-            return RouteEngine.clearRules(page.context());
+            return clearRules(page);
         }
         if (context instanceof BrowserContext bc) {
-            return RouteEngine.clearRules(bc);
+            return clearRules(bc);
         }
         throw new IllegalArgumentException("context must be Page or BrowserContext, got: "
                 + context.getClass().getName());
     }
 
-    /** 只清全部 context 的 Route 规则，保留各 runtime 与 Context（V2-2）。 */
+    /** 只清全部 context 的 Route 规则（HTTP + WebSocket），保留各 runtime 与 Context（V2-2）。 */
     public static int clearRulesAll() {
-        return RouteEngine.clearRulesAll();
+        return RouteEngine.clearRulesAll() + WebSocketMockHandleRegistry.clearAll();
     }
 
     /**
      * 全局清理全部 Route 运行时（对齐现有 RouteDsl.resetAll() 的全局语义；幂等）。
-     * 无跨用例共享线程池与全局规则表，等价于关闭全部 per-context 运行时。
+     * 无跨用例共享线程池与全局规则表，等价于关闭全部 per-context 运行时；同时逻辑注销全部 WebSocket mock 句柄。
      */
     public static void resetAll() {
         RouteEngine.shutdownAll();
+        WebSocketMockHandleRegistry.clearAll();
     }
 
     /** 轻量全局清理（对齐现有 RouteDsl.clearAllRules()）；V2 等价于 resetAll()。 */
     public static void clearAllRules() {
         RouteEngine.shutdownAll();
+        WebSocketMockHandleRegistry.clearAll();
     }
 
     // ── CAPTURE 采集消费（P1：API 信息采集）──

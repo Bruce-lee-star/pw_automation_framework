@@ -244,12 +244,14 @@ public interface ReportingBridge {
      *
      * @param outcomeId 显式用例 id
      * @param har       已脱敏的 HAR 文件
+     * @return 是否真实挂载成功；框架据此决定是否清理脱敏暂存文件，失败时不得留下孤儿产物
      */
-    default void attachHar(String outcomeId, Path har) {
+    default boolean attachHar(String outcomeId, Path har) {
         if (outcomeId == null || outcomeId.isBlank()) {
-            return;
+            return false;
         }
         attachHar(har);
+        return isReportingActive();
     }
 
     /**

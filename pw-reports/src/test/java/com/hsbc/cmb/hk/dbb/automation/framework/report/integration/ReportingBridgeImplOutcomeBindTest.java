@@ -224,6 +224,58 @@ class ReportingBridgeImplOutcomeBindTest {
     }
 
     @Test
+    @DisplayName("close 后晚到 video 仍会回写 per-case JSON 真相源")
+    void lateVideoAttachmentRewritesPerCaseJson() throws Exception {
+        Path dir = Files.createTempDirectory("pw-bind-video-late");
+        ReportBus bus = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
+        ReportBus previous = ReportBus.getDefault();
+        ReportBus.installDefault(bus);
+        try {
+            ReportingBridgeImpl bridge = new ReportingBridgeImpl();
+            bus.startCase("c1", "feature", "scenario", List.of("t"), "feature.feature");
+            bus.finishCase(bus.captureHandle(), TestResult.SUCCESS, null, 1);
+
+            Path json = dir.resolve("c1").resolve("c1.json");
+            assertThat(Files.readString(json)).doesNotContain("c1/records/late.webm");
+
+            Path source = dir.resolve("staging").resolve("late.webm");
+            Files.createDirectories(source.getParent());
+            Files.writeString(source, "video");
+            bridge.attachVideo("c1", source);
+
+            assertThat(Files.readString(json)).contains("c1/records/late.webm");
+        } finally {
+            ReportBus.installDefault(previous);
+        }
+    }
+
+    @Test
+    @DisplayName("close 后晚到 trace 仍会回写 per-case JSON 真相源")
+    void lateTraceAttachmentRewritesPerCaseJson() throws Exception {
+        Path dir = Files.createTempDirectory("pw-bind-trace-late");
+        ReportBus bus = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(dir).build());
+        ReportBus previous = ReportBus.getDefault();
+        ReportBus.installDefault(bus);
+        try {
+            ReportingBridgeImpl bridge = new ReportingBridgeImpl();
+            bus.startCase("c1", "feature", "scenario", List.of("t"), "feature.feature");
+            bus.finishCase(bus.captureHandle(), TestResult.SUCCESS, null, 1);
+
+            Path json = dir.resolve("c1").resolve("c1.json");
+            assertThat(Files.readString(json)).doesNotContain("c1/trace.zip");
+
+            Path source = dir.resolve("staging").resolve("late.zip");
+            Files.createDirectories(source.getParent());
+            Files.writeString(source, "trace");
+            bridge.attachTrace("c1", source);
+
+            assertThat(Files.readString(json)).contains("c1/trace.zip");
+        } finally {
+            ReportBus.installDefault(previous);
+        }
+    }
+
+    @Test
     @DisplayName("运行期替换默认总线后，桥解析到新总线而不是构造时的旧实例")
     void bridgeResolvesDefaultBusAtCallTime() throws Exception {
         Path first = Files.createTempDirectory("pw-bind-old-bus");

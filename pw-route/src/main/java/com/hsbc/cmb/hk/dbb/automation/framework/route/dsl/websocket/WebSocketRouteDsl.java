@@ -6,6 +6,7 @@ import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Page;
 
 import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
@@ -21,18 +22,32 @@ import java.util.regex.Pattern;
  */
 public final class WebSocketRouteDsl {
 
+    private static final Consumer<AutoCloseable> NOOP_SINK = handle -> { };
+
     private final Object target;
     private final BrowserContext context;
+    private final Consumer<AutoCloseable> handleSink;
 
-    private WebSocketRouteDsl(Object target, BrowserContext context) {
+    private WebSocketRouteDsl(Object target, BrowserContext context, Consumer<AutoCloseable> handleSink) {
         this.target = target;
         this.context = context;
+        this.handleSink = handleSink == null ? NOOP_SINK : handleSink;
     }
 
     /** 绑定 BrowserContext 或 Page（其它类型 fail-fast）。 */
     public static WebSocketRouteDsl on(Object target) {
+        return on(target, NOOP_SINK);
+    }
+
+    /**
+     * 绑定目标并收集每条注册返回的 {@link WebSocketMockHandle}。
+     *
+     * <p>供 {@code RouteSession} 等会话级入口汇总清理；业务通常直接使用 {@link #on(Object)} 或
+     * {@code RouteSession#websocket()}。</p>
+     */
+    public static WebSocketRouteDsl on(Object target, Consumer<AutoCloseable> handleSink) {
         BrowserContext context = contextOf(target);
-        return new WebSocketRouteDsl(target, context);
+        return new WebSocketRouteDsl(target, context, handleSink);
     }
 
     /** BrowserContext / Page + String glob 的静态注册（静态帧）。 */
@@ -106,7 +121,7 @@ public final class WebSocketRouteDsl {
                     + glob.getClass().getName());
         }
         WebSocketMockHandle handle = new WebSocketMockHandle(context, effectiveOptions, handler,
-                WebSocketEvidenceRegistry.forContext(context));
+                WebSocketEvidenceRegistry.forContext(context), glob);
         GuardedDriverCall guard = GuardedDriverCallRegistry.channelFor(context);
         if (glob instanceof Pattern pattern) {
             guard.routeWebSocket(target, pattern, handle::onRoute);
@@ -114,6 +129,7 @@ public final class WebSocketRouteDsl {
             guard.routeWebSocket(target, (String) glob, handle::onRoute);
         }
         WebSocketMockHandleRegistry.register(context, handle);
+        handleSink.accept(handle);
         return handle;
     }
 

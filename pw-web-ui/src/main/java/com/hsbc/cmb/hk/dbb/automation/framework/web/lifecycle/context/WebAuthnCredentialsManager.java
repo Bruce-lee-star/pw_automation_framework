@@ -3,7 +3,6 @@ package com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.context;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.ContextKey;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.TestContextHolder;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
-import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightRuntime;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Credentials;
 import com.microsoft.playwright.options.VirtualCredential;
@@ -15,15 +14,16 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * WebAuthn 虚拟凭据的 per-thread 一次性规格持有者（公开签名不出现 {@code com.microsoft.playwright} 类型）。
  *
  * <p>业务通过 {@link #installGenerated(String)} / {@link #add(WebAuthnCredentialSpec)} 提交 spec，
- * 本类立即调度 Context 重建；下次建 Context 时由 {@code PlaywrightContextManager.enableWebAuthn}
+ * 本类<b>不触碰当前 Page/Context</b>；下次建 Context 时由 {@code PlaywrightContextManager.enableWebAuthn}
  * 按 spec 调用驱动的 {@code credentials().create(...)} 并统一 {@code install()}。create 只是播种，
  * install 才生效；建 Context 成功后由 {@link #drain()} / {@link #drainDeletions()} 消费，
- * 失败路径不清空，避免业务重试时静默丢失凭据。</p>
+ * 驱动调用失败时由框架回填，避免业务重试时静默丢失凭据。</p>
  *
  * <p>{@link #capture(String)} 把页面已注册的凭据读回为框架 DTO（私钥封装在 {@link SecretValue}），
  * {@link #addCaptured(WebAuthnCredentialView)} 可在后续 Context 重新播种。storage state 导出统一
@@ -55,7 +55,7 @@ public final class WebAuthnCredentialsManager {
         add(WebAuthnCredentialSpec.generated(rpId));
     }
 
-    /** 提交一个 spec（生成或导入），并调度 Context 重建使其立即生效。 */
+    /** 提交一个 spec（生成或导入），在下一次建 Context 时消费。 */
     public void add(WebAuthnCredentialSpec spec) {
         if (spec == null) {
             throw new IllegalArgumentException("WebAuthnCredentialSpec must not be null");
@@ -65,14 +65,13 @@ public final class WebAuthnCredentialsManager {
                 ? new ArrayList<>() : new ArrayList<>(current);
         updated.add(spec);
         TestContextHolder.get().set(SPECS_KEY, List.copyOf(updated));
-        markAndRebuild();
         LOGGER.debug("WebAuthn credential spec added (rpId={}, mode={})",
                 spec.rpId(), spec.isGenerated() ? "GENERATED" : "IMPORTED");
     }
 
     /**
      * 标记删除指定 id 的凭据：先移除尚未播种的同 id spec，再登记驱动级 {@code credentials.delete(id)}。
-     * 同样调度 Context 重建，确保删除对下一条用例立即生效。
+     * 删除在下一次建 Context 时生效。
      */
     public void delete(String id) {
         if (id == null || id.isBlank()) {
@@ -89,7 +88,6 @@ public final class WebAuthnCredentialsManager {
             updated.add(id);
         }
         TestContextHolder.get().set(DELETE_IDS_KEY, List.copyOf(updated));
-        markAndRebuild();
     }
 
     /** 当前线程待播种 spec 快照（不可变）。 */
@@ -119,6 +117,57 @@ public final class WebAuthnCredentialsManager {
     }
 
     /**
+     * 驱动调用失败时回填已消费的 spec / 删除 id；按原顺序置前，去重后保留期间新提交的条目。
+     * 供建 Context 阶段在 fail-open 后恢复重试材料，不回显任何敏感字段。
+     */
+    public void restorePending(List<WebAuthnCredentialSpec> specs, List<String> deletionIds) {
+        List<WebAuthnCredentialSpec> mergedSpecs = new ArrayList<>();
+        if (specs != null) {
+            for (WebAuthnCredentialSpec spec : specs) {
+                if (spec != null && mergedSpecs.stream().noneMatch(existing -> sameSpec(existing, spec))) {
+                    mergedSpecs.add(spec);
+                }
+            }
+        }
+        for (WebAuthnCredentialSpec spec : get()) {
+            if (mergedSpecs.stream().noneMatch(existing -> sameSpec(existing, spec))) {
+                mergedSpecs.add(spec);
+            }
+        }
+        if (mergedSpecs.isEmpty()) {
+            TestContextHolder.get().remove(SPECS_KEY);
+        } else {
+            TestContextHolder.get().set(SPECS_KEY, List.copyOf(mergedSpecs));
+        }
+
+        List<String> mergedDeletions = new ArrayList<>();
+        if (deletionIds != null) {
+            for (String id : deletionIds) {
+                if (id != null && !id.isBlank() && !mergedDeletions.contains(id)) {
+                    mergedDeletions.add(id);
+                }
+            }
+        }
+        for (String id : getDeletions()) {
+            if (!mergedDeletions.contains(id)) {
+                mergedDeletions.add(id);
+            }
+        }
+        if (mergedDeletions.isEmpty()) {
+            TestContextHolder.get().remove(DELETE_IDS_KEY);
+        } else {
+            TestContextHolder.get().set(DELETE_IDS_KEY, List.copyOf(mergedDeletions));
+        }
+    }
+
+    private static boolean sameSpec(WebAuthnCredentialSpec left, WebAuthnCredentialSpec right) {
+        if (left.id() == null || right.id() == null) {
+            return left.id() == null && right.id() == null && Objects.equals(left.rpId(), right.rpId());
+        }
+        return Objects.equals(left.id(), right.id()) && Objects.equals(left.rpId(), right.rpId());
+    }
+
+    /**
      * 从当前 Context 的虚拟认证器读回凭据。业务只看到框架 DTO，不接触 Playwright 类型。
      *
      * @param rpId 可选，仅读取指定 relying party；null/空白表示全部
@@ -138,7 +187,7 @@ public final class WebAuthnCredentialsManager {
             for (VirtualCredential credential : captured) {
                 views.add(new WebAuthnCredentialView(
                         credential.rpId, credential.id, credential.userHandle,
-                        SecretValue.of(credential.privateKey), credential.publicKey,
+                        SecretValue.ofLiteral(credential.privateKey), credential.publicKey,
                         credential.signCount));
             }
         }
@@ -154,6 +203,70 @@ public final class WebAuthnCredentialsManager {
         }
         add(new WebAuthnCredentialSpec(view.rpId(), view.id(), view.userHandle(),
                 view.privateKey(), view.publicKey(), view.signCount()));
+    }
+
+    /**
+     * 立即把单个 spec 安装到当前已绑定的活跃 Context；不进入待播种队列、不重建 Context。
+     * 无绑定 Context、Context 已关闭或驱动调用失败时 fail-fast，由调用方决定是否降级。
+     */
+    public void applyToActiveContext(WebAuthnCredentialSpec spec) {
+        if (spec == null) {
+            throw new IllegalArgumentException("WebAuthnCredentialSpec must not be null");
+        }
+        BrowserContext context = boundLiveContext();
+        if (context == null) {
+            throw new IllegalStateException(
+                    "No active BrowserContext to apply WebAuthn credential; create/bind a context first");
+        }
+        try {
+            Credentials credentials = context.credentials();
+            seed(credentials, spec);
+            credentials.install();
+        } catch (RuntimeException driverFailure) {
+            throw new IllegalStateException("Failed to install WebAuthn credential on active BrowserContext",
+                    driverFailure);
+        }
+    }
+
+    /**
+     * 把 specs / 删除 id 落到指定 Context。公开签名只收框架类型与 {@code Object}，
+     * 原生类型在内部一次转换，避免任何 Playwright 类型进入业务可见 API。
+     */
+    public void applyToContext(List<WebAuthnCredentialSpec> specs, List<String> deletionIds, Object context) {
+        if (!(context instanceof BrowserContext browserContext)) {
+            throw new IllegalArgumentException("WebAuthn target must be a BrowserContext");
+        }
+        Credentials credentials = browserContext.credentials();
+        boolean seeded = false;
+        if (specs != null) {
+            for (WebAuthnCredentialSpec spec : specs) {
+                if (spec == null) {
+                    continue;
+                }
+                if (spec.isGenerated()) {
+                    credentials.create(spec.rpId());
+                } else {
+                    credentials.create(spec.rpId(), new Credentials.CreateOptions()
+                            .setId(spec.id())
+                            .setUserHandle(spec.userHandle())
+                            .setPrivateKey(spec.privateKey().reveal())
+                            .setPublicKey(spec.publicKey())
+                            .setSignCount(spec.signCount()));
+                }
+                seeded = true;
+            }
+        }
+        // create 只是播种；install 才对当前及未来页面生效。
+        if (seeded) {
+            credentials.install();
+        }
+        if (deletionIds != null) {
+            for (String id : deletionIds) {
+                if (id != null && !id.isBlank()) {
+                    credentials.delete(id);
+                }
+            }
+        }
     }
 
     /**
@@ -192,24 +305,33 @@ public final class WebAuthnCredentialsManager {
         TestContextHolder.get().remove(DELETE_IDS_KEY);
     }
 
-    private static void markAndRebuild() {
-        // 已有 Context 才需要重建；建 Context 前提交 spec 时，下次 getContext 自然消费。
-        if (TestContextHolder.get().get(PlaywrightManager.CONTEXT_KEY) != null) {
-            PlaywrightRuntime.instance().contextRegistry.scheduleContextRebuild();
+    private static void seed(Credentials credentials, WebAuthnCredentialSpec spec) {
+        if (spec.isGenerated()) {
+            credentials.create(spec.rpId());
+            return;
         }
+        Credentials.CreateOptions options = new Credentials.CreateOptions()
+                .setId(spec.id())
+                .setUserHandle(spec.userHandle())
+                .setPrivateKey(spec.privateKey().reveal())
+                .setPublicKey(spec.publicKey())
+                .setSignCount(spec.signCount());
+        credentials.create(spec.rpId(), options);
+    }
+
+    /** 当前已绑定且未关闭的 Context；无则返回 null（不触发懒初始化）。 */
+    private static BrowserContext boundLiveContext() {
+        BrowserContext bound = TestContextHolder.get().get(PlaywrightManager.CONTEXT_KEY);
+        return bound == null || bound.isClosed() ? null : bound;
     }
 
     private static BrowserContext currentContext() {
-        // 优先复用已绑定的 Context：避免捕获/导出时触发懒初始化启动真实浏览器。
+        // 只复用已绑定的 Context：捕获/导出是读操作，不得触发懒初始化启动真实浏览器，
+        // 也不得把配置/驱动异常伪装成“无活动 Context”。
         BrowserContext bound = TestContextHolder.get().get(PlaywrightManager.CONTEXT_KEY);
-        if (bound != null) {
-            return bound;
+        if (bound == null) {
+            throw new IllegalStateException("No active BrowserContext bound for WebAuthn operation");
         }
-        try {
-            return PlaywrightManager.getContext();
-        } catch (RuntimeException e) {
-            LOGGER.debug("WebAuthn current context unavailable: {}", e.getMessage());
-            return null;
-        }
+        return bound;
     }
 }

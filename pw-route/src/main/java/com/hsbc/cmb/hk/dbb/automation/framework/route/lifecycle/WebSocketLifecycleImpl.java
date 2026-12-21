@@ -27,7 +27,7 @@ public final class WebSocketLifecycleImpl implements WebSocketLifecycle {
             return;
         }
         WebSocketMockHandleRegistry.clearContext(context);
-        WebSocketEvidenceRegistry.flush(context);
+        //  closeAndFlush 与 enqueue 共享实例锁：先逻辑注销 handle，再关闭并冲刷证据队列。
         WebSocketEvidenceRegistry.clearContext(context);
     }
 }

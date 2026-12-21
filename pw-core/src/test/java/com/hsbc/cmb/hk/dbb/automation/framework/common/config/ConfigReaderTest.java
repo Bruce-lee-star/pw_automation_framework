@@ -131,6 +131,8 @@ public class ConfigReaderTest {
                 {"playwright.context.recordHar.retention.days", "7"},
                 {"playwright.context.recordHar.retention.maxFiles", "200"},
                 {"playwright.context.recordHar.closeWaitTimeoutSeconds", "10"},
+                {"playwright.codegen.cdp.enable.timeout.ms", "5000"},
+                {"playwright.codegen.cdp.send.timeout.ms", "15000"},
         };
         for (String[] pair : expected) {
             ConfigRegistry entry = ConfigRegistry.of(pair[0]);

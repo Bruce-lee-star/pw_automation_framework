@@ -45,6 +45,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -226,6 +227,40 @@ public class WebSocketRouteMockTest {
         assertNull(implicitText.get());
     }
 
+    /** clearContext 后迟到的回调即使持有旧 registry 引用也不得入队，杜绝无主证据。 */
+    @Test
+    public void lateEvidenceAfterClearIsRejected() {
+        BrowserContext context = context();
+        WebSocketRoute route = route();
+        AtomicReference<String> attached = new AtomicReference<>();
+        ReportingBridgeRegistry.install(new ReportingBridge() {
+            @Override
+            public String currentOutcomeId() {
+                return "late-case";
+            }
+
+            @Override
+            public void attachEvidence(String outcomeId, String text) {
+                attached.set(text);
+            }
+        });
+        WebSocketEvidenceRegistry evidence = WebSocketEvidenceRegistry.forContext(context);
+        WebSocketMockHandler handler = frame -> WebSocketMockReply.of(WebSocketAction.sendText("ack"));
+        register(context, "wss://mock/late", WebSocketMockOptions.DEFAULT, handler, route);
+        WebSocketFrame frame = mock(WebSocketFrame.class);
+        when(frame.text()).thenReturn("before");
+        onMessageConsumer(route).accept(frame);
+
+        WebSocketEvidenceRegistry.clearContext(context);
+        String flushed = attached.get();
+        assertNotNull(flushed);
+
+        evidence.recordIssue("wss://mock/late", new RuntimeException("late"));
+        evidence.flush(null);
+        assertEquals("关闭后不得再入队", 0, evidence.pendingCountForTest());
+        assertEquals(flushed, attached.get());
+    }
+
     /** reject 映射为 close(code, reason)，不发任何帧。 */
     @Test
     public void rejectMapsToCloseWithCodeAndReason() {
@@ -245,6 +280,49 @@ public class WebSocketRouteMockTest {
         assertEquals(Integer.valueOf(1008), closeCaptor.getValue().code);
         assertEquals("blocked", closeCaptor.getValue().reason);
         verify(route, never()).send(anyString());
+    }
+
+    @Test
+    public void connectPolicyBlocksDisallowedServerConnectionAndRecordsFailure() {
+        BrowserContext context = context();
+        WebSocketRoute route = route();
+        when(route.url()).thenReturn("wss://evil.example.org/socket");
+        when(route.protocols()).thenReturn(List.of());
+        WebSocketMockOptions options = WebSocketMockOptions.builder()
+                .connectToServer(true)
+                .connectPolicy(url -> url.startsWith("wss://sandbox.example.com/"))
+                .closeReason("blocked")
+                .build();
+
+        WebSocketMockHandle handle = register(context, "wss://**", options, null, route);
+
+        verify(route, never()).connectToServer();
+        ArgumentCaptor<WebSocketRoute.CloseOptions> closeCaptor =
+                ArgumentCaptor.forClass(WebSocketRoute.CloseOptions.class);
+        verify(route).close(closeCaptor.capture());
+        assertEquals("blocked", closeCaptor.getValue().reason);
+        assertEquals(1, handle.failureCount());
+        assertTrue(handle.failures().get(0).contains("connectPolicy"));
+        try {
+            handle.assertNoFailures();
+            fail("策略拒绝必须计入 fail-open 可观测性");
+        } catch (AssertionError expected) {
+            assertTrue(expected.getMessage().contains("failed open 1 time(s)"));
+        }
+    }
+
+    @Test
+    public void overlappingWebSocketGlobsAreDiagnosed() {
+        BrowserContext context = context();
+        WebSocketRouteDsl.on(context).mock("wss://mock/ws/**", WebSocketMockOptions.DEFAULT);
+        WebSocketRouteDsl.on(context).mock("wss://mock/ws/chat", WebSocketMockOptions.DEFAULT);
+        WebSocketRouteDsl.on(context).mock("wss://mock/ws/chat", WebSocketMockOptions.DEFAULT);
+
+        List<String> conflicts = WebSocketMockHandleRegistry.diagnoseConflicts(context);
+        assertEquals(3, conflicts.size());
+        assertTrue(conflicts.stream().anyMatch(text -> text.contains("duplicate")));
+        assertTrue(conflicts.stream().allMatch(text -> text.contains("wss://mock/ws")));
+        assertTrue(WebSocketMockHandleRegistry.diagnoseConflicts(mock(BrowserContext.class)).isEmpty());
     }
 
     /** 业务 handler 异常 fail-open：不发帧、不外抛。 */
@@ -362,6 +440,16 @@ public class WebSocketRouteMockTest {
         AtomicReference<String> attached = new AtomicReference<>();
         ReportingBridgeRegistry.install(new ReportingBridge() {
             @Override
+            public String currentOutcomeId() {
+                return "evidence-case";
+            }
+
+            @Override
+            public void attachEvidence(String outcomeId, String text) {
+                attached.set(text);
+            }
+
+            @Override
             public void attachEvidence(String text) {
                 attached.set(text);
             }
@@ -375,21 +463,32 @@ public class WebSocketRouteMockTest {
         onMessageConsumer(route).accept(frame);
         WebSocketEvidenceRegistry.flush(context);
 
-        String evidence = attached.get();
-        assertNotNull(evidence);
-        assertTrue(evidence.contains("WS frame"));
-        assertFalse(evidence.contains("secretUrl"));
-        assertFalse(evidence.contains("secretFrame"));
-        assertFalse(evidence.contains("secretBody"));
+        String attachedText = attached.get();
+        assertNotNull(attachedText);
+        assertTrue(attachedText.contains("WS frame"));
+        assertFalse(attachedText.contains("secretUrl"));
+        assertFalse(attachedText.contains("secretFrame"));
+        assertFalse(attachedText.contains("secretBody"));
 
         ReportingBridgeRegistry.install(new ReportingBridge() {
+            @Override
+            public String currentOutcomeId() {
+                return "evidence-case";
+            }
+
+            @Override
+            public void attachEvidence(String outcomeId, String text) {
+                throw new IllegalStateException("bridge down");
+            }
+
             @Override
             public void attachEvidence(String text) {
                 throw new IllegalStateException("bridge down");
             }
         });
-        WebSocketEvidenceRegistry.forContext(context).recordIssue(url, new RuntimeException("boom"));
-        WebSocketEvidenceRegistry.flush(context);
+        WebSocketEvidenceRegistry evidence = WebSocketEvidenceRegistry.forContext(context);
+        evidence.recordIssue(url, new RuntimeException("boom"));
+        evidence.flush(null);
     }
 
     private BrowserContext context() {

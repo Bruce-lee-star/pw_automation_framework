@@ -1,6 +1,8 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.cdp;
 
 import com.google.gson.JsonObject;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.quiet.CodegenQuiet;
 import com.microsoft.playwright.CDPSession;
 import com.microsoft.playwright.Page;
@@ -32,8 +34,9 @@ public final class CodegenCdpSession {
 
     private static final Logger log = LoggerFactory.getLogger(CodegenCdpSession.class);
 
-    /** Playwright 1.65 CDP 单条命令超时（毫秒）；避免驱动无响应时拾取线程无界阻塞。 */
-    private static final double CDP_SEND_TIMEOUT_MS = 5_000d;
+    /** 配置缺省值；真实值由 ConfigRegistry 读取，避免把超时硬编码成不可运维常量。 */
+    private static final double DEFAULT_ENABLE_TIMEOUT_MS = 5_000d;
+    private static final double DEFAULT_SEND_TIMEOUT_MS = 15_000d;
 
     private final Page page;
     private final CDPSession cdp;
@@ -89,11 +92,11 @@ public final class CodegenCdpSession {
      */
     public boolean enablePickChannel() {
         try {
-            cdp.send("DOM.enable", null, sendOptions());
-            cdp.send("Accessibility.enable", null, sendOptions());
-            cdp.send("Runtime.enable", null, sendOptions());
+            cdp.send("DOM.enable", null, sendOptions(enableTimeoutMs()));
+            cdp.send("Accessibility.enable", null, sendOptions(enableTimeoutMs()));
+            cdp.send("Runtime.enable", null, sendOptions(enableTimeoutMs()));
             // Page 事件域：frameAttached / frameDetached / frameNavigated 驱动 CdpFrameLocator 失效。
-            cdp.send("Page.enable", null, sendOptions());
+            cdp.send("Page.enable", null, sendOptions(enableTimeoutMs()));
             // 与 DOM.enable 成对：enable 只订阅事件，不会把文档树推给 DOM agent。缺这一步时
             // DOM.requestNode 恒返回 nodeId=0（按选择器反查整体失效——没有坐标兜底，本次拾取直接失败）。
             frameLocator.ensureDocument();
@@ -173,10 +176,15 @@ public final class CodegenCdpSession {
         // 页面已关闭时不再向 driver 发送 CDP 命令，避免主动触碰即将/已经回收的协议对象。
         if (page == null || page.isClosed()) return null;
         try {
-            return cdp.send(method, toJson(params), sendOptions());
+            return cdp.send(method, toJson(params), sendOptions(sendTimeoutMs()));
         } catch (PlaywrightException e) {
-            // 导航期驱动对象失效，CDP 调用是 best-effort；调用方按 null 走重试/降级。
-            log.trace("[codegen][cdp] driver object unavailable for {}: {}", method, e.getMessage());
+            // 导航期驱动对象失效 / 超时都按 null 走重试降级，但日志分级必须区分，避免误判为“未命中”。
+            if (isTimeout(e)) {
+                log.warn("[codegen][cdp] {} timed out after {}ms; caller will treat as retryable miss",
+                        method, sendTimeoutMs());
+            } else {
+                log.trace("[codegen][cdp] driver object unavailable for {}: {}", method, e.getMessage());
+            }
             return null;
         } catch (Exception e) {
             log.warn("[codegen][cdp] send {} failed unexpectedly: {}", method, e.toString(), e);
@@ -195,12 +203,12 @@ public final class CodegenCdpSession {
         try {
             JsonObject none = new JsonObject();
             none.addProperty("mode", "none");
-            cdp.send("Overlay.setInspectMode", none, sendOptions());
+            cdp.send("Overlay.setInspectMode", none, sendOptions(sendTimeoutMs()));
         } catch (Exception ignore) {
             CodegenQuiet.ignore("CodegenCdpSession#disable", ignore);
         }
         try {
-            cdp.send("Overlay.disable", null, sendOptions());
+            cdp.send("Overlay.disable", null, sendOptions(sendTimeoutMs()));
         } catch (Exception ignore) {
             CodegenQuiet.ignore("CodegenCdpSession#overlayDisable", ignore);
         }
@@ -224,8 +232,37 @@ public final class CodegenCdpSession {
     }
 
     /** Playwright 1.65 的 CDP 单命令超时选项；每次新建，避免跨线程共享可变 options。 */
-    private static CDPSession.SendOptions sendOptions() {
-        return new CDPSession.SendOptions().setTimeout(CDP_SEND_TIMEOUT_MS);
+    private static CDPSession.SendOptions sendOptions(double timeoutMs) {
+        return new CDPSession.SendOptions().setTimeout(timeoutMs);
+    }
+
+    private static double enableTimeoutMs() {
+        return configuredTimeout(ConfigRegistry.WEB_PLAYWRIGHT_CODEGEN_CDP_ENABLE_TIMEOUT_MS,
+                DEFAULT_ENABLE_TIMEOUT_MS);
+    }
+
+    private static double sendTimeoutMs() {
+        return configuredTimeout(ConfigRegistry.WEB_PLAYWRIGHT_CODEGEN_CDP_SEND_TIMEOUT_MS,
+                DEFAULT_SEND_TIMEOUT_MS);
+    }
+
+    private static double configuredTimeout(ConfigRegistry key, double fallback) {
+        String raw = ConfigReader.getProperty(key.key());
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            double parsed = Double.parseDouble(raw.trim());
+            return parsed > 0d ? parsed : fallback;
+        } catch (NumberFormatException e) {
+            log.warn("[codegen][cdp] invalid {} value '{}'; using {}ms", key.key(), raw, fallback);
+            return fallback;
+        }
+    }
+
+    private static boolean isTimeout(PlaywrightException error) {
+        String message = error.getMessage();
+        return message != null && message.toLowerCase(java.util.Locale.ROOT).contains("timeout");
     }
 
     /** 将简单 Map 参数转为 Gson JsonObject（CDPSession.send 第二参要求 JsonObject）。 */

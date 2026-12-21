@@ -78,12 +78,12 @@ public final class ReportingBridgeImpl implements ReportingBridge {
         if (text == null || text.isEmpty()) {
             return;
         }
-        //  显式 outcomeId 来自注册时捕获的 context 归属：收尾线程不依赖 ThreadLocal / 最近活动用例。
-        if (outcomeId != null && !outcomeId.isBlank()) {
-            bus().attachEvidenceToOutcome(outcomeId, text);
+        // 归属必须由调用方在证据产生时捕获；空 id 不得回退到收尾线程 ThreadLocal / 最近活动用例。
+        if (outcomeId == null || outcomeId.isBlank()) {
+            LOGGER.debug("[ReportingBridgeImpl] attachEvidence skipped: explicit outcomeId missing");
             return;
         }
-        bus().attachEvidence(text);
+        bus().attachEvidenceToOutcome(outcomeId, text);
     }
 
     @Override
@@ -152,16 +152,15 @@ public final class ReportingBridgeImpl implements ReportingBridge {
     }
 
     @Override
-    public void attachHar(String outcomeId, Path har) {
+    public boolean attachHar(String outcomeId, Path har) {
         if (har == null || !Files.exists(har)) {
-            return;
+            return false;
         }
-        //  显式 outcomeId 来自 context 绑定：收尾线程不依赖 ThreadLocal / 最近活动用例。
-        if (outcomeId != null && !outcomeId.isBlank()) {
-            bus().attachHarToOutcome(outcomeId, har);
-            return;
+        // HAR 归属必须来自 context 绑定；收尾线程不得回退到 ThreadLocal / 最近活动用例。
+        if (outcomeId == null || outcomeId.isBlank()) {
+            return false;
         }
-        bus().attachHar(bus().captureHandle(), har);
+        return bus().attachHarToOutcome(outcomeId, har);
     }
 
     @Override

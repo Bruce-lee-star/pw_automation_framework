@@ -6,9 +6,12 @@ import org.slf4j.LoggerFactory;
 
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * WebSocket mock 注册句柄（框架自有类型，公开签名不含 Playwright 类型）。
@@ -23,26 +26,69 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class WebSocketMockHandle implements AutoCloseable {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(WebSocketMockHandle.class);
+    private static final int MAX_FAILURE_SNAPSHOTS = 64;
 
     private final Object context;
     private final WebSocketMockOptions options;
     private final WebSocketMockHandler handler;
     private final WebSocketEvidenceRegistry evidence;
+    private final String globKey;
+    private final String globDisplay;
     private final AtomicBoolean active = new AtomicBoolean(true);
+    /** fail-open 次数（回调异常 / 目标 route 不可用 / connectToServer 失败等），close 后仍保留供断言。 */
+    private final AtomicInteger failureCount = new AtomicInteger(0);
+    private final List<String> failures = new CopyOnWriteArrayList<>();
     /** 持有每条连接的原生 route / server route 强引用，直到 handle close，避免 native object collected。 */
     private final Set<RouteState> states = Collections.newSetFromMap(new IdentityHashMap<>());
 
     WebSocketMockHandle(Object context, WebSocketMockOptions options,
-                        WebSocketMockHandler handler, WebSocketEvidenceRegistry evidence) {
+                        WebSocketMockHandler handler, WebSocketEvidenceRegistry evidence, Object glob) {
         this.context = Objects.requireNonNull(context, "context");
         this.options = Objects.requireNonNull(options, "options");
         this.handler = handler;
         this.evidence = Objects.requireNonNull(evidence, "evidence");
+        Objects.requireNonNull(glob, "glob");
+        this.globKey = glob instanceof java.util.regex.Pattern p ? p.pattern() : String.valueOf(glob);
+        this.globDisplay = SensitiveDataSanitizer.sanitizeLine(globKey);
+    }
+
+    /** 注册用 glob 的原始键（String glob 或 Pattern.pattern()；供冲突诊断）。 */
+    String globKey() {
+        return globKey;
+    }
+
+    /** 脱敏后的 glob 展示字符串。 */
+    String globDisplay() {
+        return globDisplay;
     }
 
     /** 句柄是否仍在生效。 */
     public boolean isActive() {
         return active.get();
+    }
+
+    /** 本句柄累计 fail-open 次数；close 后仍可查询，避免 try-with-resources 关闭后才断言拿不到数据。 */
+    public int failureCount() {
+        return failureCount.get();
+    }
+
+    /** 最近失败摘要（已脱敏、最多保留 64 条）；不可变快照。 */
+    public List<String> failures() {
+        return List.copyOf(failures);
+    }
+
+    /**
+     * 断言本句柄没有发生任何 fail-open。
+     *
+     * <p>WebSocket 回调在 Playwright 事件线程执行，框架默认 fail-open 避免驱动线程被业务异常打断；
+     * 测试在收尾/关键步骤后调用本方法可防止“mock 没生效但用例假通过”。</p>
+     */
+    public void assertNoFailures() {
+        if (failureCount.get() <= 0) {
+            return;
+        }
+        throw new AssertionError("WebSocket mock failed open " + failureCount.get() + " time(s): "
+                + String.join("; ", failures));
     }
 
     /**
@@ -253,6 +299,20 @@ public final class WebSocketMockHandle implements AutoCloseable {
         if (!active.get() || !state.connected.compareAndSet(false, true)) {
             return;
         }
+        String targetUrl = state.connection.url();
+        boolean allowed;
+        try {
+            allowed = options.connectPolicy().test(targetUrl);
+        } catch (Throwable policyFailure) {
+            failOpen(targetUrl, policyFailure);
+            performClose(state, options.closeCode(), options.closeReason(), WebSocketAction.Target.PAGE);
+            return;
+        }
+        if (!allowed) {
+            failOpen(targetUrl, new SecurityException("connectToServer rejected by connectPolicy"));
+            performClose(state, options.closeCode(), options.closeReason(), WebSocketAction.Target.PAGE);
+            return;
+        }
         Object route = state.route;
         if (route == null) {
             return;
@@ -309,9 +369,13 @@ public final class WebSocketMockHandle implements AutoCloseable {
     }
 
     private void failOpen(String url, Throwable error) {
-        LOGGER.debug("[WebSocketRoute] handler failed open for url={}: {}",
-                SensitiveDataSanitizer.sanitizeUrl(url),
-                SensitiveDataSanitizer.sanitizeLine(error == null ? "unknown" : error.toString()));
+        String safeUrl = SensitiveDataSanitizer.sanitizeUrl(url);
+        String safeDetail = SensitiveDataSanitizer.sanitizeLine(error == null ? "unknown" : error.toString());
+        failureCount.incrementAndGet();
+        if (failures.size() < MAX_FAILURE_SNAPSHOTS) {
+            failures.add("url=" + safeUrl + " " + safeDetail);
+        }
+        LOGGER.debug("[WebSocketRoute] handler failed open for url={}: {}", safeUrl, safeDetail);
         if (captureEvidence()) {
             evidence.recordIssue(url, error);
         }

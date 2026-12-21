@@ -22,6 +22,7 @@ import java.util.stream.Stream;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -30,6 +31,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /** HAR 收口：close 后落盘、递归脱敏、retention、异常 fail-open、并发归属。 */
 public class ScenarioHarRecorderTest {
@@ -61,6 +63,7 @@ public class ScenarioHarRecorderTest {
 
         previousBridge = ReportingBridgeRegistry.get();
         bridge = mock(ReportingBridge.class);
+        when(bridge.attachHar(anyString(), any(Path.class))).thenReturn(true);
         ReportingBridgeRegistry.install(bridge);
     }
 
@@ -134,6 +137,33 @@ public class ScenarioHarRecorderTest {
         }
         assertEquals("报告挂载失败时不得留下脱敏孤儿文件", 0L, leftovers);
         assertFalse(Files.exists(raw));
+    }
+
+    @Test
+    public void missingOutcomeBindingRemovesSanitizedOrphan() throws Exception {
+        BrowserContext ctx = mock(BrowserContext.class);
+        Path raw = dir.resolve("unbound.har");
+        Files.writeString(raw, har("MARKER_UNBOUND", "SECRET_UNBOUND"), StandardCharsets.UTF_8);
+
+        ScenarioHarRecorder.onContextCreated(ctx, raw);
+        ScenarioHarRecorder.onContextClosing(ctx);
+
+        verify(bridge, never()).attachHar(anyString(), any(Path.class));
+        long leftovers;
+        try (Stream<Path> paths = Files.list(dir)) {
+            leftovers = paths.filter(path -> path.getFileName().toString().endsWith(".sanitized.har")).count();
+        }
+        assertEquals("无归属时不得留下脱敏孤儿", 0L, leftovers);
+        assertFalse(Files.exists(raw));
+    }
+
+    @Test
+    public void sanitizedFileNamesNeverCollide() {
+        String first = HarRecordingConfig.sanitizedFileName(null, null, null, null, "UNKNOWN");
+        String second = HarRecordingConfig.sanitizedFileName(null, null, null, null, "UNKNOWN");
+
+        assertNotEquals("同一秒/同场景的脱敏文件不得覆盖", first, second);
+        assertTrue(first.contains("unknown"));
     }
 
     @Test

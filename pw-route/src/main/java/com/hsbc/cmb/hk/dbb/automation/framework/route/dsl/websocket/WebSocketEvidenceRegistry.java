@@ -35,6 +35,8 @@ public final class WebSocketEvidenceRegistry {
     private final ConcurrentLinkedQueue<String> queue = new ConcurrentLinkedQueue<>();
     private final AtomicLong dropped = new AtomicLong(0L);
     private volatile String outcomeId;
+    /** 关闭态由本实例锁保护；关闭后拒绝新证据入队，避免 flush 后产生无人认领的孤立条目。 */
+    private boolean closed;
 
     private WebSocketEvidenceRegistry() {
     }
@@ -72,10 +74,14 @@ public final class WebSocketEvidenceRegistry {
         }
     }
 
-    /** 移除指定 context 的队列（不冲刷；context 收尾时先 flush 再 clear）。 */
+    /** 关闭并冲刷指定 context 的队列：关闭后迟到回调不得再入队。 */
     public static void clearContext(Object context) {
+        WebSocketEvidenceRegistry registry;
         synchronized (LOCK) {
-            REGISTRIES.remove(context);
+            registry = REGISTRIES.remove(context);
+        }
+        if (registry != null) {
+            registry.closeAndFlush();
         }
     }
 
@@ -155,13 +161,37 @@ public final class WebSocketEvidenceRegistry {
     }
 
     /**
-     * 冲刷队列到报告桥（{@link ReportingBridge#attachEvidence(String)}）。
+     * 冲刷队列到报告桥（{@link ReportingBridge#attachEvidence(String, String)}）。
      *
-     * <p>有显式 outcomeId 时走 {@link ReportingBridge#attachEvidence(String, String)}：
-     * 归属由注册时捕获，不依赖本线程的 ThreadLocal。报告桥异常 / 未装配报告均不得影响调用方；
+     * <p>归属由注册时捕获，不依赖本线程 ThreadLocal；归属为空时<b>不挂任何用例</b>，
+     * 也不回退到最近活动用例。报告桥异常 / 未装配报告均不得影响调用方；
      * 本方法吞掉异常并留 debug。</p>
      */
     public void flush(String explicitOutcomeId) {
+        List<String> lines;
+        synchronized (this) {
+            if (closed) {
+                return;
+            }
+            lines = drainLocked();
+        }
+        attach(lines, explicitOutcomeId);
+    }
+
+    /** 关闭后最后一次冲刷：与 enqueue 共享实例锁，关闭后的迟到帧一律拒绝。 */
+    private void closeAndFlush() {
+        List<String> lines;
+        synchronized (this) {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            lines = drainLocked();
+        }
+        attach(lines, null);
+    }
+
+    private List<String> drainLocked() {
         List<String> lines = new ArrayList<>();
         String line;
         while ((line = queue.poll()) != null) {
@@ -171,19 +201,22 @@ public final class WebSocketEvidenceRegistry {
         if (droppedCount > 0L) {
             lines.add("WS evidence dropped=" + droppedCount);
         }
+        return lines;
+    }
+
+    private void attach(List<String> lines, String explicitOutcomeId) {
         if (lines.isEmpty()) {
             return;
         }
-        String text = String.join("\n", lines);
         String targetOutcome = explicitOutcomeId != null && !explicitOutcomeId.isBlank()
                 ? explicitOutcomeId : outcomeId;
+        if (targetOutcome == null || targetOutcome.isBlank()) {
+            LOGGER.debug("[WebSocketRoute] evidence flush skipped: no outcomeId (text not attached)");
+            return;
+        }
         try {
             ReportingBridge bridge = ReportingBridgeRegistry.get();
-            if (targetOutcome != null && !targetOutcome.isBlank()) {
-                bridge.attachEvidence(targetOutcome, text);
-            } else {
-                bridge.attachEvidence(text);
-            }
+            bridge.attachEvidence(targetOutcome, String.join("\n", lines));
         } catch (Throwable t) {
             LOGGER.debug("[WebSocketRoute] evidence flush skipped: {}", t.toString());
         }
@@ -206,11 +239,16 @@ public final class WebSocketEvidenceRegistry {
 
     private void enqueue(String rawLine) {
         String line = SensitiveDataSanitizer.sanitizeLogMessage(rawLine);
-        if (queue.size() >= MAX_ENTRIES && queue.poll() != null) {
-            dropped.incrementAndGet();
-        }
-        if (!queue.offer(line)) {
-            dropped.incrementAndGet();
+        synchronized (this) {
+            if (closed) {
+                return;
+            }
+            if (queue.size() >= MAX_ENTRIES && queue.poll() != null) {
+                dropped.incrementAndGet();
+            }
+            if (!queue.offer(line)) {
+                dropped.incrementAndGet();
+            }
         }
     }
 
@@ -237,12 +275,15 @@ public final class WebSocketEvidenceRegistry {
         return sanitized.toString();
     }
 
-    /** 测试装配用：清空全部队列（不影响已登记句柄）。 */
+    /** 测试装配用：清空全部队列并复位关闭态（不影响已登记句柄）。 */
     static void clearAllForTest() {
         synchronized (LOCK) {
             for (WebSocketEvidenceRegistry registry : Collections.unmodifiableCollection(REGISTRIES.values())) {
-                registry.queue.clear();
-                registry.dropped.set(0L);
+                synchronized (registry) {
+                    registry.queue.clear();
+                    registry.dropped.set(0L);
+                    registry.closed = false;
+                }
             }
         }
     }

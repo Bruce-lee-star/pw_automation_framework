@@ -47,6 +47,18 @@ public record CaseIdentity(
         tags = safeList(tags);
     }
 
+    /** BDD 步骤文本 / TDD 空列表；始终返回不可变副本。 */
+    @Override
+    public List<String> steps() {
+        return List.copyOf(steps);
+    }
+
+    /** 标签（不含 @）；始终返回不可变副本。 */
+    @Override
+    public List<String> tags() {
+        return List.copyOf(tags);
+    }
+
     public static CaseIdentity bdd(String engine, String featureUri, int line, String scenario,
                                    Collection<String> steps, Collection<String> tags) {
         return bdd(engine, featureUri, line, scenario, steps, tags, ZonedDateTime.now());

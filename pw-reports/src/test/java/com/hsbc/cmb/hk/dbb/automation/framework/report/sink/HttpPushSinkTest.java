@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.sink;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseFinishedEvent;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseOutcomeUpdatedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseStartedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.RunFinishedEvent;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
@@ -132,6 +133,23 @@ class HttpPushSinkTest {
         Thread.sleep(200);
         assertThat(receivedBodies).isEmpty();
         assertThat(sink.pushedCount()).isZero();
+    }
+
+    @Test
+    @DisplayName("CaseOutcomeUpdated 被推送，远端能收到晚到产物更新")
+    void postsCaseOutcomeUpdatedEvent() throws Exception {
+        startSink();
+        TestOutcome o = outcome("checkout-2-artifact", TestResult.SUCCESS);
+
+        sink.accept(new CaseOutcomeUpdatedEvent(o, "har"));
+        awaitPushed(1, sink);
+
+        assertThat(receivedBodies).hasSize(1);
+        assertThat(receivedBodies.get(0))
+                .contains("\"event\" : \"caseOutcomeUpdated\"")
+                .contains("\"artifact\" : \"har\"")
+                .contains("checkout-2-artifact");
+        assertThat(sink.pushedCount()).isEqualTo(1);
     }
 
     @Test

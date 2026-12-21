@@ -20,6 +20,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -149,6 +150,84 @@ public class WebAuthnCredentialsManagerTest {
         assertEquals(1, specs.size());
         assertEquals("PRIVATE_KEY_VALUE", specs.get(0).privateKey().reveal());
         assertFalse(specs.get(0).toString().contains("PRIVATE_KEY_VALUE"));
+    }
+
+    @Test
+    public void addingSpecDoesNotCloseActiveContext() {
+        BrowserContext context = mock(BrowserContext.class);
+        TestContextHolder.get().set(PlaywrightManager.CONTEXT_KEY, context);
+
+        manager.installGenerated("example.com");
+
+        assertTrue("spec 应保留到下次建 Context", manager.hasPending());
+        verify(context, never()).close();
+    }
+
+    @Test
+    public void captureDoesNotLazilyCreateContext() {
+        TestContextHolder.get().remove(PlaywrightManager.CONTEXT_KEY);
+
+        try {
+            manager.capture("example.com");
+            fail("无绑定 Context 时不得通过懒初始化启动浏览器");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains("No active BrowserContext"));
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void applyToActiveContextSeedsAndInstallsImmediatelyWithoutQueue() {
+        BrowserContext context = mock(BrowserContext.class);
+        Credentials credentials = mock(Credentials.class);
+        when(context.credentials()).thenReturn(credentials);
+        TestContextHolder.get().set(PlaywrightManager.CONTEXT_KEY, context);
+
+        manager.applyToActiveContext(WebAuthnCredentialSpec.generated("example.com"));
+
+        verify(credentials).create("example.com");
+        verify(credentials).install();
+        assertFalse("即时安装不得进入下次建 Context 队列", manager.hasPending());
+    }
+
+    @Test
+    public void applyToActiveContextFailsFastWithoutContextOrOnClosedContext() {
+        TestContextHolder.get().remove(PlaywrightManager.CONTEXT_KEY);
+        try {
+            manager.applyToActiveContext(WebAuthnCredentialSpec.generated("example.com"));
+            fail("无活跃 Context 时不得静默排入下次建 Context");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains("No active BrowserContext"));
+        }
+        BrowserContext closed = mock(BrowserContext.class);
+        when(closed.isClosed()).thenReturn(true);
+        TestContextHolder.get().set(PlaywrightManager.CONTEXT_KEY, closed);
+        try {
+            manager.applyToActiveContext(WebAuthnCredentialSpec.generated("example.com"));
+            fail("已关闭 Context 不得视为活跃");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains("No active BrowserContext"));
+        }
+        assertFalse("失败路径不得残留 pending", manager.hasPending());
+    }
+
+    @Test
+    public void applyToActiveContextDriverFailureThrowsAndDoesNotQueue() {
+        BrowserContext context = mock(BrowserContext.class);
+        Credentials credentials = mock(Credentials.class);
+        when(context.credentials()).thenReturn(credentials);
+        org.mockito.Mockito.doThrow(new IllegalStateException("driver boom"))
+                .when(credentials).install();
+        TestContextHolder.get().set(PlaywrightManager.CONTEXT_KEY, context);
+
+        try {
+            manager.applyToActiveContext(WebAuthnCredentialSpec.generated("example.com"));
+            fail("显式即时安装失败必须 fail-fast");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains("Failed to install WebAuthn credential"));
+        }
+        verify(credentials).create("example.com");
+        assertFalse("驱动失败不得回落为待播种 spec", manager.hasPending());
     }
 
     @Test
