@@ -10,6 +10,9 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.Governance
 
 import org.junit.Test;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -109,6 +112,155 @@ public class McpResourceBoundsContractTest {
         assertEquals(0L, McpResultCallIds.retainedBytes());
     }
 
+    /**
+     * 主循环从 queuedInbound 取帧时必须先扫描控制帧，不能被排队工具调用饿死。
+     *
+     * <p>工具卡住期间堆积的 tools/call 会把取消/复位/探测挡在队尾；这里把三类控制帧
+     * 埋在 64 个业务帧之后，验证它们仍优先出队，且业务帧之间保持 FIFO。</p>
+     */
+    @Test
+    public void controlNotificationIsNotStarvedByQueuedToolCalls() {
+        java.util.Deque<JsonNode> queued = new java.util.ArrayDeque<>();
+        for (int i = 0; i < McpStdioServer.MAX_QUEUED_INBOUND; i++) {
+            queued.addLast(callFrame(i + 100, "tools/call"));
+        }
+        JsonNode cancel = controlFrame("notifications/cancelled");
+        JsonNode reset = controlFrame("pw/inflight/reset");
+        JsonNode ping = controlFrame("ping");
+        queued.addLast(cancel);
+        queued.addLast(reset);
+        queued.addLast(ping);
+
+        assertEquals("取消通知必须优先于排队工具调用", cancel, McpStdioServer.takeNextQueued(queued));
+        assertEquals("复位控制帧次之", reset, McpStdioServer.takeNextQueued(queued));
+        assertEquals("ping 再次之", ping, McpStdioServer.takeNextQueued(queued));
+        assertEquals("业务帧之间的 FIFO 顺序不变", 100,
+                McpStdioServer.takeNextQueued(queued).path("id").asInt());
+        assertEquals(McpStdioServer.MAX_QUEUED_INBOUND - 1, queued.size());
+    }
+
+    /**
+     * 统一待处理预算超限时必须显式拒绝并回错误帧，不静默丢弃；控制帧不受预算饿死。
+     */
+    @Test
+    public void inboundOverLimitReturnsExplicitRejectionRatherThanSilentDrop() throws Exception {
+        InboundQueue.PendingBudget budget = new InboundQueue.PendingBudget();
+        for (int i = 0; i < budget.maxPendingBusiness(); i++) {
+            assertTrue("预算内业务帧必须准入", budget.tryReserveBusiness());
+        }
+        assertFalse("超出聚合预算后必须拒绝", budget.tryReserveBusiness());
+        budget.releaseBusiness();
+        assertTrue("释放后立即恢复准入", budget.tryReserveBusiness());
+        for (int i = 0; i <= budget.maxPendingBusiness(); i++) {
+            budget.releaseBusiness();
+        }
+        assertEquals("账本不得为负", 0, budget.businessPending());
+
+        //  端到端：在途调用期间灌入超过共享预算的业务帧，必须收到显式错误帧，且随后到达的
+        //  取消控制帧仍能穿透预算把在途调用收掉。
+        BlockingPlanHost host = new BlockingPlanHost();
+        String previousSchemes = System.getProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY);
+        String previousFileRoots = System.getProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY);
+        System.setProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY, "http,https,file");
+        System.setProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY, "/fixture.html");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try {
+            StringBuilder input = new StringBuilder();
+            input.append("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{")
+                    .append("\"name\":\"run_plan\",\"arguments\":{\"planJson\":\"{\\\"schemaVersion\\\":1,"
+                    + "\\\"planId\\\":\\\"bounds\\\",\\\"scope\\\":{\\\"url\\\":{\\\"allow\\\":[\\\"file:///fixture.html\\\"]}},"
+                    + "\\\"steps\\\":[{\\\"action\\\":\\\"NAVIGATE\\\",\\\"params\\\":{\\\"url\\\":\\\"file:///fixture.html\\\"},"
+                    + "\\\"scope\\\":{}}]}\",\"targetUrl\":\"file:///fixture.html\"}}}\n");
+            for (int i = 0; i < budget.maxPendingBusiness() + 8; i++) {
+                input.append("{\"jsonrpc\":\"2.0\",\"id\":").append(100 + i)
+                        .append(",\"method\":\"tools/list\"}\n");
+            }
+            input.append("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\","
+                    + "\"params\":{\"requestId\":1}}\n");
+            McpStdioServer.run(new ByteArrayInputStream(input.toString().getBytes(StandardCharsets.UTF_8)),
+                    new PrintStream(out, true, StandardCharsets.UTF_8),
+                    new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                    new SkeletonToolAdapter(), new BrowserToolAdapter(host),
+                    GovernanceTestSupport.allowAll(GovernanceTestSupport.auditSink()),
+                    GovernanceTestSupport.context(), 10_000L);
+        } finally {
+            host.release.countDown();
+            if (previousSchemes == null) {
+                System.clearProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY);
+            } else {
+                System.setProperty(McpConfig.OUTBOUND_SCHEMES_PROPERTY, previousSchemes);
+            }
+            if (previousFileRoots == null) {
+                System.clearProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY);
+            } else {
+                System.setProperty(McpConfig.OUTBOUND_FILE_ROOTS_PROPERTY, previousFileRoots);
+            }
+        }
+        List<JsonNode> frames = new ArrayList<>();
+        for (String line : out.toString(StandardCharsets.UTF_8).split("\n")) {
+            if (!line.isBlank()) {
+                frames.add(MAPPER.readTree(line));
+            }
+        }
+        assertTrue("超预算必须回显式错误帧而非静默丢弃", frames.stream()
+                .anyMatch(frame -> frame.path("error").path("message").asText()
+                        .contains("inbound pending budget exceeded")));
+        JsonNode cancelled = frames.stream()
+                .filter(frame -> frame.path("id").asInt() == 1).findFirst().orElseThrow();
+        assertTrue("末尾取消控制帧不得被排队业务帧饿死",
+                cancelled.at("/result/content/0/text").asText().contains("cancelled"));
+    }
+
+    private static JsonNode callFrame(int id, String method) {
+        ObjectNode frame = MAPPER.createObjectNode();
+        frame.put("jsonrpc", "2.0");
+        frame.put("id", id);
+        frame.put("method", method);
+        return frame;
+    }
+
+    private static JsonNode controlFrame(String method) {
+        ObjectNode frame = MAPPER.createObjectNode();
+        frame.put("jsonrpc", "2.0");
+        frame.put("method", method);
+        return frame;
+    }
+
+    /** 只用来把调用留在在途状态，以复现业务帧排队。 */
+    private static final class BlockingPlanHost implements com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.BrowserToolHost {
+        private final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+
+        @Override
+        public com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChannel open(String url) {
+            throw new UnsupportedOperationException("not used");
+        }
+
+        @Override
+        public void close(com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.BrowserCommandChannel channel) {
+        }
+
+        @Override
+        public com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider observationProvider() {
+            return url -> new com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservation(
+                    url, url, List.of(), "stub");
+        }
+
+        @Override
+        public com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepVerificationResult runPlan(
+                com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepPlan plan, String targetUrl) {
+            try {
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.StepVerificationResult(List.of());
+        }
+
+        @Override
+        public void closeAll() {
+        }
+    }
+
     @Test
     public void diagnosticsReturnedToTheModelDoNotCarryLocalPaths() {
         String windows = NlsToolAdapter.localOnly(
@@ -124,6 +276,25 @@ public class McpResourceBoundsContractTest {
         String url = NlsToolAdapter.localOnly("reload failed for https://nls.example.com/v1/a/b");
         assertTrue("URL 不是本机路径，折叠了就查不出调的是哪个地址: " + url,
                 url.contains("https://nls.example.com/v1/a/b"));
+    }
+
+    @Test
+    public void uncPathIsRedactedByLocalOnly() {
+        String unc = NlsToolAdapter.localOnly(
+                "cannot read \\\\fileserver.corp.local\\share\\requirements\\NLS_login.json");
+
+        assertFalse("UNC 服务器名不得回给模型: " + unc, unc.contains("fileserver.corp.local"));
+        assertFalse("UNC 共享与用户目录不得回给模型: " + unc, unc.contains("requirements"));
+        assertTrue("目录段需折叠: " + unc, unc.contains("<local>"));
+        assertTrue("文件名要保留可定位性: " + unc, unc.contains("NLS_login.json"));
+    }
+
+    @Test
+    public void apiPathIsNotTreatedAsLocalPath() {
+        String api = NlsToolAdapter.localOnly("reload failed for /api/v1/nls/reload");
+
+        assertTrue("无 scheme 的接口路径不是本机路径，折叠了就查不出调用的是哪个端点: " + api,
+                api.contains("/api/v1/nls/reload"));
     }
 
     @Test

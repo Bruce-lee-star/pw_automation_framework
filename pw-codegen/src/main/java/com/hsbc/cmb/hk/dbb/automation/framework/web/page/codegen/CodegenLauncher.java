@@ -1,5 +1,8 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.PageRefs;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads;
@@ -22,6 +25,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.model.CodegenEn
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.model.TriState;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.nls.NlsReverseLookup;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.panel.CodegenPanelHandle;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.panel.CodegenPanelManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.panel.PanelResource;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.quiet.CodegenQuiet;
@@ -36,6 +40,7 @@ import com.microsoft.playwright.FrameLocator;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.PlaywrightException;
+import com.microsoft.playwright.options.AriaRole;
 import com.microsoft.playwright.options.AriaSnapshotMode;
 import com.microsoft.playwright.options.LoadState;
 import org.slf4j.Logger;
@@ -2001,13 +2006,14 @@ public final class CodegenLauncher {
         log.info("[codegen][pump] event pump started (self-scheduling, initial {}ms)", sessions.pumpIntervalMs.get());
 
         Path panelHtml = PanelResource.resolvePanelHtml();
+        String effectiveBrowserType = panelBrowserType();
 
         CodegenPanelHandle panel;
         ScheduledExecutorService closeWatchdog = null;
         try {
             // 2.1：面板进程常驻 —— open 交给 Manager（ensureProcess 复用 READY 进程 / 按 09.6 重建），
             // 返回本会话句柄；浏览器进程、driver、server、命令轮询的生命周期全归 Manager。
-            panel = CodegenPanelManager.instance().open(panelHtml, commandHandler, lang);
+            panel = CodegenPanelManager.instance().open(panelHtml, commandHandler, lang, effectiveBrowserType);
         } catch (RuntimeException e) {
             // 面板没能打开（例如浏览器启动失败）：收掉事件泵、生成线程与引擎，避免线程泄漏。
             if (eventPump != null) eventPump.shutdownNow();
@@ -3052,6 +3058,17 @@ public final class CodegenLauncher {
     }
 
     /** 页面加载完成判据：只认完整 load（readyState=complete）；closed/detached/unknown 一律不放行。 */
+    /**
+     * 面板打开路径使用的生效浏览器类型。
+     *
+     * <p>必须走 {@code PlaywrightManager.config().getBrowserType()}：它结合
+     * AutoBrowserProcessor / BrowserOverrideManager（TestContext 覆盖，不写系统属性）给出真正
+     * 的主浏览器。配置文件的原始值只是默认值，不能作为面板是否支持 CDP 的判据。
+     */
+    static String panelBrowserType() {
+        return PlaywrightManager.config().getBrowserType();
+    }
+
     static boolean isPageLoaded(Page page) {
         if (page == null || page.isClosed()) return false;
         try {
@@ -3340,6 +3357,18 @@ public final class CodegenLauncher {
      * O3：NLS 唯一性跨轮缓存。键含文档身份，导航后自动失效；容量有上界，防止长会话无界增长。
      * R5-22：超限改为 LRU 淘汰最旧条目，不再 clear() 把整轮已复核结果全部作废。
      */
+    /**
+     * 文本语义同一性的两侧元素身份：SText = 文本/role 定位器命中集合，SPick = 拾取元素自身定位器命中集合。
+     */
+    record TextSemanticIdentities(Set<String> text, Set<String> pick) {
+    }
+
+    /** 测试接缝：把真实浏览器身份解析替换成确定性集合，便于锁定交集语义。 */
+    @FunctionalInterface
+    interface TextSemanticIdentityResolver {
+        TextSemanticIdentities resolve(Pick pick, CodegenEntry entry);
+    }
+
     /** 新建会话级 LRU 语义缓存；容量上界与淘汰策略不变。 */
     private static Map<String, Boolean> newSemanticCache() {
         return Collections.synchronizedMap(new LinkedHashMap<String, Boolean>(16, 0.75f, true) {
@@ -3378,17 +3407,78 @@ public final class CodegenLauncher {
         return out;
     }
 
-    /** 唯一性判定：role 可定位 ⇒ 按引擎的 role+name 命中数；否则退回页级文本计数。只信 {@code == 1}。 */
+    /**
+     * 生产唯一性判定：role 可定位时仍先复核 role+name 命中数，文本路径沿用精确 getByText；
+     * 随后都必须确认文本/role 定位器与拾取元素定位器指向同一元素（三方唯一）。
+     */
     private static boolean isTextSemanticUnique(Pick p, CodegenEntry e) {
-        if (AriaRoles.isLocatable(e.role) && p.extractor != null) {
-            // R5-17：拾取阶段已经用真实引擎复核过 role+name，直接复用 entry.roleHits；
-            // 仅历史载荷（未复核）才在这里补一次 count，避免同一条目重复发 CDP 计数。
-            // role 计数因导航态返回 -1 时不能再用 getByText 兜底：后者统计整棵 DOM，既与产物口径
-            // 不一致，又可能在大段文案上耗时 1~2s（日志中的 render=2492ms），宁可退 CSS。
-            int roleHits = e.roleHits >= 0 ? e.roleHits : p.extractor.countRoleMatches(e.role, e.name);
-            return roleHits == 1;
+        return isTextSemanticUnique(p, e, CodegenLauncher::resolveTextSemanticIdentities);
+    }
+
+    /** 纯函数判定，便于测试锁定"各自唯一 + 交集唯一"的同一性语义。 */
+    static boolean isTextSemanticUnique(Pick p, CodegenEntry e, TextSemanticIdentityResolver resolver) {
+        if (p == null || e == null || resolver == null) return false;
+        TextSemanticIdentities ids = resolver.resolve(p, e);
+        if (ids == null) return false;
+        Set<String> text = ids.text() == null ? Set.of() : ids.text();
+        Set<String> pick = ids.pick() == null ? Set.of() : ids.pick();
+        if (text.size() != 1 || pick.size() != 1) return false;
+        Set<String> intersection = new HashSet<>(text);
+        intersection.retainAll(pick);
+        return intersection.size() == 1;
+    }
+
+    /** 真实浏览器身份解析：SText 来自 Playwright 定位器，SPick 来自拾取元素的 CSS 定位器（CDP）。 */
+    private static TextSemanticIdentities resolveTextSemanticIdentities(Pick p, CodegenEntry e) {
+        Set<String> textIdentities = Set.of();
+        if (p.page != null) {
+            if (AriaRoles.isLocatable(e.role) && p.extractor != null) {
+                // R5-17：拾取阶段已经用真实引擎复核过 role+name，直接复用 entry.roleHits；
+                // 仅历史载荷（未复核）才在这里补一次 count，避免同一条目重复发 CDP 计数。
+                // role 计数因导航态返回 -1 时不能用 getByText 兜底：两者引擎口径不同。
+                int roleHits = e.roleHits >= 0 ? e.roleHits : p.extractor.countRoleMatches(e.role, e.name);
+                if (roleHits == 1) {
+                    String constant = AriaRoles.ariaConstant(e.role);
+                    if (constant != null) {
+                        try {
+                            Locator locator = p.page.getByRole(AriaRole.valueOf(constant),
+                                    new Page.GetByRoleOptions().setName(e.name));
+                            textIdentities = locatorIdentities(locator);
+                        } catch (Exception | LinkageError ex) {
+                            log.debug("[codegen] role identity resolution failed for '{}': {}", e.role, ex.toString());
+                        }
+                    }
+                }
+            } else {
+                textIdentities = locatorIdentities(
+                        p.page.getByText(e.name, new Page.GetByTextOptions().setExact(true)));
+            }
         }
-        return countText(p.page, e.name) == 1;
+        Set<String> pickIdentities = p.extractor == null
+                ? Set.of() : p.extractor.resolveElementIdentities(e.cssSelector);
+        return new TextSemanticIdentities(textIdentities, pickIdentities);
+    }
+
+    /** 收集定位器命中元素的稳定身份；异常/不可判定返回空集合（调用方只接受非空唯一交集）。 */
+    private static Set<String> locatorIdentities(Locator locator) {
+        if (locator == null) return Set.of();
+        try {
+            Object raw = locator.evaluateAll(CodegenCdpNodeExtractor.stableIdentityFunction(), null);
+            JsonElement value = raw instanceof JsonElement je ? je
+                    : raw == null ? null : JsonParser.parseString(String.valueOf(raw));
+            if (value == null || !value.isJsonArray()) return Set.of();
+            JsonArray array = value.getAsJsonArray();
+            Set<String> identities = new LinkedHashSet<>();
+            for (JsonElement element : array) {
+                if (element != null && element.isJsonPrimitive()) {
+                    identities.add(element.getAsString());
+                }
+            }
+            return Set.copyOf(identities);
+        } catch (Exception | LinkageError ex) {
+            log.debug("[codegen] locator identity collection failed: {}", ex.toString());
+            return Set.of();
+        }
     }
 
     /** 日志用：换行/连续空白压成一行，超长文案截断，避免一条 DEBUG 刷十几行控制台。 */
@@ -3396,16 +3486,6 @@ public final class CodegenLauncher {
         if (text == null) return "";
         String flat = text.replaceAll("\\s+", " ").trim();
         return flat.length() <= maxLen ? flat : flat.substring(0, maxLen) + "...";
-    }
-
-    /** 页级文本计数；异常/不可判定返回 -1（调用方只信 {@code == 1}）。 */
-    private static int countText(Page page, String text) {
-        try {
-            return page.getByText(text, new Page.GetByTextOptions().setExact(true)).count();
-        } catch (Exception ex) {
-            log.debug("[codegen] text uniqueness check failed for '{}': {}", text, ex.getMessage());
-            return -1;
-        }
     }
 
     /**

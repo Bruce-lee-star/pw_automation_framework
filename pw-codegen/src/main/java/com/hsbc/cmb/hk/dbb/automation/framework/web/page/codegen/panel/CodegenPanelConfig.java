@@ -39,7 +39,10 @@ public record CodegenPanelConfig(
         String browserChannel,
         /** 框架主浏览器可执行文件路径（chrome/edge 专用配置）；空 = 用 channel / Playwright Chromium。 */
         String browserExecutablePath,
-        /** 框架主浏览器类型（{@code playwright.browser.type}）；firefox/webkit 时面板回退 Chromium。 */
+        /**
+         * 生效主浏览器类型（由上层传入，可能由 TestContext 覆盖，不等于配置文件里的
+         * {@code playwright.browser.type}）；firefox/webkit 时面板必须拒绝启动 CDP 面板。
+         */
         String browserType) {
 
     /** 面板浏览器 profile 目录的系统属性覆盖项。 */
@@ -70,14 +73,30 @@ public record CodegenPanelConfig(
     /** 兜底轮询间隔：命令已改为面板 JS 通过 __codegenCmdWake 主动唤醒，轮询仅防绑定失效。 */
     public static final long DEFAULT_COMMAND_POLL_INTERVAL_MS = 1000;
 
+    /** 从系统属性解析配置文件里的原始浏览器类型（仅供兼容调用方；真实生效值由上层注入）。 */
+    public static String configuredBrowserType() {
+        return ConfigReader.getProperty(BROWSER_TYPE_KEY);
+    }
+
     /** 从系统属性解析全套配置（默认值 = 既有 {@code CodegenPanel} 行为，无回归）。 */
     public static CodegenPanelConfig fromSystem() {
+        return fromEffectiveBrowser(configuredBrowserType());
+    }
+
+    /**
+     * 以生效浏览器类型解析全套配置。
+     *
+     * <p>真实主浏览器由上层 {@code PlaywrightConfigManager.getBrowserType()} 结合 TestContext
+     * 覆盖决定，配置文件里的 {@code playwright.browser.type} 只是默认值。面板是 Chromium/CDP
+     * 专属工具，effective type 若为 firefox/webkit 必须拒绝启动，且绝不能套用 Chromium 的
+     * channel / executablePath（避免把 Chrome 路径传给别的引擎）。
+     *
+     * @param effectiveBrowserType 上层计算出的生效浏览器类型；null 按 Chromium 家族处理
+     */
+    public static CodegenPanelConfig fromEffectiveBrowser(String effectiveBrowserType) {
         long idleMinutes = Long.getLong(IDLE_TIMEOUT_MINUTES_PROPERTY, DEFAULT_IDLE_TIMEOUT_MINUTES);
         long idleMillis = idleMinutes <= 0 ? 0 : idleMinutes * 60_000L;
-        String browserType = ConfigReader.getProperty(BROWSER_TYPE_KEY);
-        //  firefox/webkit 不支持 CDP（面板的 pick/注入全部依赖 CDP）→ 面板必须回退 Chromium；
-        //  此时也不能套用框架的 channel / executablePath（channel 仅 Chromium 系生效，
-        //  firefox/webkit 也不支持 executablePath），否则会把 Chrome 路径传给 Chromium。
+        String browserType = effectiveBrowserType;
         boolean chromiumFamily = isChromiumFamily(browserType);
         String channel = chromiumFamily ? ConfigReader.getProperty(BROWSER_CHANNEL_KEY) : null;
         return new CodegenPanelConfig(

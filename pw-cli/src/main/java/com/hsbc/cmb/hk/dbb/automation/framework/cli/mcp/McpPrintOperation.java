@@ -87,7 +87,7 @@ public final class McpPrintOperation {
         Path config = McpProjectHome.configFile(request.repoRoot()).toAbsolutePath().normalize();
         Path browserConfig = McpProjectHome.browserConfigFile(request.repoRoot()).toAbsolutePath().normalize();
         String format = normalizeFormat(request.format());
-        ObjectNode root = definition(config, browserConfig, FORMAT_JAVA.equals(format) ? FORMAT_JAVA : FORMAT_SHIM);
+        ObjectNode root = definition(config, browserConfig, format);
         String json = MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root);
         return write(request.repoRoot(), json, err);
     }
@@ -179,8 +179,16 @@ public final class McpPrintOperation {
         return FORMAT_SHIM + "|" + FORMAT_JAVA;
     }
 
+    /** 只接受 null/空、{@code shim}、{@code java}；拼错必须当用法错误，不能静默退回 shim 并写盘。 */
     public static String normalizeFormat(String raw) {
-        String value = raw == null ? FORMAT_SHIM : raw.trim().toLowerCase(Locale.ROOT);
-        return FORMAT_JAVA.equals(value) ? FORMAT_JAVA : FORMAT_SHIM;
+        if (raw == null || raw.isBlank()) {
+            return FORMAT_SHIM;
+        }
+        String value = raw.trim().toLowerCase(Locale.ROOT);
+        if (FORMAT_SHIM.equals(value) || FORMAT_JAVA.equals(value)) {
+            return value;
+        }
+        throw new IllegalArgumentException("unsupported --format '" + raw + "'; expected: "
+                + supportedFormats());
     }
 }

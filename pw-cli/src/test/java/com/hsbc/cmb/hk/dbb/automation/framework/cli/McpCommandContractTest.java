@@ -3,9 +3,12 @@ package com.hsbc.cmb.hk.dbb.automation.framework.cli;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpDistributionPaths;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpIdeConfigEditor;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpInstallReceipt;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpProjectHome;
+import com.hsbc.cmb.hk.dbb.automation.framework.cli.mcp.McpInitOperation;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -13,12 +16,23 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -38,7 +52,11 @@ public class McpCommandContractTest {
     @Before
     public void isolateHome() throws IOException {
         originalHome = System.getProperty("pw.home");
-        System.setProperty("pw.home", temp.newFolder("pw-home").getAbsolutePath());
+        Path home = temp.newFolder("pw-home").toPath();
+        System.setProperty("pw.home", home.toString());
+        //  预置一份有效密钥，避免本机临时目录下原子 move 被沙箱拒绝时误伤 init 契约。
+        Files.writeString(home.resolve("approval.key"), "0123456789abcdef".repeat(4) + "\n",
+                StandardCharsets.UTF_8);
     }
 
     @After
@@ -181,6 +199,192 @@ public class McpCommandContractTest {
         JsonNode node = MAPPER.readTree(Files.readString(ide, StandardCharsets.UTF_8));
         assertTrue("print 不得抹掉已有 server", node.path("servers").has("other"));
         assertTrue("print 必须写入 pw 条目", node.path("servers").has("pw"));
+    }
+
+    @Test
+    public void printFailsOnMalformedServerContainerAndLeavesFileUntouched() throws IOException {
+        Path repo = temp.newFolder("repo-print-malformed").toPath();
+        Path ide = McpProjectHome.clientConfigFile(repo);
+        Files.createDirectories(Objects.requireNonNull(ide.getParent()));
+        String original = "{\"servers\":[]}";
+        Files.writeString(ide, original, StandardCharsets.UTF_8);
+
+        RunResult result = run("mcp", "print", "--repo", repo.toString());
+
+        assertEquals(PwCli.EXIT_INPUT, result.exitCode);
+        assertEquals("畸形容器必须原样保留", original,
+                Files.readString(ide, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void invalidFormatFailsWithUsageAndDoesNotWriteClientConfig() throws IOException {
+        Path repo = temp.newFolder("repo-print-bad-format").toPath();
+        Path ide = McpProjectHome.clientConfigFile(repo);
+
+        RunResult result = run("mcp", "print", "--repo", repo.toString(), "--format", "bogus");
+
+        assertEquals(PwCli.EXIT_USAGE, result.exitCode);
+        assertTrue(result.err, result.err.contains("invalid arguments"));
+        assertTrue(result.out, result.out.isEmpty());
+        assertFalse("非法格式不得先写客户端定义", Files.exists(ide));
+    }
+
+    @Test
+    public void supportedFormatsAreCaseInsensitive() throws Exception {
+        prepareCurrentVersion("1.2.3");
+        Path javaRepo = temp.newFolder("repo-format-java").toPath();
+        RunResult java = run("mcp", "print", "--repo", javaRepo.toString(), "--format", " JaVa ");
+        assertEquals(java.err, PwCli.EXIT_OK, java.exitCode);
+        String javaCommand = MAPPER.readTree(java.out).path("mcpServers").path("pw").path("command").asText();
+        assertTrue(javaCommand, javaCommand.endsWith(File.separatorChar == '\\' ? "java.exe" : "/java"));
+
+        Path shimRepo = temp.newFolder("repo-format-shim").toPath();
+        RunResult shim = run("mcp", "print", "--repo", shimRepo.toString(), "--format", " ShIm ");
+        assertEquals(shim.err, PwCli.EXIT_OK, shim.exitCode);
+        String shimCommand = MAPPER.readTree(shim.out).path("mcpServers").path("pw").path("command").asText();
+        assertTrue(shimCommand, shimCommand.endsWith(
+                File.separatorChar == '\\' ? "pw-mcp.cmd" : "pw-mcp"));
+    }
+
+    @Test
+    public void initAllowsFirstPwEntryWhenOtherServersAlreadyExistWithoutForce() throws IOException {
+        Path repo = temp.newFolder("repo-init-first-pw").toPath();
+        Path ide = McpProjectHome.clientConfigFile(repo);
+        Files.createDirectories(Objects.requireNonNull(ide.getParent()));
+        Files.writeString(ide, """
+                {"mcpServers":{"other":{"command":"echo","args":[]}}}
+                """, StandardCharsets.UTF_8);
+
+        RunResult result = run("mcp", "init", "--ide", "vscode", "--repo", repo.toString(),
+                "--version", "1.2.3");
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exitCode);
+        JsonNode merged = MAPPER.readTree(Files.readString(ide, StandardCharsets.UTF_8));
+        assertTrue("首次新增 pw 不应要求 --force", merged.path("mcpServers").has("pw"));
+        assertEquals("echo", merged.path("mcpServers").path("other").path("command").asText());
+    }
+
+    @Test
+    public void initStillRejectsUnstableExistingPwEntryWithoutForce() throws IOException {
+        Path repo = temp.newFolder("repo-init-unstable-pw").toPath();
+        Path ide = McpProjectHome.clientConfigFile(repo);
+        Files.createDirectories(Objects.requireNonNull(ide.getParent()));
+        Files.writeString(ide, """
+                {"servers":{"pw":{"command":"java","args":["-jar","old.jar"]},"other":{"command":"echo"}}}
+                """, StandardCharsets.UTF_8);
+
+        RunResult result = run("mcp", "init", "--ide", "vscode", "--repo", repo.toString(),
+                "--version", "1.2.3");
+
+        assertEquals(PwCli.EXIT_INPUT, result.exitCode);
+        assertTrue(result.err, result.err.contains("--force"));
+    }
+
+    @Test
+    public void usePreservesUnknownConfigExtensionFields() throws Exception {
+        Path repo = temp.newFolder("repo-use-extensions").toPath();
+        Path config = McpProjectHome.configFile(repo);
+        Files.createDirectories(Objects.requireNonNull(config.getParent()));
+        McpProjectConfig.template("1.2.2", "sha256:" + "a".repeat(64)).write(config);
+        ObjectNode node = (ObjectNode) MAPPER.readTree(Files.readString(config, StandardCharsets.UTF_8));
+        node.putObject("team-extension").put("owner", "platform");
+        Files.writeString(config, MAPPER.writeValueAsString(node), StandardCharsets.UTF_8);
+        String version = "1.2.4";
+        prepareInstallReceipt(version);
+
+        RunResult result = run("mcp", "use", version, "--repo", repo.toString());
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exitCode);
+        JsonNode after = MAPPER.readTree(Files.readString(config, StandardCharsets.UTF_8));
+        assertEquals(version, after.path("version").asText());
+        assertEquals("platform", after.path("team-extension").path("owner").asText());
+    }
+
+    @Test
+    public void initDoesNotResetConfigWhenIdeMergeFails() throws IOException {
+        Path repo = temp.newFolder("repo-init-ide-failure").toPath();
+        Path config = McpProjectHome.configFile(repo);
+        Files.createDirectories(Objects.requireNonNull(config.getParent()));
+        McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
+        McpProjectConfig operator = new McpProjectConfig(template.schemaVersion(), template.version(),
+                template.checksum(), template.browser(), template.origins(),
+                new McpProjectConfig.Governance("operator"), template.audit(), template.approval(),
+                template.aliases(), template.redaction());
+        operator.write(config);
+        String before = Files.readString(config, StandardCharsets.UTF_8);
+        Path ide = McpProjectHome.clientConfigFile(repo);
+        Files.createDirectories(Objects.requireNonNull(ide.getParent()));
+        Files.writeString(ide, "{\"servers\":[]}", StandardCharsets.UTF_8);
+
+        RunResult result = run("mcp", "init", "--ide", "vscode", "--repo", repo.toString(),
+                "--version", "1.2.3", "--force");
+
+        assertEquals(PwCli.EXIT_INPUT, result.exitCode);
+        assertEquals("IDE 校验失败不得重置 config.json", before,
+                Files.readString(config, StandardCharsets.UTF_8));
+        assertFalse("IDE 校验失败不得提前留备份",
+                Files.exists(config.resolveSibling("config.json.bak")));
+    }
+
+    @Test
+    public void usageAccuratelyDescribesIdeNoneClientDefinition() {
+        String usage = new McpCommand().usage();
+
+        assertFalse(usage.contains("no client files"));
+        assertFalse(usage.contains("--ide none writes the config only\n"));
+        assertTrue(usage.contains("the client definition still lands in <state>/mcp.json"));
+        assertTrue(usage.contains("the client definition is still written to <state>/mcp.json"));
+        assertTrue(usage.contains("pw mcp print still emits both servers into <state>/mcp.json"));
+    }
+
+    @Test
+    public void concurrentForceBackupsNeverOverwriteEachOther() throws Exception {
+        Path config = temp.newFolder("backup-race").toPath().resolve("config.json");
+        String original = "original-config\n";
+        Files.writeString(config, original, StandardCharsets.UTF_8);
+        Method backupOf = McpInitOperation.class.getDeclaredMethod("backupOf", Path.class);
+        backupOf.setAccessible(true);
+        int threads = 8;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        List<Future<Path>> futures = new ArrayList<>();
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            for (int index = 0; index < threads; index++) {
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    return (Path) backupOf.invoke(null, config);
+                }));
+            }
+            start.countDown();
+            Set<Path> backups = new LinkedHashSet<>();
+            for (Future<Path> future : futures) {
+                backups.add(future.get(30, TimeUnit.SECONDS));
+            }
+            assertEquals("并发 --force 必须各留一份备份", threads, backups.size());
+            for (Path backup : backups) {
+                assertEquals("备份内容不得被后一次覆盖", original,
+                        Files.readString(backup, StandardCharsets.UTF_8));
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static void prepareCurrentVersion(String version) throws IOException {
+        McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
+        Path versionDir = paths.versionDir(version);
+        Files.createDirectories(versionDir);
+        Files.writeString(versionDir.resolve("launcher.args"),
+                "--add-opens=framework/all=ALL-UNNAMED\n", StandardCharsets.UTF_8);
+        Files.writeString(paths.currentVersionFile(), version + "\n", StandardCharsets.UTF_8);
+    }
+
+    private static void prepareInstallReceipt(String version) throws IOException {
+        McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
+        Files.createDirectories(paths.versionDir(version));
+        McpInstallReceipt.write(paths.receiptFile(version),
+                McpInstallReceipt.create(version, "test", "sha256:" + "a".repeat(64),
+                        "sha256:" + "b".repeat(64), 1));
     }
 
     private static RunResult run(String... args) {

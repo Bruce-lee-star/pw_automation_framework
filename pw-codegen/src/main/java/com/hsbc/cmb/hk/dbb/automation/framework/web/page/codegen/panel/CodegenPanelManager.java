@@ -147,22 +147,35 @@ public final class CodegenPanelManager {
      * @param nlsLang    命令线程 NLS 语言（ThreadLocal 传递，null 可）
      */
     public CodegenPanelHandle open(Path panelHtml, Consumer<List<Object>> onCommand, String nlsLang) {
+        return open(panelHtml, onCommand, nlsLang, CodegenPanelConfig.configuredBrowserType());
+    }
+
+    /**
+     * 以调用方传入的<b>生效浏览器类型</b>打开面板。
+     *
+     * <p>上层负责用 {@code PlaywrightConfigManager.getBrowserType()} 计算 effective type
+     * （含 TestContext 覆盖），避免 pw-codegen 反向依赖 pw-web-ui 去推导浏览器覆盖。
+     * 配置文件里的原始值只作为兼容旧调用方的兜底。
+     */
+    public CodegenPanelHandle open(Path panelHtml, Consumer<List<Object>> onCommand, String nlsLang,
+                                   String effectiveBrowserType) {
         synchronized (sessionLock) {
             if (activeHandle != null) {
                 throw new IllegalStateException("codegen panel session already bound - release previous handle before open()");
             }
-            return openInternal(panelHtml, onCommand, nlsLang);
+            return openInternal(panelHtml, onCommand, nlsLang, effectiveBrowserType);
         }
     }
 
-    private CodegenPanelHandle openInternal(Path panelHtml, Consumer<List<Object>> onCommand, String nlsLang) {
+    private CodegenPanelHandle openInternal(Path panelHtml, Consumer<List<Object>> onCommand, String nlsLang,
+                                            String effectiveBrowserType) {
         // 每次会话刷新配置（idle timeout 等 -D 可即时生效）；panelResourceDir 由固定导出的 html 推导。
-        CodegenPanelConfig cfg = CodegenPanelConfig.fromSystem();
+        CodegenPanelConfig cfg = CodegenPanelConfig.fromEffectiveBrowser(effectiveBrowserType);
         //  codegen 的 pick/注入全部依赖 CDP，Firefox/WebKit 无 CDP 支持：明确拒绝并指引改用 chrome，
         //  不静默回退 Chromium（避免用户以为录的是 firefox/webkit 的页面）。
         if (!CodegenPanelConfig.isChromiumFamily(cfg.browserType())) {
             throw new IllegalStateException("Codegen panel requires CDP and only supports Chromium-based "
-                    + "browsers (chromium/chrome/edge); current playwright.browser.type=" + cfg.browserType()
+                    + "browsers (chromium/chrome/edge); effective browser type=" + cfg.browserType()
                     + ". Please switch to chrome, e.g. playwright.browser.channel=chrome "
                     + "or playwright.browser.type=chromium.");
         }
@@ -900,8 +913,20 @@ public final class CodegenPanelManager {
             return;
         }
         Path file = serveDir.resolve(path.equals("/") ? "panel.html" : path.substring(1)).normalize();
-        // 防目录穿越：解析后必须仍在 serveDir 内。
+        // 防目录穿越：先做词法检查，再做实路径检查。startsWith 只防 ".."，不防符号链接逃逸。
         if (!file.startsWith(serveDir) || !Files.exists(file) || Files.isDirectory(file)) {
+            exchange.sendResponseHeaders(404, -1);
+            return;
+        }
+        try {
+            Path realServeDir = serveDir.toRealPath();
+            // 显式拒绝链接本身；toRealPath 跟随后再校验一次，双重防止读到 serveDir 之外文件。
+            if (Files.isSymbolicLink(file) || !file.toRealPath().startsWith(realServeDir)) {
+                exchange.sendResponseHeaders(404, -1);
+                return;
+            }
+        } catch (IOException e) {
+            // 链接目标失效 / 无法解析实路径 ⇒ 按不存在处理，不回显异常或路径。
             exchange.sendResponseHeaders(404, -1);
             return;
         }

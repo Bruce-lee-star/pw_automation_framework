@@ -111,12 +111,11 @@ public final class SkeletonToolAdapter {
 
     /** 需求文本解析工具：返回结构化需求、菜单路径、页面引用与测试数据。 */
     public Outcome analyzeRequirement(String requirementText) {
+        //  输入校验异常直接上抛（与 prompt/check 一致，协议层映射 -32602）；业务失败才是 EXIT_REJECTED。
+        requireInput("requirementText", requirementText);
         try {
-            requireInput("requirementText", requirementText);
             RequirementTextAnalysis analysis = new RequirementTextSource().parseAnalysis(requirementText);
             return new Outcome(SkeletonCli.EXIT_OK, MAPPER.writeValueAsString(analysis), "");
-        } catch (IllegalArgumentException e) {
-            return new Outcome(SkeletonCli.EXIT_REJECTED, "", e.getMessage());
         } catch (Exception e) {
             return new Outcome(SkeletonCli.EXIT_REJECTED, "",
                     "requirement analysis failed: " + e.getClass().getSimpleName());
@@ -125,13 +124,11 @@ public final class SkeletonToolAdapter {
 
     /** 需求文本 → 草稿 StepPlan JSON（确定性、零 LLM）。 */
     public Outcome planRequirement(String requirementText) {
+        requireInput("requirementText", requirementText);
         try {
-            requireInput("requirementText", requirementText);
             RequirementTextAnalysis analysis = new RequirementTextSource().parseAnalysis(requirementText);
             StepPlan plan = RequirementPlanService.toStepPlan(analysis);
             return new Outcome(SkeletonCli.EXIT_OK, RequirementPlanService.toJson(plan, analysis), "");
-        } catch (IllegalArgumentException e) {
-            return new Outcome(SkeletonCli.EXIT_REJECTED, "", e.getMessage());
         } catch (Exception e) {
             return new Outcome(SkeletonCli.EXIT_REJECTED, "",
                     "requirement planning failed: " + e.getClass().getSimpleName());
@@ -140,8 +137,8 @@ public final class SkeletonToolAdapter {
 
     /** StepPlan 校验工具：复用 parse + 参数治理域门禁，返回计划指纹。 */
     public Outcome verifyPlan(String planJson) {
+        requireInput("planJson", planJson);
         try {
-            requireInput("planJson", planJson);
             StepPlan plan = StepPlan.parse(planJson);
             ParamScopePolicy.validatePlan(plan);
             ObjectNode payload = MAPPER.createObjectNode();
@@ -150,8 +147,6 @@ public final class SkeletonToolAdapter {
             payload.put("steps", plan.steps().size());
             payload.put("digest", plan.planDigest());
             return new Outcome(SkeletonCli.EXIT_OK, MAPPER.writeValueAsString(payload), "");
-        } catch (IllegalArgumentException e) {
-            return new Outcome(SkeletonCli.EXIT_REJECTED, "", e.getMessage());
         } catch (Exception e) {
             return new Outcome(SkeletonCli.EXIT_REJECTED, "",
                     "plan verification failed: " + e.getClass().getSimpleName());

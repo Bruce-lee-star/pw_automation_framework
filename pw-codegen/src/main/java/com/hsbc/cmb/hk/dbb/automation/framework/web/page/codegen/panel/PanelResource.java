@@ -5,6 +5,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -102,9 +103,25 @@ public final class PanelResource {
     }
 
     private static void export(String name, Path target) throws IOException {
-        try (InputStream in = open(name)) {
-            // REPLACE_EXISTING：固定目录可能残留旧内容，必须覆盖为当前 jar 内容。
-            Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+        // 固定目录可能残留旧内容；若残留的是符号链接，先删除链接本身（不跟随），避免写穿到目录外。
+        if (Files.isSymbolicLink(target)) {
+            Files.delete(target);
+        }
+        Path parent = target.toAbsolutePath().getParent();
+        Path temp = Files.createTempFile(parent, "." + name + ".", ".tmp");
+        try {
+            try (InputStream in = open(name)) {
+                Files.copy(in, temp, StandardCopyOption.REPLACE_EXISTING);
+            }
+            try {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                // 某些文件系统不支持原子替换；退化为普通 REPLACE_EXISTING，仍不会跟随已删除的链接。
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temp);
         }
     }
 }

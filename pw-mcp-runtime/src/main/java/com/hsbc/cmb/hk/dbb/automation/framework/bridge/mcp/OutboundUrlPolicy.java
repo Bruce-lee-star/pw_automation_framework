@@ -1,5 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.agent.browser.OutboundEgressProxy;
+
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -115,7 +117,7 @@ public final class OutboundUrlPolicy {
                     + McpConfig.OUTBOUND_ALLOW_UNRESOLVED_HOST_PROPERTY + ")", e);
         }
         for (InetAddress address : first) {
-            if (isBlockedAddress(address)) {
+            if (OutboundEgressProxy.isBlockedAddress(address)) {
                 throw new IllegalArgumentException(
                         "outbound host resolves to an internal address: " + host + " -> " + address.getHostAddress());
             }
@@ -132,6 +134,17 @@ public final class OutboundUrlPolicy {
         }
     }
 
+    /**
+     * 代理出网点的地址级判据：与 {@link #validate} 共用
+     * {@link OutboundEgressProxy#isBlockedAddress(InetAddress)}，只判"这个已钉住的 IP 能不能连"。
+     *
+     * <p>回环仅在显式测试开关打开时放行；链路本地、私网、CGNAT 与 IPv6 唯一本地地址始终拒绝，
+     * 防止校验与建连之间的 DNS 翻转把请求引到内网。</p>
+     */
+    public static OutboundEgressProxy.AddressGuard addressGuard() {
+        return OutboundEgressProxy.blockInternalAddresses(McpConfig.outboundTestAllowLoopback());
+    }
+
     private static boolean sameAddresses(InetAddress[] left, InetAddress[] right) {
         Set<String> first = new LinkedHashSet<>();
         for (InetAddress address : left) {
@@ -142,32 +155,6 @@ public final class OutboundUrlPolicy {
             second.add(address.getHostAddress());
         }
         return first.equals(second);
-    }
-
-    /**
-     * 是否需要拒绝这个解析结果。
-     *
-     * <p>{@code isSiteLocalAddress} 只覆盖 IPv4 的 10/8、172.16/12、192.168/16；IPv6 的
-     * {@code fc00::/7}（唯一本地地址）它不管，所以要单独判。CGNAT 的 100.64/10 与 240/4 保留段
-     * 同样既不是私网也不是回环，靠标准 API 判断会漏。</p>
-     */
-    private static boolean isBlockedAddress(InetAddress address) {
-        if (address.isLoopbackAddress() || address.isAnyLocalAddress()
-                || address.isLinkLocalAddress() || address.isSiteLocalAddress()
-                || address.isMulticastAddress()) {
-            return true;
-        }
-        byte[] raw = address.getAddress();
-        if (raw.length == 4) {
-            int first = raw[0] & 0xFF;
-            int second = raw[1] & 0xFF;
-            return first == 0
-                    || (first == 100 && second >= 64 && second <= 127)
-                    || (first == 192 && second == 0 && (raw[2] & 0xFF) == 0)
-                    || (first == 198 && (second == 18 || second == 19))
-                    || first >= 240;
-        }
-        return (raw[0] & 0xFE) == 0xFC;
     }
 
     private static void validateFileTarget(URI uri) {

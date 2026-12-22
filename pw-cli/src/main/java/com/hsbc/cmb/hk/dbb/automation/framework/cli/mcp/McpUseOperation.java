@@ -32,10 +32,14 @@ public final class McpUseOperation {
 
         if (!request.localOnly()) {
             Path configPath = McpProjectHome.configFile(request.repoRoot());
-            McpProjectConfig config = Files.isRegularFile(configPath)
-                    ? McpProjectConfig.parse(configPath)
-                    : McpProjectConfig.template(request.version(), receipt.archiveSha256());
-            config.withVersion(request.version(), receipt.archiveSha256()).write(configPath);
+            McpProjectConfig desired = McpProjectConfig.template(request.version(), receipt.archiveSha256());
+            if (Files.isRegularFile(configPath)) {
+                //  只改 version/checksum：直接 write 会把 parse 不认识的扩展字段静默删掉。
+                McpProjectConfig.writeVersionAndChecksum(configPath,
+                        desired.withVersion(request.version(), receipt.archiveSha256()));
+            } else {
+                desired.write(configPath);
+            }
             out.println("Repo version locked: " + configPath);
         }
         out.println("Current MCP server version: " + request.version());

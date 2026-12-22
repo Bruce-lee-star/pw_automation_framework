@@ -18,6 +18,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.cli.PwCli;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -29,6 +30,8 @@ public final class McpInitOperation {
     /** Config location used before state moved to the per-repo home; read only for compatibility. */
     private static final String LEGACY_CONFIG_RELATIVE = ".pw-mcp/config.json";
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    /** 同 JVM 内把"选名 + 占位 + 复制"串起来；跨进程仍由 createFile 的 CREATE_NEW 语义互斥。 */
+    private static final Object BACKUP_LOCK = new Object();
 
     private McpInitOperation() {
     }
@@ -69,20 +72,22 @@ public final class McpInitOperation {
             throw McpDistributionException.conflict(configArg + " has settings that differ from the framework template; "
                     + "rerun with --force to reset it, or merge the two by hand");
         }
+        //  IDE 侧先做只读校验：合并失败（畸形容器/不稳定 pw）时 config 与审批密钥都不该被动过。
+        if (!noIde) {
+            rejectLegacyIdeEntry(idePath, configArg, request.force());
+        } else {
+            validateClientConfig(idePath);
+        }
         if (resetRequired) {
             // 重置会覆盖运维设置，必须先留一份可回滚的副本，再把改动逐项说出来。
             McpProjectConfig existing = McpProjectConfig.parse(configPath);
             Path backup = backupOf(configPath);
-            Files.copy(configPath, backup, StandardCopyOption.REPLACE_EXISTING);
             McpProjectConfig preserved = desired.withPrincipalOf(existing);
             List<String> changed = preserved.differingFields(existing);
             desired = preserved;
             out.println("WARN  config reset by --force: " + configArg);
             out.println("      previous copy kept at " + backup.getFileName()
                     + "; fields reset to template: " + (changed.isEmpty() ? "(none)" : String.join(", ", changed)));
-        }
-        if (!noIde) {
-            rejectLegacyIdeEntry(idePath, configArg, request.force());
         }
         Path keyFile = McpGovernanceConfig.defaultSigningKeyFile();
         String keyState = McpApprovalKeys.ensure(keyFile);
@@ -137,32 +142,52 @@ public final class McpInitOperation {
     }
 
     /**
-     * 选一个不会覆盖旧备份的备份名：{@code config.json.bak}，再重置则 {@code config.json.1.bak}。
+     * 原子创建一份不会覆盖旧备份的副本：{@code config.json.bak}，再重置则 {@code config.json.1.bak}。
      *
-     * <p>固定同名覆盖会出现"第一次重置留住了好配置，第二次重置把好配置换成已重置的版本"，
-     * 备份就此失效。</p>
+     * <p>先选名再复制的窗口会让并发 --force 拿到同一个名字并互相覆盖；这里用
+     * {@code Files.copy} 的 CREATE_NEW 语义占住名字，成功后副本已经写完整才返回。</p>
      */
-    static Path backupOf(Path configPath) {
-        Path first = configPath.resolveSibling(configPath.getFileName() + ".bak");
-        if (Files.notExists(first)) {
-            return first;
-        }
-        for (int index = 1; index < 1000; index++) {
-            Path candidate = configPath.resolveSibling(configPath.getFileName() + "." + index + ".bak");
-            if (Files.notExists(candidate)) {
-                return candidate;
+    static Path backupOf(Path configPath) throws IOException {
+        synchronized (BACKUP_LOCK) {
+            Path first = configPath.resolveSibling(configPath.getFileName() + ".bak");
+            Path backup = copyIfAbsent(configPath, first);
+            if (backup != null) {
+                return backup;
             }
+            for (int index = 1; index < 1000; index++) {
+                Path candidate = configPath.resolveSibling(configPath.getFileName() + "." + index + ".bak");
+                backup = copyIfAbsent(configPath, candidate);
+                if (backup != null) {
+                    return backup;
+                }
+            }
+            throw McpDistributionException.environment("too many config backups next to " + configPath
+                    + "; remove the old .bak files before resetting again");
         }
-        throw McpDistributionException.environment("too many config backups next to " + configPath
-                + "; remove the old .bak files before resetting again");
+    }
+
+    /** 返回已写好的副本；名字被并发占用时返回 null，让调用方换下一个序号。 */
+    private static Path copyIfAbsent(Path configPath, Path candidate) throws IOException {
+        try {
+            Files.createFile(candidate);
+        } catch (FileAlreadyExistsException e) {
+            return null;
+        }
+        //  名字已经由 CREATE_NEW 占住，这里 REPLACE 只覆盖自己刚创建的空文件。
+        Files.copy(configPath, candidate, StandardCopyOption.REPLACE_EXISTING);
+        return candidate;
     }
 
     private static void rejectLegacyIdeEntry(Path idePath, String configArg, boolean force) throws IOException {
         if (!Files.isRegularFile(idePath)) {
             return;
         }
-        JsonNode node = MAPPER.readTree(Files.readString(idePath, StandardCharsets.UTF_8));
+        JsonNode node = readClientConfig(idePath);
         JsonNode pw = McpIdeConfigEditor.serverOf(node, McpIdeConfigEditor.SERVER_KEY);
+        //  容器缺失或没有 pw 键属于首次新增，交给 merge 完成；只有已存在的 pw 才需要判稳定性。
+        if (pw == null) {
+            return;
+        }
         boolean stable = McpIdeConfigEditor.isStable(pw, configArg)
                 || McpIdeConfigEditor.isStable(pw, LEGACY_CONFIG_RELATIVE)
                 || McpIdeConfigEditor.isStable(pw, McpIdeConfigEditor.WORKSPACE_PREFIX + LEGACY_CONFIG_RELATIVE);
@@ -170,5 +195,23 @@ public final class McpInitOperation {
             throw McpDistributionException.conflict(
                     idePath.toAbsolutePath().normalize() + " servers.pw is not the stable entry; rerun with --force");
         }
+    }
+
+    /** {@code --ide none} 仍会写 <state>/mcp.json；在重置前先确认它的容器不是畸形形态。 */
+    private static void validateClientConfig(Path idePath) throws IOException {
+        if (!Files.isRegularFile(idePath)) {
+            return;
+        }
+        JsonNode node = readClientConfig(idePath);
+        McpIdeConfigEditor.serverOf(node, McpIdeConfigEditor.SERVER_KEY);
+    }
+
+    private static JsonNode readClientConfig(Path idePath) throws IOException {
+        JsonNode node = MAPPER.readTree(Files.readString(idePath, StandardCharsets.UTF_8));
+        if (node == null || !node.isObject()) {
+            throw McpDistributionException.input(
+                    "client config must be a JSON object: " + idePath.toAbsolutePath().normalize());
+        }
+        return node;
     }
 }

@@ -167,12 +167,17 @@ public final class SkillCatalog {
      */
     public static int materialize(Path dir) throws IOException {
         Objects.requireNonNull(dir, "dir");
+        McpFiles.requireNoSymlink(dir);
         int written = 0;
         for (Skill skill : all()) {
             Path skillDir = dir.resolve(skill.name());
             Path target = skillDir.resolve(FILE_NAME);
+            //  --force 也不穿越链接：先判定再读/写，避免写到目标目录之外或从外面读一份假副本。
+            McpFiles.requireNoSymlink(skillDir);
+            McpFiles.requireNoSymlink(target);
             byte[] desired = skill.body().getBytes(StandardCharsets.UTF_8);
-            if (Files.isRegularFile(target) && java.util.Arrays.equals(Files.readAllBytes(target), desired)) {
+            if (McpFiles.safeIsRegularFile(target)
+                    && java.util.Arrays.equals(Files.readAllBytes(target), desired)) {
                 continue;
             }
             Files.createDirectories(skillDir);
@@ -192,12 +197,12 @@ public final class SkillCatalog {
      * 避免误删用户自己放在同一目录下的技能。</p>
      */
     private static void pruneRetired(Path dir) throws IOException {
-        if (!Files.isDirectory(dir)) {
+        if (!McpFiles.safeIsDirectory(dir)) {
             return;
         }
         List<Path> children;
         try (var stream = Files.list(dir)) {
-            children = stream.filter(Files::isDirectory).toList();
+            children = stream.filter(McpFiles::safeIsDirectory).toList();
         }
         for (Path child : children) {
             Path fileName = child.getFileName();
@@ -209,7 +214,7 @@ public final class SkillCatalog {
                 continue;
             }
             Path file = child.resolve(FILE_NAME);
-            if (!Files.isRegularFile(file)) {
+            if (!McpFiles.safeIsRegularFile(file)) {
                 continue;
             }
             String body = Files.readString(file, StandardCharsets.UTF_8);

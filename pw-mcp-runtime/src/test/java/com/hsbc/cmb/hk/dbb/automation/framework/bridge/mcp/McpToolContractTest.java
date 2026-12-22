@@ -273,6 +273,37 @@ public class McpToolContractTest {
     }
 
     @Test
+    public void blankRequirementTextIsInvalidParamsForAnalyze() throws Exception {
+        JsonNode frame = call("analyze_requirement",
+                MAPPER.createObjectNode().put("requirementText", "   ").toString());
+
+        assertEquals("空白需求文本是客户端参数错误", McpProtocol.INVALID_PARAMS,
+                frame.at("/error/code").asInt());
+        assertFalse("参数错误不得回工具结果: " + frame, frame.has("result"));
+    }
+
+    @Test
+    public void oversizedRequirementTextIsInvalidParamsForPlan() throws Exception {
+        String oversized = "x".repeat(SkeletonToolAdapter.MAX_INPUT_CHARS + 1);
+        JsonNode frame = call("plan_requirement",
+                MAPPER.createObjectNode().put("requirementText", oversized).toString());
+
+        assertEquals("超长需求文本是客户端参数错误", McpProtocol.INVALID_PARAMS,
+                frame.at("/error/code").asInt());
+        assertFalse("参数错误不得回工具结果: " + frame, frame.has("result"));
+    }
+
+    @Test
+    public void blankPlanJsonIsInvalidParams() throws Exception {
+        JsonNode frame = call("verify_plan",
+                MAPPER.createObjectNode().put("planJson", "  ").toString());
+
+        assertEquals("空白计划是客户端参数错误", McpProtocol.INVALID_PARAMS,
+                frame.at("/error/code").asInt());
+        assertFalse("参数错误不得回工具结果: " + frame, frame.has("result"));
+    }
+
+    @Test
     public void listedToolsShareOneSchemaAndValidationContract() {
         JsonNode tools = McpToolCatalog.tools(true, true, true);
         assertTrue("tools/list 不能为空", tools.size() > 0);

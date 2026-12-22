@@ -12,6 +12,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -54,8 +55,17 @@ public final class OutboundEgressProxy implements AutoCloseable {
     private static final int RELAY_BUFFER_BYTES = 8 * 1024;
     /** 头部之后最多再看这么多字节用于定位 {@code \r\n\r\n}（边界重叠，不需第二次读）。 */
     private static final String HEAD_END = "\r\n\r\n";
+    /** 地址级判据拒绝时的哨兵：与"解析失败"区分，前者已由 {@link #reject} 断开客户端。 */
+    private static final InetAddress[] REJECTED = new InetAddress[0];
+
+    /** 已解析地址级判据：返回非空字符串表示拒绝该 IP，返回 {@code null} 表示允许建连。 */
+    @FunctionalInterface
+    public interface AddressGuard {
+        String rejection(InetAddress address);
+    }
 
     private final OutboundRequestGuard guard;
+    private final AddressGuard addressGuard;
     private final ServerSocket serverSocket;
     private final ThreadPoolExecutor connections;
     private final Thread acceptor;
@@ -63,9 +73,12 @@ public final class OutboundEgressProxy implements AutoCloseable {
     private final AtomicBoolean running = new AtomicBoolean(true);
     private final AtomicLong rejected = new AtomicLong();
     private final AtomicReference<String> lastRejectedUrl = new AtomicReference<>("");
+    private final AtomicReference<String> lastConnectedAddress = new AtomicReference<>("");
 
-    private OutboundEgressProxy(OutboundRequestGuard guard, ServerSocket serverSocket) {
+    private OutboundEgressProxy(OutboundRequestGuard guard, AddressGuard addressGuard,
+                                ServerSocket serverSocket) {
         this.guard = guard;
+        this.addressGuard = addressGuard;
         this.serverSocket = serverSocket;
         this.connections = new ThreadPoolExecutor(0, MAX_CONNECTIONS, 30L, TimeUnit.SECONDS,
                 new LinkedBlockingQueue<>(), runnable -> {
@@ -80,17 +93,100 @@ public final class OutboundEgressProxy implements AutoCloseable {
     /**
      * 在回环地址的随机端口上启动代理。
      *
+     * <p>地址级判据默认拒绝所有内部段（含回环以外的链路本地、私网、CGNAT、IPv6 ULA），
+     * 但允许回环以兼容本机靶场；接入 MCP 安全策略时应使用带 {@link AddressGuard} 的重载。</p>
+     *
      * @param guard 逐请求判定；{@code null} 直接抛——没有判定的代理等于全通代理，不允许存在
      */
     public static OutboundEgressProxy start(OutboundRequestGuard guard) throws IOException {
+        return start(guard, address -> address.isLoopbackAddress() ? null
+                : (isBlockedAddress(address) ? "internal address is not allowed" : null));
+    }
+
+    /**
+     * 在回环地址的随机端口上启动代理，并指定已解析地址级判据。
+     *
+     * @param guard        逐请求判定；{@code null} 直接抛
+     * @param addressGuard 建连前对已钉住 IP 的判定；{@code null} 直接抛
+     */
+    public static OutboundEgressProxy start(OutboundRequestGuard guard, AddressGuard addressGuard)
+            throws IOException {
         if (guard == null) {
             throw new IllegalArgumentException("an egress proxy without a guard would forward everything");
         }
+        if (addressGuard == null) {
+            throw new IllegalArgumentException("an egress proxy without an address guard would forward everything");
+        }
         ServerSocket socket = new ServerSocket(0, 64, InetAddress.getLoopbackAddress());
-        OutboundEgressProxy proxy = new OutboundEgressProxy(guard, socket);
+        OutboundEgressProxy proxy = new OutboundEgressProxy(guard, addressGuard, socket);
         proxy.acceptor.start();
         LOGGER.info("Egress proxy listening at {}", proxy.url());
         return proxy;
+    }
+
+    /**
+     * 已解析 IP 是否落在禁止出域的地址段——入口校验与代理出网点共用这一份判据。
+     *
+     * <p>{@code isSiteLocalAddress} 只覆盖 IPv4 的 10/8、172.16/12、192.168/16；IPv6 的
+     * {@code fc00::/7}（唯一本地地址）它不管，所以要单独判。CGNAT 的 100.64/10 与 240/4 保留段
+     * 同样既不是私网也不是回环，靠标准 API 判断会漏。</p>
+     */
+    public static boolean isBlockedAddress(InetAddress address) {
+        if (address.isLoopbackAddress() || address.isAnyLocalAddress()
+                || address.isLinkLocalAddress() || address.isSiteLocalAddress()
+                || address.isMulticastAddress()) {
+            return true;
+        }
+        byte[] raw = address.getAddress();
+        if (raw.length == 4) {
+            int first = raw[0] & 0xFF;
+            int second = raw[1] & 0xFF;
+            return first == 0
+                    || (first == 100 && second >= 64 && second <= 127)
+                    || (first == 192 && second == 0 && (raw[2] & 0xFF) == 0)
+                    || (first == 198 && (second == 18 || second == 19))
+                    || first >= 240;
+        }
+        return (raw[0] & 0xFE) == 0xFC;
+    }
+
+    /**
+     * 地址级判据的共用构造：拒绝所有内部段；仅当 {@code allowLoopback} 为真时放行回环。
+     *
+     * <p>桥侧 {@code OutboundUrlPolicy} 与靶场宿主共用这一份实现，保证入口校验、STRICT 组合判据
+     * 与代理出网点对"内部地址"的认定完全一致。</p>
+     */
+    public static AddressGuard blockInternalAddresses(boolean allowLoopback) {
+        return address -> {
+            if (address.isLoopbackAddress() && allowLoopback) {
+                return null;
+            }
+            return isBlockedAddress(address) ? "outbound host resolves to an internal address" : null;
+        };
+    }
+
+    /**
+     * 解析级判据的共用入口：解析一次并校验每一个候选地址（不建连）。
+     *
+     * @return 拒绝原因；放行返回 {@code null}；解析不出来按 fail-closed 返回拒绝原因
+     */
+    public static String validateResolvedHost(String host, AddressGuard addressGuard) {
+        InetAddress[] addresses;
+        try {
+            addresses = InetAddress.getAllByName(host);
+        } catch (UnknownHostException e) {
+            return "outbound host cannot be resolved";
+        }
+        if (addresses.length == 0) {
+            return "outbound host cannot be resolved";
+        }
+        for (InetAddress address : addresses) {
+            String rejection = addressGuard.rejection(address);
+            if (rejection != null) {
+                return rejection;
+            }
+        }
+        return null;
     }
 
     /** Chromium 代理配置需要的形式，例如 {@code http://127.0.0.1:51234}。 */
@@ -106,6 +202,11 @@ public final class OutboundEgressProxy implements AutoCloseable {
     /** 最近一次被拒绝的目标（原始决策 URL）。 */
     public String lastRejectedUrl() {
         return lastRejectedUrl.get();
+    }
+
+    /** 最近一次实际建连的已钉住 IP（供用例自证"校验地址==连接地址"；不含凭据）。 */
+    public String lastConnectedAddress() {
+        return lastConnectedAddress.get();
     }
 
     @Override
@@ -172,7 +273,16 @@ public final class OutboundEgressProxy implements AutoCloseable {
                     reject(client, decisionUrl, rejection);
                     return;
                 }
-                upstream = connect(hostOf(target), portOf(target, 443));
+                String host = hostOf(target);
+                InetAddress[] pinned = resolvePinned(client, host, decisionUrl);
+                if (pinned == REJECTED) {
+                    return;
+                }
+                if (pinned == null) {
+                    writeStatusAndClose(client, 502, "Bad Gateway");
+                    return;
+                }
+                upstream = connect(pinned, portOf(target, 443), host);
                 if (upstream == null) {
                     writeStatusAndClose(client, 502, "Bad Gateway");
                     return;
@@ -202,7 +312,16 @@ public final class OutboundEgressProxy implements AutoCloseable {
                 return;
             }
             int port = uri.getPort() > 0 ? uri.getPort() : 80;
-            upstream = connect(uri.getHost(), port);
+            String host = uri.getHost();
+            InetAddress[] pinned = resolvePinned(client, host, target);
+            if (pinned == REJECTED) {
+                return;
+            }
+            if (pinned == null) {
+                writeStatusAndClose(client, 502, "Bad Gateway");
+                return;
+            }
+            upstream = connect(pinned, port, host);
             if (upstream == null) {
                 writeStatusAndClose(client, 502, "Bad Gateway");
                 return;
@@ -288,18 +407,52 @@ public final class OutboundEgressProxy implements AutoCloseable {
         closeQuietly(client);
     }
 
-    private Socket connect(String host, int port) {
-        Socket socket = new Socket();
+    /**
+     * 出网点只解析一次，校验该次解析出的<b>每一个</b>候选地址，再用同一组 IP 建连。
+     *
+     * <p>解析与建连之间不再有第二次 DNS 查询，入口校验过的地址与代理真正连上的地址因此一致；
+     * 原始 hostname 仍留在转发的 Host 头与透传的 TLS SNI 里，不做改写。地址级拒绝直接断开
+     * 客户端，与 URL 级拒绝同一口径（不回策略响应页）。</p>
+     *
+     * @return 已钉住的地址集合；{@link #REJECTED} 表示已按策略断开，{@code null} 表示无法解析
+     */
+    private InetAddress[] resolvePinned(Socket client, String host, String decisionUrl) throws IOException {
+        InetAddress[] addresses;
         try {
-            socket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MILLIS);
-            socket.setTcpNoDelay(true);
-            sockets.add(socket);
-            return socket;
-        } catch (IOException | IllegalArgumentException e) {
-            closeQuietly(socket);
-            LOGGER.debug("egress proxy cannot reach {}:{}: {}", host, port, e.toString());
+            addresses = InetAddress.getAllByName(host);
+        } catch (UnknownHostException e) {
+            LOGGER.debug("egress proxy cannot resolve {}: {}", host, e.toString());
             return null;
         }
+        if (addresses.length == 0) {
+            return null;
+        }
+        for (InetAddress address : addresses) {
+            if (addressGuard.rejection(address) != null) {
+                reject(client, decisionUrl, "pinned address rejected by outbound policy");
+                return REJECTED;
+            }
+        }
+        return addresses;
+    }
+
+    /** 只连 {@link #resolvePinned} 钉住的 IP，不再按主机名触发任何解析。 */
+    private Socket connect(InetAddress[] pinned, int port, String host) {
+        for (InetAddress address : pinned) {
+            Socket socket = new Socket();
+            try {
+                socket.connect(new InetSocketAddress(address, port), CONNECT_TIMEOUT_MILLIS);
+                socket.setTcpNoDelay(true);
+                sockets.add(socket);
+                lastConnectedAddress.set(address.getHostAddress());
+                return socket;
+            } catch (IOException | IllegalArgumentException e) {
+                closeQuietly(socket);
+                LOGGER.debug("egress proxy cannot reach {}:{}: {}", address.getHostAddress(), port, e.toString());
+            }
+        }
+        LOGGER.debug("egress proxy cannot reach {}:{}", host, port);
+        return null;
     }
 
     /** 双向搬运；任一方向 EOF 或出错即两端都关，让另一方向尽快收敛。 */

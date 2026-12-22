@@ -68,6 +68,35 @@ public class WebMcpLaunchOptionsTest {
     }
 
     @Test
+    public void multipleEnableFeaturesFlagsAreMergedIntoOneAndNeverOverrideWebMcp() {
+        System.setProperty(WebMcpLaunchOptions.ENABLED_PROPERTY, "true");
+        BrowserType.LaunchOptions options = new BrowserType.LaunchOptions().setHeadless(true)
+                .setArgs(new ArrayList<>(List.of("--enable-features=Foo,Bar", "--no-sandbox",
+                        "--enable-features=Baz")));
+
+        List<String> args = WebMcpLaunchOptions.apply(options).args;
+        long flags = args.stream().filter(arg -> arg.startsWith("--enable-features=")).count();
+        assertEquals("多条 --enable-features 必须归并成一条", 1, flags);
+        String merged = args.stream().filter(arg -> arg.startsWith("--enable-features="))
+                .findFirst().orElseThrow();
+        assertTrue(merged, merged.contains("Foo") && merged.contains("Bar") && merged.contains("Baz"));
+        assertTrue(merged, merged.contains("WebMCP"));
+        assertEquals("WebMCP 只能出现一次", 1,
+                merged.toLowerCase(java.util.Locale.ROOT).split("webmcp", -1).length - 1);
+    }
+
+    @Test
+    public void webMcpIsNotDuplicatedWhenAlreadyPresentInLaterEnableFeaturesFlag() {
+        System.setProperty(WebMcpLaunchOptions.ENABLED_PROPERTY, "true");
+        BrowserType.LaunchOptions options = new BrowserType.LaunchOptions().setHeadless(true)
+                .setArgs(new ArrayList<>(List.of("--enable-features=Foo",
+                        "--enable-features=webmcp,Bar")));
+
+        List<String> args = WebMcpLaunchOptions.apply(options).args;
+        assertEquals(List.of("--enable-features=Foo,WebMCP,Bar"), args);
+    }
+
+    @Test
     public void nullOptionsArePassedThrough() {
         System.setProperty(WebMcpLaunchOptions.ENABLED_PROPERTY, "true");
         assertNull(WebMcpLaunchOptions.apply(null));

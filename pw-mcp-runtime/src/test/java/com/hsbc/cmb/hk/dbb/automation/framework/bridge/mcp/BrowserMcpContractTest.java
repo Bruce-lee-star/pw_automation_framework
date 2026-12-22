@@ -266,6 +266,27 @@ public class BrowserMcpContractTest {
     }
 
     @Test
+    public void pageDiagnosticsRedactsScreenshotReason() throws Exception {
+        String base64 = "iVBORw0KGgo=";
+        DiagnosticsHost host = new DiagnosticsHost(new PageDiagnostics(
+                "file:///fixture.html", "Fixture", base64,
+                "screenshot denied: token=abc123; bearer s3cr3t",
+                List.of(), List.of(), false));
+        BrowserToolAdapter adapter = new BrowserToolAdapter(host);
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        JsonNode frame = call(2, "tools/call", arguments("page_diagnostics",
+                MAPPER.createObjectNode().put("includeScreenshot", true)), adapter);
+        JsonNode result = payload(frame);
+        String reason = result.path("screenshotReason").asText();
+        assertTrue("screenshotReason 必须走统一脱敏入口: " + reason, reason.contains("<redacted>"));
+        assertFalse("screenshotReason 不得泄露 token 值: " + reason, reason.contains("abc123"));
+        assertFalse("screenshotReason 不得泄露 bearer 凭据: " + reason, reason.contains("s3cr3t"));
+        assertTrue("脱敏后仍保留可读上下文: " + reason, reason.contains("screenshot denied"));
+    }
+
+    @Test
     public void pageDiagnosticsOmitsScreenshotUnlessExplicitlyRequested() throws Exception {
         String base64 = "iVBORw0KGgo=";
         DiagnosticsHost host = new DiagnosticsHost(new PageDiagnostics(
@@ -844,7 +865,8 @@ public class BrowserMcpContractTest {
         assertTrue(refusal.path("blocked").asBoolean());
         assertTrue("拒绝回执必须给出批量执行通道看到的落点: " + refusal,
                 refusal.path("finalUrl").asText().contains("169.254.169.254"));
-        assertTrue(host.cancelled());
+        assertTrue("落点拒绝只收口 plan 会话", host.planCancelled());
+        assertFalse("落点拒绝不得关闭交互会话", host.cancelled());
     }
 
     /** 宿主未报告 finalUrl 时，护栏仍要按声明目标复核，不得整段跳过。 */
@@ -2455,6 +2477,7 @@ public class BrowserMcpContractTest {
     private static final class FixedHost implements BrowserToolHost {
         private final StepVerificationResult result;
         private boolean cancelled;
+        private boolean planCancelled;
 
         FixedHost(StepVerificationResult result) {
             this.result = result;
@@ -2462,6 +2485,10 @@ public class BrowserMcpContractTest {
 
         boolean cancelled() {
             return cancelled;
+        }
+
+        boolean planCancelled() {
+            return planCancelled;
         }
 
         @Override
@@ -2486,6 +2513,11 @@ public class BrowserMcpContractTest {
         @Override
         public void cancelCurrentSession() {
             cancelled = true;
+        }
+
+        @Override
+        public void cancelPlanSession() {
+            planCancelled = true;
         }
 
         @Override

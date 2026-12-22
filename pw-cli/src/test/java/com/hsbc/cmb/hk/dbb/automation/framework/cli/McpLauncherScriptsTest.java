@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.cli;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpManifestSignatures;
 import com.hsbc.cmb.hk.dbb.automation.framework.cli.mcpdist.McpDistGenerator;
 import org.junit.After;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -15,6 +16,7 @@ import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.util.Base64;
+import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -79,6 +81,43 @@ public class McpLauncherScriptsTest {
                         && windows.contains("\"!ARG!\"==\"--config\""));
         assertTrue("拒绝时必须给出可审计的报错",
                 windows.contains("JVM options are not allowed in client args"));
+    }
+
+    @Test
+    public void mcpDistStagingRespectsInstallSizeLimits() throws Exception {
+        Path staging = Path.of("target", "mcp-dist-staging");
+        Assume.assumeTrue("干净工作区没有 staging 产物时跳过体积契约",
+                Files.isDirectory(staging));
+        List<Path> files;
+        try (var walk = Files.walk(staging)) {
+            files = walk.filter(Files::isRegularFile).toList();
+        }
+        long total = 0;
+        long largest = 0;
+        boolean browserHost = false;
+        boolean driverBundle = false;
+        for (Path file : files) {
+            long size = Files.size(file);
+            total += size;
+            largest = Math.max(largest, size);
+            String name = file.getFileName().toString();
+            browserHost |= name.startsWith("pw-web-ui-") && name.endsWith(".jar");
+            driverBundle |= name.startsWith("driver-bundle-") && name.endsWith(".jar");
+        }
+        assertTrue("浏览器档需要 Playwright driver-bundle，不能靠排除它来压小分发包",
+                !browserHost || driverBundle);
+        assertTrue("staging 总量必须能被自身安装器解压: " + total,
+                total <= installLimit("MAX_UNZIPPED_BYTES"));
+        assertTrue("单 jar 必须能被自身安装器解压: " + largest,
+                largest <= installLimit("MAX_ENTRY_BYTES"));
+    }
+
+    private static long installLimit(String fieldName) throws Exception {
+        Class<?> type = Class.forName(
+                "com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpFiles");
+        var field = type.getDeclaredField(fieldName);
+        field.setAccessible(true);
+        return field.getLong(null);
     }
 
     @Test

@@ -2137,6 +2137,15 @@ public class McpStdioServerTest {
         }
 
         @Override
+        public void cancelPlanSession() {
+            //  run_plan 走独立靶场：cancelPlanSession 同样要放行卡住的 runPlan 并标记收口。
+            closed = true;
+            closedAtMillis = System.currentTimeMillis();
+            release.countDown();
+            closedLatch.countDown();
+        }
+
+        @Override
         public void closeAll() {
             closed = true;
             release.countDown();

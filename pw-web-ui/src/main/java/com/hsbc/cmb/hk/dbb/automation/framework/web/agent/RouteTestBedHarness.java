@@ -426,6 +426,47 @@ public final class RouteTestBedHarness implements IsolationHarness {
     }
 
     /**
+     * 与 MCP 桥 {@code McpConfig#OUTBOUND_TEST_ALLOW_LOOPBACK_PROPERTY} 同键的只读投影；
+     * pw-mcp-runtime 在本模块是 test 作用域，不能从 main 代码直接引用其配置类。
+     */
+    private static final String ALLOW_LOOPBACK_PROPERTY = "pw.mcp.outbound.testAllowLoopback";
+
+    private static OutboundEgressProxy.AddressGuard addressGuard() {
+        return OutboundEgressProxy.blockInternalAddresses(
+                Boolean.parseBoolean(System.getProperty(ALLOW_LOOPBACK_PROPERTY, "false")));
+    }
+
+    /**
+     * STRICT 模式的网络层判据：沙箱 origin 白名单与共用解析级判据
+     * （{@link OutboundEgressProxy#validateResolvedHost}，即 MCP 侧 {@code OutboundUrlPolicy} 的
+     * DNS/IP 段口径）<b>必须同时成立</b>，不能二选一——只判字符串会放过"白名单域名被 DNS 翻到内网"。
+     */
+    static OutboundRequestGuard strictEgressGuard() {
+        return url -> {
+            if (!RedirectValidationPolicy.isSandboxUrl(url)) {
+                return "not a sandbox origin";
+            }
+            URI uri;
+            try {
+                uri = new URI(url);
+            } catch (URISyntaxException e) {
+                return "outbound policy rejected the target";
+            }
+            if ("file".equalsIgnoreCase(uri.getScheme())) {
+                //  沙箱白名单已核过 fixture 根目录；file URL 不经过出站代理。
+                return null;
+            }
+            String host = stripBrackets(uri.getHost());
+            if (host == null || host.isBlank()) {
+                return "outbound policy rejected the target";
+            }
+            //  固定原因，不回显异常文本与 URL 查询串（避免把凭据带进日志）。
+            return OutboundEgressProxy.validateResolvedHost(host, addressGuard()) == null
+                    ? null : "outbound policy rejected the target";
+        };
+    }
+
+    /**
      * 给本会话装出站代理闸：代理成为浏览器唯一的出网路径，判定与路由层守卫<b>同一套判据</b>。
      *
      * <p>为什么非它不可：{@code context.route("**")} 只拦得住浏览器发起的第一跳，302 之后那一跳
@@ -435,7 +476,13 @@ public final class RouteTestBedHarness implements IsolationHarness {
     OutboundEgressProxy attachEgressProxy(Browser.NewContextOptions options) {
         OutboundRequestGuard egressGuard;
         if (RedirectValidationPolicy.guardMode() == RedirectValidationPolicy.RedirectGuardMode.STRICT) {
-            egressGuard = url -> RedirectValidationPolicy.isSandboxUrl(url) ? null : "not a sandbox origin";
+            //  桥侧已装守卫时（OutboundUrlPolicy 全量判据）一并叠加，STRICT 下一条都不能少。
+            OutboundRequestGuard bridgeGuard = outboundGuard;
+            OutboundRequestGuard strict = strictEgressGuard();
+            egressGuard = bridgeGuard == null ? strict : url -> {
+                String rejection = strict.rejection(url);
+                return rejection != null ? rejection : bridgeGuard.rejection(url);
+            };
         } else {
             egressGuard = outboundGuard;
         }
@@ -444,7 +491,7 @@ public final class RouteTestBedHarness implements IsolationHarness {
         }
         OutboundEgressProxy proxy;
         try {
-            proxy = OutboundEgressProxy.start(egressGuard);
+            proxy = OutboundEgressProxy.start(egressGuard, addressGuard());
         } catch (IOException e) {
             throw new IllegalStateException("cannot start the outbound egress proxy", e);
         }

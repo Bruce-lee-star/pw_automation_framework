@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 
 import java.util.ArrayDeque;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -162,5 +163,43 @@ final class InboundQueue {
         }
         maxDepth = Math.max(maxDepth, items.size());
         metrics.inboundDepth(items.size());
+    }
+
+    /**
+     * 统一待处理预算：覆盖 {@code inbound} / {@code liveFrames} / {@code queuedInbound} 三段
+     * 业务帧，按既有单段上限的聚合值放行以保持吞吐，超限时显式拒绝并回错误帧而非静默丢弃。
+     *
+     * <p>控制帧（notifications/cancelled、pw/inflight/reset、ping）不占这份预算，因此即便
+     * 业务帧把三段都填满，取消与复位也不会被饿死。预算在 stdin 准入时预订，在帧被分发或
+     * 显式拒绝时释放；计数从不为负。</p>
+     */
+    static final class PendingBudget {
+        /** 现有三段各自的上限之和，保持既有整体吞吐。 */
+        static final int MAX_PENDING_BUSINESS = 3 * McpStdioServer.MAX_QUEUED_INBOUND;
+
+        private final AtomicInteger businessPending = new AtomicInteger();
+
+        boolean tryReserveBusiness() {
+            int current;
+            do {
+                current = businessPending.get();
+                if (current >= MAX_PENDING_BUSINESS) {
+                    return false;
+                }
+            } while (!businessPending.compareAndSet(current, current + 1));
+            return true;
+        }
+
+        void releaseBusiness() {
+            businessPending.updateAndGet(value -> value > 0 ? value - 1 : 0);
+        }
+
+        int businessPending() {
+            return businessPending.get();
+        }
+
+        int maxPendingBusiness() {
+            return MAX_PENDING_BUSINESS;
+        }
     }
 }

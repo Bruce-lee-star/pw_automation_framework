@@ -108,6 +108,39 @@ public class McpInFlightTicketTest {
         inFlight.leave(running);
     }
 
+    /**
+     * reset 放弃 run_plan 时不得把整个交互浏览器面置毒。
+     *
+     * <p>run_plan 跑在独立 plan 靶场，它卡死时换代即可；若按 isHostTool 一刀切置毒，
+     * 无关交互工具会被永久禁用，只剩重启一条路。交互工具仍必须置毒——这里一并对照。</p>
+     */
+    @Test
+    public void resetRunPlanDoesNotPoisonInteractiveBrowserTools() {
+        McpStdioServer.InFlight inFlight = new McpStdioServer.InFlight();
+        McpStdioServer.Call planCall = inFlight.enter(McpToolCatalog.RUN_PLAN, "9");
+        assertNotNull(planCall);
+        BrowserToolAdapter planAdapter = new BrowserToolAdapter(null);
+
+        JsonNode frame = McpReset.resetInFlight(
+                new ObjectMapper().createObjectNode().put("id", 10),
+                inFlight, null, planAdapter, null, null,
+                new AtomicInteger(), null, null);
+
+        assertTrue("reset 必须认领 run_plan", planCall.isAbandoned());
+        assertFalse("reset run_plan 不得置毒交互浏览器面", planAdapter.isPoisoned());
+        assertFalse("响应帧不得谎报浏览器面已被置毒", frame.at("/result/browserPoisoned").asBoolean());
+        inFlight.leave(planCall);
+
+        McpStdioServer.Call interactive = inFlight.enter(McpToolCatalog.OPEN_PAGE, "11");
+        BrowserToolAdapter interactiveAdapter = new BrowserToolAdapter(null);
+        McpReset.resetInFlight(
+                new ObjectMapper().createObjectNode().put("id", 12),
+                inFlight, null, interactiveAdapter, null, null,
+                new AtomicInteger(), null, null);
+        assertTrue("reset 交互工具仍必须置毒", interactiveAdapter.isPoisoned());
+        inFlight.leave(interactive);
+    }
+
     @Test
     public void cancelForAnotherRequestIdNeverTouchesTheCurrentTicket() {
         McpStdioServer.InFlight inFlight = new McpStdioServer.InFlight();

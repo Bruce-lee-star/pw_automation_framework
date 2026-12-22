@@ -175,6 +175,30 @@ public class CodegenCdpNodeExtractorAxTest {
         assertEquals("唯一命中 ⇒ 保留 role 策略", 1, extractor.countRoleMatches(entry));
     }
 
+    /** 文本语义同一性必须有两边证据：role 命中数唯一，元素身份也必须能解析成唯一集合。 */
+    @Test
+    public void roleNameCountAndIdentityAreBothChecked() {
+        FakeAx cdp = new FakeAx();
+        cdp.facts = json(JS_LABEL_FACTS);
+        cdp.axNode = axNode("radio", "Physical Security Device", false);
+        cdp.semanticIdentities.add("element-1");
+
+        CodegenEntry entry = extractor(cdp, 1).extract(300L);
+        assertNotNull(entry);
+
+        CodegenCdpNodeExtractor unique = extractor(cdp, 1);
+        assertTrue("role 命中数与元素身份都唯一时才放行",
+                unique.isRoleNameCountAndIdentityUnique(entry));
+
+        CodegenCdpNodeExtractor ambiguous = extractor(cdp, 2);
+        assertFalse("role 命中多个时，即使元素身份唯一也必须拒绝",
+                ambiguous.isRoleNameCountAndIdentityUnique(entry));
+
+        cdp.semanticIdentities = new JsonArray();
+        assertFalse("元素身份不可解析时不得放行",
+                unique.isRoleNameCountAndIdentityUnique(entry));
+    }
+
     /**
      * 容器根（document / RootWebArea / &lt;html&gt; / &lt;body&gt;）不是真实交互目标：命中它们
      * 实为点了页面背景或弹窗遮罩，必须判为无效拾取（不生成条目，动作一并忽略）。
@@ -251,6 +275,7 @@ public class CodegenCdpNodeExtractorAxTest {
         JsonObject facts = json("{\"self\":{\"role\":\"generic\",\"name\":\"\",\"tag\":\"div\"},\"ancestors\":[]}");
         JsonObject axNode;
         boolean throwOnAx;
+        JsonArray semanticIdentities = new JsonArray();
 
         @Override
         public JsonObject send(String method, Map<String, Object> params) {
@@ -266,6 +291,14 @@ public class CodegenCdpNodeExtractorAxTest {
                     JsonObject remote = new JsonObject();
                     remote.addProperty("type", "object");
                     remote.add("value", facts);
+                    JsonObject payload = new JsonObject();
+                    payload.add("result", remote);
+                    return payload;
+                }
+                case "Runtime.evaluate": {
+                    JsonObject remote = new JsonObject();
+                    remote.addProperty("type", "object");
+                    remote.add("value", semanticIdentities);
                     JsonObject payload = new JsonObject();
                     payload.add("result", remote);
                     return payload;

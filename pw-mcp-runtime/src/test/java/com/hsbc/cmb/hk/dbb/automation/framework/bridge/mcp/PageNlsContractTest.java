@@ -406,6 +406,38 @@ public class PageNlsContractTest {
     }
 
     @Test
+    public void missingKeyIsArgumentErrorEvenWhenBundleIsUnavailable() {
+        System.setProperty("pw.root", Path.of(System.getProperty("java.io.tmpdir"), "pw-empty-root-4").toString());
+        PageNls.configure(null, null);
+        assertFalse("前置条件：文案表不可用", PageNls.current().available());
+
+        assertThrows(IllegalArgumentException.class,
+                () -> new NlsToolAdapter().query("lookup", null, null, null, null));
+    }
+
+    @Test
+    public void missingTextIsArgumentErrorEvenWhenBundleIsUnavailable() {
+        System.setProperty("pw.root", Path.of(System.getProperty("java.io.tmpdir"), "pw-empty-root-5").toString());
+        PageNls.configure(null, null);
+        assertFalse("前置条件：文案表不可用", PageNls.current().available());
+
+        assertThrows(IllegalArgumentException.class,
+                () -> new NlsToolAdapter().query("search", null, null, null, null));
+    }
+
+    @Test
+    public void emptyOpIsInvalidParams() {
+        System.setProperty("pw.root", Path.of(System.getProperty("java.io.tmpdir"), "pw-empty-root-6").toString());
+        PageNls.configure(null, null);
+        NlsToolAdapter adapter = new NlsToolAdapter();
+
+        assertThrows("空 op 不得被猜成 list", IllegalArgumentException.class,
+                () -> adapter.query("", null, null, null, null));
+        assertThrows("纯空白 op 不得被猜成 list", IllegalArgumentException.class,
+                () -> adapter.query("   ", null, null, null, null));
+    }
+
+    @Test
     public void reloadOperationRefreshesAndReturnsTheCurrentTable() throws Exception {
         Path dir = bundle("""
                 {"en-US": {"before": "Before"}}

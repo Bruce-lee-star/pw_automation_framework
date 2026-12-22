@@ -51,26 +51,43 @@ public final class WebMcpLaunchOptions {
             return options;
         }
         List<String> args = options.args == null ? new ArrayList<>() : new ArrayList<>(options.args);
+        List<String> features = new ArrayList<>();
+        boolean hasWebMcp = false;
+        int firstFlag = -1;
         for (int i = 0; i < args.size(); i++) {
             String arg = args.get(i);
-            if (arg != null && arg.startsWith(ENABLE_FEATURES_PREFIX)) {
-                if (!hasFeature(arg)) {
-                    args.set(i, arg + "," + FEATURE);
+            if (arg == null || !arg.startsWith(ENABLE_FEATURES_PREFIX)) {
+                continue;
+            }
+            if (firstFlag < 0) {
+                firstFlag = i;
+            }
+            for (String raw : arg.substring(ENABLE_FEATURES_PREFIX.length()).split(",")) {
+                String feature = raw.trim();
+                if (feature.isEmpty()) {
+                    continue;
                 }
-                return options.setArgs(args);
+                if (FEATURE.equalsIgnoreCase(feature)) {
+                    if (!hasWebMcp) {
+                        features.add(FEATURE);
+                        hasWebMcp = true;
+                    }
+                } else if (!features.contains(feature)) {
+                    features.add(feature);
+                }
             }
+            args.remove(i);
+            i--;
         }
-        args.add(ENABLE_FEATURES_PREFIX + FEATURE);
+        if (!hasWebMcp) {
+            features.add(FEATURE);
+        }
+        String merged = ENABLE_FEATURES_PREFIX + String.join(",", features);
+        if (firstFlag < 0) {
+            args.add(merged);
+        } else {
+            args.add(firstFlag, merged);
+        }
         return options.setArgs(args);
-    }
-
-    private static boolean hasFeature(String arg) {
-        String features = arg.substring(ENABLE_FEATURES_PREFIX.length());
-        for (String feature : features.split(",")) {
-            if (FEATURE.equalsIgnoreCase(feature.trim())) {
-                return true;
-            }
-        }
-        return false;
     }
 }

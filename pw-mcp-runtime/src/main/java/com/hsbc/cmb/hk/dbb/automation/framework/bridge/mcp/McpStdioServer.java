@@ -423,6 +423,40 @@ public final class McpStdioServer {
         });
     }
 
+    /**
+     * 控制帧判据：取消、在途复位、存活探测。
+     *
+     * <p>它们不占业务待处理预算，且在 {@code queuedInbound} 中优先出队，避免被成批排队的
+     * 工具调用饿死——工具卡死时客户端正是靠这三类帧夺回控制权。</p>
+     */
+    private static boolean isControlFrame(JsonNode frame) {
+        if (frame == null) {
+            return false;
+        }
+        String method = frame.path("method").asText();
+        return "notifications/cancelled".equals(method)
+                || "pw/inflight/reset".equals(method)
+                || "ping".equals(method);
+    }
+
+    /**
+     * 从 {@code queuedInbound} 取下一帧：先扫描并优先取走控制帧，没有才按 FIFO 取队首。
+     *
+     * <p>主循环此前严格 FIFO，工具卡住期间堆积的业务调用会把随后到达的取消/复位挡在队尾。
+     * 同级控制帧之间仍保留先来后到；业务帧之间的相对顺序也不变。</p>
+     */
+    static JsonNode takeNextQueued(Deque<JsonNode> queuedInbound) {
+        java.util.Iterator<JsonNode> it = queuedInbound.iterator();
+        while (it.hasNext()) {
+            JsonNode frame = it.next();
+            if (isControlFrame(frame)) {
+                it.remove();
+                return frame;
+            }
+        }
+        return queuedInbound.pollFirst();
+    }
+
     /** 进度通知的出站形状只在这里定义：工具侧只说"到哪了"，怎么出帧由分发循环决定。 */
     private static McpProtocol.ProgressSink progressSinkFor(OutboundQueues outbound,
                                                             McpMetrics metrics) {
@@ -448,6 +482,8 @@ public final class McpStdioServer {
                               long timeoutMillis, McpMetrics metrics,
                               boolean requireInitialize, ProtocolLimiters limiters) throws IOException {
         ProtocolLimiters windows = Objects.requireNonNull(limiters, "limiters");
+        //  结果帧票据登记表按桥实例创建：与 ProtocolLimiters 一样，不跨桥共享滞留预算。
+        McpResultCallIds resultCallIds = new McpResultCallIds();
         //  stdout 写入移到独立线程：客户端不读管道时，分发线程仍能处理 ping / 取消 / 复位。
         RuntimeLifecycle lifecycle = new RuntimeLifecycle("pw-mcp-run", err);
         lifecycle.start();
@@ -478,9 +514,25 @@ public final class McpStdioServer {
         //  唯一的阻塞读点在独立读线程上：分发循环只从有界队列取帧，因此
         //  “客户端只写了半行”不会卡住 deadline 检查、ping 与取消/复位的处理。
         InboundQueue inbound = new InboundQueue(MAX_QUEUED_INBOUND, metrics);
+        InboundQueue.PendingBudget pendingBudget = new InboundQueue.PendingBudget();
         StdinReader stdin = new StdinReader(() -> readBoundedLine(reader), inbound, line -> {
             Inbound item = toInbound(line);
-            return item == null || inbound.put(item);
+            if (item == null) {
+                return true;
+            }
+            //  控制帧不占业务预算，永不被业务帧填满的待处理队列饿死。
+            if (isControlFrame(item.frame())) {
+                return inbound.put(item);
+            }
+            if (!pendingBudget.tryReserveBusiness()) {
+                rejectInboundOverBudget(item, outbound, governance, context, err);
+                return true; // 显式拒绝单帧，不终止读线程
+            }
+            if (!inbound.put(item)) {
+                pendingBudget.releaseBusiness();
+                return false;
+            }
+            return true;
         }, err, metrics);
         stdin.start();
         registerShutdownStages(lifecycle, outbound, protocolOut, stdin, pool, cleanupLane,
@@ -492,9 +544,12 @@ public final class McpStdioServer {
                 outbound.drain(out, handled, metrics, err, windows);
                 JsonNode request;
                 if (!queuedInbound.isEmpty()) {
-                    request = queuedInbound.removeFirst();
+                    request = takeNextQueued(queuedInbound);
                     if (request == null) {
                         continue;
+                    }
+                    if (!isControlFrame(request)) {
+                        pendingBudget.releaseBusiness();
                     }
                 } else {
                     //  常态阻塞等下一帧：空闲的常驻进程不该 100Hz 醒来轮询。
@@ -510,8 +565,12 @@ public final class McpStdioServer {
                         }
                         continue;
                     }
+                    if (!isControlFrame(next.frame())) {
+                        pendingBudget.releaseBusiness();
+                    }
                     if (next.prebuilt()) {
-                        if (emitPrebuiltGuarded(out, next.frame(), governance, context, metrics, err, windows)) {
+                        if (emitPrebuiltGuarded(out, next.frame(), governance, context, metrics, err,
+                                windows, resultCallIds)) {
                             handled.incrementAndGet();
                         }
                         continue;
@@ -541,17 +600,17 @@ public final class McpStdioServer {
                     frame = callWithDeadline(new CallScope(request, adapter, browserAdapter, apiAdapter,
                             governance, context, pool, timeoutMillis, inFlight, err, out, inbound,
                             queuedInbound, outbound, handled, resets, metrics, progressSink, lifecycle,
-                            cleanupLane, windows));
+                            cleanupLane, windows, resultCallIds, pendingBudget));
                 } else if ("notifications/cancelled".equals(method)) {
                     //  标准取消：只打标记，不置毒；页面会话由持有它的 worker 自己收口。
                     handleCancelNotification(request, inFlight, governance, context, err);
                     frame = null;
                 } else {
                     frame = handleSafely(request, adapter, browserAdapter, apiAdapter, governance, context,
-                            err, progressSink, windows);
+                            err, progressSink, windows, resultCallIds);
                 }
                 if (frame != null) {
-                    emitGuarded(out, frame, governance, context, metrics, windows);
+                    emitGuarded(out, frame, governance, context, metrics, windows, resultCallIds);
                     handled.incrementAndGet();
                     if ("initialize".equals(method) && frame.path("error").isMissingNode()) {
                         initialized = true;
@@ -716,8 +775,17 @@ public final class McpStdioServer {
                             AgentGovernanceHarness governance,
                             GovernanceContext context, McpMetrics metrics,
                             ProtocolLimiters limiters) throws IOException {
+        emitGuarded(out, frame, governance, context, metrics, limiters, McpResultCallIds.shared());
+    }
+
+    /** 与上面同义，票据登记表由组合根按桥实例注入。 */
+    static void emitGuarded(PrintStream out, JsonNode frame,
+                            AgentGovernanceHarness governance,
+                            GovernanceContext context, McpMetrics metrics,
+                            ProtocolLimiters limiters, McpResultCallIds resultCallIds)
+            throws IOException {
         Objects.requireNonNull(limiters, "limiters");
-        String callId = McpResultCallIds.take(frame);
+        String callId = resultCallIds.takeFrame(frame);
         try {
             emit(out, frame);
         } catch (AsyncOutputStream.OversizedFrameRejection e) {
@@ -763,8 +831,18 @@ public final class McpStdioServer {
                                        AgentGovernanceHarness governance,
                                        GovernanceContext context, McpMetrics metrics,
                                        PrintStream err, ProtocolLimiters limiters) throws IOException {
+        return emitPrebuiltGuarded(out, frame, governance, context, metrics, err, limiters,
+                McpResultCallIds.shared());
+    }
+
+    /** 与上面同义，票据登记表由组合根按桥实例注入。 */
+    static boolean emitPrebuiltGuarded(PrintStream out, JsonNode frame,
+                                       AgentGovernanceHarness governance,
+                                       GovernanceContext context, McpMetrics metrics,
+                                       PrintStream err, ProtocolLimiters limiters,
+                                       McpResultCallIds resultCallIds) throws IOException {
         try {
-            emitGuarded(out, frame, governance, context, metrics, limiters);
+            emitGuarded(out, frame, governance, context, metrics, limiters, resultCallIds);
             return true;
         } catch (AsyncOutputStream.BudgetRejection e) {
             if (err != null) {
@@ -1041,10 +1119,10 @@ public final class McpStdioServer {
                                          ApiToolAdapter apiAdapter,
                                          AgentGovernanceHarness governance, GovernanceContext context,
                                          PrintStream err, McpProtocol.ProgressSink progressSink,
-                                         ProtocolLimiters limiters) {
+                                         ProtocolLimiters limiters, McpResultCallIds resultCallIds) {
         try {
             return McpProtocol.handle(request, adapter, browserAdapter, apiAdapter, governance, context,
-                    progressSink, limiters);
+                    progressSink, limiters, resultCallIds);
         } catch (RuntimeException e) {
             McpProtocol.diagError(err, "[mcp][error] internal error: " + e);
             return McpProtocol.internalError(request.get("id"), "request dispatch", e);
@@ -1171,7 +1249,9 @@ public final class McpStdioServer {
                              McpProtocol.ProgressSink progressSink,
                              RuntimeLifecycle lifecycle,
                              SessionCleanupLane cleanupLane,
-                             ProtocolLimiters limiters) {
+                             ProtocolLimiters limiters,
+                             McpResultCallIds resultCallIds,
+                             InboundQueue.PendingBudget pendingBudget) {
     }
 
     /**
@@ -1211,6 +1291,8 @@ public final class McpStdioServer {
         RuntimeLifecycle lifecycle = scope.lifecycle();
         SessionCleanupLane cleanupLane = scope.cleanupLane();
         ProtocolLimiters limiters = scope.limiters();
+        McpResultCallIds resultCallIds = scope.resultCallIds();
+        InboundQueue.PendingBudget pendingBudget = scope.pendingBudget();
         String tool = request.path("params").path("name").asText("");
         String requestId = request.hasNonNull("id") ? request.get("id").asText() : "";
         Call call = inFlight.enter(tool, requestId);
@@ -1239,7 +1321,7 @@ public final class McpStdioServer {
                                 "tool call was abandoned before it started; no side effect was performed");
                     } else {
                         outcome = McpProtocol.handle(request, adapter, browserAdapter, apiAdapter, lateAware,
-                                context, callProgress(call, progressSink), limiters);
+                                context, callProgress(call, progressSink), limiters, resultCallIds);
                         //  先认领“完成”，再发信号：若分发线程已经抢到 ABANDONED，这里 CAS 失败，
                         //  finally 就按取消契约收口页面。
                         call.complete();
@@ -1251,7 +1333,9 @@ public final class McpStdioServer {
                     //  先解 busy，再发结果，最后做清理：收口可能卡在原生 close 上，
                     //  而“是否 busy”和“客户端能否继续”都不该由它决定。
                     boolean abandoned = call.isAbandoned();
-                    boolean abandonBrowser = abandoned && McpToolCatalog.isHostTool(toolName);
+                    //  run_plan 跑在独立 plan 靶场：放弃它只收口 plan 会话，绝不碰交互 harness。
+                    boolean abandonPlan = abandoned && McpToolCatalog.RUN_PLAN.equals(toolName);
+                    boolean abandonBrowser = abandoned && McpToolCatalog.isInteractiveBrowserTool(toolName);
                     if (abandonBrowser) {
                         browserAdapter.beginSessionCleanup();
                         browserAdapter.forgetCurrentSession();
@@ -1269,6 +1353,9 @@ public final class McpStdioServer {
                         } finally {
                             browserAdapter.endSessionCleanup();
                         }
+                    } else if (abandonPlan) {
+                        //  plan 定向收口：只调宿主 cancelPlanSession，不 forgetCurrentSession、不置毒交互面。
+                        cleanupAbandonedPlanSession(browserAdapter, err, cleanupLane);
                     }
                 }
                 //  CompletableFuture 负责把结果/异常交给分发线程，submit 的 Future 不再被读取。
@@ -1343,7 +1430,8 @@ public final class McpStdioServer {
                     continue;
                 }
                 if (extra.prebuilt()) {
-                    emitGuarded(out, extra.frame(), governance, context, metrics, limiters);
+                    pendingBudget.releaseBusiness();
+                    emitGuarded(out, extra.frame(), governance, context, metrics, limiters, resultCallIds);
                     handled.incrementAndGet();
                     continue;
                 }
@@ -1361,33 +1449,35 @@ public final class McpStdioServer {
                     //  存活探测不参与工具保序：生产恒为 bounded 调用，若也排队，工具卡住时
                     //  客户端会先判定连接失效。ping 无状态，立即回。
                     emitGuarded(out, handleSafely(frame, adapter, browserAdapter, apiAdapter, governance,
-                                    context, err, progressSink, limiters),
-                            governance, context, metrics, limiters);
+                                    context, err, progressSink, limiters, resultCallIds),
+                            governance, context, metrics, limiters, resultCallIds);
                     handled.incrementAndGet();
                 } else if ("pw/inflight/reset".equals(method)) {
                     //  逃生舱属于控制面，与 ping、取消同级：必须就地处理，不能被任何已排队的
                     //  业务帧门控。它只作用于“当前在途调用”，不改变排队帧自身的执行顺序。
                     JsonNode resetFrame = McpReset.resetInFlight(frame, inFlight, pool, browserAdapter,
                             governance, context, resets, metrics, err, resetClaimed);
-                    emitGuarded(out, resetFrame, governance, context, metrics, limiters);
+                    emitGuarded(out, resetFrame, governance, context, metrics, limiters, resultCallIds);
                     handled.incrementAndGet();
                     if (resetClaimed.get()) {
                         resetAbandoned = true;
                         break;
                     }
-                } else if (queuedInbound.size() < MAX_QUEUED_INBOUND) {
+                } else if (queuedInbound.size() < InboundQueue.PendingBudget.MAX_PENDING_BUSINESS) {
                     queuedInbound.addLast(frame);
                 } else if (frame.hasNonNull("id")) {
+                    pendingBudget.releaseBusiness();
                     auditRejected(governance, context, method,
-                            "inbound queue is full while a tool call is running",
+                            "inbound pending budget is exhausted while a tool call is running",
                             Map.of("inboundQueueFull", "true", "method", method),
                             rpcIdOf(frame));
                     emitGuarded(out, McpProtocol.error(frame.get("id"), McpProtocol.INTERNAL_ERROR,
-                            "server is busy with a tool call and the inbound queue is full;"
-                            + " retry after it returns"), governance, context, metrics, limiters);
+                            "server is busy with a tool call and the inbound pending budget is full;"
+                            + " retry after it returns"), governance, context, metrics, limiters, resultCallIds);
                     handled.incrementAndGet();
                 } else {
-                    //  JSON-RPC 通知没有 id，不得回响应；队列满时只能丢弃并留证。
+                    //  非控制 JSON-RPC 通知没有 id，不得回响应；队列满时丢弃并留证。
+                    pendingBudget.releaseBusiness();
                     auditRejected(governance, context, method,
                             "inbound notification dropped while a tool call is running",
                             Map.of("inboundQueueFull", "true", "method", method),
@@ -1398,7 +1488,7 @@ public final class McpStdioServer {
             }
         } finally {
             finishPump(pump, liveFrames, queuedInbound, out, handled, governance, context, metrics,
-                    limiters);
+                    limiters, resultCallIds, pendingBudget);
         }
         outbound.drain(out, handled, metrics, err, limiters);
         recordWorkerStartLatency(submittedAtNanos, startedAtNanos, metrics, err);
@@ -1495,6 +1585,30 @@ public final class McpStdioServer {
     }
 
     /**
+     * run_plan 被放弃后的 plan 定向收口：只驱动宿主的 plan 靶场，绝不触碰交互会话字段/页面。
+     *
+     * <p>与 {@link #cleanupAbandonedSession} 共用收口车道（同一时刻只有一个线程驱动 Playwright），
+     * 但收口动作换成 {@link BrowserToolAdapter#cancelPlanSessionOnly()}；超时也不置毒交互浏览器面，
+     * 因为 plan 靶场的关闭失败与交互页面无关。</p>
+     */
+    private static void cleanupAbandonedPlanSession(BrowserToolAdapter browserAdapter, PrintStream err,
+                                                    SessionCleanupLane lane) {
+        boolean finished = lane.submitAndWait(() -> {
+            try {
+                browserAdapter.cancelPlanSessionOnly();
+            } catch (Throwable t) {
+                McpProtocol.diagError(err, "[mcp][error] run_plan cancel cleanup failed: " + t);
+            }
+        }, CANCEL_CLEANUP_MILLIS);
+        if (!finished) {
+            McpProtocol.diagWarn(err, "[mcp][warn] run_plan cancel cleanup still running after "
+                    + CANCEL_CLEANUP_MILLIS
+                    + "ms; plan session will be reaped with the process (interactive tools unaffected)");
+            McpThreads.dumpThreads(McpThreads.CANCEL_CLEANUP, err);
+        }
+    }
+
+    /**
      * 记录“任务从投递到真正开始执行”的时延。
      *
      * <p>0 表示任务从未开始（队列里被 deadline 抢先，或已被 reset 取消）；这种情形由超时/取消
@@ -1525,12 +1639,18 @@ public final class McpStdioServer {
         return frame.get("id").asText();
     }
 
-    /** 中断事件同时写 callid 与 rpcid：前者供审计配对，后者对应客户端可见的 id。 */
-    static Map<String, String> withCallIdentity(Map<String, String> metadata, String callId) {
+    /**
+     * 中断/拒绝/复位类审计的身份元数据：只写 RPC_ID，不伪造 callid。
+     *
+     * <p>这些路径只持有客户端的请求 id（rpcId）；intent 阶段的 UUID callid 存在于
+     * {@code ToolCallRequest._callId} 里，中断路径拿不到真实票据。把 rpcId 同时塞进
+     * {@code callid} 会让审计把两套身份混为一谈（例如 rpcId 复用时错配到上一条 intent）。
+     * 离线汇总靠 rpcid 与 intent 对账，因此这里留空 callid 即可，绝不伪造。</p>
+     */
+    static Map<String, String> withCallIdentity(Map<String, String> metadata, String rpcId) {
         Map<String, String> result = new LinkedHashMap<>(metadata);
-        if (callId != null && !callId.isBlank()) {
-            result.put(AuditJson.CALL_ID, callId);
-            result.put(AuditJson.RPC_ID, callId);
+        if (rpcId != null && !rpcId.isBlank()) {
+            result.put(AuditJson.RPC_ID, rpcId);
         }
         return result;
     }
@@ -1600,6 +1720,30 @@ public final class McpStdioServer {
     }
 
     /**
+     * 统一待处理预算超限时的显式拒绝：留审计并向客户端回可诊断错误帧，绝不静默丢弃。
+     *
+     * <p>拒绝帧经 {@link OutboundQueues#enqueueControl} 交回分发线程统一写出，保持
+     * "stdout 单一写者"；控制预留配额保证即便数据预算耗尽，这条错误帧也能送达。</p>
+     */
+    private static void rejectInboundOverBudget(Inbound item, OutboundQueues outbound,
+                                                AgentGovernanceHarness governance,
+                                                GovernanceContext context, PrintStream err) {
+        JsonNode frame = item.frame();
+        String method = frame == null ? "" : frame.path("method").asText("");
+        auditRejected(governance, context, method,
+                "inbound pending budget exceeded; request rejected",
+                Map.of("inboundOverBudget", "true", "method", method), rpcIdOf(frame));
+        if (frame != null && frame.hasNonNull("id")) {
+            outbound.enqueueControl(McpProtocol.error(frame.get("id"), McpProtocol.INTERNAL_ERROR,
+                    "inbound pending budget exceeded (" + InboundQueue.PendingBudget.MAX_PENDING_BUSINESS
+                            + " pending business frames); retry after the current call returns"));
+        } else if (err != null) {
+            McpProtocol.diagWarn(err, "[mcp][warn] inbound notification rejected: "
+                    + "pending business budget exceeded: " + method);
+        }
+    }
+
+    /**
      * 拒绝也要留痕：busy 与入站队列满都没有进入工具治理域，不能因此从审计里消失。
      *
      * <p>用 DENY 的“没有副作用”语义，但靠 metadata 区分是被桥的串行约束拒绝，
@@ -1607,7 +1751,7 @@ public final class McpStdioServer {
      */
     static void auditRejected(AgentGovernanceHarness governance, GovernanceContext context,
                               String tool, String reason, Map<String, String> metadata,
-                              String callId) {
+                              String rpcId) {
         String safeTool = tool == null || tool.isBlank() ? "pw/bridge/rejected" : tool;
         try {
             governance.audit(new ToolCallAuditEvent(
@@ -1615,7 +1759,7 @@ public final class McpStdioServer {
                     context.sessionId(), context.principal(), safeTool,
                     ToolRiskCatalog.sourceOf(safeTool), ToolRiskCatalog.riskOf(safeTool),
                     GovernanceAction.DENY, reason, "", false, reason,
-                    0, 0, 0L, "", "", withCallIdentity(metadata, callId)));
+                    0, 0, 0L, "", "", withCallIdentity(metadata, rpcId)));
         } catch (RuntimeException e) {
             McpProtocol.diagError("audit write failed for bridge rejection: " + e);
         }
@@ -1623,7 +1767,7 @@ public final class McpStdioServer {
 
     /** 取消审计：与 TIMEOUT/RESET 分开记账，避免把"客户端主动中止"读成"结果未知"或"能力关闭"。 */
     private static void auditCancelled(AgentGovernanceHarness governance, GovernanceContext context,
-                                       String tool, String callId) {
+                                       String tool, String rpcId) {
         String safeTool = tool == null || tool.isBlank() ? "pw/notifications/cancelled" : tool;
         try {
             governance.audit(new ToolCallAuditEvent(
@@ -1634,7 +1778,7 @@ public final class McpStdioServer {
                     false, "cancel acknowledged; the owning worker closes the page session when it returns",
                     0, 0, 0L, "", "",
                     withCallIdentity(Map.of("cancelled", "true", "sessionClosedByWorker", "true",
-                            "browserPoisoned", "false"), callId)));
+                            "browserPoisoned", "false"), rpcId)));
         } catch (RuntimeException e) {
             McpProtocol.diagError("audit write failed for cancel event: " + e);
         }
@@ -1758,6 +1902,28 @@ public final class McpStdioServer {
                            AtomicInteger handled, AgentGovernanceHarness governance,
                            GovernanceContext context, McpMetrics metrics,
                            ProtocolLimiters limiters) throws IOException {
+        finishPump(pump, liveFrames, queuedInbound, out, handled, governance, context, metrics,
+                limiters, McpResultCallIds.shared());
+    }
+
+    /** 与上面同义，票据登记表由组合根按桥实例注入。 */
+    static void finishPump(Thread pump, BlockingQueue<Inbound> liveFrames,
+                           Deque<JsonNode> queuedInbound, PrintStream out,
+                           AtomicInteger handled, AgentGovernanceHarness governance,
+                           GovernanceContext context, McpMetrics metrics,
+                           ProtocolLimiters limiters, McpResultCallIds resultCallIds)
+            throws IOException {
+        finishPump(pump, liveFrames, queuedInbound, out, handled, governance, context, metrics,
+                limiters, resultCallIds, new InboundQueue.PendingBudget());
+    }
+
+    /** 与上面同义，同时释放统一待处理预算中的业务帧配额。 */
+    static void finishPump(Thread pump, BlockingQueue<Inbound> liveFrames,
+                           Deque<JsonNode> queuedInbound, PrintStream out,
+                           AtomicInteger handled, AgentGovernanceHarness governance,
+                           GovernanceContext context, McpMetrics metrics,
+                           ProtocolLimiters limiters, McpResultCallIds resultCallIds,
+                           InboundQueue.PendingBudget pendingBudget) throws IOException {
         pump.interrupt();
         long deadline = System.nanoTime()
                 + TimeUnit.MILLISECONDS.toNanos(INFLIGHT_PUMP_JOIN_MILLIS);
@@ -1771,7 +1937,7 @@ public final class McpStdioServer {
             }
             if (pending != null) {
                 deliverPumpFrame(pending, queuedInbound, out, handled, governance, context, metrics,
-                    limiters);
+                    limiters, resultCallIds, pendingBudget);
             }
         }
         try {
@@ -1783,7 +1949,7 @@ public final class McpStdioServer {
         Inbound pending;
         while ((pending = liveFrames.poll()) != null) {
             deliverPumpFrame(pending, queuedInbound, out, handled, governance, context, metrics,
-                    limiters);
+                    limiters, resultCallIds, pendingBudget);
         }
     }
 
@@ -1791,21 +1957,28 @@ public final class McpStdioServer {
                                          PrintStream out, AtomicInteger handled,
                                          AgentGovernanceHarness governance,
                                          GovernanceContext context, McpMetrics metrics,
-                                         ProtocolLimiters limiters)
+                                         ProtocolLimiters limiters, McpResultCallIds resultCallIds,
+                                         InboundQueue.PendingBudget pendingBudget)
             throws IOException {
         if (pending.prebuilt()) {
             //  已组好的错误帧没有 id，不能塞回请求管线；这里按原顺序直接写出。
-            emitGuarded(out, pending.frame(), governance, context, metrics, limiters);
+            pendingBudget.releaseBusiness();
+            emitGuarded(out, pending.frame(), governance, context, metrics, limiters, resultCallIds);
             handled.incrementAndGet();
-        } else if (queuedInbound.size() >= MAX_QUEUED_INBOUND) {
+        } else if (queuedInbound.size() >= InboundQueue.PendingBudget.MAX_PENDING_BUSINESS) {
             //  队列是"交回请求管线"的唯一通道，上界必须在这一处也成立：pump 排空时可能已经有
-            //  MAX_QUEUED_INBOUND 个帧在等，再追加就突破了声明的不变量。拒绝并如实回错误帧，
+            //  共享预算个帧在等，再追加就突破了声明的不变量。拒绝并如实回错误帧，
             //  好过悄悄堆进堆内存。
             JsonNode dropped = pending.frame();
+            if (!isControlFrame(dropped)) {
+                pendingBudget.releaseBusiness();
+            }
             emitGuarded(out, McpProtocol.error(dropped == null ? null : dropped.get("id"),
                     McpProtocol.INTERNAL_ERROR,
-                    "inbound queue is full during an in-flight call (" + MAX_QUEUED_INBOUND
-                            + "); this request was not accepted"), governance, context, metrics, limiters);
+                    "inbound pending budget is full during an in-flight call ("
+                            + InboundQueue.PendingBudget.MAX_PENDING_BUSINESS
+                            + "); this request was not accepted"), governance, context, metrics,
+                    limiters, resultCallIds);
             handled.incrementAndGet();
         } else {
             queuedInbound.addLast(pending.frame());

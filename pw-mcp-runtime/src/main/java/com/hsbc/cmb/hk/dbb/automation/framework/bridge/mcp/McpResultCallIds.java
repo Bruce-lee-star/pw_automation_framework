@@ -3,6 +3,9 @@ package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallRequest;
 
+import java.lang.ref.Reference;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -11,64 +14,79 @@ import java.util.Map;
 /**
  * 结果帧 → 唯一调用票据的登记表。
  *
- * <p>写出侧拿到结果帧后 {@link #take(JsonNode)} 一次取走票据，用于把
- * 预算拒绝/交付失败与控制面审计配对。表条目按对象身份寻址，并用条数与估算字节两道闸
- * 兜底异常路径的长期累积；账本与表同锁维护，避免淘汰时算出负预算。</p>
+ * <p>写出侧拿到结果帧后 {@link #registerFrame(JsonNode, ToolCallRequest)} 一次登记票据，
+ * 交付侧 {@link #takeFrame(JsonNode)} 一次取走，用于把预算拒绝/交付失败与控制面审计配对。
+ * 表条目按<b>对象身份</b>寻址：键持有的是帧的 {@link WeakReference}，哈希取自
+ * {@link System#identityHashCode(Object)}，相等判断走 referent 的引用相等，绝不用 Jackson 的
+ * 结构 {@code equals}（内容相同的两帧必须算两个身份）。帧被 GC 后由 {@link ReferenceQueue}
+ * 回收条目并同步扣减 retainedBytes 账本，避免异常路径长期强引用整棵结果树。</p>
+ *
+ * <p><b>每实例一份</b>：注册表不再是进程级 static——组合根（真实运行入口）为每个桥创建并
+ * 注入一个实例，与 {@link ProtocolLimiters} 一样，避免同一 JVM 两个桥共享滞留预算。
+ * 静态 {@link #register}/{@link #take}/{@link #retainedBytes()} 仅作为无组合根的测试/工具路径
+ * 委托到 {@link #shared()}，生产分发循环一律用注入的实例方法。</p>
  */
 final class McpResultCallIds {
 
     static final int MAX_RESULT_CALL_IDS = 1024;
     static final long MAX_RESULT_RETAINED_BYTES = 32L * 1024 * 1024;
 
-    private static final Map<IdentityFrameKey, Ticket> REGISTRY = new LinkedHashMap<>();
-    private static long retainedBytes;
+    /** 无组合根路径（单测/工具）的默认实例；生产每条桥各建一个。 */
+    private static final McpResultCallIds SHARED = new McpResultCallIds();
 
-    private McpResultCallIds() {
+    private final Registry registry = new Registry();
+
+    /** 供旧的无组合根调用点委托；生产路径必须显式注入自己的实例。 */
+    static McpResultCallIds shared() {
+        return SHARED;
     }
 
-    /** 只按对象身份比较的键；{@link LinkedHashMap} 仅负责保留登记顺序。 */
-    private static final class IdentityFrameKey {
-        private final JsonNode frame;
+    // ---- 静态委托：兼容没有组合根的调用点（遗留单测与工具入口） ----
 
-        private IdentityFrameKey(JsonNode frame) {
-            this.frame = frame;
-        }
-
-        @Override
-        public boolean equals(Object other) {
-            return other instanceof IdentityFrameKey key && key.frame == frame;
-        }
-
-        @Override
-        public int hashCode() {
-            return System.identityHashCode(frame);
-        }
+    static void register(JsonNode frame, ToolCallRequest request) {
+        SHARED.registerFrame(frame, request);
     }
 
-    private record Ticket(String callId, long bytes) {
+    static String take(JsonNode frame) {
+        return SHARED.takeFrame(frame);
     }
+
+    static long retainedBytes() {
+        return SHARED.retainedBytesOf();
+    }
+
+    // ---- 实例 API：组合根创建并注入，每个桥实例独立预算 ----
 
     /** 结果帧与唯一调用票据绑定；写出侧取走后即失效。 */
-    static void register(JsonNode frame, ToolCallRequest request) {
+    void registerFrame(JsonNode frame, ToolCallRequest request) {
         String callId = request == null ? null : request.attribute("_callId");
         if (frame == null || callId == null || callId.isBlank()) {
             return;
         }
         long bytes = framePayloadBytes(frame);
         boolean overflowed = false;
-        synchronized (REGISTRY) {
-            // 正常路径每帧都会取走；这里只兜底防止异常路径长期累积——条数与字节两道闸都要守住。
-            while (!REGISTRY.isEmpty()
-                    && (REGISTRY.size() >= MAX_RESULT_CALL_IDS
-                    || retainedBytes + bytes > MAX_RESULT_RETAINED_BYTES)) {
-                Iterator<Map.Entry<IdentityFrameKey, Ticket>> oldest = REGISTRY.entrySet().iterator();
+        synchronized (registry) {
+            registry.expungeStale();
+            IdentityFrameKey key = new IdentityFrameKey(frame, registry.queue);
+            //  同一帧若被重复登记，先退掉旧账本，避免 retainedBytes 越记越多。
+            Ticket previous = registry.entries.get(key);
+            if (previous != null) {
+                registry.retainedBytes -= previous.bytes();
+                registry.clampLedger();
+            }
+            //  正常路径每帧都会取走；这里只兜底防止异常路径长期累积——条数与字节两道闸都要守住。
+            while (!registry.entries.isEmpty()
+                    && (registry.entries.size() >= MAX_RESULT_CALL_IDS
+                    || registry.retainedBytes + bytes > MAX_RESULT_RETAINED_BYTES)) {
+                Iterator<Map.Entry<IdentityFrameKey, Ticket>> oldest = registry.entries.entrySet().iterator();
                 Map.Entry<IdentityFrameKey, Ticket> evicted = oldest.next();
-                retainedBytes -= evicted.getValue().bytes();
+                registry.retainedBytes -= evicted.getValue().bytes();
+                registry.clampLedger();
                 oldest.remove();
                 overflowed = true;
             }
-            REGISTRY.put(new IdentityFrameKey(frame), new Ticket(callId, bytes));
-            retainedBytes += bytes;
+            registry.entries.put(key, new Ticket(callId, bytes));
+            registry.retainedBytes += bytes;
         }
         //  stderr 是阻塞式 I/O，不能持注册表锁写，否则会连带卡住其他帧的登记/取用。
         if (overflowed) {
@@ -77,38 +95,109 @@ final class McpResultCallIds {
     }
 
     /** 取走结果帧对应的调用票据；同一帧只返回一次。 */
-    static String take(JsonNode frame) {
+    String takeFrame(JsonNode frame) {
         if (frame == null) {
             return null;
         }
-        synchronized (REGISTRY) {
-            Ticket ticket = REGISTRY.remove(new IdentityFrameKey(frame));
+        synchronized (registry) {
+            registry.expungeStale();
+            Ticket ticket = registry.entries.remove(new IdentityFrameKey(frame, registry.queue));
             if (ticket == null) {
                 return null;
             }
-            retainedBytes -= ticket.bytes();
-            if (retainedBytes < 0) {
-                //  账本与表同锁维护；出现负数说明有不配对的释放，归零而不是让后续淘汰算出负预算。
-                retainedBytes = 0;
-            }
+            registry.retainedBytes -= ticket.bytes();
+            registry.clampLedger();
             return ticket.callId();
         }
     }
 
     /** 当前登记表占用的估算字节；供单测断言"异常路径不会无限留帧"。 */
-    static long retainedBytes() {
-        synchronized (REGISTRY) {
-            return retainedBytes;
+    long retainedBytesOf() {
+        synchronized (registry) {
+            registry.expungeStale();
+            return registry.retainedBytes;
+        }
+    }
+
+    /** 当前登记条目数（供账本契约测试）。 */
+    int size() {
+        synchronized (registry) {
+            registry.expungeStale();
+            return registry.entries.size();
+        }
+    }
+
+    /** 已回收的弱引用条数（仅供测试断言过期条目确实被清理）。 */
+    int expungedCount() {
+        synchronized (registry) {
+            return registry.expunged;
+        }
+    }
+
+    /** 每实例状态：弱引用身份表 + 引用队列 + 字节账本；三者同锁维护。 */
+    private static final class Registry {
+        private final ReferenceQueue<JsonNode> queue = new ReferenceQueue<>();
+        /** LinkedHashMap 只负责保留登记顺序；键本身才是身份判据。 */
+        private final Map<IdentityFrameKey, Ticket> entries = new LinkedHashMap<>();
+        private long retainedBytes;
+        private int expunged;
+
+        void expungeStale() {
+            Reference<? extends JsonNode> stale;
+            while ((stale = queue.poll()) != null) {
+                Ticket removed = entries.remove(stale);
+                if (removed != null) {
+                    retainedBytes -= removed.bytes();
+                    clampLedger();
+                }
+                expunged++;
+            }
+        }
+
+        void clampLedger() {
+            if (retainedBytes < 0) {
+                //  账本与表同锁维护；出现负数说明有不配对的释放，归零而不是让后续淘汰算出负预算。
+                retainedBytes = 0;
+            }
         }
     }
 
     /**
-     * 结果帧的估算负载字节：数 {@code result.content[*].text} 与 {@code result.structuredContent}
-     * 里的全部文本，不为量大小而序列化整个节点。
-     *
-     * <p>只数 {@code content} 会低估：快照类结果的主要体积在 {@code structuredContent} 里，
-     * 漏算等于给字节闸留了个后门。</p>
+     * 弱引用身份键：继承 {@link WeakReference} 以便进入 {@link ReferenceQueue} 被清理；
+     * {@code hashCode} 用 {@link System#identityHashCode(Object)}，{@code equals} 用 referent 的
+     * 引用相等。哈希碰撞不会让两帧共享身份，且两帧内容相同也不算同一身份。
      */
+    private static final class IdentityFrameKey extends WeakReference<JsonNode> {
+        private final int hash;
+
+        private IdentityFrameKey(JsonNode frame, ReferenceQueue<JsonNode> queue) {
+            super(frame, queue);
+            this.hash = System.identityHashCode(frame);
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof IdentityFrameKey key)) {
+                return false;
+            }
+            JsonNode mine = get();
+            //  引用相等；双方都已失效（null）时也不相等，避免两个过期键互相命中。
+            return mine != null && mine == key.get();
+        }
+    }
+
+    private record Ticket(String callId, long bytes) {
+    }
+
+    /** 结果帧的估算负载字节：数 {@code result.content[*].text} 与 {@code result.structuredContent} 里的全部文本。 */
     private static long framePayloadBytes(JsonNode frame) {
         JsonNode result = frame.path("result");
         long total = 0;
@@ -121,12 +210,7 @@ final class McpResultCallIds {
         return total + textBytes(result.get("structuredContent"));
     }
 
-    /**
-     * 递归累计节点里的文本 <b>UTF-8 字节数</b>；不为"量大小"把整棵子树序列化一遍。
-     *
-     * <p>{@code String.length()} 数的是 UTF-16 码元：中文 1 个码元占 3 字节，emoji 代理对 2 个码元占
-     * 4 字节。按码元累计会让 32MB 字节闸在中文结果下实际放到约 96MB。</p>
-     */
+    /** 递归累计节点里的文本 UTF-8 字节数；不为"量大小"把整棵子树序列化一遍。 */
     private static long textBytes(JsonNode node) {
         if (node == null || node.isNull() || node.isMissingNode()) {
             return 0;

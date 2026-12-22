@@ -1,5 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.web.config.AutoBrowserProcessor;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.config.BrowserOverrideManager;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.CodegenFieldPlanner;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.CodegenFieldSpec;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.MultiPageCodegen;
@@ -1128,6 +1130,27 @@ public class CodegenLauncherModelTest {
                 countOccurrences(panel, "body.scrollTop = body.scrollHeight;"));
         assertTrue("代码区按页面标签恢复",
                 panel.contains("if (blocks[i].label === previousLabel) { current = i; break; }"));
+    }
+
+    /** 面板打开路径必须取 PlaywrightConfigManager 的 effective browser，而非原始配置文件值。 */
+    @Test
+    public void panelOpenUsesEffectiveBrowserTypeRatherThanRawConfig() {
+        String rawType = System.getProperty("playwright.browser.type");
+        System.setProperty("playwright.browser.type", "chromium");
+        try {
+            AutoBrowserProcessor.clearProcessingState();
+            BrowserOverrideManager.setOverrideBrowser("firefox");
+
+            assertEquals("TestContext 覆盖应压过配置文件 chromium",
+                    "firefox", CodegenLauncher.panelBrowserType());
+        } finally {
+            AutoBrowserProcessor.clearProcessingState();
+            if (rawType == null) {
+                System.clearProperty("playwright.browser.type");
+            } else {
+                System.setProperty("playwright.browser.type", rawType);
+            }
+        }
     }
 
     private static String readLauncherSource() throws Exception {

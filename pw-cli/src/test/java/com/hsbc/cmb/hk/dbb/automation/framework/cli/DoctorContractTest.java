@@ -7,6 +7,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolCallAuditEv
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ToolRisk;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.JsonlAuditSink;
+import com.hsbc.cmb.hk.dbb.automation.framework.web.agent.WebMcpLaunchOptions;
 import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -20,6 +21,8 @@ import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -304,6 +307,31 @@ public class DoctorContractTest {
         assertEquals(1, facts.pageNls().keys());
         assertEquals("reset", facts.pageNls().filter());
         assertTrue(detailOf(facts, "页面文案").contains("文件筛选=reset"));
+    }
+
+    @Test
+    public void inspectReadsPosixBridgeScriptProperties() throws IOException {
+        Path root = Files.createTempDirectory("pw-doctor-posix-script");
+        Path key = root.resolve("approval.key");
+        Files.writeString(key, "0123456789abcdef".repeat(4) + "\n", StandardCharsets.UTF_8);
+        String principal = "o'hara";
+        String script = SetupCommand.renderScript(SetupCommand.Shell.SH, root.resolve("lib"), principal,
+                SetupCommand.DEFAULT_BROWSER_HOST, List.of("codegen"), root.resolve("logs/audit.jsonl"),
+                root.resolve("logs/approvals.json"), key, List.of(), "en-US", true);
+        Path scriptPath = root.resolve(SetupCommand.POSIX_SCRIPT_NAME);
+        Files.writeString(scriptPath, script, StandardCharsets.UTF_8);
+
+        DoctorFacts facts = DoctorFacts.inspect(root);
+
+        assertEquals("POSIX 脚本必须被识别为配置来源", SetupCommand.POSIX_SCRIPT_NAME, facts.bridgeSource());
+        assertTrue("POSIX 脚本里的 WebMCP 开关不能被当成未开启", facts.webMcpEnabled());
+        assertNull(facts.governanceProblem());
+        Map<String, String> properties = BridgeScript.read(scriptPath);
+        assertNotNull(properties);
+        assertEquals("POSIX 单引号转义必须还原", principal,
+                properties.get(SetupCommand.PRINCIPAL_PROPERTY));
+        assertTrue("true".equalsIgnoreCase(
+                properties.get(WebMcpLaunchOptions.ENABLED_PROPERTY)));
     }
 
     @Test

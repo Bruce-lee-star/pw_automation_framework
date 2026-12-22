@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpArtifactManifest;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpChecksums;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpClasspath;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpManifestSignatures;
 
@@ -11,11 +12,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -76,7 +74,8 @@ public final class McpDistGenerator {
         StringBuilder sums = new StringBuilder();
         List<Path> files = stagedFiles(staging);
         for (Path file : files) {
-            sums.append(sha256(Files.readAllBytes(file)))
+            //  218 MiB 的 driver-bundle 不能整份读进堆：构建期哈希也走流式实现。
+            sums.append(McpChecksums.sha256(file))
                     .append("  ")
                     .append(relative(staging, file))
                     .append('\n');
@@ -112,7 +111,7 @@ public final class McpDistGenerator {
         Map<String, String> hashes = new LinkedHashMap<>();
         for (String entry : classpath) {
             Path jar = staging.resolve(entry.replace('/', java.io.File.separatorChar));
-            hashes.put(entry, sha256(Files.readAllBytes(jar)));
+            hashes.put(entry, McpChecksums.sha256(jar));
         }
         return Map.copyOf(hashes);
     }
@@ -144,11 +143,4 @@ public final class McpDistGenerator {
         return staging.relativize(file).toString().replace('\\', '/');
     }
 
-    private static String sha256(byte[] bytes) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("JDK must provide SHA-256", e);
-        }
-    }
 }

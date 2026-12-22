@@ -18,11 +18,11 @@ import java.util.function.Predicate;
  * <p>查询语义与既有 {@code RouteDsl.dumpCaptured / peekCaptured} 一致：{@code dump*} 为消费式，
  * 本接口的 {@code get*} 系列为<b>非消费式</b>（只读快照，不取走也不清空）。
  *
- * <p><b>业务只读契约</b>：所有 {@code get*} / {@code waitForApi} 只返回
- * {@link CaptureStage#BODY_MATERIALIZED} 的记录 —— 请求已匹配（{@code MATCHED}）或响应已到达
- * 但响应体尚未在业务线程物化（{@code ARRIVED}）的记录一律不可见，避免业务读到"看似完整、
- * 实际没有响应体"的快照。未物化的终态（超时 / 3xx / 流式 / 句柄回收 / 读取失败）仍由
- * 框架写入日志与路由证据，并可经 pw-route 的消费式诊断通道 {@code dumpCaptured} 查看。
+ * <p><b>业务只读契约</b>：{@code get*} / {@code waitForApi} 返回所有已进入历史表的定案记录，
+ * 包括 {@link CaptureStage#BODY_MATERIALIZED} 以及 3xx / 流式 / 句柄回收 / 读取失败 / 超时等
+ * <i>已定案但 body 不可读</i> 的终态（保持 {@code ARRIVED} / {@code MATCHED}，
+ * {@code responseBody=null} 且 {@code bodyUnavailableReason} 非空）。仍在等待响应或等待物化的
+ * <i>非终态</i> 一律不可见，避免业务读到半成品快照；响应体不可读不代表请求/响应记录不存在。
  */
 public interface ApiCaptureQuery {
 

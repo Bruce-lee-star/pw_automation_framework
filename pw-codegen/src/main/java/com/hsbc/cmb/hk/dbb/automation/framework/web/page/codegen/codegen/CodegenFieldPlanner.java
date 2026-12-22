@@ -89,7 +89,8 @@ public final class CodegenFieldPlanner {
      *                         文本语义策略），而不是被迫退化成 CSS —— 这正是 label 这类"在 AriaRole 枚举里
      *                         没有对应常量、但 NLS 文案恰好唯一"的元素被误降级的原因
      *                         （2026-11-11 用户反馈：能匹配 NLS 却直接生成 CSS）。
-     *                         <p><b>必须由调用方用真实引擎校验过</b>（{@code getByText(text, exact).count() == 1}），
+     *                         <p><b>必须由调用方用真实引擎校验过</b>：文本/role 定位器与拾取元素
+     *                         自身定位器必须各自唯一，且两侧元素身份交集恰好是拾取元素；
      *                         本方法不做计数、不信任未校验的入参。
      */
     public static Plan plan(Collection<CodegenEntry> entries, String[] nlsFiles,

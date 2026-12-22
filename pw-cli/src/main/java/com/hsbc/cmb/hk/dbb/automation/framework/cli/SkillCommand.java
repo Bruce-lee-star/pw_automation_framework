@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.cli;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpFiles;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.SkillCatalog;
 
 import java.io.IOException;
@@ -140,6 +141,12 @@ final class SkillCommand implements PwCommand {
         if (skills == null) {
             return PwCli.EXIT_INPUT;
         }
+        try {
+            McpFiles.requireNoSymlink(target);
+        } catch (IOException e) {
+            err.println("refusing a symlinked skill directory: " + e.getMessage());
+            return PwCli.EXIT_INPUT;
+        }
         int written = 0;
         int unchanged = 0;
         for (SkillCatalog.Skill skill : skills) {
@@ -147,16 +154,20 @@ final class SkillCommand implements PwCommand {
             Path file = skillDir.resolve(SkillCatalog.FILE_NAME);
             byte[] desired = skill.body().getBytes(StandardCharsets.UTF_8);
             try {
-                if (Files.isRegularFile(file) && java.util.Arrays.equals(Files.readAllBytes(file), desired)) {
+                //  --force 也不穿越链接：先拒绝，再决定读、覆盖还是跳过。
+                McpFiles.requireNoSymlink(skillDir);
+                McpFiles.requireNoSymlink(file);
+                if (McpFiles.safeIsRegularFile(file)
+                        && java.util.Arrays.equals(Files.readAllBytes(file), desired)) {
                     unchanged++;
                     continue;
                 }
-                if (Files.isRegularFile(file) && !force) {
+                if (McpFiles.safeIsRegularFile(file) && !force) {
                     err.println("a different file already exists: " + file + " (pass --force to replace it)");
                     return PwCli.EXIT_INPUT;
                 }
                 Files.createDirectories(skillDir);
-                Files.write(file, desired);
+                McpFiles.atomicWrite(file, skill.body());
                 written++;
             } catch (IOException e) {
                 err.println("cannot write " + file + ": " + e.getMessage());

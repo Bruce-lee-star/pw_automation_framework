@@ -91,9 +91,10 @@ final class McpReset {
         claimedOut.set(true);
         int count = resets.incrementAndGet();
         String abandonedTool = claimed.tool();
-        //  只有被放弃的调用可能正握着 page 时才需要置毒：prompt/check 这类纯文本调用
-        //  没有浏览器会话，误置毒会让整个桥只剩重启一条路。
-        boolean browserTool = McpToolCatalog.isHostTool(abandonedTool);
+        //  只有被放弃的调用可能正握着"交互 page"时才需要置毒：prompt/check 这类纯文本调用
+        //  没有浏览器会话，run_plan 跑在独立 plan 靶场（换代即可，迟到的 worker 由它自己
+        //  做 plan 定向收口），两者都不该置毒交互面——误置毒会让整个桥只剩重启一条路。
+        boolean browserTool = McpToolCatalog.isInteractiveBrowserTool(abandonedTool);
         try {
             pool.nextGeneration();
             metrics.reset();
@@ -160,7 +161,7 @@ final class McpReset {
      * 因此这里既记录被放弃的工具，也记录复位本身与置毒结果。</p>
      */
     private static void auditReset(AgentGovernanceHarness governance, GovernanceContext context,
-                                   String abandonedTool, String callId, int resets,
+                                   String abandonedTool, String rpcId, int resets,
                                    boolean browserPoisoned, PrintStream err) {
         boolean abandoned = abandonedTool != null && !abandonedTool.isBlank();
         String tool = abandoned ? abandonedTool : RESET_TOOL_NAME;
@@ -179,7 +180,7 @@ final class McpReset {
                             "resets", String.valueOf(resets),
                             "browserPoisoned", String.valueOf(browserPoisoned),
                             "capabilityDowngraded", String.valueOf(browserPoisoned && abandoned),
-                            "abandoned", String.valueOf(abandoned)), callId)));
+                            "abandoned", String.valueOf(abandoned)), rpcId)));
         } catch (RuntimeException e) {
             McpProtocol.diagError("audit write failed for reset event: " + e);
             if (err != null) {

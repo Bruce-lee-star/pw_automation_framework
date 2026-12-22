@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution;
 
+import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -13,6 +14,7 @@ import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /** 随包 Skill 的结构与覆盖度校验：坏掉是零症状故障，只能靠断言发现。 */
@@ -173,6 +175,59 @@ public class SkillCatalogTest {
         SkillCatalog.materialize(dir);
         assertTrue("frontmatter name mismatch means the directory is not ours",
                 Files.isRegularFile(file));
+    }
+
+    @Test
+    public void materializeRejectsSymlinkedSkillDirectory() throws IOException {
+        Path dir = folder.newFolder("symlink-dir").toPath();
+        Path outside = folder.newFolder("symlink-dir-outside").toPath();
+        Path skillDir = dir.resolve(SkillCatalog.NAMES.get(0));
+        symlink(skillDir, outside);
+
+        assertThrows(McpDistributionException.class, () -> SkillCatalog.materialize(dir));
+
+        assertFalse("不得穿过符号链接写 SKILL.md",
+                Files.exists(outside.resolve(SkillCatalog.FILE_NAME)));
+        assertTrue("符号链接本身不得被替换或删除", Files.isSymbolicLink(skillDir));
+    }
+
+    @Test
+    public void materializeRejectsSymlinkedSkillFile() throws IOException {
+        Path dir = folder.newFolder("symlink-file").toPath();
+        Path skillDir = Files.createDirectories(dir.resolve(SkillCatalog.NAMES.get(0)));
+        Path outside = folder.newFile("symlink-file-outside").toPath();
+        Files.writeString(outside, "keep-me", StandardCharsets.UTF_8);
+        symlink(skillDir.resolve(SkillCatalog.FILE_NAME), outside);
+
+        assertThrows(McpDistributionException.class, () -> SkillCatalog.materialize(dir));
+
+        assertEquals("不得穿过符号链接改写目标文件", "keep-me",
+                Files.readString(outside, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void pruneRetiredDoesNotFollowSymlinkedDirectory() throws IOException {
+        Path dir = folder.newFolder("symlink-prune").toPath();
+        SkillCatalog.materialize(dir);
+        Path outside = folder.newFolder("symlink-prune-outside").toPath();
+        Path retired = outside.resolve(SkillCatalog.FILE_NAME);
+        Files.writeString(retired, "---\nname: retired-link\ndescription: \"gone\"\n---\n\n# 旧说明\n",
+                StandardCharsets.UTF_8);
+        Path link = dir.resolve("retired-link");
+        symlink(link, outside);
+
+        SkillCatalog.materialize(dir);
+
+        assertTrue("清理旧 Skill 不得跟随符号链接删除目标文件", Files.isRegularFile(retired));
+        assertTrue("符号链接本身应被跳过，而不是被删除", Files.isSymbolicLink(link));
+    }
+
+    private static void symlink(Path link, Path target) throws IOException {
+        try {
+            Files.createSymbolicLink(link, target);
+        } catch (IOException | UnsupportedOperationException e) {
+            Assume.assumeTrue("当前环境不允许创建符号链接", false);
+        }
     }
 
     @Test

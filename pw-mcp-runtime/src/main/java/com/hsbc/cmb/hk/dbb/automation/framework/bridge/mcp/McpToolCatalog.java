@@ -271,6 +271,17 @@ public final class McpToolCatalog {
         return isBrowserTool(name) || isWebMcpTool(name);
     }
 
+    /**
+     * 是否驱动"交互 harness"的页面会话：宿主工具里除 {@link #RUN_PLAN} 之外的全部。
+     *
+     * <p>{@code run_plan} 虽是宿主工具，但跑在独立 plan 靶场上。取消/复位它时若按
+     * {@link #isHostTool(String)} 一刀切地置毒或关会话，会误伤交互页面。把这条判据单独
+     * 抽象出来，让"要不要动交互面"只问这一处，新增宿主工具时也不会漏判。</p>
+     */
+    public static boolean isInteractiveBrowserTool(String name) {
+        return isHostTool(name) && !RUN_PLAN.equals(name);
+    }
+
     /** 是否对外暴露该工具（协议白名单全集）。 */
     public static boolean isExposed(String name) {
         return PROMPT.equals(name) || CHECK.equals(name)

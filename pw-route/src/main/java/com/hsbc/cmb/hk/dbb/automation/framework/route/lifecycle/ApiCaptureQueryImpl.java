@@ -20,9 +20,10 @@ import java.util.function.Predicate;
  * <p>本类在静态块中<b>自注册</b>到 {@link ApiCaptureQueryRegistry}，供 pw-web-ui 的业务门面
  * （{@code ApiCaptureContext.getCurrent()}）直接取用，无需依赖 pw-route。
  *
- * <p><b>业务只读边界</b>：{@code CaptureSink} 在唯一写入点只把
- * {@code CaptureStage.BODY_MATERIALIZED} 收录进非消费式历史，故本类所有查询天然只返回已物化记录，
- * 无需在各方法重复过滤；未物化终态仍可经 pw-route 的消费式诊断通道查看。
+ * <p><b>业务只读边界</b>：{@code CaptureSink} 在唯一写入点只收录<b>已定案</b>记录到非消费式历史：
+ * body 已物化的记录，以及已定案但 body 不可读（3xx / 流式 / 读取失败 / 句柄回收 / 超时）的记录。
+ * 后者保持原阶段、body 为 null 且带 {@code bodyUnavailableReason}，故本类所有查询天然排除
+ * 仍在等待的非终态，无需在各方法重复过滤；消费式诊断通道仍保留全量终态。
  */
 public final class ApiCaptureQueryImpl implements ApiCaptureQuery {
 

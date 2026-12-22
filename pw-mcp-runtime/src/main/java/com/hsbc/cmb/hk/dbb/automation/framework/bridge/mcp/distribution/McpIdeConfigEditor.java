@@ -86,10 +86,7 @@ public final class McpIdeConfigEditor {
                 }
                 root = (ObjectNode) parsed;
             }
-            String key = serversKey(root);
-            JsonNode container = root.get(key);
-            ObjectNode servers = container != null && container.isObject()
-                    ? (ObjectNode) container : root.putObject(key);
+            ObjectNode servers = servers(root);
             definitions.fields().forEachRemaining(entry -> servers.set(entry.getKey(), entry.getValue()));
             if (Files.exists(target)) {
                 createNumberedBackup(target);
@@ -233,27 +230,44 @@ public final class McpIdeConfigEditor {
 
     /** 选出要读写的 server 容器键：已有 {@code servers}（VS Code）优先，其次 {@code mcpServers}。 */
     public static String serversKey(ObjectNode root) {
-        if (root.hasNonNull("servers")) {
+        //  has() 而不是 hasNonNull()：显式 null 也是"这个容器存在但畸形"，必须交给 servers() 报错；
+        //  用 hasNonNull() 会把它当成键缺失，再 putObject 一个新容器把现场盖掉。
+        if (root.has(SERVERS_KEY)) {
             return SERVERS_KEY;
         }
-        return root.hasNonNull("mcpServers") ? LEGACY_SERVERS_KEY : SERVERS_KEY;
+        return root.has(LEGACY_SERVERS_KEY) ? LEGACY_SERVERS_KEY : SERVERS_KEY;
     }
 
-    /** 读取某个 server 段；两种容器键都能命中，供 doctor / init 复用。 */
+    /**
+     * 读取某个 server 段；两种容器键都能命中，供 doctor / init 复用。
+     *
+     * <p>键缺失返回 {@code null}（首次新增）；容器已存在但不是 object 时抛 input，
+     * 避免把"配置坏了"伪装成"还没有 pw 条目"。</p>
+     */
     public static JsonNode serverOf(JsonNode root, String serverKey) {
-        if (root == null || !root.isObject()) {
+        if (root == null || root.isNull()) {
             return null;
         }
-        String key = serversKey((ObjectNode) root);
-        JsonNode servers = root.get(key);
-        return servers == null || !servers.isObject() ? null : servers.get(serverKey);
+        if (!root.isObject()) {
+            throw McpDistributionException.input("mcp.json top level must be a JSON object");
+        }
+        ObjectNode object = (ObjectNode) root;
+        String key = serversKey(object);
+        if (!object.has(key)) {
+            return null;
+        }
+        JsonNode servers = object.get(key);
+        if (!servers.isObject()) {
+            throw McpDistributionException.input(key + " must be a JSON object");
+        }
+        return servers.get(serverKey);
     }
 
-    /** 取（必要时创建）server 容器；新文件默认写 VS Code 的 {@code servers}。 */
+    /** 取（必要时创建）server 容器；只有键真正缺失时才新建，显式 null/非 object 一律拒绝。 */
     private static ObjectNode servers(ObjectNode root) {
         String key = serversKey(root);
         JsonNode node = root.get(key);
-        if (node == null || node.isNull()) {
+        if (node == null) {
             return root.putObject(key);
         }
         if (!node.isObject()) {

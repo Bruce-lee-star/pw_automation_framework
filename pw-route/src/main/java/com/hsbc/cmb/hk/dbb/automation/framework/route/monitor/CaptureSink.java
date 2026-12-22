@@ -71,9 +71,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p><b>采集状态分层（{@link CaptureStage}）</b>：{@code MATCHED} = 命中规则、等待响应
  * （{@code pendingByPattern}）；{@code ARRIVED} = 响应到达、持有句柄、body 未物化
  * （{@code pendingMaterialization}）；{@code BODY_MATERIALIZED} = body 已在业务线程
- * 按策略完成处理（含按配置显式不读体）。未推进到终态的定案记录（超时 / 3xx / 流式 /
- * 句柄回收 / 协议失败）仍写日志与路由证据并注明原因，但<b>不进入业务只读查询</b>；
- * 消费式 {@link #dump()} 保留全量，作为诊断/报告通道。
+ * 按策略完成处理（含按配置显式不读体）。仍在等待的非终态不进入业务查询；但已定案而 body
+ * 不可读的终态（超时 / 3xx / 流式 / 句柄回收 / 协议失败）必须进入业务只读查询，
+ * 保留阶段、status/headers/timing 与请求快照，body 为 null 且带 {@code bodyUnavailableReason}。
+ * 消费式 {@link #dump()} 仍保留全量，作为诊断/报告通道。
  */
 public final class CaptureSink {
 
@@ -493,11 +494,11 @@ public final class CaptureSink {
         }
         CapturedApiCall call = toDto(snapshot, body, contentType, truncated, snapshot.captureSeq());
         captured.add(call);
-        // 【业务只读边界 · 单一写入点】只把 BODY_MATERIALIZED 收录进非消费式历史 history。
-        // 未推进到终态的定案记录（超时 / 3xx / 流式 / 句柄回收 / 协议失败）仍进诊断队列
-        // captured（由 dump 消费）+ 日志 + 路由证据（含原因），但绝不出现在
-        // peek/all/lastOf/byUrl/byChannel/waitFor 的返回里。闸门放在写入点而非 7 个读取点，
-        // 可杜绝"新增查询方法忘记过滤"这类漏网。
+        // 【业务只读边界 · 单一写入点】把「已定案」记录统一收录进非消费式历史 history。
+        // 能走到本方法的快照只有两类：body 已物化，或已定案但 body 不可读且带固定原因
+        // （超时 / 3xx / 流式 / 句柄回收 / 协议失败）。仍在等待响应/等待物化的非终态
+        // 根本不会调用本方法，因此不会被提前暴露。闸门放在写入点而非读取点，
+        // 杜绝"新增查询方法忘记过滤"这类漏网。
         if (isBusinessVisible(call)) {
             // 与消费式队列并行维护，保证"用例收尾复核真实流量"不会被框架自身的断言结算
             // （走 dump ⇒ 抽干 captured）抢走。上限同 maxCaptured，超出丢最旧。
@@ -534,7 +535,7 @@ public final class CaptureSink {
             // 诊断/报告通道保留全部终态：未物化的记录也写明阶段与原因，便于定位"为什么没有响应体"。
             String stageLine = "stage     : " + call.stage()
                     + (call.stage() == CaptureStage.BODY_MATERIALIZED
-                            ? " (business visible)" : " (business read suppressed)");
+                            ? " (body materialized)" : " (body unavailable)");
             String reasonLine = call.bodyUnavailableReason() == null ? null
                     : "bodyNote  : " + call.bodyUnavailableReason();
             evidence = call.detailWith(
@@ -634,31 +635,34 @@ public final class CaptureSink {
         flushPendingResponses();
     }
 
-    /** 业务只读判据：仅 body 已物化的记录进入 history（诊断/报告通道不受此限）。 */
+    /**
+     * 业务只读判据：已定案才允许进入 history（诊断/报告通道不受此限）。
+     *
+     * <p>唯一入队点保证本方法只会看到终态快照；带 bodyUnavailableReason 的未物化终态
+     * 同样可见，而仍在等待响应/等待物化的非终态没有快照、根本走不到这里。
+     */
     private static boolean isBusinessVisible(CapturedApiCall call) {
-        return call != null && call.stage() != null && call.stage().isBusinessVisible();
+        return call != null && call.stage() != null
+                && call.stage().isBusinessVisible(call.bodyUnavailableReason());
     }
 
     /**
      * 各阶段当前记录数（可观测；弱一致快照，仅用于诊断，非热路径）。
      *
-     * <p>{@code MATCHED} = 仍在 pending 等待响应 + 已超时定案但未物化的记录；
-     * {@code ARRIVED} = 待物化句柄 + 响应已到但 body 未能留存；
-     * {@code BODY_MATERIALIZED} = 业务只读可见的记录数（{@code history} 规模）。</p>
+     * <p>在途阶段来自 pending 索引；已定案阶段统一以业务历史 history 为准
+     * （含 body 不可读的终态），避免同一对象同时存在于 captured/history 时被重复计数。</p>
      */
     public java.util.EnumMap<CaptureStage, Integer> stageCounts() {
         java.util.EnumMap<CaptureStage, Integer> counts = new java.util.EnumMap<>(CaptureStage.class);
         for (CaptureStage s : CaptureStage.values()) {
             counts.put(s, 0);
         }
-        counts.put(CaptureStage.BODY_MATERIALIZED, historySize.get());
         for (ConcurrentLinkedQueue<CapturedExchange> pending : pendingByPattern.values()) {
             counts.merge(CaptureStage.MATCHED, pending.size(), Integer::sum);
         }
         counts.merge(CaptureStage.ARRIVED, pendingMaterialization.size(), Integer::sum);
-        for (CapturedApiCall c : captured) {
-            // materialized 已由 history 计数；captured 里只补未物化的定案记录，避免重复计数
-            if (c != null && c.stage() != null && c.stage() != CaptureStage.BODY_MATERIALIZED) {
+        for (CapturedApiCall c : history) {
+            if (c != null && c.stage() != null) {
                 counts.merge(c.stage(), 1, Integer::sum);
             }
         }
@@ -718,7 +722,7 @@ public final class CaptureSink {
                 // 超时窗口恒定用本 sink 的默认值（横切语义：不受 monitor 断言超时影响）
                 if (now - snapshot.recordedAtNanos() > defaultTimeoutMs * 1_000_000L) {
                     snapshot.markTimedOut();
-                    snapshot.markBodyUnavailable(REASON_TIMEOUT); // 停在 MATCHED：业务只读不可见
+                    snapshot.markBodyUnavailable(REASON_TIMEOUT); // 停在 MATCHED：已定案但无响应，仍对业务可见
                     timedOutCount.incrementAndGet();
                     pending.remove(snapshot);
                     enqueue(snapshot, null, null, false);

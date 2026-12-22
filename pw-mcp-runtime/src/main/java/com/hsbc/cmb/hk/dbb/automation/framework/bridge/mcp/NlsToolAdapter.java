@@ -10,6 +10,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * {@code nls} 工具：把业务仓的页面文案表变成模型可查的映射，而不是让它去猜。
@@ -42,21 +45,43 @@ public final class NlsToolAdapter {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /** UNC 路径：{@code \\host\share\...\file}，服务器名与共享目录都要折掉。 */
+    private static final Pattern UNC_PATH = Pattern.compile(
+            "[\\\\]{2}(?:[^\\\\/\\s;,)]+[\\\\/])+([^\\\\/\\s;,)]+)");
+    /** 盘符路径：{@code C:\dir\...\file}。 */
+    private static final Pattern WINDOWS_DRIVE_PATH = Pattern.compile(
+            "(?i)[A-Za-z]:[\\\\/](?:[^\\\\/\\s;,)]*[\\\\/])+([^\\\\/\\s;,)]+)");
+    /** 无盘符的裸盘符路径兜底：{@code C:\Users}。 */
+    private static final Pattern BARE_DRIVE_PATH = Pattern.compile("(?i)[A-Za-z]:[\\\\/][^\\s;,)]*");
+    /** POSIX 绝对路径候选；是否真为文件系统路径由 {@link #looksLikeFilesystemPath} 判定。 */
+    private static final Pattern POSIX_PATH = Pattern.compile("(?:/[^/\\s;,)]+)*/([^/\\s;,)]+)");
+    /** 与出域闸门同口径：路径首段命中已知本地根，或末段带文件扩展名才算文件系统形状。 */
+    private static final Set<String> FILESYSTEM_ROOTS = Set.of(
+            "Users", "home", "root", "var", "etc", "tmp", "temp", "opt", "usr", "bin", "sbin",
+            "lib", "lib64", "private", "Volumes", "Library", "System", "Applications",
+            "mnt", "media", "srv", "proc", "sys", "dev", "boot", "run", "snap", "nix",
+            "data", "logs", "log", "workspace", "workspaces", "repo", "repos", "build",
+            "target", "dist", "node_modules", "Downloads", "Desktop", "Documents", "Pictures",
+            "Videos", "AppData", "ProgramData", "Windows", "cache", "caches", "gradle");
+    private static final Pattern FILE_EXTENSION = Pattern.compile("\\.[A-Za-z][A-Za-z0-9]{0,7}$");
+
     /** {@code nls} 的入口；参数缺失/非法一律抛 {@link IllegalArgumentException}（映射成 -32602）。 */
     public SkeletonToolAdapter.Outcome query(String op, String key, String text, String prefix,
                                              Integer limit) {
         String operation = op == null ? "" : op.trim().toLowerCase(java.util.Locale.ROOT);
         int size = limit == null ? DEFAULT_LIMIT : Math.max(1, Math.min(MAX_LIMIT, limit));
-        if (!operation.isEmpty() && !List.of(OP_LOOKUP, OP_SEARCH, OP_LIST, OP_RELOAD).contains(operation)) {
+        if (!List.of(OP_LOOKUP, OP_SEARCH, OP_LIST, OP_RELOAD).contains(operation)) {
             throw new IllegalArgumentException("op must be one of lookup, search, list, reload; got '"
                     + op + "'");
         }
+        //  参数契约先于资源状态：空 op 与缺 key/text 是调用方错误，不能靠 available=false 掩盖。
+        validateArguments(operation, key, text);
         PageNls.Bundle bundle = OP_RELOAD.equals(operation) ? PageNls.reload() : PageNls.current();
         if (!bundle.available()) {
             //  不是错误：桥没配业务文案而已。给模型一条能解释给用户的话，比回 -32603 有用。
             ObjectNode payload = MAPPER.createObjectNode();
             payload.put("available", false);
-            payload.put("op", operation.isEmpty() ? OP_LIST : operation);
+            payload.put("op", operation);
             payload.put("hint", localOnly(PageNls.hint()));
             if (bundle.problem() != null) {
                 payload.put("problem", localOnly(bundle.problem()));
@@ -70,9 +95,19 @@ public final class NlsToolAdapter {
             case OP_LOOKUP -> lookup(bundle, key);
             case OP_SEARCH -> search(bundle, text, size);
             case OP_RELOAD -> list(bundle, prefix, size, OP_RELOAD, true);
-            case OP_LIST, "" -> list(bundle, prefix, size, OP_LIST, false);
+            case OP_LIST -> list(bundle, prefix, size, OP_LIST, false);
             default -> throw new IllegalStateException("validated NLS operation was not handled: " + operation);
         };
+    }
+
+    /** 按 op 的必填参数校验：与文案表是否可用无关，保证客户端总能拿到 -32602。 */
+    private static void validateArguments(String operation, String key, String text) {
+        if (OP_LOOKUP.equals(operation) && (key == null || key.isBlank())) {
+            throw new IllegalArgumentException("key is required when op=lookup");
+        }
+        if (OP_SEARCH.equals(operation) && (text == null || text.isBlank())) {
+            throw new IllegalArgumentException("text is required when op=search");
+        }
     }
 
     /**
@@ -96,17 +131,38 @@ public final class NlsToolAdapter {
 
     /** 掐目录、留文件名：排查要的是"哪个文件出错"，不是"谁的机器"。 */
     private static String maskPath(String token) {
-        String masked = token
-                .replaceAll("[A-Za-z]:[\\\\/](?:[^\\\\/\\s;,)]*[\\\\/])+", "<local>/")
-                .replaceAll("/(?:[^/\\s;,)]+/)+", "<local>/");
-        //  剩下不带目录分隔符的裸盘符（C:\Users 这类）整段折掉。
-        return masked.replaceAll("[A-Za-z]:[\\\\/][^\\s;,)]*", "<local>");
+        Matcher unc = UNC_PATH.matcher(token);
+        if (unc.find()) {
+            return unc.replaceAll("<local>/$1");
+        }
+        Matcher windows = WINDOWS_DRIVE_PATH.matcher(token);
+        if (windows.find()) {
+            return BARE_DRIVE_PATH.matcher(windows.replaceAll("<local>/$1")).replaceAll("<local>");
+        }
+        //  接口路径与本机路径同形：先按形状分流，只折文件系统路径，保留 /api/v1/nls/reload 这类端点。
+        if (looksLikeFilesystemPath(token.trim())) {
+            return POSIX_PATH.matcher(token).replaceAll("<local>/$1");
+        }
+        return token;
+    }
+
+    /** 与出域闸门一致的形状判据：已知本地根、隐藏段、上级跳转或带扩展名的文件名。 */
+    private static boolean looksLikeFilesystemPath(String path) {
+        if (!path.startsWith("/") || path.length() < 2) {
+            return false;
+        }
+        String[] segments = path.substring(1).split("/", -1);
+        for (String segment : segments) {
+            if (segment.startsWith(".") || segment.contains("..")
+                    || FILESYSTEM_ROOTS.contains(segment)) {
+                return true;
+            }
+        }
+        String last = segments[segments.length - 1];
+        return !last.isEmpty() && FILE_EXTENSION.matcher(last).find();
     }
 
     private SkeletonToolAdapter.Outcome lookup(PageNls.Bundle bundle, String key) {
-        if (key == null || key.isBlank()) {
-            throw new IllegalArgumentException("key is required when op=lookup");
-        }
         PageNls.Entry entry = bundle.byKey(key.trim());
         ObjectNode payload = MAPPER.createObjectNode();
         payload.put("available", true);
@@ -143,9 +199,6 @@ public final class NlsToolAdapter {
     }
 
     private SkeletonToolAdapter.Outcome search(PageNls.Bundle bundle, String text, int limit) {
-        if (text == null || text.isBlank()) {
-            throw new IllegalArgumentException("text is required when op=search");
-        }
         List<PageNls.Entry> matches = PageNls.search(text, limit);
         ObjectNode payload = MAPPER.createObjectNode();
         payload.put("available", true);

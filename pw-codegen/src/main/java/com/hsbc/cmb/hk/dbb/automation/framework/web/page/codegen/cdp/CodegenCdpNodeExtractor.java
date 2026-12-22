@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -222,6 +223,25 @@ public final class CodegenCdpNodeExtractor {
                     if (unique(bySrc)) return bySrc;
                 }
                 return cssStruct(el);
+            }
+            """;
+
+    /**
+     * 元素身份 JS 函数：对传入的元素数组返回稳定 id，并用 WeakMap 绑定节点身份。
+     *
+     * <p>CDP 解析拾取元素与 Playwright 定位器解析文本/role 目标时共用同一函数，
+     * 因此两边返回的 id 可直接比较；WeakMap 不污染 DOM，节点回收即释放。
+     */
+    private static final String STABLE_IDENTITY_FN = """
+            function (elements) {
+                var key = '__codegenSemanticIdentity__';
+                if (!window[key]) { window[key] = new WeakMap(); window[key + 'Seq'] = 0; }
+                var map = window[key];
+                return Array.prototype.map.call(elements, function (el) {
+                    var id = map.get(el);
+                    if (!id) { id = 'codegen-' + (++window[key + 'Seq']); map.set(el, id); }
+                    return id;
+                });
             }
             """;
 
@@ -1372,6 +1392,59 @@ public final class CodegenCdpNodeExtractor {
         // 连 -1 一起缓存：引擎不可用时不应在生成期反复重试。
         roleMatchCache.put(key, hits);
         return hits;
+    }
+
+    /**
+     * 供 Playwright {@code Locator.evaluateAll} 使用的元素身份函数（数组入参 → 稳定 id 数组）。
+     *
+     * <p>返回的是 JS 源码字符串，不暴露任何 Playwright 类型；与
+     * {@link #resolveElementIdentities(String)} 共用同一身份空间。
+     */
+    public static String stableIdentityFunction() {
+        return STABLE_IDENTITY_FN;
+    }
+
+    /**
+     * 解析 CSS 定位器命中的元素身份集合（CDP 侧）。
+     *
+     * <p>不可判定（选择器非法 / 页面导航 / CDP 异常）返回空集合，调用方只接受
+     * {@code size()==1} 的唯一结果，绝不把"查不到"当成"唯一"。
+     */
+    public Set<String> resolveElementIdentities(String cssSelector) {
+        if (cssSelector == null || cssSelector.isBlank()) return Set.of();
+        try {
+            String expression = "(function (fn, css) { return fn(document.querySelectorAll(css)); })("
+                    + STABLE_IDENTITY_FN + ", " + CdpJson.jsStringLiteral(cssSelector) + ")";
+            JsonObject payload = sender.send("Runtime.evaluate",
+                    Map.of("expression", expression, "returnByValue", true));
+            JsonObject remote = CdpJson.remoteObject(payload);
+            JsonArray values = remote == null ? null : CdpJson.arrayField(remote, "value");
+            Set<String> identities = new LinkedHashSet<>();
+            if (values != null) {
+                for (JsonElement value : values) {
+                    if (value != null && value.isJsonPrimitive()) {
+                        identities.add(value.getAsString());
+                    }
+                }
+            }
+            return Set.copyOf(identities);
+        } catch (Exception | LinkageError e) {
+            log.debug("[codegen][cdp] element identity resolution failed for '{}': {}",
+                    cssSelector, e.toString());
+            return Set.of();
+        }
+    }
+
+    /**
+     * role/name 命中数与拾取元素身份必须同时唯一。
+     *
+     * <p>只检查 count 会放过"唯一命中但不是拾取元素"的假阳性；只检查身份集合则无法证明
+     * role 定位器本身在 Playwright 引擎里唯一。两者缺一不可。
+     */
+    public boolean isRoleNameCountAndIdentityUnique(CodegenEntry entry) {
+        if (entry == null) return false;
+        if (countRoleMatches(entry) != 1) return false;
+        return resolveElementIdentities(entry.cssSelector).size() == 1;
     }
 
     /** 页面状态变化 / 新一轮复核前调用，避免复用上一轮 DOM 的命中数。 */

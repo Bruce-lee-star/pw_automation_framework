@@ -405,7 +405,9 @@ public final class McpDoctor {
                     }
                 }
             } catch (IOException | RuntimeException e) {
-                McpProtocol.diagWarn("client config unreadable while checking outbound switch: " + e);
+                //  容器畸形不是"没配开关"：降级成 WARN 会让人以为生产态仍然安全。
+                builder.error("Outbound loopback",
+                        "cannot verify the outbound loopback switch: " + e.getMessage());
             }
         }
         boolean enabled = McpConfig.outboundTestAllowLoopback(properties);

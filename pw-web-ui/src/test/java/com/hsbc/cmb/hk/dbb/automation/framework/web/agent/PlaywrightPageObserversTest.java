@@ -63,6 +63,26 @@ public class PlaywrightPageObserversTest {
         assertEquals(List.of("GET https://example.test/a -> timeout"), sink);
     }
 
+    /** 默认配置只订阅 console error / requestFailed，不得默认新增 response 事件订阅。 */
+    @Test
+    public void defaultConfigDoesNotSubscribeResponseEvents() {
+        String previous = System.getProperty(PlaywrightPageObservers.RESPONSE_DIAGNOSTICS_PROPERTY);
+        System.clearProperty(PlaywrightPageObservers.RESPONSE_DIAGNOSTICS_PROPERTY);
+        try {
+            BrowserContext context = mock(BrowserContext.class);
+            PlaywrightPageObservers observers = new PlaywrightPageObservers();
+            observers.attachTo(context, text -> {
+            });
+            verify(context, never()).onResponse(any());
+        } finally {
+            if (previous == null) {
+                System.clearProperty(PlaywrightPageObservers.RESPONSE_DIAGNOSTICS_PROPERTY);
+            } else {
+                System.setProperty(PlaywrightPageObservers.RESPONSE_DIAGNOSTICS_PROPERTY, previous);
+            }
+        }
+    }
+
     @Test
     public void responseDiagnosticsStayOptIn() {
         BrowserContext context = mock(BrowserContext.class);

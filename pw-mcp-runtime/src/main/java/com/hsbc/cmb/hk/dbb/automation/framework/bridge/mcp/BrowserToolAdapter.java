@@ -240,6 +240,18 @@ public final class BrowserToolAdapter {
         }
     }
 
+    /**
+     * run_plan 定向收口：只关宿主的 plan 靶场，绝不走 {@link #cancelCurrentSession()}。
+     *
+     * <p>被放弃的 run_plan worker 可能仍握着 plan 靶场的页面；它由 cleanup 车道收口即可。
+     * 交互 harness 的 lastPage 属于另一个会话，取消一次批量执行不能把它一起关掉。</p>
+     */
+    public void cancelPlanSessionOnly() {
+        if (host != null) {
+            host.cancelPlanSession();
+        }
+    }
+
     /** 在 worker 线程清空会话字段；调用方保证此刻没有别的线程在读写这些字段。 */
     public void forgetCurrentSession() {
         channel = null;
@@ -1563,7 +1575,9 @@ public final class BrowserToolAdapter {
         payload.put("screenshotIncluded", screenshotIncluded);
         if (includeScreenshot && diagnostics.screenshotReason() != null
                 && !diagnostics.screenshotReason().isBlank()) {
-            payload.put("screenshotReason", truncate(diagnostics.screenshotReason(), MAX_TEXT_CHARS));
+            //  screenshotReason 来自页面/宿主文本，与 url/title/consoleErrors 一样走统一脱敏入口。
+            payload.put("screenshotReason",
+                    truncate(AuditRedactor.text(diagnostics.screenshotReason()), MAX_TEXT_CHARS));
         }
         payload.put("truncated", diagnostics.truncated());
         payload.set("consoleErrors", redactedLines(diagnostics.consoleErrors()));
@@ -1948,7 +1962,8 @@ public final class BrowserToolAdapter {
         String observed = live == null || live.isBlank() ? url : live;
         Result observedBlocked = rejectObservedUrl(observed, McpToolCatalog.RUN_PLAN, "run_plan");
         if (observedBlocked != null) {
-            cancelCurrentSession();
+            //  落点属于 plan 靶场：只收口 plan 会话，绝不关掉交互 harness.lastPage。
+            cancelPlanSessionOnly();
             return observedBlocked;
         }
         snapshotPage = null;

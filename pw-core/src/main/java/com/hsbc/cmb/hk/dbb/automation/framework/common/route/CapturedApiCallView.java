@@ -144,7 +144,7 @@ public record CapturedApiCallView(
         return Collections.unmodifiableSet(channels);
     }
 
-    /** 业务只读契约：经 SPI 返回的记录恒为 {@link CaptureStage#BODY_MATERIALIZED}。 */
+    /** 响应体是否已物化；未物化终态也对业务可见，但本方法恒为 false（见 {@link CaptureStage#isBusinessVisible()}）。 */
     public boolean isBodyMaterialized() {
         return stage != null && stage.isBusinessVisible();
     }

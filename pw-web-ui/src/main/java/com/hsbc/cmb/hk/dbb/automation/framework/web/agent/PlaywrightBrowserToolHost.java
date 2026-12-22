@@ -35,10 +35,17 @@ public final class PlaywrightBrowserToolHost implements BrowserToolHost {
      */
     private final RouteTestBedHarness planHarness;
     private final AgentDriver driver;
+    /**
+     * 两类会话各自的收口动作。拆成可注入的 Runnable 是为了让"取消 run_plan 绝不碰交互会话"
+     * 能被离线断言（RouteTestBedHarness 是 final 且需要真实浏览器，无法在单测里 spy）。
+     * 生产路径恒为对应 harness 的 {@code closeCurrentSession()}。
+     */
+    private final Runnable interactiveSessionCloser;
+    private final Runnable planSessionCloser;
 
     /** 单语言环境（无 NLS 目录），启动参数复用框架配置。 */
     public PlaywrightBrowserToolHost() {
-        this(null, null);
+        this((NlsCatalog) null, (BrowserType.LaunchOptions) null);
     }
 
     /**
@@ -59,6 +66,17 @@ public final class PlaywrightBrowserToolHost implements BrowserToolHost {
         this.harness = new RouteTestBedHarness(nls, launchOptions, TimeoutProfile.webConfig());
         this.planHarness = new RouteTestBedHarness(nls, launchOptions, TimeoutProfile.policyDefaults());
         this.driver = new AgentDriver(planHarness, StepIdempotency.none(), AgentRuntimeContext.empty(), null);
+        this.interactiveSessionCloser = harness::closeCurrentSession;
+        this.planSessionCloser = planHarness::closeCurrentSession;
+    }
+
+    /** 测试用：只注入两类会话的收口动作，不创建真实靶场/浏览器。 */
+    PlaywrightBrowserToolHost(Runnable interactiveSessionCloser, Runnable planSessionCloser) {
+        this.harness = null;
+        this.planHarness = null;
+        this.driver = null;
+        this.interactiveSessionCloser = interactiveSessionCloser;
+        this.planSessionCloser = planSessionCloser;
     }
 
     @Override
@@ -89,7 +107,18 @@ public final class PlaywrightBrowserToolHost implements BrowserToolHost {
      */
     @Override
     public void cancelCurrentSession() {
-        harness.closeCurrentSession();
+        interactiveSessionCloser.run();
+    }
+
+    /**
+     * 只收口 run_plan 的独立靶场，绝不碰交互 harness.lastPage。
+     *
+     * <p>交互与 plan 是两份 {@link RouteTestBedHarness}（同一 launch 计划、不同会话）；取消
+     * run_plan 时若误关交互侧，随后 snapshot/locate 会指向已释放页面。这里只驱动 plan 那一份。</p>
+     */
+    @Override
+    public void cancelPlanSession() {
+        planSessionCloser.run();
     }
 
     @Override
@@ -100,7 +129,11 @@ public final class PlaywrightBrowserToolHost implements BrowserToolHost {
     }
 
     public void closeAll() {
-        harness.closeAll();
-        planHarness.closeAll();
+        if (harness != null) {
+            harness.closeAll();
+        }
+        if (planHarness != null) {
+            planHarness.closeAll();
+        }
     }
 }

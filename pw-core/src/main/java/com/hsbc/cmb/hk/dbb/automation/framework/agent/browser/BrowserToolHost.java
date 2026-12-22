@@ -52,6 +52,21 @@ public interface BrowserToolHost {
     }
 
     /**
+     * 定向取消 {@code run_plan} 的执行会话：只收口批量计划靶场，绝不触碰交互会话。
+     *
+     * <p>{@link #runPlan(StepPlan, String)} 跑在与交互页面隔离的靶场上。取消一次 run_plan 时
+     * 不能调用 {@link #cancelCurrentSession()}：那会关掉交互 harness 的 lastPage，使随后
+     * 基于该页面的 snapshot / locate 全部落空。两个会话分别是谁、谁该被关，只有宿主知道，
+     * 因此把"只关 plan 靶场"作为独立能力暴露出来。</p>
+     *
+     * <p>默认空实现：没有独立 plan 靶场的宿主（例如把 plan 与交互放在同一会话的实现）在
+     * run_plan 被放弃时无需额外收口；这不会破坏任何已有实现，也绝不会误关交互页面。</p>
+     */
+    default void cancelPlanSession() {
+        // no-op：不设默认 closeAll()/cancelCurrentSession()，避免误伤交互会话。
+    }
+
+    /**
      * 安装逐请求出站守卫：入口校验管不到子资源、302 与页面内 fetch，宿主必须把网络层也交出来。
      *
      * <p>默认空实现——不关心出站安全（例如纯离线靶场）的宿主可以不作实现；

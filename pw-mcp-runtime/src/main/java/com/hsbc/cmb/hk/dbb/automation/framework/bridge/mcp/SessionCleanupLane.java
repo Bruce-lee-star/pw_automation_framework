@@ -147,18 +147,22 @@ final class SessionCleanupLane implements AutoCloseable {
     public void close() {
         synchronized (lifecycleLock) {
             stopAccepting = true;
-            try {
-                //  队列无界，put 不会阻塞；用它而不是 offer，是为了不让"毒丸没进队"变成静默事实。
-                tasks.put(POISON);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                McpProtocol.diagWarn(err, "[mcp][warn] interrupted while stopping the session cleanup lane");
-            }
+            //  用 add 而不是 put：队列无界，add(offer) 不会阻塞也不会抛 InterruptedException。
+            //  put 在"调用线程已带中断标志"时会立即抛异常且毒丸不入队，worker 于是永久停在 take()；
+            //  add 保证毒丸必入队，且原样保留调用线程的中断标志。
+            tasks.add(POISON);
         }
+        //  join 响应中断：调用线程已带中断标志时它会立即抛异常，导致没等到 worker 真正退出。
+        //  先清标志拿到确定的 join 语义，等完再把标志恢复，既不吞掉中断也不让车道变成活线程。
+        boolean interrupted = Thread.interrupted();
         try {
             worker.join(CLOSE_JOIN_MILLIS);
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            interrupted = true;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
         if (worker.isAlive()) {
             McpProtocol.diagWarn(err, "[mcp][warn] session cleanup lane still running after "

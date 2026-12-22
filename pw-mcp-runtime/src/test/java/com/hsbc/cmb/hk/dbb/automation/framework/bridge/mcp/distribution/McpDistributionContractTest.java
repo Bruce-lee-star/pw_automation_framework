@@ -9,6 +9,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.McpStdioServer;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditRedactor;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.McpGovernanceConfig;
 import org.junit.After;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -522,6 +523,58 @@ public class McpDistributionContractTest {
     }
 
     @Test
+    public void mergeDefinitionsRejectsMalformedServerContainerWithoutRewriting() throws IOException {
+        Path ide = temp.newFolder("malformed-container").toPath().resolve("mcp.json");
+        String original = "{\"servers\":[],\"keep\":{\"owner\":\"team\"}}";
+        Files.writeString(ide, original, StandardCharsets.UTF_8);
+        ObjectNode definitions = MAPPER.createObjectNode();
+        definitions.putObject(McpIdeConfigEditor.SERVER_KEY).put("command", "pw-mcp");
+
+        assertThrows(McpDistributionException.class,
+                () -> McpIdeConfigEditor.mergeDefinitions(ide, definitions));
+
+        assertEquals("畸形容器必须原样保留，不能被静默替换", original,
+                Files.readString(ide, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void mergeRejectsExplicitNullServerContainer() throws IOException {
+        Path ide = temp.newFolder("null-container").toPath().resolve("mcp.json");
+        String original = "{\"mcpServers\":null,\"keep\":1}";
+        Files.writeString(ide, original, StandardCharsets.UTF_8);
+        ObjectNode definitions = MAPPER.createObjectNode();
+        definitions.putObject(McpIdeConfigEditor.SERVER_KEY).put("command", "pw-mcp");
+
+        assertThrows(McpDistributionException.class,
+                () -> McpIdeConfigEditor.mergeDefinitions(ide, definitions));
+
+        assertEquals("显式 null 容器也是畸形输入，不得补一个新容器掩盖它", original,
+                Files.readString(ide, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void doctorReportsMalformedServerContainerAsError() throws Exception {
+        Path root = temp.newFolder("doctor-malformed-container").toPath();
+        McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
+        Path configPath = root.resolve(".pw-mcp/config.json");
+        Files.createDirectories(Objects.requireNonNull(configPath.getParent()));
+        Files.writeString(configPath, MAPPER.writeValueAsString(template), StandardCharsets.UTF_8);
+        Path ide = McpProjectHome.clientConfigFile(root).toAbsolutePath().normalize();
+        Files.createDirectories(Objects.requireNonNull(ide.getParent()));
+        Files.writeString(ide, "{\"servers\":[]}", StandardCharsets.UTF_8);
+
+        McpDoctor.Report report = McpDoctor.check(root, configPath, 200);
+
+        assertTrue("畸形容器不能只报 WARN: " + report.checks(), report.checks().stream()
+                .anyMatch(check -> check.level() == McpDoctor.Level.ERROR
+                        && "Client config".equals(check.name())
+                        && check.message().contains("must be a JSON object")));
+        assertTrue("出站开关检查也必须把畸形容器报成 ERROR: " + report.checks(), report.checks().stream()
+                .anyMatch(check -> check.level() == McpDoctor.Level.ERROR
+                        && "Outbound loopback".equals(check.name())));
+    }
+
+    @Test
     public void launcherMapsConfigToBridgeProperties() throws IOException {
         Path root = temp.newFolder("project").toPath();
         McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));
@@ -945,6 +998,64 @@ public class McpDistributionContractTest {
         Files.writeString(sums, "a".repeat(64) + "  C:escape.jar\n", StandardCharsets.UTF_8);
         assertThrows(McpDistributionException.class,
                 () -> McpChecksums.verifyTree(dest, sums));
+    }
+
+    @Test
+    public void unzipEnforcesEntryAndTotalSizeLimits() throws Exception {
+        Path zip = temp.newFile("size-limits.zip").toPath();
+        try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(zip))) {
+            out.putNextEntry(new ZipEntry("a.bin"));
+            out.write(new byte[6]);
+            out.closeEntry();
+            out.putNextEntry(new ZipEntry("b.bin"));
+            out.write(new byte[5]);
+            out.closeEntry();
+        }
+
+        Path tooLargeEntry = temp.newFolder("size-entry").toPath();
+        assertThrows(McpDistributionException.class,
+                () -> McpFiles.unzip(zip, tooLargeEntry, 4, 100));
+        Path tooLargeTotal = temp.newFolder("size-total").toPath();
+        assertThrows(McpDistributionException.class,
+                () -> McpFiles.unzip(zip, tooLargeTotal, 6, 10));
+        assertEquals("单条目限制必须在写盘前拒绝", 0, countRegularFiles(tooLargeEntry));
+        assertEquals("总量预检必须挡住后续条目，而不是先写半份再失败", 1,
+                countRegularFiles(tooLargeTotal));
+    }
+
+    @Test
+    public void unzipRejectsSymlinkedParentInTarget() throws Exception {
+        Path root = temp.newFolder("unzip-symlink").toPath();
+        Path target = root.resolve("target");
+        Files.createDirectories(target);
+        Path outside = root.resolve("outside");
+        Files.createDirectories(outside);
+        Path linkedParent = target.resolve("linked");
+        try {
+            Files.createSymbolicLink(linkedParent, outside);
+        } catch (IOException | UnsupportedOperationException e) {
+            Assume.assumeTrue("当前环境不允许创建符号链接", false);
+        }
+        Path zip = temp.newFile("symlink-parent.zip").toPath();
+        try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(zip))) {
+            out.putNextEntry(new ZipEntry("linked/escaped.txt"));
+            out.write("outside".getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+        }
+
+        assertThrows(McpDistributionException.class, () -> McpFiles.unzip(zip, target));
+
+        assertFalse("不得通过目标目录中的符号链接写到外面",
+                Files.exists(outside.resolve("escaped.txt")));
+    }
+
+    private static long countRegularFiles(Path root) throws IOException {
+        if (!Files.exists(root)) {
+            return 0;
+        }
+        try (var walk = Files.walk(root)) {
+            return walk.filter(Files::isRegularFile).count();
+        }
     }
 
     private static Map<String, String> saveProperties() {

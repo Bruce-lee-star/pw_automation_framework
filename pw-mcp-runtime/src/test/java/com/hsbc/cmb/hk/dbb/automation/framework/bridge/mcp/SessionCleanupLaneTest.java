@@ -109,6 +109,35 @@ public class SessionCleanupLaneTest {
     }
 
     @Test
+    public void closeEnqueuesPoisonAndTerminatesWhenCallerIsInterrupted() throws Exception {
+        SessionCleanupLane lane = newLane();
+        Thread worker = lane.thread();
+        try {
+            //  调用线程已带中断标志：put(POISON) 会立刻抛 InterruptedException，
+            //  修复前毒丸因此没入队，daemon worker 在 tasks.take() 上永久等待。
+            Thread.currentThread().interrupt();
+            lane.close();
+            assertTrue("中断标志不得阻止毒丸入队，车道必须终止", lane.terminated());
+            assertFalse("close 之后不得残留仍在 take() 上等待的 worker", worker.isAlive());
+        } finally {
+            Thread.interrupted(); // 清掉本用例置位的中断标志，避免污染同线程后续用例
+        }
+    }
+
+    @Test
+    public void closePreservesCallerInterruptFlagAfterPoisonEnqueue() {
+        SessionCleanupLane lane = newLane();
+        try {
+            Thread.currentThread().interrupt();
+            lane.close();
+            assertTrue("close 收口后必须恢复调用线程的中断标志（中断语义不能丢）",
+                    Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
     public void closeNeverStrandsAConcurrentSubmission() throws Exception {
         for (int i = 0; i < 200; i++) {
             SessionCleanupLane lane = newLane();

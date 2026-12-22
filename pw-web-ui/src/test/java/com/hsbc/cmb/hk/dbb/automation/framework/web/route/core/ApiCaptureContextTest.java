@@ -4,15 +4,12 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiCaptureQuery;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.ApiCaptureQueryRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.CaptureStage;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.CapturedApiCallView;
-import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RequestOriginView;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.core.RuntimeProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.web.lifecycle.PlaywrightManager;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
-import com.microsoft.playwright.Request;
-import com.microsoft.playwright.Response;
 import com.microsoft.playwright.TimeoutError;
 import org.junit.After;
 import org.junit.Before;
@@ -23,26 +20,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
-import static org.mockito.Mockito.when;
 
 /**
- * {@link ApiCaptureContext} 门面契约：查询方法逐一转发给 pw-core 的 SPI，
- * {@link ApiCaptureContext#waitForApiResponse(String, Runnable, long)} 基于 Playwright
- * {@code Page.waitForResponse} 事件等待真实响应（非轮询采集历史）。
+ * {@link ApiCaptureContext} 门面契约：查询与等待全部经 pw-core SPI，
+ * 等待链路复用 route 采集序号与历史通道，不再注册 Playwright response 事件。
  *
  * <p><b>测试卫生</b>：{@link ApiCaptureQueryRegistry} 与 {@code PlaywrightManager} 的 provider 都是
  * <b>进程级静态</b>，故 {@code @Before/@After} 双双复位，避免污染同 JVM 其它用例。
@@ -51,7 +43,6 @@ public class ApiCaptureContextTest {
 
     private BrowserContext context;
     private Page page;
-    private Response response;
     private final StubQuery stub = new StubQuery();
 
     @Before
@@ -59,8 +50,6 @@ public class ApiCaptureContextTest {
         ApiCaptureQueryRegistry.clear();
         context = mock(BrowserContext.class);
         page = mock(Page.class);
-        response = mock(Response.class);
-        // 正式单测接缝（WEB-P0-2）：替换运行时对象源 ⇒ context()/getPage() 返回本用例 mock
         PlaywrightManager.setProvider(new StubProvider(context, page));
     }
 
@@ -93,7 +82,6 @@ public class ApiCaptureContextTest {
 
     @Test
     public void facadeDegradesToEmptyResultsWhenNoSpiIsAvailable() {
-        // 未注册实现：pw-route 不在 classpath ⇒ Registry.get() 为 null ⇒ 全部降级（且不得依赖 Context 可用）
         ApiCaptureQueryRegistry.clear();
         ApiCaptureContext facade = ApiCaptureContext.getCurrent();
 
@@ -116,7 +104,6 @@ public class ApiCaptureContextTest {
         assertSame("隔离维度必须是当前线程的 Context", context, stub.lastContext);
     }
 
-    /** getStoredResponse：返回最近一次记录的 body，隔离维度与匹配口径与 getLastApiCall 一致。 */
     @Test
     public void getStoredResponse_returnsResponseBodyOfLastCall() {
         ApiCaptureQueryRegistry.register(stub);
@@ -127,7 +114,25 @@ public class ApiCaptureContextTest {
         assertEquals("endpoint 必须原样传递", "/api/login", stub.lastArg);
     }
 
-    /** 无记录 / 未采集 body / SPI 缺席三种降级都返回 null，绝不抛异常。 */
+    /** 已定案但 body 不可读的记录仍须通过业务门面可见；body 本身为 null。 */
+    @Test
+    public void getLastApiCall_seesUnmaterializedRecordWithBodyUnavailableReason() {
+        ApiCaptureQueryRegistry.register(stub);
+        stub.lastView = new CapturedApiCallView("/api/login", "GET", "https://host/api/login",
+                Map.of(), null, 302, Map.of("location", "/next"), null, false, 1L, false, 0L,
+                Set.of("MONITOR"), "text/html", null, null,
+                CaptureStage.ARRIVED, "redirect response body not available");
+
+        CapturedApiCallView view = ApiCaptureContext.getCurrent().getLastApiCall("/api/login");
+
+        assertNotNull("未物化终态必须在业务查询结果中", view);
+        assertEquals(CaptureStage.ARRIVED, view.stage());
+        assertEquals("redirect response body not available", view.bodyUnavailableReason());
+        assertEquals(Integer.valueOf(302), view.responseStatus());
+        assertEquals("/next", view.responseHeaders().get("location"));
+        assertNull(view.responseBody());
+    }
+
     @Test
     public void getStoredResponse_degradesToNullWithoutRecordBodyOrSpi() {
         ApiCaptureQueryRegistry.register(stub);
@@ -140,125 +145,93 @@ public class ApiCaptureContextTest {
         assertNull("pw-route 缺席（SPI 未注册）", ApiCaptureContext.getCurrent().getStoredResponse("/api/login"));
     }
 
-    /** 动作在 Playwright waitForResponse 内执行，返回真实响应 body 并按 endpoint 边界匹配 URL。 */
+    /** 等待完全走 SPI 快照；动作在等待注册后执行，endpoint 谓词按 URL 边界匹配。 */
     @Test
-    public void waitForApiResponse_waitsForRealPlaywrightResponseWithAction() {
-        AtomicReference<Predicate<Response>> capturedPredicate = new AtomicReference<>();
-        AtomicReference<Page.WaitForResponseOptions> capturedOptions = new AtomicReference<>();
+    public void waitForApiResponse_returnsCapturedSnapshotBody() {
+        ApiCaptureQueryRegistry.register(stub);
+        stub.sequence = 7L;
+        stub.waitResult = viewWithBody("{\"ok\":true}");
         List<String> events = new ArrayList<>();
-        when(page.waitForResponse(org.mockito.ArgumentMatchers.<Predicate<Response>>any(), any(Page.WaitForResponseOptions.class),
-                any(Runnable.class))).thenAnswer(inv -> {
-                    capturedPredicate.set(inv.getArgument(0));
-                    capturedOptions.set(inv.getArgument(1));
-                    events.add("wait-registered");
-                    ((Runnable) inv.getArgument(2)).run();
-                    return response;
-                });
-        when(response.finished()).thenReturn(null);
-        when(response.text()).thenReturn("{\"ok\":true}");
 
         String body = ApiCaptureContext.getCurrent().waitForApiResponse(
                 "/api/login", () -> events.add("action"), 1_500L);
 
         assertEquals("{\"ok\":true}", body);
-        assertEquals("动作必须在 waitForResponse 注册之后执行",
-                List.of("wait-registered", "action"), events);
-        assertEquals("timeout 必须透传到 Playwright 选项", 1_500.0, capturedOptions.get().timeout, 0.0);
-        verify(response).finished();
-        verify(response).text();
+        assertEquals(List.of("action"), events);
+        assertEquals("等待必须发生在动作之后", 1, stub.waitCalls);
+        assertEquals("timeout 必须透传给 SPI", 1_500L, stub.lastTimeoutMs);
 
-        Predicate<Response> endpointPredicate = capturedPredicate.get();
-        Response exactPath = mock(Response.class);
-        when(exactPath.url()).thenReturn("https://host/api/login?next=1");
-        assertTrue("路径端点应命中完整 URL", endpointPredicate.test(exactPath));
-
-        Response fullUrl = mock(Response.class);
-        when(fullUrl.url()).thenReturn("https://host/api/login");
-        assertTrue("完整 URL 端点应命中", endpointPredicate.test(fullUrl));
-
-        Response other = mock(Response.class);
-        when(other.url()).thenReturn("https://host/api/login-history");
+        Predicate<CapturedApiCallView> endpointPredicate = stub.lastPredicate;
+        assertTrue("路径端点应命中完整 URL", endpointPredicate.test(viewWithUrl("https://host/api/login?next=1")));
+        assertTrue("完整 URL 端点应命中", endpointPredicate.test(viewWithUrl("https://host/api/login")));
         assertFalse("边界必须为 / ? # 或结尾，不能误命中前缀相同的接口",
-                endpointPredicate.test(other));
+                endpointPredicate.test(viewWithUrl("https://host/api/login-history")));
     }
 
-    /** waitForApi(endpoint, action, timeout)：事件等待真实响应并返回完整只读快照。 */
+    /** 不得重新注册 response 事件订阅；page 对象应完全未被触碰。 */
     @Test
-    public void waitForApi_returnsSnapshotBuiltFromRealResponse() {
-        Request request = mock(Request.class);
-        when(request.method()).thenReturn("POST");
-        when(request.allHeaders()).thenReturn(Map.of("x-trace", "t-1"));
-        when(response.request()).thenReturn(request);
-        when(response.url()).thenReturn("https://host/api/login");
-        when(response.status()).thenReturn(200);
-        when(response.headers()).thenReturn(Map.of("content-type", "application/json"));
-        when(response.headerValue("content-type")).thenReturn("application/json");
-        when(response.finished()).thenReturn(null);
-        when(response.text()).thenReturn("{\"ok\":true}");
-        List<String> events = new ArrayList<>();
-        when(page.waitForResponse(org.mockito.ArgumentMatchers.<Predicate<Response>>any(), any(Page.WaitForResponseOptions.class),
-                any(Runnable.class))).thenAnswer(inv -> {
-                    events.add("wait-registered");
-                    ((Runnable) inv.getArgument(2)).run();
-                    return response;
-                });
+    public void waitForApiResponse_doesNotRegisterResponseEventListener() {
+        ApiCaptureQueryRegistry.register(stub);
+        stub.waitResult = viewWithBody("ok");
+
+        assertEquals("ok", ApiCaptureContext.getCurrent().waitForApiResponse(
+                "/api/login", () -> { }, 1_000L));
+
+        verifyNoInteractions(page);
+    }
+
+    /** 动作前取采集序号，动作后的等待只接受 sequence+1 起的记录，避免过期命中。 */
+    @Test
+    public void waitForApiResponse_usesCaptureSequenceToAvoidStaleHit() {
+        ApiCaptureQueryRegistry.register(stub);
+        stub.sequence = 41L;
+        stub.waitResult = viewWithBody("fresh");
+
+        assertEquals("fresh", ApiCaptureContext.getCurrent().waitForApiResponse(
+                "/api/login", () -> { }, 1_000L));
+        assertEquals("门槛必须是动作前序号 +1", 42L, stub.lastMinCaptureSeq);
+        assertSame(context, stub.lastContext);
+    }
+
+    /** waitForApi 返回 SPI 提供的已物化快照，不自行构造 Playwright Response 视图。 */
+    @Test
+    public void waitForApi_returnsCapturedSnapshot() {
+        ApiCaptureQueryRegistry.register(stub);
+        CapturedApiCallView captured = viewWithBody("{\"ok\":true}");
+        stub.waitResult = captured;
 
         CapturedApiCallView view = ApiCaptureContext.getCurrent().waitForApi(
-                "/api/login", () -> events.add("action"), 1_000L);
+                "/api/login", () -> { }, 1_000L);
 
-        assertTrue("动作必须在 waitForResponse 注册之后执行",
-                events.equals(List.of("wait-registered", "action")));
-        assertEquals("/api/login", view.pattern());
-        assertEquals("POST", view.method());
-        assertEquals("https://host/api/login", view.url());
-        assertEquals("t-1", view.requestHeaders().get("x-trace"));
-        assertEquals(Integer.valueOf(200), view.responseStatus());
-        assertEquals("{\"ok\":true}", view.responseBody());
-        assertEquals("application/json", view.contentType());
-        assertTrue("响应体字节必须与文本一致",
-                java.util.Arrays.equals("{\"ok\":true}".getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                        view.responseBodyBytes()));
+        assertSame("必须原样返回 route 采集快照", captured, view);
         assertEquals(CaptureStage.BODY_MATERIALIZED, view.stage());
-        assertEquals(RequestOriginView.UNKNOWN, view.origin());
-        assertTrue("channels 为空（非路由采集快照）", view.channels().isEmpty());
+        assertSame(context, stub.lastContext);
     }
 
-    /** waitForApi 超时 / 无 Page 与 waitForApiResponse 保持一致返回 null。 */
     @Test
-    public void waitForApi_returnsNullOnTimeoutOrMissingPage() {
-        when(page.waitForResponse(org.mockito.ArgumentMatchers.<Predicate<Response>>any(), any(Page.WaitForResponseOptions.class),
-                any(Runnable.class))).thenThrow(new TimeoutError("Timeout 100ms exceeded"));
+    public void waitForApi_returnsNullOnTimeoutOrMissingSpi() {
+        ApiCaptureQueryRegistry.register(stub);
+        stub.waitResult = null;
         assertNull(ApiCaptureContext.getCurrent().waitForApi("/api/login", () -> { }, 100L));
 
-        PlaywrightManager.setProvider(new StubProvider(context, null));
-        assertNull(ApiCaptureContext.getCurrent().waitForApi("/api/login", () -> { }, 100L));
+        ApiCaptureQueryRegistry.clear();
+        assertNull("SPI 缺席时安全降级", ApiCaptureContext.getCurrent().waitForApi("/api/login", () -> { }, 100L));
     }
 
-    /** 超时返回 null；动作仍会执行（由 Playwright 内部在等待注册后触发）。 */
     @Test
     public void waitForApiResponse_returnsNullOnTimeout() {
+        ApiCaptureQueryRegistry.register(stub);
         AtomicBoolean ran = new AtomicBoolean(false);
-        when(page.waitForResponse(org.mockito.ArgumentMatchers.<Predicate<Response>>any(), any(Page.WaitForResponseOptions.class),
-                any(Runnable.class))).thenAnswer(inv -> {
-                    ((Runnable) inv.getArgument(2)).run();
-                    throw new TimeoutError("Timeout 100ms exceeded");
-                });
 
         assertNull(ApiCaptureContext.getCurrent()
                 .waitForApiResponse("/api/login", () -> ran.set(true), 100L));
         assertTrue("动作必须执行", ran.get());
     }
 
-    /** 动作自身抛出的 TimeoutError 必须原样上抛，不能被等待响应超时的 catch 吞掉。 */
     @Test
     public void waitForApiResponse_rethrowsActionTimeoutError() {
+        ApiCaptureQueryRegistry.register(stub);
         TimeoutError actionFailure = new TimeoutError("click action timeout");
-        when(page.waitForResponse(org.mockito.ArgumentMatchers.<Predicate<Response>>any(), any(Page.WaitForResponseOptions.class),
-                any(Runnable.class))).thenAnswer(inv -> {
-                    Runnable action = inv.getArgument(2);
-                    action.run();
-                    return response;
-                });
 
         try {
             ApiCaptureContext.getCurrent().waitForApiResponse(
@@ -269,11 +242,12 @@ public class ApiCaptureContextTest {
         } catch (TimeoutError actual) {
             assertSame(actionFailure, actual);
         }
+        assertEquals("动作失败后不得发起等待", 0, stub.waitCalls);
     }
 
-    /** 无 Page、响应体未完成、非法入参均安全返回 null。 */
     @Test
     public void waitForApiResponse_degradesSafely() {
+        ApiCaptureQueryRegistry.register(stub);
         AtomicBoolean ran = new AtomicBoolean(false);
 
         assertNull("endpoint 为 null", ApiCaptureContext.getCurrent()
@@ -285,25 +259,19 @@ public class ApiCaptureContextTest {
         assertNull("timeout 非正数", ApiCaptureContext.getCurrent()
                 .waitForApiResponse("/api/login", () -> ran.set(true), 0L));
         assertFalse("非法入参不得执行动作", ran.get());
+        assertEquals(0, stub.waitCalls);
         verifyNoInteractions(page);
-
-        PlaywrightManager.setProvider(new StubProvider(context, null));
-        assertNull("当前线程无 Page 时返回 null", ApiCaptureContext.getCurrent()
-                .waitForApiResponse("/api/login", () -> ran.set(true), 100L));
-        assertFalse("无 Page 时不得执行动作", ran.get());
-
-        PlaywrightManager.setProvider(new StubProvider(context, page));
-        when(page.waitForResponse(org.mockito.ArgumentMatchers.<Predicate<Response>>any(), any(Page.WaitForResponseOptions.class),
-                any(Runnable.class))).thenReturn(response);
-        when(response.finished()).thenReturn("net::ERR_FAILED");
-        assertNull("响应未正常完成时返回 null", ApiCaptureContext.getCurrent()
-                .waitForApiResponse("/api/login", () -> { }, 100L));
-        verify(response, never()).text();
     }
 
     private static CapturedApiCallView viewWithBody(String body) {
         return new CapturedApiCallView("/api/login", "GET", "https://host/api/login",
                 Map.of(), null, 200, Map.of(), body, false, 1L, false, 0L,
+                Set.of(), "application/json", null, null);
+    }
+
+    private static CapturedApiCallView viewWithUrl(String url) {
+        return new CapturedApiCallView("/api/login", "GET", url,
+                Map.of(), null, 200, Map.of(), "ok", false, 1L, false, 0L,
                 Set.of(), "application/json", null, null);
     }
 
@@ -317,6 +285,12 @@ public class ApiCaptureContextTest {
         private Object lastContext;
         private String lastArg;
         private CapturedApiCallView lastView;
+        private CapturedApiCallView waitResult;
+        private long sequence = -1L;
+        private long lastMinCaptureSeq;
+        private long lastTimeoutMs;
+        private int waitCalls;
+        private Predicate<CapturedApiCallView> lastPredicate;
 
         @Override
         public List<CapturedApiCallView> getAllApiCalls(Object context) {
@@ -352,10 +326,26 @@ public class ApiCaptureContextTest {
         }
 
         @Override
+        public long capturedApiSequence(Object context) {
+            this.lastContext = context;
+            return sequence;
+        }
+
+        @Override
         public CapturedApiCallView waitForApi(Object context, Predicate<CapturedApiCallView> predicate,
                                               long timeoutMs) {
+            return waitForApi(context, predicate, timeoutMs, 0L);
+        }
+
+        @Override
+        public CapturedApiCallView waitForApi(Object context, Predicate<CapturedApiCallView> predicate,
+                                              long timeoutMs, long minCaptureSeq) {
             this.lastContext = context;
-            return null;
+            this.lastPredicate = predicate;
+            this.lastTimeoutMs = timeoutMs;
+            this.lastMinCaptureSeq = minCaptureSeq;
+            this.waitCalls++;
+            return waitResult;
         }
 
         @Override

@@ -201,11 +201,23 @@ public final class McpProtocol {
                                   BrowserToolAdapter browserAdapter, ApiToolAdapter apiAdapter,
                                   AgentGovernanceHarness governance, GovernanceContext context,
                                   ProgressSink progress, ProtocolLimiters limiters) {
+        return handle(request, adapter, browserAdapter, apiAdapter, governance, context,
+                progress, limiters, McpResultCallIds.shared());
+    }
+
+    /**
+     * 与上面同义，但把"结果帧 → 调用票据"登记表也由组合根注入（每桥一份）。
+     */
+    public static JsonNode handle(JsonNode request, SkeletonToolAdapter adapter,
+                                  BrowserToolAdapter browserAdapter, ApiToolAdapter apiAdapter,
+                                  AgentGovernanceHarness governance, GovernanceContext context,
+                                  ProgressSink progress, ProtocolLimiters limiters,
+                                  McpResultCallIds resultCallIds) {
         BrowserToolAdapter browser = browserAdapter == null
                 ? BrowserToolAdapter.unavailable() : browserAdapter;
         ApiToolAdapter api = apiAdapter == null ? ApiToolAdapter.unavailable() : apiAdapter;
         return handle(request, AdapterToolInvoker.of(adapter, browser, api), governance, context,
-                progress, limiters);
+                progress, limiters, resultCallIds);
     }
 
     /**
@@ -220,7 +232,17 @@ public final class McpProtocol {
     public static JsonNode handle(JsonNode request, ToolInvoker invoker,
                                   AgentGovernanceHarness governance, GovernanceContext context,
                                   ProgressSink progress, ProtocolLimiters limiters) {
+        return handle(request, invoker, governance, context, progress, limiters,
+                McpResultCallIds.shared());
+    }
+
+    /** 工具调用入口；结果帧登记表由组合根按桥实例注入。 */
+    public static JsonNode handle(JsonNode request, ToolInvoker invoker,
+                                  AgentGovernanceHarness governance, GovernanceContext context,
+                                  ProgressSink progress, ProtocolLimiters limiters,
+                                  McpResultCallIds resultCallIds) {
         ProtocolLimiters windows = Objects.requireNonNull(limiters, "limiters");
+        Objects.requireNonNull(resultCallIds, "resultCallIds");
         if (invoker == null) {
             throw new IllegalArgumentException("tool invoker must not be null");
         }
@@ -281,7 +303,7 @@ public final class McpProtocol {
                 case "resources/list", "prompts/list" -> error(id, METHOD_NOT_FOUND,
                         method + " is not implemented by this server; only the tools capability is advertised");
                 case "tools/call" -> callTool(request.get("params"), id, invoker,
-                        effectiveGovernance, effectiveContext, effectiveProgress, windows);
+                        effectiveGovernance, effectiveContext, effectiveProgress, windows, resultCallIds);
                 case "shutdown", "exit" -> error(id, METHOD_NOT_FOUND,
                         method + " is not implemented by this stdio bridge; close stdin to stop it");
                 case "resources/read", "resources/subscribe", "resources/unsubscribe", "prompts/get" ->
@@ -420,11 +442,13 @@ public final class McpProtocol {
                 + "operations are explicitly registered. One JSON-RPC object per line; batch frames are "
                 + "not supported. Pass params._meta.progressToken to receive start/end "
                 + "notifications/progress (0/1 only, no intermediate percentage). Send "
-                + "notifications/cancelled with the in-flight requestId to cancel it: the page session "
-                + "is closed (next open_page rebuilds it) but browser tools stay enabled; after a result "
-                + "with cancelled=true, ignore any late result for that requestId. pw/inflight/reset is "
-                + "the heavyweight alternative that abandons the worker and disables browser tools until "
-                + "restart. Lifecycle shutdown/exit are not implemented; close stdin to stop this stdio "
+                + "notifications/cancelled with the in-flight requestId to cancel it: an interactive "
+                + "page session is closed (next open_page rebuilds it) while a cancelled run_plan only "
+                + "tears down its own isolated plan range — the interactive page and browser tools stay "
+                + "enabled; after a result with cancelled=true, ignore any late result for that requestId. "
+                + "pw/inflight/reset is the heavyweight alternative that abandons the worker and disables "
+                + "interactive browser tools until restart (a run_plan reset only rotates its own range). "
+                + "Lifecycle shutdown/exit are not implemented; close stdin to stop this stdio "
                 + "bridge. Only the tools capability is advertised; resources/list, resources/read,"
                 + " resources/subscribe, resources/unsubscribe, prompts/list and prompts/get are not"
                 + " implemented and return METHOD_NOT_FOUND rather than success with empty data."
@@ -567,14 +591,15 @@ public final class McpProtocol {
     private static JsonNode callTool(JsonNode params, JsonNode id, ToolInvoker invoker,
                                      AgentGovernanceHarness governance,
                                      GovernanceContext context, ProgressSink progress,
-                                     ProtocolLimiters limiters) throws IOException {
+                                     ProtocolLimiters limiters, McpResultCallIds resultCallIds)
+            throws IOException {
         AtomicReference<ToolCallRequest> requestRef = new AtomicReference<>();
         ToolCall call = validateToolCall(params, id, invoker, governance, context, requestRef,
                 limiters);
         JsonNode frame = call.rejection() != null
                 ? call.rejection()
                 : executeToolCall(call, invoker, governance, context, progress, requestRef);
-        McpResultCallIds.register(frame, requestRef.get());
+        resultCallIds.registerFrame(frame, requestRef.get());
         return frame;
     }
 
