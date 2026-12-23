@@ -13,6 +13,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.api.ApiOperationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SecretProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditJson;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.GovernanceContext;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.ToolResultSanitizer;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.ToolRiskCatalog;
 
 import java.io.BufferedReader;
@@ -1837,7 +1838,10 @@ public final class McpStdioServer {
             reasons.add("lifecycle " + status.name() + ": the bridge is shutting down and accepts no new calls");
         }
         if (degraded) {
-            caps.reasons().forEach(reasons::add);
+            //  pw/health 不经 McpProtocol 的工具结果出口，必须在这里单独套同一道出域脱敏闸门，
+            //  否则置毒原因里的本地路径/凭据赋值会借 reasons 绕过 ToolResultSanitizer。
+            caps.reasons().forEach(reason ->
+                    reasons.add(ToolResultSanitizer.sanitizeText(reason)));
         }
 
         ObjectNode capsNode = result.putObject("capabilities");

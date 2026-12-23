@@ -944,6 +944,46 @@ public class McpDistributionContractTest {
     }
 
     @Test
+    public void configRejectsNonIntegerSchemaVersion() throws IOException {
+        for (String schema : new String[]{"true", "1.5", "\"1\"", "null"}) {
+            Path file = temp.newFile("config-schema-" + schema.replaceAll("[^a-zA-Z0-9]", "") + ".json").toPath();
+            Files.writeString(file, "{\"schemaVersion\":" + schema + ",\"version\":\"1.2.3\",\"checksum\":\"sha256:"
+                    + "a".repeat(64) + "\",\"origins\":[\"codegen\"]}", StandardCharsets.UTF_8);
+            assertThrows("非整数 schemaVersion " + schema + " 不得经 asInt 伪装成版本 1",
+                    McpDistributionException.class, () -> McpProjectConfig.parse(file));
+        }
+    }
+
+    @Test
+    public void manifestRejectsNonIntegerSchemaVersion() throws IOException {
+        Path file = temp.newFile("manifest-decimal.json").toPath();
+        ObjectNode manifest = MAPPER.createObjectNode();
+        manifest.put("schemaVersion", 2.5);
+        manifest.put("version", "1.2.3");
+        manifest.put("configSchemaVersion", 1);
+        manifest.put("transport", "stdio");
+        manifest.put("mainClass", McpLauncherMain.class.getName());
+        manifest.put("bridgeMainClass", McpStdioServer.class.getName());
+        manifest.putObject("launchers").put("posix", "bin/pw-mcp").put("windows", "bin/pw-mcp.cmd");
+        manifest.putArray("classpath").add("lib/pw-mcp-stub.jar");
+        manifest.putObject("artifactSha256").put("lib/pw-mcp-stub.jar", "a".repeat(64));
+        Files.writeString(file, MAPPER.writeValueAsString(manifest), StandardCharsets.UTF_8);
+
+        assertThrows("清单 schemaVersion 为小数时 canConvertToInt 仍为 true，不得被当成整数 2",
+                McpDistributionException.class, () -> McpArtifactManifest.parse(file));
+    }
+
+    @Test
+    public void receiptRejectsNonIntegerConfigSchemaVersion() throws IOException {
+        Path file = temp.newFile("receipt-bool.json").toPath();
+        Files.writeString(file, "{\"version\":\"1.2.3\",\"configSchemaVersion\":true}",
+                StandardCharsets.UTF_8);
+
+        assertThrows("回执 configSchemaVersion 不得由布尔值伪装成 1",
+                McpDistributionException.class, () -> McpInstallReceipt.read(file));
+    }
+
+    @Test
     public void launcherDerivesBrowserWriteFromRequiredFor() throws IOException {
         Path root = temp.newFolder("project-write-policy").toPath();
         McpProjectConfig template = McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64));

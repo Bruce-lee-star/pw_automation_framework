@@ -1371,6 +1371,26 @@ public class BrowserMcpContractTest {
         assertEquals(McpProtocol.INVALID_PARAMS, notNumber.at("/error/code").asInt());
     }
 
+    @Test
+    public void integerOverflowOffsetIsRejectedInsteadOfWrappingToZero() throws Exception {
+        BrowserToolAdapter adapter = new BrowserToolAdapter(new SnapshotHost(snapshotOf("A")));
+        payload(call(1, "tools/call", arguments("open_page",
+                MAPPER.createObjectNode().put("url", "file:///fixture.html")), adapter));
+
+        //  4294967296 = 2^32：Jackson 的 asInt() 会截成 0，绕过 offset 上界与快照版本校验。
+        JsonNode wrappedToZero = call(2, "tools/call", arguments("snapshot",
+                MAPPER.createObjectNode().put("offset", 4_294_967_296L)), adapter);
+        assertEquals("超出 int 范围的 offset 必须按非法参数拒绝，不能静默回绕成 0",
+                McpProtocol.INVALID_PARAMS, wrappedToZero.at("/error/code").asInt());
+        assertTrue(wrappedToZero.at("/error/message").asText().contains("offset"));
+
+        JsonNode wrappedToNegative = call(3, "tools/call", arguments("snapshot",
+                MAPPER.createObjectNode().put("offset", 2_147_483_648L)), adapter);
+        assertEquals("超出 int 范围的 offset 必须按非法参数拒绝，不能回绕成负数",
+                McpProtocol.INVALID_PARAMS, wrappedToNegative.at("/error/code").asInt());
+        assertTrue(wrappedToNegative.at("/error/message").asText().contains("must be an integer"));
+    }
+
     /**
      * 载荷字节预算：5k 元素翻完的总字节 ≤ 500 KB。
      *

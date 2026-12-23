@@ -45,13 +45,18 @@ public record McpInstallReceipt(String version,
         if (node == null || !node.isObject()) {
             throw McpDistributionException.input("receipt must be a JSON object: " + file);
         }
+        Integer configSchemaVersion = McpJsonInts.of(node.get("configSchemaVersion"));
+        if (configSchemaVersion == null || configSchemaVersion != McpProjectConfig.CURRENT_SCHEMA) {
+            throw McpDistributionException.input("unsupported receipt configSchemaVersion in " + file
+                    + "; this build understands " + McpProjectConfig.CURRENT_SCHEMA);
+        }
         return new McpInstallReceipt(
                 McpVersion.validate(node.path("version").asText()),
                 node.path("installedAt").asText(),
                 node.path("source").asText(),
                 node.path("archiveSha256").asText(),
                 node.path("manifestSha256").asText(),
-                node.path("configSchemaVersion").asInt());
+                configSchemaVersion);
     }
 
     /** 列举版本时跳过损坏回执，不让一个坏文件阻断整个列表。 */

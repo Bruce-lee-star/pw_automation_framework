@@ -111,9 +111,13 @@ public record McpProjectConfig(int schemaVersion,
             throw McpDistributionException.input("config must be a JSON object: " + file);
         }
         ObjectNode object = (ObjectNode) node;
-        int schema = object.path("schemaVersion").asInt(CURRENT_SCHEMA);
-        if (schema != CURRENT_SCHEMA) {
-            throw McpDistributionException.input("unsupported config schemaVersion: " + schema);
+        //  缺省仍按当前版本兼容旧文件；一旦显式给出就必须经 McpJsonInts 无损解析为当前版本。
+        JsonNode schemaNode = object.get("schemaVersion");
+        Integer schema = schemaNode == null ? Integer.valueOf(CURRENT_SCHEMA) : McpJsonInts.of(schemaNode);
+        if (schema == null || schema != CURRENT_SCHEMA) {
+            throw McpDistributionException.input("unsupported config schemaVersion: "
+                    + (schemaNode == null ? "null" : schemaNode.asText()) + " in " + file
+                    + "; this build understands " + CURRENT_SCHEMA);
         }
         String version = McpVersion.validate(object.path("version").asText());
         String checksum = object.path("checksum").asText("");

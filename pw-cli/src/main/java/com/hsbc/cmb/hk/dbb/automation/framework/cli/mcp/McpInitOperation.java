@@ -27,8 +27,9 @@ import java.util.List;
 /** {@code pw mcp init}：生成最小配置并安全合并 IDE 配置。 */
 public final class McpInitOperation {
 
-    /** Config location used before state moved to the per-repo home; read only for compatibility. */
-    private static final String LEGACY_CONFIG_RELATIVE = ".pw-mcp/config.json";
+    /** 与 McpIdeConfigEditor.merge 共用的遗留稳定入口，预检与合并必须同一口径。 */
+    private static final List<String> MIGRATABLE_CONFIG_RELATIVES =
+            List.of(McpIdeConfigEditor.LEGACY_CONFIG_RELATIVE);
     private static final ObjectMapper MAPPER = new ObjectMapper();
     /** 同 JVM 内把"选名 + 占位 + 复制"串起来；跨进程仍由 createFile 的 CREATE_NEW 语义互斥。 */
     private static final Object BACKUP_LOCK = new Object();
@@ -89,9 +90,6 @@ public final class McpInitOperation {
             out.println("      previous copy kept at " + backup.getFileName()
                     + "; fields reset to template: " + (changed.isEmpty() ? "(none)" : String.join(", ", changed)));
         }
-        Path keyFile = McpGovernanceConfig.defaultSigningKeyFile();
-        String keyState = McpApprovalKeys.ensure(keyFile);
-
         if (resetRequired || writeConfig) {
             desired.write(configPath);
         }
@@ -103,13 +101,16 @@ public final class McpInitOperation {
             Path written = McpPrintOperation.writeClientDefinition(request, out);
             out.println("Client config: " + written.toAbsolutePath().normalize() + " - import it in your MCP client");
         } else {
-            McpIdeConfigEditor.MergeResult merge =
-                    McpIdeConfigEditor.merge(idePath, configArg, request.force(), request.portable());
+            McpIdeConfigEditor.MergeResult merge = McpIdeConfigEditor.merge(
+                    idePath, configArg, request.force(), request.portable(), MIGRATABLE_CONFIG_RELATIVES);
             out.println("Client config: " + idePath.toAbsolutePath().normalize() + " - " + merge.detail()
                     + " (entry: " + (request.portable()
                             ? McpIdeConfigEditor.PORTABLE_COMMAND + ", must be on PATH"
                             : McpIdeConfigEditor.defaultShimCommand() + ")"));
         }
+        //  审批密钥放到客户端定义写完后再生成，避免 IDE 合并失败时留下半初始化状态。
+        Path keyFile = McpGovernanceConfig.defaultSigningKeyFile();
+        String keyState = McpApprovalKeys.ensure(keyFile);
         out.println("Approval key: " + keyFile + " (" + ("created".equals(keyState) ? "created" : "already present") + ", contents not printed)");
         out.println("next: pw mcp doctor");
         return PwCli.EXIT_OK;
@@ -189,8 +190,9 @@ public final class McpInitOperation {
             return;
         }
         boolean stable = McpIdeConfigEditor.isStable(pw, configArg)
-                || McpIdeConfigEditor.isStable(pw, LEGACY_CONFIG_RELATIVE)
-                || McpIdeConfigEditor.isStable(pw, McpIdeConfigEditor.WORKSPACE_PREFIX + LEGACY_CONFIG_RELATIVE);
+                || MIGRATABLE_CONFIG_RELATIVES.stream().anyMatch(relative ->
+                        McpIdeConfigEditor.isStable(pw, relative)
+                                || McpIdeConfigEditor.isStable(pw, McpIdeConfigEditor.WORKSPACE_PREFIX + relative));
         if (!stable && !force) {
             throw McpDistributionException.conflict(
                     idePath.toAbsolutePath().normalize() + " servers.pw is not the stable entry; rerun with --force");

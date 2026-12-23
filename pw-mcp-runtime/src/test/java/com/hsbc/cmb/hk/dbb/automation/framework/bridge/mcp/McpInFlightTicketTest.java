@@ -142,6 +142,25 @@ public class McpInFlightTicketTest {
     }
 
     @Test
+    public void resetOnTextToolDoesNotClaimCapabilityDowngradeWhenAlreadyPoisoned() {
+        BrowserToolAdapter browser = new BrowserToolAdapter(null);
+        browser.poison("earlier browser reset");
+        McpStdioServer.InFlight inFlight = new McpStdioServer.InFlight();
+        McpStdioServer.Call textCall = inFlight.enter(McpToolCatalog.PROMPT, "20");
+
+        JsonNode frame = McpReset.resetInFlight(
+                new ObjectMapper().createObjectNode().put("id", 21),
+                inFlight, null, browser, null, null,
+                new AtomicInteger(), null, null);
+
+        assertTrue("reset 必须认领文本调用", frame.at("/result/reset").asBoolean());
+        assertTrue("浏览器面确实仍是置毒态", frame.at("/result/browserPoisoned").asBoolean());
+        assertFalse("已经置毒的浏览器面不是本次文本复位造成的降级",
+                frame.at("/result/capabilityDowngraded").asBoolean());
+        inFlight.leave(textCall);
+    }
+
+    @Test
     public void cancelForAnotherRequestIdNeverTouchesTheCurrentTicket() {
         McpStdioServer.InFlight inFlight = new McpStdioServer.InFlight();
         McpStdioServer.Call call = inFlight.enter("open_page", "1");

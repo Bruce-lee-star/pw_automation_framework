@@ -285,13 +285,32 @@ public class ApproveCommandContractTest {
         Path file = file();
         store(file).putPending(new com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalPending(
                 "pending-1", "perform_action", FINGERPRINT,
-                System.currentTimeMillis() + 1_800_000L));
+                System.currentTimeMillis() + 1_800_000L, "", "e2e-user"));
 
         Result result = run("approve", "--file", file.toString(), "--pending", "pending-1");
 
         assertEquals(result.err, PwCli.EXIT_OK, result.exit);
         assertTrue(result.out.contains(FINGERPRINT));
+        assertTrue(result.out.contains("e2e-user"));
         assertTrue(store(file).findPending("pending-1", System.currentTimeMillis()).isEmpty());
+    }
+
+    @Test
+    public void pendingWithoutBoundPrincipalIsRejectedByCli() throws Exception {
+        Path file = file();
+        store(file).putPending(new com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalPending(
+                "pending-legacy", "perform_action", FINGERPRINT,
+                System.currentTimeMillis() + 1_800_000L, "", ""));
+
+        Result result = run("approve", "--file", file.toString(), "--pending", "pending-legacy",
+                "--signer", "mallory");
+
+        assertEquals(PwCli.EXIT_FAILED, result.exit);
+        assertTrue("无 principal 绑定的 pending 必须显式拒绝", result.err.contains("no bound governance"));
+        assertTrue("拒绝后不得留下授权",
+                store(file).list(System.currentTimeMillis()).isEmpty());
+        assertTrue("pending 仍保留",
+                store(file).findPending("pending-legacy", System.currentTimeMillis()).isPresent());
     }
 
     /**
@@ -324,7 +343,7 @@ public class ApproveCommandContractTest {
         Path file = file();
         store(file).putPending(new com.hsbc.cmb.hk.dbb.automation.framework.agent.governance.ApprovalPending(
                 "pending-1", "perform_action", FINGERPRINT,
-                System.currentTimeMillis() + 1_800_000L));
+                System.currentTimeMillis() + 1_800_000L, "", "e2e-user"));
 
         Result result = run("approve", "--file", file.toString(), "--pending", "pending-1",
                 "--ttl", "600000");

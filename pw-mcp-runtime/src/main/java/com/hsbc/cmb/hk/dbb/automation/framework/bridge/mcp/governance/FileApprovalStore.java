@@ -349,7 +349,12 @@ public final class FileApprovalStore implements ApprovalStore {
                             + " sign with a smaller --ttl, or ask for a new call",
                             ttlMillis, remaining);
                 }
-                if (!pending.principal().isEmpty() && !pending.principal().equals(signer)) {
+                if (pending.principal().isEmpty()) {
+                    throw new IllegalStateException("approval pending has no bound governance"
+                            + " principal; legacy pending cannot be signed by an arbitrary caller."
+                            + " Ask for a new call under the configured principal");
+                }
+                if (!pending.principal().equals(signer)) {
                     throw new IllegalArgumentException("signer '" + signer
                             + "' does not match the governance principal '"
                             + pending.principal() + "' bound to this pending; re-run pw approve"

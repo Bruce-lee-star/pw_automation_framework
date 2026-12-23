@@ -128,6 +128,23 @@ public class PromptCommandContractTest {
     }
 
     @Test
+    public void bundleRejectsEmptyConfigurationWithUsageErrorInsteadOfNullPointer() throws Exception {
+        Path repo = temporaryFolder.newFolder().toPath();
+        assertEquals(PwCli.EXIT_OK,
+                run("prompt", "init", "--repo", repo.toString()).exitCode);
+        Path config = repo.resolve("empty.json");
+        Files.writeString(config, "", StandardCharsets.UTF_8);
+        Path output = repo.resolve("should-not-exist.md");
+
+        Result result = run("prompt", "bundle", "--repo", repo.toString(),
+                "--config", config.toString(), "--output", output.toString());
+
+        assertEquals(PwCli.EXIT_USAGE, result.exitCode);
+        assertTrue(result.stderr, result.stderr.contains("必须是 JSON 对象"));
+        assertTrue(Files.notExists(output));
+    }
+
+    @Test
     public void helpCoversBothOperationsAndUnknownOperationFails() {
         Result help = run("help", "prompt");
         assertEquals(PwCli.EXIT_OK, help.exitCode);

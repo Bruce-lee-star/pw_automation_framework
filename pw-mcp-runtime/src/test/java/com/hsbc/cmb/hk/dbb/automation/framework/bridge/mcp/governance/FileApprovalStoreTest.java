@@ -104,15 +104,15 @@ public class FileApprovalStoreTest {
         FileApprovalStore bridge = store(file);
         ToolCallRequest request = request("perform_action", "pending-only");
         bridge.putPending(new ApprovalPending("pending-1", request.tool(),
-                request.fingerprint(), NOW + 10_000L));
+                request.fingerprint(), NOW + 10_000L, "", "alice"));
 
         assertFalse("桥自己写的 pending 不得被模型直接兑换",
-                bridge.consume("pending-1", request, NOW));
+                bridge.consume("pending-1", request, "alice", NOW));
         assertTrue("签核前应能查到 pending", bridge.findPending("pending-1", NOW).isPresent());
 
         ApprovalGrant grant = store(file).approvePending("pending-1", 10_000, NOW);
         assertEquals("pending-1", grant.approvalId());
-        assertTrue("人类签核后一次性授权可消费", bridge.consume("pending-1", request, NOW));
+        assertTrue("人类签核后一次性授权可消费", bridge.consume("pending-1", request, "alice", NOW));
         assertTrue("签核后 pending 必须移除", bridge.findPending("pending-1", NOW).isEmpty());
     }
 
@@ -149,7 +149,7 @@ public class FileApprovalStoreTest {
         FileApprovalStore store = store(file);
         ToolCallRequest request = request("perform_action", "full-ttl");
         store.putPending(new ApprovalPending("pending-1", request.tool(),
-                request.fingerprint(), NOW + 600_000L));
+                request.fingerprint(), NOW + 600_000L, "", "alice"));
 
         ApprovalGrant grant = store.approvePending("pending-1", 300_000, NOW);
 
@@ -217,6 +217,31 @@ public class FileApprovalStoreTest {
             assertTrue(expected.getMessage().contains("principal"));
         }
         assertTrue("拒绝后不得留下可消费授权", store.find("pending-2", NOW).isEmpty());
+    }
+
+    @Test
+    public void pendingWithoutBoundPrincipalCannotBeSignedByAnyone() throws Exception {
+        Path file = file();
+        ToolCallRequest request = request("perform_action", "unbound-principal");
+        FileApprovalStore store = store(file);
+        store.putPending(new ApprovalPending("pending-unbound", request.tool(),
+                request.fingerprint(), NOW + 10_000L, "", ""));
+
+        try {
+            store.approvePending("pending-unbound", 5_000, NOW, "mallory");
+            fail("无服务端 principal 绑定的旧 pending 不得被任意签核人签发");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains("principal"));
+        }
+        try {
+            store.approvePending("pending-unbound", 5_000, NOW);
+            fail("无 principal 绑定的 pending 也不得走缺省签核人路径");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains("principal"));
+        }
+        assertTrue("拒绝后不得留下可消费授权", store.list(NOW).isEmpty());
+        assertTrue("pending 仍保留供服务端重新发起",
+                store.findPending("pending-unbound", NOW).isPresent());
     }
 
     @Test

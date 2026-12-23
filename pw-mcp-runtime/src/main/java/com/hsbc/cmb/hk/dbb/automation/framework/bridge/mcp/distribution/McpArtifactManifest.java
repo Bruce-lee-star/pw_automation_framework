@@ -139,11 +139,11 @@ public record McpArtifactManifest(int schemaVersion,
     }
 
     private static int requiredInt(ObjectNode object, String field) {
-        JsonNode node = object.get(field);
-        if (node == null || !node.canConvertToInt()) {
+        Integer value = McpJsonInts.of(object.get(field));
+        if (value == null) {
             throw McpDistributionException.input("manifest." + field + " must be an integer");
         }
-        return node.intValue();
+        return value;
     }
 
     private static String requiredText(ObjectNode object, String field) {

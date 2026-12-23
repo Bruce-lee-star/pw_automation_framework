@@ -45,6 +45,20 @@ public class McpHealthCapabilityTest {
     }
 
     @Test
+    public void poisonReasonIsSanitizedBeforeLeavingHealthSnapshot() throws Exception {
+        BrowserToolAdapter browser = BrowserToolAdapter.unavailable();
+        browser.poison("failed at C:\\Users\\alice\\secret.txt with token=abc123xyz");
+
+        JsonNode result = health(AdapterToolInvoker.capabilitiesOf(browser, null));
+
+        String reasons = result.path("reasons").get(0).asText();
+        assertFalse("健康断面不得把 Windows 本地路径回显给客户端: " + reasons,
+                reasons.contains("C:\\Users\\alice"));
+        assertFalse("健康断面不得把密钥赋值回显给客户端: " + reasons,
+                reasons.contains("abc123xyz"));
+    }
+
+    @Test
     public void browserSimplyNotEnabledIsNotDegraded() throws Exception {
         JsonNode result = health(AdapterToolInvoker.capabilitiesOf(BrowserToolAdapter.unavailable(), null));
 

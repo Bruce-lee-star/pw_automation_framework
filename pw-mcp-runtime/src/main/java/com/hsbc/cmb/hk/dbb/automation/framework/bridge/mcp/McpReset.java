@@ -73,21 +73,22 @@ final class McpReset {
                                   AtomicBoolean claimedOut) {
         //  空转复位必须是纯查询：没有在途调用就没有“被放弃的 worker”，置毒只会让浏览器侧白白报废。
         if (!inFlight.busy()) {
-            return resetFrame(request, inFlight, browserAdapter, resets.get(), false,
+            return resetFrame(request, inFlight, browserAdapter, resets.get(), false, false,
                     "nothing in flight; no state changed (reset only abandons a running call)");
         }
         if (resets.get() >= MAX_INFLIGHT_RESETS) {
             McpProtocol.diagWarn(err, "[mcp][warn] in-flight reset refused: the limit of " + MAX_INFLIGHT_RESETS
                     + " resets per process is reached");
-            return resetFrame(request, inFlight, browserAdapter, resets.get(), false,
+            return resetFrame(request, inFlight, browserAdapter, resets.get(), false, false,
                     "reset limit reached; restart the bridge instead");
         }
         //  认领结局是复位的唯一线性化点：抢不到说明 worker 已先完成，页面有效，这次复位什么都没放弃。
         McpStdioServer.Call claimed = inFlight.claimReset();
         if (claimed == null) {
-            return resetFrame(request, inFlight, browserAdapter, resets.get(), false,
+            return resetFrame(request, inFlight, browserAdapter, resets.get(), false, false,
                     "the in-flight call already completed; no state changed");
         }
+        boolean wasPoisoned = browserAdapter.isPoisoned();
         claimedOut.set(true);
         int count = resets.incrementAndGet();
         String abandonedTool = claimed.tool();
@@ -102,8 +103,9 @@ final class McpReset {
                 browserAdapter.poison("browser tools are disabled after an in-flight reset;"
                         + " the previous worker may still drive this page — restart the bridge");
             }
+            boolean capabilityDowngraded = !wasPoisoned && browserTool && browserAdapter.isPoisoned();
             auditReset(governance, context, abandonedTool, claimed.requestId(), count,
-                    browserAdapter.isPoisoned(), err);
+                    browserAdapter.isPoisoned(), capabilityDowngraded, err);
             McpProtocol.diagInfo(err, "[mcp][info] in-flight tool call (" + abandonedTool + ") reset on request;"
                     + " the previous worker was abandoned (its late result will still be audited);"
                     + (browserAdapter.isPoisoned() ? " browser tools are now disabled until restart"
@@ -117,7 +119,8 @@ final class McpReset {
         }
         //  list_changed 不在这里逐点发送：分发循环用工具面指纹统一比对，覆盖所有置毒路径。
         boolean browserPoisoned = browserAdapter.isPoisoned();
-        return resetFrame(request, inFlight, browserAdapter, count, true,
+        boolean capabilityDowngraded = !wasPoisoned && browserTool && browserPoisoned;
+        return resetFrame(request, inFlight, browserAdapter, count, true, capabilityDowngraded,
                 "previous worker abandoned;"
                 + (browserPoisoned
                         ? " browser tools disabled; reopen the page after restarting the bridge"
@@ -133,7 +136,7 @@ final class McpReset {
      */
     private static JsonNode resetFrame(JsonNode request, McpStdioServer.InFlight inFlight,
                                        BrowserToolAdapter browserAdapter, int resets,
-                                       boolean abandoned, String note) {
+                                       boolean abandoned, boolean capabilityDowngraded, String note) {
         if (!request.hasNonNull("id")) {
             return null;
         }
@@ -147,7 +150,9 @@ final class McpReset {
         //  这是一个"能力破坏"入口：复位一旦置毒，浏览器工具直到重启都不可用。
         //  只报 browserPoisoned 让调用方以为"重开页面即可"；把结论单列出来，
         //  任何不读 note 的客户端也能一眼看出这次调用永久改变了工具面。
-        result.put("capabilityDowngraded", abandoned && browserAdapter.isPoisoned());
+        //  capabilityDowngraded 只表示"本次复位"造成的降级：对已经置毒的浏览器面
+        //  再复位文本调用时不能把历史降级算到这次头上。
+        result.put("capabilityDowngraded", capabilityDowngraded);
         result.put("resets", resets);
         result.put("resetLimit", MAX_INFLIGHT_RESETS);
         result.put("note", note);
@@ -162,12 +167,16 @@ final class McpReset {
      */
     private static void auditReset(AgentGovernanceHarness governance, GovernanceContext context,
                                    String abandonedTool, String rpcId, int resets,
-                                   boolean browserPoisoned, PrintStream err) {
+                                   boolean browserPoisoned, boolean capabilityDowngraded,
+                                   PrintStream err) {
         boolean abandoned = abandonedTool != null && !abandonedTool.isBlank();
         String tool = abandoned ? abandonedTool : RESET_TOOL_NAME;
-        String disposition = browserPoisoned
+        String disposition = capabilityDowngraded
                 ? "browser tools disabled by reset until restart"
-                : "browser tools remain available; text tools unaffected";
+                : (browserPoisoned
+                        ? "browser tools were already disabled before this reset;"
+                                + " text tools unaffected"
+                        : "browser tools remain available; text tools unaffected");
         try {
             governance.audit(new ToolCallAuditEvent(
                     UUID.randomUUID().toString(), System.currentTimeMillis(),
@@ -179,7 +188,7 @@ final class McpReset {
                     McpStdioServer.withCallIdentity(Map.of("reset", "true",
                             "resets", String.valueOf(resets),
                             "browserPoisoned", String.valueOf(browserPoisoned),
-                            "capabilityDowngraded", String.valueOf(browserPoisoned && abandoned),
+                            "capabilityDowngraded", String.valueOf(capabilityDowngraded),
                             "abandoned", String.valueOf(abandoned)), rpcId)));
         } catch (RuntimeException e) {
             McpProtocol.diagError("audit write failed for reset event: " + e);

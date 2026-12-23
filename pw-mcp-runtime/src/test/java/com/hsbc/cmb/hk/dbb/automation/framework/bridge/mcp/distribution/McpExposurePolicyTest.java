@@ -301,6 +301,16 @@ public class McpExposurePolicyTest {
                         .anyMatch(finding -> finding.message().contains("filesystem-shaped")));
     }
 
+    @Test
+    public void nonIntegerSchemaVersionIsRejected() throws Exception {
+        Path file = temp.newFile("exposure.json").toPath();
+        Files.writeString(file, "{\"schema\":true}", StandardCharsets.UTF_8);
+
+        IOException error = assertThrows(IOException.class, () -> McpExposurePolicy.parse(file));
+        assertTrue("schema 必须是整数，true 经 asInt 会伪装成 1: " + error.getMessage(),
+                error.getMessage().contains("schema"));
+    }
+
     /** 造一个最小工具定义：annotations.readOnlyHint 决定分组，params 决定参数面。 */
     private static ObjectNode tool(String name, boolean readOnly, String... params) {
         ObjectNode tool = MAPPER.createObjectNode();

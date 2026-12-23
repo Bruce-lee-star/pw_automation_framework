@@ -281,6 +281,44 @@ public class McpCommandContractTest {
     }
 
     @Test
+    public void legacyStableIdeEntryIsMigratedWithoutForce() throws IOException {
+        Path repo = temp.newFolder("repo-init-legacy-entry").toPath();
+        Path ide = McpProjectHome.clientConfigFile(repo);
+        Files.createDirectories(Objects.requireNonNull(ide.getParent()));
+        Files.writeString(ide, """
+                {"servers":{"pw":{"command":"pw-mcp","args":["serve","--config",".pw-mcp/config.json"]}}}
+                """, StandardCharsets.UTF_8);
+
+        RunResult result = run("mcp", "init", "--ide", "vscode", "--repo", repo.toString(),
+                "--version", "1.2.3", "--checksum", "sha256:" + "a".repeat(64));
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exitCode);
+        JsonNode merged = MAPPER.readTree(Files.readString(ide, StandardCharsets.UTF_8));
+        assertEquals("遗留稳定入口必须迁到当前状态目录配置",
+                McpProjectHome.configFile(repo).toAbsolutePath().normalize().toString(),
+                merged.path("servers").path("pw").path("args").get(2).asText());
+    }
+
+    @Test
+    public void failedIdeMergeDoesNotCreateApprovalKey() throws IOException {
+        Path home = Path.of(System.getProperty("pw.home"));
+        Files.deleteIfExists(home.resolve("approval.key"));
+        Path repo = temp.newFolder("repo-init-key-side-effect").toPath();
+        Path ide = McpProjectHome.clientConfigFile(repo);
+        Files.createDirectories(Objects.requireNonNull(ide.getParent()));
+        Files.writeString(ide, """
+                {"servers":{"pw":{"command":"java","args":["-jar","old.jar"]}}}
+                """, StandardCharsets.UTF_8);
+
+        RunResult result = run("mcp", "init", "--ide", "vscode", "--repo", repo.toString(),
+                "--version", "1.2.3", "--checksum", "sha256:" + "a".repeat(64));
+
+        assertEquals(PwCli.EXIT_INPUT, result.exitCode);
+        assertFalse("IDE 合并失败不得提前生成审批密钥",
+                Files.exists(home.resolve("approval.key")));
+    }
+
+    @Test
     public void usePreservesUnknownConfigExtensionFields() throws Exception {
         Path repo = temp.newFolder("repo-use-extensions").toPath();
         Path config = McpProjectHome.configFile(repo);

@@ -83,7 +83,9 @@ public final class McpLocalState {
             if (setCurrent) {
                 use(paths, version);
             }
-            deleteRecursively(backup);
+            //  此时安装已提交（含收据、shim 与 current 指针）：备份清理失败只能记日志，
+            //  不能走 catch 回滚已提交的 target，否则 current 会指向被删掉的版本。
+            cleanQuietly(backup);
             return receipt;
         } catch (IOException | RuntimeException e) {
             try {

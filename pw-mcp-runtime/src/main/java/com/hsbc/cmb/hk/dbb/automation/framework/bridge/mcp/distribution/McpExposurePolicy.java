@@ -214,10 +214,11 @@ public final class McpExposurePolicy {
                         + "; allowed: " + ALLOWED_KEYS);
             }
         }
-        int schema = root.path("schema").asInt(SCHEMA_VERSION);
-        if (schema != SCHEMA_VERSION) {
-            throw new IOException("unsupported exposure policy schema " + schema + " in " + file
-                    + "; this build understands " + SCHEMA_VERSION);
+        JsonNode schemaNode = root.get("schema");
+        //  缺省仍按当前版本兼容旧文件；一旦显式给出就必须经 McpJsonInts 无损解析为当前版本。
+        if (schemaNode != null && !Integer.valueOf(SCHEMA_VERSION).equals(McpJsonInts.of(schemaNode))) {
+            throw new IOException("unsupported exposure policy schema " + schemaNode.asText()
+                    + " in " + file + "; this build understands " + SCHEMA_VERSION);
         }
         return new Policy(
                 names(root, "extraTools", file),

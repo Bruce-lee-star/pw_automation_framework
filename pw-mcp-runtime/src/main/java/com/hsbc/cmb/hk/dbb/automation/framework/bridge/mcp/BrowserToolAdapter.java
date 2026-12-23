@@ -31,6 +31,7 @@ import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservatio
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.observation.PageObservationProvider;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.assertion.AssertionFailure;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SecretProvider;
+import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.distribution.McpJsonInts;
 import com.hsbc.cmb.hk.dbb.automation.framework.bridge.mcp.governance.AuditRedactor;
 
 import java.io.IOException;
@@ -2292,8 +2293,11 @@ public final class BrowserToolAdapter {
         if (node == null || node.isNull()) {
             return fallback;
         }
-        if (node.isIntegralNumber()) {
-            return node.asInt();
+        //  asInt() 对超出 int 范围的 LongNode/BigIntegerNode 会静默截断低位，
+        //  让 offset=4294967296 回绕成 0 并绕过所有上下界检查；与配置侧共用无损口径。
+        Integer integral = McpJsonInts.of(node);
+        if (integral != null) {
+            return integral;
         }
         if (node.isTextual() && node.asText().trim().matches("-?\\d{1,9}")) {
             return Integer.parseInt(node.asText().trim());

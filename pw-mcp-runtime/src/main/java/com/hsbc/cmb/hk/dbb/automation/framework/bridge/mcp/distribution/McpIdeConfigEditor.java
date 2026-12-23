@@ -29,6 +29,8 @@ public final class McpIdeConfigEditor {
     public static final String WORKSPACE_PREFIX = "${workspaceFolder}/";
     /** VS Code 预定义变量 {@code ${userHome}}：换人、换机器都不用改配置。 */
     public static final String USER_HOME_PREFIX = "${userHome}/";
+    /** 状态目录迁移前的相对配置路径；init 可将指向它的稳定入口无损迁到当前配置。 */
+    public static final String LEGACY_CONFIG_RELATIVE = ".pw-mcp/config.json";
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String BACKUP_PREFIX = ".pw-mcp.bak.";
@@ -66,7 +68,17 @@ public final class McpIdeConfigEditor {
     /** 合并或新增 pw 段；portable=true 时写 {@code pw-mcp}，否则写本机 shim 绝对路径。 */
     public static MergeResult merge(Path mcpJson, String configRelative, boolean force, boolean portable)
             throws IOException {
-        return mergeServer(mcpJson, SERVER_KEY, configRelative, force, portable);
+        return merge(mcpJson, configRelative, force, portable, List.of());
+    }
+
+    /**
+     * 合并或新增 pw 段，并允许把指向 {@code upgradeFromRelatives} 的稳定入口无损迁移到当前配置。
+     *
+     * <p>与 {@code init} 的只读预检使用同一份迁移清单，避免"预检说稳定、合并却要求 --force"。</p>
+     */
+    public static MergeResult merge(Path mcpJson, String configRelative, boolean force, boolean portable,
+                                    List<String> upgradeFromRelatives) throws IOException {
+        return mergeServer(mcpJson, SERVER_KEY, configRelative, force, portable, upgradeFromRelatives);
     }
 
     /** 把一组现成的 server 定义合入客户端配置；保留原文件的其它字段与 server 容器。 */
@@ -100,12 +112,19 @@ public final class McpIdeConfigEditor {
     /** 合并或新增任意托管的 server 段（如 {@code pw-browser}）；其它 server 一律不动。 */
     public static MergeResult mergeServer(Path mcpJson, String serverKey, String configRelative,
                                           boolean force, boolean portable) throws IOException {
+        return mergeServer(mcpJson, serverKey, configRelative, force, portable, List.of());
+    }
+
+    private static MergeResult mergeServer(Path mcpJson, String serverKey, String configRelative,
+                                           boolean force, boolean portable, List<String> upgradeFromRelatives)
+            throws IOException {
         return McpLocks.withLock(McpDistributionPaths.defaultPaths().lockFile(),
-                () -> mergeInternal(mcpJson, serverKey, configRelative, force, portable));
+                () -> mergeInternal(mcpJson, serverKey, configRelative, force, portable, upgradeFromRelatives));
     }
 
     private static MergeResult mergeInternal(Path mcpJson, String serverKey, String configRelative,
-                                             boolean force, boolean portable) throws IOException {
+                                             boolean force, boolean portable, List<String> upgradeFromRelatives)
+            throws IOException {
         // The config lives in the per-repo state home now, so an absolute path is the normal case;
         // only traversal is rejected, to keep the entry from pointing anywhere outside the state home.
         if (configRelative == null || configRelative.isBlank() || configRelative.contains("..")) {
@@ -126,11 +145,14 @@ public final class McpIdeConfigEditor {
         ObjectNode servers = servers(root);
         String key = serversKey(root);
         JsonNode existing = servers.get(serverKey);
-        if (existing != null && isStable(existing, configRelative)
-                && !needsPortableUpgrade(existing, portable)) {
+        boolean stable = existing != null && isStable(existing, configRelative);
+        boolean legacyStable = existing != null && upgradeFromRelatives.stream()
+                .anyMatch(relative -> isStable(existing, relative)
+                        || isStable(existing, WORKSPACE_PREFIX + relative));
+        if (stable && !needsPortableUpgrade(existing, portable)) {
             return new MergeResult(false, "stable entry already in use, nothing to change");
         }
-        if (existing != null && !isStable(existing, configRelative) && !force) {
+        if (existing != null && !stable && !legacyStable && !force) {
             throw McpDistributionException.conflict(
                     key + "." + serverKey + " is not the stable entry; --force is required to replace it: " + target);
         }
