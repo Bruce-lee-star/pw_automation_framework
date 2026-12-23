@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.locator.candidate;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.LinkedHashMap;
@@ -17,7 +18,8 @@ import java.util.regex.Pattern;
  *   <li><b>审批人/操作者</b>：SANITIZED 下做确定性假名（同一人在同一份报告里始终是同一个 {@code APPROVER-xxxx}，
  *       所以仍能看出"同一个人既提出又审批"，但认不出是谁）；</li>
  *   <li><b>origin</b>：SANITIZED 下只留 {@code scheme://host}，剥掉路径/查询/片段——它们可能带 token 或会话 id；</li>
- *   <li><b>证据细节</b>：INTERNAL 及以上就把 Windows/Unix 绝对路径收敛为文件名，避免带出用户名与目录结构；</li>
+ *   <li><b>证据细节与候选库路径</b>：INTERNAL 及以上就把 Windows/Unix 绝对路径收敛为文件名，
+ *       避免带出用户名与目录结构；</li>
  *   <li><b>note / 证据引用</b>：SANITIZED 下直接隐去（"(redacted)"）；</li>
  *   <li><b>事件链自由文本</b>：SANITIZED 下丢弃，只保留状态名——事件 detail 里常嵌 origin/审批人，留着就破功。</li>
  * </ul>
@@ -96,6 +98,18 @@ public final class AuditRedactor {
             return "(redacted)";
         }
         return note;
+    }
+
+    /** 候选库路径 → 展示值。INTERNAL/SANITIZED 只保留文件名，不泄漏本地目录与用户名。 */
+    public String libraryFile(Path file) {
+        if (file == null) {
+            return "(未指定)";
+        }
+        if (exposure == AuditExposure.FULL) {
+            return file.toAbsolutePath().toString();
+        }
+        Path name = file.getFileName();
+        return name == null ? "(redacted)" : name.toString();
     }
 
     /** 证据引用（如 session#7）→ 展示值。SANITIZED 下隐去。 */

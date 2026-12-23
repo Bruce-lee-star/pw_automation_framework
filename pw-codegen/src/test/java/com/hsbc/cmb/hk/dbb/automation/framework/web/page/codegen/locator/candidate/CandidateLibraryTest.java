@@ -219,6 +219,37 @@ public class CandidateLibraryTest {
                 reloaded.productionLocator("login.submit", "APP-1.0", ORIGIN).isPresent());
     }
 
+    /** 证据缺 matches 字段时不得被 Gson 的 int 默认值 0 伪造成「观测到 0 个元素」。 */
+    @Test
+    public void load_does_not_fabricate_matches_when_evidence_field_is_missing() throws Exception {
+        Path file = tmp.getRoot().toPath().resolve("candidates.json");
+        Files.writeString(file, """
+                {
+                  "seq": 1,
+                  "records": [
+                    {
+                      "id": "cand-0001",
+                      "targetRef": "login.submit",
+                      "locator": "role=button;name=Submit",
+                      "state": "VALIDATED",
+                      "evidence": {
+                        "visible": false,
+                        "enabled": false,
+                        "textMatched": false,
+                        "detail": "probe did not return matches"
+                      },
+                      "version": 2,
+                      "history": []
+                    }
+                  ]
+                }
+                """, StandardCharsets.UTF_8);
+
+        CandidateLibrary reloaded = CandidateLibrary.load(file, clock);
+        assertEquals("未观测必须落成 -1，不能被写成 0",
+                -1, reloaded.get("cand-0001").evidence().matches());
+    }
+
     @Test
     public void missing_file_loads_empty_library() throws Exception {
         CandidateLibrary empty = CandidateLibrary.load(tmp.getRoot().toPath().resolve("nope.json"), clock);

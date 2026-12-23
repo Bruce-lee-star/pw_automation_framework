@@ -24,6 +24,17 @@ public class PageClassGeneratorTest {
                 CodegenFieldPlanner.toJavaStringLiteral("[title=\"it's\"]"));
     }
 
+    /** NUL 后接数字时若输出 \0，会被 javac 解析成八进制转义（如 \01 = char 1），生成的字面量语义偏移。 */
+    @Test
+    public void nulEscapeDoesNotMergeWithFollowingOctalDigit() {
+        for (char digit = '0'; digit <= '7'; digit++) {
+            String escaped = CodegenFieldPlanner.escapeJava("\u0000" + digit);
+            Assert.assertEquals("NUL 必须输出 \\u0000，不得与后续数字构成八进制转义",
+                    "\\u0000" + digit, escaped);
+        }
+        Assert.assertEquals("\\u0000x", CodegenFieldPlanner.escapeJava("\u0000x"));
+    }
+
     /**
      * 属性值<b>内含</b>双引号时必须保留双引号定界，不能换单引号。
      *

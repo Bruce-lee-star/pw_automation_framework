@@ -36,7 +36,7 @@ public final class CandidateAuditReport {
      * 渲染整个候选库的报告（指定脱敏级别）。
      *
      * <p>脱敏是<b>投影</b>：不改写候选库，每次按请求的 {@link AuditExposure} 现算。
-     * {@link #FULL} 原样；{@link #INTERNAL} 保留实名但剥离证据里的文件系统路径；
+     * {@link #FULL} 原样；{@link #INTERNAL} 保留实名但剥离证据与候选库路径里的目录；
      * {@link #SANITIZED} 审批人假名、origin 仅留 host、note/引用隐去、事件链自由文本丢弃。
      */
     public static String toMarkdown(CandidateLibrary library, Path libraryFile, Instant generatedAt,
@@ -48,7 +48,7 @@ public final class CandidateAuditReport {
         sb.append("# 候选定位器审计报告\n\n");
         sb.append("- 生成时间：").append(ts(generatedAt)).append('\n');
         sb.append("- 导出级别：").append(exposure.name()).append("（").append(exposure.describe()).append("）\n");
-        sb.append("- 候选库：`").append(libraryFile == null ? "(未指定)" : libraryFile.toAbsolutePath()).append("`\n");
+        sb.append("- 候选库：`").append(redactor.libraryFile(libraryFile)).append("`\n");
         sb.append("- 候选总数：").append(records.size()).append('\n');
         sb.append("- 状态为 APPROVED：").append(count(records, CandidateState.APPROVED)).append('\n');
         sb.append("- 其中授权当前有效（可回注）：").append(usableCount(records, generatedAt)).append("\n\n");

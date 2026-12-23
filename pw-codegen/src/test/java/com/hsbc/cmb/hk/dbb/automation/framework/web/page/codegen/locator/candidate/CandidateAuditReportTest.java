@@ -4,6 +4,7 @@ import org.junit.Test;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.agent.channel.LocatorSpec;
 
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -63,5 +64,29 @@ public class CandidateAuditReportTest {
         assertTrue("内部报告保留 origin 全文", md.contains("https://dbb-uat.example.com/transfer?token=secret"));
         assertTrue("内部报告保留 note", md.contains("CHG-1024"));
         assertFalse("内部报告不应出现脱敏假名", md.contains("APPROVER-"));
+    }
+
+    /** 报告头的候选库路径属于本地文件系统信息，非 FULL 导出不得带出目录与用户名。 */
+    @Test
+    public void sanitized_and_internal_report_do_not_expose_library_directory() {
+        Path lib = Path.of(System.getProperty("user.home"), "private-work", "candidates.json")
+                .toAbsolutePath().normalize();
+        String sanitized = CandidateAuditReport.toMarkdown(
+                approvedLibrary(), lib, T0, AuditExposure.SANITIZED);
+        assertFalse("脱敏报告不得泄漏候选库绝对路径",
+                sanitized.contains(lib.toString()) || sanitized.contains("private-work"));
+        assertFalse("脱敏报告不得泄漏用户目录",
+                sanitized.contains(System.getProperty("user.home")));
+        assertTrue("脱敏报告仍保留库文件名", sanitized.contains("candidates.json"));
+
+        String internal = CandidateAuditReport.toMarkdown(
+                approvedLibrary(), lib, T0, AuditExposure.INTERNAL);
+        assertFalse("内部报告也应剥离候选库目录",
+                internal.contains(lib.toString()) || internal.contains("private-work"));
+        assertTrue("内部报告保留库文件名", internal.contains("candidates.json"));
+
+        String full = CandidateAuditReport.toMarkdown(
+                approvedLibrary(), lib, T0, AuditExposure.FULL);
+        assertTrue("完整报告保留候选库路径", full.contains(lib.toString()));
     }
 }

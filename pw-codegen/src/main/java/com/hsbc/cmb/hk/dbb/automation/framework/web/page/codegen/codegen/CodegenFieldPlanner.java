@@ -2068,6 +2068,9 @@ public final class CodegenFieldPlanner {
      *
      * <p>P2-06：历史实现只处理 5 类字符，{@code \b}/{@code \f} 及其它 C0 控制字符原样进字面量，
      * 轻则源码不可读、重则生成非法 Java 字面量（如 U+0000 被某些编译器当作源文件终止）。这里统一转义。
+     *
+     * <p>U+0000 必须用 {@code \\u0000} 而非 {@code \\0}：后接 {@code 0~7} 时 {@code \\0}
+     * 会被 javac 并入八进制转义（如 {@code "\\01"} 解码成 char 1 而非 NUL+'1'），生成字面量语义偏移。
      */
     public static String escapeJava(String s) {
         if (s == null) return "";
@@ -2082,7 +2085,6 @@ public final class CodegenFieldPlanner {
                 case '\t': sb.append("\\t"); break;
                 case '\b': sb.append("\\b"); break;
                 case '\f': sb.append("\\f"); break;
-                case '\u0000': sb.append("\\0"); break;
                 case '\u001A': sb.append("\\u001a"); break;
                 case '\u2028': sb.append("\\u2028"); break;
                 case '\u2029': sb.append("\\u2029"); break;

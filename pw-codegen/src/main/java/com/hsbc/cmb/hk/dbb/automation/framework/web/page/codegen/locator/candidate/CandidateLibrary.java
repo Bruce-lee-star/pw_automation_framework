@@ -369,7 +369,7 @@ public final class CandidateLibrary {
             return null;
         }
         EvidenceDto dto = new EvidenceDto();
-        dto.matches = e.matches();
+        dto.matches = e.matches() < 0 ? null : e.matches();
         dto.visible = e.visible();
         dto.enabled = e.enabled();
         dto.textMatched = e.textMatched();
@@ -436,7 +436,7 @@ public final class CandidateLibrary {
         CandidateEvidence evidence = null;
         if (rd.evidence != null) {
             CandidateEvidence.Builder b = CandidateEvidence.builder()
-                    .matches(rd.evidence.matches)
+                    .matches(rd.evidence.matches == null ? -1 : rd.evidence.matches)
                     .visible(rd.evidence.visible)
                     .enabled(rd.evidence.enabled)
                     .textMatched(rd.evidence.textMatched)
@@ -529,7 +529,8 @@ public final class CandidateLibrary {
     }
 
     private static final class EvidenceDto {
-        int matches;
+        /** 包装类型：缺省即「未观测」，不得被 Gson 默认成 0（观测到 0 个）。 */
+        Integer matches;
         boolean visible;
         boolean enabled;
         boolean textMatched;

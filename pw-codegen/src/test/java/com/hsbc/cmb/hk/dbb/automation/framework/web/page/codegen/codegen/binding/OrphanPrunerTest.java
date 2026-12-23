@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.codegen.binding;
 
+import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -326,6 +327,39 @@ public class OrphanPrunerTest {
         assertEquals("ambiguous", outcome.skipped().get(0).reason());
         assertEquals("一行都不能动", 2,
                 count(Files.readString(page, StandardCharsets.UTF_8), "private Locator submit;"));
+    }
+
+    /** 受管源码树里的符号链接指向仓库外：必须跳过，绝不读取/改写链接目标或替换链接。 */
+    @Test
+    public void symlinkSourceIsSkippedWithoutFollowing() throws Exception {
+        String outsideText = """
+                class ExternalSteps {
+                    @Then("legacy step")
+                    void legacy() {}
+                }
+                """;
+        Path outside = folder.newFolder("outside").toPath().resolve("ExternalSteps.java");
+        Files.writeString(outside, outsideText, StandardCharsets.UTF_8);
+        Path root = folder.newFolder("repo-symlink").toPath();
+        Path link = root.resolve("LinkedSteps.java");
+        try {
+            Files.createSymbolicLink(link, outside);
+        } catch (Exception e) {
+            Assume.assumeNoException("当前环境不允许创建符号链接，跳过", e);
+        }
+
+        OrphanPruner.PruneOutcome outcome = OrphanPruner.pruneWithOutcome(List.of(
+                new AssetImpact.Item("steps", link.toString(), "legacy step",
+                        AssetImpact.Action.DELETE, "orphan")),
+                root.resolve("previous"), root);
+
+        assertEquals(0, outcome.removed());
+        assertEquals(1, outcome.skipped().size());
+        assertEquals("symbolic-link", outcome.skipped().get(0).reason());
+        assertEquals("符号链接目标不得被改动", outsideText, Files.readString(outside, StandardCharsets.UTF_8));
+        assertTrue("符号链接本身不得被原子替换", Files.isSymbolicLink(link));
+        assertFalse("不得按相对路径归档到受管目录之外",
+                Files.exists(root.resolve("previous/ExternalSteps.java")));
     }
 
     private static int count(String text, char c) {

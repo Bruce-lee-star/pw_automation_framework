@@ -116,6 +116,32 @@ public final class OrphanPruner {
                 continue;
             }
             Path file = Path.of(path);
+            Path relative;
+            try {
+                relative = javaRoot == null ? Path.of(fileName(file))
+                        : javaRoot.toAbsolutePath().normalize()
+                                .relativize(file.toAbsolutePath().normalize());
+            } catch (IllegalArgumentException e) {
+                for (AssetImpact.Item item : entry.getValue()) {
+                    skipped.add(new Skipped(path, item.symbol(), "outside-java-root"));
+                }
+                continue;
+            }
+            Path archived = archiveDir.resolve(relative);
+            Path normalizedArchive = archiveDir.toAbsolutePath().normalize();
+            Path normalizedArchived = archived.toAbsolutePath().normalize();
+            if (!normalizedArchived.startsWith(normalizedArchive)) {
+                for (AssetImpact.Item item : entry.getValue()) {
+                    skipped.add(new Skipped(path, item.symbol(), "outside-java-root"));
+                }
+                continue;
+            }
+            if (hasSymlink(javaRoot, file) || hasSymlink(normalizedArchive, normalizedArchived)) {
+                for (AssetImpact.Item item : entry.getValue()) {
+                    skipped.add(new Skipped(path, item.symbol(), "symbolic-link"));
+                }
+                continue;
+            }
             if (!Files.isRegularFile(file)) {
                 for (AssetImpact.Item item : entry.getValue()) {
                     skipped.add(new Skipped(path, item.symbol(), "not-a-regular-file"));
@@ -140,10 +166,6 @@ public final class OrphanPruner {
             if (removed.isEmpty()) {
                 continue;
             }
-            Path relative = javaRoot == null ? Path.of(fileName(file))
-                    : javaRoot.toAbsolutePath().normalize()
-                            .relativize(file.toAbsolutePath().normalize());
-            Path archived = archiveDir.resolve(relative);
             Path parent = archived.getParent();
             if (parent != null) {
                 Files.createDirectories(parent);
@@ -155,6 +177,37 @@ public final class OrphanPruner {
             pruned.add(new Pruned(path, removed));
         }
         return new PruneOutcome(pruned, skipped);
+    }
+
+    /**
+     * 检查受管路径（{@code base} 以下部分）是否存在符号链接；只查受管段，不误伤系统临时目录的目录联接。
+     *
+     * <p>拒绝符号链接而不跟随：{@link Files#isRegularFile} 会穿越链接，若目标位于受管源码树之外，
+     * 读取/归档/改写会越界读到或动到外部文件；原子替换还会直接抹掉链接本身。
+     */
+    private static boolean hasSymlink(Path base, Path target) {
+        Path absTarget = target.toAbsolutePath().normalize();
+        Path absBase = base == null ? absTarget.getRoot() : base.toAbsolutePath().normalize();
+        if (absBase == null) {
+            absBase = absTarget;
+        }
+        Path relative;
+        try {
+            relative = absBase.relativize(absTarget);
+        } catch (IllegalArgumentException e) {
+            return true;   // 跨盘符：无法判定为受管路径，fail-closed
+        }
+        if (relative.isAbsolute() || relative.startsWith("..")) {
+            return true;
+        }
+        Path current = absBase;
+        for (Path segment : relative) {
+            current = current.resolve(segment);
+            if (Files.isSymbolicLink(current)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 临时文件 + 原子替换：两个 pw gen 并发删同一文件时不会互相写出半截源码。 */
