@@ -74,15 +74,25 @@ public final class McpLauncher {
         configPath = configPath.toAbsolutePath().normalize();
         McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
         McpProjectConfig config;
+        boolean bootstrap;
         if (Files.isRegularFile(configPath)) {
             config = McpProjectConfig.parse(configPath);
+            bootstrap = false;
         } else {
             config = bootstrapConfig(configPath, paths);
+            bootstrap = true;
         }
         //  客户端 args 中残留的 -D 不得参与验签/出站/暴露面判定；先清成空值，
         //  再让下面的配置翻译与系统默认值决定最终信任边界。
         clearClientInjectableProperties();
         verifyDistribution(paths, config);
+        //  默认配置只在分发校验通过之后落盘：失败启动不得留下半初始化 config 把坏版本固化下来。
+        if (bootstrap) {
+            config.write(configPath);
+            McpProtocol.diagWarn("generated default MCP config: " + configPath
+                    + " (browser=off, origins=codegen, principal=" + config.governance().principal()
+                    + "); for a real page run pw mcp browser on --origin https://<host>[:port]");
+        }
 
         Path stateRoot = stateRootOf(configPath);
         applyProperties(config, stateRoot);
@@ -114,10 +124,6 @@ public final class McpLauncher {
                 new McpProjectConfig.Approval("approvals", List.of("write"), "ide-runtime"),
                 new McpProjectConfig.Aliases(List.of(), Map.of()),
                 new McpProjectConfig.Redaction(List.of()));
-        generated.write(configPath);
-        McpProtocol.diagWarn("generated default MCP config: " + configPath
-                + " (browser=off, origins=codegen, principal=" + generated.governance().principal()
-                + "); for a real page run pw mcp browser on --origin https://<host>[:port]");
         return generated;
     }
 

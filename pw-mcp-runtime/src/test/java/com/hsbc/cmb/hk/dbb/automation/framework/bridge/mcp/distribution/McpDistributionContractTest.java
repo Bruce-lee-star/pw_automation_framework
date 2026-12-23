@@ -1089,6 +1089,34 @@ public class McpDistributionContractTest {
                 Files.exists(outside.resolve("escaped.txt")));
     }
 
+    @Test
+    public void launcherBootstrapDoesNotWriteConfigWhenDistributionVerificationFails() throws IOException {
+        String previousHome = System.getProperty("pw.home");
+        Path home = temp.newFolder("pw-home-bootstrap").toPath();
+        System.setProperty("pw.home", home.toString());
+        try {
+            McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
+            Files.createDirectories(paths.receipts());
+            Files.createDirectories(paths.currentVersionFile().getParent());
+            Files.writeString(paths.currentVersionFile(), "1.2.4\n", StandardCharsets.UTF_8);
+            McpInstallReceipt.write(paths.receiptFile("1.2.4"),
+                    McpInstallReceipt.create("1.2.4", "test", "sha256:" + "a".repeat(64),
+                            "sha256:" + "b".repeat(64), 1));
+            Path config = home.resolve("state/config.json");
+
+            assertThrows(McpDistributionException.class,
+                    () -> McpLauncher.serve(new String[]{"serve", "--config", config.toString()}));
+
+            assertFalse("分发校验失败时不得留下半初始化配置", Files.exists(config));
+        } finally {
+            if (previousHome == null) {
+                System.clearProperty("pw.home");
+            } else {
+                System.setProperty("pw.home", previousHome);
+            }
+        }
+    }
+
     private static long countRegularFiles(Path root) throws IOException {
         if (!Files.exists(root)) {
             return 0;

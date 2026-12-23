@@ -46,6 +46,9 @@ public final class McpBrowserOperation {
                 baseConfig.aliases(), baseConfig.redaction());
 
         Path browserPath = McpProjectHome.browserConfigFile(request.repoRoot());
+        //  先做 IDE 只读预检：非稳定 pw-browser 且未给 --force 时，不得先覆盖浏览器档配置。
+        McpIdeConfigEditor.rejectNonStableServer(McpProjectHome.clientConfigFile(request.repoRoot()),
+                BROWSER_SERVER_KEY, browserPath.toAbsolutePath().normalize().toString(), request.force());
         browserConfig.write(browserPath);
 
         out.println("Browser profile ready: " + browserPath);

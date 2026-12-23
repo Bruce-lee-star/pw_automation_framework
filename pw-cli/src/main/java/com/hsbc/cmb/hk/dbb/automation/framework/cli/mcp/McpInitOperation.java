@@ -74,11 +74,8 @@ public final class McpInitOperation {
                     + "rerun with --force to reset it, or merge the two by hand");
         }
         //  IDE 侧先做只读校验：合并失败（畸形容器/不稳定 pw）时 config 与审批密钥都不该被动过。
-        if (!noIde) {
-            rejectLegacyIdeEntry(idePath, configArg, request.force());
-        } else {
-            validateClientConfig(idePath);
-        }
+        //  --ide none 同样会写 <state>/mcp.json，因此也必须拦住非稳定 pw 入口，不能靠合并绕过 --force。
+        rejectLegacyIdeEntry(idePath, configArg, request.force());
         if (resetRequired) {
             // 重置会覆盖运维设置，必须先留一份可回滚的副本，再把改动逐项说出来。
             McpProjectConfig existing = McpProjectConfig.parse(configPath);
@@ -197,15 +194,6 @@ public final class McpInitOperation {
             throw McpDistributionException.conflict(
                     idePath.toAbsolutePath().normalize() + " servers.pw is not the stable entry; rerun with --force");
         }
-    }
-
-    /** {@code --ide none} 仍会写 <state>/mcp.json；在重置前先确认它的容器不是畸形形态。 */
-    private static void validateClientConfig(Path idePath) throws IOException {
-        if (!Files.isRegularFile(idePath)) {
-            return;
-        }
-        JsonNode node = readClientConfig(idePath);
-        McpIdeConfigEditor.serverOf(node, McpIdeConfigEditor.SERVER_KEY);
     }
 
     private static JsonNode readClientConfig(Path idePath) throws IOException {

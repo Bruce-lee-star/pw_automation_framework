@@ -2276,6 +2276,56 @@ public class McpStdioServerTest {
     }
 
     @Test
+    public void finishPumpNeverRejectsControlFrameWhenBusinessQueueIsFull() throws Exception {
+        Deque<JsonNode> queued = new ArrayDeque<>();
+        for (int i = 1; i <= InboundQueue.PendingBudget.MAX_PENDING_BUSINESS; i++) {
+            queued.addLast(MAPPER.readTree(
+                    "{\"jsonrpc\":\"2.0\",\"id\":" + i + ",\"method\":\"ping\"}"));
+        }
+        JsonNode cancel = MAPPER.readTree(
+                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\","
+                        + "\"params\":{\"requestId\":\"r1\"}}");
+        BlockingQueue<Inbound> liveFrames = new ArrayBlockingQueue<>(1);
+        liveFrames.put(Inbound.request(cancel));
+        ByteArrayOutputStream written = new ByteArrayOutputStream();
+        AtomicInteger handled = new AtomicInteger();
+
+        McpStdioServer.finishPump(new Thread(() -> { }), liveFrames, queued,
+                new PrintStream(written, true, StandardCharsets.UTF_8), handled,
+                null, null, new McpMetrics(), new ProtocolLimiters(),
+                new McpResultCallIds(), new InboundQueue.PendingBudget());
+
+        assertEquals("控制帧不占业务待处理预算，队列满时也必须交回管线",
+                InboundQueue.PendingBudget.MAX_PENDING_BUSINESS + 1, queued.size());
+        assertEquals("取消通知必须被保留", cancel, queued.peekLast());
+        assertEquals("控制帧不得被当成超预算请求回错误帧", 0, written.size());
+        assertEquals(0, handled.get());
+    }
+
+    @Test
+    public void finishPumpDoesNotAnswerIdLessNotificationWhenBusinessQueueIsFull() throws Exception {
+        Deque<JsonNode> queued = new ArrayDeque<>();
+        for (int i = 1; i <= InboundQueue.PendingBudget.MAX_PENDING_BUSINESS; i++) {
+            queued.addLast(MAPPER.readTree(
+                    "{\"jsonrpc\":\"2.0\",\"id\":" + i + ",\"method\":\"ping\"}"));
+        }
+        BlockingQueue<Inbound> liveFrames = new ArrayBlockingQueue<>(1);
+        liveFrames.put(Inbound.request(MAPPER.readTree(
+                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}")));
+        ByteArrayOutputStream written = new ByteArrayOutputStream();
+        AtomicInteger handled = new AtomicInteger();
+
+        McpStdioServer.finishPump(new Thread(() -> { }), liveFrames, queued,
+                new PrintStream(written, true, StandardCharsets.UTF_8), handled,
+                null, null, new McpMetrics(), new ProtocolLimiters(),
+                new McpResultCallIds(), new InboundQueue.PendingBudget());
+
+        assertEquals("JSON-RPC 通知不得收到响应帧", 0, written.size());
+        assertEquals(0, handled.get());
+        assertEquals(InboundQueue.PendingBudget.MAX_PENDING_BUSINESS, queued.size());
+    }
+
+    @Test
     public void shutdownDrainRetriesDeferredControlUntilDelivered() throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);

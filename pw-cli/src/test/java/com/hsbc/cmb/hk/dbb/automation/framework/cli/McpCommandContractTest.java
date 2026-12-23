@@ -408,6 +408,68 @@ public class McpCommandContractTest {
         }
     }
 
+    @Test
+    public void initWithIdeNoneDoesNotOverwriteNonStablePwEntryWithoutForce() throws IOException {
+        Path repo = temp.newFolder("repo-init-none-conflict").toPath();
+        Path ide = McpProjectHome.clientConfigFile(repo);
+        Files.createDirectories(Objects.requireNonNull(ide.getParent()));
+        String original = """
+                {"servers":{"pw":{"command":"java","args":["-jar","custom.jar"]},"other":{"command":"echo","args":[]}}}
+                """;
+        Files.writeString(ide, original, StandardCharsets.UTF_8);
+
+        RunResult result = run("mcp", "init", "--ide", "none", "--repo", repo.toString(), "--version", "1.2.3");
+
+        assertEquals(result.err, PwCli.EXIT_INPUT, result.exitCode);
+        assertTrue(result.err.contains("--force"));
+        assertEquals("非 --ide vscode 也不得静默覆盖非稳定 pw 入口", original,
+                Files.readString(ide, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void initMigratesWorkspacePrefixedLegacyEntryWithoutForce() throws IOException {
+        Path repo = temp.newFolder("repo-workspace-legacy").toPath();
+        Path ide = McpProjectHome.clientConfigFile(repo);
+        Files.createDirectories(Objects.requireNonNull(ide.getParent()));
+        Files.writeString(ide, """
+                {"servers":{"pw":{"command":"${userHome}/.pw/mcp/bin/pw-mcp.cmd",
+                "args":["serve","--config","${workspaceFolder}/.pw-mcp/config.json"]}}}
+                """, StandardCharsets.UTF_8);
+
+        RunResult result = run("mcp", "init", "--ide", "vscode", "--repo", repo.toString(),
+                "--version", "1.2.3");
+
+        assertEquals(result.err, PwCli.EXIT_OK, result.exitCode);
+        JsonNode pw = MAPPER.readTree(Files.readString(ide)).path("servers").get("pw");
+        assertEquals(McpProjectHome.configFile(repo).toAbsolutePath().normalize().toString(),
+                pw.path("args").get(2).asText());
+    }
+
+    @Test
+    public void browserOnConflictDoesNotOverwriteExistingBrowserProfile() throws IOException {
+        Path repo = temp.newFolder("repo-browser-conflict").toPath();
+        Path config = McpProjectHome.configFile(repo);
+        Files.createDirectories(Objects.requireNonNull(config.getParent()));
+        McpProjectConfig.template("1.2.3", "sha256:" + "a".repeat(64)).write(config);
+        Path browserConfig = McpProjectHome.browserConfigFile(repo);
+        String originalBrowser = """
+                {"origins":["https://custom.example.com"]}
+                """;
+        Files.writeString(browserConfig, originalBrowser, StandardCharsets.UTF_8);
+        Path ide = McpProjectHome.clientConfigFile(repo);
+        Files.writeString(ide, """
+                {"servers":{"pw-browser":{"command":"java","args":["-jar","old.jar"]}}}
+                """, StandardCharsets.UTF_8);
+
+        RunResult result = run("mcp", "browser", "on", "--origin", "https://sit.example.com",
+                "--repo", repo.toString());
+
+        assertEquals(result.err, PwCli.EXIT_INPUT, result.exitCode);
+        assertTrue(result.err.contains("--force"));
+        assertEquals("IDE 合并冲突时不得先覆盖浏览器档配置", originalBrowser,
+                Files.readString(browserConfig, StandardCharsets.UTF_8));
+    }
+
     private static void prepareCurrentVersion(String version) throws IOException {
         McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
         Path versionDir = paths.versionDir(version);

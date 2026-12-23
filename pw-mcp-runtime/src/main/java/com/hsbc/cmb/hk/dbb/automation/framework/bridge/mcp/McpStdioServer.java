@@ -1489,7 +1489,7 @@ public final class McpStdioServer {
             }
         } finally {
             finishPump(pump, liveFrames, queuedInbound, out, handled, governance, context, metrics,
-                    limiters, resultCallIds, pendingBudget);
+                    limiters, resultCallIds, err, pendingBudget);
         }
         outbound.drain(out, handled, metrics, err, limiters);
         recordWorkerStartLatency(submittedAtNanos, startedAtNanos, metrics, err);
@@ -1918,7 +1918,7 @@ public final class McpStdioServer {
                            ProtocolLimiters limiters, McpResultCallIds resultCallIds)
             throws IOException {
         finishPump(pump, liveFrames, queuedInbound, out, handled, governance, context, metrics,
-                limiters, resultCallIds, new InboundQueue.PendingBudget());
+                limiters, resultCallIds, null, new InboundQueue.PendingBudget());
     }
 
     /** 与上面同义，同时释放统一待处理预算中的业务帧配额。 */
@@ -1928,6 +1928,18 @@ public final class McpStdioServer {
                            GovernanceContext context, McpMetrics metrics,
                            ProtocolLimiters limiters, McpResultCallIds resultCallIds,
                            InboundQueue.PendingBudget pendingBudget) throws IOException {
+        finishPump(pump, liveFrames, queuedInbound, out, handled, governance, context, metrics,
+                limiters, resultCallIds, null, pendingBudget);
+    }
+
+    /** 带诊断出口的收尾排空：通知丢弃与预算拒绝都要留痕到调用方提供的 stderr。 */
+    static void finishPump(Thread pump, BlockingQueue<Inbound> liveFrames,
+                           Deque<JsonNode> queuedInbound, PrintStream out,
+                           AtomicInteger handled, AgentGovernanceHarness governance,
+                           GovernanceContext context, McpMetrics metrics,
+                           ProtocolLimiters limiters, McpResultCallIds resultCallIds,
+                           PrintStream err, InboundQueue.PendingBudget pendingBudget)
+            throws IOException {
         pump.interrupt();
         long deadline = System.nanoTime()
                 + TimeUnit.MILLISECONDS.toNanos(INFLIGHT_PUMP_JOIN_MILLIS);
@@ -1941,7 +1953,7 @@ public final class McpStdioServer {
             }
             if (pending != null) {
                 deliverPumpFrame(pending, queuedInbound, out, handled, governance, context, metrics,
-                    limiters, resultCallIds, pendingBudget);
+                    limiters, resultCallIds, err, pendingBudget);
             }
         }
         try {
@@ -1953,7 +1965,7 @@ public final class McpStdioServer {
         Inbound pending;
         while ((pending = liveFrames.poll()) != null) {
             deliverPumpFrame(pending, queuedInbound, out, handled, governance, context, metrics,
-                    limiters, resultCallIds, pendingBudget);
+                    limiters, resultCallIds, err, pendingBudget);
         }
     }
 
@@ -1962,30 +1974,44 @@ public final class McpStdioServer {
                                          AgentGovernanceHarness governance,
                                          GovernanceContext context, McpMetrics metrics,
                                          ProtocolLimiters limiters, McpResultCallIds resultCallIds,
-                                         InboundQueue.PendingBudget pendingBudget)
+                                         PrintStream err, InboundQueue.PendingBudget pendingBudget)
             throws IOException {
         if (pending.prebuilt()) {
             //  已组好的错误帧没有 id，不能塞回请求管线；这里按原顺序直接写出。
             pendingBudget.releaseBusiness();
             emitGuarded(out, pending.frame(), governance, context, metrics, limiters, resultCallIds);
             handled.incrementAndGet();
-        } else if (queuedInbound.size() >= InboundQueue.PendingBudget.MAX_PENDING_BUSINESS) {
+            return;
+        }
+        JsonNode frame = pending.frame();
+        //  控制帧不占业务待处理预算；queuedInbound 被业务帧填满时仍必须交回管线，
+        //  否则工具卡死期间到达的取消/复位会被业务帧饿死（与 StdinReader、takeNextQueued 同口径）。
+        if (isControlFrame(frame)) {
+            queuedInbound.addLast(frame);
+            return;
+        }
+        if (queuedInbound.size() >= InboundQueue.PendingBudget.MAX_PENDING_BUSINESS) {
             //  队列是"交回请求管线"的唯一通道，上界必须在这一处也成立：pump 排空时可能已经有
             //  共享预算个帧在等，再追加就突破了声明的不变量。拒绝并如实回错误帧，
             //  好过悄悄堆进堆内存。
-            JsonNode dropped = pending.frame();
-            if (!isControlFrame(dropped)) {
-                pendingBudget.releaseBusiness();
+            pendingBudget.releaseBusiness();
+            if (frame != null && frame.hasNonNull("id")) {
+                auditRejected(governance, context, frame.path("method").asText(""),
+                        "inbound pending budget is full during an in-flight call",
+                        Map.of("inboundQueueFull", "true"), rpcIdOf(frame));
+                emitGuarded(out, McpProtocol.error(frame.get("id"), McpProtocol.INTERNAL_ERROR,
+                        "inbound pending budget is full during an in-flight call ("
+                                + InboundQueue.PendingBudget.MAX_PENDING_BUSINESS
+                                + "); this request was not accepted"), governance, context, metrics,
+                        limiters, resultCallIds);
+                handled.incrementAndGet();
+            } else {
+                //  非控制 JSON-RPC 通知没有 id，不得回响应；队列满时丢弃并留证。
+                McpProtocol.diagWarn(err, "[mcp][warn] dropped inbound notification while busy: "
+                        + (frame == null ? "" : frame.path("method").asText("")));
             }
-            emitGuarded(out, McpProtocol.error(dropped == null ? null : dropped.get("id"),
-                    McpProtocol.INTERNAL_ERROR,
-                    "inbound pending budget is full during an in-flight call ("
-                            + InboundQueue.PendingBudget.MAX_PENDING_BUSINESS
-                            + "); this request was not accepted"), governance, context, metrics,
-                    limiters, resultCallIds);
-            handled.incrementAndGet();
         } else {
-            queuedInbound.addLast(pending.frame());
+            queuedInbound.addLast(frame);
         }
     }
 

@@ -81,6 +81,30 @@ public final class McpIdeConfigEditor {
         return mergeServer(mcpJson, SERVER_KEY, configRelative, force, portable, upgradeFromRelatives);
     }
 
+    /**
+     * 只读预检：已有托管 server 不是稳定入口且未给 {@code --force} 时拒绝。
+     *
+     * <p>写配置、写定义等副作用必须发生在预检之后，失败时才不会留下半更新状态。</p>
+     */
+    public static void rejectNonStableServer(Path mcpJson, String serverKey, String configRelative,
+                                             boolean force) throws IOException {
+        if (force || !Files.isRegularFile(mcpJson)) {
+            return;
+        }
+        JsonNode node = MAPPER.readTree(Files.readString(mcpJson, StandardCharsets.UTF_8));
+        if (node == null || !node.isObject()) {
+            throw McpDistributionException.input(
+                    "mcp.json top level must be a JSON object: " + mcpJson.toAbsolutePath().normalize());
+        }
+        ObjectNode root = (ObjectNode) node;
+        JsonNode existing = serverOf(root, serverKey);
+        if (existing != null && !isStable(existing, configRelative)) {
+            throw McpDistributionException.conflict(serversKey(root) + "." + serverKey
+                    + " is not the stable entry; --force is required to replace it: "
+                    + mcpJson.toAbsolutePath().normalize());
+        }
+    }
+
     /** 把一组现成的 server 定义合入客户端配置；保留原文件的其它字段与 server 容器。 */
     public static void mergeDefinitions(Path mcpJson, ObjectNode definitions) throws IOException {
         if (definitions == null || !definitions.isObject()) {
