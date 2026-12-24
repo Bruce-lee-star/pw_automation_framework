@@ -130,7 +130,7 @@ public final class RouteEngine {
      * 【档 B】纯内存解绑：只清规则表，保留驱动侧绑定与 runtime（<b>零协议调用</b>）。
      *
      * <p>用于「Context 仍存活」的用例内规则清理 —— 取代原先"拆 runtime + 逐条 unroute"的
-     * 收尾，消除 FIX_PLAN §4.1 定位的失败引信。Context 即将关闭请用
+     * 收尾，避免逐条协议注销在驱动信道不稳定时拖住用例收尾。Context 即将关闭请用
      * {@link #shutdown(BrowserContext, boolean)}（{@code true}）。
      *
      * @return 清空的规则数；无 runtime 时为 0（且不为其创建 runtime）

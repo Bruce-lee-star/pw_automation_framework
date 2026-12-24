@@ -40,7 +40,7 @@ import java.util.regex.Pattern;
  * <p><b>毒化重置（T6，2026-09-29）</b>：某次调用在界内无回包（超时）→ 主线程按策略 fail-fast / 降级返回，
  * 同时<b>仅重置本实例驱动线程</b>：{@code compareAndSet} 把执行器换成新建实例、旧执行器 {@code shutdownNow()}
  * （卡死线程为 native 不可中断，仅遗弃为守护线程，随 GC 回收）。<b>绝不关闭 / 重建 BrowserContext 与 Page</b>
- * （Context 生命周期由 sessionKey 判据唯一掌管，见 FIX_PLAN I-9 / T2 裁定：路由是辅助设施，不得绑架会话）。</p>
+ * （Context 生命周期由 sessionKey 判据唯一掌管：路由是辅助设施，不得绑架会话）。</p>
  *
  * <p><b>范围说明</b>：本单线程化仅覆盖<b>同步</b>驱动协议调用（guarded bind/unroute）。
  * 拦截期 {@code route.fetch} / {@code page.request} 经 {@code GuardedRunner} 在调用线程就地执行

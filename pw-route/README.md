@@ -191,8 +191,8 @@ void scenario(BrowserContext context) {
 
 - **不负责**发起真实业务请求——只拦截、观测、伪造。
 - **不负责**页面交互——属 `pw-web-ui`。
-- **不跨 scenario 保留规则**——Web 层每 case 重建 Context，V2 挂点会关闭整个 per-context 运行时；需保留 Context 只清规则时用 `clearRules(context)`。
-- **不做**非 HTTP 协议拦截——仅覆盖 Playwright route 能力范围。
+- **不跨 scenario 保留规则**——Web 层每 case 重建 Context，RouteLifecycle 挂点会关闭整个 per-context 运行时；需保留 Context 只清规则时用 `clearRules(context)`。
+- **不拦截 HTTP/WebSocket 之外的协议**——HTTP 走 Playwright `route`，WebSocket 仅覆盖受控 `routeWebSocket` mock（`RouteDsl.websocket()` / `RouteSession.websocket()`）。
 
 ## 8. 测试与验证
 

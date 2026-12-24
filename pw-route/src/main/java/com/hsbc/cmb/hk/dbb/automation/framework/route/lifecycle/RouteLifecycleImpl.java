@@ -47,7 +47,7 @@ public class RouteLifecycleImpl implements RouteLifecycle {
      * 带「Context 正被主动关闭」意图的停止（T8-5，{@code EngineControl} 默认方法的覆写）。
      *
      * <p>传 {@code true} 时 runtime 跳过逐条 unroute —— 规则随 {@code context.close()} 原生释放。
-     * 2026-09-30 收口后每 case 重建并销毁 Context，本路径即收尾常态（FIX_PLAN §10.3 C-4）。
+     * 2026-09-30 收口后每 case 重建并销毁 Context，本路径即收尾常态。
      */
     @Override
     public void stopContextEngine(Object ctx, boolean contextBeingClosed) {
@@ -62,7 +62,7 @@ public class RouteLifecycleImpl implements RouteLifecycle {
      * <p>原实现等价于 {@code stopContextEngine}（拆 runtime + 逐条 unroute）。而 web 的
      * {@code PlaywrightManager.clearCurrentThreadRouteState()} 在<b>每个 scenario 收尾</b>都调本方法
      * ⇒ 每用例 N 次 {@code setNetworkInterceptionPatterns}，正是 30s 卡死 / 信道污染 / 下一用例
-     * bind 挂死的引信（FIX_PLAN §4.1）。现改为 {@link RouteEngine#detachRules}：规则表内存清空，
+     * bind 挂死的引信。现改为 {@link RouteEngine#detachRules}：规则表内存清空，
      * 驱动侧 handler 常驻（命中即 fail-open），<b>零协议调用</b>。</p>
      *
      * <p>Context 真的要关闭时，由 {@link #stopContextEngine(Object, boolean)}（{@code true}）随

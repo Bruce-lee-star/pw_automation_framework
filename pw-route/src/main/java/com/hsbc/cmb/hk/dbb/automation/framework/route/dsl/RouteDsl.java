@@ -1418,8 +1418,8 @@ public final class RouteDsl {
 
         /** 表单字段设置（application/x-www-form-urlencoded；键不存在则追加）。 */
         public ModifyDsl modifyFormField(String key, String value) {
-            b.bodySet(key, value);
-            return this;
+            // 与 modifyRequestBody 共用同一 bodySet 语义：Dispatcher 按 Content-Type 路由到 JSON / 表单体。
+            return modifyRequestBody(key, value);
         }
 
 
