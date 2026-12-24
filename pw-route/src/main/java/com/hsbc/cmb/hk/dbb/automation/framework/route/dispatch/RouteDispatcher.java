@@ -57,10 +57,28 @@ public final class RouteDispatcher {
     /** DELAY 上限：单请求最多延迟毫秒数（防配置失误导致长悬挂）。 */
     private static final long MAX_DELAY_MS = 30_000L;
 
+    /**
+     * DELAY 到点交付模式：true（默认）=main 队列（到点只入队，由业务线程 drain 串行执行）；
+     * false=调度线程直发 resume/fulfill（仅测试/UI 及时性关键场景 opt-out，存在非 main 写 Connection 的理论窗口）。
+     */
+    private static volatile boolean delayDeliveryMainQueue = true;
+
+    /** 切换 DELAY 交付模式（保留：业务仓测试依赖该开关做确定性验证）。 */
+    public static void setDelayDeliveryMainQueue(boolean enabled) {
+        delayDeliveryMainQueue = enabled;
+    }
+
+    /** 当前 DELAY 交付模式是否 main 队列。 */
+    public static boolean isDelayDeliveryMainQueue() {
+        return delayDeliveryMainQueue;
+    }
+
     /** T1 度量基线：进入分发器的请求数（= 路由层被触发的次数，即"下发次数"）。 */
     private final AtomicLong dispatchCount = new AtomicLong(0);
     /** T1 度量基线：真正命中规则条件并触发能力的请求数（<= 下发次数，即"路由命中数"）。 */
     private final AtomicLong hitCount = new AtomicLong(0);
+    /** DELAY 到点后直接在调度线程 resume / fulfill 的交付次数（opt-out false 模式）。 */
+    private final AtomicLong directedDeliveries = new AtomicLong(0);
     /** DELAY 到点后只<b>入 main 队列</b>、由业务线程 drain 串行交付的次数（P0-1 度量）。 */
     private final AtomicLong queuedDeliveries = new AtomicLong(0);
 
@@ -736,13 +754,18 @@ public final class RouteDispatcher {
                     // DELAY 到点回调只入 main 队列，由业务线程 drain 串行执行 resume/fulfill：
                     // 协议调用 100% 收敛到 main（零并发写 Connection）。
                     // UI 等待必须使用 RouteDsl.waitForUiFunction（循环 drain + 短窗口 waitForFunction）。
-                    queuedDeliveries.incrementAndGet();
-                    runtime.enqueueMainAction(() -> {
-                        if (claim.isTerminal()) {
-                            return;
-                        }
+                    if (delayDeliveryMainQueue) {
+                        queuedDeliveries.incrementAndGet();
+                        runtime.enqueueMainAction(() -> {
+                            if (claim.isTerminal()) {
+                                return;
+                            }
+                            afterDelay.run();
+                        });
+                    } else {
+                        directedDeliveries.incrementAndGet();
                         afterDelay.run();
-                    });
+                    }
                 });
     }
 
@@ -789,8 +812,13 @@ public final class RouteDispatcher {
                                         + effectiveDelay + "ms (fetch=" + mat.fetchMs() + "ms; no driver call at delivery)",
                                 trace);
                     };
-                    queuedDeliveries.incrementAndGet();
-                    runtime.enqueueMainAction(deliver);
+                    if (delayDeliveryMainQueue) {
+                        queuedDeliveries.incrementAndGet();
+                        runtime.enqueueMainAction(deliver);
+                    } else {
+                        directedDeliveries.incrementAndGet();
+                        deliver.run();
+                    }
                 });
     }
 
@@ -821,6 +849,11 @@ public final class RouteDispatcher {
     /** T1：命中规则条件并触发能力的请求数（"路由命中数"）。 */
     public long hitCount() {
         return hitCount.get();
+    }
+
+    /** DELAY 到点后直接交付（调度线程 resume）的次数（P0-1 度量）。 */
+    public long directedDeliveries() {
+        return directedDeliveries.get();
     }
 
     /** DELAY 到点后入 main 队列、由业务线程 drain 交付的次数（P0-1 度量）。 */
