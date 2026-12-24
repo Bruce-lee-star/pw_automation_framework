@@ -1,17 +1,16 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.util;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.ConditionalField;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.ConditionalField.ConditionOp;
 import com.jayway.jsonpath.DocumentContext;
 import com.jayway.jsonpath.PathNotFoundException;
 
-import java.util.Locale;
-
 /**
- * 条件字段修改的条件评估器（对齐现有 RouteDsl 的 ConditionalFieldRule 语义）。
+ * 条件字段操作的条件评估器。
  *
- * <p>支持的 op（忽略大小写）：EQUALS / NOT_EQUALS / CONTAINS / NOT_CONTAINS / REGEX /
- * EXISTS / NOT_EXISTS / GT / LT / GTE / LTE。
- * Number 比较按数值（double）；REGEX 为全字符串 matches 语义（对齐老版 String.matches）。
+ * <p>支持的操作符：EQUALS / NOT_EQUALS / CONTAINS / NOT_CONTAINS / REGEX /
+ * EXISTS / NOT_EXISTS / GT / LT / GTE / LTE（均由 RouteDSL 语句生成）。
+ * Number 比较按数值（double）；REGEX 为全字符串 matches 语义。
  */
 public final class ConditionEvaluator {
 
@@ -19,7 +18,7 @@ public final class ConditionEvaluator {
     }
 
     /**
-     * 评估条件是否满足（仅 JSON body 生效；非 JSON 返回 false，由调用方记录 not-applicable）。
+     * 评估条件是否满足（仅 JSON body 生效；非 JSON 由调用方记录 not-applicable）。
      */
     public static boolean evaluate(DocumentContext ctx, ConditionalField field) {
         Object actual;
@@ -31,30 +30,29 @@ public final class ConditionEvaluator {
         return evaluate(actual, field.op(), field.expected());
     }
 
-    static boolean evaluate(Object actual, String op, Object expected) {
-        String normalized = op.toUpperCase(Locale.ROOT);
-        switch (normalized) {
-            case "EQUALS":
+    static boolean evaluate(Object actual, ConditionOp op, Object expected) {
+        switch (op) {
+            case EQUALS:
                 return eq(actual, expected);
-            case "NOT_EQUALS":
+            case NOT_EQUALS:
                 return !eq(actual, expected);
-            case "CONTAINS":
+            case CONTAINS:
                 return contains(actual, expected);
-            case "NOT_CONTAINS":
+            case NOT_CONTAINS:
                 return !contains(actual, expected);
-            case "REGEX":
+            case REGEX:
                 return actual != null && String.valueOf(actual).matches(String.valueOf(expected));
-            case "EXISTS":
+            case EXISTS:
                 return actual != null;
-            case "NOT_EXISTS":
+            case NOT_EXISTS:
                 return actual == null;
-            case "GT":
+            case GT:
                 return cmp(actual, expected) > 0;
-            case "LT":
+            case LT:
                 return cmp(actual, expected) < 0;
-            case "GTE":
+            case GTE:
                 return cmp(actual, expected) >= 0;
-            case "LTE":
+            case LTE:
                 return cmp(actual, expected) <= 0;
             default:
                 throw new IllegalArgumentException("unsupported condition op: " + op);

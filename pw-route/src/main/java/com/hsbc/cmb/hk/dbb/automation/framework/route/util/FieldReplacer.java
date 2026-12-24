@@ -1,5 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.util;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.BodyOp;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.ConditionalField;
 import com.jayway.jsonpath.DocumentContext;
 import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.PathNotFoundException;
@@ -61,89 +63,119 @@ public final class FieldReplacer {
     private FieldReplacer() {
     }
 
-    /** 对 body 依次应用全部字段替换（每个字段独立 fail-open）。 */
-    public static ReplaceResult replace(MediaType mediaType, String body, Map<String, Object> replacements) {
+    /**
+     * 对 body 依次应用响应体操作（SET / ADD / REMOVE，每个操作独立 fail-open）。
+     * ADD/REMOVE 仅适用于 JSON（数组追加 / 路径删除）与表单（追加键 / 删除键）。
+     */
+    public static ReplaceResult replace(MediaType mediaType, String body, List<BodyOp> ops) {
         String current = body;
         List<String> failures = new ArrayList<>();
-        for (Map.Entry<String, Object> e : replacements.entrySet()) {
+        if (ops == null) {
+            return new ReplaceResult(current, failures);
+        }
+        for (BodyOp op : ops) {
             try {
-                current = replaceOne(mediaType, current, e.getKey(), e.getValue());
+                current = applyOne(mediaType, current, op);
             } catch (Exception ex) {
-                failures.add("replace field '" + e.getKey() + "' failed: " + ex.getMessage());
-                LOGGER.debug("[Route] field replacement failed path='{}': {}", e.getKey(), ex.toString());
-                // 保留当前 body，继续下一个字段
+                failures.add("body op " + op.type() + " '" + op.path() + "' failed: " + ex.getMessage());
+                LOGGER.debug("[Route] body op failed type={} path='{}': {}",
+                        op.type(), op.path(), ex.toString());
+                // 保留当前 body，继续下一个操作
             }
         }
         return new ReplaceResult(current, failures);
     }
 
     /**
-     * 字段替换 + 条件字段修改（when...thenSet，对齐现有 RouteDsl）：
-     * 先应用条件替换（满足 when 条件才替换 then 字段；仅 JSON 生效），再应用普通替换（优先级更高）。
+     * 响应体操作 + 条件操作（when 条件满足才执行 thenSet/thenAdd/thenRemove）：
+     * 先应用条件操作（仅 JSON 生效），再应用普通操作（优先级更高）。
      * 每个步骤独立 fail-open，失败明细可观测。
      */
-    public static ReplaceResult replace(MediaType mediaType, String body, Map<String, Object> replacements,
-                                        java.util.List<com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.ConditionalField> conditionals) {
+    public static ReplaceResult replace(MediaType mediaType, String body, List<BodyOp> ops,
+                                        List<ConditionalField> conditionals) {
         String current = body;
         List<String> failures = new ArrayList<>();
         if (conditionals != null && !conditionals.isEmpty()) {
             if (!mediaType.isJson()) {
-                failures.add("conditional replacement not applicable: content-type is "
+                failures.add("conditional operation not applicable: content-type is "
                         + (mediaType.raw() == null ? "<missing>" : mediaType.raw()));
             } else {
-                DocumentContext ctx = null;
-                for (com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.ConditionalField c : conditionals) {
+                for (ConditionalField c : conditionals) {
                     try {
-                        if (ctx == null) {
-                            ctx = JsonPath.parse(current);
-                        }
+                        // 每个条件都基于当前 body 重新解析，确保前一个条件的修改对后续条件可见
+                        DocumentContext ctx = JsonPath.parse(current);
                         if (ConditionEvaluator.evaluate(ctx, c)) {
-                            current = replaceOne(mediaType, current, c.thenPath(), c.value());
+                            applyJsonOp(ctx, c.action());
+                            current = ctx.jsonString();
                         }
                     } catch (Exception ex) {
                         failures.add("conditional 'when " + c.whenPath() + "' failed: " + ex.getMessage());
-                        LOGGER.debug("[Route] conditional replacement failed when='{}': {}", c.whenPath(), ex.toString());
+                        LOGGER.debug("[Route] conditional operation failed when='{}': {}", c.whenPath(), ex.toString());
                     }
                 }
             }
         }
-        ReplaceResult plain = replace(mediaType, current, replacements);
+        ReplaceResult plain = replace(mediaType, current, ops);
         failures.addAll(plain.failures());
         return new ReplaceResult(plain.body(), failures);
     }
 
-    private static String replaceOne(MediaType mediaType, String body, String path, Object value) throws Exception {
+    private static String applyOne(MediaType mediaType, String body, BodyOp op) throws Exception {
         if (mediaType.isJson()) {
-            return replaceJson(body, path, value);
+            DocumentContext context = parseJson(body);
+            applyJsonOp(context, op);
+            return context.jsonString();
         }
         if (mediaType.isFormUrlEncoded()) {
-            return replaceForm(body, path, String.valueOf(value), mediaType.charset());
+            if (op.type() == BodyOp.BodyOpType.SET) {
+                return replaceForm(body, op.path(), String.valueOf(op.value()), mediaType.charset());
+            }
+            if (op.type() == BodyOp.BodyOpType.ADD) {
+                return addForm(body, op.path(), String.valueOf(op.value()), mediaType.charset());
+            }
+            if (op.type() == BodyOp.BodyOpType.REMOVE) {
+                return removeForm(body, op.path(), mediaType.charset());
+            }
         }
-        if (mediaType.isText()) {
+        if (mediaType.isText() && op.type() == BodyOp.BodyOpType.SET) {
             String subtype = mediaType.subtype();
             if (subtype != null && subtype.contains("xml")) {
-                return replaceXml(body, path, String.valueOf(value));
+                return replaceXml(body, op.path(), String.valueOf(op.value()));
             }
-            return replaceText(body, path, String.valueOf(value));
+            return replaceText(body, op.path(), String.valueOf(op.value()));
         }
-        throw new IllegalStateException("field replacement not applicable: content-type is "
+        throw new IllegalStateException("body op " + op.type() + " not applicable: content-type is "
                 + (mediaType.raw() == null ? "<missing>" : mediaType.raw()));
     }
 
-    private static String replaceJson(String body, String path, Object value) {
-        DocumentContext context;
+    private static DocumentContext parseJson(String body) {
         try {
-            context = JsonPath.parse(body);
+            return JsonPath.parse(body);
         } catch (Exception e) {
             throw new IllegalArgumentException("body is not valid JSON: " + e.getMessage(), e);
         }
-        try {
-            context.set(path, value);
-        } catch (PathNotFoundException e) {
-            // 缺失字段：父路径存在时按对象属性创建；父路径也不存在则 put 抛 PathNotFoundException
-            context.put(parentPath(path), lastKey(path), value);
+    }
+
+    private static void applyJsonOp(DocumentContext context, BodyOp op) {
+        switch (op.type()) {
+            case SET:
+                try {
+                    context.set(op.path(), op.value());
+                } catch (PathNotFoundException e) {
+                    // 缺失字段：父路径存在时按对象属性创建；父路径也不存在则 put 抛 PathNotFoundException
+                    context.put(parentPath(op.path()), lastKey(op.path()), op.value());
+                }
+                return;
+            case ADD:
+                // JSON 数组追加：path 为数组路径（根数组 "$" 或嵌套数组 "$.items" / "$[0].tags"）
+                context.add(op.path(), op.value());
+                return;
+            case REMOVE:
+                context.delete(op.path());
+                return;
+            default:
+                throw new IllegalArgumentException("unsupported body op: " + op.type());
         }
-        return context.jsonString();
     }
 
     private static String parentPath(String path) {
@@ -164,6 +196,18 @@ public final class FieldReplacer {
         } else {
             values.set(0, value); // 替换首个值（重复键保留其余）
         }
+        return encodeForm(fields, charset);
+    }
+
+    private static String addForm(String body, String key, String value, Charset charset) {
+        Map<String, List<String>> fields = parseForm(body, charset);
+        fields.computeIfAbsent(key, k -> new ArrayList<>()).add(value);
+        return encodeForm(fields, charset);
+    }
+
+    private static String removeForm(String body, String key, Charset charset) {
+        Map<String, List<String>> fields = parseForm(body, charset);
+        fields.remove(key);
         return encodeForm(fields, charset);
     }
 

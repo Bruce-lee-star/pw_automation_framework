@@ -643,12 +643,13 @@ public final class RouteDsl {
                 } else {
                     d.append(" body=").append(SensitiveDataSanitizer.sanitizeBody(spec.mockBody()));
                 }
-                if (!spec.mockReplacements().isEmpty()) {
-                    d.append(" replacePaths=").append(spec.mockReplacements().keySet());
+                if (!spec.mockBodyOps().isEmpty()) {
+                    d.append(" bodyOps=").append(spec.mockBodyOps().stream().map(op -> op.path()).toList());
                 }
                 if (!spec.conditionalReplacements().isEmpty()) {
                     d.append(" when=").append(spec.conditionalReplacements().stream()
-                            .map(c -> c.whenPath() + "->" + c.thenPath()).toList());
+                            .map(c -> c.whenPath() + "->" + c.op() + "->" + c.action().type() + ":"
+                                    + c.action().path()).toList());
                 }
             }
             case MODIFY_REQUEST -> {
@@ -1323,39 +1324,134 @@ public final class RouteDsl {
             return mockReplaceField(path, value);
         }
 
+        /** 向响应 JSON 数组追加元素（或向表单追加字段）；仅适用于 JSON / 表单响应。 */
+        public MockDsl addField(String path, Object value) {
+            b.mockAdd(path, value);
+            return this;
+        }
+
+        /** 删除响应 JSON 路径（数组元素或对象字段）或表单字段；仅适用于 JSON / 表单响应。 */
+        public MockDsl removeField(String path) {
+            b.mockRemove(path);
+            return this;
+        }
+
         private MockDsl replaceFields(Map<String, Object> replacements) {
             b.mockReplacements(replacements);
             return this;
         }
 
         /**
-         * 条件字段修改（对齐现有 RouteDsl 的 {@code when(...).thenSet(...)}）：
-         * 当响应中 {@code whenJsonPath} 取值满足 {@code op}/{@code expected} 时，才将
-         * {@code thenSetJsonPath} 设置为新值；不满足保留原值。仅 JSON 响应生效。
+         * 条件响应体操作入口：通过语句选择条件，不需要手写操作符字符串。
          *
-         * <p>支持的 op（忽略大小写）：EQUALS / NOT_EQUALS / CONTAINS / NOT_CONTAINS /
-         * REGEX（全字符串 matches 语义，对齐老版）/ EXISTS / NOT_EXISTS / GT / LT / GTE / LTE。
+         * <pre>{@code
+         * .when("$.users[0].status").is("ACTIVE").thenSet("$.users[0].vip", true)
+         * .when("$.users[0].tags").notContains("blocked").thenRemove("$.users[1]")
+         * .when("$.users").exists().thenAdd("$", Map.of("id", 9))
+         * }</pre>
+         *
+         * <p>仅 JSON 响应生效。
          */
-        public ConditionalWhen when(String whenJsonPath, String op, Object expected) {
-            return new ConditionalWhen(whenJsonPath, op, expected);
+        public WhenStep when(String whenJsonPath) {
+            return new WhenStep(whenJsonPath);
         }
 
-        /** {@code when(...).thenSet(...)} 中间构建器（对齐现有 RouteDsl.ConditionalWhen）。 */
-        public final class ConditionalWhen {
+        /** {@code when(path)} 后的条件选择步骤。 */
+        public final class WhenStep {
             private final String whenJsonPath;
-            private final String op;
+
+            private WhenStep(String whenJsonPath) {
+                if (whenJsonPath == null || whenJsonPath.isBlank()) {
+                    throw new IllegalArgumentException("whenJsonPath must not be blank");
+                }
+                this.whenJsonPath = whenJsonPath;
+            }
+
+            /** 实际值等于期望值（Number 按数值比较）。 */
+            public ThenStep is(Object expected) {
+                return then(ConditionalField.ConditionOp.EQUALS, expected);
+            }
+
+            /** 实际值不等于期望值（Number 按数值比较）。 */
+            public ThenStep isNot(Object expected) {
+                return then(ConditionalField.ConditionOp.NOT_EQUALS, expected);
+            }
+
+            /** 字符串包含期望子串，或集合包含期望元素。 */
+            public ThenStep contains(Object expected) {
+                return then(ConditionalField.ConditionOp.CONTAINS, expected);
+            }
+
+            /** 字符串不包含期望子串，或集合不包含期望元素。 */
+            public ThenStep notContains(Object expected) {
+                return then(ConditionalField.ConditionOp.NOT_CONTAINS, expected);
+            }
+
+            /** 字符串完整匹配正则（Java {@link String#matches} 语义）。 */
+            public ThenStep matches(String regex) {
+                return then(ConditionalField.ConditionOp.REGEX, regex);
+            }
+
+            /** 路径存在且值非 null。 */
+            public ThenStep exists() {
+                return then(ConditionalField.ConditionOp.EXISTS, null);
+            }
+
+            /** 路径不存在或值为 null。 */
+            public ThenStep notExists() {
+                return then(ConditionalField.ConditionOp.NOT_EXISTS, null);
+            }
+
+            public ThenStep gt(Number expected) {
+                return then(ConditionalField.ConditionOp.GT, expected);
+            }
+
+            public ThenStep gte(Number expected) {
+                return then(ConditionalField.ConditionOp.GTE, expected);
+            }
+
+            public ThenStep lt(Number expected) {
+                return then(ConditionalField.ConditionOp.LT, expected);
+            }
+
+            public ThenStep lte(Number expected) {
+                return then(ConditionalField.ConditionOp.LTE, expected);
+            }
+
+            private ThenStep then(ConditionalField.ConditionOp op, Object expected) {
+                return new ThenStep(whenJsonPath, op, expected);
+            }
+        }
+
+        /** 条件满足后的目标操作步骤（SET / ADD / REMOVE）。 */
+        public final class ThenStep {
+            private final String whenJsonPath;
+            private final ConditionalField.ConditionOp op;
             private final Object expected;
 
-            private ConditionalWhen(String whenJsonPath, String op, Object expected) {
+            private ThenStep(String whenJsonPath, ConditionalField.ConditionOp op, Object expected) {
                 this.whenJsonPath = whenJsonPath;
                 this.op = op;
                 this.expected = expected;
             }
 
-            /** 登记条件规则并返回外层 MockDsl（可继续链式 when(...)）。 */
-            public MockDsl thenSet(String thenSetJsonPath, Object setValue) {
-                b.conditionalReplacement(
-                        new ConditionalField(whenJsonPath, op, expected, thenSetJsonPath, setValue));
+            /** 条件满足时设置目标路径的值。 */
+            public MockDsl thenSet(String thenPath, Object value) {
+                return addAction(new BodyOp(BodyOp.BodyOpType.SET, thenPath, value));
+            }
+
+            /** 条件满足时向目标 JSON 数组追加值（或向表单追加字段）。 */
+            public MockDsl thenAdd(String thenPath, Object value) {
+                return addAction(new BodyOp(BodyOp.BodyOpType.ADD, thenPath, value));
+            }
+
+            /** 条件满足时删除目标 JSON 路径（数组元素/对象字段）或表单字段。 */
+            public MockDsl thenRemove(String thenPath) {
+                return addAction(new BodyOp(BodyOp.BodyOpType.REMOVE, thenPath, null));
+            }
+
+            private MockDsl addAction(BodyOp action) {
+                b.conditionalReplacement(new ConditionalField(whenJsonPath, op, expected, action));
                 return MockDsl.this;
             }
         }

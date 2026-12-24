@@ -170,7 +170,7 @@ public class RouteDslLegacyCompatTest {
         RouteDsl.on(ctx)
                 .api("/api/c").mock().status(200).contentType("application/json")
                 .body("{\"users\":[{\"status\":\"ACTIVE\",\"vip\":false},{\"status\":\"LOCKED\",\"vip\":false}]}")
-                .when("$.users[?(@.status=='ACTIVE')].status", "EXISTS", null)
+                .when("$.users[?(@.status=='ACTIVE')].status").exists()
                 .thenSet("$.users[0].vip", true)
                 .done().start();
 
@@ -195,7 +195,7 @@ public class RouteDslLegacyCompatTest {
         RouteDsl.on(ctx)
                 .api("/api/c2").mock().status(200).contentType("application/json")
                 .body("{\"users\":[{\"status\":\"LOCKED\",\"vip\":false}]}")
-                .when("$.users[0].status", "EQUALS", "ACTIVE")
+                .when("$.users[0].status").is("ACTIVE")
                 .thenSet("$.users[0].vip", true)
                 .done().start();
 

@@ -417,7 +417,7 @@ public final class RouteDispatcher {
         // 事件线程取好请求句柄：fulfill 分支（就地执行）也要用同一份"完整请求信息"上报结果
         Request request = route.request();
         boolean hasStaticBody = hasStaticBody(spec);
-        if (hasStaticBody && spec.mockReplacements().isEmpty()
+        if (hasStaticBody && spec.mockBodyOps().isEmpty()
                 && spec.conditionalReplacements().isEmpty()) {
             RouteAction.fulfill(route, spec);
             runtime.claims().markTerminal(claim, true);
@@ -472,9 +472,9 @@ public final class RouteDispatcher {
                         byte[] bytes = spec.mockBodyBytes();
                         String ct = spec.mockContentType() == null ? "<missing>" : spec.mockContentType();
                         java.util.List<String> skipped = new java.util.ArrayList<>();
-                        for (String path : spec.mockReplacements().keySet()) {
-                            skipped.add("replace field '" + path + "' skipped: body is binary (" + ct
-                                    + "); original bytes kept");
+                        for (com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.BodyOp op : spec.mockBodyOps()) {
+                            skipped.add("response body op " + op.type() + " '" + op.path()
+                                    + "' skipped: body is binary (" + ct + "); original bytes kept");
                         }
                         spec.conditionalReplacements().forEach(c -> skipped.add(
                                 "conditional 'when " + c.whenPath() + "' skipped: body is not JSON (" + ct + ")"));
@@ -482,18 +482,18 @@ public final class RouteDispatcher {
                         RouteAction.fulfillWithBody(route, spec.mockStatus(), headers, bytes);
                         runtime.claims().markTerminal(claim, true);
                         reportOutcome("MOCK RESULT", spec, request, spec.mockStatus(), headers, null,
-                                "static bytes + as-is (replacePaths=" + spec.mockReplacements().keySet()
+                                "static bytes + as-is (bodyOps=" + spec.mockBodyOps().stream().map(op -> op.path()).toList()
                                         + " not applicable to binary body, skipped=" + skipped.size() + ")", trace);
                         return;
                     }
                     FieldReplacer.ReplaceResult replaced = FieldReplacer.replace(
-                            MediaType.parse(spec.mockContentType()), body, spec.mockReplacements(),
+                            MediaType.parse(spec.mockContentType()), body, spec.mockBodyOps(),
                             spec.conditionalReplacements());
                     logReplacementFailures(spec.pattern(), replaced.failures());
                     RouteAction.fulfillWithBody(route, spec.mockStatus(), headers, replaced.body());
                     runtime.claims().markTerminal(claim, true);
                     reportOutcome("MOCK RESULT", spec, request, spec.mockStatus(), headers, replaced.body(),
-                            "static body + field replacement (replacePaths=" + spec.mockReplacements().keySet()
+                            "static body + body ops (bodyOps=" + spec.mockBodyOps().stream().map(op -> op.path()).toList()
                                     + ", failures=" + replaced.failures().size() + ")", trace);
                     return;
                 }
@@ -518,7 +518,7 @@ public final class RouteDispatcher {
                 claim.markIssued(); // 业务请求已通过 route.fetch() 发往上游客栈；此后 fallback 必须抑制，防重复发送
                 APIResponse apiResponse = response.get();
                 try {
-                    if (spec.mockReplacements().isEmpty()
+                    if (spec.mockBodyOps().isEmpty()
                             && spec.conditionalReplacements().isEmpty()) {
                         RouteAction.fulfillWithResponse(route, apiResponse);
                         runtime.claims().markTerminal(claim, true);
@@ -533,7 +533,7 @@ public final class RouteDispatcher {
                     String contentType = resolveInterceptContentType(apiResponse.headers(), spec, rawBody);
                     MediaType mediaType = MediaType.parse(contentType);
                     String body = new String(rawBody, mediaType.charset());
-                    FieldReplacer.ReplaceResult replaced = FieldReplacer.replace(mediaType, body, spec.mockReplacements(),
+                    FieldReplacer.ReplaceResult replaced = FieldReplacer.replace(mediaType, body, spec.mockBodyOps(),
                             spec.conditionalReplacements());
                     logReplacementFailures(spec.pattern(), replaced.failures());
                     // 拦截路径只透传真实响应头：intercept 规则不可能声明 mockHeaders（build() 期即拒绝
@@ -543,8 +543,8 @@ public final class RouteDispatcher {
                     runtime.claims().markTerminal(claim, true);
                     reportOutcome("MOCK RESULT", spec, request, apiResponse.status(), apiResponse.headers(),
                             replaced.body(),
-                            "intercept real response + field replacement (replacePaths="
-                                    + spec.mockReplacements().keySet()
+                            "intercept real response + body ops (bodyOps="
+                                    + spec.mockBodyOps().stream().map(op -> op.path()).toList()
                                     + ", failures=" + replaced.failures().size()
                                     + ", fetch=" + fetchMs + "ms)", trace);
                 } finally {

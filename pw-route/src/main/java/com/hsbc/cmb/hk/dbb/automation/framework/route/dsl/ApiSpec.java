@@ -58,9 +58,9 @@ public final class ApiSpec {
     private final Map<String, String> mockHeaders;
     /** 显式 intercept 语义：拦截真实响应（与静态 mockBody 互斥）。 */
     private final boolean mockIntercept;
-    /** intercept 后的字段替换（内容类型感知路由，见 FieldReplacer）。 */
-    private final Map<String, Object> mockReplacements;
-    /** 条件字段修改（when...thenSet；仅 JSON 响应生效）。 */
+    /** intercept / 静态 mock 后的响应体操作（SET / ADD / REMOVE，内容类型感知，见 FieldReplacer）。 */
+    private final List<BodyOp> mockBodyOps;
+    /** 条件响应体操作（when 条件满足才执行 thenSet/thenAdd/thenRemove；仅 JSON 响应生效）。 */
     private final List<ConditionalField> conditionalReplacements;
 
     // ── MODIFY_REQUEST 参数（resume overrides）──
@@ -200,7 +200,7 @@ public final class ApiSpec {
         this.mockContentType = b.mockContentType;
         this.mockHeaders = Collections.unmodifiableMap(new LinkedHashMap<>(b.mockHeaders));
         this.mockIntercept = b.mockIntercept;
-        this.mockReplacements = Collections.unmodifiableMap(new LinkedHashMap<>(b.mockReplacements));
+        this.mockBodyOps = Collections.unmodifiableList(new ArrayList<>(b.mockBodyOps));
         this.conditionalReplacements = Collections.unmodifiableList(new ArrayList<>(b.conditionalReplacements));
         this.requestHeadersToSet = Collections.unmodifiableMap(new LinkedHashMap<>(b.requestHeadersToSet));
         this.requestHeadersToRemove = Collections.unmodifiableSet(new LinkedHashSet<>(b.requestHeadersToRemove));
@@ -253,7 +253,7 @@ public final class ApiSpec {
         this.mockContentType = from.mockContentType;
         this.mockHeaders = from.mockHeaders;
         this.mockIntercept = from.mockIntercept;
-        this.mockReplacements = from.mockReplacements;
+        this.mockBodyOps = from.mockBodyOps;
         this.conditionalReplacements = from.conditionalReplacements;
         this.requestHeadersToSet = from.requestHeadersToSet;
         this.requestHeadersToRemove = from.requestHeadersToRemove;
@@ -325,7 +325,8 @@ public final class ApiSpec {
         // mockBodyBytes 必须计入：否则"只设字节体"的规则会被判为"无活跃能力位"，
         // RouteDispatcher 直接 fallback ⇒ 规则静默失效（字节通道引入时的真实缺陷）。
         return mockStatus != null || mockBody != null || mockBodyBytes != null || mockContentType != null
-                || !mockHeaders.isEmpty() || mockIntercept;
+                || !mockHeaders.isEmpty() || mockIntercept
+                || !mockBodyOps.isEmpty() || !conditionalReplacements.isEmpty();
     }
 
     /** MONITOR 能力是否携带观测参数（响应侧断言 / 自动停止 / 采集），供诊断与退役令牌判定。 */
@@ -519,7 +520,7 @@ public final class ApiSpec {
         }
         // 集合 / 开关：union 或 OR（后注册优先开启）
         b.mockHeaders.putAll(o.mockHeaders);
-        b.mockReplacements.putAll(o.mockReplacements);
+        b.mockBodyOps.addAll(o.mockBodyOps);
         b.conditionalReplacements.addAll(o.conditionalReplacements);
         b.requestHeadersToSet.putAll(o.requestHeadersToSet);
         b.requestHeadersToRemove.addAll(o.requestHeadersToRemove);
@@ -554,7 +555,7 @@ public final class ApiSpec {
                 b.mockContentType = null;
                 b.mockHeaders.clear();
                 b.mockIntercept = false;
-                b.mockReplacements.clear();
+                b.mockBodyOps.clear();
                 b.conditionalReplacements.clear();
                 break;
             case MODIFY_REQUEST:
@@ -624,8 +625,8 @@ public final class ApiSpec {
         return mockIntercept;
     }
 
-    public Map<String, Object> mockReplacements() {
-        return mockReplacements;
+    public List<BodyOp> mockBodyOps() {
+        return mockBodyOps;
     }
 
     public List<BodyOp> bodyOps() {
@@ -828,7 +829,7 @@ public final class ApiSpec {
         private String mockContentType;
         private final Map<String, String> mockHeaders = new LinkedHashMap<>();
         private boolean mockIntercept;
-        private final Map<String, Object> mockReplacements = new LinkedHashMap<>();
+        private final List<BodyOp> mockBodyOps = new ArrayList<>();
         private final List<ConditionalField> conditionalReplacements = new ArrayList<>();
         private final Map<String, String> requestHeadersToSet = new LinkedHashMap<>();
         private final Set<String> requestHeadersToRemove = new LinkedHashSet<>();
@@ -891,7 +892,7 @@ public final class ApiSpec {
             this.mockContentType = s.mockContentType;
             this.mockHeaders.putAll(s.mockHeaders);
             this.mockIntercept = s.mockIntercept;
-            this.mockReplacements.putAll(s.mockReplacements);
+            this.mockBodyOps.addAll(s.mockBodyOps);
             this.conditionalReplacements.addAll(s.conditionalReplacements);
             this.requestHeadersToSet.putAll(s.requestHeadersToSet);
             this.requestHeadersToRemove.addAll(s.requestHeadersToRemove);
@@ -969,18 +970,34 @@ public final class ApiSpec {
             return this;
         }
 
-        /** 添加 intercept 后的字段替换（内容类型感知：JSONPath / XPath / 表单键 / 字面串）。 */
+        /** 添加响应体操作 SET（内容类型感知：JSONPath / XPath / 表单键 / 字面串）。 */
         public Builder mockReplacement(String path, Object value) {
-            if (path == null || path.isEmpty()) {
-                throw new IllegalArgumentException("replacement path must not be empty");
+            return mockBodyOp(new BodyOp(BodyOp.BodyOpType.SET, path, value));
+        }
+
+        /** 添加响应体操作 ADD（JSON 数组追加 / 表单追加键）。 */
+        public Builder mockAdd(String path, Object value) {
+            return mockBodyOp(new BodyOp(BodyOp.BodyOpType.ADD, path, value));
+        }
+
+        /** 添加响应体操作 REMOVE（JSON 路径删除 / 表单删除键）。 */
+        public Builder mockRemove(String path) {
+            return mockBodyOp(new BodyOp(BodyOp.BodyOpType.REMOVE, path, null));
+        }
+
+        private Builder mockBodyOp(BodyOp op) {
+            if (op.path() == null || op.path().isEmpty()) {
+                throw new IllegalArgumentException("response body op path must not be empty");
             }
-            this.mockReplacements.put(path, value);
+            this.mockBodyOps.add(op);
             return this;
         }
 
         public Builder mockReplacements(Map<String, Object> replacements) {
             if (replacements != null) {
-                this.mockReplacements.putAll(replacements);
+                for (Map.Entry<String, Object> e : replacements.entrySet()) {
+                    mockReplacement(e.getKey(), e.getValue());
+                }
             }
             return this;
         }

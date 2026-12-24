@@ -1,7 +1,10 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route.util;
 
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.BodyOp;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.ConditionalField;
 import org.junit.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
@@ -9,19 +12,41 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
- * FieldReplacer 内容类型感知字段替换：JSON / 表单 / XML（含 XXE 防护）/ 文本 /
- * 非适用类型明确失败，单字段失败不影响其它字段。
+ * FieldReplacer 内容类型感知响应体操作：SET / ADD / REMOVE（JSON / 表单 / XML / 文本），
+ * 非适用类型明确失败，单操作失败不影响其它操作。
  */
 public class FieldReplacerTest {
+
+    private static BodyOp set(String path, Object value) {
+        return new BodyOp(BodyOp.BodyOpType.SET, path, value);
+    }
+
+    private static BodyOp add(String path, Object value) {
+        return new BodyOp(BodyOp.BodyOpType.ADD, path, value);
+    }
+
+    private static BodyOp remove(String path) {
+        return new BodyOp(BodyOp.BodyOpType.REMOVE, path, null);
+    }
 
     @Test
     public void jsonReplacementByJsonPath() {
         FieldReplacer.ReplaceResult r = FieldReplacer.replace(
                 MediaType.parse("application/json"),
                 "{\"code\":0,\"data\":{\"name\":\"old\"}}",
-                Map.of("$.data.name", "new", "$.data.flag", true));
+                List.of(set("$.data.name", "new"), set("$.data.flag", true)));
         assertTrue(r.failures().isEmpty());
         assertEquals((Object) "{\"code\":0,\"data\":{\"name\":\"new\",\"flag\":true}}", (Object) r.body());
+    }
+
+    @Test
+    public void jsonArrayAddModifyRemove() {
+        FieldReplacer.ReplaceResult r = FieldReplacer.replace(
+                MediaType.parse("application/json"),
+                "[{\"id\":1},{\"id\":2},{\"id\":3}]",
+                List.of(set("$[0].id", 10), remove("$[1]"), add("$", Map.of("id", 4))));
+        assertTrue(r.failures().isEmpty());
+        assertEquals((Object) "[{\"id\":10},{\"id\":3},{\"id\":4}]", (Object) r.body());
     }
 
     @Test
@@ -29,19 +54,44 @@ public class FieldReplacerTest {
         FieldReplacer.ReplaceResult r = FieldReplacer.replace(
                 MediaType.parse("application/json"),
                 "{\"code\":0}",
-                Map.of("$.code", 1, "$.nope.deep", "x"));
+                List.of(set("$.code", 1), set("$.nope.deep", "x")));
         assertEquals("缺失路径必须记为失败", (long) 1, (long) r.failures().size());
         assertTrue( "成功字段仍生效", r.body().contains("\"code\":1"));
     }
 
     @Test
-    public void formReplacementSetsFirstValueAndAppendsMissing() {
+    public void jsonConditionalOperationsUseFluentCondition() {
+        ConditionalField hit = new ConditionalField("$[0].status",
+                ConditionalField.ConditionOp.EQUALS, "ACTIVE",
+                new BodyOp(BodyOp.BodyOpType.ADD, "$", Map.of("id", 9)));
+        FieldReplacer.ReplaceResult r = FieldReplacer.replace(
+                MediaType.parse("application/json"),
+                "[{\"id\":1,\"status\":\"ACTIVE\"}]",
+                List.of(),
+                List.of(hit));
+        assertTrue(r.failures().isEmpty());
+        assertEquals((Object) "[{\"id\":1,\"status\":\"ACTIVE\"},{\"id\":9}]", (Object) r.body());
+
+        ConditionalField removeHit = new ConditionalField("$[0].status",
+                ConditionalField.ConditionOp.NOT_EQUALS, "ACTIVE",
+                new BodyOp(BodyOp.BodyOpType.REMOVE, "$[0]", null));
+        FieldReplacer.ReplaceResult r2 = FieldReplacer.replace(
+                MediaType.parse("application/json"),
+                "[{\"id\":1,\"status\":\"LOCKED\"},{\"id\":2}]",
+                List.of(),
+                List.of(removeHit));
+        assertTrue(r2.failures().isEmpty());
+        assertEquals((Object) "[{\"id\":2}]", (Object) r2.body());
+    }
+
+    @Test
+    public void formSetAddRemove() {
         FieldReplacer.ReplaceResult r = FieldReplacer.replace(
                 MediaType.parse("application/x-www-form-urlencoded"),
                 "token=old&count=3",
-                Map.of("token", "new", "extra", "added"));
+                List.of(set("token", "new"), set("extra", "added"), add("tag", "a"), remove("count")));
         assertTrue(r.failures().isEmpty());
-        assertEquals((Object) "token=new&count=3&extra=added", (Object) r.body());
+        assertEquals((Object) "token=new&extra=added&tag=a", (Object) r.body());
     }
 
     @Test
@@ -49,7 +99,7 @@ public class FieldReplacerTest {
         FieldReplacer.ReplaceResult r = FieldReplacer.replace(
                 MediaType.parse("application/xml"),
                 "<root><name>old</name><code>0</code></root>",
-                Map.of("/root/name", "new"));
+                List.of(set("/root/name", "new")));
         assertTrue(r.failures().isEmpty());
         assertTrue( "XPath 文本节点必须被替换", r.body().contains("<name>new</name>"));
         assertFalse(r.body().contains(">old<"));
@@ -61,8 +111,8 @@ public class FieldReplacerTest {
         FieldReplacer.ReplaceResult r = FieldReplacer.replace(
                 MediaType.parse("application/xml"),
                 malicious,
-                Map.of("/root/name", "safe"));
-        // XXE 防护下 DOCTYPE 解析必须失败 → 替换失败保留原体（fail-open），绝不解析外部实体
+                List.of(set("/root/name", "safe")));
+        // XXE 防护下 DOCTYPE 解析必须失败 → 操作失败保留原体（fail-open），绝不解析外部实体
         assertEquals((long) 1, (long) r.failures().size());
         assertTrue(r.failures().get(0).contains("failed"));
     }
@@ -72,7 +122,7 @@ public class FieldReplacerTest {
         FieldReplacer.ReplaceResult r = FieldReplacer.replace(
                 MediaType.parse("text/plain"),
                 "hello world hello",
-                Map.of("hello", "hi"));
+                List.of(set("hello", "hi")));
         assertTrue(r.failures().isEmpty());
         assertEquals("只替换首次出现", (Object) "hi world hello", (Object) r.body());
     }
@@ -82,7 +132,7 @@ public class FieldReplacerTest {
         FieldReplacer.ReplaceResult r = FieldReplacer.replace(
                 MediaType.parse("image/png"),
                 "binary",
-                Map.of("$.a", "1"));
+                List.of(set("$.a", "1")));
         assertEquals((long) 1, (long) r.failures().size());
         assertTrue(r.failures().get(0).contains("not applicable"));
         assertEquals("失败保留原体", (Object) "binary", (Object) r.body());

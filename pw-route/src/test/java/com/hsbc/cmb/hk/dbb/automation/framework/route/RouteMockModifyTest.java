@@ -144,6 +144,38 @@ public class RouteMockModifyTest {
         verify(apiResponse, times(1)).body();
     }
 
+    @Test
+    public void mockInterceptRealArraySupportsSetAddRemoveAndFluentConditions() throws Exception {
+        mockContext();
+        RouteEngine.runtimeOf(ctx);
+
+        APIResponse apiResponse = mock(APIResponse.class);
+        when(apiResponse.status()).thenReturn(200);
+        when(apiResponse.headers()).thenReturn(Map.of("content-type", "application/json"));
+        when(apiResponse.body()).thenReturn(
+                "[{\"id\":1,\"status\":\"ACTIVE\"},{\"id\":2,\"status\":\"LOCKED\"}]"
+                        .getBytes(StandardCharsets.UTF_8));
+
+        RouteDsl.on(ctx).api("/api/array")
+                .mock().interceptResponse()
+                .addField("$", Map.of("id", 3))
+                .when("$[0].status").is("ACTIVE").thenSet("$[0].status", "DONE")
+                .when("$[1].status").isNot("LOCKED").thenRemove("$[1]")
+                .when("$[1].status").notContains("ACTIVE").thenRemove("$[1]")
+                .register();
+        Consumer<Route> handler = captureHandler();
+
+        Route route = mockRoute(mockRequestWithBody("https://host/api/array", "GET", null, null));
+        when(lastApiCtx.fetch(anyString(), any())).thenReturn(apiResponse);
+        handler.accept(route);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Route.FulfillOptions> captor = ArgumentCaptor.forClass((Class) Route.FulfillOptions.class);
+        verify(route).fulfill(captor.capture());
+        assertEquals("真实数组响应必须支持条件修改/删除与追加",
+                (Object) "[{\"id\":1,\"status\":\"DONE\"},{\"id\":3}]", (Object) captor.getValue().body);
+    }
+
     /**
      * 修复回归：真实响应头的键大小写不固定（{@code Content-Type} vs {@code content-type}），
      * 原实现直接 {@code headers().get("content-type")} ⇒ 取不到 ⇒ 字段替换静默失效。
