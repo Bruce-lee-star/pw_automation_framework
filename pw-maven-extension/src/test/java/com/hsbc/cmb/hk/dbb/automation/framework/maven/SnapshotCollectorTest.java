@@ -24,23 +24,39 @@ class SnapshotCollectorTest {
     Path root;
 
     @Test
-    @DisplayName("多模块汇总必须取 meta 与 run.json 中较大的 captureError，不得丢失仅 run.json 记录的错误")
-    void aggregateKeepsRunCaptureErrorWhenMetaOmitsIt() throws IOException {
-        Path modA = baselineDir("modA", "run-a", 0L, 3L);
+    @DisplayName("多模块汇总以 meta.json 为唯一权威计数，不叠加 run.json 展示副本")
+    void aggregateUsesMetaCaptureErrorWithoutAddingRunCopy() throws IOException {
+        Path modA = baselineDir("modA", "run-a", 3L, 9L);
         Path modB = baselineDir("modB", "run-b", 1L, 1L);
 
         Path aggregate = SnapshotCollector.aggregate(
                 Map.of("modA", List.of(modA), "modB", List.of(modB)),
-                root.resolve("aggregate"), "BASELINE", "http://legacy.example.com");
+                root.resolve("aggregate-meta"), "BASELINE", "http://legacy.example.com");
 
-        JsonNode meta = MAPPER.readTree(Files.readString(aggregate.resolve("meta.json"), StandardCharsets.UTF_8));
-        JsonNode run = MAPPER.readTree(Files.readString(aggregate.resolve("run.json"), StandardCharsets.UTF_8));
-
-        assertThat(meta.path("captureError").asLong()).isEqualTo(4L);
-        assertThat(run.path("run").path("captureError").asLong()).isEqualTo(4L);
+        assertThat(captureErrorsOf(aggregate)).isEqualTo(4L);
     }
 
-    private Path baselineDir(String module, String runId, long metaCaptureError, long runCaptureError)
+    @Test
+    @DisplayName("meta.json 缺失 captureError 字段时才回退 run.json，且只回退一次")
+    void aggregateFallsBackToRunCaptureErrorOnlyWhenMetaOmitsIt() throws IOException {
+        Path modA = baselineDir("modA", "run-a", null, 3L);
+        Path modB = baselineDir("modB", "run-b", 0L, 0L);
+
+        Path aggregate = SnapshotCollector.aggregate(
+                Map.of("modA", List.of(modA), "modB", List.of(modB)),
+                root.resolve("aggregate-fallback"), "BASELINE", "http://legacy.example.com");
+
+        assertThat(captureErrorsOf(aggregate)).isEqualTo(3L);
+    }
+
+    private long captureErrorsOf(Path aggregate) throws IOException {
+        JsonNode meta = MAPPER.readTree(Files.readString(aggregate.resolve("meta.json"), StandardCharsets.UTF_8));
+        JsonNode run = MAPPER.readTree(Files.readString(aggregate.resolve("run.json"), StandardCharsets.UTF_8));
+        assertThat(run.path("run").path("captureError").asLong()).isEqualTo(meta.path("captureError").asLong());
+        return meta.path("captureError").asLong();
+    }
+
+    private Path baselineDir(String module, String runId, Long metaCaptureError, long runCaptureError)
             throws IOException {
         Path dir = root.resolve(module).resolve(runId).resolve("baseline");
         Files.createDirectories(dir);
@@ -48,7 +64,9 @@ class SnapshotCollectorTest {
         ObjectNode meta = MAPPER.createObjectNode();
         meta.put("schemaVersion", "3.0");
         meta.put("role", "BASELINE");
-        meta.put("captureError", metaCaptureError);
+        if (metaCaptureError != null) {
+            meta.put("captureError", metaCaptureError);
+        }
         Files.writeString(dir.resolve("meta.json"), MAPPER.writeValueAsString(meta), StandardCharsets.UTF_8);
         ObjectNode runDoc = MAPPER.createObjectNode();
         runDoc.put("schemaVersion", "3.0");

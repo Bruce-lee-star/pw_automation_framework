@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.migration.ComparePlan;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.migration.MigrationComparator;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -195,15 +196,8 @@ final class SnapshotCollector {
                 copyDirectory(dir.resolve("bodies"), aggregateDir.resolve("bodies"));
                 JsonNode meta = readObject(dir.resolve("meta.json"));
                 JsonNode runDoc = readObject(dir.resolve("run.json"));
-                long dirCaptureErrors = 0;
-                if (meta != null) {
-                    dirCaptureErrors = Math.max(dirCaptureErrors, meta.path("captureError").asLong(0));
-                }
-                if (runDoc != null) {
-                    dirCaptureErrors = Math.max(dirCaptureErrors,
-                            runDoc.path("run").path("captureError").asLong(0));
-                }
-                captureErrors += dirCaptureErrors;
+                // 与比对器共用单一真相源口径：meta 权威，仅在缺失时回退 run，不取 max、不重复计数。
+                captureErrors += MigrationComparator.captureErrorsOf(meta, runDoc);
                 if (runDoc != null) {
                     JsonNode run = runDoc.path("run");
                     if (firstRunId.isEmpty()) {

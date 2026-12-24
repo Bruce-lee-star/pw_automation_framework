@@ -45,11 +45,6 @@ public final class ReactorFileConfigResolver implements ConfigResolver {
                 "src/test/resources/config/application.conf")) {
             readFile(base.resolve(relative), merged);
         }
-        // Explicit -Dpw.config.file is the highest-priority file layer (same contract as pw-web-ui).
-        String explicit = System.getProperty("pw.config.file");
-        if (explicit != null && !explicit.isBlank()) {
-            readFile(Path.of(explicit), merged);
-        }
         return Map.copyOf(merged);
     }
 

@@ -1262,9 +1262,17 @@ public final class MigrationComparator {
     }
 
     /** meta 与 run 两处采集错误取较大值，保证报告各视图口径一致。 */
-    private static long captureErrorsOf(JsonNode meta, JsonNode runDoc) {
-        return Math.max(meta.path("captureError").asLong(0),
-                runDoc.path("run").path("captureError").asLong(0));
+    /**
+     * 采集错误计数的统一读取口径：{@code meta.json} 是 {@code MigrationEvidenceSink} 的权威落点，
+     * {@code run.json} 的 {@code run.captureError} 只是同一计数的展示副本，不得对两者取 max 或相加，
+     * 否则副本不一致时会放大错误数。仅在 meta 缺少该字段时回退 run.json。
+     */
+    public static long captureErrorsOf(JsonNode meta, JsonNode runDoc) {
+        JsonNode metaErrors = meta == null ? null : meta.get("captureError");
+        if (metaErrors != null && !metaErrors.isNull() && !metaErrors.isMissingNode()) {
+            return metaErrors.asLong(0);
+        }
+        return runDoc == null ? 0 : runDoc.path("run").path("captureError").asLong(0);
     }
 
     /**
