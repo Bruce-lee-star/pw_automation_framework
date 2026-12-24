@@ -23,7 +23,9 @@ public final class LifecycleCompatibilityMatrix {
         JUNIT4("JUNIT4"),
         JUNIT5("JUNIT5"),
         TESTNG("TESTNG"),
-        CUCUMBER("CUCUMBER");
+        CUCUMBER("CUCUMBER"),
+        /** 通用 FrameworkListener 桥接路（非具体 runner）：无引擎适配器时上报该标识。 */
+        GENERIC("GENERIC");
 
         private final String id;
 
@@ -112,6 +114,15 @@ public final class LifecycleCompatibilityMatrix {
                         "Cucumber 无重试语义，插件不模拟 retried；避免把重跑误记为新用例"),
                 cell(Engine.CUCUMBER, Scenario.API_FAILURE, Support.SUPPORTED,
                         "PwReportPlugin 经 ReportBus 直接驱动 finish/failure，失败步骤落 verdict 不泄漏上下文")));
+        table.put(Engine.GENERIC, cells(
+                cell(Engine.GENERIC, Scenario.PARAMETERIZED, Support.NOT_SUPPORTED,
+                        "FrameworkListener 只提供场景名，无参数信息，通用桥不伪造参数后缀"),
+                cell(Engine.GENERIC, Scenario.PARALLEL, Support.LIMITED,
+                        "L2 以 ThreadLocal 隔离；并行取决于上层 FrameworkListener 的调度方式"),
+                cell(Engine.GENERIC, Scenario.RETRY, Support.NOT_SUPPORTED,
+                        "通用桥无重试信号，重跑仍由 runner 外部编排"),
+                cell(Engine.GENERIC, Scenario.API_FAILURE, Support.SUPPORTED,
+                        "onFailure / afterScenario(failed) 驱动 L2 finish FAILURE 与证据，不改变被测结果")));
         return table;
     }
 

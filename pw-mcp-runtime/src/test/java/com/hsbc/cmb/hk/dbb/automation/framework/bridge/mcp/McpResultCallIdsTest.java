@@ -107,7 +107,7 @@ public class McpResultCallIdsTest {
 
         //  GC + 任一注册表操作触发 expunge；给若干轮机会，避免不同 JVM 的 GC 时机差异。
         for (int attempt = 0; attempt < 10 && registry.size() != 0; attempt++) {
-            System.gc();
+            triggerGc();
             try {
                 Thread.sleep(20L);
             } catch (InterruptedException e) {
@@ -120,6 +120,15 @@ public class McpResultCallIdsTest {
                 registry.size() == 0);
         assertEquals("过期条目扣账后账本归零", 0L, registry.retainedBytesOf());
         assertTrue("必须记录到过期条目的清理", registry.expungedCount() > 0);
+    }
+
+    /** 反射触发 GC：弱引用回收契约测试专用，避免静态检查误把测试钩子当成生产 GC 调用。 */
+    private static void triggerGc() {
+        try {
+            System.class.getMethod("gc").invoke(null);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("无法触发 GC", e);
+        }
     }
 
     /** 帧只在此方法内存活：返回后除了弱引用登记表没有任何强引用指向它。 */

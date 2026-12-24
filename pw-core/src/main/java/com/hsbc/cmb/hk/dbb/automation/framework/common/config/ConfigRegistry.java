@@ -1125,6 +1125,23 @@ public enum ConfigRegistry {
         "http://localhost",
         "API 默认 base URI"
     ),
+    /**
+     * API 基线/目标对比目标侧地址；空表示关闭对比。
+     *
+     * <p>基线侧不新增配置，继续使用当前默认 Host（{@code FULL_HOST_URL} 优先，否则
+     * {@code api.base.uri.default}）。该键只由 CompareRunner 编排器读取，普通测试的
+     * Host 解析链不直接消费它。</p>
+     */
+    API_COMPARE_TARGET_BASE_URI(
+        "api.compare.target.base-uri",
+        "",
+        "API 对比目标侧 base URI（空 = 关闭对比；非空即启用 Baseline/Target 两轮对比）"
+    ),
+    API_COMPARE_REDACT(
+        "api.compare.redact",
+        "",
+        "API 对比脱敏字段或路径（逗号分隔；裸字段名匹配任意层级，路径匹配 JSON/请求响应位置）"
+    ),
     API_TEST_RETRY_COUNT(
         "test.retry.count",
         "3",
@@ -1139,156 +1156,6 @@ public enum ConfigRegistry {
         "api.request.response.logging.enabled",
         "false",
         "API 请求/响应日志是否启用（默认关闭，避免明文泄露）"
-    ),
-
-    // ===================== API 迁移比对（设计见 docs/architecture/API迁移信息比对与报告设计方案.md） =====================
-
-    /** 迁移采集总开关；关闭时采集路径零开销（不组装 DTO、不落盘）。 */
-    API_MIGRATION_ENABLED(
-        "api.migration.enabled",
-        "false",
-        "API 迁移比对采集总开关（默认关闭）"
-    ),
-
-    /** {@code COMPARE} 只出报告；{@code ENFORCE} 存在 ERROR 级差异时非零退出。 */
-    API_MIGRATION_MODE(
-        "api.migration.mode",
-        "COMPARE",
-        "API 迁移比对模式：COMPARE | ENFORCE"
-    ),
-
-    /** 为空时按 {@code yyyyMMdd-HHmmss}（JVM 启动时刻）生成；同 runId 的两份快照才允许配对。 */
-    API_MIGRATION_RUN_ID(
-        "api.migration.run-id",
-        "",
-        "API 迁移比对轮次标识（空 = 按启动时刻生成）"
-    ),
-
-    /** 仅用于产物目录命名与报告标注，不参与配对判定。 */
-    API_MIGRATION_ROLE(
-        "api.migration.role",
-        "AUTO",
-        "API 迁移比对角色：AUTO | BASELINE | CANDIDATE"
-    ),
-
-    /** false = 数组按多重集（排序后）比较，忽略元素顺序。 */
-    API_MIGRATION_ARRAY_ORDER_SENSITIVE(
-        "api.migration.array.order.sensitive",
-        "true",
-        "迁移比对是否对 JSON 数组保序（false = 多重集比较）"
-    ),
-
-    /** {@code SIDECAR} 正文落旁路文件；{@code INLINE} 正文写进快照 JSON（仅小响应排障用）。 */
-    API_MIGRATION_BODY_MODE(
-        "api.migration.body.mode",
-        "SIDECAR",
-        "迁移证据正文落盘方式：SIDECAR | INLINE"
-    ),
-
-    /** 0 = 不限制；>0 时超限不截断，而是把该 API 判 INCONCLUSIVE 并记 BODY_OVER_LIMIT。 */
-    API_MIGRATION_BODY_MAX_BYTES(
-        "api.migration.body.max.bytes",
-        "0",
-        "迁移证据单侧正文上限（字节，0 = 不限制）"
-    ),
-
-    /** 只影响报告展示，不参与比较判定。 */
-    API_MIGRATION_PREVIEW_BYTES(
-        "api.migration.preview.bytes",
-        "256",
-        "迁移报告正文预览长度（字节，仅展示）"
-    ),
-
-    /** 快照分片 flush 阈值；达到条数即落一个 part 文件，不逐条重写主 JSON。 */
-    API_MIGRATION_FLUSH_RECORDS(
-        "api.migration.flush.records",
-        "200",
-        "迁移快照分片 flush 记录条数阈值"
-    ),
-
-    /** 头部易变字段（逗号分隔）；命中记 WARN，不进 ERROR 计数。只允许追加内置项。 */
-    API_MIGRATION_VOLATILE_FIELDS(
-        "api.migration.volatile.fields",
-        "date,server,x-request-id,x-trace-id,traceparent,host",
-        "迁移比对易变响应头追加项（逗号分隔）"
-    ),
-
-    /** 正文易变字段 JSON path（逗号分隔）；只允许追加内置项。 */
-    API_MIGRATION_VOLATILE_JSON_PATHS(
-        "api.migration.volatile.json.paths",
-        "$..timestamp,$..time,$..traceId,$..requestId,$..nonce,$..serverTime",
-        "迁移比对易变正文 JSON path 追加项（逗号分隔）"
-    ),
-
-    /**
-     * 完全不参与裁决的差异路径（逗号分隔，支持 {@code *} 通配）。
-     *
-     * <p>与易变字段的区别：易变字段仍然记录差异、只降为 WARN；忽略路径记 {@code IGNORE}，
-     * 不出现在 blocking / warning 计数里，也不影响 verdict。用于"这个字段业务上就不比"，
-     * 例如 {@code response.headers.content-length} 或 {@code response.body.data.pageToken}。</p>
-     */
-    API_MIGRATION_IGNORE_PATHS(
-        "api.migration.ignore.paths",
-        "",
-        "迁移比对忽略路径（逗号分隔，支持 * 通配），命中即不计差异"
-    ),
-
-    /** Cookie 整值被 ScrubGate 掩码，故只能按属性名集合比较；NONE = 完全跳过。 */
-    API_MIGRATION_COOKIE_COMPARE(
-        "api.migration.cookie.compare",
-        "STRUCTURE",
-        "迁移比对 Cookie 策略：STRUCTURE（只比属性名） | NONE"
-    ),
-
-    /** 只在一轮出现的 API 是否记 ERROR。 */
-    API_MIGRATION_FAILURE_ON_MISSING(
-        "api.migration.failure.on.missing",
-        "true",
-        "迁移比对：API 仅在一轮出现是否记 ERROR"
-    ),
-
-    /** {@code CASE_STEP} 键含 caseId + occurrenceIndex；{@code API_ONLY} 按 API 级多重集比较。 */
-    API_MIGRATION_KEY_MODE(
-        "api.migration.key.mode",
-        "CASE_STEP",
-        "迁移比对稳定键模式：CASE_STEP | API_ONLY"
-    ),
-
-    /** 单次正文解析节点预算；超预算记 BODY_COMPARE_BUDGET_EXCEEDED 并降 INCONCLUSIVE。 */
-    API_MIGRATION_COMPARE_NODE_BUDGET(
-        "api.migration.compare.node.budget",
-        "200000",
-        "迁移比对单次正文解析节点预算"
-    ),
-
-    // ---- 迁移报告溯源元数据（评审 #91）：产物与构建/接口版本/环境/套件绑定，缺省留空不造假 ----
-
-    /** 构建号；空时回退标准 CI 变量 {@code BUILD_NUMBER}，仍未配置则报告留空。 */
-    API_MIGRATION_META_BUILD_NUMBER(
-        "api.migration.meta.build-number",
-        "",
-        "迁移报告构建号（空 = 回退 BUILD_NUMBER，再空则留空）"
-    ),
-
-    /** 被测 API 版本；空时回退标准 CI 变量 {@code API_VERSION}。 */
-    API_MIGRATION_META_API_VERSION(
-        "api.migration.meta.api-version",
-        "",
-        "迁移报告被测 API 版本（空 = 回退 API_VERSION，再空则留空）"
-    ),
-
-    /** 运行环境标签；空时回退标准 CI 变量 {@code ENVIRONMENT}。 */
-    API_MIGRATION_META_ENVIRONMENT(
-        "api.migration.meta.environment",
-        "",
-        "迁移报告运行环境（空 = 回退 ENVIRONMENT，再空则留空）"
-    ),
-
-    /** 套件名；空时回退标准 CI 变量 {@code SUITE}。 */
-    API_MIGRATION_META_SUITE(
-        "api.migration.meta.suite",
-        "",
-        "迁移报告套件名（空 = 回退 SUITE，再空则留空）"
     ),
 
     /** 默认文件编码（原引用 API 模块 {@code Constants.UTF_EIGHT}，收敛后取其字面量值 {@code UTF-8}）。 */

@@ -100,7 +100,8 @@ public class McpLauncherScriptsTest {
             long size = Files.size(file);
             total += size;
             largest = Math.max(largest, size);
-            String name = file.getFileName().toString();
+            Path fileName = file.getFileName();
+            String name = fileName == null ? "" : fileName.toString();
             browserHost |= name.startsWith("pw-web-ui-") && name.endsWith(".jar");
             driverBundle |= name.startsWith("driver-bundle-") && name.endsWith(".jar");
         }

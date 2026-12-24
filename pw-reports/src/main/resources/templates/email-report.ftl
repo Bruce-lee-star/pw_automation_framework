@@ -215,6 +215,9 @@
                 <#if migrationVerdict?has_content>
                 <div data-section="migration-summary" style="margin-top:12px;padding:8px 12px;background:#f8fafc;border:1px solid #e8eef6;border-radius:8px;font-size:12px;color:#1f2d3d;">
                     API Migration: <b>${migrationVerdict?html}</b> <span style="color:#6b7a90;">(${migrationBlocking?c} blocking)</span>
+                    <#if migrationDetailedSummary?has_content><br><span style="color:#6b7a90;">${migrationDetailedSummary?html}</span></#if>
+                    <#if migrationBaselineHost?has_content || migrationTargetHost?has_content><br><span style="color:#6b7a90;">Baseline: ${migrationBaselineHost!""?html} → Target: ${migrationTargetHost!""?html}</span></#if>
+                    <#if migrationReportUrl?has_content><br><a href="${migrationReportUrl?html}" style="color:#2563eb;text-decoration:underline;">View API comparison report</a></#if>
                 </div>
                 </#if>
             </div>

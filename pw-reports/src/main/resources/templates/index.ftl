@@ -112,11 +112,14 @@
     <@m.featureOverview groups ""/>
   </div>
 
-  <#-- 迁移入口：仅同目录存在 migration-report 产物时渲染；无产物时零渲染，页面结构不变（设计 6.5）。 -->
+  <#-- 迁移入口：优先 api-compare/latest.json 指针，旧流程探测根目录 migration-report 产物；无产物时零渲染。 -->
   <#if migrationLink?has_content>
   <div class="card" data-section="migration-entry">
-    <h3><span class="icon"></span>API Migration<span class="aside">双快照比对结论 · click to open</span></h3>
+    <h3><span class="icon"></span>API Migration<span class="aside">Baseline vs Target · 双快照比对结论 · click to open</span></h3>
     <p><a href="${migrationLink?html}" data-migration-link>View migration report<#if migrationSummary?has_content> · ${migrationSummary?html}</#if></a></p>
+    <#if migrationDetailedSummary?has_content>
+    <p class="aside">${migrationDetailedSummary?html}<#if migrationBaselineHost?has_content> · baseline ${migrationBaselineHost?html}</#if><#if migrationTargetHost?has_content> · target ${migrationTargetHost?html}</#if><#if (migrationBaselineRerunCases!0) gt 0 || (migrationTargetRerunCases!0) gt 0> · rerun ${(migrationBaselineRerunCases!0)?c}/${(migrationTargetRerunCases!0)?c}</#if></p>
+    </#if>
   </div>
   </#if>
 

@@ -398,6 +398,19 @@ public final class ReportBus {
         return current.get();
     }
 
+    /**
+     * 当前场景线程正在执行的用例 attempt（1 = 首轮，rerun 覆盖时递增）。
+     * 无当前用例或尚未进入 session 时返回 1，采集侧按首轮兜底。
+     */
+    public int currentCaseAttempt() {
+        StepHandle handle = current.get();
+        if (handle == null || handle.outcomeId() == null) {
+            return 1;
+        }
+        RecordingSession session = sessions.get(handle.outcomeId());
+        return session == null ? 1 : session.attemptCount();
+    }
+
     /** putIfAbsent 循环占位：并行 startCase 同 baseId 也保证 id 唯一。 */
     private RecordingSession placeSession(String baseId, String feature, String scenario,
                                           List<String> tags, String featurePath) {

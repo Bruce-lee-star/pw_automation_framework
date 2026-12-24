@@ -72,6 +72,14 @@ public final class MigrationArtifactRefresh {
         if (!Files.isRegularFile(p)) {
             return false;
         }
+        // 对比/迁移目录下也可能有 baseline 的 per-case JSON：它们属于另一轮快照，不能混入主报告 outcomes。
+        Path relative = runDir.relativize(p);
+        if (relative.getNameCount() > 1) {
+            String top = relative.getName(0).toString();
+            if ("api-compare".equals(top) || "migration".equals(top)) {
+                return false;
+            }
+        }
         String name = p.getFileName().toString();
         if (!name.endsWith(".json")) {
             return false;

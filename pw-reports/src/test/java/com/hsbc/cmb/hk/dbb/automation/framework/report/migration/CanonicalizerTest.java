@@ -56,14 +56,28 @@ class CanonicalizerTest {
     }
 
     @Test
-    @DisplayName("Map 排序：键升序、大小写不敏感排序、值保留大小写")
+    @DisplayName("JSON Object 字段统一小写并递归排序：大小写差异不再产生假差异")
+    void objectKeysAreLowercasedAndSorted() throws Exception {
+        Canonicalizer canonicalizer = new Canonicalizer(true, List.of());
+        var upper = MAPPER.readTree("{\"Zeta\":1,\"ALPHA\":2,\"nested\":{\"UserID\":3,\"Name\":\"Bob\"}}");
+        var lower = MAPPER.readTree("{\"zeta\":1,\"alpha\":2,\"nested\":{\"userid\":3,\"name\":\"Bob\"}}");
+        var canonical = canonicalizer.canonicalize(upper);
+        assertThat(canonical).isEqualTo(canonicalizer.canonicalize(lower));
+        assertThat(canonical.fieldNames()).toIterable().containsExactly("alpha", "nested", "zeta");
+        assertThat(canonical.path("nested").fieldNames()).toIterable()
+                .containsExactly("name", "userid");
+    }
+
+    @Test
+    @DisplayName("Map 排序：键统一小写后升序、值保留大小写")
     void mapsAreSorted() {
         Map<String, String> source = new LinkedHashMap<>();
         source.put("Zeta", "Value-Z");
-        source.put("alpha", "Value-A");
-        Map<String, String> sorted = Canonicalizer.canonicalMap(source, true);
-        assertThat(sorted.keySet()).containsExactly("alpha", "Zeta");
+        source.put("ALPHA", "Value-A");
+        Map<String, String> sorted = Canonicalizer.canonicalMap(source);
+        assertThat(sorted.keySet()).containsExactly("alpha", "zeta");
         assertThat(sorted.get("alpha")).isEqualTo("Value-A");
+        assertThat(sorted.get("zeta")).isEqualTo("Value-Z");
     }
 
     @Test

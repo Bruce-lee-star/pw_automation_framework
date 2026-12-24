@@ -87,6 +87,13 @@ public final class LocalReportSink implements ReportSink {
         writtenIds.clear();
         printedLinks.clear();
         errors.set(0);
+        // 新一次测试报告开始时清掉旧对比指针，避免上一轮 API Compare 卡片残留；
+        // CompareRunner 会在比对完成后重新写入 latest.json 并刷新 index/email。
+        try {
+            Files.deleteIfExists(dir().resolve("api-compare").resolve("latest.json"));
+        } catch (Throwable t) {
+            log.debug("failed to clear stale compare pointer (non-fatal): {}", t.toString());
+        }
     }
 
     @Override

@@ -11,7 +11,7 @@ import java.util.List;
  * @param caseId     L2 生成的唯一执行 ID（含时间戳，供报告追踪）
  * @param logicalKey 稳定逻辑键（不含时间戳，供迁移跨轮配对）
  * @param kind       BDD / TDD
- * @param engine     追溯来源：JUNIT4 / JUNIT5 / TESTNG / CUCUMBER
+ * @param engine     追溯来源：JUNIT4 / JUNIT5 / TESTNG / CUCUMBER / GENERIC
  * @param feature    BDD feature 名 / TDD 类名
  * @param scenario   BDD 场景名 / TDD 方法名
  * @param steps      BDD 步骤文本 / TDD 空列表

@@ -1,7 +1,11 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.listener;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.core.context.ScenarioContext;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseIdentity;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseKind;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleCompatibilityMatrix;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleEventSink;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleEventSinkRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestResult;
@@ -10,6 +14,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -78,6 +83,39 @@ public class ReportBusLifecycleListenerTest {
         assertNotNull(o);
         assertEquals(TestResult.FAILURE, o.getResult());
         assertTrue("onFailure 应挂失败证据", o.getEvidence().stream().anyMatch(e -> e.contains("boom")));
+    }
+
+    @Test
+    public void genericBridgeReportsMatrixRegisteredEngine() {
+        AtomicReference<CaseIdentity> captured = new AtomicReference<>();
+        LifecycleEventSinkRegistry.install(new LifecycleEventSink() {
+            @Override
+            public com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseHandle caseStarted(
+                    CaseIdentity identity) {
+                captured.set(identity);
+                return LifecycleEventSink.super.caseStarted(identity);
+            }
+        });
+        try {
+            listener.beforeScenario("legacy generic");
+            listener.afterScenario("legacy generic", false);
+        } finally {
+            LifecycleEventSinkRegistry.install(null);
+            ScenarioContext.resetAll();
+        }
+        assertNotNull(captured.get());
+        assertEquals("未登记的历史别名 JUNIT 必须归一为矩阵登记的 GENERIC",
+                LifecycleCompatibilityMatrix.Engine.GENERIC.id(), captured.get().engine());
+        assertEquals("GENERIC", ReportBusLifecycleListener.resolveEngine(bus));
+
+        bus.markRunIdentity(CaseKind.TDD, "junit5");
+        assertEquals("已登记的运行引擎应按矩阵标识原样保留",
+                LifecycleCompatibilityMatrix.Engine.JUNIT5.id(),
+                ReportBusLifecycleListener.resolveEngine(bus));
+        bus.markRunIdentity(CaseKind.TDD, "");
+        assertEquals("空引擎回落 GENERIC",
+                LifecycleCompatibilityMatrix.Engine.GENERIC.id(),
+                ReportBusLifecycleListener.resolveEngine(bus));
     }
 
     @Test

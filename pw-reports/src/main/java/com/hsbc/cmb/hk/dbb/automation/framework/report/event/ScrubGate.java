@@ -111,10 +111,14 @@ public final class ScrubGate {
      * null / 空串安全返回空串；同规则、同幂等。
      */
     public String scrubText(String raw) {
+        return scrubText(raw, ApiRedactionRules.NONE);
+    }
+
+    private String scrubText(String raw, ApiRedactionRules rules) {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        String s = scrubUrls(raw);
+        String s = scrubUrls(raw, rules);
         s = scrubHeaders(s);
         return applyPatternsOutsideUrls(s);
     }
@@ -209,38 +213,54 @@ public final class ScrubGate {
         if (evidence == null) {
             return null;
         }
+        ApiRedactionRules rules = ApiRedactionRules.forEvidence(evidence.getComparisonPolicy());
         return evidence.toBuilder()
-                .entityName(scrubText(evidence.getEntityName()))
-                .baseUri(scrubText(evidence.getBaseUri()))
-                .basePath(scrubText(evidence.getBasePath()))
-                .endpoint(scrubText(evidence.getEndpoint()))
-                .url(scrubText(evidence.getUrl()))
-                .error(scrubText(evidence.getError()))
-                .proxyHost(scrubText(evidence.getProxyHost()))
-                .proxySchema(scrubText(evidence.getProxySchema()))
-                .requestHeaders(scrubHeaderMap(evidence.getRequestHeaders()))
-                .responseHeaders(scrubHeaderMap(evidence.getResponseHeaders()))
-                .pathParams(scrubParamMap(evidence.getPathParams(), false, false))
-                .queryParams(scrubParamMap(evidence.getQueryParams(), true, false))
-                .formParams(scrubParamMap(evidence.getFormParams(), true, false))
-                .cookies(scrubParamMap(evidence.getCookies(), false, true))
-                .responseCookies(scrubParamMap(evidence.getResponseCookies(), false, true))
-                .requestBody(scrubText(evidence.getRequestBody()))
-                .responseBody(scrubText(evidence.getResponseBody()))
+                .entityName(scrubText(evidence.getEntityName(), rules))
+                .baseUri(scrubText(evidence.getBaseUri(), rules))
+                .basePath(scrubText(evidence.getBasePath(), rules))
+                .endpoint(scrubText(evidence.getEndpoint(), rules))
+                .url(scrubText(evidence.getUrl(), rules))
+                .error(scrubText(evidence.getError(), rules))
+                .proxyHost(scrubText(evidence.getProxyHost(), rules))
+                .proxySchema(scrubText(evidence.getProxySchema(), rules))
+                .requestHeaders(scrubHeaderMap(evidence.getRequestHeaders(), rules, false))
+                .responseHeaders(scrubHeaderMap(evidence.getResponseHeaders(), rules, true))
+                .pathParams(scrubParamMap(evidence.getPathParams(), false, false, rules, MapKind.PATH, false))
+                .queryParams(scrubParamMap(evidence.getQueryParams(), true, false, rules, MapKind.QUERY, false))
+                .formParams(scrubParamMap(evidence.getFormParams(), true, false, rules, MapKind.FORM, false))
+                .cookies(scrubParamMap(evidence.getCookies(), false, true, rules, MapKind.COOKIES, false))
+                .responseCookies(scrubParamMap(evidence.getResponseCookies(), false, true, rules,
+                        MapKind.COOKIES, true))
+                .requestBody(scrubText(rules.redactBody(evidence.getRequestBody(), false), rules))
+                .responseBody(scrubText(rules.redactBody(evidence.getResponseBody(), true), rules))
                 .build();
     }
+
+    private enum MapKind { QUERY, FORM, PATH, COOKIES }
 
     /** Map 值脱敏：maskAll 用于 cookie，maskByName 用于 query/form 敏感参数名。 */
     private Map<String, String> scrubParamMap(Map<String, String> source,
                                               boolean maskByName, boolean maskAll) {
+        return scrubParamMap(source, maskByName, maskAll, ApiRedactionRules.NONE, MapKind.PATH, false);
+    }
+
+    private Map<String, String> scrubParamMap(Map<String, String> source,
+                                              boolean maskByName, boolean maskAll,
+                                              ApiRedactionRules rules, MapKind kind, boolean response) {
         if (source == null || source.isEmpty()) {
             return Map.of();
         }
         Map<String, String> out = new LinkedHashMap<>();
         for (Map.Entry<String, String> entry : source.entrySet()) {
             String name = entry.getKey();
-            String value = maskAll || (maskByName && isSensitiveParam(name))
-                    ? MASK : scrubText(entry.getValue());
+            boolean configured = switch (kind) {
+                case QUERY -> rules.redactsQuery(name);
+                case FORM -> rules.redactsForm(name);
+                case PATH -> rules.redactsPathParam(name);
+                case COOKIES -> rules.redactsCookie(name, response);
+            };
+            String value = maskAll || (maskByName && isSensitiveParam(name)) || configured
+                    ? MASK : scrubText(entry.getValue(), rules);
             out.put(String.valueOf(name), value);
         }
         return out;
@@ -248,13 +268,19 @@ public final class ScrubGate {
 
     /** 头名大小写不敏感全匹配 {@link #SENSITIVE_HEADERS}；非敏感头值仍过文本规则。 */
     private Map<String, String> scrubHeaderMap(Map<String, String> source) {
+        return scrubHeaderMap(source, ApiRedactionRules.NONE, false);
+    }
+
+    private Map<String, String> scrubHeaderMap(Map<String, String> source,
+                                               ApiRedactionRules rules, boolean response) {
         if (source == null || source.isEmpty()) {
             return Map.of();
         }
         Map<String, String> out = new LinkedHashMap<>();
         for (Map.Entry<String, String> entry : source.entrySet()) {
             String name = entry.getKey();
-            out.put(String.valueOf(name), isSensitiveHeader(name) ? MASK : scrubText(entry.getValue()));
+            boolean mask = isSensitiveHeader(name) || rules.redactsHeader(name, response);
+            out.put(String.valueOf(name), mask ? MASK : scrubText(entry.getValue(), rules));
         }
         return out;
     }
@@ -284,24 +310,24 @@ public final class ScrubGate {
 
     // ---------------------------------------------------------------- internals
 
-    private String scrubUrls(String s) {
+    private String scrubUrls(String s, ApiRedactionRules rules) {
         Matcher m = URL_PATTERN.matcher(s);
         StringBuilder sb = new StringBuilder();
         while (m.find()) {
-            m.appendReplacement(sb, Matcher.quoteReplacement(scrubUrl(m.group())));
+            m.appendReplacement(sb, Matcher.quoteReplacement(scrubUrl(m.group(), rules)));
         }
         m.appendTail(sb);
         // 相对路径 query 二次过一遍（对已脱敏的绝对 URL 幂等）
         Matcher rm = RELATIVE_URL_PATTERN.matcher(sb);
         StringBuilder sb2 = new StringBuilder();
         while (rm.find()) {
-            rm.appendReplacement(sb2, Matcher.quoteReplacement(scrubUrl(rm.group())));
+            rm.appendReplacement(sb2, Matcher.quoteReplacement(scrubUrl(rm.group(), rules)));
         }
         rm.appendTail(sb2);
         return sb2.toString();
     }
 
-    private String scrubUrl(String url) {
+    private String scrubUrl(String url, ApiRedactionRules rules) {
         int q = url.indexOf('?');
         if (q < 0 || q == url.length() - 1) {
             return url;
@@ -323,7 +349,7 @@ public final class ScrubGate {
             String k = pair.substring(0, eq);
             String v = pair.substring(eq + 1);
             out.append(k).append('=');
-            out.append(isSensitiveParam(k) ? MASK_MARKER : v);
+            out.append(isSensitiveParam(k) || rules.redactsQuery(k) ? MASK_MARKER : v);
         }
         return out.toString();
     }

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component-set>
+    <components>
+        <component>
+            <role>org.apache.maven.AbstractMavenLifecycleParticipant</role>
+            <role-hint>pw-api-compare</role-hint>
+            <implementation>com.hsbc.cmb.hk.dbb.automation.framework.maven.PwApiCompareLifecycleParticipant</implementation>
+        </component>
+    </components>
+</component-set>

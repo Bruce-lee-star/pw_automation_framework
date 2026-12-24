@@ -4,6 +4,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -70,5 +71,16 @@ class BodySidecarStoreTest {
         assertThat(store.read(roleDir, "bodies/nope.resp")).isNull();
         assertThat(store.read(roleDir, null)).isNull();
         assertThat(store.read(roleDir, " ")).isNull();
+    }
+
+    @Test
+    @DisplayName("sidecar 相对路径不得越出 bodies 目录")
+    void sidecarReadRejectsPathEscape() throws IOException {
+        Files.writeString(roleDir.resolve("secret.txt"), "secret", StandardCharsets.UTF_8);
+        BodySidecarStore store = new BodySidecarStore(roleDir, 32);
+
+        assertThat(store.read(roleDir, "../secret.txt")).isNull();
+        assertThat(store.read(roleDir, "bodies/../secret.txt")).isNull();
+        assertThat(store.read(roleDir, roleDir.resolve("secret.txt").toString())).isNull();
     }
 }

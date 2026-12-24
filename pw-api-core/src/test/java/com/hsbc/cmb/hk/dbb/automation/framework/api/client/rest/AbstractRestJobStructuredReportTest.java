@@ -135,7 +135,7 @@ public class AbstractRestJobStructuredReportTest {
 
     @Test
     public void migrationEvidenceSurvivesStructuredReportFailure() {
-        System.setProperty("api.migration.enabled", "true");
+        System.setProperty("api.compare.target.base-uri", "https://target.example");
         ReportingBridgeRegistry.install(new ReportingBridge() {
             @Override
             public void recordApiOperation(ApiOperationRecord record) {
@@ -152,7 +152,7 @@ public class AbstractRestJobStructuredReportTest {
 
             assertThat(bridge.evidence).hasSize(1);
         } finally {
-            System.clearProperty("api.migration.enabled");
+            System.clearProperty("api.compare.target.base-uri");
         }
     }
 

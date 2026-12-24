@@ -91,9 +91,9 @@ class MigrationRunListenerContractTest {
     @Test
     @DisplayName("监听器随 ReportBus 构造安装，不等首条 API 证据")
     void listenerInstalledWithBus() {
-        String previousEnabled = System.getProperty("api.migration.enabled");
+        String previousEnabled = System.getProperty("api.compare.target.base-uri");
         ReportBus previous = ReportBus.installed();
-        System.setProperty("api.migration.enabled", "true");
+        System.setProperty("api.compare.target.base-uri", "https://target.example");
         ReportBus bus = new ReportBus(PwReportsConfig.builder().build());
         try {
             ReportBus.installDefault(bus);
@@ -109,9 +109,9 @@ class MigrationRunListenerContractTest {
             bus.finishRun();
             ReportBus.installDefault(previous);
             if (previousEnabled == null) {
-                System.clearProperty("api.migration.enabled");
+                System.clearProperty("api.compare.target.base-uri");
             } else {
-                System.setProperty("api.migration.enabled", previousEnabled);
+                System.setProperty("api.compare.target.base-uri", previousEnabled);
             }
         }
     }
@@ -130,9 +130,9 @@ class MigrationRunListenerContractTest {
     @Test
     @DisplayName("迁移开关晚开：总线构造期的监听器仍保留开关打开前的 run/case 元数据")
     void lateEnableKeepsEarlierRunAndCaseEvents() {
-        String previousEnabled = System.getProperty("api.migration.enabled");
+        String previousEnabled = System.getProperty("api.compare.target.base-uri");
         ReportBus previous = ReportBus.installed();
-        System.setProperty("api.migration.enabled", "false");
+        System.clearProperty("api.compare.target.base-uri");
         ReportBus bus = new ReportBus(PwReportsConfig.builder().build());
         try {
             ReportBus.installDefault(bus);
@@ -141,7 +141,7 @@ class MigrationRunListenerContractTest {
 
             bus.startRun();
             bus.startCase("late-case", "late-feature", "late scenario", List.of());
-            System.setProperty("api.migration.enabled", "true");
+            System.setProperty("api.compare.target.base-uri", "https://target.example");
 
             assertThat(MigrationRunListener.installIfEnabled(bus)).isSameAs(listener);
             assertThat(listener.runStartedAt()).isNotBlank();
@@ -151,9 +151,9 @@ class MigrationRunListenerContractTest {
             bus.finishRun();
             ReportBus.installDefault(previous);
             if (previousEnabled == null) {
-                System.clearProperty("api.migration.enabled");
+                System.clearProperty("api.compare.target.base-uri");
             } else {
-                System.setProperty("api.migration.enabled", previousEnabled);
+                System.setProperty("api.compare.target.base-uri", previousEnabled);
             }
         }
     }

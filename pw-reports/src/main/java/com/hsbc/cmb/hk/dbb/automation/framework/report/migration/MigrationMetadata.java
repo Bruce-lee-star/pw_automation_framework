@@ -1,17 +1,15 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
-import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
-
 import java.util.function.Function;
 
 /**
  * 迁移报告溯源元数据（评审 #91）：把产物与构建号 / 被测 API 版本 / 环境 / 套件绑定。
  *
- * <p>每个字段的取值顺序：登记配置键（系统属性 / 配置文件 / 同名 ENV）→ 标准 CI 变量 → 空串。
- * 全部缺失时写空串而不是编造占位值——与报告其余部分「空值不显示」的口径一致，
- * 让 {@code configFingerprint} + 这些维度足以回答「这份报告是哪次构建、哪套 API 跑出来的」。</p>
+ * <p>每个字段只读取标准 CI 变量（{@code BUILD_NUMBER} / {@code API_VERSION} /
+ * {@code ENVIRONMENT} / {@code SUITE}），缺失时写空串而不是编造占位值——与报告其余部分
+ * 「空值不显示」的口径一致，让 {@code configFingerprint} + 这些维度足以回答
+ * 「这份报告是哪次构建、哪套 API 跑出来的」。</p>
  *
  * <p>解析逻辑抽成可注入两个查找函数的重载（同 {@code ReportView.ciBuild} 的做法），
  * 单测用 map 注入而不改进程级环境变量。</p>
@@ -30,9 +28,9 @@ public final class MigrationMetadata {
         this.suite = suite;
     }
 
-    /** 生产入口：配置键优先，标准 CI 变量兜底。 */
+    /** 生产入口：仅标准 CI 变量。 */
     public static MigrationMetadata collect() {
-        return collect(ConfigReader::getProperty, System::getenv);
+        return collect(System::getProperty, System::getenv);
     }
 
     /**
@@ -43,15 +41,15 @@ public final class MigrationMetadata {
      */
     static MigrationMetadata collect(Function<String, String> config, Function<String, String> env) {
         return new MigrationMetadata(
-                resolve(config, env, ConfigRegistry.API_MIGRATION_META_BUILD_NUMBER.key(), "BUILD_NUMBER"),
-                resolve(config, env, ConfigRegistry.API_MIGRATION_META_API_VERSION.key(), "API_VERSION"),
-                resolve(config, env, ConfigRegistry.API_MIGRATION_META_ENVIRONMENT.key(), "ENVIRONMENT"),
-                resolve(config, env, ConfigRegistry.API_MIGRATION_META_SUITE.key(), "SUITE"));
+                resolve(null, env, null, "BUILD_NUMBER"),
+                resolve(null, env, null, "API_VERSION"),
+                resolve(null, env, null, "ENVIRONMENT"),
+                resolve(null, env, null, "SUITE"));
     }
 
     private static String resolve(Function<String, String> config, Function<String, String> env,
                                   String key, String envName) {
-        String fromConfig = trimmed(config.apply(key));
+        String fromConfig = config == null || key == null ? null : trimmed(config.apply(key));
         if (fromConfig != null) {
             return fromConfig;
         }

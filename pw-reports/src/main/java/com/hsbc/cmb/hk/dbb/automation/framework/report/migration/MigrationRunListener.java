@@ -1,6 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
 
-import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ApiCompareConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseKind;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.CaseFinishedEvent;
@@ -27,8 +27,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * 不接监听器时，sink 只能按证据流推出 {@code caseId="-" + 首末记录时间}，
  * 报告的 case 维度会退化成"一个匿名桶"。</p>
  *
- * <p><b>安装时机</b>：随 {@link ReportBus} 构造即注册，且不受 {@code api.migration.enabled}
- * 影响；否则开关晚开时 RunStarted 与首个 CaseStarted 已经过去，首例元数据永久缺失。
+ * <p><b>安装时机</b>：随 {@link ReportBus} 构造即注册，不依赖采集门控；否则门控晚开时
+ * RunStarted 与首个 CaseStarted 已经过去，首例元数据永久缺失。
  * 总线与监听器用弱键注册表关联，避免 sink 侧再持有进程级静态单例。</p>
  *
  * <p><b>身份双轨</b>：{@code outcomeId} 是报告产物唯一键（同名冲突带 -2/-3），
@@ -60,15 +60,15 @@ public final class MigrationRunListener implements ReportSink {
     /** 开关条件满足时的兼容入口；条件不满足返回 {@code null}。 */
     public static MigrationRunListener installIfEnabled(ReportBus bus) {
         if (bus == null || !bus.isEnabled()
-                || !ConfigRegistry.API_MIGRATION_ENABLED.booleanValue()) {
+                || !ApiCompareConfig.captureActive()) {
             return null;
         }
         return install(bus);
     }
 
     /**
-     * 总线构造期无条件装配：{@code api.migration.enabled} 可能在 run 开跑后才打开，
-     * 只有先接上事件流，晚开开关时才能拿到之前发生的 RunStarted / CaseStarted。
+     * 总线构造期无条件装配：采集门控可能在 run 开跑后才打开，
+     * 只有先接上事件流，晚开时才能拿到之前发生的 RunStarted / CaseStarted。
      * 迁移未启用时该监听器只空转，不写任何产物。
      */
     public static MigrationRunListener install(ReportBus bus) {
@@ -176,6 +176,13 @@ public final class MigrationRunListener implements ReportSink {
         String canonical = previous == null || previous.canonicalCaseId().isEmpty()
                 ? outcomeId : previous.canonicalCaseId();
         canonicalToOutcome.put(canonical, outcomeId);
+        int attempts = attemptFor(outcomeId, canonical);
+        if (outcome.getAttempt() > attempts) {
+            attempts = outcome.getAttempt();
+        }
+        if (outcome.getAttemptHistory() != null) {
+            attempts = Math.max(attempts, outcome.getAttemptHistory().size());
+        }
         cases.put(outcomeId, new CaseMeta(
                 outcomeId,
                 canonical,
@@ -188,7 +195,7 @@ public final class MigrationRunListener implements ReportSink {
                 kind,
                 engine,
                 logicalKey,
-                attemptFor(outcomeId, canonical)));
+                attempts));
     }
 
     Map<String, CaseMeta> cases() {

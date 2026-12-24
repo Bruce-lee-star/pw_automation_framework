@@ -7,9 +7,8 @@ import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleRunDispa
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleRunSink;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleRunSinkRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
-import com.hsbc.cmb.hk.dbb.automation.framework.runner.junit4.TddLifecycleRule;
-import com.hsbc.cmb.hk.dbb.automation.framework.runner.junit4.TddRunListener;
-import com.hsbc.cmb.hk.dbb.automation.framework.runner.junit5.TddLifecycleExtension;
+import com.hsbc.cmb.hk.dbb.automation.framework.runner.junit4.PwTddJUnit4Base;
+import com.hsbc.cmb.hk.dbb.automation.framework.runner.testng.PwTddTestNgBase;
 import com.hsbc.cmb.hk.dbb.automation.framework.runner.testng.TestNgLifecycleListener;
 import com.hsbc.cmb.hk.dbb.automation.framework.runner.testng.TestNgRunListener;
 import org.junit.jupiter.api.AfterEach;
@@ -64,7 +63,6 @@ class TddRunLifecycleE2ETest {
     @Test
     void junit4SingleRunWritesAggregatedReport() {
         org.junit.runner.JUnitCore core = new org.junit.runner.JUnitCore();
-        core.addListener(new TddRunListener());
 
         core.run(JUnit4Sample.class);
 
@@ -86,8 +84,6 @@ class TddRunLifecycleE2ETest {
         TestNG testng = new TestNG();
         testng.setUseDefaultListeners(false);
         testng.setVerbose(0);
-        testng.addListener(new TestNgRunListener());
-        testng.addListener(new TestNgLifecycleListener());
         testng.setTestClasses(new Class<?>[]{TestNgSample.class});
 
         testng.run();
@@ -137,23 +133,19 @@ class TddRunLifecycleE2ETest {
         }
     }
 
-    public static class JUnit4Sample {
-        @org.junit.Rule
-        public TddLifecycleRule lifecycle = new TddLifecycleRule();
-
+    public static class JUnit4Sample extends PwTddJUnit4Base {
         @org.junit.Test
         public void tddCase() {
         }
     }
 
-    @org.junit.jupiter.api.extension.ExtendWith(TddLifecycleExtension.class)
     public static class JUnit5Sample {
         @org.junit.jupiter.api.Test
         void tddCase() {
         }
     }
 
-    public static class TestNgSample {
+    public static class TestNgSample extends PwTddTestNgBase {
         @org.testng.annotations.Test
         public void tddCase() {
         }

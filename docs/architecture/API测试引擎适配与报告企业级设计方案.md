@@ -178,6 +178,8 @@ L1 适配器已落地：TDD 三引擎薄适配器收拢在可选模块 `pw-runne
 口径说明：`LIMITED` 表示 L2 的 ThreadLocal 隔离已就绪，但并行需 runner 侧配置才生效；
 `NOT_SUPPORTED` 表示引擎无对应 SPI，框架不模拟信号（尤其重试绝不误报）；
 `API 失败`指被测接口异常被归为用例 FAILURE/ERROR 并发 failure 信号，不是让框架崩溃。
+通用 `FrameworkListener` 桥路统一上报矩阵登记的 `GENERIC`（参数化/重试 `NOT_SUPPORTED`、并行 `LIMITED`、
+API 失败 `SUPPORTED`）；未登记的历史别名（如 `JUNIT`）归一为 `GENERIC`，已登记的实际 runner 引擎原样保留。
 
 ### 4.2 TestNG 的依赖决策
 

@@ -63,6 +63,9 @@ public final class TddLifecycleExtension implements InvocationInterceptor {
                                    ReflectiveInvocationContext<Method> invocationContext,
                                    ExtensionContext extensionContext,
                                    List<String> suffixParts) throws Throwable {
+        if (TddTestExecutionListener.isManaging(extensionContext.getUniqueId())) {
+            return invocation.proceed();
+        }
         Method method = invocationContext.getExecutable();
         String className = invocationContext.getTargetClass() == null
                 ? extensionContext.getRequiredTestClass().getName()

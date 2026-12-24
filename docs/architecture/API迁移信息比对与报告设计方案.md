@@ -1,5 +1,19 @@
 # API 迁移信息比对与报告设计方案（v2）
 
+> **当前实现口径（2026-12-24 R7 收敛）**：公开配置只保留 `api.compare.target.base-uri`
+> （环境变量 `API_COMPARE_TARGET_BASE_URI`）和 `api.compare.redact`（环境变量
+> `API_COMPARE_REDACT`）；配置目标地址后由 Maven Reactor 层 Core Extension
+> `pw-maven-extension` 自动完成一次 clean、Baseline/Target 两轮串行子构建（各自独立报告根，
+> 支持多模块快照汇总与同址历史 Baseline 复用）、最终 attempt 归一化比对、Target 主报告发布、
+> `api-compare/latest.json` 指针与 index/email 刷新；外层同时回传子构建失败退出码，
+> 并在两轮测试均成功但比对结论为 `FAIL` / `INCONCLUSIVE` 时以固定门禁退出码 `3` fail-closed
+> （无 mode/ENFORCE 开关，公开配置仍只有上述两项）。
+> 测试 JVM 的 `MigrationEvidenceSink` 只负责单轮采集与快照合并，不再启动 Maven 子进程；
+> 快照目录为 `migration/<moduleKey>/<runId>/<role>`。已删除 `api.migration.*`、CLI 对比命令、
+> Maven 插件参数、`pw.internal.compare.*` 调优配置以及无生产调用方的 `CompareOrchestrator`
+> （`ComparePlan` 仅保留被扩展复用的快照校验与历史发现）；下文历史设计中的开关、CLI、参数表只保留
+> 设计推演参考，以当前源码与 `pw-maven-extension`、`ComparePlan.java`、`MigrationComparator.java` 为准。
+
 > 状态：设计定稿（v1 评审后按源码事实重写）
 > 适用模块：`pw-core`（证据 DTO / 桥接接口 / 配置登记）、`pw-api-core`（调用点投递证据）、`pw-reports`（脱敏 / 落盘 / 比对 / 渲染）
 > 关键词：API 迁移、双 Host 比对、`FULL_HOST_URL`、正文旁路落盘、脱敏、CI 准入门禁

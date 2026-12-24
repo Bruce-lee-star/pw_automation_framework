@@ -1,7 +1,5 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
 
-import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
-
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -10,7 +8,7 @@ import java.util.Locale;
 /**
  * 迁移比对的"忽略路径"集合：命中即整条差异丢弃，既不进 blocking 计数也不影响 verdict。
  *
- * <p>与 {@code api.migration.volatile.fields} 的分工：易变字段是"确实变了，但业务上可以接受"，
+ * <p>与内置易变头的分工：易变字段是"确实变了，但业务上可以接受"，
  * 仍然出报告、降为 WARN；忽略路径是"这个字段不参与比对"，连 WARN 都不算。前者用于
  * {@code Date} / {@code X-Request-Id} 这类每次都不一样的值，后者用于断言无关、或有独立
  * 校验手段的字段（金额、分页游标、外部生成的 id 等）。</p>
@@ -60,21 +58,6 @@ final class MigrationIgnorePaths {
         return cleaned.isEmpty() ? empty() : new MigrationIgnorePaths(cleaned);
     }
 
-    /** 读配置；空串 / 非法项一律丢弃，不影响比对。 */
-    static MigrationIgnorePaths fromConfig() {
-        List<String> raw = ConfigRegistry.API_MIGRATION_IGNORE_PATHS.listValue();
-        List<String> cleaned = new ArrayList<>();
-        for (String item : raw) {
-            if (item == null) {
-                continue;
-            }
-            String value = item.trim().toLowerCase(Locale.ROOT);
-            if (!value.isEmpty()) {
-                cleaned.add(value);
-            }
-        }
-        return cleaned.isEmpty() ? empty() : new MigrationIgnorePaths(cleaned);
-    }
 
     /** 报告里原样列出生效的忽略路径，避免"为什么这里没比"无从解释。 */
     List<String> patterns() {

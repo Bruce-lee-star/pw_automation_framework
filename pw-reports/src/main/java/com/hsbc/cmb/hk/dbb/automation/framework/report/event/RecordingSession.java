@@ -493,6 +493,11 @@ final class RecordingSession {
         return result != null;
     }
 
+    /** 当前执行轮次（1 表示首轮，rerun 覆盖时递增）。 */
+    int attemptCount() {
+        return Math.max(1, attemptCount);
+    }
+
     // ---------------------------------------------------------------- projection
 
     /** 投影为 JSON POJO；{@code scrub} 用于失败信息脱敏（失败消息同样是证据，R3）。 */

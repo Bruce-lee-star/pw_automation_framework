@@ -19,22 +19,27 @@ import java.util.TreeSet;
 public final class ApiComparisonPolicy {
 
     private static final ApiComparisonPolicy EMPTY = new ApiComparisonPolicy(
-            Set.of(), Set.of(), Set.of(), Set.of(), Map.of());
+            Set.of(), Set.of(), Set.of(), Set.of(), Map.of(), Set.of(), Set.of());
 
     private final Set<String> ignoreFields;
     private final Set<String> ignorePaths;
     private final Set<String> volatileFields;
     private final Set<String> ignoredHeaders;
     private final Map<ValuePattern, Set<String>> headerValuePatterns;
+    private final Set<String> redactFields;
+    private final Set<String> redactPaths;
 
     private ApiComparisonPolicy(Set<String> ignoreFields, Set<String> ignorePaths,
                                 Set<String> volatileFields, Set<String> ignoredHeaders,
-                                Map<ValuePattern, Set<String>> headerValuePatterns) {
+                                Map<ValuePattern, Set<String>> headerValuePatterns,
+                                Set<String> redactFields, Set<String> redactPaths) {
         this.ignoreFields = ignoreFields;
         this.ignorePaths = ignorePaths;
         this.volatileFields = volatileFields;
         this.ignoredHeaders = ignoredHeaders;
         this.headerValuePatterns = headerValuePatterns;
+        this.redactFields = redactFields;
+        this.redactPaths = redactPaths;
     }
 
     public static ApiComparisonPolicy empty() {
@@ -43,29 +48,42 @@ public final class ApiComparisonPolicy {
 
     public ApiComparisonPolicy ignoreFields(String... fields) {
         return new ApiComparisonPolicy(merge(ignoreFields, fields), ignorePaths,
-                volatileFields, ignoredHeaders, headerValuePatterns);
+                volatileFields, ignoredHeaders, headerValuePatterns, redactFields, redactPaths);
     }
 
     public ApiComparisonPolicy ignorePaths(String... paths) {
         return new ApiComparisonPolicy(ignoreFields, merge(ignorePaths, paths),
-                volatileFields, ignoredHeaders, headerValuePatterns);
+                volatileFields, ignoredHeaders, headerValuePatterns, redactFields, redactPaths);
     }
 
     public ApiComparisonPolicy volatileFields(String... fields) {
         return new ApiComparisonPolicy(ignoreFields, ignorePaths,
-                merge(volatileFields, fields), ignoredHeaders, headerValuePatterns);
+                merge(volatileFields, fields), ignoredHeaders, headerValuePatterns, redactFields, redactPaths);
     }
 
     public ApiComparisonPolicy ignoreRequestHeaders(String... headers) {
         return new ApiComparisonPolicy(ignoreFields, ignorePaths, volatileFields,
-                merge(ignoredHeaders, headers), headerValuePatterns);
+                merge(ignoredHeaders, headers), headerValuePatterns, redactFields, redactPaths);
+    }
+
+    /** 代码级脱敏字段：裸字段名匹配任意层级字段，证据落盘前值替换为掩码。 */
+    public ApiComparisonPolicy redactFields(String... fields) {
+        return new ApiComparisonPolicy(ignoreFields, ignorePaths, volatileFields, ignoredHeaders,
+                headerValuePatterns, merge(redactFields, fields), redactPaths);
+    }
+
+    /** 代码级脱敏路径：支持 request.body./response.body./request.headers. 等作用域前缀。 */
+    public ApiComparisonPolicy redactPaths(String... paths) {
+        return new ApiComparisonPolicy(ignoreFields, ignorePaths, volatileFields, ignoredHeaders,
+                headerValuePatterns, redactFields, merge(redactPaths, paths));
     }
 
     public ApiComparisonPolicy normalizeRequestHeaderValues(ValuePattern pattern, String... headers) {
         Objects.requireNonNull(pattern, "pattern");
         Map<ValuePattern, Set<String>> next = new LinkedHashMap<>(headerValuePatterns);
         next.put(pattern, merge(next.getOrDefault(pattern, Set.of()), headers));
-        return new ApiComparisonPolicy(ignoreFields, ignorePaths, volatileFields, ignoredHeaders, next);
+        return new ApiComparisonPolicy(ignoreFields, ignorePaths, volatileFields, ignoredHeaders, next,
+                redactFields, redactPaths);
     }
 
     public Set<String> ignoreFields() {
@@ -91,6 +109,14 @@ public final class ApiComparisonPolicy {
             copy.put(entry.getKey(), copySet(entry.getValue()));
         }
         return Collections.unmodifiableMap(copy);
+    }
+
+    public Set<String> redactFields() {
+        return copySet(redactFields);
+    }
+
+    public Set<String> redactPaths() {
+        return copySet(redactPaths);
     }
 
     private static Set<String> copySet(Set<String> source) {
@@ -132,7 +158,8 @@ public final class ApiComparisonPolicy {
 
     public boolean isEmpty() {
         return ignoreFields.isEmpty() && ignorePaths.isEmpty() && volatileFields.isEmpty()
-                && ignoredHeaders.isEmpty() && headerValuePatterns.isEmpty();
+                && ignoredHeaders.isEmpty() && headerValuePatterns.isEmpty()
+                && redactFields.isEmpty() && redactPaths.isEmpty();
     }
 
     private static Set<String> merge(Set<String> source, String... additions) {
@@ -167,6 +194,18 @@ public final class ApiComparisonPolicy {
                                                  Collection<String> volatileFields,
                                                  Collection<String> ignoredHeaders,
                                                  Map<ValuePattern, Collection<String>> headerValuePatterns) {
+        return fromParts(ignoreFields, ignorePaths, volatileFields, ignoredHeaders, headerValuePatterns,
+                List.of(), List.of());
+    }
+
+    /** 含代码级脱敏字段/路径的反序列化入口。 */
+    public static ApiComparisonPolicy fromParts(Collection<String> ignoreFields,
+                                                 Collection<String> ignorePaths,
+                                                 Collection<String> volatileFields,
+                                                 Collection<String> ignoredHeaders,
+                                                 Map<ValuePattern, Collection<String>> headerValuePatterns,
+                                                 Collection<String> redactFields,
+                                                 Collection<String> redactPaths) {
         Map<ValuePattern, Set<String>> patterns = new LinkedHashMap<>();
         if (headerValuePatterns != null) {
             for (Map.Entry<ValuePattern, Collection<String>> entry : headerValuePatterns.entrySet()) {
@@ -176,7 +215,8 @@ public final class ApiComparisonPolicy {
         return new ApiComparisonPolicy(
                 mergeForSnapshot(ignoreFields), mergeForSnapshot(ignorePaths),
                 mergeForSnapshot(volatileFields), mergeForSnapshot(ignoredHeaders),
-                Collections.unmodifiableMap(patterns));
+                Collections.unmodifiableMap(patterns),
+                mergeForSnapshot(redactFields), mergeForSnapshot(redactPaths));
     }
 
     private static String leaf(String path) {

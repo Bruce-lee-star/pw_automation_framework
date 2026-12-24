@@ -58,12 +58,27 @@ public final class BodySidecarStore {
                 BODIES_DIR + "/" + fileName);
     }
 
-    /** 按记录里的相对路径读回完整正文；文件缺失返回 {@code null}。 */
+    /** 按记录里的相对路径读回完整正文；越界或文件缺失返回 {@code null}。 */
     public String read(Path roleDir, String relativePath) {
-        if (relativePath == null || relativePath.isBlank()) {
+        if (relativePath == null || relativePath.isBlank() || roleDir == null) {
             return null;
         }
-        Path target = roleDir.resolve(relativePath);
+        Path relative;
+        try {
+            relative = Path.of(relativePath).normalize();
+        } catch (java.nio.file.InvalidPathException ex) {
+            return null;
+        }
+        if (relative.isAbsolute() || relative.startsWith("..")
+                || relative.getNameCount() < 2 || !BODIES_DIR.equals(relative.getName(0).toString())) {
+            return null;
+        }
+        Path base = roleDir.toAbsolutePath().normalize();
+        Path bodiesRoot = base.resolve(BODIES_DIR);
+        Path target = base.resolve(relative);
+        if (!target.startsWith(bodiesRoot)) {
+            return null;
+        }
         if (!Files.isRegularFile(target)) {
             return null;
         }

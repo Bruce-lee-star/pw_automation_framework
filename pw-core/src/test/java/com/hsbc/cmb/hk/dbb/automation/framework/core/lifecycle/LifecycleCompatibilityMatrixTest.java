@@ -48,13 +48,14 @@ public class LifecycleCompatibilityMatrixTest {
         assertEquals("JUNIT5", Engine.JUNIT5.id());
         assertEquals("TESTNG", Engine.TESTNG.id());
         assertEquals("CUCUMBER", Engine.CUCUMBER.id());
+        assertEquals("GENERIC", Engine.GENERIC.id());
     }
 
     @Test
     public void retryOnlyOnTestNg() {
         assertEquals(Support.SUPPORTED,
                 LifecycleCompatibilityMatrix.support(Engine.TESTNG, Scenario.RETRY));
-        for (Engine engine : new Engine[]{Engine.JUNIT4, Engine.JUNIT5, Engine.CUCUMBER}) {
+        for (Engine engine : new Engine[]{Engine.JUNIT4, Engine.JUNIT5, Engine.CUCUMBER, Engine.GENERIC}) {
             assertEquals(engine + " retry", Support.NOT_SUPPORTED,
                     LifecycleCompatibilityMatrix.support(engine, Scenario.RETRY));
         }
@@ -63,7 +64,9 @@ public class LifecycleCompatibilityMatrixTest {
     @Test
     public void parameterizedAndApiFailureSupportedByAll() {
         for (Engine engine : Engine.values()) {
-            assertTrue(engine + " parameterized",
+            boolean expectedParameterized = engine != Engine.GENERIC;
+            assertEquals(engine + " parameterized",
+                    expectedParameterized,
                     LifecycleCompatibilityMatrix.isSupported(engine, Scenario.PARAMETERIZED));
             assertTrue(engine + " api failure",
                     LifecycleCompatibilityMatrix.isSupported(engine, Scenario.API_FAILURE));

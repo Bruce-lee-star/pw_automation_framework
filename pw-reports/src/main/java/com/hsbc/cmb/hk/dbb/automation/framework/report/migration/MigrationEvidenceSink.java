@@ -4,7 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ApiCompareConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiCallEvidence;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiComparisonPolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
@@ -37,7 +37,7 @@ import java.util.stream.Stream;
  * 目录只由 {@code pw.report.output} 决定（{@link PwReportsConfig}）。</p>
  *
  * <p>并发模型：每个线程持有自己的 part 文件与写入器，文件名含 {@code pid + threadId + seq}，
- * 因此并行写入天然互不覆盖；达到 {@code api.migration.flush.records} 条即 flush 并换新分片。
+ * 因此并行写入天然互不覆盖；达到固定 flush 阈值（默认 200 条）即 flush 并换新分片。
  * JVM 退出时由 shutdown hook 合并成 {@code snapshot.json} 并删除分片。</p>
  *
  * <p>失败语义：采集异常只累加 {@code captureError} 计数，<b>不抛出</b>——绝不改变被测 API 的断言
@@ -50,13 +50,16 @@ public final class MigrationEvidenceSink {
     /** 快照 schema 版本；1.x（512 字符摘要模型）不兼容。 */
     public static final String SCHEMA_VERSION = "3.0";
 
+    /** 扩展注入的 Reactor 根路径，仅用于派生模块目录键（内部协议，不是用户配置）。 */
+    public static final String REACTOR_ROOT_PROPERTY = "pw.internal.reactor.root";
+
     /**
      * 运行级 schema 版本：{@code run.json} 的形态（run + cases 两层），与逐条记录的
      * {@link #SCHEMA_VERSION} 同步演进；报告读取时按它决定走哪套字段。
      */
 
     private static final MigrationEvidenceSink DEFAULT = new MigrationEvidenceSink();
-    
+
     private final Object lock = new Object();
     private final AtomicLong captureErrors = new AtomicLong();
     /** 从 meta.json 继承的历史采集错误；跨 JVM / 新 sink 实例不再归零。 */
@@ -75,6 +78,10 @@ public final class MigrationEvidenceSink {
     private volatile String runId;
     private volatile Role resolvedRole;
     private volatile boolean hookRegistered;
+    /** Test-only overrides; production always uses fixed defaults. */
+    private volatile Integer previewBytesOverride;
+    private volatile Integer flushRecordsOverride;
+    private volatile Integer bodyMaxBytesOverride;
     /** 运行级事件来源（总线存在时装配）；没有它时 case 维度退化为按 caseId 聚合。 */
     private volatile MigrationRunListener runListener;
 
@@ -109,7 +116,7 @@ public final class MigrationEvidenceSink {
             ApiCallEvidence scrubbed = new ScrubGate(
                     PwReportsConfig.load().getExtraScrubPatterns(), 256).scrub(evidence);
             BodySidecarStore store = new BodySidecarStore(roleDir, previewBytes());
-            ObjectNode record = toRecord(scrubbed, store);
+            ObjectNode record = toRecord(scrubbed, store, currentCaseAttempt());
             append(record);
         } catch (Throwable t) {
             long total = captureErrors.incrementAndGet();
@@ -118,12 +125,22 @@ public final class MigrationEvidenceSink {
         }
     }
 
+    /** 从总线读取当前用例 attempt；纯 API 进程无总线/无会话时按 1 兜底。 */
+    private int currentCaseAttempt() {
+        try {
+            return Math.max(1, ReportBus.installed().currentCaseAttempt());
+        } catch (RuntimeException ex) {
+            return 1;
+        }
+    }
+
     /** 把证据序列化成快照记录（字段组与设计 §9.2 对齐，空值不省略字段组）。 */
-    private ObjectNode toRecord(ApiCallEvidence e, BodySidecarStore store) {
+    private ObjectNode toRecord(ApiCallEvidence e, BodySidecarStore store, int caseAttempt) {
         ObjectNode record = mapper.createObjectNode();
         record.put("runId", runId);
         record.put("caseId", e.getCaseId());
         record.put("logicalCaseKey", e.getLogicalCaseKey() == null ? "" : e.getLogicalCaseKey());
+        record.put("caseAttempt", Math.max(1, caseAttempt));
         record.put("stepId", e.getStepId());
         record.put("occurrenceIndex", e.getOccurrenceIndex());
         record.put("order", orderSeq.incrementAndGet());
@@ -178,14 +195,17 @@ public final class MigrationEvidenceSink {
         node.set("ignorePaths", mapper.valueToTree(ApiComparisonPolicy.sorted(effective.ignorePaths())));
         node.set("volatileFields", mapper.valueToTree(ApiComparisonPolicy.sorted(effective.volatileFields())));
         node.set("ignoredHeaders", mapper.valueToTree(ApiComparisonPolicy.sorted(effective.ignoredHeaders())));
+        node.set("redactFields", mapper.valueToTree(ApiComparisonPolicy.sorted(effective.redactFields())));
+        node.set("redactPaths", mapper.valueToTree(ApiComparisonPolicy.sorted(effective.redactPaths())));
         ObjectNode patterns = node.putObject("headerValuePatterns");
         effective.headerValuePatterns().forEach((pattern, headers) ->
                 patterns.set(pattern.token(), mapper.valueToTree(ApiComparisonPolicy.sorted(headers))));
     }
 
-    /** {@code api.migration.body.max.bytes > 0} 且单侧超限：不截断，只标记（比对器据此降 INCONCLUSIVE）。 */
+    /** 测试可注入正文上限；生产默认不限制。超限不截断，只标记（比对器据此降 INCONCLUSIVE）。 */
     private boolean overLimit(BodySidecarStore.BodyRef... refs) {
-        int max = ConfigRegistry.API_MIGRATION_BODY_MAX_BYTES.intValue();
+        Integer configured = bodyMaxBytesOverride;
+        int max = configured == null ? 0 : configured;
         if (max <= 0) {
             return false;
         }
@@ -258,10 +278,13 @@ public final class MigrationEvidenceSink {
             if (roleDir != null) {
                 return;
             }
-            runId = resolveRunId();
+            if (runId == null) {
+                runId = resolveRunId();
+            }
             resolvedRole = resolveRole();
+            String moduleKey = resolveModuleKey();
             runDir = PwReportsConfig.load().getOutputDir()
-                    .resolve("migration").resolve(runId);
+                    .resolve("migration").resolve(moduleKey).resolve(runId);
             roleDir = runDir.resolve(resolvedRole.name().toLowerCase(java.util.Locale.ROOT));
             try {
                 Files.createDirectories(roleDir);
@@ -270,7 +293,7 @@ public final class MigrationEvidenceSink {
             }
             loadPersistedCaptureErrors();
             if (!hookRegistered) {
-                Runtime.getRuntime().addShutdownHook(new Thread(this::mergeQuietly, "migration-snapshot-merge"));
+                Runtime.getRuntime().addShutdownHook(new Thread(this::shutdown, "migration-snapshot-merge"));
                 hookRegistered = true;
             }
             if (runListener == null) {
@@ -303,6 +326,44 @@ public final class MigrationEvidenceSink {
         }
     }
 
+
+    /**
+     * 模块维度键：优先按扩展注入的 reactor 根计算模块相对路径（斜杠编码为 {@code __}），
+     * 无 Reactor 上下文（IDE / 单模块直接运行）时回退为 {@code root}。
+     * 该键只用于目录隔离，不注册为用户配置。
+     */
+    static String resolveModuleKey() {
+        String rootProp = System.getProperty(REACTOR_ROOT_PROPERTY);
+        if (rootProp == null || rootProp.isBlank()) {
+            return "root";
+        }
+        try {
+            Path root = Path.of(rootProp).toAbsolutePath().normalize();
+            String baseProp = System.getProperty("basedir");
+            if (baseProp == null || baseProp.isBlank()) {
+                baseProp = System.getProperty("user.dir", ".");
+            }
+            Path basedir = Path.of(baseProp).toAbsolutePath().normalize();
+            if (!basedir.startsWith(root)) {
+                return "root";
+            }
+            Path rel = root.relativize(basedir);
+            if (rel.getNameCount() == 0) {
+                return "root";
+            }
+            StringBuilder key = new StringBuilder();
+            for (int i = 0; i < rel.getNameCount(); i++) {
+                if (i > 0) {
+                    key.append("__");
+                }
+                key.append(rel.getName(i).toString().replaceAll("[^A-Za-z0-9._-]", "_"));
+            }
+            return key.length() == 0 ? "root" : key.toString();
+        } catch (RuntimeException e) {
+            return "root";
+        }
+    }
+
     /**
      * 轮次标识：默认<b>每个进程各生成一个</b>（{@code yyyyMMdd-HHmmss-<pid>}），两轮天然两个 runId。
      *
@@ -310,10 +371,6 @@ public final class MigrationEvidenceSink {
      * 撞了就是后一轮覆盖前一轮的快照——比"名字难看"严重得多。</p>
      */
     private String resolveRunId() {
-        String configured = ConfigRegistry.API_MIGRATION_RUN_ID.stringValue();
-        if (configured != null && !configured.isBlank()) {
-            return configured.trim();
-        }
         String stamp = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
                 .withZone(java.time.ZoneId.systemDefault())
                 .format(FrameworkClock.instant());
@@ -325,9 +382,16 @@ public final class MigrationEvidenceSink {
      * 有效覆盖值推断（有 → candidate，无 → baseline），与两阶段流程（§4.2）一一对应。
      */
     private Role resolveRole() {
-        Role configured = ConfigRegistry.API_MIGRATION_ROLE.enumValue(Role.class, Role.AUTO);
-        if (configured != Role.AUTO) {
-            return configured;
+        String phase = MigrationSettings.phase().toUpperCase(java.util.Locale.ROOT);
+        if ("BASELINE".equals(phase)) {
+            return Role.BASELINE;
+        }
+        if ("TARGET".equals(phase) || "CANDIDATE".equals(phase)) {
+            return Role.CANDIDATE;
+        }
+        // 配置了对比目标且不在编排器子进程中：当前运行就是框架自动触发的 Baseline 轮。
+        if (ApiCompareConfig.enabled()) {
+            return Role.BASELINE;
         }
         // 这里只能读 core 的 ConfigReader：pw-reports 不允许依赖 pw-api-core（不变量 I7），
         // 也就不能复用 ApiHostResolver。判空口径与它一致（null / 空白都算未设置）。
@@ -428,6 +492,11 @@ public final class MigrationEvidenceSink {
         return "json:" + record.toString();
     }
 
+    /** 关停钩子入口：只做当前测试 JVM 的单轮快照合并，跨轮编排由 Maven Reactor 层扩展负责。 */
+    private void shutdown() {
+        mergeQuietly();
+    }
+
     /** 关停钩子入口：所有关闭分片动作都交给 {@link #merge()} 在同一把锁内完成。 */
     void mergeQuietly() {
         try {
@@ -486,9 +555,9 @@ public final class MigrationEvidenceSink {
         run.put("startedAt", nz(runStarted));
         run.put("finishedAt", nz(runFinished));
         run.put("durationMs", durationMs(runStarted, runFinished));
-        run.put("mode", ConfigRegistry.API_MIGRATION_MODE.stringValue());
-        run.put("keyMode", ConfigRegistry.API_MIGRATION_KEY_MODE.stringValue());
-        run.put("enabled", ConfigRegistry.API_MIGRATION_ENABLED.booleanValue());
+        run.put("mode", "COMPARE");
+        run.put("keyMode", "CASE_STEP");
+        run.put("enabled", ApiCompareConfig.captureActive());
         run.put("records", mergedRecords);
         run.put("captureError", captureErrorCount());
         run.put("snapshotComplete", true);
@@ -682,9 +751,9 @@ public final class MigrationEvidenceSink {
         meta.put("schemaVersion", SCHEMA_VERSION);
         meta.put("runId", runId);
         meta.put("role", resolvedRole == null ? "AUTO" : resolvedRole.name());
-        meta.put("mode", ConfigRegistry.API_MIGRATION_MODE.stringValue());
-        meta.put("keyMode", ConfigRegistry.API_MIGRATION_KEY_MODE.stringValue());
-        meta.put("enabled", ConfigRegistry.API_MIGRATION_ENABLED.booleanValue());
+        meta.put("mode", "COMPARE");
+        meta.put("keyMode", "CASE_STEP");
+        meta.put("enabled", ApiCompareConfig.captureActive());
         meta.put("records", records);
         meta.put("captureError", captureErrorCount());
         meta.put("snapshotComplete", complete);
@@ -718,9 +787,26 @@ public final class MigrationEvidenceSink {
             captureErrorsLoaded = false;
             roleDir = null;
             runDir = null;
+            runId = null;
+            resolvedRole = null;
+            previewBytesOverride = null;
+            flushRecordsOverride = null;
+            bodyMaxBytesOverride = null;
             runListener = null;
             parts.remove();
         }
+    }
+
+    /** 仅供单测：固定 runId，避免断言随生成值变化。 */
+    void useRunIdForTest(String id) {
+        this.runId = id;
+    }
+
+    /** 仅供单测：调整预览/刷盘/正文上限；生产不暴露任何配置入口。 */
+    void tuneForTest(Integer previewBytes, Integer flushRecords, Integer bodyMaxBytes) {
+        this.previewBytesOverride = previewBytes;
+        this.flushRecordsOverride = flushRecords;
+        this.bodyMaxBytesOverride = bodyMaxBytes;
     }
 
     /** 当前 role 目录（测试与 CLI 用来定位产物）。 */
@@ -732,21 +818,21 @@ public final class MigrationEvidenceSink {
     /** 轮次角色：只影响产物目录名与报告标注。 */
     public enum Role { AUTO, BASELINE, CANDIDATE }
 
-    /** 正文预览长度（字节）；非法值按默认 256 处理。 */
-    private static int previewBytes() {
-        int value = ConfigRegistry.API_MIGRATION_PREVIEW_BYTES.intValue();
-        return value <= 0 ? 256 : value;
+    /** 正文预览长度（字节）；默认 256。 */
+    private int previewBytes() {
+        Integer configured = previewBytesOverride;
+        return configured == null || configured <= 0 ? MigrationSettings.DEFAULT_PREVIEW_BYTES : configured;
     }
 
-    /** 分片 flush 阈值（记录数）；非法值按默认 200 处理，避免 0 导致除零/永不落盘。 */
-    private static int flushRecords() {
-        int value = ConfigRegistry.API_MIGRATION_FLUSH_RECORDS.intValue();
-        return value <= 0 ? 200 : value;
+    /** 分片 flush 阈值（记录数）；默认 200。 */
+    private int flushRecords() {
+        Integer configured = flushRecordsOverride;
+        return configured == null || configured <= 0 ? MigrationSettings.DEFAULT_FLUSH_RECORDS : configured;
     }
 
     /** 正文是否内联进记录（{@code INLINE}）；其余一律走 sidecar。 */
     private static boolean inlineBody() {
-        return "INLINE".equalsIgnoreCase(ConfigRegistry.API_MIGRATION_BODY_MODE.stringValue());
+        return false;
     }
 
     private static final class Part {

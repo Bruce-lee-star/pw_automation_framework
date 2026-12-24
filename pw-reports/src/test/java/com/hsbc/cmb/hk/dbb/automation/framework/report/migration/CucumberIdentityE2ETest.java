@@ -33,8 +33,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class CucumberIdentityE2ETest {
 
     private static final String[] PROPERTY_KEYS = {
-            "pw.report.output", "api.migration.run-id", "api.migration.role",
-            "api.migration.enabled", "api.migration.key-mode", "api.migration.flush.records"
+            "pw.report.output", "pw.internal.compare.phase",
+            "api.compare.target.base-uri"
     };
 
     @TempDir
@@ -98,12 +98,8 @@ class CucumberIdentityE2ETest {
         Path output = dir.resolve("mixed-engine");
         Files.createDirectories(output);
         System.setProperty("pw.report.output", output.toString());
-        System.setProperty("api.migration.run-id", "e2e-mixed");
-        System.setProperty("api.migration.role", "BASELINE");
-        System.setProperty("api.migration.enabled", "true");
-        System.setProperty("api.migration.key-mode", "CASE_STEP");
-        System.setProperty("api.migration.flush.records", "1");
-
+        System.setProperty("pw.internal.compare.phase", "BASELINE");
+        System.setProperty("api.compare.target.base-uri", "https://target.example");
         IdentitySteps.CucumberCapture.reset();
         ReportBus bus = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(output).build());
         ReportBus.installDefault(bus);
@@ -129,12 +125,8 @@ class CucumberIdentityE2ETest {
     private RunResult runCucumber(String runId, String role, Path output) throws IOException {
         Files.createDirectories(output);
         System.setProperty("pw.report.output", output.toString());
-        System.setProperty("api.migration.run-id", runId);
-        System.setProperty("api.migration.role", role);
-        System.setProperty("api.migration.enabled", "true");
-        System.setProperty("api.migration.key-mode", "CASE_STEP");
-        System.setProperty("api.migration.flush.records", "1");
-
+        System.setProperty("pw.internal.compare.phase", role);
+        System.setProperty("api.compare.target.base-uri", "https://target.example");
         IdentitySteps.CucumberCapture.reset();
         ReportBus bus = new ReportBus(PwReportsConfig.builder().enabled(true).outputDir(output).build());
         ReportBus.installDefault(bus);

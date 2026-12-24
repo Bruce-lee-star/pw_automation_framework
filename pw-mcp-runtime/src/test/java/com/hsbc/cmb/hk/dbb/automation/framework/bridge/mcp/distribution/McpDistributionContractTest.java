@@ -1097,8 +1097,12 @@ public class McpDistributionContractTest {
         try {
             McpDistributionPaths paths = McpDistributionPaths.defaultPaths();
             Files.createDirectories(paths.receipts());
-            Files.createDirectories(paths.currentVersionFile().getParent());
-            Files.writeString(paths.currentVersionFile(), "1.2.4\n", StandardCharsets.UTF_8);
+            Path versionFile = paths.currentVersionFile();
+            Path versionDir = versionFile.getParent();
+            if (versionDir != null) {
+                Files.createDirectories(versionDir);
+            }
+            Files.writeString(versionFile, "1.2.4\n", StandardCharsets.UTF_8);
             McpInstallReceipt.write(paths.receiptFile("1.2.4"),
                     McpInstallReceipt.create("1.2.4", "test", "sha256:" + "a".repeat(64),
                             "sha256:" + "b".repeat(64), 1));

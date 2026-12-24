@@ -456,7 +456,7 @@
 </#macro>
 
 <div class="topbar">
-  <div class="topbar-side"><a href="index.html" data-back-to-index>&larr; Test Report</a><span class="topbar-ver">schema ${schemaVersion?html} · <#if compare>${mode?html}<#else>single round</#if></span></div>
+  <div class="topbar-side"><a href="${(indexHref!'index.html')?html}" data-back-to-index>&larr; Test Report</a><span class="topbar-ver">schema ${schemaVersion?html} · <#if compare>${mode?html}<#else>single round</#if></span></div>
   <div class="topbar-title">${title?html}</div>
   <div class="topbar-side is-right">
     <div class="topbar-stack">

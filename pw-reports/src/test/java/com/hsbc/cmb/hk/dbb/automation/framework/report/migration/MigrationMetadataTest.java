@@ -2,7 +2,6 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -22,20 +21,8 @@ class MigrationMetadataTest {
     }
 
     @Test
-    @DisplayName("配置键优先于 CI 变量：同一维度显式配置覆盖流水线环境")
-    void configKeyWinsOverCiEnv() {
-        MigrationMetadata meta = collect(
-                Map.of(ConfigRegistry.API_MIGRATION_META_BUILD_NUMBER.key(), "build-from-config",
-                        ConfigRegistry.API_MIGRATION_META_API_VERSION.key(), "v9"),
-                Map.of("BUILD_NUMBER", "build-from-env", "API_VERSION", "v1"));
-
-        assertThat(meta.buildNumber()).isEqualTo("build-from-config");
-        assertThat(meta.apiVersion()).isEqualTo("v9");
-    }
-
-    @Test
-    @DisplayName("配置键未命中时回退标准 CI 变量 BUILD_NUMBER / API_VERSION / ENVIRONMENT / SUITE")
-    void ciEnvFallback() {
+    @DisplayName("CI 变量读取：BUILD_NUMBER / API_VERSION / ENVIRONMENT / SUITE")
+    void ciEnvValues() {
         MigrationMetadata meta = collect(Map.of(),
                 Map.of("BUILD_NUMBER", "1024", "API_VERSION", "v2.3",
                         "ENVIRONMENT", "UAT", "SUITE", "regression"));
@@ -47,17 +34,15 @@ class MigrationMetadataTest {
     }
 
     @Test
-    @DisplayName("空白配置视为未命中：不能让一串空格挡住 CI 变量回退")
-    void blankConfigFallsThroughToEnv() {
-        MigrationMetadata meta = collect(
-                Map.of(ConfigRegistry.API_MIGRATION_META_SUITE.key(), "   "),
-                Map.of("SUITE", "nightly"));
+    @DisplayName("空白环境变量视为未命中，不输出一串空格")
+    void blankEnvFallsBackToEmpty() {
+        MigrationMetadata meta = collect(Map.of(), Map.of("SUITE", "   "));
 
-        assertThat(meta.suite()).isEqualTo("nightly");
+        assertThat(meta.suite()).isEmpty();
     }
 
     @Test
-    @DisplayName("配置与 CI 变量都缺失时四项为空串，报告不编造占位值")
+    @DisplayName("环境变量缺失时四项为空串，报告不编造占位值")
     void allMissingStaysEmpty() {
         MigrationMetadata meta = collect(Map.of(), Map.of());
 

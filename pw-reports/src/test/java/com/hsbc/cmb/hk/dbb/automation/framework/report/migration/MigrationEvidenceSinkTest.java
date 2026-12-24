@@ -56,20 +56,18 @@ class MigrationEvidenceSinkTest {
     void setUp() {
         runId = "run-" + java.util.UUID.randomUUID();
         System.setProperty("pw.report.output", outputRoot.toString());
-        System.setProperty("api.migration.run-id", runId);
-        System.setProperty("api.migration.role", "BASELINE");
-        System.setProperty("api.migration.enabled", "true");
-        System.setProperty("api.migration.flush.records", "1");
-        System.setProperty("api.migration.preview.bytes", "32");
+        System.setProperty("pw.internal.compare.phase", "BASELINE");
+        System.setProperty("api.compare.target.base-uri", "https://target.example");
         sink = MigrationEvidenceSink.getDefault();
         sink.resetForTest();
+        sink.useRunIdForTest(runId);
+        sink.tuneForTest(32, 1, null);
     }
 
     @AfterEach
     void tearDown() {
-        for (String key : new String[]{"pw.report.output", "api.migration.run-id", "api.migration.role",
-                "api.migration.enabled", "api.migration.flush.records", "api.migration.preview.bytes",
-                "api.migration.body.max.bytes"}) {
+        for (String key : new String[]{"pw.report.output", "pw.internal.compare.phase",
+                "api.compare.target.base-uri"}) {
             System.clearProperty(key);
         }
         sink.resetForTest();
@@ -204,7 +202,7 @@ class MigrationEvidenceSinkTest {
     @Test
     @DisplayName("其它线程缓冲的分片也能被合并（退出钩子线程 ≠ 业务线程）")
     void mergeSeesRecordsBufferedOnOtherThreads() throws Exception {
-        System.setProperty("api.migration.flush.records", "200");
+        sink.tuneForTest(32, 200, null);
 
         Thread worker = new Thread(() -> {
             sink.record(evidence("{\"id\":1}"));
@@ -263,15 +261,15 @@ class MigrationEvidenceSinkTest {
     @Test
     @DisplayName("迁移开关晚开：开关打开前发生的 run/case 仍进入 run.json")
     void lateEnabledMigrationRecoversEarlierBusMetadata() throws Exception {
-        String previousEnabled = System.getProperty("api.migration.enabled");
+        String previousEnabled = System.getProperty("api.compare.target.base-uri");
         ReportBus previousBus = ReportBus.installed();
-        System.setProperty("api.migration.enabled", "false");
+        System.clearProperty("api.compare.target.base-uri");
         ReportBus bus = new ReportBus(PwReportsConfig.builder().build());
         try {
             ReportBus.installDefault(bus);
             bus.startRun();
             bus.startCase("late-case", "late-feature", "late scenario", List.of());
-            System.setProperty("api.migration.enabled", "true");
+            System.setProperty("api.compare.target.base-uri", "https://target.example");
 
             sink.record(evidence("{\"id\":1}").toBuilder().caseId("late-case").build());
             sink.merge();
@@ -286,9 +284,9 @@ class MigrationEvidenceSinkTest {
             bus.finishRun();
             ReportBus.installDefault(previousBus);
             if (previousEnabled == null) {
-                System.clearProperty("api.migration.enabled");
+                System.clearProperty("api.compare.target.base-uri");
             } else {
-                System.setProperty("api.migration.enabled", previousEnabled);
+                System.setProperty("api.compare.target.base-uri", previousEnabled);
             }
         }
     }
@@ -375,6 +373,7 @@ class MigrationEvidenceSinkTest {
 
         // 模拟新 JVM / 新 sink 实例：内存计数从 0 开始，但 meta.json 仍有历史缺口
         sink.resetForTest();
+        sink.useRunIdForTest(runId);
         sink.merge();
 
         JsonNode meta = MAPPER.readTree(Files.readString(sink.roleDir().resolve("meta.json"),
@@ -406,7 +405,7 @@ class MigrationEvidenceSinkTest {
     @Test
     @DisplayName("写入线程 + shutdown 合并并发：所有记录最终进入快照，不因锁外关闭丢失")
     void concurrentWriterAndShutdownMergeKeepsAllRecords() throws Exception {
-        System.setProperty("api.migration.flush.records", "200");
+        sink.tuneForTest(32, 200, null);
         int total = 40;
         CountDownLatch started = new CountDownLatch(1);
         Thread writer = new Thread(() -> {
@@ -512,25 +511,31 @@ class MigrationEvidenceSinkTest {
     @Test
     @DisplayName("run.json（schema 3.0）：run 头 + cases 聚合，记录数与运行级元信息一致")
     void runDocumentCarriesRunAndCases() throws IOException {
-        sink.record(evidence("{\"id\":1}"));
-        sink.record(evidence("{\"id\":2}"));
-        sink.merge();
+        ReportBus previous = ReportBus.installed();
+        ReportBus.installDefault(null);
+        try {
+            sink.record(evidence("{\"id\":1}"));
+            sink.record(evidence("{\"id\":2}"));
+            sink.merge();
 
-        JsonNode doc = MAPPER.readTree(Files.readString(sink.roleDir().resolve("run.json"), StandardCharsets.UTF_8));
-        assertThat(doc.path("schemaVersion").asText()).isEqualTo("3.0");
-        JsonNode run = doc.path("run");
-        assertThat(run.path("runId").asText()).isEqualTo(runId);
-        assertThat(run.path("role").asText()).isEqualTo("BASELINE");
-        assertThat(run.path("host").asText()).isEqualTo("http://legacy.example.com");
-        assertThat(run.path("records").asLong()).isEqualTo(2);
-        assertThat(run.path("captureError").asLong()).isZero();
-        assertThat(run.path("caseSource").asText()).isEqualTo("EVIDENCE");
+            JsonNode doc = MAPPER.readTree(Files.readString(sink.roleDir().resolve("run.json"), StandardCharsets.UTF_8));
+            assertThat(doc.path("schemaVersion").asText()).isEqualTo("3.0");
+            JsonNode run = doc.path("run");
+            assertThat(run.path("runId").asText()).isEqualTo(runId);
+            assertThat(run.path("role").asText()).isEqualTo("BASELINE");
+            assertThat(run.path("host").asText()).isEqualTo("http://legacy.example.com");
+            assertThat(run.path("records").asLong()).isEqualTo(2);
+            assertThat(run.path("captureError").asLong()).isZero();
+            assertThat(run.path("caseSource").asText()).isEqualTo("EVIDENCE");
 
-        JsonNode cases = doc.path("cases");
-        assertThat(cases.isArray()).isTrue();
-        assertThat(cases.size()).isEqualTo(1);
-        assertThat(cases.get(0).path("caseId").asText()).isEqualTo("deposit-happy-path");
-        assertThat(cases.get(0).path("records").asInt()).isEqualTo(2);
+            JsonNode cases = doc.path("cases");
+            assertThat(cases.isArray()).isTrue();
+            assertThat(cases.size()).isEqualTo(1);
+            assertThat(cases.get(0).path("caseId").asText()).isEqualTo("deposit-happy-path");
+            assertThat(cases.get(0).path("records").asInt()).isEqualTo(2);
+        } finally {
+            ReportBus.installDefault(previous);
+        }
     }
 
     @Test
@@ -581,11 +586,11 @@ class MigrationEvidenceSinkTest {
     }
 
     @Test
-    @DisplayName("目录形态：<pw.report.output>/migration/<runId>/<role>/")
+    @DisplayName("目录形态：<pw.report.output>/migration/<moduleKey>/<runId>/<role>/")
     void directoryLayout() {
         sink.record(evidence("{\"id\":1}"));
         Path roleDir = sink.roleDir();
-        Path runDir = outputRoot.resolve("migration").resolve(runId);
+        Path runDir = outputRoot.resolve("migration").resolve("root").resolve(runId);
         assertThat(runDir).isDirectory();
         assertThat(roleDir).isEqualTo(runDir.resolve("baseline"));
     }
@@ -593,7 +598,7 @@ class MigrationEvidenceSinkTest {
     @Test
     @DisplayName("正文超限只标记 bodyOverLimit，不做截断")
     void overLimitIsFlaggedNotTruncated() throws IOException {
-        System.setProperty("api.migration.body.max.bytes", "64");
+        sink.tuneForTest(32, 1, 64);
         String big = "amount mismatch detected on order detail line ".repeat(20);
         sink.record(evidence(big));
 

@@ -50,6 +50,12 @@
             <artifactId>pw-web-ui</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- API Compare 编排与报告入口。 -->
+        <dependency>
+            <groupId>com.hsbc.cmb.dbb.hk.automation</groupId>
+            <artifactId>pw-reports</artifactId>
+            <version>${project.version}</version>
+        </dependency>
         <!-- 直接使用：doctor/flow 输出机器可读 JSON。版本由根 pom 的 dependencyManagement 统一。 -->
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>

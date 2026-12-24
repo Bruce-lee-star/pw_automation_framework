@@ -21,8 +21,8 @@ import java.util.TreeMap;
  * {@code 1.0} 都会造成假差异，报告一上线就是噪音海。</p>
  *
  * <ul>
- *   <li>Map：键升序（Header 名先小写）；值保留大小写。</li>
- *   <li>JSON Object：递归按键排序。</li>
+ *   <li>Map：键统一转小写后升序；值保留大小写。</li>
+ *   <li>JSON Object：字段名统一转小写后递归按键排序。</li>
  *   <li>JSON Array：保序；{@code array.order.sensitive=false} 时元素规范化后排序做多重集比较。</li>
  *   <li>数值：{@link BigDecimal#stripTrailingZeros()} 后比较。</li>
  *   <li>字符串：去首尾空白；内部空白保留。</li>
@@ -70,7 +70,8 @@ public final class Canonicalizer {
         }
         if (node.isObject()) {
             Map<String, JsonNode> sorted = new TreeMap<>();
-            node.properties().forEach(e -> sorted.put(e.getKey(), canonicalize(e.getValue())));
+            node.properties().forEach(e -> sorted.put(
+                    e.getKey().toLowerCase(Locale.ROOT), canonicalize(e.getValue())));
             ObjectNode out = JsonNodeFactory.instance.objectNode();
             sorted.forEach(out::set);
             return out;
@@ -95,15 +96,14 @@ public final class Canonicalizer {
         return node;
     }
 
-    /** 规范化 Map：键升序，Header 名按小写参与排序但保留原名。 */
-    public static Map<String, String> canonicalMap(Map<String, String> source, boolean header) {
+    /** 规范化 Map：键统一转小写后升序，值去首尾空白但保留大小写。 */
+    public static Map<String, String> canonicalMap(Map<String, String> source) {
         if (source == null || source.isEmpty()) {
             return Collections.emptyMap();
         }
-        Map<String, String> sorted = new TreeMap<>(
-                header ? String.CASE_INSENSITIVE_ORDER
-                        : (a, b) -> a.toLowerCase(Locale.ROOT).compareTo(b.toLowerCase(Locale.ROOT)));
-        source.forEach((k, v) -> sorted.put(String.valueOf(k), v == null ? "" : v.strip()));
+        Map<String, String> sorted = new TreeMap<>();
+        source.forEach((k, v) -> sorted.put(
+                String.valueOf(k).toLowerCase(Locale.ROOT), v == null ? "" : v.strip()));
         return sorted;
     }
 

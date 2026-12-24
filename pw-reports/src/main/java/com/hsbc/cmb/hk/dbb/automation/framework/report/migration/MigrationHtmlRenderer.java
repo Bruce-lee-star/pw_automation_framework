@@ -62,8 +62,14 @@ public final class MigrationHtmlRenderer {
      * @return 生成的 HTML 路径
      */
     public Path render(JsonNode report, Path outDir) throws IOException {
+        return render(report, outDir, "index.html");
+    }
+
+    /** 渲染到指定目录，并允许调用方指定返回主报告页的相对链接。 */
+    public Path render(JsonNode report, Path outDir, String indexHref) throws IOException {
         Path html = outDir.resolve(FILE_NAME);
         Map<String, Object> model = model(report);
+        model.put("indexHref", indexHref == null || indexHref.isBlank() ? "index.html" : indexHref);
         try (Writer writer = Files.newBufferedWriter(html, StandardCharsets.UTF_8)) {
             Template template = FREEMARKER.getTemplate(TEMPLATE_NAME);
             template.process(model, writer);
@@ -897,7 +903,7 @@ public final class MigrationHtmlRenderer {
      * 追加一行"字段 · 基线值 · 候选值"。
      *
      * <p>四种状态：{@code SAME} / {@code CHANGED} / {@code MISSING}（只在基线有）/ {@code EXTRA}
-     * （只在候选有）；另有 {@code IGNORED}——命中 {@code api.migration.ignore.paths} 的字段，
+     * （只在候选有）；另有 {@code IGNORED}——命中代码内策略 {@code ignorePaths} 的字段，
      * 值照实展示但不计入 changed，也不影响裁决。</p>
      */
     @SuppressWarnings("unchecked")

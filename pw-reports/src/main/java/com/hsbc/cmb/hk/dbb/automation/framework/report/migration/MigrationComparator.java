@@ -4,7 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ApiCompareConfig;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ApiComparisonPolicy;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ValuePattern;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
@@ -58,7 +58,7 @@ public final class MigrationComparator {
     /** 差异等级。 */
     private static final String ERROR = "ERROR";
     private static final String WARN = "WARN";
-    /** 命中 {@code api.migration.ignore.paths}：记录但不参与裁决。 */
+    /** 命中代码内 API 策略的 ignorePaths：记录但不参与裁决。 */
     private static final String IGNORE = "IGNORE";
 
     /**
@@ -69,9 +69,6 @@ public final class MigrationComparator {
      * review #91) for artifact traceability, without changing evidence snapshot compatibility.
      */
     private static final String REPORT_SCHEMA_VERSION = "3.2";
-
-    /** 比对模式：只出报告（{@code COMPARE}）或在有差异/不可比时拦截流水线（{@code ENFORCE}）。 */
-    public enum Mode { COMPARE, ENFORCE }
 
     /** 稳定键模式：是否把用例/步骤维度算进键。 */
     public enum KeyMode { CASE_STEP, API_ONLY }
@@ -87,20 +84,36 @@ public final class MigrationComparator {
     private final int nodeBudget;
 
     public MigrationComparator() {
-        this.keyMode = ConfigRegistry.API_MIGRATION_KEY_MODE.enumValue(KeyMode.class, KeyMode.CASE_STEP);
-        this.canonicalizer = new Canonicalizer(ConfigRegistry.API_MIGRATION_ARRAY_ORDER_SENSITIVE.booleanValue(),
-                ConfigRegistry.API_MIGRATION_VOLATILE_JSON_PATHS.listValue());
-        this.failureOnMissing = ConfigRegistry.API_MIGRATION_FAILURE_ON_MISSING.booleanValue();
-        this.cookieStructure = "STRUCTURE".equalsIgnoreCase(ConfigRegistry.API_MIGRATION_COOKIE_COMPARE.stringValue());
+        this(List.of(), MigrationSettings.DEFAULT_NODE_BUDGET, true);
+    }
+
+    /** 包级可见：仅单测可调比对预算 / 缺项策略 / 追加忽略路径；生产不读取任何内部配置键。 */
+    MigrationComparator(List<String> extraIgnorePaths, int nodeBudget, boolean failureOnMissing) {
+        this.keyMode = KeyMode.CASE_STEP;
+        this.canonicalizer = new Canonicalizer(
+                true,
+                splitCsv(MigrationSettings.DEFAULT_VOLATILE_JSON_PATHS));
+        this.failureOnMissing = failureOnMissing;
+        this.cookieStructure = true;
         this.volatileHeaders = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        // 内置项永不删除；配置只能追加（§8.4）。
         // Host 与 Date 同属环境差异：两轮 base URL 不同（127.0.0.1 vs localhost），回显类接口的正文里
         // 必然出现 Host 变化，判 ERROR 会把每条回显接口都打成 FAIL，掩盖真正的迁移回归。
         this.volatileHeaders.addAll(List.of("Date", "Server", "x-request-id", "X-Request-Id",
                 "traceparent", "X-Trace-Id", "Host"));
-        this.volatileHeaders.addAll(ConfigRegistry.API_MIGRATION_VOLATILE_FIELDS.listValue());
-        this.ignorePaths = MigrationIgnorePaths.fromConfig();
-        this.nodeBudget = nodeBudget();
+        this.volatileHeaders.addAll(splitCsv(MigrationSettings.DEFAULT_VOLATILE_FIELDS));
+        this.ignorePaths = MigrationIgnorePaths.fromPatterns(extraIgnorePaths);
+        this.nodeBudget = nodeBudget <= 0 ? MigrationSettings.DEFAULT_NODE_BUDGET : nodeBudget;
+    }
+
+    private static List<String> splitCsv(String raw) {
+        List<String> out = new java.util.ArrayList<>();
+        for (String item : raw.split(",")) {
+            String value = item.trim();
+            if (!value.isEmpty()) {
+                out.add(value);
+            }
+        }
+        return out;
     }
 
     /** 单条调用的有效策略：全局配置 + 该调用携带的代码专项策略。 */
@@ -134,25 +147,9 @@ public final class MigrationComparator {
         }
     }
 
-    /**
-     * 比对模式（{@code COMPARE} / {@code ENFORCE}）；非法值回落 {@code COMPARE}。
-     *
-     * <p>只在读配置处转换一次：CLI 的退出码与报告的 {@code mode} 字段必须来自同一个取值。</p>
-     */
-    public static Mode mode() {
-        return ConfigRegistry.API_MIGRATION_MODE.enumValue(Mode.class, Mode.COMPARE);
-    }
-
-    /** 正文预览长度（字节）；非法值按默认 256 处理。 */
+    /** 正文预览长度（字节）；固定 256。 */
     private static int previewBytes() {
-        int value = ConfigRegistry.API_MIGRATION_PREVIEW_BYTES.intValue();
-        return value <= 0 ? 256 : value;
-    }
-
-    /** JSON 深比对节点预算；非法值按默认 200000 处理（0 会让所有正文比对直接超预算）。 */
-    private static int nodeBudget() {
-        int value = ConfigRegistry.API_MIGRATION_COMPARE_NODE_BUDGET.intValue();
-        return value <= 0 ? 200_000 : value;
+        return MigrationSettings.DEFAULT_PREVIEW_BYTES;
     }
 
     /** 比对结果：报告 JSON + 结论 + 产物路径。 */
@@ -194,15 +191,39 @@ public final class MigrationComparator {
      * @param outDir       报告输出目录
      */
     public Result compare(Path baselineDir, Path candidateDir, Path outDir) throws IOException {
-        List<JsonNode> baseline = loadRecords(baselineDir);
-        List<JsonNode> candidate = loadRecords(candidateDir);
+        return compare(baselineDir, candidateDir, outDir, null);
+    }
+
+    /**
+     * 执行比对并按主报告目录渲染（CompareRunner 使用）。
+     *
+     * <p>当 {@code reportRoot} 非空时：迁移报告可能位于 {@code reportRoot/api-compare/<cid>/}，
+     * 需要按相对深度生成回链 {@code indexHref}；根报告的 index/email 刷新由编排器在写入
+     * latest.json 指针后统一执行，避免此处刷新时还读不到指针。</p>
+     */
+    public Result compare(Path baselineDir, Path candidateDir, Path outDir, Path reportRoot) throws IOException {
+        return compare(baselineDir, candidateDir, outDir, reportRoot, false);
+    }
+
+    /**
+     * @param allowSameHost 同址升级复用历史 Baseline 快照时允许两侧 baseUri 相同；
+     *                      普通双轮对比仍将相同 Host 视为不可比（SAME_HOST）
+     */
+    public Result compare(Path baselineDir, Path candidateDir, Path outDir, Path reportRoot,
+                          boolean allowSameHost) throws IOException {
+        List<JsonNode> baselineRaw = loadRecords(baselineDir);
+        List<JsonNode> candidateRaw = loadRecords(candidateDir);
         ObjectNode baseMeta = loadMeta(baselineDir);
         ObjectNode candMeta = loadMeta(candidateDir);
+        ObjectNode baseRunDoc = loadRunDoc(baselineDir);
+        ObjectNode candRunDoc = loadRunDoc(candidateDir);
 
         Set<String> infraReasons = new LinkedHashSet<>();
-        if (baseline == null || candidate == null) {
+        if (baselineRaw == null || candidateRaw == null) {
             infraReasons.add("SNAPSHOT_UNAVAILABLE");
         }
+        List<JsonNode> baseline = finalAttemptRecords(baselineRaw, baseRunDoc, infraReasons);
+        List<JsonNode> candidate = finalAttemptRecords(candidateRaw, candRunDoc, infraReasons);
         // 空快照（全被跳过 / 过滤器筛空 / 采到 0 条）没有任何结论价值：
         // 不得因为"没有差异"就产出干净的 EQUAL 假绿，必须降为 INCONCLUSIVE。
         if ((baseline != null && baseline.isEmpty()) || (candidate != null && candidate.isEmpty())) {
@@ -225,8 +246,11 @@ public final class MigrationComparator {
                 || hasRecordsButNoFinalSnapshot(candidateDir, candidate)) {
             infraReasons.add("SNAPSHOT_INCOMPLETE");
         }
-        long captureErrors = baseMeta.path("captureError").asLong(0)
-                + candMeta.path("captureError").asLong(0);
+        // meta.json 与 run.json 都可能记录采集错误；取较大值，避免任一侧缺字段时把证据缺口伪装成可比。
+        long captureErrors = Math.max(baseMeta.path("captureError").asLong(0),
+                baseRunDoc.path("run").path("captureError").asLong(0))
+                + Math.max(candMeta.path("captureError").asLong(0),
+                        candRunDoc.path("run").path("captureError").asLong(0));
 
         Map<String, List<JsonNode>> baseIndex = index(baseline == null ? List.of() : baseline);
         Map<String, List<JsonNode>> candIndex = index(candidate == null ? List.of() : candidate);
@@ -257,7 +281,7 @@ public final class MigrationComparator {
 
         String baselineHost = firstBaseUri(baseline);
         String candidateHost = firstBaseUri(candidate);
-        if (baselineHost != null && baselineHost.equals(candidateHost)) {
+        if (!allowSameHost && baselineHost != null && baselineHost.equals(candidateHost)) {
             infraReasons.add("SAME_HOST");
         }
         if (captureErrors > 0) {
@@ -275,15 +299,17 @@ public final class MigrationComparator {
         // 两轮各自一个 runId，报告不假装只有一个：一对快照由两次独立进程跑出来，
         // 把谁配谁写进 evidence.runs，避免"报告 runId"被误读成唯一一次运行。
         report.put("generatedAt", FrameworkClock.instant().toString());
-        report.put("mode", mode().name());
+        report.put("mode", "COMPARE");
         report.put("configFingerprint", configFingerprint());
         // 溯源元数据（评审 #91）：与 configFingerprint 并列，回答「哪次构建 / 哪版 API / 哪个环境 / 哪套用例」。
         MigrationMetadata.collect().writeTo(report);
 
         ObjectNode effective = report.putObject("effective");
-        effective.put("enabled", ConfigRegistry.API_MIGRATION_ENABLED.booleanValue());
-        effective.put("mode", mode().name());
-        effective.put("role", ConfigRegistry.API_MIGRATION_ROLE.stringValue());
+        effective.put("enabled", ApiCompareConfig.captureActive());
+        effective.put("mode", "COMPARE");
+        String phase = MigrationSettings.phase().toUpperCase(java.util.Locale.ROOT);
+        effective.put("role", "BASELINE".equals(phase) ? "BASELINE"
+                : ("TARGET".equals(phase) || "CANDIDATE".equals(phase)) ? "CANDIDATE" : "AUTO");
         effective.put("keyMode", keyMode.name());
         ArrayNode ignoredPaths = effective.putArray("ignoredPaths");
         ignorePaths.patterns().forEach(ignoredPaths::add);
@@ -292,8 +318,12 @@ public final class MigrationComparator {
         evidence.put("captureError", captureErrors);
         evidence.put("snapshotComplete", baseline != null && candidate != null && infraReasons.isEmpty());
         ObjectNode runs = evidence.putObject("runs");
-        fillRun(runs.putObject("baseline"), baseMeta, baseline);
-        fillRun(runs.putObject("candidate"), candMeta, candidate);
+        ObjectNode baseRunSummary = runs.putObject("baseline");
+        fillRun(baseRunSummary, baseMeta, baseline);
+        baseRunSummary.put("rerunCases", rerunCaseCount(baseRunDoc));
+        ObjectNode candRunSummary = runs.putObject("candidate");
+        fillRun(candRunSummary, candMeta, candidate);
+        candRunSummary.put("rerunCases", rerunCaseCount(candRunDoc));
         ObjectNode hosts = evidence.putObject("hosts");
         hosts.put("baseline", baselineHost == null ? "" : baselineHost);
         hosts.put("candidate", candidateHost == null ? "" : candidateHost);
@@ -346,6 +376,8 @@ public final class MigrationComparator {
             }
         }
         summary.put("ignoredFields", ignoredFields);
+        summary.put("baselineRerunCases", rerunCaseCount(baseRunDoc));
+        summary.put("targetRerunCases", rerunCaseCount(candRunDoc));
 
         report.set("apis", apis);
 
@@ -353,10 +385,134 @@ public final class MigrationComparator {
         Path jsonPath = outDir.resolve("migration-report.json");
         Files.writeString(jsonPath, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(report),
                 StandardCharsets.UTF_8);
-        Path htmlPath = new MigrationHtmlRenderer().render(report, outDir);
-        // 迁移产物此刻才落盘，RunFinished 时的 index/email 渲染尚探测不到；增量刷新让入口/摘要出现。
-        com.hsbc.cmb.hk.dbb.automation.framework.report.render.MigrationArtifactRefresh.refresh(outDir);
+        String indexHref = reportRoot == null ? "index.html" : relativeIndexHref(outDir, reportRoot);
+        Path htmlPath = new MigrationHtmlRenderer().render(report, outDir, indexHref);
+        if (reportRoot == null) {
+            // 兼容手工 --out=<reportRoot> 流程：迁移产物此刻才落盘，RunFinished 时的 index/email
+            // 渲染尚探测不到；增量刷新让入口/摘要出现。
+            com.hsbc.cmb.hk.dbb.automation.framework.report.render.MigrationArtifactRefresh.refresh(outDir);
+        }
         return new Result(report, jsonPath, htmlPath);
+    }
+
+    /**
+     * 只保留每个用例最终 attempt 的证据；丢弃被 rerun 覆盖的旧 attempt，避免把重试当成多次业务调用。
+     * 旧快照没有 {@code caseAttempt} 字段时原样返回，保持兼容。
+     */
+    private static List<JsonNode> finalAttemptRecords(List<JsonNode> records, ObjectNode runDoc,
+                                                      Set<String> infraReasons) {
+        if (records == null) {
+            return null;
+        }
+        boolean hasAttempt = false;
+        for (JsonNode record : records) {
+            if (record.path("caseAttempt").asInt(0) > 0) {
+                hasAttempt = true;
+                break;
+            }
+        }
+        if (!hasAttempt) {
+            return records;
+        }
+        Map<String, Integer> attemptsByKey = new LinkedHashMap<>();
+        Map<String, Integer> maxRecordAttempt = new LinkedHashMap<>();
+        for (JsonNode record : records) {
+            int attempt = Math.max(1, record.path("caseAttempt").asInt(1));
+            for (String key : caseKeys(record)) {
+                maxRecordAttempt.merge(key, attempt, Math::max);
+            }
+        }
+        maxRecordAttempt.forEach((key, value) -> attemptsByKey.merge(key, value, Math::max));
+        JsonNode runCases = runDoc.path("cases");
+        if (runCases.isArray()) {
+            for (JsonNode c : runCases) {
+                int attempts = c.path("attempts").asInt(0);
+                if (attempts <= 0) {
+                    continue;
+                }
+                for (String key : caseKeys(c)) {
+                    attemptsByKey.merge(key, attempts, Math::max);
+                }
+            }
+        }
+        List<JsonNode> selected = new ArrayList<>();
+        Map<String, Boolean> finalPresent = new LinkedHashMap<>();
+        for (JsonNode record : records) {
+            int attempt = Math.max(1, record.path("caseAttempt").asInt(1));
+            int finalAttempt = attempt;
+            for (String key : caseKeys(record)) {
+                finalAttempt = Math.max(finalAttempt, attemptsByKey.getOrDefault(key, attempt));
+            }
+            if (attempt >= finalAttempt) {
+                selected.add(record);
+                for (String key : caseKeys(record)) {
+                    finalPresent.put(key, Boolean.TRUE);
+                }
+            }
+        }
+        // 最终 attempt 没有任何接口证据，但更早 attempt 有：不能回退旧 attempt，整轮降 INCONCLUSIVE。
+        boolean gap = false;
+        for (JsonNode record : records) {
+            for (String key : caseKeys(record)) {
+                if (!Boolean.TRUE.equals(finalPresent.get(key))) {
+                    gap = true;
+                    break;
+                }
+            }
+            if (gap) {
+                break;
+            }
+        }
+        if (gap) {
+            infraReasons.add("RERUN_FINAL_ATTEMPT_EVIDENCE_GAP");
+        }
+        return selected;
+    }
+
+    private static List<String> caseKeys(JsonNode node) {
+        List<String> keys = new ArrayList<>(3);
+        String logical = node.path("logicalCaseKey").asText("");
+        String caseId = node.path("caseId").asText("");
+        String outcomeId = node.path("outcomeId").asText("");
+        if (!logical.isBlank()) {
+            keys.add("L:" + logical);
+        }
+        if (!caseId.isBlank()) {
+            keys.add("C:" + caseId);
+        }
+        if (!outcomeId.isBlank()) {
+            keys.add("O:" + outcomeId);
+        }
+        return keys;
+    }
+
+    private static int rerunCaseCount(JsonNode runDoc) {
+        if (runDoc == null) {
+            return 0;
+        }
+        JsonNode cases = runDoc.path("cases");
+        if (!cases.isArray()) {
+            return 0;
+        }
+        Set<String> rerunKeys = new LinkedHashSet<>();
+        for (JsonNode c : cases) {
+            if (c.path("attempts").asInt(0) > 1) {
+                List<String> keys = caseKeys(c);
+                rerunKeys.add(keys.isEmpty() ? c.path("caseId").asText("") : keys.get(0));
+            }
+        }
+        return rerunKeys.size();
+    }
+
+    private static String relativeIndexHref(Path outDir, Path reportRoot) {
+        Path absoluteOut = outDir.toAbsolutePath().normalize();
+        Path absoluteRoot = reportRoot.toAbsolutePath().normalize();
+        String depth = "";
+        if (absoluteOut.startsWith(absoluteRoot)) {
+            int levels = absoluteRoot.relativize(absoluteOut).getNameCount();
+            depth = "../".repeat(Math.max(0, levels));
+        }
+        return depth + "index.html";
     }
 
     /** 某一侧样本的执行 id；没有证据时为空串，渲染层再退回稳定 logicalKey。 */
@@ -715,8 +871,10 @@ public final class MigrationComparator {
         String[] baseLines = Canonicalizer.canonicalText(baseText).split("\n", -1);
         String[] candLines = Canonicalizer.canonicalText(candText).split("\n", -1);
         int max = Math.max(baseLines.length, candLines.length);
+        // 非 JSON 正文同样全量比较，并受统一节点预算约束；超预算显式降 INCONCLUSIVE，绝不静默截断。
+        int limit = Math.min(max, nodeBudget);
         Verdict verdict = Verdict.EQUAL;
-        for (int i = 0; i < max && i < 50; i++) {
+        for (int i = 0; i < limit; i++) {
             String b = i < baseLines.length ? baseLines[i] : null;
             String c = i < candLines.length ? candLines[i] : null;
             if (b != null && b.equals(c)) {
@@ -736,6 +894,11 @@ public final class MigrationComparator {
                 addDiff(diffs, linePath, "BODY_MISMATCH", ERROR, bv, cv);
             }
             verdict = Verdict.FAIL;
+        }
+        if (max > limit) {
+            addDiff(diffs, prefix, "BODY_COMPARE_BUDGET_EXCEEDED", WARN,
+                    String.valueOf(baseLines.length), String.valueOf(candLines.length));
+            verdict = verdict.worse(Verdict.INCONCLUSIVE);
         }
         return verdict;
     }
@@ -869,7 +1032,8 @@ public final class MigrationComparator {
         if (node == null || !node.isObject()) {
             return out;
         }
-        node.properties().forEach(e -> out.put(e.getKey(), e.getValue().asText("")));
+        node.properties().forEach(e -> out.put(
+                e.getKey().toLowerCase(Locale.ROOT), e.getValue().asText("")));
         return out;
     }
 
@@ -889,7 +1053,9 @@ public final class MigrationComparator {
                 stringList(node.path("ignorePaths")),
                 stringList(node.path("volatileFields")),
                 stringList(node.path("ignoredHeaders")),
-                patterns);
+                patterns,
+                stringList(node.path("redactFields")),
+                stringList(node.path("redactPaths")));
     }
 
     private static List<String> stringList(JsonNode node) {
@@ -1350,7 +1516,7 @@ public final class MigrationComparator {
             attempts = Math.max(attempts, lookupAttempts(attemptsIndex, id));
         }
         for (JsonNode record : apiRecords) {
-            attempts = Math.max(attempts, record.path("attempt").asInt(0));
+            attempts = Math.max(attempts, record.path("caseAttempt").asInt(0));
         }
         c.put("attempts", Math.max(1, attempts));
         c.put("feature", metaCase == null ? "" : metaCase.path("feature").asText(""));
@@ -1449,12 +1615,12 @@ public final class MigrationComparator {
      */
     private static String configFingerprint() {
         // 取枚举「生效值」而不是原始字符串：api_only 与 API_ONLY 必须算出同一个摘要。
-        String seed = ConfigRegistry.API_MIGRATION_KEY_MODE.enumValue(KeyMode.class, KeyMode.CASE_STEP)
-                + "|" + ConfigRegistry.API_MIGRATION_ARRAY_ORDER_SENSITIVE.booleanValue()
-                + "|" + ConfigRegistry.API_MIGRATION_COOKIE_COMPARE.stringValue()
-                + "|" + ConfigRegistry.API_MIGRATION_BODY_MODE.stringValue()
-                + "|" + String.join(",", ConfigRegistry.API_MIGRATION_VOLATILE_FIELDS.listValue())
-                + "|" + String.join(",", ConfigRegistry.API_MIGRATION_VOLATILE_JSON_PATHS.listValue());
+        String seed = KeyMode.CASE_STEP
+                + "|true"
+                + "|STRUCTURE"
+                + "|SIDECAR"
+                + "|" + String.join(",", splitCsv(MigrationSettings.DEFAULT_VOLATILE_FIELDS))
+                + "|" + String.join(",", splitCsv(MigrationSettings.DEFAULT_VOLATILE_JSON_PATHS));
         return "sha256:" + BodySidecarStore.sha256(seed.getBytes(StandardCharsets.UTF_8));
     }
 }

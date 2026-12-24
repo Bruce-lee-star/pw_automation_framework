@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.web.listener;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseHandle;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.CaseIdentity;
+import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleCompatibilityMatrix;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.lifecycle.LifecycleDispatcher;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.event.ReportBus;
@@ -69,7 +70,7 @@ public final class ReportBusLifecycleListener implements FrameworkListener {
             return;
         }
         CaseIdentity identity = CaseIdentity.tdd(
-                "JUNIT", "generic", stripScenarioSuffix(scenarioName), null, List.of());
+                resolveEngine(bus), "generic", stripScenarioSuffix(scenarioName), null, List.of());
         // L2 先绑定 ScenarioContext，再由 SPI 适配器驱动 ReportBus；TDD 的 caseId 不再塌缩为 "-"。
         caseHandle.set(LifecycleDispatcher.begin(identity));
         caseStartNanos.set(FrameworkClock.nanoTime());
@@ -146,6 +147,21 @@ public final class ReportBusLifecycleListener implements FrameworkListener {
     }
 
     // ---------------------------------------------------------------- internals
+
+    /**
+     * 通用桥上报的引擎标识：优先采用总线声明的已登记引擎（JUNIT4/JUNIT5/TESTNG/CUCUMBER），
+     * 空白、遗留别名（如 "JUNIT"）或其他未知值统一归一为矩阵登记的 GENERIC，避免报告出现未登记引擎名。
+     */
+    static String resolveEngine(ReportBus bus) {
+        String reported = bus == null || bus.runEngine() == null
+                ? "" : bus.runEngine().trim().toUpperCase(java.util.Locale.ROOT);
+        for (LifecycleCompatibilityMatrix.Engine engine : LifecycleCompatibilityMatrix.Engine.values()) {
+            if (engine.id().equals(reported)) {
+                return engine.id();
+            }
+        }
+        return LifecycleCompatibilityMatrix.Engine.GENERIC.id();
+    }
 
     /** 是否应当驱动 outcome 生命周期：总线启用 + 非 BDD 范式 + 显式开关开启。 */
     private static boolean shouldDrive(ReportBus bus) {

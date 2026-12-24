@@ -2,6 +2,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -12,15 +13,17 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * index / email 对迁移产物的「同目录探测 + 结论读取」统一入口（设计 §6.5）。
+ * index / email 对迁移/对比产物的「指针优先 + 同目录兼容探测 + 结论读取」统一入口（设计 §6.5）。
  *
- * <p>迁移报告由独立管线生成（双快照比对，非一次 run 的 outcome），但三个产物落在同一 run 目录，
- * 因此总览页与邮件只需按相对文件名探测即可。无产物时返回空 map，模板条件渲染让页面零变化。</p>
+ * <p>新流程由 CompareRunner 在 {@code <reportRoot>/api-compare/latest.json} 写显式指针，
+ * 指向版本化目录 {@code api-compare/<comparisonId>/migration-report.html}；旧流程落根目录
+ * {@code migration-report.html} 仍兼容探测。无产物时返回空 map，模板条件渲染让页面零变化。</p>
  */
 public final class MigrationReportLink {
 
     public static final String HTML_FILE = "migration-report.html";
     public static final String JSON_FILE = "migration-report.json";
+    public static final String POINTER_FILE = "api-compare/latest.json";
 
     private static final Logger log = LoggerFactory.getLogger(MigrationReportLink.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -29,33 +32,133 @@ public final class MigrationReportLink {
     }
 
     /**
-     * 探测 {@code dir} 下的迁移产物，返回可直接并入 FreeMarker model 的键值。
-     * 无 html / json 不可读时返回空或部分字段，调用方按 {@code ?has_content} 条件渲染。
+     * 探测 {@code dir} 下的对比产物，返回可直接并入 FreeMarker model 的键值。
+     * 优先读取 latest.json 指针，旧根目录迁移产物作为兼容 fallback。
      */
     public static Map<String, Object> from(Path dir) {
         Map<String, Object> model = new LinkedHashMap<>();
-        if (dir == null || !Files.isRegularFile(dir.resolve(HTML_FILE))) {
+        if (dir == null) {
+            return model;
+        }
+        Path pointer = dir.resolve(POINTER_FILE);
+        if (Files.isRegularFile(pointer)) {
+            if (fromPointer(dir, pointer, model)) {
+                return model;
+            }
+        }
+        return fromLegacy(dir, model);
+    }
+
+    /** 指针里的相对路径必须解析在报告根目录内，防止篡改指针指向目录外文件。 */
+    private static Path safeResolve(Path dir, String relative) {
+        if (relative == null || relative.isBlank()) {
+            return null;
+        }
+        try {
+            Path target = Path.of(relative).normalize();
+            if (target.isAbsolute() || target.startsWith("..")) {
+                return null;
+            }
+            Path base = dir.toAbsolutePath().normalize();
+            Path resolved = base.resolve(target);
+            return resolved.startsWith(base) ? resolved : null;
+        } catch (java.nio.file.InvalidPathException e) {
+            return null;
+        }
+    }
+
+    private static boolean fromPointer(Path dir, Path pointer, Map<String, Object> model) {
+        try {
+            JsonNode node = MAPPER.readTree(pointer.toFile());
+            String reportHtml = node.path("reportHtml").asText("").replace('\\', '/');
+            Path htmlPath = safeResolve(dir, reportHtml);
+            if (htmlPath == null || !Files.isRegularFile(htmlPath)) {
+                return false;
+            }
+            JsonNode summary = node.path("summary");
+            if (summary.isMissingNode() || !summary.isObject()) {
+                String reportJson = node.path("reportJson").asText("");
+                Path jsonPath = safeResolve(dir, reportJson);
+                if (jsonPath != null && Files.isRegularFile(jsonPath)) {
+                    summary = MAPPER.readTree(jsonPath.toFile()).path("summary");
+                }
+            }
+            model.put("migrationLink", reportHtml);
+            model.put("migrationReportPath", reportHtml);
+            applySummary(model, summary);
+            applyPointerDetails(model, node, reportHtml);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            log.warn("compare pointer unreadable: {}", pointer, e);
+            return false;
+        }
+    }
+
+    private static Map<String, Object> fromLegacy(Path dir, Map<String, Object> model) {
+        if (!Files.isRegularFile(dir.resolve(HTML_FILE))) {
             return model;
         }
         model.put("migrationLink", HTML_FILE);
+        model.put("migrationReportPath", HTML_FILE);
         Path json = dir.resolve(JSON_FILE);
         if (!Files.isRegularFile(json)) {
             return model;
         }
         try {
             JsonNode summary = MAPPER.readTree(json.toFile()).path("summary");
-            String verdict = summary.path("verdict").asText("");
-            if (!verdict.isEmpty()) {
-                int blocking = summary.path("withError").asInt(0);
-                int total = summary.path("totalApis").asInt(0);
-                model.put("migrationVerdict", verdict);
-                model.put("migrationBlocking", blocking);
-                model.put("migrationTotal", total);
-                model.put("migrationSummary", verdict + " (" + blocking + " blocking)");
-            }
+            applySummary(model, summary);
+            applyHostDetails(model, summary);
         } catch (IOException | RuntimeException e) {
             log.warn("migration report summary unreadable: {}", json, e);
         }
         return model;
+    }
+
+    private static void applySummary(Map<String, Object> model, JsonNode summary) {
+        if (summary == null || summary.isMissingNode()) {
+            return;
+        }
+        String verdict = summary.path("verdict").asText("");
+        if (verdict.isEmpty()) {
+            return;
+        }
+        int blocking = summary.path("withError").asInt(0);
+        int total = summary.path("totalApis").asInt(0);
+        int warnOnly = summary.path("withWarnOnly").asInt(0);
+        int inconclusive = summary.path("inconclusive").asInt(0);
+        int hardFailures = summary.path("hardFailures").asInt(0);
+        model.put("migrationVerdict", verdict);
+        model.put("migrationBlocking", blocking);
+        model.put("migrationTotal", total);
+        model.put("migrationWithError", blocking);
+        model.put("migrationWarnOnly", warnOnly);
+        model.put("migrationInconclusive", inconclusive);
+        model.put("migrationHardFailures", hardFailures);
+        model.put("migrationSummary", verdict + " (" + blocking + " blocking)");
+        model.put("migrationDetailedSummary", verdict + " · " + total + " APIs · "
+                + blocking + " error · " + warnOnly + " warning · " + inconclusive + " inconclusive");
+    }
+
+    private static void applyPointerDetails(Map<String, Object> model, JsonNode pointer, String reportHtml) {
+        JsonNode summary = pointer.path("summary");
+        applyHostDetails(model, summary);
+        model.put("migrationBaselineHost", pointer.path("baseline").path("baseUri").asText(""));
+        model.put("migrationTargetHost", pointer.path("target").path("baseUri").asText(""));
+        model.put("migrationBaselineRerunCases", pointer.path("baseline").path("rerunCases").asInt(0));
+        model.put("migrationTargetRerunCases", pointer.path("target").path("rerunCases").asInt(0));
+        String base = PwReportsConfig.baseUrl();
+        if (base != null && !base.isBlank()) {
+            model.put("migrationReportUrl", base + reportHtml);
+        }
+    }
+
+    private static void applyHostDetails(Map<String, Object> model, JsonNode summary) {
+        if (summary == null || summary.isMissingNode()) {
+            return;
+        }
+        model.putIfAbsent("migrationWithError", summary.path("withError").asInt(0));
+        model.putIfAbsent("migrationWarnOnly", summary.path("withWarnOnly").asInt(0));
+        model.putIfAbsent("migrationInconclusive", summary.path("inconclusive").asInt(0));
+        model.putIfAbsent("migrationHardFailures", summary.path("hardFailures").asInt(0));
     }
 }
