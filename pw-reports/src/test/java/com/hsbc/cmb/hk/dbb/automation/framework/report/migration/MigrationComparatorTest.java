@@ -610,6 +610,24 @@ class MigrationComparatorTest {
     }
 
     @Test
+    @DisplayName("两轮 Host 仅默认端口/末尾斜杠/大小写不同：按规范化同 Host 判 SAME_HOST")
+    void sameHostComparisonNormalizesUriForms() throws IOException {
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        Path base = snapshot(baseDir, List.of(
+                record(baseDir, "deposit", "http://API.example.test:80/", 200, "{\"id\":1}", "Mon")));
+        Path cand = snapshot(candDir, List.of(
+                record(candDir, "deposit", "http://api.example.test", 200, "{\"id\":1}", "Mon")));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out-uri"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        assertThat(result.report().path("evidence").path("inconclusiveReasons").toString())
+                .contains("SAME_HOST");
+        assertThat(result.report().path("evidence").path("hosts").path("changed").asBoolean()).isFalse();
+    }
+
+    @Test
     @DisplayName("快照缺失：INCONCLUSIVE + SNAPSHOT_UNAVAILABLE，不得当成 PASS")
     void missingSnapshotIsInconclusive() throws IOException {
         Path base = snapshot(roleDir("baseline"), List.of(

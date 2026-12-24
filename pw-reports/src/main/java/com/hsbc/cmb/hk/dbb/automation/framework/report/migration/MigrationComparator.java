@@ -279,7 +279,8 @@ public final class MigrationComparator {
 
         String baselineHost = firstBaseUri(baseline);
         String candidateHost = firstBaseUri(candidate);
-        if (!allowSameHost && baselineHost != null && baselineHost.equals(candidateHost)) {
+        boolean sameHost = equivalentHost(baselineHost, candidateHost);
+        if (!allowSameHost && sameHost) {
             infraReasons.add("SAME_HOST");
         }
         if (captureErrors > 0) {
@@ -325,7 +326,7 @@ public final class MigrationComparator {
         ObjectNode hosts = evidence.putObject("hosts");
         hosts.put("baseline", baselineHost == null ? "" : baselineHost);
         hosts.put("candidate", candidateHost == null ? "" : candidateHost);
-        hosts.put("changed", baselineHost != null && candidateHost != null && !baselineHost.equals(candidateHost));
+        hosts.put("changed", baselineHost != null && candidateHost != null && !sameHost);
         ArrayNode reasons = evidence.putArray("inconclusiveReasons");
         infraReasons.forEach(reasons::add);
 
@@ -1629,6 +1630,21 @@ public final class MigrationComparator {
             return node.isObject() ? (ObjectNode) node : MAPPER.createObjectNode();
         } catch (IOException ex) {
             return MAPPER.createObjectNode();
+        }
+    }
+
+    private static boolean equivalentHost(String baselineHost, String candidateHost) {
+        if (baselineHost == null || candidateHost == null) {
+            return false;
+        }
+        if (baselineHost.equals(candidateHost)) {
+            return true;
+        }
+        try {
+            return ApiCompareConfig.sameBaseUri(baselineHost, candidateHost);
+        } catch (IllegalArgumentException ignored) {
+            // Legacy/malformed baseUri: fall back to exact string comparison performed above.
+            return false;
         }
     }
 

@@ -79,120 +79,143 @@ public final class ReactorCompareCoordinator {
             throw new IllegalArgumentException(
                     "configured report output must not contain the Maven reactor root");
         }
+        if (Files.isRegularFile(finalReportRoot.resolve("pom.xml"))) {
+            // 报告根直接指向子模块/工程目录时，发布清理会删掉 pom.xml 与源码。
+            throw new IllegalArgumentException(
+                    "configured report output must not point to a Maven project directory");
+        }
         Path cleanLog = null;
-        if (maven.cleanRequested() && !sameHost) {
-            cleanLog = Files.createTempFile("pw-api-compare-clean-", ".log");
-            Map<String, String> cleanEnv = new LinkedHashMap<>(context.environment());
-            cleanEnv.put(ENV_PHASE, "CLEAN");
-            RoundInvocation clean = new RoundInvocation("clean",
-                    MavenCommandLine.processCommand(context.mavenExecutable(), maven.cleanArgs()),
-                    context.root(), cleanEnv, cleanLog);
-            int cleanExit = runner.run(clean);
-            if (cleanExit != 0) {
-                writeErrorPointer(finalReportRoot, null, baseline, target,
-                        "clean step failed with exit code " + cleanExit);
-                return cleanExit;
+        Path workspace = null;
+        String comparisonId;
+        Path comparisonDir;
+        Path logsDir;
+        try {
+            if (maven.cleanRequested() && !sameHost) {
+                cleanLog = Files.createTempFile("pw-api-compare-clean-", ".log");
+                Map<String, String> cleanEnv = new LinkedHashMap<>(context.environment());
+                cleanEnv.put(ENV_PHASE, "CLEAN");
+                RoundInvocation clean = new RoundInvocation("clean",
+                        MavenCommandLine.processCommand(context.mavenExecutable(), maven.cleanArgs()),
+                        context.root(), cleanEnv, cleanLog);
+                int cleanExit = runner.run(clean);
+                if (cleanExit != 0) {
+                    writeErrorPointer(finalReportRoot, null, baseline, target,
+                            "clean step failed with exit code " + cleanExit);
+                    return cleanExit;
+                }
             }
-        }
 
-        String comparisonId = nextComparisonId(finalReportRoot.resolve("api-compare"));
-        Path workspace = Files.createDirectories(
-                context.root().resolve("target").resolve("pw-compare").resolve(comparisonId));
-        Path comparisonDir = finalReportRoot.resolve("api-compare").resolve(comparisonId);
-        Path logsDir = comparisonDir.resolve("logs");
-        Files.createDirectories(logsDir);
-        if (cleanLog != null && Files.isRegularFile(cleanLog)) {
-            Files.copy(cleanLog, logsDir.resolve("clean.log"), StandardCopyOption.REPLACE_EXISTING);
-            Files.deleteIfExists(cleanLog);
-        }
-
-        Map<String, List<Path>> baselineSnapshots;
-        int baselineExit = 0;
-        if (sameHost) {
-            Map<String, Path> historical = SnapshotCollector.discoverHistoricalBaseline(finalReportRoot, baseline);
-            baselineSnapshots = SnapshotCollector.asModuleLists(historical);
-            if (baselineSnapshots.isEmpty()) {
-                writeErrorPointer(finalReportRoot, comparisonId, baseline, target,
-                        "Baseline and Target base URI are identical and no usable historical baseline "
-                                + "snapshot exists under the configured report root");
-                return EXIT_EXECUTION_FAILED;
+            comparisonId = nextComparisonId(finalReportRoot.resolve("api-compare"));
+            workspace = Files.createDirectories(
+                    context.root().resolve("target").resolve("pw-compare").resolve(comparisonId));
+            comparisonDir = finalReportRoot.resolve("api-compare").resolve(comparisonId);
+            logsDir = comparisonDir.resolve("logs");
+            Files.createDirectories(logsDir);
+            if (cleanLog != null && Files.isRegularFile(cleanLog)) {
+                Files.copy(cleanLog, logsDir.resolve("clean.log"), StandardCopyOption.REPLACE_EXISTING);
             }
-            log("same-host upgrade: reusing " + baselineSnapshots.size()
-                    + " historical baseline module snapshot(s)");
-        } else {
-            Path baselineReports = workspace.resolve("baseline-reports");
-            baselineExit = runRound("baseline", "BASELINE", baselineReports, baseline,
-                    context, maven, logsDir.resolve("baseline.log"));
-            baselineSnapshots = SnapshotCollector.discoverRoundAll(baselineReports, "BASELINE", baseline);
-            if (baselineSnapshots.isEmpty()) {
-                SnapshotCollector.copyDirectory(baselineReports.resolve("migration"),
+
+            Map<String, List<Path>> baselineSnapshots;
+            int baselineExit = 0;
+            if (sameHost) {
+                Map<String, Path> historical = SnapshotCollector.discoverHistoricalBaseline(finalReportRoot, baseline);
+                baselineSnapshots = SnapshotCollector.asModuleLists(historical);
+                if (baselineSnapshots.isEmpty()) {
+                    writeErrorPointer(finalReportRoot, comparisonId, baseline, target,
+                            "Baseline and Target base URI are identical and no usable historical baseline "
+                                    + "snapshot exists under the configured report root");
+                    return EXIT_EXECUTION_FAILED;
+                }
+                log("same-host upgrade: reusing " + baselineSnapshots.size()
+                        + " historical baseline module snapshot(s)");
+            } else {
+                Path baselineReports = workspace.resolve("baseline-reports");
+                baselineExit = runRound("baseline", "BASELINE", baselineReports, baseline,
+                        context, maven, logsDir.resolve("baseline.log"));
+                baselineSnapshots = SnapshotCollector.discoverRoundAll(baselineReports, "BASELINE", baseline);
+                if (baselineSnapshots.isEmpty()) {
+                    SnapshotCollector.copyDirectory(baselineReports.resolve("migration"),
+                            comparisonDir.resolve("baseline").resolve("snapshots"));
+                    SnapshotCollector.copyDirectory(baselineReports,
+                            comparisonDir.resolve("baseline").resolve("reports"));
+                    writeErrorPointer(finalReportRoot, comparisonId, baseline, target,
+                            "Baseline round produced no usable snapshot (exit=" + baselineExit + ")");
+                    return baselineExit != 0 ? baselineExit : EXIT_EXECUTION_FAILED;
+                }
+            }
+
+            Path targetReports = workspace.resolve("target-reports");
+            int targetExit = runRound("target", "TARGET", targetReports, target,
+                    context, maven, logsDir.resolve("target.log"));
+            Map<String, List<Path>> targetSnapshots =
+                    SnapshotCollector.discoverRoundAll(targetReports, "CANDIDATE", target);
+
+            Path baselineAggregate = SnapshotCollector.aggregate(baselineSnapshots,
+                    workspace.resolve("aggregate").resolve("baseline"), "BASELINE", baseline);
+            Path targetAggregate = SnapshotCollector.aggregate(targetSnapshots,
+                    workspace.resolve("aggregate").resolve("target"), "CANDIDATE", target);
+
+            // Archive snapshots/reports before publishing or clearing workspaces.
+            if (sameHost && baselineAggregate != null) {
+                archiveBaselineSnapshots(baselineSnapshots, comparisonDir.resolve("baseline").resolve("snapshots"));
+            } else {
+                SnapshotCollector.copyDirectory(workspace.resolve("baseline-reports").resolve("migration"),
                         comparisonDir.resolve("baseline").resolve("snapshots"));
-                SnapshotCollector.copyDirectory(baselineReports,
+                SnapshotCollector.copyDirectory(workspace.resolve("baseline-reports"),
                         comparisonDir.resolve("baseline").resolve("reports"));
+            }
+            SnapshotCollector.copyDirectory(targetReports.resolve("migration"),
+                    comparisonDir.resolve("target").resolve("snapshots"));
+            SnapshotCollector.copyDirectory(targetReports,
+                    comparisonDir.resolve("target").resolve("reports"));
+            publishTargetReports(targetReports, finalReportRoot, workspace);
+
+            if (targetSnapshots.isEmpty() || targetAggregate == null) {
                 writeErrorPointer(finalReportRoot, comparisonId, baseline, target,
-                        "Baseline round produced no usable snapshot (exit=" + baselineExit + ")");
+                        "Target round produced no usable snapshot (exit=" + targetExit + ")");
+                return targetExit != 0 ? targetExit : EXIT_EXECUTION_FAILED;
+            }
+            if (baselineAggregate == null) {
+                writeErrorPointer(finalReportRoot, comparisonId, baseline, target,
+                        "Baseline snapshots unavailable for comparison");
                 return baselineExit != 0 ? baselineExit : EXIT_EXECUTION_FAILED;
             }
-        }
 
-        Path targetReports = workspace.resolve("target-reports");
-        int targetExit = runRound("target", "TARGET", targetReports, target,
-                context, maven, logsDir.resolve("target.log"));
-        Map<String, List<Path>> targetSnapshots =
-                SnapshotCollector.discoverRoundAll(targetReports, "CANDIDATE", target);
+            MigrationComparator.Result compared = new MigrationComparator()
+                    .compare(baselineAggregate, targetAggregate, comparisonDir, finalReportRoot, sameHost);
+            writeLatestPointer(finalReportRoot, comparisonId, baseline, target, compared,
+                    compared.htmlPath(), compared.jsonPath());
+            MigrationArtifactRefresh.refresh(finalReportRoot);
+            writeManifest(comparisonDir, comparisonId, baseline, target, baselineExit, targetExit,
+                    baselineSnapshots, targetSnapshots, compared);
+            log("comparison " + comparisonId + " verdict=" + compared.verdict());
 
-        Path baselineAggregate = SnapshotCollector.aggregate(baselineSnapshots,
-                workspace.resolve("aggregate").resolve("baseline"), "BASELINE", baseline);
-        Path targetAggregate = SnapshotCollector.aggregate(targetSnapshots,
-                workspace.resolve("aggregate").resolve("target"), "CANDIDATE", target);
-
-        // Archive snapshots/reports before publishing or clearing workspaces.
-        if (sameHost && baselineAggregate != null) {
-            archiveBaselineSnapshots(baselineSnapshots, comparisonDir.resolve("baseline").resolve("snapshots"));
-        } else {
-            SnapshotCollector.copyDirectory(workspace.resolve("baseline-reports").resolve("migration"),
-                    comparisonDir.resolve("baseline").resolve("snapshots"));
-            SnapshotCollector.copyDirectory(workspace.resolve("baseline-reports"),
-                    comparisonDir.resolve("baseline").resolve("reports"));
+            if (targetExit != 0) {
+                return targetExit;
+            }
+            if (baselineExit != 0) {
+                return baselineExit;
+            }
+            int gateExit = verdictExitCode(compared.verdict());
+            if (gateExit != 0) {
+                log("comparison verdict " + compared.verdict() + " blocks the build (exit=" + gateExit + ")");
+            }
+            return gateExit;
+        } finally {
+            // Temp clean log and workspace are internal scratch; remove on success, failure and
+            // exceptions alike (including failures between workspace creation and the main phase).
+            // Archives live under api-compare, never under workspace.
+            if (cleanLog != null) {
+                try {
+                    Files.deleteIfExists(cleanLog);
+                } catch (IOException ignored) {
+                    // Best-effort cleanup only; comparison outcome must not be masked.
+                }
+            }
+            if (workspace != null) {
+                deleteWorkspaceQuietly(workspace);
+            }
         }
-        SnapshotCollector.copyDirectory(targetReports.resolve("migration"),
-                comparisonDir.resolve("target").resolve("snapshots"));
-        SnapshotCollector.copyDirectory(targetReports,
-                comparisonDir.resolve("target").resolve("reports"));
-        publishTargetReports(targetReports, finalReportRoot, workspace);
-
-        if (targetSnapshots.isEmpty() || targetAggregate == null) {
-            writeErrorPointer(finalReportRoot, comparisonId, baseline, target,
-                    "Target round produced no usable snapshot (exit=" + targetExit + ")");
-            return targetExit != 0 ? targetExit : EXIT_EXECUTION_FAILED;
-        }
-        if (baselineAggregate == null) {
-            writeErrorPointer(finalReportRoot, comparisonId, baseline, target,
-                    "Baseline snapshots unavailable for comparison");
-            return baselineExit != 0 ? baselineExit : EXIT_EXECUTION_FAILED;
-        }
-
-        MigrationComparator.Result compared = new MigrationComparator()
-                .compare(baselineAggregate, targetAggregate, comparisonDir, finalReportRoot, sameHost);
-        writeLatestPointer(finalReportRoot, comparisonId, baseline, target, compared,
-                compared.htmlPath(), compared.jsonPath());
-        MigrationArtifactRefresh.refresh(finalReportRoot);
-        writeManifest(comparisonDir, comparisonId, baseline, target, baselineExit, targetExit,
-                baselineSnapshots, targetSnapshots, compared);
-        log("comparison " + comparisonId + " verdict=" + compared.verdict());
-
-        deleteWorkspaceQuietly(workspace);
-        if (targetExit != 0) {
-            return targetExit;
-        }
-        if (baselineExit != 0) {
-            return baselineExit;
-        }
-        int gateExit = verdictExitCode(compared.verdict());
-        if (gateExit != 0) {
-            log("comparison verdict " + compared.verdict() + " blocks the build (exit=" + gateExit + ")");
-        }
-        return gateExit;
     }
 
     /** 对比结论门禁（无 mode 开关，固定 fail-closed）：仅 EQUAL / PASS_WITH_WARN 放行。 */

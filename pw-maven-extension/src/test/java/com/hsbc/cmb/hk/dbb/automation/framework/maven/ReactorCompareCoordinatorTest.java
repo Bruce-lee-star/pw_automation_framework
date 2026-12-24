@@ -128,6 +128,24 @@ class ReactorCompareCoordinatorTest {
     }
 
     @Test
+    @DisplayName("clean 失败时临时 clean 日志必须清理，不能遗留在系统临时目录")
+    void failedCleanRemovesTemporaryCleanLog() throws Exception {
+        List<Path> cleanLogs = new ArrayList<>();
+        ReactorCompareCoordinator coordinator = new ReactorCompareCoordinator(inv -> {
+            if ("clean".equals(inv.label())) {
+                cleanLogs.add(inv.logFile());
+                return 5;
+            }
+            return 0;
+        });
+        int exit = coordinator.coordinate(context(List.of("clean", "verify"), TARGET, BASELINE));
+
+        assertThat(exit).isEqualTo(5);
+        assertThat(cleanLogs).hasSize(1);
+        assertThat(cleanLogs.get(0)).doesNotExist();
+    }
+
+    @Test
     @DisplayName("Target 普通用例失败：仍生成对比报告，但退出码回传为非零（不假绿）")
     void targetFailurePropagatesExitCode() throws Exception {
         ReactorCompareCoordinator coordinator = new ReactorCompareCoordinator(inv ->
@@ -350,6 +368,77 @@ class ReactorCompareCoordinatorTest {
         assertThat(invocations).isEmpty();
         assertThat(Files.readString(pom, StandardCharsets.UTF_8)).isEqualTo("<project/>");
         assertThat(Files.readString(src, StandardCharsets.UTF_8)).isEqualTo("class Main {}");
+    }
+
+    @Test
+    @DisplayName("报告根指向子模块/工程目录时必须拒绝，防止发布清理删除 pom.xml 与源码")
+    void reportRootPointingToModuleProjectIsRejected() throws Exception {
+        Path module = Files.createDirectories(root.resolve("pw-reports"));
+        Path pom = module.resolve("pom.xml");
+        Files.writeString(pom, "<project/>", StandardCharsets.UTF_8);
+        Path src = Files.createDirectories(module.resolve("src")).resolve("Main.java");
+        Files.writeString(src, "class Main {}", StandardCharsets.UTF_8);
+        ReactorContext context = new ReactorContext(root, module, Path.of("mvn.cmd"), List.of("test"),
+                Map.of("PW_API_COMPARE_PHASE", ""), TARGET, BASELINE);
+        ReactorCompareCoordinator coordinator = new ReactorCompareCoordinator(inv -> handle(inv, 0, 0, 0));
+
+        assertThatThrownBy(() -> coordinator.coordinate(context))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("report output");
+        assertThat(invocations).isEmpty();
+        assertThat(Files.readString(pom, StandardCharsets.UTF_8)).isEqualTo("<project/>");
+        assertThat(Files.readString(src, StandardCharsets.UTF_8)).isEqualTo("class Main {}");
+    }
+
+    @Test
+    @DisplayName("同址升级无历史快照提前返回时，也必须清理 target/pw-compare 工作区")
+    void sameHostWithoutHistoricalBaselineCleansWorkspace() throws Exception {
+        ReactorContext context = new ReactorContext(root, root.resolve("target/reports"),
+                Path.of("mvn.cmd"), List.of("test"), Map.of("PW_API_COMPARE_PHASE", ""),
+                TARGET, TARGET);
+        ReactorCompareCoordinator coordinator = new ReactorCompareCoordinator(inv -> {
+            invocations.add(inv);
+            return 0;
+        });
+
+        int exit = coordinator.coordinate(context);
+
+        assertThat(exit).isEqualTo(ReactorCompareCoordinator.EXIT_EXECUTION_FAILED);
+        assertThat(invocations).isEmpty();
+        Path workspaceRoot = root.resolve("target/pw-compare");
+        if (Files.exists(workspaceRoot)) {
+            try (var children = Files.list(workspaceRoot)) {
+                assertThat(children.toList()).isEmpty();
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("工作区创建后日志目录初始化失败时，也必须清理 target/pw-compare 与临时 clean 日志")
+    void workspaceIsCleanedWhenLogsDirectorySetupFails() throws Exception {
+        Path reports = Files.createDirectories(root.resolve("target/reports"));
+        Files.writeString(reports.resolve("api-compare"), "not-a-directory", StandardCharsets.UTF_8);
+        List<Path> cleanLogs = new ArrayList<>();
+        ReactorCompareCoordinator coordinator = new ReactorCompareCoordinator(inv -> {
+            if ("clean".equals(inv.label())) {
+                cleanLogs.add(inv.logFile());
+            }
+            invocations.add(inv);
+            return 0;
+        });
+
+        assertThatThrownBy(() -> coordinator.coordinate(context(
+                List.of("clean", "verify"), TARGET, BASELINE)))
+                .isInstanceOf(IOException.class);
+
+        Path workspaceRoot = root.resolve("target/pw-compare");
+        if (Files.exists(workspaceRoot)) {
+            try (var children = Files.list(workspaceRoot)) {
+                assertThat(children.toList()).isEmpty();
+            }
+        }
+        assertThat(cleanLogs).hasSize(1);
+        assertThat(cleanLogs.get(0)).doesNotExist();
     }
 
     @Test
