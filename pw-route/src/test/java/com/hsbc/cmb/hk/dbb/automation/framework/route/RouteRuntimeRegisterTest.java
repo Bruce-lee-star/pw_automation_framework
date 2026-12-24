@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
@@ -227,6 +228,35 @@ public class RouteRuntimeRegisterTest {
                 unset.merge(unset).timesMode());
         assertEquals("times(0) 合并后必须仍为显式不限次数", ApiSpec.TimesMode.UNLIMITED,
                 limited.merge(unlimited).timesMode());
+    }
+
+    @Test
+    public void apiSpecCaptureMergeResolvesExplicitOffOverMonitorDefault() {
+        ApiSpec monitorDefault = ApiSpec.builder("/api/x", RouteCapability.MONITOR)
+                .captureByMonitorDefault().captureBody(true).build();
+        ApiSpec explicitOn = ApiSpec.builder("/api/x", RouteCapability.MOCK).capture(true).build();
+        ApiSpec explicitOff = ApiSpec.builder("/api/x", RouteCapability.MONITOR)
+                .capture(false).captureBody(false).build();
+
+        ApiSpec merged = monitorDefault.merge(explicitOff);
+        assertFalse("显式关闭必须压过 MONITOR 默认开启", merged.captureEnabled());
+        assertFalse("显式关闭后 captureActive 也不得为真", merged.captureActive());
+        assertTrue("显式关闭标记保留", merged.captureExplicitlyOff());
+        assertFalse("显式关闭后 captureImplicit 为假", merged.captureImplicit());
+        assertFalse("显式关闭响应体保留", merged.captureBodyEnabled());
+        assertTrue("显式关闭响应体标记保留", merged.captureBodyExplicitlyOff());
+
+        ApiSpec mergedOn = merged.merge(explicitOn);
+        assertFalse("同 pattern 任一段显式关闭，合并结果仍为关闭", mergedOn.captureEnabled());
+        assertTrue("反向合并显式开启同样不得覆盖显式关闭",
+                monitorDefault.merge(explicitOn.merge(explicitOff)).captureExplicitlyOff());
+        assertFalse("合并后 captureActive 与 captureEnabled 一致为关",
+                monitorDefault.merge(explicitOn.merge(explicitOff)).captureActive());
+
+        ApiSpec monitorAndOn = monitorDefault.merge(explicitOn);
+        assertTrue("MONITOR 默认 + 显式开启 → 开启", monitorAndOn.captureEnabled());
+        assertFalse("任一侧显式开启 ⇒ 不随 MONITOR 停止失效", monitorAndOn.captureImplicit());
+        assertTrue("显式开启活跃", monitorAndOn.captureActive());
     }
 
     @Test

@@ -92,29 +92,74 @@ public final class ApiSpec {
     private final int minMatches;
 
     // ── CAPTURE 参数（横切采集：与能力正交，对 mock/modify/delay/monitor 统一生效）──
-    /** 是否采集该 pattern 的 API 信息（请求/响应快照，含 dump 消费）。 */
-    private final boolean capture;
-    /**
-     * 采集是否由 {@code .monitor()} 的<b>默认</b>带来（而非调用方显式 {@code .capture(...)}）。
-     *
-     * <p>判据用途：隐式采集随 MONITOR 能力一起失效（{@code stopMonitor} 后不再采、也不再抢请求），
-     * 显式采集保持"横切观测、不随能力停止"的既有语义（见 {@link #captureActive()}）。
-     */
-    private final boolean captureImplicit;
-    /**
-     * 调用方是否<b>显式关闭</b>了采集（{@code .capture(false)}）。
-     *
-     * <p><b>采集判定的最高优先级</b>：压过"主渠道 MONITOR 默认采"与全局
-     * {@code route.capture.all.type=true}（逐规则意图优先于全局兜底），
-     * 见 {@code CaptureSink} 的两处闸门与 {@link #captureActive()}。
-     */
-    private final boolean captureExplicitlyOff;
-    /** 是否采集响应体（默认由全局 {@code route.capture.body.default} 决定；本字段为逐规则显式意图）。 */
-    private final boolean captureBody;
-    /** 逐规则是否显式关闭了响应体采集（{@code .captureBody(false)}）；优先于全局默认开关。 */
-    private final boolean captureBodyExplicitlyOff;
+    /** 采集决策状态（单值替代 capture/captureImplicit/captureExplicitlyOff 三个布尔）。 */
+    private final CaptureState captureState;
+    /** 响应体采集决策状态（替代 captureBody/captureBodyExplicitlyOff 两个布尔）。 */
+    private final BodyCaptureState captureBodyState;
     /** 响应体采集截断上限（字节，默认 {@value CaptureLimits#DEFAULT_BODY_LIMIT_BYTES}）。 */
     private final int captureBodyLimitBytes;
+
+    /**
+     * 采集决策四态：未设置 / MONITOR 默认开启 / 显式开启 / 显式关闭。
+     * 显式关闭优先于一切（压过 MONITOR 默认与全局 {@code route.capture.all.type}）；
+     * 显式开启不随 MONITOR 停止失效；MONITOR 默认随能力停止失效。
+     */
+    private enum CaptureState {
+        DEFAULT(false, false, false),
+        MONITOR_DEFAULT(true, true, false),
+        EXPLICIT_ON(true, false, false),
+        EXPLICIT_OFF(false, false, true);
+
+        final boolean enabled;
+        final boolean implicit;
+        final boolean explicitlyOff;
+
+        CaptureState(boolean enabled, boolean implicit, boolean explicitlyOff) {
+            this.enabled = enabled;
+            this.implicit = implicit;
+            this.explicitlyOff = explicitlyOff;
+        }
+    }
+
+    /** 响应体采集三态：未设置 / 开启 / 显式关闭（显式关闭优先于全局默认）。 */
+    private enum BodyCaptureState {
+        DEFAULT(false, false),
+        ON(true, false),
+        OFF(false, true);
+
+        final boolean enabled;
+        final boolean explicitlyOff;
+
+        BodyCaptureState(boolean enabled, boolean explicitlyOff) {
+            this.enabled = enabled;
+            this.explicitlyOff = explicitlyOff;
+        }
+    }
+
+    /** 合并采集状态：显式关闭保守传染，其次显式开启，再其次 MONITOR 默认。 */
+    private static CaptureState mergeCapture(CaptureState a, CaptureState b) {
+        if (a == CaptureState.EXPLICIT_OFF || b == CaptureState.EXPLICIT_OFF) {
+            return CaptureState.EXPLICIT_OFF;
+        }
+        if (a == CaptureState.EXPLICIT_ON || b == CaptureState.EXPLICIT_ON) {
+            return CaptureState.EXPLICIT_ON;
+        }
+        if (a == CaptureState.MONITOR_DEFAULT || b == CaptureState.MONITOR_DEFAULT) {
+            return CaptureState.MONITOR_DEFAULT;
+        }
+        return CaptureState.DEFAULT;
+    }
+
+    /** 合并响应体采集状态：显式关闭优先，其次开启。 */
+    private static BodyCaptureState mergeBodyCapture(BodyCaptureState a, BodyCaptureState b) {
+        if (a == BodyCaptureState.OFF || b == BodyCaptureState.OFF) {
+            return BodyCaptureState.OFF;
+        }
+        if (a == BodyCaptureState.ON || b == BodyCaptureState.ON) {
+            return BodyCaptureState.ON;
+        }
+        return BodyCaptureState.DEFAULT;
+    }
 
     // ── 匹配条件 ──
     private final String matchMethod;
@@ -173,11 +218,8 @@ public final class ApiSpec {
         this.record = b.record;
         this.autoStopOnMatch = b.autoStopOnMatch;
         this.minMatches = b.minMatches;
-        this.capture = b.capture;
-        this.captureImplicit = b.captureImplicit;
-        this.captureExplicitlyOff = b.captureExplicitlyOff;
-        this.captureBody = b.captureBody;
-        this.captureBodyExplicitlyOff = b.captureBodyExplicitlyOff;
+        this.captureState = b.captureState;
+        this.captureBodyState = b.captureBodyState;
         this.captureBodyLimitBytes = b.captureBodyLimitBytes;
         this.times = b.times;
         this.matchMethod = b.matchMethod;
@@ -229,11 +271,8 @@ public final class ApiSpec {
         this.record = from.record;
         this.autoStopOnMatch = from.autoStopOnMatch;
         this.minMatches = from.minMatches;
-        this.capture = from.capture;
-        this.captureImplicit = from.captureImplicit;
-        this.captureExplicitlyOff = from.captureExplicitlyOff;
-        this.captureBody = from.captureBody;
-        this.captureBodyExplicitlyOff = from.captureBodyExplicitlyOff;
+        this.captureState = from.captureState;
+        this.captureBodyState = from.captureBodyState;
         this.captureBodyLimitBytes = from.captureBodyLimitBytes;
         this.times = from.times;
         this.matchMethod = from.matchMethod;
@@ -491,14 +530,8 @@ public final class ApiSpec {
         b.matchQueryParams.putAll(o.matchQueryParams);
         b.disabled.addAll(o.disabled);
         b.record = b.record || o.record;
-        b.capture = b.capture || o.capture;
-        // 显式优先：任一侧显式设置过 capture，合并结果即视为显式（不随 MONITOR 停止）
-        b.captureImplicit = b.captureImplicit && o.captureImplicit;
-        // 显式关闭保守传染：同 pattern 任一段要求不采，合并结果即不采
-        b.captureExplicitlyOff = b.captureExplicitlyOff || o.captureExplicitlyOff;
-        b.captureBody = b.captureBody || o.captureBody;
-        // 显式关闭保守传染：同 pattern 任一段要求不读响应体，合并结果即不读
-        b.captureBodyExplicitlyOff = b.captureBodyExplicitlyOff || o.captureBodyExplicitlyOff;
+        b.captureState = mergeCapture(b.captureState, o.captureState);
+        b.captureBodyState = mergeBodyCapture(b.captureBodyState, o.captureBodyState);
         b.autoStopOnMatch = b.autoStopOnMatch || o.autoStopOnMatch;
         b.onlyMainFrame = b.onlyMainFrame && o.onlyMainFrame;
         b.onlyApiCall = b.onlyApiCall || o.onlyApiCall;
@@ -616,7 +649,7 @@ public final class ApiSpec {
     }
 
     public boolean captureEnabled() {
-        return capture;
+        return captureState.enabled;
     }
 
     /**
@@ -628,12 +661,12 @@ public final class ApiSpec {
      * 避免"两处各判一套"。
      */
     public boolean captureActive() {
-        return capture && (!captureImplicit || !isStopped(RouteCapability.MONITOR));
+        return captureState.enabled && (!captureState.implicit || !isStopped(RouteCapability.MONITOR));
     }
 
     /** 采集是否由 {@code .monitor()} 默认带来（未被显式设置过）。 */
     public boolean captureImplicit() {
-        return captureImplicit;
+        return captureState.implicit;
     }
 
     /**
@@ -641,16 +674,16 @@ public final class ApiSpec {
      * 压过主渠道 MONITOR 默认与全局 {@code route.capture.all.type=true}。
      */
     public boolean captureExplicitlyOff() {
-        return captureExplicitlyOff;
+        return captureState.explicitlyOff;
     }
 
     public boolean captureBodyEnabled() {
-        return captureBody;
+        return captureBodyState.enabled;
     }
 
     /** 逐规则是否显式关闭了响应体采集（{@code .captureBody(false)}）；优先于全局默认开关。 */
     public boolean captureBodyExplicitlyOff() {
-        return captureBodyExplicitlyOff;
+        return captureBodyState.explicitlyOff;
     }
 
     public int captureBodyLimitBytes() {
@@ -818,11 +851,8 @@ public final class ApiSpec {
         private boolean record = true;
         private boolean autoStopOnMatch;
         private int minMatches = DEFAULT_MIN_MATCHES;
-        private boolean capture;
-        private boolean captureImplicit;
-        private boolean captureExplicitlyOff;
-        private boolean captureBody;
-        private boolean captureBodyExplicitlyOff;
+        private CaptureState captureState = CaptureState.DEFAULT;
+        private BodyCaptureState captureBodyState = BodyCaptureState.DEFAULT;
         /** 默认响应体截断上限（64 KiB，与 CaptureLimits.DEFAULT_BODY_LIMIT_BYTES 对齐）。 */
         private int captureBodyLimitBytes = DEFAULT_CAPTURE_BODY_LIMIT_BYTES;
         private Integer times;
@@ -879,11 +909,8 @@ public final class ApiSpec {
             this.record = s.record;
             this.autoStopOnMatch = s.autoStopOnMatch;
             this.minMatches = s.minMatches;
-            this.capture = s.capture;
-            this.captureImplicit = s.captureImplicit;
-            this.captureExplicitlyOff = s.captureExplicitlyOff;
-            this.captureBody = s.captureBody;
-            this.captureBodyExplicitlyOff = s.captureBodyExplicitlyOff;
+            this.captureState = s.captureState;
+            this.captureBodyState = s.captureBodyState;
             this.captureBodyLimitBytes = s.captureBodyLimitBytes;
             this.times = s.times;
             this.matchMethod = s.matchMethod;
@@ -1090,9 +1117,8 @@ public final class ApiSpec {
         // ── CAPTURE（横切采集，与能力正交）──
         /** 开启该 pattern 的 API 信息采集（请求/响应快照；dumpCaptured 消费）。 */
         public Builder capture(boolean enable) {
-            this.capture = enable;
-            this.captureImplicit = false;   // 显式设置 ⇒ 采集与 MONITOR 生命周期解耦
-            this.captureExplicitlyOff = !enable;   // 显式关：最高优先级（压过全局 allTypes）
+            // 显式设置 ⇒ 采集与 MONITOR 生命周期解耦；显式关最高优先级（压过全局 allTypes）
+            this.captureState = enable ? CaptureState.EXPLICIT_ON : CaptureState.EXPLICIT_OFF;
             return this;
         }
 
@@ -1101,9 +1127,7 @@ public final class ApiSpec {
          * （随 MONITOR 能力停止而失效，见 {@link ApiSpec#captureActive()}）。
          */
         public Builder captureByMonitorDefault() {
-            this.capture = true;
-            this.captureImplicit = true;
-            this.captureExplicitlyOff = false;
+            this.captureState = CaptureState.MONITOR_DEFAULT;
             return this;
         }
 
@@ -1112,8 +1136,7 @@ public final class ApiSpec {
          * 显式 {@code .captureBody(false)} 优先于全局默认，关掉该规则的响应体采集。
          */
         public Builder captureBody(boolean enable) {
-            this.captureBody = enable;
-            this.captureBodyExplicitlyOff = !enable;
+            this.captureBodyState = enable ? BodyCaptureState.ON : BodyCaptureState.OFF;
             return this;
         }
 
