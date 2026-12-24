@@ -47,7 +47,7 @@ superseded_by: null
 | `dispatch` | `RouteDispatcher`：一次请求内 DELAY→MODIFY→MOCK→MONITOR 的统一时序编排 |
 | `modify` | `RequestBodyModifier`：请求体 JsonPath / form 改写 |
 | `exec` | `GuardedRunner`（同步 fetch 有界执行）、`RouteDelayScheduler`、`RouteRetireExecutor` |
-| `diag` | `HangWatchdog`、`OriginResolver` / `RequestOrigin`、`CoverageScope` |
+| `diag` | `OriginResolver` / `RequestOrigin`、`CoverageScope` |
 | `lifecycle` | `RouteLifecycleImpl`、`RouteAssertionProbeImpl`、`ApiCaptureQueryImpl`（对 core SPI 的实现） |
 
 ## 3. 引入

@@ -222,39 +222,34 @@ public class DelayAppliesWaitTest {
      */
     @Test
     public void mainQueueModeDeliversOnlyAfterMainDrain() throws Exception {
-        RouteDispatcher.setDelayDeliveryMainQueue(true);
-        try {
-            mockContext();
-            RouteDsl.on(ctx)
-                    .api("/api/queue/**")
-                    .delay(1)
-                    .done()
-                    .start();
-            Consumer<Route> handler = handlerFor("/api/queue/**");
-            Route route = mockRoute("http://h/api/queue/1");
-            AtomicLong resumeAtNanos = new AtomicLong(-1);
-            doAnswer(inv -> {
-                resumeAtNanos.set(System.nanoTime());
-                return null;
-            }).when(route).resume();
+        mockContext();
+        RouteDsl.on(ctx)
+                .api("/api/queue/**")
+                .delay(1)
+                .done()
+                .start();
+        Consumer<Route> handler = handlerFor("/api/queue/**");
+        Route route = mockRoute("http://h/api/queue/1");
+        AtomicLong resumeAtNanos = new AtomicLong(-1);
+        doAnswer(inv -> {
+            resumeAtNanos.set(System.nanoTime());
+            return null;
+        }).when(route).resume();
 
-            long t0 = System.nanoTime();
-            long startedBefore = RouteDelayScheduler.startedCount();
-            handler.accept(route);
+        long t0 = System.nanoTime();
+        long startedBefore = RouteDelayScheduler.startedCount();
+        handler.accept(route);
 
-            // 到点后（未 drain）：resume 不得由调度线程执行（入队模式 = 调度线程零协议调用）
-            Thread.sleep(1_100);
-            assertEquals("main-queue 模式：未 drain 时调度线程不得执行 resume（协议调用只在 main）",
-                    -1L, resumeAtNanos.get());
+        // 到点后（未 drain）：resume 不得由调度线程执行（入队模式 = 调度线程零协议调用）
+        Thread.sleep(1_100);
+        assertEquals("main-queue 模式：未 drain 时调度线程不得执行 resume（协议调用只在 main）",
+                -1L, resumeAtNanos.get());
 
-            // main drain → resume 在 main 串行执行（≥ delay 的 5/6，语义不变）
-            awaitResume("main-queue 模式：drain 后 resume 必须发生", resumeAtNanos, startedBefore);
-            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(resumeAtNanos.get() - t0);
-            assertTrue("main-queue 模式真实时延不足: " + elapsedMs + "ms（要求 delay=1000ms）| "
-                            + schedulerDiagnostics(startedBefore),
-                    elapsedMs >= 800);
-        } finally {
-            RouteDispatcher.setDelayDeliveryMainQueue(false);
-        }
+        // main drain → resume 在 main 串行执行（≥ delay 的 5/6，语义不变）
+        awaitResume("main-queue 模式：drain 后 resume 必须发生", resumeAtNanos, startedBefore);
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(resumeAtNanos.get() - t0);
+        assertTrue("main-queue 模式真实时延不足: " + elapsedMs + "ms（要求 delay=1000ms）| "
+                        + schedulerDiagnostics(startedBefore),
+                elapsedMs >= 800);
     }
 }

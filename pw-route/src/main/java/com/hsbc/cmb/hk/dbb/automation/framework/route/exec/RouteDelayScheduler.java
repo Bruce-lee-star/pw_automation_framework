@@ -23,8 +23,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * 多 case 并行时会污染全 JVM 共享池（低核机甚至退化为每任务新线程），与本模块第 6 条原则自相矛盾。</p>
  *
  * <p>因此统一改走本类：<b>模块自有、daemon、线程数有界</b>的 {@link ScheduledExecutorService}。
- * 形态对齐模块既有先例（{@code RouteRuntimeImpl.sweeper} 的 per-runtime 单线程调度器、
- * {@code HangWatchdog.SCHED} 的进程级共享调度池）。</p>
+ * 形态对齐模块既有先例（{@code RouteRuntimeImpl.sweeper} 的 per-runtime 单线程调度器）。</p>
  *
  * <p><b>为什么是进程级共享而非 per-runtime</b>：本类的两个调用点之一（{@code RouteDispatcher}）
  * 在调用链上没有 runtime 生命周期上下文，建进程级共享池可避免把调度器暴露到 SPI 接口上；

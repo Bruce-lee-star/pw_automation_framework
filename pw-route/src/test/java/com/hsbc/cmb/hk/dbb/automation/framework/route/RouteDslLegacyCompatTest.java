@@ -29,11 +29,11 @@ import static org.mockito.Mockito.when;
  * 老仓 RouteDsl 语法全量兼容（业务层引用不受影响）：
  * <ul>
  *   <li>老版 javadoc 四类示例（monitor/mock/modify/delay）逐字编译运行；</li>
- *   <li>老命名别名：mockBody(String/byte[]/Object) / mockStatus / mockHeader /
- *       mockBodyFromFile(String, Map) / setRequestHeaders / modifyMethod；</li>
+ *   <li>老命名：mockBody(String/byte[]) / status / header / body / replaceField /
+ *       mockReplaceField / mockBodyFromFile(String, Map) / modifyMethod；</li>
  *   <li>条件字段修改 when(...).thenSet(...)（dispatch 级行为验证）；</li>
  *   <li>randomDelay / record / minMatches / autoStopOnMatch；</li>
- *   <li>getContext / clear(实例+静态) / resetAll / clearAllRules / stopX(Object, String)。</li>
+ *   <li>getContext / clear(实例+静态) / resetAll / stopX(typed)。</li>
  * </ul>
  */
 public class RouteDslLegacyCompatTest {
@@ -109,7 +109,7 @@ public class RouteDslLegacyCompatTest {
                 .api("/api/users/1")
                 .mock()
                 .mockBody("{\"code\":200}")
-                .mockStatus(200)
+                .status(200)
                 .done()
                 .start();
         RouteDsl.clear(ctx);
@@ -142,30 +142,12 @@ public class RouteDslLegacyCompatTest {
     // ── 老命名别名 ──
 
     @Test
-    public void mockBodyAsObjectSerializesJson() {
-        mockContext();
-        RouteDsl.on(ctx)
-                .api("/api/o").mock().mockBody(Map.of("code", 0, "ok", true)).mockStatus(200)
-                .done().start();
-
-        Consumer<Route> handler = handlerFor("/api/o");
-        Request req = mockRequest("https://host/api/o", "GET");
-        Route route = mock(Route.class);
-        when(route.request()).thenReturn(req);
-        handler.accept(route);
-
-        ArgumentCaptor<Route.FulfillOptions> captor = ArgumentCaptor.forClass(Route.FulfillOptions.class);
-        verify(route).fulfill(captor.capture());
-        assertTrue( "Object mock body 必须序列化为 JSON", captor.getValue().body.contains("\"ok\":true"));
-    }
-
-    @Test
     public void mockBodyFromFileWithOverridesReplacesFields() {
         mockContext();
         RouteDsl.on(ctx)
                 .api("/api/login").mock()
                 .mockBodyFromFile("mocks/login-template.json", Map.of("$.token", "fake-token"))
-                .mockStatus(200)
+                .status(200)
                 .done().start();
 
         Consumer<Route> handler = handlerFor("/api/login");
@@ -315,28 +297,24 @@ public class RouteDslLegacyCompatTest {
 
         mockContext();
         RouteDsl.on(ctx).api("/a").monitor().expectStatus(200).timeout(60).done().start();
-        RouteDsl.clearAllRules();
-        assertEquals("clearAllRules 必须全关", (long) 0, (long) RouteEngine.activeRuntimes());
-
-        mockContext();
-        RouteDsl.on(ctx).api("/a").monitor().expectStatus(200).timeout(60).done().start();
         RouteDsl.resetAll();
         assertEquals("resetAll 必须全关", (long) 0, (long) RouteEngine.activeRuntimes());
     }
 
     @Test
-    public void stopXObjectOverloadResolvesPageAndContext() {
+    public void stopXTypedOverloadsResolvePageAndContext() {
         mockContext();
         RouteDsl.on(ctx).api("/api/s").mock().status(200).body("{}").done().start();
 
-        // Object 重载：BrowserContext
-        assertTrue( "Object 重载必须解析 BrowserContext", RouteDsl.stopApi((Object) ctx, "/api/s"));
+        // BrowserContext 重载
+        assertTrue("typed 重载必须解析 BrowserContext", RouteDsl.stopApi(ctx, "/api/s"));
+        RouteDsl.clear(ctx); // 先关闭第一个 context 的 runtime，避免第二个 mockContext 覆盖字段后泄漏
 
-        // Object 重载：Page
+        // Page 重载
         mockContext();
         com.microsoft.playwright.Page page = mock(com.microsoft.playwright.Page.class);
         when(page.context()).thenReturn(ctx);
         RouteDsl.on(ctx).api("/api/s2").mock().status(200).body("{}").done().start();
-        assertTrue( "Object 重载必须解析 Page", RouteDsl.stopMock((Object) page, "/api/s2"));
+        assertTrue("typed 重载必须解析 Page", RouteDsl.stopMock(page, "/api/s2"));
     }
 }

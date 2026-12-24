@@ -3,7 +3,6 @@ package com.hsbc.cmb.hk.dbb.automation.framework.route;
 import com.hsbc.cmb.hk.dbb.automation.framework.core.time.FrameworkClock;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteAssertionFailure;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.RouteCapability;
-import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.GuardedDriverCallImpl;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.GuardedDriverCallRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.monitor.CapturedApiCall;
 import com.microsoft.playwright.BrowserContext;
@@ -119,81 +118,6 @@ public final class RouteEngine {
             runtime.close();
         }
     }
-    /**
-     * 当前线程所属连接的驱动信道是否可确证可用（{@code false} ⇒ 存在未收尾的在途协议调用）。
-     *
-     * <p>2026-10-24 起驱动信道为<b>按连接（{@code BrowserContext}）的实例</b>（见
-     * {@link GuardedDriverCallRegistry#channelFor}）：每个用例（独立 Playwright 连接）拥有专属串行化线程，
-     * 某连接的超时 {@code shutdownNow()} 只取消<b>该连接</b>在途调用，不再牵连其它连接的用例。</p>
-     *
-     * <p>对外 API 里没有"复位连接 / 取消在途调用"的手段，唯一的"换连接"是关闭并重建 {@code Playwright} 实例。
-     * 故本方法只暴露**可查询状态**，供会话层决定是否重建会话；重建后请调用 {@link #resetDriverChannel()}
-     * 让信道与新连接对齐。</p>
-     */
-    public static boolean isDriverChannelUsable() {
-        GuardedDriverCallImpl channel = GuardedDriverCallRegistry.currentChannel();
-        return channel == null || channel.isChannelUsable();
-    }
-
-    /** 驱动信道故障（超时）累计次数（单调递增；跨用例比较差值即可判断"本用例是否污染过信道"）。 */
-    public static long driverChannelFailures() {
-        GuardedDriverCallImpl channel = GuardedDriverCallRegistry.currentChannel();
-        return channel == null ? 0L : channel.channelFailureCountInstance();
-    }
-
-    /**
-     * 复位驱动信道（换一条干净驱动线程）；<b>不触碰任何 Context / Page / runtime</b>。
-     *
-     * <p>仅应在<b>已换连接</b>（重建 {@code Playwright} 实例、或套件收尾）之后调用：在途调用未收尾时
-     * 单方面换线程会制造第二个消息泵。</p>
-     */
-    public static void resetDriverChannel() {
-        GuardedDriverCallImpl.resetChannel();
-    }
-
-    /**
-     * 新用例起点的信道判定结论。
-     */
-    public enum ChannelVerdict {
-        /** 信道可确证可用 ⇒ 直接进入下一个用例，无需任何重建。 */
-        REUSABLE,
-        /**
-         * 信道被确证不可继续（存在未收尾的在途协议调用）⇒ 调用方必须重建会话
-         * （换 {@code Playwright} 实例，session 缓存负责恢复登录态），随后调用
-         * {@link RouteEngine#resetDriverChannel()} 让框架信道与新连接对齐。
-         */
-        REBUILD_SESSION_REQUIRED
-    }
-
-    /**
-     * 用例边界的信道体检：告诉调用方<b>能否直接开始下一个用例</b>；本方法只读状态，
-     * <b>不重建任何东西</b>（重建由会话层执行，见返回值说明）。
-     *
-     * <p><b>为什么必须有显式入口</b>：Playwright 对外 API 里没有"只复位连接"的手段
-     * （{@code unrouteAll()} 同走 NO_TIMEOUT 全量下发；{@code close(context/browser)} 无 timeout），
-     * 唯一的"换连接"是关闭并重建 {@code Playwright} 实例；而框架自身的 JVM 级静态状态
-     * （驱动信道、调度器）<b>又不会</b>随实例重建而复位。因此"何时重建、重建到哪一层"必须显式判定 ——
-     * "每用例都重建实例"既不必要（规则与业务态天然按 Context 隔离）也不充分（JVM 级残留照样在）。</p>
-     *
-     * <p><b>粒度对照（决策依据）</b>：
-     * <ul>
-     *   <li><b>规则 / 拦截</b>：Context 粒度（{@code BrowserContextImpl.routes} 是实例字段）
-     *       ⇒ 用 {@link #clearRules(BrowserContext)}，<b>不需要</b>换实例；</li>
-     *   <li><b>业务态</b>（cookies / 登录态）：Context 粒度 ⇒ 新 Context 或 session 缓存恢复；</li>
-     *   <li><b>协议信道</b>：Connection = <b>Playwright 实例</b>粒度 ⇒ 只有换实例能复位（本方法判定）；
-     *       驱动信道封装本身为<b>按连接实例</b>（见 {@link GuardedDriverCallRegistry#channelFor}），
-     *       故某连接的毒化<b>不再</b>牵连其它连接；</li>
-     *   <li><b>框架 JVM 级静态态</b>：换实例也复位不了 ⇒ 由 {@link #resetDriverChannel()} 与
-     *       {@link #shutdownAll()} 负责。</li>
-     * </ul>
-     *
-     * @return {@link ChannelVerdict#REUSABLE} ⇒ 无需重建；{@link ChannelVerdict#REBUILD_SESSION_REQUIRED}
-     *         ⇒ 由会话层重建 {@code Playwright} 实例后回调 {@link #resetDriverChannel()}
-     */
-    public static ChannelVerdict channelVerdictForNewCase() {
-        return isDriverChannelUsable() ? ChannelVerdict.REUSABLE : ChannelVerdict.REBUILD_SESSION_REQUIRED;
-    }
-
     /**
      * 只清指定 context 的全部 V2 规则，<b>保留</b> runtime 与 context（V2-2）。
      *

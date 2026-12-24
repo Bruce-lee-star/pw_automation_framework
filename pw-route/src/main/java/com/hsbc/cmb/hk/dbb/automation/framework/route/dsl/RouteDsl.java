@@ -119,30 +119,22 @@ public final class RouteDsl {
 
     private final BrowserContext context;
     private final List<ApiSpec> pending = new ArrayList<>();
-    /** 本 DSL 已注册的合并句柄（实例 clear() 注销用）。 */
+    /** 本 DSL 已注册的合并句柄（HTTP + WebSocket；实例 clear() 注销用）。 */
     private final List<AutoCloseable> registered = new ArrayList<>();
-    /**
-     * 句柄汇集槽：默认空操作（{@link #on} 创建）；{@link RouteSession} 注入一个把句柄收集到会话的槽，
-     * 使业务层可<b>无视</b> {@code register()}/{@code start()} 的返回值而仍能在会话关闭时被精准注销。
-     */
-    private final java.util.function.Consumer<AutoCloseable> handleSink;
 
-    private static final java.util.function.Consumer<AutoCloseable> NOOP_SINK = h -> { };
-
-    RouteDsl(BrowserContext context, java.util.function.Consumer<AutoCloseable> sink) {
+    RouteDsl(BrowserContext context) {
         this.context = Objects.requireNonNull(context, "context");
-        this.handleSink = Objects.requireNonNull(sink, "sink");
     }
 
     /** 绑定 BrowserContext（独立 DSL 实例；句柄需自行持有或在 context 关闭时自动清理）。 */
     public static RouteDsl on(BrowserContext context) {
-        return new RouteDsl(context, NOOP_SINK);
+        return new RouteDsl(context);
     }
 
     /** 绑定 Page（自动取 page.context()）。 */
     public static RouteDsl on(Page page) {
         Objects.requireNonNull(page, "page");
-        return new RouteDsl(page.context(), NOOP_SINK);
+        return new RouteDsl(page.context());
     }
 
     /**
@@ -169,10 +161,7 @@ public final class RouteDsl {
      * 本 DSL 实例的 WebSocket 路由入口：注册返回的句柄会并入本实例 {@link #clear()} 的清理范围。
      */
     public WebSocketRouteDsl websocket() {
-        return WebSocketRouteDsl.on(context, handle -> {
-            registered.add(handle);
-            handleSink.accept(handle);
-        });
+        return WebSocketRouteDsl.on(context, registered::add);
     }
 
     // ── 标准 HAR 回放门面（录制由 web 层 ScenarioHarRecorder 负责）──
@@ -427,18 +416,6 @@ public final class RouteDsl {
         return clearRules(page.context());
     }
 
-    /** Object 重载（Page / BrowserContext 皆可；非两者抛 IAE，fail-fast 避免静默误用）。 */
-    public static int clearRules(Object context) {
-        Objects.requireNonNull(context, "context");
-        if (context instanceof Page page) {
-            return clearRules(page);
-        }
-        if (context instanceof BrowserContext bc) {
-            return clearRules(bc);
-        }
-        throw new IllegalArgumentException("context must be Page or BrowserContext, got: "
-                + context.getClass().getName());
-    }
 
     /** 只清全部 context 的 Route 规则（HTTP + WebSocket），保留各 runtime 与 Context（V2-2）。 */
     public static int clearRulesAll() {
@@ -450,12 +427,6 @@ public final class RouteDsl {
      * 无跨用例共享线程池与全局规则表，等价于关闭全部 per-context 运行时；同时逻辑注销全部 WebSocket mock 句柄。
      */
     public static void resetAll() {
-        RouteEngine.shutdownAll();
-        WebSocketMockHandleRegistry.clearAll();
-    }
-
-    /** 轻量全局清理（对齐现有 RouteDsl.clearAllRules()）；V2 等价于 resetAll()。 */
-    public static void clearAllRules() {
         RouteEngine.shutdownAll();
         WebSocketMockHandleRegistry.clearAll();
     }
@@ -473,18 +444,6 @@ public final class RouteDsl {
         return RouteEngine.dumpCapturedApis(page.context());
     }
 
-    /** Object 重载（对齐现有 RouteDsl 的 Object context 签名）：Page / BrowserContext 皆可。 */
-    public static List<CapturedApiCall> dumpCaptured(Object context) {
-        Objects.requireNonNull(context, "context");
-        if (context instanceof Page page) {
-            return RouteEngine.dumpCapturedApis(page.context());
-        }
-        if (context instanceof BrowserContext bc) {
-            return RouteEngine.dumpCapturedApis(bc);
-        }
-        throw new IllegalArgumentException("context must be Page or BrowserContext, got: "
-                + context.getClass().getName());
-    }
 
     // ── CAPTURE 采集查看（非消费式，P1：场景收尾复核真实流量）──
 
@@ -499,18 +458,6 @@ public final class RouteDsl {
         return RouteEngine.peekCapturedApis(page.context());
     }
 
-    /** Object 重载（对齐 dumpCaptured 的签名）：Page / BrowserContext 皆可。 */
-    public static List<CapturedApiCall> peekCaptured(Object context) {
-        Objects.requireNonNull(context, "context");
-        if (context instanceof Page page) {
-            return RouteEngine.peekCapturedApis(page.context());
-        }
-        if (context instanceof BrowserContext bc) {
-            return RouteEngine.peekCapturedApis(bc);
-        }
-        throw new IllegalArgumentException("context must be Page or BrowserContext, got: "
-                + context.getClass().getName());
-    }
 
     // ── stop 系列（对齐现有 RouteDsl.stopX(context, urlPattern)）──
     // 只停指定 pattern 的指定能力；路由仍注册（不 unroute）；未注册/已停返回 false。
@@ -559,46 +506,6 @@ public final class RouteDsl {
     public static boolean stopApi(Page page, String urlPattern) {
         Objects.requireNonNull(page, "page");
         return RouteEngine.stopApi(page.context(), urlPattern);
-    }
-
-    // ── Object 重载（对齐现有 RouteDsl.stopX(Object context, String pattern) 签名）──
-    // 传 Page / BrowserContext 都能解析；非两者抛 IAE（fail-fast，避免静默误用）。
-
-    public static boolean stopMonitor(Object context, String urlPattern) {
-        return stopOnContext(context, urlPattern, RouteEngine::stopMonitor);
-    }
-
-    public static boolean stopModify(Object context, String urlPattern) {
-        return stopOnContext(context, urlPattern, RouteEngine::stopModify);
-    }
-
-    public static boolean stopDelay(Object context, String urlPattern) {
-        return stopOnContext(context, urlPattern, RouteEngine::stopDelay);
-    }
-
-    public static boolean stopMock(Object context, String urlPattern) {
-        return stopOnContext(context, urlPattern, RouteEngine::stopMock);
-    }
-
-    public static boolean stopApi(Object context, String urlPattern) {
-        return stopOnContext(context, urlPattern, RouteEngine::stopApi);
-    }
-
-    @FunctionalInterface
-    private interface StopFn {
-        boolean apply(BrowserContext context, String urlPattern);
-    }
-
-    private static boolean stopOnContext(Object context, String urlPattern, StopFn fn) {
-        Objects.requireNonNull(context, "context");
-        if (context instanceof Page page) {
-            return fn.apply(page.context(), urlPattern);
-        }
-        if (context instanceof BrowserContext bc) {
-            return fn.apply(bc, urlPattern);
-        }
-        throw new IllegalArgumentException("context must be Page or BrowserContext, got: "
-                + context.getClass().getName());
     }
 
     /** 开始配置一条规则。 */
@@ -670,7 +577,6 @@ public final class RouteDsl {
             }
         };
         registered.add(merged);
-        handleSink.accept(merged);
         return merged;
     }
 
@@ -1245,10 +1151,6 @@ public final class RouteDsl {
             return this;
         }
 
-        /** 对齐现有 RouteDsl.mockStatus(int)。 */
-        public MockDsl mockStatus(int status) {
-            return status(status);
-        }
 
         public MockDsl body(String body) {
             b.mockBody(body);
@@ -1276,18 +1178,6 @@ public final class RouteDsl {
             return this;
         }
 
-        /** 任意对象 Mock 响应体（对齐现有 RouteDsl.mockBody(Object)：Map/POJO 自动序列化为 JSON）。 */
-        public MockDsl mockBody(Object obj) {
-            Objects.requireNonNull(obj, "obj");
-            if (obj instanceof byte[] bytes) {
-                return mockBody(bytes);
-            }
-            if (obj instanceof String s) {
-                return body(s);
-            }
-            b.mockBody(new com.google.gson.Gson().toJson(obj));
-            return this;
-        }
 
         public MockDsl contentType(String contentType) {
             b.mockContentType(contentType);
@@ -1410,10 +1300,6 @@ public final class RouteDsl {
             return this;
         }
 
-        /** 对齐现有 RouteDsl.mockHeader(String, String)。 */
-        public MockDsl mockHeader(String name, String value) {
-            return header(name, value);
-        }
 
         /**
          * 拦截真实响应（fetch 后按需字段替换再返回前端）。
@@ -1438,7 +1324,7 @@ public final class RouteDsl {
             return mockReplaceField(path, value);
         }
 
-        public MockDsl replaceFields(Map<String, Object> replacements) {
+        private MockDsl replaceFields(Map<String, Object> replacements) {
             b.mockReplacements(replacements);
             return this;
         }
@@ -1498,13 +1384,6 @@ public final class RouteDsl {
             return this;
         }
 
-        /** 批量设置请求头（对齐现有 RouteDsl.setRequestHeaders(Map)）。 */
-        public ModifyDsl setRequestHeaders(Map<String, String> headers) {
-            if (headers != null) {
-                headers.forEach(b::setRequestHeader);
-            }
-            return this;
-        }
 
         /** 修改请求 HTTP 方法（对齐现有 RouteDsl.modifyMethod；resume 不支持改 method，运行时走 fetch+fulfill）。 */
         public ModifyDsl modifyMethod(String method) {
@@ -1544,17 +1423,6 @@ public final class RouteDsl {
             return this;
         }
 
-        /** 表单字段追加（重复键）。 */
-        public ModifyDsl addFormField(String key, String value) {
-            b.bodyAdd(key, value);
-            return this;
-        }
-
-        /** 表单字段删除（全部该键）。 */
-        public ModifyDsl removeFormField(String key) {
-            b.bodyRemove(key);
-            return this;
-        }
 
         public ModifyDsl times(int times) {
             b.times(times);

@@ -7,7 +7,6 @@ import com.hsbc.cmb.hk.dbb.automation.framework.core.concurrent.FrameworkThreads
 import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.GenerationRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.GuardedDriverCallRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.PatternBinder;
-import com.hsbc.cmb.hk.dbb.automation.framework.route.diag.HangWatchdog;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.RouteBinderRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.RuleGeneration;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.claim.ClaimRegistry;
@@ -93,7 +92,6 @@ public final class RouteRuntimeImpl implements RouteRuntime {
     /** T1：每条规则 armed 时长（毫秒），撤销/收尾时定稿（per-rule）。 */
     private final ConcurrentMap<String, Long> armedDurationsMs = new ConcurrentHashMap<>();
     private final ScheduledExecutorService sweeper;
-    private final HangWatchdog hangWatchdog;
     private final ConcurrentMap<BrowserContext, RouteRuntime> ownerRegistry;
     private final AtomicInteger contextSeq = new AtomicInteger(0);
     /**
@@ -155,20 +153,7 @@ public final class RouteRuntimeImpl implements RouteRuntime {
         // 响应侧观测改走 route 通道：recordObservation 持有 Request，轮询 existingResponse()（本地字段）。
         LOGGER.debug("[Route] runtime installed for context @{} (maxPending={})",
                 System.identityHashCode(context), config.maxPending());
-        // 临时诊断看门狗（与 web HangWatchdog 同源，待去除）：按本 runtime 生命周期武装。
-        // P1-5：改为 opt-in —— 默认不武装（不常驻诊断 daemon、不污染生产日志），
-        // 仅当 -Droute.hang.watchdog.enabled=true 时才武装（排查卡死时显式开启）。
-        this.hangWatchdog = new HangWatchdog("ctx@" + System.identityHashCode(context));
-        if (Boolean.getBoolean("route.hang.watchdog.enabled")) {
-            this.hangWatchdog.arm();
-            LOGGER.debug("[Route] HangWatchdog armed (diag, opt-in) for context @{}",
-                    System.identityHashCode(context));
-        } else {
-            LOGGER.debug("[Route] HangWatchdog not armed (opt-in disabled) for context @{}; "
-                            + "set -Droute.hang.watchdog.enabled=true to enable",
-                    System.identityHashCode(context));
         }
-    }
 
     /** 响应轮询<b>起始</b>间隔（毫秒）：细粒度使已到达的响应近乎即时定案，且不空转。 */
     private static final long RESPONSE_POLL_INITIAL_MS = 25L;
@@ -815,10 +800,6 @@ public final class RouteRuntimeImpl implements RouteRuntime {
 
     @Override
     public void close() {
-        // 解除临时诊断看门狗武装（与 web HangWatchdog 一并去除）
-        if (hangWatchdog != null) {
-            hangWatchdog.disarm();
-        }
         if (!closed.compareAndSet(false, true)) {
             return;
         }
@@ -846,10 +827,10 @@ public final class RouteRuntimeImpl implements RouteRuntime {
         // T1 度量基线：每用例（= 每 runtime 生命周期）汇总一行，报表可见、真跑归档。
         LOGGER.info("[Route] case metrics @{}: dispatches={}, hits={}, retiredByPurpose={}, "
                         + "unconfirmedRetirements={}, rulesArmedMs={}, "
-                        + "delayDeliveries(directed={}, queued={})",
+                        + "delayDeliveries(queued={})",
                 System.identityHashCode(context), dispatcher.dispatchCount(), dispatcher.hitCount(),
                 retiredByPurpose.get(), unconfirmedRetirements.get(), armedDurationsMs,
-                dispatcher.directedDeliveries(), dispatcher.queuedDeliveries());
+                dispatcher.queuedDeliveries());
         if (contextClosing) { retire.closeNoWait(); } else { retire.close(); } // 收尾 flush 是同步的；此处等待在途的"目的驱动撤销"完成（不阻塞、有界）
         if (ownerRegistry != null) {
             ownerRegistry.remove(context, this);

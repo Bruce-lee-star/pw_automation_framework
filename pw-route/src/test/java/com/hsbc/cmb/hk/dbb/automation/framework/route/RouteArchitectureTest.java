@@ -160,7 +160,7 @@ public class RouteArchitectureTest {
      * 的任何类中即违规：
      * <ol>
      *   <li><b>{@link ThreadFactory} 实现</b>：模块在 {@code ThreadFactory.newThread} 内构造具名 daemon
-     *       线程（{@code sweeper} / {@code HangWatchdog} / {@code RouteDelayScheduler} /
+     *       线程（{@code sweeper} / {@code RouteDelayScheduler} /
      *       {@code RouteRetireExecutor} / {@code GuardedDriverCallImpl}），
      *       它们由<b>有界</b>线程池负责 start —— 池内不显式调 {@code Thread.start}，天然不命中；</li>
      *   <li><b>{@code BodyStore}</b>：{@code Runtime.addShutdownHook} 的落盘目录清理钩子 ——

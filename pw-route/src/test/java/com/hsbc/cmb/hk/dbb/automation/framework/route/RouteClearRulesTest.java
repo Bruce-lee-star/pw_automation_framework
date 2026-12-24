@@ -123,17 +123,10 @@ public class RouteClearRulesTest {
     }
 
     @Test
-    public void dslClearRulesExposesEngineEntryAndRejectsForeignContextType() {
+    public void dslClearRulesExposesEngineEntry() {
         BrowserContext ctx = mockContext();
         registerMockRule(ctx, "/api/a");
 
         assertEquals(1, RouteDsl.clearRules(ctx));
-
-        try {
-            RouteDsl.clearRules(new Object());
-            fail("非 Page / BrowserContext 必须 fail-fast");
-        } catch (IllegalArgumentException expected) {
-            // 预期：fail-fast，避免静默误用
-        }
     }
 }

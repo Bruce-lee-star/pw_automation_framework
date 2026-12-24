@@ -57,43 +57,11 @@ public final class RouteDispatcher {
     /** DELAY 上限：单请求最多延迟毫秒数（防配置失误导致长悬挂）。 */
     private static final long MAX_DELAY_MS = 30_000L;
 
-    /**
-     * DELAY 到点交付模式（2026-10-11 定稿；2026-10-15 默认翻为 main 队列）。
-     *
-     * <p>true（<b>默认</b>）=<b>main 队列</b>：到点回调只入队（{@code RouteRuntime.enqueueMainAction}），
-     * 由 main 业务线程 drain 执行 —— 协议调用 100% 收敛到 main（零并发写 Connection，消除调度线程
-     * 与 main 竞争同一 Playwright 连接的窗口）。
-     * <b>配套约束</b>：启用后业务 UI 等待必须改用 {@code RouteDsl.waitForUiFunction(...)}
-     * （内部循环 drain + 短窗口 waitForFunction）——继续用原生 {@code page.waitForFunction} 会因
-     * main 阻塞在等待中无人 drain 而挂死（E2E run-b 实证 15s 超时）。</p>
-     *
-     * <p>false（<b>opt-out</b>）=<b>直发</b>：仅用于"必须原生 {@code page.waitForFunction} 且接受
-     * 理论并发窗口"的 UI 及时性关键场景。到点回调在调度线程直接 resume/fulfill（sendMessageAsync，
-     * 不泵连接）；调度线程与 main 并发写 Connection 存在理论窗口，E2E 三连绿实证低概率，文档化接受
-     * （fail-open 兜底），但不再作为默认。</p>
-     */
-    private static volatile boolean delayDeliveryMainQueue = true;
-
-    /** 切换 DELAY 交付模式：true=main 队列（默认），false=直发 opt-out（仅 UI 及时性关键场景）。见 {@link #delayDeliveryMainQueue}。 */
-    public static void setDelayDeliveryMainQueue(boolean enabled) {
-        delayDeliveryMainQueue = enabled;
-    }
-
-    /** 当前 DELAY 交付模式是否 main 队列。 */
-    public static boolean isDelayDeliveryMainQueue() {
-        return delayDeliveryMainQueue;
-    }
-
     /** T1 度量基线：进入分发器的请求数（= 路由层被触发的次数，即"下发次数"）。 */
     private final AtomicLong dispatchCount = new AtomicLong(0);
     /** T1 度量基线：真正命中规则条件并触发能力的请求数（<= 下发次数，即"路由命中数"）。 */
     private final AtomicLong hitCount = new AtomicLong(0);
-    /**
-     * DELAY 到点后<b>直接</b>在调度线程 resume / fulfill 的交付次数（P0-1 度量；对应 {@link #delayDeliveryMainQueue()} 默认 true 时的 opt-out false）。
-     * 与 {@link #queuedDeliveries()} 之和 = DELAY 终结总数；两者比例反映"直发 vs main 队列"的实际占比。
-     */
-    private final AtomicLong directedDeliveries = new AtomicLong(0);
-    /** DELAY 到点后只<b>入 main 队列</b>、由业务线程 drain 串行交付的次数（P0-1 度量；对应 {@link #delayDeliveryMainQueue()} true）。 */
+    /** DELAY 到点后只<b>入 main 队列</b>、由业务线程 drain 串行交付的次数（P0-1 度量）。 */
     private final AtomicLong queuedDeliveries = new AtomicLong(0);
 
     /** spec → 预编译匹配器缓存上界：withStopped/withoutCapability 每次都会生成新 spec 实例，
@@ -765,26 +733,16 @@ public final class RouteDispatcher {
                         return; // sweep already settled (fallback resumed)
                     }
                     trace.markDelay(requestedMs, (FrameworkClock.nanoTime() - scheduledNs) / 1_000_000L);
-                    //  2026-10-15 定稿（默认 main 队列）：默认走下方 if 分支 —— 到点回调只入队
-                    //  （enqueueMainAction），resume 由 main drain 串行执行（零非 main 协议调用，
-                    //  消除调度线程写 Connection 的并发窗口）。UI 及时性约束：业务 UI 等待须改用
-                    //  RouteDsl.waitForUiFunction（循环 drain + 短窗口 waitForFunction）；继续用原生
-                    //  page.waitForFunction 会因 main 阻塞在等待中无人 drain 而挂死（E2E run-b 实证 15s 超时）。
-                    //  opt-out（setDelayDeliveryMainQueue(false)）：调度线程直发 resume/fulfill（sendMessageAsync，
-                    //  不泵连接）；Connection 写入无锁 ⇒ 直发存在理论并发窗口，E2E 三连绿实证低概率，
-                    //  Java Playwright 无 async handler API 的固有代价，文档化接受（fail-open 兜底）。
-                    if (delayDeliveryMainQueue) {
-                        queuedDeliveries.incrementAndGet();
-                        runtime.enqueueMainAction(() -> {
-                            if (claim.isTerminal()) {
-                                return;
-                            }
-                            afterDelay.run();
-                        });
-                    } else {
-                        directedDeliveries.incrementAndGet();
+                    // DELAY 到点回调只入 main 队列，由业务线程 drain 串行执行 resume/fulfill：
+                    // 协议调用 100% 收敛到 main（零并发写 Connection）。
+                    // UI 等待必须使用 RouteDsl.waitForUiFunction（循环 drain + 短窗口 waitForFunction）。
+                    queuedDeliveries.incrementAndGet();
+                    runtime.enqueueMainAction(() -> {
+                        if (claim.isTerminal()) {
+                            return;
+                        }
                         afterDelay.run();
-                    }
+                    });
                 });
     }
 
@@ -819,10 +777,7 @@ public final class RouteDispatcher {
                         return; // sweep already settled (fallback resumed)
                     }
                     trace.markDelay(requestedMs, (FrameworkClock.nanoTime() - scheduledNs) / 1_000_000L);
-                    //  2026-10-15 定稿（默认 main 队列）：默认走下方 if 分支 —— 到点只入队（enqueueMainAction），
-                    //  fulfillWithBody 由 main drain 串行执行（零非 main 协议调用，消除调度线程写 Connection 并发窗口）。
-                    //  opt-out（setDelayDeliveryMainQueue(false)）：调度线程直发 fulfillWithBody（sendMessageAsync，
-                    //  不泵连接）。交付段：纯 sendMessageAsync（fulfillWithBody），零同步驱动调用 —— 不泵连接。
+                    // DELAY 到点只入 main 队列，fulfillWithBody 由 main drain 串行执行（零非 main 协议调用）。
                     Runnable deliver = () -> {
                         if (claim.isTerminal()) {
                             return;
@@ -834,13 +789,8 @@ public final class RouteDispatcher {
                                         + effectiveDelay + "ms (fetch=" + mat.fetchMs() + "ms; no driver call at delivery)",
                                 trace);
                     };
-                    if (delayDeliveryMainQueue) {
-                        queuedDeliveries.incrementAndGet();
-                        runtime.enqueueMainAction(deliver);
-                    } else {
-                        directedDeliveries.incrementAndGet();
-                        deliver.run();
-                    }
+                    queuedDeliveries.incrementAndGet();
+                    runtime.enqueueMainAction(deliver);
                 });
     }
 
@@ -871,11 +821,6 @@ public final class RouteDispatcher {
     /** T1：命中规则条件并触发能力的请求数（"路由命中数"）。 */
     public long hitCount() {
         return hitCount.get();
-    }
-
-    /** DELAY 到点后直接交付（调度线程 resume）的次数（P0-1 度量）。 */
-    public long directedDeliveries() {
-        return directedDeliveries.get();
     }
 
     /** DELAY 到点后入 main 队列、由业务线程 drain 交付的次数（P0-1 度量）。 */

@@ -2,13 +2,9 @@ package com.hsbc.cmb.hk.dbb.automation.framework.route.dsl;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketRouteDsl;
 import com.microsoft.playwright.BrowserContext;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Objects;
 
 /**
@@ -43,18 +39,13 @@ import java.util.Objects;
  */
 public final class RouteSession implements AutoCloseable {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(RouteSession.class);
-
-    private final BrowserContext context;
     private final RouteDsl dsl;
-    private final List<AutoCloseable> handles = new ArrayList<>();
     private boolean closed = false;
 
     RouteSession(BrowserContext context) {
-        this.context = Objects.requireNonNull(context, "context");
-        // 把每条规则返回的句柄汇集到本会话，使其可被统一关闭；
+        Objects.requireNonNull(context, "context");
         // 不注册 context.onClose —— context 关闭时 runtime 已整体回收，无需重复挂钩。
-        this.dsl = new RouteDsl(context, this.handles::add);
+        this.dsl = RouteDsl.on(context);
     }
 
     /**
@@ -71,7 +62,7 @@ public final class RouteSession implements AutoCloseable {
      * 自动汇入本会话，{@link #close()} 时与 HTTP 规则一并精准注销。
      */
     public WebSocketRouteDsl websocket() {
-        return WebSocketRouteDsl.on(context, handles::add);
+        return dsl.websocket();
     }
 
     /**
@@ -86,13 +77,6 @@ public final class RouteSession implements AutoCloseable {
             return;
         }
         closed = true;
-        for (AutoCloseable h : handles) {
-            try {
-                h.close();
-            } catch (Exception e) {
-                LOGGER.trace("[Route] session handle close ignored: {}", e.toString());
-            }
-        }
-        handles.clear();
+        dsl.clear();
     }
 }
