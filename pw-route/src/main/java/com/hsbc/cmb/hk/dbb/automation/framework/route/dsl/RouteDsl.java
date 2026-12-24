@@ -61,14 +61,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *    ✓                  intercept 真实响应改字段后断言              ✓
  *             ✓          any      改请求 + 决定响应                  ✓
  *                     ✓  static     慢交付夹具（测 loading/超时）     ✓
- *                     ✓  intercept  慢交付"真实+改写"               ⚠ fetch 落在延迟调度线程（待修）
+ *                     ✓  intercept  慢交付"真实+改写"               ✓ fetch 在调用线程物化（见 RouteDispatcher）
  *             ✓        ✓           延迟释放改写后的请求             ✓
- *    ✓        ✓        ✓  intercept 全组合                         ⚠ 同上一行
+ *    ✓        ✓        ✓  intercept 全组合                         ✓
  *                     ✓            纯限速                           ✓
  * </pre>
  * <p>两条最易误用点：① {@code MONITOR 的响应断言 + static MOCK} ⇒ 断言对象是<b>夹具</b>而非真实响应
  * （合法，但极易误判为"没生效"）；② {@code interceptResponse()} 与静态 {@code status/body/headers}
- * <b>互斥</b>（build 期 fail-fast）。以上矩阵与状态为 2026-10-09 版本。
+ * <b>互斥</b>（build 期 fail-fast）。
  *
  * <p><b>采集 → 回放</b>：{@code MockDsl.fromCaptured(...)} 把采集记录（或 SPI 只读视图）转为 Mock 规则，
  * 语义是<b>注册期即时快照</b> —— 不留存任何采集载体 / 临时文件引用，故采集器的 {@code reset()} 与驱逐
@@ -77,10 +77,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p><b>标准 HAR 回放门面</b>：{@link #playbackHar(Page, Path)} /
  * {@link #playbackHar(BrowserContext, Path)}（及带 {@link HarPlaybackOptions} 的重载）把框架自有
- * options 映射到 Playwright {@code routeFromHAR(path, options)}，不对外暴露原生 options 类型。
- * 返回的 {@link AutoCloseable} 句柄 close() 只释放框架侧可撤销状态，<b>不调用 unrouteAll()</b>——
- * HAR 回放规则需由 context/page 生命周期统一回收，否则会误清框架注册的 HTTP 规则。
- * HAR 录制本轮延后，本类只提供回放门面。
+ * options 映射到 Playwright {@code routeFromHAR(path, options)}，不对外暴露原生 options 类型；
+ * 覆盖 update / url / notFound / updateContent / updateMode 全部非谓词选项。
+ * Playwright 1.65 没有按 HAR 精确撤销的原生 API，故本门面不返回假句柄：回放规则随
+ * context/page 生命周期统一回收。HAR 录制由 web 层 {@code ScenarioHarRecorder} 负责。
  *
  * <p>示例：
  * <pre>{@code
@@ -175,91 +175,129 @@ public final class RouteDsl {
         });
     }
 
-    // ── 标准 HAR 回放门面（录制本轮延后）──
+    // ── 标准 HAR 回放门面（录制由 web 层 ScenarioHarRecorder 负责）──
+
+    /** HAR 未命中策略（框架自有类型，不暴露 Playwright 原生枚举）。 */
+    public enum HarNotFoundAction {
+        /** 未命中即 abort（Playwright 默认）。 */
+        ABORT,
+        /** 未命中交给下一个 handler / 真实网络（fallback）。 */
+        FALLBACK
+    }
+
+    /** HAR 更新时资源内容策略（仅在 {@code update=true} 时有意义）。 */
+    public enum HarUpdateContentPolicy {
+        EMBED,
+        ATTACH
+    }
+
+    /** HAR 更新时记录模式（仅在 {@code update=true} 时有意义）。 */
+    public enum HarUpdateMode {
+        MINIMAL,
+        FULL
+    }
 
     /**
-     * 框架自有 HAR 回放选项：<b>不暴露 Playwright 原生 options 类型</b>。
+     * 框架自有 HAR 回放选项：<b>不暴露 Playwright 原生 options 类型</b>，覆盖
+     * {@code routeFromHAR} 的全部非谓词选项。
      *
-     * @param update    是否以真实响应回写 HAR（映射到底层 {@code setUpdate(boolean)}）
-     * @param urlFilter 可选 URL 过滤表达式（null 表示不设置底层 url 选项）
+     * @param update        是否以真实响应回写 HAR（映射到底层 {@code setUpdate(boolean)}）
+     * @param urlFilter     可选 URL 匹配（glob 或正则字符串；null 表示不设置底层 url 选项）
+     * @param notFound      未命中策略（null 沿用 Playwright 默认 ABORT）
+     * @param updateContent 更新内容策略（null 沿用 Playwright 默认）
+     * @param updateMode    更新模式（null 沿用 Playwright 默认 MINIMAL）
      */
-    public record HarPlaybackOptions(boolean update, String urlFilter) {
-        /** 默认回放：不更新 HAR、不过滤 URL。 */
-        public static final HarPlaybackOptions DEFAULT = new HarPlaybackOptions(false, null);
+    public record HarPlaybackOptions(boolean update, String urlFilter,
+                                     HarNotFoundAction notFound,
+                                     HarUpdateContentPolicy updateContent,
+                                     HarUpdateMode updateMode) {
+        /** 默认回放：不更新 HAR、不过滤 URL、全部选项沿用原生默认。 */
+        public static final HarPlaybackOptions DEFAULT =
+                new HarPlaybackOptions(false, null, null, null, null);
+
+        /** 兼容两参写法：其余选项沿用原生默认。 */
+        public HarPlaybackOptions(boolean update, String urlFilter) {
+            this(update, urlFilter, null, null, null);
+        }
     }
 
     /**
      * Page 维度的标准 HAR 回放（默认不更新、不过滤 URL）。
      *
-     * <p>内部调用 {@code page.routeFromHAR(path, options)}。返回句柄 close() 只释放框架侧
-     * 可撤销状态，<b>不调用 unrouteAll()</b>：<b>HAR 回放规则需由 context/page 生命周期统一回收</b>，
-     * 否则会误清框架注册的 HTTP 规则。</p>
+     * <p>内部调用 {@code page.routeFromHAR(path, options)}。Playwright 1.65 的
+     * {@code routeFromHAR} 不返回可注销句柄，也没有按 HAR 精确撤销的 API，故本门面<b>不返回
+     * 假句柄</b>：HAR 回放规则与 context/page 生命周期一致，由页面关闭统一回收。</p>
      */
-    public static AutoCloseable playbackHar(Page page, Path harFile) {
-        return playbackHar(page, harFile, HarPlaybackOptions.DEFAULT);
+    public static void playbackHar(Page page, Path harFile) {
+        playbackHar(page, harFile, HarPlaybackOptions.DEFAULT);
     }
 
     /**
      * BrowserContext 维度的标准 HAR 回放（默认不更新、不过滤 URL）。
      *
-     * <p>close() 语义同 {@link #playbackHar(Page, Path)}：不注销驱动规则。</p>
+     * <p>生命周期语义同 {@link #playbackHar(Page, Path)}：规则随 context 关闭回收。</p>
      */
-    public static AutoCloseable playbackHar(BrowserContext context, Path harFile) {
-        return playbackHar(context, harFile, HarPlaybackOptions.DEFAULT);
+    public static void playbackHar(BrowserContext context, Path harFile) {
+        playbackHar(context, harFile, HarPlaybackOptions.DEFAULT);
     }
 
     /** Page 维度 HAR 回放（框架自有 options；原生映射只在门面内部完成）。 */
-    public static AutoCloseable playbackHar(Page page, Path harFile, HarPlaybackOptions options) {
+    public static void playbackHar(Page page, Path harFile, HarPlaybackOptions options) {
         Objects.requireNonNull(page, "page");
         Objects.requireNonNull(harFile, "harFile");
         Objects.requireNonNull(options, "options");
         page.routeFromHAR(harFile, toPageHarOptions(options));
-        return new HarPlaybackHandle();
     }
 
     /** BrowserContext 维度 HAR 回放（框架自有 options；原生映射只在门面内部完成）。 */
-    public static AutoCloseable playbackHar(BrowserContext context, Path harFile, HarPlaybackOptions options) {
+    public static void playbackHar(BrowserContext context, Path harFile, HarPlaybackOptions options) {
         Objects.requireNonNull(context, "context");
         Objects.requireNonNull(harFile, "harFile");
         Objects.requireNonNull(options, "options");
         context.routeFromHAR(harFile, toContextHarOptions(options));
-        return new HarPlaybackHandle();
     }
 
     private static Page.RouteFromHAROptions toPageHarOptions(HarPlaybackOptions options) {
         Page.RouteFromHAROptions nativeOptions = new Page.RouteFromHAROptions();
-        nativeOptions.setUpdate(options.update());
-        if (options.urlFilter() != null) {
-            nativeOptions.setUrl(options.urlFilter());
-        }
+        applyHarOptions(options,
+                nativeOptions::setUpdate,
+                nativeOptions::setUrl,
+                nativeOptions::setNotFound,
+                nativeOptions::setUpdateContent,
+                nativeOptions::setUpdateMode);
         return nativeOptions;
     }
 
     private static BrowserContext.RouteFromHAROptions toContextHarOptions(HarPlaybackOptions options) {
         BrowserContext.RouteFromHAROptions nativeOptions = new BrowserContext.RouteFromHAROptions();
-        nativeOptions.setUpdate(options.update());
-        if (options.urlFilter() != null) {
-            nativeOptions.setUrl(options.urlFilter());
-        }
+        applyHarOptions(options,
+                nativeOptions::setUpdate,
+                nativeOptions::setUrl,
+                nativeOptions::setNotFound,
+                nativeOptions::setUpdateContent,
+                nativeOptions::setUpdateMode);
         return nativeOptions;
     }
 
-    /**
-     * HAR 回放句柄：close() 幂等，只标记框架侧状态已关闭。
-     *
-     * <p>刻意不调用 {@code unrouteAll()} / 任何单条 unroute —— 那会清掉框架 HTTP 规则；
-     * HAR 回放规则需由 context/page 生命周期统一回收。</p>
-     */
-    private static final class HarPlaybackHandle implements AutoCloseable {
-        private final AtomicBoolean closed = new AtomicBoolean(false);
-
-        @Override
-        public void close() {
-            if (closed.compareAndSet(false, true)) {
-                LOGGER.trace("[Route] HAR playback handle closed (driver rules intentionally kept)");
-            } else {
-                LOGGER.trace("[Route] HAR playback handle close ignored (already closed)");
-            }
+    private static void applyHarOptions(HarPlaybackOptions options,
+                                        java.util.function.Consumer<Boolean> setUpdate,
+                                        java.util.function.Consumer<String> setUrl,
+                                        java.util.function.Consumer<com.microsoft.playwright.options.HarNotFound> setNotFound,
+                                        java.util.function.Consumer<com.microsoft.playwright.options.RouteFromHarUpdateContentPolicy> setUpdateContent,
+                                        java.util.function.Consumer<com.microsoft.playwright.options.HarMode> setUpdateMode) {
+        setUpdate.accept(options.update());
+        if (options.urlFilter() != null) {
+            setUrl.accept(options.urlFilter());
+        }
+        if (options.notFound() != null) {
+            setNotFound.accept(com.microsoft.playwright.options.HarNotFound.valueOf(options.notFound().name()));
+        }
+        if (options.updateContent() != null) {
+            setUpdateContent.accept(com.microsoft.playwright.options.RouteFromHarUpdateContentPolicy
+                    .valueOf(options.updateContent().name()));
+        }
+        if (options.updateMode() != null) {
+            setUpdateMode.accept(com.microsoft.playwright.options.HarMode.valueOf(options.updateMode().name()));
         }
     }
 
@@ -284,7 +322,7 @@ public final class RouteDsl {
      * <p><b>行为等效</b>{@code page.waitForFunction(...)}：条件满足即返回；总超时抛
      * {@code TimeoutError}（含总超时说明）。<b>配套约束</b>：入队模式必须配套本方法 —— 继续用
      * 原生 {@code page.waitForFunction} 时，main 阻塞在等待中无人 drain，resume 永不执行
-     * （E2E run-b 实证 15s 超时）。默认直发模式（未启用入队）下本方法等价原生等待（drain 空队列）。</p>
+     * （E2E run-b 实证 15s 超时）。本方法在等待循环中持续 drain main 队列。</p>
      *
      * @param page          目标页面（取 page.context() 的 runtime）
      * @param pageFunction  等待的 JS 条件（同 {@code page.waitForFunction} 参数）
@@ -724,9 +762,14 @@ public final class RouteDsl {
                 }
             }
             case DELAY -> {
-                if (spec.delayMinMs() > 0 && spec.delayMaxMs() > spec.delayMinMs()) {
-                    d.append(" randomDelay=[").append(spec.delayMinMs() / 1000).append("s,")
-                            .append(spec.delayMaxMs() / 1000).append("s]");
+                boolean randomConfigured = spec.delayMinMs() > 0 || spec.delayMaxMs() > 0;
+                if (randomConfigured) {
+                    if (spec.delayMaxMs() > spec.delayMinMs()) {
+                        d.append(" randomDelay=[").append(spec.delayMinMs() / 1000).append("s,")
+                                .append(spec.delayMaxMs() / 1000).append("s]");
+                    } else {
+                        d.append(" delay=").append(spec.delayMinMs() / 1000).append("s");
+                    }
                 } else {
                     d.append(" delay=").append(spec.delayMs() / 1000).append("s");
                 }

@@ -15,53 +15,87 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 /**
- * 标准 HAR 回放门面契约：框架自有 options 映射、close 不误清规则。
- *
- * <p>关键回归点：句柄 close() 绝不调用 {@code unrouteAll()} —— 那会清掉框架注册的 HTTP 规则，
- * HAR 回放规则只能由 context/page 生命周期统一回收。
+ * 标准 HAR 回放门面契约：框架自有 options 完整映射全部非谓词选项、不暴露 Playwright 类型，
+ * 且明确不返回假句柄（Playwright 1.65 routeFromHAR 无精确注销 API）。
  */
 public class RouteDslPlaybackHarTest {
 
     private static final Path HAR = Path.of("target/playback.har");
 
     @Test
-    public void pageOptionsAreMappedToNativeRouteFromHarAndCloseKeepsRules() throws Exception {
+    public void pageOptionsAreMappedToNativeRouteFromHar() {
         Page page = mock(Page.class);
-        RouteDsl.HarPlaybackOptions options = new RouteDsl.HarPlaybackOptions(true, "**/api/**");
+        RouteDsl.HarPlaybackOptions options = new RouteDsl.HarPlaybackOptions(
+                true, "**/api/**",
+                RouteDsl.HarNotFoundAction.FALLBACK,
+                RouteDsl.HarUpdateContentPolicy.EMBED,
+                RouteDsl.HarUpdateMode.FULL);
 
-        AutoCloseable handle = RouteDsl.playbackHar(page, HAR, options);
+        RouteDsl.playbackHar(page, HAR, options);
 
         ArgumentCaptor<Page.RouteFromHAROptions> captor =
                 ArgumentCaptor.forClass(Page.RouteFromHAROptions.class);
         verify(page).routeFromHAR(eq(HAR), captor.capture());
         assertEquals(Boolean.TRUE, captor.getValue().update);
         assertEquals("**/api/**", captor.getValue().url);
-
-        handle.close();
-        handle.close();   // 幂等
+        assertEquals(com.microsoft.playwright.options.HarNotFound.FALLBACK, captor.getValue().notFound);
+        assertEquals(com.microsoft.playwright.options.RouteFromHarUpdateContentPolicy.EMBED,
+                captor.getValue().updateContent);
+        assertEquals(com.microsoft.playwright.options.HarMode.FULL, captor.getValue().updateMode);
         verify(page, never()).unrouteAll();
     }
 
     @Test
-    public void contextDefaultOptionsAreMappedAndCloseKeepsRules() throws Exception {
+    public void contextDefaultOptionsLeaveOptionalFieldsUnset() {
         BrowserContext context = mock(BrowserContext.class);
 
-        AutoCloseable handle = RouteDsl.playbackHar(context, HAR);
+        RouteDsl.playbackHar(context, HAR);
 
         ArgumentCaptor<BrowserContext.RouteFromHAROptions> captor =
                 ArgumentCaptor.forClass(BrowserContext.RouteFromHAROptions.class);
         verify(context).routeFromHAR(eq(HAR), captor.capture());
         assertEquals(Boolean.FALSE, captor.getValue().update);
         assertNull("默认不下发 url 过滤", captor.getValue().url);
-
-        handle.close();
+        assertNull("默认沿用原生 notFound", captor.getValue().notFound);
+        assertNull("默认沿用原生 updateContent", captor.getValue().updateContent);
+        assertNull("默认沿用原生 updateMode", captor.getValue().updateMode);
         verify(context, never()).unrouteAll();
+    }
+
+    @Test
+    public void contextFullOptionsAreMappedToNativeRouteFromHar() {
+        BrowserContext context = mock(BrowserContext.class);
+        RouteDsl.HarPlaybackOptions options = new RouteDsl.HarPlaybackOptions(
+                true, "**/orders/**",
+                RouteDsl.HarNotFoundAction.ABORT,
+                RouteDsl.HarUpdateContentPolicy.ATTACH,
+                RouteDsl.HarUpdateMode.MINIMAL);
+
+        RouteDsl.playbackHar(context, HAR, options);
+
+        ArgumentCaptor<BrowserContext.RouteFromHAROptions> captor =
+                ArgumentCaptor.forClass(BrowserContext.RouteFromHAROptions.class);
+        verify(context).routeFromHAR(eq(HAR), captor.capture());
+        assertEquals(Boolean.TRUE, captor.getValue().update);
+        assertEquals("**/orders/**", captor.getValue().url);
+        assertEquals(com.microsoft.playwright.options.HarNotFound.ABORT, captor.getValue().notFound);
+        assertEquals(com.microsoft.playwright.options.RouteFromHarUpdateContentPolicy.ATTACH,
+                captor.getValue().updateContent);
+        assertEquals(com.microsoft.playwright.options.HarMode.MINIMAL, captor.getValue().updateMode);
     }
 
     @Test
     public void frameworkOptionsDoNotExposePlaywrightTypes() {
         for (java.lang.reflect.Method method : RouteDsl.HarPlaybackOptions.class.getDeclaredMethods()) {
             org.junit.Assert.assertFalse("门面 options 不得暴露 Playwright 原生类型："
+                            + method.getName(),
+                    method.getReturnType().getName().startsWith("com.microsoft.playwright"));
+        }
+        for (java.lang.reflect.Method method : RouteDsl.class.getDeclaredMethods()) {
+            if (!method.getName().equals("playbackHar")) {
+                continue;
+            }
+            org.junit.Assert.assertFalse("playbackHar 不得返回 Playwright 类型："
                             + method.getName(),
                     method.getReturnType().getName().startsWith("com.microsoft.playwright"));
         }

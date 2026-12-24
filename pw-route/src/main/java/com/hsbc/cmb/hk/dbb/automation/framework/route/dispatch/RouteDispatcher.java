@@ -96,6 +96,10 @@ public final class RouteDispatcher {
     /** DELAY 到点后只<b>入 main 队列</b>、由业务线程 drain 串行交付的次数（P0-1 度量；对应 {@link #delayDeliveryMainQueue()} true）。 */
     private final AtomicLong queuedDeliveries = new AtomicLong(0);
 
+    /** spec → 预编译匹配器缓存上界：withStopped/withoutCapability 每次都会生成新 spec 实例，
+     *  长生命周期 context 上必须有界，超限时整体清空（重编译仅影响性能，不影响语义）。 */
+    private static final int MAX_MATCHER_CACHE_ENTRIES = 1024;
+
     /** spec → 预编译匹配器缓存（ApiSpec 不可变，实例即稳定 key；同一 spec 只编译一次）。 */
     private final ConcurrentMap<ApiSpec, ApiMatcher> matcherCache = new ConcurrentHashMap<>();
 
@@ -122,6 +126,9 @@ public final class RouteDispatcher {
         }
 
         // 3) 匹配条件过滤：条件不满足 → 终结本规则的 claim 并 fallback（链式裁决）。
+        if (matcherCache.size() >= MAX_MATCHER_CACHE_ENTRIES) {
+            matcherCache.clear();
+        }
         ApiMatcher matcher = matcherCache.computeIfAbsent(spec, ApiMatcher::from);
         if (!matcher.matches(route.request())) {
             runtime.claims().markTerminal(claim, false);
