@@ -391,6 +391,23 @@ class ReactorCompareCoordinatorTest {
     }
 
     @Test
+    @DisplayName("报告根指向 Reactor 内非 target 目录时必须拒绝，防止发布清理误删任意文件")
+    void reportRootOutsideTargetInsideReactorIsRejected() throws Exception {
+        Path custom = Files.createDirectories(root.resolve("docs"));
+        Path keep = custom.resolve("notes.txt");
+        Files.writeString(keep, "keep", StandardCharsets.UTF_8);
+        ReactorContext context = new ReactorContext(root, custom, Path.of("mvn.cmd"), List.of("test"),
+                Map.of("PW_API_COMPARE_PHASE", ""), TARGET, BASELINE);
+        ReactorCompareCoordinator coordinator = new ReactorCompareCoordinator(inv -> handle(inv, 0, 0, 0));
+
+        assertThatThrownBy(() -> coordinator.coordinate(context))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("report output");
+        assertThat(invocations).isEmpty();
+        assertThat(Files.readString(keep, StandardCharsets.UTF_8)).isEqualTo("keep");
+    }
+
+    @Test
     @DisplayName("同址升级无历史快照提前返回时，也必须清理 target/pw-compare 工作区")
     void sameHostWithoutHistoricalBaselineCleansWorkspace() throws Exception {
         ReactorContext context = new ReactorContext(root, root.resolve("target/reports"),

@@ -79,6 +79,11 @@ public final class ReactorCompareCoordinator {
             throw new IllegalArgumentException(
                     "configured report output must not contain the Maven reactor root");
         }
+        if (finalReportRoot.startsWith(reactorRoot) && !isUnderTargetDirectory(reactorRoot, finalReportRoot)) {
+            // 发布清理会清空报告根；Reactor 内只允许 target 下的构建产物目录，避免误删 src/docs 等源码目录。
+            throw new IllegalArgumentException(
+                    "configured report output inside the Maven reactor root must be under a target directory");
+        }
         if (Files.isRegularFile(finalReportRoot.resolve("pom.xml"))) {
             // 报告根直接指向子模块/工程目录时，发布清理会删掉 pom.xml 与源码。
             throw new IllegalArgumentException(
@@ -291,6 +296,21 @@ public final class ReactorCompareCoordinator {
                 }
             }
         }
+    }
+
+    private static boolean isUnderTargetDirectory(Path reactorRoot, Path finalReportRoot) {
+        Path relative;
+        try {
+            relative = reactorRoot.relativize(finalReportRoot);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        for (Path segment : relative) {
+            if ("target".equals(segment.toString())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void writeLatestPointer(Path reportRoot, String comparisonId, String baseline, String target,
