@@ -1416,6 +1416,12 @@ public final class RouteDsl {
             return this;
         }
 
+        /** 表单字段设置（application/x-www-form-urlencoded；键不存在则追加）。 */
+        public ModifyDsl modifyFormField(String key, String value) {
+            // 与 modifyRequestBody 共用同一 bodySet 语义：RequestBodyModifier 按 Content-Type 路由 JSON / 表单。
+            return modifyRequestBody(key, value);
+        }
+
         public ModifyDsl times(int times) {
             b.times(times);
             return this;
