@@ -48,7 +48,8 @@ public final class CandidateAuditReport {
         sb.append("# 候选定位器审计报告\n\n");
         sb.append("- 生成时间：").append(ts(generatedAt)).append('\n');
         sb.append("- 导出级别：").append(exposure.name()).append("（").append(exposure.describe()).append("）\n");
-        sb.append("- 候选库：`").append(redactor.libraryFile(libraryFile)).append("`\n");
+        String libraryPath = libraryFile == null ? null : libraryFile.toAbsolutePath().toString();
+        sb.append("- 候选库：`").append(redactor.libraryFile(libraryPath)).append("`\n");
         sb.append("- 候选总数：").append(records.size()).append('\n');
         sb.append("- 状态为 APPROVED：").append(count(records, CandidateState.APPROVED)).append('\n');
         sb.append("- 其中授权当前有效（可回注）：").append(usableCount(records, generatedAt)).append("\n\n");

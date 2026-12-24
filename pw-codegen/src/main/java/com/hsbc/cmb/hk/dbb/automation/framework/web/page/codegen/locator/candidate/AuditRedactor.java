@@ -1,7 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.web.page.codegen.locator.candidate;
 
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.LinkedHashMap;
@@ -101,15 +100,16 @@ public final class AuditRedactor {
     }
 
     /** 候选库路径 → 展示值。INTERNAL/SANITIZED 只保留文件名，不泄漏本地目录与用户名。 */
-    public String libraryFile(Path file) {
+    public String libraryFile(String file) {
         if (file == null) {
             return "(未指定)";
         }
         if (exposure == AuditExposure.FULL) {
-            return file.toAbsolutePath().toString();
+            return file;
         }
-        Path name = file.getFileName();
-        return name == null ? "(redacted)" : name.toString();
+        int slash = Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\'));
+        String name = slash >= 0 ? file.substring(slash + 1) : file;
+        return name.isEmpty() ? "(redacted)" : name;
     }
 
     /** 证据引用（如 session#7）→ 展示值。SANITIZED 下隐去。 */

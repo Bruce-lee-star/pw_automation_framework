@@ -190,15 +190,29 @@ public final class CodegenPanelManager {
         // 活跃标记提前（watchdog 竞态防护）：ensureProcess 在途期间不回收新进程。
         lastActiveNanos = FrameworkClock.nanoTime();
 
-        PanelProcess p = ensureProcess();
-        p.attachCommand(onCommand);
-        CodegenPanelHandle handle = new CodegenPanelHandle(this, p.page);
-        activeHandle = handle;
-        lastActiveNanos = FrameworkClock.nanoTime();
+        CodegenPanelHandle bound = null;
+        for (int attempt = 0; attempt < 3 && bound == null; attempt++) {
+            PanelProcess p = ensureProcess();
+            synchronized (lifecycleLock) {
+                if (state == State.READY && process == p && p.isAlive()) {
+                    p.attachCommand(onCommand);
+                    bound = new CodegenPanelHandle(this, p.page);
+                    activeHandle = bound;
+                    lastActiveNanos = FrameworkClock.nanoTime();
+                    log.info("[codegen][panel] session bound to resident panel process (serveDir={}, profile={})",
+                            cfg.panelResourceDir(), cfg.profileDir());
+                }
+            }
+            if (bound == null) {
+                // 进程可能在 ensureProcess 返回后被 OS 关闭 / watchdog 回收：重新获取可用进程再绑定。
+                lastActiveNanos = FrameworkClock.nanoTime();
+            }
+        }
+        if (bound == null) {
+            throw new IllegalStateException("codegen panel process changed while binding session (state=" + state + ")");
+        }
         ensureWatchdog();
-        log.info("[codegen][panel] session bound to resident panel process (serveDir={}, profile={})",
-                cfg.panelResourceDir(), cfg.profileDir());
-        return handle;
+        return bound;
     }
 
     /**
@@ -359,13 +373,16 @@ public final class CodegenPanelManager {
     public void shutdownProcess() {
         PanelProcess victim;
         synchronized (lifecycleLock) {
-            if (state == State.IDLE && process == null) {
+            if (state == State.IDLE && process == null && activeHandle == null) {
                 return;   // 已回收 / 从未启动：幂等。
+            }
+            if (activeHandle != null) {
+                activeHandle.markReleased();   // 强制回收时同步置位，避免异步推送继续 evaluate 已关闭页面
+                activeHandle = null;
             }
             victim = process;
             process = null;
             launchGeneration.incrementAndGet();   // 作废在途 launch
-            activeHandle = null;
             state = State.IDLE;
             if (victim != null) {
                 victim.attachCommand(null);
@@ -377,17 +394,34 @@ public final class CodegenPanelManager {
         }
     }
 
-    /** watchdog 单拍（每 1s）：READY 且无活跃会话且 idle 超时 → 回收。 */
+    /** watchdog 单拍（每 1s）：READY 且无活跃会话且 idle 超时 → 回收。判据与回收在同一把锁内复核。 */
     private void idleCheck() {
         long idleMillis = config.idleTimeoutMillis();
         if (idleMillis <= 0 || state != State.READY || activeHandle != null) {
             return;
         }
-        long elapsedNanos = FrameworkClock.nanoTime() - lastActiveNanos;
-        if (elapsedNanos >= TimeUnit.MILLISECONDS.toNanos(idleMillis)) {
+        long timeoutNanos = TimeUnit.MILLISECONDS.toNanos(idleMillis);
+        if (FrameworkClock.nanoTime() - lastActiveNanos < timeoutNanos) {
+            return;
+        }
+        PanelProcess victim;
+        synchronized (lifecycleLock) {
+            if (state != State.READY || activeHandle != null
+                    || FrameworkClock.nanoTime() - lastActiveNanos < timeoutNanos) {
+                return;   // 快照后状态已变（open 刚绑定会话 / 已被其它路径回收）
+            }
             log.info("[codegen][panel] no active session for {}ms - idle timeout reached, reclaiming panel process",
                     idleMillis);
-            shutdownProcess();
+            victim = process;
+            process = null;
+            launchGeneration.incrementAndGet();
+            state = State.IDLE;
+            if (victim != null) {
+                victim.attachCommand(null);
+            }
+        }
+        if (victim != null) {
+            victim.closeNow();
         }
     }
 
@@ -417,16 +451,15 @@ public final class CodegenPanelManager {
 
     /** 面板窗口被 OS 关闭（进程终止）时的统一派发：执行活跃会话的 close 回调并置 DEGRADED。 */
     void onPageClosed(PanelProcess p) {
-        CodegenPanelHandle h = activeHandle;
         Runnable cb = null;
-        if (h != null) {
-            h.markReleased();
-            cb = h.closeCallback();
-            if (activeHandle == h) {
+        synchronized (lifecycleLock) {
+            CodegenPanelHandle current = activeHandle;
+            // 只释放绑定在"这个已关闭进程"上的会话：避免旧进程迟到的关闭事件误释放新进程刚绑定的句柄。
+            if (current != null && current.page() == p.page) {
+                current.markReleased();
+                cb = current.closeCallback();
                 activeHandle = null;
             }
-        }
-        synchronized (lifecycleLock) {
             if (process == p) {
                 process = null;
                 state = State.DEGRADED;

@@ -108,6 +108,9 @@ public final class PanelResource {
             Files.delete(target);
         }
         Path parent = target.toAbsolutePath().getParent();
+        if (parent == null) {
+            throw new IOException("panel resource target has no parent directory: " + target);
+        }
         Path temp = Files.createTempFile(parent, "." + name + ".", ".tmp");
         try {
             try (InputStream in = open(name)) {
