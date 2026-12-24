@@ -60,6 +60,61 @@ public class FieldReplacerTest {
     }
 
     @Test
+    public void jsonOpsSupportAllJsonValueTypes() {
+        FieldReplacer.ReplaceResult r = FieldReplacer.replace(
+                MediaType.parse("application/json"),
+                "{\"arr\":[]}",
+                List.of(
+                        set("$.str", "text"),
+                        set("$.num", 42),
+                        set("$.bool", true),
+                        set("$.nil", null),
+                        set("$.obj", Map.of("k", 1)),
+                        set("$.list", List.of("a", 2, false)),
+                        add("$.arr", "x"),
+                        add("$.arr", 3),
+                        add("$.arr", Map.of("id", 1))));
+        assertTrue(r.failures().isEmpty());
+        assertTrue(r.body().contains("\"str\":\"text\""));
+        assertTrue(r.body().contains("\"num\":42"));
+        assertTrue(r.body().contains("\"bool\":true"));
+        assertTrue(r.body().contains("\"nil\":null"));
+        assertTrue(r.body().contains("\"obj\":{\"k\":1}"));
+        assertTrue(r.body().contains("\"arr\":[\"x\",3,{\"id\":1}]"));
+    }
+
+    @Test
+    public void conditionalComparesNumbersCollectionsAndNullAcrossTypes() {
+        // JSON 解析出的 1 是 Integer；期望值用 Long/Double，列表元素也用 Long
+        ConditionalField numberHit = new ConditionalField("$.num",
+                ConditionalField.ConditionOp.EQUALS, 1L,
+                new BodyOp(BodyOp.BodyOpType.SET, "$.ok", true));
+        ConditionalField listHit = new ConditionalField("$.list",
+                ConditionalField.ConditionOp.EQUALS, List.of(1L, "a"),
+                new BodyOp(BodyOp.BodyOpType.SET, "$.listOk", true));
+        ConditionalField containsHit = new ConditionalField("$.list",
+                ConditionalField.ConditionOp.CONTAINS, 1.0d,
+                new BodyOp(BodyOp.BodyOpType.SET, "$.containsOk", true));
+        ConditionalField mapHit = new ConditionalField("$.obj",
+                ConditionalField.ConditionOp.EQUALS, Map.of("n", 2L),
+                new BodyOp(BodyOp.BodyOpType.SET, "$.mapOk", true));
+        ConditionalField nullHit = new ConditionalField("$.nil",
+                ConditionalField.ConditionOp.EQUALS, null,
+                new BodyOp(BodyOp.BodyOpType.SET, "$.nullOk", true));
+        FieldReplacer.ReplaceResult r = FieldReplacer.replace(
+                MediaType.parse("application/json"),
+                "{\"num\":1,\"list\":[1,\"a\"],\"obj\":{\"n\":2},\"nil\":null}",
+                List.of(),
+                List.of(numberHit, listHit, containsHit, mapHit, nullHit));
+        assertTrue(r.failures().isEmpty());
+        assertTrue(r.body().contains("\"ok\":true"));
+        assertTrue(r.body().contains("\"listOk\":true"));
+        assertTrue(r.body().contains("\"containsOk\":true"));
+        assertTrue(r.body().contains("\"mapOk\":true"));
+        assertTrue(r.body().contains("\"nullOk\":true"));
+    }
+
+    @Test
     public void jsonConditionalOperationsUseFluentCondition() {
         ConditionalField hit = new ConditionalField("$[0].status",
                 ConditionalField.ConditionOp.EQUALS, "ACTIVE",

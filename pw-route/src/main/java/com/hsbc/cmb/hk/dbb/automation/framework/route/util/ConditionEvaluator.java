@@ -5,6 +5,8 @@ import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.ConditionalField.Condi
 import com.jayway.jsonpath.DocumentContext;
 import com.jayway.jsonpath.PathNotFoundException;
 
+import java.util.Map;
+
 /**
  * 条件字段操作的条件评估器。
  *
@@ -60,10 +62,34 @@ public final class ConditionEvaluator {
     }
 
     private static boolean eq(Object actual, Object expected) {
+        if (actual == null || expected == null) {
+            return actual == expected;
+        }
         if (actual instanceof Number an && expected instanceof Number en) {
             return Double.compare(an.doubleValue(), en.doubleValue()) == 0;
         }
-        return actual != null && actual.equals(expected);
+        if (actual instanceof Map<?, ?> am && expected instanceof Map<?, ?> em) {
+            if (am.size() != em.size()) {
+                return false;
+            }
+            for (Map.Entry<?, ?> entry : am.entrySet()) {
+                if (!em.containsKey(entry.getKey()) || !eq(entry.getValue(), em.get(entry.getKey()))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (actual instanceof Iterable<?> ai && expected instanceof Iterable<?> ei) {
+            java.util.Iterator<?> aIt = ai.iterator();
+            java.util.Iterator<?> eIt = ei.iterator();
+            while (aIt.hasNext() && eIt.hasNext()) {
+                if (!eq(aIt.next(), eIt.next())) {
+                    return false;
+                }
+            }
+            return !aIt.hasNext() && !eIt.hasNext();
+        }
+        return actual.equals(expected);
     }
 
     private static boolean contains(Object actual, Object expected) {
@@ -73,6 +99,14 @@ public final class ConditionEvaluator {
         if (actual instanceof Iterable<?> iterable) {
             for (Object item : iterable) {
                 if (eq(item, expected)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (actual instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (eq(entry.getKey(), expected) || eq(entry.getValue(), expected)) {
                     return true;
                 }
             }
