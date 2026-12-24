@@ -20,7 +20,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * {@link FileConfigResolver} 单测：HOCON 扁平化、classpath / 工程根目录 / 显式路径的来源合并、
+ * {@link FileConfigResolver} 单测：HOCON 扁平化、classpath / 工程根目录的来源合并、
  * 缺配置优雅降级。
  *
  * <p>扁平化经 package-private {@link FileConfigResolver#flatten} 直接验证；
@@ -116,13 +116,12 @@ public class FileConfigResolverTest {
         write(new File(root, "pw.properties"), "framework.test.key=from-properties\n");
         write(new File(root, "pw.conf"), "framework.test.key = \"from-conf\"\n");
 
-        Map<String, String> loaded = FileConfigResolver.load(
-                List.of(root.toPath()), List.of());
+        Map<String, String> loaded = FileConfigResolver.load(List.of(root.toPath()));
 
         assertEquals("from-conf", loaded.get("framework.test.key"));
     }
 
-    /** 层级优先级：classpath < 工程根目录 < 显式目录；低层独有键仍保留。 */
+    /** 层级优先级：classpath < 工程根目录；低层独有键仍保留。 */
     @Test
     public void laterDirectoryOverridesEarlierAndKeepsOtherKeys() throws Exception {
         File projectRoot = folder.newFolder("root-tier");
@@ -132,68 +131,61 @@ public class FileConfigResolverTest {
         write(new File(overrideDir, "pw.properties"), "framework.test.shared=override\n");
 
         Map<String, String> loaded = FileConfigResolver.load(
-                List.of(projectRoot.toPath(), overrideDir.toPath()), List.of());
+                List.of(projectRoot.toPath(), overrideDir.toPath()));
 
         assertEquals("override", loaded.get("framework.test.shared"));
         assertEquals("低层独有键不得被覆盖掉的层清空", "kept", loaded.get("framework.test.only.root"));
     }
 
-    /** 显式单文件优先级最高，且 HOCON 嵌套对象在磁盘来源同样递归扁平化。 */
+    /** HOCON 嵌套对象在磁盘来源同样递归扁平化。 */
     @Test
-    public void explicitFileWinsAndHoconIsFlattened() throws Exception {
-        File root = folder.newFolder("with-explicit-file");
-        write(new File(root, "pw.properties"), "framework.test.key=from-directory\n");
-        File explicit = folder.newFile("override.conf");
-        write(explicit, "framework { test { key = \"from-explicit\" } }\n");
-        File explicitProps = new File(root, "extra.properties");
-        write(explicitProps, "framework.test.extra=extra-value\n");
+    public void hoconFromDirectoryIsFlattened() throws Exception {
+        File root = folder.newFolder("with-hocon");
+        write(new File(root, "pw.conf"),
+                "framework { test { key = \"from-conf\" } }\n");
 
-        Map<String, String> loaded = FileConfigResolver.load(
-                List.of(root.toPath()), List.of(explicit.toPath(), explicitProps.toPath()));
+        Map<String, String> loaded = FileConfigResolver.load(List.of(root.toPath()));
 
-        assertEquals("from-explicit", loaded.get("framework.test.key"));
-        assertEquals("extra-value", loaded.get("framework.test.extra"));
+        assertEquals("from-conf", loaded.get("framework.test.key"));
     }
 
-    /** 目录 / 文件缺失时优雅降级，不抛异常、不污染其它来源。 */
+    /** 目录缺失时优雅降级，不抛异常、不污染其它来源。 */
     @Test
     public void missingExternalSourcesAreSkippedGracefully() throws Exception {
         File empty = folder.newFolder("empty-root");
         Path absent = new File(empty, "no-such-dir").toPath();
 
         Map<String, String> loaded = FileConfigResolver.load(
-                List.of(empty.toPath(), absent), List.of(absent.resolve("missing.conf")));
+                List.of(empty.toPath(), absent));
 
         assertNotNull(loaded);
         assertNull(loaded.get("framework.test.absent.key"));
     }
 
-    /** -Dpw.config.dir 显式目录端到端生效（CI 把配置放到工程外路径的场景）。 */
+    /** 不再支持 pw.config.dir / pw.config.file 等额外引导开关，单键覆盖走 ConfigReader 系统属性 / 环境变量。 */
     @Test
-    public void explicitDirectorySystemPropertyIsHonoured() throws Exception {
-        File external = folder.newFolder("external-config");
-        write(new File(external, "pw.properties"), "framework.test.external.key=external-value\n");
+    public void explicitConfigLocationPropertiesAreIgnored() throws Exception {
+        File project = folder.newFolder("project-no-explicit");
+        write(new File(project, "pw.properties"), "framework.test.local.key=local-value\n");
+        File externalDir = folder.newFolder("external-config");
+        write(new File(externalDir, "pw.properties"), "framework.test.external.key=external-value\n");
+        File externalFile = folder.newFile("external.conf");
+        write(externalFile, "framework.test.local.key = \"external-file\"\n");
 
-        String previous = System.getProperty(FileConfigResolver.CONFIG_DIR_PROPERTY);
+        String previousUserDir = System.getProperty("user.dir");
+        String previousDir = System.getProperty("pw.config.dir");
+        String previousFile = System.getProperty("pw.config.file");
+        System.setProperty("user.dir", project.getAbsolutePath());
+        System.setProperty("pw.config.dir", externalDir.getAbsolutePath());
+        System.setProperty("pw.config.file", externalFile.getAbsolutePath());
         try {
-            System.setProperty(FileConfigResolver.CONFIG_DIR_PROPERTY, external.getAbsolutePath());
-            assertEquals("external-value",
-                    new FileConfigResolver().resolve("framework.test.external.key"));
+            FileConfigResolver resolver = new FileConfigResolver();
+            assertEquals("local-value", resolver.resolve("framework.test.local.key"));
+            assertNull(resolver.resolve("framework.test.external.key"));
         } finally {
-            restore(FileConfigResolver.CONFIG_DIR_PROPERTY, previous);
-        }
-    }
-
-    /** 显式位置指向不存在的目录时只告警，不得打断配置层。 */
-    @Test
-    public void missingExplicitDirectoryDoesNotBreakResolve() {
-        String previous = System.getProperty(FileConfigResolver.CONFIG_DIR_PROPERTY);
-        try {
-            System.setProperty(FileConfigResolver.CONFIG_DIR_PROPERTY,
-                    new File(folder.getRoot(), "definitely-absent").getAbsolutePath());
-            assertNull(new FileConfigResolver().resolve("framework.test.absent.key"));
-        } finally {
-            restore(FileConfigResolver.CONFIG_DIR_PROPERTY, previous);
+            restore("user.dir", previousUserDir);
+            restore("pw.config.dir", previousDir);
+            restore("pw.config.file", previousFile);
         }
     }
 

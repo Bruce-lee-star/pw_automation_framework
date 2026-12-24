@@ -38,18 +38,12 @@ import java.util.Properties;
  *   <li><b>工程根目录</b>下的 {@code pw.properties} → {@code pw.conf}。工程根目录取
  *       {@code System.getProperty("user.dir")}，即 Maven / IDEA 运行时的 {@code ${basedir}}
  *       （与 {@code pom.xml} 同级）。仅从 classloader 读取时，放在这里的配置会静默失效；</li>
- *   <li>显式目录 {@code -Dpw.config.dir=...} / 环境变量 {@code PW_CONFIG_DIR}
- *       （其下同样按 {@code pw.properties} → {@code pw.conf} 顺序），
- *       以及显式单文件 {@code -Dpw.config.file=...} / {@code PW_CONFIG_FILE}。</li>
  * </ol>
  *
- * <p><b>为什么外部文件优先于 classpath</b>：classpath 里的是构建物内置默认值，工程根目录 /
- * 显式路径是部署与 CI 注入的覆盖层（CI 全新检出时配置常落在工程目录或工程外路径）。
- * 与 Spring Boot「外部 config 覆盖 classpath 内置配置」约定一致；两者内容相同时结果不变。</p>
- *
- * <p><b>为什么显式位置用专用系统属性而不是配置键</b>：文件来源必须先于配置读取确定，
- * 不能用配置系统自身引导配置系统（鸡生蛋）。这些键只由本类直读，
- * 不进入 {@code ConfigRegistry}，也不参与 {@code ConfigKeysGoldenTest} 键集。</p>
+ * <p><b>为什么外部文件优先于 classpath</b>：classpath 里的是构建物内置默认值，工程根目录是
+ * 部署与 CI 覆盖层；单键覆盖直接走 {@code ConfigReader} 的系统属性 / 环境变量层序即可，
+ * 不再为配置文件位置引入额外的引导开关。与 Spring Boot「外部 config 覆盖 classpath 内置配置」
+ * 约定一致；两者内容相同时结果不变。</p>
  *
  * <p><b>HOCON 语义</b>：同一 Typesafe Config 解析器，嵌套对象与点分叶子键
  * （如 {@code token.security.url}）统一递归扁平化为点分键。缺文件 / 解析失败均跳过该来源，
@@ -73,15 +67,6 @@ import java.util.Properties;
 public final class FileConfigResolver implements ConfigResolver {
 
     private static final Logger log = LoggerFactory.getLogger(FileConfigResolver.class);
-
-    /** 显式配置目录（系统属性），其下查找 pw.properties / pw.conf。 */
-    public static final String CONFIG_DIR_PROPERTY = "pw.config.dir";
-    /** 显式配置文件（系统属性），单文件，优先级最高。 */
-    public static final String CONFIG_FILE_PROPERTY = "pw.config.file";
-    /** 显式配置目录的环境变量形式。 */
-    public static final String CONFIG_DIR_ENV = "PW_CONFIG_DIR";
-    /** 显式配置文件的环境变量形式。 */
-    public static final String CONFIG_FILE_ENV = "PW_CONFIG_FILE";
 
     /** 读取来源（文件名），<b>从低到高</b>排列，后读覆盖先读。 */
     private static final String[] SOURCES = {
@@ -130,7 +115,7 @@ public final class FileConfigResolver implements ConfigResolver {
             loading = true;
             LoadResult result;
             try {
-                result = loadDetailed(externalDirectories(), explicitFiles());
+                result = loadDetailed(directories());
                 local = result.values();
                 // 【顺序不可调换】先发布快照，再打日志：
                 // 上报日志本身会走 %msg Converter，此时重入必须命中已发布的 flattened。
@@ -147,7 +132,7 @@ public final class FileConfigResolver implements ConfigResolver {
     private static void reportLoaded(LoadResult result) {
         if (result.sources().isEmpty()) {
             log.debug("[FileConfigResolver] no pw.properties / pw.conf found"
-                    + " (classpath, project root or explicit location)");
+                    + " (classpath or project root)");
         } else {
             log.info("[FileConfigResolver] loaded {} file config key(s) from {}",
                     result.values().size(), result.sources());
@@ -155,20 +140,20 @@ public final class FileConfigResolver implements ConfigResolver {
     }
 
     /**
-     * 按「classpath → 工程根目录 → 显式目录 → 显式文件」逐层合并。
-     * 每个来源按 {@link #SOURCES} 顺序读取（后覆盖先），层级之间外部覆盖 classpath。
+     * 按「classpath → 磁盘目录」逐层合并；每个来源按 {@link #SOURCES} 顺序读取（后覆盖先），
+     * 磁盘目录覆盖 classpath。
      *
      * <p>包级私有：供单测注入临时目录，无需改写 JVM 全局 {@code user.dir}。</p>
      */
-    static Map<String, String> load(List<Path> directories, List<Path> files) {
-        return loadDetailed(directories, files).values();
+    static Map<String, String> load(List<Path> directories) {
+        return loadDetailed(directories).values();
     }
 
     /**
      * 同 {@link #load}，但额外带回「实际命中的来源」供 {@link #reportLoaded} 在快照发布后上报。
      * 本方法<b>不打 INFO</b>：加载期间的日志必须先有重入保护或已发布快照，见类注释。
      */
-    private static LoadResult loadDetailed(List<Path> directories, List<Path> files) {
+    private static LoadResult loadDetailed(List<Path> directories) {
         Map<String, String> merged = new LinkedHashMap<>();
         List<String> loaded = new ArrayList<>();
 
@@ -186,24 +171,6 @@ public final class FileConfigResolver implements ConfigResolver {
                     String display = file.toString();
                     merge(merged, loaded, parse(source, readDisk(file), display), display);
                 }
-            }
-        }
-        if (files != null) {
-            for (Path file : files) {
-                if (file == null) {
-                    continue;
-                }
-                // Path.getFileName() 在「根路径 / 空路径」上返回 null（如 -Dpw.config.file=C:\ 或 /）。
-                // 这类路径不可能指向 pw.properties / pw.conf，直接跳过；旧实现直接解引用会 NPE
-                // （SpotBugs NP_NULL_ON_SOME_PATH_FROM_RETURN_VALUE）。
-                Path fileName = file.getFileName();
-                if (fileName == null) {
-                    log.warn("[FileConfigResolver] explicit config path has no file name, skipped: {}", file);
-                    continue;
-                }
-                String display = file.toString();
-                merge(merged, loaded,
-                        parse(fileName.toString(), readDisk(file), display), display);
             }
         }
 
@@ -317,48 +284,13 @@ public final class FileConfigResolver implements ConfigResolver {
         }
     }
 
-    /** 工程根目录在前（低），显式目录在后（高）；显式位置缺失时告警，避免静默失效重演。 */
-    private static List<Path> externalDirectories() {
-        List<Path> directories = new ArrayList<>();
+    /** 磁盘文件层 = JVM 工作目录（Maven surefire/failsafe 默认 ${basedir}）。 */
+    private static List<Path> directories() {
         Path projectRoot = projectRoot();
-        if (projectRoot != null) {
-            directories.add(projectRoot);
-        }
-        String configured = firstNonBlank(System.getProperty(CONFIG_DIR_PROPERTY),
-                System.getenv(CONFIG_DIR_ENV));
-        if (configured != null) {
-            Path directory = resolvePath(configured);
-            if (directory == null || !Files.isDirectory(directory)) {
-                log.warn("[FileConfigResolver] {} points to a missing/invalid directory: {}",
-                        CONFIG_DIR_PROPERTY, configured);
-            } else {
-                directories.add(directory);
-            }
-        }
-        return directories;
+        return projectRoot == null ? List.of() : List.of(projectRoot);
     }
 
-    private static List<Path> explicitFiles() {
-        List<Path> files = new ArrayList<>();
-        String configured = firstNonBlank(System.getProperty(CONFIG_FILE_PROPERTY),
-                System.getenv(CONFIG_FILE_ENV));
-        if (configured != null) {
-            Path file = resolvePath(configured);
-            if (file == null || !Files.isRegularFile(file)) {
-                log.warn("[FileConfigResolver] {} points to a missing/invalid file: {}",
-                        CONFIG_FILE_PROPERTY, configured);
-            } else {
-                files.add(file);
-            }
-        }
-        return files;
-    }
-
-    /**
-     * 工程根目录 = JVM 工作目录（Maven surefire/failsafe 默认 ${basedir}）。
-     * <p>刻意不复用 {@link #resolvePath(String)}：后者对相对路径会回调本方法，
-     * 若 {@code user.dir} 恰为相对路径将形成无限递归。</p>
-     */
+    /** 工程根目录 = JVM 工作目录（Maven surefire/failsafe 默认 ${basedir}）。 */
     static Path projectRoot() {
         String workingDirectory = System.getProperty("user.dir");
         if (workingDirectory == null || workingDirectory.isBlank()) {
@@ -371,27 +303,5 @@ public final class FileConfigResolver implements ConfigResolver {
                     workingDirectory, e.toString());
             return null;
         }
-    }
-
-    /** 相对路径按工程根目录解析；非法路径返回 null 而非抛出，保证配置层永不打断启动。 */
-    private static Path resolvePath(String raw) {
-        try {
-            Path path = Paths.get(raw.trim());
-            if (path.isAbsolute()) {
-                return path.normalize();
-            }
-            Path root = projectRoot();
-            return (root == null ? path : root.resolve(path)).toAbsolutePath().normalize();
-        } catch (RuntimeException e) {
-            log.warn("[FileConfigResolver] invalid config path '{}': {}", raw, e.toString());
-            return null;
-        }
-    }
-
-    private static String firstNonBlank(String first, String second) {
-        if (first != null && !first.isBlank()) {
-            return first;
-        }
-        return second != null && !second.isBlank() ? second : null;
     }
 }
