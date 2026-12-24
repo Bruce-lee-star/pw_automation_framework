@@ -36,10 +36,6 @@ public final class ReactorFileConfigResolver implements ConfigResolver {
     private static Map<String, String> load() {
         Map<String, String> merged = new LinkedHashMap<>();
         Path base = Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
-        String explicit = System.getProperty("pw.config.file");
-        if (explicit != null && !explicit.isBlank()) {
-            readFile(Path.of(explicit), merged);
-        }
         for (String relative : List.of(
                 "pw.conf",
                 "pw.properties",
@@ -48,6 +44,11 @@ public final class ReactorFileConfigResolver implements ConfigResolver {
                 "config/application.conf",
                 "src/test/resources/config/application.conf")) {
             readFile(base.resolve(relative), merged);
+        }
+        // Explicit -Dpw.config.file is the highest-priority file layer (same contract as pw-web-ui).
+        String explicit = System.getProperty("pw.config.file");
+        if (explicit != null && !explicit.isBlank()) {
+            readFile(Path.of(explicit), merged);
         }
         return Map.copyOf(merged);
     }
@@ -137,7 +138,7 @@ public final class ReactorFileConfigResolver implements ConfigResolver {
             char c = line.charAt(i);
             if (c == '"') {
                 quoted = !quoted;
-            } else if (!quoted && c == '#' && i + 1 < line.length()) {
+            } else if (!quoted && c == '#') {
                 return line.substring(0, i);
             } else if (!quoted && c == '/' && i + 1 < line.length() && line.charAt(i + 1) == '/'
                     && (i == 0 || Character.isWhitespace(line.charAt(i - 1)))) {

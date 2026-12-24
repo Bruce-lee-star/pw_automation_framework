@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ReactorCompareCoordinatorTest {
 
@@ -330,6 +331,25 @@ class ReactorCompareCoordinatorTest {
         assertThat(Files.readString(root.resolve("target").resolve("index.html"), StandardCharsets.UTF_8))
                 .isEqualTo("target-index");
         assertThat(Files.isRegularFile(root.resolve("target/api-compare/latest.json"))).isTrue();
+    }
+
+    @Test
+    @DisplayName("报告根包含 Reactor 根时拒绝编排，防止发布阶段删除源码与模块目录")
+    void reportRootContainingReactorRootIsRejected() throws Exception {
+        Path pom = root.resolve("pom.xml");
+        Files.writeString(pom, "<project/>", StandardCharsets.UTF_8);
+        Path src = Files.createDirectories(root.resolve("src")).resolve("Main.java");
+        Files.writeString(src, "class Main {}", StandardCharsets.UTF_8);
+        ReactorContext context = new ReactorContext(root, root, Path.of("mvn.cmd"), List.of("test"),
+                Map.of("PW_API_COMPARE_PHASE", ""), TARGET, BASELINE);
+        ReactorCompareCoordinator coordinator = new ReactorCompareCoordinator(inv -> handle(inv, 0, 0, 0));
+
+        assertThatThrownBy(() -> coordinator.coordinate(context))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("report output");
+        assertThat(invocations).isEmpty();
+        assertThat(Files.readString(pom, StandardCharsets.UTF_8)).isEqualTo("<project/>");
+        assertThat(Files.readString(src, StandardCharsets.UTF_8)).isEqualTo("class Main {}");
     }
 
     @Test

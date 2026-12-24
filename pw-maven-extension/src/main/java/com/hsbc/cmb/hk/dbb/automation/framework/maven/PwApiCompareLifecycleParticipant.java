@@ -23,9 +23,15 @@ import java.util.Properties;
  */
 public final class PwApiCompareLifecycleParticipant extends AbstractMavenLifecycleParticipant {
 
+    private static final List<String> MASKED_FLAGS = List.of(
+            "skipTests", "skipITs", "maven.test.skip", "maven.clean.skip", "maven.failsafe.skip");
+
     @Override
     public void afterProjectsRead(MavenSession session) throws MavenExecutionException {
-        Map<String, String> env = System.getenv();
+        afterProjectsRead(session, System.getenv());
+    }
+
+    void afterProjectsRead(MavenSession session, Map<String, String> env) throws MavenExecutionException {
         if (ReactorCompareCoordinator.isChildRound(env)) {
             return;
         }
@@ -34,7 +40,12 @@ public final class PwApiCompareLifecycleParticipant extends AbstractMavenLifecyc
             return;
         }
         try {
-            ReactorContext context = buildContext(session, env, target.trim());
+            List<String> args = resolveArgs(session, env);
+            if (!MavenCommandLine.parse(args).hasBuildGoals()) {
+                // clean-only / 无测试生命周期目标：保留外层原生命令，不能屏蔽 clean。
+                return;
+            }
+            ReactorContext context = buildContext(session, env, target.trim(), args);
             maskOuterLifecycle(session);
             int exit = new ReactorCompareCoordinator(new ProcessRoundRunner()).coordinate(context);
             if (exit != 0) {
@@ -51,13 +62,18 @@ public final class PwApiCompareLifecycleParticipant extends AbstractMavenLifecyc
         }
     }
 
-    private static ReactorContext buildContext(MavenSession session, Map<String, String> env, String target) {
+    static List<String> resolveArgs(MavenSession session, Map<String, String> env) {
         MavenExecutionRequest request = session.getRequest();
-        Path root = resolveRoot(session, request);
         String rawArgs = env.get("MAVEN_CMD_LINE_ARGS");
-        List<String> args = (rawArgs == null || rawArgs.isBlank())
+        return (rawArgs == null || rawArgs.isBlank())
                 ? fallbackArgs(session, request)
                 : tokenize(rawArgs);
+    }
+
+    private static ReactorContext buildContext(MavenSession session, Map<String, String> env,
+                                               String target, List<String> args) {
+        MavenExecutionRequest request = session.getRequest();
+        Path root = resolveRoot(session, request);
         Path executable = MavenCommandLine.resolveExecutable(root, env::get);
         Path reportRoot = resolveReportRoot(session, env, root);
         String baseline = ApiCompareConfig.baselineBaseUri();
@@ -124,14 +140,68 @@ public final class PwApiCompareLifecycleParticipant extends AbstractMavenLifecyc
         }
     }
 
-    private static List<String> fallbackArgs(MavenSession session, MavenExecutionRequest request) {
+    static List<String> fallbackArgs(MavenSession session, MavenExecutionRequest request) {
         List<String> args = new ArrayList<>();
         if (request.isOffline()) {
             args.add("-o");
         }
+        if (request.isUpdateSnapshots()) {
+            args.add("-U");
+        }
+        List<String> projects = new ArrayList<>();
+        if (request.getSelectedProjects() != null) {
+            projects.addAll(request.getSelectedProjects());
+        }
+        if (request.getExcludedProjects() != null) {
+            for (String excluded : request.getExcludedProjects()) {
+                projects.add("!" + excluded);
+            }
+        }
+        if (!projects.isEmpty()) {
+            args.add("-pl");
+            args.add(String.join(",", projects));
+        }
+        List<String> profiles = new ArrayList<>();
+        if (request.getActiveProfiles() != null) {
+            profiles.addAll(request.getActiveProfiles());
+        }
+        if (request.getInactiveProfiles() != null) {
+            for (String inactive : request.getInactiveProfiles()) {
+                profiles.add("!" + inactive);
+            }
+        }
+        if (!profiles.isEmpty()) {
+            args.add("-P");
+            args.add(String.join(",", profiles));
+        }
+        if (request.getResumeFrom() != null && !request.getResumeFrom().isBlank()) {
+            args.add("-rf");
+            args.add(request.getResumeFrom());
+        }
+        String make = request.getMakeBehavior();
+        if (MavenExecutionRequest.REACTOR_MAKE_UPSTREAM.equals(make)
+                || MavenExecutionRequest.REACTOR_MAKE_BOTH.equals(make)) {
+            args.add("-am");
+        }
+        if (MavenExecutionRequest.REACTOR_MAKE_DOWNSTREAM.equals(make)
+                || MavenExecutionRequest.REACTOR_MAKE_BOTH.equals(make)) {
+            args.add("-amd");
+        }
+        if (request.getDegreeOfConcurrency() > 1) {
+            args.add("-T");
+            args.add(String.valueOf(request.getDegreeOfConcurrency()));
+        }
+        addFile(args, "-f", request.getPom());
+        addFile(args, "-s", request.getUserSettingsFile());
+        addFile(args, "-gs", request.getGlobalSettingsFile());
+        addFile(args, "-t", request.getUserToolchainsFile());
+        addFile(args, "-gt", request.getGlobalToolchainsFile());
         Properties user = request.getUserProperties();
         if (user != null) {
             for (String name : user.stringPropertyNames()) {
+                if (MASKED_FLAGS.contains(name)) {
+                    continue;
+                }
                 args.add("-D" + name + "=" + user.getProperty(name));
             }
         }
@@ -140,6 +210,14 @@ public final class PwApiCompareLifecycleParticipant extends AbstractMavenLifecyc
             args.addAll(goals);
         }
         return args;
+    }
+
+    private static void addFile(List<String> args, String option, File file) {
+        if (file != null) {
+            args.add(option);
+            // Maven CLI options are platform-neutral; normalize Windows separators for stable args.
+            args.add(file.getPath().replace('\\', '/'));
+        }
     }
 
     static List<String> tokenize(String commandLine) {

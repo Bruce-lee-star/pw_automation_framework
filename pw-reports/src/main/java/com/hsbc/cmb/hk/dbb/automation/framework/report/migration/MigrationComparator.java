@@ -434,7 +434,7 @@ public final class MigrationComparator {
             }
         }
         List<JsonNode> selected = new ArrayList<>();
-        Map<String, Boolean> finalPresent = new LinkedHashMap<>();
+        Map<String, Integer> maxSelectedAttempt = new LinkedHashMap<>();
         for (JsonNode record : records) {
             int attempt = Math.max(1, record.path("caseAttempt").asInt(1));
             int finalAttempt = attempt;
@@ -444,20 +444,27 @@ public final class MigrationComparator {
             if (attempt >= finalAttempt) {
                 selected.add(record);
                 for (String key : caseKeys(record)) {
-                    finalPresent.put(key, Boolean.TRUE);
+                    maxSelectedAttempt.merge(key, attempt, Math::max);
                 }
             }
         }
         // 最终 attempt 没有任何接口证据，但更早 attempt 有：不能回退旧 attempt，整轮降 INCONCLUSIVE。
+        // 每次 attempt 的 caseId 都可能不同（带时间戳），必须按共享逻辑键取"已选最大 attempt"，
+        // 不能要求旧 attempt 的专属 caseId 也出现在最终 record 中，否则每次 rerun 都会误报缺口。
         boolean gap = false;
         for (JsonNode record : records) {
-            for (String key : caseKeys(record)) {
-                if (!Boolean.TRUE.equals(finalPresent.get(key))) {
-                    gap = true;
-                    break;
-                }
+            List<String> keys = caseKeys(record);
+            if (keys.isEmpty()) {
+                continue;
             }
-            if (gap) {
+            int expected = 1;
+            int present = 0;
+            for (String key : keys) {
+                expected = Math.max(expected, attemptsByKey.getOrDefault(key, 1));
+                present = Math.max(present, maxSelectedAttempt.getOrDefault(key, 0));
+            }
+            if (present < expected) {
+                gap = true;
                 break;
             }
         }
@@ -810,7 +817,12 @@ public final class MigrationComparator {
                              Path baselineDir, Path candidateDir, EffectivePolicy effective) {
         String baseSha = base.path("sha256").asText("");
         String candSha = cand.path("sha256").asText("");
-        if (baseSha.equals(candSha)) {
+        if (!baseSha.isEmpty() || !candSha.isEmpty()) {
+            if (baseSha.equals(candSha)) {
+                return Verdict.EQUAL;
+            }
+        } else if (!hasBodyContent(base) && !hasBodyContent(cand)) {
+            // 两侧都没有正文元数据（普通空正文）：无可比内容。
             return Verdict.EQUAL;
         }
         String baseText = readBody(baselineDir, base);
@@ -823,9 +835,10 @@ public final class MigrationComparator {
                         candSha.isEmpty() ? "absent" : candSha, ignoreSource);
                 return Verdict.EQUAL;
             }
-            addDiff(diffs, prefix, "BODY_MISMATCH", ERROR,
+            // sidecar 缺失/不可读属于证据不完整，不是契约差异：fail-closed 降 INCONCLUSIVE。
+            addDiff(diffs, prefix, "BODY_EVIDENCE_MISSING", WARN,
                     baseSha.isEmpty() ? "absent" : baseSha, candSha.isEmpty() ? "absent" : candSha);
-            return Verdict.FAIL;
+            return Verdict.INCONCLUSIVE;
         }
         JsonNode baseJson = tryParseJson(baseText);
         JsonNode candJson = tryParseJson(candText);
@@ -959,6 +972,14 @@ public final class MigrationComparator {
         }
         String inline = body.path("text").asText(null);
         return inline;
+    }
+
+    /** 正文节点是否仍携带可读正文引用（sidecar 或内联文本）。 */
+    private static boolean hasBodyContent(JsonNode body) {
+        if (body == null || body.isMissingNode() || body.isNull()) {
+            return false;
+        }
+        return !body.path("sidecar").asText("").isBlank() || !body.path("text").asText("").isBlank();
     }
 
     /** 报告内嵌正文上限（字符）：超过就截断，报告里标注 truncated，不静默丢。 */

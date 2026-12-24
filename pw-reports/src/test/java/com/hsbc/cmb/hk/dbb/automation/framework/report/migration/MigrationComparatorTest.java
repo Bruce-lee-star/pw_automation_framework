@@ -1330,4 +1330,75 @@ class MigrationComparatorTest {
         assertThat(report.path("runs").path("baseline").path("cases").get(0)
                 .path("records").asInt()).isZero();
     }
+
+    @Test
+    @DisplayName("rerun 每次 attempt 的 caseId 都带时间戳不同：最终 attempt 有证据时不得误报 EVIDENCE_GAP")
+    void rerunWithDistinctAttemptCaseIdsIsNotFlaggedAsGap() throws IOException {
+        String logical = "TDD|RetryTest|flaky|/orders/1001";
+        Path baseDir = roleDir("baseline", "run-base-1");
+        Path candDir = roleDir("candidate", "run-cand-2");
+        ObjectNode attempt1 = record(baseDir, "flaky-20261224-1001", LEGACY, 200, "{\"id\":1}", "Mon");
+        attempt1.put("logicalCaseKey", logical);
+        attempt1.put("caseAttempt", 1);
+        ObjectNode attempt2 = record(baseDir, "flaky-20261224-2001", LEGACY, 200, "{\"id\":1}", "Mon");
+        attempt2.put("logicalCaseKey", logical);
+        attempt2.put("caseAttempt", 2);
+        ObjectNode candidate = record(candDir, "flaky-20261224-3001", NEW, 200, "{\"id\":1}", "Mon");
+        candidate.put("logicalCaseKey", logical);
+        candidate.put("caseAttempt", 1);
+        Path base = snapshot(baseDir, List.of(attempt1, attempt2));
+        Path cand = snapshot(candDir, List.of(candidate));
+        writeRunJsonWithLogicalKeys(baseDir, "run-base-1",
+                "flaky-20261224-2001", "SUCCESS", logical);
+        ObjectNode baseRun = (ObjectNode) MAPPER.readTree(
+                Files.readString(baseDir.resolve("run.json"), StandardCharsets.UTF_8));
+        ((ObjectNode) baseRun.path("cases").get(0)).put("attempts", 2);
+        Files.writeString(baseDir.resolve("run.json"), MAPPER.writeValueAsString(baseRun),
+                StandardCharsets.UTF_8);
+        writeRunJsonWithLogicalKeys(candDir, "run-cand-2",
+                "flaky-20261224-3001", "SUCCESS", logical);
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out-rerun-distinct-ids"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.EQUAL);
+        assertThat(result.report().path("evidence").path("inconclusiveReasons").toString())
+                .doesNotContain("RERUN_FINAL_ATTEMPT_EVIDENCE_GAP");
+    }
+
+    @Test
+    @DisplayName("同一 body 两侧 sha256 缺失但 sidecar 内容不同：不得直接判 EQUAL")
+    void blankBodyShaDoesNotHideDifferentSidecarContent() throws IOException {
+        Path baseDir = roleDir("baseline", "run-base-1");
+        Path candDir = roleDir("candidate", "run-cand-2");
+        ObjectNode baseRecord = record(baseDir, "c1", LEGACY, 200, "{\"id\":1}", "Mon");
+        ObjectNode candRecord = record(candDir, "c1", NEW, 200, "{\"id\":2}", "Mon");
+        ((ObjectNode) baseRecord.path("response").path("body")).remove("sha256");
+        ((ObjectNode) candRecord.path("response").path("body")).remove("sha256");
+        Path base = snapshot(baseDir, List.of(baseRecord));
+        Path cand = snapshot(candDir, List.of(candRecord));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out-blank-sha"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
+        assertThat(diffsOf(result.report(), "BODY_MISMATCH")).isNotEmpty();
+    }
+
+    @Test
+    @DisplayName("正文 sidecar 缺失属于证据不完整：必须降 INCONCLUSIVE，不能伪造 BODY_MISMATCH 契约失败")
+    void missingBodySidecarIsInconclusiveNotContractFailure() throws IOException {
+        Path baseDir = roleDir("baseline", "run-base-1");
+        Path candDir = roleDir("candidate", "run-cand-2");
+        ObjectNode baseRecord = record(baseDir, "c1", LEGACY, 200, "{\"id\":1}", "Mon");
+        ObjectNode candRecord = record(candDir, "c1", NEW, 200, "{\"id\":2}", "Mon");
+        Files.delete(baseDir.resolve(baseRecord.path("response").path("body").path("sidecar").asText()));
+        Path base = snapshot(baseDir, List.of(baseRecord));
+        Path cand = snapshot(candDir, List.of(candRecord));
+
+        var result = new MigrationComparator().compare(base, cand, root.resolve("out-missing-sidecar"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        assertThat(diffsOf(result.report(), "BODY_MISMATCH")).isEmpty();
+        assertThat(diffsOf(result.report(), "BODY_EVIDENCE_MISSING")).isNotEmpty();
+        assertThat(result.report().path("summary").path("hardFailures").asInt()).isZero();
+    }
 }

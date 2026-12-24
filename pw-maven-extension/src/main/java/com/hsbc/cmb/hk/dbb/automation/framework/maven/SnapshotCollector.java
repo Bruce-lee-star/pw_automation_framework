@@ -194,10 +194,16 @@ final class SnapshotCollector {
                 }
                 copyDirectory(dir.resolve("bodies"), aggregateDir.resolve("bodies"));
                 JsonNode meta = readObject(dir.resolve("meta.json"));
-                if (meta != null) {
-                    captureErrors += meta.path("captureError").asLong(0);
-                }
                 JsonNode runDoc = readObject(dir.resolve("run.json"));
+                long dirCaptureErrors = 0;
+                if (meta != null) {
+                    dirCaptureErrors = Math.max(dirCaptureErrors, meta.path("captureError").asLong(0));
+                }
+                if (runDoc != null) {
+                    dirCaptureErrors = Math.max(dirCaptureErrors,
+                            runDoc.path("run").path("captureError").asLong(0));
+                }
+                captureErrors += dirCaptureErrors;
                 if (runDoc != null) {
                     JsonNode run = runDoc.path("run");
                     if (firstRunId.isEmpty()) {

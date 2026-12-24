@@ -73,6 +73,12 @@ public final class ReactorCompareCoordinator {
         }
         boolean sameHost = ApiCompareConfig.sameBaseUri(baseline, target);
         Path finalReportRoot = context.finalReportRoot().toAbsolutePath().normalize();
+        Path reactorRoot = context.root().toAbsolutePath().normalize();
+        if (reactorRoot.startsWith(finalReportRoot)) {
+            // 发布阶段会清理报告根下的历史产物；指向工程根或祖先会删除源码与模块目录。
+            throw new IllegalArgumentException(
+                    "configured report output must not contain the Maven reactor root");
+        }
         Path cleanLog = null;
         if (maven.cleanRequested() && !sameHost) {
             cleanLog = Files.createTempFile("pw-api-compare-clean-", ".log");

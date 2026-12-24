@@ -23,7 +23,14 @@ final class TddExtensionDetector {
         if (method != null && hasExtension(method, new HashSet<>())) {
             return true;
         }
-        return testClass != null && hasExtension(testClass, new HashSet<>());
+        // JUnit 5 @Nested/内部测试类继承外层类声明的扩展，必须沿 enclosing class 链检查。
+        for (Class<?> current = testClass; current != null && current != Object.class;
+             current = current.getEnclosingClass()) {
+            if (hasExtension(current, new HashSet<>())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean hasExtension(AnnotatedElement element, Set<Class<? extends Annotation>> visited) {
