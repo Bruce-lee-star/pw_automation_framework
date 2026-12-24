@@ -247,10 +247,8 @@ public final class MigrationComparator {
             infraReasons.add("SNAPSHOT_INCOMPLETE");
         }
         // meta.json 与 run.json 都可能记录采集错误；取较大值，避免任一侧缺字段时把证据缺口伪装成可比。
-        long captureErrors = Math.max(baseMeta.path("captureError").asLong(0),
-                baseRunDoc.path("run").path("captureError").asLong(0))
-                + Math.max(candMeta.path("captureError").asLong(0),
-                        candRunDoc.path("run").path("captureError").asLong(0));
+        long captureErrors = captureErrorsOf(baseMeta, baseRunDoc)
+                + captureErrorsOf(candMeta, candRunDoc);
 
         Map<String, List<JsonNode>> baseIndex = index(baseline == null ? List.of() : baseline);
         Map<String, List<JsonNode>> candIndex = index(candidate == null ? List.of() : candidate);
@@ -319,10 +317,10 @@ public final class MigrationComparator {
         evidence.put("snapshotComplete", baseline != null && candidate != null && infraReasons.isEmpty());
         ObjectNode runs = evidence.putObject("runs");
         ObjectNode baseRunSummary = runs.putObject("baseline");
-        fillRun(baseRunSummary, baseMeta, baseline);
+        fillRun(baseRunSummary, baseMeta, baseRunDoc, baseline);
         baseRunSummary.put("rerunCases", rerunCaseCount(baseRunDoc));
         ObjectNode candRunSummary = runs.putObject("candidate");
-        fillRun(candRunSummary, candMeta, candidate);
+        fillRun(candRunSummary, candMeta, candRunDoc, candidate);
         candRunSummary.put("rerunCases", rerunCaseCount(candRunDoc));
         ObjectNode hosts = evidence.putObject("hosts");
         hosts.put("baseline", baselineHost == null ? "" : baselineHost);
@@ -569,9 +567,12 @@ public final class MigrationComparator {
                     : (failureOnMissing ? Verdict.FAIL : Verdict.PASS_WITH_WARN).name());
             return api;
         }
+        Verdict verdict = Verdict.EQUAL;
         if (baselineList.size() != candidateList.size()) {
             addDiff(diffs, "occurrence", "OCCURRENCE_MISMATCH", failureOnMissing ? ERROR : WARN,
                     String.valueOf(baselineList.size()), String.valueOf(candidateList.size()));
+            // 调用次数不同本身就是差异：不能只记 ERROR diff 却让 verdict 停留在 EQUAL 假绿。
+            verdict = verdict.worse(failureOnMissing ? Verdict.FAIL : Verdict.PASS_WITH_WARN);
         }
 
         JsonNode basePolicy = baselineList.get(0).path("comparisonPolicy");
@@ -593,8 +594,6 @@ public final class MigrationComparator {
             policyInconclusive = true;
         }
         EffectivePolicy effective = new EffectivePolicy(policyOf(candPolicy));
-
-        Verdict verdict = Verdict.EQUAL;
         int pairs = Math.min(baselineList.size(), candidateList.size());
         for (int i = 0; i < pairs; i++) {
             JsonNode base = baselineList.get(i);
@@ -1231,12 +1230,20 @@ public final class MigrationComparator {
     }
 
     /** 单轮元信息：只写 runId / role / records / 完整性标记，<b>不写目录路径</b>（§9.2 禁止本地路径外泄）。 */
-    private static void fillRun(ObjectNode target, ObjectNode meta, List<JsonNode> records) {
+    private static void fillRun(ObjectNode target, ObjectNode meta, ObjectNode runDoc,
+                                List<JsonNode> records) {
         target.put("runId", meta.path("runId").asText(""));
         target.put("role", meta.path("role").asText(""));
         target.put("records", meta.has("records")
                 ? meta.path("records").asLong() : (records == null ? 0 : records.size()));
+        target.put("captureError", captureErrorsOf(meta, runDoc));
         target.put("snapshotComplete", meta.path("snapshotComplete").asBoolean(records != null));
+    }
+
+    /** meta 与 run 两处采集错误取较大值，保证报告各视图口径一致。 */
+    private static long captureErrorsOf(JsonNode meta, JsonNode runDoc) {
+        return Math.max(meta.path("captureError").asLong(0),
+                runDoc.path("run").path("captureError").asLong(0));
     }
 
     /**
@@ -1365,7 +1372,7 @@ public final class MigrationComparator {
         run.put("finishedAt", runDoc.path("run").path("finishedAt").asText(""));
         run.put("durationMs", runDoc.path("run").path("durationMs").asLong(0));
         run.put("records", meta.has("records") ? meta.path("records").asLong() : records.size());
-        run.put("captureError", meta.path("captureError").asLong(0));
+        run.put("captureError", captureErrorsOf(meta, runDoc));
         run.put("snapshotComplete", meta.path("snapshotComplete").asBoolean(true));
         run.put("caseSource", runDoc.path("run").path("caseSource").asText("EVIDENCE"));
 

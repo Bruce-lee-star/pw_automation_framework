@@ -106,4 +106,27 @@ class MigrationReportLinkPointerTest {
             Files.deleteIfExists(outside);
         }
     }
+
+    @Test
+    @DisplayName("错误指针在 index/email 卡片上展示真实错误原因，而非静默 0 APIs")
+    void errorPointerSurfacesErrorReason() throws IOException {
+        Path errorHtml = root.resolve("api-compare/err-1/migration-report.html");
+        Files.createDirectories(errorHtml.getParent());
+        Files.writeString(errorHtml, "<html>error</html>", StandardCharsets.UTF_8);
+        Files.writeString(root.resolve("api-compare/latest.json"), """
+                {
+                  "status": "ERROR",
+                  "reportHtml": "api-compare/err-1/migration-report.html",
+                  "reportJson": "",
+                  "verdict": "INCONCLUSIVE",
+                  "error": "Baseline round produced no usable snapshot",
+                  "summary": {"verdict": "INCONCLUSIVE", "totalApis": 0, "withError": 0}
+                }
+                """, StandardCharsets.UTF_8);
+
+        Map<String, Object> model = MigrationReportLink.from(root);
+
+        assertThat(model.get("migrationDetailedSummary").toString())
+                .contains("Baseline round produced no usable snapshot");
+    }
 }

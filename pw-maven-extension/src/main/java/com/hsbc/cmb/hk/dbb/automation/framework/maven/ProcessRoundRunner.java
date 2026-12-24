@@ -35,8 +35,20 @@ final class ProcessRoundRunner implements RoundRunner {
                 "pw-api-compare-" + invocation.label() + "-output");
         pump.setDaemon(true);
         pump.start();
-        int exit = process.waitFor();
-        pump.join();
+        int exit;
+        try {
+            exit = process.waitFor();
+        } catch (InterruptedException e) {
+            process.destroyForcibly();
+            pump.join(5_000L);
+            Thread.currentThread().interrupt();
+            throw e;
+        }
+        // 子进程退出但孙进程仍持有 stdout 时，pump 可能永不结束；有界等待避免编排线程挂死。
+        pump.join(30_000L);
+        if (pump.isAlive()) {
+            System.out.println("[pw-api-compare] output pump still active for " + invocation.label());
+        }
         System.out.println("[pw-api-compare] finished " + invocation.label() + " exit=" + exit);
         return exit;
     }

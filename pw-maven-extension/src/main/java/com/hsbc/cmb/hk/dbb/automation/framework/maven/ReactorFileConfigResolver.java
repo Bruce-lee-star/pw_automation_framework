@@ -137,8 +137,11 @@ public final class ReactorFileConfigResolver implements ConfigResolver {
             char c = line.charAt(i);
             if (c == '"') {
                 quoted = !quoted;
-            } else if (!quoted && (c == '#' || c == '/') && i + 1 < line.length()
-                    && (c == '#' || line.charAt(i + 1) == '/')) {
+            } else if (!quoted && c == '#' && i + 1 < line.length()) {
+                return line.substring(0, i);
+            } else if (!quoted && c == '/' && i + 1 < line.length() && line.charAt(i + 1) == '/'
+                    && (i == 0 || Character.isWhitespace(line.charAt(i - 1)))) {
+                // 仅行首或空白后的 // 是注释；URL 里的 http:// 不能被截断。
                 return line.substring(0, i);
             }
         }

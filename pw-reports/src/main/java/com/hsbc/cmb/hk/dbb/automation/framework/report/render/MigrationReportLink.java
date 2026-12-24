@@ -146,6 +146,14 @@ public final class MigrationReportLink {
         model.put("migrationTargetHost", pointer.path("target").path("baseUri").asText(""));
         model.put("migrationBaselineRerunCases", pointer.path("baseline").path("rerunCases").asInt(0));
         model.put("migrationTargetRerunCases", pointer.path("target").path("rerunCases").asInt(0));
+        // 编排失败时指针没有可比对 API，不能把 "INCONCLUSIVE · 0 APIs · 0 error" 当正常结论展示。
+        if ("ERROR".equalsIgnoreCase(pointer.path("status").asText(""))) {
+            String error = pointer.path("error").asText("").trim();
+            if (!error.isEmpty()) {
+                model.put("migrationSummary", "ERROR: " + error);
+                model.put("migrationDetailedSummary", "Comparison failed before reporting APIs: " + error);
+            }
+        }
         String base = PwReportsConfig.baseUrl();
         if (base != null && !base.isBlank()) {
             model.put("migrationReportUrl", base + reportHtml);
