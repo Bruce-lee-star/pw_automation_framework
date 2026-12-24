@@ -41,6 +41,58 @@ class ReactorFileConfigResolverTest {
     }
 
     @Test
+    @DisplayName("resources 是低层默认，工程根 pw.conf 覆盖同键且保留 resources 独有键")
+    void projectRootOverridesTestResourcesConfig() throws IOException {
+        Path project = Files.createDirectories(root.resolve("resources-order"));
+        Path resources = Files.createDirectories(project.resolve("src/test/resources"));
+        Files.writeString(resources.resolve("pw.conf"),
+                "api.compare.target.base-uri = http://resources.example.com\n"
+                        + "api.base.uri.default = http://resources-only.example.com\n",
+                StandardCharsets.UTF_8);
+        Files.writeString(project.resolve("pw.conf"),
+                "api.compare.target.base-uri = http://project.example.com\n", StandardCharsets.UTF_8);
+
+        String previous = System.getProperty("user.dir");
+        System.setProperty("user.dir", project.toString());
+        try {
+            ReactorFileConfigResolver resolver = new ReactorFileConfigResolver();
+            assertThat(resolver.resolve("api.compare.target.base-uri"))
+                    .isEqualTo("http://project.example.com");
+            assertThat(resolver.resolve("api.base.uri.default"))
+                    .isEqualTo("http://resources-only.example.com");
+        } finally {
+            restore("user.dir", previous);
+        }
+    }
+
+    @Test
+    @DisplayName("同目录 pw.properties → pw.conf 的覆盖顺序与 FileConfigResolver 一致")
+    void confOverridesPropertiesWithinSameDirectory() throws IOException {
+        Path project = Files.createDirectories(root.resolve("conf-order"));
+        Path resources = Files.createDirectories(project.resolve("src/test/resources"));
+        Files.writeString(resources.resolve("pw.properties"),
+                "api.base.uri.default = http://resources-properties.example.com\n", StandardCharsets.UTF_8);
+        Files.writeString(resources.resolve("pw.conf"),
+                "api.base.uri.default = http://resources-conf.example.com\n", StandardCharsets.UTF_8);
+        Files.writeString(project.resolve("pw.properties"),
+                "api.compare.target.base-uri = http://project-properties.example.com\n", StandardCharsets.UTF_8);
+        Files.writeString(project.resolve("pw.conf"),
+                "api.compare.target.base-uri = http://project-conf.example.com\n", StandardCharsets.UTF_8);
+
+        String previous = System.getProperty("user.dir");
+        System.setProperty("user.dir", project.toString());
+        try {
+            ReactorFileConfigResolver resolver = new ReactorFileConfigResolver();
+            assertThat(resolver.resolve("api.base.uri.default"))
+                    .isEqualTo("http://resources-conf.example.com");
+            assertThat(resolver.resolve("api.compare.target.base-uri"))
+                    .isEqualTo("http://project-conf.example.com");
+        } finally {
+            restore("user.dir", previous);
+        }
+    }
+
+    @Test
     @DisplayName("行尾单独的 # 也必须被识别为注释")
     void trailingHashAtEndOfLineIsStillAComment() throws IOException {
         Path project = Files.createDirectories(root.resolve("trailing"));

@@ -36,13 +36,16 @@ public final class ReactorFileConfigResolver implements ConfigResolver {
     private static Map<String, String> load() {
         Map<String, String> merged = new LinkedHashMap<>();
         Path base = Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
+        // 低 → 高，后读覆盖先读；与 pw-web-ui FileConfigResolver 同构：
+        // resources/classpath 是随构建物发布的低层默认，工程根目录 pw.properties → pw.conf 是覆盖层。
+        // 扩展 realm 看不到业务工程的 target/test-classes，因此按 user.dir 显式读 resources 相对路径。
         for (String relative : List.of(
-                "pw.conf",
-                "pw.properties",
-                "src/test/resources/pw.conf",
-                "src/test/resources/pw.properties",
+                "src/test/resources/config/application.conf",
                 "config/application.conf",
-                "src/test/resources/config/application.conf")) {
+                "src/test/resources/pw.properties",
+                "src/test/resources/pw.conf",
+                "pw.properties",
+                "pw.conf")) {
             readFile(base.resolve(relative), merged);
         }
         return Map.copyOf(merged);
