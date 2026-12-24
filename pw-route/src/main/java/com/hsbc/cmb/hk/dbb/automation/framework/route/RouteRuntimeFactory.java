@@ -16,11 +16,10 @@ public interface RouteRuntimeFactory {
      * 为指定 context 创建运行时。
      *
      * @param context       非 null 的 BrowserContext
-     * @param config        运行时配置（非 null）
      * @param ownerRegistry 全局运行时注册表（context→runtime 映射），用于关闭时自检移除
      * @return 非 null 的 {@link RouteRuntime}
-     * @throws NullPointerException 若 context / config 为 null
+     * @throws NullPointerException 若 context 为 null
      */
-    RouteRuntime create(BrowserContext context, RouteConfig config,
+    RouteRuntime create(BrowserContext context,
                         ConcurrentMap<BrowserContext, RouteRuntime> ownerRegistry);
 }

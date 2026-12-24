@@ -10,7 +10,7 @@ import java.util.concurrent.ConcurrentMap;
 public final class StubRouteRuntimeFactory implements RouteRuntimeFactory {
 
     @Override
-    public RouteRuntime create(BrowserContext context, RouteConfig config,
+    public RouteRuntime create(BrowserContext context,
                                 ConcurrentMap<BrowserContext, RouteRuntime> ownerRegistry) {
         return new StubRouteRuntime();
     }

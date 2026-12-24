@@ -64,17 +64,7 @@ public final class RouteEngine {
     public static RouteRuntime runtimeOf(BrowserContext context) {
         Objects.requireNonNull(context, "context");
         return RUNTIMES.computeIfAbsent(context,
-                c -> RouteRuntimeFactoryRegistry.instance().create(c, RouteConfig.DEFAULTS, RUNTIMES));
-    }
-
-    /**
-     * 获取（不存在则创建）指定 context 的 Route 运行时（自定义配置）。
-     */
-    public static RouteRuntime runtimeOf(BrowserContext context, RouteConfig config) {
-        Objects.requireNonNull(context, "context");
-        Objects.requireNonNull(config, "config");
-        return RUNTIMES.computeIfAbsent(context,
-                c -> RouteRuntimeFactoryRegistry.instance().create(c, config, RUNTIMES));
+                c -> RouteRuntimeFactoryRegistry.instance().create(c, RUNTIMES));
     }
 
     /** 关闭指定 context 的运行时（幂等；context 关闭时也会自动触发）。 */

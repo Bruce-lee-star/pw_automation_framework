@@ -60,7 +60,6 @@ public final class RouteRuntimeImpl implements RouteRuntime {
     private static final Logger LOGGER = LoggerFactory.getLogger(RouteRuntimeImpl.class);
 
     private final BrowserContext context;
-    private final RouteConfig config;
     private final GenerationRegistry generations = new GenerationRegistry();
     private final PendingGuard pendingGuard;
     private final ClaimRegistry claims;
@@ -121,26 +120,28 @@ public final class RouteRuntimeImpl implements RouteRuntime {
     /** 并发 drain 一次性告警，避免高频检查点刷屏。 */
     private final AtomicBoolean concurrentDrainWarned = new AtomicBoolean();
 
-    private RouteRuntimeImpl(BrowserContext context, RouteConfig config,
+    private RouteRuntimeImpl(BrowserContext context,
                              ConcurrentMap<BrowserContext, RouteRuntime> ownerRegistry) {
         this.context = context;
-        this.config = config;
         this.ownerRegistry = ownerRegistry;
-        this.pendingGuard = new PendingGuard(config.maxPending());
-        this.claims = new ClaimRegistry(pendingGuard, Duration.ofSeconds(config.ioAwaitTimeoutSeconds()));
-        this.guarded = new GuardedRunner(config.guardedRunnerMaxConcurrent(), Duration.ofMillis(500));
+        this.pendingGuard = new PendingGuard(RouteConfig.DEFAULT_MAX_PENDING);
+        this.claims = new ClaimRegistry(pendingGuard,
+                Duration.ofSeconds(RouteConfig.DEFAULT_IO_AWAIT_TIMEOUT_SECONDS));
+        this.guarded = new GuardedRunner(RouteConfig.DEFAULT_GUARDED_RUNNER_MAX_CONCURRENT,
+                Duration.ofMillis(500));
         String tag = String.valueOf(contextSeq.incrementAndGet());
         this.retire = new RouteRetireExecutor(tag);
         // 采集配置在本刻唯一解析并冻结（RouteCapturePolicy）：两个采集闸门 + monitor 断言体上限共用同一快照
         this.capturePolicy = RouteCapturePolicy.resolveNow();
         // monitor 观测队列上限回落 MonitorSink 默认（1000）；断言体上限来自冻结策略（超限降级 status/headers）
         this.monitor = new MonitorSink(this::retireByPurpose, 0, this.capturePolicy.assertBodyMaxBytes());
-        this.capture = new CaptureSink(config.maxCaptured(), config.captureTimeoutMs(), this.capturePolicy);
+        this.capture = new CaptureSink(RouteConfig.DEFAULT_MAX_CAPTURED,
+                RouteConfig.DEFAULT_CAPTURE_TIMEOUT_MS, this.capturePolicy);
         //  角色 = 承载截止时间：本线程既做 35s 巡检兜底，也排 monitorTimeoutMs 的到期动作（见 retireByPurpose）。
         this.sweeper = Executors.newSingleThreadScheduledExecutor(
                 FrameworkThreads.factory("route-sweep-" + tag, FrameworkThreads.Role.LATENCY_CRITICAL));
-        this.sweeper.scheduleWithFixedDelay(this::sweep, config.sweepIntervalMs(), config.sweepIntervalMs(),
-                TimeUnit.MILLISECONDS);
+        this.sweeper.scheduleWithFixedDelay(this::sweep, RouteConfig.DEFAULT_SWEEP_INTERVAL_MS,
+                RouteConfig.DEFAULT_SWEEP_INTERVAL_MS, TimeUnit.MILLISECONDS);
         // context 关闭 → 运行时自动关闭（幂等）
         context.onClose(ignored -> closeAfterContextClosed());
         // 刻意【不订阅】context.onResponse：该订阅是驱动侧 "Object doesn't exist: response@…" 竞态的
@@ -152,7 +153,7 @@ public final class RouteRuntimeImpl implements RouteRuntime {
         // （实测：会话校验导航被炸 → 误判会话失效 → 删缓存 → 每轮全量重登）。
         // 响应侧观测改走 route 通道：recordObservation 持有 Request，轮询 existingResponse()（本地字段）。
         LOGGER.debug("[Route] runtime installed for context @{} (maxPending={})",
-                System.identityHashCode(context), config.maxPending());
+                System.identityHashCode(context), RouteConfig.DEFAULT_MAX_PENDING);
         }
 
     /** 响应轮询<b>起始</b>间隔（毫秒）：细粒度使已到达的响应近乎即时定案，且不空转。 */
@@ -295,9 +296,9 @@ public final class RouteRuntimeImpl implements RouteRuntime {
     }
 
     /** 安装运行时（静态工厂，由 RouteRuntimeFactory / DefaultRouteRuntimeFactory 调用）。 */
-    static RouteRuntime install(BrowserContext context, RouteConfig config,
+    static RouteRuntime install(BrowserContext context,
                                 ConcurrentMap<BrowserContext, RouteRuntime> ownerRegistry) {
-        return new RouteRuntimeImpl(context, config, ownerRegistry);
+        return new RouteRuntimeImpl(context, ownerRegistry);
     }
 
     // ── 访问器（供 RouteDispatcher / PatternBinder 使用；模块内部契约）──
@@ -371,7 +372,7 @@ public final class RouteRuntimeImpl implements RouteRuntime {
         }
         // 等待窗口：monitor 规则用其 timeout（0=永不超时 → 退化为采集超时窗口，避免无限轮询）；
         // 纯 capture 规则用采集超时窗口。窗口外未到达由 sink 的 drain 超时定案路径兜底。
-        long capMs = spec.monitorTimeoutMs() > 0 ? spec.monitorTimeoutMs() : config.captureTimeoutMs();
+        long capMs = spec.monitorTimeoutMs() > 0 ? spec.monitorTimeoutMs() : RouteConfig.DEFAULT_CAPTURE_TIMEOUT_MS;
         long deadlineNs = FrameworkClock.nanoTime() + TimeUnit.MILLISECONDS.toNanos(capMs);
         scheduleResponsePoll(request, spec, monitorPending, capturePending, deadlineNs, RESPONSE_POLL_INITIAL_MS);
     }

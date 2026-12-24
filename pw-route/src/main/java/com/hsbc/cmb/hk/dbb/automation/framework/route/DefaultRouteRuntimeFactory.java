@@ -14,10 +14,9 @@ import java.util.concurrent.ConcurrentMap;
 public final class DefaultRouteRuntimeFactory implements RouteRuntimeFactory {
 
     @Override
-    public RouteRuntime create(BrowserContext context, RouteConfig config,
+    public RouteRuntime create(BrowserContext context,
                                ConcurrentMap<BrowserContext, RouteRuntime> ownerRegistry) {
         Objects.requireNonNull(context, "context");
-        Objects.requireNonNull(config, "config");
-        return RouteRuntimeImpl.install(context, config, ownerRegistry);
+        return RouteRuntimeImpl.install(context, ownerRegistry);
     }
 }

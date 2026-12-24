@@ -1,10 +1,14 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.route;
 
 /**
- * Route 运行时配置（不可变，发布后不修改）。
+ * Route 运行时默认常量（纯常量表，无常驻实例）。
  *
  * <p>默认值面向企业级稳定性：挂起额度、IO 并发、预算并发都取保守值——
- * 越界行为一律 fail-open（fallback 放行），不会因配置失误阻塞业务请求。
+ * 越界行为一律 fail-open（fallback 放行），不会因配置失误阻塞业务请求。</p>
+ *
+ * <p>采集范围与响应体阈值由 {@code ConfigRegistry} 声明、{@code ConfigReader} 解析，
+ * {@link RouteCapturePolicy} 在 RouteRuntime 构造期按「环境变量 → 系统属性 → 配置文件属性 → 默认值」
+ * 解析一次并冻结（故运行期改配置需新 runtime）。</p>
  */
 public final class RouteConfig {
 
@@ -33,64 +37,6 @@ public final class RouteConfig {
      *  业务仍可取原始字节。 */
     public static final int DEFAULT_ASSERT_BODY_MAX_BYTES = 2_097_152;
 
-    public static final RouteConfig DEFAULTS = new RouteConfig(
-            DEFAULT_MAX_PENDING,
-            DEFAULT_GUARDED_RUNNER_MAX_CONCURRENT,
-            DEFAULT_IO_AWAIT_TIMEOUT_SECONDS,
-            DEFAULT_SWEEP_INTERVAL_MS,
-            DEFAULT_MAX_CAPTURED,
-            DEFAULT_CAPTURE_TIMEOUT_MS);
-
-    private final int maxPending;
-    private final int guardedRunnerMaxConcurrent;
-    private final long ioAwaitTimeoutSeconds;
-    private final long sweepIntervalMs;
-    private final int maxCaptured;
-    private final long captureTimeoutMs;
-    /**
-     * 构造：并发/队列参数由本实例承载。
-     *
-     * <p>采集范围与响应体阈值（{@link #DEFAULT_CAPTURE_ALL_TYPES} / {@link #DEFAULT_CAPTURE_INLINE_MAX_BYTES} /
-     * {@link #DEFAULT_CAPTURE_GZIP_MAX_BYTES}）<b>不再由实例承载</b>：层序在 {@code ConfigRegistry} 声明、
-     * 解析由 {@code ConfigReader} 承担，{@code RouteCapturePolicy} 在 RouteRuntime 构造期按
-     * 「环境变量 → 系统属性 → 配置文件属性 → 上述默认值」解析一次并<b>冻结</b>（故运行期改配置需新 runtime）。
-     */
-    public RouteConfig(int maxPending, int guardedRunnerMaxConcurrent,
-                         long ioAwaitTimeoutSeconds, long sweepIntervalMs,
-                         int maxCaptured, long captureTimeoutMs) {
-        if (maxPending <= 0 || guardedRunnerMaxConcurrent <= 0
-                || maxCaptured <= 0 || captureTimeoutMs <= 0) {
-            throw new IllegalArgumentException("concurrency bounds must be > 0");
-        }
-        this.maxPending = maxPending;
-        this.guardedRunnerMaxConcurrent = guardedRunnerMaxConcurrent;
-        this.ioAwaitTimeoutSeconds = ioAwaitTimeoutSeconds;
-        this.sweepIntervalMs = sweepIntervalMs;
-        this.maxCaptured = maxCaptured;
-        this.captureTimeoutMs = captureTimeoutMs;
-    }
-
-    public int maxPending() {
-        return maxPending;
-    }
-
-    public int guardedRunnerMaxConcurrent() {
-        return guardedRunnerMaxConcurrent;
-    }
-
-    public long ioAwaitTimeoutSeconds() {
-        return ioAwaitTimeoutSeconds;
-    }
-
-    public long sweepIntervalMs() {
-        return sweepIntervalMs;
-    }
-
-    public int maxCaptured() {
-        return maxCaptured;
-    }
-
-    public long captureTimeoutMs() {
-        return captureTimeoutMs;
+    private RouteConfig() {
     }
 }
