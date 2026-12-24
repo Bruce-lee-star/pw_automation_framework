@@ -190,35 +190,24 @@ public class DelayAppliesWaitTest {
     }
 
     @Test
-    public void randomDelayWithInvertedRangeStillWaits() throws Exception {
-        // 配置失误：min > max（randomDelay(1, 0) = min 1000ms > max 0ms）——不得产生负延迟/立即放行
+    public void randomDelayWithInvertedRangeFailsFast() {
         mockContext();
-        RouteDsl.on(ctx)
-                .api("/api/order/**")
-                .delay(1)
-                .randomDelay(1, 0)
-                .done()
-                .start();
-        Consumer<Route> handler = handlerFor("/api/order/**");
-        Route route = mockRoute("http://h/api/order/1");
-        AtomicLong resumeAtNanos = new AtomicLong(-1);
-        doAnswer(inv -> {
-            resumeAtNanos.set(System.nanoTime());
-            return null;
-        }).when(route).resume();
-
-        long t0 = System.nanoTime();
-        long startedBefore = RouteDelayScheduler.startedCount();
-        handler.accept(route);
-
-        Thread.sleep(100);
-        assertEquals("randomDelay 配置反转时仍立即放行--负延迟未被钳制", -1L, resumeAtNanos.get());
-
-        awaitResume("randomDelay 任务未执行（resume 从未发生）", resumeAtNanos, startedBefore);
-        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(resumeAtNanos.get() - t0);
-        // 钳制后 min=1000ms、max=1000ms → delay=1000ms；断言真实等待 ≥ 800ms（钳制语义生效，非负）
-        assertTrue("randomDelay 反转区间钳制后时延仍不足: " + elapsedMs + "ms | "
-                + schedulerDiagnostics(startedBefore), elapsedMs >= 800);
+        try {
+            RouteDsl.on(ctx)
+                    .api("/api/order/**")
+                    .delay(1)
+                    .randomDelay(1, 0)
+                    .done();
+            org.junit.Assert.fail("反转区间必须 fail-fast，不得静默钳制为固定 1 秒");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("0 <= minMs <= maxMs"));
+        }
+        try {
+            RouteDsl.on(ctx).api("/api/order/**").delay(1).randomDelay(-1, 2).done();
+            org.junit.Assert.fail("负下界必须 fail-fast");
+        } catch (IllegalArgumentException expected) {
+            // 预期抛出
+        }
     }
 
     /**

@@ -838,6 +838,11 @@ public final class ApiSpec {
         private boolean onlyMainFrame = true;
         private boolean onlyApiCall;
 
+        /** 显式能力位（供 DSL 门面做参数归属校验；合并/剥离时的多能力状态仍由各字段与 disabled 表达）。 */
+        public RouteCapability capability() {
+            return capability;
+        }
+
         private Builder(String pattern, RouteCapability capability) {
             if (pattern == null || pattern.isEmpty()) {
                 throw new IllegalArgumentException("pattern must not be empty");
@@ -1006,12 +1011,12 @@ public final class ApiSpec {
 
         /** 启用随机延迟区间（毫秒）；实际延迟在 [min, max] 内随机（对齐现有 RouteDsl.randomDelay）。 */
         public Builder randomDelayMs(long minMs, long maxMs) {
-            // 钳制非法配置（与 RouteDispatcher.dispatchDelay 运行期兜底一致）：
-            // 构造期拦截会使运行期钳制成为死代码；负值与反转区间一律钳制，避免负延迟/立即放行。
-            long min = Math.max(0, minMs);
-            long max = Math.max(min, maxMs);
-            this.delayMinMs = min;
-            this.delayMaxMs = max;
+            if (minMs < 0 || maxMs < 0 || minMs > maxMs) {
+                throw new IllegalArgumentException(
+                        "randomDelay requires 0 <= minMs <= maxMs, got: [" + minMs + ", " + maxMs + "]");
+            }
+            this.delayMinMs = minMs;
+            this.delayMaxMs = maxMs;
             return this;
         }
 

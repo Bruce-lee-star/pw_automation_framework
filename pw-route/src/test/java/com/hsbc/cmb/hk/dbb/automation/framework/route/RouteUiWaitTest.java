@@ -76,4 +76,20 @@ public class RouteUiWaitTest {
         RouteDsl.waitForUiFunction(page, "() => maybe", null, 5_000);
         assertEquals("短窗口超时应继续轮询直至条件满足", 3, calls.get());
     }
+
+    @Test
+    public void nonPositiveTimeoutEvaluatesConditionOnce() {
+        RouteDsl.waitForUiFunction(page, "() => true", null, 0);
+        verify(page).waitForFunction(anyString(), any(), any());
+
+        Page failingPage = mock(Page.class);
+        when(failingPage.context()).thenReturn(ctx);
+        doThrow(new TimeoutError("slice timeout")).when(failingPage).waitForFunction(anyString(), any(), any());
+        try {
+            RouteDsl.waitForUiFunction(failingPage, "() => false", null, -1);
+            fail("立即判定一次失败应抛 TimeoutError");
+        } catch (TimeoutError expected) {
+            verify(failingPage, org.mockito.Mockito.times(1)).waitForFunction(anyString(), any(), any());
+        }
+    }
 }

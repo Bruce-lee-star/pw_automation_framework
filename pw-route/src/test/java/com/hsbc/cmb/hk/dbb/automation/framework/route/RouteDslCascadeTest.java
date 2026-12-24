@@ -257,4 +257,23 @@ public class RouteDslCascadeTest {
             // 预期抛出
         }
     }
+
+    @Test
+    public void monitorOnlyOptionsFailFastOnNonMonitorRules() {
+        mockContext();
+        assertNonMonitorRejected(() -> RouteDsl.on(ctx).api("/a").mock().status(200).timeout(1));
+        assertNonMonitorRejected(() -> RouteDsl.on(ctx).api("/a").modifyRequest().timeout(1));
+        assertNonMonitorRejected(() -> RouteDsl.on(ctx).api("/a").delay(1).timeout(1));
+        assertNonMonitorRejected(() -> RouteDsl.on(ctx).api("/a").mock().status(200).minMatches(2));
+        assertNonMonitorRejected(() -> RouteDsl.on(ctx).api("/a").delay(1).autoStopOnMatch(true));
+    }
+
+    private static void assertNonMonitorRejected(Runnable action) {
+        try {
+            action.run();
+            fail("Expected IllegalStateException");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains(".monitor()"));
+        }
+    }
 }

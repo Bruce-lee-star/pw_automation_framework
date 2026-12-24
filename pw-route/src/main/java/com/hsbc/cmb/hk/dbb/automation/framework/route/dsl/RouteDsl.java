@@ -294,7 +294,10 @@ public final class RouteDsl {
     public static void waitForUiFunction(Page page, String pageFunction, Object arg, long timeoutMs) {
         Objects.requireNonNull(page, "page");
         Objects.requireNonNull(pageFunction, "pageFunction");
-        long deadlineNs = FrameworkClock.nanoTime() + Math.max(0L, timeoutMs) * 1_000_000L;
+        long effectiveTimeoutMs = Math.max(0L, timeoutMs);
+        long deadlineNs = FrameworkClock.nanoTime() + effectiveTimeoutMs * 1_000_000L;
+        boolean immediate = timeoutMs <= 0L;
+        boolean evaluated = false;
         while (true) {
             // main 业务 seam：执行入队的 DELAY resume/fulfill（方案 B 可选启用通道）
             RouteEngine.drainMainThreadActions(page.context());
@@ -302,19 +305,31 @@ public final class RouteDsl {
             // 不再等整个 waitFor 超时/步骤结束；按 page.context() 隔离，不牵连并行 case。
             com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteAssertionCheckpoint
                     .checkNow(page.context());
-            long remainingMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
-                    deadlineNs - FrameworkClock.nanoTime());
-            if (remainingMs <= 0L) {
-                throw new com.microsoft.playwright.TimeoutError(
-                        "waitForUiFunction timed out after " + timeoutMs + "ms: " + pageFunction);
+            long sliceMs;
+            if (immediate) {
+                if (evaluated) {
+                    throw new com.microsoft.playwright.TimeoutError(
+                            "waitForUiFunction timed out after " + timeoutMs + "ms: " + pageFunction);
+                }
+                evaluated = true;
+                // Playwright 的 0 表示永不超时；立即判定一次使用最小正窗口。
+                sliceMs = 1L;
+            } else {
+                long remainingMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                        deadlineNs - FrameworkClock.nanoTime());
+                if (remainingMs <= 0L) {
+                    throw new com.microsoft.playwright.TimeoutError(
+                            "waitForUiFunction timed out after " + timeoutMs + "ms: " + pageFunction);
+                }
+                sliceMs = Math.min(UI_WAIT_SLICE_MS, remainingMs);
             }
             try {
                 page.waitForFunction(pageFunction, arg,
-                        new Page.WaitForFunctionOptions().setTimeout(Math.min(UI_WAIT_SLICE_MS, remainingMs)));
+                        new Page.WaitForFunctionOptions().setTimeout(sliceMs));
                 return; // 条件满足
             } catch (com.microsoft.playwright.TimeoutError e) {
                 // 短窗口超时 → 回循环（先 drain 再等）；总超时由 deadline 判定
-                if (FrameworkClock.nanoTime() >= deadlineNs) {
+                if (immediate || FrameworkClock.nanoTime() >= deadlineNs) {
                     throw new com.microsoft.playwright.TimeoutError(
                             "waitForUiFunction timed out after " + timeoutMs + "ms: " + pageFunction, e);
                 }
@@ -1064,11 +1079,19 @@ public final class RouteDsl {
 
         // ===== 自动停止控制（对齐现有 RouteDsl BaseApiDsl）=====
 
+        /** MONITOR 专属边界：其余能力位不得静默忽略监控停止参数。 */
+        private void requireMonitor(String option) {
+            if (b.capability() != RouteCapability.MONITOR) {
+                throw new IllegalStateException(option + " is only supported on .monitor() rules");
+            }
+        }
+
         /**
-         * 设置监控断言超时（秒；0=永不超时）。对齐现有 RouteDsl.timeout(long)（老版单位为秒）。
-         * 对 MONITOR 生效；MOCK/MODIFY/DELAY 段接受但不改变行为（老版同）。
+         * 设置监控断言超时（秒；0=永不超时）。对齐现有 RouteDsl.timeout(long)（老版单位为秒）；
+         * 毫秒入口为 {@link MonitorDsl#timeoutMs(long)}。仅 MONITOR 支持，其余能力位 fail-fast。
          */
         public T timeout(long timeoutSecs) {
+            requireMonitor("timeout");
             if (timeoutSecs < 0) {
                 throw new IllegalArgumentException("timeout must be >= 0, got: " + timeoutSecs);
             }
@@ -1076,14 +1099,16 @@ public final class RouteDsl {
             return self();
         }
 
-        /** 设置最小匹配次数（配合 autoStopOnMatch；默认 1）。 */
+        /** 设置最小匹配次数（配合 autoStopOnMatch；默认 1）。仅 MONITOR 支持，其余能力位 fail-fast。 */
         public T minMatches(int minMatches) {
+            requireMonitor("minMatches");
             b.minMatches(minMatches);
             return self();
         }
 
-        /** 目标匹配后是否自动停止监控（默认 false=持续，直到显式 stopMonitor/stopApi）。 */
+        /** 目标匹配后是否自动停止监控（默认 false=持续，直到显式 stopMonitor/stopApi）。仅 MONITOR 支持。 */
         public T autoStopOnMatch(boolean autoStopOnMatch) {
+            requireMonitor("autoStopOnMatch");
             b.autoStopOnMatch(autoStopOnMatch);
             return self();
         }
