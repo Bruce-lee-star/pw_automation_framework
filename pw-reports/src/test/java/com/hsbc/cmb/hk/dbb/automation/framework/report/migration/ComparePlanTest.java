@@ -11,11 +11,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.FileTime;
-import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+/** 单快照目录可用性校验契约（历史发现由 SnapshotCollector 负责）。 */
 class ComparePlanTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -28,11 +27,7 @@ class ComparePlanTest {
     private Path writeSnapshot(Path snapshotDir, String host, String role, boolean complete, long captureError,
                                String body) throws IOException {
         Files.createDirectories(snapshotDir);
-        if ("NOT_JSON".equals(body)) {
-            Files.writeString(snapshotDir.resolve("snapshot.json"), "not-json", StandardCharsets.UTF_8);
-        } else {
-            Files.writeString(snapshotDir.resolve("snapshot.json"), body, StandardCharsets.UTF_8);
-        }
+        Files.writeString(snapshotDir.resolve("snapshot.json"), body, StandardCharsets.UTF_8);
         ObjectNode meta = MAPPER.createObjectNode();
         meta.put("schemaVersion", "3.0");
         meta.put("role", role);
@@ -66,58 +61,48 @@ class ComparePlanTest {
     }
 
     @Test
-    @DisplayName("发现历史 Baseline：跳过损坏/未完成/含采集错误/角色错误/不同址候选，选最新有效快照")
-    void discoverySkipsInvalidCandidatesAndPicksNewestValid() throws Exception {
-        Path reportRoot = root.resolve("reports");
-        Path older = writeSnapshot(reportRoot.resolve("api-compare/20261220-010000-1/baseline/snapshot"),
-                BASELINE, "BASELINE", true, 0, validRecords(BASELINE));
-        Path newerCorrupt = writeSnapshot(reportRoot.resolve("api-compare/20261221-010000-1/baseline/snapshot"),
-                BASELINE, "BASELINE", true, 0, "NOT_JSON");
-        Path newerIncomplete = writeSnapshot(reportRoot.resolve("api-compare/20261222-010000-1/baseline/snapshot"),
-                BASELINE, "BASELINE", false, 0, validRecords(BASELINE));
-        Path newerError = writeSnapshot(reportRoot.resolve("api-compare/20261223-010000-1/baseline/snapshot"),
-                BASELINE, "BASELINE", true, 2, validRecords(BASELINE));
-        Path newerWrongRole = writeSnapshot(reportRoot.resolve("api-compare/20261224-010000-1/baseline/snapshot"),
-                BASELINE, "CANDIDATE", true, 0, validRecords(BASELINE));
-        Path newerWrongHost = writeSnapshot(reportRoot.resolve("api-compare/20261225-010000-1/baseline/snapshot"),
-                TARGET, "BASELINE", true, 0, validRecords(TARGET));
-        Path legacy = writeSnapshot(reportRoot.resolve("migration/legacy-run/baseline"),
-                BASELINE, "BASELINE", true, 0, validRecords(BASELINE));
+    @DisplayName("有效 Baseline 快照：角色、完整性、同址均满足时可用")
+    void usableBaselineSnapshotIsAccepted() throws Exception {
+        Path dir = writeSnapshot(root.resolve("baseline"), BASELINE, "BASELINE", true, 0,
+                validRecords(BASELINE));
 
-        long baseTime = 1_000_000L;
-        Files.setLastModifiedTime(older.resolve("snapshot.json"), FileTime.fromMillis(baseTime));
-        Files.setLastModifiedTime(legacy.resolve("snapshot.json"), FileTime.fromMillis(baseTime - 1000));
-        for (Path invalid : List.of(newerCorrupt, newerIncomplete, newerError, newerWrongRole, newerWrongHost)) {
-            Files.setLastModifiedTime(invalid.resolve("snapshot.json"), FileTime.fromMillis(baseTime + 10_000));
-        }
-
-        assertThat(ComparePlan.discoverHistoricalBaseline(reportRoot, BASELINE)).isEqualTo(older);
+        assertThat(ComparePlan.isUsableBaselineSnapshot(dir, BASELINE)).isTrue();
+        assertThat(ComparePlan.isUsableTargetSnapshot(dir, TARGET)).isFalse();
     }
 
     @Test
-    @DisplayName("新版目录无有效快照时可回退旧布局 migration/<run>/baseline")
-    void fallsBackToLegacyLayout() throws Exception {
-        Path reportRoot = root.resolve("reports");
-        Path legacy = writeSnapshot(reportRoot.resolve("migration/old-run/baseline"),
-                BASELINE, "BASELINE", true, 0, validRecords(BASELINE));
-        writeSnapshot(reportRoot.resolve("api-compare/bad/baseline/snapshot"),
-                BASELINE, "BASELINE", true, 0, "NOT_JSON");
+    @DisplayName("损坏/空/未完成/含采集错误/角色错误/不同址快照一律拒绝")
+    void invalidSnapshotsAreRejected() throws Exception {
+        Path corrupt = writeSnapshot(root.resolve("corrupt"), BASELINE, "BASELINE", true, 0, "NOT_JSON");
+        Path empty = writeSnapshot(root.resolve("empty"), BASELINE, "BASELINE", true, 0, "[]");
+        Path incomplete = writeSnapshot(root.resolve("incomplete"), BASELINE, "BASELINE", false, 0,
+                validRecords(BASELINE));
+        Path captureError = writeSnapshot(root.resolve("capture-error"), BASELINE, "BASELINE", true, 2,
+                validRecords(BASELINE));
+        Path wrongRole = writeSnapshot(root.resolve("wrong-role"), BASELINE, "CANDIDATE", true, 0,
+                validRecords(BASELINE));
+        Path wrongHost = writeSnapshot(root.resolve("wrong-host"), TARGET, "BASELINE", true, 0,
+                validRecords(TARGET));
 
-        assertThat(ComparePlan.discoverHistoricalBaseline(reportRoot, BASELINE)).isEqualTo(legacy);
+        assertThat(ComparePlan.isUsableBaselineSnapshot(corrupt, BASELINE)).isFalse();
+        assertThat(ComparePlan.isUsableBaselineSnapshot(empty, BASELINE)).isFalse();
+        assertThat(ComparePlan.isUsableBaselineSnapshot(incomplete, BASELINE)).isFalse();
+        assertThat(ComparePlan.isUsableBaselineSnapshot(captureError, BASELINE)).isFalse();
+        assertThat(ComparePlan.isUsableBaselineSnapshot(wrongRole, BASELINE)).isFalse();
+        assertThat(ComparePlan.isUsableBaselineSnapshot(wrongHost, BASELINE)).isFalse();
+        assertThat(ComparePlan.isUsableBaselineSnapshot(null, BASELINE)).isFalse();
     }
 
     @Test
-    @DisplayName("同 mtime 候选按路径确定性 tie-break（降序，不随文件系统遍历顺序漂移）")
-    void tieBreakIsDeterministic() throws Exception {
-        Path reportRoot = root.resolve("reports");
-        Path a = writeSnapshot(reportRoot.resolve("api-compare/a/baseline/snapshot"),
-                BASELINE, "BASELINE", true, 0, validRecords(BASELINE));
-        Path z = writeSnapshot(reportRoot.resolve("api-compare/z/baseline/snapshot"),
-                BASELINE, "BASELINE", true, 0, validRecords(BASELINE));
-        long same = 2_000_000L;
-        Files.setLastModifiedTime(a.resolve("snapshot.json"), FileTime.fromMillis(same));
-        Files.setLastModifiedTime(z.resolve("snapshot.json"), FileTime.fromMillis(same));
+    @DisplayName("有效 Target 快照按 CANDIDATE 角色校验，AUTO 仅兼容 Baseline")
+    void targetRoleValidation() throws Exception {
+        Path candidate = writeSnapshot(root.resolve("candidate"), TARGET, "CANDIDATE", true, 0,
+                validRecords(TARGET));
+        Path auto = writeSnapshot(root.resolve("auto"), BASELINE, "AUTO", true, 0,
+                validRecords(BASELINE));
 
-        assertThat(ComparePlan.discoverHistoricalBaseline(reportRoot, BASELINE)).isEqualTo(z);
+        assertThat(ComparePlan.isUsableTargetSnapshot(candidate, TARGET)).isTrue();
+        assertThat(ComparePlan.isUsableTargetSnapshot(auto, BASELINE)).isFalse();
+        assertThat(ComparePlan.isUsableBaselineSnapshot(auto, BASELINE)).isTrue();
     }
 }

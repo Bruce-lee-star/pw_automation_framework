@@ -8,14 +8,12 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.FileTime;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.List;
 
 /**
- * 迁移快照校验与历史发现工具：供 Reactor 编排层与比对器共享同一套
+ * 迁移快照校验工具：供 Reactor 编排层与比对器共享同一套
  * 「可用 snapshot / 角色 / 同址 / 完整性」判定，避免多个入口产生口径漂移。
+ *
+ * <p>历史快照发现由 {@code SnapshotCollector} 负责；本类只做单个快照目录的可用性判定。</p>
  */
 public final class ComparePlan {
 
@@ -25,62 +23,9 @@ public final class ComparePlan {
     }
 
     /**
-     * Same-host upgrades reuse the newest valid baseline snapshot already present under the
-     * automatic report root.
+     * 校验候选快照：snapshot 必须是合法且非空的 JSON 数组；meta/run 存在时必须可解析、
+     * 角色匹配且已完整合并、无采集错误；run.host 存在时必须与目标 base URI 同址。
      */
-    public static Path discoverHistoricalBaseline(Path reportRoot, String expectedBaselineUri) {
-        if (reportRoot == null) {
-            return null;
-        }
-        Path normalizedRoot = reportRoot.toAbsolutePath().normalize();
-        List<Candidate> candidates = new ArrayList<>();
-        for (String sub : List.of("api-compare", "migration")) {
-            Path base = normalizedRoot.resolve(sub);
-            if (!Files.isDirectory(base)) {
-                continue;
-            }
-            try (var stream = Files.walk(base, 8)) {
-                for (Path file : stream.filter(Files::isRegularFile)
-                        .filter(f -> "snapshot.json".equals(f.getFileName().toString())).toList()) {
-                    Path roleDir = file.getParent();
-                    if (roleDir == null || !isBaselineRolePath(roleDir)) {
-                        continue;
-                    }
-                    candidates.add(new Candidate(roleDir.toAbsolutePath().normalize()));
-                }
-            } catch (IOException ignored) {
-                // Best-effort discovery; caller reports a clear input error if none is usable.
-            }
-        }
-        candidates.sort(Comparator
-                .comparingLong(Candidate::modifiedMillis)
-                .thenComparing(candidate -> candidate.dir().toString())
-                .reversed());
-        for (Candidate candidate : candidates) {
-            if (isUsableBaselineSnapshot(candidate.dir(), expectedBaselineUri)) {
-                return candidate.dir();
-            }
-        }
-        return null;
-    }
-
-    /**
-     * 校验候选历史快照：snapshot 必须是合法且非空的 JSON 数组；meta/run 存在时必须可解析、
-     * 标记为 Baseline 且已完整合并、无采集错误；run.host 存在时必须与当前 Baseline 同址。
-     * 任何一个候选损坏时只跳过该候选，由调用方继续寻找更旧的有效快照。
-     */
-    private static boolean isBaselineRolePath(Path roleDir) {
-        Path name = roleDir.getFileName();
-        if (name != null && "baseline".equalsIgnoreCase(name.toString())) {
-            return true;
-        }
-        Path parent = roleDir.getParent();
-        return name != null && parent != null
-                && "snapshot".equalsIgnoreCase(name.toString())
-                && parent.getFileName() != null
-                && "baseline".equalsIgnoreCase(parent.getFileName().toString());
-    }
-
     public static boolean isUsableBaselineSnapshot(Path snapshotDir, String expectedBaselineUri) {
         return isUsableSnapshot(snapshotDir, expectedBaselineUri, "BASELINE");
     }
@@ -173,16 +118,5 @@ public final class ComparePlan {
             return true;
         }
         return "BASELINE".equalsIgnoreCase(expectedRole) && "AUTO".equalsIgnoreCase(actual);
-    }
-
-    private record Candidate(Path dir) {
-        long modifiedMillis() {
-            try {
-                FileTime time = Files.getLastModifiedTime(dir.resolve("snapshot.json"));
-                return time.toMillis();
-            } catch (IOException e) {
-                return Long.MIN_VALUE;
-            }
-        }
     }
 }
