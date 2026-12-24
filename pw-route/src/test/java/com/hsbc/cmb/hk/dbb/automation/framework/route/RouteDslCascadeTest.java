@@ -199,6 +199,36 @@ public class RouteDslCascadeTest {
     }
 
     @Test
+    public void partialRegistrationFailureRollsBackAlreadyRegisteredHandles() throws Exception {
+        mockContext();
+        AutoCloseable firstHandle = mock(AutoCloseable.class);
+        String first = RoutePatterns.normalize("/rollback-a");
+        String second = RoutePatterns.normalize("/rollback-b");
+        when(ctx.route(org.mockito.ArgumentMatchers.eq(first), any(), any())).thenReturn(firstHandle);
+        when(ctx.route(org.mockito.ArgumentMatchers.eq(second), any(), any()))
+                .thenThrow(new IllegalStateException("bind failed"));
+
+        RouteDsl dsl = RouteDsl.on(ctx)
+                .api("/rollback-a").mock().status(200).body("{}").done()
+                .api("/rollback-b").mock().status(200).body("{}").done();
+
+        try {
+            dsl.start();
+            fail("第二次绑定失败必须抛出");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected != null);
+        }
+        verify(firstHandle).close();
+
+        when(ctx.route(org.mockito.ArgumentMatchers.eq(second), any(), any()))
+                .thenReturn(mock(AutoCloseable.class));
+        dsl.start();
+        verify(ctx, org.mockito.Mockito.times(2)).route(org.mockito.ArgumentMatchers.eq(first), any(), any());
+        dsl.clear();
+        assertTrue(true);
+    }
+
+    @Test
     public void registerCommitsAllPendingIncludingDoneSegments() throws Exception {
         mockContext();
         AutoCloseable handle = RouteDsl.on(ctx)

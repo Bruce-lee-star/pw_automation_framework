@@ -189,6 +189,27 @@ public class MockFidelityTest {
                 bin, opts.bodyBytes);
     }
 
+    /** 断言②b（跨能力位合并）：同 pattern 先 MONITOR 后 MOCK 二进制体，合并后的规则必须保留原始字节。 */
+    @Test
+    public void binaryMockBodySurvivesMergeWithMonitorOnSamePattern() {
+        mockContext();
+        byte[] bin = {0x00, 0x01, 0x7F, (byte) 0xFF, 0x10, 0x42, 0x00};
+        RouteDsl.on(ctx)
+                .api("/api/bin-merge/**")
+                .monitor().expectStatus(200).done()
+                .api("/api/bin-merge/**")
+                .mock()
+                .mockStatus(200)
+                .mockBody(bin)
+                .done()
+                .start();
+
+        Route.FulfillOptions opts = dispatchAndCaptureFulfill("/api/bin-merge/**", "http://h/api/bin-merge/blob");
+
+        assertEquals(Integer.valueOf(200), opts.status);
+        assertArrayEquals("跨能力位合并不得丢失 mockBodyBytes", bin, opts.bodyBytes);
+    }
+
     /** 断言①（intercept 路径）：真实 gzip 响应 + 字段替换 → JSON 替换生效 + 三头剥离（2026-10-10 实测修复）。 */
     @Test
     public void interceptGzipResponseStripsEncodingHeadersAndReplacesField() {

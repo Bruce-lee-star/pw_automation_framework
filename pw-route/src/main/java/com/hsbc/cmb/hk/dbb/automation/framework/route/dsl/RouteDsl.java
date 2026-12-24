@@ -576,8 +576,23 @@ public final class RouteDsl {
         }
         RouteRuntime runtime = RouteEngine.runtimeOf(context);
         List<AutoCloseable> handles = new ArrayList<>(pending.size());
-        for (ApiSpec spec : pending) {
-            handles.add(runtime.register(spec));
+        List<ApiSpec> specs = new ArrayList<>(pending);
+        try {
+            for (ApiSpec spec : specs) {
+                handles.add(runtime.register(spec));
+            }
+        } catch (RuntimeException e) {
+            for (int i = handles.size() - 1; i >= 0; i--) {
+                try {
+                    handles.get(i).close();
+                } catch (Exception ignored) {
+                    LOGGER.trace("[Route] rollback handle close ignored: {}", ignored.toString());
+                }
+            }
+            throw e;
+        }
+        for (int i = 0; i < specs.size(); i++) {
+            ApiSpec spec = specs.get(i);
             String detail = describeRegister(spec);
             LOGGER.info("[Route] register {} route for '{}'{}",
                     spec.capability(), spec.pattern(), detail);

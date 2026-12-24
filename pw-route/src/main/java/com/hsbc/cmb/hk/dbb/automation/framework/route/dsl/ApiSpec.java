@@ -411,6 +411,11 @@ public final class ApiSpec {
         }
         if (o.mockBody != null) {
             b.mockBody = o.mockBody;
+            b.mockBodyBytes = null;
+        }
+        if (o.mockBodyBytes != null) {
+            b.mockBody = null;
+            b.mockBodyBytes = o.mockBodyBytes;
         }
         if (o.mockContentType != null) {
             b.mockContentType = o.mockContentType;
