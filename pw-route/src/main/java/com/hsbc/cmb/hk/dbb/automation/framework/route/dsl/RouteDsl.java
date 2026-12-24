@@ -289,9 +289,9 @@ public final class RouteDsl {
         }
     }
 
-    /** 绑定的上下文（对齐现有 RouteDsl.getContext()）。 */
+    /** 绑定的 BrowserContext（类型安全，不再以 Object 擦除返回）。 */
     @SuppressFBWarnings("EI_EXPOSE_REP")
-    public Object getContext() {
+    public BrowserContext getContext() {
         return context;
     }
 
@@ -1415,13 +1415,6 @@ public final class RouteDsl {
             b.bodyRemove(jsonPath);
             return this;
         }
-
-        /** 表单字段设置（application/x-www-form-urlencoded；键不存在则追加）。 */
-        public ModifyDsl modifyFormField(String key, String value) {
-            // 与 modifyRequestBody 共用同一 bodySet 语义：Dispatcher 按 Content-Type 路由到 JSON / 表单体。
-            return modifyRequestBody(key, value);
-        }
-
 
         public ModifyDsl times(int times) {
             b.times(times);
