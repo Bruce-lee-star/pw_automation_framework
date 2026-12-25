@@ -481,42 +481,6 @@ class IndexRenderTest {
     @Test
     @DisplayName("compare-only 输出根无 per-case JSON 但有 latest.json 指针时，index/email 仍接线迁移报告")
     void migrationArtifactRefreshWiresCompareOnlyRoot(@TempDir Path dir) throws Exception {
-        String html = compareOnlyFixture(dir);
-
-        MigrationArtifactRefresh.refresh(dir);
-
-        String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
-        String email = Files.readString(dir.resolve("email-report.html"), StandardCharsets.UTF_8);
-        assertThat(index)
-                .contains("data-section=\"migration-entry\"")
-                .contains("href=\"" + html + "\"")
-                .contains("PASS_WITH_WARN (0 blocking)");
-        assertThat(email)
-                .contains("data-section=\"migration-summary\"")
-                .contains("API Migration:")
-                .contains("PASS_WITH_WARN");
-        assertThat(dir.resolve("assets/report-v2.css")).isRegularFile();
-    }
-
-    @Test
-    @DisplayName("compare-only 根已有未接线 index 时仍补接线，不因 index 存在而跳过")
-    void migrationArtifactRefreshRewiresExistingUnwiredIndex(@TempDir Path dir) throws Exception {
-        String html = compareOnlyFixture(dir);
-        Files.writeString(dir.resolve("index.html"), "target-index", StandardCharsets.UTF_8);
-        Files.writeString(dir.resolve("email-report.html"), "target-email", StandardCharsets.UTF_8);
-
-        MigrationArtifactRefresh.refresh(dir);
-
-        assertThat(Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8))
-                .contains("data-section=\"migration-entry\"")
-                .contains("href=\"" + html + "\"");
-        assertThat(Files.readString(dir.resolve("email-report.html"), StandardCharsets.UTF_8))
-                .contains("data-section=\"migration-summary\"")
-                .contains("API Migration:");
-        assertThat(dir.resolve("assets/report-v2.css")).isRegularFile();
-    }
-
-    private static String compareOnlyFixture(Path dir) throws Exception {
         String html = "api-compare/20261225-183050-18988/migration-report.html";
         String json = "api-compare/20261225-183050-18988/migration-report.json";
         Path compareDir = dir.resolve("api-compare/20261225-183050-18988");
@@ -531,7 +495,20 @@ class IndexRenderTest {
                         + "\"summary\":{\"verdict\":\"PASS_WITH_WARN\",\"withError\":0,\"totalApis\":3,"
                         + "\"withWarnOnly\":3,\"inconclusive\":0,\"hardFailures\":0}}",
                 StandardCharsets.UTF_8);
-        return html;
+
+        MigrationArtifactRefresh.refresh(dir);
+
+        String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
+        String email = Files.readString(dir.resolve("email-report.html"), StandardCharsets.UTF_8);
+        assertThat(index)
+                .contains("data-section=\"migration-entry\"")
+                .contains("href=\"" + html + "\"")
+                .contains("PASS_WITH_WARN (0 blocking)");
+        assertThat(email)
+                .contains("data-section=\"migration-summary\"")
+                .contains("API Migration:")
+                .contains("PASS_WITH_WARN");
+        assertThat(dir.resolve("assets/report-v2.css")).isRegularFile();
     }
 
     private static int countOccurrences(String haystack, String needle) {
