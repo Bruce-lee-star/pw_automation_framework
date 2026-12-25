@@ -688,7 +688,7 @@ class MigrationHtmlContractTest {
     }
 
     @Test
-    @DisplayName("case 优先对比清单：每个 case 下按表格对照 BASELINE/CANDIDATE 并列出该 case 的对比结果")
+    @DisplayName("case 优先、结果挂在对应 endpoint 下：每个 API 调用对照 BASELINE/CANDIDATE 并紧随其逐字段对比结果")
     void rendersCaseFirstComparisonItems() throws IOException {
         ObjectNode report = report("{\"amount\":100}");
         ArrayNode apis = (ArrayNode) report.get("apis");
@@ -722,7 +722,7 @@ class MigrationHtmlContractTest {
         assertThat(content).contains("GET /api/compare/equal").contains("GET /api/compare/redact");
         assertThat(content).contains("<details class=\"case-card\" open>");
         assertThat(content).contains("<th>Field</th><th>BASELINE</th><th>CANDIDATE</th>");
-        assertThat(content).contains("<th>Status</th><th>Endpoint</th><th>Path</th><th>Field</th>"
+        assertThat(content).contains("<th>Status</th><th>Path</th><th>Field</th>"
                 + "<th>BASELINE</th><th>CANDIDATE</th>");
         assertThat(content).contains("<table class=\"tbl field-tbl\">");
         assertThat(content).contains(".case-items { table-layout:fixed; border-collapse:collapse; }");
@@ -730,11 +730,30 @@ class MigrationHtmlContractTest {
                 .contains("<tr class=\"st-SAME\"> <td class=\"name\">code</td> "
                         + "<td class=\"val\">200</td> <td class=\"val cand\">200</td>");
         assertThat(content).doesNotContain("API results").contains("Comparison results");
+        // 3 个 endpoint 各有自己的 BASELINE/CANDIDATE 表与紧随其后的对比结果表，不再是 case 底部一张合并表。
+        assertThat(tagsWithAttr(content, "div", "data-call-endpoint", "GET /api/compare/equal")).hasSize(2);
+        assertThat(tagsWithAttr(content, "div", "data-call-endpoint", "GET /api/compare/redact")).hasSize(1);
+        assertThat(countOf(content, "<table class=\"tbl compact case-items\">")).isEqualTo(3);
         assertThat(tagsWithAttr(content, "tr", "data-diff-status", "VOLATILE")).hasSize(2);
         assertThat(tagsWithAttr(content, "tr", "data-diff-status", "EQUAL")).hasSize(1);
         assertThat(tagsWithAttr(content, "tr", "data-diff-path", "response.headers.date")).hasSize(2);
         assertThat(content).contains("data-diff-field=\"date\"");
         assertThat(content).contains("Fri, 25 Dec 2026 10:28:57 GMT");
+
+        // 每条对比结果行归属其所属 endpoint 调用块：位于该调用头之后，且在下一个调用头之前。
+        Matcher diffRows = Pattern.compile("<tr\\b[^>]*data-diff-endpoint=\"([^\"]+)\"[^>]*>",
+                Pattern.CASE_INSENSITIVE).matcher(content);
+        int checked = 0;
+        while (diffRows.find()) {
+            String endpoint = diffRows.group(1);
+            int pos = diffRows.start();
+            int call = content.lastIndexOf("data-call-endpoint=\"" + endpoint + "\"", pos);
+            assertThat(call).isPositive();
+            int blockStart = content.indexOf('>', call) + 1;
+            assertThat(content.substring(blockStart, pos)).doesNotContain("data-call-endpoint=");
+            checked++;
+        }
+        assertThat(checked).isEqualTo(3);
     }
 
     @Test
@@ -805,6 +824,16 @@ class MigrationHtmlContractTest {
         api.put("method", "POST").put("endpoint", "/orders/1001")
                 .put("responseCode", code).put("status", "OK")
                 .put("captureError", captureError).put("elapsedMs", 12);
+    }
+
+    private static int countOf(String html, String token) {
+        int count = 0;
+        int pos = 0;
+        while ((pos = html.indexOf(token, pos)) >= 0) {
+            count++;
+            pos += token.length();
+        }
+        return count;
     }
 
     /** 轻量结构化 DOM 读取：按标签 + data 属性取开标签，避免新增解析依赖。 */

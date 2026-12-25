@@ -340,9 +340,10 @@ public final class MigrationHtmlRenderer {
     /**
      * Case-first comparison inventory: group all API observations by case.
      *
-     * <p>Each case carries two halves: {@code calls} (per-API baseline vs candidate
-     * request/response table) and {@code items} (comparison results: status, endpoint, path,
-     * field, type, baseline → candidate). Endpoints stay as columns/headers, not the grouping key.</p>
+     * <p>Each case carries {@code calls}: one per API invocation, each with its baseline vs
+     * candidate request/response table and its own {@code items} (comparison results: status,
+     * endpoint, path, field, type, baseline → candidate) rendered directly beneath that endpoint.
+     * Case-level {@code items} is the same set of results, kept for status counts.</p>
      */
     private static List<Map<String, Object>> caseComparisons(
             List<Map<String, Object>> apis, boolean compare) {
@@ -381,26 +382,14 @@ public final class MigrationHtmlRenderer {
             Set<String> endpoints = (Set<String>) group.get("endpoints");
             endpoints.add(endpoint);
             group.put("occurrences", (Integer) group.get("occurrences") + 1);
-            calls.add(callView(api, endpoint));
+            List<Map<String, Object>> callItems = itemsOf(api, endpoint, caseName, compare);
+            Map<String, Object> call = callView(api, endpoint);
+            call.put("items", callItems);
+            calls.add(call);
+            items.addAll(callItems);
             String verdict = text(api.get("verdict"));
             if (verdictRank(verdict) > verdictRank(text(group.get("worstVerdict")))) {
                 group.put("worstVerdict", verdict);
-            }
-            @SuppressWarnings("unchecked")
-            List<Map<String, Object>> diffs = api.get("diffs") instanceof List
-                    ? (List<Map<String, Object>>) api.get("diffs") : List.of();
-            if (diffs.isEmpty() || !compare) {
-                items.add(item(statusOfNoDiff(api, compare), endpoint, "", "", "", "", "", "", "",
-                        caseName, api.get("occurrenceIndex")));
-                continue;
-            }
-            for (Map<String, Object> diff : diffs) {
-                String status = statusOfDiff(diff, verdict);
-                String path = text(diff.get("path"));
-                items.add(item(status, endpoint, path, fieldOf(path), text(diff.get("type")),
-                        text(diff.get("diffClass")), text(diff.get("policySource")),
-                        text(diff.get("baseline")), text(diff.get("candidate")),
-                        caseName, api.get("occurrenceIndex")));
             }
         }
         List<Map<String, Object>> out = new ArrayList<>(groups.values());
@@ -423,6 +412,29 @@ public final class MigrationHtmlRenderer {
             group.put("endpointNames", String.join(", ", endpoints));
             group.put("worstVerdictLabel", verdictLabel(text(group.get("worstVerdict"))));
             group.remove("endpoints");
+        }
+        return out;
+    }
+
+    /** 单个 API 调用的逐字段对比结果：挂在该 endpoint 调用下方展示，同时汇总进 case 计数。 */
+    private static List<Map<String, Object>> itemsOf(Map<String, Object> api, String endpoint,
+                                                     String caseName, boolean compare) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        String verdict = text(api.get("verdict"));
+        List<Map<String, Object>> diffs = api.get("diffs") instanceof List
+                ? (List<Map<String, Object>>) api.get("diffs") : List.of();
+        if (diffs.isEmpty() || !compare) {
+            out.add(item(statusOfNoDiff(api, compare), endpoint, "", "", "", "", "", "", "",
+                    caseName, api.get("occurrenceIndex")));
+            return out;
+        }
+        for (Map<String, Object> diff : diffs) {
+            String status = statusOfDiff(diff, verdict);
+            String path = text(diff.get("path"));
+            out.add(item(status, endpoint, path, fieldOf(path), text(diff.get("type")),
+                    text(diff.get("diffClass")), text(diff.get("policySource")),
+                    text(diff.get("baseline")), text(diff.get("candidate")),
+                    caseName, api.get("occurrenceIndex")));
         }
         return out;
     }
