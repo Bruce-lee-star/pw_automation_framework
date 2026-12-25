@@ -170,7 +170,7 @@ class MigrationHtmlContractTest {
                 .contains("not captured in the candidate round")
                 .contains("Host changed between rounds")
                 // 页面只出现人话标签，不出现 FAIL / PASS_WITH_WARN 这类内部枚举
-                .contains("Blocking drift")
+                .contains("Mismatch")
                 .doesNotContain(">FAIL<");
     }
 
@@ -437,7 +437,7 @@ class MigrationHtmlContractTest {
                 .doesNotContain("APIs compared")
                 .doesNotContain("badge v-")
                 .doesNotContain(">PASS_WITH_WARN<")
-                .doesNotContain("Blocking");
+                .doesNotContain("Mismatches");
     }
 
     @Test
@@ -865,7 +865,7 @@ class MigrationHtmlContractTest {
                 .contains("data-diff-type=\"FIELD_EXTRA\"")
                 .contains("<td class=\"absent\">absent</td>");
         assertThat(tagsWithAttr(content, "section", "data-case", "C1")).hasSize(1);
-        assertThat(content).contains("<span class=\"flag bad\">2 blocking</span>");
+        assertThat(content).contains("<span class=\"flag bad\">2 mismatches</span>");
     }
 
     @Test
@@ -907,7 +907,7 @@ class MigrationHtmlContractTest {
                 .contains("data-section=\"api-class-cases\"")
                 .contains("EqualE2ETest")
                 .contains("equalResponses")
-                .contains("Blocking</div>")
+                .contains("Mismatches</div>")
                 .contains("assets/migration-report.css")
                 .doesNotContain("<th>Endpoints</th>")
                 .doesNotContain("Full migration comparison report →");

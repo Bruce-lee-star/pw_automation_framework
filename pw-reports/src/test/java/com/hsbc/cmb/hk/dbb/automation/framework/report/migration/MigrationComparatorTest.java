@@ -387,7 +387,7 @@ class MigrationComparatorTest {
                 .doesNotContain("Should not be refreshed");
         assertThat(Files.readString(out.resolve("email-report.html"), StandardCharsets.UTF_8))
                 .contains("data-section=\"migration-summary\"")
-                .contains("API Migration:");
+                .contains("API comparison result:");
     }
 
     @Test

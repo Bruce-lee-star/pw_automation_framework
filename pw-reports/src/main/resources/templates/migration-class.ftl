@@ -35,15 +35,15 @@
       <div class="pct">in this test class</div>
     </div>
     <div class="kpi" style="--c:var(--failure)">
-      <div class="label">Blocking</div><div class="num" style="color:var(--failure)">${blocking?c}</div>
-      <div class="pct">field / endpoint mismatches</div>
+      <div class="label">Mismatches</div><div class="num" style="color:var(--failure)">${blocking?c}</div>
+      <div class="pct">mismatched fields</div>
     </div>
     <div class="kpi" style="--c:var(--manual)">
-      <div class="label">Volatile</div><div class="num">${volatile?c}</div>
-      <div class="pct">${ignored?c} ignored · ${equal?c} equal</div>
+      <div class="label">Dynamic</div><div class="num">${volatile?c}</div>
+      <div class="pct">${ignored?c} ignored · ${equal?c} match</div>
     </div>
     <div class="kpi" style="--c:var(--primary)">
-      <div class="label">Verdict</div><div class="num" style="font-size:18px">${worstVerdictLabel?html}</div>
+      <div class="label">Result</div><div class="num" style="font-size:18px">${worstVerdictLabel?html}</div>
       <div class="pct">${occurrences?c} API calls</div>
     </div>
   </div>
@@ -55,7 +55,7 @@
     <thead>
       <tr>
         <th>Test case</th><th class="num-cell">API calls</th>
-        <th class="num-cell">Blocking</th><th class="num-cell">Volatile</th><th>Verdict</th>
+        <th class="num-cell">Mismatches</th><th class="num-cell">Dynamic</th><th>Result</th>
         <th class="num-cell" style="width:130px"></th>
       </tr>
     </thead>

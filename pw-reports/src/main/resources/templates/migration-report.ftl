@@ -4,8 +4,8 @@
   迁移报告专属排版抽到 assets/migration-report.css，与 class/case 分页共享，不另起色板、不改主题变量。
 
   两种形态，同一份模板：
-    ① 两轮比对（compare=true）：KPI 六格 + Two rounds + Cases 表（Case / Test / Blocking /
-       Volatile / Verdict / Open），点开是 base↔cand 逐字段对照。
+    ① 两轮比对（compare=true）：KPI 六格 + Two rounds + Cases 表（Case / Test / Mismatches /
+       Dynamic / Result / Open），点开是 base↔cand 逐字段对照。
     ② 单轮执行（compare=false，只有一轮采到）：没有"差异"可言，报告退化成执行结果清单——
        KPI 四格 + One round + Cases 表（Case / APIs / Test / Open），点开只有一列采集事实。
 
@@ -151,22 +151,22 @@
         <div class="pct">in ${apiGroups?size} case${(apiGroups?size == 1)?then('','s')}</div>
       </div>
       <div class="kpi" style="--c:var(--failure)">
-        <div class="label">Blocking</div>
+        <div class="label">Mismatches</div>
         <div class="num" style="color:<#if (summary.withError gt 0)>var(--failure)<#else>var(--skipped)</#if>">${summary.withError?c}</div>
         <div class="pct">field / status / shape</div>
       </div>
       <div class="kpi" style="--c:var(--pending)">
-        <div class="label">Volatile</div>
+        <div class="label">Dynamic</div>
         <div class="num" style="color:<#if (summary.withWarnOnly gt 0)>var(--pending)<#else>var(--skipped)</#if>">${summary.withWarnOnly?c}</div>
-        <div class="pct">environment fields moved</div>
+        <div class="pct">changing values (time / random)</div>
       </div>
       <div class="kpi" style="--c:var(--success)">
-        <div class="label">No drift</div>
+        <div class="label">Match</div>
         <div class="num" style="color:var(--success)">${summary.equal?c}</div>
         <div class="pct">no field difference</div>
       </div>
       <div class="kpi" style="--c:var(--compromised)">
-        <div class="label">Not comparable</div>
+        <div class="label">Incomplete</div>
         <div class="num" style="color:<#if (summary.inconclusive gt 0)>var(--compromised)<#else>var(--skipped)</#if>">${summary.inconclusive?c}</div>
         <div class="pct">evidence incomplete</div>
       </div>
@@ -254,7 +254,7 @@
         <p class="note">Host changed between rounds — expected on a migration; requests are compared by path, not by host.</p>
       </#if>
       <#if reasons?has_content>
-        <p class="note">Inconclusive reasons: <#list reasons as x><span class="reason">${x?html}</span><#if x?has_next> · </#if></#list></p>
+        <p class="note">Incomplete evidence reasons: <#list reasons as x><span class="reason">${x?html}</span><#if x?has_next> · </#if></#list></p>
       </#if>
     <#else>
       <h3><span class="icon"></span>Capture<span class="aside">single round · nothing to compare</span></h3>
@@ -306,10 +306,10 @@
             <span class="badge v-${cg.worstVerdict?html}">${cg.worstVerdictLabel?html}</span>
             <span class="csub">${cg.cases?size?c} case<#if (cg.cases?size != 1)>s</#if> · ${cg.occurrences?c} API call<#if (cg.occurrences != 1)>s</#if></span>
             <span class="status-counts">
-              <span class="flag bad">${cg.blocking?c} blocking</span>
-              <span class="flag warn">${cg.volatile?c} volatile</span>
+              <span class="flag bad">${cg.blocking?c} mismatches</span>
+              <span class="flag warn">${cg.volatile?c} dynamic</span>
               <span class="flag ig">${cg.ignored?c} ignored</span>
-              <span class="flag">${cg.equal?c} equal</span>
+              <span class="flag">${cg.equal?c} match</span>
               <#if (cg.inconclusive gt 0)><span class="flag warn">${cg.inconclusive?c} incomplete</span></#if>
             </span>
           </summary>
@@ -322,10 +322,10 @@
                     <span class="badge v-${cp.worstVerdict?html}">${cp.worstVerdictLabel?html}</span>
                     <span class="csub">${cp.occurrences?c} API call<#if (cp.occurrences != 1)>s</#if><#if cp.endpointNames?has_content> · ${cp.endpointNames?html}</#if></span>
                     <span class="status-counts">
-                      <span class="flag bad">${cp.blocking?c} blocking</span>
-                      <span class="flag warn">${cp.volatile?c} volatile</span>
+                      <span class="flag bad">${cp.blocking?c} mismatches</span>
+                      <span class="flag warn">${cp.volatile?c} dynamic</span>
                       <span class="flag ig">${cp.ignored?c} ignored</span>
-                      <span class="flag">${cp.equal?c} equal</span>
+                      <span class="flag">${cp.equal?c} match</span>
                       <#if (cp.inconclusive gt 0)><span class="flag warn">${cp.inconclusive?c} incomplete</span></#if>
                     </span>
                   </summary>
@@ -401,7 +401,7 @@
       <div class="caliber">
         <span class="k">ignored paths</span>
         <#list ignoredPaths as p><code>${p?html}</code></#list>
-        <span class="n">${summary.ignoredFields?c} field difference(s) excluded from the verdict</span>
+        <span class="n">${summary.ignoredFields?c} field difference(s) excluded from the result</span>
       </div>
     </#if>
 
@@ -411,25 +411,25 @@
           <tr>
             <th>Case</th>
             <th class="col-test">Test</th>
-            <th class="num-cell">Blocking</th>
-            <th class="num-cell col-vol">Volatile</th>
-            <th class="col-ver">Comparison</th>
+            <th class="num-cell">Mismatches</th>
+            <th class="num-cell col-vol">Dynamic</th>
+            <th class="col-ver">Result</th>
             <th class="col-open"></th>
           </tr>
           <tr class="filter-row">
             <th colspan="6">
               <div class="flt-bar">
-                <select aria-label="Filter by verdict">
+                <select aria-label="Filter by result">
                   <option value="all">All results</option>
-                  <option value="FAIL">Blocking drift</option>
-                  <option value="PASS_WITH_WARN">Minor drift</option>
-                  <option value="INCONCLUSIVE">Not comparable</option>
-                  <option value="EQUAL">No drift</option>
+                  <option value="FAIL">Mismatch</option>
+                  <option value="PASS_WITH_WARN">Match with warnings</option>
+                  <option value="INCONCLUSIVE">Incomplete evidence</option>
+                  <option value="EQUAL">Match</option>
                 </select>
                 <select aria-label="Filter by differences">
                   <option value="all">Any differences</option>
-                  <option value="blocking">With blocking</option>
-                  <option value="volatile">Volatile only</option>
+                  <option value="blocking">With mismatches</option>
+                  <option value="volatile">Dynamic only</option>
                   <option value="clean">No difference</option>
                 </select>
                 <div class="flt-actions">

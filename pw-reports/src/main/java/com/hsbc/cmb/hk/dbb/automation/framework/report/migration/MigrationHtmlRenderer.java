@@ -368,7 +368,7 @@ public final class MigrationHtmlRenderer {
         Map<String, Map<String, Object>> byClass = new LinkedHashMap<>();
         String[][] definitions = {
                 {"MISMATCH", "Mismatch"},
-                {"VOLATILE", "Volatile"},
+                {"VOLATILE", "Dynamic values"},
                 {"IGNORED", "Ignored"}
         };
         for (String[] definition : definitions) {
@@ -656,13 +656,13 @@ public final class MigrationHtmlRenderer {
         item.put("status", status);
         item.put("endpoint", endpoint);
         item.put("statusLabel", switch (status) {
-            case "BLOCKING" -> "Blocking mismatch";
+            case "BLOCKING" -> "Mismatch";
             case "MISSING" -> "Missing field";
             case "EXTRA" -> "Extra field";
-            case "VOLATILE" -> "Volatile";
+            case "VOLATILE" -> "Dynamic";
             case "IGNORED" -> "Ignored";
             case "INCONCLUSIVE" -> "Incomplete";
-            default -> "Equal";
+            default -> "Match";
         });
         item.put("path", path);
         item.put("field", field);
@@ -1676,13 +1676,13 @@ public final class MigrationHtmlRenderer {
         }
         switch (verdict) {
             case "EQUAL":
-                return "No drift";
+                return "Match";
             case "PASS_WITH_WARN":
-                return "Minor drift";
+                return "Match with warnings";
             case "FAIL":
-                return "Blocking drift";
+                return "Mismatch";
             case "INCONCLUSIVE":
-                return "Not comparable";
+                return "Incomplete evidence";
             default:
                 return "";
         }

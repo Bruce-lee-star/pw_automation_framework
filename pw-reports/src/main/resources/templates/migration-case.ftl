@@ -38,15 +38,15 @@
       <div class="pct">in this test case</div>
     </div>
     <div class="kpi" style="--c:var(--failure)">
-      <div class="label">Blocking</div><div class="num" style="color:var(--failure)">${blocking?c}</div>
-      <div class="pct">field / endpoint mismatches</div>
+      <div class="label">Mismatches</div><div class="num" style="color:var(--failure)">${blocking?c}</div>
+      <div class="pct">mismatched fields</div>
     </div>
     <div class="kpi" style="--c:var(--manual)">
-      <div class="label">Volatile</div><div class="num">${volatile?c}</div>
-      <div class="pct">${ignored?c} ignored · ${equal?c} equal</div>
+      <div class="label">Dynamic</div><div class="num">${volatile?c}</div>
+      <div class="pct">${ignored?c} ignored · ${equal?c} match</div>
     </div>
     <div class="kpi" style="--c:var(--primary)">
-      <div class="label">Verdict</div><div class="num" style="font-size:18px">${worstVerdictLabel?html}</div>
+      <div class="label">Result</div><div class="num" style="font-size:18px">${worstVerdictLabel?html}</div>
       <div class="pct">${endpointNames?html}</div>
     </div>
   </div>

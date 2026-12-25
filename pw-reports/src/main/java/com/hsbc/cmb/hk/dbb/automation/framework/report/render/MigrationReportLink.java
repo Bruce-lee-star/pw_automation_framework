@@ -227,15 +227,26 @@ public final class MigrationReportLink {
         int inconclusive = summary.path("inconclusive").asInt(0);
         int hardFailures = summary.path("hardFailures").asInt(0);
         model.put("migrationVerdict", verdict);
+        model.put("migrationVerdictLabel", verdictLabel(verdict));
         model.put("migrationBlocking", blocking);
         model.put("migrationTotal", total);
         model.put("migrationWithError", blocking);
         model.put("migrationWarnOnly", warnOnly);
         model.put("migrationInconclusive", inconclusive);
         model.put("migrationHardFailures", hardFailures);
-        model.put("migrationSummary", verdict + " (" + blocking + " blocking)");
-        model.put("migrationDetailedSummary", verdict + " · " + total + " APIs · "
-                + blocking + " error · " + warnOnly + " warning · " + inconclusive + " inconclusive");
+        model.put("migrationSummary", verdictLabel(verdict) + " (" + blocking + " mismatches)");
+        model.put("migrationDetailedSummary", verdictLabel(verdict) + " · " + total + " API calls · "
+                + blocking + " mismatch · " + warnOnly + " warning · " + inconclusive + " incomplete");
+    }
+
+    private static String verdictLabel(String verdict) {
+        return switch (verdict) {
+            case "EQUAL" -> "Match";
+            case "PASS_WITH_WARN" -> "Match with warnings";
+            case "FAIL" -> "Mismatch";
+            case "INCONCLUSIVE" -> "Incomplete evidence";
+            default -> verdict;
+        };
     }
 
     private static void applyPointerDetails(Map<String, Object> model, JsonNode pointer, String reportHtml) {

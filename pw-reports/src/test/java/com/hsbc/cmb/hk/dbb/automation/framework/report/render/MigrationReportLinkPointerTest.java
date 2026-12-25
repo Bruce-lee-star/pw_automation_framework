@@ -59,9 +59,10 @@ class MigrationReportLinkPointerTest {
         assertThat(model.get("migrationLink"))
                 .isEqualTo("api-compare/cid-1/migration-report.html");
         assertThat(model.get("migrationVerdict")).isEqualTo("FAIL");
-        assertThat(model.get("migrationSummary")).isEqualTo("FAIL (2 blocking)");
+        assertThat(model.get("migrationVerdictLabel")).isEqualTo("Mismatch");
+        assertThat(model.get("migrationSummary")).isEqualTo("Mismatch (2 mismatches)");
         assertThat(model.get("migrationDetailedSummary"))
-                .isEqualTo("FAIL · 12 APIs · 2 error · 1 warning · 0 inconclusive");
+                .isEqualTo("Mismatch · 12 API calls · 2 mismatch · 1 warning · 0 incomplete");
         assertThat(model.get("migrationTotal")).isEqualTo(12);
         assertThat(model.get("migrationWarnOnly")).isEqualTo(1);
         assertThat(model.get("migrationBaselineHost")).isEqualTo("http://legacy.example.com");

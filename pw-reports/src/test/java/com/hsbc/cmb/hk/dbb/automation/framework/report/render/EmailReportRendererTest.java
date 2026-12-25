@@ -311,9 +311,9 @@ class EmailReportRendererTest {
 
         assertThat(html)
                 .contains("data-section=\"migration-summary\"")
-                .contains("API Migration:")
-                .contains("FAIL")
-                .contains("2 blocking")
+                .contains("API comparison result:")
+                .contains("Mismatch")
+                .contains("2 mismatches")
                 .doesNotContain("<script")
                 .doesNotContain("<link");
     }
@@ -326,6 +326,6 @@ class EmailReportRendererTest {
 
         assertThat(html)
                 .doesNotContain("data-section=\"migration-summary\"")
-                .doesNotContain("API Migration:");
+                .doesNotContain("API comparison result:");
     }
 }

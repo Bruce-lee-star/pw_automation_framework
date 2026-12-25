@@ -106,19 +106,19 @@
     </div>
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">API calls</div><div class="num">${apiSummary.apiCalls}</div>
-      <div class="pct">${apiSummary.equal} equal · ${apiSummary.volatile} volatile · ${apiSummary.ignored} ignored</div>
+      <div class="pct">${apiSummary.equal} match · ${apiSummary.volatile} dynamic · ${apiSummary.ignored} ignored</div>
     </div>
     <div class="kpi" style="--c:var(--manual)">
-      <div class="label">Volatile / Ignored</div><div class="num" style="color:var(--manual)">${apiSummary.volatile + apiSummary.ignored}</div>
-      <div class="pct">${apiSummary.volatile} volatile · ${apiSummary.ignored} ignored</div>
+      <div class="label">Dynamic / Ignored</div><div class="num" style="color:var(--manual)">${apiSummary.volatile + apiSummary.ignored}</div>
+      <div class="pct">${apiSummary.volatile} dynamic · ${apiSummary.ignored} ignored</div>
     </div>
     <div class="kpi" style="--c:var(--success)">
       <div class="label">Pass rate</div><div class="num" style="color:var(--success)">${apiSummary.passPct}%</div>
       <div class="pct">${apiSummary.passedCases} / ${apiSummary.cases}</div>
     </div>
     <div class="kpi" style="--c:var(--failure)">
-      <div class="label">Blocking</div><div class="num" style="color:var(--failure)">${apiSummary.blocking}</div>
-      <div class="pct">${apiSummary.blockingDiffs} field diffs · ${apiSummary.failedCases} case<#if (apiSummary.failedCases != 1)>s</#if> with drift</div>
+      <div class="label">Mismatches</div><div class="num" style="color:var(--failure)">${apiSummary.blocking}</div>
+      <div class="pct">${apiSummary.blockingDiffs} mismatched fields · ${apiSummary.failedCases} case<#if (apiSummary.failedCases != 1)>s</#if> with mismatches</div>
     </div>
   </div>
   <#else>
@@ -132,10 +132,10 @@
     <@m.statsBlocks .data_model/>
     <#if apiSummary?? && apiSummary.available>
     <div class="api-stats" data-section="api-statistics">
-      <div class="api-stat"><span class="k">Verdict</span><span class="v"><#if migrationVerdict?has_content>${migrationVerdict?html}<#else>COMPARE</#if></span></div>
-      <div class="api-stat"><span class="k">Blocking APIs</span><span class="v">${apiSummary.blocking}</span></div>
-      <#if apiSummary.present><div class="api-stat"><span class="k">Blocking diffs</span><span class="v">${apiSummary.blockingDiffs}</span></div></#if>
-      <div class="api-stat"><span class="k">Volatile</span><span class="v">${apiSummary.volatile}</span></div>
+      <div class="api-stat"><span class="k">Result</span><span class="v"><#if migrationVerdictLabel?has_content>${migrationVerdictLabel?html}<#elseif migrationVerdict?has_content>${migrationVerdict?html}<#else>Comparison</#if></span></div>
+      <div class="api-stat"><span class="k">Mismatched calls</span><span class="v">${apiSummary.blocking}</span></div>
+      <#if apiSummary.present><div class="api-stat"><span class="k">Mismatched fields</span><span class="v">${apiSummary.blockingDiffs}</span></div></#if>
+      <div class="api-stat"><span class="k">Dynamic</span><span class="v">${apiSummary.volatile}</span></div>
       <div class="api-stat"><span class="k">API calls</span><span class="v">${apiSummary.apiCalls}</span></div>
       <#if migrationBaselineHost?has_content><div class="api-stat"><span class="k">Baseline</span><span class="v">${migrationBaselineHost?html}</span></div></#if>
       <#if migrationTargetHost?has_content><div class="api-stat"><span class="k">Target</span><span class="v">${migrationTargetHost?html}</span></div></#if>

@@ -212,7 +212,7 @@
           <li><span class="dot" style="background:#0ea5e9"></span>Warning<span class="n">${model.warningCount}</span><span class="pct2">${model.warningPct}%</span></li>
           </#if>
           <#if (model.inconclusiveCount!0) gt 0>
-          <li><span class="dot" style="background:#8b5cf6"></span>Inconclusive<span class="n">${model.inconclusiveCount}</span><span class="pct2">${model.inconclusivePct}%</span></li>
+          <li><span class="dot" style="background:#8b5cf6"></span>Incomplete<span class="n">${model.inconclusiveCount}</span><span class="pct2">${model.inconclusivePct}%</span></li>
           </#if>
           <li><span class="dot" style="background:#d97706"></span>Pending<span class="n">${model.pendingCount}</span><span class="pct2">${model.pendingPct}%</span></li>
           <li><span class="dot" style="background:#94a3b8"></span>Skipped<span class="n">${model.skippedCount}</span><span class="pct2">${model.skippedPct}%</span></li>
@@ -402,7 +402,7 @@
           <td><span class="badge b-manual">Test class</span></td>
           <td class="num-cell">${c.cases!'0'?html}</td>
           <td class="num-cell">${c.passedCases!'0'?html}</td>
-          <td class="num-cell"><#if ((c.blocking!'0')?number) gt 0><span style="color:var(--failure)">${c.blocking} blocking</span><#else>0</#if><#if (c.worstVerdictLabel!'')?has_content> <span class="badge v-${c.worstVerdict!''?html}">${c.worstVerdictLabel?html}</span></#if></td>
+          <td class="num-cell"><#if ((c.blocking!'0')?number) gt 0><span style="color:var(--failure)">${c.blocking} mismatches</span><#else>0</#if><#if (c.worstVerdictLabel!'')?has_content> <span class="badge v-${c.worstVerdict!''?html}">${c.worstVerdictLabel?html}</span></#if></td>
           <td>
             <div class="bar-mini">
               <i style="width:${cRate?c}%;background:var(--success)"></i><i style="width:${100 - cRate}%;background:var(--failure)"></i>

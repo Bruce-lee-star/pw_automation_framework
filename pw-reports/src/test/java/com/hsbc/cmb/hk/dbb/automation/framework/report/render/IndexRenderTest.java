@@ -437,7 +437,7 @@ class IndexRenderTest {
                 .contains("class=\"dist-list\"")
                 .contains("class=\"stack-bar\"")
                 .contains("data-section=\"api-statistics\"")
-                .contains("<span class=\"k\">Verdict</span><span class=\"v\">FAIL</span>")
+                .contains("<span class=\"k\">Result</span><span class=\"v\">Mismatch</span>")
                 .doesNotContain("data-migration-link")
                 .doesNotContain("View full migration comparison report")
                 .doesNotContain("data-section=\"migration-entry\"");
@@ -479,15 +479,15 @@ class IndexRenderTest {
         assertThat(index)
                 .contains("class=\"stats-grid\"")
                 .contains("data-section=\"api-statistics\"")
-                .contains("<span class=\"k\">Verdict</span><span class=\"v\">FAIL</span>")
+                .contains("<span class=\"k\">Result</span><span class=\"v\">Mismatch</span>")
                 .doesNotContain("data-migration-link")
                 .doesNotContain("View full migration comparison report")
                 .doesNotContain("data-section=\"migration-entry\"")
                 .doesNotContain("must-be-skipped-summary");
         assertThat(email)
                 .contains("data-section=\"migration-summary\"")
-                .contains("API Migration:")
-                .contains("2 blocking")
+                .contains("API comparison result:")
+                .contains("2 mismatches")
                 .doesNotContain("<script");
     }
 
@@ -507,7 +507,7 @@ class IndexRenderTest {
                 .contains("class=\"stats-grid\"")
                 .contains("class=\"donut-box\"")
                 .contains("data-section=\"api-statistics\"")
-                .contains("PASS_WITH_WARN")
+                .contains("Match with warnings")
                 .contains("http://legacy.example.test")
                 .contains("http://target.example.test")
                 .doesNotContain("data-migration-link")
@@ -515,8 +515,8 @@ class IndexRenderTest {
                 .doesNotContain("data-section=\"migration-entry\"");
         assertThat(email)
                 .contains("data-section=\"migration-summary\"")
-                .contains("API Migration:")
-                .contains("PASS_WITH_WARN");
+                .contains("API comparison result:")
+                .contains("Match with warnings");
         assertThat(dir.resolve("assets/report-v2.css")).isRegularFile();
     }
 
@@ -559,7 +559,7 @@ class IndexRenderTest {
                 "{\"classes\":[{\"className\":\"EqualE2ETest\",\"pageHref\":\"class-EqualE2ETest.html\","
                         + "\"cases\":\"2\",\"passedCases\":\"1\",\"failedCases\":\"1\",\"passPct\":\"50\","
                         + "\"occurrences\":\"3\",\"blockingApis\":\"1\",\"blocking\":\"1\",\"volatile\":\"2\","
-                        + "\"worstVerdict\":\"FAIL\",\"worstVerdictLabel\":\"Blocking drift\"}]}",
+                        + "\"worstVerdict\":\"FAIL\",\"worstVerdictLabel\":\"Mismatch\"}]}",
                 StandardCharsets.UTF_8);
 
         MigrationArtifactRefresh.refresh(dir);
@@ -573,7 +573,7 @@ class IndexRenderTest {
                 .contains("Test classes")
                 .contains("href=\"" + classHref + "\"")
                 .contains("EqualE2ETest")
-                .contains("Blocking drift")
+                .contains("Mismatch")
                 .contains("data-kind=\"class\"")
                 .contains(">50%")
                 .doesNotContain("data-migration-link")
@@ -585,8 +585,8 @@ class IndexRenderTest {
         assertThat(index).contains("class=\"stats-grid\"").contains("data-section=\"api-statistics\"");
         assertThat(index)
                 .contains("<div class=\"label\">Test classes</div><div class=\"num\">1</div>")
-                .contains("<div class=\"label\">Blocking</div><div class=\"num\" style=\"color:var(--failure)\">1</div>")
-                .contains("<span class=\"k\">Blocking diffs</span><span class=\"v\">1</span>")
+                .contains("<div class=\"label\">Mismatches</div><div class=\"num\" style=\"color:var(--failure)\">1</div>")
+                .contains("<span class=\"k\">Mismatched fields</span><span class=\"v\">1</span>")
                 .doesNotContain("</span>Test class overview<span");
     }
 
@@ -623,7 +623,7 @@ class IndexRenderTest {
                 .contains(">Passed<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
                 .contains(">Failed<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
                 .contains(">Warning<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
-                .contains(">Inconclusive<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
+                .contains(">Incomplete<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
                 // Duration distribution：毫秒级分桶 + 8 次 baseline/target 调用
                 .contains("title=\"&lt;100ms: 2 API call(s) · baseline + candidate\"")
                 .contains("title=\"100-300ms: 2 API call(s) · baseline + candidate\"")
