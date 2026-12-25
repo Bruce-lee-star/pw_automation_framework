@@ -128,6 +128,43 @@ class ReactorCompareCoordinatorTest {
     }
 
     @Test
+    @DisplayName("compare-only 输出根：无 per-case JSON 时也在配置根补建 index/email 与资产并接线")
+    void compareOnlyRootPublishesWiredIndexEmailAndAssets() throws Exception {
+        ReactorCompareCoordinator coordinator = new ReactorCompareCoordinator(inv -> {
+            invocations.add(inv);
+            Path reportOutput = Path.of(inv.environment().get(ReactorCompareCoordinator.ENV_REPORT_OUTPUT));
+            String host = inv.environment().get(ReactorCompareCoordinator.ENV_FULL_HOST_URL);
+            boolean baseline = "baseline".equals(inv.label());
+            writeSnapshot(reportOutput, "modA", baseline ? "run-base" : "run-target",
+                    baseline ? "baseline" : "candidate", baseline ? "BASELINE" : "CANDIDATE", host,
+                    "TDD|payment|/orders/1001", "{\"id\":1001}");
+            return 0;
+        });
+        Path reportRoot = root.resolve("target/api-compare-e2e-equal");
+        ReactorContext context = new ReactorContext(root, reportRoot, Path.of("mvn.cmd"),
+                List.of("verify"), Map.of("PW_API_COMPARE_PHASE", ""), TARGET, BASELINE);
+
+        int exit = coordinator.coordinate(context);
+
+        assertThat(exit).isZero();
+        JsonNode pointer = MAPPER.readTree(Files.readString(
+                reportRoot.resolve("api-compare/latest.json"), StandardCharsets.UTF_8));
+        String html = pointer.path("reportHtml").asText();
+        assertThat(html).startsWith("api-compare/").endsWith("/migration-report.html");
+        assertThat(pointer.path("baseline").path("runId").asText()).isEqualTo("run-base");
+        assertThat(pointer.path("target").path("runId").asText()).isEqualTo("run-target");
+        assertThat(reportRoot.resolve(html)).isRegularFile();
+        assertThat(Files.readString(reportRoot.resolve("index.html"), StandardCharsets.UTF_8))
+                .contains("data-section=\"migration-entry\"")
+                .contains("href=\"" + html + "\"")
+                .contains("href=\"assets/report-v2.css\"");
+        assertThat(Files.readString(reportRoot.resolve("email-report.html"), StandardCharsets.UTF_8))
+                .contains("data-section=\"migration-summary\"")
+                .contains("API Migration:");
+        assertThat(reportRoot.resolve("assets/report-v2.css")).isRegularFile();
+    }
+
+    @Test
     @DisplayName("clean 失败时临时 clean 日志必须清理，不能遗留在系统临时目录")
     void failedCleanRemovesTemporaryCleanLog() throws Exception {
         List<Path> cleanLogs = new ArrayList<>();
@@ -502,7 +539,9 @@ class ReactorCompareCoordinatorTest {
     private void writeSnapshotAt(Path dir, String roleMeta, String host, String logicalKey,
                                  String responseBody) throws IOException {
         Files.createDirectories(dir);
-        Files.writeString(dir.resolve("meta.json"), "{\"schemaVersion\":\"3.0\",\"role\":\"" + roleMeta
+        String runId = dir.getParent() == null ? "run" : dir.getParent().getFileName().toString();
+        Files.writeString(dir.resolve("meta.json"), "{\"schemaVersion\":\"3.0\",\"runId\":\"" + runId
+                + "\",\"role\":\"" + roleMeta
                 + "\",\"snapshotComplete\":true,\"captureError\":0}", StandardCharsets.UTF_8);
         ObjectNode record = record(dir, host, logicalKey, responseBody);
         ArrayNode records = MAPPER.createArrayNode();

@@ -481,20 +481,9 @@ class IndexRenderTest {
     @Test
     @DisplayName("compare-only 输出根无 per-case JSON 但有 latest.json 指针时，index/email 仍接线迁移报告")
     void migrationArtifactRefreshWiresCompareOnlyRoot(@TempDir Path dir) throws Exception {
-        String html = "api-compare/20261225-183050-18988/migration-report.html";
-        String json = "api-compare/20261225-183050-18988/migration-report.json";
-        Path compareDir = dir.resolve("api-compare/20261225-183050-18988");
-        Files.createDirectories(compareDir);
-        Files.writeString(compareDir.resolve("migration-report.html"), "<html>migration</html>",
-                StandardCharsets.UTF_8);
-        Files.writeString(compareDir.resolve("migration-report.json"),
-                "{\"summary\":{\"verdict\":\"PASS_WITH_WARN\",\"withError\":0,\"totalApis\":3,\"withWarnOnly\":3}}",
-                StandardCharsets.UTF_8);
-        Files.writeString(dir.resolve(MigrationReportLink.POINTER_FILE),
-                "{\"status\":\"OK\",\"reportHtml\":\"" + html + "\",\"reportJson\":\"" + json + "\","
-                        + "\"summary\":{\"verdict\":\"PASS_WITH_WARN\",\"withError\":0,\"totalApis\":3,"
-                        + "\"withWarnOnly\":3,\"inconclusive\":0,\"hardFailures\":0}}",
-                StandardCharsets.UTF_8);
+        String html = compareOnlyFixture(dir, "run-compare-only-1",
+                "http://legacy.example.test", "run-base-1001",
+                "http://target.example.test", "run-cand-2002");
 
         MigrationArtifactRefresh.refresh(dir);
 
@@ -503,12 +492,58 @@ class IndexRenderTest {
         assertThat(index)
                 .contains("data-section=\"migration-entry\"")
                 .contains("href=\"" + html + "\"")
-                .contains("PASS_WITH_WARN (0 blocking)");
+                .contains("PASS_WITH_WARN (0 blocking)")
+                .contains("baseline http://legacy.example.test")
+                .contains("target http://target.example.test");
         assertThat(email)
                 .contains("data-section=\"migration-summary\"")
                 .contains("API Migration:")
                 .contains("PASS_WITH_WARN");
         assertThat(dir.resolve("assets/report-v2.css")).isRegularFile();
+    }
+
+    @Test
+    @DisplayName("第二次运行指针指向新 runId 时，不覆盖已发布的 index/email")
+    void migrationArtifactRefreshDoesNotOverwritePublishedIndex(@TempDir Path dir) throws Exception {
+        String first = compareOnlyFixture(dir, "run-compare-only-1",
+                "http://legacy.example.test", "run-base-1001",
+                "http://target.example.test", "run-cand-2002");
+        MigrationArtifactRefresh.refresh(dir);
+
+        String second = compareOnlyFixture(dir, "run-compare-only-2",
+                "http://legacy2.example.test", "run-base-3003",
+                "http://target2.example.test", "run-cand-4004");
+
+        MigrationArtifactRefresh.refresh(dir);
+
+        String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
+        assertThat(index)
+                .contains("href=\"" + first + "\"")
+                .doesNotContain(second)
+                .doesNotContain("http://target2.example.test");
+    }
+
+    private static String compareOnlyFixture(Path dir, String comparisonId,
+                                             String baseUri, String baseRunId,
+                                             String targetUri, String targetRunId) throws Exception {
+        String html = "api-compare/" + comparisonId + "/migration-report.html";
+        String json = "api-compare/" + comparisonId + "/migration-report.json";
+        Path compareDir = dir.resolve("api-compare").resolve(comparisonId);
+        Files.createDirectories(compareDir);
+        Files.writeString(compareDir.resolve("migration-report.html"), "<html>migration</html>",
+                StandardCharsets.UTF_8);
+        Files.writeString(compareDir.resolve("migration-report.json"),
+                "{\"summary\":{\"verdict\":\"PASS_WITH_WARN\",\"withError\":0,\"totalApis\":3,\"withWarnOnly\":3}}",
+                StandardCharsets.UTF_8);
+        Files.writeString(dir.resolve(MigrationReportLink.POINTER_FILE),
+                "{\"status\":\"OK\",\"comparisonId\":\"" + comparisonId
+                        + "\",\"reportHtml\":\"" + html + "\",\"reportJson\":\"" + json + "\","
+                        + "\"summary\":{\"verdict\":\"PASS_WITH_WARN\",\"withError\":0,\"totalApis\":3,"
+                        + "\"withWarnOnly\":3,\"inconclusive\":0,\"hardFailures\":0},"
+                        + "\"baseline\":{\"baseUri\":\"" + baseUri + "\",\"runId\":\"" + baseRunId + "\"},"
+                        + "\"target\":{\"baseUri\":\"" + targetUri + "\",\"runId\":\"" + targetRunId + "\"}}",
+                StandardCharsets.UTF_8);
+        return html;
     }
 
     private static int countOccurrences(String haystack, String needle) {
