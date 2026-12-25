@@ -718,6 +718,10 @@ class MigrationHtmlContractTest {
         assertThat(tagsWithAttr(content, "div", "data-section", "endpoint-comparisons")).hasSize(1);
         assertThat(tagsWithAttr(content, "section", "data-endpoint", "GET /api/compare/equal")).hasSize(1);
         assertThat(tagsWithAttr(content, "section", "data-endpoint", "GET /api/compare/redact")).hasSize(1);
+        assertThat(content).contains("<details class=\"endpoint-card\" open>");
+        assertThat(content).contains("<th>BASELINE</th><th>CANDIDATE</th>");
+        assertThat(content).contains("class=\"side-base\"").contains("class=\"side-cand\"");
+        assertThat(content).contains("API results").contains("Comparison results");
         assertThat(tagsWithAttr(content, "tr", "data-diff-status", "VOLATILE")).hasSize(2);
         assertThat(tagsWithAttr(content, "tr", "data-diff-status", "EQUAL")).hasSize(1);
         assertThat(tagsWithAttr(content, "tr", "data-diff-path", "response.headers.date")).hasSize(2);

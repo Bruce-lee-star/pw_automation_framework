@@ -338,18 +338,11 @@ public final class MigrationHtmlRenderer {
     }
 
     /**
-     * 比对区按 case 分组：同一 case 的 API 排在一起，组头写 case 名。
+     * Endpoint-first comparison inventory: group all API observations by method + path.
      *
-     * <p>分组口径是 case 而不是 endpoint——迁移要比的是"这条用例里每个接口的每个字段有没有变"，
-     * 一条用例多个接口时，按接口平铺会让人找不到"哪个用例出问题"。顺序沿用 apis 的顺序
-     * （stableKey 已按 caseId → 接口排好），组内保持接口顺序。</p>
-     */
-    /**
-     * Endpoint-first comparison inventory: group all API observations by method + path,
-     * and expose one row per comparison item (status, path, field, type, baseline → candidate).
-     *
-     * <p>Contract diffs are the primary view; the case-first execution detail remains below it
-     * for timing, request/response bodies and runner context.</p>
+     * <p>Each endpoint carries two halves: {@code calls} (per-API baseline vs candidate
+     * execution facts) and {@code items} (comparison results: status, path, field, type,
+     * baseline → candidate). The case-first execution detail stays below as secondary context.</p>
      */
     private static List<Map<String, Object>> endpointComparisons(
             List<Map<String, Object>> apis, boolean compare) {
@@ -376,10 +369,13 @@ public final class MigrationHtmlRenderer {
                 g.put("occurrences", 0);
                 g.put("cases", new LinkedHashSet<String>());
                 g.put("items", new ArrayList<Map<String, Object>>());
+                g.put("calls", new ArrayList<Map<String, Object>>());
                 return g;
             });
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> items = (List<Map<String, Object>>) group.get("items");
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> calls = (List<Map<String, Object>>) group.get("calls");
             @SuppressWarnings("unchecked")
             Set<String> cases = (Set<String>) group.get("cases");
             String caseName = text(api.get("caseName"));
@@ -387,6 +383,7 @@ public final class MigrationHtmlRenderer {
                 cases.add(caseName);
             }
             group.put("occurrences", (Integer) group.get("occurrences") + 1);
+            calls.add(callView(api, caseName));
             String verdict = text(api.get("verdict"));
             if (verdictRank(verdict) > verdictRank(text(group.get("worstVerdict")))) {
                 group.put("worstVerdict", verdict);
@@ -430,6 +427,30 @@ public final class MigrationHtmlRenderer {
             group.remove("cases");
         }
         return out;
+    }
+
+    private static Map<String, Object> callView(Map<String, Object> api, String caseName) {
+        Map<String, Object> call = new LinkedHashMap<>();
+        call.put("caseName", caseName);
+        call.put("occurrenceIndex", api.get("occurrenceIndex"));
+        call.put("verdict", text(api.get("verdict")));
+        call.put("verdictLabel", text(api.get("verdictLabel")));
+        call.put("diffCount", api.get("diffCount"));
+        call.put("ignoredCount", api.get("ignoredCount"));
+        call.put("delta", text(api.get("delta")));
+        call.put("hasBaseline", Boolean.TRUE.equals(api.get("hasBaseline")));
+        call.put("hasCandidate", Boolean.TRUE.equals(api.get("hasCandidate")));
+        call.put("baseCode", api.get("baseCode"));
+        call.put("candCode", api.get("candCode"));
+        call.put("baseStatusClass", text(api.get("baseStatusClass")));
+        call.put("candStatusClass", text(api.get("candStatusClass")));
+        call.put("baseElapsed", text(api.get("baseElapsed")));
+        call.put("candElapsed", text(api.get("candElapsed")));
+        call.put("baseBytes", api.get("baseBytes"));
+        call.put("candBytes", api.get("candBytes"));
+        call.put("baseUrl", text(api.get("baseUrl")));
+        call.put("candUrl", text(api.get("candUrl")));
+        return call;
     }
 
     private static Map<String, Object> item(String status, String path, String field, String type,
