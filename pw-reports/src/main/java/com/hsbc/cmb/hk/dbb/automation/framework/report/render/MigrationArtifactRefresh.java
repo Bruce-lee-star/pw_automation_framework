@@ -39,10 +39,11 @@ public final class MigrationArtifactRefresh {
             // 但 latest.json 指针已指向有效对比报告；此时仍须用空 outcomes 渲染 index/email，
             // 否则迁移报告与 index/email 完全脱节。
             if (outcomes.isEmpty()) {
-                // 已有 index.html 时说明这是已发布的 Target 轮报告，不能用空 outcomes 覆盖它；
-                // 只有根下完全没有 index/email 且存在有效迁移指针时，才补建入口页。
-                if (Files.isRegularFile(runDir.resolve("index.html"))
-                        || !MigrationReportLink.from(runDir).containsKey("migrationLink")) {
+                // 已有且已接线的 index.html 说明这是已发布的 Target 轮报告，不能用空 outcomes 覆盖；
+                // 若已有 index.html 但尚未接线（Target 轮同样没有 case 结果），仍要补建入口，
+                // 不能仅凭 index 文件存在就跳过。
+                if (!MigrationReportLink.from(runDir).containsKey("migrationLink")
+                        || hasMigrationEntry(runDir.resolve("index.html"))) {
                     return;
                 }
             }
@@ -50,6 +51,18 @@ public final class MigrationArtifactRefresh {
             EmailReportRenderer.writeEmailReport(runDir, outcomes);
         } catch (Throwable t) {
             log.warn("migration artifact refresh failed for {}: {}", runDir, t.toString());
+        }
+    }
+
+    private static boolean hasMigrationEntry(Path index) {
+        if (!Files.isRegularFile(index)) {
+            return false;
+        }
+        try {
+            return Files.readString(index, java.nio.charset.StandardCharsets.UTF_8)
+                    .contains("data-section=\"migration-entry\"");
+        } catch (IOException e) {
+            return false;
         }
     }
 

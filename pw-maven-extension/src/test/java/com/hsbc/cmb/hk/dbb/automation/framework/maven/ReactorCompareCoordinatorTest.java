@@ -107,14 +107,15 @@ class ReactorCompareCoordinatorTest {
         assertThat(baselineOut).isNotEqualTo(targetOut);
 
         Path reportRoot = root.resolve("target").resolve("reports");
-        assertThat(Files.readString(reportRoot.resolve("index.html"), StandardCharsets.UTF_8))
-                .isEqualTo("target-index");
         JsonNode pointer = MAPPER.readTree(Files.readString(
                 reportRoot.resolve("api-compare").resolve("latest.json"), StandardCharsets.UTF_8));
         assertThat(pointer.path("status").asText()).isEqualTo("OK");
         assertThat(pointer.path("verdict").asText()).isEqualTo("EQUAL");
         Path html = reportRoot.resolve(pointer.path("reportHtml").asText());
         assertThat(html).isRegularFile();
+        assertThat(Files.readString(reportRoot.resolve("index.html"), StandardCharsets.UTF_8))
+                .contains("data-section=\"migration-entry\"")
+                .contains("href=\"" + pointer.path("reportHtml").asText() + "\"");
         String cid = pointer.path("comparisonId").asText();
         Path comparison = reportRoot.resolve("api-compare").resolve(cid);
         assertThat(comparison.resolve("baseline").resolve("snapshots")).isDirectory();
@@ -125,6 +126,40 @@ class ReactorCompareCoordinatorTest {
         assertThat(comparison.resolve("compare-manifest.json")).isRegularFile();
         // Workspace is cleaned up after successful publication.
         assertThat(root.resolve("target").resolve("pw-compare").resolve(cid)).doesNotExist();
+    }
+
+    @Test
+    @DisplayName("compare-only 输出根：无 per-case JSON 时也在配置根补建 index/email 与资产并接线")
+    void compareOnlyRootPublishesWiredIndexEmailAndAssets() throws Exception {
+        ReactorCompareCoordinator coordinator = new ReactorCompareCoordinator(inv -> {
+            invocations.add(inv);
+            Path reportOutput = Path.of(inv.environment().get(ReactorCompareCoordinator.ENV_REPORT_OUTPUT));
+            String host = inv.environment().get(ReactorCompareCoordinator.ENV_FULL_HOST_URL);
+            boolean baseline = "baseline".equals(inv.label());
+            writeSnapshot(reportOutput, "modA", baseline ? "run-base" : "run-target",
+                    baseline ? "baseline" : "candidate", baseline ? "BASELINE" : "CANDIDATE", host,
+                    "TDD|payment|/orders/1001", "{\"id\":1001}");
+            return 0;
+        });
+        Path reportRoot = root.resolve("target/api-compare-e2e-equal");
+        ReactorContext context = new ReactorContext(root, reportRoot, Path.of("mvn.cmd"),
+                List.of("verify"), Map.of("PW_API_COMPARE_PHASE", ""), TARGET, BASELINE);
+
+        int exit = coordinator.coordinate(context);
+
+        assertThat(exit).isZero();
+        JsonNode pointer = MAPPER.readTree(Files.readString(
+                reportRoot.resolve("api-compare/latest.json"), StandardCharsets.UTF_8));
+        String html = pointer.path("reportHtml").asText();
+        assertThat(reportRoot.resolve(html)).isRegularFile();
+        assertThat(Files.readString(reportRoot.resolve("index.html"), StandardCharsets.UTF_8))
+                .contains("data-section=\"migration-entry\"")
+                .contains("href=\"" + html + "\"")
+                .contains("href=\"assets/report-v2.css\"");
+        assertThat(Files.readString(reportRoot.resolve("email-report.html"), StandardCharsets.UTF_8))
+                .contains("data-section=\"migration-summary\"")
+                .contains("API Migration:");
+        assertThat(reportRoot.resolve("assets/report-v2.css")).isRegularFile();
     }
 
     @Test
@@ -347,7 +382,7 @@ class ReactorCompareCoordinatorTest {
 
         assertThat(exit).isZero();
         assertThat(Files.readString(root.resolve("target").resolve("index.html"), StandardCharsets.UTF_8))
-                .isEqualTo("target-index");
+                .contains("data-section=\"migration-entry\"");
         assertThat(Files.isRegularFile(root.resolve("target/api-compare/latest.json"))).isTrue();
     }
 
