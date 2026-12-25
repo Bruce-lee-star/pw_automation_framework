@@ -71,7 +71,7 @@
     · 数值标签贴在【柱顶上方】，不再固定在列顶——旧版次柱只有 5% 高时数字悬在柱顶上方一大截；
     · 零值桶只留 2px 灰桩、不显示数字；柱宽 46%（上限 40px）+ 圆角，桶间有呼吸感。
 -->
-<#macro histogram buckets total>
+<#macro histogram buckets total unit="scenario(s)">
   <#assign maxCount = 0>
   <#list buckets as b><#if (b.count > maxCount)><#assign maxCount = b.count></#if></#list>
   <div class="hist2">
@@ -90,7 +90,7 @@
           <#local zero = (b.count == 0)>
           <#local h = (maxCount == 0)?then(0, (b.count * 100 / maxCount))>
           <#if (zero == false) && (h lt 6)><#local h = 6></#if>
-          <div class="hist2-col" title="${b.label}: ${b.count} scenario(s)">
+          <div class="hist2-col" title="${b.label?html}: ${b.count} ${unit?html}">
             <div class="hist2-bar<#if zero> empty</#if>" style="height:${zero?then('2px', h?c + '%')}">
               <#if zero == false><span class="hist2-val">${b.count}</span></#if>
             </div>
@@ -98,11 +98,11 @@
         </#list>
       </div>
       <div class="hist2-labels">
-        <#list buckets as b><span>${b.label}</span></#list>
+        <#list buckets as b><span>${b.label?html}</span></#list>
       </div>
     </div>
   </div>
-  <div class="hist2-axis"><span>Execution time</span><span>${total} scenario(s)</span></div>
+  <div class="hist2-axis"><span>Execution time</span><span>${total} ${unit?html}</span></div>
 </#macro>
 
 <#--
@@ -208,6 +208,12 @@
           <li><span class="dot" style="background:#16a34a"></span>Passed<span class="n">${model.passCount}</span><span class="pct2">${model.passPct}%</span></li>
           <li><span class="dot" style="background:#dc2626"></span>Failed<span class="n">${model.failCount}</span><span class="pct2">${model.failPct}%</span></li>
           <li><span class="dot" style="background:#ea580c"></span>Error<span class="n">${model.errorCount}</span><span class="pct2">${model.errorPct}%</span></li>
+          <#if (model.warningCount!0) gt 0>
+          <li><span class="dot" style="background:#0ea5e9"></span>Warning<span class="n">${model.warningCount}</span><span class="pct2">${model.warningPct}%</span></li>
+          </#if>
+          <#if (model.inconclusiveCount!0) gt 0>
+          <li><span class="dot" style="background:#8b5cf6"></span>Inconclusive<span class="n">${model.inconclusiveCount}</span><span class="pct2">${model.inconclusivePct}%</span></li>
+          </#if>
           <li><span class="dot" style="background:#d97706"></span>Pending<span class="n">${model.pendingCount}</span><span class="pct2">${model.pendingPct}%</span></li>
           <li><span class="dot" style="background:#94a3b8"></span>Skipped<span class="n">${model.skippedCount}</span><span class="pct2">${model.skippedPct}%</span></li>
         </ul>
@@ -217,6 +223,8 @@
           <i style="width:${model.passPct}%;background:#16a34a"></i>
           <i style="width:${model.failPct}%;background:#dc2626"></i>
           <i style="width:${model.errorPct}%;background:#ea580c"></i>
+          <#if (model.warningCount!0) gt 0><i style="width:${model.warningPct}%;background:#0ea5e9"></i></#if>
+          <#if (model.inconclusiveCount!0) gt 0><i style="width:${model.inconclusivePct}%;background:#8b5cf6"></i></#if>
           <i style="width:${model.pendingPct}%;background:#d97706"></i>
           <i style="width:${model.skippedPct}%;background:#94a3b8"></i>
         </#if>
@@ -224,7 +232,7 @@
     </div>
     <div class="stat-block duration-block">
       <div class="stat-title">Duration distribution</div>
-      <@histogram model.durationBuckets model.count/>
+      <@histogram model.durationBuckets model.durationTotal!model.count model.durationUnit!'scenario(s)'/>
     </div>
     <div class="stat-block timing-block">
       <div class="stat-title">Execution timing</div>

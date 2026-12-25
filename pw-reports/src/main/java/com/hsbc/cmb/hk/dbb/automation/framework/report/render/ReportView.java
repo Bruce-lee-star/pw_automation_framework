@@ -175,6 +175,38 @@ public final class ReportView {
     }
 
     /**
+     * API 调用耗时直方图（毫秒级分桶）：API 请求普遍在几十到几百毫秒，
+     * 复用秒级 case 分桶会让全部调用挤进 <5s 一根柱子，失去分布意义。
+     */
+    public static List<Map<String, Object>> apiDurationBuckets(List<Long> durationsMs) {
+        String[] labels = {"<100ms", "100-300ms", "300ms-1s", "1-3s", "3-10s", ">10s"};
+        long[] upperBounds = {100L, 300L, 1_000L, 3_000L, 10_000L, Long.MAX_VALUE};
+        int[] counts = new int[labels.length];
+        int max = 0;
+        for (Long value : durationsMs == null ? List.<Long>of() : durationsMs) {
+            if (value == null || value < 0) {
+                continue;
+            }
+            for (int i = 0; i < upperBounds.length; i++) {
+                if (value < upperBounds[i]) {
+                    counts[i]++;
+                    max = Math.max(max, counts[i]);
+                    break;
+                }
+            }
+        }
+        List<Map<String, Object>> buckets = new ArrayList<>();
+        for (int i = 0; i < labels.length; i++) {
+            Map<String, Object> b = new LinkedHashMap<>();
+            b.put("label", labels[i]);
+            b.put("count", counts[i]);
+            b.put("pct", max == 0 ? 0 : Math.round(counts[i] * 1000.0 / max) / 10.0);
+            buckets.add(b);
+        }
+        return buckets;
+    }
+
+    /**
      * Rerun 横轴上限：至少 10，否则取实际最大 case 数。
      * 不再向上取整到 5 的倍数，否则最高轮条长只到 21/25，视觉上会与 21 cases 的刻度错位。
      */

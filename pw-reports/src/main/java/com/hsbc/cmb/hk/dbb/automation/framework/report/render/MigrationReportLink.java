@@ -98,6 +98,38 @@ public final class MigrationReportLink {
         }
     }
 
+    /** 安全解析当前指针（或旧根目录产物）指向的 migration-report.json，供 API 统计图读取真实证据。 */
+    public static JsonNode reportJson(Path dir) {
+        if (dir == null) {
+            return null;
+        }
+        Path pointer = dir.resolve(POINTER_FILE);
+        if (Files.isRegularFile(pointer)) {
+            try {
+                String json = MAPPER.readTree(pointer.toFile()).path("reportJson").asText("")
+                        .replace('\\', '/');
+                Path resolved = safeResolve(dir, json);
+                if (resolved != null && Files.isRegularFile(resolved)) {
+                    return MAPPER.readTree(resolved.toFile());
+                }
+            } catch (IOException | RuntimeException e) {
+                log.warn("compare pointer json unreadable: {}", pointer, e);
+            }
+        }
+        Path html = resolveReportHtml(dir);
+        if (html != null) {
+            Path sibling = html.resolveSibling(JSON_FILE);
+            if (Files.isRegularFile(sibling)) {
+                try {
+                    return MAPPER.readTree(sibling.toFile());
+                } catch (IOException | RuntimeException e) {
+                    log.warn("migration report json unreadable: {}", sibling, e);
+                }
+            }
+        }
+        return null;
+    }
+
     private static Path resolveReportHtml(Path dir) {
         Path pointer = dir.resolve(POINTER_FILE);
         if (Files.isRegularFile(pointer)) {

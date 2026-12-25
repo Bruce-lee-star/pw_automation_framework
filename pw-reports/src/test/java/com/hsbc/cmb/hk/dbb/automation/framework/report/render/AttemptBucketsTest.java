@@ -178,6 +178,18 @@ class AttemptBucketsTest {
     }
 
     @Test
+    @DisplayName("API 调用耗时改用毫秒级分桶：几十毫秒的请求不再全挤进 <5s")
+    void apiDurationBucketsUseMillisecondScale() {
+        List<Map<String, Object>> buckets = ReportView.apiDurationBuckets(
+                List.of(28L, 80L, 150L, 450L, 1_500L, 12_000L, -1L));
+
+        assertThat(buckets).extracting("label")
+                .containsExactly("<100ms", "100-300ms", "300ms-1s", "1-3s", "3-10s", ">10s");
+        assertThat(buckets).extracting("count").containsExactly(2, 1, 1, 1, 0, 1);
+        assertThat(buckets.get(0)).containsEntry("pct", 100.0);
+    }
+
+    @Test
     @DisplayName("Rerun 横轴最少铺到 10：3 个 case 也按 0–10 画，刻度 0/5/10")
     void attemptAxisDefaultsToTen() {
         assertThat(ReportView.attemptAxisMax(3)).isEqualTo(10);

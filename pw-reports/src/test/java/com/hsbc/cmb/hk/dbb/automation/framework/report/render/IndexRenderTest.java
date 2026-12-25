@@ -590,6 +590,54 @@ class IndexRenderTest {
                 .doesNotContain("</span>Test class overview<span");
     }
 
+    @Test
+    @DisplayName("compare-only 根的真实 UI 统计图由 API 比对证据填充：verdict / 毫秒耗时 / 全自动化 / 两轮窗口")
+    void compareOnlyChartsUseApiEvidence(@TempDir Path dir) throws Exception {
+        Instant run = Instant.now().minusSeconds(60);
+        String html = compareOnlyFixture(dir, runId(run),
+                "http://legacy.example.test", runId(run.minusSeconds(60)),
+                "http://target.example.test", runId(run));
+        Path compareDir = dir.resolve(html).getParent();
+        Files.writeString(compareDir.resolve("migration-report.json"),
+                "{\"summary\":{\"verdict\":\"FAIL\",\"withError\":1,\"totalApis\":4,\"withWarnOnly\":1},"
+                        + "\"runs\":{\"baseline\":{\"run\":{\"durationMs\":3105}},"
+                        + "\"candidate\":{\"run\":{\"durationMs\":4278}}},"
+                        + "\"apis\":["
+                        + "{\"logicalCaseKey\":\"C1\",\"verdict\":\"EQUAL\",\"baseline\":{\"elapsedMs\":28},\"candidate\":{\"elapsedMs\":31}},"
+                        + "{\"logicalCaseKey\":\"C1\",\"verdict\":\"PASS_WITH_WARN\",\"baseline\":{\"elapsedMs\":150},\"candidate\":{\"elapsedMs\":160}},"
+                        + "{\"logicalCaseKey\":\"C2\",\"verdict\":\"FAIL\",\"baseline\":{\"elapsedMs\":800},\"candidate\":{\"elapsedMs\":900}},"
+                        + "{\"logicalCaseKey\":\"C2\",\"verdict\":\"INCONCLUSIVE\",\"baseline\":{\"elapsedMs\":1200},\"candidate\":{\"elapsedMs\":1500}}"
+                        + "]}",
+                StandardCharsets.UTF_8);
+
+        MigrationArtifactRefresh.refresh(dir);
+
+        String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
+        assertThat(index)
+                .contains("class=\"stats-grid\"")
+                .contains("data-section=\"api-statistics\"")
+                // Automated vs Manual：API 用例全部自动化，不臆造 manual
+                .contains(">Automated<span class=\"n\">2</span><span class=\"pct2\">100%</span>")
+                .contains(">Manual<span class=\"n\">0</span><span class=\"pct2\">0%</span>")
+                // Result distribution：EQUAL / FAIL / PASS_WITH_WARN / INCONCLUSIVE 1:1 映射
+                .contains(">Passed<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
+                .contains(">Failed<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
+                .contains(">Warning<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
+                .contains(">Inconclusive<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
+                // Duration distribution：毫秒级分桶 + 8 次 baseline/target 调用
+                .contains("title=\"&lt;100ms: 2 API call(s) · baseline + candidate\"")
+                .contains("title=\"100-300ms: 2 API call(s) · baseline + candidate\"")
+                .contains("title=\"300ms-1s: 2 API call(s) · baseline + candidate\"")
+                .contains("title=\"1-3s: 2 API call(s) · baseline + candidate\"")
+                .contains("<span>8 API call(s) · baseline + candidate</span>")
+                .contains("<span>&lt;100ms</span>")
+                // Execution timing：两轮真实窗口之和 3105+4278=7383ms → 7.4s
+                .contains("Baseline + target")
+                .contains("7.4s")
+                .doesNotContain("data-migration-link");
+        assertThat(countOccurrences(index, "class=\"kpi\"")).isEqualTo(6);
+    }
+
     /** 与 MigrationEvidenceSink / ReactorCompareCoordinator 一致的 yyyyMMdd-HHmmss-<pid> 标识格式。 */
     private static String runId(Instant instant) {
         return DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
