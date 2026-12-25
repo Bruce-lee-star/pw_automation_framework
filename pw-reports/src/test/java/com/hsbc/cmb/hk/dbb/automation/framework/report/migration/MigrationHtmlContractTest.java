@@ -686,6 +686,45 @@ class MigrationHtmlContractTest {
         assertThat(content).doesNotContain("should-not-render");
     }
 
+    @Test
+    @DisplayName("endpoint 优先对比清单：每个 endpoint 下直接列出 mismatch 状态、path/field 与两侧值")
+    void rendersEndpointFirstComparisonItems() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ArrayNode apis = (ArrayNode) report.get("apis");
+        apis.removeAll();
+        ObjectNode equalApi = apis.addObject();
+        equalApi.put("caseId", "C1").put("logicalCaseKey", "C1")
+                .put("method", "GET").put("basePath", "").put("endpoint", "/api/compare/equal")
+                .put("occurrenceIndex", 0).put("verdict", "EQUAL");
+        equalApi.putArray("diffs");
+        equalApi.putObject("baseline");
+        equalApi.putObject("candidate");
+        for (String endpoint : new String[] {"/api/compare/equal", "/api/compare/redact"}) {
+            ObjectNode api = apis.addObject();
+            api.put("caseId", "C1").put("logicalCaseKey", "C1")
+                    .put("method", "GET").put("basePath", "").put("endpoint", endpoint)
+                    .put("occurrenceIndex", 0).put("verdict", "PASS_WITH_WARN");
+            ObjectNode diff = api.putArray("diffs").addObject();
+            diff.put("path", "response.headers.date").put("type", "VOLATILE_DIFFERENT")
+                    .put("level", "WARN").put("diffClass", "VOLATILE")
+                    .put("policySource", "GLOBAL")
+                    .put("baseline", "Fri, 25 Dec 2026 10:28:57 GMT")
+                    .put("candidate", "Fri, 25 Dec 2026 10:31:11 GMT");
+        }
+
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
+
+        assertThat(tagsWithAttr(content, "div", "data-section", "endpoint-comparisons")).hasSize(1);
+        assertThat(tagsWithAttr(content, "section", "data-endpoint", "GET /api/compare/equal")).hasSize(1);
+        assertThat(tagsWithAttr(content, "section", "data-endpoint", "GET /api/compare/redact")).hasSize(1);
+        assertThat(tagsWithAttr(content, "tr", "data-diff-status", "VOLATILE")).hasSize(2);
+        assertThat(tagsWithAttr(content, "tr", "data-diff-status", "EQUAL")).hasSize(1);
+        assertThat(tagsWithAttr(content, "tr", "data-diff-path", "response.headers.date")).hasSize(2);
+        assertThat(content).contains("data-diff-field=\"date\"");
+        assertThat(content).contains("Fri, 25 Dec 2026 10:28:57 GMT");
+    }
+
     private static void addRunSide(ObjectNode side, int code, String captureError, String runId) {
         ObjectNode run = side.putObject("run");
         run.put("runId", runId).put("role", "baseline").put("records", 1)

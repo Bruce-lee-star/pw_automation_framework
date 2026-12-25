@@ -629,6 +629,49 @@
     </#if>
   </div>
 
+  <#-- Endpoint 优先对比清单：一个 endpoint 下直接列出所有对比项的状态、path/field 与两侧值 -->
+  <#if compare && endpointComparisons?has_content>
+  <div class="card" data-section="endpoint-comparisons">
+    <h3><span class="icon"></span>Endpoint comparisons<span class="aside">one endpoint → comparison items · status / path / field</span></h3>
+    <#list endpointComparisons as ep>
+      <section class="endpoint-block" data-endpoint="${ep.key?html}" data-verdict="${ep.worstVerdict?html}">
+        <div class="endpoint-hd">
+          <span class="mth">${ep.method?html}</span>
+          <span class="path">${ep.fullPath?html}</span>
+          <span class="badge v-${ep.worstVerdict?html}">${ep.worstVerdictLabel?html}</span>
+          <span class="csub">${ep.occurrences?c} call<#if (ep.occurrences != 1)>s</#if><#if ep.caseNames?has_content> · ${ep.caseNames?html}</#if></span>
+          <span class="status-counts">
+            <span class="flag bad">${ep.blocking?c} blocking</span>
+            <span class="flag warn">${ep.volatile?c} volatile</span>
+            <span class="flag ig">${ep.ignored?c} ignored</span>
+            <span class="flag">${ep.equal?c} equal</span>
+            <#if (ep.inconclusive gt 0)><span class="flag warn">${ep.inconclusive?c} incomplete</span></#if>
+          </span>
+        </div>
+        <table class="tbl compact endpoint-items">
+          <thead>
+            <tr><th>Status</th><th>Path</th><th>Field</th><th>Type</th><th>Class</th><th>Source</th><th>baseline</th><th>candidate</th></tr>
+          </thead>
+          <tbody>
+            <#list ep.items as it>
+              <tr data-diff-status="${it.status?html}" data-diff-path="${it.path?html}" data-diff-field="${it.field?html}">
+                <td><span class="flag <#if it.status == 'BLOCKING'>bad<#elseif it.status == 'IGNORED'>ig<#elseif it.status == 'VOLATILE' || it.status == 'INCONCLUSIVE'>warn</#if>">${it.statusLabel?html}</span></td>
+                <td class="name"><#if it.path?has_content>${it.path?html}<#else><span class="nil">—</span></#if></td>
+                <td class="name"><#if it.field?has_content>${it.field?html}<#else><span class="nil">—</span></#if></td>
+                <td class="t">${it.type?html}</td>
+                <td>${it.diffClass?html}</td>
+                <td>${it.policySource?html}</td>
+                <td>${it.baseline?html}</td>
+                <td>${it.candidate?html}</td>
+              </tr>
+            </#list>
+          </tbody>
+        </table>
+      </section>
+    </#list>
+  </div>
+  </#if>
+
   <#-- 用例：一条用例一行，点开才是接口；接口再点开才是逐字段 -->
   <div class="card">
     <h3><span class="icon"></span>Cases<span class="aside"><#if compare>Case → API · click a row to open<#else>what the test called, one row per case</#if></span></h3>
@@ -952,8 +995,12 @@
 
   <#-- 用例结果分层：与 API 契约差异完全独立的四态汇总 + 跨轮结果 diff（评审 #89）。
        data-case-result-layer / data-result-class 是契约锚点，供报告测试直接断言。 -->
-  <div class="card" data-section="case-results" data-case-result-layer="independent">
+  <div class="card" data-section="case-results"
+       data-case-result-layer="<#if caseResults.outcomeAvailable>independent<#else>unavailable</#if>">
     <h3>Case results <span class="aside">test outcome layer · independent from API contract diffs</span></h3>
+    <#if !caseResults.outcomeAvailable>
+      <p class="note" data-case-result-unavailable>No runner outcome captured (${caseResults.inferredCases?c} evidence-only case<#if (caseResults.inferredCases != 1)>s</#if> excluded); case-result comparison not applicable.</p>
+    <#else>
     <table class="tbl">
       <thead><tr><th>Result</th><th>Baseline</th><th>Candidate</th></tr></thead>
       <tbody>
@@ -969,7 +1016,8 @@
         </tr>
       </tbody>
     </table>
-    <#if compare>
+    </#if>
+    <#if compare && caseResults.outcomeAvailable>
       <h4>Case result changes <span class="aside">aligned by stable case key</span></h4>
       <#if caseResultDiffs?has_content>
         <table class="tbl">
@@ -988,7 +1036,7 @@
       <#else>
         <p class="note">No case result differences recorded.</p>
       </#if>
-    <#else>
+    <#elseif caseResults.outcomeAvailable>
       <p class="note">Single round: no cross-round case result comparison.</p>
     </#if>
   </div>

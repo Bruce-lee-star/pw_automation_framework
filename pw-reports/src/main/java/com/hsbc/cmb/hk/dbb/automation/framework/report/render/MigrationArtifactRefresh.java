@@ -28,15 +28,23 @@ public final class MigrationArtifactRefresh {
     private MigrationArtifactRefresh() {
     }
 
-    /** 尽力刷新；无 per-case JSON（迁移 CLI 独立运行于空目录）时静默跳过。 */
+    /** 尽力刷新；无 per-case JSON 且无有效迁移指针时静默跳过。 */
     public static void refresh(Path runDir) {
         if (runDir == null || !Files.isDirectory(runDir)) {
             return;
         }
         try {
             List<TestOutcome> outcomes = loadOutcomes(runDir);
+            // compare-only 输出根（如 -Dpw.report.output 指向独立对比目录）没有 per-case JSON，
+            // 但 latest.json 指针已指向有效对比报告；此时仍须用空 outcomes 渲染 index/email，
+            // 否则迁移报告与 index/email 完全脱节。
             if (outcomes.isEmpty()) {
-                return;
+                // 已有 index.html 时说明这是已发布的 Target 轮报告，不能用空 outcomes 覆盖它；
+                // 只有根下完全没有 index/email 且存在有效迁移指针时，才补建入口页。
+                if (Files.isRegularFile(runDir.resolve("index.html"))
+                        || !MigrationReportLink.from(runDir).containsKey("migrationLink")) {
+                    return;
+                }
             }
             AggregateBuilder.writeIndex(runDir, outcomes);
             EmailReportRenderer.writeEmailReport(runDir, outcomes);

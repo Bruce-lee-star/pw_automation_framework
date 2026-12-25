@@ -478,6 +478,38 @@ class IndexRenderTest {
                 .doesNotContain("<script");
     }
 
+    @Test
+    @DisplayName("compare-only 输出根无 per-case JSON 但有 latest.json 指针时，index/email 仍接线迁移报告")
+    void migrationArtifactRefreshWiresCompareOnlyRoot(@TempDir Path dir) throws Exception {
+        String html = "api-compare/20261225-183050-18988/migration-report.html";
+        String json = "api-compare/20261225-183050-18988/migration-report.json";
+        Path compareDir = dir.resolve("api-compare/20261225-183050-18988");
+        Files.createDirectories(compareDir);
+        Files.writeString(compareDir.resolve("migration-report.html"), "<html>migration</html>",
+                StandardCharsets.UTF_8);
+        Files.writeString(compareDir.resolve("migration-report.json"),
+                "{\"summary\":{\"verdict\":\"PASS_WITH_WARN\",\"withError\":0,\"totalApis\":3,\"withWarnOnly\":3}}",
+                StandardCharsets.UTF_8);
+        Files.writeString(dir.resolve(MigrationReportLink.POINTER_FILE),
+                "{\"status\":\"OK\",\"reportHtml\":\"" + html + "\",\"reportJson\":\"" + json + "\","
+                        + "\"summary\":{\"verdict\":\"PASS_WITH_WARN\",\"withError\":0,\"totalApis\":3,"
+                        + "\"withWarnOnly\":3,\"inconclusive\":0,\"hardFailures\":0}}",
+                StandardCharsets.UTF_8);
+
+        MigrationArtifactRefresh.refresh(dir);
+
+        String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
+        String email = Files.readString(dir.resolve("email-report.html"), StandardCharsets.UTF_8);
+        assertThat(index)
+                .contains("data-section=\"migration-entry\"")
+                .contains("href=\"" + html + "\"")
+                .contains("PASS_WITH_WARN (0 blocking)");
+        assertThat(email)
+                .contains("data-section=\"migration-summary\"")
+                .contains("API Migration:")
+                .contains("PASS_WITH_WARN");
+    }
+
     private static int countOccurrences(String haystack, String needle) {
         int n = 0;
         int i = haystack.indexOf(needle);

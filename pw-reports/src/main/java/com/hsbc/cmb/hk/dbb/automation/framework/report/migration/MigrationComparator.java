@@ -343,10 +343,15 @@ public final class MigrationComparator {
         // duplicate / incomplete each have an explicit category; never merged
         // into apis[].diffs or summary.verdict.
         ObjectNode caseResults = report.putObject("caseResults");
-        fillCaseResultCounts(caseResults.putObject("baseline"),
+        int baseInferred = fillCaseResultCounts(caseResults.putObject("baseline"),
                 runDetail.path("baseline"));
-        fillCaseResultCounts(caseResults.putObject("candidate"),
+        int candInferred = fillCaseResultCounts(caseResults.putObject("candidate"),
                 runDetail.path("candidate"));
+        caseResults.put("inferredCases", baseInferred + candInferred);
+        // 两轮都没有真实 runner 结果时，用例结果层不可比对；报告应显式标注不可用，
+        // 而不是把证据推断状态显示成 UNKNOWN 或“0 个差异”。
+        caseResults.put("outcomeAvailable", caseResults.path("baseline").path("total").asInt(0) > 0
+                || caseResults.path("candidate").path("total").asInt(0) > 0);
         ArrayNode caseResultDiffs = MAPPER.createArrayNode();
         Map<ResultCategory, Integer> resultDiffTally = new LinkedHashMap<>();
         fillCaseResultDiffs(caseResultDiffs, resultDiffTally,
@@ -1284,17 +1289,27 @@ public final class MigrationComparator {
      * @param target the JSON node to fill
      * @param run    the single-round run view
      */
-    private static void fillCaseResultCounts(final ObjectNode target,
-                                             final JsonNode run) {
+    private static int fillCaseResultCounts(final ObjectNode target,
+                                            final JsonNode run) {
         Map<CaseResult, Integer> tally = new LinkedHashMap<>();
+        int inferred = 0;
         for (JsonNode c : run.path("cases")) {
+            if (isInferred(c)) {
+                inferred++;
+                continue;
+            }
             tally.merge(caseResult(c), 1, Integer::sum);
         }
         for (CaseResult result : CaseResult.values()) {
             target.put(result.name().toLowerCase(Locale.ROOT),
                     tally.getOrDefault(result, 0));
         }
-        target.put("total", run.path("cases").size());
+        target.put("total", tally.values().stream().mapToInt(Integer::intValue).sum());
+        return inferred;
+    }
+
+    private static boolean isInferred(JsonNode c) {
+        return c.path("statusInferred").asBoolean(false);
     }
 
     /**
@@ -1324,6 +1339,7 @@ public final class MigrationComparator {
             final JsonNode baseRun, final JsonNode candRun) {
         Map<String, List<JsonNode>> base = groupCasesByStableKey(baseRun);
         Map<String, List<JsonNode>> cand = groupCasesByStableKey(candRun);
+        // 证据推断状态不是 runner 结果，不参与跨轮用例结果变化分类。
         Set<String> keys = new TreeSet<>(base.keySet());
         keys.addAll(cand.keySet());
         for (String key : keys) {
@@ -1366,6 +1382,9 @@ public final class MigrationComparator {
             final JsonNode run) {
         Map<String, List<JsonNode>> grouped = new LinkedHashMap<>();
         for (JsonNode c : run.path("cases")) {
+            if (isInferred(c)) {
+                continue;
+            }
             String key = c.path("logicalCaseKey").asText("");
             if (key.isEmpty()) {
                 key = c.path("caseId").asText("");

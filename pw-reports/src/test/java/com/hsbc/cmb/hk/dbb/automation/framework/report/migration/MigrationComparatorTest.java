@@ -1088,14 +1088,37 @@ class MigrationComparatorTest {
                 .path("statusInferred").asBoolean()).isTrue();
         assertThat(report.path("runs").path("baseline").path("cases").get(0)
                 .path("statusSource").asText()).isEqualTo("EVIDENCE");
-        assertThat(report.path("caseResults").path("baseline").path("unknown").asInt()).isEqualTo(1);
-        assertThat(report.path("caseResults").path("candidate").path("unknown").asInt()).isEqualTo(1);
+        // 证据推断状态不是 runner 结果：不得计入 caseResults / caseResultDiffs，
+        // 否则 UNKNOWN/INCOMPLETE_EVIDENCE 会被误读成“用例结果发生变化”。
+        assertThat(report.path("caseResults").path("baseline").path("unknown").asInt()).isZero();
+        assertThat(report.path("caseResults").path("candidate").path("unknown").asInt()).isZero();
+        assertThat(report.path("caseResults").path("baseline").path("total").asInt()).isZero();
+        assertThat(report.path("caseResults").path("candidate").path("total").asInt()).isZero();
         assertThat(report.path("caseResults").path("diffs").path("incompleteEvidence").asInt())
-                .isEqualTo(1);
+                .isZero();
+        assertThat(report.path("caseResults").path("outcomeAvailable").asBoolean()).isFalse();
+        assertThat(report.path("caseResultDiffs")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("真实 runner 结果缺失/无法识别时仍标 UNKNOWN，绝不静默算作 PASS")
+    void realRunnerOutcomeWithUnknownStatusRemainsFailClosed() throws IOException {
+        Path baseDir = roleDir("baseline", "run-base-1");
+        Path candDir = roleDir("candidate", "run-cand-2");
+        snapshot(baseDir, List.of(record(baseDir, "c1", LEGACY, 200, "{\"id\":1}", "Mon")));
+        snapshot(candDir, List.of(record(candDir, "c1", NEW, 200, "{\"id\":1}", "Mon")));
+        writeRunJson(baseDir, "run-base-1", "c1", "");
+        writeRunJson(candDir, "run-cand-2", "c1", "SUCCESS");
+
+        JsonNode report = new MigrationComparator().compare(baseDir, candDir,
+                root.resolve("out-real-unknown")).report();
+
+        assertThat(report.path("caseResults").path("baseline").path("unknown").asInt()).isEqualTo(1);
+        assertThat(report.path("caseResults").path("outcomeAvailable").asBoolean()).isTrue();
         assertThat(report.path("caseResultDiffs").get(0).path("baseline").asText())
                 .isEqualTo("UNKNOWN");
-        assertThat(report.path("caseResultDiffs").get(0).path("candidate").asText())
-                .isEqualTo("UNKNOWN");
+        assertThat(report.path("caseResultDiffs").get(0).path("category").asText())
+                .isEqualTo("INCOMPLETE_EVIDENCE");
     }
 
     @Test

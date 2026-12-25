@@ -141,6 +141,7 @@ public final class MigrationHtmlRenderer {
         model.put("apis", apis);
         model.put("apiGroups", groups);
         model.put("diffLists", diffLists(apis));
+        model.put("endpointComparisons", endpointComparisons(apis, compare));
         // Case-result layer (schema 3.1): four-state counts and result diff,
         // independent from API diffs. Single-round reports omit the cross-round
         // diff so "no comparison" is not misread as "agree".
@@ -343,6 +344,160 @@ public final class MigrationHtmlRenderer {
      * 一条用例多个接口时，按接口平铺会让人找不到"哪个用例出问题"。顺序沿用 apis 的顺序
      * （stableKey 已按 caseId → 接口排好），组内保持接口顺序。</p>
      */
+    /**
+     * Endpoint-first comparison inventory: group all API observations by method + path,
+     * and expose one row per comparison item (status, path, field, type, baseline → candidate).
+     *
+     * <p>Contract diffs are the primary view; the case-first execution detail remains below it
+     * for timing, request/response bodies and runner context.</p>
+     */
+    private static List<Map<String, Object>> endpointComparisons(
+            List<Map<String, Object>> apis, boolean compare) {
+        Map<String, Map<String, Object>> groups = new LinkedHashMap<>();
+        for (Map<String, Object> api : apis) {
+            String method = text(api.get("method"));
+            String basePath = text(api.get("basePath"));
+            String endpoint = text(api.get("endpoint"));
+            String fullPath = basePath + endpoint;
+            String key = method + " " + fullPath;
+            Map<String, Object> group = groups.computeIfAbsent(key, k -> {
+                Map<String, Object> g = new LinkedHashMap<>();
+                g.put("key", k);
+                g.put("method", method);
+                g.put("basePath", basePath);
+                g.put("endpoint", endpoint);
+                g.put("fullPath", fullPath);
+                g.put("worstVerdict", "EQUAL");
+                g.put("blocking", 0);
+                g.put("volatile", 0);
+                g.put("ignored", 0);
+                g.put("equal", 0);
+                g.put("inconclusive", 0);
+                g.put("occurrences", 0);
+                g.put("cases", new LinkedHashSet<String>());
+                g.put("items", new ArrayList<Map<String, Object>>());
+                return g;
+            });
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> items = (List<Map<String, Object>>) group.get("items");
+            @SuppressWarnings("unchecked")
+            Set<String> cases = (Set<String>) group.get("cases");
+            String caseName = text(api.get("caseName"));
+            if (!caseName.isEmpty()) {
+                cases.add(caseName);
+            }
+            group.put("occurrences", (Integer) group.get("occurrences") + 1);
+            String verdict = text(api.get("verdict"));
+            if (verdictRank(verdict) > verdictRank(text(group.get("worstVerdict")))) {
+                group.put("worstVerdict", verdict);
+            }
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> diffs = api.get("diffs") instanceof List
+                    ? (List<Map<String, Object>>) api.get("diffs") : List.of();
+            if (diffs.isEmpty() || !compare) {
+                items.add(item(statusOfNoDiff(api, compare), "", "", "", "", "", "", "",
+                        caseName, api.get("occurrenceIndex")));
+                continue;
+            }
+            for (Map<String, Object> diff : diffs) {
+                String status = statusOfDiff(diff, verdict);
+                String path = text(diff.get("path"));
+                items.add(item(status, path, fieldOf(path), text(diff.get("type")),
+                        text(diff.get("diffClass")), text(diff.get("policySource")),
+                        text(diff.get("baseline")), text(diff.get("candidate")),
+                        caseName, api.get("occurrenceIndex")));
+            }
+        }
+        List<Map<String, Object>> out = new ArrayList<>(groups.values());
+        for (Map<String, Object> group : out) {
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> items = (List<Map<String, Object>>) group.get("items");
+            for (Map<String, Object> item : items) {
+                String status = text(item.get("status"));
+                String key = switch (status) {
+                    case "BLOCKING" -> "blocking";
+                    case "VOLATILE" -> "volatile";
+                    case "IGNORED" -> "ignored";
+                    case "INCONCLUSIVE" -> "inconclusive";
+                    default -> "equal";
+                };
+                group.put(key, (Integer) group.get(key) + 1);
+            }
+            @SuppressWarnings("unchecked")
+            Set<String> cases = (Set<String>) group.get("cases");
+            group.put("caseNames", String.join(", ", cases));
+            group.put("worstVerdictLabel", verdictLabel(text(group.get("worstVerdict"))));
+            group.remove("cases");
+        }
+        return out;
+    }
+
+    private static Map<String, Object> item(String status, String path, String field, String type,
+                                            String diffClass, String policySource,
+                                            String baseline, String candidate,
+                                            String caseName, Object occurrenceIndex) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("status", status);
+        item.put("statusLabel", switch (status) {
+            case "BLOCKING" -> "Blocking mismatch";
+            case "VOLATILE" -> "Volatile";
+            case "IGNORED" -> "Ignored";
+            case "INCONCLUSIVE" -> "Incomplete";
+            default -> "Equal";
+        });
+        item.put("path", path);
+        item.put("field", field);
+        item.put("type", type);
+        item.put("diffClass", diffClass);
+        item.put("policySource", policySource);
+        item.put("baseline", baseline);
+        item.put("candidate", candidate);
+        item.put("caseName", caseName);
+        item.put("occurrenceIndex", occurrenceIndex instanceof Number n ? n.intValue() : 0);
+        return item;
+    }
+
+    private static String statusOfDiff(Map<String, Object> diff, String verdict) {
+        String level = text(diff.get("level"));
+        if ("IGNORE".equals(level)) {
+            return "IGNORED";
+        }
+        if ("ERROR".equals(level) || Boolean.TRUE.equals(diff.get("hardFail"))
+                || "FAIL".equals(verdict)) {
+            return "BLOCKING";
+        }
+        if ("WARN".equals(level) || "VOLATILE".equals(text(diff.get("diffClass")))) {
+            return "VOLATILE";
+        }
+        return "INCONCLUSIVE".equals(verdict) ? "INCONCLUSIVE" : "BLOCKING";
+    }
+
+    private static String statusOfNoDiff(Map<String, Object> api, boolean compare) {
+        if (!compare) {
+            return "INCONCLUSIVE";
+        }
+        if ("INCONCLUSIVE".equals(text(api.get("verdict")))
+                || Boolean.FALSE.equals(api.get("hasBaseline"))
+                || Boolean.FALSE.equals(api.get("hasCandidate"))) {
+            return "INCONCLUSIVE";
+        }
+        return "EQUAL";
+    }
+
+    private static String fieldOf(String path) {
+        if (path == null || path.isBlank()) {
+            return "";
+        }
+        String[] parts = path.split("\\.");
+        for (int i = parts.length - 1; i >= 0; i--) {
+            String part = parts[i].replaceAll("\\[\\d+\\]", "").trim();
+            if (!part.isEmpty()) {
+                return part;
+            }
+        }
+        return "";
+    }
+
     private static List<Map<String, Object>> apiGroups(List<Map<String, Object>> apis, JsonNode runs) {
         Map<String, Map<String, Object>> groups = new LinkedHashMap<>();
         for (Map<String, Object> api : apis) {
@@ -655,6 +810,8 @@ public final class MigrationHtmlRenderer {
         }
         view.put("diffs", diffs);
         view.put("compare", compare);
+        view.put("outcomeAvailable", node.path("outcomeAvailable").asBoolean(true));
+        view.put("inferredCases", node.path("inferredCases").asInt(0));
         return view;
     }
 
