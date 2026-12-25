@@ -406,7 +406,7 @@ public final class MigrationHtmlRenderer {
             for (Map<String, Object> item : items) {
                 String status = text(item.get("status"));
                 String key = switch (status) {
-                    case "BLOCKING" -> "blocking";
+                    case "BLOCKING", "MISSING", "EXTRA" -> "blocking";
                     case "VOLATILE" -> "volatile";
                     case "IGNORED" -> "ignored";
                     case "INCONCLUSIVE" -> "inconclusive";
@@ -458,6 +458,8 @@ public final class MigrationHtmlRenderer {
         item.put("endpoint", endpoint);
         item.put("statusLabel", switch (status) {
             case "BLOCKING" -> "Blocking mismatch";
+            case "MISSING" -> "Missing field";
+            case "EXTRA" -> "Extra field";
             case "VOLATILE" -> "Volatile";
             case "IGNORED" -> "Ignored";
             case "INCONCLUSIVE" -> "Incomplete";
@@ -477,8 +479,16 @@ public final class MigrationHtmlRenderer {
 
     private static String statusOfDiff(Map<String, Object> diff, String verdict) {
         String level = text(diff.get("level"));
+        String type = text(diff.get("type"));
         if ("IGNORE".equals(level)) {
             return "IGNORED";
+        }
+        // 缺少字段 / 多字段单独成态，避免与普通值不一致混成同一类 "Blocking mismatch"。
+        if ("FIELD_MISSING".equals(type) || "API_MISSING".equals(type)) {
+            return "MISSING";
+        }
+        if ("FIELD_EXTRA".equals(type) || "API_EXTRA".equals(type)) {
+            return "EXTRA";
         }
         if ("ERROR".equals(level) || Boolean.TRUE.equals(diff.get("hardFail"))
                 || "FAIL".equals(verdict)) {

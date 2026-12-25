@@ -722,17 +722,52 @@ class MigrationHtmlContractTest {
         assertThat(content).contains("GET /api/compare/equal").contains("GET /api/compare/redact");
         assertThat(content).contains("<details class=\"case-card\" open>");
         assertThat(content).contains("<th>Field</th><th>BASELINE</th><th>CANDIDATE</th>");
-        assertThat(content).contains("<th>Status</th><th>Endpoint</th><th>Path</th>");
+        assertThat(content).contains("<th>Status</th><th>Endpoint</th><th>Path</th><th>Field</th>"
+                + "<th>BASELINE</th><th>CANDIDATE</th>");
         assertThat(content).contains("<table class=\"tbl field-tbl\">");
+        assertThat(content).contains(".case-items { table-layout:fixed; border-collapse:collapse; }");
         assertThat(content.replaceAll("\\s+", " "))
                 .contains("<tr class=\"st-SAME\"> <td class=\"name\">code</td> "
                         + "<td class=\"val\">200</td> <td class=\"val cand\">200</td>");
-        assertThat(content).contains("API results").contains("Comparison results");
+        assertThat(content).doesNotContain("API results").contains("Comparison results");
         assertThat(tagsWithAttr(content, "tr", "data-diff-status", "VOLATILE")).hasSize(2);
         assertThat(tagsWithAttr(content, "tr", "data-diff-status", "EQUAL")).hasSize(1);
         assertThat(tagsWithAttr(content, "tr", "data-diff-path", "response.headers.date")).hasSize(2);
         assertThat(content).contains("data-diff-field=\"date\"");
         assertThat(content).contains("Fri, 25 Dec 2026 10:28:57 GMT");
+    }
+
+    @Test
+    @DisplayName("缺少字段与多字段分别成态，absent 单元格有视觉区分")
+    void rendersMissingAndExtraFieldStatuses() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ArrayNode apis = (ArrayNode) report.get("apis");
+        apis.removeAll();
+        ObjectNode api = apis.addObject();
+        api.put("caseId", "C1").put("logicalCaseKey", "C1")
+                .put("method", "GET").put("basePath", "").put("endpoint", "/api/compare/fields")
+                .put("occurrenceIndex", 0).put("verdict", "FAIL");
+        ArrayNode diffs = api.putArray("diffs");
+        ObjectNode missing = diffs.addObject();
+        missing.put("path", "response.body.legacyId").put("type", "FIELD_MISSING")
+                .put("level", "ERROR").put("diffClass", "MISMATCH").put("policySource", "GLOBAL")
+                .put("baseline", "1001").put("candidate", "absent");
+        ObjectNode extra = diffs.addObject();
+        extra.put("path", "response.body.newId").put("type", "FIELD_EXTRA")
+                .put("level", "ERROR").put("diffClass", "MISMATCH").put("policySource", "GLOBAL")
+                .put("baseline", "absent").put("candidate", "2002");
+
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
+
+        assertThat(tagsWithAttr(content, "tr", "data-diff-status", "MISSING")).hasSize(1);
+        assertThat(tagsWithAttr(content, "tr", "data-diff-status", "EXTRA")).hasSize(1);
+        assertThat(content).contains("Missing field").contains("Extra field")
+                .contains("data-diff-type=\"FIELD_MISSING\"")
+                .contains("data-diff-type=\"FIELD_EXTRA\"")
+                .contains("<td class=\"absent\">absent</td>");
+        assertThat(tagsWithAttr(content, "section", "data-case", "C1")).hasSize(1);
+        assertThat(content).contains("<span class=\"flag bad\">2 blocking</span>");
     }
 
     private static void addRunSide(ObjectNode side, int code, String captureError, String runId) {

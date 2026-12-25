@@ -323,8 +323,16 @@
         .case-call-hd { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px; font-size:12px; }
         .case-call .field-tbl td.val:nth-child(2) { background:#f8fbff; }
         .case-call .field-tbl td.val.cand { background:#fffdf8; }
-        .case-items td, .case-items th { white-space:nowrap; }
-        .case-items td.name { font-family:ui-monospace,Consolas,monospace; font-weight:600; }
+        /* 固定列宽 + 完整网格线：表头与行分隔线逐列对齐，长值换行不撑破版心 */
+        .case-items { table-layout:fixed; border-collapse:collapse; }
+        .case-items th, .case-items td {
+            border:1px solid var(--border); padding:7px 8px; vertical-align:top;
+            overflow-wrap:anywhere; word-break:break-word; white-space:normal;
+        }
+        .case-items th { background:#f8fafc; font-size:11px; font-weight:600; }
+        .case-items td.name { font-family:ui-monospace,Consolas,monospace; font-weight:600; font-size:11.5px; }
+        .case-items .flag { margin-left:0; white-space:nowrap; }
+        .case-items td.absent { color:#94a3b8; font-style:italic; }
     </style>
 </head>
 <body>
@@ -674,7 +682,6 @@
           </summary>
 
           <div class="case-half">
-            <h4><span class="icon"></span>API results <span class="aside">BASELINE vs CANDIDATE request / response</span></h4>
             <#list cp.calls as c>
               <div class="case-call" data-call-verdict="${c.verdict?html}">
                 <div class="case-call-hd">
@@ -701,21 +708,30 @@
           <div class="case-half">
             <h4><span class="icon"></span>Comparison results <span class="aside">status / endpoint / path / field · baseline → candidate</span></h4>
             <table class="tbl compact case-items">
+              <colgroup>
+                <col style="width:106px"/>
+                <col style="width:168px"/>
+                <col style="width:200px"/>
+                <col style="width:96px"/>
+                <col/>
+                <col/>
+              </colgroup>
               <thead>
-                <tr><th>Status</th><th>Endpoint</th><th>Path</th><th>Field</th><th>Type</th><th>Class</th><th>Source</th><th>baseline</th><th>candidate</th></tr>
+                <tr><th>Status</th><th>Endpoint</th><th>Path</th><th>Field</th><th>BASELINE</th><th>CANDIDATE</th></tr>
               </thead>
               <tbody>
                 <#list cp.items as it>
-                  <tr data-diff-status="${it.status?html}" data-diff-endpoint="${it.endpoint?html}" data-diff-path="${it.path?html}" data-diff-field="${it.field?html}">
-                    <td><span class="flag <#if it.status == 'BLOCKING'>bad<#elseif it.status == 'IGNORED'>ig<#elseif it.status == 'VOLATILE' || it.status == 'INCONCLUSIVE'>warn</#if>">${it.statusLabel?html}</span></td>
+                  <tr data-diff-status="${it.status?html}" data-diff-type="${it.type?html}"
+                      data-diff-kind="${it.diffClass?html}" data-diff-policy="${it.policySource?html}"
+                      data-diff-endpoint="${it.endpoint?html}" data-diff-path="${it.path?html}" data-diff-field="${it.field?html}">
+                    <td title="${it.type?html} · ${it.diffClass?html} · ${it.policySource?html}">
+                      <span class="flag <#if it.status == 'BLOCKING' || it.status == 'MISSING' || it.status == 'EXTRA'>bad<#elseif it.status == 'IGNORED'>ig<#elseif it.status == 'VOLATILE' || it.status == 'INCONCLUSIVE'>warn</#if>">${it.statusLabel?html}</span>
+                    </td>
                     <td class="name">${it.endpoint?html}</td>
                     <td class="name"><#if it.path?has_content>${it.path?html}<#else><span class="nil">—</span></#if></td>
                     <td class="name"><#if it.field?has_content>${it.field?html}<#else><span class="nil">—</span></#if></td>
-                    <td class="t">${it.type?html}</td>
-                    <td>${it.diffClass?html}</td>
-                    <td>${it.policySource?html}</td>
-                    <td>${it.baseline?html}</td>
-                    <td>${it.candidate?html}</td>
+                    <td<#if it.baseline == 'absent'> class="absent"</#if>>${it.baseline?html}</td>
+                    <td<#if it.candidate == 'absent'> class="absent"</#if>>${it.candidate?html}</td>
                   </tr>
                 </#list>
               </tbody>
