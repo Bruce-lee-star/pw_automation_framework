@@ -23,7 +23,8 @@ public final class StaticAssets {
      * 旧 {@code report.css} 仍被尚未迁移的模板引用，待全部迁移完成后再统一收名（届时删除旧文件）。
      */
     private static final String[] ASSETS = {
-            "assets/report.css", "assets/report-v2.css", "assets/report.js", "assets/favicon.svg"};
+            "assets/report.css", "assets/report-v2.css", "assets/report.js", "assets/favicon.svg",
+            "assets/migration-report.css"};
 
     private StaticAssets() {
     }

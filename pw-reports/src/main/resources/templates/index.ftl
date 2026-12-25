@@ -112,6 +112,35 @@
     <@m.featureOverview groups ""/>
   </div>
 
+  <#-- API 测试类总览：与 Feature overview 并列的第二维度，下钻到 class-*.html → case-*.html -->
+  <#if apiClassLinks?has_content>
+  <div class="card" data-section="api-class-overview">
+    <h3><span class="icon"></span>Test class overview<span class="aside">Test class → Test case · click to open</span></h3>
+    <table class="tbl fo-tbl">
+      <thead>
+        <tr>
+          <th>Test class</th><th class="num-cell">Cases</th><th class="num-cell">API calls</th>
+          <th class="num-cell">Blocking</th><th class="num-cell">Volatile</th><th>Verdict</th>
+          <th class="num-cell" style="width:130px"></th>
+        </tr>
+      </thead>
+      <tbody>
+        <#list apiClassLinks as c>
+          <tr class="fo-row clickable" data-class="${c.className?html}" data-verdict="${c.worstVerdict!''?html}">
+            <td class="link-cell"><a class="row-link" href="${c.pageHref?html}"><span class="link">${c.className?html}</span><span class="link-arrow">→</span></a></td>
+            <td class="num-cell">${c.cases!'0'?html}</td>
+            <td class="num-cell">${c.occurrences!'0'?html}</td>
+            <td class="num-cell">${c.blocking!'0'?html}</td>
+            <td class="num-cell">${c.volatile!'0'?html}</td>
+            <td><span class="badge v-${c.worstVerdict!''?html}">${c.worstVerdictLabel!''?html}</span></td>
+            <td><a class="btn sm" href="${c.pageHref?html}">Open →</a></td>
+          </tr>
+        </#list>
+      </tbody>
+    </table>
+  </div>
+  </#if>
+
   <#-- 迁移入口：优先 api-compare/latest.json 指针，旧流程探测根目录 migration-report 产物；无产物时零渲染。 -->
   <#if migrationLink?has_content>
   <div class="card" data-section="migration-entry">

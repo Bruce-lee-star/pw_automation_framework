@@ -3,6 +3,8 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.render.StaticAssets;
 import freemarker.template.Configuration;
 import freemarker.template.Template;
@@ -40,6 +42,9 @@ public final class MigrationHtmlRenderer {
 
     public static final String TEMPLATE_NAME = "migration-report.ftl";
     public static final String FILE_NAME = "migration-report.html";
+    public static final String CLASS_TEMPLATE = "migration-class.ftl";
+    public static final String CASE_TEMPLATE = "migration-case.ftl";
+    public static final String CLASS_INDEX_FILE = "class-index.json";
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -78,6 +83,112 @@ public final class MigrationHtmlRenderer {
         }
         StaticAssets.copyAssets(outDir);
         return html;
+    }
+
+    /**
+     * 生成与 Cucumber 报告对齐的三级页面：
+     * {@code index.html} → {@code class-<name>.html}（测试类下用例清单） →
+     * {@code case-<name>.html}（该用例每个 endpoint 的 BASELINE/CANDIDATE 全量表格与对比结果）。
+     * 同时写 {@code class-index.json} 供 index/email 接线，不改已有的 migration-report.html 契约。
+     */
+    public void renderPages(JsonNode report, Path outDir, String indexHref) throws IOException {
+        Map<String, Object> model = model(report);
+        render(report, outDir, indexHref);
+        if (!Boolean.TRUE.equals(model.get("compare"))) {
+            return;
+        }
+        String backToIndex = indexHref == null || indexHref.isBlank() ? "index.html" : indexHref;
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> classGroups = (List<Map<String, Object>>) model.get("classGroups");
+        ObjectNode manifest = MAPPER.createObjectNode();
+        manifest.put("generatedAt", text(report, "generatedAt"));
+        manifest.put("reportHtml", FILE_NAME);
+        ArrayNode classEntries = manifest.putArray("classes");
+        Set<String> usedFiles = new LinkedHashSet<>();
+        for (Map<String, Object> group : classGroups) {
+            String className = text(group.get("className"));
+            String displayClass = className.isEmpty() ? "Uncategorized" : className;
+            String classPage = uniqueFile("class-" + slug(className) + ".html", usedFiles);
+            Map<String, Object> classModel = new LinkedHashMap<>();
+            classModel.put("title", displayClass + " · API Test Class");
+            classModel.put("generatedAtShort", model.get("generatedAtShort"));
+            classModel.put("className", displayClass);
+            classModel.put("indexHref", backToIndex);
+            classModel.put("reportHref", FILE_NAME);
+            List<Map<String, Object>> caseRows = new ArrayList<>();
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> cases = (List<Map<String, Object>>) group.get("cases");
+            for (Map<String, Object> cp : cases) {
+                String casePage = uniqueFile("case-" + slug(text(cp.get("caseName"))) + ".html", usedFiles);
+                Map<String, Object> caseModel = new LinkedHashMap<>();
+                caseModel.putAll(cp);
+                caseModel.put("title", displayClass + "#" + text(cp.get("caseTitle")) + " · API Test Case");
+                caseModel.put("generatedAtShort", model.get("generatedAtShort"));
+                caseModel.put("className", displayClass);
+                caseModel.put("caseTitle", cp.get("caseTitle"));
+                caseModel.put("classHref", classPage);
+                caseModel.put("indexHref", backToIndex);
+                caseModel.put("reportHref", FILE_NAME);
+                processTemplate(CASE_TEMPLATE, outDir.resolve(casePage), caseModel);
+
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("method", cp.get("caseTitle"));
+                row.put("caseHref", casePage);
+                row.put("verdict", cp.get("worstVerdict"));
+                row.put("verdictLabel", cp.get("worstVerdictLabel"));
+                row.put("occurrences", cp.get("occurrences"));
+                row.put("endpointNames", cp.get("endpointNames"));
+                row.put("blocking", cp.get("blocking"));
+                row.put("volatile", cp.get("volatile"));
+                caseRows.add(row);
+            }
+            classModel.putAll(group);
+            classModel.put("className", displayClass);
+            classModel.put("cases", caseRows);
+            processTemplate(CLASS_TEMPLATE, outDir.resolve(classPage), classModel);
+
+            ObjectNode entry = classEntries.addObject();
+            entry.put("className", displayClass).put("pageHref", classPage)
+                    .put("cases", group.get("cases") instanceof List ? ((List<?>) group.get("cases")).size() : 0)
+                    .put("occurrences", (Integer) group.get("occurrences"))
+                    .put("blocking", (Integer) group.get("blocking"))
+                    .put("volatile", (Integer) group.get("volatile"))
+                    .put("ignored", (Integer) group.get("ignored"))
+                    .put("equal", (Integer) group.get("equal"))
+                    .put("worstVerdict", text(group.get("worstVerdict")))
+                    .put("worstVerdictLabel", text(group.get("worstVerdictLabel")));
+        }
+        Files.writeString(outDir.resolve(CLASS_INDEX_FILE),
+                MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(manifest), StandardCharsets.UTF_8);
+    }
+
+    private static void processTemplate(String templateName, Path target, Map<String, Object> model)
+            throws IOException {
+        try (Writer writer = Files.newBufferedWriter(target, StandardCharsets.UTF_8)) {
+            FREEMARKER.getTemplate(templateName).process(model, writer);
+        } catch (TemplateException e) {
+            throw new IOException("failed to render " + templateName, e);
+        }
+    }
+
+    private static String slug(String value) {
+        String safe = value == null ? "" : value.replaceAll("[^A-Za-z0-9._-]", "-");
+        if (safe.length() > 80) {
+            safe = safe.substring(0, 80);
+        }
+        return safe.isEmpty() ? "uncategorized" : safe;
+    }
+
+    private static String uniqueFile(String candidate, Set<String> used) {
+        String name = candidate;
+        int dot = name.lastIndexOf('.');
+        String stem = dot > 0 ? name.substring(0, dot) : name;
+        String ext = dot > 0 ? name.substring(dot) : "";
+        int seq = 2;
+        while (!used.add(name)) {
+            name = stem + "-" + (seq++) + ext;
+        }
+        return name;
     }
 
     private Map<String, Object> model(JsonNode report) throws IOException {

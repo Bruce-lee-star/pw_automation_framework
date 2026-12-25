@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.migration;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -725,7 +726,9 @@ class MigrationHtmlContractTest {
         assertThat(content).contains("<th>Status</th><th>Path</th><th>Field</th>"
                 + "<th>BASELINE</th><th>CANDIDATE</th>");
         assertThat(content).contains("<table class=\"tbl field-tbl\">");
-        assertThat(content).contains(".case-items { table-layout:fixed; border-collapse:collapse; }");
+        assertThat(content).contains("<link rel=\"stylesheet\" href=\"assets/migration-report.css\"/>");
+        assertThat(Files.readString(out.resolve("assets/migration-report.css"), StandardCharsets.UTF_8))
+                .contains(".case-items { table-layout:fixed; border-collapse:collapse; }");
         assertThat(content.replaceAll("\\s+", " "))
                 .contains("<tr class=\"st-SAME\"> <td class=\"name\">code</td> "
                         + "<td class=\"val\">200</td> <td class=\"val cand\">200</td>");
@@ -863,6 +866,57 @@ class MigrationHtmlContractTest {
                 .contains("<td class=\"absent\">absent</td>");
         assertThat(tagsWithAttr(content, "section", "data-case", "C1")).hasSize(1);
         assertThat(content).contains("<span class=\"flag bad\">2 blocking</span>");
+    }
+
+    @Test
+    @DisplayName("Cucumber 对齐三级页面：class 页列用例、case 页列每个 endpoint 的 BASELINE/CANDIDATE 与对比结果")
+    void rendersClassAndCasePagesWithManifest() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ArrayNode apis = (ArrayNode) report.get("apis");
+        apis.removeAll();
+        appendApi(apis, "EqualE2ETest#equalResponses", "GET", "/api/equal", "EQUAL", "", "", "", "");
+        appendApi(apis, "EqualE2ETest#equalResponses", "POST", "/api/echo", "FAIL",
+                "response.body.amount", "FIELD_MISMATCH", "100", "120");
+        appendApi(apis, "DiffE2ETest#detectsDrift", "GET", "/api/body-diff", "EQUAL", "", "", "", "");
+
+        new MigrationHtmlRenderer().renderPages(report, out, "index.html");
+
+        Path classIndex = out.resolve("class-index.json");
+        assertThat(classIndex).exists();
+        JsonNode manifest = MAPPER.readTree(classIndex.toFile());
+        assertThat(manifest.path("classes")).hasSize(2);
+        String equalClassPage = manifest.path("classes").get(0).path("pageHref").asText();
+        String diffClassPage = manifest.path("classes").get(1).path("pageHref").asText();
+        assertThat(equalClassPage).startsWith("class-").endsWith(".html");
+        assertThat(diffClassPage).startsWith("class-").endsWith(".html");
+
+        String classHtml = Files.readString(out.resolve(equalClassPage), StandardCharsets.UTF_8);
+        assertThat(classHtml)
+                .contains("data-section=\"api-class-header\"")
+                .contains("data-section=\"api-class-cases\"")
+                .contains("EqualE2ETest")
+                .contains("equalResponses")
+                .contains("Blocking</div>")
+                .contains("assets/migration-report.css");
+        assertThat(classHtml).contains("case-");
+        String diffClassHtml = Files.readString(out.resolve(diffClassPage), StandardCharsets.UTF_8);
+        assertThat(diffClassHtml).contains("DiffE2ETest").contains("detectsDrift");
+
+        Matcher caseLink = Pattern.compile("href=\"(case-[^\"]+\\.html)\"").matcher(classHtml);
+        assertThat(caseLink.find()).isTrue();
+        String caseHtml = Files.readString(out.resolve(caseLink.group(1)), StandardCharsets.UTF_8);
+        assertThat(caseHtml)
+                .contains("data-section=\"api-case-header\"")
+                .contains("data-section=\"api-case-endpoints\"")
+                .contains("EqualE2ETest")
+                .contains("equalResponses")
+                .contains("data-call-endpoint=\"GET /api/equal\"")
+                .contains("data-call-endpoint=\"POST /api/echo\"")
+                .contains("<th>Field</th><th>BASELINE</th><th>CANDIDATE</th>")
+                .contains("<th>Status</th><th>Path</th><th>Field</th><th>BASELINE</th><th>CANDIDATE</th>")
+                .contains("data-diff-status=\"BLOCKING\"")
+                .contains("data-diff-endpoint=\"POST /api/echo\"")
+                .contains("assets/migration-report.css");
     }
 
     private static void addRunSide(ObjectNode side, int code, String captureError, String runId) {

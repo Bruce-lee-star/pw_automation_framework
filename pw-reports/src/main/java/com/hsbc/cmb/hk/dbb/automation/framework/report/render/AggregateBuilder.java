@@ -52,6 +52,7 @@ public final class AggregateBuilder {
             try (StringWriter sw = new StringWriter()) {
                 Map<String, Object> model = indexModel(outcomes);
                 model.putAll(MigrationReportLink.from(dir));
+                model.put("apiClassLinks", MigrationReportLink.classLinks(dir));
                 template.process(model, sw);
                 html = sw.toString();
             }

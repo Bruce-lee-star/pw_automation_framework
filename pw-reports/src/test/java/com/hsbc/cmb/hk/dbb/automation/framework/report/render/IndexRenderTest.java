@@ -529,6 +529,35 @@ class IndexRenderTest {
                 .doesNotContain("http://target2.example.test");
     }
 
+    @Test
+    @DisplayName("index 保留 Feature overview 并新增 Test class overview，链接到 class/index 与 class/case 页")
+    void indexWiresApiClassOverviewFromManifest(@TempDir Path dir) throws Exception {
+        Instant run = Instant.now().minusSeconds(60);
+        String html = compareOnlyFixture(dir, runId(run),
+                "http://legacy.example.test", runId(run.minusSeconds(60)),
+                "http://target.example.test", runId(run));
+        Path compareDir = dir.resolve(html).getParent();
+        Files.writeString(compareDir.resolve("class-EqualE2ETest.html"), "<html>class</html>",
+                StandardCharsets.UTF_8);
+        Files.writeString(compareDir.resolve("class-index.json"),
+                "{\"classes\":[{\"className\":\"EqualE2ETest\",\"pageHref\":\"class-EqualE2ETest.html\","
+                        + "\"cases\":\"2\",\"occurrences\":\"3\",\"blocking\":\"1\",\"volatile\":\"2\","
+                        + "\"worstVerdict\":\"FAIL\",\"worstVerdictLabel\":\"Blocking drift\"}]}",
+                StandardCharsets.UTF_8);
+
+        MigrationArtifactRefresh.refresh(dir);
+
+        String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
+        String classHref = html.replace("migration-report.html", "class-EqualE2ETest.html");
+        assertThat(index)
+                .contains("Feature overview")
+                .contains("data-section=\"api-class-overview\"")
+                .contains("Test class overview")
+                .contains("href=\"" + classHref + "\"")
+                .contains("EqualE2ETest")
+                .contains("Blocking drift");
+    }
+
     /** 与 MigrationEvidenceSink / ReactorCompareCoordinator 一致的 yyyyMMdd-HHmmss-<pid> 标识格式。 */
     private static String runId(Instant instant) {
         return DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")

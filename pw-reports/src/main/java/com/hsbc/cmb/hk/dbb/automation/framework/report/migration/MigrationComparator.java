@@ -390,7 +390,9 @@ public final class MigrationComparator {
         Files.writeString(jsonPath, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(report),
                 StandardCharsets.UTF_8);
         String indexHref = reportRoot == null ? "index.html" : relativeIndexHref(outDir, reportRoot);
-        Path htmlPath = new MigrationHtmlRenderer().render(report, outDir, indexHref);
+        MigrationHtmlRenderer renderer = new MigrationHtmlRenderer();
+        Path htmlPath = renderer.render(report, outDir, indexHref);
+        renderer.renderPages(report, outDir, indexHref);
         if (reportRoot == null) {
             // 兼容手工 --out=<reportRoot> 流程：迁移产物此刻才落盘，RunFinished 时的 index/email
             // 渲染尚探测不到；增量刷新让入口/摘要出现。

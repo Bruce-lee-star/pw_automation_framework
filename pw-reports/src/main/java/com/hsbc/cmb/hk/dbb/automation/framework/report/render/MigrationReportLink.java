@@ -9,7 +9,9 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -24,6 +26,7 @@ public final class MigrationReportLink {
     public static final String HTML_FILE = "migration-report.html";
     public static final String JSON_FILE = "migration-report.json";
     public static final String POINTER_FILE = "api-compare/latest.json";
+    public static final String CLASS_INDEX_FILE = "class-index.json";
 
     private static final Logger log = LoggerFactory.getLogger(MigrationReportLink.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -47,6 +50,70 @@ public final class MigrationReportLink {
             }
         }
         return fromLegacy(dir, model);
+    }
+
+    /**
+     * 读取对比产物同目录的 {@code class-index.json}，给 index.html 提供测试类总览链接。
+     * 链接均经指针安全解析并改写为相对 {@code dir} 的路径；缺 manifest 时返回空列表，页面零变化。
+     */
+    public static List<Map<String, Object>> classLinks(Path dir) {
+        if (dir == null) {
+            return List.of();
+        }
+        Path html = resolveReportHtml(dir);
+        if (html == null) {
+            return List.of();
+        }
+        Path manifest = html.resolveSibling(CLASS_INDEX_FILE);
+        if (!Files.isRegularFile(manifest)) {
+            return List.of();
+        }
+        try {
+            JsonNode classes = MAPPER.readTree(manifest.toFile()).path("classes");
+            if (!classes.isArray()) {
+                return List.of();
+            }
+            Path base = dir.toAbsolutePath().normalize();
+            String prefix = base.relativize(html.getParent().toAbsolutePath().normalize())
+                    .toString().replace('\\', '/');
+            if (!prefix.isEmpty() && !prefix.endsWith("/")) {
+                prefix += "/";
+            }
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (JsonNode entry : classes) {
+                String page = entry.path("pageHref").asText("");
+                Path resolved = safeResolve(dir, prefix + page);
+                if (resolved == null || !Files.isRegularFile(resolved)) {
+                    continue;
+                }
+                Map<String, Object> row = new LinkedHashMap<>();
+                entry.fields().forEachRemaining(f -> row.put(f.getKey(), f.getValue().asText()));
+                row.put("pageHref", prefix + page);
+                out.add(row);
+            }
+            return out;
+        } catch (IOException | RuntimeException e) {
+            log.warn("api class index unreadable: {}", manifest, e);
+            return List.of();
+        }
+    }
+
+    private static Path resolveReportHtml(Path dir) {
+        Path pointer = dir.resolve(POINTER_FILE);
+        if (Files.isRegularFile(pointer)) {
+            try {
+                String reportHtml = MAPPER.readTree(pointer.toFile()).path("reportHtml").asText("")
+                        .replace('\\', '/');
+                Path resolved = safeResolve(dir, reportHtml);
+                if (resolved != null && Files.isRegularFile(resolved)) {
+                    return resolved;
+                }
+            } catch (IOException | RuntimeException e) {
+                log.warn("compare pointer unreadable: {}", pointer, e);
+            }
+        }
+        Path legacy = dir.resolve(HTML_FILE);
+        return Files.isRegularFile(legacy) ? legacy : null;
     }
 
     /** 指针里的相对路径必须解析在报告根目录内，防止篡改指针指向目录外文件。 */
