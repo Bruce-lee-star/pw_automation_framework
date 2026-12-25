@@ -92,8 +92,8 @@
 
   <div class="tab-pane is-active" data-tab="stats">
 
-  <!-- KPI：与 rerun 每轮共用同一宏，避免两处口径漂移；API 比对指标作为独立一行并列保留。 -->
-  <@m.kpiCards .data_model "in this run"/>
+  <!-- KPI 单行：compare-only 用 API 实测数据填充，避免与 UI KPI 叠成两排 12 张重复卡片；
+       UI 统计图与 API 统计在下方 Statistics 卡内并列保留。 -->
   <#if apiSummary?? && apiSummary.present>
   <div class="kpis" data-section="api-kpis">
     <div class="kpi" style="--c:var(--primary)">
@@ -121,6 +121,8 @@
       <div class="pct">${apiSummary.blockingDiffs} field diffs · ${apiSummary.failedCases} case<#if (apiSummary.failedCases != 1)>s</#if> with drift</div>
     </div>
   </div>
+  <#else>
+  <@m.kpiCards .data_model "in this run"/>
   </#if>
 
   <!-- 统计信息：Environment 横带 + 构成 / 结果 / 耗时 / 执行耗时 + API 比对统计 -->

@@ -441,6 +441,7 @@ class IndexRenderTest {
                 .doesNotContain("data-migration-link")
                 .doesNotContain("View full migration comparison report")
                 .doesNotContain("data-section=\"migration-entry\"");
+        assertThat(countOccurrences(html, "class=\"kpi\"")).isEqualTo(6);
     }
 
     @Test
@@ -579,8 +580,8 @@ class IndexRenderTest {
                 .doesNotContain("View full migration comparison report")
                 .doesNotContain("data-section=\"migration-entry\"")
                 .doesNotContain("API Migration");
-        // 原 UI KPI/统计图与 API KPI/统计并列保留
-        assertThat(countOccurrences(index, "class=\"kpi\"")).isEqualTo(12);
+        // KPI 只保留一排 6 张；UI 统计图与 API 统计在 Statistics 卡内并列保留
+        assertThat(countOccurrences(index, "class=\"kpi\"")).isEqualTo(6);
         assertThat(index).contains("class=\"stats-grid\"").contains("data-section=\"api-statistics\"");
         assertThat(index)
                 .contains("<div class=\"label\">Test classes</div><div class=\"num\">1</div>")
