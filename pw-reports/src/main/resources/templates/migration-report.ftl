@@ -22,6 +22,8 @@
     caseResultDiffs[]:{caseKey, baseline, candidate, category, categoryLabel,
                        baselineOccurrences, candidateOccurrences},
     summary:{totalApis, equal, withError, withWarnOnly, inconclusive, verdict},
+    classGroups[]:{className, cases[->caseComparisons], worstVerdict, worstVerdictLabel,
+                   blocking, volatile, ignored, equal, inconclusive, occurrences},
     caseComparisons[]:{key, className, caseTitle, caseName, worstVerdict, worstVerdictLabel,
         blocking, volatile, ignored, equal, inconclusive, occurrences, endpointNames,
         calls[]{endpoint, occurrenceIndex, verdict, verdictLabel, diffCount, delta,
@@ -309,14 +311,23 @@
         @media (max-width:560px) {
             .round-facts { grid-template-columns:repeat(2,minmax(0,1fr)); }
         }
-        /* ── Case 主视图：每个 case 下逐 endpoint 展示 BASELINE/CANDIDATE 与紧随其后的对比结果 ── */
-        .case-block { border:1px solid var(--border); border-radius:8px; margin:10px 0; overflow:hidden; }
+        /* ── 主视图层级：类名（一级）→ 方法名（二级）→ endpoint → BASELINE/CANDIDATE 表 + 对比结果 ── */
+        .class-block { border:1px solid var(--border); border-radius:8px; margin:12px 0; overflow:hidden; }
+        .class-card > summary.class-hd { display:flex; align-items:center; flex-wrap:wrap; gap:8px;
+                 padding:10px 12px; cursor:pointer; background:#eef2f7; list-style:none; }
+        .class-card > summary.class-hd::-webkit-details-marker { display:none; }
+        .class-card > summary.class-hd::before { content:'▾'; color:#64748b; font-size:12px; }
+        .class-card:not([open]) > summary.class-hd::before { content:'▸'; }
+        .class-hd .cclass { font-weight:700; color:var(--primary); font-size:13px; }
+        .class-hd .status-counts { margin-left:auto; display:flex; gap:6px; flex-wrap:wrap; }
+        .class-body { padding:0 10px 10px; }
+        .case-block { border:1px solid var(--border); border-radius:6px; margin:8px 0 0; overflow:hidden; }
         .case-card > summary.case-hd { display:flex; align-items:center; flex-wrap:wrap; gap:8px;
-                 padding:10px 12px; cursor:pointer; background:#f8fafc; list-style:none; }
+                 padding:8px 12px; cursor:pointer; background:#f8fafc; list-style:none; }
         .case-card > summary.case-hd::-webkit-details-marker { display:none; }
         .case-card > summary.case-hd::before { content:'▾'; color:#64748b; font-size:12px; }
         .case-card:not([open]) > summary.case-hd::before { content:'▸'; }
-        .case-hd .cclass { font-weight:600; color:var(--primary); }
+        .case-hd .cname { font-weight:600; color:var(--primary); }
         .case-hd .status-counts { margin-left:auto; display:flex; gap:6px; flex-wrap:wrap; }
         .case-half { padding:10px 12px; border-top:1px solid var(--border); }
         .case-call { margin-bottom:14px; padding-bottom:12px; border-bottom:1px dashed var(--border); }
@@ -663,29 +674,43 @@
     </#if>
   </div>
 
-  <#-- Case 主视图：每个 case 一块，case 下逐 endpoint 展示 BASELINE / CANDIDATE 请求响应，
-       紧接该 endpoint 的对比结果（状态 / path / field / 两侧值） -->
-  <#if compare && caseComparisons?has_content>
+  <#-- 主视图：一级类名 → 二级方法名 → 该用例使用的 endpoint → BASELINE/CANDIDATE 全量表格 → 该 endpoint 的对比结果 -->
+  <#if compare && classGroups?has_content>
   <div class="card" data-section="case-comparisons">
-    <h3><span class="icon"></span>Case comparisons<span class="aside">each case → per-endpoint BASELINE vs CANDIDATE results + comparison results</span></h3>
-    <#list caseComparisons as cp>
-      <section class="case-block" data-case="${cp.key?html}" data-verdict="${cp.worstVerdict?html}">
-        <details class="case-card" open>
-          <summary class="case-hd">
-            <#if cp.className?has_content><span class="cclass">${cp.className?html}</span></#if>
-            <span class="cname">${cp.caseTitle?html}</span>
-            <span class="badge v-${cp.worstVerdict?html}">${cp.worstVerdictLabel?html}</span>
-            <span class="csub">${cp.occurrences?c} API call<#if (cp.occurrences != 1)>s</#if><#if cp.endpointNames?has_content> · ${cp.endpointNames?html}</#if></span>
+    <h3><span class="icon"></span>Case comparisons<span class="aside">class → method → endpoint → BASELINE vs CANDIDATE + comparison results</span></h3>
+    <#list classGroups as cg>
+      <section class="class-block" data-class-name="${cg.className?html}" data-verdict="${cg.worstVerdict?html}">
+        <details class="class-card" open>
+          <summary class="class-hd">
+            <span class="cclass"><#if cg.className?has_content>${cg.className?html}<#else>Uncategorized</#if></span>
+            <span class="badge v-${cg.worstVerdict?html}">${cg.worstVerdictLabel?html}</span>
+            <span class="csub">${cg.cases?size?c} case<#if (cg.cases?size != 1)>s</#if> · ${cg.occurrences?c} API call<#if (cg.occurrences != 1)>s</#if></span>
             <span class="status-counts">
-              <span class="flag bad">${cp.blocking?c} blocking</span>
-              <span class="flag warn">${cp.volatile?c} volatile</span>
-              <span class="flag ig">${cp.ignored?c} ignored</span>
-              <span class="flag">${cp.equal?c} equal</span>
-              <#if (cp.inconclusive gt 0)><span class="flag warn">${cp.inconclusive?c} incomplete</span></#if>
+              <span class="flag bad">${cg.blocking?c} blocking</span>
+              <span class="flag warn">${cg.volatile?c} volatile</span>
+              <span class="flag ig">${cg.ignored?c} ignored</span>
+              <span class="flag">${cg.equal?c} equal</span>
+              <#if (cg.inconclusive gt 0)><span class="flag warn">${cg.inconclusive?c} incomplete</span></#if>
             </span>
           </summary>
+          <div class="class-body">
+            <#list cg.cases as cp>
+              <section class="case-block" data-case="${cp.key?html}" data-verdict="${cp.worstVerdict?html}">
+                <details class="case-card" open>
+                  <summary class="case-hd">
+                    <span class="cname"><#if cp.caseTitle?has_content>${cp.caseTitle?html}<#else>${cp.caseName?html}</#if></span>
+                    <span class="badge v-${cp.worstVerdict?html}">${cp.worstVerdictLabel?html}</span>
+                    <span class="csub">${cp.occurrences?c} API call<#if (cp.occurrences != 1)>s</#if><#if cp.endpointNames?has_content> · ${cp.endpointNames?html}</#if></span>
+                    <span class="status-counts">
+                      <span class="flag bad">${cp.blocking?c} blocking</span>
+                      <span class="flag warn">${cp.volatile?c} volatile</span>
+                      <span class="flag ig">${cp.ignored?c} ignored</span>
+                      <span class="flag">${cp.equal?c} equal</span>
+                      <#if (cp.inconclusive gt 0)><span class="flag warn">${cp.inconclusive?c} incomplete</span></#if>
+                    </span>
+                  </summary>
 
-          <div class="case-half">
+                  <div class="case-half">
             <#list cp.calls as c>
               <div class="case-call" data-call-verdict="${c.verdict?html}" data-call-endpoint="${c.endpoint?html}">
                 <div class="case-call-hd">
@@ -736,6 +761,10 @@
                   </table>
                 </div>
               </div>
+            </#list>
+                  </div>
+                </details>
+              </section>
             </#list>
           </div>
         </details>

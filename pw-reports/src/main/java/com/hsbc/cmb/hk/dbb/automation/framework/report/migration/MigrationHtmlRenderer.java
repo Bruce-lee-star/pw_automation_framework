@@ -141,7 +141,9 @@ public final class MigrationHtmlRenderer {
         model.put("apis", apis);
         model.put("apiGroups", groups);
         model.put("diffLists", diffLists(apis));
-        model.put("caseComparisons", caseComparisons(apis, compare));
+        List<Map<String, Object>> caseComparisons = caseComparisons(apis, compare);
+        model.put("caseComparisons", caseComparisons);
+        model.put("classGroups", classGroups(caseComparisons));
         // Case-result layer (schema 3.1): four-state counts and result diff,
         // independent from API diffs. Single-round reports omit the cross-round
         // diff so "no comparison" is not misread as "agree".
@@ -335,6 +337,48 @@ public final class MigrationHtmlRenderer {
             }
         }
         return names;
+    }
+
+    /**
+     * 两级展示结构：一级按类名分组，二级按用例（方法名）分组，三级是该用例使用的每个
+     * endpoint。每个 endpoint 下是 BASELINE/CANDIDATE 全量请求响应表与紧随其后的逐字段对比结果。
+     *
+     * <p>复用同一批 {@code caseComparisons} 视图，只做归属分组与汇总，不复制明细数据。</p>
+     */
+    private static List<Map<String, Object>> classGroups(List<Map<String, Object>> caseComparisons) {
+        Map<String, Map<String, Object>> groups = new LinkedHashMap<>();
+        for (Map<String, Object> cp : caseComparisons) {
+            String className = text(cp.get("className"));
+            Map<String, Object> group = groups.computeIfAbsent(className, k -> {
+                Map<String, Object> g = new LinkedHashMap<>();
+                g.put("className", k);
+                g.put("cases", new ArrayList<Map<String, Object>>());
+                g.put("worstVerdict", "EQUAL");
+                g.put("blocking", 0);
+                g.put("volatile", 0);
+                g.put("ignored", 0);
+                g.put("equal", 0);
+                g.put("inconclusive", 0);
+                g.put("occurrences", 0);
+                return g;
+            });
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> cases = (List<Map<String, Object>>) group.get("cases");
+            cases.add(cp);
+            group.put("occurrences", (Integer) group.get("occurrences") + (Integer) cp.get("occurrences"));
+            for (String key : List.of("blocking", "volatile", "ignored", "equal", "inconclusive")) {
+                group.put(key, (Integer) group.get(key) + (Integer) cp.get(key));
+            }
+            String verdict = text(cp.get("worstVerdict"));
+            if (verdictRank(verdict) > verdictRank(text(group.get("worstVerdict")))) {
+                group.put("worstVerdict", verdict);
+            }
+        }
+        List<Map<String, Object>> out = new ArrayList<>(groups.values());
+        for (Map<String, Object> group : out) {
+            group.put("worstVerdictLabel", verdictLabel(text(group.get("worstVerdict"))));
+        }
+        return out;
     }
 
     /**

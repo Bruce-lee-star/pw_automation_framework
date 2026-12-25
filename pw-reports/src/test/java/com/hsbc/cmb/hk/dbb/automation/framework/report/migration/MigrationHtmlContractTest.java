@@ -757,7 +757,7 @@ class MigrationHtmlContractTest {
     }
 
     @Test
-    @DisplayName("case 主视图先显示类名，再显示用例名")
+    @DisplayName("主视图一级为类名，二级为方法名，其后才是该用例使用的 endpoint")
     void rendersClassNameBeforeCaseName() throws IOException {
         ObjectNode report = report("{\"amount\":100}");
         ArrayNode apis = (ArrayNode) report.get("apis");
@@ -772,13 +772,64 @@ class MigrationHtmlContractTest {
 
         String content = Files.readString(
                 new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
-        int summary = content.indexOf("<summary class=\"case-hd\">");
+        int classHeader = content.indexOf("<summary class=\"class-hd\">");
+        int methodHeader = content.indexOf("<summary class=\"case-hd\">");
+        int endpoint = content.indexOf("data-call-endpoint=\"GET /api/compare/equal\"");
 
-        assertThat(summary).isPositive();
-        assertThat(content).contains("<span class=\"cclass\">EqualE2ETest</span>")
-                .contains("<span class=\"cname\">equalResponses</span>");
-        assertThat(content.indexOf("EqualE2ETest", summary))
-                .isLessThan(content.indexOf("equalResponses", summary));
+        assertThat(classHeader).isPositive();
+        assertThat(methodHeader).isGreaterThan(classHeader);
+        assertThat(endpoint).isGreaterThan(methodHeader);
+        String classSummary = content.substring(classHeader, content.indexOf("</summary>", classHeader));
+        String methodSummary = content.substring(methodHeader, content.indexOf("</summary>", methodHeader));
+        assertThat(classSummary).contains("<span class=\"cclass\">EqualE2ETest</span>")
+                .doesNotContain("equalResponses");
+        assertThat(methodSummary).contains("<span class=\"cname\">equalResponses</span>")
+                .doesNotContain("EqualE2ETest");
+    }
+
+    @Test
+    @DisplayName("同类多方法、多类分组：每个方法下逐 endpoint 展示 BASELINE/CANDIDATE 表格与紧随其后的对比结果")
+    void rendersClassThenMethodThenEndpointHierarchy() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ArrayNode apis = (ArrayNode) report.get("apis");
+        apis.removeAll();
+        appendApi(apis, "EqualE2ETest#equalResponses", "GET", "/api/first", "EQUAL", "", "", "", "");
+        appendApi(apis, "EqualE2ETest#equalResponses", "POST", "/api/second", "FAIL", "response.body.b", "FIELD_MISMATCH", "100", "120");
+        appendApi(apis, "EqualE2ETest#anotherMethod", "GET", "/api/third", "EQUAL", "", "", "", "");
+        appendApi(apis, "MigrationE2ETest#redactedFields", "GET", "/api/fourth", "EQUAL", "", "", "", "");
+
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
+
+        assertThat(tagsWithAttr(content, "section", "data-class-name", "EqualE2ETest")).hasSize(1);
+        assertThat(tagsWithAttr(content, "section", "data-class-name", "MigrationE2ETest")).hasSize(1);
+        assertThat(tagsWithAttr(content, "section", "data-case", "EqualE2ETest#equalResponses")).hasSize(1);
+        assertThat(tagsWithAttr(content, "section", "data-case", "EqualE2ETest#anotherMethod")).hasSize(1);
+        assertThat(tagsWithAttr(content, "section", "data-case", "MigrationE2ETest#redactedFields")).hasSize(1);
+        assertThat(tagsWithAttr(content, "div", "data-call-endpoint", "GET /api/first")).hasSize(1);
+        assertThat(tagsWithAttr(content, "div", "data-call-endpoint", "POST /api/second")).hasSize(1);
+        assertThat(tagsWithAttr(content, "div", "data-call-endpoint", "GET /api/third")).hasSize(1);
+        assertThat(tagsWithAttr(content, "div", "data-call-endpoint", "GET /api/fourth")).hasSize(1);
+        assertThat(countOf(content, "<table class=\"tbl compact case-items\">")).isEqualTo(4);
+        assertThat(tagsWithAttr(content, "tr", "data-diff-status", "BLOCKING")).hasSize(1);
+        assertThat(tagsWithAttr(content, "tr", "data-diff-endpoint", "POST /api/second")).hasSize(1);
+    }
+
+    private static void appendApi(ArrayNode apis, String caseId, String method, String endpoint, String verdict,
+                                  String path, String diffType, String baseline, String candidate) {
+        ObjectNode api = apis.addObject();
+        api.put("caseId", caseId).put("logicalCaseKey", caseId)
+                .put("method", method).put("basePath", "").put("endpoint", endpoint)
+                .put("occurrenceIndex", 0).put("verdict", verdict);
+        if (!path.isEmpty()) {
+            ObjectNode diff = api.putArray("diffs").addObject();
+            diff.put("path", path).put("type", diffType).put("level", "ERROR")
+                    .put("baseline", baseline).put("candidate", candidate);
+        } else {
+            api.putArray("diffs");
+        }
+        api.putObject("baseline").putObject("response").put("responseCode", 200);
+        api.putObject("candidate").putObject("response").put("responseCode", 200);
     }
 
     @Test
