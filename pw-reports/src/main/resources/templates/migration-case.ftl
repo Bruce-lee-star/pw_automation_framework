@@ -47,7 +47,7 @@
     </div>
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">Result</div><div class="num" style="font-size:18px">${worstVerdictLabel?html}</div>
-      <div class="pct">${endpointNames?html}</div>
+      <div class="pct">worst result across API calls</div>
     </div>
   </div>
 </div>
@@ -55,24 +55,36 @@
 <div class="card" data-section="api-case-endpoints">
   <h3><span class="icon"></span>Endpoint comparisons<span class="aside">endpoint → BASELINE vs CANDIDATE → comparison results</span></h3>
   <#list calls as c>
-    <div class="case-call" data-call-verdict="${c.verdict?html}" data-call-endpoint="${c.endpoint?html}">
-      <div class="case-call-hd">
+    <section class="endpoint-section" data-call-verdict="${c.verdict?html}" data-call-endpoint="${c.endpoint?html}">
+      <header class="endpoint-hd">
+        <span class="endpoint-kicker">Endpoint</span>
         <span class="path">${c.endpoint?html}</span>
         <#if (c.occurrenceIndex gt 0)><span class="occ">#${c.occurrenceIndex?c}</span></#if>
-        <span class="badge v-${c.verdict?html}">${c.verdictLabel?html}</span>
-        <span class="nd"><#if (c.diffCount gt 0)><b>${c.diffCount?c}</b><#else>0</#if> diff</span>
-        <span class="delta <#if c.delta?starts_with('+')>d-pos<#elseif c.delta?starts_with('-')>d-neg<#else>d-zero</#if>">${c.delta?html}</span>
+        <div class="endpoint-meta">
+          <span class="badge v-${c.verdict?html}">${c.verdictLabel?html}</span>
+          <span class="nd"><#if (c.diffCount gt 0)><b>${c.diffCount?c}</b><#else>0</#if> diff</span>
+          <span class="delta <#if c.delta?starts_with('+')>d-pos<#elseif c.delta?starts_with('-')>d-neg<#else>d-zero</#if>">${c.delta?html}</span>
+        </div>
+      </header>
+      <div class="endpoint-api">
+        <div class="endpoint-subhd">
+          <span class="subhd-title">API information</span>
+          <span class="aside">BASELINE vs CANDIDATE · request / response</span>
+        </div>
+        <table class="tbl field-tbl">
+          <colgroup><col class="f-name"/><col/><col/></colgroup>
+          <thead><tr><th>Field</th><th>BASELINE</th><th>CANDIDATE</th></tr></thead>
+          <tbody>
+            <#list c.requestSections as s><@section s=s bothSides=true/></#list>
+            <#list c.responseSections as s><@section s=s bothSides=true/></#list>
+          </tbody>
+        </table>
       </div>
-      <table class="tbl field-tbl">
-        <colgroup><col class="f-name"/><col/><col/></colgroup>
-        <thead><tr><th>Field</th><th>BASELINE</th><th>CANDIDATE</th></tr></thead>
-        <tbody>
-          <#list c.requestSections as s><@section s=s bothSides=true/></#list>
-          <#list c.responseSections as s><@section s=s bothSides=true/></#list>
-        </tbody>
-      </table>
-      <div class="case-call-results">
-        <h5><span class="icon"></span>Comparison results <span class="aside">path / field · baseline → candidate</span></h5>
+      <div class="endpoint-results">
+        <div class="endpoint-subhd">
+          <span class="subhd-title">Comparison results</span>
+          <span class="aside">path / field · baseline → candidate</span>
+        </div>
         <table class="tbl compact case-items">
           <colgroup>
             <col style="width:106px"/>
@@ -99,7 +111,7 @@
           </tbody>
         </table>
       </div>
-    </div>
+    </section>
   </#list>
 </div>
 

@@ -728,7 +728,7 @@ class MigrationHtmlContractTest {
         assertThat(content).contains("<table class=\"tbl field-tbl\">");
         assertThat(content).contains("<link rel=\"stylesheet\" href=\"assets/migration-report.css\"/>");
         assertThat(Files.readString(out.resolve("assets/migration-report.css"), StandardCharsets.UTF_8))
-                .contains(".case-items { table-layout:fixed; border-collapse:collapse; }");
+                .contains(".case-items { table-layout:fixed; border-collapse:collapse; min-width:680px; }");
         assertThat(content.replaceAll("\\s+", " "))
                 .contains("<tr class=\"st-SAME\"> <td class=\"name\">code</td> "
                         + "<td class=\"val\">200</td> <td class=\"val cand\">200</td>");
@@ -923,14 +923,29 @@ class MigrationHtmlContractTest {
                 .contains("data-section=\"api-case-endpoints\"")
                 .contains("EqualE2ETest")
                 .contains("equalResponses")
-                .contains("data-call-endpoint=\"GET /api/equal\"")
-                .contains("data-call-endpoint=\"POST /api/echo\"")
                 .contains("<th>Field</th><th>BASELINE</th><th>CANDIDATE</th>")
                 .contains("<th>Status</th><th>Path</th><th>Field</th><th>BASELINE</th><th>CANDIDATE</th>")
                 .contains("data-diff-status=\"BLOCKING\"")
                 .doesNotContain("Full migration comparison report →")
                 .contains("data-diff-endpoint=\"POST /api/echo\"")
                 .contains("assets/migration-report.css");
+        // 每个 endpoint 独立成一个语义化 section，内含 endpoint 头、API 信息区与对比结果区
+        assertThat(tagsWithAttr(caseHtml, "section", "data-call-endpoint", "GET /api/equal")).hasSize(1);
+        assertThat(tagsWithAttr(caseHtml, "section", "data-call-endpoint", "POST /api/echo")).hasSize(1);
+        assertThat(caseHtml)
+                .contains("<header class=\"endpoint-hd\">")
+                .contains("class=\"endpoint-api\"")
+                .contains("class=\"endpoint-results\"")
+                .contains("API information")
+                .contains("Comparison results");
+        // case 页 KPI 卡片不展示 endpoint 列表，endpoint 信息只出现在下方各自的 section 内
+        int headerStart = caseHtml.indexOf("data-section=\"api-case-header\"");
+        int endpointsStart = caseHtml.indexOf("data-section=\"api-case-endpoints\"");
+        assertThat(headerStart).isPositive();
+        assertThat(endpointsStart).isGreaterThan(headerStart);
+        assertThat(caseHtml.substring(headerStart, endpointsStart))
+                .doesNotContain("/api/equal")
+                .doesNotContain("/api/echo");
     }
 
     private static void addRunSide(ObjectNode side, int code, String captureError, String runId) {

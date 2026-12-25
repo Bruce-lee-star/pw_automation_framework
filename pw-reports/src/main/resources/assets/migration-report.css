@@ -14,6 +14,8 @@
         .kpi.kv-INCONCLUSIVE { --c:var(--compromised); }
         .card { padding:16px 18px; margin-bottom:14px; }
         .card h3 { margin-bottom:12px; }
+        /* 长方法名/类名不再撑破卡片边界 */
+        .wrap .feature-title, .wrap .cclass { display:block; overflow-wrap:anywhere; word-break:break-word; }
 
         /* ── 轮次事实：左侧轮次标识，右侧一组 k/v；窄了整体上下叠 ───────────────── */
         .round { display:grid; grid-template-columns:200px minmax(0,1fr); gap:10px 18px;
@@ -277,20 +279,54 @@
         .case-hd .cname { font-weight:600; color:var(--primary); }
         .case-hd .status-counts { margin-left:auto; display:flex; gap:6px; flex-wrap:wrap; }
         .case-half { padding:10px 12px; border-top:1px solid var(--border); }
-        .case-call { margin-bottom:14px; padding-bottom:12px; border-bottom:1px dashed var(--border); }
-        .case-call:last-child { margin-bottom:0; padding-bottom:0; border-bottom:0; }
-        .case-call-hd { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px; font-size:12px; }
-        .case-call .field-tbl td.val:nth-child(2) { background:#f8fbff; }
-        .case-call .field-tbl td.val.cand { background:#fffdf8; }
-        .case-call-results { margin-top:10px; }
-        .case-call-results h5 { margin:0 0 6px; font-size:11.5px; display:flex; align-items:center; gap:8px; }
-        /* 固定列宽 + 完整网格线：表头与行分隔线逐列对齐，长值换行不撑破版心 */
-        .case-items { table-layout:fixed; border-collapse:collapse; }
+        /* ── per-case endpoint 分区：每个 endpoint 一张 fieldset 式卡片，
+             上方 endpoint 头，中部 BASELINE/CANDIDATE API 信息，底部逐字段对比结果 ── */
+        .endpoint-section { margin:0 0 16px; border:1px solid var(--border); border-left:3px solid var(--primary);
+                            border-radius:8px; overflow:hidden; background:#fff; }
+        .endpoint-section:last-child { margin-bottom:0; }
+        .endpoint-section[data-call-verdict="EQUAL"] { border-left-color:#22a06b; }
+        .endpoint-section[data-call-verdict="PASS_WITH_WARN"] { border-left-color:#e7c07a; }
+        .endpoint-section[data-call-verdict="FAIL"] { border-left-color:var(--failure); }
+        .endpoint-section[data-call-verdict="INCONCLUSIVE"] { border-left-color:var(--compromised); }
+        .endpoint-hd { display:flex; align-items:center; flex-wrap:wrap; gap:8px;
+                       padding:10px 14px; background:#f4f7fb; border-bottom:1px solid var(--border); }
+        .endpoint-kicker { flex:none; font-size:9px; font-weight:700; letter-spacing:.08em;
+                           text-transform:uppercase; color:#475569; background:#e6ecf4;
+                           border-radius:4px; padding:2px 6px; }
+        .endpoint-hd .path { font-family:ui-monospace,Consolas,monospace; font-size:12.5px; font-weight:700;
+                             color:#0f172a; overflow-wrap:anywhere; }
+        .endpoint-hd .occ { font-size:10.5px; color:#94a3b8; }
+        .endpoint-meta { margin-left:auto; display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+        .endpoint-meta .nd { font-size:10.5px; color:var(--text-2); font-variant-numeric:tabular-nums; }
+        .endpoint-meta .nd b { color:#a8480a; }
+        .endpoint-api, .endpoint-results { padding:10px 14px 12px; }
+        .endpoint-results { border-top:1px solid var(--border); background:#fbfdff; overflow-x:auto; }
+        .endpoint-subhd { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:8px; }
+        .endpoint-subhd .subhd-title { font-size:11px; font-weight:700; color:var(--text); letter-spacing:.02em; }
+        .endpoint-subhd .subhd-title::before { content:''; display:inline-block; width:6px; height:6px;
+                                                border-radius:50%; background:var(--primary); margin-right:6px;
+                                                vertical-align:1px; }
+        .endpoint-results .subhd-title::before { background:var(--failure); }
+        .endpoint-subhd .aside { margin-left:auto; font-size:10.5px; color:var(--text-2); font-weight:400; }
+        .endpoint-section .field-tbl { margin-top:0; }
+        .endpoint-section .field-tbl thead th + th { border-left:1px solid #e6ebf2; }
+        .endpoint-section .field-tbl thead th:nth-child(2) { background:#f6f9ff; color:#3730a3; }
+        .endpoint-section .field-tbl thead th:nth-child(3) { background:#f5fcf8; color:#065f46; }
+        .endpoint-section .field-tbl tr.st-SAME td.val:nth-child(2) { background:#f8fbff; }
+        .endpoint-section .field-tbl tr.st-SAME td.val.cand { background:#fffdf8; }
+        /* 固定列宽 + 完整网格线：表头与行分隔线逐列对齐，长值换行不撑破版心；
+           窄视口在结果区内横向滚动，避免值列被挤成一字一行 */
+        .case-items { table-layout:fixed; border-collapse:collapse; min-width:680px; }
         .case-items th, .case-items td {
             border:1px solid var(--border); padding:7px 8px; vertical-align:top;
             overflow-wrap:anywhere; word-break:break-word; white-space:normal;
         }
         .case-items th { background:#f8fafc; font-size:11px; font-weight:600; }
+        .endpoint-section .case-items th:nth-child(4) { background:#f6f9ff; color:#3730a3; }
+        .endpoint-section .case-items th:nth-child(5) { background:#f5fcf8; color:#065f46; }
         .case-items td.name { font-family:ui-monospace,Consolas,monospace; font-weight:600; font-size:11.5px; }
         .case-items .flag { margin-left:0; white-space:nowrap; }
         .case-items td.absent { color:#94a3b8; font-style:italic; }
+        @media (max-width:780px) {
+            .endpoint-meta { margin-left:0; width:100%; }
+        }
