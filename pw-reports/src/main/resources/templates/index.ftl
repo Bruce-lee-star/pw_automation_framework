@@ -40,7 +40,9 @@
     <link rel="icon" type="image/svg+xml" href="assets/favicon.svg"/>
     <link rel="stylesheet" href="assets/report-v2.css"/>
     <style>
-        .api-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:12px; padding:14px 18px; }
+        .api-compare-band { display:flex; flex-wrap:wrap; gap:18px; padding:14px 18px; border-top:1px solid var(--border); align-items:flex-start; }
+        .api-compare-band > .stat-block { flex:1 1 320px; }
+        .api-stats { flex:1 1 320px; display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:12px; }
         .api-stat { display:flex; flex-direction:column; gap:4px; border-left:3px solid var(--primary); padding-left:10px; }
         .api-stat .k { font-size:11px; color:#64748b; text-transform:uppercase; }
         .api-stat .v { font-size:15px; font-weight:600; }
@@ -131,14 +133,36 @@
     <@m.envBand env browsers/>
     <@m.statsBlocks .data_model/>
     <#if apiSummary?? && apiSummary.available>
-    <div class="api-stats" data-section="api-statistics">
-      <div class="api-stat"><span class="k">Result</span><span class="v"><#if migrationVerdictLabel?has_content>${migrationVerdictLabel?html}<#elseif migrationVerdict?has_content>${migrationVerdict?html}<#else>Comparison</#if></span></div>
-      <div class="api-stat"><span class="k">Mismatched calls</span><span class="v">${apiSummary.blocking}</span></div>
-      <#if apiSummary.present><div class="api-stat"><span class="k">Mismatched fields</span><span class="v">${apiSummary.blockingDiffs}</span></div></#if>
-      <div class="api-stat"><span class="k">Dynamic</span><span class="v">${apiSummary.volatile}</span></div>
-      <div class="api-stat"><span class="k">API calls</span><span class="v">${apiSummary.apiCalls}</span></div>
-      <#if migrationBaselineHost?has_content><div class="api-stat"><span class="k">Baseline</span><span class="v">${migrationBaselineHost?html}</span></div></#if>
-      <#if migrationTargetHost?has_content><div class="api-stat"><span class="k">Target</span><span class="v">${migrationTargetHost?html}</span></div></#if>
+    <div class="api-compare-band" data-section="api-compare-band">
+      <#if apiCompare?? && apiCompare.total gt 0>
+      <div class="stat-block result-block" data-section="api-compare-chart">
+        <div class="stat-title">Comparison result</div>
+        <div class="donut-box">
+          <@m.donut apiCompare.segments apiCompare.total "${apiCompare.mismatchPct}%" "mismatch"/>
+          <ul class="dist-list">
+            <li><span class="dot" style="background:#16a34a"></span>Match<span class="n">${apiCompare.match}</span><span class="pct2">${apiCompare.matchPct}%</span></li>
+            <li><span class="dot" style="background:#0ea5e9"></span>Match with warnings<span class="n">${apiCompare.matchWithWarnings}</span><span class="pct2">${apiCompare.matchWithWarningsPct}%</span></li>
+            <li><span class="dot" style="background:#dc2626"></span>Mismatch<span class="n">${apiCompare.mismatch}</span><span class="pct2">${apiCompare.mismatchPct}%</span></li>
+            <li><span class="dot" style="background:#8b5cf6"></span>Incomplete evidence<span class="n">${apiCompare.incomplete}</span><span class="pct2">${apiCompare.incompletePct}%</span></li>
+          </ul>
+        </div>
+        <div class="stack-bar">
+          <i style="width:${apiCompare.matchPct}%;background:#16a34a"></i>
+          <i style="width:${apiCompare.matchWithWarningsPct}%;background:#0ea5e9"></i>
+          <i style="width:${apiCompare.mismatchPct}%;background:#dc2626"></i>
+          <i style="width:${apiCompare.incompletePct}%;background:#8b5cf6"></i>
+        </div>
+      </div>
+      </#if>
+      <div class="api-stats" data-section="api-statistics">
+        <div class="api-stat"><span class="k">Result</span><span class="v"><#if migrationVerdictLabel?has_content>${migrationVerdictLabel?html}<#elseif migrationVerdict?has_content>${migrationVerdict?html}<#else>Comparison</#if></span></div>
+        <div class="api-stat"><span class="k">Mismatched calls</span><span class="v">${apiSummary.blocking}</span></div>
+        <#if apiSummary.present><div class="api-stat"><span class="k">Mismatched fields</span><span class="v">${apiSummary.blockingDiffs}</span></div></#if>
+        <div class="api-stat"><span class="k">Dynamic</span><span class="v">${apiSummary.volatile}</span></div>
+        <div class="api-stat"><span class="k">API calls</span><span class="v">${apiSummary.apiCalls}</span></div>
+        <#if migrationBaselineHost?has_content><div class="api-stat"><span class="k">Baseline</span><span class="v">${migrationBaselineHost?html}</span></div></#if>
+        <#if migrationTargetHost?has_content><div class="api-stat"><span class="k">Target</span><span class="v">${migrationTargetHost?html}</span></div></#if>
+      </div>
     </div>
     </#if>
   </div>

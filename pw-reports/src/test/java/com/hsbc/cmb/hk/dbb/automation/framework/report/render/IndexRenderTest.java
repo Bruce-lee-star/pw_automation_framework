@@ -265,7 +265,7 @@ class IndexRenderTest {
                 .doesNotContain("rerun-card")
                 .doesNotContain("attempt-chart")
                 // 三块统计仍在
-                .contains("Automated vs Manual")
+                .doesNotContain("Automated vs Manual")
                 .contains("Result distribution")
                 .contains("Duration distribution");
     }
@@ -278,7 +278,7 @@ class IndexRenderTest {
         assertThat(html)
                 .contains("Statistics")
                 .contains("stats-grid")
-                .contains("Automated vs Manual")
+                .doesNotContain("Automated vs Manual")
                 .contains("Result distribution")
                 .contains("Duration distribution")
                 .contains("hist2-bar")
@@ -395,16 +395,28 @@ class IndexRenderTest {
     }
 
     @Test
-    @DisplayName("Automated vs Manual 与 Result distribution 同排版：dist-list 行 + stack-bar 进度条")
-    void automatedVsManualMatchesResultDistribution() throws Exception {
+    @DisplayName("Result distribution 用 dist-list 行 + stack-bar 进度条，不再显示 Automated vs Manual")
+    void resultDistributionUsesDistListAndStackBar() throws Exception {
         String html = AggregateBuilder.renderIndexToString(List.of(OutcomeFixtures.full()));
 
-        // 两块都必须用 dist-list + stack-bar（此前 Automated vs Manual 用 legend 且无进度条）
-        assertThat(html).doesNotContain("class=\"legend\"");
-        int distLists = countOccurrences(html, "class=\"dist-list\"");
-        int stackBars = countOccurrences(html, "class=\"stack-bar\"");
-        assertThat(distLists).isEqualTo(2);
-        assertThat(stackBars).isEqualTo(2);
+        assertThat(html)
+                .doesNotContain("class=\"legend\"")
+                .doesNotContain("Automated vs Manual");
+        assertThat(countOccurrences(html, "class=\"dist-list\"")).isEqualTo(1);
+        assertThat(countOccurrences(html, "class=\"stack-bar\"")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Type 筛选将 Feature 与 Test class 合并为同一个筛选项")
+    void typeFilterMergesFeatureAndClass() throws Exception {
+        String html = AggregateBuilder.renderIndexToString(List.of(OutcomeFixtures.full()));
+
+        assertThat(html)
+                .contains("<option value=\"feature-class\">Feature / Test class</option>")
+                .doesNotContain("<option value=\"feature\">Feature</option>")
+                .doesNotContain("<option value=\"class\">Test class</option>")
+                .doesNotContain("tv === 'feature'")
+                .doesNotContain("tv === 'class'");
     }
 
     @Test
@@ -591,13 +603,19 @@ class IndexRenderTest {
     }
 
     @Test
-    @DisplayName("compare-only 根的真实 UI 统计图由 API 比对证据填充：verdict / 毫秒耗时 / 全自动化 / 两轮窗口")
+    @DisplayName("compare-only 根的真实统计图：用例 Result distribution + API Comparison result 饼图 / 毫秒耗时 / 两轮窗口")
     void compareOnlyChartsUseApiEvidence(@TempDir Path dir) throws Exception {
         Instant run = Instant.now().minusSeconds(60);
         String html = compareOnlyFixture(dir, runId(run),
                 "http://legacy.example.test", runId(run.minusSeconds(60)),
                 "http://target.example.test", runId(run));
         Path compareDir = dir.resolve(html).getParent();
+        Files.writeString(compareDir.resolve("class-C.html"), "<html>class</html>",
+                StandardCharsets.UTF_8);
+        Files.writeString(compareDir.resolve("class-index.json"),
+                "{\"classes\":[{\"className\":\"C\",\"pageHref\":\"class-C.html\","
+                        + "\"cases\":2,\"passedCases\":1,\"failedCases\":1}]}",
+                StandardCharsets.UTF_8);
         Files.writeString(compareDir.resolve("migration-report.json"),
                 "{\"summary\":{\"verdict\":\"FAIL\",\"withError\":1,\"totalApis\":4,\"withWarnOnly\":1},"
                         + "\"runs\":{\"baseline\":{\"run\":{\"durationMs\":3105}},"
@@ -615,15 +633,19 @@ class IndexRenderTest {
         String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
         assertThat(index)
                 .contains("class=\"stats-grid\"")
+                .doesNotContain("Automated vs Manual")
                 .contains("data-section=\"api-statistics\"")
-                // Automated vs Manual：API 用例全部自动化，不臆造 manual
-                .contains(">Automated<span class=\"n\">2</span><span class=\"pct2\">100%</span>")
-                .contains(">Manual<span class=\"n\">0</span><span class=\"pct2\">0%</span>")
-                // Result distribution：EQUAL / FAIL / PASS_WITH_WARN / INCONCLUSIVE 1:1 映射
-                .contains(">Passed<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
-                .contains(">Failed<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
-                .contains(">Warning<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
-                .contains(">Incomplete<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
+                // Result distribution：用例级通过/失败，来自 class-index.json
+                .contains(">Passed<span class=\"n\">1</span><span class=\"pct2\">50%</span>")
+                .contains(">Failed<span class=\"n\">1</span><span class=\"pct2\">50%</span>")
+                // Comparison result 饼图：API 调用级 verdict 1:1 映射
+                .contains("data-section=\"api-compare-chart\"")
+                .contains("Comparison result")
+                .contains("<b>25%</b><span>mismatch</span>")
+                .contains(">Match<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
+                .contains(">Match with warnings<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
+                .contains(">Mismatch<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
+                .contains(">Incomplete evidence<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
                 // Duration distribution：毫秒级分桶 + 8 次 baseline/target 调用
                 .contains("title=\"&lt;100ms: 2 API call(s) · baseline + candidate\"")
                 .contains("title=\"100-300ms: 2 API call(s) · baseline + candidate\"")

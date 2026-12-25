@@ -18,11 +18,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * index.html 聚合页（dashboard）——按 result 分组汇总 + 全用例链接。
@@ -59,10 +57,12 @@ public final class AggregateBuilder {
                 model.put("apiClassLinks", classLinks);
                 Map<String, Object> apiSummary = apiSummary(classLinks, model);
                 model.put("apiSummary", apiSummary);
-                // compare-only 输出根没有 per-case JSON：用比对证据补齐 UI 统计图模型，
-                // 让 Automated vs Manual / Result distribution / Duration distribution / Execution timing 显示真实数据。
-                if (outcomes.isEmpty() && apiSummary.get("available").equals(Boolean.TRUE)) {
-                    applyApiStatsOverlay(dir, model);
+                if (Boolean.TRUE.equals(apiSummary.get("available"))) {
+                    model.put("apiCompare", apiComparePie(dir, apiSummary));
+                    // compare-only 输出根没有 per-case JSON：用比对证据补齐 UI 统计图模型
+                    if (outcomes.isEmpty()) {
+                        applyApiStatsOverlay(dir, model);
+                    }
                 }
                 template.process(model, sw);
                 html = sw.toString();
@@ -154,8 +154,9 @@ public final class AggregateBuilder {
     }
 
     /**
-     * 从 migration-report.json 派生 UI 四块统计图所需模型；所有数字均来自真实比对证据。
-     * API 用例由 JUnit/TestNG/Cucumber 驱动，不臆造 manual 分类（manualCount 恒为 0）。
+     * 从比对证据派生索引页统计图模型：Result distribution 按用例结果，
+     * Comparison result 饼图按 API 调用 verdict，Duration / Execution timing 按真实耗时。
+     * 所有数字来自真实证据，未知 verdict 不计入任何结果段（fail-closed）。
      */
     private static void applyApiStatsOverlay(Path dir, Map<String, Object> model) {
         JsonNode report = MigrationReportLink.reportJson(dir);
@@ -166,66 +167,34 @@ public final class AggregateBuilder {
         if (!apis.isArray() || apis.isEmpty()) {
             return;
         }
-        int pass = 0;
-        int warn = 0;
-        int fail = 0;
-        int inconclusive = 0;
-        Set<String> caseKeys = new LinkedHashSet<>();
         List<Long> durations = new ArrayList<>();
         for (JsonNode api : apis) {
-            switch (api.path("verdict").asText("")) {
-                case "EQUAL" -> pass++;
-                case "PASS_WITH_WARN" -> warn++;
-                case "FAIL" -> fail++;
-                case "INCONCLUSIVE" -> inconclusive++;
-                default -> {
-                    // 未知 verdict 不计入任何结果段，保持 fail-closed 不伪造数据
-                }
-            }
-            String key = api.path("logicalCaseKey").asText("");
-            if (key.isEmpty()) {
-                key = api.path("caseId").asText("");
-            }
-            if (!key.isEmpty()) {
-                caseKeys.add(key);
-            }
             addElapsed(durations, api.path("baseline").path("elapsedMs"));
             addElapsed(durations, api.path("candidate").path("elapsedMs"));
         }
-        int total = apis.size();
-        int autoCases = Math.max(caseKeys.size(),
-                intOf(((Map<?, ?>) model.get("apiSummary")).get("cases")));
-        model.put("count", total);
-        model.put("autoCount", autoCases);
-        model.put("manualCount", 0);
-        model.put("autoPct", autoCases == 0 ? 0 : 100);
-        model.put("manualPct", 0);
-        model.put("mixSegments",
-                ReportView.segments("auto", "#3b82f6", autoCases, "manual", "#0d9488", 0));
-
-        model.put("passCount", pass);
-        model.put("warningCount", warn);
-        model.put("failCount", fail);
+        Map<?, ?> summary = (Map<?, ?>) model.get("apiSummary");
+        int cases = intOf(summary.get("cases"));
+        int passedCases = intOf(summary.get("passedCases"));
+        int failedCases = intOf(summary.get("failedCases"));
+        model.put("count", cases);
+        model.put("passCount", passedCases);
+        model.put("failCount", failedCases);
         model.put("errorCount", 0);
         model.put("pendingCount", 0);
         model.put("skippedCount", 0);
-        model.put("inconclusiveCount", inconclusive);
-        model.put("passPct", pctOf(pass, total));
-        model.put("warningPct", pctOf(warn, total));
-        model.put("failPct", pctOf(fail, total));
+        model.put("warningCount", 0);
+        model.put("inconclusiveCount", 0);
+        model.put("passPct", pctOf(passedCases, cases));
+        model.put("failPct", pctOf(failedCases, cases));
         model.put("errorPct", 0);
         model.put("pendingPct", 0);
         model.put("skippedPct", 0);
-        model.put("inconclusivePct", pctOf(inconclusive, total));
-        List<Object> segments = new ArrayList<>();
-        segments.add("PASS"); segments.add("#16a34a"); segments.add(pass);
-        segments.add("FAILURE"); segments.add("#dc2626"); segments.add(fail);
-        segments.add("ERROR"); segments.add("#ea580c"); segments.add(0);
-        if (warn > 0) { segments.add("WARN"); segments.add("#0ea5e9"); segments.add(warn); }
-        if (inconclusive > 0) { segments.add("INCONCLUSIVE"); segments.add("#8b5cf6"); segments.add(inconclusive); }
-        segments.add("PENDING"); segments.add("#d97706"); segments.add(0);
-        segments.add("SKIPPED"); segments.add("#94a3b8"); segments.add(0);
-        model.put("resultSegments", ReportView.segments(segments.toArray()));
+        model.put("resultSegments", ReportView.segments(
+                "PASS", "#16a34a", passedCases,
+                "FAILURE", "#dc2626", failedCases,
+                "ERROR", "#ea580c", 0,
+                "PENDING", "#d97706", 0,
+                "SKIPPED", "#94a3b8", 0));
 
         model.put("durationBuckets", ReportView.apiDurationBuckets(durations));
         model.put("durationTotal", durations.size());
@@ -251,6 +220,50 @@ public final class AggregateBuilder {
         timings.put("max", SummaryHtmlRenderer.formatDuration(max));
         timings.put("min", SummaryHtmlRenderer.formatDuration(min));
         model.put("timings", timings);
+    }
+
+    /** Comparison result 饼图：优先 apis[].verdict，缺报告 JSON 时退回 class-index.json 字段计数。 */
+    private static Map<String, Object> apiComparePie(Path dir, Map<String, Object> apiSummary) {
+        int match = 0;
+        int warn = 0;
+        int mismatch = 0;
+        int incomplete = 0;
+        JsonNode report = MigrationReportLink.reportJson(dir);
+        JsonNode apis = report == null ? null : report.path("apis");
+        if (apis != null && apis.isArray() && !apis.isEmpty()) {
+            for (JsonNode api : apis) {
+                switch (api.path("verdict").asText("")) {
+                    case "EQUAL" -> match++;
+                    case "PASS_WITH_WARN" -> warn++;
+                    case "FAIL" -> mismatch++;
+                    case "INCONCLUSIVE" -> incomplete++;
+                    default -> {
+                        // 未知 verdict 不计入任何结果段，保持 fail-closed
+                    }
+                }
+            }
+        } else {
+            match = intOf(apiSummary.get("equal"));
+            warn = intOf(apiSummary.get("volatile"));
+            mismatch = intOf(apiSummary.get("blockingDiffs"));
+        }
+        int total = match + warn + mismatch + incomplete;
+        Map<String, Object> pie = new LinkedHashMap<>();
+        pie.put("total", total);
+        pie.put("match", match);
+        pie.put("matchWithWarnings", warn);
+        pie.put("mismatch", mismatch);
+        pie.put("incomplete", incomplete);
+        pie.put("matchPct", pctOf(match, total));
+        pie.put("matchWithWarningsPct", pctOf(warn, total));
+        pie.put("mismatchPct", pctOf(mismatch, total));
+        pie.put("incompletePct", pctOf(incomplete, total));
+        pie.put("segments", ReportView.segments(
+                "MATCH", "#16a34a", match,
+                "WARN", "#0ea5e9", warn,
+                "MISMATCH", "#dc2626", mismatch,
+                "INCOMPLETE", "#8b5cf6", incomplete));
+        return pie;
     }
 
     private static void addElapsed(List<Long> durations, JsonNode node) {

@@ -115,24 +115,6 @@
     <#-- 2026-11-29 与 index 同步：Rerun 提升为页面级 tab（单独一页），这里只剩运行级统计，
          不再有内层 tab，页面上也不会出现两层外观相同的 tab 栏。 -->
         <div class="stats-grid">
-          <div class="stat-block composition-block">
-            <div class="stat-title">Automated vs Manual</div>
-            <#-- 与右侧 Result distribution 用同一套排版（dist-list 行 + stack-bar 进度条），
-                 两块才能行对齐、都有进度条（2026-10-22 用户要求）。 -->
-            <div class="donut-box">
-              <@m.donut mixSegments scenarioCount "${autoPct}%" "automated"/>
-              <ul class="dist-list">
-                <li><span class="dot" style="background:#3b82f6"></span>Automated<span class="n">${autoCount}</span><span class="pct2">${autoPct}%</span></li>
-                <li><span class="dot" style="background:#0d9488"></span>Manual<span class="n">${manualCount}</span><span class="pct2">${manualPct}%</span></li>
-              </ul>
-            </div>
-            <div class="stack-bar">
-              <#if scenarioCount gt 0>
-                <i style="width:${autoPct}%;background:#3b82f6"></i>
-                <i style="width:${manualPct}%;background:#0d9488"></i>
-              </#if>
-            </div>
-          </div>
           <div class="stat-block result-block">
             <div class="stat-title">Result distribution</div>
             <div class="donut-box">

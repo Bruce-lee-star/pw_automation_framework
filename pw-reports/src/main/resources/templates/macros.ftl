@@ -184,22 +184,6 @@
 <#-- Statistics 的四块图（index 的 Overview pane 与 rerun 每轮共用；不含 env / 外层 Rerun tab）。 -->
 <#macro statsBlocks model>
   <div class="stats-grid">
-    <div class="stat-block composition-block">
-      <div class="stat-title">Automated vs Manual</div>
-      <div class="donut-box">
-        <@donut model.mixSegments model.count "${model.autoPct}%" "automated"/>
-        <ul class="dist-list">
-          <li><span class="dot" style="background:#3b82f6"></span>Automated<span class="n">${model.autoCount}</span><span class="pct2">${model.autoPct}%</span></li>
-          <li><span class="dot" style="background:#0d9488"></span>Manual<span class="n">${model.manualCount}</span><span class="pct2">${model.manualPct}%</span></li>
-        </ul>
-      </div>
-      <div class="stack-bar">
-        <#if model.count gt 0>
-          <i style="width:${model.autoPct}%;background:#3b82f6"></i>
-          <i style="width:${model.manualPct}%;background:#0d9488"></i>
-        </#if>
-      </div>
-    </div>
     <div class="stat-block result-block">
       <div class="stat-title">Result distribution</div>
       <div class="donut-box">
@@ -339,8 +323,7 @@
         <th>
           <select id="fo-type" aria-label="Filter by type">
             <option value="all">All types</option>
-            <option value="feature">Feature</option>
-            <option value="class">Test class</option>
+            <option value="feature-class">Feature / Test class</option>
             <option value="manual">Has manual</option>
             <option value="auto">Fully automated</option>
           </select>
@@ -452,9 +435,7 @@
                 if (iv === 'none' && issues > 0) { ok = false; }
                 var manual = Number(tr.getAttribute('data-manual') || 0);
                 var auto = Number(tr.getAttribute('data-auto') || 0);
-                var kind = tr.getAttribute('data-kind') || 'feature';
-                if (tv === 'feature' && kind !== 'feature') { ok = false; }
-                if (tv === 'class' && kind !== 'class') { ok = false; }
+                // Feature 与 Test class 合并为同一筛选项，不再按 kind 拆开过滤
                 if (tv === 'manual' && manual <= 0) { ok = false; }
                 if (tv === 'auto' && !(manual === 0 && auto > 0)) { ok = false; }
                 var rate = Number(tr.getAttribute('data-rate') || 0);

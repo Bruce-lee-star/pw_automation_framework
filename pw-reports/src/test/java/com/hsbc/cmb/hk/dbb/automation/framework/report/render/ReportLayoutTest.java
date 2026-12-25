@@ -173,14 +173,16 @@ class ReportLayoutTest {
     }
 
     @Test
-    @DisplayName("Feature 页构成/结果两块同排版：dist-list + stack-bar 各两份")
-    void featureCompositionMatchesResultDistribution(@TempDir Path dir) throws Exception {
+    @DisplayName("Feature 页不再显示 Automated vs Manual：Result distribution 用 dist-list + stack-bar 各一份")
+    void featureResultDistributionUsesDistListAndStackBar(@TempDir Path dir) throws Exception {
         List<Path> pages = FeatureHtmlRenderer.writeFeatures(dir, List.of(OutcomeFixtures.full()));
         String html = Files.readString(pages.get(0), StandardCharsets.UTF_8);
 
-        assertThat(html).doesNotContain("class=\"legend\"");
-        assertThat(count(html, "class=\"dist-list\"")).isEqualTo(2);
-        assertThat(count(html, "class=\"stack-bar\"")).isEqualTo(2);
+        assertThat(html)
+                .doesNotContain("class=\"legend\"")
+                .doesNotContain("Automated vs Manual");
+        assertThat(count(html, "class=\"dist-list\"")).isEqualTo(1);
+        assertThat(count(html, "class=\"stack-bar\"")).isEqualTo(1);
     }
 
     private static int count(String haystack, String needle) {
