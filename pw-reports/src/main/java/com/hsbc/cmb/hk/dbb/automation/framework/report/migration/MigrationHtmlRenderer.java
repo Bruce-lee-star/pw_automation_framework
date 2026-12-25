@@ -141,7 +141,7 @@ public final class MigrationHtmlRenderer {
         model.put("apis", apis);
         model.put("apiGroups", groups);
         model.put("diffLists", diffLists(apis));
-        model.put("endpointComparisons", endpointComparisons(apis, compare));
+        model.put("caseComparisons", caseComparisons(apis, compare));
         // Case-result layer (schema 3.1): four-state counts and result diff,
         // independent from API diffs. Single-round reports omit the cross-round
         // diff so "no comparison" is not misread as "agree".
@@ -338,28 +338,25 @@ public final class MigrationHtmlRenderer {
     }
 
     /**
-     * Endpoint-first comparison inventory: group all API observations by method + path.
+     * Case-first comparison inventory: group all API observations by case.
      *
-     * <p>Each endpoint carries two halves: {@code calls} (per-API baseline vs candidate
-     * execution facts) and {@code items} (comparison results: status, path, field, type,
-     * baseline → candidate). The case-first execution detail stays below as secondary context.</p>
+     * <p>Each case carries two halves: {@code calls} (per-API baseline vs candidate
+     * request/response table) and {@code items} (comparison results: status, endpoint, path,
+     * field, type, baseline → candidate). Endpoints stay as columns/headers, not the grouping key.</p>
      */
-    private static List<Map<String, Object>> endpointComparisons(
+    private static List<Map<String, Object>> caseComparisons(
             List<Map<String, Object>> apis, boolean compare) {
         Map<String, Map<String, Object>> groups = new LinkedHashMap<>();
         for (Map<String, Object> api : apis) {
-            String method = text(api.get("method"));
-            String basePath = text(api.get("basePath"));
-            String endpoint = text(api.get("endpoint"));
-            String fullPath = basePath + endpoint;
-            String key = method + " " + fullPath;
+            String caseId = text(api.get("caseId"));
+            String caseName = text(api.get("caseName"));
+            String key = caseId.isEmpty() ? (caseName.isEmpty() ? "uncased" : caseName) : caseId;
+            String endpoint = text(api.get("method")) + " "
+                    + text(api.get("basePath")) + text(api.get("endpoint"));
             Map<String, Object> group = groups.computeIfAbsent(key, k -> {
                 Map<String, Object> g = new LinkedHashMap<>();
                 g.put("key", k);
-                g.put("method", method);
-                g.put("basePath", basePath);
-                g.put("endpoint", endpoint);
-                g.put("fullPath", fullPath);
+                g.put("caseName", caseName.isEmpty() ? k : caseName);
                 g.put("worstVerdict", "EQUAL");
                 g.put("blocking", 0);
                 g.put("volatile", 0);
@@ -367,7 +364,7 @@ public final class MigrationHtmlRenderer {
                 g.put("equal", 0);
                 g.put("inconclusive", 0);
                 g.put("occurrences", 0);
-                g.put("cases", new LinkedHashSet<String>());
+                g.put("endpoints", new LinkedHashSet<String>());
                 g.put("items", new ArrayList<Map<String, Object>>());
                 g.put("calls", new ArrayList<Map<String, Object>>());
                 return g;
@@ -377,13 +374,10 @@ public final class MigrationHtmlRenderer {
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> calls = (List<Map<String, Object>>) group.get("calls");
             @SuppressWarnings("unchecked")
-            Set<String> cases = (Set<String>) group.get("cases");
-            String caseName = text(api.get("caseName"));
-            if (!caseName.isEmpty()) {
-                cases.add(caseName);
-            }
+            Set<String> endpoints = (Set<String>) group.get("endpoints");
+            endpoints.add(endpoint);
             group.put("occurrences", (Integer) group.get("occurrences") + 1);
-            calls.add(callView(api, caseName));
+            calls.add(callView(api, endpoint));
             String verdict = text(api.get("verdict"));
             if (verdictRank(verdict) > verdictRank(text(group.get("worstVerdict")))) {
                 group.put("worstVerdict", verdict);
@@ -392,14 +386,14 @@ public final class MigrationHtmlRenderer {
             List<Map<String, Object>> diffs = api.get("diffs") instanceof List
                     ? (List<Map<String, Object>>) api.get("diffs") : List.of();
             if (diffs.isEmpty() || !compare) {
-                items.add(item(statusOfNoDiff(api, compare), "", "", "", "", "", "", "",
+                items.add(item(statusOfNoDiff(api, compare), endpoint, "", "", "", "", "", "", "",
                         caseName, api.get("occurrenceIndex")));
                 continue;
             }
             for (Map<String, Object> diff : diffs) {
                 String status = statusOfDiff(diff, verdict);
                 String path = text(diff.get("path"));
-                items.add(item(status, path, fieldOf(path), text(diff.get("type")),
+                items.add(item(status, endpoint, path, fieldOf(path), text(diff.get("type")),
                         text(diff.get("diffClass")), text(diff.get("policySource")),
                         text(diff.get("baseline")), text(diff.get("candidate")),
                         caseName, api.get("occurrenceIndex")));
@@ -421,17 +415,17 @@ public final class MigrationHtmlRenderer {
                 group.put(key, (Integer) group.get(key) + 1);
             }
             @SuppressWarnings("unchecked")
-            Set<String> cases = (Set<String>) group.get("cases");
-            group.put("caseNames", String.join(", ", cases));
+            Set<String> endpoints = (Set<String>) group.get("endpoints");
+            group.put("endpointNames", String.join(", ", endpoints));
             group.put("worstVerdictLabel", verdictLabel(text(group.get("worstVerdict"))));
-            group.remove("cases");
+            group.remove("endpoints");
         }
         return out;
     }
 
-    private static Map<String, Object> callView(Map<String, Object> api, String caseName) {
+    private static Map<String, Object> callView(Map<String, Object> api, String endpoint) {
         Map<String, Object> call = new LinkedHashMap<>();
-        call.put("caseName", caseName);
+        call.put("endpoint", endpoint);
         call.put("occurrenceIndex", api.get("occurrenceIndex"));
         call.put("verdict", text(api.get("verdict")));
         call.put("verdictLabel", text(api.get("verdictLabel")));
@@ -455,12 +449,13 @@ public final class MigrationHtmlRenderer {
         return call;
     }
 
-    private static Map<String, Object> item(String status, String path, String field, String type,
+    private static Map<String, Object> item(String status, String endpoint, String path, String field, String type,
                                             String diffClass, String policySource,
                                             String baseline, String candidate,
                                             String caseName, Object occurrenceIndex) {
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("status", status);
+        item.put("endpoint", endpoint);
         item.put("statusLabel", switch (status) {
             case "BLOCKING" -> "Blocking mismatch";
             case "VOLATILE" -> "Volatile";

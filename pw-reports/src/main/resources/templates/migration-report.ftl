@@ -22,11 +22,12 @@
     caseResultDiffs[]:{caseKey, baseline, candidate, category, categoryLabel,
                        baselineOccurrences, candidateOccurrences},
     summary:{totalApis, equal, withError, withWarnOnly, inconclusive, verdict},
-    endpointComparisons[]:{key, method, fullPath, worstVerdict, worstVerdictLabel,
-        blocking, volatile, ignored, equal, inconclusive, occurrences, caseNames,
-        calls[]{caseName, occurrenceIndex, verdict, verdictLabel, diffCount, delta,
-                hasBaseline, hasCandidate, baseCode, candCode, baseElapsed, candElapsed, baseBytes, candBytes},
-        items[]{status, statusLabel, path, field, type, diffClass, policySource, baseline, candidate}},
+    caseComparisons[]:{key, caseName, worstVerdict, worstVerdictLabel,
+        blocking, volatile, ignored, equal, inconclusive, occurrences, endpointNames,
+        calls[]{endpoint, occurrenceIndex, verdict, verdictLabel, diffCount, delta,
+                hasBaseline, hasCandidate, baseCode, candCode, baseElapsed, candElapsed, baseBytes, candBytes,
+                requestSections[], responseSections[]},
+        items[]{status, statusLabel, endpoint, path, field, type, diffClass, policySource, baseline, candidate}},
     apiGroups[]:{caseId, caseName, count, blocking, warn,
         baseFound, baseStatus, baseStatusInferred, baseDuration, baseHost, baseRunId,
         candFound, candStatus, candStatusInferred, candDuration, candHost, candRunId,
@@ -307,23 +308,23 @@
         @media (max-width:560px) {
             .round-facts { grid-template-columns:repeat(2,minmax(0,1fr)); }
         }
-        /* ── Endpoint 主视图：每块上半 API 左右对照，下半该 endpoint 的对比结果 ─────── */
-        .endpoint-block { border:1px solid var(--border); border-radius:8px; margin:10px 0; overflow:hidden; }
-        .endpoint-card > summary.endpoint-hd { display:flex; align-items:center; flex-wrap:wrap; gap:8px;
+        /* ── Case 主视图：每块上半按 API 左右对照，下半该 case 的对比结果 ─────── */
+        .case-block { border:1px solid var(--border); border-radius:8px; margin:10px 0; overflow:hidden; }
+        .case-card > summary.case-hd { display:flex; align-items:center; flex-wrap:wrap; gap:8px;
                  padding:10px 12px; cursor:pointer; background:#f8fafc; list-style:none; }
-        .endpoint-card > summary.endpoint-hd::-webkit-details-marker { display:none; }
-        .endpoint-card > summary.endpoint-hd::before { content:'▾'; color:#64748b; font-size:12px; }
-        .endpoint-card:not([open]) > summary.endpoint-hd::before { content:'▸'; }
-        .endpoint-hd .status-counts { margin-left:auto; display:flex; gap:6px; flex-wrap:wrap; }
-        .endpoint-half { padding:10px 12px; border-top:1px solid var(--border); }
-        .endpoint-half h4 { margin:0 0 8px; font-size:12px; display:flex; align-items:center; gap:8px; }
-        .endpoint-call { margin-bottom:12px; }
-        .endpoint-call:last-child { margin-bottom:0; }
-        .endpoint-call-hd { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px; font-size:12px; }
-        .endpoint-call .field-tbl td.val:nth-child(2) { background:#f8fbff; }
-        .endpoint-call .field-tbl td.val.cand { background:#fffdf8; }
-        .endpoint-items td, .endpoint-items th { white-space:nowrap; }
-        .endpoint-items td.name { font-family:ui-monospace,Consolas,monospace; font-weight:600; }
+        .case-card > summary.case-hd::-webkit-details-marker { display:none; }
+        .case-card > summary.case-hd::before { content:'▾'; color:#64748b; font-size:12px; }
+        .case-card:not([open]) > summary.case-hd::before { content:'▸'; }
+        .case-hd .status-counts { margin-left:auto; display:flex; gap:6px; flex-wrap:wrap; }
+        .case-half { padding:10px 12px; border-top:1px solid var(--border); }
+        .case-half h4 { margin:0 0 8px; font-size:12px; display:flex; align-items:center; gap:8px; }
+        .case-call { margin-bottom:12px; }
+        .case-call:last-child { margin-bottom:0; }
+        .case-call-hd { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px; font-size:12px; }
+        .case-call .field-tbl td.val:nth-child(2) { background:#f8fbff; }
+        .case-call .field-tbl td.val.cand { background:#fffdf8; }
+        .case-items td, .case-items th { white-space:nowrap; }
+        .case-items td.name { font-family:ui-monospace,Consolas,monospace; font-weight:600; }
     </style>
 </head>
 <body>
@@ -651,34 +652,33 @@
     </#if>
   </div>
 
-  <#-- Endpoint 主视图：每个 endpoint 一块，展开后上半是各 API 的 BASELINE / CANDIDATE 结果，
-       下半是该 endpoint 的对比结果（状态 / path / field / 两侧值） -->
-  <#if compare && endpointComparisons?has_content>
-  <div class="card" data-section="endpoint-comparisons">
-    <h3><span class="icon"></span>Endpoint comparisons<span class="aside">each endpoint → BASELINE vs CANDIDATE results + comparison results</span></h3>
-    <#list endpointComparisons as ep>
-      <section class="endpoint-block" data-endpoint="${ep.key?html}" data-verdict="${ep.worstVerdict?html}">
-        <details class="endpoint-card" open>
-          <summary class="endpoint-hd">
-            <span class="mth">${ep.method?html}</span>
-            <span class="path">${ep.fullPath?html}</span>
-            <span class="badge v-${ep.worstVerdict?html}">${ep.worstVerdictLabel?html}</span>
-            <span class="csub">${ep.occurrences?c} call<#if (ep.occurrences != 1)>s</#if><#if ep.caseNames?has_content> · ${ep.caseNames?html}</#if></span>
+  <#-- Case 主视图：每个 case 一块，展开后上半按 API 表格展示 BASELINE / CANDIDATE 请求响应，
+       下半是该 case 的对比结果（状态 / endpoint / path / field / 两侧值） -->
+  <#if compare && caseComparisons?has_content>
+  <div class="card" data-section="case-comparisons">
+    <h3><span class="icon"></span>Case comparisons<span class="aside">each case → BASELINE vs CANDIDATE results + comparison results</span></h3>
+    <#list caseComparisons as cp>
+      <section class="case-block" data-case="${cp.key?html}" data-verdict="${cp.worstVerdict?html}">
+        <details class="case-card" open>
+          <summary class="case-hd">
+            <span class="cname">${cp.caseName?html}</span>
+            <span class="badge v-${cp.worstVerdict?html}">${cp.worstVerdictLabel?html}</span>
+            <span class="csub">${cp.occurrences?c} API call<#if (cp.occurrences != 1)>s</#if><#if cp.endpointNames?has_content> · ${cp.endpointNames?html}</#if></span>
             <span class="status-counts">
-              <span class="flag bad">${ep.blocking?c} blocking</span>
-              <span class="flag warn">${ep.volatile?c} volatile</span>
-              <span class="flag ig">${ep.ignored?c} ignored</span>
-              <span class="flag">${ep.equal?c} equal</span>
-              <#if (ep.inconclusive gt 0)><span class="flag warn">${ep.inconclusive?c} incomplete</span></#if>
+              <span class="flag bad">${cp.blocking?c} blocking</span>
+              <span class="flag warn">${cp.volatile?c} volatile</span>
+              <span class="flag ig">${cp.ignored?c} ignored</span>
+              <span class="flag">${cp.equal?c} equal</span>
+              <#if (cp.inconclusive gt 0)><span class="flag warn">${cp.inconclusive?c} incomplete</span></#if>
             </span>
           </summary>
 
-          <div class="endpoint-half">
+          <div class="case-half">
             <h4><span class="icon"></span>API results <span class="aside">BASELINE vs CANDIDATE request / response</span></h4>
-            <#list ep.calls as c>
-              <div class="endpoint-call" data-call-verdict="${c.verdict?html}">
-                <div class="endpoint-call-hd">
-                  <span class="cname">${c.caseName?html}</span>
+            <#list cp.calls as c>
+              <div class="case-call" data-call-verdict="${c.verdict?html}">
+                <div class="case-call-hd">
+                  <span class="path">${c.endpoint?html}</span>
                   <#if (c.occurrenceIndex gt 0)><span class="occ">#${c.occurrenceIndex?c}</span></#if>
                   <span class="badge v-${c.verdict?html}">${c.verdictLabel?html}</span>
                   <span class="nd"><#if (c.diffCount gt 0)><b>${c.diffCount?c}</b><#else>0</#if> diff</span>
@@ -698,16 +698,17 @@
             </#list>
           </div>
 
-          <div class="endpoint-half">
-            <h4><span class="icon"></span>Comparison results <span class="aside">status / path / field · baseline → candidate</span></h4>
-            <table class="tbl compact endpoint-items">
+          <div class="case-half">
+            <h4><span class="icon"></span>Comparison results <span class="aside">status / endpoint / path / field · baseline → candidate</span></h4>
+            <table class="tbl compact case-items">
               <thead>
-                <tr><th>Status</th><th>Path</th><th>Field</th><th>Type</th><th>Class</th><th>Source</th><th>baseline</th><th>candidate</th></tr>
+                <tr><th>Status</th><th>Endpoint</th><th>Path</th><th>Field</th><th>Type</th><th>Class</th><th>Source</th><th>baseline</th><th>candidate</th></tr>
               </thead>
               <tbody>
-                <#list ep.items as it>
-                  <tr data-diff-status="${it.status?html}" data-diff-path="${it.path?html}" data-diff-field="${it.field?html}">
+                <#list cp.items as it>
+                  <tr data-diff-status="${it.status?html}" data-diff-endpoint="${it.endpoint?html}" data-diff-path="${it.path?html}" data-diff-field="${it.field?html}">
                     <td><span class="flag <#if it.status == 'BLOCKING'>bad<#elseif it.status == 'IGNORED'>ig<#elseif it.status == 'VOLATILE' || it.status == 'INCONCLUSIVE'>warn</#if>">${it.statusLabel?html}</span></td>
+                    <td class="name">${it.endpoint?html}</td>
                     <td class="name"><#if it.path?has_content>${it.path?html}<#else><span class="nil">—</span></#if></td>
                     <td class="name"><#if it.field?has_content>${it.field?html}<#else><span class="nil">—</span></#if></td>
                     <td class="t">${it.type?html}</td>

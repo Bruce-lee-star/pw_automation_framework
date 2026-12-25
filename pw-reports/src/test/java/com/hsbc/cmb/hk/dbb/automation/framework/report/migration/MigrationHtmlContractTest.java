@@ -345,7 +345,8 @@ class MigrationHtmlContractTest {
         String content = Files.readString(new MigrationHtmlRenderer()
                 .render(report, out), StandardCharsets.UTF_8);
 
-        assertThat(content.split("data-case=\"deposit\"", -1)).hasSize(2);
+        assertThat(tagsWithAttr(content, "tr", "data-case", "deposit")).hasSize(1);
+        assertThat(tagsWithAttr(content, "section", "data-case", "deposit")).hasSize(1);
         assertThat(content).contains("2 APIs");
     }
 
@@ -687,8 +688,8 @@ class MigrationHtmlContractTest {
     }
 
     @Test
-    @DisplayName("endpoint 优先对比清单：每个 endpoint 下直接列出 mismatch 状态、path/field 与两侧值")
-    void rendersEndpointFirstComparisonItems() throws IOException {
+    @DisplayName("case 优先对比清单：每个 case 下按表格对照 BASELINE/CANDIDATE 并列出该 case 的对比结果")
+    void rendersCaseFirstComparisonItems() throws IOException {
         ObjectNode report = report("{\"amount\":100}");
         ArrayNode apis = (ArrayNode) report.get("apis");
         apis.removeAll();
@@ -715,11 +716,13 @@ class MigrationHtmlContractTest {
         String content = Files.readString(
                 new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
 
-        assertThat(tagsWithAttr(content, "div", "data-section", "endpoint-comparisons")).hasSize(1);
-        assertThat(tagsWithAttr(content, "section", "data-endpoint", "GET /api/compare/equal")).hasSize(1);
-        assertThat(tagsWithAttr(content, "section", "data-endpoint", "GET /api/compare/redact")).hasSize(1);
-        assertThat(content).contains("<details class=\"endpoint-card\" open>");
+        assertThat(tagsWithAttr(content, "div", "data-section", "case-comparisons")).hasSize(1);
+        // 3 个 API 同属一个 case：主视图按 case 分组，不按 endpoint 拆分。
+        assertThat(tagsWithAttr(content, "section", "data-case", "C1")).hasSize(1);
+        assertThat(content).contains("GET /api/compare/equal").contains("GET /api/compare/redact");
+        assertThat(content).contains("<details class=\"case-card\" open>");
         assertThat(content).contains("<th>Field</th><th>BASELINE</th><th>CANDIDATE</th>");
+        assertThat(content).contains("<th>Status</th><th>Endpoint</th><th>Path</th>");
         assertThat(content).contains("<table class=\"tbl field-tbl\">");
         assertThat(content.replaceAll("\\s+", " "))
                 .contains("<tr class=\"st-SAME\"> <td class=\"name\">code</td> "
