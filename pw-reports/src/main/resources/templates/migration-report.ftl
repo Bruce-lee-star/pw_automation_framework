@@ -317,8 +317,11 @@
         .endpoint-hd .status-counts { margin-left:auto; display:flex; gap:6px; flex-wrap:wrap; }
         .endpoint-half { padding:10px 12px; border-top:1px solid var(--border); }
         .endpoint-half h4 { margin:0 0 8px; font-size:12px; display:flex; align-items:center; gap:8px; }
-        .endpoint-calls td.side-base { background:#f8fbff; }
-        .endpoint-calls td.side-cand { background:#fffdf8; }
+        .endpoint-call { margin-bottom:12px; }
+        .endpoint-call:last-child { margin-bottom:0; }
+        .endpoint-call-hd { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px; font-size:12px; }
+        .endpoint-call .field-tbl td.val:nth-child(2) { background:#f8fbff; }
+        .endpoint-call .field-tbl td.val.cand { background:#fffdf8; }
         .endpoint-items td, .endpoint-items th { white-space:nowrap; }
         .endpoint-items td.name { font-family:ui-monospace,Consolas,monospace; font-weight:600; }
     </style>
@@ -326,12 +329,12 @@
 <body>
 
 <#-- 明细宏：先定义再使用，避免依赖 FreeMarker 的顶层宏收集顺序 -->
-<#macro fieldrows rows>
+<#macro fieldrows rows bothSides=false>
   <#list rows as r>
     <tr class="st-${r.state?html}">
       <td class="name">${r.name?html}<#if r.state == "IGNORED"><span class="igtag">ignored</span></#if></td>
       <td class="val"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></td>
-      <td class="val cand"><#if r.state != "SAME"><#if r.cand?has_content>${r.cand?html}<#else><span class="nil">—</span></#if></#if></td>
+      <td class="val cand"><#if r.state != "SAME" || bothSides><#if r.cand?has_content>${r.cand?html}<#else><span class="nil">—</span></#if></#if></td>
     </tr>
   </#list>
 </#macro>
@@ -366,7 +369,7 @@
   <td colspan="3">${s.title}<#if (s.changedRows gt 0)><span class="cnt">${s.changedRows?c}</span></#if><#if (s.ignoredRows gt 0)><span class="cnt ig">${s.ignoredRows?c} ignored</span></#if><#if s.changed><span class="flag warn">diff</span></#if></td>
 </#macro>
 
-<#macro section s>
+<#macro section s bothSides=false>
   <#if s.kind == "json">
     <#-- 头整块按 JSON 对象左右对看：头名长短不一，拆成逐行两列根本对不齐 -->
     <tr class="sec-row"><@seccell s=s/></tr>
@@ -416,7 +419,7 @@
     </tr>
   <#elseif s.rows?has_content>
     <tr class="sec-row"><@seccell s=s/></tr>
-    <@fieldrows rows=s.rows/>
+    <@fieldrows rows=s.rows bothSides=bothSides/>
   <#elseif s.always>
     <tr class="sec-row"><@seccell s=s/></tr>
   </#if>
@@ -671,37 +674,28 @@
           </summary>
 
           <div class="endpoint-half">
-            <h4><span class="icon"></span>API results <span class="aside">left BASELINE · right CANDIDATE</span></h4>
-            <table class="tbl compact endpoint-calls">
-              <thead>
-                <tr><th>Case / #</th><th>BASELINE</th><th>CANDIDATE</th><th>Comparison</th></tr>
-              </thead>
-              <tbody>
-                <#list ep.calls as c>
-                  <tr data-call-verdict="${c.verdict?html}">
-                    <td>
-                      <span class="cname">${c.caseName?html}</span>
-                      <#if (c.occurrenceIndex gt 0)><span class="occ">#${c.occurrenceIndex?c}</span></#if>
-                    </td>
-                    <td class="side-base">
-                      <#if c.hasBaseline>
-                        <span class="code ${c.baseStatusClass?html}">${c.baseCode?c}</span><span class="sep"> · </span>${c.baseElapsed?html}<span class="sep"> · </span>${c.baseBytes?c} B
-                      <#else><span class="nil">—</span></#if>
-                    </td>
-                    <td class="side-cand">
-                      <#if c.hasCandidate>
-                        <span class="code ${c.candStatusClass?html}">${c.candCode?c}</span><span class="sep"> · </span>${c.candElapsed?html}<span class="sep"> · </span>${c.candBytes?c} B
-                      <#else><span class="nil">—</span></#if>
-                    </td>
-                    <td>
-                      <span class="badge v-${c.verdict?html}">${c.verdictLabel?html}</span>
-                      <span class="nd"><#if (c.diffCount gt 0)><b>${c.diffCount?c}</b><#else>0</#if> diff</span>
-                      <span class="delta <#if c.delta?starts_with('+')>d-pos<#elseif c.delta?starts_with('-')>d-neg<#else>d-zero</#if>">${c.delta?html}</span>
-                    </td>
-                  </tr>
-                </#list>
-              </tbody>
-            </table>
+            <h4><span class="icon"></span>API results <span class="aside">BASELINE vs CANDIDATE request / response</span></h4>
+            <#list ep.calls as c>
+              <div class="endpoint-call" data-call-verdict="${c.verdict?html}">
+                <div class="endpoint-call-hd">
+                  <span class="cname">${c.caseName?html}</span>
+                  <#if (c.occurrenceIndex gt 0)><span class="occ">#${c.occurrenceIndex?c}</span></#if>
+                  <span class="badge v-${c.verdict?html}">${c.verdictLabel?html}</span>
+                  <span class="nd"><#if (c.diffCount gt 0)><b>${c.diffCount?c}</b><#else>0</#if> diff</span>
+                  <span class="delta <#if c.delta?starts_with('+')>d-pos<#elseif c.delta?starts_with('-')>d-neg<#else>d-zero</#if>">${c.delta?html}</span>
+                </div>
+                <table class="tbl field-tbl">
+                  <colgroup><col class="f-name"/><col/><col/></colgroup>
+                  <thead>
+                    <tr><th>Field</th><th>BASELINE</th><th>CANDIDATE</th></tr>
+                  </thead>
+                  <tbody>
+                  <#list c.requestSections as s><@section s=s bothSides=true/></#list>
+                  <#list c.responseSections as s><@section s=s bothSides=true/></#list>
+                  </tbody>
+                </table>
+              </div>
+            </#list>
           </div>
 
           <div class="endpoint-half">

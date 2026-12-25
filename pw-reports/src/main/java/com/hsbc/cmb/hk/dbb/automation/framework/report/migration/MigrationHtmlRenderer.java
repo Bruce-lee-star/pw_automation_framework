@@ -450,6 +450,8 @@ public final class MigrationHtmlRenderer {
         call.put("candBytes", api.get("candBytes"));
         call.put("baseUrl", text(api.get("baseUrl")));
         call.put("candUrl", text(api.get("candUrl")));
+        call.put("requestSections", api.get("requestSections"));
+        call.put("responseSections", api.get("responseSections"));
         return call;
     }
 

@@ -508,6 +508,7 @@ class IndexRenderTest {
                 .contains("data-section=\"migration-summary\"")
                 .contains("API Migration:")
                 .contains("PASS_WITH_WARN");
+        assertThat(dir.resolve("assets/report-v2.css")).isRegularFile();
     }
 
     private static int countOccurrences(String haystack, String needle) {

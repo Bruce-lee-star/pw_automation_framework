@@ -697,8 +697,8 @@ class MigrationHtmlContractTest {
                 .put("method", "GET").put("basePath", "").put("endpoint", "/api/compare/equal")
                 .put("occurrenceIndex", 0).put("verdict", "EQUAL");
         equalApi.putArray("diffs");
-        equalApi.putObject("baseline");
-        equalApi.putObject("candidate");
+        equalApi.putObject("baseline").putObject("response").put("responseCode", 200);
+        equalApi.putObject("candidate").putObject("response").put("responseCode", 200);
         for (String endpoint : new String[] {"/api/compare/equal", "/api/compare/redact"}) {
             ObjectNode api = apis.addObject();
             api.put("caseId", "C1").put("logicalCaseKey", "C1")
@@ -719,8 +719,11 @@ class MigrationHtmlContractTest {
         assertThat(tagsWithAttr(content, "section", "data-endpoint", "GET /api/compare/equal")).hasSize(1);
         assertThat(tagsWithAttr(content, "section", "data-endpoint", "GET /api/compare/redact")).hasSize(1);
         assertThat(content).contains("<details class=\"endpoint-card\" open>");
-        assertThat(content).contains("<th>BASELINE</th><th>CANDIDATE</th>");
-        assertThat(content).contains("class=\"side-base\"").contains("class=\"side-cand\"");
+        assertThat(content).contains("<th>Field</th><th>BASELINE</th><th>CANDIDATE</th>");
+        assertThat(content).contains("<table class=\"tbl field-tbl\">");
+        assertThat(content.replaceAll("\\s+", " "))
+                .contains("<tr class=\"st-SAME\"> <td class=\"name\">code</td> "
+                        + "<td class=\"val\">200</td> <td class=\"val cand\">200</td>");
         assertThat(content).contains("API results").contains("Comparison results");
         assertThat(tagsWithAttr(content, "tr", "data-diff-status", "VOLATILE")).hasSize(2);
         assertThat(tagsWithAttr(content, "tr", "data-diff-status", "EQUAL")).hasSize(1);

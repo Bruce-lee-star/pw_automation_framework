@@ -43,6 +43,9 @@ public final class AggregateBuilder {
     /** 渲染并写 {@code <dir>/index.html}；失败降级为纯链接列表。 */
     public static Path writeIndex(Path dir, List<TestOutcome> outcomes) {
         Path target = dir.resolve("index.html");
+        // compare-only 输出根由 MigrationArtifactRefresh 补建 index 时没有 RunFinished
+        // 的资产拷贝步骤；缺 assets/report-v2.css 会让整页样式丢失。
+        StaticAssets.copyAssets(dir);
         try {
             Template template = FREEMARKER.getTemplate("index.ftl");
             String html;
