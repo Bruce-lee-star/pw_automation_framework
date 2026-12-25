@@ -889,6 +889,17 @@ class MigrationHtmlContractTest {
         String diffClassPage = manifest.path("classes").get(1).path("pageHref").asText();
         assertThat(equalClassPage).startsWith("class-").endsWith(".html");
         assertThat(diffClassPage).startsWith("class-").endsWith(".html");
+        // index 用 blockingApis（失败 API 数）与 blocking（逐字段差异数）分别展示，避免口径冲突
+        JsonNode equalEntry = manifest.path("classes").get(0);
+        assertThat(equalEntry.path("cases").asInt()).isEqualTo(1);
+        assertThat(equalEntry.path("passedCases").asInt()).isEqualTo(0);
+        assertThat(equalEntry.path("passPct").asInt()).isEqualTo(0);
+        assertThat(equalEntry.path("blockingApis").asInt()).isEqualTo(1);
+        assertThat(equalEntry.path("blocking").asInt()).isEqualTo(1);
+        JsonNode diffEntry = manifest.path("classes").get(1);
+        assertThat(diffEntry.path("passedCases").asInt()).isEqualTo(1);
+        assertThat(diffEntry.path("passPct").asInt()).isEqualTo(100);
+        assertThat(diffEntry.path("blockingApis").asInt()).isEqualTo(0);
 
         String classHtml = Files.readString(out.resolve(equalClassPage), StandardCharsets.UTF_8);
         assertThat(classHtml)

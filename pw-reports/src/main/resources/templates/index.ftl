@@ -39,6 +39,12 @@
     <title>${projectName?html} · Test Report</title>
     <link rel="icon" type="image/svg+xml" href="assets/favicon.svg"/>
     <link rel="stylesheet" href="assets/report-v2.css"/>
+    <style>
+        .api-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:12px; padding:14px 18px; }
+        .api-stat { display:flex; flex-direction:column; gap:4px; border-left:3px solid var(--primary); padding-left:10px; }
+        .api-stat .k { font-size:11px; color:#64748b; text-transform:uppercase; }
+        .api-stat .v { font-size:15px; font-weight:600; }
+    </style>
 </head>
 <body>
 
@@ -86,71 +92,67 @@
 
   <div class="tab-pane is-active" data-tab="stats">
 
-  <!-- KPI：与 rerun 每轮共用同一宏，避免两处口径漂移。 -->
+  <#-- compare-only 输出根没有 per-case JSON：KPI 与统计改用 class-index.json 的 API 实测汇总，
+       不再显示一排 0；有 Cucumber outcomes 时仍走原宏，口径不漂移。 -->
+  <#if apiSummary?? && apiSummary.present>
+  <div class="kpis" data-section="api-kpis">
+    <div class="kpi" style="--c:var(--primary)">
+      <div class="label">Test classes</div><div class="num">${apiSummary.classes}</div>
+      <div class="pct">executed in API comparison</div>
+    </div>
+    <div class="kpi" style="--c:var(--primary)">
+      <div class="label">Test cases</div><div class="num">${apiSummary.cases}</div>
+      <div class="pct">across ${apiSummary.classes} test classes</div>
+    </div>
+    <div class="kpi" style="--c:var(--primary)">
+      <div class="label">API calls</div><div class="num">${apiSummary.apiCalls}</div>
+      <div class="pct">${apiSummary.equal} equal · ${apiSummary.volatile} volatile · ${apiSummary.ignored} ignored</div>
+    </div>
+    <div class="kpi" style="--c:var(--manual)">
+      <div class="label">Volatile / Ignored</div><div class="num" style="color:var(--manual)">${apiSummary.volatile + apiSummary.ignored}</div>
+      <div class="pct">${apiSummary.volatile} volatile · ${apiSummary.ignored} ignored</div>
+    </div>
+    <div class="kpi" style="--c:var(--success)">
+      <div class="label">Pass rate</div><div class="num" style="color:var(--success)">${apiSummary.passPct}%</div>
+      <div class="pct">${apiSummary.passedCases} / ${apiSummary.cases}</div>
+    </div>
+    <div class="kpi" style="--c:var(--failure)">
+      <div class="label">Blocking</div><div class="num" style="color:var(--failure)">${apiSummary.blocking}</div>
+      <div class="pct"><#if apiSummary.present>${apiSummary.blockingDiffs} field diffs · </#if>${apiSummary.failedCases} case<#if (apiSummary.failedCases != 1)>s</#if> with drift</div>
+    </div>
+  </div>
+  <#else>
   <@m.kpiCards .data_model "in this run"/>
+  </#if>
 
   <!-- 统计信息：Environment 横带 + 构成 / 结果 / 耗时 / 执行耗时 -->
   <div class="card">
-    <#-- 2026-11-28 用户反馈：标题右上的 "composition · results · execution time" 与下方三块
-         （Result distribution / Duration distribution / Execution timing）重复，且卡片首行是环境信息，
-         旁注挂在整卡标题上会误导；已删除。 -->
     <h3><span class="icon"></span>Statistics</h3>
-    <#-- 2026-11-22：Environment 移到 Statistics 卡第一行（图表之前），环境信息一眼可见。 -->
     <@m.envBand env browsers/>
-    <#-- 2026-11-29：Rerun 已提升为页面级 tab，这里只剩运行级统计，不再有内层 tab。 -->
+    <#if apiSummary?? && apiSummary.available>
+    <div class="api-stats" data-section="api-statistics">
+      <div class="api-stat"><span class="k">Verdict</span><span class="v"><#if migrationVerdict?has_content>${migrationVerdict?html}<#else>COMPARE</#if></span></div>
+      <div class="api-stat"><span class="k">Blocking APIs</span><span class="v">${apiSummary.blocking}</span></div>
+      <#if apiSummary.present><div class="api-stat"><span class="k">Blocking diffs</span><span class="v">${apiSummary.blockingDiffs}</span></div></#if>
+      <div class="api-stat"><span class="k">Volatile</span><span class="v">${apiSummary.volatile}</span></div>
+      <div class="api-stat"><span class="k">API calls</span><span class="v">${apiSummary.apiCalls}</span></div>
+      <#if migrationBaselineHost?has_content><div class="api-stat"><span class="k">Baseline</span><span class="v">${migrationBaselineHost?html}</span></div></#if>
+      <#if migrationTargetHost?has_content><div class="api-stat"><span class="k">Target</span><span class="v">${migrationTargetHost?html}</span></div></#if>
+    </div>
+    <#else>
     <@m.statsBlocks .data_model/>
-  </div>
-
-  <!-- Feature 总览 -->
-  <div class="card">
-    <#-- 2026-10-22 用户要求：移除信息密度低的「All scenarios」明细表（case 多时非常难看），
-         Feature overview 成为唯一入口，因此在这里补齐筛选。
-         同日再调整：Feature 不再用输入框（用户要「列出所有 feature 名字，选一个看」），
-         且筛选全部下沉到表头列内（与 per-feature 页同一套视觉），末尾提供 Reset。 -->
-    <h3><span class="icon"></span>Feature overview<span class="aside">Feature → Scenario · click to open</span></h3>
-
-    <@m.featureOverview groups ""/>
-  </div>
-
-  <#-- API 测试类总览：与 Feature overview 并列的第二维度，下钻到 class-*.html → case-*.html -->
-  <#if apiClassLinks?has_content>
-  <div class="card" data-section="api-class-overview">
-    <h3><span class="icon"></span>Test class overview<span class="aside">Test class → Test case · click to open</span></h3>
-    <table class="tbl fo-tbl">
-      <thead>
-        <tr>
-          <th>Test class</th><th class="num-cell">Cases</th><th class="num-cell">API calls</th>
-          <th class="num-cell">Blocking</th><th class="num-cell">Volatile</th><th>Verdict</th>
-          <th class="num-cell" style="width:130px"></th>
-        </tr>
-      </thead>
-      <tbody>
-        <#list apiClassLinks as c>
-          <tr class="fo-row clickable" data-class="${c.className?html}" data-verdict="${c.worstVerdict!''?html}">
-            <td class="link-cell"><a class="row-link" href="${c.pageHref?html}"><span class="link">${c.className?html}</span><span class="link-arrow">→</span></a></td>
-            <td class="num-cell">${c.cases!'0'?html}</td>
-            <td class="num-cell">${c.occurrences!'0'?html}</td>
-            <td class="num-cell">${c.blocking!'0'?html}</td>
-            <td class="num-cell">${c.volatile!'0'?html}</td>
-            <td><span class="badge v-${c.worstVerdict!''?html}">${c.worstVerdictLabel!''?html}</span></td>
-            <td><a class="btn sm" href="${c.pageHref?html}">Open →</a></td>
-          </tr>
-        </#list>
-      </tbody>
-    </table>
-  </div>
-  </#if>
-
-  <#-- 迁移入口：优先 api-compare/latest.json 指针，旧流程探测根目录 migration-report 产物；无产物时零渲染。 -->
-  <#if migrationLink?has_content>
-  <div class="card" data-section="migration-entry">
-    <h3><span class="icon"></span>API Migration<span class="aside">Baseline vs Target · 双快照比对结论 · click to open</span></h3>
-    <p><a href="${migrationLink?html}" data-migration-link>View migration report<#if migrationSummary?has_content> · ${migrationSummary?html}</#if></a></p>
-    <#if migrationDetailedSummary?has_content>
-    <p class="aside">${migrationDetailedSummary?html}<#if migrationBaselineHost?has_content> · baseline ${migrationBaselineHost?html}</#if><#if migrationTargetHost?has_content> · target ${migrationTargetHost?html}</#if><#if (migrationBaselineRerunCases!0) gt 0 || (migrationTargetRerunCases!0) gt 0> · rerun ${(migrationBaselineRerunCases!0)?c}/${(migrationTargetRerunCases!0)?c}</#if></p>
+    </#if>
+    <#-- 迁移报告入口收进 Statistics 卡的内联链接，不再单列 API Migration 卡片 -->
+    <#if migrationLink?has_content>
+    <p class="note"><a href="${migrationLink?html}" data-migration-link>View full migration comparison report →</a></p>
     </#if>
   </div>
-  </#if>
+
+  <!-- Feature / Test class 同级总览：Feature → Scenario 与 Test class → Test case 共用一张表 -->
+  <div class="card">
+    <h3><span class="icon"></span>Feature / Test class overview<span class="aside">Feature → Scenario · Test class → Test case · click to open</span></h3>
+    <@m.unifiedOverview groups apiClassLinks/>
+  </div>
 
   </div><#-- /Overview pane -->
 

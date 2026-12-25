@@ -147,10 +147,32 @@ public final class MigrationHtmlRenderer {
             classModel.put("cases", caseRows);
             processTemplate(CLASS_TEMPLATE, outDir.resolve(classPage), classModel);
 
+            int passedCases = 0;
+            int blockingApis = 0;
+            for (Map<String, Object> cp : cases) {
+                String verdict = text(cp.get("worstVerdict"));
+                if ("EQUAL".equals(verdict) || "PASS_WITH_WARN".equals(verdict)) {
+                    passedCases++;
+                }
+                if (cp.get("calls") instanceof List<?> cpCalls) {
+                    for (Object c : cpCalls) {
+                        if (c instanceof Map<?, ?> call) {
+                            String callVerdict = text(call.get("verdict"));
+                            if ("FAIL".equals(callVerdict) || "INCONCLUSIVE".equals(callVerdict)) {
+                                blockingApis++;
+                            }
+                        }
+                    }
+                }
+            }
             ObjectNode entry = classEntries.addObject();
             entry.put("className", displayClass).put("pageHref", classPage)
-                    .put("cases", group.get("cases") instanceof List ? ((List<?>) group.get("cases")).size() : 0)
+                    .put("cases", cases.size())
+                    .put("passedCases", passedCases)
+                    .put("failedCases", cases.size() - passedCases)
+                    .put("passPct", cases.isEmpty() ? 100 : (int) Math.round(passedCases * 100.0 / cases.size()))
                     .put("occurrences", (Integer) group.get("occurrences"))
+                    .put("blockingApis", blockingApis)
                     .put("blocking", (Integer) group.get("blocking"))
                     .put("volatile", (Integer) group.get("volatile"))
                     .put("ignored", (Integer) group.get("ignored"))

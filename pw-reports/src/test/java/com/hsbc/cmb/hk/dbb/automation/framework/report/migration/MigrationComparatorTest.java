@@ -379,8 +379,10 @@ class MigrationComparatorTest {
         new MigrationComparator().compare(base, cand, out);
 
         assertThat(Files.readString(out.resolve("index.html"), StandardCharsets.UTF_8))
-                .contains("data-section=\"migration-entry\"")
+                .contains("data-section=\"api-statistics\"")
+                .contains("data-migration-link")
                 .contains("href=\"migration-report.html\"")
+                .doesNotContain("data-section=\"migration-entry\"")
                 .doesNotContain("Should not be refreshed");
         assertThat(Files.readString(out.resolve("email-report.html"), StandardCharsets.UTF_8))
                 .contains("data-section=\"migration-summary\"")

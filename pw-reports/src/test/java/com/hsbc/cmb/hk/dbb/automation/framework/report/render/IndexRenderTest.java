@@ -389,7 +389,7 @@ class IndexRenderTest {
         // Feature 筛选是「列出全部 feature 名字供选择」的下拉，不是输入框；并提供 Reset
         assertThat(html)
                 .contains("<select id=\"fo-name\"")
-                .contains("All features</option>")
+                .contains("All features / classes</option>")
                 .contains("id=\"fo-reset\"")
                 .doesNotContain("<input type=\"search\" id=\"fo-name\"");
     }
@@ -420,8 +420,8 @@ class IndexRenderTest {
     }
 
     @Test
-    @DisplayName("同目录有迁移产物时 index 渲染迁移入口卡片，链接与结论来自产物")
-    void rendersMigrationEntryWhenArtifactExists(@TempDir Path dir) throws Exception {
+    @DisplayName("同目录有迁移产物时 index 在 Statistics 内联迁移报告链接与结论，不另设 API Migration 卡片")
+    void rendersMigrationLinkWhenArtifactExists(@TempDir Path dir) throws Exception {
         Files.writeString(dir.resolve(MigrationReportLink.HTML_FILE), "<html>migration</html>",
                 StandardCharsets.UTF_8);
         Files.writeString(dir.resolve(MigrationReportLink.JSON_FILE),
@@ -432,9 +432,11 @@ class IndexRenderTest {
         String html = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
 
         assertThat(html)
-                .contains("data-section=\"migration-entry\"")
+                .contains("data-section=\"api-statistics\"")
+                .contains("data-migration-link")
                 .contains("href=\"migration-report.html\"")
-                .contains("FAIL (2 blocking)");
+                .contains("<span class=\"k\">Verdict</span><span class=\"v\">FAIL</span>")
+                .doesNotContain("data-section=\"migration-entry\"");
     }
 
     @Test
@@ -444,12 +446,12 @@ class IndexRenderTest {
         String html = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
 
         assertThat(html)
-                .doesNotContain("data-section=\"migration-entry\"")
+                .doesNotContain("data-migration-link")
                 .doesNotContain("migration-report.html");
     }
 
     @Test
-    @DisplayName("迁移产物落盘后刷新：从 per-case JSON 重建 outcomes，index/email 都出现迁移入口与结论")
+    @DisplayName("迁移产物落盘后刷新：从 per-case JSON 重建 outcomes，index/email 都出现迁移链接与结论")
     void migrationArtifactRefreshRebuildsIndexAndEmail(@TempDir Path dir) throws Exception {
         TestOutcome outcome = OutcomeFixtures.full();
         Path caseDir = dir.resolve(outcome.getOutcomeId());
@@ -470,9 +472,11 @@ class IndexRenderTest {
         String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
         String email = Files.readString(dir.resolve("email-report.html"), StandardCharsets.UTF_8);
         assertThat(index)
-                .contains("data-section=\"migration-entry\"")
+                .contains("data-section=\"api-statistics\"")
+                .contains("data-migration-link")
                 .contains("href=\"migration-report.html\"")
-                .contains("FAIL (2 blocking)")
+                .contains("<span class=\"k\">Verdict</span><span class=\"v\">FAIL</span>")
+                .doesNotContain("data-section=\"migration-entry\"")
                 .doesNotContain("must-be-skipped-summary");
         assertThat(email)
                 .contains("data-section=\"migration-summary\"")
@@ -494,11 +498,13 @@ class IndexRenderTest {
         String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
         String email = Files.readString(dir.resolve("email-report.html"), StandardCharsets.UTF_8);
         assertThat(index)
-                .contains("data-section=\"migration-entry\"")
+                .contains("data-section=\"api-statistics\"")
+                .contains("data-migration-link")
                 .contains("href=\"" + html + "\"")
-                .contains("PASS_WITH_WARN (0 blocking)")
-                .contains("baseline http://legacy.example.test")
-                .contains("target http://target.example.test");
+                .contains("PASS_WITH_WARN")
+                .contains("http://legacy.example.test")
+                .contains("http://target.example.test")
+                .doesNotContain("data-section=\"migration-entry\"");
         assertThat(email)
                 .contains("data-section=\"migration-summary\"")
                 .contains("API Migration:")
@@ -530,7 +536,7 @@ class IndexRenderTest {
     }
 
     @Test
-    @DisplayName("index 保留 Feature overview 并新增 Test class overview，链接到 class/index 与 class/case 页")
+    @DisplayName("index 将 Feature 与 Test class 合并为同级总览，KPI/Statistics 用 API 实测数据填充且不另设 Migration 卡")
     void indexWiresApiClassOverviewFromManifest(@TempDir Path dir) throws Exception {
         Instant run = Instant.now().minusSeconds(60);
         String html = compareOnlyFixture(dir, runId(run),
@@ -541,7 +547,8 @@ class IndexRenderTest {
                 StandardCharsets.UTF_8);
         Files.writeString(compareDir.resolve("class-index.json"),
                 "{\"classes\":[{\"className\":\"EqualE2ETest\",\"pageHref\":\"class-EqualE2ETest.html\","
-                        + "\"cases\":\"2\",\"occurrences\":\"3\",\"blocking\":\"1\",\"volatile\":\"2\","
+                        + "\"cases\":\"2\",\"passedCases\":\"1\",\"failedCases\":\"1\",\"passPct\":\"50\","
+                        + "\"occurrences\":\"3\",\"blockingApis\":\"1\",\"blocking\":\"1\",\"volatile\":\"2\","
                         + "\"worstVerdict\":\"FAIL\",\"worstVerdictLabel\":\"Blocking drift\"}]}",
                 StandardCharsets.UTF_8);
 
@@ -550,12 +557,23 @@ class IndexRenderTest {
         String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
         String classHref = html.replace("migration-report.html", "class-EqualE2ETest.html");
         assertThat(index)
-                .contains("Feature overview")
-                .contains("data-section=\"api-class-overview\"")
-                .contains("Test class overview")
+                .contains("Feature / Test class overview")
+                .contains("data-section=\"feature-class-overview\"")
+                .contains("data-section=\"api-kpis\"")
+                .contains("Test classes")
                 .contains("href=\"" + classHref + "\"")
                 .contains("EqualE2ETest")
-                .contains("Blocking drift");
+                .contains("Blocking drift")
+                .contains("data-kind=\"class\"")
+                .contains(">50%")
+                .doesNotContain("data-section=\"migration-entry\"")
+                .doesNotContain("API Migration");
+        assertThat(countOccurrences(index, "class=\"kpi\"")).isEqualTo(6);
+        assertThat(index)
+                .contains("<div class=\"label\">Test classes</div><div class=\"num\">1</div>")
+                .contains("<div class=\"label\">Blocking</div><div class=\"num\" style=\"color:var(--failure)\">1</div>")
+                .contains("<span class=\"k\">Blocking diffs</span><span class=\"v\">1</span>")
+                .doesNotContain("</span>Test class overview<span");
     }
 
     /** 与 MigrationEvidenceSink / ReactorCompareCoordinator 一致的 yyyyMMdd-HHmmss-<pid> 标识格式。 */

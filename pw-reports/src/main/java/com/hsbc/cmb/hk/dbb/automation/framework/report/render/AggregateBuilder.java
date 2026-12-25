@@ -52,7 +52,9 @@ public final class AggregateBuilder {
             try (StringWriter sw = new StringWriter()) {
                 Map<String, Object> model = indexModel(outcomes);
                 model.putAll(MigrationReportLink.from(dir));
-                model.put("apiClassLinks", MigrationReportLink.classLinks(dir));
+                List<Map<String, Object>> classLinks = MigrationReportLink.classLinks(dir);
+                model.put("apiClassLinks", classLinks);
+                model.put("apiSummary", apiSummary(classLinks, model));
                 template.process(model, sw);
                 html = sw.toString();
             }
@@ -68,6 +70,78 @@ public final class AggregateBuilder {
             }
         }
         return target;
+    }
+
+    /**
+     * compare-only 输出根没有 per-case JSON：用 class-index.json 汇总出 KPI 与总览表所需的真实数据。
+     * 老产物缺 class-index.json 时，仍从 latest.json / migration-report.json 的结论补齐 Statistics。
+     */
+    private static Map<String, Object> apiSummary(List<Map<String, Object>> classLinks,
+                                                  Map<String, Object> model) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("present", !classLinks.isEmpty());
+        out.put("available", !classLinks.isEmpty() || model.containsKey("migrationLink"));
+        int cases = 0;
+        int passed = 0;
+        int calls = 0;
+        int blockingApis = 0;
+        int blockingDiffs = 0;
+        int volatileCount = 0;
+        int ignored = 0;
+        int equal = 0;
+        if (classLinks.isEmpty()) {
+            out.put("classes", 0);
+            out.put("cases", 0);
+            out.put("passedCases", 0);
+            out.put("failedCases", 0);
+            out.put("passPct", 0);
+            out.put("apiCalls", intOf(model.get("migrationTotal")));
+            out.put("blockingApis", intOf(model.get("migrationBlocking")));
+            out.put("blockingDiffs", 0);
+            out.put("blocking", intOf(model.get("migrationBlocking")));
+            out.put("volatile", intOf(model.get("migrationWarnOnly")));
+            out.put("ignored", 0);
+            out.put("equal", 0);
+            return out;
+        }
+        for (Map<String, Object> link : classLinks) {
+            int c = intOf(link.get("cases"));
+            cases += c;
+            passed += Math.min(c, intOf(link.get("passedCases")));
+            calls += intOf(link.get("occurrences"));
+            blockingApis += intOf(link.get("blockingApis"));
+            blockingDiffs += intOf(link.get("blocking"));
+            volatileCount += intOf(link.get("volatile"));
+            ignored += intOf(link.get("ignored"));
+            equal += intOf(link.get("equal"));
+        }
+        out.put("classes", classLinks.size());
+        out.put("cases", cases);
+        out.put("passedCases", passed);
+        out.put("failedCases", cases - passed);
+        out.put("passPct", cases == 0 ? 0 : (int) Math.round(passed * 100.0 / cases));
+        out.put("apiCalls", calls);
+        out.put("blockingApis", blockingApis);
+        out.put("blockingDiffs", blockingDiffs);
+        out.put("blocking", blockingApis);
+        out.put("volatile", volatileCount);
+        out.put("ignored", ignored);
+        out.put("equal", equal);
+        return out;
+    }
+
+    private static int intOf(Object value) {
+        if (value instanceof Number n) {
+            return n.intValue();
+        }
+        if (value instanceof String s) {
+            try {
+                return Integer.parseInt(s.trim());
+            } catch (NumberFormatException ignored) {
+                return 0;
+            }
+        }
+        return 0;
     }
 
     /** reportVersion：从首个用例取（全用例同值），空列表回退 1。index / 邮件报告共用。 */

@@ -311,6 +311,102 @@
   </table>
 </#macro>
 
+<#-- Feature / Test class 同级总览：同一张表混排 Cucumber feature 与 API 测试类，共用筛选器与视觉 -->
+<#macro unifiedOverview groups apiClassLinks=[]>
+  <table class="tbl fo-tbl" data-section="feature-class-overview">
+    <thead>
+      <tr>
+        <th>Feature / Test class</th><th>Type</th><th class="num-cell">Cases</th>
+        <th class="num-cell">Passed</th><th class="num-cell">Issues</th><th>Pass rate</th>
+        <th class="num-cell" style="width:130px"></th>
+      </tr>
+      <tr class="filter-row">
+        <th>
+          <select id="fo-name" aria-label="Filter by feature">
+            <option value="all">All features / classes</option>
+            <#list groups as g><option value="${g.featureKey?html}">${g.feature?html}</option></#list>
+            <#list apiClassLinks as c><option value="${c.className?html}">${c.className?html}</option></#list>
+          </select>
+        </th>
+        <th>
+          <select id="fo-type" aria-label="Filter by type">
+            <option value="all">All types</option>
+            <option value="feature">Feature</option>
+            <option value="class">Test class</option>
+            <option value="manual">Has manual</option>
+            <option value="auto">Fully automated</option>
+          </select>
+        </th>
+        <th></th>
+        <th></th>
+        <th>
+          <select id="fo-issues" aria-label="Filter by issues">
+            <option value="all">Any issues</option>
+            <option value="has">With issues</option>
+            <option value="none">All passed</option>
+          </select>
+        </th>
+        <th>
+          <select id="fo-rate" aria-label="Filter by pass rate">
+            <option value="all">Any rate</option>
+            <option value="lt100">&lt; 100%</option>
+            <option value="lt50">&lt; 50%</option>
+            <option value="full">100%</option>
+          </select>
+        </th>
+        <th>
+          <div class="flt-actions">
+            <span class="sub flt-count" id="fo-shown"></span>
+            <button type="button" class="flt-reset" id="fo-reset">Reset</button>
+          </div>
+        </th>
+      </tr>
+    </thead>
+    <tbody id="fo-body">
+      <#list groups as g>
+        <tr class="fo-row clickable" data-kind="feature" data-name="${g.featureKey?html}"
+            data-issues="${g.issueCount}" data-manual="${g.manualCount}" data-auto="${g.autoCount}"
+            data-rate="${g.passRate}">
+          <td class="link-cell"><a class="row-link" href="${g.link}"><span class="link">${g.feature?html}</span><span class="link-arrow">→</span></a></td>
+          <td><span class="badge b-auto">Feature</span></td>
+          <td class="num-cell">${g.scenarioCount}</td>
+          <td class="num-cell">${g.passCount}</td>
+          <td class="num-cell">
+            <#if g.issueCount gt 0>
+              <#if g.failCount gt 0><span style="color:var(--failure)">${g.failCount} failed</span>
+              <#elseif g.errorCount gt 0><span style="color:var(--error)">${g.errorCount} error</span>
+              <#else><span style="color:var(--pending)">${g.pendingCount} pending</span></#if>
+            <#else>0</#if>
+          </td>
+          <td>
+            <div class="bar-mini">
+              <i style="width:${g.passRate}%;background:var(--success)"></i><i style="width:${100 - g.passRate}%;background:var(--failure)"></i>
+            </div>${g.passRate}%
+          </td>
+          <td><a class="btn sm" href="${g.link}">Open →</a></td>
+        </tr>
+      </#list>
+      <#list apiClassLinks as c>
+        <#assign cRate = (c.passPct!'0')?number>
+        <tr class="fo-row clickable" data-kind="class" data-name="${c.className?html}"
+            data-issues="${c.blocking!'0'?html}" data-manual="0" data-auto="1" data-rate="${cRate?c}">
+          <td class="link-cell"><a class="row-link" href="${c.pageHref?html}"><span class="link">${c.className?html}</span><span class="link-arrow">→</span></a></td>
+          <td><span class="badge b-manual">Test class</span></td>
+          <td class="num-cell">${c.cases!'0'?html}</td>
+          <td class="num-cell">${c.passedCases!'0'?html}</td>
+          <td class="num-cell"><#if ((c.blocking!'0')?number) gt 0><span style="color:var(--failure)">${c.blocking} blocking</span><#else>0</#if><#if (c.worstVerdictLabel!'')?has_content> <span class="badge v-${c.worstVerdict!''?html}">${c.worstVerdictLabel?html}</span></#if></td>
+          <td>
+            <div class="bar-mini">
+              <i style="width:${cRate?c}%;background:var(--success)"></i><i style="width:${100 - cRate}%;background:var(--failure)"></i>
+            </div>${cRate?c}%
+          </td>
+          <td><a class="btn sm" href="${c.pageHref?html}">Open →</a></td>
+        </tr>
+      </#list>
+    </tbody>
+  </table>
+</#macro>
+
 <#-- Feature overview 表头筛选脚本：按表绑定，一页有多少张 Feature overview 就初始化多少张
      （index 一张；rerun 每个轮次 pane 一张，一次调用全部接上）。
      不靠 id 找元素——轮次表必须带 id 前缀避免 id 重复，脚本就无法用固定 id；
@@ -348,6 +444,9 @@
                 if (iv === 'none' && issues > 0) { ok = false; }
                 var manual = Number(tr.getAttribute('data-manual') || 0);
                 var auto = Number(tr.getAttribute('data-auto') || 0);
+                var kind = tr.getAttribute('data-kind') || 'feature';
+                if (tv === 'feature' && kind !== 'feature') { ok = false; }
+                if (tv === 'class' && kind !== 'class') { ok = false; }
                 if (tv === 'manual' && manual <= 0) { ok = false; }
                 if (tv === 'auto' && !(manual === 0 && auto > 0)) { ok = false; }
                 var rate = Number(tr.getAttribute('data-rate') || 0);
