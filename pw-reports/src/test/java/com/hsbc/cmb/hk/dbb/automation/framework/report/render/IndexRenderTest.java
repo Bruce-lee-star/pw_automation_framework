@@ -12,7 +12,10 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -481,9 +484,10 @@ class IndexRenderTest {
     @Test
     @DisplayName("compare-only 输出根无 per-case JSON 但有 latest.json 指针时，index/email 仍接线迁移报告")
     void migrationArtifactRefreshWiresCompareOnlyRoot(@TempDir Path dir) throws Exception {
-        String html = compareOnlyFixture(dir, "run-compare-only-1",
-                "http://legacy.example.test", "run-base-1001",
-                "http://target.example.test", "run-cand-2002");
+        Instant run = Instant.now().minusSeconds(120);
+        String html = compareOnlyFixture(dir, runId(run),
+                "http://legacy.example.test", runId(run.minusSeconds(60)),
+                "http://target.example.test", runId(run));
 
         MigrationArtifactRefresh.refresh(dir);
 
@@ -505,22 +509,30 @@ class IndexRenderTest {
     @Test
     @DisplayName("第二次运行指针指向新 runId 时，不覆盖已发布的 index/email")
     void migrationArtifactRefreshDoesNotOverwritePublishedIndex(@TempDir Path dir) throws Exception {
-        String first = compareOnlyFixture(dir, "run-compare-only-1",
-                "http://legacy.example.test", "run-base-1001",
-                "http://target.example.test", "run-cand-2002");
+        Instant first = Instant.now().minusSeconds(120);
+        Instant second = Instant.now();
+        String firstHtml = compareOnlyFixture(dir, runId(first),
+                "http://legacy.example.test", runId(first.minusSeconds(60)),
+                "http://target.example.test", runId(first));
         MigrationArtifactRefresh.refresh(dir);
 
-        String second = compareOnlyFixture(dir, "run-compare-only-2",
-                "http://legacy2.example.test", "run-base-3003",
-                "http://target2.example.test", "run-cand-4004");
+        String secondHtml = compareOnlyFixture(dir, runId(second),
+                "http://legacy2.example.test", runId(second.minusSeconds(60)),
+                "http://target2.example.test", runId(second));
 
         MigrationArtifactRefresh.refresh(dir);
 
         String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
         assertThat(index)
-                .contains("href=\"" + first + "\"")
-                .doesNotContain(second)
+                .contains("href=\"" + firstHtml + "\"")
+                .doesNotContain(secondHtml)
                 .doesNotContain("http://target2.example.test");
+    }
+
+    /** 与 MigrationEvidenceSink / ReactorCompareCoordinator 一致的 yyyyMMdd-HHmmss-<pid> 标识格式。 */
+    private static String runId(Instant instant) {
+        return DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
+                .withZone(ZoneId.systemDefault()).format(instant) + "-" + ProcessHandle.current().pid();
     }
 
     private static String compareOnlyFixture(Path dir, String comparisonId,

@@ -130,12 +130,14 @@ class ReactorCompareCoordinatorTest {
     @Test
     @DisplayName("compare-only 输出根：无 per-case JSON 时也在配置根补建 index/email 与资产并接线")
     void compareOnlyRootPublishesWiredIndexEmailAndAssets() throws Exception {
+        String baseRunId = testRunId(java.time.Instant.now().minusSeconds(120));
+        String targetRunId = testRunId(java.time.Instant.now());
         ReactorCompareCoordinator coordinator = new ReactorCompareCoordinator(inv -> {
             invocations.add(inv);
             Path reportOutput = Path.of(inv.environment().get(ReactorCompareCoordinator.ENV_REPORT_OUTPUT));
             String host = inv.environment().get(ReactorCompareCoordinator.ENV_FULL_HOST_URL);
             boolean baseline = "baseline".equals(inv.label());
-            writeSnapshot(reportOutput, "modA", baseline ? "run-base" : "run-target",
+            writeSnapshot(reportOutput, "modA", baseline ? baseRunId : targetRunId,
                     baseline ? "baseline" : "candidate", baseline ? "BASELINE" : "CANDIDATE", host,
                     "TDD|payment|/orders/1001", "{\"id\":1001}");
             return 0;
@@ -151,8 +153,8 @@ class ReactorCompareCoordinatorTest {
                 reportRoot.resolve("api-compare/latest.json"), StandardCharsets.UTF_8));
         String html = pointer.path("reportHtml").asText();
         assertThat(html).startsWith("api-compare/").endsWith("/migration-report.html");
-        assertThat(pointer.path("baseline").path("runId").asText()).isEqualTo("run-base");
-        assertThat(pointer.path("target").path("runId").asText()).isEqualTo("run-target");
+        assertThat(pointer.path("baseline").path("runId").asText()).isEqualTo(baseRunId);
+        assertThat(pointer.path("target").path("runId").asText()).isEqualTo(targetRunId);
         assertThat(reportRoot.resolve(html)).isRegularFile();
         assertThat(Files.readString(reportRoot.resolve("index.html"), StandardCharsets.UTF_8))
                 .contains("data-section=\"migration-entry\"")
@@ -565,6 +567,13 @@ class ReactorCompareCoordinatorTest {
 
     static String caseIdOf(String logicalKey) {
         return "case-" + Integer.toHexString(logicalKey.hashCode());
+    }
+
+    /** 与 MigrationEvidenceSink / ReactorCompareCoordinator 一致的 yyyyMMdd-HHmmss-<pid> 标识格式。 */
+    private static String testRunId(java.time.Instant instant) {
+        return java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
+                .withZone(java.time.ZoneId.systemDefault()).format(instant)
+                + "-" + ProcessHandle.current().pid();
     }
 
     private ObjectNode record(Path dir, String host, String logicalKey, String responseBody) throws IOException {
