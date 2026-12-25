@@ -356,7 +356,11 @@ public final class MigrationHtmlRenderer {
             Map<String, Object> group = groups.computeIfAbsent(key, k -> {
                 Map<String, Object> g = new LinkedHashMap<>();
                 g.put("key", k);
-                g.put("caseName", caseName.isEmpty() ? k : caseName);
+                String display = caseName.isEmpty() ? k : caseName;
+                String[] parts = splitCaseName(display);
+                g.put("className", parts[0]);
+                g.put("caseTitle", parts[1]);
+                g.put("caseName", display);
                 g.put("worstVerdict", "EQUAL");
                 g.put("blocking", 0);
                 g.put("volatile", 0);
@@ -421,6 +425,15 @@ public final class MigrationHtmlRenderer {
             group.remove("endpoints");
         }
         return out;
+    }
+
+    /** 把 {@code ClassName#methodName} 拆成类名与用例名；无分隔符时整串作为用例名。 */
+    private static String[] splitCaseName(String name) {
+        int hash = name.indexOf('#');
+        if (hash > 0 && hash < name.length() - 1) {
+            return new String[] {name.substring(0, hash), name.substring(hash + 1)};
+        }
+        return new String[] {"", name};
     }
 
     private static Map<String, Object> callView(Map<String, Object> api, String endpoint) {

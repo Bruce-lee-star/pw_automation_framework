@@ -738,6 +738,31 @@ class MigrationHtmlContractTest {
     }
 
     @Test
+    @DisplayName("case 主视图先显示类名，再显示用例名")
+    void rendersClassNameBeforeCaseName() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ArrayNode apis = (ArrayNode) report.get("apis");
+        apis.removeAll();
+        ObjectNode api = apis.addObject();
+        api.put("caseId", "EqualE2ETest#equalResponses").put("logicalCaseKey", "EqualE2ETest#equalResponses")
+                .put("method", "GET").put("basePath", "").put("endpoint", "/api/compare/equal")
+                .put("occurrenceIndex", 0).put("verdict", "EQUAL");
+        api.putArray("diffs");
+        api.putObject("baseline").putObject("response").put("responseCode", 200);
+        api.putObject("candidate").putObject("response").put("responseCode", 200);
+
+        String content = Files.readString(
+                new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
+        int summary = content.indexOf("<summary class=\"case-hd\">");
+
+        assertThat(summary).isPositive();
+        assertThat(content).contains("<span class=\"cclass\">EqualE2ETest</span>")
+                .contains("<span class=\"cname\">equalResponses</span>");
+        assertThat(content.indexOf("EqualE2ETest", summary))
+                .isLessThan(content.indexOf("equalResponses", summary));
+    }
+
+    @Test
     @DisplayName("缺少字段与多字段分别成态，absent 单元格有视觉区分")
     void rendersMissingAndExtraFieldStatuses() throws IOException {
         ObjectNode report = report("{\"amount\":100}");

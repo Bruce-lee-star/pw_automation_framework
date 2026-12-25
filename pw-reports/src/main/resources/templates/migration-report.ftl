@@ -22,7 +22,7 @@
     caseResultDiffs[]:{caseKey, baseline, candidate, category, categoryLabel,
                        baselineOccurrences, candidateOccurrences},
     summary:{totalApis, equal, withError, withWarnOnly, inconclusive, verdict},
-    caseComparisons[]:{key, caseName, worstVerdict, worstVerdictLabel,
+    caseComparisons[]:{key, className, caseTitle, caseName, worstVerdict, worstVerdictLabel,
         blocking, volatile, ignored, equal, inconclusive, occurrences, endpointNames,
         calls[]{endpoint, occurrenceIndex, verdict, verdictLabel, diffCount, delta,
                 hasBaseline, hasCandidate, baseCode, candCode, baseElapsed, candElapsed, baseBytes, candBytes,
@@ -315,6 +315,7 @@
         .case-card > summary.case-hd::-webkit-details-marker { display:none; }
         .case-card > summary.case-hd::before { content:'▾'; color:#64748b; font-size:12px; }
         .case-card:not([open]) > summary.case-hd::before { content:'▸'; }
+        .case-hd .cclass { font-weight:600; color:var(--primary); }
         .case-hd .status-counts { margin-left:auto; display:flex; gap:6px; flex-wrap:wrap; }
         .case-half { padding:10px 12px; border-top:1px solid var(--border); }
         .case-half h4 { margin:0 0 8px; font-size:12px; display:flex; align-items:center; gap:8px; }
@@ -669,7 +670,8 @@
       <section class="case-block" data-case="${cp.key?html}" data-verdict="${cp.worstVerdict?html}">
         <details class="case-card" open>
           <summary class="case-hd">
-            <span class="cname">${cp.caseName?html}</span>
+            <#if cp.className?has_content><span class="cclass">${cp.className?html}</span></#if>
+            <span class="cname">${cp.caseTitle?html}</span>
             <span class="badge v-${cp.worstVerdict?html}">${cp.worstVerdictLabel?html}</span>
             <span class="csub">${cp.occurrences?c} API call<#if (cp.occurrences != 1)>s</#if><#if cp.endpointNames?has_content> · ${cp.endpointNames?html}</#if></span>
             <span class="status-counts">
