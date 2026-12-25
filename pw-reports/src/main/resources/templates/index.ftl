@@ -92,9 +92,9 @@
 
   <div class="tab-pane is-active" data-tab="stats">
 
-  <#-- compare-only 输出根没有 per-case JSON：KPI 与统计改用 class-index.json 的 API 实测汇总，
-       不再显示一排 0；有 Cucumber outcomes 时仍走原宏，口径不漂移。 -->
-  <#if apiSummary?? && apiSummary.present && count == 0>
+  <!-- KPI：与 rerun 每轮共用同一宏，避免两处口径漂移；API 比对指标作为独立一行并列保留。 -->
+  <@m.kpiCards .data_model "in this run"/>
+  <#if apiSummary?? && apiSummary.present>
   <div class="kpis" data-section="api-kpis">
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">Test classes</div><div class="num">${apiSummary.classes}</div>
@@ -118,18 +118,17 @@
     </div>
     <div class="kpi" style="--c:var(--failure)">
       <div class="label">Blocking</div><div class="num" style="color:var(--failure)">${apiSummary.blocking}</div>
-      <div class="pct"><#if apiSummary.present>${apiSummary.blockingDiffs} field diffs · </#if>${apiSummary.failedCases} case<#if (apiSummary.failedCases != 1)>s</#if> with drift</div>
+      <div class="pct">${apiSummary.blockingDiffs} field diffs · ${apiSummary.failedCases} case<#if (apiSummary.failedCases != 1)>s</#if> with drift</div>
     </div>
   </div>
-  <#else>
-  <@m.kpiCards .data_model "in this run"/>
   </#if>
 
-  <!-- 统计信息：Environment 横带 + 构成 / 结果 / 耗时 / 执行耗时 -->
+  <!-- 统计信息：Environment 横带 + 构成 / 结果 / 耗时 / 执行耗时 + API 比对统计 -->
   <div class="card">
     <h3><span class="icon"></span>Statistics</h3>
     <@m.envBand env browsers/>
-    <#if apiSummary?? && apiSummary.available && count == 0>
+    <@m.statsBlocks .data_model/>
+    <#if apiSummary?? && apiSummary.available>
     <div class="api-stats" data-section="api-statistics">
       <div class="api-stat"><span class="k">Verdict</span><span class="v"><#if migrationVerdict?has_content>${migrationVerdict?html}<#else>COMPARE</#if></span></div>
       <div class="api-stat"><span class="k">Blocking APIs</span><span class="v">${apiSummary.blocking}</span></div>
@@ -139,12 +138,6 @@
       <#if migrationBaselineHost?has_content><div class="api-stat"><span class="k">Baseline</span><span class="v">${migrationBaselineHost?html}</span></div></#if>
       <#if migrationTargetHost?has_content><div class="api-stat"><span class="k">Target</span><span class="v">${migrationTargetHost?html}</span></div></#if>
     </div>
-    <#else>
-    <@m.statsBlocks .data_model/>
-    </#if>
-    <#-- 迁移报告入口收进 Statistics 卡的内联链接，不再单列 API Migration 卡片 -->
-    <#if migrationLink?has_content>
-    <p class="note"><a href="${migrationLink?html}" data-migration-link>View full migration comparison report →</a></p>
     </#if>
   </div>
 

@@ -114,7 +114,6 @@ public final class MigrationHtmlRenderer {
             classModel.put("generatedAtShort", model.get("generatedAtShort"));
             classModel.put("className", displayClass);
             classModel.put("indexHref", backToIndex);
-            classModel.put("reportHref", FILE_NAME);
             List<Map<String, Object>> caseRows = new ArrayList<>();
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> cases = (List<Map<String, Object>>) group.get("cases");
@@ -128,7 +127,6 @@ public final class MigrationHtmlRenderer {
                 caseModel.put("caseTitle", cp.get("caseTitle"));
                 caseModel.put("classHref", classPage);
                 caseModel.put("indexHref", backToIndex);
-                caseModel.put("reportHref", FILE_NAME);
                 processTemplate(CASE_TEMPLATE, outDir.resolve(casePage), caseModel);
 
                 Map<String, Object> row = new LinkedHashMap<>();
@@ -137,7 +135,6 @@ public final class MigrationHtmlRenderer {
                 row.put("verdict", cp.get("worstVerdict"));
                 row.put("verdictLabel", cp.get("worstVerdictLabel"));
                 row.put("occurrences", cp.get("occurrences"));
-                row.put("endpointNames", cp.get("endpointNames"));
                 row.put("blocking", cp.get("blocking"));
                 row.put("volatile", cp.get("volatile"));
                 caseRows.add(row);

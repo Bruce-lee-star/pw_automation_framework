@@ -380,8 +380,9 @@ class MigrationComparatorTest {
 
         assertThat(Files.readString(out.resolve("index.html"), StandardCharsets.UTF_8))
                 .contains("class=\"stats-grid\"")
-                .contains("data-migration-link")
-                .contains("href=\"migration-report.html\"")
+                .contains("data-section=\"api-statistics\"")
+                .doesNotContain("data-migration-link")
+                .doesNotContain("View full migration comparison report")
                 .doesNotContain("data-section=\"migration-entry\"")
                 .doesNotContain("Should not be refreshed");
         assertThat(Files.readString(out.resolve("email-report.html"), StandardCharsets.UTF_8))

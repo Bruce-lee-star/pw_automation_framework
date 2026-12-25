@@ -101,7 +101,6 @@
       </div>
     </div>
   </#list>
-  <p class="note"><a href="${reportHref?html}">Full migration comparison report →</a></p>
 </div>
 
 </div>

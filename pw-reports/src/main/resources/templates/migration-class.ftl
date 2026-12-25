@@ -54,7 +54,7 @@
   <table class="tbl fo-tbl">
     <thead>
       <tr>
-        <th>Test case</th><th class="num-cell">API calls</th><th>Endpoints</th>
+        <th>Test case</th><th class="num-cell">API calls</th>
         <th class="num-cell">Blocking</th><th class="num-cell">Volatile</th><th>Verdict</th>
         <th class="num-cell" style="width:130px"></th>
       </tr>
@@ -64,7 +64,6 @@
         <tr class="fo-row clickable" data-case="${c.method?html}" data-verdict="${c.verdict?html}">
           <td class="link-cell"><a class="row-link" href="${c.caseHref?html}"><span class="link">${c.method?html}</span><span class="link-arrow">→</span></a></td>
           <td class="num-cell">${c.occurrences?c}</td>
-          <td class="name">${c.endpointNames?html}</td>
           <td class="num-cell">${c.blocking?c}</td>
           <td class="num-cell">${c.volatile?c}</td>
           <td><span class="badge v-${c.verdict?html}">${c.verdictLabel?html}</span></td>
@@ -73,7 +72,6 @@
       </#list>
     </tbody>
   </table>
-  <p class="note"><a href="${reportHref?html}">Full migration comparison report →</a></p>
 </div>
 
 </div>

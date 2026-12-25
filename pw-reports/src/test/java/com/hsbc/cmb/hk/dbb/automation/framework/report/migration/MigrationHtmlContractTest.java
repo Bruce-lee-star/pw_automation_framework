@@ -908,7 +908,9 @@ class MigrationHtmlContractTest {
                 .contains("EqualE2ETest")
                 .contains("equalResponses")
                 .contains("Blocking</div>")
-                .contains("assets/migration-report.css");
+                .contains("assets/migration-report.css")
+                .doesNotContain("<th>Endpoints</th>")
+                .doesNotContain("Full migration comparison report →");
         assertThat(classHtml).contains("case-");
         String diffClassHtml = Files.readString(out.resolve(diffClassPage), StandardCharsets.UTF_8);
         assertThat(diffClassHtml).contains("DiffE2ETest").contains("detectsDrift");
@@ -926,6 +928,7 @@ class MigrationHtmlContractTest {
                 .contains("<th>Field</th><th>BASELINE</th><th>CANDIDATE</th>")
                 .contains("<th>Status</th><th>Path</th><th>Field</th><th>BASELINE</th><th>CANDIDATE</th>")
                 .contains("data-diff-status=\"BLOCKING\"")
+                .doesNotContain("Full migration comparison report →")
                 .contains("data-diff-endpoint=\"POST /api/echo\"")
                 .contains("assets/migration-report.css");
     }

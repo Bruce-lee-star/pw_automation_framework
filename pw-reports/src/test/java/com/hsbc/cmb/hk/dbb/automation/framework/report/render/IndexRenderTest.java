@@ -420,8 +420,8 @@ class IndexRenderTest {
     }
 
     @Test
-    @DisplayName("同目录有迁移产物时 index 在 Statistics 内联迁移报告链接与结论，不另设 API Migration 卡片")
-    void rendersMigrationLinkWhenArtifactExists(@TempDir Path dir) throws Exception {
+    @DisplayName("同目录有迁移产物时 UI 统计图与 API 统计并列保留，不出迁移报告直达链接")
+    void keepsUiStatisticsAndOmitsMigrationLinkWhenArtifactExists(@TempDir Path dir) throws Exception {
         Files.writeString(dir.resolve(MigrationReportLink.HTML_FILE), "<html>migration</html>",
                 StandardCharsets.UTF_8);
         Files.writeString(dir.resolve(MigrationReportLink.JSON_FILE),
@@ -431,15 +431,15 @@ class IndexRenderTest {
         AggregateBuilder.writeIndex(dir, List.of(OutcomeFixtures.full()));
         String html = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
 
-        // 有真实 Cucumber outcomes 时保留原 UI 统计图与 KPI，仅内联迁移报告链接
         assertThat(html)
                 .contains("class=\"stats-grid\"")
                 .contains("class=\"donut-box\"")
                 .contains("class=\"dist-list\"")
                 .contains("class=\"stack-bar\"")
-                .contains("data-migration-link")
-                .contains("href=\"migration-report.html\"")
-                .doesNotContain("data-section=\"api-statistics\"")
+                .contains("data-section=\"api-statistics\"")
+                .contains("<span class=\"k\">Verdict</span><span class=\"v\">FAIL</span>")
+                .doesNotContain("data-migration-link")
+                .doesNotContain("View full migration comparison report")
                 .doesNotContain("data-section=\"migration-entry\"");
     }
 
@@ -455,7 +455,7 @@ class IndexRenderTest {
     }
 
     @Test
-    @DisplayName("迁移产物落盘后刷新：从 per-case JSON 重建 outcomes，index/email 都出现迁移链接与结论")
+    @DisplayName("迁移产物落盘后刷新：从 per-case JSON 重建 outcomes，index 保留 UI 统计图并补充 API 统计，email 出现迁移摘要")
     void migrationArtifactRefreshRebuildsIndexAndEmail(@TempDir Path dir) throws Exception {
         TestOutcome outcome = OutcomeFixtures.full();
         Path caseDir = dir.resolve(outcome.getOutcomeId());
@@ -477,9 +477,10 @@ class IndexRenderTest {
         String email = Files.readString(dir.resolve("email-report.html"), StandardCharsets.UTF_8);
         assertThat(index)
                 .contains("class=\"stats-grid\"")
-                .contains("data-migration-link")
-                .contains("href=\"migration-report.html\"")
-                .doesNotContain("data-section=\"api-statistics\"")
+                .contains("data-section=\"api-statistics\"")
+                .contains("<span class=\"k\">Verdict</span><span class=\"v\">FAIL</span>")
+                .doesNotContain("data-migration-link")
+                .doesNotContain("View full migration comparison report")
                 .doesNotContain("data-section=\"migration-entry\"")
                 .doesNotContain("must-be-skipped-summary");
         assertThat(email)
@@ -502,12 +503,14 @@ class IndexRenderTest {
         String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
         String email = Files.readString(dir.resolve("email-report.html"), StandardCharsets.UTF_8);
         assertThat(index)
+                .contains("class=\"stats-grid\"")
+                .contains("class=\"donut-box\"")
                 .contains("data-section=\"api-statistics\"")
-                .contains("data-migration-link")
-                .contains("href=\"" + html + "\"")
                 .contains("PASS_WITH_WARN")
                 .contains("http://legacy.example.test")
                 .contains("http://target.example.test")
+                .doesNotContain("data-migration-link")
+                .doesNotContain("View full migration comparison report")
                 .doesNotContain("data-section=\"migration-entry\"");
         assertThat(email)
                 .contains("data-section=\"migration-summary\"")
@@ -521,12 +524,12 @@ class IndexRenderTest {
     void migrationArtifactRefreshDoesNotOverwritePublishedIndex(@TempDir Path dir) throws Exception {
         Instant first = Instant.now().minusSeconds(120);
         Instant second = Instant.now();
-        String firstHtml = compareOnlyFixture(dir, runId(first),
+        compareOnlyFixture(dir, runId(first),
                 "http://legacy.example.test", runId(first.minusSeconds(60)),
                 "http://target.example.test", runId(first));
         MigrationArtifactRefresh.refresh(dir);
 
-        String secondHtml = compareOnlyFixture(dir, runId(second),
+        compareOnlyFixture(dir, runId(second),
                 "http://legacy2.example.test", runId(second.minusSeconds(60)),
                 "http://target2.example.test", runId(second));
 
@@ -534,8 +537,10 @@ class IndexRenderTest {
 
         String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
         assertThat(index)
-                .contains("href=\"" + firstHtml + "\"")
-                .doesNotContain(secondHtml)
+                .contains("data-section=\"api-statistics\"")
+                .contains("http://legacy.example.test")
+                .contains("http://target.example.test")
+                .doesNotContain("http://legacy2.example.test")
                 .doesNotContain("http://target2.example.test");
     }
 
@@ -570,9 +575,13 @@ class IndexRenderTest {
                 .contains("Blocking drift")
                 .contains("data-kind=\"class\"")
                 .contains(">50%")
+                .doesNotContain("data-migration-link")
+                .doesNotContain("View full migration comparison report")
                 .doesNotContain("data-section=\"migration-entry\"")
                 .doesNotContain("API Migration");
-        assertThat(countOccurrences(index, "class=\"kpi\"")).isEqualTo(6);
+        // 原 UI KPI/统计图与 API KPI/统计并列保留
+        assertThat(countOccurrences(index, "class=\"kpi\"")).isEqualTo(12);
+        assertThat(index).contains("class=\"stats-grid\"").contains("data-section=\"api-statistics\"");
         assertThat(index)
                 .contains("<div class=\"label\">Test classes</div><div class=\"num\">1</div>")
                 .contains("<div class=\"label\">Blocking</div><div class=\"num\" style=\"color:var(--failure)\">1</div>")
