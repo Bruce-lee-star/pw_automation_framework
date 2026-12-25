@@ -431,11 +431,15 @@ class IndexRenderTest {
         AggregateBuilder.writeIndex(dir, List.of(OutcomeFixtures.full()));
         String html = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
 
+        // 有真实 Cucumber outcomes 时保留原 UI 统计图与 KPI，仅内联迁移报告链接
         assertThat(html)
-                .contains("data-section=\"api-statistics\"")
+                .contains("class=\"stats-grid\"")
+                .contains("class=\"donut-box\"")
+                .contains("class=\"dist-list\"")
+                .contains("class=\"stack-bar\"")
                 .contains("data-migration-link")
                 .contains("href=\"migration-report.html\"")
-                .contains("<span class=\"k\">Verdict</span><span class=\"v\">FAIL</span>")
+                .doesNotContain("data-section=\"api-statistics\"")
                 .doesNotContain("data-section=\"migration-entry\"");
     }
 
@@ -472,10 +476,10 @@ class IndexRenderTest {
         String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
         String email = Files.readString(dir.resolve("email-report.html"), StandardCharsets.UTF_8);
         assertThat(index)
-                .contains("data-section=\"api-statistics\"")
+                .contains("class=\"stats-grid\"")
                 .contains("data-migration-link")
                 .contains("href=\"migration-report.html\"")
-                .contains("<span class=\"k\">Verdict</span><span class=\"v\">FAIL</span>")
+                .doesNotContain("data-section=\"api-statistics\"")
                 .doesNotContain("data-section=\"migration-entry\"")
                 .doesNotContain("must-be-skipped-summary");
         assertThat(email)

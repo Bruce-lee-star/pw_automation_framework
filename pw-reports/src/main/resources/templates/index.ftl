@@ -94,7 +94,7 @@
 
   <#-- compare-only 输出根没有 per-case JSON：KPI 与统计改用 class-index.json 的 API 实测汇总，
        不再显示一排 0；有 Cucumber outcomes 时仍走原宏，口径不漂移。 -->
-  <#if apiSummary?? && apiSummary.present>
+  <#if apiSummary?? && apiSummary.present && count == 0>
   <div class="kpis" data-section="api-kpis">
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">Test classes</div><div class="num">${apiSummary.classes}</div>
@@ -129,7 +129,7 @@
   <div class="card">
     <h3><span class="icon"></span>Statistics</h3>
     <@m.envBand env browsers/>
-    <#if apiSummary?? && apiSummary.available>
+    <#if apiSummary?? && apiSummary.available && count == 0>
     <div class="api-stats" data-section="api-statistics">
       <div class="api-stat"><span class="k">Verdict</span><span class="v"><#if migrationVerdict?has_content>${migrationVerdict?html}<#else>COMPARE</#if></span></div>
       <div class="api-stat"><span class="k">Blocking APIs</span><span class="v">${apiSummary.blocking}</span></div>
