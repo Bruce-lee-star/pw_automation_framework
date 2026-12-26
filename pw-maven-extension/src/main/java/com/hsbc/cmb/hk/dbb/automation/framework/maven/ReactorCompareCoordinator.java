@@ -186,7 +186,7 @@ public final class ReactorCompareCoordinator {
                 return baselineExit != 0 ? baselineExit : EXIT_EXECUTION_FAILED;
             }
 
-            MigrationComparator.Result compared = new MigrationComparator()
+            MigrationComparator.Result compared = new MigrationComparator(ApiCompareConfig.ignorePaths())
                     .compare(baselineAggregate, targetAggregate, comparisonDir, finalReportRoot, sameHost);
             writeLatestPointer(finalReportRoot, comparisonId, baseline, target, compared,
                     compared.htmlPath(), compared.jsonPath());

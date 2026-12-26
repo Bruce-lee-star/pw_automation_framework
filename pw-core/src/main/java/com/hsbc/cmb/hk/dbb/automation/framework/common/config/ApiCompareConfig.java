@@ -17,6 +17,9 @@ public final class ApiCompareConfig {
     /** 现有默认 Host 覆盖键（由 ApiHostResolver/ConfigReader 读取，未登记 ConfigRegistry）。 */
     public static final String FULL_HOST_URL_KEY = "FULL_HOST_URL";
 
+    /** 内部迁移忽略路径键（架构约定不登记 ConfigRegistry，由 ConfigReader 读取）。 */
+    public static final String MIGRATION_IGNORE_PATHS_KEY = "api.migration.ignore.paths";
+
     private ApiCompareConfig() {
     }
 
@@ -58,15 +61,29 @@ public final class ApiCompareConfig {
      * 可带 {@code request.body.} / {@code response.body.} / {@code request.headers.} 等作用域前缀。</p>
      */
     public static List<String> redactRules() {
-        String raw = trimToEmpty(ConfigRegistry.API_COMPARE_REDACT.stringValue());
-        if (raw.isEmpty()) {
+        return csv(ConfigRegistry.API_COMPARE_REDACT.stringValue());
+    }
+
+    /**
+     * 全局忽略路径（逗号分隔，大小写不敏感；裸字段名匹配任意层级）。
+     *
+     * <p>命中差异归 {@code IGNORED}，仅在报告列字段名与来源，不影响裁决；
+     * 例如 {@code api.migration.ignore.paths=date} 忽略 HTTP {@code Date} 响应头。</p>
+     */
+    public static List<String> ignorePaths() {
+        return csv(ConfigReader.getProperty(MIGRATION_IGNORE_PATHS_KEY));
+    }
+
+    private static List<String> csv(String raw) {
+        String value = trimToEmpty(raw);
+        if (value.isEmpty()) {
             return List.of();
         }
         List<String> out = new ArrayList<>();
-        for (String item : raw.split(",")) {
-            String value = item.trim();
-            if (!value.isEmpty()) {
-                out.add(value);
+        for (String item : value.split(",")) {
+            String trimmed = item.trim();
+            if (!trimmed.isEmpty()) {
+                out.add(trimmed);
             }
         }
         return List.copyOf(out);

@@ -85,6 +85,11 @@ public final class MigrationComparator {
         this(List.of(), MigrationSettings.DEFAULT_NODE_BUDGET, true);
     }
 
+    /** 生产入口：接受用户显式声明的全局忽略路径；大小写不敏感，裸字段名匹配任意层级。 */
+    public MigrationComparator(List<String> ignorePaths) {
+        this(ignorePaths, MigrationSettings.DEFAULT_NODE_BUDGET, true);
+    }
+
     /** 包级可见：仅单测可调比对预算 / 缺项策略 / 追加忽略路径；生产不读取任何内部配置键。 */
     MigrationComparator(List<String> extraIgnorePaths, int nodeBudget, boolean failureOnMissing) {
         this.keyMode = KeyMode.CASE_STEP;

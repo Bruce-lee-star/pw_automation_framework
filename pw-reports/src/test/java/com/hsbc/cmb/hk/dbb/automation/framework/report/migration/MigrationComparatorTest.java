@@ -525,6 +525,29 @@ class MigrationComparatorTest {
     }
 
     @Test
+    @DisplayName("响应头原始大写 Date 与裸字段名 date 忽略规则大小写不敏感匹配")
+    void bareDateIgnoreMatchesUppercaseHttpDateHeader() throws IOException {
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        ObjectNode baseRecord = record(baseDir, "deposit", LEGACY, 200, "{\"id\":1}", "Mon, 01 Jan 2026");
+        ObjectNode candRecord = record(candDir, "deposit", NEW, 200, "{\"id\":1}", "Tue, 02 Jan 2026");
+        ((ObjectNode) baseRecord.path("response").path("headers")).remove("date");
+        ((ObjectNode) baseRecord.path("response").path("headers")).put("Date", "Mon, 01 Jan 2026");
+        ((ObjectNode) candRecord.path("response").path("headers")).remove("date");
+        ((ObjectNode) candRecord.path("response").path("headers")).put("Date", "Tue, 02 Jan 2026");
+        Path base = snapshot(baseDir, List.of(baseRecord));
+        Path cand = snapshot(candDir, List.of(candRecord));
+
+        var result = new MigrationComparator(List.of("date"))
+                .compare(base, cand, root.resolve("out-uppercase-date"));
+
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.EQUAL);
+        JsonNode diff = diffOf(result.report(), "IGNORED");
+        assertThat(diff).isNotNull();
+        assertThat(diff.path("path").asText()).isEqualTo("response.headers.date");
+    }
+
+    @Test
     @DisplayName("summary 透出字段级 mismatch/missing/extra/ignoredFields 四类计数")
     void summaryExposesFieldLevelCategoryCounts() throws IOException {
         Path baseDir = roleDir("baseline");
