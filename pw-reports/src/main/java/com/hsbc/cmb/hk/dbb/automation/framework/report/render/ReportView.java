@@ -1,5 +1,6 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
@@ -172,6 +173,63 @@ public final class ReportView {
             buckets.add(b);
         }
         return buckets;
+    }
+
+    /**
+     * 按测试用例聚合两轮耗时：每个 logicalCaseKey 一条样本（baseline + candidate 合计）。
+     * 优先取 runs.*.cases[].durationMs（用例真实窗口）；旧产物缺用例级窗口时，
+     * 退化为按 logicalCaseKey 汇总 apis[].{baseline,candidate}.elapsedMs，绝不按 API 调用次数计数。
+     */
+    public static Map<String, Long> caseDurationsByKey(JsonNode report) {
+        Map<String, Long> byCase = new LinkedHashMap<>();
+        JsonNode runs = report == null ? null : report.path("runs");
+        accumulateCaseDurations(byCase, runs == null ? null : runs.path("baseline").path("cases"));
+        accumulateCaseDurations(byCase, runs == null ? null : runs.path("candidate").path("cases"));
+        if (!byCase.isEmpty()) {
+            return byCase;
+        }
+        Map<String, Long> byApiCase = new LinkedHashMap<>();
+        if (report != null) {
+            for (JsonNode api : report.path("apis")) {
+                String key = caseKey(api);
+                if (key.isEmpty()) {
+                    continue;
+                }
+                long ms = Math.max(0L, api.path("baseline").path("elapsedMs").asLong(0L))
+                        + Math.max(0L, api.path("candidate").path("elapsedMs").asLong(0L));
+                byApiCase.merge(key, ms, Long::sum);
+            }
+        }
+        return byApiCase;
+    }
+
+    /** 按用例键取耗时列表，供总览页 Duration distribution 使用。 */
+    public static List<Long> caseDurations(JsonNode report) {
+        return new ArrayList<>(caseDurationsByKey(report).values());
+    }
+
+    private static void accumulateCaseDurations(Map<String, Long> byCase, JsonNode cases) {
+        if (cases == null || !cases.isArray()) {
+            return;
+        }
+        for (JsonNode c : cases) {
+            String key = caseKey(c);
+            if (key.isEmpty()) {
+                continue;
+            }
+            byCase.merge(key, Math.max(0L, c.path("durationMs").asLong(0L)), Long::sum);
+        }
+    }
+
+    private static String caseKey(JsonNode node) {
+        String key = node.path("logicalCaseKey").asText("");
+        if (key.isBlank()) {
+            key = node.path("caseId").asText("");
+        }
+        if (key.isBlank()) {
+            key = node.path("stableKey").asText("");
+        }
+        return key.trim();
     }
 
     /**

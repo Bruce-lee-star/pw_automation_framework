@@ -277,7 +277,7 @@ public final class SummaryHtmlRenderer {
     }
 
     /** 人读时长：&lt;1s 用 ms，&lt;1min 用 s，否则 m s（对齐 Serenity 的可读口径）。 */
-    static String formatDuration(long ms) {
+    public static String formatDuration(long ms) {
         if (ms < 1000) {
             return ms + " ms";
         }

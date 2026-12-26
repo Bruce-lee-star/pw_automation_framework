@@ -3,8 +3,10 @@
   index.html 的 Test class overview → 本页列出该测试类下的全部用例 → 每个用例链到 case-<slug>.html。
   比对模式显示四类字段分类（Mismatch / Missing field / Extra field / Ignored fields）与 Result，不展示 Match；
   单轮模式只显示用例状态与 API calls，不出现对比分类。
+  统计区与 index 同口径：Result distribution / API comparison / Duration distribution / Execution timing。
   共用 assets/report-v2.css + assets/migration-report.css，不另起色板。
 -->
+<#import "macros.ftl" as m/>
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -15,7 +17,7 @@
     <link rel="stylesheet" href="assets/report-v2.css"/>
     <link rel="stylesheet" href="assets/migration-report.css"/>
 </head>
-<body>
+<body class="api-detail-page api-class-page">
 
 <div class="topbar">
   <div class="topbar-side"><a href="${indexHref?html}">← back to overview</a></div>
@@ -29,8 +31,14 @@
 
 <div class="crumbs"><a href="${indexHref?html}">Overview</a><span class="sep">›</span><b>${className?html}</b></div>
 
-<div class="card" data-section="api-class-header">
-  <h2 class="feature-title">${className?html}</h2>
+<div class="card hero-card" data-section="api-class-header">
+  <div class="hero-top">
+    <div class="hero-eyebrow">Test class<#if compare> · API migration comparison<#else> · Single-round API execution</#if></div>
+    <h2 class="feature-title">${className?html}</h2>
+    <#if compare>
+    <span class="badge v-${worstVerdict?html} hero-badge">${worstVerdictLabel?html}</span>
+    </#if>
+  </div>
   <#if compare>
   <div class="kpis k6">
     <div class="kpi" style="--c:var(--primary)">
@@ -54,8 +62,8 @@
       <div class="pct">excluded from comparison by user policy</div>
     </div>
     <div class="kpi" style="--c:var(--primary)">
-      <div class="label">Result</div><div class="num" style="font-size:18px">${worstVerdictLabel?html}</div>
-      <div class="pct">${blocking?c} mismatched calls</div>
+      <div class="label">Result</div><div class="num txt">${worstVerdictLabel?html}</div>
+      <div class="pct">${blockingApis?c} mismatched calls</div>
     </div>
   </div>
   <#else>
@@ -76,10 +84,16 @@
   </#if>
 </div>
 
+<div class="card" data-section="api-class-stats">
+  <h3><span class="icon"></span>Statistics<span class="aside">test cases · field classification · execution time</span></h3>
+  <@m.statsBlocks .data_model/>
+</div>
+
 <div class="card" data-section="api-class-cases">
   <h3><span class="icon"></span>Test cases<span class="aside">Test class → Test case · click a row to open</span></h3>
   <#if compare>
-  <table class="tbl fo-tbl">
+  <div class="table-shell">
+  <table class="tbl fo-tbl modern-tbl">
     <thead>
       <tr>
         <th>Test case</th><th class="num-cell">API calls</th>
@@ -93,18 +107,20 @@
         <tr class="fo-row clickable" data-case="${c.method?html}" data-verdict="${c.verdict?html}">
           <td class="link-cell"><a class="row-link" href="${c.caseHref?html}"><span class="link">${c.method?html}</span><span class="link-arrow">→</span></a></td>
           <td class="num-cell">${c.occurrences?c}</td>
-          <td class="num-cell">${c.mismatch?c}</td>
-          <td class="num-cell">${c.missing?c}</td>
-          <td class="num-cell">${c.extra?c}</td>
-          <td class="num-cell">${c.ignored?c}</td>
+          <td class="num-cell"><#if (c.mismatch gt 0)><span class="cell-count hot">${c.mismatch?c}</span><#else><span class="zero">0</span></#if></td>
+          <td class="num-cell"><#if (c.missing gt 0)><span class="cell-count warm">${c.missing?c}</span><#else><span class="zero">0</span></#if></td>
+          <td class="num-cell"><#if (c.extra gt 0)><span class="cell-count warm">${c.extra?c}</span><#else><span class="zero">0</span></#if></td>
+          <td class="num-cell"><#if (c.ignored gt 0)>${c.ignored?c}<#else><span class="zero">0</span></#if></td>
           <td><span class="badge v-${c.verdict?html}">${c.verdictLabel?html}</span></td>
           <td><a class="btn sm" href="${c.caseHref?html}">Open →</a></td>
         </tr>
       </#list>
     </tbody>
   </table>
+  </div>
   <#else>
-  <table class="tbl fo-tbl" data-section="single-round-cases">
+  <div class="table-shell">
+  <table class="tbl fo-tbl modern-tbl" data-section="single-round-cases">
     <thead>
       <tr>
         <th>Test case</th><th class="num-cell">API calls</th><th>Result</th>
@@ -122,6 +138,7 @@
       </#list>
     </tbody>
   </table>
+  </div>
   </#if>
 </div>
 

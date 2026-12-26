@@ -975,6 +975,55 @@ class MigrationHtmlContractTest {
     }
 
     @Test
+    @DisplayName("per-class 补齐统计卡：用例级 Result / Duration / Execution timing，mismatched calls 用调用数而非字段差异数")
+    void rendersClassStatisticsWithCaseLevelTiming() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ArrayNode apis = (ArrayNode) report.get("apis");
+        apis.removeAll();
+        appendApi(apis, "StatsE2ETest#passes", "GET", "/api/equal", "EQUAL", "", "", "", "");
+        appendApi(apis, "StatsE2ETest#fails", "GET", "/api/diff", "FAIL",
+                "response.body.amount", "FIELD_MISMATCH", "100", "120");
+        appendApi(apis, "StatsE2ETest#fails", "GET", "/api/extra", "FAIL",
+                "response.body.amount", "FIELD_MISMATCH", "100", "120");
+        ObjectNode runs = report.putObject("runs");
+        ObjectNode base = runs.putObject("baseline");
+        base.putObject("run").put("durationMs", 3105).put("records", 3);
+        ArrayNode baseCases = base.putArray("cases");
+        baseCases.addObject().put("logicalCaseKey", "StatsE2ETest#passes").put("durationMs", 200)
+                .put("startedAt", "2026-12-16T10:00:00Z").put("finishedAt", "2026-12-16T10:00:00.200Z");
+        baseCases.addObject().put("logicalCaseKey", "StatsE2ETest#fails").put("durationMs", 1500)
+                .put("startedAt", "2026-12-16T10:00:01Z").put("finishedAt", "2026-12-16T10:00:02.500Z");
+        ObjectNode cand = runs.putObject("candidate");
+        cand.putObject("run").put("durationMs", 4278).put("records", 3);
+        ArrayNode candCases = cand.putArray("cases");
+        candCases.addObject().put("logicalCaseKey", "StatsE2ETest#passes").put("durationMs", 300)
+                .put("startedAt", "2026-12-16T10:00:03Z").put("finishedAt", "2026-12-16T10:00:03.300Z");
+        candCases.addObject().put("logicalCaseKey", "StatsE2ETest#fails").put("durationMs", 1800)
+                .put("startedAt", "2026-12-16T10:00:04Z").put("finishedAt", "2026-12-16T10:00:05.800Z");
+
+        new MigrationHtmlRenderer().renderPages(report, out, "index.html");
+
+        String classHtml = Files.readString(out.resolve("class-StatsE2ETest.html"), StandardCharsets.UTF_8);
+        assertThat(classHtml)
+                .contains("data-section=\"api-class-stats\"")
+                .contains("Result distribution")
+                .contains("API comparison")
+                .contains("Duration distribution")
+                .contains("Execution timing")
+                .contains("<span>2 test case(s) · baseline + candidate</span>")
+                .contains(">Average / case<")
+                .contains(">3.8s</span>")
+                .contains(">5.3s</span>")
+                .contains("<div class=\"pct\">2 mismatched calls</div>")
+                .doesNotContain(">Match<");
+        String caseHtml = Files.readString(out.resolve("case-StatsE2ETest-fails.html"), StandardCharsets.UTF_8);
+        assertThat(caseHtml)
+                .contains("data-section=\"api-case-stats\"")
+                .contains("in this test case · 2 mismatched calls")
+                .doesNotContain("in this test case · 3 mismatched calls");
+    }
+
+    @Test
     @DisplayName("单轮 API 测试（compare=false）同样生成 class/case 三级页，只展示单边请求/响应与用例状态")
     void rendersSingleRoundPagesWithoutComparisonCategories() throws IOException {
         ObjectNode report = report("{\"amount\":100}");

@@ -189,7 +189,7 @@ public final class AggregateBuilder {
         if (!apis.isArray() || apis.isEmpty()) {
             return;
         }
-        List<Long> durations = caseDurations(report);
+        List<Long> durations = ReportView.caseDurations(report);
         Map<?, ?> summary = (Map<?, ?>) model.get("apiSummary");
         int cases = intOf(summary.get("cases"));
         int passedCases = intOf(summary.get("passedCases"));
@@ -287,56 +287,6 @@ public final class AggregateBuilder {
         counts.put(MigrationDiffTaxonomy.EXTRA, intOf(apiSummary.get("extra")));
         counts.put(MigrationDiffTaxonomy.IGNORED, intOf(apiSummary.get("ignored")));
         return MigrationDiffTaxonomy.breakdown(counts);
-    }
-
-    /**
-     * 按测试用例聚合两轮耗时：每个 logicalCaseKey 一条样本（baseline + candidate 合计）。
-     * 优先取 runs.*.cases[].durationMs（用例真实窗口）；旧产物缺用例级窗口时，
-     * 退化为按 logicalCaseKey 汇总 apis[].{baseline,candidate}.elapsedMs，绝不按 API 调用次数计数。
-     */
-    private static List<Long> caseDurations(JsonNode report) {
-        Map<String, Long> byCase = new LinkedHashMap<>();
-        JsonNode runs = report.path("runs");
-        accumulateCaseDurations(byCase, runs.path("baseline").path("cases"));
-        accumulateCaseDurations(byCase, runs.path("candidate").path("cases"));
-        if (!byCase.isEmpty()) {
-            return new ArrayList<>(byCase.values());
-        }
-        Map<String, Long> byApiCase = new LinkedHashMap<>();
-        for (JsonNode api : report.path("apis")) {
-            String key = caseKey(api);
-            if (key.isEmpty()) {
-                continue;
-            }
-            long ms = Math.max(0L, api.path("baseline").path("elapsedMs").asLong(0L))
-                    + Math.max(0L, api.path("candidate").path("elapsedMs").asLong(0L));
-            byApiCase.merge(key, ms, Long::sum);
-        }
-        return new ArrayList<>(byApiCase.values());
-    }
-
-    private static void accumulateCaseDurations(Map<String, Long> byCase, JsonNode cases) {
-        if (!cases.isArray()) {
-            return;
-        }
-        for (JsonNode c : cases) {
-            String key = caseKey(c);
-            if (key.isEmpty()) {
-                continue;
-            }
-            byCase.merge(key, Math.max(0L, c.path("durationMs").asLong(0L)), Long::sum);
-        }
-    }
-
-    private static String caseKey(JsonNode node) {
-        String key = node.path("logicalCaseKey").asText("");
-        if (key.isBlank()) {
-            key = node.path("caseId").asText("");
-        }
-        if (key.isBlank()) {
-            key = node.path("stableKey").asText("");
-        }
-        return key.trim();
     }
 
     private static int pctOf(int part, int total) {

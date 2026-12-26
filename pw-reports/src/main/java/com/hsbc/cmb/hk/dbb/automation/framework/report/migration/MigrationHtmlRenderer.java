@@ -5,7 +5,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.render.ReportView;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.render.StaticAssets;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.render.SummaryHtmlRenderer;
 import freemarker.template.Configuration;
 import freemarker.template.Template;
 import freemarker.template.TemplateException;
@@ -13,6 +15,7 @@ import freemarker.template.TemplateExceptionHandler;
 
 import java.io.IOException;
 import java.io.Writer;
+import java.time.Instant;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -138,6 +141,10 @@ public final class MigrationHtmlRenderer {
                 caseModel.put("indexHref", backToIndex);
                 caseModel.put("compare", compare);
                 caseModel.put("onlySideLabel", model.get("onlySideLabel"));
+                int caseBlockingApis = cp.get("calls") instanceof List<?> cpCalls
+                        ? countBlockingApis(cpCalls) : 0;
+                caseModel.put("blockingApis", caseBlockingApis);
+                caseModel.putAll(caseStats(cp, caseBlockingApis, compare));
                 processTemplate(CASE_TEMPLATE, outDir.resolve(casePage), caseModel);
 
                 Map<String, Object> row = new LinkedHashMap<>();
@@ -147,6 +154,7 @@ public final class MigrationHtmlRenderer {
                 row.put("verdictLabel", cp.get("worstVerdictLabel"));
                 row.put("caseStatus", status);
                 row.put("occurrences", cp.get("occurrences"));
+                row.put("blockingApis", caseBlockingApis);
                 row.put("blocking", cp.get("blocking"));
                 row.put("mismatch", cp.get("mismatch"));
                 row.put("missing", cp.get("missing"));
@@ -163,11 +171,7 @@ public final class MigrationHtmlRenderer {
                         passedCases++;
                     }
                     if (cp.get("calls") instanceof List<?> cpCalls) {
-                        for (Object c : cpCalls) {
-                            if (c instanceof Map<?, ?> call && "FAIL".equals(text(call.get("verdict")))) {
-                                blockingApis++;
-                            }
-                        }
+                        blockingApis += countBlockingApis(cpCalls);
                     }
                 } else if ("PASSED".equalsIgnoreCase(text(cp.get("caseStatus")))) {
                     passedCases++;
@@ -177,6 +181,8 @@ public final class MigrationHtmlRenderer {
             classModel.put("className", displayClass);
             classModel.put("cases", caseRows);
             classModel.put("passedCases", passedCases);
+            classModel.put("blockingApis", blockingApis);
+            classModel.putAll(classStats(report, group, compare));
             processTemplate(CLASS_TEMPLATE, outDir.resolve(classPage), classModel);
 
             ObjectNode entry = classEntries.addObject();
@@ -198,6 +204,249 @@ public final class MigrationHtmlRenderer {
         }
         Files.writeString(outDir.resolve(CLASS_INDEX_FILE),
                 MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(manifest), StandardCharsets.UTF_8);
+    }
+
+    /** 统计调用级 FAIL 数（verdict=FAIL 的 API 调用），与字段级 blocking 严格区分。 */
+    private static int countBlockingApis(List<?> calls) {
+        int count = 0;
+        for (Object c : calls) {
+            if (c instanceof Map<?, ?> call && "FAIL".equals(text(call.get("verdict")))) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /** per-class 统计模型：与 index 同一套 Result / API comparison / Duration / Execution timing 口径。 */
+    private static Map<String, Object> classStats(JsonNode report, Map<String, Object> group, boolean compare) {
+        Map<String, Object> model = new LinkedHashMap<>();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> cases = (List<Map<String, Object>>) group.get("cases");
+        int total = cases.size();
+        int passCount = 0;
+        int failCount = 0;
+        int errorCount = 0;
+        int pendingCount = 0;
+        int skippedCount = 0;
+        List<Long> durations = new ArrayList<>();
+        Map<String, Long> caseDurations = ReportView.caseDurationsByKey(report);
+        for (Map<String, Object> cp : cases) {
+            Long duration = caseDurations.get(text(cp.get("key")));
+            if (duration == null) {
+                duration = caseDurations.get(text(cp.get("caseName")));
+            }
+            if (duration == null) {
+                Object fallback = cp.get("apiElapsedMs");
+                duration = fallback instanceof Number n ? n.longValue() : 0L;
+            }
+            durations.add(duration);
+            if (compare) {
+                if ("EQUAL".equals(text(cp.get("worstVerdict")))) {
+                    passCount++;
+                } else {
+                    failCount++;
+                }
+            } else {
+                switch (text(cp.get("caseStatus"))) {
+                    case "PASSED" -> passCount++;
+                    case "FAILED" -> failCount++;
+                    case "ERROR", "BROKEN" -> errorCount++;
+                    case "SKIPPED" -> skippedCount++;
+                    default -> pendingCount++;
+                }
+            }
+        }
+        model.put("apiSummary", Map.of("available", true, "singleRound", !compare));
+        model.put("count", total);
+        model.put("passCount", passCount);
+        model.put("failCount", failCount);
+        model.put("errorCount", errorCount);
+        model.put("pendingCount", pendingCount);
+        model.put("skippedCount", skippedCount);
+        model.put("passPct", pctOf(passCount, total));
+        model.put("failPct", pctOf(failCount, total));
+        model.put("errorPct", pctOf(errorCount, total));
+        model.put("pendingPct", pctOf(pendingCount, total));
+        model.put("skippedPct", pctOf(skippedCount, total));
+        model.put("resultSegments", ReportView.segments(
+                "PASS", "#16a34a", passCount,
+                "FAILURE", "#dc2626", failCount,
+                "ERROR", "#ea580c", errorCount,
+                "PENDING", "#d97706", pendingCount,
+                "SKIPPED", "#94a3b8", skippedCount));
+        if (compare) {
+            Map<String, Integer> counts = new LinkedHashMap<>();
+            counts.put(MigrationDiffTaxonomy.MISMATCH, intOf(group.get("mismatch")));
+            counts.put(MigrationDiffTaxonomy.MISSING, intOf(group.get("missing")));
+            counts.put(MigrationDiffTaxonomy.EXTRA, intOf(group.get("extra")));
+            counts.put(MigrationDiffTaxonomy.IGNORED, intOf(group.get("ignored")));
+            Map<String, Object> breakdown = MigrationDiffTaxonomy.breakdown(counts);
+            model.put("apiDiffBreakdown", breakdown);
+            model.put("apiCompare", diffPie(breakdown));
+        }
+        model.put("durationBuckets", ReportView.caseDurationBuckets(durations));
+        model.put("durationTotal", durations.size());
+        model.put("durationUnit", "test case(s)" + (compare ? " · baseline + candidate" : ""));
+        model.put("timings", timingSummary(durations,
+                classWallMs(report, cases, compare),
+                compare ? "Baseline + target" : "Single round", "case"));
+        return model;
+    }
+
+    /** per-case 统计：调用结果、字段分类和执行耗时（Duration distribution 仍只在用例级页面展示）。 */
+    private static Map<String, Object> caseStats(Map<String, Object> cp, int blockingApis, boolean compare) {
+        Map<String, Object> model = new LinkedHashMap<>();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> calls = cp.get("calls") instanceof List
+                ? (List<Map<String, Object>>) cp.get("calls") : List.of();
+        int totalCalls = calls.size();
+        int equalCalls = 0;
+        int failCalls = 0;
+        List<Long> callElapsed = new ArrayList<>();
+        for (Map<String, Object> call : calls) {
+            Object elapsed = call.get("elapsedMs");
+            if (elapsed instanceof Number n) {
+                callElapsed.add(Math.max(0L, n.longValue()));
+            }
+            if (!compare) {
+                continue;
+            }
+            if ("EQUAL".equals(text(call.get("verdict")))) {
+                equalCalls++;
+            } else {
+                failCalls++;
+            }
+        }
+        model.put("callTotal", totalCalls);
+        model.put("callPassCount", equalCalls);
+        model.put("callFailCount", failCalls);
+        model.put("callPassPct", pctOf(equalCalls, totalCalls));
+        model.put("callFailPct", pctOf(failCalls, totalCalls));
+        model.put("callResultSegments", ReportView.segments(
+                "PASS", "#16a34a", equalCalls,
+                "FAILURE", "#dc2626", failCalls));
+        if (compare) {
+            Map<String, Integer> counts = new LinkedHashMap<>();
+            counts.put(MigrationDiffTaxonomy.MISMATCH, intOf(cp.get("mismatch")));
+            counts.put(MigrationDiffTaxonomy.MISSING, intOf(cp.get("missing")));
+            counts.put(MigrationDiffTaxonomy.EXTRA, intOf(cp.get("extra")));
+            counts.put(MigrationDiffTaxonomy.IGNORED, intOf(cp.get("ignored")));
+            Map<String, Object> breakdown = MigrationDiffTaxonomy.breakdown(counts);
+            model.put("apiDiffBreakdown", breakdown);
+            model.put("apiCompare", diffPie(breakdown));
+        }
+        Object caseDurationObj = cp.get("apiElapsedMs");
+        long duration = caseDurationObj instanceof Number n ? Math.max(0L, n.longValue()) : 0L;
+        model.put("caseTiming", timingSummary(callElapsed, duration,
+                compare ? "Baseline + target" : "Single round", "API call"));
+        model.put("caseBlockingApis", blockingApis);
+        return model;
+    }
+
+    private static Map<String, Object> diffPie(Map<String, Object> breakdown) {
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) breakdown.get("rows");
+        Object[] args = new Object[rows.size() * 3];
+        for (int i = 0; i < rows.size(); i++) {
+            Map<String, Object> row = rows.get(i);
+            args[i * 3] = row.get("code");
+            args[i * 3 + 1] = row.get("color");
+            args[i * 3 + 2] = row.get("count");
+        }
+        int differences = intOf(breakdown.get("differences"));
+        int total = intOf(breakdown.get("total"));
+        Map<String, Object> pie = new LinkedHashMap<>();
+        pie.put("total", total);
+        pie.put("differences", differences);
+        pie.put("differencesPct", pctOf(differences, total));
+        pie.put("segments", ReportView.segments(args));
+        return pie;
+    }
+
+    private static Map<String, Object> timingSummary(List<Long> durations, long wall,
+                                                     String clockLabel, String unitLabel) {
+        long sum = 0;
+        long max = 0;
+        long min = Long.MAX_VALUE;
+        for (Long d : durations) {
+            sum += d;
+            max = Math.max(max, d);
+            min = Math.min(min, d);
+        }
+        if (min == Long.MAX_VALUE) {
+            min = 0;
+        }
+        Map<String, Object> timings = new LinkedHashMap<>();
+        timings.put("unitLabel", unitLabel);
+        timings.put("total", SummaryHtmlRenderer.formatDuration(sum));
+        timings.put("clockLabel", clockLabel);
+        timings.put("clock", SummaryHtmlRenderer.formatDuration(wall > 0 ? wall : sum));
+        timings.put("avg", SummaryHtmlRenderer.formatDuration(
+                durations.isEmpty() ? 0 : Math.round(sum / (double) durations.size())));
+        timings.put("max", SummaryHtmlRenderer.formatDuration(max));
+        timings.put("min", SummaryHtmlRenderer.formatDuration(min));
+        return timings;
+    }
+
+    /** 类窗口 = 本类用例在每轮内 earliest startedAt → latest finishedAt 之和，缺失时间戳时退回耗时合计。 */
+    private static long classWallMs(JsonNode report, List<Map<String, Object>> cases, boolean compare) {
+        Set<String> keys = new LinkedHashSet<>();
+        for (Map<String, Object> cp : cases) {
+            keys.add(text(cp.get("key")));
+            keys.add(text(cp.get("caseName")));
+        }
+        JsonNode runs = report == null ? null : report.path("runs");
+        if (runs == null) {
+            return 0;
+        }
+        List<String> sides = compare
+                ? List.of("baseline", "candidate")
+                : (runs.path("candidate").path("cases").isArray() ? List.of("candidate") : List.of("baseline"));
+        long wall = 0;
+        for (String side : sides) {
+            long minStart = Long.MAX_VALUE;
+            long maxEnd = 0;
+            for (JsonNode c : runs.path(side).path("cases")) {
+                String key = c.path("logicalCaseKey").asText("");
+                if (key.isBlank()) {
+                    key = c.path("caseId").asText("");
+                }
+                if (!keys.contains(key)) {
+                    continue;
+                }
+                long start = parseEpochMillis(c.path("startedAt").asText(""));
+                long end = parseEpochMillis(c.path("finishedAt").asText(""));
+                if (start > 0) {
+                    minStart = Math.min(minStart, start);
+                }
+                if (end > 0) {
+                    maxEnd = Math.max(maxEnd, end);
+                }
+            }
+            if (minStart != Long.MAX_VALUE && maxEnd >= minStart) {
+                wall += maxEnd - minStart;
+            }
+        }
+        return wall;
+    }
+
+    private static long parseEpochMillis(String value) {
+        if (value == null || value.isBlank()) {
+            return 0;
+        }
+        try {
+            return Instant.parse(value).toEpochMilli();
+        } catch (RuntimeException e) {
+            return 0;
+        }
+    }
+
+    private static int pctOf(int part, int total) {
+        return total == 0 ? 0 : (int) Math.round(part * 100.0 / total);
+    }
+
+    private static int intOf(Object value) {
+        return value instanceof Number n ? n.intValue() : 0;
     }
 
     /** 单轮报告按用例名/用例 id 索引真实 runner 状态，供三级页展示 Pass / Fail。 */
@@ -604,6 +853,7 @@ public final class MigrationHtmlRenderer {
                 g.put("ignored", 0);
                 g.put("equal", 0);
                 g.put("occurrences", 0);
+                g.put("apiElapsedMs", 0L);
                 g.put("endpoints", new LinkedHashSet<String>());
                 g.put("items", new ArrayList<Map<String, Object>>());
                 g.put("calls", new ArrayList<Map<String, Object>>());
@@ -617,6 +867,10 @@ public final class MigrationHtmlRenderer {
             Set<String> endpoints = (Set<String>) group.get("endpoints");
             endpoints.add(endpoint);
             group.put("occurrences", (Integer) group.get("occurrences") + 1);
+            Object elapsed = api.get("elapsedMs");
+            if (elapsed instanceof Number n) {
+                group.put("apiElapsedMs", ((Long) group.get("apiElapsedMs")) + n.longValue());
+            }
             List<Map<String, Object>> callItems = itemsOf(api, endpoint, caseName, compare);
             Map<String, Object> call = callView(api, endpoint);
             call.put("items", callItems);
@@ -711,6 +965,7 @@ public final class MigrationHtmlRenderer {
         Map<String, Object> call = new LinkedHashMap<>();
         call.put("endpoint", endpoint);
         call.put("occurrenceIndex", api.get("occurrenceIndex"));
+        call.put("elapsedMs", api.get("elapsedMs"));
         call.put("verdict", text(api.get("verdict")));
         call.put("verdictLabel", text(api.get("verdictLabel")));
         call.put("diffCount", api.get("diffCount"));
@@ -1193,6 +1448,8 @@ public final class MigrationHtmlRenderer {
             view.put("basePath", api.path("basePath").asText(""));
             view.put("endpoint", api.path("endpoint").asText(""));
             view.put("occurrenceIndex", api.path("occurrenceIndex").asInt(0));
+            view.put("elapsedMs", Math.max(0L, baseline.path("elapsedMs").asLong(0L))
+                    + Math.max(0L, candidate.path("elapsedMs").asLong(0L)));
             view.put("verdict", api.path("verdict").asText(""));
             view.put("verdictLabel", verdictLabel(view.get("verdict").toString()));
             view.put("diffs", diffViews(api.path("diffs")));
