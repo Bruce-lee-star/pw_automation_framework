@@ -448,8 +448,9 @@ class IndexRenderTest {
                 .contains("class=\"donut-box\"")
                 .contains("class=\"dist-list\"")
                 .contains("class=\"stack-bar\"")
-                .contains("data-section=\"api-statistics\"")
-                .contains("<span class=\"k\">Result</span><span class=\"v\">Mismatch</span>")
+                .contains("data-section=\"api-compare-chart\"")
+                .doesNotContain("api-compare-strip")
+                .doesNotContain("<span class=\"k\">Result</span><span class=\"v\">")
                 .doesNotContain("data-migration-link")
                 .doesNotContain("View full migration comparison report")
                 .doesNotContain("data-section=\"migration-entry\"");
@@ -490,8 +491,9 @@ class IndexRenderTest {
         String email = Files.readString(dir.resolve("email-report.html"), StandardCharsets.UTF_8);
         assertThat(index)
                 .contains("class=\"stats-grid no-composition with-api-compare\"")
-                .contains("data-section=\"api-statistics\"")
-                .contains("<span class=\"k\">Result</span><span class=\"v\">Mismatch</span>")
+                .contains("data-section=\"api-compare-chart\"")
+                .doesNotContain("api-compare-strip")
+                .doesNotContain("<span class=\"k\">Result</span><span class=\"v\">")
                 .doesNotContain("data-migration-link")
                 .doesNotContain("View full migration comparison report")
                 .doesNotContain("data-section=\"migration-entry\"")
@@ -518,19 +520,23 @@ class IndexRenderTest {
         assertThat(index)
                 .contains("class=\"stats-grid no-composition with-api-compare\"")
                 .contains("class=\"donut-box\"")
-                .contains("data-section=\"api-statistics\"")
+                .contains("data-section=\"api-compare-chart\"")
                 .contains("data-diff-category=\"BLOCKING\"")
                 .contains("<b>3</b> <span class=\"pct2\">100%</span>")
                 .doesNotContain(">Match<")
-                .contains("http://legacy.example.test")
-                .contains("http://target.example.test")
+                .doesNotContain("api-compare-strip")
+                .doesNotContain("http://legacy.example.test")
+                .doesNotContain("http://target.example.test")
                 .doesNotContain("data-migration-link")
                 .doesNotContain("View full migration comparison report")
                 .doesNotContain("data-section=\"migration-entry\"");
         assertThat(email)
                 .contains("data-section=\"migration-summary\"")
                 .contains("API comparison result:")
-                .contains("Mismatch");
+                .contains("Mismatch")
+                .contains("http://legacy.example.test")
+                .contains("http://target.example.test")
+                .doesNotContain("Ignored fields (excluded from comparison):");
         assertThat(dir.resolve("assets/report-v2.css")).isRegularFile();
     }
 
@@ -552,9 +558,10 @@ class IndexRenderTest {
 
         String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
         assertThat(index)
-                .contains("data-section=\"api-statistics\"")
-                .contains("http://legacy.example.test")
-                .contains("http://target.example.test")
+                .contains("data-section=\"api-compare-chart\"")
+                .doesNotContain("api-compare-strip")
+                .doesNotContain("http://legacy.example.test")
+                .doesNotContain("http://target.example.test")
                 .doesNotContain("http://legacy2.example.test")
                 .doesNotContain("http://target2.example.test");
     }
@@ -597,10 +604,10 @@ class IndexRenderTest {
                 .doesNotContain("API Migration");
         // KPI 只保留一排 6 张；UI 统计图与 API 统计在 Statistics 卡内并列保留
         assertThat(countOccurrences(index, "class=\"kpi\"")).isEqualTo(6);
-        assertThat(index).contains("class=\"stats-grid no-composition with-api-compare\"").contains("data-section=\"api-statistics\"");
+        assertThat(index).contains("class=\"stats-grid no-composition with-api-compare\"").contains("data-section=\"api-compare-chart\"");
         assertThat(index)
                 .contains("<div class=\"label\">Test classes</div><div class=\"num\">1</div>")
-                .contains("<div class=\"label\">Mismatch</div><div class=\"num\" style=\"color:var(--failure)\">1</div>")
+                .contains("<div class=\"label\">Mismatch</div><div class=\"num\" style=\"color:var(--diff-mismatch)\">1</div>")
                 .contains("<div class=\"label\">Missing field</div>")
                 .contains("<div class=\"label\">Extra field</div>")
                 .contains("<div class=\"label\">Ignored fields</div>")
@@ -650,7 +657,7 @@ class IndexRenderTest {
         assertThat(index)
                 .contains("class=\"stats-grid no-composition with-api-compare\"")
                 .doesNotContain("Automated vs Manual")
-                .contains("data-section=\"api-statistics\"")
+                .contains("data-section=\"api-compare-chart\"")
                 // Result distribution：用例级通过/失败，来自 class-index.json
                 .contains(">Passed<span class=\"n\">1</span><span class=\"pct2\">50%</span>")
                 .contains(">Failed<span class=\"n\">1</span><span class=\"pct2\">50%</span>")
@@ -665,8 +672,8 @@ class IndexRenderTest {
                 .doesNotContain(">Match<")
                 .doesNotContain("Match with warnings")
                 .doesNotContain("Incomplete evidence")
-                // Field comparison：API comparison 位于 Result / Duration 之间，分类表只列 Category / Count，
-                // 用户忽略字段并入 Ignored fields 且只展示字段名，不解释 Definition、不重复统计条
+                // Field comparison：API comparison 位于 Result / Duration 之间，分类表只列 Category / Count；
+                // 忽略字段路径清单只在明细页展示，index 不铺字段级细节，也不显示 Result/Baseline/Target 条
                 .contains("data-section=\"api-compare-card\"")
                 .contains("data-section=\"api-diff-breakdown\"")
                 .contains("<th>Category</th><th class=\"num\">Count</th>")
@@ -674,8 +681,9 @@ class IndexRenderTest {
                 .contains("data-diff-category=\"MISSING\"")
                 .contains("data-diff-category=\"EXTRA\"")
                 .contains("data-diff-category=\"IGNORED\"")
-                .contains("data-section=\"ignored-fields\"")
-                .contains("response.headers.date · GLOBAL")
+                .doesNotContain("data-section=\"ignored-fields\"")
+                .doesNotContain("response.headers.date · GLOBAL")
+                .doesNotContain("api-compare-strip")
                 .doesNotContain("Definition")
                 .doesNotContain("Dynamic")
                 .doesNotContain("<span class=\"k\">Mismatched fields</span>")

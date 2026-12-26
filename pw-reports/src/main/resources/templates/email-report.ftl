@@ -216,7 +216,6 @@
                 <#if migrationVerdict?has_content>
                 <div data-section="migration-summary" style="margin-top:14px;padding:12px;background:#f8fafc;border:1px solid #e8eef6;border-radius:8px;font-size:12px;color:#1f2d3d;">
                     API comparison result: <b><#if migrationVerdictLabel?has_content>${migrationVerdictLabel?html}<#else>${migrationVerdict?html}</#if></b>
-                    <span style="color:#6b7a90;">(${migrationBlocking?c} mismatched calls)</span>
                     <#if migrationDetailedSummary?has_content><br><span style="color:#6b7a90;">${migrationDetailedSummary?html}</span></#if>
                     <#if migrationBaselineHost?has_content || migrationTargetHost?has_content><br><span style="color:#6b7a90;">Baseline: ${migrationBaselineHost!""?html} → Target: ${migrationTargetHost!""?html}</span></#if>
                     <#if migrationDiffBreakdown?? && migrationDiffBreakdown.rows?has_content>
@@ -237,12 +236,6 @@
                         </tr>
                         </#list>
                     </table>
-                    <#if migrationDiffBreakdown.ignoredFields?has_content>
-                    <div style="margin-top:10px;font-size:11.5px;color:#64748b;">
-                        <b>Ignored fields</b> (excluded from comparison):
-                        <#list migrationDiffBreakdown.ignoredFields as f><code style="font-family:Consolas,Menlo,monospace;background:#f1f5f9;border-radius:4px;padding:1px 5px;margin-right:6px;">${f.path?html}<#if f.source?has_content> · ${f.source?html}</#if></code></#list>
-                    </div>
-                    </#if>
                     </#if>
                     <#if migrationReportUrl?has_content><br><a href="${migrationReportUrl?html}" style="color:#2563eb;text-decoration:underline;">View API comparison report</a></#if>
                 </div>

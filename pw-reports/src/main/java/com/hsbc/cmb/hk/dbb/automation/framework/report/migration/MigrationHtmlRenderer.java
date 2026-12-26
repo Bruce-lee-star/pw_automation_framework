@@ -144,7 +144,6 @@ public final class MigrationHtmlRenderer {
                 int caseBlockingApis = cp.get("calls") instanceof List<?> cpCalls
                         ? countBlockingApis(cpCalls) : 0;
                 caseModel.put("blockingApis", caseBlockingApis);
-                caseModel.putAll(caseStats(cp, caseBlockingApis, compare));
                 processTemplate(CASE_TEMPLATE, outDir.resolve(casePage), caseModel);
 
                 Map<String, Object> row = new LinkedHashMap<>();
@@ -290,56 +289,6 @@ public final class MigrationHtmlRenderer {
         model.put("timings", timingSummary(durations,
                 classWallMs(report, cases, compare),
                 compare ? "Baseline + target" : "Single round", "case"));
-        return model;
-    }
-
-    /** per-case 统计：调用结果、字段分类和执行耗时（Duration distribution 仍只在用例级页面展示）。 */
-    private static Map<String, Object> caseStats(Map<String, Object> cp, int blockingApis, boolean compare) {
-        Map<String, Object> model = new LinkedHashMap<>();
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> calls = cp.get("calls") instanceof List
-                ? (List<Map<String, Object>>) cp.get("calls") : List.of();
-        int totalCalls = calls.size();
-        int equalCalls = 0;
-        int failCalls = 0;
-        List<Long> callElapsed = new ArrayList<>();
-        for (Map<String, Object> call : calls) {
-            Object elapsed = call.get("elapsedMs");
-            if (elapsed instanceof Number n) {
-                callElapsed.add(Math.max(0L, n.longValue()));
-            }
-            if (!compare) {
-                continue;
-            }
-            if ("EQUAL".equals(text(call.get("verdict")))) {
-                equalCalls++;
-            } else {
-                failCalls++;
-            }
-        }
-        model.put("callTotal", totalCalls);
-        model.put("callPassCount", equalCalls);
-        model.put("callFailCount", failCalls);
-        model.put("callPassPct", pctOf(equalCalls, totalCalls));
-        model.put("callFailPct", pctOf(failCalls, totalCalls));
-        model.put("callResultSegments", ReportView.segments(
-                "PASS", "#16a34a", equalCalls,
-                "FAILURE", "#dc2626", failCalls));
-        if (compare) {
-            Map<String, Integer> counts = new LinkedHashMap<>();
-            counts.put(MigrationDiffTaxonomy.MISMATCH, intOf(cp.get("mismatch")));
-            counts.put(MigrationDiffTaxonomy.MISSING, intOf(cp.get("missing")));
-            counts.put(MigrationDiffTaxonomy.EXTRA, intOf(cp.get("extra")));
-            counts.put(MigrationDiffTaxonomy.IGNORED, intOf(cp.get("ignored")));
-            Map<String, Object> breakdown = MigrationDiffTaxonomy.breakdown(counts);
-            model.put("apiDiffBreakdown", breakdown);
-            model.put("apiCompare", diffPie(breakdown));
-        }
-        Object caseDurationObj = cp.get("apiElapsedMs");
-        long duration = caseDurationObj instanceof Number n ? Math.max(0L, n.longValue()) : 0L;
-        model.put("caseTiming", timingSummary(callElapsed, duration,
-                compare ? "Baseline + target" : "Single round", "API call"));
-        model.put("caseBlockingApis", blockingApis);
         return model;
     }
 

@@ -158,7 +158,8 @@ class ReactorCompareCoordinatorTest {
         assertThat(reportRoot.resolve(html)).isRegularFile();
         assertThat(Files.readString(reportRoot.resolve("index.html"), StandardCharsets.UTF_8))
                 .contains("data-section=\"feature-class-overview\"")
-                .contains("data-section=\"api-statistics\"")
+                .contains("data-section=\"api-compare-card\"")
+                .doesNotContain("api-compare-strip")
                 .contains("href=\"assets/report-v2.css\"")
                 .doesNotContain("data-section=\"migration-entry\"");
         assertThat(Files.readString(reportRoot.resolve("email-report.html"), StandardCharsets.UTF_8))

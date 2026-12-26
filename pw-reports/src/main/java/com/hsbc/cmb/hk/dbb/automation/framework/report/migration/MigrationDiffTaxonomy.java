@@ -56,7 +56,7 @@ public final class MigrationDiffTaxonomy {
             case EQUAL -> "#16a34a";
             case MISMATCH -> "#dc2626";
             case MISSING -> "#ea580c";
-            case EXTRA -> "#d97706";
+            case EXTRA -> "#7c3aed";
             case IGNORED -> "#94a3b8";
             default -> "#16a34a";
         };

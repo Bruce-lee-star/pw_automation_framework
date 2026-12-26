@@ -20,6 +20,15 @@ class MigrationDiffTaxonomyTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Test
+    @DisplayName("四类字段分类配色互不相同（红 / 橙 / 紫 / 灰）")
+    void fourCategoriesUseDistinctColors() {
+        List<String> colors = MigrationDiffTaxonomy.ORDER.stream()
+                .map(MigrationDiffTaxonomy::color).toList();
+        assertThat(colors).containsExactly("#dc2626", "#ea580c", "#7c3aed", "#94a3b8")
+                .doesNotHaveDuplicates();
+    }
+
+    @Test
     @DisplayName("逐类语义：同路径值不同是 Mismatch，缺失/多出字段独立成态，无 Dynamic/Incomplete")
     void classifiesEachDifferenceCategory() {
         assertThat(MigrationDiffTaxonomy.ORDER).containsExactly(

@@ -3,7 +3,6 @@
   比对模式展示每个 endpoint 的 BASELINE / CANDIDATE 全量 API 信息表格与逐字段对比结果；
   单轮模式展示每个 endpoint 的单边 API 请求/响应与用例状态，不出现对比分类。
 -->
-<#import "macros.ftl" as m/>
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -44,19 +43,19 @@
       <div class="label">API calls</div><div class="num">${calls?size?c}</div>
       <div class="pct">in this test case · ${blockingApis?c} mismatched calls</div>
     </div>
-    <div class="kpi" style="--c:var(--failure)">
-      <div class="label">Mismatch</div><div class="num" style="color:var(--failure)">${mismatch?c}</div>
+    <div class="kpi" style="--c:var(--diff-mismatch)">
+      <div class="label">Mismatch</div><div class="num" style="color:var(--diff-mismatch)">${mismatch?c}</div>
       <div class="pct">same path, different value</div>
     </div>
-    <div class="kpi" style="--c:var(--manual)">
-      <div class="label">Missing field</div><div class="num" style="color:var(--manual)">${missing?c}</div>
+    <div class="kpi" style="--c:var(--diff-missing)">
+      <div class="label">Missing field</div><div class="num" style="color:var(--diff-missing)">${missing?c}</div>
       <div class="pct">present in baseline, absent in candidate</div>
     </div>
-    <div class="kpi" style="--c:var(--manual)">
-      <div class="label">Extra field</div><div class="num" style="color:var(--manual)">${extra?c}</div>
+    <div class="kpi" style="--c:var(--diff-extra)">
+      <div class="label">Extra field</div><div class="num" style="color:var(--diff-extra)">${extra?c}</div>
       <div class="pct">absent in baseline, present in candidate</div>
     </div>
-    <div class="kpi" style="--c:var(--pending)">
+    <div class="kpi" style="--c:var(--diff-ignored)">
       <div class="label">Ignored fields</div><div class="num">${ignored?c}</div>
       <div class="pct">excluded from comparison by user policy</div>
     </div>
@@ -82,56 +81,6 @@
   </div>
   </#if>
 </div>
-
-<#if compare>
-<div class="card" data-section="api-case-stats">
-  <h3><span class="icon"></span>Statistics<span class="aside">API calls · field classification · execution time</span></h3>
-  <div class="stats-grid no-composition with-api-compare">
-    <div class="stat-block result-block">
-      <div class="stat-title">Result distribution</div>
-      <div class="donut-box">
-        <@m.donut callResultSegments callTotal "${callPassPct}%" "pass rate"/>
-        <ul class="dist-list">
-          <li><span class="dot" style="background:#16a34a"></span>No difference<span class="n">${callPassCount}</span><span class="pct2">${callPassPct}%</span></li>
-          <li><span class="dot" style="background:#dc2626"></span>Mismatch<span class="n">${callFailCount}</span><span class="pct2">${callFailPct}%</span></li>
-        </ul>
-      </div>
-      <div class="stack-bar">
-        <#if callTotal gt 0>
-          <i style="width:${callPassPct}%;background:#16a34a"></i>
-          <i style="width:${callFailPct}%;background:#dc2626"></i>
-        </#if>
-      </div>
-    </div>
-    <div class="stat-block api-compare-block" data-section="api-compare-card">
-      <div class="stat-title">API comparison</div>
-      <#if apiCompare.total?has_content && (apiCompare.total gt 0) && apiDiffBreakdown.rows?has_content>
-        <div class="donut-box" data-section="api-compare-chart">
-          <@m.donut apiCompare.segments apiCompare.total "${apiCompare.differencesPct}%" "differences"/>
-          <table class="api-diff-tbl" data-section="api-diff-breakdown">
-            <thead><tr><th>Category</th><th class="num">Count</th></tr></thead>
-            <tbody>
-              <#list apiDiffBreakdown.rows as r>
-              <tr data-diff-category="${r.code?html}">
-                <td><span class="dot" style="background:${r.color?html}"></span>${r.label?html}</td>
-                <td class="num"><b>${r.count?c}</b> <span class="pct2">${r.pct?c}%</span></td>
-              </tr>
-              </#list>
-            </tbody>
-          </table>
-        </div>
-        <div class="stack-bar">
-          <#list apiDiffBreakdown.rows as r><i style="width:${r.pct?c}%;background:${r.color?html}"></i></#list>
-        </div>
-      </#if>
-    </div>
-    <div class="stat-block timing-block">
-      <div class="stat-title">Execution timing</div>
-      <@m.timingSummary caseTiming/>
-    </div>
-  </div>
-</div>
-</#if>
 
 <div class="card api-case-endpoints-head" data-section="api-case-endpoints">
   <#if compare>

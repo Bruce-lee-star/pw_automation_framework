@@ -333,6 +333,16 @@
             .endpoint-meta { margin-left:0; width:100%; }
         }
 
+        /* ── 四类字段分类独立配色：红 / 橙 / 紫 / 灰，与 MigrationDiffTaxonomy.color 一致 ── */
+        .diff-list[data-diff-class="BLOCKING"] { border-left:3px solid var(--diff-mismatch); }
+        .diff-list[data-diff-class="MISSING"] { border-left:3px solid var(--diff-missing); }
+        .diff-list[data-diff-class="EXTRA"] { border-left:3px solid var(--diff-extra); }
+        .diff-list[data-diff-class="IGNORED"] { border-left:3px solid var(--diff-ignored); }
+        .case-items tr[data-diff-status="BLOCKING"] .flag { background:#fee2e2; color:#b91c1c; }
+        .case-items tr[data-diff-status="MISSING"] .flag { background:#ffedd5; color:#c2410c; }
+        .case-items tr[data-diff-status="EXTRA"] .flag { background:#ede9fe; color:#6d28d9; }
+        .case-items tr[data-diff-status="IGNORED"] .flag { background:#e2e8f0; color:#475569; }
+
         /* ── 现代化视觉：per-class / per-case 三级页 ───────────────────────────────
            与总览页共享同一色板与组件，仅提升层次、留白、圆角与卡片质感，
            不改动 migration-report.html / index.html 的既有布局。 */

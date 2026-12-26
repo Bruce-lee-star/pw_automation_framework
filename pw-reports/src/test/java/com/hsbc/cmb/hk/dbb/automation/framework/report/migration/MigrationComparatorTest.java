@@ -380,7 +380,8 @@ class MigrationComparatorTest {
 
         assertThat(Files.readString(out.resolve("index.html"), StandardCharsets.UTF_8))
                 .contains("class=\"stats-grid no-composition with-api-compare\"")
-                .contains("data-section=\"api-statistics\"")
+                .contains("data-section=\"api-compare-card\"")
+                .doesNotContain("api-compare-strip")
                 .doesNotContain("data-migration-link")
                 .doesNotContain("View full migration comparison report")
                 .doesNotContain("data-section=\"migration-entry\"")

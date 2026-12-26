@@ -1018,7 +1018,7 @@ class MigrationHtmlContractTest {
                 .doesNotContain(">Match<");
         String caseHtml = Files.readString(out.resolve("case-StatsE2ETest-fails.html"), StandardCharsets.UTF_8);
         assertThat(caseHtml)
-                .contains("data-section=\"api-case-stats\"")
+                .doesNotContain("data-section=\"api-case-stats\"")
                 .contains("in this test case · 2 mismatched calls")
                 .doesNotContain("in this test case · 3 mismatched calls");
     }

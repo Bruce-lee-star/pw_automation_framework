@@ -45,19 +45,19 @@
       <div class="label">Test cases</div><div class="num">${cases?size?c}</div>
       <div class="pct">${occurrences?c} API calls in this class</div>
     </div>
-    <div class="kpi" style="--c:var(--failure)">
-      <div class="label">Mismatch</div><div class="num" style="color:var(--failure)">${mismatch?c}</div>
+    <div class="kpi" style="--c:var(--diff-mismatch)">
+      <div class="label">Mismatch</div><div class="num" style="color:var(--diff-mismatch)">${mismatch?c}</div>
       <div class="pct">same path, different value</div>
     </div>
-    <div class="kpi" style="--c:var(--manual)">
-      <div class="label">Missing field</div><div class="num" style="color:var(--manual)">${missing?c}</div>
+    <div class="kpi" style="--c:var(--diff-missing)">
+      <div class="label">Missing field</div><div class="num" style="color:var(--diff-missing)">${missing?c}</div>
       <div class="pct">present in baseline, absent in candidate</div>
     </div>
-    <div class="kpi" style="--c:var(--manual)">
-      <div class="label">Extra field</div><div class="num" style="color:var(--manual)">${extra?c}</div>
+    <div class="kpi" style="--c:var(--diff-extra)">
+      <div class="label">Extra field</div><div class="num" style="color:var(--diff-extra)">${extra?c}</div>
       <div class="pct">absent in baseline, present in candidate</div>
     </div>
-    <div class="kpi" style="--c:var(--pending)">
+    <div class="kpi" style="--c:var(--diff-ignored)">
       <div class="label">Ignored fields</div><div class="num">${ignored?c}</div>
       <div class="pct">excluded from comparison by user policy</div>
     </div>

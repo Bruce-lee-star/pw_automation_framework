@@ -236,12 +236,6 @@
           <#list apiDiffBreakdown.rows as r><i style="width:${r.pct?c}%;background:${r.color?html}"></i></#list>
         </div>
       </#if>
-      <#if apiDiffBreakdown.ignoredFields?has_content>
-        <div class="ignored-fields" data-section="ignored-fields">
-          <span class="k">Ignored fields</span>
-          <#list apiDiffBreakdown.ignoredFields as f><code>${f.path?html}<#if f.source?has_content> · ${f.source?html}</#if></code></#list>
-        </div>
-      </#if>
     </div>
     </#if>
     <div class="stat-block duration-block">
@@ -253,13 +247,6 @@
       <@timingSummary model.timings/>
     </div>
   </div>
-  <#if (apiSummary.available!false) && !(apiSummary.singleRound!false)>
-  <div class="api-compare-strip" data-section="api-statistics">
-    <div class="api-stat"><span class="k">Result</span><span class="v"><#if model.migrationVerdictLabel?has_content>${model.migrationVerdictLabel?html}<#elseif model.migrationVerdict?has_content>${model.migrationVerdict?html}<#else>Comparison</#if></span></div>
-    <#if model.migrationBaselineHost?has_content><div class="api-stat"><span class="k">Baseline</span><span class="v">${model.migrationBaselineHost?html}</span></div></#if>
-    <#if model.migrationTargetHost?has_content><div class="api-stat"><span class="k">Target</span><span class="v">${model.migrationTargetHost?html}</span></div></#if>
-  </div>
-  </#if>
 </#macro>
 
 <#--

@@ -150,24 +150,24 @@
         <div class="num">${summary.totalApis?c}</div>
         <div class="pct">in ${apiGroups?size} case${(apiGroups?size == 1)?then('','s')} · ${summary.withError?c} mismatched calls</div>
       </div>
-      <div class="kpi" style="--c:var(--failure)">
+      <div class="kpi" style="--c:var(--diff-mismatch)">
         <div class="label">Mismatch</div>
-        <div class="num" style="color:<#if (summary.mismatch gt 0)>var(--failure)<#else>var(--skipped)</#if>">${summary.mismatch?c}</div>
+        <div class="num" style="color:<#if (summary.mismatch gt 0)>var(--diff-mismatch)<#else>var(--skipped)</#if>">${summary.mismatch?c}</div>
         <div class="pct">same path, different value</div>
       </div>
-      <div class="kpi" style="--c:var(--manual)">
+      <div class="kpi" style="--c:var(--diff-missing)">
         <div class="label">Missing field</div>
-        <div class="num" style="color:<#if (summary.missing gt 0)>var(--manual)<#else>var(--skipped)</#if>">${summary.missing?c}</div>
+        <div class="num" style="color:<#if (summary.missing gt 0)>var(--diff-missing)<#else>var(--skipped)</#if>">${summary.missing?c}</div>
         <div class="pct">present in baseline, absent in candidate</div>
       </div>
-      <div class="kpi" style="--c:var(--manual)">
+      <div class="kpi" style="--c:var(--diff-extra)">
         <div class="label">Extra field</div>
-        <div class="num" style="color:<#if (summary.extra gt 0)>var(--manual)<#else>var(--skipped)</#if>">${summary.extra?c}</div>
+        <div class="num" style="color:<#if (summary.extra gt 0)>var(--diff-extra)<#else>var(--skipped)</#if>">${summary.extra?c}</div>
         <div class="pct">absent in baseline, present in candidate</div>
       </div>
-      <div class="kpi" style="--c:var(--pending)">
+      <div class="kpi" style="--c:var(--diff-ignored)">
         <div class="label">Ignored fields</div>
-        <div class="num" style="color:<#if (summary.ignoredFields gt 0)>var(--pending)<#else>var(--skipped)</#if>">${summary.ignoredFields?c}</div>
+        <div class="num" style="color:<#if (summary.ignoredFields gt 0)>var(--diff-ignored)<#else>var(--skipped)</#if>">${summary.ignoredFields?c}</div>
         <div class="pct">excluded from comparison by user policy</div>
       </div>
     </div>

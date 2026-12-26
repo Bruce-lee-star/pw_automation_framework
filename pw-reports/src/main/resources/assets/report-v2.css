@@ -7,6 +7,8 @@
   --text:#1f2d3d; --text-2:#6b7a90; --primary:#3b82f6;
   --success:#16a34a; --failure:#dc2626; --error:#ea580c;
   --compromised:#9333ea; --pending:#d97706; --skipped:#94a3b8; --manual:#0d9488;
+  /* API 字段分类四类色板：与 MigrationDiffTaxonomy.color 同心，红/橙/紫/灰一眼可分 */
+  --diff-mismatch:#dc2626; --diff-missing:#ea580c; --diff-extra:#7c3aed; --diff-ignored:#94a3b8;
   --radius:12px;
   --shadow:0 1px 3px rgba(31,45,61,.08), 0 4px 16px rgba(31,45,61,.06);
   /* 自绘折叠箭头（V 形，stroke 用 black，实际颜色由 mask + background-color:currentColor 决定） */
