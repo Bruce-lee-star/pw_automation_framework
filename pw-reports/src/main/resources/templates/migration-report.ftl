@@ -5,14 +5,14 @@
 
   两种形态，同一份模板：
     ① 两轮比对（compare=true）：KPI 六格 + Two rounds + Cases 表（Case / Test / Mismatches /
-       Dynamic / Result / Open），点开是 base↔cand 逐字段对照。
+       Ignored / Result / Open），点开是 base↔cand 逐字段对照。
     ② 单轮执行（compare=false，只有一轮采到）：没有"差异"可言，报告退化成执行结果清单——
        KPI 四格 + One round + Cases 表（Case / APIs / Test / Open），点开只有一列采集事实。
 
   两种状态的表达必须分开（这是本页最容易读错的地方）：
     test PASSED / FAILED  —— 用例本身跑成什么样，方形小签（.chip-test），带 test 字样；
                              证据兜底推断值另带 inferred 小签，不与真实用例状态混淆；
-    EQUAL / PASS_WITH_WARN / FAIL / INCONCLUSIVE —— 两轮比对结论，圆角胶囊（.badge.v-*）。
+    EQUAL / FAIL —— 两轮比对结论，圆角胶囊（.badge.v-*）。
 
   数据模型（MigrationHtmlRenderer.model，报告 schema 3.2）：
     compare, onlySide(baseline|candidate|""), onlySideLabel, failedCases,
@@ -21,17 +21,17 @@
                  diffs:{match,mismatch,added,missing,duplicate,incompleteEvidence}},
     caseResultDiffs[]:{caseKey, baseline, candidate, category, categoryLabel,
                        baselineOccurrences, candidateOccurrences},
-    summary:{totalApis, equal, withError, withWarnOnly, inconclusive, verdict},
+    summary:{totalApis, equal, withError, verdict},
     classGroups[]:{className, cases[->caseComparisons], worstVerdict, worstVerdictLabel,
-                   blocking, volatile, ignored, equal, inconclusive, occurrences},
+                   blocking, ignored, equal, occurrences},
     caseComparisons[]:{key, className, caseTitle, caseName, worstVerdict, worstVerdictLabel,
-        blocking, volatile, ignored, equal, inconclusive, occurrences, endpointNames,
+        blocking, ignored, equal, occurrences, endpointNames,
         calls[]{endpoint, occurrenceIndex, verdict, verdictLabel, diffCount, delta,
                 hasBaseline, hasCandidate, baseCode, candCode, baseElapsed, candElapsed, baseBytes, candBytes,
                 requestSections[], responseSections[],
                 items[]{status, statusLabel, endpoint, path, field, type, diffClass, policySource, baseline, candidate}},
         items[]{status, statusLabel, endpoint, path, field, type, diffClass, policySource, baseline, candidate}},
-    apiGroups[]:{caseId, caseName, count, blocking, warn,
+    apiGroups[]:{caseId, caseName, count, blocking, ignored,
         baseFound, baseStatus, baseStatusInferred, baseDuration, baseHost, baseRunId,
         candFound, candStatus, candStatusInferred, candDuration, candHost, candRunId,
         apis[]{method, basePath, endpoint, occurrenceIndex, verdict, diffCount, ignoredCount,
@@ -157,18 +157,13 @@
       </div>
       <div class="kpi" style="--c:var(--pending)">
         <div class="label">Ignored fields</div>
-        <div class="num" style="color:<#if (summary.withWarnOnly gt 0)>var(--pending)<#else>var(--skipped)</#if>">${summary.withWarnOnly?c}</div>
-        <div class="pct">changing values (time / random)</div>
+        <div class="num" style="color:<#if (summary.ignoredFields gt 0)>var(--pending)<#else>var(--skipped)</#if>">${summary.ignoredFields?c}</div>
+        <div class="pct">excluded from comparison by user policy</div>
       </div>
       <div class="kpi" style="--c:var(--success)">
         <div class="label">Match</div>
         <div class="num" style="color:var(--success)">${summary.equal?c}</div>
         <div class="pct">no field difference</div>
-      </div>
-      <div class="kpi" style="--c:var(--compromised)">
-        <div class="label">Incomplete</div>
-        <div class="num" style="color:<#if (summary.inconclusive gt 0)>var(--compromised)<#else>var(--skipped)</#if>">${summary.inconclusive?c}</div>
-        <div class="pct">evidence incomplete</div>
       </div>
     </div>
   <#else>
@@ -254,7 +249,7 @@
         <p class="note">Host changed between rounds — expected on a migration; requests are compared by path, not by host.</p>
       </#if>
       <#if reasons?has_content>
-        <p class="note">Incomplete evidence reasons: <#list reasons as x><span class="reason">${x?html}</span><#if x?has_next> · </#if></#list></p>
+        <p class="note">Failure reasons: <#list reasons as x><span class="reason">${x?html}</span><#if x?has_next> · </#if></#list></p>
       </#if>
     <#else>
       <h3><span class="icon"></span>Capture<span class="aside">single round · nothing to compare</span></h3>
@@ -307,10 +302,8 @@
             <span class="csub">${cg.cases?size?c} case<#if (cg.cases?size != 1)>s</#if> · ${cg.occurrences?c} API call<#if (cg.occurrences != 1)>s</#if></span>
             <span class="status-counts">
               <span class="flag bad">${cg.blocking?c} mismatches</span>
-              <span class="flag warn">${cg.ignored?c} ignored</span>
               <span class="flag ig">${cg.ignored?c} ignored</span>
               <span class="flag">${cg.equal?c} match</span>
-              <#if (cg.inconclusive gt 0)><span class="flag warn">${cg.inconclusive?c} incomplete</span></#if>
             </span>
           </summary>
           <div class="class-body">
@@ -323,10 +316,8 @@
                     <span class="csub">${cp.occurrences?c} API call<#if (cp.occurrences != 1)>s</#if><#if cp.endpointNames?has_content> · ${cp.endpointNames?html}</#if></span>
                     <span class="status-counts">
                       <span class="flag bad">${cp.blocking?c} mismatches</span>
-                      <span class="flag warn">${cp.ignored?c} ignored</span>
                       <span class="flag ig">${cp.ignored?c} ignored</span>
                       <span class="flag">${cp.equal?c} match</span>
-                      <#if (cp.inconclusive gt 0)><span class="flag warn">${cp.inconclusive?c} incomplete</span></#if>
                     </span>
                   </summary>
 
@@ -369,7 +360,7 @@
                             data-diff-kind="${it.diffClass?html}" data-diff-policy="${it.policySource?html}"
                             data-diff-endpoint="${it.endpoint?html}" data-diff-path="${it.path?html}" data-diff-field="${it.field?html}">
                           <td title="${it.type?html} · ${it.diffClass?html} · ${it.policySource?html}">
-                            <span class="flag <#if it.status == 'BLOCKING' || it.status == 'MISSING' || it.status == 'EXTRA'>bad<#elseif it.status == 'IGNORED'>ig<#elseif it.status == 'VOLATILE' || it.status == 'INCONCLUSIVE'>warn</#if>">${it.statusLabel?html}</span>
+                            <span class="flag <#if it.status == 'BLOCKING' || it.status == 'MISSING' || it.status == 'EXTRA'>bad<#elseif it.status == 'IGNORED'>ig<#else>warn</#if>">${it.statusLabel?html}</span>
                           </td>
                           <td class="name"><#if it.path?has_content>${it.path?html}<#else><span class="nil">—</span></#if></td>
                           <td class="name"><#if it.field?has_content>${it.field?html}<#else><span class="nil">—</span></#if></td>
@@ -428,14 +419,12 @@
                 <select aria-label="Filter by result">
                   <option value="all">All results</option>
                   <option value="FAIL">Mismatch</option>
-                  <option value="PASS_WITH_WARN">Match with warnings</option>
-                  <option value="INCONCLUSIVE">Incomplete evidence</option>
                   <option value="EQUAL">Match</option>
                 </select>
                 <select aria-label="Filter by differences">
                   <option value="all">Any differences</option>
                   <option value="blocking">With mismatches</option>
-                  <option value="volatile">Ignored only</option>
+                  <option value="ignored">Ignored only</option>
                   <option value="clean">No difference</option>
                 </select>
                 <div class="flt-actions">
@@ -448,9 +437,9 @@
         </thead>
         <tbody>
         <#list apiGroups as g>
-          <tr class="case-row<#if (g.blocking gt 0)> has-bad<#elseif (g.warn gt 0)> has-warn</#if>"
+          <tr class="case-row<#if (g.blocking gt 0)> has-bad<#elseif (g.ignored gt 0)> has-warn</#if>"
               data-case="${g.caseId?html}" data-verdict="${g.caseVerdict?html}"
-              data-blocking="${g.blocking?c}" data-warn="${g.warn?c}" data-count="${g.count?c}">
+              data-blocking="${g.blocking?c}" data-ignored="${g.ignored?c}" data-count="${g.count?c}">
             <td>
               <span class="cname">${g.caseName?html}</span>
               <span class="csub">${g.count?c} API${(g.count == 1)?then('','s')}</span>
@@ -471,7 +460,7 @@
               </#if>
             </td>
             <td class="num-cell"><#if (g.blocking gt 0)><span class="hot">${g.blocking?c}</span><#else><span class="zero">0</span></#if></td>
-            <td class="num-cell col-vol"><#if (g.warn gt 0)><span class="warm">${g.warn?c}</span><#else><span class="zero">0</span></#if></td>
+            <td class="num-cell col-vol"><#if (g.ignored gt 0)><span class="warm">${g.ignored?c}</span><#else><span class="zero">0</span></#if></td>
             <td class="col-ver"><span class="badge v-${g.caseVerdict?html}">${g.caseVerdictLabel?html}</span></td>
             <td class="col-open"><button type="button" class="btn sm js-open">Open →</button></td>
           </tr>
@@ -537,8 +526,8 @@
                     </div>
                   </div>
 
-                  <#-- FAIL / INCONCLUSIVE 的逐字段差异默认可见；其余保持折叠，避免好用例刷屏（D5）。 -->
-                  <div class="api-fields"<#if !(api.verdict == 'FAIL' || api.verdict == 'INCONCLUSIVE')> hidden</#if>>
+                  <#-- FAIL 的逐字段差异默认可见；其余保持折叠，避免好用例刷屏（D5）。 -->
+                  <div class="api-fields"<#if api.verdict != 'FAIL'> hidden</#if>>
                     <#if !api.hasBaseline><div class="absent">not captured in the baseline round</div></#if>
                     <#if !api.hasCandidate><div class="absent">not captured in the candidate round</div></#if>
                     <table class="tbl field-tbl">
@@ -570,7 +559,7 @@
                     </div>
 
                     <#if api.diffs?has_content>
-                      <details class="diffs" data-diff-open="<#if api.verdict == 'FAIL' || api.verdict == 'INCONCLUSIVE'>true<#else>false</#if>"<#if api.verdict == 'FAIL' || api.verdict == 'INCONCLUSIVE'> open</#if>>
+                      <details class="diffs" data-diff-open="<#if api.verdict == 'FAIL'>true<#else>false</#if>"<#if api.verdict == 'FAIL'> open</#if>>
                         <summary>all field differences (${api.diffCount?c}<#if (api.ignoredCount gt 0)>, ${api.ignoredCount?c} ignored</#if>)</summary>
                         <table>
                           <thead><tr><th>Path</th><th>Type</th><th>Level</th><th>Class</th><th>Source</th><th>baseline</th><th>candidate</th></tr></thead>
@@ -579,7 +568,7 @@
                             <tr>
                               <td>${d.path?html}</td>
                               <td class="t">${d.type?html}</td>
-                              <td><span class="flag <#if d.level == 'ERROR'>bad<#elseif d.level == 'IGNORE'>ig<#else>warn</#if>">${d.level?html}</span></td>
+                              <td><span class="flag <#if d.level == 'IGNORE'>ig<#else>bad</#if>">${d.level?html}</span></td>
                               <td>${d.diffClass?html}</td>
                               <td>${d.policySource?html}</td>
                               <td>${d.baseline?html}</td>
@@ -652,7 +641,7 @@
                     </div>
                   </div>
 
-                  <div class="api-fields"<#if !(api.verdict == 'FAIL' || api.verdict == 'INCONCLUSIVE')> hidden</#if>>
+                  <div class="api-fields"<#if api.verdict != 'FAIL'> hidden</#if>>
                     <table class="tbl field-tbl single">
                       <colgroup><col class="f-name"/><col/></colgroup>
                       <thead>
@@ -824,10 +813,10 @@
       var ok = true;
       if (v !== 'all' && tr.getAttribute('data-verdict') !== v) { ok = false; }
       var blocking = Number(tr.getAttribute('data-blocking') || 0);
-      var warn = Number(tr.getAttribute('data-warn') || 0);
+      var ignored = Number(tr.getAttribute('data-ignored') || 0);
       if (d === 'blocking' && blocking <= 0) { ok = false; }
-      if (d === 'volatile' && !(blocking === 0 && warn > 0)) { ok = false; }
-      if (d === 'clean' && (blocking > 0 || warn > 0)) { ok = false; }
+      if (d === 'ignored' && !(blocking === 0 && ignored > 0)) { ok = false; }
+      if (d === 'clean' && (blocking > 0 || ignored > 0)) { ok = false; }
       tr.hidden = !ok;
       if (!ok) { closeRow(tr); }
       if (ok) { shown++; }

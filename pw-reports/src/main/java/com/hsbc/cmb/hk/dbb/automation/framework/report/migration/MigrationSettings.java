@@ -15,10 +15,6 @@ final class MigrationSettings {
     static final String PHASE_PROPERTY = "pw.internal.compare.phase";
     static final String ENV_PHASE = "PW_API_COMPARE_PHASE";
 
-    static final String DEFAULT_VOLATILE_FIELDS =
-            "date,server,x-request-id,x-trace-id,traceparent,host";
-    static final String DEFAULT_VOLATILE_JSON_PATHS =
-            "$..timestamp,$..time,$..traceId,$..requestId,$..nonce,$..serverTime";
     static final int DEFAULT_PREVIEW_BYTES = 256;
     static final int DEFAULT_FLUSH_RECORDS = 200;
     static final int DEFAULT_NODE_BUDGET = 200_000;

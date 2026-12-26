@@ -157,12 +157,13 @@ class ReactorCompareCoordinatorTest {
         assertThat(pointer.path("target").path("runId").asText()).isEqualTo(targetRunId);
         assertThat(reportRoot.resolve(html)).isRegularFile();
         assertThat(Files.readString(reportRoot.resolve("index.html"), StandardCharsets.UTF_8))
-                .contains("data-section=\"migration-entry\"")
-                .contains("href=\"" + html + "\"")
-                .contains("href=\"assets/report-v2.css\"");
+                .contains("data-section=\"feature-class-overview\"")
+                .contains("data-section=\"api-statistics\"")
+                .contains("href=\"assets/report-v2.css\"")
+                .doesNotContain("data-section=\"migration-entry\"");
         assertThat(Files.readString(reportRoot.resolve("email-report.html"), StandardCharsets.UTF_8))
                 .contains("data-section=\"migration-summary\"")
-                .contains("API Migration:");
+                .contains("API comparison result:");
         assertThat(reportRoot.resolve("assets/report-v2.css")).isRegularFile();
     }
 
@@ -280,19 +281,13 @@ class ReactorCompareCoordinatorTest {
     }
 
     @Test
-    @DisplayName("门禁矩阵：仅 EQUAL / PASS_WITH_WARN 放行，FAIL / INCONCLUSIVE fail-closed")
+    @DisplayName("门禁矩阵：仅 EQUAL 放行，FAIL 一律 fail-closed")
     void verdictExitCodeIsFailClosed() {
         assertThat(ReactorCompareCoordinator.verdictExitCode(
                 com.hsbc.cmb.hk.dbb.automation.framework.report.migration.MigrationComparator.Verdict.EQUAL))
                 .isZero();
         assertThat(ReactorCompareCoordinator.verdictExitCode(
-                com.hsbc.cmb.hk.dbb.automation.framework.report.migration.MigrationComparator.Verdict.PASS_WITH_WARN))
-                .isZero();
-        assertThat(ReactorCompareCoordinator.verdictExitCode(
                 com.hsbc.cmb.hk.dbb.automation.framework.report.migration.MigrationComparator.Verdict.FAIL))
-                .isEqualTo(ReactorCompareCoordinator.EXIT_COMPARE_FAILED);
-        assertThat(ReactorCompareCoordinator.verdictExitCode(
-                com.hsbc.cmb.hk.dbb.automation.framework.report.migration.MigrationComparator.Verdict.INCONCLUSIVE))
                 .isEqualTo(ReactorCompareCoordinator.EXIT_COMPARE_FAILED);
     }
 

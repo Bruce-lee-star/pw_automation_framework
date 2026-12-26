@@ -88,8 +88,35 @@
 
   <!-- KPI 单行：compare-only 用 API 实测数据填充，避免与 UI KPI 叠成两排 12 张重复卡片；
        UI 统计图与 API 统计在下方 Statistics 卡内并列保留。 -->
-  <#if apiSummary?? && apiSummary.present>
-  <div class="kpis" data-section="api-kpis">
+  <#if apiSummary?? && apiSummary.present && (apiSummary.singleRound!false)>
+  <div class="kpis" data-section="api-kpis" data-api-mode="single-round">
+    <div class="kpi" style="--c:var(--primary)">
+      <div class="label">Test classes</div><div class="num">${apiSummary.classes}</div>
+      <div class="pct">single-round API execution</div>
+    </div>
+    <div class="kpi" style="--c:var(--success)">
+      <div class="label">Test cases</div><div class="num">${apiSummary.cases}</div>
+      <div class="pct">${apiSummary.passedCases} passed · ${apiSummary.failedCases} failed</div>
+    </div>
+    <div class="kpi" style="--c:var(--primary)">
+      <div class="label">API calls</div><div class="num">${apiSummary.apiCalls}</div>
+      <div class="pct">captured in this run</div>
+    </div>
+    <div class="kpi" style="--c:var(--success)">
+      <div class="label">Pass rate</div><div class="num" style="color:var(--success)">${apiSummary.passPct}%</div>
+      <div class="pct">from the test runner</div>
+    </div>
+    <div class="kpi" style="--c:var(--failure)">
+      <div class="label">Failed cases</div><div class="num" style="color:var(--failure)">${apiSummary.failedCases}</div>
+      <div class="pct">no baseline comparison</div>
+    </div>
+    <div class="kpi" style="--c:var(--primary)">
+      <div class="label">Run mode</div><div class="num" style="font-size:18px">Single round</div>
+      <div class="pct">API requests / responses only</div>
+    </div>
+  </div>
+  <#elseif apiSummary?? && apiSummary.present>
+  <div class="kpis" data-section="api-kpis" data-api-mode="compare">
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">Test classes</div><div class="num">${apiSummary.classes}</div>
       <div class="pct">${apiSummary.cases} test cases in API comparison</div>
@@ -100,7 +127,7 @@
     </div>
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">API calls</div><div class="num">${apiSummary.apiCalls}</div>
-      <div class="pct"><#if apiCompare?? && apiCompare.total gt 0>${apiCompare.match} match · ${apiCompare.matchWithWarnings} warnings · ${apiCompare.mismatch} mismatch · ${apiCompare.incomplete} incomplete<#else>${apiSummary.blockingApis} mismatched calls</#if></div>
+      <div class="pct"><#if apiCompare?? && apiCompare.total gt 0>${apiCompare.match} match · ${apiCompare.mismatch} mismatch<#else>${apiSummary.blockingApis} mismatched calls</#if></div>
     </div>
     <div class="kpi" style="--c:var(--failure)">
       <div class="label">Mismatch</div><div class="num" style="color:var(--failure)">${apiSummary.mismatch}</div>
@@ -112,7 +139,7 @@
     </div>
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">Ignored fields</div><div class="num">${apiSummary.ignored}</div>
-      <div class="pct">excluded from comparison · ${apiSummary.incomplete} incomplete</div>
+      <div class="pct">excluded from comparison by user policy</div>
     </div>
   </div>
   <#else>

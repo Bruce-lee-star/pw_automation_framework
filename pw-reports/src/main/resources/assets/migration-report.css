@@ -2,6 +2,7 @@
         .wrap { max-width:1180px; margin:20px auto 40px; padding:0 20px; }
         .kpis { gap:12px; margin-bottom:16px; }
         .kpis.k4 { grid-template-columns:repeat(4,minmax(0,1fr)); }
+        .kpis.k3 { grid-template-columns:repeat(3,minmax(0,1fr)); }
         .kpi { padding:14px 16px 12px; }
         .kpi .label { font-size:11.5px; letter-spacing:.02em; }
         .kpi .num { font-size:28px; }
@@ -237,7 +238,7 @@
 
         @media (max-width:980px) {
             .kpis { grid-template-columns:repeat(3,minmax(0,1fr)); }
-            .kpis.k4 { grid-template-columns:repeat(2,minmax(0,1fr)); }
+            .kpis.k4, .kpis.k3 { grid-template-columns:repeat(2,minmax(0,1fr)); }
             .round { grid-template-columns:1fr; gap:6px; }
             /* 单列后 host 独占一行，剩下三个事实正好平分，不留空轨 */
             .round-facts { grid-template-columns:repeat(3,minmax(0,1fr)); }

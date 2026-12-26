@@ -223,10 +223,9 @@ public final class ReactorCompareCoordinator {
         }
     }
 
-    /** 对比结论门禁（无 mode 开关，固定 fail-closed）：仅 EQUAL / PASS_WITH_WARN 放行。 */
+    /** 对比结论门禁（无 mode 开关，固定 fail-closed）：仅 EQUAL 放行，FAIL 一律 exit=3。 */
     static int verdictExitCode(MigrationComparator.Verdict verdict) {
-        return verdict == MigrationComparator.Verdict.EQUAL
-                || verdict == MigrationComparator.Verdict.PASS_WITH_WARN ? 0 : EXIT_COMPARE_FAILED;
+        return verdict == MigrationComparator.Verdict.EQUAL ? 0 : EXIT_COMPARE_FAILED;
     }
 
     private int runRound(String label, String phase, Path reportRoot, String baseUri,
@@ -363,14 +362,12 @@ public final class ReactorCompareCoordinator {
             pointer.put("comparisonId", effectiveId);
             pointer.put("reportHtml", posix(reportRoot.relativize(errorHtml)));
             pointer.put("reportJson", "");
-            pointer.put("verdict", "INCONCLUSIVE");
+            pointer.put("verdict", "FAIL");
             pointer.put("error", error);
             ObjectNode summary = pointer.putObject("summary");
-            summary.put("verdict", "INCONCLUSIVE");
+            summary.put("verdict", "FAIL");
             summary.put("totalApis", 0);
             summary.put("withError", 0);
-            summary.put("withWarnOnly", 0);
-            summary.put("inconclusive", 0);
             ObjectNode base = pointer.putObject("baseline");
             base.put("baseUri", baseline);
             ObjectNode tgt = pointer.putObject("target");

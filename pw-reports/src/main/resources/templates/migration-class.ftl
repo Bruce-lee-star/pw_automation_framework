@@ -1,6 +1,7 @@
 <#--
-  API 迁移报告 · 测试类页（对齐 Cucumber 的 feature-<name>.html）：
+  API 报告 · 测试类页（对齐 Cucumber 的 feature-<name>.html）：
   index.html 的 Test class overview → 本页列出该测试类下的全部用例 → 每个用例链到 case-<slug>.html。
+  比对模式显示 Mismatches / Ignored / Result；单轮模式只显示用例状态与 API calls，不出现对比分类。
   共用 assets/report-v2.css + assets/migration-report.css，不另起色板。
 -->
 <!DOCTYPE html>
@@ -17,7 +18,7 @@
 
 <div class="topbar">
   <div class="topbar-side"><a href="${indexHref?html}">← back to overview</a></div>
-  <div class="topbar-title">API Migration Report</div>
+  <div class="topbar-title"><#if compare>API Migration Report<#else>API Test Report</#if></div>
   <div class="topbar-side is-right">
     <div class="topbar-stack"><span class="topbar-ver">Generated at ${generatedAtShort?html}</span></div>
   </div>
@@ -29,6 +30,7 @@
 
 <div class="card" data-section="api-class-header">
   <h2 class="feature-title">${className?html}</h2>
+  <#if compare>
   <div class="kpis k4">
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">Test cases</div><div class="num">${cases?size?c}</div>
@@ -47,10 +49,27 @@
       <div class="pct">${occurrences?c} API calls</div>
     </div>
   </div>
+  <#else>
+  <div class="kpis k3" data-section="single-round-kpis">
+    <div class="kpi" style="--c:var(--primary)">
+      <div class="label">Test cases</div><div class="num">${cases?size?c}</div>
+      <div class="pct">in this test class</div>
+    </div>
+    <div class="kpi" style="--c:var(--primary)">
+      <div class="label">API calls</div><div class="num">${occurrences?c}</div>
+      <div class="pct">captured in this run</div>
+    </div>
+    <div class="kpi" style="--c:var(--success)">
+      <div class="label">Passed</div><div class="num">${(passedCases!0)?c}</div>
+      <div class="pct">${cases?size?c} cases executed</div>
+    </div>
+  </div>
+  </#if>
 </div>
 
 <div class="card" data-section="api-class-cases">
   <h3><span class="icon"></span>Test cases<span class="aside">Test class → Test case · click a row to open</span></h3>
+  <#if compare>
   <table class="tbl fo-tbl">
     <thead>
       <tr>
@@ -72,6 +91,26 @@
       </#list>
     </tbody>
   </table>
+  <#else>
+  <table class="tbl fo-tbl" data-section="single-round-cases">
+    <thead>
+      <tr>
+        <th>Test case</th><th class="num-cell">API calls</th><th>Result</th>
+        <th class="num-cell" style="width:130px"></th>
+      </tr>
+    </thead>
+    <tbody>
+      <#list cases as c>
+        <tr class="fo-row clickable" data-case="${c.method?html}">
+          <td class="link-cell"><a class="row-link" href="${c.caseHref?html}"><span class="link">${c.method?html}</span><span class="link-arrow">→</span></a></td>
+          <td class="num-cell">${c.occurrences?c}</td>
+          <td><#if c.caseStatus?has_content>${c.caseStatus?html}<#else>—</#if></td>
+          <td><a class="btn sm" href="${c.caseHref?html}">Open →</a></td>
+        </tr>
+      </#list>
+    </tbody>
+  </table>
+  </#if>
 </div>
 
 </div>

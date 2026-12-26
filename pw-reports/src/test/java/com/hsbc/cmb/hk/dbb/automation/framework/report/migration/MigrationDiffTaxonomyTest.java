@@ -12,20 +12,20 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 字段级差异分类口径：index / email / migration-report / case 共用同一套语义，
- * 且分类只由差异自身决定，不受所属 API 调用的 verdict 覆盖。
+ * 字段级差异分类口径：index / email / migration-report / case 共用同一套精确值语义。
+ * 不存在 Dynamic 或 Incomplete；只有用户显式忽略（IGNORE）才归 Ignored fields。
  */
 class MigrationDiffTaxonomyTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Test
-    @DisplayName("逐类语义：同路径值不同是 Mismatch，缺失/多出字段独立成态")
+    @DisplayName("逐类语义：同路径值不同是 Mismatch，缺失/多出字段独立成态，无 Dynamic/Incomplete")
     void classifiesEachDifferenceCategory() {
         assertThat(MigrationDiffTaxonomy.ORDER).containsExactly(
                 MigrationDiffTaxonomy.EQUAL, MigrationDiffTaxonomy.MISMATCH,
                 MigrationDiffTaxonomy.MISSING, MigrationDiffTaxonomy.EXTRA,
-                MigrationDiffTaxonomy.IGNORED, MigrationDiffTaxonomy.INCONCLUSIVE);
+                MigrationDiffTaxonomy.IGNORED);
         assertThat(MigrationDiffTaxonomy.label(MigrationDiffTaxonomy.MISMATCH)).isEqualTo("Mismatch");
         assertThat(MigrationDiffTaxonomy.definition(MigrationDiffTaxonomy.MISMATCH))
                 .isEqualTo("Same path, different value");
@@ -35,6 +35,8 @@ class MigrationDiffTaxonomyTest {
         assertThat(MigrationDiffTaxonomy.label(MigrationDiffTaxonomy.EXTRA)).isEqualTo("Extra field");
         assertThat(MigrationDiffTaxonomy.definition(MigrationDiffTaxonomy.EXTRA))
                 .isEqualTo("Absent in baseline, present in candidate");
+        assertThat(MigrationDiffTaxonomy.definition(MigrationDiffTaxonomy.IGNORED))
+                .isEqualTo("Excluded from comparison by user policy");
 
         assertThat(MigrationDiffTaxonomy.ofDiff("ERROR", "FIELD_MISMATCH", "MISMATCH", false, "FAIL"))
                 .isEqualTo(MigrationDiffTaxonomy.MISMATCH);
@@ -44,27 +46,19 @@ class MigrationDiffTaxonomyTest {
                 .isEqualTo(MigrationDiffTaxonomy.EXTRA);
         assertThat(MigrationDiffTaxonomy.ofDiff("IGNORE", "FIELD_MISMATCH", "IGNORED", false, "FAIL"))
                 .isEqualTo(MigrationDiffTaxonomy.IGNORED);
-    }
-
-    @Test
-    @DisplayName("易变值由用户策略决定不参与对比：FAIL 调用里的 WARN 字段归 Ignored，不混入 Mismatch")
-    void warnDiffOnFailedCallIsIgnored() {
+        // 没有 Dynamic 中间态：任何非用户忽略的值差异都是精确 Mismatch
         assertThat(MigrationDiffTaxonomy.ofDiff("WARN", "VOLATILE_DIFFERENT", "VOLATILE", false, "FAIL"))
-                .isEqualTo(MigrationDiffTaxonomy.IGNORED);
-        assertThat(MigrationDiffTaxonomy.label(MigrationDiffTaxonomy.DYNAMIC))
-                .isEqualTo("Ignored fields");
-        assertThat(MigrationDiffTaxonomy.ofDiff("ERROR", "BODY_MISMATCH", "MISMATCH", false, "FAIL"))
                 .isEqualTo(MigrationDiffTaxonomy.MISMATCH);
         assertThat(MigrationDiffTaxonomy.ofDiff("WARN", "BODY_MISMATCH", "MISMATCH", true, "FAIL"))
                 .isEqualTo(MigrationDiffTaxonomy.MISMATCH);
-        assertThat(MigrationDiffTaxonomy.ofNoDiff("INCONCLUSIVE", true, true, true))
-                .isEqualTo(MigrationDiffTaxonomy.INCONCLUSIVE);
+        assertThat(MigrationDiffTaxonomy.ofNoDiff("FAIL", true, true, true))
+                .isEqualTo(MigrationDiffTaxonomy.MISMATCH);
         assertThat(MigrationDiffTaxonomy.ofNoDiff("EQUAL", true, true, true))
                 .isEqualTo(MigrationDiffTaxonomy.EQUAL);
     }
 
     @Test
-    @DisplayName("breakdown 只统计已知 verdict，逐行给出分类并提供忽略字段名清单")
+    @DisplayName("breakdown 按精确值汇总：只列用户策略忽略字段名，未知 verdict 判 FAIL")
     void breakdownBuildsRowsAndIgnoredFieldPathsFailClosed() {
         ObjectNode report = MAPPER.createObjectNode();
         ArrayNode apis = report.putArray("apis");
@@ -81,27 +75,27 @@ class MigrationDiffTaxonomyTest {
                 .put("diffClass", "IGNORED").put("path", "response.body.nonce").put("policySource", "CODE");
         ObjectNode unknown = apis.addObject();
         unknown.put("verdict", "UNRECOGNIZED");
+        unknown.putArray("diffs");
 
         Map<String, Object> breakdown = MigrationDiffTaxonomy.breakdown(report);
-        assertThat(breakdown.get("total")).isEqualTo(5);
-        assertThat(breakdown.get("mismatch")).isEqualTo(1);
+        assertThat(breakdown.get("total")).isEqualTo(6);
+        assertThat(breakdown.get("mismatch")).isEqualTo(2);
         assertThat(breakdown.get("missing")).isEqualTo(1);
         assertThat(breakdown.get("extra")).isEqualTo(1);
-        assertThat(breakdown.get("ignored")).isEqualTo(2);
-        assertThat(breakdown.get("differences")).isEqualTo(3);
+        assertThat(breakdown.get("ignored")).isEqualTo(1);
+        assertThat(breakdown.get("differences")).isEqualTo(4);
 
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> rows = (List<Map<String, Object>>) breakdown.get("rows");
-        assertThat(rows).hasSize(6);
+        assertThat(rows).hasSize(5);
         assertThat(rows.get(1)).containsEntry("label", "Mismatch")
-                .containsEntry("count", 1);
-        assertThat(rows.get(4)).containsEntry("label", "Ignored fields")
                 .containsEntry("count", 2);
+        assertThat(rows.get(4)).containsEntry("label", "Ignored fields")
+                .containsEntry("count", 1);
 
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> ignoredFields = (List<Map<String, Object>>) breakdown.get("ignoredFields");
         assertThat(ignoredFields).containsExactly(
-                Map.of("path", "response.headers.date", "source", "GLOBAL"),
                 Map.of("path", "response.body.nonce", "source", "CODE"));
     }
 }

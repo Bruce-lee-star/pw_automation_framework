@@ -59,8 +59,10 @@ public final class AggregateBuilder {
                 Map<String, Object> apiSummary = apiSummary(classLinks, model);
                 model.put("apiSummary", apiSummary);
                 if (Boolean.TRUE.equals(apiSummary.get("available"))) {
-                    model.put("apiCompare", apiComparePie(dir, apiSummary));
-                    model.put("apiDiffBreakdown", apiDiffBreakdown(dir, apiSummary));
+                    if (!Boolean.TRUE.equals(apiSummary.get("singleRound"))) {
+                        model.put("apiCompare", apiComparePie(dir, apiSummary));
+                        model.put("apiDiffBreakdown", apiDiffBreakdown(dir, apiSummary));
+                    }
                     // compare-only 输出根没有 per-case JSON：用比对证据补齐 UI 统计图模型
                     if (outcomes.isEmpty()) {
                         applyApiStatsOverlay(dir, model);
@@ -90,7 +92,10 @@ public final class AggregateBuilder {
     private static Map<String, Object> apiSummary(List<Map<String, Object>> classLinks,
                                                   Map<String, Object> model) {
         Map<String, Object> out = new LinkedHashMap<>();
+        boolean singleRound = !classLinks.isEmpty()
+                && "true".equalsIgnoreCase(String.valueOf(classLinks.get(0).get("singleRound")));
         out.put("present", !classLinks.isEmpty());
+        out.put("singleRound", singleRound);
         out.put("available", !classLinks.isEmpty() || model.containsKey("migrationLink"));
         int cases = 0;
         int passed = 0;
@@ -100,10 +105,8 @@ public final class AggregateBuilder {
         int mismatch = 0;
         int missing = 0;
         int extra = 0;
-        int volatileCount = 0;
         int ignored = 0;
         int equal = 0;
-        int incomplete = 0;
         if (classLinks.isEmpty()) {
             out.put("classes", 0);
             out.put("cases", 0);
@@ -117,10 +120,8 @@ public final class AggregateBuilder {
             out.put("mismatch", intOf(model.get("migrationBlocking")));
             out.put("missing", 0);
             out.put("extra", 0);
-            out.put("volatile", intOf(model.get("migrationWarnOnly")));
             out.put("ignored", 0);
             out.put("equal", 0);
-            out.put("incomplete", intOf(model.get("migrationInconclusive")));
             return out;
         }
         for (Map<String, Object> link : classLinks) {
@@ -133,10 +134,8 @@ public final class AggregateBuilder {
             mismatch += intOf(link.get("mismatch"));
             missing += intOf(link.get("missing"));
             extra += intOf(link.get("extra"));
-            volatileCount += intOf(link.get("volatile"));
             ignored += intOf(link.get("ignored"));
             equal += intOf(link.get("equal"));
-            incomplete += intOf(link.get("inconclusive"));
         }
         out.put("classes", classLinks.size());
         out.put("cases", cases);
@@ -150,10 +149,8 @@ public final class AggregateBuilder {
         out.put("mismatch", mismatch);
         out.put("missing", missing);
         out.put("extra", extra);
-        out.put("volatile", volatileCount);
         out.put("ignored", ignored);
         out.put("equal", equal);
-        out.put("incomplete", incomplete);
         return out;
     }
 
@@ -201,7 +198,6 @@ public final class AggregateBuilder {
         model.put("pendingCount", 0);
         model.put("skippedCount", 0);
         model.put("warningCount", 0);
-        model.put("inconclusiveCount", 0);
         model.put("passPct", pctOf(passedCases, cases));
         model.put("failPct", pctOf(failedCases, cases));
         model.put("errorPct", 0);
@@ -240,47 +236,38 @@ public final class AggregateBuilder {
         model.put("timings", timings);
     }
 
-    /** Comparison result 饼图：优先 apis[].verdict，缺报告 JSON 时退回 class-index.json 字段计数。 */
+    /** Comparison result 饼图：精确值口径只有 Match / Mismatch，异常 verdict 一律归入 Mismatch。 */
     private static Map<String, Object> apiComparePie(Path dir, Map<String, Object> apiSummary) {
         int match = 0;
-        int warn = 0;
         int mismatch = 0;
-        int incomplete = 0;
         JsonNode report = MigrationReportLink.reportJson(dir);
         JsonNode apis = report == null ? null : report.path("apis");
         if (apis != null && apis.isArray() && !apis.isEmpty()) {
             for (JsonNode api : apis) {
-                switch (api.path("verdict").asText("")) {
-                    case "EQUAL" -> match++;
-                    case "PASS_WITH_WARN" -> warn++;
-                    case "FAIL" -> mismatch++;
-                    case "INCONCLUSIVE" -> incomplete++;
-                    default -> {
-                        // 未知 verdict 不计入任何结果段，保持 fail-closed
-                    }
+                if ("EQUAL".equals(api.path("verdict").asText(""))) {
+                    match++;
+                } else {
+                    mismatch++;
                 }
             }
+        } else if (!Boolean.TRUE.equals(apiSummary.get("present"))) {
+            // 只有 latest.json 指针摘要、没有 class-index / apis 明细：按总调用数与不匹配调用数推导。
+            mismatch = intOf(apiSummary.get("blocking"));
+            match = Math.max(0, intOf(apiSummary.get("apiCalls")) - mismatch);
         } else {
             match = intOf(apiSummary.get("equal"));
-            warn = intOf(apiSummary.get("volatile"));
             mismatch = intOf(apiSummary.get("blockingDiffs"));
         }
-        int total = match + warn + mismatch + incomplete;
+        int total = match + mismatch;
         Map<String, Object> pie = new LinkedHashMap<>();
         pie.put("total", total);
         pie.put("match", match);
-        pie.put("matchWithWarnings", warn);
         pie.put("mismatch", mismatch);
-        pie.put("incomplete", incomplete);
         pie.put("matchPct", pctOf(match, total));
-        pie.put("matchWithWarningsPct", pctOf(warn, total));
         pie.put("mismatchPct", pctOf(mismatch, total));
-        pie.put("incompletePct", pctOf(incomplete, total));
         pie.put("segments", ReportView.segments(
                 "MATCH", "#16a34a", match,
-                "WARN", "#0ea5e9", warn,
-                "MISMATCH", "#dc2626", mismatch,
-                "INCOMPLETE", "#8b5cf6", incomplete));
+                "MISMATCH", "#dc2626", mismatch));
         return pie;
     }
 
@@ -298,9 +285,7 @@ public final class AggregateBuilder {
         counts.put(MigrationDiffTaxonomy.MISMATCH, intOf(apiSummary.get("mismatch")));
         counts.put(MigrationDiffTaxonomy.MISSING, intOf(apiSummary.get("missing")));
         counts.put(MigrationDiffTaxonomy.EXTRA, intOf(apiSummary.get("extra")));
-        counts.put(MigrationDiffTaxonomy.DYNAMIC, intOf(apiSummary.get("volatile")));
         counts.put(MigrationDiffTaxonomy.IGNORED, intOf(apiSummary.get("ignored")));
-        counts.put(MigrationDiffTaxonomy.INCONCLUSIVE, intOf(apiSummary.get("incomplete")));
         return MigrationDiffTaxonomy.breakdown(counts);
     }
 

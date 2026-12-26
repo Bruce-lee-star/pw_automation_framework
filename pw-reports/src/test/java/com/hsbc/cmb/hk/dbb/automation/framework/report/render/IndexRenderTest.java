@@ -519,7 +519,7 @@ class IndexRenderTest {
                 .contains("class=\"stats-grid no-composition with-api-compare\"")
                 .contains("class=\"donut-box\"")
                 .contains("data-section=\"api-statistics\"")
-                .contains("Match with warnings")
+                .contains(">Mismatch<span class=\"n\">3</span><span class=\"pct2\">100%</span>")
                 .contains("http://legacy.example.test")
                 .contains("http://target.example.test")
                 .doesNotContain("data-migration-link")
@@ -528,7 +528,7 @@ class IndexRenderTest {
         assertThat(email)
                 .contains("data-section=\"migration-summary\"")
                 .contains("API comparison result:")
-                .contains("Match with warnings");
+                .contains("Mismatch");
         assertThat(dir.resolve("assets/report-v2.css")).isRegularFile();
     }
 
@@ -571,7 +571,7 @@ class IndexRenderTest {
                 "{\"classes\":[{\"className\":\"EqualE2ETest\",\"pageHref\":\"class-EqualE2ETest.html\","
                         + "\"cases\":\"2\",\"passedCases\":\"1\",\"failedCases\":\"1\",\"passPct\":\"50\","
                         + "\"occurrences\":\"3\",\"blockingApis\":\"1\",\"blocking\":\"1\","
-                        + "\"mismatch\":\"1\",\"ignored\":\"2\",\"volatile\":\"2\","
+                        + "\"mismatch\":\"1\",\"ignored\":\"2\","
                         + "\"worstVerdict\":\"FAIL\",\"worstVerdictLabel\":\"Mismatch\"}]}",
                 StandardCharsets.UTF_8);
 
@@ -619,20 +619,20 @@ class IndexRenderTest {
                         + "\"cases\":2,\"passedCases\":1,\"failedCases\":1}]}",
                 StandardCharsets.UTF_8);
         Files.writeString(compareDir.resolve("migration-report.json"),
-                "{\"summary\":{\"verdict\":\"FAIL\",\"withError\":1,\"totalApis\":4,\"withWarnOnly\":1},"
+                "{\"summary\":{\"verdict\":\"FAIL\",\"withError\":3,\"totalApis\":4,\"hardFailures\":2},"
                         + "\"runs\":{\"baseline\":{\"run\":{\"durationMs\":3105}},"
                         + "\"candidate\":{\"run\":{\"durationMs\":4278}}},"
                         + "\"apis\":["
                         + "{\"logicalCaseKey\":\"C1\",\"verdict\":\"EQUAL\",\"baseline\":{\"elapsedMs\":28},\"candidate\":{\"elapsedMs\":31}},"
-                        + "{\"logicalCaseKey\":\"C1\",\"verdict\":\"PASS_WITH_WARN\",\"baseline\":{\"elapsedMs\":150},\"candidate\":{\"elapsedMs\":160}},"
+                        + "{\"logicalCaseKey\":\"C1\",\"verdict\":\"FAIL\",\"baseline\":{\"elapsedMs\":150},\"candidate\":{\"elapsedMs\":160}},"
                         + "{\"logicalCaseKey\":\"C2\",\"verdict\":\"FAIL\",\"baseline\":{\"elapsedMs\":800},\"candidate\":{\"elapsedMs\":900},"
                         + "\"diffs\":["
                         + "{\"level\":\"ERROR\",\"type\":\"FIELD_MISMATCH\",\"diffClass\":\"MISMATCH\"},"
                         + "{\"level\":\"ERROR\",\"type\":\"FIELD_MISSING\",\"diffClass\":\"MISMATCH\"},"
                         + "{\"level\":\"ERROR\",\"type\":\"FIELD_EXTRA\",\"diffClass\":\"MISMATCH\"},"
-                        + "{\"level\":\"WARN\",\"type\":\"VOLATILE_DIFFERENT\",\"diffClass\":\"VOLATILE\","
+                        + "{\"level\":\"IGNORE\",\"type\":\"IGNORED\",\"diffClass\":\"IGNORED\","
                         + "\"path\":\"response.headers.date\",\"policySource\":\"GLOBAL\"}]},"
-                        + "{\"logicalCaseKey\":\"C2\",\"verdict\":\"INCONCLUSIVE\",\"baseline\":{\"elapsedMs\":1200},\"candidate\":{\"elapsedMs\":1500}}"
+                        + "{\"logicalCaseKey\":\"C2\",\"verdict\":\"FAIL\",\"baseline\":{\"elapsedMs\":1200},\"candidate\":{\"elapsedMs\":1500}}"
                         + "]}",
                 StandardCharsets.UTF_8);
 
@@ -649,13 +649,13 @@ class IndexRenderTest {
                 // Comparison result 饼图：API 调用级 verdict 1:1 映射
                 .contains("data-section=\"api-compare-chart\"")
                 .contains("API comparison")
-                .contains("<b>25%</b><span>mismatch</span>")
+                .contains("<b>75%</b><span>mismatch</span>")
                 .contains(">Match<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
-                .contains(">Match with warnings<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
-                .contains(">Mismatch<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
-                .contains(">Incomplete evidence<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
+                .contains(">Mismatch<span class=\"n\">3</span><span class=\"pct2\">75%</span>")
+                .doesNotContain("Match with warnings")
+                .doesNotContain("Incomplete evidence")
                 // Field comparison：API comparison 位于 Result / Duration 之间，分类表只列 Category / Count，
-                // 易变字段并入 Ignored fields 且只展示字段名，不解释 Definition、不重复统计条
+                // 用户忽略字段并入 Ignored fields 且只展示字段名，不解释 Definition、不重复统计条
                 .contains("data-section=\"api-compare-card\"")
                 .contains("data-section=\"api-diff-breakdown\"")
                 .contains("<th>Category</th><th class=\"num\">Count</th>")
@@ -699,13 +699,13 @@ class IndexRenderTest {
         Files.writeString(compareDir.resolve("migration-report.html"), "<html>migration</html>",
                 StandardCharsets.UTF_8);
         Files.writeString(compareDir.resolve("migration-report.json"),
-                "{\"summary\":{\"verdict\":\"PASS_WITH_WARN\",\"withError\":0,\"totalApis\":3,\"withWarnOnly\":3}}",
+                "{\"summary\":{\"verdict\":\"FAIL\",\"withError\":3,\"totalApis\":3,\"hardFailures\":0}}",
                 StandardCharsets.UTF_8);
         Files.writeString(dir.resolve(MigrationReportLink.POINTER_FILE),
                 "{\"status\":\"OK\",\"comparisonId\":\"" + comparisonId
                         + "\",\"reportHtml\":\"" + html + "\",\"reportJson\":\"" + json + "\","
-                        + "\"summary\":{\"verdict\":\"PASS_WITH_WARN\",\"withError\":0,\"totalApis\":3,"
-                        + "\"withWarnOnly\":3,\"inconclusive\":0,\"hardFailures\":0},"
+                        + "\"summary\":{\"verdict\":\"FAIL\",\"withError\":3,\"totalApis\":3,"
+                        + "\"hardFailures\":0},"
                         + "\"baseline\":{\"baseUri\":\"" + baseUri + "\",\"runId\":\"" + baseRunId + "\"},"
                         + "\"target\":{\"baseUri\":\"" + targetUri + "\",\"runId\":\"" + targetRunId + "\"}}",
                 StandardCharsets.UTF_8);

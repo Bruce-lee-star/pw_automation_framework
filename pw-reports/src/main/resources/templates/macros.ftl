@@ -186,7 +186,7 @@
   <#assign apiSummary = model.apiSummary!{}>
   <#assign apiCompare = model.apiCompare!{}>
   <#assign apiDiffBreakdown = model.apiDiffBreakdown!{}>
-  <div class="stats-grid no-composition<#if apiSummary.available!false> with-api-compare</#if>">
+  <div class="stats-grid no-composition<#if (apiSummary.available!false) && !(apiSummary.singleRound!false)> with-api-compare</#if>">
     <div class="stat-block result-block">
       <div class="stat-title">Result distribution</div>
       <div class="donut-box">
@@ -198,9 +198,6 @@
           <#if (model.warningCount!0) gt 0>
           <li><span class="dot" style="background:#0ea5e9"></span>Warning<span class="n">${model.warningCount}</span><span class="pct2">${model.warningPct}%</span></li>
           </#if>
-          <#if (model.inconclusiveCount!0) gt 0>
-          <li><span class="dot" style="background:#8b5cf6"></span>Incomplete<span class="n">${model.inconclusiveCount}</span><span class="pct2">${model.inconclusivePct}%</span></li>
-          </#if>
           <li><span class="dot" style="background:#d97706"></span>Pending<span class="n">${model.pendingCount}</span><span class="pct2">${model.pendingPct}%</span></li>
           <li><span class="dot" style="background:#94a3b8"></span>Skipped<span class="n">${model.skippedCount}</span><span class="pct2">${model.skippedPct}%</span></li>
         </ul>
@@ -211,14 +208,13 @@
           <i style="width:${model.failPct}%;background:#dc2626"></i>
           <i style="width:${model.errorPct}%;background:#ea580c"></i>
           <#if (model.warningCount!0) gt 0><i style="width:${model.warningPct}%;background:#0ea5e9"></i></#if>
-          <#if (model.inconclusiveCount!0) gt 0><i style="width:${model.inconclusivePct}%;background:#8b5cf6"></i></#if>
           <i style="width:${model.pendingPct}%;background:#d97706"></i>
           <i style="width:${model.skippedPct}%;background:#94a3b8"></i>
         </#if>
       </div>
     </div>
     <#-- API comparison 紧贴 Result distribution 与 Duration distribution 之间，同属 Statistics 卡 -->
-    <#if apiSummary.available!false>
+    <#if (apiSummary.available!false) && !(apiSummary.singleRound!false)>
     <div class="stat-block api-compare-block" data-section="api-compare-card">
       <div class="stat-title">API comparison</div>
       <#if apiCompare.total?has_content && (apiCompare.total gt 0)>
@@ -226,16 +222,12 @@
           <@donut apiCompare.segments apiCompare.total "${apiCompare.mismatchPct}%" "mismatch"/>
           <ul class="dist-list">
             <li><span class="dot" style="background:#16a34a"></span>Match<span class="n">${apiCompare.match}</span><span class="pct2">${apiCompare.matchPct}%</span></li>
-            <li><span class="dot" style="background:#0ea5e9"></span>Match with warnings<span class="n">${apiCompare.matchWithWarnings}</span><span class="pct2">${apiCompare.matchWithWarningsPct}%</span></li>
             <li><span class="dot" style="background:#dc2626"></span>Mismatch<span class="n">${apiCompare.mismatch}</span><span class="pct2">${apiCompare.mismatchPct}%</span></li>
-            <li><span class="dot" style="background:#8b5cf6"></span>Incomplete evidence<span class="n">${apiCompare.incomplete}</span><span class="pct2">${apiCompare.incompletePct}%</span></li>
           </ul>
         </div>
         <div class="stack-bar">
           <i style="width:${apiCompare.matchPct}%;background:#16a34a"></i>
-          <i style="width:${apiCompare.matchWithWarningsPct}%;background:#0ea5e9"></i>
           <i style="width:${apiCompare.mismatchPct}%;background:#dc2626"></i>
-          <i style="width:${apiCompare.incompletePct}%;background:#8b5cf6"></i>
         </div>
       </#if>
       <#if apiDiffBreakdown.rows?has_content>
@@ -268,7 +260,7 @@
       <@timingSummary model.timings/>
     </div>
   </div>
-  <#if apiSummary.available!false>
+  <#if (apiSummary.available!false) && !(apiSummary.singleRound!false)>
   <div class="api-compare-strip" data-section="api-statistics">
     <div class="api-stat"><span class="k">Result</span><span class="v"><#if model.migrationVerdictLabel?has_content>${model.migrationVerdictLabel?html}<#elseif model.migrationVerdict?has_content>${model.migrationVerdict?html}<#else>Comparison</#if></span></div>
     <#if model.migrationBaselineHost?has_content><div class="api-stat"><span class="k">Baseline</span><span class="v">${model.migrationBaselineHost?html}</span></div></#if>

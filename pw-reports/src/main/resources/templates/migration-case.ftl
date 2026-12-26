@@ -1,7 +1,7 @@
 <#--
-  API 迁移报告 · 用例页（对齐 Cucumber 的 <runId>/<runId>.html）：
-  展示该用例下每个 endpoint 的 BASELINE / CANDIDATE 全量 API 信息表格，
-  表格下方紧接该 endpoint 的逐字段对比结果。
+  API 报告 · 用例页（对齐 Cucumber 的 <runId>/<runId>.html）：
+  比对模式展示每个 endpoint 的 BASELINE / CANDIDATE 全量 API 信息表格与逐字段对比结果；
+  单轮模式展示每个 endpoint 的单边 API 请求/响应与用例状态，不出现对比分类。
 -->
 <!DOCTYPE html>
 <html lang="en">
@@ -19,7 +19,7 @@
 
 <div class="topbar">
   <div class="topbar-side"><a href="${classHref?html}">← back to test class</a></div>
-  <div class="topbar-title">API Migration Report</div>
+  <div class="topbar-title"><#if compare>API Migration Report<#else>API Test Report</#if></div>
   <div class="topbar-side is-right">
     <div class="topbar-stack"><span class="topbar-ver">Generated at ${generatedAtShort?html}</span></div>
   </div>
@@ -32,6 +32,7 @@
 <div class="card" data-section="api-case-header">
   <div class="cclass">${className?html}</div>
   <h2 class="feature-title">${caseTitle?html}</h2>
+  <#if compare>
   <div class="kpis k4">
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">API calls</div><div class="num">${calls?size?c}</div>
@@ -50,9 +51,26 @@
       <div class="pct">worst result across API calls</div>
     </div>
   </div>
+  <#else>
+  <div class="kpis k3" data-section="single-round-kpis">
+    <div class="kpi" style="--c:var(--primary)">
+      <div class="label">API calls</div><div class="num">${calls?size?c}</div>
+      <div class="pct">in this test case</div>
+    </div>
+    <div class="kpi" style="--c:var(--success)">
+      <div class="label">Test result</div><div class="num" style="font-size:18px"><#if caseStatus?has_content>${caseStatus?html}<#else>—</#if></div>
+      <div class="pct">from the test runner</div>
+    </div>
+    <div class="kpi" style="--c:var(--primary)">
+      <div class="label">Endpoint coverage</div><div class="num" style="font-size:18px">${calls?size?c}</div>
+      <div class="pct">API call(s) captured</div>
+    </div>
+  </div>
+  </#if>
 </div>
 
 <div class="card" data-section="api-case-endpoints">
+  <#if compare>
   <h3><span class="icon"></span>Endpoint comparisons<span class="aside">endpoint → BASELINE vs CANDIDATE → comparison results</span></h3>
   <#list calls as c>
     <section class="endpoint-section" data-call-verdict="${c.verdict?html}" data-call-endpoint="${c.endpoint?html}">
@@ -100,7 +118,7 @@
                   data-diff-kind="${it.diffClass?html}" data-diff-policy="${it.policySource?html}"
                   data-diff-endpoint="${it.endpoint?html}" data-diff-path="${it.path?html}" data-diff-field="${it.field?html}">
                 <td title="${it.type?html} · ${it.diffClass?html} · ${it.policySource?html}">
-                  <span class="flag <#if it.status == 'BLOCKING' || it.status == 'MISSING' || it.status == 'EXTRA'>bad<#elseif it.status == 'IGNORED'>ig<#elseif it.status == 'VOLATILE' || it.status == 'INCONCLUSIVE'>warn</#if>">${it.statusLabel?html}</span>
+                  <span class="flag <#if it.status == 'BLOCKING' || it.status == 'MISSING' || it.status == 'EXTRA'>bad<#elseif it.status == 'IGNORED'>ig<#else>warn</#if>">${it.statusLabel?html}</span>
                 </td>
                 <td class="name"><#if it.path?has_content>${it.path?html}<#else><span class="nil">—</span></#if></td>
                 <td class="name"><#if it.field?has_content>${it.field?html}<#else><span class="nil">—</span></#if></td>
@@ -119,6 +137,37 @@
       </#if>
     </section>
   </#list>
+  <#else>
+  <h3><span class="icon"></span>API calls<span class="aside">single round · request / response captured by the test</span></h3>
+  <#list calls as c>
+    <section class="endpoint-section" data-call-endpoint="${c.endpoint?html}" data-section="single-round-call">
+      <header class="endpoint-hd">
+        <span class="endpoint-kicker">Endpoint</span>
+        <span class="path">${c.endpoint?html}</span>
+        <#if (c.occurrenceIndex gt 0)><span class="occ">#${c.occurrenceIndex?c}</span></#if>
+        <div class="endpoint-meta">
+          <span class="code"><#if c.singleCode?? && c.singleCode?has_content>${c.singleCode?c}<#else>—</#if></span>
+          <span class="nd">${c.singleElapsed?html}</span>
+          <span class="nd"><#if c.singleBytes?? && c.singleBytes?has_content>${c.singleBytes?c} B<#else>—</#if></span>
+        </div>
+      </header>
+      <div class="endpoint-api">
+        <div class="endpoint-subhd">
+          <span class="subhd-title">API information</span>
+          <span class="aside"><#if c.singleUrl?has_content>${c.singleUrl?html}<#else>this run</#if></span>
+        </div>
+        <table class="tbl field-tbl single-field-tbl">
+          <colgroup><col class="f-name"/><col/></colgroup>
+          <thead><tr><th>Field</th><th>Value</th></tr></thead>
+          <tbody>
+            <#list c.requestSections as s><@singleSection s=s/></#list>
+            <#list c.responseSections as s><@singleSection s=s/></#list>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </#list>
+  </#if>
 </div>
 
 </div>

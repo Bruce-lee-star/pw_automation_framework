@@ -25,7 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 比对引擎契约（设计 §8 / §9）：verdict 优先级、逐字段命中、正文不截断、主机同源降级。
  *
  * <p>夹具纪律：两侧 {@code baseUri} 默认为<b>不同</b>主机（legacy vs new），
- * 否则 {@code SAME_HOST} 会把任何差异都压成 INCONCLUSIVE，用例就测不到差异判定本身。</p>
+ * 否则 {@code SAME_HOST} 会把任何差异都压成 FAIL，用例就测不到差异判定本身。</p>
  */
 class MigrationComparatorTest {
 
@@ -238,7 +238,7 @@ class MigrationComparatorTest {
         assertThat(diffsOf(result.report(), "API_EXTRA")).isEmpty();
         assertThat(result.report().path("apis").get(0).path("logicalCaseKey").asText())
                 .isEqualTo("TDD|LoginTest|deposit|");
-        assertThat(result.report().path("evidence").path("inconclusiveReasons").toString())
+        assertThat(result.report().path("evidence").path("failureReasons").toString())
                 .doesNotContain("LOGICAL_KEY_FALLBACK");
     }
 
@@ -309,7 +309,7 @@ class MigrationComparatorTest {
         MigrationComparator.Result result = new MigrationComparator()
                 .compare(base, cand, root.resolve("out-runerr"));
 
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
         assertThat(result.report().path("evidence").path("captureError").asLong()).isEqualTo(1);
         assertThat(result.report().path("runs").path("candidate").path("run").path("captureError").asLong())
                 .isEqualTo(1);
@@ -335,7 +335,7 @@ class MigrationComparatorTest {
     }
 
     @Test
-    @DisplayName("旧快照缺 logicalCaseKey：回退 caseId 并显式降 INCONCLUSIVE")
+    @DisplayName("旧快照缺 logicalCaseKey：回退 caseId 并显式降 FAIL")
     void legacySnapshotsWithoutLogicalKeyAreInconclusive() throws IOException {
         Path baseDir = roleDir("baseline", "run-base-111");
         Path candDir = roleDir("candidate", "run-cand-222");
@@ -348,8 +348,8 @@ class MigrationComparatorTest {
 
         var result = new MigrationComparator().compare(base, cand, root.resolve("out"));
 
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
-        assertThat(result.report().path("evidence").path("inconclusiveReasons").toString())
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
+        assertThat(result.report().path("evidence").path("failureReasons").toString())
                 .contains("LOGICAL_KEY_FALLBACK");
     }
 
@@ -429,7 +429,7 @@ class MigrationComparatorTest {
     }
 
     @Test
-    @DisplayName("脱敏/非数字状态码不再是相等：STATUS_INCOMPLETE + INCONCLUSIVE")
+    @DisplayName("脱敏/非数字状态码不再是相等：STATUS_INVALID + FAIL")
     void maskedStatusIsIncompleteNotEqual() throws IOException {
         Path baseDir = roleDir("baseline");
         Path candDir = roleDir("candidate");
@@ -442,8 +442,8 @@ class MigrationComparatorTest {
 
         var result = new MigrationComparator().compare(base, cand, root.resolve("out"));
 
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
-        assertThat(diffsOf(result.report(), "STATUS_INCOMPLETE")).isNotEmpty();
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
+        assertThat(diffsOf(result.report(), "STATUS_INVALID")).isNotEmpty();
         assertThat(diffsOf(result.report(), "STATUS_MISMATCH")).isEmpty();
     }
 
@@ -461,13 +461,13 @@ class MigrationComparatorTest {
 
         var result = new MigrationComparator(List.of(), 1, true).compare(base, cand, root.resolve("out"));
 
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
         assertThat(diffsOf(result.report(), "BODY_COMPARE_BUDGET_EXCEEDED")).isNotEmpty();
     }
 
     @Test
-    @DisplayName("回显类正文里的 Host：与易变头共用名单，只 WARN，不判 FAIL")
-    void volatileHeaderNameInsideBodyIsWarningOnly() throws IOException {
+    @DisplayName("回显类正文里的 Host：精确值对比，值不同即 Mismatch（只有用户策略可忽略）")
+    void volatileHeaderNameInsideBodyIsExactMismatch() throws IOException {
         Path baseDir = roleDir("baseline");
         Path candDir = roleDir("candidate");
         Path base = snapshot(baseDir, List.of(
@@ -477,16 +477,16 @@ class MigrationComparatorTest {
 
         var result = new MigrationComparator().compare(base, cand, root.resolve("out"));
 
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.PASS_WITH_WARN);
-        JsonNode diff = diffOf(result.report(), "VOLATILE_DIFFERENT");
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
+        JsonNode diff = diffOf(result.report(), "BODY_MISMATCH");
         assertThat(diff).isNotNull();
         assertThat(diff.path("path").asText()).isEqualTo("response.body.host");
-        assertThat(diff.path("level").asText()).isEqualTo("WARN");
+        assertThat(diff.path("level").asText()).isEqualTo("ERROR");
     }
 
     @Test
-    @DisplayName("易变头（date）变化只 WARN：PASS_WITH_WARN，不阻断流水线")
-    void volatileHeaderIsWarningOnly() throws IOException {
+    @DisplayName("易变头（date）变化：无内置 Dynamic 降级，精确值对比判 FAIL")
+    void volatileHeaderIsExactMismatch() throws IOException {
         Path base = snapshot(roleDir("baseline"), List.of(
                 record(roleDir("baseline"), "deposit", LEGACY, 200, "{\"id\":1}", "Mon, 01 Jan 2026")));
         Path cand = snapshot(roleDir("candidate"), List.of(
@@ -494,10 +494,10 @@ class MigrationComparatorTest {
 
         var result = new MigrationComparator().compare(base, cand, root.resolve("out"));
 
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.PASS_WITH_WARN);
-        JsonNode diff = diffOf(result.report(), "VOLATILE_DIFFERENT");
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
+        JsonNode diff = diffOf(result.report(), "FIELD_MISMATCH");
         assertThat(diff).isNotNull();
-        assertThat(diff.path("level").asText()).isEqualTo("WARN");
+        assertThat(diff.path("level").asText()).isEqualTo("ERROR");
     }
 
     @Test
@@ -579,7 +579,7 @@ class MigrationComparatorTest {
     }
 
     @Test
-    @DisplayName("基线缺失该 API：API_MISSING；failure.on.missing=false 时降为 WARN")
+    @DisplayName("基线缺失该 API：API_MISSING 判 FAIL；failure.on.missing=false 时记 IGNORE")
     void missingApiRespectsPolicy() throws IOException {
         Path base = snapshot(roleDir("baseline"), List.of(
                 record(roleDir("baseline"), "deposit", LEGACY, 200, "{\"id\":1}", "Mon")));
@@ -593,11 +593,11 @@ class MigrationComparatorTest {
 
         var lenient = new MigrationComparator(List.of(), MigrationSettings.DEFAULT_NODE_BUDGET, false)
                 .compare(base, cand, root.resolve("out-lenient"));
-        assertThat(lenient.verdict()).isEqualTo(MigrationComparator.Verdict.PASS_WITH_WARN);
+        assertThat(lenient.verdict()).isEqualTo(MigrationComparator.Verdict.EQUAL);
     }
 
     @Test
-    @DisplayName("两轮 Host 相同：INCONCLUSIVE + SAME_HOST（防同环境自比假绿）")
+    @DisplayName("两轮 Host 相同：FAIL + SAME_HOST（防同环境自比假绿）")
     void sameHostIsInconclusive() throws IOException {
         Path base = snapshot(roleDir("baseline"), List.of(
                 record(roleDir("baseline"), "deposit", LEGACY, 200, "{\"id\":1}", "Mon")));
@@ -606,8 +606,8 @@ class MigrationComparatorTest {
 
         var result = new MigrationComparator().compare(base, cand, root.resolve("out"));
 
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
-        assertThat(result.report().path("evidence").path("inconclusiveReasons").toString())
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
+        assertThat(result.report().path("evidence").path("failureReasons").toString())
                 .contains("SAME_HOST");
         assertThat(result.report().path("evidence").path("snapshotComplete").asBoolean()).isFalse();
     }
@@ -624,14 +624,14 @@ class MigrationComparatorTest {
 
         var result = new MigrationComparator().compare(base, cand, root.resolve("out-uri"));
 
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
-        assertThat(result.report().path("evidence").path("inconclusiveReasons").toString())
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
+        assertThat(result.report().path("evidence").path("failureReasons").toString())
                 .contains("SAME_HOST");
         assertThat(result.report().path("evidence").path("hosts").path("changed").asBoolean()).isFalse();
     }
 
     @Test
-    @DisplayName("快照缺失：INCONCLUSIVE + SNAPSHOT_UNAVAILABLE，不得当成 PASS")
+    @DisplayName("快照缺失：FAIL + SNAPSHOT_UNAVAILABLE，不得当成 PASS")
     void missingSnapshotIsInconclusive() throws IOException {
         Path base = snapshot(roleDir("baseline"), List.of(
                 record(roleDir("baseline"), "deposit", LEGACY, 200, "{\"id\":1}", "Mon")));
@@ -639,27 +639,24 @@ class MigrationComparatorTest {
 
         var result = new MigrationComparator().compare(base, cand, root.resolve("out"));
 
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
-        assertThat(result.report().path("evidence").path("inconclusiveReasons").toString())
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
+        assertThat(result.report().path("evidence").path("failureReasons").toString())
                 .contains("SNAPSHOT_UNAVAILABLE");
     }
 
     @Test
-    @DisplayName("verdict 优先级：INCONCLUSIVE > FAIL > PASS_WITH_WARN")
+    @DisplayName("verdict 优先级：精确值口径只有 FAIL > EQUAL")
     void verdictPrecedence() {
-        var inconclusive = MigrationComparator.Verdict.INCONCLUSIVE;
         var fail = MigrationComparator.Verdict.FAIL;
-        var warn = MigrationComparator.Verdict.PASS_WITH_WARN;
         var equal = MigrationComparator.Verdict.EQUAL;
 
-        assertThat(equal.worse(warn)).isEqualTo(warn);
-        assertThat(warn.worse(fail)).isEqualTo(fail);
-        assertThat(fail.worse(inconclusive)).isEqualTo(inconclusive);
-        assertThat(inconclusive.worse(equal)).isEqualTo(inconclusive);
+        assertThat(equal.worse(equal)).isEqualTo(equal);
+        assertThat(equal.worse(fail)).isEqualTo(fail);
+        assertThat(fail.worse(equal)).isEqualTo(fail);
     }
 
     @Test
-    @DisplayName("只有分片、没有 snapshot.json：记录仍合并出来，但判 INCONCLUSIVE + SNAPSHOT_INCOMPLETE")
+    @DisplayName("只有分片、没有 snapshot.json：记录仍合并出来，但判 FAIL + SNAPSHOT_INCOMPLETE")
     void partsOnlyIsInconclusive() throws IOException {
         Path baseDir = roleDir("baseline");
         ObjectNode baseRecord = record(baseDir, "deposit", LEGACY, 200, "{\"id\":1}", "Mon");
@@ -674,14 +671,14 @@ class MigrationComparatorTest {
 
         // 这一轮没跑完（没合并出 snapshot.json）：合并出的记录仍要能看见，但绝不判绿
         assertThat(result.report().path("summary").path("totalApis").asInt()).isEqualTo(1);
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
-        assertThat(result.report().path("evidence").path("inconclusiveReasons").toString())
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
+        assertThat(result.report().path("evidence").path("failureReasons").toString())
                 .contains("SNAPSHOT_INCOMPLETE");
         assertThat(result.report().path("evidence").path("captureError").asLong()).isZero();
     }
 
     @Test
-    @DisplayName("status mismatch 只记 hardFailures：同 Host 不可比时 INCONCLUSIVE 仍优先")
+    @DisplayName("status mismatch 只记 hardFailures：同 Host 不可比时 FAIL 仍优先")
     void statusMismatchDoesNotOverrideInconclusive() throws IOException {
         ApiComparisonPolicy policy = ApiComparisonPolicy.empty().ignoreFields("responseCode");
         Path baseDir = roleDir("baseline");
@@ -693,9 +690,9 @@ class MigrationComparatorTest {
 
         var result = new MigrationComparator().compare(base, cand, root.resolve("out-hard-fail"));
 
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
         assertThat(result.report().path("summary").path("hardFailures").asInt()).isEqualTo(1);
-        assertThat(result.report().path("evidence").path("inconclusiveReasons").toString())
+        assertThat(result.report().path("evidence").path("failureReasons").toString())
                 .contains("SAME_HOST");
         JsonNode diff = diffOf(result.report(), "STATUS_MISMATCH");
         assertThat(diff).isNotNull();
@@ -707,7 +704,7 @@ class MigrationComparatorTest {
     }
 
     @Test
-    @DisplayName("一侧无响应码（0 vs 200）：证据不全，INCONCLUSIVE 而非硬失败")
+    @DisplayName("一侧无响应码（0 vs 200）：证据不全，FAIL 而非硬失败")
     void missingStatusCodeIsInconclusive() throws IOException {
         Path baseDir = roleDir("baseline");
         Path candDir = roleDir("candidate");
@@ -718,8 +715,8 @@ class MigrationComparatorTest {
 
         var result = new MigrationComparator().compare(base, cand, root.resolve("out-zero-status"));
 
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
-        JsonNode diff = diffOf(result.report(), "STATUS_INCOMPLETE");
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
+        JsonNode diff = diffOf(result.report(), "STATUS_INVALID");
         assertThat(diff).isNotNull();
         assertThat(diff.path("path").asText()).isEqualTo("response.responseCode");
         assertThat(diff.path("hardFail").asBoolean()).isFalse();
@@ -863,7 +860,7 @@ class MigrationComparatorTest {
     }
 
     @Test
-    @DisplayName("bodyOverLimit + STATUS_MISMATCH：单 API verdict 仍是 INCONCLUSIVE")
+    @DisplayName("bodyOverLimit + STATUS_MISMATCH：单 API verdict 仍是 FAIL")
     void bodyOverLimitKeepsApiInconclusiveDespiteStatusMismatch() throws IOException {
         Path baseDir = roleDir("baseline");
         Path candDir = roleDir("candidate");
@@ -876,15 +873,15 @@ class MigrationComparatorTest {
         var result = new MigrationComparator().compare(base, cand, root.resolve("out-overlimit-hardfail"));
 
         assertThat(result.report().path("apis").get(0).path("verdict").asText())
-                .isEqualTo("INCONCLUSIVE");
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+                .isEqualTo("FAIL");
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
         assertThat(result.report().path("summary").path("hardFailures").asInt()).isEqualTo(1);
         assertThat(diffOf(result.report(), "BODY_OVER_LIMIT")).isNotNull();
         assertThat(diffOf(result.report(), "STATUS_MISMATCH")).isNotNull();
     }
 
     @Test
-    @DisplayName("单侧缺策略 + STATUS_MISMATCH：单 API verdict 仍是 INCONCLUSIVE")
+    @DisplayName("单侧缺策略 + STATUS_MISMATCH：单 API verdict 仍是 FAIL")
     void missingPolicyKeepsApiInconclusiveDespiteStatusMismatch() throws IOException {
         ApiComparisonPolicy policy = ApiComparisonPolicy.empty().ignoreFields("amount");
         Path baseDir = roleDir("baseline");
@@ -897,15 +894,15 @@ class MigrationComparatorTest {
         var result = new MigrationComparator().compare(base, cand, root.resolve("out-policy-hardfail"));
 
         assertThat(result.report().path("apis").get(0).path("verdict").asText())
-                .isEqualTo("INCONCLUSIVE");
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+                .isEqualTo("FAIL");
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
         assertThat(result.report().path("summary").path("hardFailures").asInt()).isEqualTo(1);
         assertThat(diffOf(result.report(), "POLICY_SNAPSHOT_MISSING")).isNotNull();
         assertThat(diffOf(result.report(), "STATUS_MISMATCH")).isNotNull();
     }
 
     @Test
-    @DisplayName("旧快照两侧都缺策略节点：记 POLICY_SNAPSHOT_MISSING WARN，但仍保持 EQUAL")
+    @DisplayName("旧快照两侧都缺策略节点：不产生噪音差异，保持 EQUAL")
     void oldSnapshotsWithoutPolicyRemainEqual() throws IOException {
         Path baseDir = roleDir("baseline");
         Path candDir = roleDir("candidate");
@@ -917,14 +914,11 @@ class MigrationComparatorTest {
         var result = new MigrationComparator().compare(base, cand, root.resolve("out-old-policy"));
 
         assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.EQUAL);
-        JsonNode diff = diffOf(result.report(), "POLICY_SNAPSHOT_MISSING");
-        assertThat(diff).isNotNull();
-        assertThat(diff.path("level").asText()).isEqualTo("WARN");
-        assertThat(diff.path("diffClass").asText()).isEqualTo("VOLATILE");
+        assertThat(diffOf(result.report(), "POLICY_SNAPSHOT_MISSING")).isNull();
     }
 
     @Test
-    @DisplayName("单侧缺策略快照：INCONCLUSIVE，不凭空假定两侧策略一致")
+    @DisplayName("单侧缺策略快照：FAIL，不凭空假定两侧策略一致")
     void singleSideMissingPolicyIsInconclusive() throws IOException {
         ApiComparisonPolicy policy = ApiComparisonPolicy.empty().ignoreFields("amount");
         Path baseDir = roleDir("baseline");
@@ -936,16 +930,16 @@ class MigrationComparatorTest {
 
         var result = new MigrationComparator().compare(base, cand, root.resolve("out-one-sided-policy"));
 
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
         JsonNode diff = diffOf(result.report(), "POLICY_SNAPSHOT_MISSING");
         assertThat(diff).isNotNull();
         assertThat(diff.path("baseline").asText()).isEqualTo("present");
         assertThat(diff.path("candidate").asText()).isEqualTo("absent");
-        assertThat(result.report().path("summary").path("inconclusive").asInt()).isEqualTo(1);
+        assertThat(result.report().path("summary").path("withError").asInt()).isEqualTo(1);
     }
 
     @Test
-    @DisplayName("两轮代码策略不一致：COMPARISON_POLICY_MISMATCH + INCONCLUSIVE")
+    @DisplayName("两轮代码策略不一致：COMPARISON_POLICY_MISMATCH + FAIL")
     void policyDriftIsInconclusive() throws IOException {
         Path baseDir = roleDir("baseline");
         Path candDir = roleDir("candidate");
@@ -958,26 +952,26 @@ class MigrationComparatorTest {
 
         var result = new MigrationComparator().compare(base, cand, root.resolve("out-policy-drift"));
 
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
         JsonNode diff = diffOf(result.report(), "COMPARISON_POLICY_MISMATCH");
         assertThat(diff).isNotNull();
         assertThat(diff.path("path").asText()).isEqualTo("comparisonPolicy");
-        assertThat(diff.path("level").asText()).isEqualTo("WARN");
+        assertThat(diff.path("level").asText()).isEqualTo("ERROR");
         assertThat(diff.path("baseline").asText()).doesNotContain("amount");
         assertThat(diff.path("candidate").asText()).contains("amount");
     }
 
     @Test
-    @DisplayName("两轮空快照：判 INCONCLUSIVE + NO_EVIDENCE，绝不输出 EQUAL 假绿")
+    @DisplayName("两轮空快照：判 FAIL + NO_EVIDENCE，绝不输出 EQUAL 假绿")
     void emptySnapshotsAreInconclusiveNotEqual() throws IOException {
         Path base = snapshot(roleDir("baseline"), List.of());
         Path cand = snapshot(roleDir("candidate"), List.of());
 
         var result = new MigrationComparator().compare(base, cand, root.resolve("out-empty"));
 
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
         assertThat(result.report().path("apis").size()).isZero();
-        assertThat(result.report().path("evidence").path("inconclusiveReasons").toString())
+        assertThat(result.report().path("evidence").path("failureReasons").toString())
                 .contains("NO_EVIDENCE");
     }
 
@@ -1193,8 +1187,8 @@ class MigrationComparatorTest {
                 root.resolve("out-no-evidence-cases"));
         JsonNode report = result.report();
 
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
-        assertThat(report.path("evidence").path("inconclusiveReasons").toString())
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
+        assertThat(report.path("evidence").path("failureReasons").toString())
                 .contains("NO_EVIDENCE");
         JsonNode baseCases = report.path("runs").path("baseline").path("cases");
         JsonNode candCases = report.path("runs").path("candidate").path("cases");
@@ -1335,12 +1329,12 @@ class MigrationComparatorTest {
                 .isEqualTo(1);
         assertThat(report.path("runs").path("baseline").path("cases").get(0)
                 .path("records").asInt()).isEqualTo(1);
-        assertThat(report.path("evidence").path("inconclusiveReasons").toString())
+        assertThat(report.path("evidence").path("failureReasons").toString())
                 .doesNotContain("RERUN_FINAL_ATTEMPT_EVIDENCE_GAP");
     }
 
     @Test
-    @DisplayName("rerun 最终 attempt 无接口证据：不回退旧 attempt，整轮降 INCONCLUSIVE")
+    @DisplayName("rerun 最终 attempt 无接口证据：不回退旧 attempt，整轮降 FAIL")
     void rerunFinalAttemptWithoutEvidenceIsInconclusive() throws IOException {
         String logical = "TDD|RetryTest|flaky|/orders/1001";
         Path baseDir = roleDir("baseline", "run-base-1");
@@ -1367,8 +1361,8 @@ class MigrationComparatorTest {
                 root.resolve("out-rerun-final-gap"));
         JsonNode report = result.report();
 
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
-        assertThat(report.path("evidence").path("inconclusiveReasons").toString())
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
+        assertThat(report.path("evidence").path("failureReasons").toString())
                 .contains("RERUN_FINAL_ATTEMPT_EVIDENCE_GAP");
         assertThat(report.path("summary").path("baselineRerunCases").asInt()).isEqualTo(1);
         assertThat(report.path("runs").path("baseline").path("cases").get(0)
@@ -1405,7 +1399,7 @@ class MigrationComparatorTest {
         var result = new MigrationComparator().compare(base, cand, root.resolve("out-rerun-distinct-ids"));
 
         assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.EQUAL);
-        assertThat(result.report().path("evidence").path("inconclusiveReasons").toString())
+        assertThat(result.report().path("evidence").path("failureReasons").toString())
                 .doesNotContain("RERUN_FINAL_ATTEMPT_EVIDENCE_GAP");
     }
 
@@ -1428,7 +1422,7 @@ class MigrationComparatorTest {
     }
 
     @Test
-    @DisplayName("正文 sidecar 缺失属于证据不完整：必须降 INCONCLUSIVE，不能伪造 BODY_MISMATCH 契约失败")
+    @DisplayName("正文 sidecar 缺失属于证据不完整：必须降 FAIL，不能伪造 BODY_MISMATCH 契约失败")
     void missingBodySidecarIsInconclusiveNotContractFailure() throws IOException {
         Path baseDir = roleDir("baseline", "run-base-1");
         Path candDir = roleDir("candidate", "run-cand-2");
@@ -1440,7 +1434,7 @@ class MigrationComparatorTest {
 
         var result = new MigrationComparator().compare(base, cand, root.resolve("out-missing-sidecar"));
 
-        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.INCONCLUSIVE);
+        assertThat(result.verdict()).isEqualTo(MigrationComparator.Verdict.FAIL);
         assertThat(diffsOf(result.report(), "BODY_MISMATCH")).isEmpty();
         assertThat(diffsOf(result.report(), "BODY_EVIDENCE_MISSING")).isNotEmpty();
         assertThat(result.report().path("summary").path("hardFailures").asInt()).isZero();

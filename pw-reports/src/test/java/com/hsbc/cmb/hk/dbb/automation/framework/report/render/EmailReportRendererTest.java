@@ -308,7 +308,7 @@ class EmailReportRendererTest {
                         + "{\"level\":\"ERROR\",\"type\":\"FIELD_MISMATCH\",\"diffClass\":\"MISMATCH\"},"
                         + "{\"level\":\"ERROR\",\"type\":\"FIELD_MISSING\",\"diffClass\":\"MISMATCH\"},"
                         + "{\"level\":\"ERROR\",\"type\":\"FIELD_EXTRA\",\"diffClass\":\"MISMATCH\"},"
-                        + "{\"level\":\"WARN\",\"type\":\"VOLATILE_DIFFERENT\",\"diffClass\":\"VOLATILE\","
+                        + "{\"level\":\"IGNORE\",\"type\":\"IGNORED\",\"diffClass\":\"IGNORED\","
                         + "\"path\":\"response.body.nonce\",\"policySource\":\"CODE\"}]}]}",
                 StandardCharsets.UTF_8);
 

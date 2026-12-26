@@ -88,21 +88,23 @@ public final class MigrationHtmlRenderer {
     /**
      * 生成与 Cucumber 报告对齐的三级页面：
      * {@code index.html} → {@code class-<name>.html}（测试类下用例清单） →
-     * {@code case-<name>.html}（该用例每个 endpoint 的 BASELINE/CANDIDATE 全量表格与对比结果）。
+     * {@code case-<name>.html}（该用例每个 endpoint 的 API 信息；比对模式额外展示 BASELINE/CANDIDATE 与对比结果）。
+     * 单轮执行（compare=false）同样生成三级页，只展示单边 API 请求/响应与用例状态，不出现对比分类。
      * 同时写 {@code class-index.json} 供 index/email 接线，不改已有的 migration-report.html 契约。
      */
     public void renderPages(JsonNode report, Path outDir, String indexHref) throws IOException {
         Map<String, Object> model = model(report);
         render(report, outDir, indexHref);
-        if (!Boolean.TRUE.equals(model.get("compare"))) {
-            return;
-        }
+        boolean compare = Boolean.TRUE.equals(model.get("compare"));
         String backToIndex = indexHref == null || indexHref.isBlank() ? "index.html" : indexHref;
+        Map<String, String> singleStatuses = compare ? Map.of() : caseStatuses(model);
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> classGroups = (List<Map<String, Object>>) model.get("classGroups");
         ObjectNode manifest = MAPPER.createObjectNode();
         manifest.put("generatedAt", text(report, "generatedAt"));
         manifest.put("reportHtml", FILE_NAME);
+        manifest.put("compare", compare);
+        manifest.put("singleRound", !compare);
         ArrayNode classEntries = manifest.putArray("classes");
         Set<String> usedFiles = new LinkedHashSet<>();
         for (Map<String, Object> group : classGroups) {
@@ -114,10 +116,17 @@ public final class MigrationHtmlRenderer {
             classModel.put("generatedAtShort", model.get("generatedAtShort"));
             classModel.put("className", displayClass);
             classModel.put("indexHref", backToIndex);
+            classModel.put("compare", compare);
+            classModel.put("onlySideLabel", model.get("onlySideLabel"));
             List<Map<String, Object>> caseRows = new ArrayList<>();
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> cases = (List<Map<String, Object>>) group.get("cases");
             for (Map<String, Object> cp : cases) {
+                String status = singleStatuses.getOrDefault(text(cp.get("caseName")), "");
+                if (status.isEmpty()) {
+                    status = singleStatuses.getOrDefault(text(cp.get("key")), "");
+                }
+                cp.put("caseStatus", status);
                 String casePage = uniqueFile("case-" + slug(text(cp.get("caseName"))) + ".html", usedFiles);
                 Map<String, Object> caseModel = new LinkedHashMap<>();
                 caseModel.putAll(cp);
@@ -127,6 +136,8 @@ public final class MigrationHtmlRenderer {
                 caseModel.put("caseTitle", cp.get("caseTitle"));
                 caseModel.put("classHref", classPage);
                 caseModel.put("indexHref", backToIndex);
+                caseModel.put("compare", compare);
+                caseModel.put("onlySideLabel", model.get("onlySideLabel"));
                 processTemplate(CASE_TEMPLATE, outDir.resolve(casePage), caseModel);
 
                 Map<String, Object> row = new LinkedHashMap<>();
@@ -134,35 +145,37 @@ public final class MigrationHtmlRenderer {
                 row.put("caseHref", casePage);
                 row.put("verdict", cp.get("worstVerdict"));
                 row.put("verdictLabel", cp.get("worstVerdictLabel"));
+                row.put("caseStatus", status);
                 row.put("occurrences", cp.get("occurrences"));
                 row.put("blocking", cp.get("blocking"));
-                row.put("volatile", cp.get("volatile"));
                 row.put("ignored", cp.get("ignored"));
                 caseRows.add(row);
             }
-            classModel.putAll(group);
-            classModel.put("className", displayClass);
-            classModel.put("cases", caseRows);
-            processTemplate(CLASS_TEMPLATE, outDir.resolve(classPage), classModel);
-
             int passedCases = 0;
             int blockingApis = 0;
             for (Map<String, Object> cp : cases) {
-                String verdict = text(cp.get("worstVerdict"));
-                if ("EQUAL".equals(verdict) || "PASS_WITH_WARN".equals(verdict)) {
-                    passedCases++;
-                }
-                if (cp.get("calls") instanceof List<?> cpCalls) {
-                    for (Object c : cpCalls) {
-                        if (c instanceof Map<?, ?> call) {
-                            String callVerdict = text(call.get("verdict"));
-                            if ("FAIL".equals(callVerdict) || "INCONCLUSIVE".equals(callVerdict)) {
+                if (compare) {
+                    String verdict = text(cp.get("worstVerdict"));
+                    if ("EQUAL".equals(verdict)) {
+                        passedCases++;
+                    }
+                    if (cp.get("calls") instanceof List<?> cpCalls) {
+                        for (Object c : cpCalls) {
+                            if (c instanceof Map<?, ?> call && "FAIL".equals(text(call.get("verdict")))) {
                                 blockingApis++;
                             }
                         }
                     }
+                } else if ("PASSED".equalsIgnoreCase(text(cp.get("caseStatus")))) {
+                    passedCases++;
                 }
             }
+            classModel.putAll(group);
+            classModel.put("className", displayClass);
+            classModel.put("cases", caseRows);
+            classModel.put("passedCases", passedCases);
+            processTemplate(CLASS_TEMPLATE, outDir.resolve(classPage), classModel);
+
             ObjectNode entry = classEntries.addObject();
             entry.put("className", displayClass).put("pageHref", classPage)
                     .put("cases", cases.size())
@@ -171,19 +184,47 @@ public final class MigrationHtmlRenderer {
                     .put("passPct", cases.isEmpty() ? 100 : (int) Math.round(passedCases * 100.0 / cases.size()))
                     .put("occurrences", (Integer) group.get("occurrences"))
                     .put("blockingApis", blockingApis)
-                    .put("blocking", (Integer) group.get("blocking"))
-                    .put("mismatch", (Integer) group.get("mismatch"))
-                    .put("missing", (Integer) group.get("missing"))
-                    .put("extra", (Integer) group.get("extra"))
-                    .put("volatile", (Integer) group.get("volatile"))
-                    .put("ignored", (Integer) group.get("ignored"))
-                    .put("equal", (Integer) group.get("equal"))
-                    .put("inconclusive", (Integer) group.get("inconclusive"))
+                    .put("blocking", compare ? (Integer) group.get("blocking") : 0)
+                    .put("mismatch", compare ? (Integer) group.get("mismatch") : 0)
+                    .put("missing", compare ? (Integer) group.get("missing") : 0)
+                    .put("extra", compare ? (Integer) group.get("extra") : 0)
+                    .put("ignored", compare ? (Integer) group.get("ignored") : 0)
+                    .put("equal", compare ? (Integer) group.get("equal") : 0)
                     .put("worstVerdict", text(group.get("worstVerdict")))
                     .put("worstVerdictLabel", text(group.get("worstVerdictLabel")));
         }
         Files.writeString(outDir.resolve(CLASS_INDEX_FILE),
                 MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(manifest), StandardCharsets.UTF_8);
+    }
+
+    /** 单轮报告按用例名/用例 id 索引真实 runner 状态，供三级页展示 Pass / Fail。 */
+    @SuppressWarnings("unchecked")
+    private static Map<String, String> caseStatuses(Map<String, Object> model) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (!(model.get("detail") instanceof Map<?, ?> detail)) {
+            return out;
+        }
+        String onlySide = text(model.get("onlySide"));
+        if (!(detail.get(onlySide) instanceof Map<?, ?> side)
+                || !(side.get("cases") instanceof List<?> cases)) {
+            return out;
+        }
+        for (Object item : cases) {
+            if (!(item instanceof Map<?, ?> c)) {
+                continue;
+            }
+            String status = text(c.get("status"));
+            if (status.isEmpty()) {
+                continue;
+            }
+            for (String key : List.of("caseId", "scenario", "caseName")) {
+                String value = text(c.get(key));
+                if (!value.isEmpty()) {
+                    out.putIfAbsent(value, status);
+                }
+            }
+        }
+        return out;
     }
 
     private static void processTemplate(String templateName, Path target, Map<String, Object> model)
@@ -232,7 +273,11 @@ public final class MigrationHtmlRenderer {
         model.put("hosts", hostsView(evidence.path("hosts")));
         model.put("captureError", evidence.path("captureError").asLong(0));
         model.put("snapshotComplete", evidence.path("snapshotComplete").asBoolean(false));
-        model.put("reasons", stringList(evidence.path("inconclusiveReasons")));
+        JsonNode reasonsNode = evidence.path("failureReasons");
+        if (reasonsNode.isMissingNode()) {
+            reasonsNode = evidence.path("inconclusiveReasons");
+        }
+        model.put("reasons", stringList(reasonsNode));
         model.put("ignoredPaths", stringList(report.path("effective").path("ignoredPaths")));
         model.put("summary", summaryView(report.path("summary")));
         // 3.0 报告带 runs（run + cases）；2.x 报告只有 evidence.runs（扁平元信息），
@@ -390,8 +435,7 @@ public final class MigrationHtmlRenderer {
                 if (!(diffObj instanceof Map<?, ?> diff)) {
                     continue;
                 }
-                String diffClass = String.valueOf(diff.get("diffClass"));
-                String listKey = "VOLATILE".equals(diffClass) ? "IGNORED" : diffClass;
+                String listKey = "IGNORE".equals(diff.get("level")) ? "IGNORED" : "MISMATCH";
                 Map<String, Object> list = byClass.get(listKey);
                 if (list == null) {
                     continue;
@@ -404,6 +448,9 @@ public final class MigrationHtmlRenderer {
                 for (Map.Entry<?, ?> entry : diff.entrySet()) {
                     item.put(String.valueOf(entry.getKey()), entry.getValue());
                 }
+                // 精确值口径：除用户策略显式忽略外，任何差异都归 MISMATCH，
+                // 历史 JSON 里的 VOLATILE / WARN 不得在报告中复活为 Dynamic 分类。
+                item.put("diffClass", "IGNORED".equals(listKey) ? "IGNORED" : "MISMATCH");
                 ((List<Map<String, Object>>) list.get("items")).add(item);
             }
         }
@@ -493,10 +540,8 @@ public final class MigrationHtmlRenderer {
                 g.put("mismatch", 0);
                 g.put("missing", 0);
                 g.put("extra", 0);
-                g.put("volatile", 0);
                 g.put("ignored", 0);
                 g.put("equal", 0);
-                g.put("inconclusive", 0);
                 g.put("occurrences", 0);
                 return g;
             });
@@ -504,8 +549,7 @@ public final class MigrationHtmlRenderer {
             List<Map<String, Object>> cases = (List<Map<String, Object>>) group.get("cases");
             cases.add(cp);
             group.put("occurrences", (Integer) group.get("occurrences") + (Integer) cp.get("occurrences"));
-            for (String key : List.of("blocking", "mismatch", "missing", "extra",
-                    "volatile", "ignored", "equal", "inconclusive")) {
+            for (String key : List.of("blocking", "mismatch", "missing", "extra", "ignored", "equal")) {
                 group.put(key, (Integer) group.get(key) + (Integer) cp.get(key));
             }
             String verdict = text(cp.get("worstVerdict"));
@@ -550,10 +594,8 @@ public final class MigrationHtmlRenderer {
                 g.put("mismatch", 0);
                 g.put("missing", 0);
                 g.put("extra", 0);
-                g.put("volatile", 0);
                 g.put("ignored", 0);
                 g.put("equal", 0);
-                g.put("inconclusive", 0);
                 g.put("occurrences", 0);
                 g.put("endpoints", new LinkedHashSet<String>());
                 g.put("items", new ArrayList<Map<String, Object>>());
@@ -576,7 +618,7 @@ public final class MigrationHtmlRenderer {
             Map<String, Map<String, Object>> ignoredFields = new LinkedHashMap<>();
             for (Map<String, Object> item : callItems) {
                 String status = text(item.get("status"));
-                if ("IGNORED".equals(status) || "VOLATILE".equals(status)) {
+                if ("IGNORED".equals(status)) {
                     String path = text(item.get("path"));
                     if (!path.isEmpty()) {
                         ignoredFields.computeIfAbsent(path, p -> {
@@ -608,17 +650,11 @@ public final class MigrationHtmlRenderer {
                 if ("BLOCKING".equals(status) || "MISSING".equals(status) || "EXTRA".equals(status)) {
                     group.put("blocking", (Integer) group.get("blocking") + 1);
                 }
-                if ("VOLATILE".equals(status)) {
-                    // 易变值由用户策略声明不参与对比，与忽略字段同口径计数
-                    group.put("ignored", (Integer) group.get("ignored") + 1);
-                }
                 String key = switch (status) {
                     case "BLOCKING" -> "mismatch";
                     case "MISSING" -> "missing";
                     case "EXTRA" -> "extra";
-                    case "VOLATILE" -> "volatile";
                     case "IGNORED" -> "ignored";
-                    case "INCONCLUSIVE" -> "inconclusive";
                     default -> "equal";
                 };
                 group.put(key, (Integer) group.get(key) + 1);
@@ -685,6 +721,12 @@ public final class MigrationHtmlRenderer {
         call.put("candBytes", api.get("candBytes"));
         call.put("baseUrl", text(api.get("baseUrl")));
         call.put("candUrl", text(api.get("candUrl")));
+        boolean singleBaseline = Boolean.TRUE.equals(api.get("hasBaseline"))
+                && !Boolean.TRUE.equals(api.get("hasCandidate"));
+        call.put("singleCode", singleBaseline ? api.get("baseCode") : api.get("candCode"));
+        call.put("singleElapsed", text(singleBaseline ? api.get("baseElapsed") : api.get("candElapsed")));
+        call.put("singleBytes", singleBaseline ? api.get("baseBytes") : api.get("candBytes"));
+        call.put("singleUrl", text(singleBaseline ? api.get("baseUrl") : api.get("candUrl")));
         call.put("requestSections", api.get("requestSections"));
         call.put("responseSections", api.get("responseSections"));
         return call;
@@ -697,8 +739,7 @@ public final class MigrationHtmlRenderer {
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("status", status);
         item.put("endpoint", endpoint);
-        item.put("statusLabel", "VOLATILE".equals(status) || "IGNORED".equals(status)
-                ? "Ignored" : MigrationDiffTaxonomy.label(status));
+        item.put("statusLabel", MigrationDiffTaxonomy.label(status));
         item.put("path", path);
         item.put("field", field);
         item.put("type", type);
@@ -809,25 +850,30 @@ public final class MigrationHtmlRenderer {
             group.putAll(caseFacts(runs.path("candidate"),
                     text(group.get("candidateCaseId")), logicalKey, "cand"));
             int blocking = 0;
-            int warn = 0;
+            int ignored = 0;
             String caseVerdict = "EQUAL";
             for (Map<String, Object> api : bucket) {
                 String verdict = String.valueOf(api.get("verdict"));
                 if ("FAIL".equals(verdict) || "INCONCLUSIVE".equals(verdict)) {
                     blocking++;
-                } else if ("PASS_WITH_WARN".equals(verdict)) {
-                    warn++;
+                }
+                if (api.get("diffs") instanceof List<?> diffs) {
+                    for (Object d : diffs) {
+                        if (d instanceof Map<?, ?> diff && "IGNORE".equals(String.valueOf(diff.get("level")))) {
+                            ignored++;
+                        }
+                    }
                 }
                 if (verdictRank(verdict) > verdictRank(caseVerdict)) {
                     caseVerdict = verdict;
                 }
             }
             if (bucket.isEmpty()) {
-                // 没有 API 证据可比对时不能显示 NO-DRIFT 假绿；真实用例状态由 caseResults 单独呈现。
-                caseVerdict = "INCONCLUSIVE";
+                // 没有 API 证据可比对时不能显示 MATCH 假绿；真实用例状态由 caseResults 单独呈现。
+                caseVerdict = "FAIL";
             }
             group.put("blocking", blocking);
-            group.put("warn", warn);
+            group.put("ignored", ignored);
             group.put("caseVerdict", caseVerdict);
             group.put("caseVerdictLabel", verdictLabel(caseVerdict));
         }
@@ -1007,8 +1053,6 @@ public final class MigrationHtmlRenderer {
         view.put("totalApis", summary.path("totalApis").asInt(0));
         view.put("equal", summary.path("equal").asInt(0));
         view.put("withError", summary.path("withError").asInt(0));
-        view.put("withWarnOnly", summary.path("withWarnOnly").asInt(0));
-        view.put("inconclusive", summary.path("inconclusive").asInt(0));
         view.put("verdict", text(summary, "verdict"));
         view.put("verdictLabel", verdictLabel(text(summary, "verdict")));
         view.put("ignoredFields", summary.path("ignoredFields").asInt(0));
@@ -1615,11 +1659,8 @@ public final class MigrationHtmlRenderer {
         for (JsonNode diff : diffs) {
             Map<String, Object> view = new LinkedHashMap<>();
             String level = diff.path("level").asText("");
-            String diffClass = diff.path("diffClass").asText("");
-            if (diffClass.isBlank()) {
-                diffClass = "IGNORE".equals(level) ? "IGNORED"
-                        : "WARN".equals(level) ? "VOLATILE" : "MISMATCH";
-            }
+            // 精确值口径：只认 IGNORE 与 MISMATCH，历史 VOLATILE / WARN 差异不再单独成态。
+            String diffClass = "IGNORE".equals(level) ? "IGNORED" : "MISMATCH";
             String policySource = diff.path("policySource").asText("GLOBAL");
             if (policySource.isBlank()) {
                 policySource = "GLOBAL";
@@ -1662,41 +1703,28 @@ public final class MigrationHtmlRenderer {
         return view;
     }
 
-    /** verdict 严重度：INCONCLUSIVE > FAIL > WARN > EQUAL，与比较器枚举顺序一致。 */
+    /** verdict 严重度：FAIL > EQUAL，与比较器枚举顺序一致。 */
     private static int verdictRank(String verdict) {
         if (verdict == null) {
             return 0;
         }
-        switch (verdict) {
-            case "PASS_WITH_WARN":
-                return 1;
-            case "FAIL":
-                return 2;
-            case "INCONCLUSIVE":
-                return 3;
-            default:
-                return 0;
-        }
+        return switch (verdict) {
+            case "FAIL", "INCONCLUSIVE", "PASS_WITH_WARN" -> 1;
+            default -> 0;
+        };
     }
 
-    /** 界面上不出现 EQUAL / PASS_WITH_WARN 这类内部枚举：一律翻成人话。
+    /** 界面上不出现 EQUAL / FAIL 这类内部枚举：一律翻成人话。
      *  枚举留在 CSS 类（v-EQUAL）和筛选值里，标签只负责给人看。 */
     private static String verdictLabel(String verdict) {
         if (verdict == null) {
             return "";
         }
-        switch (verdict) {
-            case "EQUAL":
-                return "Match";
-            case "PASS_WITH_WARN":
-                return "Match with warnings";
-            case "FAIL":
-                return "Mismatch";
-            case "INCONCLUSIVE":
-                return "Incomplete evidence";
-            default:
-                return "";
-        }
+        return switch (verdict) {
+            case "EQUAL" -> "Match";
+            case "FAIL", "INCONCLUSIVE", "PASS_WITH_WARN" -> "Mismatch";
+            default -> "";
+        };
     }
 
     private static String pretty(JsonNode node) throws IOException {

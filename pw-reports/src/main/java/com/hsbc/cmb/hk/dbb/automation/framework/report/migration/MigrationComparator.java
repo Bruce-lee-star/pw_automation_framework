@@ -30,15 +30,15 @@ import java.util.TreeSet;
  * <p>纯离线：输入两份快照目录（含 part 与 sidecar），<b>不访问任何 Host</b>，也不依赖
  * {@code pw-api-core} 的任何类型（不变量 I7）。</p>
  *
- * <p>verdict 优先级（唯一口径）：{@code INCONCLUSIVE} 最高，其后 {@code FAIL}、
- * {@code PASS_WITH_WARN}、{@code EQUAL}。任何"证据不完整 / 不可比"都必须压过差异判定，
- * 否则会产出假绿。</p>
+ * <p>精确值口径：结论只有 {@code EQUAL} / {@code FAIL}。不存在内置易变值降级或
+ * {@code INCONCLUSIVE} 中间态；只有用户策略显式声明不参与对比的字段才记 {@code IGNORE}，
+ * 证据缺失、超预算、策略漂移等异常一律 {@code FAIL} 并给出精确原因，绝不假绿。</p>
  */
 public final class MigrationComparator {
 
     /** 单 API 与整体的结论枚举；声明顺序即严重度升序。 */
     public enum Verdict {
-        EQUAL, PASS_WITH_WARN, FAIL, INCONCLUSIVE;
+        EQUAL, FAIL;
 
         /** 取更严重的一方。 */
         public Verdict worse(Verdict other) {
@@ -46,19 +46,18 @@ public final class MigrationComparator {
         }
     }
 
-    /** 报告主视图只分三类；技术子类型保留在 diff 的 type/detail 里。 */
+    /** 报告主视图只分两类；技术子类型保留在 diff 的 type/detail 里。 */
     public enum DiffClass {
-        IGNORED, VOLATILE, MISMATCH;
+        IGNORED, MISMATCH;
 
         static DiffClass from(String level) {
-            return IGNORE.equals(level) ? IGNORED : WARN.equals(level) ? VOLATILE : MISMATCH;
+            return IGNORE.equals(level) ? IGNORED : MISMATCH;
         }
     }
 
     /** 差异等级。 */
     private static final String ERROR = "ERROR";
-    private static final String WARN = "WARN";
-    /** 命中代码内 API 策略的 ignorePaths：记录但不参与裁决。 */
+    /** 命中用户策略的 ignorePaths / volatileFields：只登记字段名与来源，不参与裁决。 */
     private static final String IGNORE = "IGNORE";
 
     /**
@@ -79,7 +78,6 @@ public final class MigrationComparator {
     private final Canonicalizer canonicalizer;
     private final boolean failureOnMissing;
     private final boolean cookieStructure;
-    private final Set<String> volatileHeaders;
     private final MigrationIgnorePaths ignorePaths;
     private final int nodeBudget;
 
@@ -90,17 +88,9 @@ public final class MigrationComparator {
     /** 包级可见：仅单测可调比对预算 / 缺项策略 / 追加忽略路径；生产不读取任何内部配置键。 */
     MigrationComparator(List<String> extraIgnorePaths, int nodeBudget, boolean failureOnMissing) {
         this.keyMode = KeyMode.CASE_STEP;
-        this.canonicalizer = new Canonicalizer(
-                true,
-                splitCsv(MigrationSettings.DEFAULT_VOLATILE_JSON_PATHS));
+        this.canonicalizer = new Canonicalizer(true, List.of());
         this.failureOnMissing = failureOnMissing;
         this.cookieStructure = true;
-        this.volatileHeaders = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        // Host 与 Date 同属环境差异：两轮 base URL 不同（127.0.0.1 vs localhost），回显类接口的正文里
-        // 必然出现 Host 变化，判 ERROR 会把每条回显接口都打成 FAIL，掩盖真正的迁移回归。
-        this.volatileHeaders.addAll(List.of("Date", "Server", "x-request-id", "X-Request-Id",
-                "traceparent", "X-Trace-Id", "Host"));
-        this.volatileHeaders.addAll(splitCsv(MigrationSettings.DEFAULT_VOLATILE_FIELDS));
         this.ignorePaths = MigrationIgnorePaths.fromPatterns(extraIgnorePaths);
         this.nodeBudget = nodeBudget <= 0 ? MigrationSettings.DEFAULT_NODE_BUDGET : nodeBudget;
     }
@@ -127,15 +117,11 @@ public final class MigrationComparator {
         }
 
         private String ignoreSource(String path) {
-            if (code.ignoresField(path) || codeIgnorePaths.matches(path)) {
+            if (code.ignoresField(path) || codeIgnorePaths.matches(path)
+                    || code.isVolatileField(path)) {
                 return "CODE";
             }
             return ignorePaths.matches(path) ? "GLOBAL" : "";
-        }
-
-        private String volatileSource(String path) {
-            return code.isVolatileField(path) ? "CODE"
-                    : volatileHeaders.contains(leaf(path)) ? "GLOBAL" : "";
         }
 
         private String normalizeHeaderValue(String header, String value) {
@@ -161,7 +147,7 @@ public final class MigrationComparator {
 
         Result(ObjectNode report, Path jsonPath, Path htmlPath) {
             this.report = report;
-            this.verdict = Verdict.valueOf(report.path("summary").path("verdict").asText("INCONCLUSIVE"));
+            this.verdict = Verdict.valueOf(report.path("summary").path("verdict").asText("FAIL"));
             this.jsonPath = jsonPath;
             this.htmlPath = htmlPath;
         }
@@ -225,7 +211,7 @@ public final class MigrationComparator {
         List<JsonNode> baseline = finalAttemptRecords(baselineRaw, baseRunDoc, infraReasons);
         List<JsonNode> candidate = finalAttemptRecords(candidateRaw, candRunDoc, infraReasons);
         // 空快照（全被跳过 / 过滤器筛空 / 采到 0 条）没有任何结论价值：
-        // 不得因为"没有差异"就产出干净的 EQUAL 假绿，必须降为 INCONCLUSIVE。
+        // 不得因为"没有差异"就产出干净的 EQUAL 假绿，必须判 FAIL。
         if ((baseline != null && baseline.isEmpty()) || (candidate != null && candidate.isEmpty())) {
             infraReasons.add("NO_EVIDENCE");
         }
@@ -256,10 +242,8 @@ public final class MigrationComparator {
         ArrayNode apis = MAPPER.createArrayNode();
         int equal = 0;
         int withError = 0;
-        int withWarnOnly = 0;
-        int inconclusive = 0;
         Verdict overall = captureErrors > 0 || baseline == null || candidate == null
-                ? Verdict.INCONCLUSIVE : Verdict.EQUAL;
+                ? Verdict.FAIL : Verdict.EQUAL;
 
         Set<String> keys = new TreeSet<>(baseIndex.keySet());
         keys.addAll(candIndex.keySet());
@@ -267,13 +251,12 @@ public final class MigrationComparator {
             ObjectNode api = compareOne(key, baseIndex.get(key), candIndex.get(key), baselineDir, candidateDir,
                     crossParadigm);
             apis.add(api);
-            Verdict verdict = Verdict.valueOf(api.path("verdict").asText("INCONCLUSIVE"));
+            Verdict verdict = Verdict.valueOf(api.path("verdict").asText("FAIL"));
             overall = overall.worse(verdict);
-            switch (verdict) {
-                case EQUAL -> equal++;
-                case PASS_WITH_WARN -> withWarnOnly++;
-                case FAIL -> withError++;
-                default -> inconclusive++;
+            if (verdict == Verdict.EQUAL) {
+                equal++;
+            } else {
+                withError++;
             }
         }
 
@@ -287,10 +270,8 @@ public final class MigrationComparator {
             infraReasons.add("CAPTURE_ERROR");
         }
         if (!infraReasons.isEmpty()) {
-            overall = Verdict.INCONCLUSIVE;
+            overall = Verdict.FAIL;
         }
-        // 不可比证据下即便存在 status mismatch，也只能记入 hardFailures 计数，不能升级为 FAIL。
-        // 唯一口径：INCONCLUSIVE 始终优先，避免 SAME_HOST / 跨范式被误读为真实契约失败。
         int hardFailures = countHardFailures(apis);
 
         ObjectNode report = MAPPER.createObjectNode();
@@ -327,7 +308,7 @@ public final class MigrationComparator {
         hosts.put("baseline", baselineHost == null ? "" : baselineHost);
         hosts.put("candidate", candidateHost == null ? "" : candidateHost);
         hosts.put("changed", baselineHost != null && candidateHost != null && !sameHost);
-        ArrayNode reasons = evidence.putArray("inconclusiveReasons");
+        ArrayNode reasons = evidence.putArray("failureReasons");
         infraReasons.forEach(reasons::add);
 
         // 报告 schema 3.0：两轮各自"运行 → case → API"三层明细，供报告正文逐轮展开；
@@ -367,8 +348,6 @@ public final class MigrationComparator {
         summary.put("totalApis", apis.size());
         summary.put("equal", equal);
         summary.put("withError", withError);
-        summary.put("withWarnOnly", withWarnOnly);
-        summary.put("inconclusive", inconclusive);
         summary.put("hardFailures", hardFailures);
         summary.put("verdict", overall.name());
         int ignoredFields = 0;
@@ -456,7 +435,7 @@ public final class MigrationComparator {
                 }
             }
         }
-        // 最终 attempt 没有任何接口证据，但更早 attempt 有：不能回退旧 attempt，整轮降 INCONCLUSIVE。
+        // 最终 attempt 没有任何接口证据，但更早 attempt 有：不能回退旧 attempt，整轮判 FAIL。
         // 每次 attempt 的 caseId 都可能不同（带时间戳），必须按共享逻辑键取"已选最大 attempt"，
         // 不能要求旧 attempt 的专属 caseId 也出现在最终 record 中，否则每次 rerun 都会误报缺口。
         boolean gap = false;
@@ -557,56 +536,64 @@ public final class MigrationComparator {
 
         if ((baselineList == null || baselineList.isEmpty())
                 && (candidateList == null || candidateList.isEmpty())) {
-            // 两侧都没有记录时不能取 [0]；没有证据可比，只能降 INCONCLUSIVE。
+            // 两侧都没有记录时不能取 [0]；没有证据可比，判 FAIL。
             api.putNull("baseline");
             api.putNull("candidate");
-            addDiff(diffs, "api", "NO_EVIDENCE", WARN, "absent", "absent");
-            api.put("verdict", Verdict.INCONCLUSIVE.name());
+            addDiff(diffs, "api", "NO_EVIDENCE", ERROR, "absent", "absent");
+            api.put("verdict", Verdict.FAIL.name());
             return api;
         }
         if (baselineList == null || baselineList.isEmpty()) {
             api.putNull("baseline");
             api.set("candidate", candidateList.get(0));
-            addDiff(diffs, "api", "API_EXTRA", crossParadigmIncomparable ? WARN : (failureOnMissing ? ERROR : WARN),
+            addDiff(diffs, "api", "API_EXTRA", failureOnMissing ? ERROR : IGNORE,
                     "absent", candidateList.get(0).path("url").asText(""));
-            api.put("verdict", crossParadigmIncomparable ? Verdict.INCONCLUSIVE.name()
-                    : (failureOnMissing ? Verdict.FAIL : Verdict.PASS_WITH_WARN).name());
+            if (!failureOnMissing) {
+                ((ObjectNode) diffs.get(diffs.size() - 1)).put("policySource", "GLOBAL");
+            }
+            api.put("verdict", (crossParadigmIncomparable || failureOnMissing
+                    ? Verdict.FAIL : Verdict.EQUAL).name());
             return api;
         }
         if (candidateList == null || candidateList.isEmpty()) {
             api.set("baseline", baselineList.get(0));
             api.putNull("candidate");
-            addDiff(diffs, "api", "API_MISSING", crossParadigmIncomparable ? WARN : (failureOnMissing ? ERROR : WARN),
+            addDiff(diffs, "api", "API_MISSING", failureOnMissing ? ERROR : IGNORE,
                     baselineList.get(0).path("url").asText(""), "absent");
-            api.put("verdict", crossParadigmIncomparable ? Verdict.INCONCLUSIVE.name()
-                    : (failureOnMissing ? Verdict.FAIL : Verdict.PASS_WITH_WARN).name());
+            if (!failureOnMissing) {
+                ((ObjectNode) diffs.get(diffs.size() - 1)).put("policySource", "GLOBAL");
+            }
+            api.put("verdict", (crossParadigmIncomparable || failureOnMissing
+                    ? Verdict.FAIL : Verdict.EQUAL).name());
             return api;
         }
         Verdict verdict = Verdict.EQUAL;
         if (baselineList.size() != candidateList.size()) {
-            addDiff(diffs, "occurrence", "OCCURRENCE_MISMATCH", failureOnMissing ? ERROR : WARN,
+            addDiff(diffs, "occurrence", "OCCURRENCE_MISMATCH", failureOnMissing ? ERROR : IGNORE,
                     String.valueOf(baselineList.size()), String.valueOf(candidateList.size()));
-            // 调用次数不同本身就是差异：不能只记 ERROR diff 却让 verdict 停留在 EQUAL 假绿。
-            verdict = verdict.worse(failureOnMissing ? Verdict.FAIL : Verdict.PASS_WITH_WARN);
+            if (!failureOnMissing) {
+                ((ObjectNode) diffs.get(diffs.size() - 1)).put("policySource", "GLOBAL");
+            }
+            // 调用次数不同本身就是差异：不能只记 diff 却让 verdict 停留在 EQUAL 假绿。
+            verdict = verdict.worse(failureOnMissing ? Verdict.FAIL : Verdict.EQUAL);
         }
 
         JsonNode basePolicy = baselineList.get(0).path("comparisonPolicy");
         JsonNode candPolicy = candidateList.get(0).path("comparisonPolicy");
-        boolean policyInconclusive = false;
+        boolean policyMismatch = false;
         boolean basePolicyMissing = basePolicy.isMissingNode() || basePolicy.isNull();
         boolean candPolicyMissing = candPolicy.isMissingNode() || candPolicy.isNull();
         if (basePolicyMissing && candPolicyMissing) {
-            // 老快照两侧都没有策略节点：记一次 WARN 供审计，但不改变 verdict，保证存量报告零回归。
-            addDiff(diffs, "comparisonPolicy", "POLICY_SNAPSHOT_MISSING", WARN, "absent", "absent");
+            // 老快照两侧都没有策略节点：无可比策略差异，保持存量报告零回归。
         } else if (basePolicyMissing || candPolicyMissing) {
-            addDiff(diffs, "comparisonPolicy", "POLICY_SNAPSHOT_MISSING", WARN,
+            addDiff(diffs, "comparisonPolicy", "POLICY_SNAPSHOT_MISSING", ERROR,
                     basePolicyMissing ? "absent" : "present",
                     candPolicyMissing ? "absent" : "present");
-            policyInconclusive = true;
+            policyMismatch = true;
         } else if (!basePolicy.equals(candPolicy)) {
-            addDiff(diffs, "comparisonPolicy", "COMPARISON_POLICY_MISMATCH", WARN,
+            addDiff(diffs, "comparisonPolicy", "COMPARISON_POLICY_MISMATCH", ERROR,
                     basePolicy.toString(), candPolicy.toString());
-            policyInconclusive = true;
+            policyMismatch = true;
         }
         EffectivePolicy effective = new EffectivePolicy(policyOf(candPolicy));
         int pairs = Math.min(baselineList.size(), candidateList.size());
@@ -626,11 +613,9 @@ public final class MigrationComparator {
             }
             verdict = verdict.worse(diffRecord(base, cand, baselineDir, candidateDir, diffs, effective));
         }
-        if (policyInconclusive) {
-            verdict = verdict.worse(Verdict.INCONCLUSIVE);
+        if (policyMismatch) {
+            verdict = Verdict.FAIL;
         }
-        // hasHardFail 只用于 summary.hardFailures 计数：STATUS_MISMATCH 已经由 diffRecord
-        // 贡献 FAIL，但不得反向覆盖更高优先级的 INCONCLUSIVE（bodyOverLimit / 策略缺失等）。
         api.put("verdict", verdict.name());
         return api;
     }
@@ -640,12 +625,12 @@ public final class MigrationComparator {
                                ArrayNode diffs, EffectivePolicy effective) {
         Verdict verdict = Verdict.EQUAL;
         if (base.path("bodyOverLimit").asBoolean(false) || cand.path("bodyOverLimit").asBoolean(false)) {
-            addDiff(diffs, "body", "BODY_OVER_LIMIT", WARN, "within-limit", "over-limit");
-            verdict = verdict.worse(Verdict.INCONCLUSIVE);
+            addDiff(diffs, "body", "BODY_OVER_LIMIT", ERROR, "within-limit", "over-limit");
+            verdict = Verdict.FAIL;
         }
         if (hasCaptureError(base) || hasCaptureError(cand)) {
-            addDiff(diffs, "capture", "CAPTURE_ERROR", WARN, "ok", "error");
-            verdict = verdict.worse(Verdict.INCONCLUSIVE);
+            addDiff(diffs, "capture", "CAPTURE_ERROR", ERROR, "ok", "error");
+            verdict = Verdict.FAIL;
         }
 
         // baseUri 刻意不参与逐条比对：两轮 Host 不同正是迁移的常态，逐条记 FIELD_MISMATCH 会把每条 API
@@ -684,14 +669,14 @@ public final class MigrationComparator {
         return verdict;
     }
 
-    /** status 专用：两侧有效码不同即硬 FAIL，不受 ignore / volatile / 证据降级影响。 */
+    /** status 专用：两侧有效码不同即 FAIL，无效状态码同样是确定失败。 */
     private Verdict diffStatus(ArrayNode diffs, JsonNode base, JsonNode cand) {
         String b = scalarText(base);
         String c = scalarText(cand);
         int bc = intOf(base);
         int cc = intOf(cand);
         // 状态是契约底线：只有两侧是同一个有效 HTTP 码才算相等。脱敏占位（*****）
-        // 或非数字不是有效状态码，不能复用 diffScalar 的 masked 判等，必须降 INCONCLUSIVE。
+        // 或非数字不是有效状态码，不能复用 diffScalar 的 masked 判等，必须判 FAIL。
         if (b.equals(c) && bc >= 100 && bc <= 599) {
             return Verdict.EQUAL;
         }
@@ -699,8 +684,8 @@ public final class MigrationComparator {
             addHardFailDiff(diffs, "response.responseCode", "STATUS_MISMATCH", b, c);
             return Verdict.FAIL;
         }
-        addDiff(diffs, "response.responseCode", "STATUS_INCOMPLETE", WARN, b, c);
-        return Verdict.INCONCLUSIVE;
+        addDiff(diffs, "response.responseCode", "STATUS_INVALID", ERROR, b, c);
+        return Verdict.FAIL;
     }
 
     private static int intOf(JsonNode node) {
@@ -723,14 +708,8 @@ public final class MigrationComparator {
             addIgnoredDiff(diffs, path, b, c, ignoreSource);
             return Verdict.EQUAL;
         }
-        String volatileSource = effective.volatileSource(path);
-        String typeName = volatileSource.isEmpty() ? type : "VOLATILE_DIFFERENT";
-        String level = volatileSource.isEmpty() ? ERROR : WARN;
-        addDiff(diffs, path, typeName, level, b, c);
-        if (!volatileSource.isEmpty()) {
-            ((ObjectNode) diffs.get(diffs.size() - 1)).put("policySource", volatileSource);
-        }
-        return volatileSource.isEmpty() ? Verdict.FAIL : Verdict.PASS_WITH_WARN;
+        addDiff(diffs, path, type, ERROR, b, c);
+        return Verdict.FAIL;
     }
 
     /**
@@ -738,8 +717,7 @@ public final class MigrationComparator {
      *
      * @param codeHeaderPolicy 是否启用代码策略的头值归一/头忽略。仅 request.headers 为 true：
      *                         代码专项策略（如 ignoreRequestHeaders）声明的是请求侧噪音，
-     *                         若作用于响应头会把真实回归归一/忽略成假绿。全局易变头走
-     *                         volatileSource(path)，不受本参数影响，仍在两侧生效。
+     *                         若作用于响应头会把真实回归归一/忽略成假绿。
      */
     private Verdict diffMap(ArrayNode diffs, String prefix, JsonNode base, JsonNode cand,
                             boolean codeHeaderPolicy, EffectivePolicy effective) {
@@ -771,15 +749,8 @@ public final class MigrationComparator {
                     addIgnoredDiff(diffs, path, bv, cv, ignoreSource);
                     continue;
                 }
-                String volatileSource = effective.volatileSource(path);
-                if (volatileSource.isEmpty()) {
-                    addDiff(diffs, path, "FIELD_MISMATCH", ERROR, bv, cv);
-                    verdict = verdict.worse(Verdict.FAIL);
-                } else {
-                    addDiff(diffs, path, "VOLATILE_DIFFERENT", WARN, bv, cv);
-                    ((ObjectNode) diffs.get(diffs.size() - 1)).put("policySource", volatileSource);
-                    verdict = verdict.worse(Verdict.PASS_WITH_WARN);
-                }
+                addDiff(diffs, path, "FIELD_MISMATCH", ERROR, bv, cv);
+                verdict = Verdict.FAIL;
                 continue;
             }
             String ignoreSource = effective.ignoreSource(path);
@@ -791,15 +762,8 @@ public final class MigrationComparator {
                         inCand ? c.get(key) : "absent", ignoreSource);
                 continue;
             }
-            String volatileSource = effective.volatileSource(path);
             String bv = inBase ? b.get(key) : "absent";
             String cv = inCand ? c.get(key) : "absent";
-            if (!volatileSource.isEmpty()) {
-                addDiff(diffs, path, "VOLATILE_DIFFERENT", WARN, bv, cv);
-                ((ObjectNode) diffs.get(diffs.size() - 1)).put("policySource", volatileSource);
-                verdict = verdict.worse(Verdict.PASS_WITH_WARN);
-                continue;
-            }
             String type = inBase ? "FIELD_MISSING" : "FIELD_EXTRA";
             addDiff(diffs, path, type, ERROR, bv, cv);
             verdict = verdict.worse(Verdict.FAIL);
@@ -843,10 +807,10 @@ public final class MigrationComparator {
                         candSha.isEmpty() ? "absent" : candSha, ignoreSource);
                 return Verdict.EQUAL;
             }
-            // sidecar 缺失/不可读属于证据不完整，不是契约差异：fail-closed 降 INCONCLUSIVE。
-            addDiff(diffs, prefix, "BODY_EVIDENCE_MISSING", WARN,
+            // sidecar 缺失/不可读无法证明契约一致：fail-closed 判 FAIL。
+            addDiff(diffs, prefix, "BODY_EVIDENCE_MISSING", ERROR,
                     baseSha.isEmpty() ? "absent" : baseSha, candSha.isEmpty() ? "absent" : candSha);
-            return Verdict.INCONCLUSIVE;
+            return Verdict.FAIL;
         }
         JsonNode baseJson = tryParseJson(baseText);
         JsonNode candJson = tryParseJson(candText);
@@ -856,9 +820,9 @@ public final class MigrationComparator {
             collectJsonDiff("", canonicalizer.canonicalize(baseJson),
                     canonicalizer.canonicalize(candJson), jsonDiffs, budget);
             if (budget[0] < 0) {
-                addDiff(diffs, prefix, "BODY_COMPARE_BUDGET_EXCEEDED", WARN,
+                addDiff(diffs, prefix, "BODY_COMPARE_BUDGET_EXCEEDED", ERROR,
                         String.valueOf(base.path("bytes").asLong(0)), String.valueOf(cand.path("bytes").asLong(0)));
-                return Verdict.INCONCLUSIVE;
+                return Verdict.FAIL;
             }
             if (jsonDiffs.isEmpty()) {
                 return Verdict.EQUAL;
@@ -871,19 +835,8 @@ public final class MigrationComparator {
                     addIgnoredDiff(diffs, path, d[1], d[2], ignoreSource);
                     continue;
                 }
-                // 头与正文共用同一份“环境差异字段名”名单：回显类接口会把 Host、Date 等原样写进正文，
-                // 只按头名单降级会让这类字段在正文里仍判 ERROR。
-                String volatileSource = effective.volatileSource(path);
-                boolean volatilePath = !volatileSource.isEmpty() || canonicalizer.isVolatilePath(path);
-                addDiff(diffs, path, volatilePath ? "VOLATILE_DIFFERENT" : "BODY_MISMATCH",
-                        volatilePath ? WARN : ERROR, d[1], d[2]);
-                if (volatileSource.isEmpty() && canonicalizer.isVolatilePath(path)) {
-                    volatileSource = "GLOBAL";
-                }
-                if (!volatileSource.isEmpty()) {
-                    ((ObjectNode) diffs.get(diffs.size() - 1)).put("policySource", volatileSource);
-                }
-                verdict = verdict.worse(volatilePath ? Verdict.PASS_WITH_WARN : Verdict.FAIL);
+                addDiff(diffs, path, "BODY_MISMATCH", ERROR, d[1], d[2]);
+                verdict = Verdict.FAIL;
             }
             return verdict;
         }
@@ -891,7 +844,7 @@ public final class MigrationComparator {
         String[] baseLines = Canonicalizer.canonicalText(baseText).split("\n", -1);
         String[] candLines = Canonicalizer.canonicalText(candText).split("\n", -1);
         int max = Math.max(baseLines.length, candLines.length);
-        // 非 JSON 正文同样全量比较，并受统一节点预算约束；超预算显式降 INCONCLUSIVE，绝不静默截断。
+        // 非 JSON 正文同样全量比较，并受统一节点预算约束；超预算显式判 FAIL，绝不静默截断。
         int limit = Math.min(max, nodeBudget);
         Verdict verdict = Verdict.EQUAL;
         for (int i = 0; i < limit; i++) {
@@ -916,9 +869,9 @@ public final class MigrationComparator {
             verdict = Verdict.FAIL;
         }
         if (max > limit) {
-            addDiff(diffs, prefix, "BODY_COMPARE_BUDGET_EXCEEDED", WARN,
+            addDiff(diffs, prefix, "BODY_COMPARE_BUDGET_EXCEEDED", ERROR,
                     String.valueOf(baseLines.length), String.valueOf(candLines.length));
-            verdict = verdict.worse(Verdict.INCONCLUSIVE);
+            verdict = Verdict.FAIL;
         }
         return verdict;
     }
@@ -1041,7 +994,7 @@ public final class MigrationComparator {
         return value != null && value.contains("*****");
     }
 
-    /** 采集侧记下的错误标记：非空即视为证据不完整（verdict 必须降 INCONCLUSIVE）。 */
+    /** 采集侧记下的错误标记：非空即判 FAIL（不假绿）。 */
     private static boolean hasCaptureError(JsonNode record) {
         JsonNode node = record.path("captureError");
         return !node.isNull() && !node.isMissingNode() && !node.asText("").isBlank();
@@ -1692,8 +1645,7 @@ public final class MigrationComparator {
                 + "|true"
                 + "|STRUCTURE"
                 + "|SIDECAR"
-                + "|" + String.join(",", splitCsv(MigrationSettings.DEFAULT_VOLATILE_FIELDS))
-                + "|" + String.join(",", splitCsv(MigrationSettings.DEFAULT_VOLATILE_JSON_PATHS));
+                + "|EXACT";
         return "sha256:" + BodySidecarStore.sha256(seed.getBytes(StandardCharsets.UTF_8));
     }
 }

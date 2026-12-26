@@ -457,7 +457,7 @@ class MigrationHtmlContractTest {
     }
 
     @Test
-    @DisplayName("三清单按 DiffClass 分组，IGNORED 行保留 CODE 规则来源")
+    @DisplayName("两清单按 DiffClass 分组：任何非忽略差异归一为 MISMATCH，仅用户策略忽略入 IGNORED")
     void separatesThreeDiffClassesWithPolicySource() throws IOException {
         ObjectNode report = report("{\"amount\":100}");
         ArrayNode diffs = (ArrayNode) report.path("apis").get(0).path("diffs");
@@ -481,17 +481,17 @@ class MigrationHtmlContractTest {
         String content = Files.readString(
                 new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
 
-        // 易变字段由用户策略决定不参与对比，与忽略字段合并为一组，只列字段名与来源，不展示值差异
+        // 不存在 Dynamic 中间态：WARN 值差异同样是精确 Mismatch；IGNORED 仅列用户策略忽略字段
         assertThat(tagsWithAttr(content, "section", "data-diff-class", "MISMATCH")).hasSize(1);
         assertThat(tagsWithAttr(content, "section", "data-diff-class", "VOLATILE")).isEmpty();
+        assertThat(tagsWithAttr(content, "tr", "data-diff-class", "MISMATCH")).hasSize(2);
         assertThat(tagsWithAttr(content, "section", "data-diff-class", "IGNORED")).hasSize(1);
-        assertThat(tagsWithAttr(content, "tr", "data-diff-class", "VOLATILE")).hasSize(1);
         List<String> ignored = tagsWithAttr(content, "tr", "data-diff-class", "IGNORED");
         assertThat(ignored).hasSize(1);
         assertThat(attribute(ignored.get(0), "data-policy-source")).isEqualTo("CODE");
         String ignoredBody = sectionBody(content, "IGNORED");
         assertThat(ignoredBody).contains("response.body.orderNumber")
-                .contains("response.headers.date")
+                .doesNotContain("response.headers.date")
                 .doesNotContain("<th>baseline</th>")
                 .doesNotContain("Mon")
                 .doesNotContain("Tue");
@@ -710,13 +710,21 @@ class MigrationHtmlContractTest {
             ObjectNode api = apis.addObject();
             api.put("caseId", "C1").put("logicalCaseKey", "C1")
                     .put("method", "GET").put("basePath", "").put("endpoint", endpoint)
-                    .put("occurrenceIndex", 0).put("verdict", "PASS_WITH_WARN");
-            ObjectNode diff = api.putArray("diffs").addObject();
-            diff.put("path", "response.headers.date").put("type", "VOLATILE_DIFFERENT")
-                    .put("level", "WARN").put("diffClass", "VOLATILE")
+                    .put("occurrenceIndex", 0).put("verdict", "FAIL");
+            ArrayNode diffs = api.putArray("diffs");
+            ObjectNode diff = diffs.addObject();
+            diff.put("path", "response.headers.date").put("type", "FIELD_MISMATCH")
+                    .put("level", "ERROR").put("diffClass", "MISMATCH")
                     .put("policySource", "GLOBAL")
                     .put("baseline", "Fri, 25 Dec 2026 10:28:57 GMT")
                     .put("candidate", "Fri, 25 Dec 2026 10:31:11 GMT");
+            if ("/api/compare/equal".equals(endpoint)) {
+                diffs.addObject()
+                        .put("path", "response.body.orderNumber").put("type", "IGNORED")
+                        .put("level", "IGNORE").put("diffClass", "IGNORED")
+                        .put("policySource", "CODE")
+                        .put("baseline", "A-1").put("candidate", "B-2");
+            }
         }
 
         String content = Files.readString(
@@ -742,12 +750,13 @@ class MigrationHtmlContractTest {
         assertThat(tagsWithAttr(content, "div", "data-call-endpoint", "GET /api/compare/equal")).hasSize(2);
         assertThat(tagsWithAttr(content, "div", "data-call-endpoint", "GET /api/compare/redact")).hasSize(1);
         assertThat(countOf(content, "<table class=\"tbl compact case-items\">")).isEqualTo(3);
-        // 忽略/易变字段不进入对比结果表，只以字段名清单展示
+        // 精确值口径：无 Dynamic 中间态；非忽略值差异入 MISMATCH，用户忽略字段只以字段名清单展示
         assertThat(tagsWithAttr(content, "tr", "data-diff-status", "VOLATILE")).isEmpty();
         assertThat(tagsWithAttr(content, "tr", "data-diff-status", "IGNORED")).isEmpty();
+        assertThat(tagsWithAttr(content, "tr", "data-diff-status", "BLOCKING")).hasSize(2);
         assertThat(tagsWithAttr(content, "tr", "data-diff-status", "EQUAL")).hasSize(1);
-        assertThat(tagsWithAttr(content, "div", "data-section", "case-ignored-fields")).hasSize(2);
-        assertThat(content).contains("response.headers.date · GLOBAL")
+        assertThat(tagsWithAttr(content, "div", "data-section", "case-ignored-fields")).hasSize(1);
+        assertThat(content).contains("response.body.orderNumber · CODE")
                 .doesNotContain("Dynamic values")
                 .doesNotContain("<span class=\"flag warn\">Ignored</span>");
 
@@ -764,8 +773,8 @@ class MigrationHtmlContractTest {
             assertThat(content.substring(blockStart, pos)).doesNotContain("data-call-endpoint=");
             checked++;
         }
-        // 仅保留参与对比的 EQUAL 行；被忽略字段不再作为对比结果行出现
-        assertThat(checked).isEqualTo(1);
+        // 仅保留参与对比的 EQUAL / MISMATCH 行；被忽略字段不再作为对比结果行出现
+        assertThat(checked).isEqualTo(3);
     }
 
     @Test
@@ -957,6 +966,64 @@ class MigrationHtmlContractTest {
         assertThat(caseHtml.substring(headerStart, endpointsStart))
                 .doesNotContain("/api/equal")
                 .doesNotContain("/api/echo");
+    }
+
+    @Test
+    @DisplayName("单轮 API 测试（compare=false）同样生成 class/case 三级页，只展示单边请求/响应与用例状态")
+    void rendersSingleRoundPagesWithoutComparisonCategories() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        report.put("mode", "SINGLE");
+        ((ObjectNode) report.path("evidence").path("runs")).remove("candidate");
+        ObjectNode baselineSide = report.putObject("runs").putObject("baseline");
+        addRunSide(baselineSide, 200, "0", "run-single-111");
+        ObjectNode caseNode = (ObjectNode) baselineSide.withArray("cases").get(0);
+        caseNode.put("scenario", "LoginTest#deposit");
+        // 单轮不存在 diff：基线侧请求/响应仍完整保留在 apis[0].baseline
+        ((ArrayNode) report.path("apis").get(0).path("diffs")).removeAll();
+
+        new MigrationHtmlRenderer().renderPages(report, out, "index.html");
+
+        JsonNode manifest = MAPPER.readTree(out.resolve("class-index.json").toFile());
+        assertThat(manifest.path("compare").asBoolean(true)).isFalse();
+        assertThat(manifest.path("singleRound").asBoolean(false)).isTrue();
+        assertThat(manifest.path("classes")).hasSize(1);
+        JsonNode entry = manifest.path("classes").get(0);
+        assertThat(entry.path("className").asText()).isEqualTo("LoginTest");
+        assertThat(entry.path("cases").asInt()).isEqualTo(1);
+        assertThat(entry.path("passedCases").asInt()).isEqualTo(1);
+        assertThat(entry.path("blocking").asInt()).isZero();
+        assertThat(entry.path("ignored").asInt()).isZero();
+
+        String classHtml = Files.readString(out.resolve(entry.path("pageHref").asText()),
+                StandardCharsets.UTF_8);
+        assertThat(classHtml)
+                .contains("API Test Report")
+                .contains("data-section=\"single-round-kpis\"")
+                .contains("data-section=\"single-round-cases\"")
+                .contains("LoginTest")
+                .contains("deposit")
+                .contains("Passed")
+                .doesNotContain("BASELINE")
+                .doesNotContain("CANDIDATE")
+                .doesNotContain("Mismatch")
+                .doesNotContain("Ignored")
+                .doesNotContain("Incomplete");
+        Matcher caseLink = Pattern.compile("href=\"(case-[^\"]+\\.html)\"").matcher(classHtml);
+        assertThat(caseLink.find()).isTrue();
+        String caseHtml = Files.readString(out.resolve(caseLink.group(1)), StandardCharsets.UTF_8);
+        assertThat(caseHtml)
+                .contains("API Test Report")
+                .contains("data-section=\"single-round-kpis\"")
+                .contains("data-section=\"single-round-call\"")
+                .contains("POST /api/orders/1001")
+                .contains("single-field-tbl")
+                .contains("Accept")
+                .contains("application/json")
+                .doesNotContain("BASELINE")
+                .doesNotContain("CANDIDATE")
+                .doesNotContain("Mismatch")
+                .doesNotContain("Ignored")
+                .doesNotContain("Incomplete");
     }
 
     private static void addRunSide(ObjectNode side, int code, String captureError, String runId) {

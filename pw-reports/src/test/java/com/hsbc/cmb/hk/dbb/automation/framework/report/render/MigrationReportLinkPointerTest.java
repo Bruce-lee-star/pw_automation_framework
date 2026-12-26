@@ -34,8 +34,6 @@ class MigrationReportLinkPointerTest {
                     "verdict": "FAIL",
                     "totalApis": 12,
                     "withError": 2,
-                    "withWarnOnly": 1,
-                    "inconclusive": 0,
                     "hardFailures": 2
                   },
                   "baseline": {
@@ -62,9 +60,9 @@ class MigrationReportLinkPointerTest {
         assertThat(model.get("migrationVerdictLabel")).isEqualTo("Mismatch");
         assertThat(model.get("migrationSummary")).isEqualTo("Mismatch (2 mismatched calls)");
         assertThat(model.get("migrationDetailedSummary"))
-                .isEqualTo("Mismatch · 12 API calls · 2 mismatched calls · 1 match with warnings · 0 incomplete");
+                .isEqualTo("Mismatch · 12 API calls · 2 mismatched calls · 2 hard failures");
         assertThat(model.get("migrationTotal")).isEqualTo(12);
-        assertThat(model.get("migrationWarnOnly")).isEqualTo(1);
+        assertThat(model.get("migrationHardFailures")).isEqualTo(2);
         assertThat(model.get("migrationBaselineHost")).isEqualTo("http://legacy.example.com");
         assertThat(model.get("migrationTargetHost")).isEqualTo("http://new.example.com");
         assertThat(model.get("migrationBaselineRerunCases")).isEqualTo(1);
@@ -119,9 +117,9 @@ class MigrationReportLinkPointerTest {
                   "status": "ERROR",
                   "reportHtml": "api-compare/err-1/migration-report.html",
                   "reportJson": "",
-                  "verdict": "INCONCLUSIVE",
+                  "verdict": "FAIL",
                   "error": "Baseline round produced no usable snapshot",
-                  "summary": {"verdict": "INCONCLUSIVE", "totalApis": 0, "withError": 0}
+                  "summary": {"verdict": "FAIL", "totalApis": 0, "withError": 0}
                 }
                 """, StandardCharsets.UTF_8);
 

@@ -22,7 +22,7 @@ class CrossParadigmGuardTest {
     Path root;
 
     @Test
-    void mixedBddAndTddSnapshotsAreInconclusiveWithoutFakeFailures() throws Exception {
+    void mixedBddAndTddSnapshotsFailWithExplicitReason() throws Exception {
         Path base = roleDir("baseline");
         Path cand = roleDir("candidate");
         Path out = Files.createDirectories(root.resolve("report"));
@@ -31,19 +31,9 @@ class CrossParadigmGuardTest {
 
         JsonNode report = new MigrationComparator().compare(base, cand, out).report();
 
-        assertThat(report.path("summary").path("verdict").asText()).isEqualTo("INCONCLUSIVE");
-        assertThat(report.path("evidence").path("inconclusiveReasons"))
+        assertThat(report.path("summary").path("verdict").asText()).isEqualTo("FAIL");
+        assertThat(report.path("evidence").path("failureReasons"))
                 .extracting(JsonNode::asText).contains("CROSS_PARADIGM_UNSUPPORTED");
-        assertThat(report.path("summary").path("withError").asInt()).isZero();
-        long errorDiffs = 0;
-        for (JsonNode api : report.path("apis")) {
-            for (JsonNode diff : api.path("diffs")) {
-                if ("ERROR".equals(diff.path("level").asText(""))) {
-                    errorDiffs++;
-                }
-            }
-        }
-        assertThat(errorDiffs).isZero();
     }
 
     private Path roleDir(String name) throws IOException {

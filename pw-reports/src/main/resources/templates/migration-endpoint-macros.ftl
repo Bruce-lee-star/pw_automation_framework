@@ -83,3 +83,27 @@
     <tr class="sec-row"><@seccell s=s/></tr>
   </#if>
 </#macro>
+
+<#-- 单轮 API 信息：Field / Value 两列，不出现 BASELINE / CANDIDATE 对照 -->
+<#macro singleSection s>
+  <#if s.kind == "json" || (s.kind == "body" && s.json)>
+    <tr class="sec-row"><td colspan="2">${s.title}<#if (s.ignoredRows gt 0)><span class="cnt ig">${s.ignoredRows?c} ignored</span></#if></td></tr>
+    <tr><td colspan="2"><@jsonpre lines=s.baseLines/></td></tr>
+    <#if s.baseText?has_content>
+      <tr><td colspan="2"><details class="raw"><summary>raw text</summary><pre>${s.baseText?html}</pre></details></td></tr>
+    </#if>
+  <#elseif s.kind == "body">
+    <tr class="sec-row"><td colspan="2">${s.title}</td></tr>
+    <tr><td colspan="2"><#if s.baseText?has_content><pre>${s.baseText?html}</pre><#else><span class="nil">empty</span></#if></td></tr>
+  <#elseif s.rows?has_content>
+    <tr class="sec-row"><td colspan="2">${s.title}<#if (s.ignoredRows gt 0)><span class="cnt ig">${s.ignoredRows?c} ignored</span></#if></td></tr>
+    <#list s.rows as r>
+      <tr class="st-${r.state?html}">
+        <td class="name">${r.name?html}<#if r.state == "IGNORED"><span class="igtag">ignored</span></#if></td>
+        <td class="val"><#if r.base?has_content>${r.base?html}<#else><span class="nil">—</span></#if></td>
+      </tr>
+    </#list>
+  <#elseif s.always>
+    <tr class="sec-row"><td colspan="2">${s.title}</td></tr>
+  </#if>
+</#macro>

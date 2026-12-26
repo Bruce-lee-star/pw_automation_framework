@@ -58,6 +58,10 @@ public final class MigrationReportLink {
 
     /** index / email 共用的字段级对比分类（以 migration-report.json 中的 diffs 为准）。 */
     private static void applyDiffBreakdown(Path dir, Map<String, Object> model) {
+        List<Map<String, Object>> links = classLinks(dir);
+        if (!links.isEmpty() && "true".equalsIgnoreCase(String.valueOf(links.get(0).get("singleRound")))) {
+            return;
+        }
         JsonNode report = reportJson(dir);
         if (report != null && report.path("apis").isArray() && !report.path("apis").isEmpty()) {
             model.put("migrationDiffBreakdown", MigrationDiffTaxonomy.breakdown(report));
@@ -81,10 +85,13 @@ public final class MigrationReportLink {
             return List.of();
         }
         try {
-            JsonNode classes = MAPPER.readTree(manifest.toFile()).path("classes");
+            JsonNode manifestJson = MAPPER.readTree(manifest.toFile());
+            JsonNode classes = manifestJson.path("classes");
             if (!classes.isArray()) {
                 return List.of();
             }
+            boolean singleRound = manifestJson.path("singleRound").asBoolean(false)
+                    || !manifestJson.path("compare").asBoolean(true);
             Path base = dir.toAbsolutePath().normalize();
             String prefix = base.relativize(html.getParent().toAbsolutePath().normalize())
                     .toString().replace('\\', '/');
@@ -100,6 +107,7 @@ public final class MigrationReportLink {
                 }
                 Map<String, Object> row = new LinkedHashMap<>();
                 entry.fields().forEachRemaining(f -> row.put(f.getKey(), f.getValue().asText()));
+                row.put("singleRound", Boolean.toString(singleRound));
                 row.put("pageHref", prefix + page);
                 out.add(row);
             }
@@ -235,29 +243,22 @@ public final class MigrationReportLink {
         }
         int blocking = summary.path("withError").asInt(0);
         int total = summary.path("totalApis").asInt(0);
-        int warnOnly = summary.path("withWarnOnly").asInt(0);
-        int inconclusive = summary.path("inconclusive").asInt(0);
         int hardFailures = summary.path("hardFailures").asInt(0);
         model.put("migrationVerdict", verdict);
         model.put("migrationVerdictLabel", verdictLabel(verdict));
         model.put("migrationBlocking", blocking);
         model.put("migrationTotal", total);
         model.put("migrationWithError", blocking);
-        model.put("migrationWarnOnly", warnOnly);
-        model.put("migrationInconclusive", inconclusive);
         model.put("migrationHardFailures", hardFailures);
         model.put("migrationSummary", verdictLabel(verdict) + " (" + blocking + " mismatched calls)");
         model.put("migrationDetailedSummary", verdictLabel(verdict) + " · " + total + " API calls · "
-                + blocking + " mismatched calls · " + warnOnly + " match with warnings · "
-                + inconclusive + " incomplete");
+                + blocking + " mismatched calls · " + hardFailures + " hard failures");
     }
 
     private static String verdictLabel(String verdict) {
         return switch (verdict) {
             case "EQUAL" -> "Match";
-            case "PASS_WITH_WARN" -> "Match with warnings";
-            case "FAIL" -> "Mismatch";
-            case "INCONCLUSIVE" -> "Incomplete evidence";
+            case "FAIL", "PASS_WITH_WARN", "INCONCLUSIVE" -> "Mismatch";
             default -> verdict;
         };
     }
@@ -288,8 +289,6 @@ public final class MigrationReportLink {
             return;
         }
         model.putIfAbsent("migrationWithError", summary.path("withError").asInt(0));
-        model.putIfAbsent("migrationWarnOnly", summary.path("withWarnOnly").asInt(0));
-        model.putIfAbsent("migrationInconclusive", summary.path("inconclusive").asInt(0));
         model.putIfAbsent("migrationHardFailures", summary.path("hardFailures").asInt(0));
     }
 }
