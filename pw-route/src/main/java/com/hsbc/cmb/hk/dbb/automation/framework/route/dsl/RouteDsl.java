@@ -5,8 +5,12 @@ import com.hsbc.cmb.hk.dbb.automation.framework.common.reporting.ReportingBridge
 import com.hsbc.cmb.hk.dbb.automation.framework.common.security.SensitiveDataSanitizer;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.RouteEngine;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.RouteRuntime;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketDelayHandleRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketMockHandleRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketModifyHandleRegistry;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketMonitorHandleRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketRouteDsl;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketRouteScope;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.monitor.CapturedApiCall;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Page;
@@ -20,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 /**
  * Route DSL —— 流式构建路由规则并注册到 per-context 运行时。
@@ -33,9 +38,9 @@ import java.util.Objects;
  *   <li>注册动作本身只做内存操作 + 原生 route() 绑定，注册/注销不触发全局状态清理。</li>
  * </ul>
  *
- * <p><b>采集默认开启</b>：{@code .monitor()} 段默认即采集（记录 + 响应体，响应体按
- * {@code captureBodyLimitBytes} 截断，默认 64 KiB），业务层无需再写 {@code .capture()} /
- * {@code .captureBody(true)}；要关闭用 {@code .capture(false)} / {@code .captureBody(false)}。
+ * <p><b>采集默认开启</b>：{@code .monitor()} 段默认即采集（记录 + 响应体，响应体<b>整份保留、不截断</b>，
+ * 供业务"取整响应改指定节点后当 mock 回放"），{@code captureBodyLimitBytes} 仅保留 DSL 配置位、不参与截断；
+ * 业务层无需再写 {@code .capture()} / {@code .captureBody(true)}；要关闭用 {@code .capture(false)} / {@code .captureBody(false)}。
  * 该默认被视为"隐式采集"，随 MONITOR 能力一起失效（{@code stopMonitor} 后不再采集、也不再抢请求）；
  * 显式 {@code .capture(...)} 保持"横切观测、不随能力停止"的既有语义。
  * 采集结果可经 {@code peekCaptured}/{@code dumpCaptured}（pw-route 门面）或 SPI 只读视图查询。
@@ -137,6 +142,53 @@ public final class RouteDsl {
     }
 
     /**
+     * 把 codegen 生成的 API 案例期望规格注册为 MONITOR 断言（数据 → 行为桥）。
+     *
+     * <p>规格键对齐 {@code API_EXPECTATIONS}：{@code pattern} / {@code method} /
+     * {@code expectStatus} / {@code expectJsonPath}。期望与实际响应不符由框架定案为
+     * <b>测试用例失败</b>（{@code RouteAssertionFailure}），与 baseline/candidate 比对差异正交，
+     * 不受 {@code api.migration.ignore.paths} 影响。方法签名不暴露 Playwright 类型，
+     * 业务层可直接在已绑定的 {@code RouteDsl} 实例上消费生成的期望表。</p>
+     */
+    public AutoCloseable applyExpectation(Map<String, Object> spec) {
+        Objects.requireNonNull(spec, "spec");
+        String pattern = expectationText(spec.get("pattern"));
+        if (pattern.isEmpty()) {
+            throw new IllegalArgumentException("API expectation requires non-blank pattern");
+        }
+        Object status = spec.get("expectStatus");
+        Object jsonPath = spec.get("expectJsonPath");
+        if (status == null && !(jsonPath instanceof Map<?, ?>)) {
+            throw new IllegalArgumentException("API expectation requires expectStatus or expectJsonPath");
+        }
+        MonitorDsl monitor = api(pattern).monitor();
+        String method = expectationText(spec.get("method"));
+        if (!method.isEmpty()) {
+            monitor.matchMethod(method);
+        }
+        if (status instanceof Number n) {
+            monitor.expectStatus(n.intValue());
+        } else if (status instanceof String s && !s.isBlank()) {
+            monitor.expectStatus(Integer.parseInt(s.trim()));
+        } else if (status != null) {
+            throw new IllegalArgumentException("Unsupported expectStatus: " + status.getClass().getSimpleName());
+        }
+        if (jsonPath instanceof Map<?, ?> paths) {
+            for (Map.Entry<?, ?> entry : paths.entrySet()) {
+                if (entry.getKey() == null) {
+                    throw new IllegalArgumentException("API expectation requires non-null jsonPath key");
+                }
+                monitor.expectJsonPath(String.valueOf(entry.getKey()), entry.getValue());
+            }
+        }
+        return monitor.register();
+    }
+
+    private static String expectationText(Object value) {
+        return value == null ? "" : String.valueOf(value).trim();
+    }
+
+    /**
      * 开启一个<b>规则会话</b>：在一次场景 / 步骤内连续注册多条规则，结束时一次性精准注销。
      *
      * <p>会话是 {@link AutoCloseable}：业务层可在 try-with-resources 中批量注册，退出作用域即精准清理；
@@ -161,6 +213,20 @@ public final class RouteDsl {
      */
     public WebSocketRouteDsl websocket() {
         return WebSocketRouteDsl.on(context, registered::add);
+    }
+
+    /**
+     * 绑定 WebSocket 匹配串的规则入口（String 路径或完整 URL glob）：写法与 HTTP
+     * {@code api(pattern).monitor()} 对齐，例如 {@code RouteDsl.on(ctx).websocket("/ws/echo").monitor()...register()}。
+     * 路径串（如 {@code /ws/echo}）由框架层按实际 URL 的 path 匹配，无需手写 {@code **}。
+     */
+    public WebSocketRouteScope websocket(String glob) {
+        return new WebSocketRouteScope(websocket(), glob);
+    }
+
+    /** 绑定 URL 正则的 WebSocket 规则入口（Pattern）。 */
+    public WebSocketRouteScope websocket(Pattern glob) {
+        return new WebSocketRouteScope(websocket(), glob);
     }
 
     // ── 标准 HAR 回放门面（录制由 web 层 ScenarioHarRecorder 负责）──
@@ -321,9 +387,23 @@ public final class RouteDsl {
         Objects.requireNonNull(page, "page");
         Objects.requireNonNull(pageFunction, "pageFunction");
         long effectiveTimeoutMs = Math.max(0L, timeoutMs);
+        if (timeoutMs <= 0L) {
+            // 立即判定一次：同步求值 JS 条件（不依赖 Playwright waitForFunction 的毫秒窗口，
+            // 避免 1ms 窗口尚未完成求值就超时导致条件明明为 true 仍抛错）。
+            RouteEngine.drainMainThreadActions(page.context());
+            com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteAssertionCheckpoint
+                    .checkNow(page.context());
+            Object satisfied = page.evaluate(
+                    "(arg) => { const f = (" + pageFunction + "); const v = typeof f === 'function' ? f(arg) : f;"
+                            + " return Promise.resolve(v).then(function(x){ return !!x; }); }",
+                    arg);
+            if (Boolean.TRUE.equals(satisfied)) {
+                return;
+            }
+            throw new com.microsoft.playwright.TimeoutError(
+                    "waitForUiFunction timed out after " + timeoutMs + "ms: " + pageFunction);
+        }
         long deadlineNs = FrameworkClock.nanoTime() + effectiveTimeoutMs * 1_000_000L;
-        boolean immediate = timeoutMs <= 0L;
-        boolean evaluated = false;
         while (true) {
             // main 业务 seam：执行入队的 DELAY resume/fulfill（方案 B 可选启用通道）
             RouteEngine.drainMainThreadActions(page.context());
@@ -331,31 +411,20 @@ public final class RouteDsl {
             // 不再等整个 waitFor 超时/步骤结束；按 page.context() 隔离，不牵连并行 case。
             com.hsbc.cmb.hk.dbb.automation.framework.common.route.RouteAssertionCheckpoint
                     .checkNow(page.context());
-            long sliceMs;
-            if (immediate) {
-                if (evaluated) {
-                    throw new com.microsoft.playwright.TimeoutError(
-                            "waitForUiFunction timed out after " + timeoutMs + "ms: " + pageFunction);
-                }
-                evaluated = true;
-                // Playwright 的 0 表示永不超时；立即判定一次使用最小正窗口。
-                sliceMs = 1L;
-            } else {
-                long remainingMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
-                        deadlineNs - FrameworkClock.nanoTime());
-                if (remainingMs <= 0L) {
-                    throw new com.microsoft.playwright.TimeoutError(
-                            "waitForUiFunction timed out after " + timeoutMs + "ms: " + pageFunction);
-                }
-                sliceMs = Math.min(UI_WAIT_SLICE_MS, remainingMs);
+            long remainingMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                    deadlineNs - FrameworkClock.nanoTime());
+            if (remainingMs <= 0L) {
+                throw new com.microsoft.playwright.TimeoutError(
+                        "waitForUiFunction timed out after " + timeoutMs + "ms: " + pageFunction);
             }
+            long sliceMs = Math.min(UI_WAIT_SLICE_MS, remainingMs);
             try {
                 page.waitForFunction(pageFunction, arg,
                         new Page.WaitForFunctionOptions().setTimeout(sliceMs));
                 return; // 条件满足
             } catch (com.microsoft.playwright.TimeoutError e) {
                 // 短窗口超时 → 回循环（先 drain 再等）；总超时由 deadline 判定
-                if (immediate || FrameworkClock.nanoTime() >= deadlineNs) {
+                if (FrameworkClock.nanoTime() >= deadlineNs) {
                     throw new com.microsoft.playwright.TimeoutError(
                             "waitForUiFunction timed out after " + timeoutMs + "ms: " + pageFunction, e);
                 }
@@ -386,6 +455,9 @@ public final class RouteDsl {
         }
         RouteEngine.shutdown(context);
         WebSocketMockHandleRegistry.clearContext(context);
+        WebSocketMonitorHandleRegistry.clearContext(context);
+        WebSocketModifyHandleRegistry.clearContext(context);
+        WebSocketDelayHandleRegistry.clearContext(context);
     }
 
     /** 只清理指定 Page 所属 context 的 Route 运行时（对齐现有 RouteDsl.clear(Page)）。 */
@@ -406,7 +478,11 @@ public final class RouteDsl {
      */
     public static int clearRules(BrowserContext context) {
         Objects.requireNonNull(context, "context");
-        return RouteEngine.clearRules(context) + WebSocketMockHandleRegistry.clearContext(context);
+        return RouteEngine.clearRules(context)
+                + WebSocketMockHandleRegistry.clearContext(context)
+                + WebSocketMonitorHandleRegistry.clearContext(context)
+                + WebSocketModifyHandleRegistry.clearContext(context)
+                + WebSocketDelayHandleRegistry.clearContext(context);
     }
 
     /** 只清指定 Page 所属 context 的全部 Route 规则（HTTP + WebSocket），保留 runtime 与 Context（V2-2）。 */
@@ -418,7 +494,11 @@ public final class RouteDsl {
 
     /** 只清全部 context 的 Route 规则（HTTP + WebSocket），保留各 runtime 与 Context（V2-2）。 */
     public static int clearRulesAll() {
-        return RouteEngine.clearRulesAll() + WebSocketMockHandleRegistry.clearAll();
+        return RouteEngine.clearRulesAll()
+                + WebSocketMockHandleRegistry.clearAll()
+                + WebSocketMonitorHandleRegistry.clearAll()
+                + WebSocketModifyHandleRegistry.clearAll()
+                + WebSocketDelayHandleRegistry.clearAll();
     }
 
     /**
@@ -428,6 +508,9 @@ public final class RouteDsl {
     public static void resetAll() {
         RouteEngine.shutdownAll();
         WebSocketMockHandleRegistry.clearAll();
+        WebSocketMonitorHandleRegistry.clearAll();
+        WebSocketModifyHandleRegistry.clearAll();
+        WebSocketDelayHandleRegistry.clearAll();
     }
 
     // ── CAPTURE 采集消费（P1：API 信息采集）──
@@ -1000,14 +1083,16 @@ public final class RouteDsl {
 
         /**
          * 是否采集响应体（{@code .monitor()} 段默认 {@code true}；{@code false} 可关闭）。
-         * 开启后按 {@link #captureBodyLimitBytes(int)} 截断（默认 64 KiB）。
+         * 开启后整份保留响应体、不截断（{@code captureBodyLimitBytes} 不参与截断）。
          */
         public T captureBody(boolean enable) {
             b.captureBody(enable);
             return self();
         }
 
-        /** 响应体采集截断上限（字节；默认 64 KiB）。 */
+        /**
+         * 响应体采集上限配置位（字节）。当前运行时整份保留响应体，本参数仅保留配置兼容、不参与截断。
+         */
         public T captureBodyLimitBytes(int limitBytes) {
             b.captureBodyLimitBytes(limitBytes);
             return self();
@@ -1070,7 +1155,7 @@ public final class RouteDsl {
             super(b);
             // 默认即采集（记录 + 响应体）：业务层只写 .monitor() 就会被采集，不必再写
             // .capture().captureBody(true)。需要关闭时用 .capture(false) / .captureBody(false)；
-            // 体积用 captureBodyLimitBytes(n) 控制（默认 64 KiB 截断）。
+            // 响应体整份保留、不截断；captureBodyLimitBytes(n) 仅保留配置位，不控制体积。
             // 该默认同时让"纯观测规则"（无断言字段）成为活跃能力位（dispatcher 的 hasCapture），
             // 故 .api(p).monitor().done() 也照常拦到该请求并记录，而不会因"无能力位"被跳过。
             // 标记为"隐式"：随 MONITOR 能力停止而失效（stopMonitor 即停止观测，不残留采集）。

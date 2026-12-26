@@ -166,6 +166,9 @@ public final class MigrationEvidenceSink {
         request.set("body", bodyNode(reqBody, e.getRequestBody()));
 
         ObjectNode response = record.putObject("response");
+        if (e.getExpectedStatus() != null) {
+            response.put("expectedStatus", e.getExpectedStatus());
+        }
         response.put("responseCode", e.getResponseCode());
         response.put("status", e.getStatus());
         response.put("error", e.getError());

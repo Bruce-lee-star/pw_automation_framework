@@ -30,6 +30,8 @@ public class Entity {
     private Map<String, Object> cookies = new HashMap<>();
     private String requestPayload;
     private String responsePayload;
+    /** 用例期望状态码（未声明断言为 null）；由断言步写入，只影响测试结果轴。 */
+    private Integer expectedStatusCode;
     private int responseCode;
     private Map<String, String> responseHeaders;
     private Map<String, String> responseCookies;
@@ -296,6 +298,14 @@ public class Entity {
     public void setResponsePayload(String responsePayload) {
         this.responsePayload = responsePayload;
         log.debug("Set response payload: {} characters", responsePayload != null ? responsePayload.length() : 0);
+    }
+
+    public Integer getExpectedStatusCode() {
+        return expectedStatusCode;
+    }
+
+    public void setExpectedStatusCode(Integer expectedStatusCode) {
+        this.expectedStatusCode = expectedStatusCode;
     }
 
     public int getResponseCode() {

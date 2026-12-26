@@ -87,7 +87,7 @@ class MigrationDiffTaxonomyTest {
         unknown.putArray("diffs");
 
         Map<String, Object> breakdown = MigrationDiffTaxonomy.breakdown(report);
-        assertThat(breakdown.get("total")).isEqualTo(5);
+        assertThat(breakdown.get("total")).isEqualTo(4);
         assertThat(breakdown.get("mismatch")).isEqualTo(2);
         assertThat(breakdown.get("missing")).isEqualTo(1);
         assertThat(breakdown.get("extra")).isEqualTo(1);
@@ -97,12 +97,12 @@ class MigrationDiffTaxonomyTest {
 
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> rows = (List<Map<String, Object>>) breakdown.get("rows");
-        assertThat(rows).hasSize(4).extracting(r -> r.get("label"))
-                .containsExactly("Mismatch", "Missing field", "Extra field", "Ignored fields");
+        assertThat(rows).hasSize(3).extracting(r -> r.get("label"))
+                .containsExactly("Mismatch", "Missing field", "Extra field");
         assertThat(rows.get(0)).containsEntry("label", "Mismatch")
-                .containsEntry("count", 2);
-        assertThat(rows.get(3)).containsEntry("label", "Ignored fields")
-                .containsEntry("count", 1);
+                .containsEntry("count", 2)
+                .containsEntry("pct", 50);
+        assertThat(rows).noneMatch(r -> "IGNORED".equals(r.get("code")));
 
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> ignoredFields = (List<Map<String, Object>>) breakdown.get("ignoredFields");

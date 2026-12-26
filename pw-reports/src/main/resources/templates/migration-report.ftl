@@ -332,6 +332,9 @@
                 <div class="case-call-hd">
                   <span class="path">${c.endpoint?html}</span>
                   <#if (c.occurrenceIndex gt 0)><span class="occ">#${c.occurrenceIndex?c}</span></#if>
+                  <#if (c.expectedStatus!0) gt 0>
+                  <span class="status-expect<#if c.statusExpectationMismatch> bad</#if>" data-section="status-expectation">Expected ${c.expectedStatus?c}<#if c.statusExpectationMismatch> · Actual ${c.baseCode?c}<#if (c.candCode gt 0) && (c.candCode != c.baseCode)>/${c.candCode?c}</#if></#if></span>
+                  </#if>
                   <span class="badge v-${c.verdict?html}">${c.verdictLabel?html}</span>
                   <span class="nd"><#if (c.diffCount gt 0)><b>${c.diffCount?c}</b><#else>0</#if> diff</span>
                   <span class="delta <#if c.delta?starts_with('+')>d-pos<#elseif c.delta?starts_with('-')>d-neg<#else>d-zero</#if>">${c.delta?html}</span>

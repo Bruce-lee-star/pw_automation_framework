@@ -303,11 +303,9 @@ public final class MigrationHtmlRenderer {
             args[i * 3 + 2] = row.get("count");
         }
         int differences = intOf(breakdown.get("differences"));
-        int total = intOf(breakdown.get("total"));
         Map<String, Object> pie = new LinkedHashMap<>();
-        pie.put("total", total);
+        pie.put("total", differences);
         pie.put("differences", differences);
-        pie.put("differencesPct", pctOf(differences, total));
         pie.put("segments", ReportView.segments(args));
         return pie;
     }
@@ -926,6 +924,8 @@ public final class MigrationHtmlRenderer {
         call.put("candCode", api.get("candCode"));
         call.put("baseStatusClass", text(api.get("baseStatusClass")));
         call.put("candStatusClass", text(api.get("candStatusClass")));
+        call.put("expectedStatus", api.get("expectedStatus"));
+        call.put("statusExpectationMismatch", api.get("statusExpectationMismatch"));
         call.put("baseElapsed", text(api.get("baseElapsed")));
         call.put("candElapsed", text(api.get("candElapsed")));
         call.put("baseBytes", api.get("baseBytes"));
@@ -1427,6 +1427,19 @@ public final class MigrationHtmlRenderer {
             view.put("candBytes", hasCandidate ? candidate.path("response").path("body").path("bytes").asLong(0) : 0);
             view.put("baseStatusClass", statusClass(view.get("baseCode")));
             view.put("candStatusClass", statusClass(view.get("candCode")));
+            // 用例期望状态码属于测试结果轴：不参与 baseline/candidate 比对裁决，
+            // 单独在 API 明细上标出 Expected / Actual，避免与比对 Mismatch 混淆。
+            JsonNode expectedStatusNode = baseline.path("response").path("expectedStatus");
+            if (expectedStatusNode.isMissingNode() || expectedStatusNode.isNull()) {
+                expectedStatusNode = candidate.path("response").path("expectedStatus");
+            }
+            int expectedStatus = expectedStatusNode.isNumber() ? expectedStatusNode.asInt() : 0;
+            int baseCode = ((Number) view.get("baseCode")).intValue();
+            int candCode = ((Number) view.get("candCode")).intValue();
+            view.put("expectedStatus", expectedStatus);
+            view.put("statusExpectationMismatch", expectedStatus > 0
+                    && ((hasBaseline && baseCode != expectedStatus)
+                        || (hasCandidate && candCode != expectedStatus)));
             // 明细展开时才需要的执行事实：完整 URL 与起跑时刻。折叠在行里会撑长度量，收进明细最合适。
             view.put("baseUrl", hasBaseline ? baseline.path("url").asText("") : "");
             view.put("candUrl", hasCandidate ? candidate.path("url").asText("") : "");

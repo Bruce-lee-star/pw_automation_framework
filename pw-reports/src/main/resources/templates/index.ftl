@@ -116,11 +116,19 @@
     </div>
   </div>
   <#elseif apiSummary?? && apiSummary.present>
-  <div class="kpis" data-section="api-kpis" data-api-mode="compare">
+  <div class="kpi-axis" data-section="test-result-axis">Test result <span>from the test runner · status and assertion expectations</span></div>
+  <div class="kpis kpis-axis-test" data-section="api-kpis" data-api-mode="compare">
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">Test classes</div><div class="num">${apiSummary.classes}</div>
       <div class="pct">${apiSummary.cases} test cases · ${apiSummary.apiCalls} API calls</div>
     </div>
+    <div class="kpi" style="--c:var(--primary)">
+      <div class="label">API calls</div><div class="num">${apiSummary.apiCalls}</div>
+      <div class="pct">${apiSummary.passedCases} passed · ${apiSummary.failedCases} failed cases</div>
+    </div>
+  </div>
+  <div class="kpi-axis" data-section="comparison-result-axis">Comparison result <span>baseline vs candidate · independent of test pass rate</span></div>
+  <div class="kpis kpis-axis-compare" data-section="api-comparison-kpis">
     <div class="kpi" style="--c:var(--diff-mismatch)">
       <div class="label">Mismatch</div><div class="num" style="color:var(--diff-mismatch)">${apiSummary.mismatch}</div>
       <div class="pct">same path, different value · ${apiSummary.blockingApis} mismatched calls</div>
@@ -136,10 +144,6 @@
     <div class="kpi" style="--c:var(--diff-ignored)">
       <div class="label">Ignored fields</div><div class="num">${apiSummary.ignored}</div>
       <div class="pct">excluded from comparison by user policy</div>
-    </div>
-    <div class="kpi" style="--c:var(--primary)">
-      <div class="label">API calls</div><div class="num">${apiSummary.apiCalls}</div>
-      <div class="pct">${apiSummary.passedCases} passed · ${apiSummary.failedCases} failed cases</div>
     </div>
   </div>
   <#else>

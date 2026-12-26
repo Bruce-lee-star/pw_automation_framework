@@ -87,6 +87,9 @@ public class BaseStep extends RestJobProvider {
      * Verify response status code
      */
     public void verifyResponseStatusCode(int expectedStatusCode) {
+        // 期望状态属于测试结果轴：先落进实体供证据采集，再执行断言；断言失败即用例失败，
+        // 不等同于 baseline/candidate 比对差异，也不受忽略字段策略影响。
+        apiEntity.setExpectedStatusCode(expectedStatusCode);
         int actualStatusCode = apiEntity.getResponseCode();
         try {
             assertThat("Response status code mismatch", actualStatusCode, equalTo(expectedStatusCode));

@@ -216,10 +216,10 @@
     <#-- API comparison 紧贴 Result distribution 与 Duration distribution 之间，同属 Statistics 卡 -->
     <#if (apiSummary.available!false) && !(apiSummary.singleRound!false)>
     <div class="stat-block api-compare-block" data-section="api-compare-card">
-      <div class="stat-title">API comparison</div>
-      <#if apiCompare.total?has_content && (apiCompare.total gt 0) && apiDiffBreakdown.rows?has_content>
+      <div class="stat-title">API comparison<span class="stat-sub">baseline vs candidate · test result is separate</span></div>
+      <#if apiCompare.differences?has_content && (apiCompare.differences gt 0) && apiDiffBreakdown.rows?has_content>
         <div class="donut-box" data-section="api-compare-chart">
-          <@donut apiCompare.segments apiCompare.total "${apiCompare.differencesPct}%" "differences"/>
+          <@donut apiCompare.segments apiCompare.total "${apiCompare.differences?c}" "differences"/>
           <table class="api-diff-tbl" data-section="api-diff-breakdown">
             <thead><tr><th>Category</th><th class="num">Count</th></tr></thead>
             <tbody>
@@ -235,6 +235,9 @@
         <div class="stack-bar">
           <#list apiDiffBreakdown.rows as r><i style="width:${r.pct?c}%;background:${r.color?html}"></i></#list>
         </div>
+      </#if>
+      <#if (apiDiffBreakdown.ignored!0) gt 0>
+      <div class="api-compare-note" data-section="api-compare-ignored-note">${apiDiffBreakdown.ignored?c} ignored field difference(s) excluded from comparison by user policy</div>
       </#if>
     </div>
     </#if>

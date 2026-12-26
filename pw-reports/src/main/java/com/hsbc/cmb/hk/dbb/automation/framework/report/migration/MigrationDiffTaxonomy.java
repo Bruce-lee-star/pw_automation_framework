@@ -27,6 +27,13 @@ public final class MigrationDiffTaxonomy {
     public static final List<String> ORDER = List.of(
             MISMATCH, MISSING, EXTRA, IGNORED);
 
+    /**
+     * 饼图与分类表口径：只含实际参与比对的三类差异。
+     * Ignored fields 是用户策略排除项，不进饼图分母、不稀释真实差异占比。
+     */
+    public static final List<String> COMPARISON_ORDER = List.of(
+            MISMATCH, MISSING, EXTRA);
+
     private MigrationDiffTaxonomy() {
     }
 
@@ -139,30 +146,30 @@ public final class MigrationDiffTaxonomy {
     private static Map<String, Object> breakdown(Map<String, Integer> countsByCode,
                                                  List<Map<String, Object>> ignoredFields) {
         Map<String, Object> out = new LinkedHashMap<>();
-        int[] counts = new int[ORDER.size()];
-        int total = 0;
-        for (int i = 0; i < ORDER.size(); i++) {
-            counts[i] = countsByCode.getOrDefault(ORDER.get(i), 0);
-            total += counts[i];
+        for (String code : ORDER) {
+            out.put(keyOf(code), countsByCode.getOrDefault(code, 0));
         }
+        int total = 0;
         List<Map<String, Object>> rows = new ArrayList<>();
-        for (int i = 0; i < ORDER.size(); i++) {
-            String code = ORDER.get(i);
+        for (String code : COMPARISON_ORDER) {
+            int count = countsByCode.getOrDefault(code, 0);
+            total += count;
             String key = keyOf(code);
-            out.put(key, counts[i]);
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("code", code);
             row.put("key", key);
             row.put("label", label(code));
             row.put("definition", definition(code));
             row.put("color", color(code));
-            row.put("count", counts[i]);
-            row.put("pct", total == 0 ? 0 : (int) Math.round(counts[i] * 100.0 / total));
+            row.put("count", count);
             rows.add(row);
         }
+        for (Map<String, Object> row : rows) {
+            int count = (Integer) row.get("count");
+            row.put("pct", total == 0 ? 0 : (int) Math.round(count * 100.0 / total));
+        }
         out.put("total", total);
-        out.put("differences", countsByCode.getOrDefault(MISMATCH, 0)
-                + countsByCode.getOrDefault(MISSING, 0) + countsByCode.getOrDefault(EXTRA, 0));
+        out.put("differences", total);
         out.put("ignoredFields", ignoredFields);
         out.put("rows", rows);
         return out;

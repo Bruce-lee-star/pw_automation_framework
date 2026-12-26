@@ -46,6 +46,8 @@ public final class ApiCallEvidence {
     private final String requestBody;
 
     // 响应
+    /** 用例期望的 HTTP 状态码（未声明断言为 null）；属于测试结果轴，不参与比对差异分类。 */
+    private final Integer expectedStatus;
     private final int responseCode;
     private final String status;
     private final String error;
@@ -89,6 +91,7 @@ public final class ApiCallEvidence {
         this.formParams = b.formParams;
         this.cookies = b.cookies;
         this.requestBody = b.requestBody;
+        this.expectedStatus = b.expectedStatus;
         this.responseCode = b.responseCode;
         this.status = b.status;
         this.error = b.error;
@@ -191,6 +194,10 @@ public final class ApiCallEvidence {
         return requestBody;
     }
 
+    public Integer getExpectedStatus() {
+        return expectedStatus;
+    }
+
     public int getResponseCode() {
         return responseCode;
     }
@@ -271,6 +278,7 @@ public final class ApiCallEvidence {
         b.formParams = formParams;
         b.cookies = cookies;
         b.requestBody = requestBody;
+        b.expectedStatus = expectedStatus;
         b.responseCode = responseCode;
         b.status = status;
         b.error = error;
@@ -293,7 +301,8 @@ public final class ApiCallEvidence {
     public String toString() {
         return "ApiCallEvidence{" + method + " " + baseUri + basePath + endpoint
                 + ", caseId=" + caseId + ", occurrence=" + occurrenceIndex
-                + ", status=" + status + ", responseCode=" + responseCode + '}';
+                + ", status=" + status + ", responseCode=" + responseCode
+                + ", expectedStatus=" + expectedStatus + '}';
     }
 
     /** {@link ApiCallEvidence} 构造器；所有 Map 入参 null 安全，入口做防御性副本。 */
@@ -315,6 +324,7 @@ public final class ApiCallEvidence {
         private Map<String, String> formParams = Map.of();
         private Map<String, String> cookies = Map.of();
         private String requestBody;
+        private Integer expectedStatus;
         private int responseCode;
         private String status;
         private String error;
@@ -413,6 +423,11 @@ public final class ApiCallEvidence {
 
         public Builder requestBody(String v) {
             this.requestBody = v;
+            return this;
+        }
+
+        public Builder expectedStatus(Integer v) {
+            this.expectedStatus = v;
             return this;
         }
 

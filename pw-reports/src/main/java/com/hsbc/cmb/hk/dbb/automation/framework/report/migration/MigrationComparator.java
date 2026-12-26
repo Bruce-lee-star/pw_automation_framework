@@ -1599,6 +1599,10 @@ public final class MigrationComparator {
         api.put("finishedAt", record.path("finishedAt").asText(""));
         api.put("elapsedMs", record.path("elapsedMs").asLong(0));
         api.put("responseCode", record.path("response").path("responseCode").asInt(0));
+        JsonNode expectedStatus = record.path("response").path("expectedStatus");
+        if (expectedStatus.isNumber()) {
+            api.put("expectedStatus", expectedStatus.asInt());
+        }
         api.put("status", record.path("response").path("status").asText(""));
         api.put("responseBytes", record.path("response").path("body").path("bytes").asLong(0));
         api.put("requestBytes", record.path("request").path("body").path("bytes").asLong(0));

@@ -97,6 +97,31 @@ public class RouteRuntimeRegisterTest {
     }
 
     @Test
+    public void applyExpectationRegistersGeneratedExpectStatusAsMonitorAssertion() {
+        mockContext();
+        RouteRuntime runtime = RouteEngine.runtimeOf(ctx);
+
+        AutoCloseable handle = RouteDsl.on(ctx).applyExpectation(Map.of(
+                "pattern", "/api/orders/**",
+                "method", "POST",
+                "expectStatus", 400,
+                "expectJsonPath", Map.of("$.code", "USERNAME_REQUIRED")));
+
+        assertNotNull(handle);
+        ApiSpec spec = runtime.ruleSnapshot().specFor("/api/orders/**");
+        assertEquals(Integer.valueOf(400), spec.expectStatus());
+        assertEquals("POST", spec.matchMethod());
+        assertEquals("USERNAME_REQUIRED", spec.jsonPathAssertions().get("$.code"));
+        assertEquals(RouteCapability.MONITOR, spec.capability());
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void applyExpectationRejectsSpecWithoutAssertion() {
+        mockContext();
+        RouteDsl.on(ctx).applyExpectation(Map.of("pattern", "/api/orders/**"));
+    }
+
+    @Test
     public void monitorDispatchResumesWithoutException() {
         mockContext();
         RouteRuntime runtime = RouteEngine.runtimeOf(ctx);
@@ -277,6 +302,23 @@ public class RouteRuntimeRegisterTest {
         RouteDsl.on(ctx).api("/api/orders").monitor().times(2).register();
 
         org.mockito.Mockito.verify(ctx, org.mockito.Mockito.times(1)).route(anyString(), any(), any());
+    }
+
+    @Test
+    public void exhaustedTimesPatternRebindsOnReRegister() {
+        mockContext();
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Consumer<Route>> handlerCaptor = ArgumentCaptor.forClass((Class) Consumer.class);
+        RouteDsl.on(ctx).api("/api/orders").mock().status(500).body("{}").times(1).register();
+        org.mockito.Mockito.verify(ctx).route(anyString(), handlerCaptor.capture(), any());
+        // 第一次命中：驱动原生 times 配额耗尽并自行摘除 handler
+        handlerCaptor.getValue().accept(mockRoute("https://host/api/orders"));
+        // clearRules 只清内存规则表、保留 binder；随后同 pattern 以相同 times 重新注册必须重绑原生路由
+        RouteDsl.clearRules(ctx);
+        RouteDsl.on(ctx).api("/api/orders").modifyRequest()
+                .setRequestHeader("X-T", "1").times(1).register();
+        org.mockito.Mockito.verify(ctx, org.mockito.Mockito.times(2)).route(anyString(), any(), any());
+        assertEquals("耗尽后重绑必须重新下发 times", Integer.valueOf(1), routeOptionsAt(1).times);
     }
 
     @Test

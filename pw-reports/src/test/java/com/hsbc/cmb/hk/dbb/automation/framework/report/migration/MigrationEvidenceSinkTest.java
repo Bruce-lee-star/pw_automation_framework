@@ -105,6 +105,15 @@ class MigrationEvidenceSinkTest {
     }
 
     @Test
+    @DisplayName("expectedStatus 属于测试结果轴：与 responseCode 分别落盘，不被比对策略吞掉")
+    void expectedStatusIsPersistedSeparatelyFromComparison() throws IOException {
+        sink.record(evidence("{\"id\":1}").toBuilder()
+                .expectedStatus(200).responseCode(500).status("Internal Server Error").build());
+        String content = Files.readString(firstPart(), StandardCharsets.UTF_8);
+        assertThat(content).contains("\"expectedStatus\":200").contains("\"responseCode\":500");
+    }
+
+    @Test
     @DisplayName("落盘记录里不得出现明文密钥；敏感头被整值掩码")
     void sensitiveValuesNeverReachDisk() throws IOException {
         sink.record(evidence("{\"id\":1}\""));

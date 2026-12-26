@@ -240,7 +240,7 @@ public final class AggregateBuilder {
         model.put("timings", timings);
     }
 
-    /** Comparison result 饼图：与字段级分类表同口径，只展示四类差异，不展示 Match。 */
+    /** Comparison result 饼图：只含参与比对的三类差异，Ignored 策略排除不进分母。 */
     private static Map<String, Object> apiComparePie(Path dir, Map<String, Object> apiSummary) {
         Map<String, Object> breakdown = apiDiffBreakdown(dir, apiSummary);
         @SuppressWarnings("unchecked")
@@ -253,11 +253,9 @@ public final class AggregateBuilder {
             args[i * 3 + 2] = row.get("count");
         }
         int differences = intOf(breakdown.get("differences"));
-        int total = intOf(breakdown.get("total"));
         Map<String, Object> pie = new LinkedHashMap<>();
-        pie.put("total", total);
+        pie.put("total", differences);
         pie.put("differences", differences);
-        pie.put("differencesPct", pctOf(differences, total));
         pie.put("segments", ReportView.segments(args));
         return pie;
     }

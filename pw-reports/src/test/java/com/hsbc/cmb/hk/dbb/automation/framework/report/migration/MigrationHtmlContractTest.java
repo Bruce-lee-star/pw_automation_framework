@@ -91,6 +91,22 @@ class MigrationHtmlContractTest {
     }
 
     @Test
+    @DisplayName("期望状态码与实际不符单独标在测试结果轴，不改写比对 verdict")
+    void statusExpectationMismatchIsShownSeparatelyFromComparison() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ObjectNode baseResponse = (ObjectNode) report.path("apis").get(0).path("baseline").path("response");
+        baseResponse.put("expectedStatus", 200);
+        baseResponse.put("responseCode", 500);
+
+        Path rendered = new MigrationHtmlRenderer().render(report, out);
+
+        String html = Files.readString(rendered, StandardCharsets.UTF_8);
+        assertThat(html)
+                .contains("data-section=\"status-expectation\"")
+                .contains("Expected 200 · Actual 500");
+    }
+
+    @Test
     @DisplayName("HTML 走框架模板栈：链接 report-v2.css 并拷贝 assets，页面只保留 结论带 / 两轮带 / case 卡")
     void rendersThroughFrameworkTemplateStack() throws IOException {
         Path html = new MigrationHtmlRenderer().render(report("{\"amount\":100}"), out);

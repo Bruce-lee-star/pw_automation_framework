@@ -85,6 +85,7 @@ public final class ApiEvidenceEmitter {
                     .formParams(stringMap(entity.getFormParams()))
                     .cookies(stringMap(entity.getCookies()))
                     .requestBody(entity.getRequestPayload())
+                    .expectedStatus(entity.getExpectedStatusCode())
                     .responseCode(entity.getResponseCode())
                     .status(status)
                     .error(failure == null ? null : describeFailure(failure))

@@ -68,6 +68,13 @@ a { color:var(--primary); }
 /* ---------- KPI ---------- */
 /* 2026-10-22：KPI 行新增 Features 卡（feature 统计并入顶部，Feature overview 下不再放统计卡），5 → 6 列 */
 .kpis { display:grid; grid-template-columns:repeat(6,1fr); gap:16px; margin-bottom:24px; }
+.kpi-axis { display:flex; align-items:baseline; gap:10px; margin:0 0 10px;
+            font-size:11px; font-weight:700; letter-spacing:.06em; text-transform:uppercase;
+            color:var(--text-2); }
+.kpi-axis span { font-size:10px; font-weight:500; letter-spacing:0; text-transform:none; color:#94a3b8; }
+.kpis.kpis-axis-test { grid-template-columns:repeat(2,1fr); }
+.kpis.kpis-axis-compare { grid-template-columns:repeat(4,1fr); margin-bottom:24px; }
+@media (max-width:1020px) { .kpis.kpis-axis-test, .kpis.kpis-axis-compare { grid-template-columns:1fr; } }
 .kpi { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius);
        padding:18px 20px; box-shadow:var(--shadow); position:relative; overflow:hidden; }
 .kpi::before { content:""; position:absolute; left:0; top:0; bottom:0; width:4px; background:var(--c,#ccc); }
@@ -569,6 +576,10 @@ footer { text-align:center; color:var(--text-2); font-size:12px; padding:16px 0 
 .stat-block > .hist2-axis { margin-top:auto; }
 .stat-title { font-size:11px; font-weight:700; letter-spacing:.06em; text-transform:uppercase;
               color:var(--text-2); margin-bottom:14px; }
+.stat-title .stat-sub { display:block; margin-top:3px; font-size:10px; font-weight:500;
+                        letter-spacing:0; text-transform:none; color:#94a3b8; }
+.api-compare-note { margin-top:10px; padding-top:8px; border-top:1px solid var(--border);
+                    font-size:10.5px; color:var(--diff-ignored); }
 /* 执行耗时汇总（Total / Clock / Average / Max / Min）：Statistics 卡底部一行，
    与邮件报告同口径（2026-10-22 用户反馈 index/feature 缺这块）。
    同日再调整：用户反馈"Total/Clock 这些字体不显眼"——标签由 10px 灰提到 11px 深灰加粗，

@@ -333,6 +333,11 @@
             .endpoint-meta { margin-left:0; width:100%; }
         }
 
+        /* 测试结果轴：期望状态码与实际状态码不符时标红，与比对 verdict 徽标独立 */
+        .status-expect { display:inline-block; padding:2px 7px; border-radius:5px;
+                         font-size:10.5px; font-weight:600; background:#f1f5f9; color:#475569; }
+        .status-expect.bad { background:#fee2e2; color:#b91c1c; }
+
         /* ── 四类字段分类独立配色：红 / 橙 / 紫 / 灰，与 MigrationDiffTaxonomy.color 一致 ── */
         .diff-list[data-diff-class="BLOCKING"] { border-left:3px solid var(--diff-mismatch); }
         .diff-list[data-diff-class="MISSING"] { border-left:3px solid var(--diff-missing); }

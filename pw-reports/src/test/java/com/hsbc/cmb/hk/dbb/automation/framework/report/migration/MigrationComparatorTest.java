@@ -549,6 +549,27 @@ class MigrationComparatorTest {
     }
 
     @Test
+    @DisplayName("期望状态码与实际不符属于测试结果轴：两轮同为 500 → 比对 EQUAL，apis[] 透出 expectedStatus")
+    void expectedStatusIsTestAxisNotComparisonDiff() throws IOException {
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        ObjectNode baseRec = record(baseDir, "deposit", LEGACY, 500, "{\"amount\":100}", "Mon");
+        ObjectNode candRec = record(candDir, "deposit", NEW, 500, "{\"amount\":100}", "Tue");
+        ((ObjectNode) baseRec.path("response")).put("expectedStatus", 200);
+        ((ObjectNode) candRec.path("response")).put("expectedStatus", 200);
+        Path base = snapshot(baseDir, List.of(baseRec));
+        Path cand = snapshot(candDir, List.of(candRec));
+
+        var result = new MigrationComparator(List.of("date")).compare(base, cand, root.resolve("out"));
+
+        JsonNode api = result.report().path("apis").get(0);
+        assertThat(api.path("verdict").asText()).isEqualTo("EQUAL");
+        assertThat(api.path("diffs")).noneMatch(d -> "STATUS_MISMATCH".equals(d.path("type").asText()));
+        assertThat(result.report().path("runs").path("baseline")
+                .path("cases").get(0).path("apis").get(0).path("expectedStatus").asInt()).isEqualTo(200);
+    }
+
+    @Test
     @DisplayName("summary 透出字段级 mismatch/missing/extra/ignoredFields 四类计数")
     void summaryExposesFieldLevelCategoryCounts() throws IOException {
         Path baseDir = roleDir("baseline");
