@@ -1084,6 +1084,22 @@ class MigrationHtmlContractTest {
                 "section", "data-diff-class", "EXTRA")).hasSize(1);
     }
 
+    @Test
+    @DisplayName("endpoint API 表内 JSON 左右分栏与 Field/BASELINE/CANDIDATE 列分界对齐")
+    void jsonPairColumnsAlignWithTableColumns() throws IOException {
+        Path mainHtml = new MigrationHtmlRenderer().render(report("{\"amount\":100}"), out);
+        String html = Files.readString(mainHtml, StandardCharsets.UTF_8);
+        String css = Files.readString(out.resolve("assets/migration-report.css"), StandardCharsets.UTF_8);
+
+        assertThat(html).contains("<colgroup><col class=\"f-name\"/><col/><col/></colgroup>");
+        assertThat(css)
+                .contains(".field-tbl col.f-name { width:180px; }")
+                .contains(".jsonpair { display:grid; grid-template-columns:180px minmax(0,1fr) minmax(0,1fr); }")
+                .contains(".jsonpair > .jp { grid-column:2;")
+                .contains(".jsonpair > .jp + .jp { grid-column:3;")
+                .contains(".jsonpair { grid-template-columns:110px minmax(0,1fr) minmax(0,1fr); }");
+    }
+
     private static void addRunSide(ObjectNode side, int code, String captureError, String runId) {
         ObjectNode run = side.putObject("run");
         run.put("runId", runId).put("role", "baseline").put("records", 1)

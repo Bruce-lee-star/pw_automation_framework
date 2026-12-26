@@ -169,11 +169,12 @@
         .nil { color:#94a3b8; }
         .field-tbl pre { margin:0; padding:4px 0; max-height:320px; overflow:auto;
                          font-family:ui-monospace,Consolas,monospace; font-size:11px; line-height:1.62; }
-        /* JSON 整块对看：跨三列，内部左右两栏，变更行在各自栏内染色 */
+        /* JSON 整块对看：跨三列，内部左右两栏须与表头 Field/BASELINE/CANDIDATE 三列分界对齐，
+           故第一轨留白等于 col.f-name 宽度，两栏分别落在第 2 / 3 轨。 */
         .field-tbl td.jsoncell { padding:0; background:#fff; }
-        .jsonpair { display:grid; grid-template-columns:1fr 1fr; }
-        .jsonpair > .jp { min-width:0; padding:6px 10px 8px; }
-        .jsonpair > .jp + .jp { border-left:1px solid #e6ebf2; }
+        .jsonpair { display:grid; grid-template-columns:180px minmax(0,1fr) minmax(0,1fr); }
+        .jsonpair > .jp { grid-column:2; min-width:0; padding:6px 10px 8px; }
+        .jsonpair > .jp + .jp { grid-column:3; border-left:1px solid #e6ebf2; }
         .jp-h { font-size:9px; font-weight:700; letter-spacing:.06em; text-transform:uppercase;
                 color:#9aa7b8; margin-bottom:2px; }
         /* 两栏各自带滚动条会互相打架：整块交给页面滚，正文一次看全 */
@@ -251,6 +252,7 @@
             .facts { grid-template-columns:1fr; }
             .facts > div + div { border-left:0; border-top:1px solid var(--border); }
             .field-tbl col.f-name { width:110px; }
+            .jsonpair { grid-template-columns:110px minmax(0,1fr) minmax(0,1fr); }
         }
         @media (max-width:560px) {
             .round-facts { grid-template-columns:repeat(2,minmax(0,1fr)); }
