@@ -444,7 +444,7 @@ class IndexRenderTest {
         String html = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
 
         assertThat(html)
-                .contains("class=\"stats-grid no-composition\"")
+                .contains("class=\"stats-grid no-composition with-api-compare\"")
                 .contains("class=\"donut-box\"")
                 .contains("class=\"dist-list\"")
                 .contains("class=\"stack-bar\"")
@@ -489,7 +489,7 @@ class IndexRenderTest {
         String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
         String email = Files.readString(dir.resolve("email-report.html"), StandardCharsets.UTF_8);
         assertThat(index)
-                .contains("class=\"stats-grid no-composition\"")
+                .contains("class=\"stats-grid no-composition with-api-compare\"")
                 .contains("data-section=\"api-statistics\"")
                 .contains("<span class=\"k\">Result</span><span class=\"v\">Mismatch</span>")
                 .doesNotContain("data-migration-link")
@@ -516,7 +516,7 @@ class IndexRenderTest {
         String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
         String email = Files.readString(dir.resolve("email-report.html"), StandardCharsets.UTF_8);
         assertThat(index)
-                .contains("class=\"stats-grid no-composition\"")
+                .contains("class=\"stats-grid no-composition with-api-compare\"")
                 .contains("class=\"donut-box\"")
                 .contains("data-section=\"api-statistics\"")
                 .contains("Match with warnings")
@@ -570,7 +570,8 @@ class IndexRenderTest {
         Files.writeString(compareDir.resolve("class-index.json"),
                 "{\"classes\":[{\"className\":\"EqualE2ETest\",\"pageHref\":\"class-EqualE2ETest.html\","
                         + "\"cases\":\"2\",\"passedCases\":\"1\",\"failedCases\":\"1\",\"passPct\":\"50\","
-                        + "\"occurrences\":\"3\",\"blockingApis\":\"1\",\"blocking\":\"1\",\"volatile\":\"2\","
+                        + "\"occurrences\":\"3\",\"blockingApis\":\"1\",\"blocking\":\"1\","
+                        + "\"mismatch\":\"1\",\"ignored\":\"2\",\"volatile\":\"2\","
                         + "\"worstVerdict\":\"FAIL\",\"worstVerdictLabel\":\"Mismatch\"}]}",
                 StandardCharsets.UTF_8);
 
@@ -594,11 +595,12 @@ class IndexRenderTest {
                 .doesNotContain("API Migration");
         // KPI 只保留一排 6 张；UI 统计图与 API 统计在 Statistics 卡内并列保留
         assertThat(countOccurrences(index, "class=\"kpi\"")).isEqualTo(6);
-        assertThat(index).contains("class=\"stats-grid no-composition\"").contains("data-section=\"api-statistics\"");
+        assertThat(index).contains("class=\"stats-grid no-composition with-api-compare\"").contains("data-section=\"api-statistics\"");
         assertThat(index)
                 .contains("<div class=\"label\">Test classes</div><div class=\"num\">1</div>")
-                .contains("<div class=\"label\">Mismatches</div><div class=\"num\" style=\"color:var(--failure)\">1</div>")
-                .contains("<span class=\"k\">Mismatched fields</span><span class=\"v\">1</span>")
+                .contains("<div class=\"label\">Mismatch</div><div class=\"num\" style=\"color:var(--failure)\">1</div>")
+                .contains("<div class=\"label\">Missing / Extra</div>")
+                .contains("<div class=\"label\">Ignored fields</div>")
                 .doesNotContain("</span>Test class overview<span");
     }
 
@@ -628,7 +630,8 @@ class IndexRenderTest {
                         + "{\"level\":\"ERROR\",\"type\":\"FIELD_MISMATCH\",\"diffClass\":\"MISMATCH\"},"
                         + "{\"level\":\"ERROR\",\"type\":\"FIELD_MISSING\",\"diffClass\":\"MISMATCH\"},"
                         + "{\"level\":\"ERROR\",\"type\":\"FIELD_EXTRA\",\"diffClass\":\"MISMATCH\"},"
-                        + "{\"level\":\"WARN\",\"type\":\"VOLATILE_DIFFERENT\",\"diffClass\":\"VOLATILE\"}]},"
+                        + "{\"level\":\"WARN\",\"type\":\"VOLATILE_DIFFERENT\",\"diffClass\":\"VOLATILE\","
+                        + "\"path\":\"response.headers.date\",\"policySource\":\"GLOBAL\"}]},"
                         + "{\"logicalCaseKey\":\"C2\",\"verdict\":\"INCONCLUSIVE\",\"baseline\":{\"elapsedMs\":1200},\"candidate\":{\"elapsedMs\":1500}}"
                         + "]}",
                 StandardCharsets.UTF_8);
@@ -637,7 +640,7 @@ class IndexRenderTest {
 
         String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
         assertThat(index)
-                .contains("class=\"stats-grid no-composition\"")
+                .contains("class=\"stats-grid no-composition with-api-compare\"")
                 .doesNotContain("Automated vs Manual")
                 .contains("data-section=\"api-statistics\"")
                 // Result distribution：用例级通过/失败，来自 class-index.json
@@ -645,22 +648,27 @@ class IndexRenderTest {
                 .contains(">Failed<span class=\"n\">1</span><span class=\"pct2\">50%</span>")
                 // Comparison result 饼图：API 调用级 verdict 1:1 映射
                 .contains("data-section=\"api-compare-chart\"")
-                .contains("Comparison result")
+                .contains("API comparison")
                 .contains("<b>25%</b><span>mismatch</span>")
                 .contains(">Match<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
                 .contains(">Match with warnings<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
                 .contains(">Mismatch<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
                 .contains(">Incomplete evidence<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
-                // Field comparison：字段级逐类定义（Mismatch / Missing / Extra / Dynamic），与 API 调用 verdict 分开表达
+                // Field comparison：API comparison 位于 Result / Duration 之间，分类表只列 Category / Count，
+                // 易变字段并入 Ignored fields 且只展示字段名，不解释 Definition、不重复统计条
                 .contains("data-section=\"api-compare-card\"")
                 .contains("data-section=\"api-diff-breakdown\"")
+                .contains("<th>Category</th><th class=\"num\">Count</th>")
                 .contains("data-diff-category=\"BLOCKING\"")
                 .contains("data-diff-category=\"MISSING\"")
                 .contains("data-diff-category=\"EXTRA\"")
-                .contains("Same path, different value")
-                .contains("Present in baseline, absent in candidate")
-                .contains("Absent in baseline, present in candidate")
-                .contains("Volatile or warning-level value difference")
+                .contains("data-diff-category=\"IGNORED\"")
+                .contains("data-section=\"ignored-fields\"")
+                .contains("response.headers.date · GLOBAL")
+                .doesNotContain("Definition")
+                .doesNotContain("Dynamic")
+                .doesNotContain("<span class=\"k\">Mismatched fields</span>")
+                .doesNotContain("<span class=\"k\">Mismatched calls</span>")
                 // Duration distribution：毫秒级分桶 + 8 次 baseline/target 调用
                 .contains("title=\"&lt;100ms: 2 API call(s) · baseline + candidate\"")
                 .contains("title=\"100-300ms: 2 API call(s) · baseline + candidate\"")

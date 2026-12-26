@@ -137,6 +137,7 @@ public final class MigrationHtmlRenderer {
                 row.put("occurrences", cp.get("occurrences"));
                 row.put("blocking", cp.get("blocking"));
                 row.put("volatile", cp.get("volatile"));
+                row.put("ignored", cp.get("ignored"));
                 caseRows.add(row);
             }
             classModel.putAll(group);
@@ -366,14 +367,13 @@ public final class MigrationHtmlRenderer {
         return false;
     }
 
-    /** 按 DiffClass 聚合三清单：忽略 / 易变 / 实质差异，item 带 case 与规则来源。 */
+    /** 按 DiffClass 聚合两清单：实质差异 / 不参与对比的忽略字段（含用户声明的易变字段）。 */
     @SuppressWarnings("unchecked")
     private static List<Map<String, Object>> diffLists(List<Map<String, Object>> apis) {
         Map<String, Map<String, Object>> byClass = new LinkedHashMap<>();
         String[][] definitions = {
                 {"MISMATCH", "Mismatch"},
-                {"VOLATILE", "Dynamic values"},
-                {"IGNORED", "Ignored"}
+                {"IGNORED", "Ignored fields"}
         };
         for (String[] definition : definitions) {
             Map<String, Object> list = new LinkedHashMap<>();
@@ -391,7 +391,8 @@ public final class MigrationHtmlRenderer {
                     continue;
                 }
                 String diffClass = String.valueOf(diff.get("diffClass"));
-                Map<String, Object> list = byClass.get(diffClass);
+                String listKey = "VOLATILE".equals(diffClass) ? "IGNORED" : diffClass;
+                Map<String, Object> list = byClass.get(listKey);
                 if (list == null) {
                     continue;
                 }
@@ -503,7 +504,8 @@ public final class MigrationHtmlRenderer {
             List<Map<String, Object>> cases = (List<Map<String, Object>>) group.get("cases");
             cases.add(cp);
             group.put("occurrences", (Integer) group.get("occurrences") + (Integer) cp.get("occurrences"));
-            for (String key : List.of("blocking", "volatile", "ignored", "equal", "inconclusive")) {
+            for (String key : List.of("blocking", "mismatch", "missing", "extra",
+                    "volatile", "ignored", "equal", "inconclusive")) {
                 group.put(key, (Integer) group.get(key) + (Integer) cp.get(key));
             }
             String verdict = text(cp.get("worstVerdict"));
@@ -569,6 +571,27 @@ public final class MigrationHtmlRenderer {
             List<Map<String, Object>> callItems = itemsOf(api, endpoint, caseName, compare);
             Map<String, Object> call = callView(api, endpoint);
             call.put("items", callItems);
+            // 用户策略排除的字段（忽略/易变）不参与对比结果表，只以字段名清单展示
+            List<Map<String, Object>> comparedItems = new ArrayList<>();
+            Map<String, Map<String, Object>> ignoredFields = new LinkedHashMap<>();
+            for (Map<String, Object> item : callItems) {
+                String status = text(item.get("status"));
+                if ("IGNORED".equals(status) || "VOLATILE".equals(status)) {
+                    String path = text(item.get("path"));
+                    if (!path.isEmpty()) {
+                        ignoredFields.computeIfAbsent(path, p -> {
+                            Map<String, Object> field = new LinkedHashMap<>();
+                            field.put("path", p);
+                            field.put("source", text(item.get("policySource")));
+                            return field;
+                        });
+                    }
+                } else {
+                    comparedItems.add(item);
+                }
+            }
+            call.put("comparedItems", comparedItems);
+            call.put("ignoredFields", new ArrayList<>(ignoredFields.values()));
             calls.add(call);
             items.addAll(callItems);
             String verdict = text(api.get("verdict"));
@@ -584,6 +607,10 @@ public final class MigrationHtmlRenderer {
                 String status = text(item.get("status"));
                 if ("BLOCKING".equals(status) || "MISSING".equals(status) || "EXTRA".equals(status)) {
                     group.put("blocking", (Integer) group.get("blocking") + 1);
+                }
+                if ("VOLATILE".equals(status)) {
+                    // 易变值由用户策略声明不参与对比，与忽略字段同口径计数
+                    group.put("ignored", (Integer) group.get("ignored") + 1);
                 }
                 String key = switch (status) {
                     case "BLOCKING" -> "mismatch";
@@ -670,7 +697,8 @@ public final class MigrationHtmlRenderer {
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("status", status);
         item.put("endpoint", endpoint);
-        item.put("statusLabel", MigrationDiffTaxonomy.label(status));
+        item.put("statusLabel", "VOLATILE".equals(status) || "IGNORED".equals(status)
+                ? "Ignored" : MigrationDiffTaxonomy.label(status));
         item.put("path", path);
         item.put("field", field);
         item.put("type", type);

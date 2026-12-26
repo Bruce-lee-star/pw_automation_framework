@@ -92,95 +92,39 @@
   <div class="kpis" data-section="api-kpis">
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">Test classes</div><div class="num">${apiSummary.classes}</div>
-      <div class="pct">executed in API comparison</div>
+      <div class="pct">${apiSummary.cases} test cases in API comparison</div>
     </div>
-    <div class="kpi" style="--c:var(--primary)">
-      <div class="label">Test cases</div><div class="num">${apiSummary.cases}</div>
-      <div class="pct">across ${apiSummary.classes} test classes</div>
+    <div class="kpi" style="--c:var(--success)">
+      <div class="label">Test cases</div><div class="num" style="color:var(--success)">${apiSummary.passPct}%</div>
+      <div class="pct">${apiSummary.passedCases} match · ${apiSummary.failedCases} with mismatch</div>
     </div>
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">API calls</div><div class="num">${apiSummary.apiCalls}</div>
-      <div class="pct">${apiSummary.equal} match · ${apiSummary.volatile} dynamic · ${apiSummary.ignored} ignored</div>
-    </div>
-    <div class="kpi" style="--c:var(--manual)">
-      <div class="label">Dynamic / Ignored</div><div class="num" style="color:var(--manual)">${apiSummary.volatile + apiSummary.ignored}</div>
-      <div class="pct">${apiSummary.volatile} dynamic · ${apiSummary.ignored} ignored</div>
-    </div>
-    <div class="kpi" style="--c:var(--success)">
-      <div class="label">Pass rate</div><div class="num" style="color:var(--success)">${apiSummary.passPct}%</div>
-      <div class="pct">${apiSummary.passedCases} / ${apiSummary.cases}</div>
+      <div class="pct"><#if apiCompare?? && apiCompare.total gt 0>${apiCompare.match} match · ${apiCompare.matchWithWarnings} warnings · ${apiCompare.mismatch} mismatch · ${apiCompare.incomplete} incomplete<#else>${apiSummary.blockingApis} mismatched calls</#if></div>
     </div>
     <div class="kpi" style="--c:var(--failure)">
-      <div class="label">Mismatches</div><div class="num" style="color:var(--failure)">${apiSummary.blocking}</div>
-      <div class="pct">${apiSummary.blockingDiffs} mismatched fields · ${apiSummary.failedCases} case<#if (apiSummary.failedCases != 1)>s</#if> with mismatches</div>
+      <div class="label">Mismatch</div><div class="num" style="color:var(--failure)">${apiSummary.mismatch}</div>
+      <div class="pct">same path, different value · ${apiSummary.blockingApis} mismatched calls</div>
+    </div>
+    <div class="kpi" style="--c:var(--manual)">
+      <div class="label">Missing / Extra</div><div class="num" style="color:var(--manual)">${apiSummary.missing + apiSummary.extra}</div>
+      <div class="pct">${apiSummary.missing} missing · ${apiSummary.extra} extra</div>
+    </div>
+    <div class="kpi" style="--c:var(--primary)">
+      <div class="label">Ignored fields</div><div class="num">${apiSummary.ignored}</div>
+      <div class="pct">excluded from comparison · ${apiSummary.incomplete} incomplete</div>
     </div>
   </div>
   <#else>
   <@m.kpiCards .data_model "in this run"/>
   </#if>
 
-  <!-- 统计信息：Environment 横带 + Result / Duration 平分两列 + Execution timing 独占一行 -->
+  <!-- 统计信息：Environment 横带 + Result / API comparison / Duration 三列 + Execution timing 独占一行 -->
   <div class="card">
     <h3><span class="icon"></span>Statistics</h3>
     <@m.envBand env browsers/>
     <@m.statsBlocks .data_model/>
   </div>
-
-  <!-- API 比对：调用级结论饼图 + 字段级分类定义表 + 一行对齐指标条 -->
-  <#if apiSummary?? && apiSummary.available>
-  <div class="card" data-section="api-compare-card">
-    <h3><span class="icon"></span>API comparison<span class="aside">Baseline → Candidate · call result and field-level categories</span></h3>
-    <div class="api-compare-grid">
-      <#if apiCompare?? && apiCompare.total gt 0>
-      <div class="stat-block result-block" data-section="api-compare-chart">
-        <div class="stat-title">Comparison result</div>
-        <div class="donut-box">
-          <@m.donut apiCompare.segments apiCompare.total "${apiCompare.mismatchPct}%" "mismatch"/>
-          <ul class="dist-list">
-            <li><span class="dot" style="background:#16a34a"></span>Match<span class="n">${apiCompare.match}</span><span class="pct2">${apiCompare.matchPct}%</span></li>
-            <li><span class="dot" style="background:#0ea5e9"></span>Match with warnings<span class="n">${apiCompare.matchWithWarnings}</span><span class="pct2">${apiCompare.matchWithWarningsPct}%</span></li>
-            <li><span class="dot" style="background:#dc2626"></span>Mismatch<span class="n">${apiCompare.mismatch}</span><span class="pct2">${apiCompare.mismatchPct}%</span></li>
-            <li><span class="dot" style="background:#8b5cf6"></span>Incomplete evidence<span class="n">${apiCompare.incomplete}</span><span class="pct2">${apiCompare.incompletePct}%</span></li>
-          </ul>
-        </div>
-        <div class="stack-bar">
-          <i style="width:${apiCompare.matchPct}%;background:#16a34a"></i>
-          <i style="width:${apiCompare.matchWithWarningsPct}%;background:#0ea5e9"></i>
-          <i style="width:${apiCompare.mismatchPct}%;background:#dc2626"></i>
-          <i style="width:${apiCompare.incompletePct}%;background:#8b5cf6"></i>
-        </div>
-      </div>
-      </#if>
-      <#if apiDiffBreakdown?? && apiDiffBreakdown.rows?has_content>
-      <div class="stat-block diff-block" data-section="api-diff-breakdown">
-        <div class="stat-title">Field comparison</div>
-        <table class="api-diff-tbl">
-          <thead><tr><th>Category</th><th class="num">Count</th><th>Definition</th></tr></thead>
-          <tbody>
-            <#list apiDiffBreakdown.rows as r>
-            <tr data-diff-category="${r.code?html}">
-              <td><span class="dot" style="background:${r.color?html}"></span>${r.label?html}</td>
-              <td class="num"><b>${r.count?c}</b> <span class="pct2">${r.pct?c}%</span></td>
-              <td class="def">${r.definition?html}</td>
-            </tr>
-            </#list>
-          </tbody>
-        </table>
-      </div>
-      </#if>
-    </div>
-    <div class="api-compare-strip" data-section="api-statistics">
-      <div class="api-stat"><span class="k">Result</span><span class="v"><#if migrationVerdictLabel?has_content>${migrationVerdictLabel?html}<#elseif migrationVerdict?has_content>${migrationVerdict?html}<#else>Comparison</#if></span></div>
-      <div class="api-stat"><span class="k">Mismatched calls</span><span class="v">${apiSummary.blocking}</span></div>
-      <#if apiSummary.present><div class="api-stat"><span class="k">Mismatched fields</span><span class="v">${apiSummary.blockingDiffs}</span></div></#if>
-      <div class="api-stat"><span class="k">Dynamic</span><span class="v">${apiSummary.volatile}</span></div>
-      <div class="api-stat"><span class="k">Ignored</span><span class="v">${apiSummary.ignored}</span></div>
-      <div class="api-stat"><span class="k">API calls</span><span class="v">${apiSummary.apiCalls}</span></div>
-      <#if migrationBaselineHost?has_content><div class="api-stat"><span class="k">Baseline</span><span class="v">${migrationBaselineHost?html}</span></div></#if>
-      <#if migrationTargetHost?has_content><div class="api-stat"><span class="k">Target</span><span class="v">${migrationTargetHost?html}</span></div></#if>
-    </div>
-  </div>
-  </#if>
 
   <!-- Feature / Test class 同级总览：Feature → Scenario 与 Test class → Test case 共用一张表 -->
   <div class="card">

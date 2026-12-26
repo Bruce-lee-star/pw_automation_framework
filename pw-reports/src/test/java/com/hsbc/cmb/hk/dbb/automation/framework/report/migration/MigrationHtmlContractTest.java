@@ -481,15 +481,20 @@ class MigrationHtmlContractTest {
         String content = Files.readString(
                 new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
 
+        // 易变字段由用户策略决定不参与对比，与忽略字段合并为一组，只列字段名与来源，不展示值差异
         assertThat(tagsWithAttr(content, "section", "data-diff-class", "MISMATCH")).hasSize(1);
-        assertThat(tagsWithAttr(content, "section", "data-diff-class", "VOLATILE")).hasSize(1);
+        assertThat(tagsWithAttr(content, "section", "data-diff-class", "VOLATILE")).isEmpty();
         assertThat(tagsWithAttr(content, "section", "data-diff-class", "IGNORED")).hasSize(1);
         assertThat(tagsWithAttr(content, "tr", "data-diff-class", "VOLATILE")).hasSize(1);
         List<String> ignored = tagsWithAttr(content, "tr", "data-diff-class", "IGNORED");
         assertThat(ignored).hasSize(1);
         assertThat(attribute(ignored.get(0), "data-policy-source")).isEqualTo("CODE");
-        assertThat(sectionBody(content, "IGNORED")).contains("response.body.orderNumber");
-        assertThat(sectionBody(content, "VOLATILE")).doesNotContain("response.body.orderNumber");
+        String ignoredBody = sectionBody(content, "IGNORED");
+        assertThat(ignoredBody).contains("response.body.orderNumber")
+                .contains("response.headers.date")
+                .doesNotContain("<th>baseline</th>")
+                .doesNotContain("Mon")
+                .doesNotContain("Tue");
     }
 
     @Test
@@ -737,11 +742,14 @@ class MigrationHtmlContractTest {
         assertThat(tagsWithAttr(content, "div", "data-call-endpoint", "GET /api/compare/equal")).hasSize(2);
         assertThat(tagsWithAttr(content, "div", "data-call-endpoint", "GET /api/compare/redact")).hasSize(1);
         assertThat(countOf(content, "<table class=\"tbl compact case-items\">")).isEqualTo(3);
-        assertThat(tagsWithAttr(content, "tr", "data-diff-status", "VOLATILE")).hasSize(2);
+        // 忽略/易变字段不进入对比结果表，只以字段名清单展示
+        assertThat(tagsWithAttr(content, "tr", "data-diff-status", "VOLATILE")).isEmpty();
+        assertThat(tagsWithAttr(content, "tr", "data-diff-status", "IGNORED")).isEmpty();
         assertThat(tagsWithAttr(content, "tr", "data-diff-status", "EQUAL")).hasSize(1);
-        assertThat(tagsWithAttr(content, "tr", "data-diff-path", "response.headers.date")).hasSize(2);
-        assertThat(content).contains("data-diff-field=\"date\"");
-        assertThat(content).contains("Fri, 25 Dec 2026 10:28:57 GMT");
+        assertThat(tagsWithAttr(content, "div", "data-section", "case-ignored-fields")).hasSize(2);
+        assertThat(content).contains("response.headers.date · GLOBAL")
+                .doesNotContain("Dynamic values")
+                .doesNotContain("<span class=\"flag warn\">Ignored</span>");
 
         // 每条对比结果行归属其所属 endpoint 调用块：位于该调用头之后，且在下一个调用头之前。
         Matcher diffRows = Pattern.compile("<tr\\b[^>]*data-diff-endpoint=\"([^\"]+)\"[^>]*>",
@@ -756,7 +764,8 @@ class MigrationHtmlContractTest {
             assertThat(content.substring(blockStart, pos)).doesNotContain("data-call-endpoint=");
             checked++;
         }
-        assertThat(checked).isEqualTo(3);
+        // 仅保留参与对比的 EQUAL 行；被忽略字段不再作为对比结果行出现
+        assertThat(checked).isEqualTo(1);
     }
 
     @Test
@@ -896,10 +905,12 @@ class MigrationHtmlContractTest {
         assertThat(equalEntry.path("passPct").asInt()).isEqualTo(0);
         assertThat(equalEntry.path("blockingApis").asInt()).isEqualTo(1);
         assertThat(equalEntry.path("blocking").asInt()).isEqualTo(1);
+        assertThat(equalEntry.path("mismatch").asInt()).isEqualTo(1);
         JsonNode diffEntry = manifest.path("classes").get(1);
         assertThat(diffEntry.path("passedCases").asInt()).isEqualTo(1);
         assertThat(diffEntry.path("passPct").asInt()).isEqualTo(100);
         assertThat(diffEntry.path("blockingApis").asInt()).isEqualTo(0);
+        assertThat(diffEntry.path("equal").asInt()).isEqualTo(1);
 
         String classHtml = Files.readString(out.resolve(equalClassPage), StandardCharsets.UTF_8);
         assertThat(classHtml)

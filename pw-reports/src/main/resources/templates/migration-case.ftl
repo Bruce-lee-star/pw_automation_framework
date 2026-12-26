@@ -42,8 +42,8 @@
       <div class="pct">mismatched fields</div>
     </div>
     <div class="kpi" style="--c:var(--manual)">
-      <div class="label">Dynamic</div><div class="num">${volatile?c}</div>
-      <div class="pct">${ignored?c} ignored · ${equal?c} match</div>
+      <div class="label">Ignored fields</div><div class="num">${ignored?c}</div>
+      <div class="pct">excluded from comparison · ${equal?c} match</div>
     </div>
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">Result</div><div class="num" style="font-size:18px">${worstVerdictLabel?html}</div>
@@ -95,7 +95,7 @@
           </colgroup>
           <thead><tr><th>Status</th><th>Path</th><th>Field</th><th>BASELINE</th><th>CANDIDATE</th></tr></thead>
           <tbody>
-            <#list c.items as it>
+            <#list c.comparedItems as it>
               <tr data-diff-status="${it.status?html}" data-diff-type="${it.type?html}"
                   data-diff-kind="${it.diffClass?html}" data-diff-policy="${it.policySource?html}"
                   data-diff-endpoint="${it.endpoint?html}" data-diff-path="${it.path?html}" data-diff-field="${it.field?html}">
@@ -111,6 +111,12 @@
           </tbody>
         </table>
       </div>
+      <#if c.ignoredFields?has_content>
+      <div class="ignored-fields" data-section="case-ignored-fields">
+        <span class="k">Ignored fields</span>
+        <#list c.ignoredFields as f><code>${f.path?html}<#if f.source?has_content> · ${f.source?html}</#if></code></#list>
+      </div>
+      </#if>
     </section>
   </#list>
 </div>

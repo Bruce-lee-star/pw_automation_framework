@@ -308,7 +308,8 @@ class EmailReportRendererTest {
                         + "{\"level\":\"ERROR\",\"type\":\"FIELD_MISMATCH\",\"diffClass\":\"MISMATCH\"},"
                         + "{\"level\":\"ERROR\",\"type\":\"FIELD_MISSING\",\"diffClass\":\"MISMATCH\"},"
                         + "{\"level\":\"ERROR\",\"type\":\"FIELD_EXTRA\",\"diffClass\":\"MISMATCH\"},"
-                        + "{\"level\":\"WARN\",\"type\":\"VOLATILE_DIFFERENT\",\"diffClass\":\"VOLATILE\"}]}]}",
+                        + "{\"level\":\"WARN\",\"type\":\"VOLATILE_DIFFERENT\",\"diffClass\":\"VOLATILE\","
+                        + "\"path\":\"response.body.nonce\",\"policySource\":\"CODE\"}]}]}",
                 StandardCharsets.UTF_8);
 
         Path target = EmailReportRenderer.writeEmailReport(dir, List.of(OutcomeFixtures.full()));
@@ -323,9 +324,10 @@ class EmailReportRendererTest {
                 .contains("data-diff-category=\"BLOCKING\"")
                 .contains("data-diff-category=\"MISSING\"")
                 .contains("data-diff-category=\"EXTRA\"")
-                .contains("Same path, different value")
-                .contains("Present in baseline, absent in candidate")
-                .contains("Absent in baseline, present in candidate")
+                .contains("data-diff-category=\"IGNORED\"")
+                .contains("response.body.nonce · CODE")
+                .doesNotContain("Definition")
+                .doesNotContain("Dynamic")
                 .doesNotContain("<script")
                 .doesNotContain("<link");
     }

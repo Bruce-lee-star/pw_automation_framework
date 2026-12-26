@@ -223,22 +223,26 @@
                     <div class="env-sub" style="margin:12px 0 6px;">Field comparison</div>
                     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
                         <tr>
-                            <th class="th" width="150" style="padding-left:8px;">Category</th>
-                            <th class="th num" width="84">Count</th>
-                            <th class="th" style="padding-right:8px;">Definition</th>
+                            <th class="th" width="180" style="padding-left:8px;">Category</th>
+                            <th class="th num" style="padding-right:8px;">Count</th>
                         </tr>
                         <#list migrationDiffBreakdown.rows as r>
                         <tr data-diff-category="${r.code?html}">
-                            <td class="td" style="padding-left:8px;padding-top:6px;padding-bottom:6px;font-weight:600;white-space:nowrap;">
+                            <td class="td" style="padding-left:8px;padding-top:6px;padding-bottom:6px;font-weight:600;">
                                 <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${r.color?html};margin-right:6px;"></span>${r.label?html}
                             </td>
-                            <td class="td num" style="padding-top:6px;padding-bottom:6px;">
+                            <td class="td num" style="padding-right:8px;padding-top:6px;padding-bottom:6px;">
                                 <b>${r.count?c}</b> <span class="sub">${r.pct?c}%</span>
                             </td>
-                            <td class="td sub" style="padding-right:8px;padding-top:6px;padding-bottom:6px;">${r.definition?html}</td>
                         </tr>
                         </#list>
                     </table>
+                    <#if migrationDiffBreakdown.ignoredFields?has_content>
+                    <div style="margin-top:10px;font-size:11.5px;color:#64748b;">
+                        <b>Ignored fields</b> (excluded from comparison):
+                        <#list migrationDiffBreakdown.ignoredFields as f><code style="font-family:Consolas,Menlo,monospace;background:#f1f5f9;border-radius:4px;padding:1px 5px;margin-right:6px;">${f.path?html}<#if f.source?has_content> · ${f.source?html}</#if></code></#list>
+                    </div>
+                    </#if>
                     </#if>
                     <#if migrationReportUrl?has_content><br><a href="${migrationReportUrl?html}" style="color:#2563eb;text-decoration:underline;">View API comparison report</a></#if>
                 </div>

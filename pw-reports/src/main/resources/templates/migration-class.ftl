@@ -39,8 +39,8 @@
       <div class="pct">mismatched fields</div>
     </div>
     <div class="kpi" style="--c:var(--manual)">
-      <div class="label">Dynamic</div><div class="num">${volatile?c}</div>
-      <div class="pct">${ignored?c} ignored · ${equal?c} match</div>
+      <div class="label">Ignored fields</div><div class="num">${ignored?c}</div>
+      <div class="pct">excluded from comparison · ${equal?c} match</div>
     </div>
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">Result</div><div class="num" style="font-size:18px">${worstVerdictLabel?html}</div>
@@ -55,7 +55,7 @@
     <thead>
       <tr>
         <th>Test case</th><th class="num-cell">API calls</th>
-        <th class="num-cell">Mismatches</th><th class="num-cell">Dynamic</th><th>Result</th>
+        <th class="num-cell">Mismatches</th><th class="num-cell">Ignored</th><th>Result</th>
         <th class="num-cell" style="width:130px"></th>
       </tr>
     </thead>
@@ -65,7 +65,7 @@
           <td class="link-cell"><a class="row-link" href="${c.caseHref?html}"><span class="link">${c.method?html}</span><span class="link-arrow">→</span></a></td>
           <td class="num-cell">${c.occurrences?c}</td>
           <td class="num-cell">${c.blocking?c}</td>
-          <td class="num-cell">${c.volatile?c}</td>
+          <td class="num-cell">${c.ignored?c}</td>
           <td><span class="badge v-${c.verdict?html}">${c.verdictLabel?html}</span></td>
           <td><a class="btn sm" href="${c.caseHref?html}">Open →</a></td>
         </tr>

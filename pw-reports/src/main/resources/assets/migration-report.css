@@ -327,6 +327,13 @@
         .case-items td.name { font-family:ui-monospace,Consolas,monospace; font-weight:600; font-size:11.5px; }
         .case-items .flag { margin-left:0; white-space:nowrap; }
         .case-items td.absent { color:#94a3b8; font-style:italic; }
+        .ignored-fields { display:flex; flex-wrap:wrap; gap:5px 8px; align-items:center;
+                          padding:8px 14px; border-top:1px solid var(--border); background:#f8fafc; }
+        .ignored-fields .k { font-size:10px; font-weight:700; letter-spacing:.05em;
+                             text-transform:uppercase; color:#64748b; }
+        .ignored-fields code { font-family:ui-monospace,Consolas,monospace; font-size:10.5px;
+                               color:#475569; background:#eef2f7; border-radius:5px;
+                               padding:1px 6px; overflow-wrap:anywhere; }
         @media (max-width:780px) {
             .endpoint-meta { margin-left:0; width:100%; }
         }

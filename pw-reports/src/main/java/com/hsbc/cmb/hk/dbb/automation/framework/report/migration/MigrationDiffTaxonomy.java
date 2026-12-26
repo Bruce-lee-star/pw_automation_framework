@@ -17,13 +17,12 @@ import java.util.Map;
  *   <li>Mismatch：同路径字段值不一致（不把缺失/多出字段混入）；</li>
  *   <li>Missing field：基线存在、候选缺失；</li>
  *   <li>Extra field：基线不存在、候选多出；</li>
- *   <li>Dynamic：易变/警告级差异（如时间戳、Date 头）；</li>
- *   <li>Ignored：命中忽略策略；</li>
+ *   <li>Ignored fields：用户策略声明不参与对比的字段（含易变值字段），只列字段名不展示值差异；</li>
  *   <li>Incomplete：证据不足，无法判定。</li>
  * </ul>
  *
  * <p>分类只看差异自身的 level / type / diffClass / hardFail，不由所属 API 调用的 verdict 覆盖：
- * 一个 FAIL 调用里的 WARN 易变差异仍归 Dynamic，而不是 Mismatch。</p>
+ * 一个 FAIL 调用里的 WARN 易变字段仍归 Ignored fields，而不是 Mismatch。</p>
  */
 public final class MigrationDiffTaxonomy {
 
@@ -35,9 +34,9 @@ public final class MigrationDiffTaxonomy {
     public static final String IGNORED = "IGNORED";
     public static final String INCONCLUSIVE = "INCONCLUSIVE";
 
-    /** 固定的展示顺序：一致 → 实质差异 → 动态/忽略 → 证据不足。 */
+    /** 固定的展示顺序：一致 → 实质差异 → 忽略字段 → 证据不足。 */
     public static final List<String> ORDER = List.of(
-            EQUAL, MISMATCH, MISSING, EXTRA, DYNAMIC, IGNORED, INCONCLUSIVE);
+            EQUAL, MISMATCH, MISSING, EXTRA, IGNORED, INCONCLUSIVE);
 
     private MigrationDiffTaxonomy() {
     }
@@ -47,8 +46,7 @@ public final class MigrationDiffTaxonomy {
             case MISMATCH -> "Mismatch";
             case MISSING -> "Missing field";
             case EXTRA -> "Extra field";
-            case DYNAMIC -> "Dynamic";
-            case IGNORED -> "Ignored";
+            case DYNAMIC, IGNORED -> "Ignored fields";
             case INCONCLUSIVE -> "Incomplete";
             default -> "Match";
         };
@@ -60,8 +58,7 @@ public final class MigrationDiffTaxonomy {
             case MISMATCH -> "Same path, different value";
             case MISSING -> "Present in baseline, absent in candidate";
             case EXTRA -> "Absent in baseline, present in candidate";
-            case DYNAMIC -> "Volatile or warning-level value difference";
-            case IGNORED -> "Excluded by configured ignore policy";
+            case DYNAMIC, IGNORED -> "Excluded from comparison by user policy";
             case INCONCLUSIVE -> "Insufficient evidence to compare";
             default -> "Same path and value in both rounds";
         };
@@ -73,8 +70,7 @@ public final class MigrationDiffTaxonomy {
             case MISMATCH -> "#dc2626";
             case MISSING -> "#ea580c";
             case EXTRA -> "#d97706";
-            case DYNAMIC -> "#0ea5e9";
-            case IGNORED -> "#94a3b8";
+            case DYNAMIC, IGNORED -> "#94a3b8";
             case INCONCLUSIVE -> "#8b5cf6";
             default -> "#16a34a";
         };
@@ -96,7 +92,8 @@ public final class MigrationDiffTaxonomy {
             return MISMATCH;
         }
         if ("WARN".equals(level) || "VOLATILE".equals(diffClass)) {
-            return DYNAMIC;
+            // 易变值由用户策略决定，不参与对比；报告里与忽略字段同口径展示字段名。
+            return IGNORED;
         }
         return "INCONCLUSIVE".equals(verdict) ? INCONCLUSIVE : MISMATCH;
     }
@@ -119,6 +116,7 @@ public final class MigrationDiffTaxonomy {
         for (String code : ORDER) {
             countsByCode.put(code, 0);
         }
+        Map<String, Map<String, Object>> ignoredFields = new LinkedHashMap<>();
         JsonNode apis = report == null ? null : report.path("apis");
         if (apis != null && apis.isArray()) {
             for (JsonNode api : apis) {
@@ -140,14 +138,30 @@ public final class MigrationDiffTaxonomy {
                             diff.path("diffClass").asText(""),
                             diff.path("hardFail").asBoolean(false), verdict);
                     countsByCode.merge(status, 1, Integer::sum);
+                    if (IGNORED.equals(status)) {
+                        String path = diff.path("path").asText("");
+                        if (!path.isEmpty()) {
+                            ignoredFields.computeIfAbsent(path, p -> {
+                                Map<String, Object> field = new LinkedHashMap<>();
+                                field.put("path", p);
+                                field.put("source", diff.path("policySource").asText(""));
+                                return field;
+                            });
+                        }
+                    }
                 }
             }
         }
-        return breakdown(countsByCode);
+        return breakdown(countsByCode, new ArrayList<>(ignoredFields.values()));
     }
 
     /** 由逐类计数构造 index / email 共用的分类展示模型。 */
     public static Map<String, Object> breakdown(Map<String, Integer> countsByCode) {
+        return breakdown(countsByCode, List.of());
+    }
+
+    private static Map<String, Object> breakdown(Map<String, Integer> countsByCode,
+                                                 List<Map<String, Object>> ignoredFields) {
         Map<String, Object> out = new LinkedHashMap<>();
         int[] counts = new int[ORDER.size()];
         int total = 0;
@@ -173,6 +187,7 @@ public final class MigrationDiffTaxonomy {
         out.put("total", total);
         out.put("differences", counts[ORDER.indexOf(MISMATCH)]
                 + counts[ORDER.indexOf(MISSING)] + counts[ORDER.indexOf(EXTRA)]);
+        out.put("ignoredFields", ignoredFields);
         out.put("rows", rows);
         return out;
     }

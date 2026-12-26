@@ -156,7 +156,7 @@
         <div class="pct">field / status / shape</div>
       </div>
       <div class="kpi" style="--c:var(--pending)">
-        <div class="label">Dynamic</div>
+        <div class="label">Ignored fields</div>
         <div class="num" style="color:<#if (summary.withWarnOnly gt 0)>var(--pending)<#else>var(--skipped)</#if>">${summary.withWarnOnly?c}</div>
         <div class="pct">changing values (time / random)</div>
       </div>
@@ -307,7 +307,7 @@
             <span class="csub">${cg.cases?size?c} case<#if (cg.cases?size != 1)>s</#if> · ${cg.occurrences?c} API call<#if (cg.occurrences != 1)>s</#if></span>
             <span class="status-counts">
               <span class="flag bad">${cg.blocking?c} mismatches</span>
-              <span class="flag warn">${cg.volatile?c} dynamic</span>
+              <span class="flag warn">${cg.ignored?c} ignored</span>
               <span class="flag ig">${cg.ignored?c} ignored</span>
               <span class="flag">${cg.equal?c} match</span>
               <#if (cg.inconclusive gt 0)><span class="flag warn">${cg.inconclusive?c} incomplete</span></#if>
@@ -323,7 +323,7 @@
                     <span class="csub">${cp.occurrences?c} API call<#if (cp.occurrences != 1)>s</#if><#if cp.endpointNames?has_content> · ${cp.endpointNames?html}</#if></span>
                     <span class="status-counts">
                       <span class="flag bad">${cp.blocking?c} mismatches</span>
-                      <span class="flag warn">${cp.volatile?c} dynamic</span>
+                      <span class="flag warn">${cp.ignored?c} ignored</span>
                       <span class="flag ig">${cp.ignored?c} ignored</span>
                       <span class="flag">${cp.equal?c} match</span>
                       <#if (cp.inconclusive gt 0)><span class="flag warn">${cp.inconclusive?c} incomplete</span></#if>
@@ -364,7 +364,7 @@
                       <tr><th>Status</th><th>Path</th><th>Field</th><th>BASELINE</th><th>CANDIDATE</th></tr>
                     </thead>
                     <tbody>
-                      <#list c.items as it>
+                      <#list c.comparedItems as it>
                         <tr data-diff-status="${it.status?html}" data-diff-type="${it.type?html}"
                             data-diff-kind="${it.diffClass?html}" data-diff-policy="${it.policySource?html}"
                             data-diff-endpoint="${it.endpoint?html}" data-diff-path="${it.path?html}" data-diff-field="${it.field?html}">
@@ -380,6 +380,12 @@
                     </tbody>
                   </table>
                 </div>
+                <#if c.ignoredFields?has_content>
+                <div class="ignored-fields" data-section="case-ignored-fields">
+                  <span class="k">Ignored fields</span>
+                  <#list c.ignoredFields as f><code>${f.path?html}<#if f.source?has_content> · ${f.source?html}</#if></code></#list>
+                </div>
+                </#if>
               </div>
             </#list>
                   </div>
@@ -412,7 +418,7 @@
             <th>Case</th>
             <th class="col-test">Test</th>
             <th class="num-cell">Mismatches</th>
-            <th class="num-cell col-vol">Dynamic</th>
+            <th class="num-cell col-vol">Ignored</th>
             <th class="col-ver">Result</th>
             <th class="col-open"></th>
           </tr>
@@ -429,7 +435,7 @@
                 <select aria-label="Filter by differences">
                   <option value="all">Any differences</option>
                   <option value="blocking">With mismatches</option>
-                  <option value="volatile">Dynamic only</option>
+                  <option value="volatile">Ignored only</option>
                   <option value="clean">No difference</option>
                 </select>
                 <div class="flt-actions">
@@ -685,27 +691,44 @@
 
   <#if compare>
     <div class="card" data-section="diff-inventory">
-      <h3>Field classification<span class="aside">three lists derived from diffClass · source tells why</span></h3>
+      <h3>Field classification<span class="aside">mismatch vs ignored fields · source tells why</span></h3>
       <#list diffLists as list>
         <section class="diff-list" data-diff-class="${list.diffClass?html}">
           <h4>${list.title?html} <span class="cnt">${list.count?c}</span></h4>
           <#if list.items?has_content>
-            <table class="tbl">
-              <thead><tr><th>Case</th><th>API</th><th>Path</th><th>Type</th><th>Source</th><th>baseline</th><th>candidate</th></tr></thead>
-              <tbody>
-              <#list list.items as item>
-                <tr class="diff-item" data-diff-class="${list.diffClass?html}" data-policy-source="${item.policySource?html}">
-                  <td>${item.caseName?html}</td>
-                  <td>${item.method?html} ${item.endpoint?html}</td>
-                  <td>${item.path?html}</td>
-                  <td>${item.type?html}</td>
-                  <td>${item.policySource?html}</td>
-                  <td>${item.baseline?html}</td>
-                  <td>${item.candidate?html}</td>
-                </tr>
-              </#list>
-              </tbody>
-            </table>
+            <#if list.diffClass == "IGNORED">
+              <#-- 用户策略排除的字段不参与对比，只列字段名与来源，不展示值差异 -->
+              <table class="tbl">
+                <thead><tr><th>Case</th><th>API</th><th>Path</th><th>Source</th></tr></thead>
+                <tbody>
+                <#list list.items as item>
+                  <tr class="diff-item" data-diff-class="${item.diffClass?html}" data-policy-source="${item.policySource?html}">
+                    <td>${item.caseName?html}</td>
+                    <td>${item.method?html} ${item.endpoint?html}</td>
+                    <td>${item.path?html}</td>
+                    <td>${item.policySource?html}</td>
+                  </tr>
+                </#list>
+                </tbody>
+              </table>
+            <#else>
+              <table class="tbl">
+                <thead><tr><th>Case</th><th>API</th><th>Path</th><th>Type</th><th>Source</th><th>baseline</th><th>candidate</th></tr></thead>
+                <tbody>
+                <#list list.items as item>
+                  <tr class="diff-item" data-diff-class="${item.diffClass?html}" data-policy-source="${item.policySource?html}">
+                    <td>${item.caseName?html}</td>
+                    <td>${item.method?html} ${item.endpoint?html}</td>
+                    <td>${item.path?html}</td>
+                    <td>${item.type?html}</td>
+                    <td>${item.policySource?html}</td>
+                    <td>${item.baseline?html}</td>
+                    <td>${item.candidate?html}</td>
+                  </tr>
+                </#list>
+                </tbody>
+              </table>
+            </#if>
           <#else>
             <p class="note">None recorded.</p>
           </#if>

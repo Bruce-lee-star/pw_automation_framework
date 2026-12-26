@@ -183,7 +183,10 @@
 
 <#-- Statistics 的四块图（index 的 Overview pane 与 rerun 每轮共用；不含 env / 外层 Rerun tab）。 -->
 <#macro statsBlocks model>
-  <div class="stats-grid no-composition">
+  <#assign apiSummary = model.apiSummary!{}>
+  <#assign apiCompare = model.apiCompare!{}>
+  <#assign apiDiffBreakdown = model.apiDiffBreakdown!{}>
+  <div class="stats-grid no-composition<#if apiSummary.available!false> with-api-compare</#if>">
     <div class="stat-block result-block">
       <div class="stat-title">Result distribution</div>
       <div class="donut-box">
@@ -214,6 +217,48 @@
         </#if>
       </div>
     </div>
+    <#-- API comparison 紧贴 Result distribution 与 Duration distribution 之间，同属 Statistics 卡 -->
+    <#if apiSummary.available!false>
+    <div class="stat-block api-compare-block" data-section="api-compare-card">
+      <div class="stat-title">API comparison</div>
+      <#if apiCompare.total?has_content && (apiCompare.total gt 0)>
+        <div class="donut-box" data-section="api-compare-chart">
+          <@donut apiCompare.segments apiCompare.total "${apiCompare.mismatchPct}%" "mismatch"/>
+          <ul class="dist-list">
+            <li><span class="dot" style="background:#16a34a"></span>Match<span class="n">${apiCompare.match}</span><span class="pct2">${apiCompare.matchPct}%</span></li>
+            <li><span class="dot" style="background:#0ea5e9"></span>Match with warnings<span class="n">${apiCompare.matchWithWarnings}</span><span class="pct2">${apiCompare.matchWithWarningsPct}%</span></li>
+            <li><span class="dot" style="background:#dc2626"></span>Mismatch<span class="n">${apiCompare.mismatch}</span><span class="pct2">${apiCompare.mismatchPct}%</span></li>
+            <li><span class="dot" style="background:#8b5cf6"></span>Incomplete evidence<span class="n">${apiCompare.incomplete}</span><span class="pct2">${apiCompare.incompletePct}%</span></li>
+          </ul>
+        </div>
+        <div class="stack-bar">
+          <i style="width:${apiCompare.matchPct}%;background:#16a34a"></i>
+          <i style="width:${apiCompare.matchWithWarningsPct}%;background:#0ea5e9"></i>
+          <i style="width:${apiCompare.mismatchPct}%;background:#dc2626"></i>
+          <i style="width:${apiCompare.incompletePct}%;background:#8b5cf6"></i>
+        </div>
+      </#if>
+      <#if apiDiffBreakdown.rows?has_content>
+        <table class="api-diff-tbl" data-section="api-diff-breakdown">
+          <thead><tr><th>Category</th><th class="num">Count</th></tr></thead>
+          <tbody>
+            <#list apiDiffBreakdown.rows as r>
+            <tr data-diff-category="${r.code?html}">
+              <td><span class="dot" style="background:${r.color?html}"></span>${r.label?html}</td>
+              <td class="num"><b>${r.count?c}</b> <span class="pct2">${r.pct?c}%</span></td>
+            </tr>
+            </#list>
+          </tbody>
+        </table>
+      </#if>
+      <#if apiDiffBreakdown.ignoredFields?has_content>
+        <div class="ignored-fields" data-section="ignored-fields">
+          <span class="k">Ignored fields</span>
+          <#list apiDiffBreakdown.ignoredFields as f><code>${f.path?html}<#if f.source?has_content> · ${f.source?html}</#if></code></#list>
+        </div>
+      </#if>
+    </div>
+    </#if>
     <div class="stat-block duration-block">
       <div class="stat-title">Duration distribution</div>
       <@histogram model.durationBuckets model.durationTotal!model.count model.durationUnit!'scenario(s)'/>
@@ -223,6 +268,13 @@
       <@timingSummary model.timings/>
     </div>
   </div>
+  <#if apiSummary.available!false>
+  <div class="api-compare-strip" data-section="api-statistics">
+    <div class="api-stat"><span class="k">Result</span><span class="v"><#if model.migrationVerdictLabel?has_content>${model.migrationVerdictLabel?html}<#elseif model.migrationVerdict?has_content>${model.migrationVerdict?html}<#else>Comparison</#if></span></div>
+    <#if model.migrationBaselineHost?has_content><div class="api-stat"><span class="k">Baseline</span><span class="v">${model.migrationBaselineHost?html}</span></div></#if>
+    <#if model.migrationTargetHost?has_content><div class="api-stat"><span class="k">Target</span><span class="v">${model.migrationTargetHost?html}</span></div></#if>
+  </div>
+  </#if>
 </#macro>
 
 <#--

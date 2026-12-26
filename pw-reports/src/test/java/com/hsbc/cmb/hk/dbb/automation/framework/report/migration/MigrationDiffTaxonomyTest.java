@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -21,6 +22,10 @@ class MigrationDiffTaxonomyTest {
     @Test
     @DisplayName("逐类语义：同路径值不同是 Mismatch，缺失/多出字段独立成态")
     void classifiesEachDifferenceCategory() {
+        assertThat(MigrationDiffTaxonomy.ORDER).containsExactly(
+                MigrationDiffTaxonomy.EQUAL, MigrationDiffTaxonomy.MISMATCH,
+                MigrationDiffTaxonomy.MISSING, MigrationDiffTaxonomy.EXTRA,
+                MigrationDiffTaxonomy.IGNORED, MigrationDiffTaxonomy.INCONCLUSIVE);
         assertThat(MigrationDiffTaxonomy.label(MigrationDiffTaxonomy.MISMATCH)).isEqualTo("Mismatch");
         assertThat(MigrationDiffTaxonomy.definition(MigrationDiffTaxonomy.MISMATCH))
                 .isEqualTo("Same path, different value");
@@ -42,10 +47,12 @@ class MigrationDiffTaxonomyTest {
     }
 
     @Test
-    @DisplayName("FAIL 调用中的 WARN 易变差异仍归 Dynamic，不被 verdict 覆盖成 Mismatch")
-    void warnDiffOnFailedCallRemainsDynamic() {
+    @DisplayName("易变值由用户策略决定不参与对比：FAIL 调用里的 WARN 字段归 Ignored，不混入 Mismatch")
+    void warnDiffOnFailedCallIsIgnored() {
         assertThat(MigrationDiffTaxonomy.ofDiff("WARN", "VOLATILE_DIFFERENT", "VOLATILE", false, "FAIL"))
-                .isEqualTo(MigrationDiffTaxonomy.DYNAMIC);
+                .isEqualTo(MigrationDiffTaxonomy.IGNORED);
+        assertThat(MigrationDiffTaxonomy.label(MigrationDiffTaxonomy.DYNAMIC))
+                .isEqualTo("Ignored fields");
         assertThat(MigrationDiffTaxonomy.ofDiff("ERROR", "BODY_MISMATCH", "MISMATCH", false, "FAIL"))
                 .isEqualTo(MigrationDiffTaxonomy.MISMATCH);
         assertThat(MigrationDiffTaxonomy.ofDiff("WARN", "BODY_MISMATCH", "MISMATCH", true, "FAIL"))
@@ -57,8 +64,8 @@ class MigrationDiffTaxonomyTest {
     }
 
     @Test
-    @DisplayName("breakdown 只统计已知 verdict，逐行给出定义与计数")
-    void breakdownBuildsRowsWithDefinitionsAndFailClosed() {
+    @DisplayName("breakdown 只统计已知 verdict，逐行给出分类并提供忽略字段名清单")
+    void breakdownBuildsRowsAndIgnoredFieldPathsFailClosed() {
         ObjectNode report = MAPPER.createObjectNode();
         ArrayNode apis = report.putArray("apis");
         ObjectNode api = apis.addObject();
@@ -68,8 +75,10 @@ class MigrationDiffTaxonomyTest {
         diffs.addObject().put("level", "ERROR").put("type", "FIELD_MISMATCH").put("diffClass", "MISMATCH");
         diffs.addObject().put("level", "ERROR").put("type", "FIELD_MISSING").put("diffClass", "MISMATCH");
         diffs.addObject().put("level", "ERROR").put("type", "FIELD_EXTRA").put("diffClass", "MISMATCH");
-        diffs.addObject().put("level", "WARN").put("type", "VOLATILE_DIFFERENT").put("diffClass", "VOLATILE");
-        diffs.addObject().put("level", "IGNORE").put("type", "FIELD_MISMATCH").put("diffClass", "IGNORED");
+        diffs.addObject().put("level", "WARN").put("type", "VOLATILE_DIFFERENT").put("diffClass", "VOLATILE")
+                .put("path", "response.headers.date").put("policySource", "GLOBAL");
+        diffs.addObject().put("level", "IGNORE").put("type", "FIELD_MISMATCH")
+                .put("diffClass", "IGNORED").put("path", "response.body.nonce").put("policySource", "CODE");
         ObjectNode unknown = apis.addObject();
         unknown.put("verdict", "UNRECOGNIZED");
 
@@ -78,19 +87,21 @@ class MigrationDiffTaxonomyTest {
         assertThat(breakdown.get("mismatch")).isEqualTo(1);
         assertThat(breakdown.get("missing")).isEqualTo(1);
         assertThat(breakdown.get("extra")).isEqualTo(1);
-        assertThat(breakdown.get("dynamic")).isEqualTo(1);
-        assertThat(breakdown.get("ignored")).isEqualTo(1);
+        assertThat(breakdown.get("ignored")).isEqualTo(2);
         assertThat(breakdown.get("differences")).isEqualTo(3);
 
         @SuppressWarnings("unchecked")
-        java.util.List<Map<String, Object>> rows = (java.util.List<Map<String, Object>>) breakdown.get("rows");
-        assertThat(rows).hasSize(7);
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) breakdown.get("rows");
+        assertThat(rows).hasSize(6);
         assertThat(rows.get(1)).containsEntry("label", "Mismatch")
-                .containsEntry("count", 1)
-                .containsEntry("definition", "Same path, different value");
-        assertThat(rows.get(2)).containsEntry("label", "Missing field")
-                .containsEntry("definition", "Present in baseline, absent in candidate");
-        assertThat(rows.get(3)).containsEntry("label", "Extra field")
-                .containsEntry("definition", "Absent in baseline, present in candidate");
+                .containsEntry("count", 1);
+        assertThat(rows.get(4)).containsEntry("label", "Ignored fields")
+                .containsEntry("count", 2);
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> ignoredFields = (List<Map<String, Object>>) breakdown.get("ignoredFields");
+        assertThat(ignoredFields).containsExactly(
+                Map.of("path", "response.headers.date", "source", "GLOBAL"),
+                Map.of("path", "response.body.nonce", "source", "CODE"));
     }
 }
