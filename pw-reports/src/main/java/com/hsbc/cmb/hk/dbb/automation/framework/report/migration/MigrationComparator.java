@@ -350,14 +350,28 @@ public final class MigrationComparator {
         summary.put("withError", withError);
         summary.put("hardFailures", hardFailures);
         summary.put("verdict", overall.name());
+        int mismatches = 0;
+        int missingFields = 0;
+        int extraFields = 0;
         int ignoredFields = 0;
         for (JsonNode api : apis) {
+            String verdict = api.path("verdict").asText("");
             for (JsonNode diff : api.path("diffs")) {
-                if (IGNORE.equals(diff.path("level").asText(""))) {
-                    ignoredFields++;
+                String status = MigrationDiffTaxonomy.ofDiff(
+                        diff.path("level").asText(""), diff.path("type").asText(""),
+                        diff.path("diffClass").asText(""), diff.path("hardFail").asBoolean(false), verdict);
+                switch (status) {
+                    case MigrationDiffTaxonomy.MISMATCH -> mismatches++;
+                    case MigrationDiffTaxonomy.MISSING -> missingFields++;
+                    case MigrationDiffTaxonomy.EXTRA -> extraFields++;
+                    case MigrationDiffTaxonomy.IGNORED -> ignoredFields++;
+                    default -> { }
                 }
             }
         }
+        summary.put("mismatch", mismatches);
+        summary.put("missing", missingFields);
+        summary.put("extra", extraFields);
         summary.put("ignoredFields", ignoredFields);
         summary.put("baselineRerunCases", rerunCaseCount(baseRunDoc));
         summary.put("targetRerunCases", rerunCaseCount(candRunDoc));
@@ -835,7 +849,12 @@ public final class MigrationComparator {
                     addIgnoredDiff(diffs, path, d[1], d[2], ignoreSource);
                     continue;
                 }
-                addDiff(diffs, path, "BODY_MISMATCH", ERROR, d[1], d[2]);
+                // JSON 正文的缺失/多出字段与头/参数差集同口径：同路径值不同才是 Mismatch，
+                // 一侧 <absent> 分别归 Missing field / Extra field。
+                String type = Canonicalizer.ABSENT.equals(d[1]) ? "FIELD_EXTRA"
+                        : Canonicalizer.ABSENT.equals(d[2]) ? "FIELD_MISSING"
+                        : "BODY_MISMATCH";
+                addDiff(diffs, path, type, ERROR, d[1], d[2]);
                 verdict = Verdict.FAIL;
             }
             return verdict;

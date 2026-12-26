@@ -217,31 +217,24 @@
     <#if (apiSummary.available!false) && !(apiSummary.singleRound!false)>
     <div class="stat-block api-compare-block" data-section="api-compare-card">
       <div class="stat-title">API comparison</div>
-      <#if apiCompare.total?has_content && (apiCompare.total gt 0)>
+      <#if apiCompare.total?has_content && (apiCompare.total gt 0) && apiDiffBreakdown.rows?has_content>
         <div class="donut-box" data-section="api-compare-chart">
-          <@donut apiCompare.segments apiCompare.total "${apiCompare.mismatchPct}%" "mismatch"/>
-          <ul class="dist-list">
-            <li><span class="dot" style="background:#16a34a"></span>Match<span class="n">${apiCompare.match}</span><span class="pct2">${apiCompare.matchPct}%</span></li>
-            <li><span class="dot" style="background:#dc2626"></span>Mismatch<span class="n">${apiCompare.mismatch}</span><span class="pct2">${apiCompare.mismatchPct}%</span></li>
-          </ul>
+          <@donut apiCompare.segments apiCompare.total "${apiCompare.differencesPct}%" "differences"/>
+          <table class="api-diff-tbl" data-section="api-diff-breakdown">
+            <thead><tr><th>Category</th><th class="num">Count</th></tr></thead>
+            <tbody>
+              <#list apiDiffBreakdown.rows as r>
+              <tr data-diff-category="${r.code?html}">
+                <td><span class="dot" style="background:${r.color?html}"></span>${r.label?html}</td>
+                <td class="num"><b>${r.count?c}</b> <span class="pct2">${r.pct?c}%</span></td>
+              </tr>
+              </#list>
+            </tbody>
+          </table>
         </div>
         <div class="stack-bar">
-          <i style="width:${apiCompare.matchPct}%;background:#16a34a"></i>
-          <i style="width:${apiCompare.mismatchPct}%;background:#dc2626"></i>
+          <#list apiDiffBreakdown.rows as r><i style="width:${r.pct?c}%;background:${r.color?html}"></i></#list>
         </div>
-      </#if>
-      <#if apiDiffBreakdown.rows?has_content>
-        <table class="api-diff-tbl" data-section="api-diff-breakdown">
-          <thead><tr><th>Category</th><th class="num">Count</th></tr></thead>
-          <tbody>
-            <#list apiDiffBreakdown.rows as r>
-            <tr data-diff-category="${r.code?html}">
-              <td><span class="dot" style="background:${r.color?html}"></span>${r.label?html}</td>
-              <td class="num"><b>${r.count?c}</b> <span class="pct2">${r.pct?c}%</span></td>
-            </tr>
-            </#list>
-          </tbody>
-        </table>
       </#if>
       <#if apiDiffBreakdown.ignoredFields?has_content>
         <div class="ignored-fields" data-section="ignored-fields">

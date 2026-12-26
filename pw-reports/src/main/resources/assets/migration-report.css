@@ -1,6 +1,7 @@
         /* ── 页面容器：报告常在 700px 宽的侧栏里看，不留 1680 那种超宽行 ────────── */
         .wrap { max-width:1180px; margin:20px auto 40px; padding:0 20px; }
         .kpis { gap:12px; margin-bottom:16px; }
+        .kpis.k6 { grid-template-columns:repeat(6,minmax(0,1fr)); }
         .kpis.k4 { grid-template-columns:repeat(4,minmax(0,1fr)); }
         .kpis.k3 { grid-template-columns:repeat(3,minmax(0,1fr)); }
         .kpi { padding:14px 16px 12px; }
@@ -10,9 +11,7 @@
         /* verdict 是词不是数字：字号降一档，靠色条与颜色表达结论 */
         .kpi .num.txt { font-size:18px; letter-spacing:.02em; }
         .kpi.kv-EQUAL { --c:var(--success); }
-        .kpi.kv-PASS_WITH_WARN { --c:var(--pending); }
         .kpi.kv-FAIL { --c:var(--failure); }
-        .kpi.kv-INCONCLUSIVE { --c:var(--compromised); }
         .card { padding:16px 18px; margin-bottom:14px; }
         .card h3 { margin-bottom:12px; }
         /* 长方法名/类名不再撑破卡片边界 */
@@ -80,7 +79,7 @@
         tr.case-row { cursor:pointer; }
         tr.case-row.is-open td { background:#f2f7ff; }
         tr.case-row.has-bad td:first-child { box-shadow:inset 3px 0 0 var(--failure); }
-        tr.case-row.has-warn td:first-child { box-shadow:inset 3px 0 0 #e7c07a; }
+        tr.case-row.has-ignored td:first-child { box-shadow:inset 3px 0 0 #e7c07a; }
         .zero { color:#94a3b8; }
         .hot { color:var(--failure); font-weight:700; }
         .warm { color:#b45309; font-weight:700; }
@@ -92,9 +91,7 @@
 
         /* 徽标（只表达两轮比对结论）：一屏十几枚，用淡底 + 细描边，不铺实色 */
         .badge.v-EQUAL { background:#eaf7ef; color:#15803d; box-shadow:inset 0 0 0 1px #c2e6d1; }
-        .badge.v-PASS_WITH_WARN { background:#fff5e6; color:#a8480a; box-shadow:inset 0 0 0 1px #f0d6a8; }
         .badge.v-FAIL { background:#fdeeee; color:#a01c1c; box-shadow:inset 0 0 0 1px #f0c9c9; }
-        .badge.v-INCONCLUSIVE { background:#fdf6e3; color:#8a6d1f; box-shadow:inset 0 0 0 1px #ecdcb0; }
 
         /* 行内展开区：浅底，与表格行区分开，但不抢视觉 */
         tr.det-row > td { padding:0; background:#fbfdff; border-bottom:1px solid var(--border); }
@@ -111,8 +108,6 @@
         .api:hover { background:#f1f7ff; }
         .api.is-open { background:#eef5ff; }
         .api.r-FAIL { box-shadow:inset 3px 0 0 var(--failure); }
-        .api.r-INCONCLUSIVE { box-shadow:inset 3px 0 0 var(--compromised); }
-        .api.r-PASS_WITH_WARN { box-shadow:inset 3px 0 0 #e7c07a; }
         .api .l1 { display:flex; align-items:baseline; gap:8px; min-width:0; }
         .api .mth { flex:none; font-family:ui-monospace,Consolas,monospace; font-size:11px;
                     font-weight:700; color:var(--primary); min-width:34px; }
@@ -237,7 +232,7 @@
         footer { margin:18px 0 0; font-size:11.5px; color:var(--text-2); text-align:center; }
 
         @media (max-width:980px) {
-            .kpis { grid-template-columns:repeat(3,minmax(0,1fr)); }
+            .kpis, .kpis.k6 { grid-template-columns:repeat(3,minmax(0,1fr)); }
             .kpis.k4, .kpis.k3 { grid-template-columns:repeat(2,minmax(0,1fr)); }
             .round { grid-template-columns:1fr; gap:6px; }
             /* 单列后 host 独占一行，剩下三个事实正好平分，不留空轨 */
@@ -251,8 +246,7 @@
         }
         @media (max-width:640px) {
             .wrap { padding:0 12px; }
-            .kpis { grid-template-columns:repeat(2,minmax(0,1fr)); }
-            .tbl.compact th.col-vol, .tbl.compact td.col-vol { display:none; }
+            .kpis, .kpis.k6, .kpis.k4, .kpis.k3 { grid-template-columns:repeat(2,minmax(0,1fr)); }
             .raw-cols { grid-template-columns:1fr; }
             .facts { grid-template-columns:1fr; }
             .facts > div + div { border-left:0; border-top:1px solid var(--border); }
@@ -286,9 +280,7 @@
                             border-radius:8px; overflow:hidden; background:#fff; }
         .endpoint-section:last-child { margin-bottom:0; }
         .endpoint-section[data-call-verdict="EQUAL"] { border-left-color:#22a06b; }
-        .endpoint-section[data-call-verdict="PASS_WITH_WARN"] { border-left-color:#e7c07a; }
         .endpoint-section[data-call-verdict="FAIL"] { border-left-color:var(--failure); }
-        .endpoint-section[data-call-verdict="INCONCLUSIVE"] { border-left-color:var(--compromised); }
         .endpoint-hd { display:flex; align-items:center; flex-wrap:wrap; gap:8px;
                        padding:10px 14px; background:#f4f7fb; border-bottom:1px solid var(--border); }
         .endpoint-kicker { flex:none; font-size:9px; font-weight:700; letter-spacing:.08em;

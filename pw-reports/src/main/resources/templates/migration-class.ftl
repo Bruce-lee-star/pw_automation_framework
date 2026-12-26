@@ -1,7 +1,8 @@
 <#--
   API 报告 · 测试类页（对齐 Cucumber 的 feature-<name>.html）：
   index.html 的 Test class overview → 本页列出该测试类下的全部用例 → 每个用例链到 case-<slug>.html。
-  比对模式显示 Mismatches / Ignored / Result；单轮模式只显示用例状态与 API calls，不出现对比分类。
+  比对模式显示四类字段分类（Mismatch / Missing field / Extra field / Ignored fields）与 Result，不展示 Match；
+  单轮模式只显示用例状态与 API calls，不出现对比分类。
   共用 assets/report-v2.css + assets/migration-report.css，不另起色板。
 -->
 <!DOCTYPE html>
@@ -31,22 +32,30 @@
 <div class="card" data-section="api-class-header">
   <h2 class="feature-title">${className?html}</h2>
   <#if compare>
-  <div class="kpis k4">
+  <div class="kpis k6">
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">Test cases</div><div class="num">${cases?size?c}</div>
-      <div class="pct">in this test class</div>
+      <div class="pct">${occurrences?c} API calls in this class</div>
     </div>
     <div class="kpi" style="--c:var(--failure)">
-      <div class="label">Mismatches</div><div class="num" style="color:var(--failure)">${blocking?c}</div>
-      <div class="pct">mismatched fields</div>
+      <div class="label">Mismatch</div><div class="num" style="color:var(--failure)">${mismatch?c}</div>
+      <div class="pct">same path, different value</div>
     </div>
     <div class="kpi" style="--c:var(--manual)">
+      <div class="label">Missing field</div><div class="num" style="color:var(--manual)">${missing?c}</div>
+      <div class="pct">present in baseline, absent in candidate</div>
+    </div>
+    <div class="kpi" style="--c:var(--manual)">
+      <div class="label">Extra field</div><div class="num" style="color:var(--manual)">${extra?c}</div>
+      <div class="pct">absent in baseline, present in candidate</div>
+    </div>
+    <div class="kpi" style="--c:var(--pending)">
       <div class="label">Ignored fields</div><div class="num">${ignored?c}</div>
-      <div class="pct">excluded from comparison · ${equal?c} match</div>
+      <div class="pct">excluded from comparison by user policy</div>
     </div>
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">Result</div><div class="num" style="font-size:18px">${worstVerdictLabel?html}</div>
-      <div class="pct">${occurrences?c} API calls</div>
+      <div class="pct">${blocking?c} mismatched calls</div>
     </div>
   </div>
   <#else>
@@ -74,7 +83,8 @@
     <thead>
       <tr>
         <th>Test case</th><th class="num-cell">API calls</th>
-        <th class="num-cell">Mismatches</th><th class="num-cell">Ignored</th><th>Result</th>
+        <th class="num-cell">Mismatch</th><th class="num-cell">Missing field</th>
+        <th class="num-cell">Extra field</th><th class="num-cell">Ignored fields</th><th>Result</th>
         <th class="num-cell" style="width:130px"></th>
       </tr>
     </thead>
@@ -83,7 +93,9 @@
         <tr class="fo-row clickable" data-case="${c.method?html}" data-verdict="${c.verdict?html}">
           <td class="link-cell"><a class="row-link" href="${c.caseHref?html}"><span class="link">${c.method?html}</span><span class="link-arrow">→</span></a></td>
           <td class="num-cell">${c.occurrences?c}</td>
-          <td class="num-cell">${c.blocking?c}</td>
+          <td class="num-cell">${c.mismatch?c}</td>
+          <td class="num-cell">${c.missing?c}</td>
+          <td class="num-cell">${c.extra?c}</td>
           <td class="num-cell">${c.ignored?c}</td>
           <td><span class="badge v-${c.verdict?html}">${c.verdictLabel?html}</span></td>
           <td><a class="btn sm" href="${c.caseHref?html}">Open →</a></td>

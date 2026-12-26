@@ -23,9 +23,9 @@ class MigrationDiffTaxonomyTest {
     @DisplayName("逐类语义：同路径值不同是 Mismatch，缺失/多出字段独立成态，无 Dynamic/Incomplete")
     void classifiesEachDifferenceCategory() {
         assertThat(MigrationDiffTaxonomy.ORDER).containsExactly(
-                MigrationDiffTaxonomy.EQUAL, MigrationDiffTaxonomy.MISMATCH,
-                MigrationDiffTaxonomy.MISSING, MigrationDiffTaxonomy.EXTRA,
-                MigrationDiffTaxonomy.IGNORED);
+                MigrationDiffTaxonomy.MISMATCH, MigrationDiffTaxonomy.MISSING,
+                MigrationDiffTaxonomy.EXTRA, MigrationDiffTaxonomy.IGNORED)
+                .doesNotContain(MigrationDiffTaxonomy.EQUAL);
         assertThat(MigrationDiffTaxonomy.label(MigrationDiffTaxonomy.MISMATCH)).isEqualTo("Mismatch");
         assertThat(MigrationDiffTaxonomy.definition(MigrationDiffTaxonomy.MISMATCH))
                 .isEqualTo("Same path, different value");
@@ -78,19 +78,21 @@ class MigrationDiffTaxonomyTest {
         unknown.putArray("diffs");
 
         Map<String, Object> breakdown = MigrationDiffTaxonomy.breakdown(report);
-        assertThat(breakdown.get("total")).isEqualTo(6);
+        assertThat(breakdown.get("total")).isEqualTo(5);
         assertThat(breakdown.get("mismatch")).isEqualTo(2);
         assertThat(breakdown.get("missing")).isEqualTo(1);
         assertThat(breakdown.get("extra")).isEqualTo(1);
         assertThat(breakdown.get("ignored")).isEqualTo(1);
         assertThat(breakdown.get("differences")).isEqualTo(4);
+        assertThat(breakdown).doesNotContainKey("match");
 
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> rows = (List<Map<String, Object>>) breakdown.get("rows");
-        assertThat(rows).hasSize(5);
-        assertThat(rows.get(1)).containsEntry("label", "Mismatch")
+        assertThat(rows).hasSize(4).extracting(r -> r.get("label"))
+                .containsExactly("Mismatch", "Missing field", "Extra field", "Ignored fields");
+        assertThat(rows.get(0)).containsEntry("label", "Mismatch")
                 .containsEntry("count", 2);
-        assertThat(rows.get(4)).containsEntry("label", "Ignored fields")
+        assertThat(rows.get(3)).containsEntry("label", "Ignored fields")
                 .containsEntry("count", 1);
 
         @SuppressWarnings("unchecked")

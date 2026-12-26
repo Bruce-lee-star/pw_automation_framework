@@ -519,7 +519,9 @@ class IndexRenderTest {
                 .contains("class=\"stats-grid no-composition with-api-compare\"")
                 .contains("class=\"donut-box\"")
                 .contains("data-section=\"api-statistics\"")
-                .contains(">Mismatch<span class=\"n\">3</span><span class=\"pct2\">100%</span>")
+                .contains("data-diff-category=\"BLOCKING\"")
+                .contains("<b>3</b> <span class=\"pct2\">100%</span>")
+                .doesNotContain(">Match<")
                 .contains("http://legacy.example.test")
                 .contains("http://target.example.test")
                 .doesNotContain("data-migration-link")
@@ -599,8 +601,10 @@ class IndexRenderTest {
         assertThat(index)
                 .contains("<div class=\"label\">Test classes</div><div class=\"num\">1</div>")
                 .contains("<div class=\"label\">Mismatch</div><div class=\"num\" style=\"color:var(--failure)\">1</div>")
-                .contains("<div class=\"label\">Missing / Extra</div>")
+                .contains("<div class=\"label\">Missing field</div>")
+                .contains("<div class=\"label\">Extra field</div>")
                 .contains("<div class=\"label\">Ignored fields</div>")
+                .doesNotContain(">Match<")
                 .doesNotContain("</span>Test class overview<span");
     }
 
@@ -646,12 +650,15 @@ class IndexRenderTest {
                 // Result distribution：用例级通过/失败，来自 class-index.json
                 .contains(">Passed<span class=\"n\">1</span><span class=\"pct2\">50%</span>")
                 .contains(">Failed<span class=\"n\">1</span><span class=\"pct2\">50%</span>")
-                // Comparison result 饼图：API 调用级 verdict 1:1 映射
+                // Comparison result 饼图：与字段级分类表同口径，四类差异且不展示 Match
                 .contains("data-section=\"api-compare-chart\"")
                 .contains("API comparison")
-                .contains("<b>75%</b><span>mismatch</span>")
-                .contains(">Match<span class=\"n\">1</span><span class=\"pct2\">25%</span>")
-                .contains(">Mismatch<span class=\"n\">3</span><span class=\"pct2\">75%</span>")
+                .contains("<b>83%</b><span>differences</span>")
+                .contains(">Mismatch</td>")
+                .contains("<b>3</b> <span class=\"pct2\">50%</span>")
+                .contains(">Missing field</td>")
+                .contains(">Extra field</td>")
+                .doesNotContain(">Match<")
                 .doesNotContain("Match with warnings")
                 .doesNotContain("Incomplete evidence")
                 // Field comparison：API comparison 位于 Result / Duration 之间，分类表只列 Category / Count，

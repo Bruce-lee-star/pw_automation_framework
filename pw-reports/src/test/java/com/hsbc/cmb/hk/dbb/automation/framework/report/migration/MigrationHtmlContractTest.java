@@ -100,11 +100,11 @@ class MigrationHtmlContractTest {
         assertThat(content)
                 .contains("<link rel=\"stylesheet\" href=\"assets/report-v2.css\"/>")
                 .contains("<div class=\"topbar\">")
-                .contains("class=\"kpis\"")
+                .contains("class=\"kpis k6\"")
                 .contains("class=\"card\"")
                 .contains("class=\"api r-")
                 .contains("class=\"case-row")
-                .contains("aria-label=\"Filter by verdict\"");
+                .contains("aria-label=\"Filter by result\"");
         assertThat(out.resolve("assets/report-v2.css")).exists();
         assertThat(out.resolve("assets/favicon.svg")).exists();
     }
@@ -453,7 +453,7 @@ class MigrationHtmlContractTest {
         assertThat(tagsWithAttr(content, "div", "data-section", "round-results")).hasSize(1);
         assertThat(tagsWithAttr(content, "div", "data-section", "diff-inventory")).hasSize(1);
         assertThat(tagsWithAttr(content, "li", "data-reason", "SAME_HOST")).hasSize(1);
-        assertThat(tagsWithAttr(content, "tr", "data-diff-class", "MISMATCH")).hasSize(1);
+        assertThat(tagsWithAttr(content, "tr", "data-diff-class", "BLOCKING")).hasSize(1);
     }
 
     @Test
@@ -482,9 +482,11 @@ class MigrationHtmlContractTest {
                 new MigrationHtmlRenderer().render(report, out), StandardCharsets.UTF_8);
 
         // 不存在 Dynamic 中间态：WARN 值差异同样是精确 Mismatch；IGNORED 仅列用户策略忽略字段
-        assertThat(tagsWithAttr(content, "section", "data-diff-class", "MISMATCH")).hasSize(1);
+        assertThat(tagsWithAttr(content, "section", "data-diff-class", "BLOCKING")).hasSize(1);
+        assertThat(tagsWithAttr(content, "section", "data-diff-class", "MISSING")).hasSize(1);
+        assertThat(tagsWithAttr(content, "section", "data-diff-class", "EXTRA")).hasSize(1);
         assertThat(tagsWithAttr(content, "section", "data-diff-class", "VOLATILE")).isEmpty();
-        assertThat(tagsWithAttr(content, "tr", "data-diff-class", "MISMATCH")).hasSize(2);
+        assertThat(tagsWithAttr(content, "tr", "data-diff-class", "BLOCKING")).hasSize(2);
         assertThat(tagsWithAttr(content, "section", "data-diff-class", "IGNORED")).hasSize(1);
         List<String> ignored = tagsWithAttr(content, "tr", "data-diff-class", "IGNORED");
         assertThat(ignored).hasSize(1);
@@ -754,7 +756,7 @@ class MigrationHtmlContractTest {
         assertThat(tagsWithAttr(content, "tr", "data-diff-status", "VOLATILE")).isEmpty();
         assertThat(tagsWithAttr(content, "tr", "data-diff-status", "IGNORED")).isEmpty();
         assertThat(tagsWithAttr(content, "tr", "data-diff-status", "BLOCKING")).hasSize(2);
-        assertThat(tagsWithAttr(content, "tr", "data-diff-status", "EQUAL")).hasSize(1);
+        assertThat(tagsWithAttr(content, "tr", "data-diff-status", "EQUAL")).isEmpty();
         assertThat(tagsWithAttr(content, "div", "data-section", "case-ignored-fields")).hasSize(1);
         assertThat(content).contains("response.body.orderNumber · CODE")
                 .doesNotContain("Dynamic values")
@@ -773,8 +775,8 @@ class MigrationHtmlContractTest {
             assertThat(content.substring(blockStart, pos)).doesNotContain("data-call-endpoint=");
             checked++;
         }
-        // 仅保留参与对比的 EQUAL / MISMATCH 行；被忽略字段不再作为对比结果行出现
-        assertThat(checked).isEqualTo(3);
+        // 不展示 Match / Ignored 行，只保留 Mismatch / Missing / Extra 对比结果行
+        assertThat(checked).isEqualTo(2);
     }
 
     @Test
@@ -927,7 +929,11 @@ class MigrationHtmlContractTest {
                 .contains("data-section=\"api-class-cases\"")
                 .contains("EqualE2ETest")
                 .contains("equalResponses")
-                .contains("Mismatches</div>")
+                .contains("<div class=\"label\">Mismatch</div>")
+                .contains("<div class=\"label\">Missing field</div>")
+                .contains("<div class=\"label\">Extra field</div>")
+                .contains("<div class=\"label\">Ignored fields</div>")
+                .doesNotContain(">Match<")
                 .contains("assets/migration-report.css")
                 .doesNotContain("<th>Endpoints</th>")
                 .doesNotContain("Full migration comparison report →");
@@ -1024,6 +1030,58 @@ class MigrationHtmlContractTest {
                 .doesNotContain("Mismatch")
                 .doesNotContain("Ignored")
                 .doesNotContain("Incomplete");
+    }
+
+    @Test
+    @DisplayName("主报告/class/case 统一四类字段分类且不展示 Match 与 Incomplete evidence")
+    void fourCategoriesAreUnifiedAcrossComparePagesWithoutMatch() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ArrayNode apis = (ArrayNode) report.get("apis");
+        apis.removeAll();
+        ObjectNode api = apis.addObject();
+        api.put("caseId", "UnifiedTest#allCategories").put("logicalCaseKey", "UnifiedTest#allCategories")
+                .put("method", "GET").put("basePath", "").put("endpoint", "/api/compare/all")
+                .put("occurrenceIndex", 0).put("verdict", "FAIL");
+        ArrayNode diffs = api.putArray("diffs");
+        diffs.addObject().put("path", "response.body.amount").put("type", "FIELD_MISMATCH")
+                .put("level", "ERROR").put("diffClass", "MISMATCH").put("baseline", "100").put("candidate", "120");
+        diffs.addObject().put("path", "response.body.legacyId").put("type", "FIELD_MISSING")
+                .put("level", "ERROR").put("diffClass", "MISMATCH").put("baseline", "1001").put("candidate", "absent");
+        diffs.addObject().put("path", "response.body.newId").put("type", "FIELD_EXTRA")
+                .put("level", "ERROR").put("diffClass", "MISMATCH").put("baseline", "absent").put("candidate", "2002");
+        diffs.addObject().put("path", "response.headers.date").put("type", "IGNORED")
+                .put("level", "IGNORE").put("diffClass", "IGNORED").put("policySource", "GLOBAL");
+        api.putObject("baseline").putObject("response").put("responseCode", 200);
+        api.putObject("candidate").putObject("response").put("responseCode", 200);
+
+        MigrationHtmlRenderer renderer = new MigrationHtmlRenderer();
+        Path mainHtml = renderer.render(report, out);
+        renderer.renderPages(report, out, "index.html");
+        JsonNode manifest = MAPPER.readTree(out.resolve("class-index.json").toFile());
+        String classHtml = Files.readString(
+                out.resolve(manifest.path("classes").get(0).path("pageHref").asText()), StandardCharsets.UTF_8);
+        Matcher caseLink = Pattern.compile("href=\"(case-[^\"]+\\.html)\"").matcher(classHtml);
+        assertThat(caseLink.find()).isTrue();
+        String caseHtml = Files.readString(out.resolve(caseLink.group(1)), StandardCharsets.UTF_8);
+
+        for (String page : List.of(
+                Files.readString(mainHtml, StandardCharsets.UTF_8), classHtml, caseHtml)) {
+            assertThat(page)
+                    .contains("<div class=\"label\">Mismatch</div>")
+                    .contains("<div class=\"label\">Missing field</div>")
+                    .contains("<div class=\"label\">Extra field</div>")
+                    .contains("<div class=\"label\">Ignored fields</div>")
+                    .doesNotContain(">Match<")
+                    .doesNotContain(">Match</")
+                    .doesNotContain("Incomplete evidence")
+                    .doesNotContain("Dynamic")
+                    .doesNotContain("has-warn")
+                    .doesNotContain("col-vol");
+        }
+        assertThat(tagsWithAttr(Files.readString(mainHtml, StandardCharsets.UTF_8),
+                "section", "data-diff-class", "MISSING")).hasSize(1);
+        assertThat(tagsWithAttr(Files.readString(mainHtml, StandardCharsets.UTF_8),
+                "section", "data-diff-class", "EXTRA")).hasSize(1);
     }
 
     private static void addRunSide(ObjectNode side, int code, String captureError, String runId) {

@@ -525,6 +525,41 @@ class MigrationComparatorTest {
     }
 
     @Test
+    @DisplayName("summary 透出字段级 mismatch/missing/extra/ignoredFields 四类计数")
+    void summaryExposesFieldLevelCategoryCounts() throws IOException {
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        Path base = snapshot(baseDir, List.of(record(baseDir, "deposit", LEGACY, 200,
+                "{\"amount\":100,\"legacy\":1}", "Mon")));
+        Path cand = snapshot(candDir, List.of(record(candDir, "deposit", NEW, 200,
+                "{\"amount\":120,\"fresh\":2}", "Tue")));
+
+        var result = new MigrationComparator(List.of("response.headers.date"),
+                MigrationSettings.DEFAULT_NODE_BUDGET, true).compare(base, cand, root.resolve("out"));
+        JsonNode summary = result.report().path("summary");
+        int mismatch = 0;
+        int missing = 0;
+        int extra = 0;
+        int ignored = 0;
+        for (JsonNode diff : result.report().path("apis").get(0).path("diffs")) {
+            String status = MigrationDiffTaxonomy.ofDiff(diff.path("level").asText(""),
+                    diff.path("type").asText(""), diff.path("diffClass").asText(""),
+                    diff.path("hardFail").asBoolean(false), "FAIL");
+            switch (status) {
+                case MigrationDiffTaxonomy.MISMATCH -> mismatch++;
+                case MigrationDiffTaxonomy.MISSING -> missing++;
+                case MigrationDiffTaxonomy.EXTRA -> extra++;
+                case MigrationDiffTaxonomy.IGNORED -> ignored++;
+                default -> { }
+            }
+        }
+        assertThat(summary.path("mismatch").asInt()).isEqualTo(mismatch).isPositive();
+        assertThat(summary.path("missing").asInt()).isEqualTo(missing).isPositive();
+        assertThat(summary.path("extra").asInt()).isEqualTo(extra).isPositive();
+        assertThat(summary.path("ignoredFields").asInt()).isEqualTo(ignored).isEqualTo(1);
+    }
+
+    @Test
     @DisplayName("ignore.paths 用通配匹配正文深层字段：整条差异被丢弃，verdict 回到 EQUAL")
     void ignoredBodyPathWithGlob() throws IOException {
         Path baseDir = roleDir("baseline");

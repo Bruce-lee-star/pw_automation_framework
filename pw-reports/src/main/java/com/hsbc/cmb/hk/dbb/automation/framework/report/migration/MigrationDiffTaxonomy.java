@@ -10,9 +10,10 @@ import java.util.Map;
 /**
  * 字段级 API 比对结果的唯一分类口径，供 migration-report / class / case / index / email 共用。
  *
- * <p>精确值口径：结论只有 Match / Mismatch / Missing field / Extra field / Ignored fields，
- * 不存在内置 Dynamic 或 Incomplete 中间态。只有用户策略显式声明不参与对比的字段才归
- * {@code IGNORED}，报告只列字段名与来源，不展示值差异；证据缺失等异常一律判 FAIL。</p>
+ * <p>精确值口径：报告只展示 Mismatch / Missing field / Extra field / Ignored fields 四类差异，
+ * 不展示 Match，也不存在内置 Dynamic 或 Incomplete 中间态。只有用户策略显式声明不参与对比的字段
+ * 才归 {@code IGNORED}，报告只列字段名与来源，不展示值差异；证据缺失等异常一律判 FAIL。
+ * {@code EQUAL} 仅保留为内部无差异判定，不进入展示分类。</p>
  */
 public final class MigrationDiffTaxonomy {
 
@@ -22,9 +23,9 @@ public final class MigrationDiffTaxonomy {
     public static final String EXTRA = "EXTRA";
     public static final String IGNORED = "IGNORED";
 
-    /** 固定的展示顺序：一致 → 实质差异 → 用户显式忽略字段。 */
+    /** 报告固定的四类展示顺序：不展示 Match。 */
     public static final List<String> ORDER = List.of(
-            EQUAL, MISMATCH, MISSING, EXTRA, IGNORED);
+            MISMATCH, MISSING, EXTRA, IGNORED);
 
     private MigrationDiffTaxonomy() {
     }
@@ -160,8 +161,8 @@ public final class MigrationDiffTaxonomy {
             rows.add(row);
         }
         out.put("total", total);
-        out.put("differences", counts[ORDER.indexOf(MISMATCH)]
-                + counts[ORDER.indexOf(MISSING)] + counts[ORDER.indexOf(EXTRA)]);
+        out.put("differences", countsByCode.getOrDefault(MISMATCH, 0)
+                + countsByCode.getOrDefault(MISSING, 0) + countsByCode.getOrDefault(EXTRA, 0));
         out.put("ignoredFields", ignoredFields);
         out.put("rows", rows);
         return out;

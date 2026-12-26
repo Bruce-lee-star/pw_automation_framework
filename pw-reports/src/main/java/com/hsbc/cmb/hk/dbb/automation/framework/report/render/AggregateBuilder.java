@@ -236,38 +236,25 @@ public final class AggregateBuilder {
         model.put("timings", timings);
     }
 
-    /** Comparison result 饼图：精确值口径只有 Match / Mismatch，异常 verdict 一律归入 Mismatch。 */
+    /** Comparison result 饼图：与字段级分类表同口径，只展示四类差异，不展示 Match。 */
     private static Map<String, Object> apiComparePie(Path dir, Map<String, Object> apiSummary) {
-        int match = 0;
-        int mismatch = 0;
-        JsonNode report = MigrationReportLink.reportJson(dir);
-        JsonNode apis = report == null ? null : report.path("apis");
-        if (apis != null && apis.isArray() && !apis.isEmpty()) {
-            for (JsonNode api : apis) {
-                if ("EQUAL".equals(api.path("verdict").asText(""))) {
-                    match++;
-                } else {
-                    mismatch++;
-                }
-            }
-        } else if (!Boolean.TRUE.equals(apiSummary.get("present"))) {
-            // 只有 latest.json 指针摘要、没有 class-index / apis 明细：按总调用数与不匹配调用数推导。
-            mismatch = intOf(apiSummary.get("blocking"));
-            match = Math.max(0, intOf(apiSummary.get("apiCalls")) - mismatch);
-        } else {
-            match = intOf(apiSummary.get("equal"));
-            mismatch = intOf(apiSummary.get("blockingDiffs"));
+        Map<String, Object> breakdown = apiDiffBreakdown(dir, apiSummary);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) breakdown.get("rows");
+        Object[] args = new Object[rows.size() * 3];
+        for (int i = 0; i < rows.size(); i++) {
+            Map<String, Object> row = rows.get(i);
+            args[i * 3] = row.get("code");
+            args[i * 3 + 1] = row.get("color");
+            args[i * 3 + 2] = row.get("count");
         }
-        int total = match + mismatch;
+        int differences = intOf(breakdown.get("differences"));
+        int total = intOf(breakdown.get("total"));
         Map<String, Object> pie = new LinkedHashMap<>();
         pie.put("total", total);
-        pie.put("match", match);
-        pie.put("mismatch", mismatch);
-        pie.put("matchPct", pctOf(match, total));
-        pie.put("mismatchPct", pctOf(mismatch, total));
-        pie.put("segments", ReportView.segments(
-                "MATCH", "#16a34a", match,
-                "MISMATCH", "#dc2626", mismatch));
+        pie.put("differences", differences);
+        pie.put("differencesPct", pctOf(differences, total));
+        pie.put("segments", ReportView.segments(args));
         return pie;
     }
 
@@ -280,8 +267,17 @@ public final class AggregateBuilder {
         if (report != null && report.path("apis").isArray() && !report.path("apis").isEmpty()) {
             return MigrationDiffTaxonomy.breakdown(report);
         }
+        JsonNode summary = report == null ? null : report.path("summary");
+        if (summary != null && summary.isObject() && summary.hasNonNull("verdict")) {
+            Map<String, Integer> counts = new LinkedHashMap<>();
+            counts.put(MigrationDiffTaxonomy.MISMATCH,
+                    summary.path("mismatch").asInt(summary.path("withError").asInt(0)));
+            counts.put(MigrationDiffTaxonomy.MISSING, summary.path("missing").asInt(0));
+            counts.put(MigrationDiffTaxonomy.EXTRA, summary.path("extra").asInt(0));
+            counts.put(MigrationDiffTaxonomy.IGNORED, summary.path("ignoredFields").asInt(0));
+            return MigrationDiffTaxonomy.breakdown(counts);
+        }
         Map<String, Integer> counts = new LinkedHashMap<>();
-        counts.put(MigrationDiffTaxonomy.EQUAL, intOf(apiSummary.get("equal")));
         counts.put(MigrationDiffTaxonomy.MISMATCH, intOf(apiSummary.get("mismatch")));
         counts.put(MigrationDiffTaxonomy.MISSING, intOf(apiSummary.get("missing")));
         counts.put(MigrationDiffTaxonomy.EXTRA, intOf(apiSummary.get("extra")));

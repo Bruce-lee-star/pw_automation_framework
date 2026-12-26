@@ -138,8 +138,8 @@
 <div class="wrap">
 
   <#if compare>
-    <#-- KPI：一眼结论。verdict 用词，其余四项是计数 -->
-    <div class="kpis" data-section="conclusion" data-verdict="${summary.verdict?html}" data-failed-cases="${failedCases?c}">
+    <#-- KPI：一眼结论。verdict + 四类字段分类计数，不展示 Match -->
+    <div class="kpis k6" data-section="conclusion" data-verdict="${summary.verdict?html}" data-failed-cases="${failedCases?c}">
       <div class="kpi kv-${summary.verdict?html}">
         <div class="label">Overall</div>
         <div class="num txt">${summary.verdictLabel?html}</div>
@@ -148,22 +148,27 @@
       <div class="kpi" style="--c:var(--primary)">
         <div class="label">APIs compared</div>
         <div class="num">${summary.totalApis?c}</div>
-        <div class="pct">in ${apiGroups?size} case${(apiGroups?size == 1)?then('','s')}</div>
+        <div class="pct">in ${apiGroups?size} case${(apiGroups?size == 1)?then('','s')} · ${summary.withError?c} mismatched calls</div>
       </div>
       <div class="kpi" style="--c:var(--failure)">
-        <div class="label">Mismatches</div>
-        <div class="num" style="color:<#if (summary.withError gt 0)>var(--failure)<#else>var(--skipped)</#if>">${summary.withError?c}</div>
-        <div class="pct">field / status / shape</div>
+        <div class="label">Mismatch</div>
+        <div class="num" style="color:<#if (summary.mismatch gt 0)>var(--failure)<#else>var(--skipped)</#if>">${summary.mismatch?c}</div>
+        <div class="pct">same path, different value</div>
+      </div>
+      <div class="kpi" style="--c:var(--manual)">
+        <div class="label">Missing field</div>
+        <div class="num" style="color:<#if (summary.missing gt 0)>var(--manual)<#else>var(--skipped)</#if>">${summary.missing?c}</div>
+        <div class="pct">present in baseline, absent in candidate</div>
+      </div>
+      <div class="kpi" style="--c:var(--manual)">
+        <div class="label">Extra field</div>
+        <div class="num" style="color:<#if (summary.extra gt 0)>var(--manual)<#else>var(--skipped)</#if>">${summary.extra?c}</div>
+        <div class="pct">absent in baseline, present in candidate</div>
       </div>
       <div class="kpi" style="--c:var(--pending)">
         <div class="label">Ignored fields</div>
         <div class="num" style="color:<#if (summary.ignoredFields gt 0)>var(--pending)<#else>var(--skipped)</#if>">${summary.ignoredFields?c}</div>
         <div class="pct">excluded from comparison by user policy</div>
-      </div>
-      <div class="kpi" style="--c:var(--success)">
-        <div class="label">Match</div>
-        <div class="num" style="color:var(--success)">${summary.equal?c}</div>
-        <div class="pct">no field difference</div>
       </div>
     </div>
   <#else>
@@ -360,7 +365,7 @@
                             data-diff-kind="${it.diffClass?html}" data-diff-policy="${it.policySource?html}"
                             data-diff-endpoint="${it.endpoint?html}" data-diff-path="${it.path?html}" data-diff-field="${it.field?html}">
                           <td title="${it.type?html} · ${it.diffClass?html} · ${it.policySource?html}">
-                            <span class="flag <#if it.status == 'BLOCKING' || it.status == 'MISSING' || it.status == 'EXTRA'>bad<#elseif it.status == 'IGNORED'>ig<#else>warn</#if>">${it.statusLabel?html}</span>
+                            <span class="flag <#if it.status == 'IGNORED'>ig<#else>bad</#if>">${it.statusLabel?html}</span>
                           </td>
                           <td class="name"><#if it.path?has_content>${it.path?html}<#else><span class="nil">—</span></#if></td>
                           <td class="name"><#if it.field?has_content>${it.field?html}<#else><span class="nil">—</span></#if></td>
@@ -408,18 +413,19 @@
           <tr>
             <th>Case</th>
             <th class="col-test">Test</th>
-            <th class="num-cell">Mismatches</th>
-            <th class="num-cell col-vol">Ignored</th>
+            <th class="num-cell">Mismatch</th>
+            <th class="num-cell">Missing field</th>
+            <th class="num-cell">Extra field</th>
+            <th class="num-cell">Ignored fields</th>
             <th class="col-ver">Result</th>
             <th class="col-open"></th>
           </tr>
           <tr class="filter-row">
-            <th colspan="6">
+            <th colspan="8">
               <div class="flt-bar">
                 <select aria-label="Filter by result">
                   <option value="all">All results</option>
                   <option value="FAIL">Mismatch</option>
-                  <option value="EQUAL">Match</option>
                 </select>
                 <select aria-label="Filter by differences">
                   <option value="all">Any differences</option>
@@ -437,9 +443,10 @@
         </thead>
         <tbody>
         <#list apiGroups as g>
-          <tr class="case-row<#if (g.blocking gt 0)> has-bad<#elseif (g.ignored gt 0)> has-warn</#if>"
+          <tr class="case-row<#if ((g.mismatch + g.missing + g.extra) gt 0)> has-bad<#elseif (g.ignored gt 0)> has-ignored</#if>"
               data-case="${g.caseId?html}" data-verdict="${g.caseVerdict?html}"
-              data-blocking="${g.blocking?c}" data-ignored="${g.ignored?c}" data-count="${g.count?c}">
+              data-mismatch="${g.mismatch?c}" data-missing="${g.missing?c}" data-extra="${g.extra?c}"
+              data-ignored="${g.ignored?c}" data-count="${g.count?c}">
             <td>
               <span class="cname">${g.caseName?html}</span>
               <span class="csub">${g.count?c} API${(g.count == 1)?then('','s')}</span>
@@ -459,13 +466,15 @@
                 <span class="nil">—</span>
               </#if>
             </td>
-            <td class="num-cell"><#if (g.blocking gt 0)><span class="hot">${g.blocking?c}</span><#else><span class="zero">0</span></#if></td>
-            <td class="num-cell col-vol"><#if (g.ignored gt 0)><span class="warm">${g.ignored?c}</span><#else><span class="zero">0</span></#if></td>
+            <td class="num-cell"><#if (g.mismatch gt 0)><span class="hot">${g.mismatch?c}</span><#else><span class="zero">0</span></#if></td>
+            <td class="num-cell"><#if (g.missing gt 0)><span class="hot">${g.missing?c}</span><#else><span class="zero">0</span></#if></td>
+            <td class="num-cell"><#if (g.extra gt 0)><span class="hot">${g.extra?c}</span><#else><span class="zero">0</span></#if></td>
+            <td class="num-cell"><#if (g.ignored gt 0)><span class="warm">${g.ignored?c}</span><#else><span class="zero">0</span></#if></td>
             <td class="col-ver"><span class="badge v-${g.caseVerdict?html}">${g.caseVerdictLabel?html}</span></td>
             <td class="col-open"><button type="button" class="btn sm js-open">Open →</button></td>
           </tr>
           <tr class="det-row" hidden>
-            <td colspan="6">
+            <td colspan="8">
               <div class="panel">
                 <div class="panel-runs">
                   <span>
@@ -680,7 +689,7 @@
 
   <#if compare>
     <div class="card" data-section="diff-inventory">
-      <h3>Field classification<span class="aside">mismatch vs ignored fields · source tells why</span></h3>
+      <h3>Field classification<span class="aside">Mismatch / Missing field / Extra field / Ignored fields</span></h3>
       <#list diffLists as list>
         <section class="diff-list" data-diff-class="${list.diffClass?html}">
           <h4>${list.title?html} <span class="cnt">${list.count?c}</span></h4>
@@ -782,7 +791,7 @@
   var table = document.querySelector('table.case-tbl');
   if (!table) { return; }
   var body = table.querySelector('tbody');
-  var verdictSel = table.querySelector('select[aria-label="Filter by verdict"]');
+  var verdictSel = table.querySelector('select[aria-label="Filter by result"]');
   var diffSel = table.querySelector('select[aria-label="Filter by differences"]');
   var resetBtn = table.querySelector('.flt-reset');
   var countEl = table.querySelector('.flt-count');
@@ -812,11 +821,13 @@
     rows.forEach(function (tr) {
       var ok = true;
       if (v !== 'all' && tr.getAttribute('data-verdict') !== v) { ok = false; }
-      var blocking = Number(tr.getAttribute('data-blocking') || 0);
+      var differences = Number(tr.getAttribute('data-mismatch') || 0)
+          + Number(tr.getAttribute('data-missing') || 0)
+          + Number(tr.getAttribute('data-extra') || 0);
       var ignored = Number(tr.getAttribute('data-ignored') || 0);
-      if (d === 'blocking' && blocking <= 0) { ok = false; }
-      if (d === 'ignored' && !(blocking === 0 && ignored > 0)) { ok = false; }
-      if (d === 'clean' && (blocking > 0 || ignored > 0)) { ok = false; }
+      if (d === 'blocking' && differences <= 0) { ok = false; }
+      if (d === 'ignored' && !(differences === 0 && ignored > 0)) { ok = false; }
+      if (d === 'clean' && (differences > 0 || ignored > 0)) { ok = false; }
       tr.hidden = !ok;
       if (!ok) { closeRow(tr); }
       if (ok) { shown++; }

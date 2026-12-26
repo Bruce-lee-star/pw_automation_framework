@@ -119,27 +119,27 @@
   <div class="kpis" data-section="api-kpis" data-api-mode="compare">
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">Test classes</div><div class="num">${apiSummary.classes}</div>
-      <div class="pct">${apiSummary.cases} test cases in API comparison</div>
-    </div>
-    <div class="kpi" style="--c:var(--success)">
-      <div class="label">Test cases</div><div class="num" style="color:var(--success)">${apiSummary.passPct}%</div>
-      <div class="pct">${apiSummary.passedCases} match · ${apiSummary.failedCases} with mismatch</div>
-    </div>
-    <div class="kpi" style="--c:var(--primary)">
-      <div class="label">API calls</div><div class="num">${apiSummary.apiCalls}</div>
-      <div class="pct"><#if apiCompare?? && apiCompare.total gt 0>${apiCompare.match} match · ${apiCompare.mismatch} mismatch<#else>${apiSummary.blockingApis} mismatched calls</#if></div>
+      <div class="pct">${apiSummary.cases} test cases · ${apiSummary.apiCalls} API calls</div>
     </div>
     <div class="kpi" style="--c:var(--failure)">
       <div class="label">Mismatch</div><div class="num" style="color:var(--failure)">${apiSummary.mismatch}</div>
       <div class="pct">same path, different value · ${apiSummary.blockingApis} mismatched calls</div>
     </div>
     <div class="kpi" style="--c:var(--manual)">
-      <div class="label">Missing / Extra</div><div class="num" style="color:var(--manual)">${apiSummary.missing + apiSummary.extra}</div>
-      <div class="pct">${apiSummary.missing} missing · ${apiSummary.extra} extra</div>
+      <div class="label">Missing field</div><div class="num" style="color:var(--manual)">${apiSummary.missing}</div>
+      <div class="pct">present in baseline, absent in candidate</div>
     </div>
-    <div class="kpi" style="--c:var(--primary)">
+    <div class="kpi" style="--c:var(--manual)">
+      <div class="label">Extra field</div><div class="num" style="color:var(--manual)">${apiSummary.extra}</div>
+      <div class="pct">absent in baseline, present in candidate</div>
+    </div>
+    <div class="kpi" style="--c:var(--pending)">
       <div class="label">Ignored fields</div><div class="num">${apiSummary.ignored}</div>
       <div class="pct">excluded from comparison by user policy</div>
+    </div>
+    <div class="kpi" style="--c:var(--primary)">
+      <div class="label">API calls</div><div class="num">${apiSummary.apiCalls}</div>
+      <div class="pct">${apiSummary.passedCases} passed · ${apiSummary.failedCases} failed cases</div>
     </div>
   </div>
   <#else>

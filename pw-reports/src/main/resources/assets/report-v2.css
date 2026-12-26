@@ -978,7 +978,7 @@ a.rr-bar:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
 
 /* ---------- API comparison（Statistics 中间列：调用结论 + 字段分类 + 忽略字段） ---------- */
 .api-compare-block .stack-bar { margin-bottom:14px; }
-.api-diff-tbl { width:100%; border-collapse:collapse; table-layout:fixed; font-size:12px; }
+.api-diff-tbl { width:100%; flex:1; min-width:0; border-collapse:collapse; table-layout:fixed; font-size:12px; }
 .api-diff-tbl th { text-align:left; font-size:10.5px; font-weight:700; letter-spacing:.04em;
                    text-transform:uppercase; color:#64748b; padding:5px 8px;
                    border-bottom:1px solid var(--border); background:#f8fafc; }

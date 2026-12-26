@@ -257,7 +257,7 @@ public final class MigrationReportLink {
 
     private static String verdictLabel(String verdict) {
         return switch (verdict) {
-            case "EQUAL" -> "Match";
+            case "EQUAL" -> "No difference";
             case "FAIL", "PASS_WITH_WARN", "INCONCLUSIVE" -> "Mismatch";
             default -> verdict;
         };

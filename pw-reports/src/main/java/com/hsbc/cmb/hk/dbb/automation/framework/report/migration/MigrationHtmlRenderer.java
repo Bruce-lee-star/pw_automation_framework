@@ -148,6 +148,9 @@ public final class MigrationHtmlRenderer {
                 row.put("caseStatus", status);
                 row.put("occurrences", cp.get("occurrences"));
                 row.put("blocking", cp.get("blocking"));
+                row.put("mismatch", cp.get("mismatch"));
+                row.put("missing", cp.get("missing"));
+                row.put("extra", cp.get("extra"));
                 row.put("ignored", cp.get("ignored"));
                 caseRows.add(row);
             }
@@ -412,13 +415,15 @@ public final class MigrationHtmlRenderer {
         return false;
     }
 
-    /** 按 DiffClass 聚合两清单：实质差异 / 不参与对比的忽略字段（含用户声明的易变字段）。 */
+    /** 按字段级分类聚合四清单：Mismatch / Missing field / Extra field / Ignored fields（不展示 Match）。 */
     @SuppressWarnings("unchecked")
     private static List<Map<String, Object>> diffLists(List<Map<String, Object>> apis) {
         Map<String, Map<String, Object>> byClass = new LinkedHashMap<>();
         String[][] definitions = {
-                {"MISMATCH", "Mismatch"},
-                {"IGNORED", "Ignored fields"}
+                {MigrationDiffTaxonomy.MISMATCH, "Mismatch"},
+                {MigrationDiffTaxonomy.MISSING, "Missing field"},
+                {MigrationDiffTaxonomy.EXTRA, "Extra field"},
+                {MigrationDiffTaxonomy.IGNORED, "Ignored fields"}
         };
         for (String[] definition : definitions) {
             Map<String, Object> list = new LinkedHashMap<>();
@@ -435,7 +440,10 @@ public final class MigrationHtmlRenderer {
                 if (!(diffObj instanceof Map<?, ?> diff)) {
                     continue;
                 }
-                String listKey = "IGNORE".equals(diff.get("level")) ? "IGNORED" : "MISMATCH";
+                String listKey = MigrationDiffTaxonomy.ofDiff(
+                        text(diff.get("level")), text(diff.get("type")),
+                        text(diff.get("diffClass")), Boolean.TRUE.equals(diff.get("hardFail")),
+                        text(api.get("verdict")));
                 Map<String, Object> list = byClass.get(listKey);
                 if (list == null) {
                     continue;
@@ -448,9 +456,8 @@ public final class MigrationHtmlRenderer {
                 for (Map.Entry<?, ?> entry : diff.entrySet()) {
                     item.put(String.valueOf(entry.getKey()), entry.getValue());
                 }
-                // 精确值口径：除用户策略显式忽略外，任何差异都归 MISMATCH，
-                // 历史 JSON 里的 VOLATILE / WARN 不得在报告中复活为 Dynamic 分类。
-                item.put("diffClass", "IGNORED".equals(listKey) ? "IGNORED" : "MISMATCH");
+                // 精确值口径：历史 JSON 里的 VOLATILE / WARN 归一到 MISMATCH，不复活 Dynamic 分类。
+                item.put("diffClass", listKey);
                 ((List<Map<String, Object>>) list.get("items")).add(item);
             }
         }
@@ -618,7 +625,7 @@ public final class MigrationHtmlRenderer {
             Map<String, Map<String, Object>> ignoredFields = new LinkedHashMap<>();
             for (Map<String, Object> item : callItems) {
                 String status = text(item.get("status"));
-                if ("IGNORED".equals(status)) {
+                if (MigrationDiffTaxonomy.IGNORED.equals(status)) {
                     String path = text(item.get("path"));
                     if (!path.isEmpty()) {
                         ignoredFields.computeIfAbsent(path, p -> {
@@ -628,7 +635,7 @@ public final class MigrationHtmlRenderer {
                             return field;
                         });
                     }
-                } else {
+                } else if (!MigrationDiffTaxonomy.EQUAL.equals(status)) {
                     comparedItems.add(item);
                 }
             }
@@ -850,6 +857,9 @@ public final class MigrationHtmlRenderer {
             group.putAll(caseFacts(runs.path("candidate"),
                     text(group.get("candidateCaseId")), logicalKey, "cand"));
             int blocking = 0;
+            int mismatch = 0;
+            int missing = 0;
+            int extra = 0;
             int ignored = 0;
             String caseVerdict = "EQUAL";
             for (Map<String, Object> api : bucket) {
@@ -859,8 +869,18 @@ public final class MigrationHtmlRenderer {
                 }
                 if (api.get("diffs") instanceof List<?> diffs) {
                     for (Object d : diffs) {
-                        if (d instanceof Map<?, ?> diff && "IGNORE".equals(String.valueOf(diff.get("level")))) {
-                            ignored++;
+                        if (d instanceof Map<?, ?> diff) {
+                            String status = MigrationDiffTaxonomy.ofDiff(
+                                    text(diff.get("level")), text(diff.get("type")),
+                                    text(diff.get("diffClass")), Boolean.TRUE.equals(diff.get("hardFail")),
+                                    verdict);
+                            switch (status) {
+                                case MigrationDiffTaxonomy.MISMATCH -> mismatch++;
+                                case MigrationDiffTaxonomy.MISSING -> missing++;
+                                case MigrationDiffTaxonomy.EXTRA -> extra++;
+                                case MigrationDiffTaxonomy.IGNORED -> ignored++;
+                                default -> { }
+                            }
                         }
                     }
                 }
@@ -873,6 +893,9 @@ public final class MigrationHtmlRenderer {
                 caseVerdict = "FAIL";
             }
             group.put("blocking", blocking);
+            group.put("mismatch", mismatch);
+            group.put("missing", missing);
+            group.put("extra", extra);
             group.put("ignored", ignored);
             group.put("caseVerdict", caseVerdict);
             group.put("caseVerdictLabel", verdictLabel(caseVerdict));
@@ -1055,6 +1078,9 @@ public final class MigrationHtmlRenderer {
         view.put("withError", summary.path("withError").asInt(0));
         view.put("verdict", text(summary, "verdict"));
         view.put("verdictLabel", verdictLabel(text(summary, "verdict")));
+        view.put("mismatch", summary.path("mismatch").asInt(0));
+        view.put("missing", summary.path("missing").asInt(0));
+        view.put("extra", summary.path("extra").asInt(0));
         view.put("ignoredFields", summary.path("ignoredFields").asInt(0));
         return view;
     }
@@ -1101,6 +1127,9 @@ public final class MigrationHtmlRenderer {
             final JsonNode array) {
         List<Map<String, Object>> views = new ArrayList<>();
         for (JsonNode d : array) {
+            if (MigrationDiffTaxonomy.EQUAL.equals(d.path("category").asText(""))) {
+                continue;
+            }
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("caseKey", d.path("caseKey").asText(""));
             view.put("baseline", d.path("baseline").asText(""));
@@ -1122,8 +1151,7 @@ public final class MigrationHtmlRenderer {
             case "ADDED" -> "Added";
             case "MISSING" -> "Missing";
             case "DUPLICATE" -> "Duplicate";
-            case "INCOMPLETE_EVIDENCE" -> "Incomplete evidence";
-            case "MATCH" -> "Match";
+            case "INCOMPLETE_EVIDENCE" -> "Evidence gap";
             default -> "Changed";
         };
     }
@@ -1721,7 +1749,7 @@ public final class MigrationHtmlRenderer {
             return "";
         }
         return switch (verdict) {
-            case "EQUAL" -> "Match";
+            case "EQUAL" -> "No difference";
             case "FAIL", "INCONCLUSIVE", "PASS_WITH_WARN" -> "Mismatch";
             default -> "";
         };

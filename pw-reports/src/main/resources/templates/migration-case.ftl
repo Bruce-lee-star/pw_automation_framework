@@ -33,18 +33,26 @@
   <div class="cclass">${className?html}</div>
   <h2 class="feature-title">${caseTitle?html}</h2>
   <#if compare>
-  <div class="kpis k4">
+  <div class="kpis k6">
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">API calls</div><div class="num">${calls?size?c}</div>
-      <div class="pct">in this test case</div>
+      <div class="pct">in this test case · ${blocking?c} mismatched calls</div>
     </div>
     <div class="kpi" style="--c:var(--failure)">
-      <div class="label">Mismatches</div><div class="num" style="color:var(--failure)">${blocking?c}</div>
-      <div class="pct">mismatched fields</div>
+      <div class="label">Mismatch</div><div class="num" style="color:var(--failure)">${mismatch?c}</div>
+      <div class="pct">same path, different value</div>
     </div>
     <div class="kpi" style="--c:var(--manual)">
+      <div class="label">Missing field</div><div class="num" style="color:var(--manual)">${missing?c}</div>
+      <div class="pct">present in baseline, absent in candidate</div>
+    </div>
+    <div class="kpi" style="--c:var(--manual)">
+      <div class="label">Extra field</div><div class="num" style="color:var(--manual)">${extra?c}</div>
+      <div class="pct">absent in baseline, present in candidate</div>
+    </div>
+    <div class="kpi" style="--c:var(--pending)">
       <div class="label">Ignored fields</div><div class="num">${ignored?c}</div>
-      <div class="pct">excluded from comparison · ${equal?c} match</div>
+      <div class="pct">excluded from comparison by user policy</div>
     </div>
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">Result</div><div class="num" style="font-size:18px">${worstVerdictLabel?html}</div>
@@ -118,7 +126,7 @@
                   data-diff-kind="${it.diffClass?html}" data-diff-policy="${it.policySource?html}"
                   data-diff-endpoint="${it.endpoint?html}" data-diff-path="${it.path?html}" data-diff-field="${it.field?html}">
                 <td title="${it.type?html} · ${it.diffClass?html} · ${it.policySource?html}">
-                  <span class="flag <#if it.status == 'BLOCKING' || it.status == 'MISSING' || it.status == 'EXTRA'>bad<#elseif it.status == 'IGNORED'>ig<#else>warn</#if>">${it.statusLabel?html}</span>
+                  <span class="flag <#if it.status == 'IGNORED'>ig<#else>bad</#if>">${it.statusLabel?html}</span>
                 </td>
                 <td class="name"><#if it.path?has_content>${it.path?html}<#else><span class="nil">—</span></#if></td>
                 <td class="name"><#if it.field?has_content>${it.field?html}<#else><span class="nil">—</span></#if></td>
