@@ -175,10 +175,13 @@ public final class ReportView {
     }
 
     /**
-     * API 调用耗时直方图（毫秒级分桶）：API 请求普遍在几十到几百毫秒，
-     * 复用秒级 case 分桶会让全部调用挤进 <5s 一根柱子，失去分布意义。
+     * API 测试用例耗时直方图（毫秒级分桶）：API 用例普遍在几十毫秒到几秒，
+     * 复用秒级 case 分桶会让全部用例挤进 <5s 一根柱子，失去分布意义。
+     *
+     * <p>每个样本代表一个测试用例（compare 模式下为 baseline + candidate 两轮合计），
+     * 不按 API 调用次数计数。</p>
      */
-    public static List<Map<String, Object>> apiDurationBuckets(List<Long> durationsMs) {
+    public static List<Map<String, Object>> caseDurationBuckets(List<Long> durationsMs) {
         String[] labels = {"<100ms", "100-300ms", "300ms-1s", "1-3s", "3-10s", ">10s"};
         long[] upperBounds = {100L, 300L, 1_000L, 3_000L, 10_000L, Long.MAX_VALUE};
         int[] counts = new int[labels.length];

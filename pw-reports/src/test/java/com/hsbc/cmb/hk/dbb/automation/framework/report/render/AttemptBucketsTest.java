@@ -178,9 +178,9 @@ class AttemptBucketsTest {
     }
 
     @Test
-    @DisplayName("API 调用耗时改用毫秒级分桶：几十毫秒的请求不再全挤进 <5s")
-    void apiDurationBucketsUseMillisecondScale() {
-        List<Map<String, Object>> buckets = ReportView.apiDurationBuckets(
+    @DisplayName("API 用例耗时改用毫秒级分桶：几十毫秒的用例不再全挤进 <5s")
+    void caseDurationBucketsUseMillisecondScale() {
+        List<Map<String, Object>> buckets = ReportView.caseDurationBuckets(
                 List.of(28L, 80L, 150L, 450L, 1_500L, 12_000L, -1L));
 
         assertThat(buckets).extracting("label")

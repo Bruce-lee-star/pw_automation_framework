@@ -609,7 +609,7 @@ class IndexRenderTest {
     }
 
     @Test
-    @DisplayName("compare-only 根的真实统计图：用例 Result distribution + API Comparison result 饼图 / 毫秒耗时 / 两轮窗口")
+    @DisplayName("compare-only 根的真实统计图：用例 Result distribution + API Comparison result 饼图 / 用例级耗时 / 两轮窗口")
     void compareOnlyChartsUseApiEvidence(@TempDir Path dir) throws Exception {
         Instant run = Instant.now().minusSeconds(60);
         String html = compareOnlyFixture(dir, runId(run),
@@ -620,12 +620,16 @@ class IndexRenderTest {
                 StandardCharsets.UTF_8);
         Files.writeString(compareDir.resolve("class-index.json"),
                 "{\"classes\":[{\"className\":\"C\",\"pageHref\":\"class-C.html\","
-                        + "\"cases\":2,\"passedCases\":1,\"failedCases\":1}]}",
+                        + "\"cases\":2,\"passedCases\":1,\"failedCases\":1,\"occurrences\":4}]}",
                 StandardCharsets.UTF_8);
         Files.writeString(compareDir.resolve("migration-report.json"),
                 "{\"summary\":{\"verdict\":\"FAIL\",\"withError\":3,\"totalApis\":4,\"hardFailures\":2},"
-                        + "\"runs\":{\"baseline\":{\"run\":{\"durationMs\":3105}},"
-                        + "\"candidate\":{\"run\":{\"durationMs\":4278}}},"
+                        + "\"runs\":{\"baseline\":{\"run\":{\"durationMs\":3105},"
+                        + "\"cases\":[{\"logicalCaseKey\":\"C1\",\"durationMs\":200},"
+                        + "{\"logicalCaseKey\":\"C2\",\"durationMs\":1500}]},"
+                        + "\"candidate\":{\"run\":{\"durationMs\":4278},"
+                        + "\"cases\":[{\"logicalCaseKey\":\"C1\",\"durationMs\":300},"
+                        + "{\"logicalCaseKey\":\"C2\",\"durationMs\":1800}]}},"
                         + "\"apis\":["
                         + "{\"logicalCaseKey\":\"C1\",\"verdict\":\"EQUAL\",\"baseline\":{\"elapsedMs\":28},\"candidate\":{\"elapsedMs\":31}},"
                         + "{\"logicalCaseKey\":\"C1\",\"verdict\":\"FAIL\",\"baseline\":{\"elapsedMs\":150},\"candidate\":{\"elapsedMs\":160}},"
@@ -676,18 +680,57 @@ class IndexRenderTest {
                 .doesNotContain("Dynamic")
                 .doesNotContain("<span class=\"k\">Mismatched fields</span>")
                 .doesNotContain("<span class=\"k\">Mismatched calls</span>")
-                // Duration distribution：毫秒级分桶 + 8 次 baseline/target 调用
-                .contains("title=\"&lt;100ms: 2 API call(s) · baseline + candidate\"")
-                .contains("title=\"100-300ms: 2 API call(s) · baseline + candidate\"")
-                .contains("title=\"300ms-1s: 2 API call(s) · baseline + candidate\"")
-                .contains("title=\"1-3s: 2 API call(s) · baseline + candidate\"")
-                .contains("<span>8 API call(s) · baseline + candidate</span>")
+                // API calls KPI：从 class-index.json occurrences 与 migration-report.json apis 同口径核对
+                .contains("<div class=\"label\">API calls</div><div class=\"num\">4</div>")
+                // Duration distribution：按测试用例计数（2 个用例，每例两轮合计），不再按 API 调用次数计数
+                .contains("title=\"300ms-1s: 1 test case(s) · baseline + candidate\"")
+                .contains("title=\"3-10s: 1 test case(s) · baseline + candidate\"")
+                .contains("<span>2 test case(s) · baseline + candidate</span>")
                 .contains("<span>&lt;100ms</span>")
-                // Execution timing：两轮真实窗口之和 3105+4278=7383ms → 7.4s
+                .doesNotContain("API call(s) · baseline + candidate")
+                // Execution timing：两轮真实窗口之和 3105+4278=7383ms → 7.4s；用例耗时合计 3800ms → 3.8s
                 .contains("Baseline + target")
+                .contains(">Average / case<")
                 .contains("7.4s")
+                .contains(">3.8s</span>")
+                .contains(">1.9s</span>")
+                .contains(">500 ms</span>")
                 .doesNotContain("data-migration-link");
         assertThat(countOccurrences(index, "class=\"kpi\"")).isEqualTo(6);
+    }
+
+    @Test
+    @DisplayName("旧产物缺 runs.*.cases 时 Duration distribution 仍按 logicalCaseKey 聚合为用例，绝不按 API call 计数")
+    void compareOnlyDurationFallsBackToCaseGrouping(@TempDir Path dir) throws Exception {
+        Instant run = Instant.now().minusSeconds(60);
+        String html = compareOnlyFixture(dir, runId(run),
+                "http://legacy.example.test", runId(run.minusSeconds(60)),
+                "http://target.example.test", runId(run));
+        Path compareDir = dir.resolve(html).getParent();
+        Files.writeString(compareDir.resolve("class-C.html"), "<html>class</html>",
+                StandardCharsets.UTF_8);
+        Files.writeString(compareDir.resolve("class-index.json"),
+                "{\"classes\":[{\"className\":\"C\",\"pageHref\":\"class-C.html\","
+                        + "\"cases\":2,\"passedCases\":1,\"failedCases\":1,\"occurrences\":3}]}",
+                StandardCharsets.UTF_8);
+        Files.writeString(compareDir.resolve("migration-report.json"),
+                "{\"summary\":{\"verdict\":\"FAIL\",\"withError\":2,\"totalApis\":3,\"hardFailures\":0},"
+                        + "\"apis\":["
+                        + "{\"logicalCaseKey\":\"C1\",\"verdict\":\"EQUAL\",\"baseline\":{\"elapsedMs\":28},\"candidate\":{\"elapsedMs\":31}},"
+                        + "{\"logicalCaseKey\":\"C1\",\"verdict\":\"FAIL\",\"baseline\":{\"elapsedMs\":150},\"candidate\":{\"elapsedMs\":160}},"
+                        + "{\"logicalCaseKey\":\"C2\",\"verdict\":\"FAIL\",\"baseline\":{\"elapsedMs\":800},\"candidate\":{\"elapsedMs\":900}}"
+                        + "]}",
+                StandardCharsets.UTF_8);
+
+        MigrationArtifactRefresh.refresh(dir);
+
+        String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
+        assertThat(index)
+                .contains("<div class=\"label\">API calls</div><div class=\"num\">3</div>")
+                .contains("title=\"300ms-1s: 1 test case(s) · baseline + candidate\"")
+                .contains("title=\"1-3s: 1 test case(s) · baseline + candidate\"")
+                .contains("<span>2 test case(s) · baseline + candidate</span>")
+                .doesNotContain("API call(s) · baseline + candidate");
     }
 
     /** 与 MigrationEvidenceSink / ReactorCompareCoordinator 一致的 yyyyMMdd-HHmmss-<pid> 标识格式。 */

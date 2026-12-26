@@ -115,9 +115,9 @@
   <div class="timing-row">
     <div class="timing-cell"><span class="k">Total</span><span class="v">${timings.total?html}</span></div>
     <div class="timing-cell"><span class="k">${timings.clockLabel!'Clock'}</span><span class="v">${timings.clock?html}</span></div>
-    <div class="timing-cell"><span class="k">Average / attempt</span><span class="v">${timings.avg?html}</span></div>
-    <div class="timing-cell"><span class="k">Max / attempt</span><span class="v">${timings.max?html}</span></div>
-    <div class="timing-cell"><span class="k">Min / attempt</span><span class="v">${timings.min?html}</span></div>
+    <div class="timing-cell"><span class="k">Average / ${timings.unitLabel!'attempt'}</span><span class="v">${timings.avg?html}</span></div>
+    <div class="timing-cell"><span class="k">Max / ${timings.unitLabel!'attempt'}</span><span class="v">${timings.max?html}</span></div>
+    <div class="timing-cell"><span class="k">Min / ${timings.unitLabel!'attempt'}</span><span class="v">${timings.min?html}</span></div>
   </div>
 </#macro>
 

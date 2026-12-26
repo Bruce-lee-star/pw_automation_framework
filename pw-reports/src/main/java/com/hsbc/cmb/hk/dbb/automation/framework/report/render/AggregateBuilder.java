@@ -56,7 +56,7 @@ public final class AggregateBuilder {
                 model.putAll(MigrationReportLink.from(dir));
                 List<Map<String, Object>> classLinks = MigrationReportLink.classLinks(dir);
                 model.put("apiClassLinks", classLinks);
-                Map<String, Object> apiSummary = apiSummary(classLinks, model);
+                Map<String, Object> apiSummary = apiSummary(dir, classLinks, model);
                 model.put("apiSummary", apiSummary);
                 if (Boolean.TRUE.equals(apiSummary.get("available"))) {
                     if (!Boolean.TRUE.equals(apiSummary.get("singleRound"))) {
@@ -89,7 +89,7 @@ public final class AggregateBuilder {
      * compare-only 输出根没有 per-case JSON：用 class-index.json 汇总出 KPI 与总览表所需的真实数据。
      * 老产物缺 class-index.json 时，仍从 latest.json / migration-report.json 的结论补齐 Statistics。
      */
-    private static Map<String, Object> apiSummary(List<Map<String, Object>> classLinks,
+    private static Map<String, Object> apiSummary(Path dir, List<Map<String, Object>> classLinks,
                                                   Map<String, Object> model) {
         Map<String, Object> out = new LinkedHashMap<>();
         boolean singleRound = !classLinks.isEmpty()
@@ -138,6 +138,12 @@ public final class AggregateBuilder {
             equal += intOf(link.get("equal"));
         }
         out.put("classes", classLinks.size());
+        // API calls 以 migration-report.json 的 apis[] 为权威（每对 baseline/candidate 记 1 次），
+        // class-index.json 的 occurrences 之和应与之一致；缺报告 JSON 时回退 manifest 汇总，避免旧产物显示 0。
+        JsonNode report = MigrationReportLink.reportJson(dir);
+        if (report != null && report.path("apis").isArray() && !report.path("apis").isEmpty()) {
+            calls = report.path("apis").size();
+        }
         out.put("cases", cases);
         out.put("passedCases", passed);
         out.put("failedCases", cases - passed);
@@ -170,7 +176,8 @@ public final class AggregateBuilder {
 
     /**
      * 从比对证据派生索引页统计图模型：Result distribution 按用例结果，
-     * Comparison result 饼图按 API 调用 verdict，Duration / Execution timing 按真实耗时。
+     * Comparison result 饼图按字段差异分类，Duration / Execution timing 按用例级真实耗时
+     * （每个测试用例一条样本，baseline + candidate 两轮合计；不按 API 调用次数计数）。
      * 所有数字来自真实证据，未知 verdict 不计入任何结果段（fail-closed）。
      */
     private static void applyApiStatsOverlay(Path dir, Map<String, Object> model) {
@@ -182,11 +189,7 @@ public final class AggregateBuilder {
         if (!apis.isArray() || apis.isEmpty()) {
             return;
         }
-        List<Long> durations = new ArrayList<>();
-        for (JsonNode api : apis) {
-            addElapsed(durations, api.path("baseline").path("elapsedMs"));
-            addElapsed(durations, api.path("candidate").path("elapsedMs"));
-        }
+        List<Long> durations = caseDurations(report);
         Map<?, ?> summary = (Map<?, ?>) model.get("apiSummary");
         int cases = intOf(summary.get("cases"));
         int passedCases = intOf(summary.get("passedCases"));
@@ -210,9 +213,9 @@ public final class AggregateBuilder {
                 "PENDING", "#d97706", 0,
                 "SKIPPED", "#94a3b8", 0));
 
-        model.put("durationBuckets", ReportView.apiDurationBuckets(durations));
+        model.put("durationBuckets", ReportView.caseDurationBuckets(durations));
         model.put("durationTotal", durations.size());
-        model.put("durationUnit", "API call(s) · baseline + candidate");
+        model.put("durationUnit", "test case(s) · baseline + candidate");
         long sum = 0;
         long max = 0;
         long min = Long.MAX_VALUE;
@@ -227,6 +230,7 @@ public final class AggregateBuilder {
         long wall = Math.max(0L, report.path("runs").path("baseline").path("run").path("durationMs").asLong(0L))
                 + Math.max(0L, report.path("runs").path("candidate").path("run").path("durationMs").asLong(0L));
         Map<String, Object> timings = new LinkedHashMap<>();
+        timings.put("unitLabel", "case");
         timings.put("total", SummaryHtmlRenderer.formatDuration(sum));
         timings.put("clockLabel", "Baseline + target");
         timings.put("clock", SummaryHtmlRenderer.formatDuration(wall > 0 ? wall : sum));
@@ -285,10 +289,54 @@ public final class AggregateBuilder {
         return MigrationDiffTaxonomy.breakdown(counts);
     }
 
-    private static void addElapsed(List<Long> durations, JsonNode node) {
-        if (node != null && node.isNumber()) {
-            durations.add(Math.max(0L, node.asLong()));
+    /**
+     * 按测试用例聚合两轮耗时：每个 logicalCaseKey 一条样本（baseline + candidate 合计）。
+     * 优先取 runs.*.cases[].durationMs（用例真实窗口）；旧产物缺用例级窗口时，
+     * 退化为按 logicalCaseKey 汇总 apis[].{baseline,candidate}.elapsedMs，绝不按 API 调用次数计数。
+     */
+    private static List<Long> caseDurations(JsonNode report) {
+        Map<String, Long> byCase = new LinkedHashMap<>();
+        JsonNode runs = report.path("runs");
+        accumulateCaseDurations(byCase, runs.path("baseline").path("cases"));
+        accumulateCaseDurations(byCase, runs.path("candidate").path("cases"));
+        if (!byCase.isEmpty()) {
+            return new ArrayList<>(byCase.values());
         }
+        Map<String, Long> byApiCase = new LinkedHashMap<>();
+        for (JsonNode api : report.path("apis")) {
+            String key = caseKey(api);
+            if (key.isEmpty()) {
+                continue;
+            }
+            long ms = Math.max(0L, api.path("baseline").path("elapsedMs").asLong(0L))
+                    + Math.max(0L, api.path("candidate").path("elapsedMs").asLong(0L));
+            byApiCase.merge(key, ms, Long::sum);
+        }
+        return new ArrayList<>(byApiCase.values());
+    }
+
+    private static void accumulateCaseDurations(Map<String, Long> byCase, JsonNode cases) {
+        if (!cases.isArray()) {
+            return;
+        }
+        for (JsonNode c : cases) {
+            String key = caseKey(c);
+            if (key.isEmpty()) {
+                continue;
+            }
+            byCase.merge(key, Math.max(0L, c.path("durationMs").asLong(0L)), Long::sum);
+        }
+    }
+
+    private static String caseKey(JsonNode node) {
+        String key = node.path("logicalCaseKey").asText("");
+        if (key.isBlank()) {
+            key = node.path("caseId").asText("");
+        }
+        if (key.isBlank()) {
+            key = node.path("stableKey").asText("");
+        }
+        return key.trim();
     }
 
     private static int pctOf(int part, int total) {
