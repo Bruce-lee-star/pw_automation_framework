@@ -171,9 +171,13 @@ public final class MigrationHtmlRenderer {
                     .put("occurrences", (Integer) group.get("occurrences"))
                     .put("blockingApis", blockingApis)
                     .put("blocking", (Integer) group.get("blocking"))
+                    .put("mismatch", (Integer) group.get("mismatch"))
+                    .put("missing", (Integer) group.get("missing"))
+                    .put("extra", (Integer) group.get("extra"))
                     .put("volatile", (Integer) group.get("volatile"))
                     .put("ignored", (Integer) group.get("ignored"))
                     .put("equal", (Integer) group.get("equal"))
+                    .put("inconclusive", (Integer) group.get("inconclusive"))
                     .put("worstVerdict", text(group.get("worstVerdict")))
                     .put("worstVerdictLabel", text(group.get("worstVerdictLabel")));
         }
@@ -485,6 +489,9 @@ public final class MigrationHtmlRenderer {
                 g.put("cases", new ArrayList<Map<String, Object>>());
                 g.put("worstVerdict", "EQUAL");
                 g.put("blocking", 0);
+                g.put("mismatch", 0);
+                g.put("missing", 0);
+                g.put("extra", 0);
                 g.put("volatile", 0);
                 g.put("ignored", 0);
                 g.put("equal", 0);
@@ -538,6 +545,9 @@ public final class MigrationHtmlRenderer {
                 g.put("caseName", display);
                 g.put("worstVerdict", "EQUAL");
                 g.put("blocking", 0);
+                g.put("mismatch", 0);
+                g.put("missing", 0);
+                g.put("extra", 0);
                 g.put("volatile", 0);
                 g.put("ignored", 0);
                 g.put("equal", 0);
@@ -572,8 +582,13 @@ public final class MigrationHtmlRenderer {
             List<Map<String, Object>> items = (List<Map<String, Object>>) group.get("items");
             for (Map<String, Object> item : items) {
                 String status = text(item.get("status"));
+                if ("BLOCKING".equals(status) || "MISSING".equals(status) || "EXTRA".equals(status)) {
+                    group.put("blocking", (Integer) group.get("blocking") + 1);
+                }
                 String key = switch (status) {
-                    case "BLOCKING", "MISSING", "EXTRA" -> "blocking";
+                    case "BLOCKING" -> "mismatch";
+                    case "MISSING" -> "missing";
+                    case "EXTRA" -> "extra";
                     case "VOLATILE" -> "volatile";
                     case "IGNORED" -> "ignored";
                     case "INCONCLUSIVE" -> "inconclusive";
@@ -655,15 +670,7 @@ public final class MigrationHtmlRenderer {
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("status", status);
         item.put("endpoint", endpoint);
-        item.put("statusLabel", switch (status) {
-            case "BLOCKING" -> "Mismatch";
-            case "MISSING" -> "Missing field";
-            case "EXTRA" -> "Extra field";
-            case "VOLATILE" -> "Dynamic";
-            case "IGNORED" -> "Ignored";
-            case "INCONCLUSIVE" -> "Incomplete";
-            default -> "Match";
-        });
+        item.put("statusLabel", MigrationDiffTaxonomy.label(status));
         item.put("path", path);
         item.put("field", field);
         item.put("type", type);
@@ -677,38 +684,14 @@ public final class MigrationHtmlRenderer {
     }
 
     private static String statusOfDiff(Map<String, Object> diff, String verdict) {
-        String level = text(diff.get("level"));
-        String type = text(diff.get("type"));
-        if ("IGNORE".equals(level)) {
-            return "IGNORED";
-        }
-        // 缺少字段 / 多字段单独成态，避免与普通值不一致混成同一类 "Blocking mismatch"。
-        if ("FIELD_MISSING".equals(type) || "API_MISSING".equals(type)) {
-            return "MISSING";
-        }
-        if ("FIELD_EXTRA".equals(type) || "API_EXTRA".equals(type)) {
-            return "EXTRA";
-        }
-        if ("ERROR".equals(level) || Boolean.TRUE.equals(diff.get("hardFail"))
-                || "FAIL".equals(verdict)) {
-            return "BLOCKING";
-        }
-        if ("WARN".equals(level) || "VOLATILE".equals(text(diff.get("diffClass")))) {
-            return "VOLATILE";
-        }
-        return "INCONCLUSIVE".equals(verdict) ? "INCONCLUSIVE" : "BLOCKING";
+        return MigrationDiffTaxonomy.ofDiff(text(diff.get("level")), text(diff.get("type")),
+                text(diff.get("diffClass")), Boolean.TRUE.equals(diff.get("hardFail")), verdict);
     }
 
     private static String statusOfNoDiff(Map<String, Object> api, boolean compare) {
-        if (!compare) {
-            return "INCONCLUSIVE";
-        }
-        if ("INCONCLUSIVE".equals(text(api.get("verdict")))
-                || Boolean.FALSE.equals(api.get("hasBaseline"))
-                || Boolean.FALSE.equals(api.get("hasCandidate"))) {
-            return "INCONCLUSIVE";
-        }
-        return "EQUAL";
+        return MigrationDiffTaxonomy.ofNoDiff(text(api.get("verdict")),
+                !Boolean.FALSE.equals(api.get("hasBaseline")),
+                !Boolean.FALSE.equals(api.get("hasCandidate")), compare);
     }
 
     private static String fieldOf(String path) {

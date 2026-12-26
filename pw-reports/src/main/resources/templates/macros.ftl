@@ -183,7 +183,7 @@
 
 <#-- Statistics 的四块图（index 的 Overview pane 与 rerun 每轮共用；不含 env / 外层 Rerun tab）。 -->
 <#macro statsBlocks model>
-  <div class="stats-grid">
+  <div class="stats-grid no-composition">
     <div class="stat-block result-block">
       <div class="stat-title">Result distribution</div>
       <div class="donut-box">

@@ -39,14 +39,6 @@
     <title>${projectName?html} · Test Report</title>
     <link rel="icon" type="image/svg+xml" href="assets/favicon.svg"/>
     <link rel="stylesheet" href="assets/report-v2.css"/>
-    <style>
-        .api-compare-band { display:flex; flex-wrap:wrap; gap:18px; padding:14px 18px; border-top:1px solid var(--border); align-items:flex-start; }
-        .api-compare-band > .stat-block { flex:1 1 320px; }
-        .api-stats { flex:1 1 320px; display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:12px; }
-        .api-stat { display:flex; flex-direction:column; gap:4px; border-left:3px solid var(--primary); padding-left:10px; }
-        .api-stat .k { font-size:11px; color:#64748b; text-transform:uppercase; }
-        .api-stat .v { font-size:15px; font-weight:600; }
-    </style>
 </head>
 <body>
 
@@ -127,13 +119,18 @@
   <@m.kpiCards .data_model "in this run"/>
   </#if>
 
-  <!-- 统计信息：Environment 横带 + 构成 / 结果 / 耗时 / 执行耗时 + API 比对统计 -->
+  <!-- 统计信息：Environment 横带 + Result / Duration 平分两列 + Execution timing 独占一行 -->
   <div class="card">
     <h3><span class="icon"></span>Statistics</h3>
     <@m.envBand env browsers/>
     <@m.statsBlocks .data_model/>
-    <#if apiSummary?? && apiSummary.available>
-    <div class="api-compare-band" data-section="api-compare-band">
+  </div>
+
+  <!-- API 比对：调用级结论饼图 + 字段级分类定义表 + 一行对齐指标条 -->
+  <#if apiSummary?? && apiSummary.available>
+  <div class="card" data-section="api-compare-card">
+    <h3><span class="icon"></span>API comparison<span class="aside">Baseline → Candidate · call result and field-level categories</span></h3>
+    <div class="api-compare-grid">
       <#if apiCompare?? && apiCompare.total gt 0>
       <div class="stat-block result-block" data-section="api-compare-chart">
         <div class="stat-title">Comparison result</div>
@@ -154,18 +151,36 @@
         </div>
       </div>
       </#if>
-      <div class="api-stats" data-section="api-statistics">
-        <div class="api-stat"><span class="k">Result</span><span class="v"><#if migrationVerdictLabel?has_content>${migrationVerdictLabel?html}<#elseif migrationVerdict?has_content>${migrationVerdict?html}<#else>Comparison</#if></span></div>
-        <div class="api-stat"><span class="k">Mismatched calls</span><span class="v">${apiSummary.blocking}</span></div>
-        <#if apiSummary.present><div class="api-stat"><span class="k">Mismatched fields</span><span class="v">${apiSummary.blockingDiffs}</span></div></#if>
-        <div class="api-stat"><span class="k">Dynamic</span><span class="v">${apiSummary.volatile}</span></div>
-        <div class="api-stat"><span class="k">API calls</span><span class="v">${apiSummary.apiCalls}</span></div>
-        <#if migrationBaselineHost?has_content><div class="api-stat"><span class="k">Baseline</span><span class="v">${migrationBaselineHost?html}</span></div></#if>
-        <#if migrationTargetHost?has_content><div class="api-stat"><span class="k">Target</span><span class="v">${migrationTargetHost?html}</span></div></#if>
+      <#if apiDiffBreakdown?? && apiDiffBreakdown.rows?has_content>
+      <div class="stat-block diff-block" data-section="api-diff-breakdown">
+        <div class="stat-title">Field comparison</div>
+        <table class="api-diff-tbl">
+          <thead><tr><th>Category</th><th class="num">Count</th><th>Definition</th></tr></thead>
+          <tbody>
+            <#list apiDiffBreakdown.rows as r>
+            <tr data-diff-category="${r.code?html}">
+              <td><span class="dot" style="background:${r.color?html}"></span>${r.label?html}</td>
+              <td class="num"><b>${r.count?c}</b> <span class="pct2">${r.pct?c}%</span></td>
+              <td class="def">${r.definition?html}</td>
+            </tr>
+            </#list>
+          </tbody>
+        </table>
       </div>
+      </#if>
     </div>
-    </#if>
+    <div class="api-compare-strip" data-section="api-statistics">
+      <div class="api-stat"><span class="k">Result</span><span class="v"><#if migrationVerdictLabel?has_content>${migrationVerdictLabel?html}<#elseif migrationVerdict?has_content>${migrationVerdict?html}<#else>Comparison</#if></span></div>
+      <div class="api-stat"><span class="k">Mismatched calls</span><span class="v">${apiSummary.blocking}</span></div>
+      <#if apiSummary.present><div class="api-stat"><span class="k">Mismatched fields</span><span class="v">${apiSummary.blockingDiffs}</span></div></#if>
+      <div class="api-stat"><span class="k">Dynamic</span><span class="v">${apiSummary.volatile}</span></div>
+      <div class="api-stat"><span class="k">Ignored</span><span class="v">${apiSummary.ignored}</span></div>
+      <div class="api-stat"><span class="k">API calls</span><span class="v">${apiSummary.apiCalls}</span></div>
+      <#if migrationBaselineHost?has_content><div class="api-stat"><span class="k">Baseline</span><span class="v">${migrationBaselineHost?html}</span></div></#if>
+      <#if migrationTargetHost?has_content><div class="api-stat"><span class="k">Target</span><span class="v">${migrationTargetHost?html}</span></div></#if>
+    </div>
   </div>
+  </#if>
 
   <!-- Feature / Test class 同级总览：Feature → Scenario 与 Test class → Test case 共用一张表 -->
   <div class="card">

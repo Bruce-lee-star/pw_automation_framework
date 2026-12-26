@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.migration.MigrationDiffTaxonomy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -46,10 +47,21 @@ public final class MigrationReportLink {
         Path pointer = dir.resolve(POINTER_FILE);
         if (Files.isRegularFile(pointer)) {
             if (fromPointer(dir, pointer, model)) {
+                applyDiffBreakdown(dir, model);
                 return model;
             }
         }
-        return fromLegacy(dir, model);
+        fromLegacy(dir, model);
+        applyDiffBreakdown(dir, model);
+        return model;
+    }
+
+    /** index / email 共用的字段级对比分类（以 migration-report.json 中的 diffs 为准）。 */
+    private static void applyDiffBreakdown(Path dir, Map<String, Object> model) {
+        JsonNode report = reportJson(dir);
+        if (report != null && report.path("apis").isArray() && !report.path("apis").isEmpty()) {
+            model.put("migrationDiffBreakdown", MigrationDiffTaxonomy.breakdown(report));
+        }
     }
 
     /**
@@ -234,9 +246,10 @@ public final class MigrationReportLink {
         model.put("migrationWarnOnly", warnOnly);
         model.put("migrationInconclusive", inconclusive);
         model.put("migrationHardFailures", hardFailures);
-        model.put("migrationSummary", verdictLabel(verdict) + " (" + blocking + " mismatches)");
+        model.put("migrationSummary", verdictLabel(verdict) + " (" + blocking + " mismatched calls)");
         model.put("migrationDetailedSummary", verdictLabel(verdict) + " · " + total + " API calls · "
-                + blocking + " mismatch · " + warnOnly + " warning · " + inconclusive + " incomplete");
+                + blocking + " mismatched calls · " + warnOnly + " match with warnings · "
+                + inconclusive + " incomplete");
     }
 
     private static String verdictLabel(String verdict) {

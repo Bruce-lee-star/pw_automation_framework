@@ -379,7 +379,7 @@ class MigrationComparatorTest {
         new MigrationComparator().compare(base, cand, out);
 
         assertThat(Files.readString(out.resolve("index.html"), StandardCharsets.UTF_8))
-                .contains("class=\"stats-grid\"")
+                .contains("class=\"stats-grid no-composition\"")
                 .contains("data-section=\"api-statistics\"")
                 .doesNotContain("data-migration-link")
                 .doesNotContain("View full migration comparison report")

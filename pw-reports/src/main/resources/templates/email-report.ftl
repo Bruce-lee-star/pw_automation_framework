@@ -211,12 +211,35 @@
                     </tr>
                 </table>
 
-                <#-- 迁移结论摘要（设计 6.5）：仅当同目录存在迁移产物时渲染，无产物时零渲染。 -->
+                <#-- API 比对结论与字段级分类（仅当同目录存在迁移产物时渲染，无产物时零渲染）。
+                     邮件客户端只用 table + inline style，与 index 的 Field comparison 同口径。 -->
                 <#if migrationVerdict?has_content>
-                <div data-section="migration-summary" style="margin-top:12px;padding:8px 12px;background:#f8fafc;border:1px solid #e8eef6;border-radius:8px;font-size:12px;color:#1f2d3d;">
-                    API comparison result: <b><#if migrationVerdictLabel?has_content>${migrationVerdictLabel?html}<#else>${migrationVerdict?html}</#if></b> <span style="color:#6b7a90;">(${migrationBlocking?c} mismatches)</span>
+                <div data-section="migration-summary" style="margin-top:14px;padding:12px;background:#f8fafc;border:1px solid #e8eef6;border-radius:8px;font-size:12px;color:#1f2d3d;">
+                    API comparison result: <b><#if migrationVerdictLabel?has_content>${migrationVerdictLabel?html}<#else>${migrationVerdict?html}</#if></b>
+                    <span style="color:#6b7a90;">(${migrationBlocking?c} mismatched calls)</span>
                     <#if migrationDetailedSummary?has_content><br><span style="color:#6b7a90;">${migrationDetailedSummary?html}</span></#if>
                     <#if migrationBaselineHost?has_content || migrationTargetHost?has_content><br><span style="color:#6b7a90;">Baseline: ${migrationBaselineHost!""?html} → Target: ${migrationTargetHost!""?html}</span></#if>
+                    <#if migrationDiffBreakdown?? && migrationDiffBreakdown.rows?has_content>
+                    <div class="env-sub" style="margin:12px 0 6px;">Field comparison</div>
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                        <tr>
+                            <th class="th" width="150" style="padding-left:8px;">Category</th>
+                            <th class="th num" width="84">Count</th>
+                            <th class="th" style="padding-right:8px;">Definition</th>
+                        </tr>
+                        <#list migrationDiffBreakdown.rows as r>
+                        <tr data-diff-category="${r.code?html}">
+                            <td class="td" style="padding-left:8px;padding-top:6px;padding-bottom:6px;font-weight:600;white-space:nowrap;">
+                                <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${r.color?html};margin-right:6px;"></span>${r.label?html}
+                            </td>
+                            <td class="td num" style="padding-top:6px;padding-bottom:6px;">
+                                <b>${r.count?c}</b> <span class="sub">${r.pct?c}%</span>
+                            </td>
+                            <td class="td sub" style="padding-right:8px;padding-top:6px;padding-bottom:6px;">${r.definition?html}</td>
+                        </tr>
+                        </#list>
+                    </table>
+                    </#if>
                     <#if migrationReportUrl?has_content><br><a href="${migrationReportUrl?html}" style="color:#2563eb;text-decoration:underline;">View API comparison report</a></#if>
                 </div>
                 </#if>

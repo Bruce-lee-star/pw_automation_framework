@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.migration.MigrationDiffTaxonomy;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestOutcome;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.model.TestStep;
 import freemarker.template.Configuration;
@@ -59,6 +60,7 @@ public final class AggregateBuilder {
                 model.put("apiSummary", apiSummary);
                 if (Boolean.TRUE.equals(apiSummary.get("available"))) {
                     model.put("apiCompare", apiComparePie(dir, apiSummary));
+                    model.put("apiDiffBreakdown", apiDiffBreakdown(dir, apiSummary));
                     // compare-only 输出根没有 per-case JSON：用比对证据补齐 UI 统计图模型
                     if (outcomes.isEmpty()) {
                         applyApiStatsOverlay(dir, model);
@@ -95,9 +97,13 @@ public final class AggregateBuilder {
         int calls = 0;
         int blockingApis = 0;
         int blockingDiffs = 0;
+        int mismatch = 0;
+        int missing = 0;
+        int extra = 0;
         int volatileCount = 0;
         int ignored = 0;
         int equal = 0;
+        int incomplete = 0;
         if (classLinks.isEmpty()) {
             out.put("classes", 0);
             out.put("cases", 0);
@@ -108,9 +114,13 @@ public final class AggregateBuilder {
             out.put("blockingApis", intOf(model.get("migrationBlocking")));
             out.put("blockingDiffs", 0);
             out.put("blocking", intOf(model.get("migrationBlocking")));
+            out.put("mismatch", intOf(model.get("migrationBlocking")));
+            out.put("missing", 0);
+            out.put("extra", 0);
             out.put("volatile", intOf(model.get("migrationWarnOnly")));
             out.put("ignored", 0);
             out.put("equal", 0);
+            out.put("incomplete", intOf(model.get("migrationInconclusive")));
             return out;
         }
         for (Map<String, Object> link : classLinks) {
@@ -120,9 +130,13 @@ public final class AggregateBuilder {
             calls += intOf(link.get("occurrences"));
             blockingApis += intOf(link.get("blockingApis"));
             blockingDiffs += intOf(link.get("blocking"));
+            mismatch += intOf(link.get("mismatch"));
+            missing += intOf(link.get("missing"));
+            extra += intOf(link.get("extra"));
             volatileCount += intOf(link.get("volatile"));
             ignored += intOf(link.get("ignored"));
             equal += intOf(link.get("equal"));
+            incomplete += intOf(link.get("inconclusive"));
         }
         out.put("classes", classLinks.size());
         out.put("cases", cases);
@@ -133,9 +147,13 @@ public final class AggregateBuilder {
         out.put("blockingApis", blockingApis);
         out.put("blockingDiffs", blockingDiffs);
         out.put("blocking", blockingApis);
+        out.put("mismatch", mismatch);
+        out.put("missing", missing);
+        out.put("extra", extra);
         out.put("volatile", volatileCount);
         out.put("ignored", ignored);
         out.put("equal", equal);
+        out.put("incomplete", incomplete);
         return out;
     }
 
@@ -264,6 +282,26 @@ public final class AggregateBuilder {
                 "MISMATCH", "#dc2626", mismatch,
                 "INCOMPLETE", "#8b5cf6", incomplete));
         return pie;
+    }
+
+    /**
+     * 字段级对比分类：以 migration-report.json 的 apis[].diffs 为权威来源，
+     * 缺报告 JSON 时回退 class-index.json 计数，保证 index / email / case 同口径。
+     */
+    private static Map<String, Object> apiDiffBreakdown(Path dir, Map<String, Object> apiSummary) {
+        JsonNode report = MigrationReportLink.reportJson(dir);
+        if (report != null && report.path("apis").isArray() && !report.path("apis").isEmpty()) {
+            return MigrationDiffTaxonomy.breakdown(report);
+        }
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        counts.put(MigrationDiffTaxonomy.EQUAL, intOf(apiSummary.get("equal")));
+        counts.put(MigrationDiffTaxonomy.MISMATCH, intOf(apiSummary.get("mismatch")));
+        counts.put(MigrationDiffTaxonomy.MISSING, intOf(apiSummary.get("missing")));
+        counts.put(MigrationDiffTaxonomy.EXTRA, intOf(apiSummary.get("extra")));
+        counts.put(MigrationDiffTaxonomy.DYNAMIC, intOf(apiSummary.get("volatile")));
+        counts.put(MigrationDiffTaxonomy.IGNORED, intOf(apiSummary.get("ignored")));
+        counts.put(MigrationDiffTaxonomy.INCONCLUSIVE, intOf(apiSummary.get("incomplete")));
+        return MigrationDiffTaxonomy.breakdown(counts);
     }
 
     private static void addElapsed(List<Long> durations, JsonNode node) {

@@ -303,7 +303,12 @@ class EmailReportRendererTest {
         Files.writeString(dir.resolve(MigrationReportLink.HTML_FILE), "<html>migration</html>",
                 StandardCharsets.UTF_8);
         Files.writeString(dir.resolve(MigrationReportLink.JSON_FILE),
-                "{\"summary\":{\"verdict\":\"FAIL\",\"withError\":2,\"totalApis\":5}}",
+                "{\"summary\":{\"verdict\":\"FAIL\",\"withError\":2,\"totalApis\":5},"
+                        + "\"apis\":[{\"verdict\":\"FAIL\",\"diffs\":["
+                        + "{\"level\":\"ERROR\",\"type\":\"FIELD_MISMATCH\",\"diffClass\":\"MISMATCH\"},"
+                        + "{\"level\":\"ERROR\",\"type\":\"FIELD_MISSING\",\"diffClass\":\"MISMATCH\"},"
+                        + "{\"level\":\"ERROR\",\"type\":\"FIELD_EXTRA\",\"diffClass\":\"MISMATCH\"},"
+                        + "{\"level\":\"WARN\",\"type\":\"VOLATILE_DIFFERENT\",\"diffClass\":\"VOLATILE\"}]}]}",
                 StandardCharsets.UTF_8);
 
         Path target = EmailReportRenderer.writeEmailReport(dir, List.of(OutcomeFixtures.full()));
@@ -313,7 +318,14 @@ class EmailReportRendererTest {
                 .contains("data-section=\"migration-summary\"")
                 .contains("API comparison result:")
                 .contains("Mismatch")
-                .contains("2 mismatches")
+                .contains("2 mismatched calls")
+                .contains("Field comparison")
+                .contains("data-diff-category=\"BLOCKING\"")
+                .contains("data-diff-category=\"MISSING\"")
+                .contains("data-diff-category=\"EXTRA\"")
+                .contains("Same path, different value")
+                .contains("Present in baseline, absent in candidate")
+                .contains("Absent in baseline, present in candidate")
                 .doesNotContain("<script")
                 .doesNotContain("<link");
     }

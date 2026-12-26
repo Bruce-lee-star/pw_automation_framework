@@ -60,9 +60,9 @@ class MigrationReportLinkPointerTest {
                 .isEqualTo("api-compare/cid-1/migration-report.html");
         assertThat(model.get("migrationVerdict")).isEqualTo("FAIL");
         assertThat(model.get("migrationVerdictLabel")).isEqualTo("Mismatch");
-        assertThat(model.get("migrationSummary")).isEqualTo("Mismatch (2 mismatches)");
+        assertThat(model.get("migrationSummary")).isEqualTo("Mismatch (2 mismatched calls)");
         assertThat(model.get("migrationDetailedSummary"))
-                .isEqualTo("Mismatch · 12 API calls · 2 mismatch · 1 warning · 0 incomplete");
+                .isEqualTo("Mismatch · 12 API calls · 2 mismatched calls · 1 match with warnings · 0 incomplete");
         assertThat(model.get("migrationTotal")).isEqualTo(12);
         assertThat(model.get("migrationWarnOnly")).isEqualTo(1);
         assertThat(model.get("migrationBaselineHost")).isEqualTo("http://legacy.example.com");
