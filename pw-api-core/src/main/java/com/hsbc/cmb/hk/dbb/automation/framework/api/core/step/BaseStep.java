@@ -84,6 +84,18 @@ public class BaseStep extends RestJobProvider {
     }
 
     /**
+     * 在请求发出前声明期望 HTTP 状态码。
+     *
+     * <p>迁移证据在请求完成时就已发射，晚于该时点的期望值无法进入证据；
+     * 因此期望状态必须先于 {@code getResource()} / {@code postPayload()} 声明，
+     * 再由 {@link #verifyResponseStatusCode(int)} 在响应后执行断言。</p>
+     */
+    public BaseStep expectStatus(int expectedStatusCode) {
+        this.apiEntity.setExpectedStatusCode(expectedStatusCode);
+        return this;
+    }
+
+    /**
      * Verify response status code
      */
     public void verifyResponseStatusCode(int expectedStatusCode) {

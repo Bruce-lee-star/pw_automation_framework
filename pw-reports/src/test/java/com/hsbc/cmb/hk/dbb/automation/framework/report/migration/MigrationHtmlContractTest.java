@@ -1079,6 +1079,45 @@ class MigrationHtmlContractTest {
     }
 
     @Test
+    @DisplayName("L2 TDD 稳定逻辑键归组类名并接上真实 runner 状态")
+    void l2TddLogicalKeyGroupsClassNameAndRunnerOutcome() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ArrayNode apis = (ArrayNode) report.get("apis");
+        apis.removeAll();
+        String logical = "TDD|com.example.ApiE2ETest|statusExpectationViolation|";
+        appendApi(apis, "20261227-abcdef", "GET", "/api/compare/status-diff", "BLOCKED", "", "", "", "");
+        ((ObjectNode) apis.get(0)).put("logicalCaseKey", logical);
+        ObjectNode runsNode = report.putObject("runs");
+        ObjectNode baseRun = runsNode.putObject("baseline");
+        baseRun.putObject("run").put("records", 1);
+        baseRun.putArray("cases").addObject()
+                .put("caseId", "20261227-abcdef")
+                .put("logicalCaseKey", logical)
+                .put("status", "SUCCESS")
+                .put("statusInferred", false);
+        ObjectNode candRun = runsNode.putObject("candidate");
+        candRun.putObject("run").put("records", 1);
+        candRun.putArray("cases").addObject()
+                .put("caseId", "20261227-abcdef")
+                .put("logicalCaseKey", logical)
+                .put("status", "FAILURE")
+                .put("statusInferred", false);
+
+        new MigrationHtmlRenderer().renderPages(report, out, "index.html");
+
+        JsonNode entry = MAPPER.readTree(out.resolve("class-index.json").toFile())
+                .path("classes").get(0);
+        assertThat(entry.path("className").asText()).isEqualTo("ApiE2ETest");
+        assertThat(entry.path("outcomeAvailable").asBoolean()).isTrue();
+        assertThat(entry.path("failedCases").asInt()).isEqualTo(1);
+        assertThat(entry.path("passedCases").asInt()).isZero();
+        assertThat(entry.path("blockedApis").asInt()).isEqualTo(1);
+        String classHtml = Files.readString(out.resolve(entry.path("pageHref").asText()),
+                StandardCharsets.UTF_8);
+        assertThat(classHtml).contains("ApiE2ETest").contains("statusExpectationViolation");
+    }
+
+    @Test
     @DisplayName("单轮报告的 statusInferred 推断态不得进入 Test result KPI")
     void singleRoundInferredStatusDoesNotEnterTestResult() throws IOException {
         ObjectNode report = report("{\"amount\":100}");

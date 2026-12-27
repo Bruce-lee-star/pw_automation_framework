@@ -126,7 +126,10 @@ public final class MigrationHtmlRenderer {
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> cases = (List<Map<String, Object>>) group.get("cases");
             for (Map<String, Object> cp : cases) {
-                String status = runnerStatuses.getOrDefault(text(cp.get("key")), "");
+                String status = runnerStatuses.getOrDefault(text(cp.get("logicalCaseKey")), "");
+                if (status.isEmpty()) {
+                    status = runnerStatuses.getOrDefault(text(cp.get("key")), "");
+                }
                 if (status.isEmpty()) {
                     status = runnerStatuses.getOrDefault(text(cp.get("caseName")), "");
                 }
@@ -136,6 +139,7 @@ public final class MigrationHtmlRenderer {
                 if (status.isEmpty()) {
                     status = singleStatuses.getOrDefault(text(cp.get("key")), "");
                 }
+                status = normalizeCaseStatus(status);
                 cp.put("caseStatus", status);
                 String casePage = uniqueFile("case-" + slug(text(cp.get("caseName"))) + ".html", usedFiles);
                 Map<String, Object> caseModel = new LinkedHashMap<>();
@@ -264,7 +268,10 @@ public final class MigrationHtmlRenderer {
         List<Long> durations = new ArrayList<>();
         Map<String, Long> caseDurations = ReportView.caseDurationsByKey(report);
         for (Map<String, Object> cp : cases) {
-            Long duration = caseDurations.get(text(cp.get("key")));
+            Long duration = caseDurations.get(text(cp.get("logicalCaseKey")));
+            if (duration == null) {
+                duration = caseDurations.get(text(cp.get("key")));
+            }
             if (duration == null) {
                 duration = caseDurations.get(text(cp.get("caseName")));
             }
@@ -825,16 +832,29 @@ public final class MigrationHtmlRenderer {
         for (Map<String, Object> api : apis) {
             String caseId = text(api.get("caseId"));
             String caseName = text(api.get("caseName"));
+            String logicalKey = text(api.get("logicalCaseKey"));
             String key = caseId.isEmpty() ? (caseName.isEmpty() ? "uncased" : caseName) : caseId;
             String endpoint = text(api.get("method")) + " "
                     + text(api.get("basePath")) + text(api.get("endpoint"));
             Map<String, Object> group = groups.computeIfAbsent(key, k -> {
                 Map<String, Object> g = new LinkedHashMap<>();
                 g.put("key", k);
+                g.put("logicalCaseKey", logicalKey);
                 String display = caseName.isEmpty() ? k : caseName;
                 String[] parts = splitCaseName(display);
-                g.put("className", parts[0]);
-                g.put("caseTitle", parts[1]);
+                String className = parts[0];
+                String caseTitle = parts[1];
+                if (className.isEmpty()) {
+                    String[] tdd = tddParts(logicalKey);
+                    if (tdd != null) {
+                        className = tdd[0];
+                        if (caseTitle.equals(caseId) || caseTitle.equals(k)) {
+                            caseTitle = tdd[1];
+                        }
+                    }
+                }
+                g.put("className", className);
+                g.put("caseTitle", caseTitle);
                 g.put("caseName", display);
                 g.put("worstVerdict", "EQUAL");
                 g.put("blocking", 0);
@@ -949,6 +969,33 @@ public final class MigrationHtmlRenderer {
     }
 
     /** 把 {@code ClassName#methodName} 拆成类名与用例名；无分隔符时整串作为用例名。 */
+    /** runner 原始状态（SUCCESS/FAILURE/...）归一为三级页展示与统计口径。 */
+    private static String normalizeCaseStatus(String raw) {
+        return switch (CaseResult.from(raw)) {
+            case PASS -> "PASSED";
+            case FAIL -> "FAILED";
+            case ERROR -> "ERROR";
+            case SKIP -> "SKIPPED";
+            case UNKNOWN -> "";
+        };
+    }
+
+    /** L2 稳定逻辑键 {@code TDD|全限定类名|方法名|} 解析出 {@code {简单类名, 方法名}}。 */
+    private static String[] tddParts(String logicalKey) {
+        if (!logicalKey.startsWith("TDD|")) {
+            return null;
+        }
+        String[] parts = logicalKey.split("\\|", -1);
+        if (parts.length < 3 || parts[1].isBlank() || parts[2].isBlank()) {
+            return null;
+        }
+        String className = parts[1];
+        int dot = className.lastIndexOf('.');
+        String simple = dot >= 0 && dot < className.length() - 1
+                ? className.substring(dot + 1) : className;
+        return new String[] {simple, parts[2]};
+    }
+
     private static String[] splitCaseName(String name) {
         int hash = name.indexOf('#');
         if (hash > 0 && hash < name.length() - 1) {
