@@ -237,7 +237,6 @@
                         </tr>
                         </#list>
                     </table>
-                    <#if (migrationDiffBreakdown.ignored!0) gt 0><br><span style="color:#64748b;font-size:11.5px;">${migrationDiffBreakdown.ignored?c} ignored field difference(s) excluded from comparison by user policy</span></#if>
                     </#if>
                     <#if migrationReportUrl?has_content><br><a href="${migrationReportUrl?html}" style="color:#2563eb;text-decoration:underline;">View API comparison report</a></#if>
                 </div>

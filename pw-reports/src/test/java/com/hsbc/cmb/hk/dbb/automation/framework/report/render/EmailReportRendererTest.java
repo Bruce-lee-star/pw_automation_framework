@@ -324,7 +324,7 @@ class EmailReportRendererTest {
                 .contains("data-diff-category=\"BLOCKING\"")
                 .contains("data-diff-category=\"MISSING\"")
                 .contains("data-diff-category=\"EXTRA\"")
-                .contains("1 ignored field difference(s) excluded from comparison by user policy")
+                .doesNotContain("ignored field difference(s) excluded from comparison")
                 .doesNotContain("data-diff-category=\"IGNORED\"")
                 .contains("#dc2626").contains("#ea580c").contains("#7c3aed")
                 .doesNotContain("response.body.nonce · CODE")

@@ -236,9 +236,6 @@
           <#list apiDiffBreakdown.rows as r><i style="width:${r.pct?c}%;background:${r.color?html}"></i></#list>
         </div>
       </#if>
-      <#if (apiDiffBreakdown.ignored!0) gt 0>
-      <div class="api-compare-note" data-section="api-compare-ignored-note">${apiDiffBreakdown.ignored?c} ignored field difference(s) excluded from comparison by user policy</div>
-      </#if>
     </div>
     </#if>
     <div class="stat-block duration-block">
