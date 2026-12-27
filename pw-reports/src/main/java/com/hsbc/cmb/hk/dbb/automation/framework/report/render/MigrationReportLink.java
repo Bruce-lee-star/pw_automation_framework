@@ -244,6 +244,7 @@ public final class MigrationReportLink {
         int blocking = summary.path("withError").asInt(0);
         int total = summary.path("totalApis").asInt(0);
         int hardFailures = summary.path("hardFailures").asInt(0);
+        int blockedApis = summary.path("blockedApis").asInt(0);
         model.put("migrationVerdict", verdict);
         model.put("migrationVerdictLabel", verdictLabel(verdict));
         model.put("migrationBlocking", blocking);
@@ -251,13 +252,16 @@ public final class MigrationReportLink {
         model.put("migrationWithError", blocking);
         model.put("migrationHardFailures", hardFailures);
         model.put("migrationSummary", verdictLabel(verdict) + " (" + blocking + " mismatched calls)");
+        model.put("migrationBlockedApis", blockedApis);
         model.put("migrationDetailedSummary", verdictLabel(verdict) + " · " + total + " API calls · "
-                + blocking + " mismatched calls · " + hardFailures + " hard failures");
+                + blocking + " mismatched calls · " + hardFailures + " hard failures"
+                + (blockedApis > 0 ? " · " + blockedApis + " blocked (status expectation)" : ""));
     }
 
     private static String verdictLabel(String verdict) {
         return switch (verdict) {
             case "EQUAL" -> "No difference";
+            case "BLOCKED" -> "Blocked";
             case "FAIL", "PASS_WITH_WARN", "INCONCLUSIVE" -> "Mismatch";
             default -> verdict;
         };

@@ -549,24 +549,105 @@ class MigrationComparatorTest {
     }
 
     @Test
-    @DisplayName("期望状态码与实际不符属于测试结果轴：两轮同为 500 → 比对 EQUAL，apis[] 透出 expectedStatus")
-    void expectedStatusIsTestAxisNotComparisonDiff() throws IOException {
+    @DisplayName("两轮均违反期望状态码：不参与比对，判 BLOCKED 并附明确错误与失败栈")
+    void blockedWhenBothRoundsViolateStatusExpectation() throws IOException {
         Path baseDir = roleDir("baseline");
         Path candDir = roleDir("candidate");
         ObjectNode baseRec = record(baseDir, "deposit", LEGACY, 500, "{\"amount\":100}", "Mon");
         ObjectNode candRec = record(candDir, "deposit", NEW, 500, "{\"amount\":100}", "Tue");
         ((ObjectNode) baseRec.path("response")).put("expectedStatus", 200);
         ((ObjectNode) candRec.path("response")).put("expectedStatus", 200);
-        Path base = snapshot(baseDir, List.of(baseRec));
-        Path cand = snapshot(candDir, List.of(candRec));
+        writeRunWithFailureStack(baseDir, "java.lang.AssertionError: Response status code mismatch\n\tat BaseStep.verifyResponseStatusCode(BaseStep.java:95)");
+        writeRunWithFailureStack(candDir, "java.lang.AssertionError: Response status code mismatch\n\tat BaseStep.verifyResponseStatusCode(BaseStep.java:95)");
 
-        var result = new MigrationComparator(List.of("date")).compare(base, cand, root.resolve("out"));
+        var result = new MigrationComparator(List.of("date")).compare(
+                snapshot(baseDir, List.of(baseRec)), snapshot(candDir, List.of(candRec)), root.resolve("out"));
 
         JsonNode api = result.report().path("apis").get(0);
-        assertThat(api.path("verdict").asText()).isEqualTo("EQUAL");
-        assertThat(api.path("diffs")).noneMatch(d -> "STATUS_MISMATCH".equals(d.path("type").asText()));
+        assertThat(api.path("verdict").asText()).isEqualTo("BLOCKED");
+        assertThat(api.path("blocked").asBoolean()).isTrue();
+        assertThat(api.path("blockedReason").asText())
+                .contains("expected 200, baseline 500, candidate 500")
+                .contains("API comparison skipped");
+        assertThat(api.path("diffs")).isEmpty();
+        assertThat(api.path("failureStack").asText()).contains("BaseStep.verifyResponseStatusCode");
+        assertThat(result.report().path("summary").path("verdict").asText()).isEqualTo("BLOCKED");
+        assertThat(result.report().path("summary").path("blockedApis").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("仅 candidate 违反期望状态码：判 BLOCKED，阻塞侧为 candidate")
+    void blockedWhenOnlyCandidateViolatesStatusExpectation() throws IOException {
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        ObjectNode baseRec = record(baseDir, "deposit", LEGACY, 200, "{\"amount\":100}", "Mon");
+        ObjectNode candRec = record(candDir, "deposit", NEW, 500, "{\"amount\":100}", "Tue");
+        ((ObjectNode) baseRec.path("response")).put("expectedStatus", 200);
+        ((ObjectNode) candRec.path("response")).put("expectedStatus", 200);
+
+        var result = new MigrationComparator(List.of("date")).compare(
+                snapshot(baseDir, List.of(baseRec)), snapshot(candDir, List.of(candRec)), root.resolve("out"));
+
+        JsonNode api = result.report().path("apis").get(0);
+        assertThat(api.path("verdict").asText()).isEqualTo("BLOCKED");
+        assertThat(api.path("blockedRounds").toString()).contains("candidate").doesNotContain("baseline");
+        assertThat(api.path("blockedReason").asText()).contains("expected 200, baseline 200, candidate 500");
+        assertThat(api.path("diffs")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("仅 baseline 违反期望状态码：判 BLOCKED，不能把候选修复直接算通过")
+    void blockedWhenOnlyBaselineViolatesStatusExpectation() throws IOException {
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        ObjectNode baseRec = record(baseDir, "deposit", LEGACY, 500, "{\"amount\":100}", "Mon");
+        ObjectNode candRec = record(candDir, "deposit", NEW, 200, "{\"amount\":100}", "Tue");
+        ((ObjectNode) baseRec.path("response")).put("expectedStatus", 200);
+        ((ObjectNode) candRec.path("response")).put("expectedStatus", 200);
+
+        var result = new MigrationComparator(List.of("date")).compare(
+                snapshot(baseDir, List.of(baseRec)), snapshot(candDir, List.of(candRec)), root.resolve("out"));
+
+        JsonNode api = result.report().path("apis").get(0);
+        assertThat(api.path("verdict").asText()).isEqualTo("BLOCKED");
+        assertThat(api.path("blockedRounds").toString()).contains("baseline").doesNotContain("candidate");
+        assertThat(api.path("blockedReason").asText()).contains("expected 200, baseline 500, candidate 200");
+        assertThat(api.path("diffs")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("两轮均满足期望状态码：正常参与比对并保留字段差异")
+    void comparesNormallyWhenBothRoundsMeetStatusExpectation() throws IOException {
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        ObjectNode baseRec = record(baseDir, "deposit", LEGACY, 200, "{\"amount\":100}", "Mon");
+        ObjectNode candRec = record(candDir, "deposit", NEW, 200, "{\"amount\":120}", "Tue");
+        ((ObjectNode) baseRec.path("response")).put("expectedStatus", 200);
+        ((ObjectNode) candRec.path("response")).put("expectedStatus", 200);
+
+        var result = new MigrationComparator(List.of("date")).compare(
+                snapshot(baseDir, List.of(baseRec)), snapshot(candDir, List.of(candRec)), root.resolve("out"));
+
+        JsonNode api = result.report().path("apis").get(0);
+        assertThat(api.path("verdict").asText()).isEqualTo("FAIL");
+        assertThat(api.path("blocked").asBoolean()).isFalse();
+        assertThat(diffsOf(result.report(), "BODY_MISMATCH")).isNotEmpty();
         assertThat(result.report().path("runs").path("baseline")
                 .path("cases").get(0).path("apis").get(0).path("expectedStatus").asInt()).isEqualTo(200);
+        assertThat(result.report().path("runs").path("candidate")
+                .path("cases").get(0).path("apis").get(0).path("expectedStatus").asInt()).isEqualTo(200);
+    }
+
+    private void writeRunWithFailureStack(Path dir, String stack) throws IOException {
+        ObjectNode run = MAPPER.createObjectNode();
+        run.put("runId", "run-1");
+        ArrayNode cases = run.putArray("cases");
+        ObjectNode c = cases.addObject();
+        c.put("caseId", "deposit");
+        c.put("logicalCaseKey", "TDD|deposit|payment|/orders/1001");
+        c.put("status", "FAILED");
+        c.put("failureStack", stack);
+        Files.writeString(dir.resolve("run.json"), MAPPER.writeValueAsString(run), StandardCharsets.UTF_8);
     }
 
     @Test

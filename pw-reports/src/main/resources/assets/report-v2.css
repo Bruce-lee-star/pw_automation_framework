@@ -580,6 +580,9 @@ footer { text-align:center; color:var(--text-2); font-size:12px; padding:16px 0 
                         letter-spacing:0; text-transform:none; color:#94a3b8; }
 .api-compare-note { margin-top:10px; padding-top:8px; border-top:1px solid var(--border);
                     font-size:10.5px; color:var(--diff-ignored); }
+.blocked-banner { margin:0 0 24px; padding:12px 14px; border-radius:10px;
+                  border:1px solid #fecaca; border-left:4px solid var(--diff-mismatch);
+                  background:#fef2f2; color:#991b1b; font-size:12.5px; line-height:1.5; }
 /* 执行耗时汇总（Total / Clock / Average / Max / Min）：Statistics 卡底部一行，
    与邮件报告同口径（2026-10-22 用户反馈 index/feature 缺这块）。
    同日再调整：用户反馈"Total/Clock 这些字体不显眼"——标签由 10px 灰提到 11px 深灰加粗，

@@ -333,6 +333,17 @@
             .endpoint-meta { margin-left:0; width:100%; }
         }
 
+        /* Blocked：期望状态码违约时阻断比对，报明确错误并附脱敏失败栈 */
+        .blocked-banner { margin:10px 0 12px; padding:10px 12px; border-radius:8px;
+                          border:1px solid #fecaca; border-left:4px solid var(--diff-mismatch);
+                          background:#fef2f2; color:#991b1b; font-size:12px; line-height:1.5; }
+        .failure-stack-box { margin-top:8px; font-size:11px; color:#475569; }
+        .failure-stack-box summary { cursor:pointer; font-weight:600; color:#b91c1c; }
+        .failure-stack-box pre { margin:6px 0 0; padding:8px 10px; max-height:260px; overflow:auto;
+                                 white-space:pre-wrap; word-break:break-word; font-size:10.5px;
+                                 font-family:ui-monospace,Consolas,monospace;
+                                 background:#0f172a; color:#e2e8f0; border-radius:6px; }
+
         /* 测试结果轴：期望状态码与实际状态码不符时标红，与比对 verdict 徽标独立 */
         .status-expect { display:inline-block; padding:2px 7px; border-radius:5px;
                          font-size:10.5px; font-weight:600; background:#f1f5f9; color:#475569; }

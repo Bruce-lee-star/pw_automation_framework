@@ -339,6 +339,14 @@
                   <span class="nd"><#if (c.diffCount gt 0)><b>${c.diffCount?c}</b><#else>0</#if> diff</span>
                   <span class="delta <#if c.delta?starts_with('+')>d-pos<#elseif c.delta?starts_with('-')>d-neg<#else>d-zero</#if>">${c.delta?html}</span>
                 </div>
+                <#if (c.blocked!false)>
+                <div class="blocked-banner" data-section="comparison-blocked">
+                  <b>${(c.blockedReason!'')?html}</b>
+                  <#if (c.failureStack!'')?has_content>
+                  <details class="failure-stack-box" data-section="failure-stack"><summary>Failure stack</summary><pre>${(c.failureStack!'')?html}</pre></details>
+                  </#if>
+                </div>
+                </#if>
                 <table class="tbl field-tbl">
                   <colgroup><col class="f-name"/><col/><col/></colgroup>
                   <thead>

@@ -595,6 +595,32 @@ class MigrationEvidenceSinkTest {
     }
 
     @Test
+    @DisplayName("run.json：失败用例的脱敏堆栈进入 failureStack，供 Blocked 报告的失败栈展示")
+    void runDocumentCarriesFailureStack() throws Exception {
+        MigrationRunListener listener = new MigrationRunListener();
+        listener.onRunStarted();
+        listener.accept(new CaseStartedEvent("deposit-happy-path", "deposit", "negative case",
+                CaseKind.TDD, "JUNIT5"));
+        TestOutcome outcome = new TestOutcome();
+        outcome.setOutcomeId("deposit-happy-path");
+        outcome.setName("negative case");
+        outcome.setResult(TestResult.FAILURE);
+        outcome.setTestFailureSummary("java.lang.AssertionError: Response status code mismatch\n"
+                + "\tat BaseStep.verifyResponseStatusCode(BaseStep.java:95)");
+        listener.accept(new CaseFinishedEvent(outcome));
+        installRunListener(listener);
+
+        sink.record(evidence("{\"id\":1}"));
+        sink.merge();
+
+        JsonNode c = MAPPER.readTree(Files.readString(sink.roleDir().resolve("run.json"),
+                StandardCharsets.UTF_8)).path("cases").get(0);
+        assertThat(c.path("failureStack").asText())
+                .contains("AssertionError")
+                .contains("BaseStep.verifyResponseStatusCode");
+    }
+
+    @Test
     @DisplayName("目录形态：<pw.report.output>/migration/<moduleKey>/<runId>/<role>/")
     void directoryLayout() {
         sink.record(evidence("{\"id\":1}"));

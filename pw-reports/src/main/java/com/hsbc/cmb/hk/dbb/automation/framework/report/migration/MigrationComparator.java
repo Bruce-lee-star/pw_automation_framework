@@ -38,7 +38,7 @@ public final class MigrationComparator {
 
     /** 单 API 与整体的结论枚举；声明顺序即严重度升序。 */
     public enum Verdict {
-        EQUAL, FAIL;
+        EQUAL, FAIL, BLOCKED;
 
         /** 取更严重的一方。 */
         public Verdict worse(Verdict other) {
@@ -324,6 +324,15 @@ public final class MigrationComparator {
         runDetail.set("candidate",
                 buildRun(candidateDir, candidate == null ? List.of() : candidate));
 
+        // Blocked API 附带已脱敏的失败栈：定位是哪条断言/哪一行抛错，而不是只给一个状态码。
+        int blockedApis = 0;
+        for (JsonNode api : apis) {
+            if (api.path("blocked").asBoolean(false)) {
+                blockedApis++;
+                ((ObjectNode) api).put("failureStack", blockedFailureStack(runDetail, api));
+            }
+        }
+
         // Case-result layer: independent from API contract diffs. Two rounds of
         // four-state counts plus a cross-round result diff. Added / missing /
         // duplicate / incomplete each have an explicit category; never merged
@@ -378,6 +387,7 @@ public final class MigrationComparator {
         summary.put("missing", missingFields);
         summary.put("extra", extraFields);
         summary.put("ignoredFields", ignoredFields);
+        summary.put("blockedApis", blockedApis);
         summary.put("baselineRerunCases", rerunCaseCount(baseRunDoc));
         summary.put("targetRerunCases", rerunCaseCount(candRunDoc));
 
@@ -559,8 +569,7 @@ public final class MigrationComparator {
             api.putNull("baseline");
             api.putNull("candidate");
             addDiff(diffs, "api", "NO_EVIDENCE", ERROR, "absent", "absent");
-            api.put("verdict", Verdict.FAIL.name());
-            return api;
+            return finalizeApi(api, diffs, Verdict.FAIL);
         }
         if (baselineList == null || baselineList.isEmpty()) {
             api.putNull("baseline");
@@ -570,9 +579,8 @@ public final class MigrationComparator {
             if (!failureOnMissing) {
                 ((ObjectNode) diffs.get(diffs.size() - 1)).put("policySource", "GLOBAL");
             }
-            api.put("verdict", (crossParadigmIncomparable || failureOnMissing
-                    ? Verdict.FAIL : Verdict.EQUAL).name());
-            return api;
+            return finalizeApi(api, diffs, crossParadigmIncomparable || failureOnMissing
+                    ? Verdict.FAIL : Verdict.EQUAL);
         }
         if (candidateList == null || candidateList.isEmpty()) {
             api.set("baseline", baselineList.get(0));
@@ -582,9 +590,8 @@ public final class MigrationComparator {
             if (!failureOnMissing) {
                 ((ObjectNode) diffs.get(diffs.size() - 1)).put("policySource", "GLOBAL");
             }
-            api.put("verdict", (crossParadigmIncomparable || failureOnMissing
-                    ? Verdict.FAIL : Verdict.EQUAL).name());
-            return api;
+            return finalizeApi(api, diffs, crossParadigmIncomparable || failureOnMissing
+                    ? Verdict.FAIL : Verdict.EQUAL);
         }
         Verdict verdict = Verdict.EQUAL;
         if (baselineList.size() != candidateList.size()) {
@@ -635,8 +642,60 @@ public final class MigrationComparator {
         if (policyMismatch) {
             verdict = Verdict.FAIL;
         }
+        return finalizeApi(api, diffs, verdict);
+    }
+
+    /**
+     * 期望状态码是比对前置条件：任一侧实际状态码不符合用例期望时，该调用不参与字段级比对，
+     * 清空调差、判 {@link Verdict#BLOCKED}，并给出期望/实际/违约侧的明确错误。
+     */
+    private static ObjectNode finalizeApi(ObjectNode api, ArrayNode diffs, Verdict verdict) {
+        JsonNode base = api.path("baseline");
+        JsonNode cand = api.path("candidate");
+        boolean basePresent = base.isObject();
+        boolean candPresent = cand.isObject();
+        int expected = expectedStatusOf(base);
+        if (expected <= 0) {
+            expected = expectedStatusOf(cand);
+        }
+        int baseCode = statusCodeOf(base);
+        int candCode = statusCodeOf(cand);
+        boolean baseBad = basePresent && expected > 0 && baseCode != expected;
+        boolean candBad = candPresent && expected > 0 && candCode != expected;
+        if (baseBad || candBad) {
+            List<String> rounds = new ArrayList<>();
+            if (baseBad) {
+                rounds.add("baseline");
+            }
+            if (candBad) {
+                rounds.add("candidate");
+            }
+            api.put("blocked", true);
+            api.put("expectedStatus", expected);
+            api.put("baselineStatus", basePresent ? baseCode : 0);
+            api.put("candidateStatus", candPresent ? candCode : 0);
+            ArrayNode badRounds = api.putArray("blockedRounds");
+            rounds.forEach(badRounds::add);
+            api.put("blockedReason", "Comparison blocked — test status expectation violated: expected "
+                    + expected + ", baseline " + (basePresent ? baseCode : "absent")
+                    + ", candidate " + (candPresent ? candCode : "absent")
+                    + "; API comparison skipped (" + String.join(" + ", rounds) + ")");
+            diffs.removeAll();
+            api.put("verdict", Verdict.BLOCKED.name());
+            return api;
+        }
         api.put("verdict", verdict.name());
         return api;
+    }
+
+    private static int expectedStatusOf(JsonNode record) {
+        JsonNode node = record == null ? null : record.path("response").path("expectedStatus");
+        return node != null && node.isNumber() ? node.asInt() : 0;
+    }
+
+    private static int statusCodeOf(JsonNode record) {
+        JsonNode node = record == null ? null : record.path("response").path("responseCode");
+        return node != null && node.isNumber() ? node.asInt() : 0;
     }
 
     /** 逐字段比对一条记录；返回本条记录的 verdict。 */
@@ -1503,6 +1562,54 @@ public final class MigrationComparator {
         return logicalMeta.get(key);
     }
 
+    /** 汇总所有违约轮次的已脱敏失败栈；两边都违约时标明轮次，避免丢失任何一侧证据。 */
+    private static String blockedFailureStack(JsonNode runDetail, JsonNode api) {
+        JsonNode rounds = api.path("blockedRounds");
+        List<String> parts = new ArrayList<>();
+        for (String role : List.of("baseline", "candidate")) {
+            boolean blocked = false;
+            for (JsonNode r : rounds) {
+                if (role.equals(r.asText())) {
+                    blocked = true;
+                    break;
+                }
+            }
+            if (!blocked) {
+                continue;
+            }
+            String stack = caseFailureStack(runDetail, role, api);
+            if (!stack.isEmpty()) {
+                parts.add(rounds.size() > 1 ? role + ": " + stack : stack);
+            }
+        }
+        return String.join("\n\n", parts);
+    }
+
+    /** 从该轮的 case 运行事实中取已脱敏的失败栈，按逻辑键或本侧 caseId 精确回查。 */
+    private static String caseFailureStack(JsonNode runDetail, String role, JsonNode api) {
+        JsonNode cases = runDetail.path(role).path("cases");
+        if (!cases.isArray()) {
+            return "";
+        }
+        String logical = api.path("logicalCaseKey").asText("");
+        String sideId = "baseline".equals(role)
+                ? api.path("baselineCaseId").asText("")
+                : api.path("candidateCaseId").asText("");
+        String caseId = api.path("caseId").asText("");
+        for (JsonNode c : cases) {
+            boolean match = (!logical.isEmpty() && logical.equals(c.path("logicalCaseKey").asText("")))
+                    || (!sideId.isEmpty() && sideId.equals(c.path("caseId").asText("")))
+                    || (!caseId.isEmpty() && caseId.equals(c.path("caseId").asText("")));
+            if (match) {
+                String stack = c.path("failureStack").asText("");
+                if (!stack.isEmpty()) {
+                    return stack;
+                }
+            }
+        }
+        return "";
+    }
+
     private static void appendCase(ArrayNode cases, String groupKey, Set<String> caseIds,
                                    JsonNode metaCase, List<JsonNode> apiRecords,
                                    Map<String, Integer> attemptsIndex) {
@@ -1562,6 +1669,7 @@ public final class MigrationComparator {
                 : metaCase.path("statusSource").asText("EVIDENCE"));
         c.put("statusInferred", metaCase == null
                 || metaCase.path("statusInferred").asBoolean(false));
+        c.put("failureStack", metaCase == null ? "" : metaCase.path("failureStack").asText(""));
         c.put("startedAt", metaCase == null ? "" : metaCase.path("startedAt").asText(""));
         c.put("finishedAt", metaCase == null ? "" : metaCase.path("finishedAt").asText(""));
         c.put("durationMs", metaCase == null ? 0L : metaCase.path("durationMs").asLong(0));

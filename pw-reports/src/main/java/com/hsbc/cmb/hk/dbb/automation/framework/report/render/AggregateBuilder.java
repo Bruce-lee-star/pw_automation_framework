@@ -122,6 +122,7 @@ public final class AggregateBuilder {
             out.put("extra", 0);
             out.put("ignored", 0);
             out.put("equal", 0);
+            out.put("blockedApis", 0);
             return out;
         }
         for (Map<String, Object> link : classLinks) {
@@ -157,6 +158,18 @@ public final class AggregateBuilder {
         out.put("extra", extra);
         out.put("ignored", ignored);
         out.put("equal", equal);
+        int blockedApis = 0;
+        if (report != null) {
+            blockedApis = report.path("summary").path("blockedApis").asInt(0);
+            if (blockedApis == 0 && report.path("apis").isArray()) {
+                for (JsonNode api : report.path("apis")) {
+                    if (api.path("blocked").asBoolean(false)) {
+                        blockedApis++;
+                    }
+                }
+            }
+        }
+        out.put("blockedApis", blockedApis);
         return out;
     }
 

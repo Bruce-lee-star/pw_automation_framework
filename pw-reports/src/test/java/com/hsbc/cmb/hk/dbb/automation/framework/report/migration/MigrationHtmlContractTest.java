@@ -91,6 +91,34 @@ class MigrationHtmlContractTest {
     }
 
     @Test
+    @DisplayName("Blocked API 报明确错误并附脱敏失败栈，不产出字段差异行")
+    void blockedApiRendersReasonAndFailureStack() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ObjectNode api = (ObjectNode) report.path("apis").get(0);
+        api.put("verdict", "BLOCKED");
+        api.put("blocked", true);
+        api.put("blockedReason", "Comparison blocked — test status expectation violated: expected 200, baseline 500, candidate 500; API comparison skipped (baseline + candidate)");
+        api.put("failureStack", "java.lang.AssertionError: Response status code mismatch\n"
+                + "\tat BaseStep.verifyResponseStatusCode(BaseStep.java:95)");
+        ((ArrayNode) api.path("diffs")).removeAll();
+
+        Path rendered = new MigrationHtmlRenderer().render(report, out);
+        new MigrationHtmlRenderer().renderPages(report, out, "index.html");
+
+        String html = Files.readString(rendered, StandardCharsets.UTF_8);
+        assertThat(html)
+                .contains("data-section=\"comparison-blocked\"")
+                .contains("Comparison blocked — test status expectation violated")
+                .contains("data-section=\"failure-stack\"")
+                .contains("BaseStep.verifyResponseStatusCode");
+        String caseHtml = Files.readString(out.resolve("case-deposit.html"), StandardCharsets.UTF_8);
+        assertThat(caseHtml)
+                .contains("data-section=\"comparison-blocked\"")
+                .contains("data-section=\"failure-stack\"")
+                .contains("BaseStep.verifyResponseStatusCode");
+    }
+
+    @Test
     @DisplayName("期望状态码与实际不符单独标在测试结果轴，不改写比对 verdict")
     void statusExpectationMismatchIsShownSeparatelyFromComparison() throws IOException {
         ObjectNode report = report("{\"amount\":100}");

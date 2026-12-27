@@ -218,6 +218,7 @@
                     API comparison result: <b><#if migrationVerdictLabel?has_content>${migrationVerdictLabel?html}<#else>${migrationVerdict?html}</#if></b>
                     <#if migrationDetailedSummary?has_content><br><span style="color:#6b7a90;">${migrationDetailedSummary?html}</span></#if>
                     <#if migrationBaselineHost?has_content || migrationTargetHost?has_content><br><span style="color:#6b7a90;">Baseline: ${migrationBaselineHost!""?html} → Target: ${migrationTargetHost!""?html}</span></#if>
+                    <#if (migrationBlockedApis!0) gt 0><br><span style="color:#b91c1c;font-weight:600;" data-section="comparison-blocked">${migrationBlockedApis?c} API call(s) blocked — test status expectation violated; API comparison skipped. See the report for expected/actual status and failure stack.</span></#if>
                     <#if migrationDiffBreakdown?? && migrationDiffBreakdown.rows?has_content>
                     <div class="env-sub" style="margin:12px 0 6px;">Field comparison</div>
                     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">

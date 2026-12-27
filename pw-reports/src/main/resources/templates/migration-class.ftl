@@ -43,7 +43,7 @@
   <div class="kpis k6">
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">Test cases</div><div class="num">${cases?size?c}</div>
-      <div class="pct">${occurrences?c} API calls in this class</div>
+      <div class="pct">${occurrences?c} API calls in this class<#if (blockedApis!0) gt 0> · ${blockedApis?c} blocked by status expectation</#if></div>
     </div>
     <div class="kpi" style="--c:var(--diff-mismatch)">
       <div class="label">Mismatch</div><div class="num" style="color:var(--diff-mismatch)">${mismatch?c}</div>

@@ -627,6 +627,7 @@ public final class MigrationEvidenceSink {
         node.put("caseEngine", meta == null ? "" : nz(meta.caseEngine()));
         // 真实重试次数来自 L2 RETRIED 信号；无信号时按单次尝试计。
         node.put("attempts", meta == null ? 1 : Math.max(1, meta.attempts()));
+        node.put("failureStack", meta == null ? "" : nz(meta.failureStack()));
         node.put("records", agg == null ? 0 : agg.count);
     }
 

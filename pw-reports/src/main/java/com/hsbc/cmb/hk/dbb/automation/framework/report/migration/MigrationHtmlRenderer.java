@@ -144,6 +144,8 @@ public final class MigrationHtmlRenderer {
                 int caseBlockingApis = cp.get("calls") instanceof List<?> cpCalls
                         ? countBlockingApis(cpCalls) : 0;
                 caseModel.put("blockingApis", caseBlockingApis);
+                caseModel.put("blockedApis", cp.get("calls") instanceof List<?> cpCalls
+                        ? countBlockedApis(cpCalls) : 0);
                 processTemplate(CASE_TEMPLATE, outDir.resolve(casePage), caseModel);
 
                 Map<String, Object> row = new LinkedHashMap<>();
@@ -163,6 +165,7 @@ public final class MigrationHtmlRenderer {
             }
             int passedCases = 0;
             int blockingApis = 0;
+            int blockedApis = 0;
             for (Map<String, Object> cp : cases) {
                 if (compare) {
                     String verdict = text(cp.get("worstVerdict"));
@@ -171,6 +174,7 @@ public final class MigrationHtmlRenderer {
                     }
                     if (cp.get("calls") instanceof List<?> cpCalls) {
                         blockingApis += countBlockingApis(cpCalls);
+                        blockedApis += countBlockedApis(cpCalls);
                     }
                 } else if ("PASSED".equalsIgnoreCase(text(cp.get("caseStatus")))) {
                     passedCases++;
@@ -181,6 +185,7 @@ public final class MigrationHtmlRenderer {
             classModel.put("cases", caseRows);
             classModel.put("passedCases", passedCases);
             classModel.put("blockingApis", blockingApis);
+            classModel.put("blockedApis", blockedApis);
             classModel.putAll(classStats(report, group, compare));
             processTemplate(CLASS_TEMPLATE, outDir.resolve(classPage), classModel);
 
@@ -210,6 +215,17 @@ public final class MigrationHtmlRenderer {
         int count = 0;
         for (Object c : calls) {
             if (c instanceof Map<?, ?> call && "FAIL".equals(text(call.get("verdict")))) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static int countBlockedApis(List<?> calls) {
+        int count = 0;
+        for (Object c : calls) {
+            if (c instanceof Map<?, ?> call && ("BLOCKED".equals(text(call.get("verdict")))
+                    || Boolean.TRUE.equals(call.get("blocked")))) {
                 count++;
             }
         }
@@ -915,6 +931,9 @@ public final class MigrationHtmlRenderer {
         call.put("elapsedMs", api.get("elapsedMs"));
         call.put("verdict", text(api.get("verdict")));
         call.put("verdictLabel", text(api.get("verdictLabel")));
+        call.put("blocked", Boolean.TRUE.equals(api.get("blocked")));
+        call.put("blockedReason", text(api.get("blockedReason")));
+        call.put("failureStack", text(api.get("failureStack")));
         call.put("diffCount", api.get("diffCount"));
         call.put("ignoredCount", api.get("ignoredCount"));
         call.put("delta", text(api.get("delta")));
@@ -1286,6 +1305,7 @@ public final class MigrationHtmlRenderer {
         view.put("missing", summary.path("missing").asInt(0));
         view.put("extra", summary.path("extra").asInt(0));
         view.put("ignoredFields", summary.path("ignoredFields").asInt(0));
+        view.put("blockedApis", summary.path("blockedApis").asInt(0));
         return view;
     }
 
@@ -1401,6 +1421,9 @@ public final class MigrationHtmlRenderer {
                     + Math.max(0L, candidate.path("elapsedMs").asLong(0L)));
             view.put("verdict", api.path("verdict").asText(""));
             view.put("verdictLabel", verdictLabel(view.get("verdict").toString()));
+            view.put("blocked", api.path("blocked").asBoolean(false));
+            view.put("blockedReason", api.path("blockedReason").asText(""));
+            view.put("failureStack", api.path("failureStack").asText(""));
             view.put("diffs", diffViews(api.path("diffs")));
             // diffCount 只数参与裁决的差异：命中 ignore.paths 的记 IGNORE，单列 ignoredCount。
             int counted = 0;
@@ -1969,6 +1992,7 @@ public final class MigrationHtmlRenderer {
         }
         return switch (verdict) {
             case "EQUAL" -> "No difference";
+            case "BLOCKED" -> "Blocked";
             case "FAIL", "INCONCLUSIVE", "PASS_WITH_WARN" -> "Mismatch";
             default -> "";
         };

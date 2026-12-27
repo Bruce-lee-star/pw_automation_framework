@@ -195,7 +195,8 @@ public final class MigrationRunListener implements ReportSink {
                 kind,
                 engine,
                 logicalKey,
-                attempts));
+                attempts,
+                outcome.getTestFailureSummary() == null ? "" : outcome.getTestFailureSummary()));
     }
 
     Map<String, CaseMeta> cases() {
@@ -238,7 +239,8 @@ public final class MigrationRunListener implements ReportSink {
     /** 一条 case 的运行级事实；字段缺省为空串，报告侧按"未知"展示。 */
     record CaseMeta(String outcomeId, String canonicalCaseId, String feature, String scenario,
                     String status, String startedAt, String finishedAt, long durationMs,
-                    String caseKind, String caseEngine, String logicalCaseKey, int attempts) {
+                    String caseKind, String caseEngine, String logicalCaseKey, int attempts,
+                    String failureStack) {
 
         static CaseMeta started(String outcomeId, String canonicalCaseId, String feature, String scenario,
                                 CaseKind kind, String engine, String logicalCaseKey, int attempts) {
@@ -246,7 +248,7 @@ public final class MigrationRunListener implements ReportSink {
                     feature == null ? "" : feature, scenario == null ? "" : scenario,
                     "RUNNING", FrameworkClock.instant().toString(), "", 0L,
                     kind == null ? "" : kind.name(), engine == null ? "" : engine,
-                    logicalCaseKey == null ? "" : logicalCaseKey, Math.max(1, attempts));
+                    logicalCaseKey == null ? "" : logicalCaseKey, Math.max(1, attempts), "");
         }
 
         CaseMeta withAttempts(int attempts) {
@@ -254,7 +256,7 @@ public final class MigrationRunListener implements ReportSink {
             return normalized == this.attempts ? this
                     : new CaseMeta(outcomeId, canonicalCaseId, feature, scenario, status,
                             startedAt, finishedAt, durationMs, caseKind, caseEngine,
-                            logicalCaseKey, normalized);
+                            logicalCaseKey, normalized, failureStack);
         }
     }
 }
