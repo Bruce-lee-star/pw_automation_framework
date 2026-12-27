@@ -1,6 +1,7 @@
 package com.hsbc.cmb.hk.dbb.automation.framework.maven;
 
 import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ApiCompareConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader;
 import org.apache.maven.AbstractMavenLifecycleParticipant;
 import org.apache.maven.MavenExecutionException;
 import org.apache.maven.execution.MavenExecutionRequest;
@@ -96,10 +97,12 @@ public final class PwApiCompareLifecycleParticipant extends AbstractMavenLifecyc
         return Path.of(dir).toAbsolutePath().normalize();
     }
 
-    private static Path resolveReportRoot(MavenSession session, Map<String, String> env, Path root) {
+    static Path resolveReportRoot(MavenSession session, Map<String, String> env, Path root) {
+        // 与 ApiCompareConfig / 单轮报告同口径：统一配置层（系统属性 → 环境变量 → 配置文件）。
+        // 忽略 pw.properties 的 pw.report.output 会让对比报告落到 target/reports，与单轮报告割裂。
         String configured = firstNonBlank(
                 session.getUserProperties().getProperty(ReactorCompareCoordinator.PROP_REPORT_OUTPUT),
-                System.getProperty(ReactorCompareCoordinator.PROP_REPORT_OUTPUT),
+                ConfigReader.getProperty(ReactorCompareCoordinator.PROP_REPORT_OUTPUT),
                 env.get(ReactorCompareCoordinator.ENV_REPORT_OUTPUT));
         Path candidate = configured == null || configured.isBlank()
                 ? root.resolve("target").resolve("reports")

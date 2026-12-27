@@ -6,12 +6,21 @@ import org.apache.maven.execution.MavenExecutionRequest;
 import org.apache.maven.execution.MavenSession;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class PwApiCompareLifecycleParticipantTest {
+
+    @TempDir
+    Path temp;
 
     private MavenSession session() {
         MavenExecutionRequest request = new DefaultMavenExecutionRequest();
@@ -98,6 +107,77 @@ class PwApiCompareLifecycleParticipantTest {
             } else {
                 System.setProperty("api.compare.target.base-uri", previous);
             }
+        }
+    }
+
+    @Test
+    @DisplayName("对比编排报告根读取 pw.report.output 配置文件层，与单轮报告目录一致")
+    void reportRootHonorsConfiguredReportOutputFileLayer() throws Exception {
+        Path project = Files.createDirectories(temp.resolve("configured-report-root"));
+        Path resources = Files.createDirectories(project.resolve("src/test/resources"));
+        Files.writeString(resources.resolve("pw.properties"),
+                "pw.report.output=target/report\n", StandardCharsets.UTF_8);
+
+        String previousUserDir = System.getProperty("user.dir");
+        String previousOutput = System.getProperty("pw.report.output");
+        Object previousResolvers = resetConfigResolvers();
+        System.clearProperty("pw.report.output");
+        System.setProperty("user.dir", project.toString());
+        try {
+            assertThat(PwApiCompareLifecycleParticipant.resolveReportRoot(session(), Map.of(), project))
+                    .isEqualTo(project.resolve("target/report").normalize());
+        } finally {
+            restoreConfigResolvers(previousResolvers);
+            restore("user.dir", previousUserDir);
+            restore("pw.report.output", previousOutput);
+        }
+    }
+
+    @Test
+    @DisplayName("显式会话属性优先于 pw.report.output 配置文件层")
+    void reportRootSessionOverrideBeatsConfigFileLayer() throws Exception {
+        Path project = Files.createDirectories(temp.resolve("override-report-root"));
+        Files.writeString(project.resolve("pw.properties"),
+                "pw.report.output=src/report\n", StandardCharsets.UTF_8);
+
+        String previousUserDir = System.getProperty("user.dir");
+        String previousOutput = System.getProperty("pw.report.output");
+        Object previousResolvers = resetConfigResolvers();
+        System.clearProperty("pw.report.output");
+        System.setProperty("user.dir", project.toString());
+        try {
+            MavenSession session = session();
+            session.getUserProperties().setProperty("pw.report.output", "target/custom-report");
+            assertThat(PwApiCompareLifecycleParticipant.resolveReportRoot(session, Map.of(), project))
+                    .isEqualTo(project.resolve("target/custom-report").normalize());
+        } finally {
+            restoreConfigResolvers(previousResolvers);
+            restore("user.dir", previousUserDir);
+            restore("pw.report.output", previousOutput);
+        }
+    }
+
+    private static Object resetConfigResolvers() throws Exception {
+        Field field = com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader.class
+                .getDeclaredField("resolvers");
+        field.setAccessible(true);
+        Object previous = field.get(null);
+        field.set(null, null);
+        return previous;
+    }
+
+    private static void restoreConfigResolvers(Object previous) throws Exception {
+        Field field = com.hsbc.cmb.hk.dbb.automation.framework.common.config.ConfigReader.class
+                .getDeclaredField("resolvers");
+        field.setAccessible(true);
+        field.set(null, previous);
+    }
+
+    private static void restore(String key, String value) {
+        if (value == null) {
+            System.clearProperty(key);
+        } else {
+            System.setProperty(key, value);
         }
     }
 }
