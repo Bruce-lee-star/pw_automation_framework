@@ -12,6 +12,7 @@
         .kpi .num.txt { font-size:18px; letter-spacing:.02em; }
         .kpi.kv-EQUAL { --c:var(--success); }
         .kpi.kv-FAIL { --c:var(--failure); }
+        .kpi.kv-BLOCKED { --c:#b45309; }
         .card { padding:16px 18px; margin-bottom:14px; }
         .card h3 { margin-bottom:12px; }
         /* 长方法名/类名不再撑破卡片边界 */
@@ -92,6 +93,7 @@
         /* 徽标（只表达两轮比对结论）：一屏十几枚，用淡底 + 细描边，不铺实色 */
         .badge.v-EQUAL { background:#eaf7ef; color:#15803d; box-shadow:inset 0 0 0 1px #c2e6d1; }
         .badge.v-FAIL { background:#fdeeee; color:#a01c1c; box-shadow:inset 0 0 0 1px #f0c9c9; }
+        .badge.v-BLOCKED { background:#fff7ed; color:#9a3412; box-shadow:inset 0 0 0 1px #fed7aa; }
 
         /* 行内展开区：浅底，与表格行区分开，但不抢视觉 */
         tr.det-row > td { padding:0; background:#fbfdff; border-bottom:1px solid var(--border); }

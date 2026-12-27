@@ -573,6 +573,10 @@ class MigrationComparatorTest {
         assertThat(api.path("failureStack").asText()).contains("BaseStep.verifyResponseStatusCode");
         assertThat(result.report().path("summary").path("verdict").asText()).isEqualTo("BLOCKED");
         assertThat(result.report().path("summary").path("blockedApis").asInt()).isEqualTo(1);
+        // Blocked 不参与比对：不计入 mismatched calls，也不计入字段级差异
+        assertThat(result.report().path("summary").path("withError").asInt()).isZero();
+        assertThat(result.report().path("summary").path("equal").asInt()).isZero();
+        assertThat(result.report().path("summary").path("mismatch").asInt()).isZero();
     }
 
     @Test
@@ -613,6 +617,30 @@ class MigrationComparatorTest {
         assertThat(api.path("blockedRounds").toString()).contains("baseline").doesNotContain("candidate");
         assertThat(api.path("blockedReason").asText()).contains("expected 200, baseline 500, candidate 200");
         assertThat(api.path("diffs")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("两轮期望状态码不一致：策略漂移判 BLOCKED 并给出明确原因")
+    void blockedWhenBaselineAndCandidateExpectDifferentStatus() throws IOException {
+        Path baseDir = roleDir("baseline");
+        Path candDir = roleDir("candidate");
+        ObjectNode baseRec = record(baseDir, "deposit", LEGACY, 200, "{\"amount\":100}", "Mon");
+        ObjectNode candRec = record(candDir, "deposit", NEW, 200, "{\"amount\":100}", "Tue");
+        ((ObjectNode) baseRec.path("response")).put("expectedStatus", 200);
+        ((ObjectNode) candRec.path("response")).put("expectedStatus", 201);
+
+        var result = new MigrationComparator(List.of("date")).compare(
+                snapshot(baseDir, List.of(baseRec)), snapshot(candDir, List.of(candRec)), root.resolve("out"));
+
+        JsonNode api = result.report().path("apis").get(0);
+        assertThat(api.path("verdict").asText()).isEqualTo("BLOCKED");
+        assertThat(api.path("blockedReason").asText())
+                .contains("conflicting expected status")
+                .contains("baseline 200")
+                .contains("candidate 201");
+        assertThat(api.path("diffs")).isEmpty();
+        assertThat(result.report().path("summary").path("withError").asInt()).isZero();
+        assertThat(result.report().path("summary").path("blockedApis").asInt()).isEqualTo(1);
     }
 
     @Test

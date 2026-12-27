@@ -727,7 +727,7 @@ class IndexRenderTest {
                 StandardCharsets.UTF_8);
         Files.writeString(compareDir.resolve("class-index.json"),
                 "{\"classes\":[{\"className\":\"C\",\"pageHref\":\"class-C.html\","
-                        + "\"cases\":2,\"passedCases\":0,\"failedCases\":0,"
+                        + "\"cases\":2,\"passedCases\":0,\"failedCases\":0,\"blocking\":2,"
                         + "\"outcomeAvailable\":false,\"occurrences\":3}]}",
                 StandardCharsets.UTF_8);
         Files.writeString(compareDir.resolve("migration-report.json"),
@@ -746,6 +746,11 @@ class IndexRenderTest {
                 .contains("data-section=\"runner-outcome-unavailable\"")
                 .contains("runner outcome not recorded in this comparison")
                 .contains("<div class=\"label\">Test cases</div><div class=\"num\">2</div>")
+                // Feature / Test class overview 同口径：不伪造 0% 通过率，也不把比对差异当 Issues
+                .contains("data-outcome-available=\"false\"")
+                .contains("data-rate=\"na\"")
+                .contains("data-issues=\"0\"")
+                .contains("data-section=\"outcome-unavailable\"")
                 .contains("data-section=\"api-compare-chart\"")
                 .doesNotContain(">Passed<span class=\"n\">")
                 .doesNotContain(">Failed<span class=\"n\">");

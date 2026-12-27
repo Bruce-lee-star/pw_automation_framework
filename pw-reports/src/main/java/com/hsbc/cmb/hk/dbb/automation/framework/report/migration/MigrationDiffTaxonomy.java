@@ -18,6 +18,7 @@ import java.util.Map;
 public final class MigrationDiffTaxonomy {
 
     public static final String EQUAL = "EQUAL";
+    public static final String BLOCKED = "BLOCKED";
     public static final String MISMATCH = "BLOCKING";
     public static final String MISSING = "MISSING";
     public static final String EXTRA = "EXTRA";
@@ -84,10 +85,16 @@ public final class MigrationDiffTaxonomy {
         return MISMATCH;
     }
 
-    /** 无差异条目的分类：单边/缺证据按 FAIL 处理，比对完成且两侧齐全为 Match。 */
+    /**
+     * 无差异条目的分类：BLOCKED 是门禁资格态，不参与字段级比对；
+     * 其余非 EQUAL（含未知 verdict）按 FAIL 处理，比对完成且两侧齐全才为 Match。
+     */
     public static String ofNoDiff(String verdict, boolean hasBaseline,
                                   boolean hasCandidate, boolean compare) {
-        if (!compare || "FAIL".equals(verdict) || !hasBaseline || !hasCandidate) {
+        if (BLOCKED.equals(verdict)) {
+            return BLOCKED;
+        }
+        if (!compare || !EQUAL.equals(verdict) || !hasBaseline || !hasCandidate) {
             return MISMATCH;
         }
         return EQUAL;
@@ -112,7 +119,9 @@ public final class MigrationDiffTaxonomy {
                     String status = ofNoDiff(verdict,
                             api.path("hasBaseline").asBoolean(true),
                             api.path("hasCandidate").asBoolean(true), true);
-                    countsByCode.merge(status, 1, Integer::sum);
+                    if (!BLOCKED.equals(status)) {
+                        countsByCode.merge(status, 1, Integer::sum);
+                    }
                     continue;
                 }
                 for (JsonNode diff : diffs) {

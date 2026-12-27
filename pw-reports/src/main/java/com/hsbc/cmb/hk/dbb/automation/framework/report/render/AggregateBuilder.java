@@ -116,6 +116,9 @@ public final class AggregateBuilder {
             out.put("cases", 0);
             out.put("passedCases", 0);
             out.put("failedCases", 0);
+            out.put("errorCases", 0);
+            out.put("skippedCases", 0);
+            out.put("outcomeAvailable", false);
             out.put("passPct", 0);
             out.put("apiCalls", intOf(model.get("migrationTotal")));
             out.put("blockingApis", intOf(model.get("migrationBlocking")));
@@ -126,7 +129,7 @@ public final class AggregateBuilder {
             out.put("extra", 0);
             out.put("ignored", 0);
             out.put("equal", 0);
-            out.put("blockedApis", 0);
+            out.put("blockedApis", intOf(model.get("migrationBlockedApis")));
             return out;
         }
         for (Map<String, Object> link : classLinks) {

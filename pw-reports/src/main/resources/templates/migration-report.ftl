@@ -15,7 +15,7 @@
     EQUAL / FAIL —— 两轮比对结论，圆角胶囊（.badge.v-*）。
 
   数据模型（MigrationHtmlRenderer.model，报告 schema 3.2）：
-    compare, onlySide(baseline|candidate|""), onlySideLabel, failedCases,
+    compare, onlySide(baseline|candidate|""), onlySideLabel, failedCases, failedCasesInferred,
     metadata:{buildNumber,apiVersion,environment,suite,present} —— 溯源元数据，四项全空时 present=false 整段隐藏,
     caseResults:{baseline:{pass,fail,skip,error,unknown,total}, candidate:{...},
                  diffs:{match,mismatch,added,missing,duplicate,incompleteEvidence}},
@@ -148,7 +148,7 @@
       <div class="kpi" style="--c:var(--primary)">
         <div class="label">APIs compared</div>
         <div class="num">${summary.totalApis?c}</div>
-        <div class="pct">in ${apiGroups?size} case${(apiGroups?size == 1)?then('','s')} · ${summary.withError?c} mismatched calls</div>
+        <div class="pct">in ${apiGroups?size} case${(apiGroups?size == 1)?then('','s')} · ${summary.withError?c} mismatched calls<#if (summary.blockedApis!0) gt 0> · ${summary.blockedApis?c} blocked</#if></div>
       </div>
       <div class="kpi" style="--c:var(--diff-mismatch)">
         <div class="label">Mismatch</div>
@@ -180,9 +180,9 @@
         <div class="pct">in ${apiGroups?size} case${(apiGroups?size == 1)?then('','s')}</div>
       </div>
       <div class="kpi" style="--c:var(--failure)">
-        <div class="label">Cases failed</div>
+        <div class="label"><#if (failedCasesInferred!false)>Evidence failures (inferred)<#else>Cases failed</#if></div>
         <div class="num" style="color:<#if (failedCases gt 0)>var(--failure)<#else>var(--success)</#if>">${failedCases?c}</div>
-        <div class="pct">of ${apiGroups?size} case${(apiGroups?size == 1)?then('','s')} · case status / transport error</div>
+        <div class="pct"><#if (failedCasesInferred!false)>inferred from transport errors · runner outcome not recorded<#else>of ${apiGroups?size} case${(apiGroups?size == 1)?then('','s')} · case status / transport error</#if></div>
       </div>
       <div class="kpi" style="--c:var(--success)">
         <div class="label">Records</div>
@@ -307,8 +307,8 @@
             <span class="csub">${cg.cases?size?c} case<#if (cg.cases?size != 1)>s</#if> · ${cg.occurrences?c} API call<#if (cg.occurrences != 1)>s</#if></span>
             <span class="status-counts">
               <span class="flag bad">${cg.blocking?c} mismatches</span>
+              <#if ((cg.blocked!0) gt 0)><span class="flag bad">${cg.blocked?c} blocked</span></#if>
               <span class="flag ig">${cg.ignored?c} ignored</span>
-              <span class="flag">${cg.equal?c} match</span>
             </span>
           </summary>
           <div class="class-body">
@@ -321,8 +321,8 @@
                     <span class="csub">${cp.occurrences?c} API call<#if (cp.occurrences != 1)>s</#if><#if cp.endpointNames?has_content> · ${cp.endpointNames?html}</#if></span>
                     <span class="status-counts">
                       <span class="flag bad">${cp.blocking?c} mismatches</span>
+                      <#if ((cp.blocked!0) gt 0)><span class="flag bad">${cp.blocked?c} blocked</span></#if>
                       <span class="flag ig">${cp.ignored?c} ignored</span>
-                      <span class="flag">${cp.equal?c} match</span>
                     </span>
                   </summary>
 

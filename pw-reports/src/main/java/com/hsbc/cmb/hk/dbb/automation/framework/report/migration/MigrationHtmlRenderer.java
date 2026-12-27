@@ -213,7 +213,9 @@ public final class MigrationHtmlRenderer {
                             ? (int) Math.round(passedCases * 100.0 / cases.size()) : 0)
                     .put("occurrences", (Integer) group.get("occurrences"))
                     .put("blockingApis", blockingApis)
+                    .put("blockedApis", blockedApis)
                     .put("blocking", compare ? (Integer) group.get("blocking") : 0)
+                    .put("blocked", compare ? (Integer) group.get("blocked") : 0)
                     .put("mismatch", compare ? (Integer) group.get("mismatch") : 0)
                     .put("missing", compare ? (Integer) group.get("missing") : 0)
                     .put("extra", compare ? (Integer) group.get("extra") : 0)
@@ -439,6 +441,9 @@ public final class MigrationHtmlRenderer {
             if (!(item instanceof Map<?, ?> c)) {
                 continue;
             }
+            if (Boolean.TRUE.equals(c.get("statusInferred"))) {
+                continue;
+            }
             String status = text(c.get("status"));
             if (status.isEmpty()) {
                 continue;
@@ -539,11 +544,12 @@ public final class MigrationHtmlRenderer {
             singleSideMarks(apis);
         }
         List<Map<String, Object>> groups = apiGroups(apis, runs);
-        int failedCases = countFailedCases(detail);
+        CaseFailureCount caseFailures = countFailedCases(detail);
         model.put("compare", compare);
         model.put("onlySide", onlySide);
         model.put("onlySideLabel", onlySide.isEmpty() ? "" : onlySide.toUpperCase(Locale.ROOT));
-        model.put("failedCases", failedCases);
+        model.put("failedCases", caseFailures.count());
+        model.put("failedCasesInferred", caseFailures.inferredOnly());
         model.put("apis", apis);
         model.put("apiGroups", groups);
         model.put("diffLists", diffLists(apis));
@@ -580,6 +586,10 @@ public final class MigrationHtmlRenderer {
         return count instanceof Number ? ((Number) count).longValue() : 0;
     }
 
+    /** 失败用例计数及其来源：全部来自证据推断时需在界面显式标注，不冒充 runner 结果。 */
+    private record CaseFailureCount(int count, boolean inferredOnly) {
+    }
+
     /**
      * 失败用例数：有真实用例状态时只信真实状态；没有 case meta 时才按证据推断。
      *
@@ -589,11 +599,12 @@ public final class MigrationHtmlRenderer {
      * <p>口径边界：这里的 {@code captureError} 是调用方写进单条证据的标记（例如
      * {@code ApiEvidenceEmitter} 把调用失败写成 {@code status=FAILED}）。sink 自身落盘失败时
      * 没有可归属的 case，只累加运行级 {@code evidence.captureError} 并把整体 verdict 降为
-     * INCONCLUSIVE，不在这里伪造一个 failed case。</p>
+     * FAIL，不在这里伪造一个 failed case。</p>
      */
     @SuppressWarnings("unchecked")
-    private static int countFailedCases(Map<String, Object> detail) {
+    private static CaseFailureCount countFailedCases(Map<String, Object> detail) {
         Set<String> failed = new LinkedHashSet<>();
+        Set<String> inferredFailed = new LinkedHashSet<>();
         for (String side : new String[] {"baseline", "candidate"}) {
             Object roundObj = detail.get(side);
             if (!(roundObj instanceof Map<?, ?> round) || !(round.get("cases") instanceof List<?> cases)) {
@@ -609,11 +620,16 @@ public final class MigrationHtmlRenderer {
                         ? inferredFailure(caseMap)
                         : failingResult(CaseResult.from(text(caseMap.get("status"))));
                 if (bad) {
-                    failed.add(String.valueOf(caseMap.get("caseId")));
+                    String id = String.valueOf(caseMap.get("caseId"));
+                    failed.add(id);
+                    if (inferred) {
+                        inferredFailed.add(id);
+                    }
                 }
             }
         }
-        return failed.size();
+        return new CaseFailureCount(failed.size(),
+                !failed.isEmpty() && inferredFailed.size() == failed.size());
     }
 
     private static boolean failingResult(CaseResult result) {
@@ -767,6 +783,7 @@ public final class MigrationHtmlRenderer {
                 g.put("cases", new ArrayList<Map<String, Object>>());
                 g.put("worstVerdict", "EQUAL");
                 g.put("blocking", 0);
+                g.put("blocked", 0);
                 g.put("mismatch", 0);
                 g.put("missing", 0);
                 g.put("extra", 0);
@@ -779,7 +796,7 @@ public final class MigrationHtmlRenderer {
             List<Map<String, Object>> cases = (List<Map<String, Object>>) group.get("cases");
             cases.add(cp);
             group.put("occurrences", (Integer) group.get("occurrences") + (Integer) cp.get("occurrences"));
-            for (String key : List.of("blocking", "mismatch", "missing", "extra", "ignored", "equal")) {
+            for (String key : List.of("blocking", "blocked", "mismatch", "missing", "extra", "ignored", "equal")) {
                 group.put(key, (Integer) group.get(key) + (Integer) cp.get(key));
             }
             String verdict = text(cp.get("worstVerdict"));
@@ -821,6 +838,7 @@ public final class MigrationHtmlRenderer {
                 g.put("caseName", display);
                 g.put("worstVerdict", "EQUAL");
                 g.put("blocking", 0);
+                g.put("blocked", 0);
                 g.put("mismatch", 0);
                 g.put("missing", 0);
                 g.put("extra", 0);
@@ -908,6 +926,10 @@ public final class MigrationHtmlRenderer {
                                                      String caseName, boolean compare) {
         List<Map<String, Object>> out = new ArrayList<>();
         String verdict = text(api.get("verdict"));
+        // BLOCKED 是门禁资格态，空 diffs 不生成 Match 合成条目，也不进入差异表。
+        if (MigrationDiffTaxonomy.BLOCKED.equals(verdict)) {
+            return List.of();
+        }
         List<Map<String, Object>> diffs = api.get("diffs") instanceof List
                 ? (List<Map<String, Object>>) api.get("diffs") : List.of();
         if (diffs.isEmpty() || !compare) {
@@ -1091,6 +1113,7 @@ public final class MigrationHtmlRenderer {
             group.putAll(caseFacts(runs.path("candidate"),
                     text(group.get("candidateCaseId")), logicalKey, "cand"));
             int blocking = 0;
+            int blocked = 0;
             int mismatch = 0;
             int missing = 0;
             int extra = 0;
@@ -1098,8 +1121,12 @@ public final class MigrationHtmlRenderer {
             String caseVerdict = "EQUAL";
             for (Map<String, Object> api : bucket) {
                 String verdict = String.valueOf(api.get("verdict"));
-                if ("FAIL".equals(verdict) || "INCONCLUSIVE".equals(verdict)) {
+                int rank = MigrationComparator.Verdict.rank(verdict);
+                if (rank == MigrationComparator.Verdict.FAIL.ordinal()) {
                     blocking++;
+                }
+                if (rank == MigrationComparator.Verdict.BLOCKED.ordinal()) {
+                    blocked++;
                 }
                 if (api.get("diffs") instanceof List<?> diffs) {
                     for (Object d : diffs) {
@@ -1127,6 +1154,7 @@ public final class MigrationHtmlRenderer {
                 caseVerdict = "FAIL";
             }
             group.put("blocking", blocking);
+            group.put("blocked", blocked);
             group.put("mismatch", mismatch);
             group.put("missing", missing);
             group.put("extra", extra);
@@ -1984,29 +2012,15 @@ public final class MigrationHtmlRenderer {
         return view;
     }
 
-    /** verdict 严重度：FAIL > EQUAL，与比较器枚举顺序一致。 */
+    /** verdict 严重度与展示标签统一委托比较器枚举，避免报告层另持一套口径。 */
     private static int verdictRank(String verdict) {
-        if (verdict == null) {
-            return 0;
-        }
-        return switch (verdict) {
-            case "FAIL", "INCONCLUSIVE", "PASS_WITH_WARN" -> 1;
-            default -> 0;
-        };
+        return MigrationComparator.Verdict.rank(verdict);
     }
 
     /** 界面上不出现 EQUAL / FAIL 这类内部枚举：一律翻成人话。
      *  枚举留在 CSS 类（v-EQUAL）和筛选值里，标签只负责给人看。 */
     private static String verdictLabel(String verdict) {
-        if (verdict == null) {
-            return "";
-        }
-        return switch (verdict) {
-            case "EQUAL" -> "No difference";
-            case "BLOCKED" -> "Blocked";
-            case "FAIL", "INCONCLUSIVE", "PASS_WITH_WARN" -> "Mismatch";
-            default -> "";
-        };
+        return MigrationComparator.Verdict.label(verdict);
     }
 
     private static String pretty(JsonNode node) throws IOException {

@@ -41,7 +41,7 @@ import java.util.stream.Stream;
  * JVM 退出时由 shutdown hook 合并成 {@code snapshot.json} 并删除分片。</p>
  *
  * <p>失败语义：采集异常只累加 {@code captureError} 计数，<b>不抛出</b>——绝不改变被测 API 的断言
- * 结果；比对器据 {@code captureError > 0} 把整体 verdict 降为 {@code INCONCLUSIVE}。</p>
+ * 结果；比对器据 {@code captureError > 0} 把整体 verdict 降为 {@code FAIL}。</p>
  */
 public final class MigrationEvidenceSink {
 
@@ -97,7 +97,7 @@ public final class MigrationEvidenceSink {
         return recordCount.get();
     }
 
-    /** 采集失败计数（历史持久化 + 本进程增量）；>0 时比对器必须把 verdict 降为 INCONCLUSIVE。 */
+    /** 采集失败计数（历史持久化 + 本进程增量）；>0 时比对器必须把 verdict 降为 FAIL。 */
     public long captureErrorCount() {
         return persistedCaptureErrors + captureErrors.get();
     }
@@ -205,7 +205,7 @@ public final class MigrationEvidenceSink {
                 patterns.set(pattern.token(), mapper.valueToTree(ApiComparisonPolicy.sorted(headers))));
     }
 
-    /** 测试可注入正文上限；生产默认不限制。超限不截断，只标记（比对器据此降 INCONCLUSIVE）。 */
+    /** 测试可注入正文上限；生产默认不限制。超限不截断，只标记（比对器据此降 FAIL）。 */
     private boolean overLimit(BodySidecarStore.BodyRef... refs) {
         Integer configured = bodyMaxBytesOverride;
         int max = configured == null ? 0 : configured;
@@ -452,7 +452,7 @@ public final class MigrationEvidenceSink {
                         node = mapper.readTree(line);
                     } catch (IOException e) {
                         // 进程被强杀时最后一个 part 行只写了一半；跳过这条未落定的记录，
-                        // 但把证据缺口计入 captureError，让比对器降级为 INCONCLUSIVE。
+                        // 但把证据缺口计入 captureError，让比对器降级为 FAIL。
                         if (i != lastNonBlank) {
                             throw new IOException("invalid migration snapshot part line: "
                                     + part + ":" + (i + 1), e);

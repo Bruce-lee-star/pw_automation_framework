@@ -157,7 +157,7 @@
   <#assign blockedApiCount = ((apiSummary!{}).blockedApis!0)>
   <#if blockedApiCount gt 0>
   <div class="blocked-banner" data-section="comparison-blocked">
-    <b>${blockedApiCount?c} API call(s) blocked — test status expectation violated; API comparison skipped. See the affected endpoint for the exact expected/actual status and failure stack.</b>
+    <b>${blockedApiCount?c} API call(s) blocked — status expectation check failed; API comparison skipped. See the affected endpoint for the exact expected/actual status and failure stack.</b>
   </div>
   </#if>
 

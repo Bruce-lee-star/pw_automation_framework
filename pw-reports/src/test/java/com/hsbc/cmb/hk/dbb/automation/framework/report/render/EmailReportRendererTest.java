@@ -318,6 +318,8 @@ class EmailReportRendererTest {
         assertThat(html)
                 .contains("data-section=\"migration-summary\"")
                 .contains("API comparison result:")
+                .contains("data-section=\"test-result\"")
+                .contains("Test result: runner outcome not recorded in this comparison")
                 .contains("Mismatch")
                 .contains("2 mismatched calls")
                 .contains("Field comparison")
@@ -333,6 +335,32 @@ class EmailReportRendererTest {
                 .doesNotContain("Dynamic")
                 .doesNotContain("<script")
                 .doesNotContain("<link");
+    }
+
+    @Test
+    @DisplayName("email Test result 轴取真实 runner 状态，不把比对差异当用例失败")
+    void emailTestResultAxisUsesRealRunnerOutcome(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve(MigrationReportLink.HTML_FILE), "<html>migration</html>",
+                StandardCharsets.UTF_8);
+        Files.writeString(dir.resolve(MigrationReportLink.JSON_FILE),
+                "{\"summary\":{\"verdict\":\"FAIL\",\"withError\":1,\"totalApis\":2},"
+                        + "\"apis\":[{\"verdict\":\"FAIL\",\"diffs\":["
+                        + "{\"level\":\"ERROR\",\"type\":\"FIELD_MISMATCH\",\"diffClass\":\"MISMATCH\"}]}]}",
+                StandardCharsets.UTF_8);
+        Files.writeString(dir.resolve("class-C.html"), "<html>class</html>", StandardCharsets.UTF_8);
+        Files.writeString(dir.resolve("class-index.json"),
+                "{\"classes\":[{\"className\":\"C\",\"pageHref\":\"class-C.html\","
+                        + "\"cases\":2,\"passedCases\":1,\"failedCases\":1,"
+                        + "\"outcomeAvailable\":true,\"occurrences\":2}]}",
+                StandardCharsets.UTF_8);
+
+        Path target = EmailReportRenderer.writeEmailReport(dir, List.of(OutcomeFixtures.full()));
+        String html = Files.readString(target, StandardCharsets.UTF_8);
+
+        assertThat(html)
+                .contains("data-section=\"test-result\"")
+                .contains("Test result: 1 passed · 1 failed (from the test runner)")
+                .doesNotContain("runner outcome not recorded in this comparison");
     }
 
     @Test

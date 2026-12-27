@@ -87,12 +87,12 @@ class MigrationDiffTaxonomyTest {
         unknown.putArray("diffs");
 
         Map<String, Object> breakdown = MigrationDiffTaxonomy.breakdown(report);
-        assertThat(breakdown.get("total")).isEqualTo(4);
-        assertThat(breakdown.get("mismatch")).isEqualTo(2);
+        assertThat(breakdown.get("total")).isEqualTo(5);
+        assertThat(breakdown.get("mismatch")).isEqualTo(3);
         assertThat(breakdown.get("missing")).isEqualTo(1);
         assertThat(breakdown.get("extra")).isEqualTo(1);
         assertThat(breakdown.get("ignored")).isEqualTo(1);
-        assertThat(breakdown.get("differences")).isEqualTo(4);
+        assertThat(breakdown.get("differences")).isEqualTo(5);
         assertThat(breakdown).doesNotContainKey("match");
 
         @SuppressWarnings("unchecked")
@@ -100,13 +100,36 @@ class MigrationDiffTaxonomyTest {
         assertThat(rows).hasSize(3).extracting(r -> r.get("label"))
                 .containsExactly("Mismatch", "Missing field", "Extra field");
         assertThat(rows.get(0)).containsEntry("label", "Mismatch")
-                .containsEntry("count", 2)
-                .containsEntry("pct", 50);
+                .containsEntry("count", 3)
+                .containsEntry("pct", 60);
         assertThat(rows).noneMatch(r -> "IGNORED".equals(r.get("code")));
 
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> ignoredFields = (List<Map<String, Object>>) breakdown.get("ignoredFields");
         assertThat(ignoredFields).containsExactly(
                 Map.of("path", "response.body.nonce", "source", "CODE"));
+    }
+
+    @Test
+    @DisplayName("BLOCKED 不参与字段级比对：既不算 Match 也不计入差异分类")
+    void blockedVerdictIsExcludedFromComparisonCategories() {
+        assertThat(MigrationDiffTaxonomy.ofNoDiff("BLOCKED", true, true, true))
+                .isEqualTo(MigrationDiffTaxonomy.BLOCKED);
+
+        ObjectNode report = MAPPER.createObjectNode();
+        ArrayNode apis = report.putArray("apis");
+        apis.addObject().put("verdict", "EQUAL").put("hasBaseline", true).put("hasCandidate", true)
+                .putArray("diffs");
+        apis.addObject().put("verdict", "BLOCKED").put("hasBaseline", true).put("hasCandidate", true)
+                .putArray("diffs");
+        ObjectNode failed = apis.addObject();
+        failed.put("verdict", "FAIL").put("hasBaseline", true).put("hasCandidate", true);
+        failed.putArray("diffs").addObject().put("level", "ERROR")
+                .put("type", "FIELD_MISMATCH").put("diffClass", "MISMATCH");
+
+        Map<String, Object> breakdown = MigrationDiffTaxonomy.breakdown(report);
+        assertThat(breakdown.get("total")).isEqualTo(1);
+        assertThat(breakdown.get("mismatch")).isEqualTo(1);
+        assertThat(breakdown).doesNotContainKey("match");
     }
 }

@@ -30,9 +30,9 @@ import java.util.TreeSet;
  * <p>纯离线：输入两份快照目录（含 part 与 sidecar），<b>不访问任何 Host</b>，也不依赖
  * {@code pw-api-core} 的任何类型（不变量 I7）。</p>
  *
- * <p>精确值口径：结论只有 {@code EQUAL} / {@code FAIL}。不存在内置易变值降级或
- * {@code INCONCLUSIVE} 中间态；只有用户策略显式声明不参与对比的字段才记 {@code IGNORE}，
- * 证据缺失、超预算、策略漂移等异常一律 {@code FAIL} 并给出精确原因，绝不假绿。</p>
+ * <p>精确值口径：结论只有 {@code EQUAL} / {@code FAIL} / {@code BLOCKED}（门禁资格态）。
+ * 不存在内置易变值降级或 {@code INCONCLUSIVE} 中间态；只有用户策略显式声明不参与对比的字段才记 {@code IGNORE}，
+ * 证据缺失、超预算等异常一律 {@code FAIL}；期望状态码违约或双侧重期望冲突判 {@code BLOCKED} 并给出精确原因，绝不假绿。</p>
  */
 public final class MigrationComparator {
 
@@ -43,6 +43,30 @@ public final class MigrationComparator {
         /** 取更严重的一方。 */
         public Verdict worse(Verdict other) {
             return other.ordinal() > this.ordinal() ? other : this;
+        }
+
+        /** 统一严重度：EQUAL=0、FAIL=1、BLOCKED=2；未知非空 verdict 按 FAIL 处理（fail-closed）。 */
+        public static int rank(String verdict) {
+            if (verdict == null || verdict.isEmpty()) {
+                return EQUAL.ordinal();
+            }
+            try {
+                return valueOf(verdict).ordinal();
+            } catch (IllegalArgumentException e) {
+                return FAIL.ordinal();
+            }
+        }
+
+        /** 统一人话标签：界面不出现内部枚举，也不残留历史 PASS_WITH_WARN / INCONCLUSIVE。 */
+        public static String label(String verdict) {
+            if (verdict == null) {
+                return "";
+            }
+            return switch (verdict) {
+                case "EQUAL" -> "No difference";
+                case "BLOCKED" -> "Blocked";
+                default -> "Mismatch";
+            };
         }
     }
 
@@ -260,7 +284,8 @@ public final class MigrationComparator {
             overall = overall.worse(verdict);
             if (verdict == Verdict.EQUAL) {
                 equal++;
-            } else {
+            } else if (verdict != Verdict.BLOCKED) {
+                // Blocked 是门禁资格态而非比对差异，单独由 summary.blockedApis 计数。
                 withError++;
             }
         }
@@ -654,12 +679,17 @@ public final class MigrationComparator {
         JsonNode cand = api.path("candidate");
         boolean basePresent = base.isObject();
         boolean candPresent = cand.isObject();
-        int expected = expectedStatusOf(base);
-        if (expected <= 0) {
-            expected = expectedStatusOf(cand);
-        }
+        int baseExpected = expectedStatusOf(base);
+        int candExpected = expectedStatusOf(cand);
+        int expected = baseExpected > 0 ? baseExpected : candExpected;
         int baseCode = statusCodeOf(base);
         int candCode = statusCodeOf(cand);
+        if (baseExpected > 0 && candExpected > 0 && baseExpected != candExpected) {
+            return blockApi(api, diffs, expected, basePresent, candPresent, baseCode, candCode,
+                    "Comparison blocked — conflicting expected status between rounds: baseline "
+                            + baseExpected + ", candidate " + candExpected
+                            + "; API comparison skipped", List.of());
+        }
         boolean baseBad = basePresent && expected > 0 && baseCode != expected;
         boolean candBad = candPresent && expected > 0 && candCode != expected;
         if (baseBad || candBad) {
@@ -670,21 +700,28 @@ public final class MigrationComparator {
             if (candBad) {
                 rounds.add("candidate");
             }
-            api.put("blocked", true);
-            api.put("expectedStatus", expected);
-            api.put("baselineStatus", basePresent ? baseCode : 0);
-            api.put("candidateStatus", candPresent ? candCode : 0);
-            ArrayNode badRounds = api.putArray("blockedRounds");
-            rounds.forEach(badRounds::add);
-            api.put("blockedReason", "Comparison blocked — test status expectation violated: expected "
-                    + expected + ", baseline " + (basePresent ? baseCode : "absent")
-                    + ", candidate " + (candPresent ? candCode : "absent")
-                    + "; API comparison skipped (" + String.join(" + ", rounds) + ")");
-            diffs.removeAll();
-            api.put("verdict", Verdict.BLOCKED.name());
-            return api;
+            return blockApi(api, diffs, expected, basePresent, candPresent, baseCode, candCode,
+                    "Comparison blocked — test status expectation violated: expected "
+                            + expected + ", baseline " + (basePresent ? baseCode : "absent")
+                            + ", candidate " + (candPresent ? candCode : "absent")
+                            + "; API comparison skipped (" + String.join(" + ", rounds) + ")", rounds);
         }
         api.put("verdict", verdict.name());
+        return api;
+    }
+
+    private static ObjectNode blockApi(ObjectNode api, ArrayNode diffs, int expected,
+                                       boolean basePresent, boolean candPresent,
+                                       int baseCode, int candCode, String reason, List<String> rounds) {
+        api.put("blocked", true);
+        api.put("expectedStatus", expected);
+        api.put("baselineStatus", basePresent ? baseCode : 0);
+        api.put("candidateStatus", candPresent ? candCode : 0);
+        ArrayNode badRounds = api.putArray("blockedRounds");
+        rounds.forEach(badRounds::add);
+        api.put("blockedReason", reason);
+        diffs.removeAll();
+        api.put("verdict", Verdict.BLOCKED.name());
         return api;
     }
 

@@ -116,6 +116,16 @@ class MigrationHtmlContractTest {
                 .contains("data-section=\"comparison-blocked\"")
                 .contains("data-section=\"failure-stack\"")
                 .contains("BaseStep.verifyResponseStatusCode");
+        // BLOCKED 传播到 case/class 徽标，不退化成 No difference，也不合成 Match 差异项
+        assertThat(html)
+                .contains("data-verdict=\"BLOCKED\"")
+                .contains(">Blocked</span>")
+                .doesNotContain(">No difference</span>")
+                .doesNotContain("match</span>");
+        JsonNode manifest = MAPPER.readTree(out.resolve("class-index.json").toFile());
+        JsonNode entry = manifest.path("classes").get(0);
+        assertThat(entry.path("worstVerdict").asText()).isEqualTo("BLOCKED");
+        assertThat(entry.path("blockedApis").asInt()).isEqualTo(1);
     }
 
     @Test
@@ -1066,6 +1076,25 @@ class MigrationHtmlContractTest {
                 .contains("data-section=\"test-result\"")
                 .contains(">PASSED<")
                 .contains(">Mismatch<");
+    }
+
+    @Test
+    @DisplayName("单轮报告的 statusInferred 推断态不得进入 Test result KPI")
+    void singleRoundInferredStatusDoesNotEnterTestResult() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        report.withObject("detail").withObject("baseline").withArray("cases")
+                .addObject().put("caseId", "deposit").put("caseName", "deposit")
+                .put("status", "PASSED").put("statusInferred", true);
+
+        new MigrationHtmlRenderer().renderPages(report, out, "index.html");
+
+        JsonNode entry = MAPPER.readTree(out.resolve("class-index.json").toFile())
+                .path("classes").get(0);
+        assertThat(entry.path("outcomeAvailable").asBoolean()).isFalse();
+        String caseHtml = Files.readString(out.resolve("case-deposit.html"), StandardCharsets.UTF_8);
+        assertThat(caseHtml)
+                .contains("data-section=\"test-result\"")
+                .doesNotContain(">PASSED<");
     }
 
     @Test

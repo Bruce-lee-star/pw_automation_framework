@@ -409,18 +409,25 @@
         </tr>
       </#list>
       <#list apiClassLinks as c>
+        <#assign cOutcomeAvailable = (c.outcomeAvailable!'true')?lower_case == 'true'>
         <#assign cRate = (c.passPct!'0')?number>
+        <#assign cRunnerIssues = ((c.failedCases!'0')?number + (c.errorCases!'0')?number)>
         <tr class="fo-row clickable" data-kind="class" data-name="${c.className?html}"
-            data-issues="${c.blocking!'0'?html}" data-manual="0" data-auto="1" data-rate="${cRate?c}">
+            data-outcome-available="${cOutcomeAvailable?c}"
+            data-issues="<#if cOutcomeAvailable>${cRunnerIssues?c}<#else>0</#if>"
+            data-manual="0" data-auto="1" data-rate="<#if cOutcomeAvailable>${cRate?c}<#else>na</#if>">
           <td class="link-cell"><a class="row-link" href="${c.pageHref?html}"><span class="link">${c.className?html}</span><span class="link-arrow">→</span></a></td>
           <td><span class="badge b-manual">Test class</span></td>
           <td class="num-cell">${c.cases!'0'?html}</td>
-          <td class="num-cell">${c.passedCases!'0'?html}</td>
-          <td class="num-cell"><#if ((c.blocking!'0')?number) gt 0><span style="color:var(--failure)">${c.blocking} mismatches</span><#else>0</#if><#if (c.worstVerdictLabel!'')?has_content> <span class="badge v-${c.worstVerdict!''?html}">${c.worstVerdictLabel?html}</span></#if></td>
+          <td class="num-cell"><#if cOutcomeAvailable>${c.passedCases!'0'?html}<#else><span class="sub" data-section="outcome-unavailable">—</span></#if></td>
+          <td class="num-cell"><#if cOutcomeAvailable && (cRunnerIssues gt 0)><span style="color:var(--failure)">${cRunnerIssues?c} failed</span><#else>0</#if><#if (c.worstVerdictLabel!'')?has_content> <span class="badge v-${c.worstVerdict!''?html}">${c.worstVerdictLabel?html}</span></#if></td>
           <td>
+            <#if cOutcomeAvailable>
             <div class="bar-mini">
               <i style="width:${cRate?c}%;background:var(--success)"></i><i style="width:${100 - cRate}%;background:var(--failure)"></i>
             </div>${cRate?c}%
+            <#else><span class="sub" data-section="outcome-unavailable">runner outcome not recorded</span>
+            </#if>
           </td>
           <td><a class="btn sm" href="${c.pageHref?html}">Open →</a></td>
         </tr>
@@ -469,7 +476,10 @@
                 // Feature 与 Test class 合并为同一筛选项，不再按 kind 拆开过滤
                 if (tv === 'manual' && manual <= 0) { ok = false; }
                 if (tv === 'auto' && !(manual === 0 && auto > 0)) { ok = false; }
+                var outcomeAvailable = tr.getAttribute('data-outcome-available') !== 'false';
                 var rate = Number(tr.getAttribute('data-rate') || 0);
+                // 无真实 runner 结果的行不参与通过率筛选，不把 0 当 0% 通过率
+                if (rv !== 'all' && !outcomeAvailable) { ok = false; }
                 if (rv === 'lt100' && rate >= 100) { ok = false; }
                 if (rv === 'lt50' && rate >= 50) { ok = false; }
                 if (rv === 'full' && rate < 100) { ok = false; }

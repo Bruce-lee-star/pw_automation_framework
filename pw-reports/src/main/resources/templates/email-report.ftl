@@ -216,9 +216,10 @@
                 <#if migrationVerdict?has_content>
                 <div data-section="migration-summary" style="margin-top:14px;padding:12px;background:#f8fafc;border:1px solid #e8eef6;border-radius:8px;font-size:12px;color:#1f2d3d;">
                     API comparison result: <b><#if migrationVerdictLabel?has_content>${migrationVerdictLabel?html}<#else>${migrationVerdict?html}</#if></b>
+                    <#if migrationTestOutcome?has_content><br><span style="color:#6b7a90;" data-section="test-result">${migrationTestOutcome?html}</span></#if>
                     <#if migrationDetailedSummary?has_content><br><span style="color:#6b7a90;">${migrationDetailedSummary?html}</span></#if>
                     <#if migrationBaselineHost?has_content || migrationTargetHost?has_content><br><span style="color:#6b7a90;">Baseline: ${migrationBaselineHost!""?html} → Target: ${migrationTargetHost!""?html}</span></#if>
-                    <#if (migrationBlockedApis!0) gt 0><br><span style="color:#b91c1c;font-weight:600;" data-section="comparison-blocked">${migrationBlockedApis?c} API call(s) blocked — test status expectation violated; API comparison skipped. See the report for expected/actual status and failure stack.</span></#if>
+                    <#if (migrationBlockedApis!0) gt 0><br><span style="color:#b91c1c;font-weight:600;" data-section="comparison-blocked">${migrationBlockedApis?c} API call(s) blocked — status expectation check failed; API comparison skipped. See the report for expected/actual status and failure stack.</span></#if>
                     <#if migrationDiffBreakdown?? && migrationDiffBreakdown.rows?has_content>
                     <div class="env-sub" style="margin:12px 0 6px;">Field comparison</div>
                     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">

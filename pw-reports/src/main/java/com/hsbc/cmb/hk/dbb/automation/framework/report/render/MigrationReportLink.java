@@ -3,6 +3,7 @@ package com.hsbc.cmb.hk.dbb.automation.framework.report.render;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.config.PwReportsConfig;
+import com.hsbc.cmb.hk.dbb.automation.framework.report.migration.MigrationComparator;
 import com.hsbc.cmb.hk.dbb.automation.framework.report.migration.MigrationDiffTaxonomy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,12 +49,44 @@ public final class MigrationReportLink {
         if (Files.isRegularFile(pointer)) {
             if (fromPointer(dir, pointer, model)) {
                 applyDiffBreakdown(dir, model);
+                applyTestOutcome(dir, model);
                 return model;
             }
         }
         fromLegacy(dir, model);
         applyDiffBreakdown(dir, model);
+        applyTestOutcome(dir, model);
         return model;
+    }
+
+    /** 从 class-index.json 汇总真实 runner 状态，供 email 与比对结果分离展示。 */
+    private static void applyTestOutcome(Path dir, Map<String, Object> model) {
+        if (!model.containsKey("migrationVerdict")) {
+            return;
+        }
+        boolean outcomeAvailable = false;
+        int passed = 0;
+        int failed = 0;
+        for (Map<String, Object> link : classLinks(dir)) {
+            outcomeAvailable |= "true".equalsIgnoreCase(String.valueOf(link.get("outcomeAvailable")));
+            passed += intOf(link.get("passedCases"));
+            failed += intOf(link.get("failedCases")) + intOf(link.get("errorCases"));
+        }
+        model.put("migrationOutcomeAvailable", outcomeAvailable);
+        model.put("migrationTestOutcome", outcomeAvailable
+                ? "Test result: " + passed + " passed · " + failed + " failed (from the test runner)"
+                : "Test result: runner outcome not recorded in this comparison");
+    }
+
+    private static int intOf(Object value) {
+        if (value instanceof Number n) {
+            return n.intValue();
+        }
+        try {
+            return Integer.parseInt(String.valueOf(value).trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     /** index / email 共用的字段级对比分类（以 migration-report.json 中的 diffs 为准）。 */
@@ -259,12 +292,7 @@ public final class MigrationReportLink {
     }
 
     private static String verdictLabel(String verdict) {
-        return switch (verdict) {
-            case "EQUAL" -> "No difference";
-            case "BLOCKED" -> "Blocked";
-            case "FAIL", "PASS_WITH_WARN", "INCONCLUSIVE" -> "Mismatch";
-            default -> verdict;
-        };
+        return MigrationComparator.Verdict.label(verdict);
     }
 
     private static void applyPointerDetails(Map<String, Object> model, JsonNode pointer, String reportHtml) {
@@ -274,7 +302,7 @@ public final class MigrationReportLink {
         model.put("migrationTargetHost", pointer.path("target").path("baseUri").asText(""));
         model.put("migrationBaselineRerunCases", pointer.path("baseline").path("rerunCases").asInt(0));
         model.put("migrationTargetRerunCases", pointer.path("target").path("rerunCases").asInt(0));
-        // 编排失败时指针没有可比对 API，不能把 "INCONCLUSIVE · 0 APIs · 0 error" 当正常结论展示。
+        // 编排失败时指针没有可比对 API，不能把 "No difference · 0 APIs · 0 mismatched calls" 当正常结论展示。
         if ("ERROR".equalsIgnoreCase(pointer.path("status").asText(""))) {
             String error = pointer.path("error").asText("").trim();
             if (!error.isEmpty()) {
