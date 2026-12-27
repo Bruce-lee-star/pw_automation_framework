@@ -70,6 +70,32 @@ class MigrationReportLinkPointerTest {
     }
 
     @Test
+    @DisplayName("指针 summary 缺 blockedApis 时回退报告 JSON，email 与 index 同源")
+    void pointerSummaryFallsBackToReportJsonForBlockedCount() throws IOException {
+        Path report = root.resolve("api-compare/cid-2/migration-report.html");
+        Files.createDirectories(report.getParent());
+        Files.writeString(report, "<html></html>", StandardCharsets.UTF_8);
+        Files.writeString(root.resolve("api-compare/cid-2/migration-report.json"), """
+                {"summary":{"verdict":"BLOCKED","totalApis":3,"withError":0,
+                 "hardFailures":0,"blockedApis":2},"apis":[]}
+                """, StandardCharsets.UTF_8);
+        Files.writeString(root.resolve("api-compare/latest.json"), """
+                {
+                  "comparisonId": "cid-2",
+                  "reportHtml": "api-compare/cid-2/migration-report.html",
+                  "reportJson": "api-compare/cid-2/migration-report.json",
+                  "summary": {"verdict": "BLOCKED", "totalApis": 3, "withError": 0, "hardFailures": 0}
+                }
+                """, StandardCharsets.UTF_8);
+
+        Map<String, Object> model = MigrationReportLink.from(root);
+
+        assertThat(model.get("migrationBlockedApis")).isEqualTo(2);
+        assertThat(model.get("migrationDetailedSummary").toString())
+                .contains("2 blocked (status expectation check failed)");
+    }
+
+    @Test
     @DisplayName("指针指向文件缺失时回退旧根目录 migration-report.html")
     void brokenPointerFallsBackToLegacyLayout() throws IOException {
         Files.writeString(root.resolve("migration-report.html"), "<html></html>",

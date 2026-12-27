@@ -96,7 +96,7 @@
     </div>
     <div class="kpi" style="--c:var(--success)">
       <div class="label">Test cases</div><div class="num">${apiSummary.cases}</div>
-      <div class="pct"><#if (apiSummary.outcomeAvailable!true)>${apiSummary.passedCases} passed · ${apiSummary.failedCases} failed<#else>runner outcome not recorded</#if></div>
+      <div class="pct"><#if (apiSummary.outcomeAvailable!true)>${apiSummary.passedCases} passed · ${apiSummary.failedCases} failed<#elseif (apiSummary.outcomePartial!false)>runner outcome partially recorded<#else>runner outcome not recorded</#if></div>
     </div>
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">API calls</div><div class="num">${apiSummary.apiCalls}</div>
@@ -124,7 +124,7 @@
     </div>
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">Test cases</div><div class="num">${apiSummary.cases}</div>
-      <div class="pct"><#if (apiSummary.outcomeAvailable!false)>${apiSummary.passedCases} passed · ${apiSummary.failedCases} failed<#else>runner outcome not recorded in this comparison</#if></div>
+      <div class="pct"><#if (apiSummary.outcomeAvailable!false)>${apiSummary.passedCases} passed · ${apiSummary.failedCases} failed<#elseif (apiSummary.outcomePartial!false)>runner outcome partially recorded<#else>runner outcome not recorded in this comparison</#if></div>
     </div>
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">API calls</div><div class="num">${apiSummary.apiCalls}</div>

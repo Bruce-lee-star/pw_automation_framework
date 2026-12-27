@@ -549,6 +549,24 @@ class MigrationComparatorTest {
     }
 
     @Test
+    @DisplayName("Verdict.rank/label 对空与未知 verdict 一致 fail-closed")
+    void verdictRankAndLabelFailClosedForEmptyAndUnknown() {
+        assertThat(MigrationComparator.Verdict.rank(null))
+                .isEqualTo(MigrationComparator.Verdict.FAIL.ordinal());
+        assertThat(MigrationComparator.Verdict.rank(""))
+                .isEqualTo(MigrationComparator.Verdict.FAIL.ordinal());
+        assertThat(MigrationComparator.Verdict.rank("UNRECOGNIZED"))
+                .isEqualTo(MigrationComparator.Verdict.FAIL.ordinal());
+        assertThat(MigrationComparator.Verdict.rank("EQUAL"))
+                .isEqualTo(MigrationComparator.Verdict.EQUAL.ordinal());
+        assertThat(MigrationComparator.Verdict.rank("BLOCKED"))
+                .isEqualTo(MigrationComparator.Verdict.BLOCKED.ordinal());
+        assertThat(MigrationComparator.Verdict.label("")).isEqualTo("Mismatch");
+        assertThat(MigrationComparator.Verdict.label("UNRECOGNIZED")).isEqualTo("Mismatch");
+        assertThat(MigrationComparator.Verdict.label("BLOCKED")).isEqualTo("Blocked");
+    }
+
+    @Test
     @DisplayName("两轮均违反期望状态码：不参与比对，判 BLOCKED 并附明确错误与失败栈")
     void blockedWhenBothRoundsViolateStatusExpectation() throws IOException {
         Path baseDir = roleDir("baseline");

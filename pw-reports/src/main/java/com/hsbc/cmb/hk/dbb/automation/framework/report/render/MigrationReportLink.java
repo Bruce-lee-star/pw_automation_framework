@@ -59,23 +59,42 @@ public final class MigrationReportLink {
         return model;
     }
 
+    /** 真实 runner 结果的可用性：仅当所有测试类都有结果才算全量，部分可用需显式标注。 */
+    public record TestOutcomeSummary(boolean available, boolean partial, int passed, int failed) {
+    }
+
+    /** index / email 共用的 runner 结果汇总口径，避免两处各自 OR 造成部分样本假全量。 */
+    public static TestOutcomeSummary testOutcomeSummary(List<Map<String, Object>> classLinks) {
+        int total = classLinks.size();
+        int recorded = 0;
+        int passed = 0;
+        int failed = 0;
+        for (Map<String, Object> link : classLinks) {
+            if ("true".equalsIgnoreCase(String.valueOf(link.get("outcomeAvailable")))) {
+                recorded++;
+                passed += intOf(link.get("passedCases"));
+                failed += intOf(link.get("failedCases")) + intOf(link.get("errorCases"));
+            }
+        }
+        return new TestOutcomeSummary(recorded > 0 && recorded == total,
+                recorded > 0 && recorded < total, passed, failed);
+    }
+
     /** 从 class-index.json 汇总真实 runner 状态，供 email 与比对结果分离展示。 */
     private static void applyTestOutcome(Path dir, Map<String, Object> model) {
         if (!model.containsKey("migrationVerdict")) {
             return;
         }
-        boolean outcomeAvailable = false;
-        int passed = 0;
-        int failed = 0;
-        for (Map<String, Object> link : classLinks(dir)) {
-            outcomeAvailable |= "true".equalsIgnoreCase(String.valueOf(link.get("outcomeAvailable")));
-            passed += intOf(link.get("passedCases"));
-            failed += intOf(link.get("failedCases")) + intOf(link.get("errorCases"));
-        }
-        model.put("migrationOutcomeAvailable", outcomeAvailable);
-        model.put("migrationTestOutcome", outcomeAvailable
-                ? "Test result: " + passed + " passed · " + failed + " failed (from the test runner)"
-                : "Test result: runner outcome not recorded in this comparison");
+        TestOutcomeSummary outcome = testOutcomeSummary(classLinks(dir));
+        model.put("migrationOutcomeAvailable", outcome.available());
+        model.put("migrationOutcomePartial", outcome.partial());
+        model.put("migrationTestOutcome", outcome.available()
+                ? "Test result: " + outcome.passed() + " passed · " + outcome.failed()
+                        + " failed (from the test runner)"
+                : outcome.partial()
+                        ? "Test result: partially recorded (" + outcome.passed() + " passed · "
+                                + outcome.failed() + " failed in recorded classes)"
+                        : "Test result: runner outcome not recorded in this comparison");
     }
 
     private static int intOf(Object value) {
@@ -237,7 +256,7 @@ public final class MigrationReportLink {
             }
             model.put("migrationLink", reportHtml);
             model.put("migrationReportPath", reportHtml);
-            applySummary(model, summary);
+            applySummary(dir, model, summary);
             applyPointerDetails(model, node, reportHtml);
             return true;
         } catch (IOException | RuntimeException e) {
@@ -258,7 +277,7 @@ public final class MigrationReportLink {
         }
         try {
             JsonNode summary = MAPPER.readTree(json.toFile()).path("summary");
-            applySummary(model, summary);
+            applySummary(dir, model, summary);
             applyHostDetails(model, summary);
         } catch (IOException | RuntimeException e) {
             log.warn("migration report summary unreadable: {}", json, e);
@@ -266,10 +285,16 @@ public final class MigrationReportLink {
         return model;
     }
 
-    private static void applySummary(Map<String, Object> model, JsonNode summary) {
-        if (summary == null || summary.isMissingNode()) {
+    private static void applySummary(Path dir, Map<String, Object> model, JsonNode summary) {
+        // 字段分类表与 index 横幅均以 migration-report.json 为准；指针 summary 仅作无报告 JSON 时的回退，
+        // 避免指针缺 blockedApis 时 email 漏报门禁状态。
+        JsonNode report = reportJson(dir);
+        JsonNode effective = report != null && report.path("summary").isObject()
+                ? report.path("summary") : summary;
+        if (effective == null || effective.isMissingNode()) {
             return;
         }
+        summary = effective;
         String verdict = summary.path("verdict").asText("");
         if (verdict.isEmpty()) {
             return;
@@ -288,7 +313,7 @@ public final class MigrationReportLink {
         model.put("migrationBlockedApis", blockedApis);
         model.put("migrationDetailedSummary", verdictLabel(verdict) + " · " + total + " API calls · "
                 + blocking + " mismatched calls · " + hardFailures + " hard failures"
-                + (blockedApis > 0 ? " · " + blockedApis + " blocked (status expectation)" : ""));
+                + (blockedApis > 0 ? " · " + blockedApis + " blocked (status expectation check failed)" : ""));
     }
 
     private static String verdictLabel(String verdict) {

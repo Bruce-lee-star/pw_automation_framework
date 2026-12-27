@@ -102,7 +102,6 @@ public final class AggregateBuilder {
         int failed = 0;
         int errors = 0;
         int skipped = 0;
-        boolean outcomeAvailable = false;
         int calls = 0;
         int blockingApis = 0;
         int blockingDiffs = 0;
@@ -119,6 +118,7 @@ public final class AggregateBuilder {
             out.put("errorCases", 0);
             out.put("skippedCases", 0);
             out.put("outcomeAvailable", false);
+            out.put("outcomePartial", false);
             out.put("passPct", 0);
             out.put("apiCalls", intOf(model.get("migrationTotal")));
             out.put("blockingApis", intOf(model.get("migrationBlocking")));
@@ -139,7 +139,6 @@ public final class AggregateBuilder {
             failed += Math.min(c, intOf(link.get("failedCases")));
             errors += Math.min(c, intOf(link.get("errorCases")));
             skipped += Math.min(c, intOf(link.get("skippedCases")));
-            outcomeAvailable |= boolOf(link.get("outcomeAvailable"));
             calls += intOf(link.get("occurrences"));
             blockingApis += intOf(link.get("blockingApis"));
             blockingDiffs += intOf(link.get("blocking"));
@@ -161,9 +160,12 @@ public final class AggregateBuilder {
         out.put("failedCases", failed);
         out.put("errorCases", errors);
         out.put("skippedCases", skipped);
-        out.put("outcomeAvailable", outcomeAvailable);
-        out.put("passPct", outcomeAvailable && cases > 0
-                ? (int) Math.round(passed * 100.0 / cases) : 0);
+        MigrationReportLink.TestOutcomeSummary outcome =
+                MigrationReportLink.testOutcomeSummary(classLinks);
+        out.put("outcomeAvailable", outcome.available());
+        out.put("outcomePartial", outcome.partial());
+        out.put("passPct", outcome.available() && cases > 0
+                ? (int) Math.round(outcome.passed() * 100.0 / cases) : 0);
         out.put("apiCalls", calls);
         out.put("blockingApis", blockingApis);
         out.put("blockingDiffs", blockingDiffs);
@@ -184,12 +186,14 @@ public final class AggregateBuilder {
                 }
             }
         }
+        // 缺报告 JSON 时回退 class-index.json 的调用级门禁计数
+        if (report == null) {
+            for (Map<String, Object> link : classLinks) {
+                blockedApis += Math.min(intOf(link.get("occurrences")), intOf(link.get("blockedApis")));
+            }
+        }
         out.put("blockedApis", blockedApis);
         return out;
-    }
-
-    private static boolean boolOf(Object value) {
-        return value instanceof Boolean b ? b : "true".equalsIgnoreCase(String.valueOf(value));
     }
 
     private static int intOf(Object value) {
@@ -230,6 +234,7 @@ public final class AggregateBuilder {
         int errorCases = outcomeAvailable ? intOf(summary.get("errorCases")) : 0;
         int skippedCases = outcomeAvailable ? intOf(summary.get("skippedCases")) : 0;
         model.put("outcomeAvailable", outcomeAvailable);
+        model.put("outcomePartial", Boolean.TRUE.equals(summary.get("outcomePartial")));
         model.put("count", outcomeAvailable ? cases : 0);
         model.put("passCount", passedCases);
         model.put("failCount", failedCases);

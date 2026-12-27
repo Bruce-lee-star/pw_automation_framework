@@ -28,7 +28,7 @@ import java.util.stream.Stream;
  * aggregates snapshots per module, invokes the existing comparator/report engine, publishes the
  * Target report plus comparison entry under the final report root, and returns a process exit code
  * that the Maven extension propagates to fail the outer build on execution/test failure or a
- * blocking comparison verdict ({@code FAIL} / {@code INCONCLUSIVE}).</p>
+ * blocking comparison verdict ({@code FAIL} / {@code BLOCKED}).</p>
  */
 public final class ReactorCompareCoordinator {
 

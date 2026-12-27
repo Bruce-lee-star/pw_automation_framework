@@ -43,7 +43,7 @@
   <div class="kpis k7" data-section="test-result-axis">
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">Test cases</div><div class="num">${cases?size?c}</div>
-      <div class="pct">${occurrences?c} API calls in this class<#if (blockedApis!0) gt 0> · ${blockedApis?c} blocked by status expectation</#if></div>
+      <div class="pct">${occurrences?c} API calls in this class<#if (blockedApis!0) gt 0> · ${blockedApis?c} blocked by status expectation check</#if></div>
     </div>
     <div class="kpi" style="--c:var(--primary)" data-section="test-result">
       <div class="label">Test result</div><div class="num txt"><#if (outcomeAvailable!false)>${passedCases?c} passed / ${failedCases?c} failed<#else>—</#if></div>

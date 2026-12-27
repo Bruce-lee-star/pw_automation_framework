@@ -215,7 +215,7 @@
       </div>
       <#else>
       <div class="donut-box" data-section="runner-outcome-unavailable">
-        <div class="stat-empty">Test runner outcome not recorded<br/>in this comparison.<br/>API comparison result is shown separately.</div>
+        <div class="stat-empty"><#if (model.outcomePartial!false)>Test runner outcome partially recorded<br/>in this comparison.<#else>Test runner outcome not recorded<br/>in this comparison.</#if><br/>API comparison result is shown separately.</div>
       </div>
       <div class="stack-bar"></div>
       </#if>
@@ -265,7 +265,7 @@
     <thead>
       <tr>
         <th>Feature</th><th class="num-cell">Scenarios</th><th>Automated / Manual</th>
-        <th class="num-cell">Passed</th><th class="num-cell">Issues</th><th>Pass rate</th>
+        <th class="num-cell">Passed</th><th class="num-cell">Issues (runner)</th><th>Pass rate</th>
         <th class="num-cell" style="width:130px"></th>
       </tr>
       <tr class="filter-row">
@@ -287,8 +287,8 @@
         <th>
           <select id="${idPrefix}fo-issues" aria-label="Filter by issues">
             <option value="all">Any issues</option>
-            <option value="has">With issues</option>
-            <option value="none">All passed</option>
+            <option value="has">With runner issues</option>
+            <option value="none">No runner issues</option>
           </select>
         </th>
         <th>
@@ -340,7 +340,7 @@
     <thead>
       <tr>
         <th>Feature / Test class</th><th>Type</th><th class="num-cell">Cases</th>
-        <th class="num-cell">Passed</th><th class="num-cell">Issues</th><th>Pass rate</th>
+        <th class="num-cell">Passed</th><th class="num-cell">Issues (runner)</th><th>Pass rate</th>
         <th class="num-cell" style="width:130px"></th>
       </tr>
       <tr class="filter-row">
@@ -364,8 +364,8 @@
         <th>
           <select id="fo-issues" aria-label="Filter by issues">
             <option value="all">Any issues</option>
-            <option value="has">With issues</option>
-            <option value="none">All passed</option>
+            <option value="has">With runner issues</option>
+            <option value="none">No runner issues</option>
           </select>
         </th>
         <th>

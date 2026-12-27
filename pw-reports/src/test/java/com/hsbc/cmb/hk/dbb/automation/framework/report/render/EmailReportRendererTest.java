@@ -364,6 +364,65 @@ class EmailReportRendererTest {
     }
 
     @Test
+    @DisplayName("email 混合 runner 结果显式标注部分可用，不把部分样本当全量")
+    void emailTestResultAxisMarksPartialRunnerOutcome(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve(MigrationReportLink.HTML_FILE), "<html>migration</html>",
+                StandardCharsets.UTF_8);
+        Files.writeString(dir.resolve(MigrationReportLink.JSON_FILE),
+                "{\"summary\":{\"verdict\":\"FAIL\",\"withError\":1,\"totalApis\":2},"
+                        + "\"apis\":[{\"verdict\":\"FAIL\",\"diffs\":["
+                        + "{\"level\":\"ERROR\",\"type\":\"FIELD_MISMATCH\",\"diffClass\":\"MISMATCH\"}]}]}",
+                StandardCharsets.UTF_8);
+        Files.writeString(dir.resolve("class-A.html"), "<html>class A</html>", StandardCharsets.UTF_8);
+        Files.writeString(dir.resolve("class-B.html"), "<html>class B</html>", StandardCharsets.UTF_8);
+        Files.writeString(dir.resolve("class-index.json"),
+                "{\"classes\":["
+                        + "{\"className\":\"A\",\"pageHref\":\"class-A.html\",\"cases\":1,"
+                        + "\"passedCases\":1,\"failedCases\":0,\"outcomeAvailable\":true,\"occurrences\":1},"
+                        + "{\"className\":\"B\",\"pageHref\":\"class-B.html\",\"cases\":1,"
+                        + "\"passedCases\":0,\"failedCases\":0,\"outcomeAvailable\":false,\"occurrences\":1}]}",
+                StandardCharsets.UTF_8);
+
+        Path target = EmailReportRenderer.writeEmailReport(dir, List.of(OutcomeFixtures.full()));
+        String html = Files.readString(target, StandardCharsets.UTF_8);
+
+        assertThat(html)
+                .contains("data-section=\"test-result\"")
+                .contains("Test result: partially recorded (1 passed · 0 failed in recorded classes)")
+                .doesNotContain("runner outcome not recorded in this comparison");
+    }
+
+    @Test
+    @DisplayName("BLOCKED 在 email 摘要与门禁横幅独立展示，指针 summary 缺字段时回退报告 JSON")
+    void emailBlockedBannerUsesReportJsonSummary(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve(MigrationReportLink.HTML_FILE), "<html>migration</html>",
+                StandardCharsets.UTF_8);
+        Files.writeString(dir.resolve(MigrationReportLink.JSON_FILE),
+                "{\"summary\":{\"verdict\":\"BLOCKED\",\"withError\":0,\"totalApis\":1,"
+                        + "\"hardFailures\":0,\"blockedApis\":1},\"apis\":[]}",
+                StandardCharsets.UTF_8);
+        Files.createDirectories(dir.resolve("api-compare"));
+        Files.writeString(dir.resolve(MigrationReportLink.POINTER_FILE),
+                "{\"status\":\"OK\",\"reportHtml\":\"migration-report.html\","
+                        + "\"reportJson\":\"migration-report.json\","
+                        + "\"summary\":{\"verdict\":\"BLOCKED\",\"withError\":0,"
+                        + "\"totalApis\":1,\"hardFailures\":0}}",
+                StandardCharsets.UTF_8);
+
+        Path target = EmailReportRenderer.writeEmailReport(dir, List.of(OutcomeFixtures.full()));
+        String html = Files.readString(target, StandardCharsets.UTF_8);
+
+        assertThat(html)
+                .contains("data-section=\"migration-summary\"")
+                .contains("data-section=\"test-result\"")
+                .contains("data-section=\"comparison-blocked\"")
+                .contains("1 API call(s) blocked — status expectation check failed")
+                .contains("0 mismatched calls")
+                .contains("1 blocked (status expectation check failed)")
+                .doesNotContain("status expectation violated");
+    }
+
+    @Test
     @DisplayName("同目录无迁移产物时 email 零渲染迁移摘要")
     void omitsMigrationSummaryWhenArtifactAbsent(@TempDir Path dir) throws Exception {
         Path target = EmailReportRenderer.writeEmailReport(dir, List.of(OutcomeFixtures.full()));

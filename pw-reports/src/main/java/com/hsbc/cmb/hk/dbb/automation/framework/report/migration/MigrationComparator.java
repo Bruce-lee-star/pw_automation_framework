@@ -45,10 +45,10 @@ public final class MigrationComparator {
             return other.ordinal() > this.ordinal() ? other : this;
         }
 
-        /** 统一严重度：EQUAL=0、FAIL=1、BLOCKED=2；未知非空 verdict 按 FAIL 处理（fail-closed）。 */
+        /** 统一严重度：EQUAL=0、FAIL=1、BLOCKED=2；空值与未知 verdict 一律按 FAIL 处理（fail-closed）。 */
         public static int rank(String verdict) {
             if (verdict == null || verdict.isEmpty()) {
-                return EQUAL.ordinal();
+                return FAIL.ordinal();
             }
             try {
                 return valueOf(verdict).ordinal();

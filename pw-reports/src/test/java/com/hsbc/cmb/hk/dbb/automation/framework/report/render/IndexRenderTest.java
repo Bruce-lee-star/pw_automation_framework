@@ -135,7 +135,7 @@ class IndexRenderTest {
                 //  轮内 Feature overview 与 Overview 同一宏：同样 7 列表头 + 筛选行 + feature 行
                 .contains("class=\"tbl fo-tbl\"")
                 .contains("<th class=\"num-cell\">Scenarios</th>")
-                .contains("<th class=\"num-cell\">Issues</th>")
+                .contains("<th class=\"num-cell\">Issues (runner)</th>")
                 .contains("class=\"filter-row\"")
                 .contains("id=\"r2-fo-name\"")
                 .contains("class=\"bar-mini\"")
@@ -752,6 +752,77 @@ class IndexRenderTest {
                 .contains("data-issues=\"0\"")
                 .contains("data-section=\"outcome-unavailable\"")
                 .contains("data-section=\"api-compare-chart\"")
+                .doesNotContain(">Passed<span class=\"n\">")
+                .doesNotContain(">Failed<span class=\"n\">");
+    }
+
+    @Test
+    @DisplayName("BLOCKED 在 index 横幅与总览中独立展示，不写成 mismatched calls")
+    void compareOnlyBlockedBannerAndOverview(@TempDir Path dir) throws Exception {
+        Instant run = Instant.now().minusSeconds(60);
+        String html = compareOnlyFixture(dir, runId(run),
+                "http://legacy.example.test", runId(run.minusSeconds(60)),
+                "http://target.example.test", runId(run));
+        Path compareDir = dir.resolve(html).getParent();
+        Files.writeString(compareDir.resolve("class-C.html"), "<html>class C</html>",
+                StandardCharsets.UTF_8);
+        Files.writeString(compareDir.resolve("class-index.json"),
+                "{\"classes\":[{\"className\":\"C\",\"pageHref\":\"class-C.html\","
+                        + "\"cases\":1,\"passedCases\":0,\"failedCases\":0,"
+                        + "\"outcomeAvailable\":false,\"occurrences\":1,"
+                        + "\"blockedApis\":1,\"blocked\":1,\"blocking\":0,"
+                        + "\"worstVerdict\":\"BLOCKED\",\"worstVerdictLabel\":\"Blocked\"}]}",
+                StandardCharsets.UTF_8);
+        Files.writeString(compareDir.resolve("migration-report.json"),
+                "{\"summary\":{\"verdict\":\"BLOCKED\",\"withError\":0,\"totalApis\":1,"
+                        + "\"hardFailures\":0,\"blockedApis\":1},"
+                        + "\"apis\":[{\"verdict\":\"BLOCKED\",\"blocked\":true,\"diffs\":[]}]}",
+                StandardCharsets.UTF_8);
+
+        MigrationArtifactRefresh.refresh(dir);
+
+        String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
+        assertThat(index)
+                .contains("data-section=\"comparison-blocked\"")
+                .contains("1 API call(s) blocked — status expectation check failed")
+                .contains("data-section=\"outcome-unavailable\"")
+                .contains("badge v-BLOCKED")
+                .doesNotContain("status expectation violated")
+                .doesNotContain(">Passed<span class=\"n\">");
+    }
+
+    @Test
+    @DisplayName("混合 runner 结果时显式标注部分可用，不把部分样本当全量通过率")
+    void compareOnlyPartiallyRecordedRunnerOutcomeIsNotFullPassRate(@TempDir Path dir) throws Exception {
+        Instant run = Instant.now().minusSeconds(60);
+        String html = compareOnlyFixture(dir, runId(run),
+                "http://legacy.example.test", runId(run.minusSeconds(60)),
+                "http://target.example.test", runId(run));
+        Path compareDir = dir.resolve(html).getParent();
+        Files.writeString(compareDir.resolve("class-A.html"), "<html>class A</html>",
+                StandardCharsets.UTF_8);
+        Files.writeString(compareDir.resolve("class-B.html"), "<html>class B</html>",
+                StandardCharsets.UTF_8);
+        Files.writeString(compareDir.resolve("class-index.json"),
+                "{\"classes\":["
+                        + "{\"className\":\"A\",\"pageHref\":\"class-A.html\",\"cases\":1,"
+                        + "\"passedCases\":1,\"failedCases\":0,\"outcomeAvailable\":true,\"occurrences\":1},"
+                        + "{\"className\":\"B\",\"pageHref\":\"class-B.html\",\"cases\":1,"
+                        + "\"passedCases\":0,\"failedCases\":0,\"outcomeAvailable\":false,\"occurrences\":1}]}",
+                StandardCharsets.UTF_8);
+        Files.writeString(compareDir.resolve("migration-report.json"),
+                "{\"summary\":{\"verdict\":\"FAIL\",\"withError\":1,\"totalApis\":2,\"hardFailures\":0},"
+                        + "\"apis\":[{\"logicalCaseKey\":\"A\",\"verdict\":\"EQUAL\"},"
+                        + "{\"logicalCaseKey\":\"B\",\"verdict\":\"FAIL\"}]}",
+                StandardCharsets.UTF_8);
+
+        MigrationArtifactRefresh.refresh(dir);
+
+        String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
+        assertThat(index)
+                .contains("runner outcome partially recorded")
+                .contains("Test runner outcome partially recorded")
+                .contains("data-outcome-available=\"false\"")
                 .doesNotContain(">Passed<span class=\"n\">")
                 .doesNotContain(">Failed<span class=\"n\">");
     }
