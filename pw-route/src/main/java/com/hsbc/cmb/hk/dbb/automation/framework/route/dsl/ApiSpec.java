@@ -96,7 +96,7 @@ public final class ApiSpec {
     private final CaptureState captureState;
     /** 响应体采集决策状态（替代 captureBody/captureBodyExplicitlyOff 两个布尔）。 */
     private final BodyCaptureState captureBodyState;
-    /** 响应体采集截断上限（字节，默认 {@value CaptureLimits#DEFAULT_BODY_LIMIT_BYTES}）。 */
+    /** 响应体采集上限配置位（字节，默认 {@value CaptureLimits#DEFAULT_BODY_LIMIT_BYTES}）；当前不参与截断，运行时整份保留响应体。 */
     private final int captureBodyLimitBytes;
 
     /**
@@ -854,7 +854,7 @@ public final class ApiSpec {
         private int minMatches = DEFAULT_MIN_MATCHES;
         private CaptureState captureState = CaptureState.DEFAULT;
         private BodyCaptureState captureBodyState = BodyCaptureState.DEFAULT;
-        /** 默认响应体截断上限（64 KiB，与 CaptureLimits.DEFAULT_BODY_LIMIT_BYTES 对齐）。 */
+        /** 响应体采集上限配置位（64 KiB，与 CaptureLimits.DEFAULT_BODY_LIMIT_BYTES 对齐）；当前不参与截断。 */
         private int captureBodyLimitBytes = DEFAULT_CAPTURE_BODY_LIMIT_BYTES;
         private Integer times;
         private String matchMethod;
@@ -1157,7 +1157,7 @@ public final class ApiSpec {
             return this;
         }
 
-        /** 响应体采集截断上限（字节）。 */
+        /** 响应体采集上限配置位（字节）；当前运行时整份保留响应体，本参数不参与截断。 */
         public Builder captureBodyLimitBytes(int limit) {
             if (limit <= 0) {
                 throw new IllegalArgumentException("captureBodyLimitBytes must be > 0");

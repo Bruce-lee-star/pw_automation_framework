@@ -7,6 +7,10 @@ import com.hsbc.cmb.hk.dbb.automation.framework.route.binding.GuardedDriverCallR
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketAction;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketBinaryFrame;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketConnectionView;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketDelayDsl;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketDelayHandle;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketDelayRuleDsl;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketDirection;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketEvidenceRegistry;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketFrameView;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketMockHandle;
@@ -14,6 +18,12 @@ import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketMoc
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketMockHandler;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketMockOptions;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketMockReply;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketModifyDsl;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketModifyHandle;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketModifyRuleDsl;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketMonitorDsl;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketMonitorHandle;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketRouteConflictException;
 import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketRouteDsl;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.WebSocketFrame;
@@ -38,6 +48,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -95,7 +106,7 @@ public class WebSocketRouteMockTest {
         register(context, glob, options, null, route);
 
         ArgumentCaptor<Consumer<Object>> captor = routeHandlerCaptor();
-        verify(guard).routeWebSocket(eq(context), eq(glob), captor.capture());
+        verify(guard).routeWebSocket(eq(context), any(Pattern.class), captor.capture());
 
         ArgumentCaptor<byte[]> binaryCaptor = ArgumentCaptor.forClass(byte[].class);
         verify(route).connectToServer();
@@ -312,16 +323,17 @@ public class WebSocketRouteMockTest {
     }
 
     @Test
-    public void overlappingWebSocketGlobsAreDiagnosed() {
+    public void overlappingWebSocketGlobsFailFast() {
         BrowserContext context = context();
         WebSocketRouteDsl.on(context).mock("wss://mock/ws/**", WebSocketMockOptions.DEFAULT);
-        WebSocketRouteDsl.on(context).mock("wss://mock/ws/chat", WebSocketMockOptions.DEFAULT);
-        WebSocketRouteDsl.on(context).mock("wss://mock/ws/chat", WebSocketMockOptions.DEFAULT);
-
-        List<String> conflicts = WebSocketMockHandleRegistry.diagnoseConflicts(context);
-        assertEquals(3, conflicts.size());
-        assertTrue(conflicts.stream().anyMatch(text -> text.contains("duplicate")));
-        assertTrue(conflicts.stream().allMatch(text -> text.contains("wss://mock/ws")));
+        try {
+            WebSocketRouteDsl.on(context).mock("wss://mock/ws/chat", WebSocketMockOptions.DEFAULT);
+            fail("重叠 MOCK 必须注册阶段 fail-fast");
+        } catch (WebSocketRouteConflictException expected) {
+            assertTrue(expected.getMessage().contains("wss://mock/ws"));
+        }
+        assertEquals(1, WebSocketMockHandleRegistry.sizeForTest(context));
+        assertTrue(WebSocketMockHandleRegistry.diagnoseConflicts(context).isEmpty());
         assertTrue(WebSocketMockHandleRegistry.diagnoseConflicts(mock(BrowserContext.class)).isEmpty());
     }
 
@@ -369,7 +381,7 @@ public class WebSocketRouteMockTest {
 
         firstOnMessage.accept(frame);
         ArgumentCaptor<Consumer<Object>> routeCaptor = routeHandlerCaptor();
-        verify(guard).routeWebSocket(eq(context), eq(glob), routeCaptor.capture());
+        verify(guard).routeWebSocket(eq(context), any(Pattern.class), routeCaptor.capture());
         routeCaptor.getValue().accept(secondRoute);
         assertEquals(1, calls.get());
         verify(secondRoute, never()).send(anyString());
@@ -410,6 +422,15 @@ public class WebSocketRouteMockTest {
                 WebSocketMockOptions.class,
                 WebSocketMockOptions.Builder.class,
                 WebSocketMockHandle.class,
+                WebSocketMonitorHandle.class,
+                WebSocketMonitorDsl.class,
+                WebSocketModifyHandle.class,
+                WebSocketModifyDsl.class,
+                WebSocketModifyRuleDsl.class,
+                WebSocketDelayHandle.class,
+                WebSocketDelayDsl.class,
+                WebSocketDelayRuleDsl.class,
+                WebSocketDirection.class,
                 WebSocketRouteDsl.class
         };
         for (Class<?> contract : contracts) {
@@ -457,7 +478,7 @@ public class WebSocketRouteMockTest {
         WebSocketMockHandler handler = frame -> WebSocketMockReply.of(
                 WebSocketAction.sendText("{\"token\":\"secretBody\"}"));
 
-        register(context, "wss://mock/evidence", WebSocketMockOptions.DEFAULT, handler, route);
+        register(context, "wss://mock/evidence**", WebSocketMockOptions.DEFAULT, handler, route);
         WebSocketFrame frame = mock(WebSocketFrame.class);
         when(frame.text()).thenReturn("{\"token\":\"secretFrame\"}");
         onMessageConsumer(route).accept(frame);
@@ -510,7 +531,9 @@ public class WebSocketRouteMockTest {
                                           WebSocketMockOptions options, WebSocketMockHandler handler,
                                           WebSocketRoute nativeRoute) {
         if (nativeRoute != null && nativeRoute.url() == null) {
-            when(nativeRoute.url()).thenReturn("wss://mock/default");
+            String sample = glob.contains("*") || glob.contains("?") || glob.contains("{")
+                    ? "wss://mock/default" : glob;
+            when(nativeRoute.url()).thenReturn(sample);
         }
         WebSocketMockHandle handle = handler == null
                 ? WebSocketRouteDsl.on(context).mock(glob, options)
@@ -518,7 +541,7 @@ public class WebSocketRouteMockTest {
         if (nativeRoute != null) {
             // 捕获 GuardedDriverCall 注册的回调并模拟 WebSocket 建连，否则 handler 永远不会执行。
             ArgumentCaptor<Consumer<Object>> captor = routeHandlerCaptor();
-            verify(guard).routeWebSocket(eq(context), eq(glob), captor.capture());
+            verify(guard).routeWebSocket(eq(context), any(Pattern.class), captor.capture());
             captor.getValue().accept(nativeRoute);
         }
         return handle;

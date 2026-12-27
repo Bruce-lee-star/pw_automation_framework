@@ -49,6 +49,14 @@ public final class WebSocketMockHandleRegistry {
         }
     }
 
+    /**
+     * 标记 Context 已进入关闭清理；后续 WebSocket 注册会被拒绝，防止关闭后登记“幽灵规则”。
+     * 仅 {@code WebSocketLifecycleImpl.clearContext}（Context 关闭路径）调用；规则清空不标记。
+     */
+    public static void markContextClosed(Object context) {
+        WebSocketContextGuard.markClosed(context);
+    }
+
     /** 单个句柄关闭时摘除自身（幂等）。 */
     public static void remove(Object context, WebSocketMockHandle handle) {
         if (context == null || handle == null) {
@@ -151,8 +159,9 @@ public final class WebSocketMockHandleRegistry {
     }
 
     /**
-     * 保守的 glob 重叠判定：相同、任一方为全局 {@code **}、或一方以 {@code **} 结尾且另一方以该前缀开头。
-     * 不做完整 glob 语义求交，避免把普通特定 URL 误报为冲突。
+     * glob 重叠判定：先做相同/{@code **}/前缀的保守快速判断，再委托
+     * {@link WebSocketUrlMatcher#overlaps(WebSocketUrlMatcher)} 处理路径归一化、单星号、
+     * 花括号、路径与完整 URL 交叉等形式；无法编译的旧式 Pattern 文本退化为仅保守判断。
      */
     static boolean patternsOverlap(String left, String right) {
         if (left == null || right == null) {
@@ -169,7 +178,14 @@ public final class WebSocketMockHandleRegistry {
         if (leftPrefix != null && !leftPrefix.isEmpty() && right.startsWith(leftPrefix)) {
             return true;
         }
-        return rightPrefix != null && !rightPrefix.isEmpty() && left.startsWith(rightPrefix);
+        if (rightPrefix != null && !rightPrefix.isEmpty() && left.startsWith(rightPrefix)) {
+            return true;
+        }
+        try {
+            return WebSocketUrlMatcher.compile(left).overlaps(WebSocketUrlMatcher.compile(right));
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
 
     /** 仅供测试观察：指定 context 当前登记的句柄数。 */

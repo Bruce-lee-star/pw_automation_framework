@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>方向语义：page-side route 的 send/close 作用于页面，server-side route 的 send/close 作用于真实服务端；
  * {@link WebSocketAction.Target} 由动作显式声明，框架只经 {@link WebSocketNativeSupport} 映射。</p>
  */
-public final class WebSocketMockHandle implements AutoCloseable {
+public final class WebSocketMockHandle implements WebSocketRouteHandle {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(WebSocketMockHandle.class);
     private static final int MAX_FAILURE_SNAPSHOTS = 64;
@@ -55,6 +55,11 @@ public final class WebSocketMockHandle implements AutoCloseable {
     /** 注册用 glob 的原始键（String glob 或 Pattern.pattern()；供冲突诊断）。 */
     String globKey() {
         return globKey;
+    }
+
+    /** 是否配置了动态业务 handler（没有 handler 时 mock server 首帧直接透传给页面）。 */
+    boolean hasHandler() {
+        return handler != null;
     }
 
     /** 脱敏后的 glob 展示字符串。 */
@@ -92,18 +97,23 @@ public final class WebSocketMockHandle implements AutoCloseable {
     }
 
     /**
-     * 逻辑注销（幂等）。不 unroute、不关闭 WebSocket；只让过期 handler 变 no-op 并释放强引用。
-     */
+ * 逻辑注销（幂等）。不 unroute、不关闭已有 WebSocket；只让本句柄不再执行 mock 能力：
+ * 同 Context 唯一原生 dispatcher 新建连接不再选中本句柄并退化为透明透传；已建立且连接过真实服务端的
+ * handler 连接改为双向透传。无 handler 的静态 mock 连接释放原生强引用。
+ */
     @Override
     public void close() {
         if (!active.compareAndSet(true, false)) {
             return;
         }
-        synchronized (states) {
-            for (RouteState state : states) {
-                state.releaseNativeReferences();
+        WebSocketRouteRuntime.unregister(this);
+        if (handler == null) {
+            synchronized (states) {
+                for (RouteState state : states) {
+                    state.releaseNativeReferences();
+                }
+                states.clear();
             }
-            states.clear();
         }
         WebSocketMockHandleRegistry.remove(context, this);
         LOGGER.debug("[WebSocketRoute] mock handle closed (logical unregister; native routes intentionally kept)");
@@ -111,7 +121,11 @@ public final class WebSocketMockHandle implements AutoCloseable {
 
     /** 由 GuardedDriverCall 回调入口调用（framework-internal；参数为原生 route，公开签名仍是 Object）。 */
     void onRoute(Object nativeRoute) {
-        if (!active.get() || nativeRoute == null) {
+        if (nativeRoute == null) {
+            return;
+        }
+        if (!active.get()) {
+            passThroughClosed(nativeRoute);
             return;
         }
         WebSocketConnectionView connection = WebSocketNativeSupport.connectionView(nativeRoute);
@@ -150,14 +164,20 @@ public final class WebSocketMockHandle implements AutoCloseable {
 
     /** page → server 帧回调：业务 handler 异常 fail-open；只做快照 + 快速动作，绝不回抛到事件线程。 */
     private void onPageMessage(RouteState state, Object nativeFrame) {
-        if (!active.get() || handler == null) {
+        if (handler == null) {
             return;
         }
         WebSocketFrameView view;
         try {
             view = WebSocketNativeSupport.toFrameView(state.connection, nativeFrame);
         } catch (Throwable t) {
-            failOpen(state.connection.url(), t);
+            if (active.get()) {
+                failOpen(state.connection.url(), t);
+            }
+            return;
+        }
+        if (!active.get()) {
+            forwardClosed(state, view, WebSocketAction.Target.SERVER);
             return;
         }
         if (captureEvidence()) {
@@ -180,7 +200,7 @@ public final class WebSocketMockHandle implements AutoCloseable {
 
     /** server → page 帧回调：默认转发到页面；业务 reply 可改写 / 丢弃 / 定向发送。 */
     private void onServerMessage(RouteState state, Object nativeFrame) {
-        if (!active.get() || handler == null) {
+        if (handler == null) {
             return;
         }
         WebSocketConnectionView connection = state.serverConnection == null
@@ -189,7 +209,13 @@ public final class WebSocketMockHandle implements AutoCloseable {
         try {
             view = WebSocketNativeSupport.toFrameView(connection, nativeFrame);
         } catch (Throwable t) {
-            failOpen(connection.url(), t);
+            if (active.get()) {
+                failOpen(connection.url(), t);
+            }
+            return;
+        }
+        if (!active.get()) {
+            forwardClosed(state, view, WebSocketAction.Target.PAGE);
             return;
         }
         if (captureEvidence()) {
@@ -248,19 +274,105 @@ public final class WebSocketMockHandle implements AutoCloseable {
         }
     }
 
-    /** 关闭回调：业务 onClose 可选且异常 fail-open。 */
-    private void onClose(RouteState state, Integer code, String reason) {
-        if (!active.get() || handler == null) {
+    /** 逻辑关闭后的透明透传：不受 active 闸门限制，也不累计失败计数。 */
+    private void forwardClosed(RouteState state, WebSocketFrameView view, WebSocketAction.Target target) {
+        if (view == null) {
             return;
         }
-        int closeCode = code == null ? 0 : code;
-        if (captureEvidence()) {
-            evidence.recordClose(state.connection.url(), closeCode, reason);
+        Object route = routeFor(state, target);
+        if (route == null) {
+            return;
         }
         try {
-            handler.onClose(closeCode, reason);
+            if (view.isBinary()) {
+                byte[] bytes = view.binary();
+                WebSocketNativeSupport.sendBinary(route, bytes == null ? new byte[0] : bytes);
+            } else {
+                WebSocketNativeSupport.sendText(route, view.text() == null ? "" : view.text());
+            }
         } catch (Throwable t) {
-            failOpen(state.connection.url(), t);
+            LOGGER.trace("[WebSocketRoute] closed mock fallback forward ignored: {}", t.toString());
+        }
+    }
+
+    /** 已关闭 handle 的残留原生 handler：新连接直接连接真实服务端并双向透传。 */
+    private void passThroughClosed(Object nativeRoute) {
+        WebSocketConnectionView connection;
+        Object serverRoute;
+        WebSocketConnectionView serverConnection;
+        try {
+            connection = WebSocketNativeSupport.connectionView(nativeRoute);
+            serverRoute = WebSocketNativeSupport.connectToServer(nativeRoute);
+            if (serverRoute == null) {
+                return;
+            }
+            serverConnection = WebSocketNativeSupport.connectionView(serverRoute);
+        } catch (Throwable t) {
+            LOGGER.trace("[WebSocketRoute] closed mock pass-through setup ignored: {}", t.toString());
+            return;
+        }
+        try {
+            WebSocketNativeSupport.onMessage(nativeRoute, frame -> forwardClosed(
+                    connection, frame, serverRoute));
+            WebSocketNativeSupport.onMessage(serverRoute, frame -> forwardClosed(
+                    serverConnection, frame, nativeRoute));
+            WebSocketNativeSupport.onClose(nativeRoute,
+                    (code, reason) -> closeClosed(serverRoute, code, reason));
+            WebSocketNativeSupport.onClose(serverRoute,
+                    (code, reason) -> closeClosed(nativeRoute, code, reason));
+        } catch (Throwable t) {
+            LOGGER.trace("[WebSocketRoute] closed mock pass-through wiring ignored: {}", t.toString());
+        }
+    }
+
+    private static void forwardClosed(WebSocketConnectionView connection, Object nativeFrame, Object route) {
+        try {
+            WebSocketFrameView view = WebSocketNativeSupport.toFrameView(connection, nativeFrame);
+            if (view.isBinary()) {
+                byte[] bytes = view.binary();
+                WebSocketNativeSupport.sendBinary(route, bytes == null ? new byte[0] : bytes);
+            } else {
+                WebSocketNativeSupport.sendText(route, view.text() == null ? "" : view.text());
+            }
+        } catch (Throwable t) {
+            LOGGER.trace("[WebSocketRoute] closed mock pass-through frame ignored: {}", t.toString());
+        }
+    }
+
+    private static void closeClosed(Object route, Integer code, String reason) {
+        try {
+            WebSocketNativeSupport.close(route, code == null ? 1000 : code, reason == null ? "" : reason);
+        } catch (Throwable t) {
+            LOGGER.trace("[WebSocketRoute] closed mock pass-through close ignored: {}", t.toString());
+        }
+    }
+
+    /** 关闭回调：业务 onClose 可选且异常 fail-open；关闭后清理连接状态并转发关闭到对端。 */
+    private void onClose(RouteState state, Integer code, String reason) {
+        if (!state.closed.compareAndSet(false, true)) {
+            return;
+        }
+        boolean wasActive = active.get();
+        if (wasActive && handler != null) {
+            int closeCode = code == null ? 0 : code;
+            if (captureEvidence()) {
+                evidence.recordClose(state.connection.url(), closeCode, reason);
+            }
+            try {
+                handler.onClose(closeCode, reason);
+            } catch (Throwable t) {
+                failOpen(state.connection.url(), t);
+            }
+        }
+        synchronized (states) {
+            states.remove(state);
+        }
+        if (!wasActive) {
+            Object serverRoute = state.serverRoute;
+            state.releaseNativeReferences();
+            if (serverRoute != null) {
+                closeClosed(serverRoute, code, reason);
+            }
         }
     }
 
@@ -391,6 +503,7 @@ public final class WebSocketMockHandle implements AutoCloseable {
         private final AtomicBoolean connected = new AtomicBoolean(false);
         private final AtomicBoolean closeSent = new AtomicBoolean(false);
         private final AtomicBoolean serverCloseSent = new AtomicBoolean(false);
+        private final AtomicBoolean closed = new AtomicBoolean(false);
 
         private RouteState(Object route, WebSocketConnectionView connection) {
             this.route = route;

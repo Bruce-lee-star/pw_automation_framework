@@ -24,6 +24,8 @@ RouteDsl.on(ctx)
 | --- | --- |
 | `RouteDsl.on(page)` / `RouteDsl.on(context)` | 单条规则，链到 `.register()` 立即生效 |
 | `RouteDsl.session(context)` | 一段用例多条规则，`start()` 一次性提交、`close()` 一次性注销 |
+| `RouteDsl.on(ctx).websocket("/ws/echo").monitor()` | 推荐写法：先绑定 WebSocket 匹配串（直接写路径，不用 `**`），再选 `monitor` / `modify` / `delay` / `mock` |
+| `RouteDsl.on(ctx).websocket()`（或 `WebSocketRouteDsl.on(ctx)`） | 不绑定 glob，逐条链到 `.monitor(glob)` / `.modify(glob)` / `.delay(glob)` / `.mock(glob, ...)` |
 | `RouteDsl.waitForUiFunction(page, fn, arg, timeoutMs)` | 等页面函数出现（页面未就绪时别硬点） |
 
 `register()` 返回的句柄 `close()` 幂等；即使不持有也不泄漏——`BrowserContext` 关闭时整体回收。
@@ -109,6 +111,80 @@ RouteDsl.on(ctx).api("auth/login")
 
 DELAY **不拦截响应**，收到请求后等一会儿再放行原始请求；链式上加 `matchMethod` 等条件同样有效。
 
+## WebSocket 路由：MONITOR / MODIFY / DELAY / MOCK
+
+WebSocket 能力与 HTTP RouteDSL 共享 `BrowserContext` 生命周期与清理（`RouteSession.close()`、`RouteDsl.clearRules/clearRulesAll/resetAll`、`WebSocketLifecycleImpl.clearContext`），但入口是 `websocket()`。String 匹配串默认按 **URL path** 匹配：直接写 `/ws/echo` 即可，不需要 `**`，框架层会忽略 scheme/host/port/query 并补齐缺失的前导 `/`（含 `{ws,wss}/echo` 花括号写法）；含 `://` 的完整 URL glob（scheme 仅允许 `ws`/`wss`）与 `Pattern` 仍按完整 URL 匹配（`Pattern` 为正则查找）。路径模式中若出现 `?key=value` 形式的 query 写法会在注册期被拒绝，query 敏感匹配请使用完整 URL glob 或 `Pattern`。
+
+**单 Dispatcher 架构与固定能力优先级**：同一 `BrowserContext` 只向 Playwright 注册**一个**原生 `routeWebSocket` catch-all handler；所有规则在框架内部统一派发，不再按能力各自注册原生 handler。四种能力固定优先级为 **`MOCK > MODIFY > DELAY > MONITOR`**（不提供用户自定义 priority 参数）：MOCK 作为最上游决定真实上游或 Mock 替身；帧阶段固定为 `MODIFY → DELAY → MONITOR → 出口`，page→server 与 server→page 两个方向顺序一致，MOCK 生成帧同样经过 `MODIFY → DELAY → MONITOR` 再到页面。同能力规则：MOCK / MODIFY / DELAY 重叠 glob 注册阶段 fail-fast 抛 `WebSocketRouteConflictException`（String glob 用 NFA 状态乘积精确判断交集；涉及 `Pattern` 的正则语义交集不可判定，按保守策略同能力注册直接 fail-fast）；MONITOR 只读，支持同 URL 多句柄按注册顺序全部串联观察。String 模式在注册阶段先编译校验（空白或非法 glob 直接抛 `IllegalArgumentException`，且不创建 runtime / 原生 dispatcher），并缓存匹配 Pattern。`on(Page)` 当前规范化为所属 `BrowserContext` 作用域注册（Page 与 Context 同属一个规则池）。
+
+| 能力 | 作用 | 是否改变帧 |
+| --- | --- | --- |
+| `monitor(glob)` | 连接真实服务端，双向帧原样透传，按文本/二进制/方向匹配并断言，可 `awaitMatch()` / `awaitConnection()`；同 URL 多个 MONITOR 按注册顺序全部串联观察 | 否 |
+| `modify(glob)` | 按方向声明式替换/丢弃/透传帧，同句柄首条命中规则生效；同 URL 重叠注册 fail-fast；优先级高于 DELAY / MONITOR | 是（未命中透传） |
+| `delay(glob)` | 按方向延迟转发匹配帧，未命中立即透传，队列超限 fail-open；同 URL 重叠注册 fail-fast；优先级高于 MONITOR | 否（只慢） |
+| `mock(glob, options/handler)` | 直接接管 WebSocket 会话并按静态帧或 handler 回帧；重叠 MOCK glob 注册 fail-fast；优先级最高，Mock 生成帧继续经过 MODIFY / DELAY / MONITOR | 是（完全伪造） |
+
+```java
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketDirection;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketRouteHandle;
+
+// 推荐入口：先绑定 glob，再选能力（与 HTTP api(pattern).monitor() 对齐）
+WebSocketRouteHandle handle = RouteDsl.on(ctx).websocket("/ws/echo")
+        .monitor()
+        .expectTextContains("hello")
+        .direction(WebSocketDirection.SERVER_TO_PAGE)   // ANY / PAGE_TO_SERVER / SERVER_TO_PAGE
+        .timeoutMs(4000)                               // 毫秒
+        .minMatches(1)
+        .autoStopOnMatch(false)
+        .register();
+// handle.close(); 或 try-with-resources 自动关闭
+
+// MONITOR：观察真实回显并等待断言命中
+try (var monitor = RouteDsl.on(ctx).websocket("/ws/echo")
+        .monitor()
+        .expectTextContains("hello")
+        .register()) {
+    // ... 触发真实 WebSocket 往返 ...
+    monitor.awaitMatch();          // 返回命中的 WebSocketFrameView；超时或提前关闭抛 AssertionError
+    monitor.awaitConnection();
+    monitor.assertNoFailures();
+}
+
+// MODIFY：首条命中规则生效；支持 replaceText(String|Function)、replaceBinary(byte[]|Function)、drop()、forward()
+try (var modify = RouteDsl.on(ctx).websocket()
+        .modify("/ws/echo")
+        .pageToServer()
+            .whenTextContains("ping")
+            .replaceText("pong")
+        .serverToPage()
+            .whenTextRegex("pong")
+            .replaceText(frame -> frame.text().toUpperCase())
+        .register()) {
+    modify.assertNoFailures();
+}
+
+// DELAY：按方向延迟，默认 maxPendingFrames=256；逻辑关闭/连接关闭会取消待发送帧
+try (var delay = RouteDsl.on(ctx).websocket()
+        .delay("/ws/echo")
+        .pageToServer()
+            .whenTextContains("slow")
+            .delayMs(350)              // 毫秒
+        .maxPendingFrames(16)
+        .register()) {
+    delay.assertNoFailures();
+}
+```
+
+WS 帧匹配条件：`whenAny()` / `whenFrame(Predicate<WebSocketFrameView>)` / `whenTextEquals` / `whenTextContains` / `whenTextRegex` / `whenBinaryEquals`。可观测计数：MONITOR 的 `connectionCount()` / `closedConnectionCount()` / `frameCount()` / `matchedCount()` / `lastMatch()` / `frames()`；MODIFY 的 `modifiedCount()` / `droppedCount()` / `ruleCount()`；DELAY 的 `delayedCount()` / `pendingDelayedFrames()` / `ruleCount()`。
+
+**统一句柄**：四类句柄都实现 `WebSocketRouteHandle`（`isActive()` / `failureCount()` / `failures()` / `assertNoFailures()` / `close()`），可统一收集、统一关闭。`close()` 幂等，失败计数在关闭后仍保留，适合 try-with-resources 收尾后断言。
+
+**注销口径**：句柄 `close()` 一律**逻辑注销**——不 `unroute`、不关真实连接；关闭后规则立即从运行时摘除：MONITOR 停止观察/匹配，MODIFY 停止改写，DELAY 取消待发送帧并立即透传，MOCK 规则不再拦截新连接。运行时保留那唯一一个原生 handler 以复用；全部规则清空后，新连接退化为「连接真实服务端 + 双向透传」，不累积、不重复注册原生 handler。已建立连接上的能力句柄关闭后，按该句柄既有语义转为透传。直接调用 `context.close()` 会通过 Context `onClose` 钩子自动清理 runtime、句柄注册表与证据；MOCK 连接真实服务端时，服务端主动关闭会通知 handler `onClose` 并幂等传播到页面。Context 关闭清理后迟到注册会被 `WebSocketContextGuard` 拒绝（`IllegalStateException`）；`clearRules` 不标记关闭，允许同 Context 重新注册。
+
+**只清 WebSocket（不影响 HTTP Route）**：`RouteDsl.on(ctx).websocket().clearRules()`、`WebSocketRouteDsl.clearRules(ctx)`、`WebSocketRouteDsl.clearRulesAll()`，返回本次实际关闭的句柄数；重复调用返回 0。动作或谓词异常均 fail-open 透传并计入 `failureCount()`，用 `assertNoFailures()` 暴露。
+
+本地真实 E2E 靶场：`ws://127.0.0.1:8900/ws/echo`（`RouteTestBedServer 8899` 自动启动，或 `WebSocketEchoServer 8900`）；参考用例 `WebSocketRouteCapabilityE2ETest`。
+
 ## 提交：`register()` 还是 `done().start()`
 
 - `register()`：一段立即提交，返回可注销句柄，适合"一条规则一句话"。
@@ -132,7 +208,7 @@ try (var session = RouteDsl.session(ctx)) {
 ## 采集与断言的落地口径
 
 - 默认只有 `MONITOR` 渠道会被采集。MOCK / MODIFY / DELAY 的记录要显式 `.capture()`，或全局打开 `route.capture.all.type=true`。
-- 响应体默认就采；确实不要体时 `.captureBody(false)`，超大响应用 `captureBodyLimitBytes(n)` 设上限——否则日志与报告会被一整页 JSON 撑爆。
+- 响应体默认就采且**整份保留、不截断**（供"取整响应改节点后当 mock 回放"）；不要体时 `.captureBody(false)`。`captureBodyLimitBytes(n)` 仅保留配置位，不参与截断。
 - 监控断言失败不会静默：`CaptureContext.hasAssertionFailures()` 可查，`buildFailureReport()` 出明细。要在步骤边界上判定，先进 `markStepStart()`。
 
 ## 常见错误清单

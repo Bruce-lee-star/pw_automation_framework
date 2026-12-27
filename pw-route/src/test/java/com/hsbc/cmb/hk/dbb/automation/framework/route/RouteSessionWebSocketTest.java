@@ -20,11 +20,13 @@ import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -106,11 +108,11 @@ public class RouteSessionWebSocketTest {
         when(route.url()).thenReturn("wss://mock/fail?token=secretUrl");
         when(route.protocols()).thenReturn(List.of());
         WebSocketMockHandle handle = WebSocketRouteDsl.on(context).mock(
-                "wss://mock/fail",
+                "wss://mock/fail**",
                 frame -> WebSocketMockReply.of(WebSocketAction.sendTextToServer("to-server")));
 
         ArgumentCaptor<Consumer<Object>> routeCaptor = ArgumentCaptor.forClass(Consumer.class);
-        verify(guard).routeWebSocket(eq(context), eq("wss://mock/fail"), routeCaptor.capture());
+        verify(guard).routeWebSocket(eq(context), any(Pattern.class), routeCaptor.capture());
         routeCaptor.getValue().accept(route);
 
         ArgumentCaptor<Consumer<WebSocketFrame>> frameCaptor = ArgumentCaptor.forClass(Consumer.class);

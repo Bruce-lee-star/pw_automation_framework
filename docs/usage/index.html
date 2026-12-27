@@ -103,6 +103,7 @@
   <div class="grp">网络拦截</div>
   <a href="#route">7 · Route 怎么用</a>
   <a href="#route-recipes">8 · Route 实战配方</a>
+  <a href="#websocket">8+ · WebSocket 路由</a>
   <a href="#api-test">9 · 接口测试（REST Assured）</a>
   <div class="grp">配置与运维</div>
   <a href="#config">10 · 配置属性</a>
@@ -595,7 +596,7 @@ try (AutoCloseable handle = RouteDsl.on(page)     // 也可 RouteDsl.on(context)
         .expectBodyContains("Alice")     // 文本/XML/HTML 均可
         .timeout(10)                     // 断言等待窗口（秒，0=不超时）
     .register();</code></pre>
-  <div class="tip"><b>默认即采集</b>：<code>.monitor()</code> 段默认记录请求/响应（响应体按 64 KiB 截断）。要关闭用 <code>.capture(false)</code> / <code>.captureBody(false)</code>。</div>
+  <div class="tip"><b>默认即采集</b>：<code>.monitor()</code> 段默认记录请求/响应（<b>响应体整份保留、不截断</b>；<code>captureBodyLimitBytes</code> 仅保留配置位、不参与截断）。要关闭用 <code>.capture(false)</code> / <code>.captureBody(false)</code>。</div>
 
   <h3><span class="tag t-mock">MOCK</span>静态伪造响应</h3>
 <pre><code>RouteDsl.on(page)
@@ -694,6 +695,74 @@ RouteDsl.on(page)
       <tr><td></td><td></td><td>✓</td><td>intercept</td><td>慢交付"真实+改写"</td><td>⚠ 已知限制</td></tr>
     </tbody>
   </table>
+
+  <h3 id="websocket">WebSocket 路由（MONITOR / MODIFY / DELAY / MOCK）</h3>
+  <p class="lead">WebSocket 能力挂在同一个 <code>BrowserContext</code> 上，String 规则默认是 <b>URL 路径匹配</b>：用户直接写 <code>/ws/echo</code> 即可，<b>不需要手写 <code>**</code></b>，框架层按实际 WebSocket URL 的 path 匹配（自动忽略 scheme / host / port / query，并补齐缺少的前导 <code>/</code>）；需要按完整 URL 或正则匹配时仍可传带 <code>://</code> 的 URL glob 或 <code>Pattern</code>。推荐入口 <code>RouteDsl.on(ctx).websocket("/ws/echo").monitor()</code>（先绑定匹配串再选能力，与 HTTP <code>api(pattern).monitor()</code> 对齐）；也可用 <code>RouteDsl.on(ctx).websocket()</code> 或 <code>WebSocketRouteDsl.on(ctx)</code> 逐条指定。</p>
+  <p class="note"><b>单 Dispatcher 与固定能力优先级</b>：同一 <code>BrowserContext</code> 只向 Playwright 注册<b>一个</b>原生 <code>routeWebSocket</code> catch-all handler，所有规则在框架内部统一派发。四种能力固定优先级为 <code>MOCK &gt; MODIFY &gt; DELAY &gt; MONITOR</code>（不暴露用户自定义 priority 参数）：连接层 MOCK 位于最上游决定真实上游或 Mock 替身；帧阶段固定为 <code>MODIFY → DELAY → MONITOR → 出口</code>，page→server 与 server→page 两个方向顺序一致；MOCK 生成帧同样经过 <code>MODIFY → DELAY → MONITOR</code> 再到页面。同一能力内：MOCK / MODIFY / DELAY 重叠 glob 注册阶段 fail-fast（<code>WebSocketRouteConflictException</code>，String glob 通过 NFA 状态乘积精确判断交集，覆盖单星号/花括号/任意位置通配、路径与完整 URL 交叉等；涉及 <code>Pattern</code> 的正则语义交集不可判定，按保守策略同能力注册直接 fail-fast），MONITOR 只读允许同 URL 多句柄按注册顺序并存。<code>on(Page)</code> 当前规范化为所属 <code>BrowserContext</code> 作用域注册（Page 与 Context 同属一个规则池）。</p>
+  <table>
+    <thead><tr><th>能力</th><th>作用</th><th>是否改变帧</th></tr></thead>
+    <tbody>
+      <tr><td><span class="tag t-mon">MONITOR</span></td><td>连真实服务端，双向帧原样透传；按文本 / 二进制 / 方向匹配并断言，支持 <code>awaitMatch()</code> / <code>awaitConnection()</code>；同 URL 多个 MONITOR 按注册顺序全部串联观察</td><td>否</td></tr>
+      <tr><td><span class="tag t-mod">MODIFY</span></td><td>按方向声明式替换 / 丢弃 / 透传帧；同句柄首条命中规则生效，未命中透传；同 URL 重叠注册 fail-fast；优先级高于 DELAY / MONITOR</td><td>是</td></tr>
+      <tr><td><span class="tag t-del">DELAY</span></td><td>按方向延迟转发匹配帧；未命中立即透传，待发送队列超限 fail-open；同 URL 重叠注册 fail-fast；优先级高于 MONITOR</td><td>否（只慢）</td></tr>
+      <tr><td><span class="tag t-mock">MOCK</span></td><td><code>WebSocketRouteDsl.mock(glob, options/handler)</code> 接管会话并静态回帧或走 handler；重叠 MOCK glob 注册 fail-fast；优先级最高，Mock 生成帧继续经过 MODIFY / DELAY / MONITOR</td><td>是（完全伪造）</td></tr>
+    </tbody>
+  </table>
+<pre><code>import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketDirection;
+import com.hsbc.cmb.hk.dbb.automation.framework.route.dsl.websocket.WebSocketRouteHandle;
+
+// 推荐写法：先绑定 glob，再选能力（与 HTTP api(pattern).monitor() 对齐）
+WebSocketRouteHandle handle = RouteDsl.on(ctx).websocket("/ws/echo")
+        .monitor()
+        .expectTextContains("hello")
+        .register();
+// handle.close(); 或 try-with-resources 自动关闭
+
+// MONITOR：观察真实回显并等待断言命中
+try (var monitor = RouteDsl.on(ctx).websocket("/ws/echo")
+        .monitor()
+        .expectTextContains("hello")
+        .direction(WebSocketDirection.SERVER_TO_PAGE)   // ANY / PAGE_TO_SERVER / SERVER_TO_PAGE
+        .timeoutMs(4000)                               // 毫秒
+        .minMatches(1)
+        .autoStopOnMatch(false)
+        .register()) {
+    // ... 触发真实 WebSocket 往返 ...
+    monitor.awaitMatch();          // 返回命中的 WebSocketFrameView；超时或提前关闭抛 AssertionError
+    monitor.awaitConnection();
+    monitor.assertNoFailures();
+}
+
+// MODIFY：首条命中规则生效；支持 replaceText(String|Function)、replaceBinary(byte[]|Function)、drop()、forward()
+try (var modify = RouteDsl.on(ctx).websocket("/ws/echo")
+        .modify()
+        .pageToServer()
+            .whenTextContains("ping")
+            .replaceText("pong")
+        .serverToPage()
+            .whenTextRegex("pong")
+            .replaceText(frame -&gt; frame.text().toUpperCase())
+        .register()) {
+    modify.assertNoFailures();
+}
+
+// DELAY：按方向延迟，默认 maxPendingFrames=256；逻辑关闭/连接关闭会取消待发送帧
+try (var delay = RouteDsl.on(ctx).websocket("/ws/echo")
+        .delay()
+        .pageToServer()
+            .whenTextContains("slow")
+            .delayMs(350)              // 毫秒
+        .maxPendingFrames(16)
+        .register()) {
+    delay.assertNoFailures();
+}</code></pre>
+  <div class="note">
+    <b>帧匹配</b>：<code>whenAny()</code> / <code>whenFrame(Predicate&lt;WebSocketFrameView&gt;)</code> / <code>whenTextEquals</code> / <code>whenTextContains</code> / <code>whenTextRegex</code> / <code>whenBinaryEquals</code>。<b>URL 匹配</b>：路径串 <code>/ws/echo</code>（或 <code>ws/echo</code> 自动补前导 <code>/</code>）按 path 完整匹配并忽略 query；带 <code>://</code> 的完整 URL glob（scheme 仅允许 <code>ws</code>/<code>wss</code>）与 <code>Pattern</code> 按完整 URL 匹配。路径模式里写 query 形式（如 <code>/ws/echo?token=1</code>）会在注册期被拒绝，query 敏感匹配请用完整 URL glob 或 <code>Pattern</code>；单字符 <code>?</code> 通配符仍可用。String 模式在注册阶段编译校验（空白、非法 glob、非法 scheme 或明显 query 误用直接抛 <code>IllegalArgumentException</code>，且失败发生在创建 runtime/原生 dispatcher 之前）；注册阶段已缓存匹配 Pattern 与冲突检测用 witness。<br>
+    <b>可观测计数</b>：MONITOR 的 <code>connectionCount()</code> / <code>closedConnectionCount()</code> / <code>frameCount()</code> / <code>matchedCount()</code> / <code>lastMatch()</code> / <code>frames()</code>；MODIFY 的 <code>modifiedCount()</code> / <code>droppedCount()</code> / <code>ruleCount()</code>；DELAY 的 <code>delayedCount()</code> / <code>pendingDelayedFrames()</code> / <code>ruleCount()</code>。<br>
+    <b>统一句柄</b>：四类句柄都实现 <code>WebSocketRouteHandle</code>（<code>isActive()</code> / <code>failureCount()</code> / <code>failures()</code> / <code>assertNoFailures()</code> / <code>close()</code>），可统一收集、统一关闭；失败计数在关闭后仍保留。<br>
+    <b>注销口径</b>：句柄 <code>close()</code> 一律<b>逻辑注销</b>且幂等，不 <code>unroute</code>、不关真实连接；关闭后规则立即从运行时摘除：MONITOR 停止观察/匹配，MODIFY 停止改写，DELAY 取消待发送帧并立即透传，MOCK 规则不再拦截新连接。运行时保留那唯一一个原生 handler 以复用；全部规则清空后，新连接退化为「连接真实服务端 + 双向透传」，不累积、不重复注册原生 handler。已建立连接上的能力句柄关闭后，按该句柄既有语义转为透传。直接调用 <code>context.close()</code> 也会通过 Context <code>onClose</code> 钩子自动清理 runtime、句柄注册表与证据；MOCK 连接真实服务端时服务端主动关闭会通知 handler <code>onClose</code> 并幂等传播到页面。Context 关闭清理后迟到注册会被拒绝（<code>IllegalStateException</code>）；<code>clearRules</code> 不标记关闭，允许同 Context 重新注册。动作或谓词异常均 fail-open 透传并计入 <code>failureCount()</code>，用 <code>assertNoFailures()</code> 暴露。<br>
+    <b>只清 WebSocket</b>：<code>RouteDsl.on(ctx).websocket().clearRules()</code> / <code>WebSocketRouteDsl.clearRules(ctx)</code> / <code>WebSocketRouteDsl.clearRulesAll()</code>，只关闭 WebSocket 句柄、不影响 HTTP Route，返回本次实际关闭数量。  </div>
+  <div class="tip"><b>真实 E2E 靶场</b>：<code>ws://127.0.0.1:8900/ws/echo</code>（文本/二进制原样回显、ping→pong、close 回显）；<code>RouteTestBedServer 8899</code> 自动随主服务启动在 8900，或独立运行 <code>WebSocketEchoServer 8900</code>。参考用例：<code>WebSocketRouteCapabilityE2ETest</code>。</div>
 
   <div class="warn"><b>规则生命周期（重要）</b>：每个 scenario 结束时框架会自动清理 Route 规则——所以 <b>Route 规则不跨 scenario 保留</b>。同一 scenario 内若想换一批规则，用 <code>RouteDsl.clearRules(page)</code>，随后重新 <code>register()</code>；只想跑完某段就撤，用 <code>register()</code> 返回的句柄 <code>close()</code>（或 try-with-resources 自动关）。</div>
   <div class="warn"><b>两条最易误用点</b>：① <code>MONITOR 断言 + static MOCK</code> 时，断言对象是<b>你伪造的夹具</b>而非真实响应（合法，但易误判为"没生效"）；② <code>interceptResponse()</code> 与静态 <code>status/body/headers</code> 互斥。</div>

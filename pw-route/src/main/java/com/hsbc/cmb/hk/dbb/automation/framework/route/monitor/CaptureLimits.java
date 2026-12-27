@@ -18,7 +18,7 @@ final class CaptureLimits {
      */
     static final String PREVIEW_MASK = "*****";
 
-    /** 响应体采集截断上限默认值（字节，64 KiB）。 */
+    /** 响应体采集上限配置位默认值（字节，64 KiB）；当前运行时整份保留响应体，本常量不参与截断。 */
     static final int DEFAULT_BODY_LIMIT_BYTES = 64 * 1024;
 
     /** 请求体预览截断上限（字节，2 KiB；与 CapturedExchange 的 postDataPreview 一致）。 */

@@ -10,6 +10,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 /**
  * Pattern 绑定 —— 每个 pattern 对应一个 Playwright 原生 {@code context.route()} 注册。
@@ -64,15 +66,23 @@ public final class PatternBinder implements AutoCloseable {
     private volatile AutoCloseable nativeHandle;
     /** 当前原生路由的 times（null=不限次数）；规则变更时据此判断是否需要重绑。 */
     private volatile Integer nativeTimes;
+    /**
+     * 有限次数的剩余可调用次数（null=不限）。Playwright 在次数用尽后会把原生 handler 自行摘除，
+     * 客户端收不到通知；本计数用于识别"驱动绑定已耗尽"，避免同 pattern 重新注册时因 times 相同
+     * 误判无需重绑而永久失去拦截。
+     */
+    private volatile AtomicInteger remainingInvocations;
 
     private PatternBinder(BrowserContext context, String pattern, RouteRuntime runtime,
-                          AutoCloseable nativeHandle, boolean degraded, Integer nativeTimes) {
+                          AutoCloseable nativeHandle, boolean degraded, Integer nativeTimes,
+                          AtomicInteger remainingInvocations) {
         this.context = context;
         this.pattern = pattern;
         this.runtime = runtime;
         this.nativeHandle = nativeHandle;
         this.degraded = degraded;
         this.nativeTimes = nativeTimes;
+        this.remainingInvocations = remainingInvocations;
     }
 
     /**
@@ -84,12 +94,13 @@ public final class PatternBinder implements AutoCloseable {
      */
     public static PatternBinder bind(BrowserContext context, ApiSpec spec, RouteRuntime runtime) {
         Integer times = spec.nativeTimes();
-        AutoCloseable handle = doBind(context, spec, runtime, times);
+        AtomicInteger remaining = times == null ? null : new AtomicInteger(times);
+        AutoCloseable handle = doBind(context, spec, runtime, times, remaining);
         if (handle != null) {
             // 首次成功注册即宣告覆盖范围：此刻"HTTP 缓存被绕开"才成立，且揭示 SW / 下载 /
             // 重定向 / 导航代次四条观测边界（一次性，JVM 内只告警一次，不影响任何行为）。
             CoverageScope.announceOnce();
-            return new PatternBinder(context, spec.pattern(), runtime, handle, false, times);
+            return new PatternBinder(context, spec.pattern(), runtime, handle, false, times, remaining);
         }
         if (isFailClosed(spec)) {
             // A conforming FAIL_FAST guard throws instead of returning null; never degrade silently here.
@@ -97,7 +108,7 @@ public final class PatternBinder implements AutoCloseable {
                     + spec.pattern() + " capability=" + spec.capability());
         }
         reportDegradedRegistration(spec, GuardedDriverCall.bindBoundMs());
-        return new PatternBinder(context, spec.pattern(), runtime, NOOP_HANDLE, true, times);
+        return new PatternBinder(context, spec.pattern(), runtime, NOOP_HANDLE, true, times, remaining);
     }
 
     /**
@@ -105,7 +116,7 @@ public final class PatternBinder implements AutoCloseable {
      * 行为类能力失败即抛（fail-closed），观测类能力降级返回 null。
      */
     private static AutoCloseable doBind(BrowserContext context, ApiSpec spec, RouteRuntime runtime,
-                                        Integer times) {
+                                        Integer times, AtomicInteger remaining) {
         // Wildcard normalisation of the pattern; spec.pattern() keeps the business-level endpoint
         // (response pairing matches on ApiSpec, not on the URL).
         String glob = RoutePatterns.normalize(spec.pattern());
@@ -120,9 +131,17 @@ public final class PatternBinder implements AutoCloseable {
                 "bind:" + spec.pattern(), bindBoundMs,
                 isFailClosed(spec) ? GuardedDriverCall.OnTimeout.FAIL_FAST
                         : GuardedDriverCall.OnTimeout.WARN_AND_ABANDON,
-                () -> context.route(glob, route -> onRoute(route, runtime, spec.pattern()),
-                        times == null ? null
-                                : new BrowserContext.RouteOptions().setTimes(times)));
+                () -> {
+                    Consumer<Route> handler = route -> {
+                        if (remaining != null) {
+                            remaining.decrementAndGet();
+                        }
+                        onRoute(route, runtime, spec.pattern());
+                    };
+                    return context.route(glob, handler,
+                            times == null ? null
+                                    : new BrowserContext.RouteOptions().setTimes(times));
+                });
     }
 
     private static boolean isFailClosed(ApiSpec spec) {
@@ -177,23 +196,31 @@ public final class PatternBinder implements AutoCloseable {
             if (closed.get()) {
                 return false;
             }
-            if (java.util.Objects.equals(nativeTimes, desired)) {
+            AtomicInteger currentRemaining = remainingInvocations;
+            boolean exhausted = currentRemaining != null && currentRemaining.get() <= 0;
+            if (java.util.Objects.equals(nativeTimes, desired) && !exhausted) {
                 return true;
             }
             // 撤销旧绑定：与 close 同口径 WARN_AND_ABANDON；界内无回包仍继续重绑，
             // 未确证状态由调用方（RouteRuntimeImpl）标记 runtime degraded 兜底。
-            Object ack = GuardedDriverCallRegistry.channelFor(context).guarded("unroute:" + pattern,
-                    GuardedDriverCall.unrouteBoundMs(), GuardedDriverCall.OnTimeout.WARN_AND_ABANDON, () -> {
-                        nativeHandle.close();
-                        return Boolean.TRUE;
-                    });
+            // 次数已耗尽时 Playwright 已自行摘除原生 handler，无需再 unroute。
+            Object ack = Boolean.TRUE;
+            if (!exhausted) {
+                ack = GuardedDriverCallRegistry.channelFor(context).guarded("unroute:" + pattern,
+                        GuardedDriverCall.unrouteBoundMs(), GuardedDriverCall.OnTimeout.WARN_AND_ABANDON, () -> {
+                            nativeHandle.close();
+                            return Boolean.TRUE;
+                        });
+            }
+            AtomicInteger nextRemaining = desired == null ? null : new AtomicInteger(desired);
             AutoCloseable handle;
             try {
-                handle = doBind(context, spec, runtime, desired);
+                handle = doBind(context, spec, runtime, desired, nextRemaining);
             } catch (RuntimeException e) {
                 // 旧句柄已注销、新绑定失败：必须清状态，避免后续注册误判"次数未变"而不再重试
                 nativeHandle = NOOP_HANDLE;
                 nativeTimes = null;
+                remainingInvocations = null;
                 degraded = true;
                 throw e;
             }
@@ -208,6 +235,7 @@ public final class PatternBinder implements AutoCloseable {
                 CoverageScope.announceOnce();
             }
             nativeTimes = desired;
+            remainingInvocations = nextRemaining;
             return Boolean.TRUE.equals(ack);
         }
     }
