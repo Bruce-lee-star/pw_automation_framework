@@ -956,14 +956,18 @@ class MigrationHtmlContractTest {
         // index 用 blockingApis（失败 API 数）与 blocking（逐字段差异数）分别展示，避免口径冲突
         JsonNode equalEntry = manifest.path("classes").get(0);
         assertThat(equalEntry.path("cases").asInt()).isEqualTo(1);
-        assertThat(equalEntry.path("passedCases").asInt()).isEqualTo(0);
-        assertThat(equalEntry.path("passPct").asInt()).isEqualTo(0);
+        assertThat(equalEntry.path("outcomeAvailable").asBoolean()).isFalse();
+        assertThat(equalEntry.path("passedCases").asInt()).isZero();
+        assertThat(equalEntry.path("failedCases").asInt()).isZero();
+        assertThat(equalEntry.path("passPct").asInt()).isZero();
         assertThat(equalEntry.path("blockingApis").asInt()).isEqualTo(1);
         assertThat(equalEntry.path("blocking").asInt()).isEqualTo(1);
         assertThat(equalEntry.path("mismatch").asInt()).isEqualTo(1);
         JsonNode diffEntry = manifest.path("classes").get(1);
-        assertThat(diffEntry.path("passedCases").asInt()).isEqualTo(1);
-        assertThat(diffEntry.path("passPct").asInt()).isEqualTo(100);
+        assertThat(diffEntry.path("outcomeAvailable").asBoolean()).isFalse();
+        assertThat(diffEntry.path("passedCases").asInt()).isZero();
+        assertThat(diffEntry.path("failedCases").asInt()).isZero();
+        assertThat(diffEntry.path("passPct").asInt()).isZero();
         assertThat(diffEntry.path("blockingApis").asInt()).isEqualTo(0);
         assertThat(diffEntry.path("equal").asInt()).isEqualTo(1);
 
@@ -1016,6 +1020,84 @@ class MigrationHtmlContractTest {
         assertThat(caseHtml.substring(headerStart, endpointsStart))
                 .doesNotContain("/api/equal")
                 .doesNotContain("/api/echo");
+    }
+
+    @Test
+    @DisplayName("对比失败不代表用例失败：passedCases/failedCases 只取真实 runner 状态，与 API 比对结论正交")
+    void comparisonFailureDoesNotFailTestCase() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ArrayNode apis = (ArrayNode) report.get("apis");
+        apis.removeAll();
+        appendApi(apis, "DiffE2ETest#runnerPassesWithDiff", "GET", "/api/diff", "FAIL",
+                "response.body.amount", "FIELD_MISMATCH", "100", "120");
+        appendApi(apis, "DiffE2ETest#runnerFailsWithoutDiff", "GET", "/api/equal", "EQUAL",
+                "", "", "", "");
+        ObjectNode runsNode = report.putObject("runs");
+        runsNode.putObject("baseline").putObject("run").put("records", 2);
+        ObjectNode candRun = runsNode.putObject("candidate");
+        candRun.putObject("run").put("records", 2);
+        ArrayNode candidateCases = candRun.putArray("cases");
+        candidateCases.addObject().put("caseId", "DiffE2ETest#runnerPassesWithDiff")
+                .put("logicalCaseKey", "DiffE2ETest#runnerPassesWithDiff")
+                .put("status", "PASSED").put("statusInferred", false);
+        candidateCases.addObject().put("caseId", "DiffE2ETest#runnerFailsWithoutDiff")
+                .put("logicalCaseKey", "DiffE2ETest#runnerFailsWithoutDiff")
+                .put("status", "FAILED").put("statusInferred", false);
+
+        new MigrationHtmlRenderer().renderPages(report, out, "index.html");
+
+        JsonNode entry = MAPPER.readTree(out.resolve("class-index.json").toFile())
+                .path("classes").get(0);
+        assertThat(entry.path("outcomeAvailable").asBoolean()).isTrue();
+        assertThat(entry.path("passedCases").asInt()).isEqualTo(1);
+        assertThat(entry.path("failedCases").asInt()).isEqualTo(1);
+        assertThat(entry.path("passPct").asInt()).isEqualTo(50);
+        assertThat(entry.path("blockingApis").asInt()).isEqualTo(1);
+
+        String classHtml = Files.readString(out.resolve(entry.path("pageHref").asText()),
+                StandardCharsets.UTF_8);
+        assertThat(classHtml)
+                .contains(">PASSED<")
+                .contains(">FAILED<")
+                .doesNotContain("data-section=\"runner-outcome-unavailable\"");
+        String passingCase = Files.readString(out.resolve("case-DiffE2ETest-runnerPassesWithDiff.html"),
+                StandardCharsets.UTF_8);
+        assertThat(passingCase)
+                .contains("data-section=\"test-result\"")
+                .contains(">PASSED<")
+                .contains(">Mismatch<");
+    }
+
+    @Test
+    @DisplayName("无真实 runner 结果时：Test result 显式不可用，不用比对结论伪造通过率或失败用例")
+    void comparisonResultDoesNotFabricateRunnerOutcome() throws IOException {
+        ObjectNode report = report("{\"amount\":100}");
+        ObjectNode runsNode = report.putObject("runs");
+        runsNode.putObject("baseline").putObject("run").put("records", 1);
+        ObjectNode candRun = runsNode.putObject("candidate");
+        candRun.putObject("run").put("records", 1);
+        candRun.putArray("cases").addObject().put("caseId", "deposit")
+                .put("logicalCaseKey", "deposit").put("status", "PASSED")
+                .put("statusInferred", true);
+
+        new MigrationHtmlRenderer().renderPages(report, out, "index.html");
+        assertThat(MAPPER.readTree(out.resolve("class-index.json").toFile())
+                .path("compare").asBoolean()).isTrue();
+
+        JsonNode entry = MAPPER.readTree(out.resolve("class-index.json").toFile())
+                .path("classes").get(0);
+        assertThat(entry.path("outcomeAvailable").asBoolean()).isFalse();
+        assertThat(entry.path("passedCases").asInt()).isZero();
+        assertThat(entry.path("failedCases").asInt()).isZero();
+        assertThat(entry.path("passPct").asInt()).isZero();
+
+        String classHtml = Files.readString(out.resolve(entry.path("pageHref").asText()),
+                StandardCharsets.UTF_8);
+        assertThat(classHtml).contains("data-section=\"runner-outcome-unavailable\"");
+        String caseHtml = Files.readString(out.resolve("case-deposit.html"), StandardCharsets.UTF_8);
+        assertThat(caseHtml)
+                .contains("data-section=\"test-result\"")
+                .doesNotContain(">PASSED<");
     }
 
     @Test

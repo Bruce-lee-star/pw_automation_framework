@@ -99,6 +99,10 @@ public final class AggregateBuilder {
         out.put("available", !classLinks.isEmpty() || model.containsKey("migrationLink"));
         int cases = 0;
         int passed = 0;
+        int failed = 0;
+        int errors = 0;
+        int skipped = 0;
+        boolean outcomeAvailable = false;
         int calls = 0;
         int blockingApis = 0;
         int blockingDiffs = 0;
@@ -129,6 +133,10 @@ public final class AggregateBuilder {
             int c = intOf(link.get("cases"));
             cases += c;
             passed += Math.min(c, intOf(link.get("passedCases")));
+            failed += Math.min(c, intOf(link.get("failedCases")));
+            errors += Math.min(c, intOf(link.get("errorCases")));
+            skipped += Math.min(c, intOf(link.get("skippedCases")));
+            outcomeAvailable |= boolOf(link.get("outcomeAvailable"));
             calls += intOf(link.get("occurrences"));
             blockingApis += intOf(link.get("blockingApis"));
             blockingDiffs += intOf(link.get("blocking"));
@@ -147,8 +155,12 @@ public final class AggregateBuilder {
         }
         out.put("cases", cases);
         out.put("passedCases", passed);
-        out.put("failedCases", cases - passed);
-        out.put("passPct", cases == 0 ? 0 : (int) Math.round(passed * 100.0 / cases));
+        out.put("failedCases", failed);
+        out.put("errorCases", errors);
+        out.put("skippedCases", skipped);
+        out.put("outcomeAvailable", outcomeAvailable);
+        out.put("passPct", outcomeAvailable && cases > 0
+                ? (int) Math.round(passed * 100.0 / cases) : 0);
         out.put("apiCalls", calls);
         out.put("blockingApis", blockingApis);
         out.put("blockingDiffs", blockingDiffs);
@@ -171,6 +183,10 @@ public final class AggregateBuilder {
         }
         out.put("blockedApis", blockedApis);
         return out;
+    }
+
+    private static boolean boolOf(Object value) {
+        return value instanceof Boolean b ? b : "true".equalsIgnoreCase(String.valueOf(value));
     }
 
     private static int intOf(Object value) {
@@ -205,26 +221,30 @@ public final class AggregateBuilder {
         List<Long> durations = ReportView.caseDurations(report);
         Map<?, ?> summary = (Map<?, ?>) model.get("apiSummary");
         int cases = intOf(summary.get("cases"));
-        int passedCases = intOf(summary.get("passedCases"));
-        int failedCases = intOf(summary.get("failedCases"));
-        model.put("count", cases);
+        boolean outcomeAvailable = Boolean.TRUE.equals(summary.get("outcomeAvailable"));
+        int passedCases = outcomeAvailable ? intOf(summary.get("passedCases")) : 0;
+        int failedCases = outcomeAvailable ? intOf(summary.get("failedCases")) : 0;
+        int errorCases = outcomeAvailable ? intOf(summary.get("errorCases")) : 0;
+        int skippedCases = outcomeAvailable ? intOf(summary.get("skippedCases")) : 0;
+        model.put("outcomeAvailable", outcomeAvailable);
+        model.put("count", outcomeAvailable ? cases : 0);
         model.put("passCount", passedCases);
         model.put("failCount", failedCases);
-        model.put("errorCount", 0);
+        model.put("errorCount", errorCases);
         model.put("pendingCount", 0);
-        model.put("skippedCount", 0);
+        model.put("skippedCount", skippedCases);
         model.put("warningCount", 0);
         model.put("passPct", pctOf(passedCases, cases));
         model.put("failPct", pctOf(failedCases, cases));
-        model.put("errorPct", 0);
+        model.put("errorPct", pctOf(errorCases, cases));
         model.put("pendingPct", 0);
-        model.put("skippedPct", 0);
+        model.put("skippedPct", pctOf(skippedCases, cases));
         model.put("resultSegments", ReportView.segments(
                 "PASS", "#16a34a", passedCases,
                 "FAILURE", "#dc2626", failedCases,
-                "ERROR", "#ea580c", 0,
+                "ERROR", "#ea580c", errorCases,
                 "PENDING", "#d97706", 0,
-                "SKIPPED", "#94a3b8", 0));
+                "SKIPPED", "#94a3b8", skippedCases));
 
         model.put("durationBuckets", ReportView.caseDurationBuckets(durations));
         model.put("durationTotal", durations.size());

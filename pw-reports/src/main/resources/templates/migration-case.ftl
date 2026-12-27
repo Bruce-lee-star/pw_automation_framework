@@ -38,7 +38,11 @@
     </#if>
   </div>
   <#if compare>
-  <div class="kpis k6">
+  <div class="kpis k7" data-section="test-result-axis">
+    <div class="kpi" style="--c:var(--primary)" data-section="test-result">
+      <div class="label">Test result</div><div class="num txt"><#if caseStatus?has_content>${caseStatus?html}<#else>—</#if></div>
+      <div class="pct">from the test runner · independent of API comparison</div>
+    </div>
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">API calls</div><div class="num">${calls?size?c}</div>
       <div class="pct">in this test case · ${blockingApis?c} mismatched calls<#if (blockedApis!0) gt 0> · ${blockedApis?c} blocked</#if></div>
@@ -60,7 +64,7 @@
       <div class="pct">excluded from comparison by user policy</div>
     </div>
     <div class="kpi" style="--c:var(--primary)">
-      <div class="label">Result</div><div class="num txt">${worstVerdictLabel?html}</div>
+      <div class="label">Comparison result</div><div class="num txt">${worstVerdictLabel?html}</div>
       <div class="pct">worst result across API calls</div>
     </div>
   </div>

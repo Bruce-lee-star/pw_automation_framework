@@ -221,6 +221,34 @@ public final class ReportView {
         }
     }
 
+    /**
+     * 按稳定用例键取真实 runner 状态（优先 candidate 轮，缺则 baseline），
+     * 不含证据推断状态；API 比对 verdict 永不进入此映射。
+     */
+    public static Map<String, String> caseStatusesByKey(JsonNode report) {
+        Map<String, String> byKey = new LinkedHashMap<>();
+        JsonNode runs = report == null ? null : report.path("runs");
+        accumulateCaseStatuses(byKey, runs == null ? null : runs.path("baseline").path("cases"));
+        accumulateCaseStatuses(byKey, runs == null ? null : runs.path("candidate").path("cases"));
+        return byKey;
+    }
+
+    private static void accumulateCaseStatuses(Map<String, String> byKey, JsonNode cases) {
+        if (cases == null || !cases.isArray()) {
+            return;
+        }
+        for (JsonNode c : cases) {
+            if (c.path("statusInferred").asBoolean(false)) {
+                continue;
+            }
+            String status = c.path("status").asText("").trim();
+            String key = caseKey(c);
+            if (!status.isEmpty() && !key.isEmpty()) {
+                byKey.put(key, status);
+            }
+        }
+    }
+
     private static String caseKey(JsonNode node) {
         String key = node.path("logicalCaseKey").asText("");
         if (key.isBlank()) {

@@ -100,6 +100,7 @@ public final class MigrationHtmlRenderer {
         render(report, outDir, indexHref);
         boolean compare = Boolean.TRUE.equals(model.get("compare"));
         String backToIndex = indexHref == null || indexHref.isBlank() ? "index.html" : indexHref;
+        Map<String, String> runnerStatuses = ReportView.caseStatusesByKey(report);
         Map<String, String> singleStatuses = compare ? Map.of() : caseStatuses(model);
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> classGroups = (List<Map<String, Object>>) model.get("classGroups");
@@ -125,7 +126,13 @@ public final class MigrationHtmlRenderer {
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> cases = (List<Map<String, Object>>) group.get("cases");
             for (Map<String, Object> cp : cases) {
-                String status = singleStatuses.getOrDefault(text(cp.get("caseName")), "");
+                String status = runnerStatuses.getOrDefault(text(cp.get("key")), "");
+                if (status.isEmpty()) {
+                    status = runnerStatuses.getOrDefault(text(cp.get("caseName")), "");
+                }
+                if (status.isEmpty()) {
+                    status = singleStatuses.getOrDefault(text(cp.get("caseName")), "");
+                }
                 if (status.isEmpty()) {
                     status = singleStatuses.getOrDefault(text(cp.get("key")), "");
                 }
@@ -164,26 +171,31 @@ public final class MigrationHtmlRenderer {
                 caseRows.add(row);
             }
             int passedCases = 0;
+            int failedCases = 0;
+            int errorCases = 0;
+            int skippedCases = 0;
             int blockingApis = 0;
             int blockedApis = 0;
             for (Map<String, Object> cp : cases) {
-                if (compare) {
-                    String verdict = text(cp.get("worstVerdict"));
-                    if ("EQUAL".equals(verdict)) {
-                        passedCases++;
-                    }
-                    if (cp.get("calls") instanceof List<?> cpCalls) {
-                        blockingApis += countBlockingApis(cpCalls);
-                        blockedApis += countBlockedApis(cpCalls);
-                    }
-                } else if ("PASSED".equalsIgnoreCase(text(cp.get("caseStatus")))) {
-                    passedCases++;
+                switch (text(cp.get("caseStatus"))) {
+                    case "PASSED" -> passedCases++;
+                    case "FAILED" -> failedCases++;
+                    case "ERROR", "BROKEN" -> errorCases++;
+                    case "SKIPPED" -> skippedCases++;
+                    default -> { }
+                }
+                if (cp.get("calls") instanceof List<?> cpCalls) {
+                    blockingApis += countBlockingApis(cpCalls);
+                    blockedApis += countBlockedApis(cpCalls);
                 }
             }
+            boolean outcomeAvailable = passedCases + failedCases + errorCases + skippedCases > 0;
             classModel.putAll(group);
             classModel.put("className", displayClass);
             classModel.put("cases", caseRows);
             classModel.put("passedCases", passedCases);
+            classModel.put("failedCases", failedCases);
+            classModel.put("outcomeAvailable", outcomeAvailable);
             classModel.put("blockingApis", blockingApis);
             classModel.put("blockedApis", blockedApis);
             classModel.putAll(classStats(report, group, compare));
@@ -193,8 +205,12 @@ public final class MigrationHtmlRenderer {
             entry.put("className", displayClass).put("pageHref", classPage)
                     .put("cases", cases.size())
                     .put("passedCases", passedCases)
-                    .put("failedCases", cases.size() - passedCases)
-                    .put("passPct", cases.isEmpty() ? 100 : (int) Math.round(passedCases * 100.0 / cases.size()))
+                    .put("failedCases", failedCases)
+                    .put("errorCases", errorCases)
+                    .put("skippedCases", skippedCases)
+                    .put("outcomeAvailable", outcomeAvailable)
+                    .put("passPct", outcomeAvailable
+                            ? (int) Math.round(passedCases * 100.0 / cases.size()) : 0)
                     .put("occurrences", (Integer) group.get("occurrences"))
                     .put("blockingApis", blockingApis)
                     .put("blocking", compare ? (Integer) group.get("blocking") : 0)
@@ -255,24 +271,19 @@ public final class MigrationHtmlRenderer {
                 duration = fallback instanceof Number n ? n.longValue() : 0L;
             }
             durations.add(duration);
-            if (compare) {
-                if ("EQUAL".equals(text(cp.get("worstVerdict")))) {
-                    passCount++;
-                } else {
-                    failCount++;
-                }
-            } else {
-                switch (text(cp.get("caseStatus"))) {
-                    case "PASSED" -> passCount++;
-                    case "FAILED" -> failCount++;
-                    case "ERROR", "BROKEN" -> errorCount++;
-                    case "SKIPPED" -> skippedCount++;
-                    default -> pendingCount++;
-                }
+            switch (text(cp.get("caseStatus"))) {
+                case "PASSED" -> passCount++;
+                case "FAILED" -> failCount++;
+                case "ERROR", "BROKEN" -> errorCount++;
+                case "SKIPPED" -> skippedCount++;
+                default -> pendingCount++;
             }
         }
-        model.put("apiSummary", Map.of("available", true, "singleRound", !compare));
-        model.put("count", total);
+        boolean outcomeAvailable = passCount + failCount + errorCount + skippedCount > 0;
+        model.put("apiSummary", Map.of("available", true,
+                "singleRound", !compare, "outcomeAvailable", outcomeAvailable));
+        model.put("outcomeAvailable", outcomeAvailable);
+        model.put("count", outcomeAvailable ? total : 0);
         model.put("passCount", passCount);
         model.put("failCount", failCount);
         model.put("errorCount", errorCount);

@@ -602,8 +602,8 @@ class IndexRenderTest {
                 .doesNotContain("View full migration comparison report")
                 .doesNotContain("data-section=\"migration-entry\"")
                 .doesNotContain("API Migration");
-        // KPI 仍为 6 张，但按 Test result / Comparison result 两组分轴展示；统计图并列保留
-        assertThat(countOccurrences(index, "class=\"kpi\"")).isEqualTo(6);
+        // KPI 共 7 张（Test result 轴 3 张 + Comparison result 轴 4 张），统计图并列保留
+        assertThat(countOccurrences(index, "class=\"kpi\"")).isEqualTo(7);
         assertThat(index)
                 .contains("data-section=\"test-result-axis\"")
                 .contains("data-section=\"comparison-result-axis\"")
@@ -631,7 +631,8 @@ class IndexRenderTest {
                 StandardCharsets.UTF_8);
         Files.writeString(compareDir.resolve("class-index.json"),
                 "{\"classes\":[{\"className\":\"C\",\"pageHref\":\"class-C.html\","
-                        + "\"cases\":2,\"passedCases\":1,\"failedCases\":1,\"occurrences\":4}]}",
+                        + "\"cases\":2,\"passedCases\":1,\"failedCases\":1,"
+                        + "\"outcomeAvailable\":true,\"occurrences\":4}]}",
                 StandardCharsets.UTF_8);
         Files.writeString(compareDir.resolve("migration-report.json"),
                 "{\"summary\":{\"verdict\":\"FAIL\",\"withError\":3,\"totalApis\":4,\"hardFailures\":2},"
@@ -711,7 +712,43 @@ class IndexRenderTest {
                 .contains(">1.9s</span>")
                 .contains(">500 ms</span>")
                 .doesNotContain("data-migration-link");
-        assertThat(countOccurrences(index, "class=\"kpi\"")).isEqualTo(6);
+        assertThat(countOccurrences(index, "class=\"kpi\"")).isEqualTo(7);
+    }
+
+    @Test
+    @DisplayName("对比结果失败不等于用例失败：无真实 runner 结果时 index 不伪造通过率或失败用例数")
+    void compareOnlyDoesNotFabricateCaseOutcomeFromDiffs(@TempDir Path dir) throws Exception {
+        Instant run = Instant.now().minusSeconds(60);
+        String html = compareOnlyFixture(dir, runId(run),
+                "http://legacy.example.test", runId(run.minusSeconds(60)),
+                "http://target.example.test", runId(run));
+        Path compareDir = dir.resolve(html).getParent();
+        Files.writeString(compareDir.resolve("class-C.html"), "<html>class</html>",
+                StandardCharsets.UTF_8);
+        Files.writeString(compareDir.resolve("class-index.json"),
+                "{\"classes\":[{\"className\":\"C\",\"pageHref\":\"class-C.html\","
+                        + "\"cases\":2,\"passedCases\":0,\"failedCases\":0,"
+                        + "\"outcomeAvailable\":false,\"occurrences\":3}]}",
+                StandardCharsets.UTF_8);
+        Files.writeString(compareDir.resolve("migration-report.json"),
+                "{\"summary\":{\"verdict\":\"FAIL\",\"withError\":2,\"totalApis\":3,\"hardFailures\":0},"
+                        + "\"apis\":["
+                        + "{\"logicalCaseKey\":\"C1\",\"verdict\":\"FAIL\",\"baseline\":{\"elapsedMs\":28},\"candidate\":{\"elapsedMs\":31}},"
+                        + "{\"logicalCaseKey\":\"C1\",\"verdict\":\"FAIL\",\"baseline\":{\"elapsedMs\":150},\"candidate\":{\"elapsedMs\":160}},"
+                        + "{\"logicalCaseKey\":\"C2\",\"verdict\":\"FAIL\",\"baseline\":{\"elapsedMs\":800},\"candidate\":{\"elapsedMs\":900}}"
+                        + "]}",
+                StandardCharsets.UTF_8);
+
+        MigrationArtifactRefresh.refresh(dir);
+
+        String index = Files.readString(dir.resolve("index.html"), StandardCharsets.UTF_8);
+        assertThat(index)
+                .contains("data-section=\"runner-outcome-unavailable\"")
+                .contains("runner outcome not recorded in this comparison")
+                .contains("<div class=\"label\">Test cases</div><div class=\"num\">2</div>")
+                .contains("data-section=\"api-compare-chart\"")
+                .doesNotContain(">Passed<span class=\"n\">")
+                .doesNotContain(">Failed<span class=\"n\">");
     }
 
     @Test

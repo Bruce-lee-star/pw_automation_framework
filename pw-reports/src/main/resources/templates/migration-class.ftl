@@ -40,10 +40,14 @@
     </#if>
   </div>
   <#if compare>
-  <div class="kpis k6">
+  <div class="kpis k7" data-section="test-result-axis">
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">Test cases</div><div class="num">${cases?size?c}</div>
       <div class="pct">${occurrences?c} API calls in this class<#if (blockedApis!0) gt 0> · ${blockedApis?c} blocked by status expectation</#if></div>
+    </div>
+    <div class="kpi" style="--c:var(--primary)" data-section="test-result">
+      <div class="label">Test result</div><div class="num txt"><#if (outcomeAvailable!false)>${passedCases?c} passed / ${failedCases?c} failed<#else>—</#if></div>
+      <div class="pct">from the test runner · independent of API comparison</div>
     </div>
     <div class="kpi" style="--c:var(--diff-mismatch)">
       <div class="label">Mismatch</div><div class="num" style="color:var(--diff-mismatch)">${mismatch?c}</div>
@@ -62,7 +66,7 @@
       <div class="pct">excluded from comparison by user policy</div>
     </div>
     <div class="kpi" style="--c:var(--primary)">
-      <div class="label">Result</div><div class="num txt">${worstVerdictLabel?html}</div>
+      <div class="label">Comparison result</div><div class="num txt">${worstVerdictLabel?html}</div>
       <div class="pct">${blockingApis?c} mismatched calls</div>
     </div>
   </div>
@@ -98,7 +102,8 @@
       <tr>
         <th>Test case</th><th class="num-cell">API calls</th>
         <th class="num-cell">Mismatch</th><th class="num-cell">Missing field</th>
-        <th class="num-cell">Extra field</th><th class="num-cell">Ignored fields</th><th>Result</th>
+        <th class="num-cell">Extra field</th><th class="num-cell">Ignored fields</th>
+        <th>Test result</th><th>Comparison result</th>
         <th class="num-cell" style="width:130px"></th>
       </tr>
     </thead>
@@ -111,6 +116,7 @@
           <td class="num-cell"><#if (c.missing gt 0)><span class="cell-count warm">${c.missing?c}</span><#else><span class="zero">0</span></#if></td>
           <td class="num-cell"><#if (c.extra gt 0)><span class="cell-count warm">${c.extra?c}</span><#else><span class="zero">0</span></#if></td>
           <td class="num-cell"><#if (c.ignored gt 0)>${c.ignored?c}<#else><span class="zero">0</span></#if></td>
+          <td><#if c.caseStatus?has_content>${c.caseStatus?html}<#else>—</#if></td>
           <td><span class="badge v-${c.verdict?html}">${c.verdictLabel?html}</span></td>
           <td><a class="btn sm" href="${c.caseHref?html}">Open →</a></td>
         </tr>

@@ -96,7 +96,7 @@
     </div>
     <div class="kpi" style="--c:var(--success)">
       <div class="label">Test cases</div><div class="num">${apiSummary.cases}</div>
-      <div class="pct">${apiSummary.passedCases} passed · ${apiSummary.failedCases} failed</div>
+      <div class="pct"><#if (apiSummary.outcomeAvailable!true)>${apiSummary.passedCases} passed · ${apiSummary.failedCases} failed<#else>runner outcome not recorded</#if></div>
     </div>
     <div class="kpi" style="--c:var(--primary)">
       <div class="label">API calls</div><div class="num">${apiSummary.apiCalls}</div>
@@ -123,8 +123,12 @@
       <div class="pct">${apiSummary.cases} test cases · ${apiSummary.apiCalls} API calls</div>
     </div>
     <div class="kpi" style="--c:var(--primary)">
+      <div class="label">Test cases</div><div class="num">${apiSummary.cases}</div>
+      <div class="pct"><#if (apiSummary.outcomeAvailable!false)>${apiSummary.passedCases} passed · ${apiSummary.failedCases} failed<#else>runner outcome not recorded in this comparison</#if></div>
+    </div>
+    <div class="kpi" style="--c:var(--primary)">
       <div class="label">API calls</div><div class="num">${apiSummary.apiCalls}</div>
-      <div class="pct">${apiSummary.passedCases} passed · ${apiSummary.failedCases} failed cases</div>
+      <div class="pct">baseline vs candidate pairs</div>
     </div>
   </div>
   <div class="kpi-axis" data-section="comparison-result-axis">Comparison result <span>baseline vs candidate · independent of test pass rate</span></div>

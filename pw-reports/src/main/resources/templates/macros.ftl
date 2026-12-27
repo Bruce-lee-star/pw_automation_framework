@@ -189,6 +189,7 @@
   <div class="stats-grid no-composition<#if (apiSummary.available!false) && !(apiSummary.singleRound!false)> with-api-compare</#if>">
     <div class="stat-block result-block">
       <div class="stat-title">Result distribution</div>
+      <#if (model.outcomeAvailable!true)>
       <div class="donut-box">
         <@donut model.resultSegments model.count "${model.passPct}%" "pass rate"/>
         <ul class="dist-list">
@@ -212,6 +213,12 @@
           <i style="width:${model.skippedPct}%;background:#94a3b8"></i>
         </#if>
       </div>
+      <#else>
+      <div class="donut-box" data-section="runner-outcome-unavailable">
+        <div class="stat-empty">Test runner outcome not recorded<br/>in this comparison.<br/>API comparison result is shown separately.</div>
+      </div>
+      <div class="stack-bar"></div>
+      </#if>
     </div>
     <#-- API comparison 紧贴 Result distribution 与 Duration distribution 之间，同属 Statistics 卡 -->
     <#if (apiSummary.available!false) && !(apiSummary.singleRound!false)>

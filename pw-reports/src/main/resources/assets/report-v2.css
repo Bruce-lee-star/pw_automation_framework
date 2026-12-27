@@ -68,11 +68,12 @@ a { color:var(--primary); }
 /* ---------- KPI ---------- */
 /* 2026-10-22：KPI 行新增 Features 卡（feature 统计并入顶部，Feature overview 下不再放统计卡），5 → 6 列 */
 .kpis { display:grid; grid-template-columns:repeat(6,1fr); gap:16px; margin-bottom:24px; }
+.kpis.k7 { grid-template-columns:repeat(7,1fr); }
 .kpi-axis { display:flex; align-items:baseline; gap:10px; margin:0 0 10px;
             font-size:11px; font-weight:700; letter-spacing:.06em; text-transform:uppercase;
             color:var(--text-2); }
 .kpi-axis span { font-size:10px; font-weight:500; letter-spacing:0; text-transform:none; color:#94a3b8; }
-.kpis.kpis-axis-test { grid-template-columns:repeat(2,1fr); }
+.kpis.kpis-axis-test { grid-template-columns:repeat(3,1fr); }
 .kpis.kpis-axis-compare { grid-template-columns:repeat(4,1fr); margin-bottom:24px; }
 @media (max-width:1020px) { .kpis.kpis-axis-test, .kpis.kpis-axis-compare { grid-template-columns:1fr; } }
 .kpi { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius);
@@ -569,6 +570,10 @@ footer { text-align:center; color:var(--text-2); font-size:12px; padding:16px 0 
    2 行图例的环形图、128px 直方图、rerun 行区的主体底部仍然高低不齐。
    统一让主体区 flex:1 撑满标题与底栏之间，并在主体区内垂直居中。 */
 .stat-block > .donut-box { flex:1; align-items:center; }
+.stat-empty { display:flex; align-items:center; justify-content:center; width:100%;
+              min-height:128px; text-align:center; font-size:12px; line-height:1.7;
+              color:var(--text-2); background:#f8fafc; border:1px dashed var(--border);
+              border-radius:8px; padding:12px; }
 /* 直方图必须顶部对齐：scale 高 128px 与 tracks 等高，若用 align-items:center，
    body（tracks + x 标签）比 scale 高，y 轴基线会被抬高、柱子与刻度错位（用户反馈"变形"）。 */
 .stat-block > .hist2 { flex:1; align-items:flex-start; }
@@ -975,7 +980,7 @@ a.rr-bar:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
 .log-lines li + li { border-top:1px solid rgba(15,23,42,.05); }
 
 @media (max-width:1020px) {
-  .kpis { grid-template-columns:repeat(2,1fr); }
+  .kpis, .kpis.k7 { grid-template-columns:repeat(2,1fr); }
   .grid-3, .grid-2, .stats-grid, .env-grid, .case-layout { grid-template-columns:1fr; }
   .stats-grid > .composition-block,
   .stats-grid > .result-block,
